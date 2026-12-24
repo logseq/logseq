@@ -1438,6 +1438,305 @@ let test_stale_line_ranges () =
   check "unordered reply rejected"
     (not (A.measured_partitions "abc" [ (1, 3); (0, 1) ]))
 
+(* ---------- external paste text ---------- *)
+
+let paste_result source lo hi ~text =
+  let model = EM.select (EM.create source) ~anchor:lo ~focus:hi in
+  let inserted = A.paste_editor_text model ~text ~html:"" in
+  inserted, (EM.splice model lo hi inserted).EM.source
+
+(* frontend.handler.paste-test external-text cases that map onto LUI's
+   paste_editor_text/paste_source_text pipeline. *)
+let test_external_paste_text_transforms () =
+  let youtube = "https://www.youtube.com/watch?v=xu9p5ynlhZk" in
+  let twitter = "https://x.com/chiefnoah13/status/1792677792506843462" in
+  eqs "formatted paste wraps a video url"
+    ("{{video " ^ youtube ^ "}}")
+    (A.paste_source_text ~text:youtube ~html:"");
+  eqs "formatted paste wraps an x url"
+    ("{{twitter " ^ twitter ^ "}}")
+    (A.paste_source_text ~text:twitter ~html:"");
+  eqs "paste text preserves multiline plaintext" "a\n\na"
+    (A.paste_source_text ~text:"a\n\na" ~html:"");
+  let url = "https://logseq.com" in
+  let link = "[logseq](" ^ url ^ ") is awesome" in
+  let url_start = 9 and url_end = 9 + String.length url in
+  let inserted, result = paste_result link url_start url_end ~text:"logseq" in
+  eqs "plain text over the destination inside a markdown link stays plain"
+    "logseq" inserted;
+  eqs "plain text replacement inside a markdown link splices in place"
+    "[logseq](logseq) is awesome" result;
+  let plain_source = url ^ " is awesome" in
+  let inserted, result = paste_result plain_source 0 (String.length url) ~text:"logseq" in
+  eqs "plain text over a bare url becomes a markdown link"
+    ("[logseq](" ^ url ^ ")") inserted;
+  eqs "bare url link replacement preserves trailing text"
+    ("[logseq](" ^ url ^ ") is awesome") result;
+  let selected_source = "great song - Obaluaê!" in
+  let inserted, result =
+    paste_result selected_source 0 (String.length "great song") ~text:youtube
+  in
+  eqs "special url over selected text becomes a markdown link"
+    ("[great song](" ^ youtube ^ ")") inserted;
+  eqs "selected-text link replacement preserves trailing text"
+    ("[great song](" ^ youtube ^ ") - Obaluaê!") result;
+  let uuid = "647f90f4-d733-4ee2-bbf5-907e820a23d3" in
+  let _, block_ref_result =
+    paste_result "[[]]" 2 2 ~text:("[[" ^ uuid ^ "]]")
+  in
+  xfail "block ref paste inside an existing ref pair reuses its delimiters"
+    (block_ref_result = "[[" ^ uuid ^ "]]")
+
+(* frontend.handler.paste-test clipboard-lifetime cases, driven through
+   the real asynchronous paste_clipboard_text path. *)
+let test_clipboard_text_paste_editor_lifetime (h : host) =
+  let editing_is uuid buffer =
+    match S.editing () with
+    | Some e -> e.S.uuid = uuid && e.S.buffer = buffer
+    | None -> false
+  in
+  let run_case label change expected outcome =
+    let* () = settle h 40 in
+    stage_page h [ Test_check.block "b1" ""; Test_check.block "b2" "other" ];
+    install_worker ~repo:h.repo h;
+    set_editing ~uuid:"b1" ~buffer:"" ~caret:0 ~base:"";
+    let text = "pasted-" ^ label in
+    ignore (Ui_services.clipboard_write_text text);
+    ignore (A.paste_clipboard_text "b1");
+    change ();
+    let* () = h.wait_ms 30 in
+    check (label ^ ": " ^ expected) (outcome text);
+    reset_editor ();
+    Js.Promise.resolve ()
+  in
+  let* () = run_case "editor exits" reset_editor "late clipboard text is dropped"
+      (fun _ -> S.editing () = None && current_titles () = [ ""; "other" ]) in
+  let* () = run_case "another editor opens"
+      (fun () -> set_editing ~uuid:"b2" ~buffer:"other" ~caret:5 ~base:"other")
+      "late clipboard text is dropped"
+      (fun _ -> editing_is "b2" "other" && current_titles () = [ ""; "other" ]) in
+  let* () = run_case "same block editor reopens"
+      (fun () -> set_editing ~uuid:"b1" ~buffer:"" ~caret:0 ~base:"")
+      "late clipboard text is dropped"
+      (fun _ -> editing_is "b1" "") in
+  run_case "editor stays open" (fun () -> ()) "clipboard text inserts"
+    (fun text ->
+       match S.editing () with
+       | Some e ->
+           e.S.uuid = "b1" && e.S.buffer = text
+           && e.S.model.EM.caret = String.length text
+       | None -> false)
+
+(* frontend.handler.paste-test copied-block clipboard cases: when the
+   custom clipboard mime is absent, a matching in-memory payload still
+   drives the internal block paste; the payload's own cut bit decides
+   keep-uuid. *)
+let test_memory_clipboard_block_paste (h : host) =
+  let insert_keep_uuid_values () =
+    List.filter_map
+      (fun op ->
+        match op with
+        | W.Array [ W.Keyword "insert-blocks"; W.Array [ _; _; W.Map fields ] ] ->
+            List.assoc_opt (W.Keyword "keep-uuid?") fields
+        | _ -> None)
+      !ops
+  in
+  let run_case ~cut =
+    let* () = settle h 40 in
+    stage_page h [ Test_check.block "paste-target" "" ];
+    set_editing ~uuid:"paste-target" ~buffer:"" ~caret:0 ~base:"";
+    install_worker ~repo:h.repo h;
+    let copied =
+      W.Map
+        [ W.kw "block/uuid", W.Uuid "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        ; W.kw "block/title", W.String "Memory cache block" ]
+    in
+    let text = "Memory cache block" in
+    let cached =
+      Some
+        { Ui_services.text
+        ; html = ""
+        ; logseq = A.encode_block_clipboard ~repo:h.repo ~cut [ copied ] }
+    in
+    let ev = popup_key "" in
+    A.paste_from_clipboard ~cached
+      { ev with
+        Ui_services.clipboard_get =
+          (fun mime -> if mime = "text/plain" then text else "") };
+    let* () = h.wait_ms 30 in
+    let values = insert_keep_uuid_values () in
+    check
+      ((if cut then "cut" else "copy")
+       ^ " memory clipboard payload drives internal paste with its own keep-uuid")
+      (values = [ W.Bool cut ]);
+    reset_editor ();
+    Js.Promise.resolve ()
+  in
+  let* () = run_case ~cut:false in
+  run_case ~cut:true
+
+(* The UI half of master's paste-text-parseable coverage: markdown
+   clipboard text goes through paste-extract-blocks, and the extraction
+   result is inserted as paste-text only while the originating editor
+   session is still current. Display-type/page-ref conversion itself is
+   worker logic covered in deps/db-worker. *)
+let test_markdown_paste_extract_lifetime (h : host) =
+  let markdown = "- ## [[Existing Page]]" in
+  let extracted =
+    W.Map
+      [ W.kw "block/uuid", W.Uuid "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+      ; W.kw "block/title", W.String "## [[Existing Page]]" ]
+  in
+  let insert_ops () =
+    List.filter
+      (fun op ->
+        match op with
+        | W.Array [ W.Keyword "insert-blocks"; W.Array (_ :: _) ] -> true
+        | _ -> false)
+      !ops
+  in
+  let paste_text_op_correct () =
+    match insert_ops () with
+    | [ W.Array [ W.Keyword "insert-blocks"
+                ; W.Array [ _; _; W.Map fields ] ] ] ->
+        List.assoc_opt (W.Keyword "keep-uuid?") fields = Some (W.Bool true)
+        && List.assoc_opt (W.Keyword "outliner-real-op") fields
+           = Some (W.Keyword "paste-text")
+        && List.assoc_opt (W.Keyword "replace-empty-target?") fields
+           = Some (W.Bool true)
+    | _ -> false
+  in
+  let run_case label change expect_insert =
+    let* () = settle h 40 in
+    stage_page h [ Test_check.block "paste-target" ""; Test_check.block "other" "other" ];
+    set_editing ~uuid:"paste-target" ~buffer:"" ~caret:0 ~base:"";
+    install_worker ~repo:h.repo h;
+    let worker = Option.get !Runtime.worker in
+    let release = ref (fun () -> ()) in
+    let extraction_calls = ref [] in
+    Runtime.worker := Some
+      { worker with
+        Worker_client.invoke_fn = (fun name args ->
+          match name, args with
+          | "thread-api/paste-extract-blocks", [ W.String _; W.String text; W.String target ] ->
+              extraction_calls := !extraction_calls @ [ text, target ];
+              Js.Promise.make (fun ~resolve ~reject:_ ->
+                  release := (fun () -> resolve (W.Array [ extracted ]) [@u]))
+          | _ -> worker.Worker_client.invoke_fn name args)
+      };
+    let ev = popup_key "" in
+    A.paste_into_editor ~clipboard:None
+      { ev with
+        Ui_services.clipboard_get =
+          (fun mime -> if mime = "text/plain" then markdown else "") };
+    change ();
+    !release ();
+    let* () = h.wait_ms 30 in
+    check (label ^ ": markdown paste extraction target")
+      (!extraction_calls = [ markdown, "paste-target" ]);
+    check (label ^ ": markdown paste insertion lifetime")
+      ((insert_ops () <> []) = expect_insert);
+    if expect_insert then
+      check (label ^ ": markdown paste insert keeps paste-text semantics")
+        (paste_text_op_correct ());
+    reset_editor ();
+    Js.Promise.resolve ()
+  in
+  let* () = run_case "editor stays open" (fun () -> ()) true in
+  run_case "another editor opens"
+    (fun () -> set_editing ~uuid:"other" ~buffer:"other" ~caret:5 ~base:"other")
+    false
+
+(* frontend.handler.editor-async-test copy/cut collapsed-parent cases:
+   a structured clipboard export must ask the worker for hidden collapsed
+   descendants and preserve the complete preorder tree. *)
+let test_collapsed_parent_structured_clipboard (h : host) =
+  let root_uuid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" in
+  let child_uuid = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" in
+  let grandchild_uuid = "cccccccc-cccc-cccc-cccc-cccccccccccc" in
+  let entity uuid title =
+    W.Map [ W.kw "block/uuid", W.Uuid uuid; W.kw "block/title", W.String title ]
+  in
+  let child_of parent uuid title =
+    W.Map
+      [ W.kw "block/uuid", W.Uuid uuid
+      ; W.kw "block/title", W.String title
+      ; W.kw "block/parent",
+        W.Map [ W.kw "db/id", W.Int 7; W.kw "block/uuid", W.Uuid parent ] ]
+  in
+  let root = entity root_uuid "Parent" in
+  let child = child_of root_uuid child_uuid "Child" in
+  let grandchild = child_of child_uuid grandchild_uuid "Grandchild" in
+  let lookup uuid = W.Array [ W.kw "block/uuid"; W.Uuid uuid ] in
+  let run_case ~cut =
+    let* () = settle h 40 in
+    stage_page h [ Test_check.block "clipboard-host" "host" ];
+    install_worker ~repo:h.repo h;
+    let worker = Option.get !Runtime.worker in
+    let requested_opts = ref None in
+    Runtime.worker := Some
+      { worker with
+        Worker_client.invoke_fn = (fun name args ->
+          match name, args with
+          | "thread-api/get-blocks", [ _; W.Array [ W.Map request ] ] ->
+              requested_opts := List.assoc_opt (W.Keyword "opts") request;
+              Js.Promise.resolve
+                (W.Array
+                   [ W.Map
+                       [ W.kw "block", root
+                       ; W.kw "children", W.Array [ child; grandchild ] ] ])
+          | "thread-api/export-blocks-as-format", [ _; _; W.Keyword format; _; _ ] ->
+              Js.Promise.resolve
+                (W.String
+                   (if format = "html" then "<ul><li>Parent</li></ul>"
+                    else "- Parent
+	- Child
+		- Grandchild"))
+          | _ -> worker.Worker_client.invoke_fn name args)
+      };
+    let* payload =
+      Subs_state.promise_of_task (A.block_clipboard ~repo:h.repo ~cut [ root_uuid ])
+      |> Js.Promise.then_ (fun payload -> Js.Promise.resolve (Some payload))
+      |> Js.Promise.catch (fun _ -> Js.Promise.resolve None)
+    in
+    let collapsed_requested =
+      match !requested_opts with
+      | Some opts -> Wire.get opts "include-collapsed-children?" = Some (W.Bool true)
+      | None -> false
+    in
+    check
+      ((if cut then "cut" else "copy")
+       ^ " collapsed parent clipboard requests hidden descendants")
+      collapsed_requested;
+    (match payload with
+     | Some payload -> (
+         check "structured clipboard carries plain and html exports"
+           (payload.Ui_services.text = "- Parent
+	- Child
+		- Grandchild"
+            && payload.Ui_services.html = "<ul><li>Parent</li></ul>");
+         match A.decode_block_clipboard ~repo:h.repo payload.Ui_services.logseq with
+         | Some (A.Clipboard_blocks (payload_cut, blocks)) ->
+             let titles =
+               List.filter_map (fun block -> Wire.map_get_string block "block/title") blocks
+             in
+             check
+               ((if cut then "cut" else "copy")
+                ^ " collapsed parent clipboard preserves complete preorder tree")
+               (payload_cut = cut && titles = [ "Parent"; "Child"; "Grandchild" ]);
+             check "structured clipboard normalizes parent references"
+               (match blocks with
+                | [ _; child; grandchild ] ->
+                    Wire.get child "block/parent" = Some (lookup root_uuid)
+                    && Wire.get grandchild "block/parent" = Some (lookup child_uuid)
+                | _ -> false)
+         | _ -> check "structured clipboard decodes copied blocks" false)
+     | None -> check "structured clipboard task resolves" false);
+    Js.Promise.resolve ()
+  in
+  let* () = run_case ~cut:false in
+  run_case ~cut:true
+
 (* ---------- structural input ---------- *)
 
 let test_enter_split (h : host) =
@@ -1606,6 +1905,47 @@ let test_library_empty_entry_discard_ops (h : host) =
     (List.length (discard_delete_ops "library-backspace") = 1);
   check "Backspace on an untouched Library entry removes only that row"
     (current_titles () = [ "Existing" ]);
+  reset_editor ();
+  Js.Promise.resolve ()
+
+(* frontend.handler.editor-async-test insert-above-awaits-async-insert:
+   Enter at the start of a non-empty block creates the empty block above it
+   and serializes the insertion/move as one asynchronous operation batch. *)
+let test_enter_at_block_start_inserts_above (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "first" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"first" ~caret:0 ~base:"first";
+  Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Enter", false));
+  let inserted = editing_now () in
+  check "Enter at block start edits the empty block above"
+    (inserted.S.uuid <> "b1" && inserted.S.buffer = ""
+     && inserted.S.model.EM.caret = 0);
+  check "Enter at block start preserves the original text below"
+    (current_titles () = [ ""; "first" ]);
+  let* () = settle h 40 in
+  check "insert-above submits one operation batch"
+    (List.filter (( = ) "thread-api/apply-outliner-ops") !calls
+     = [ "thread-api/apply-outliner-ops" ]);
+  check "insert-above persists save, insert and reorder in order"
+    (op_names () = [ "save-block"; "insert-blocks"; "move-blocks" ]);
+  (match !ops with
+   | [ _save
+     ; W.Array
+         [ W.Keyword "insert-blocks"
+         ; W.Array [ W.List [ block ]; W.Uuid "b1"; W.Map insert_opts ] ]
+     ; W.Array
+         [ W.Keyword "move-blocks"
+         ; W.Array [ W.List [ W.Uuid "b1" ]; W.Uuid move_target; W.Map move_opts ] ] ] ->
+       check "insert-above inserts the focused empty block after the source"
+         (Wire.map_get_uuid block "block/uuid" = Some inserted.S.uuid
+          && Wire.map_get_string block "block/title" = Some ""
+          && W.get (W.Map insert_opts) "sibling?" = Some (W.Bool true));
+       check "insert-above then moves the source below the new block"
+         (move_target = inserted.S.uuid
+          && W.get (W.Map move_opts) "sibling?" = Some (W.Bool true))
+   | _ -> check "insert-above op shapes" false);
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -2592,7 +2932,134 @@ let test_exit_waits_for_save (h : host) =
   !complete ();
   let* () = settle h 40 in
   check "successful save exits editing" (S.editing () = None);
+  check "successful escape selects the exited block"
+    (S.String_set.equal (S.selected ()) (S.String_set.singleton "b1")
+     && S.anchor () = Some "b1" && not (S.value ()).S.action_bar);
   check "saved text survives exit" (current_titles () = [ "saved before exit" ]);
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  reset_editor ();
+  Js.Promise.resolve ()
+
+(* frontend.handler.exit-editing-race-test: a click that opens another
+   editor while the exit save is in flight must survive the save's late
+   completion. *)
+let delay_exit_save (h : host) ~fail exit =
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let release = ref None in
+  Runtime.worker := Some
+    { worker with
+      Worker_client.invoke_fn = (fun name args ->
+        match name, args with
+        | "thread-api/apply-outliner-ops", [ _; W.Array operations; _ ]
+          when List.exists (fun op -> op_name op = "save-block") operations ->
+            Js.Promise.make (fun ~resolve ~reject ->
+                release := Some (fun () ->
+                    if fail then reject (Failure "Invalid title") [@u]
+                    else ignore
+                      (let* result = worker.Worker_client.invoke_fn name args in
+                       resolve result [@u];
+                       Js.Promise.resolve ())))
+        | _ -> worker.Worker_client.invoke_fn name args)
+    };
+  exit ();
+  let rec wait_for_save remaining =
+    if Option.is_some !release || remaining = 0 then Js.Promise.resolve ()
+    else
+      let* () = h.wait_ms 10 in
+      wait_for_save (remaining - 1)
+  in
+  let* () = wait_for_save 40 in
+  Runtime.worker := Some worker;
+  Js.Promise.resolve !release
+
+let run_exit_race_click (h : host) ~label ~exit =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "old"; Test_check.block "b2" "second" ];
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  set_editing ~uuid:"b1" ~buffer:"dirty before exit" ~caret:16 ~base:"old";
+  let* release = delay_exit_save h ~fail:false exit in
+  check (label ^ ": exit save reached the worker") (Option.is_some release);
+  set_editing ~uuid:"b2" ~buffer:"second editor" ~caret:13 ~base:"second";
+  Option.iter (fun finish -> finish ()) release;
+  let* () = settle h 40 in
+  check (label ^ ": late exit save leaves the clicked editor open")
+    (S.editing_uuid () = Some "b2");
+  check (label ^ ": late exit save does not select the old block")
+    (not (S.String_set.mem "b1" (S.selected ())));
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_exit_race_preserves_clicked_editor (h : host) =
+  let* () =
+    run_exit_race_click h ~label:"escape" ~exit:(fun () -> A.exit_edit ~select:true)
+  in
+  run_exit_race_click h ~label:"shift selection" ~exit:(fun () -> A.shift_arrow_select true)
+
+
+(* Shift+Up/Down at a boundary takes the same save-before-exit path; when
+   no newer editor appears, completion still selects the exited block. *)
+let test_shift_exit_without_click_selects (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "old" ];
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  set_editing ~uuid:"b1" ~buffer:"dirty shift exit" ~caret:15 ~base:"old";
+  let* release = delay_exit_save h ~fail:false (fun () -> A.shift_arrow_select true) in
+  check "shift exit save reached the worker" (Option.is_some release);
+  check "shift exit waits for the save" (S.editing_uuid () = Some "b1");
+  Option.iter (fun finish -> finish ()) release;
+  let* () = settle h 40 in
+  check "shift exit without a click exits editing" (S.editing () = None);
+  check "shift exit without a click selects the exited block"
+    (S.String_set.equal (S.selected ()) (S.String_set.singleton "b1")
+     && S.anchor () = Some "b1" && not (S.value ()).S.action_bar);
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  reset_editor ();
+  Js.Promise.resolve ()
+
+(* A rejected exit save must not resurrect the older editing session over
+   the editor a click opened while the write was in flight. *)
+let test_rejected_exit_save_preserves_clicked_editor (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "old"; Test_check.block "b2" "second" ];
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  set_editing ~uuid:"b1" ~buffer:"rejected before exit" ~caret:19 ~base:"old";
+  let* release = delay_exit_save h ~fail:true (fun () -> A.exit_edit ~select:true) in
+  check "rejected exit save reached the worker" (Option.is_some release);
+  set_editing ~uuid:"b2" ~buffer:"second editor" ~caret:13 ~base:"second";
+  Option.iter (fun fail -> fail ()) release;
+  let* () = settle h 40 in
+  (* Expected failures while rejected-save recovery restores the older
+     session unconditionally instead of detecting the replacement editor. *)
+  xfail "rejected exit save leaves the clicked editor open"
+    (S.editing_uuid () = Some "b2");
+  xfail "rejected exit save keeps the clicked editor input"
+    ((editing_now ()).S.buffer = "second editor");
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -3563,6 +4030,37 @@ let test_number_list_shortcut (h : host) =
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
 
+(* frontend.handler.editor-test keyup-handler-converts-backticks-to-code-block:
+   typing a complete backtick fence opens a code block rather than leaving
+   literal fence characters in the outliner row. *)
+let test_backtick_fence_conversion (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"" ~caret:0 ~base:"";
+  for _ = 1 to 3 do
+    Editor_keys.apply_input "b1" (EI.Insert "`")
+  done;
+  let* () = settle h 40 in
+  let converts_to_code =
+    List.exists
+      (function
+        | W.Array
+            [ W.Keyword "set-block-property"
+            ; W.Array
+                [ W.Uuid "b1"
+                ; W.Keyword "logseq.property.node/display-type"
+                ; W.Keyword "code" ] ] -> true
+        | _ -> false)
+      !ops
+  in
+  (* Expected failure while LUI only offers code conversion through the
+     slash command and never recognizes the typed fence on input. *)
+  xfail "typing a backtick fence converts the block to code" converts_to_code;
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_code_conversion_focus (h : host) =
   let previous_focus = !S.code_focus in
   let mounted = ref false and focused = ref [] in
@@ -4112,6 +4610,53 @@ let test_quick_add_opening (h : host) =
   check "The capture chord does not submit outside Quick Add"
     (not (Editor_keys.quick_add_key_event chord));
   Keymap_data.quick_capture_support := support;
+  Js.Promise.resolve ()
+
+(* frontend.handler.editor-async-test quick-add-creates-block-for-current-user:
+   existing Quick Add blocks owned by another user must not suppress a new
+   draft block for the current user. *)
+let test_quick_add_current_user_block (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let other_user = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee" in
+  Runtime.worker := Some
+    { worker with
+      Worker_client.invoke_fn = (fun name args ->
+        match name, args with
+        | "thread-api/get-case-page", [ _; W.String "Quick add" ] ->
+            Js.Promise.resolve
+              (W.Map
+                 [ W.kw "block/uuid", W.Uuid "quick-page"
+                 ; W.kw "block/title", W.String "Quick add" ])
+        | "thread-api/get-page-blocks-tree", [ _; W.Uuid "quick-page"; _ ] ->
+            Js.Promise.resolve
+              (W.List
+                 [ W.Map
+                     [ W.kw "block/uuid", W.Uuid "quick-note"
+                     ; W.kw "block/title", W.String "Someone else's note"
+                     ; W.kw "logseq.property/created-by-ref",
+                       W.Map
+                         [ W.kw "block/uuid", W.Uuid other_user
+                         ; W.kw "block/title", W.String "Other user" ] ] ])
+        | _ -> worker.Worker_client.invoke_fn name args)
+    };
+  let previous_token = Ui_services.storage_get "id-token" in
+  Ui_services.storage_set "id-token"
+    "x.eyJzdWIiOiJkZGRkZGRkZC1kZGRkLWRkZGQtZGRkZC1kZGRkZGRkZGRkZGQifQ.y";
+  let* loaded = A.load_quick_add h.repo in
+  check "Quick Add loads for a signed-in user" loaded;
+  (* Expected failure while LUI reuses any existing Quick Add block without
+     comparing logseq.property/created-by-ref with the current user. *)
+  xfail "Quick Add creates a draft when existing notes belong to another user"
+    (List.mem "insert-blocks" (op_names ()));
+  Dialogs_state.close_named "quick-add";
+  (match previous_token with
+   | Some token -> Ui_services.storage_set "id-token" token
+   | None -> Ui_services.storage_remove "id-token");
+  reset_editor ();
   Js.Promise.resolve ()
 
 let test_quick_add_pending_indent (h : host) =
@@ -5340,6 +5885,147 @@ let test_zoom_out_origin (h : host) =
           h.restore { (h.snapshot ()) with Model.repo = Some "different-graph" };
           Ui_services.nav_replace_hash "#/page/different-graph-destination"), false ]
 
+(* frontend.handler.db-based.recent-test: new navigations prepend without
+   reordering an existing entry, the list is capped at 15, and storage is
+   partitioned per graph. *)
+let test_recent_pages_storage_order (h : host) =
+  let repo = h.repo and other_repo = h.repo ^ "-other" in
+  let previous = Ui_services.storage_get "recent-pages" in
+  let restore () =
+    match previous with
+    | Some value -> Ui_services.storage_set "recent-pages" value
+    | None -> Ui_services.storage_remove "recent-pages"
+  in
+  Ui_services.storage_remove "recent-pages";
+  for id = 1 to 15 do
+    Sidebar_state.push_recent repo id
+  done;
+  let initial = Sidebar_state.recent_ids_of_storage repo in
+  check "recent pages prepend new navigations in reverse visit order"
+    (initial = List.init 15 (fun i -> 15 - i));
+  Sidebar_state.push_recent repo 10;
+  check "reopening an existing recent page keeps its position"
+    (Sidebar_state.recent_ids_of_storage repo = initial);
+  Sidebar_state.push_recent repo 16;
+  let capped = Sidebar_state.recent_ids_of_storage repo in
+  check "recent pages retain only the newest fifteen entries"
+    (List.length capped = 15 && List.hd capped = 16
+     && not (List.mem 1 capped) && List.mem 2 capped);
+  Sidebar_state.push_recent other_repo 99;
+  check "recent page storage is independent per graph"
+    (Sidebar_state.recent_ids_of_storage repo = capped
+     && Sidebar_state.recent_ids_of_storage other_repo = [ 99 ]);
+  restore ();
+  Js.Promise.resolve ()
+
+(* frontend.handler.worker-test: ui-request resolution/rejection forwards
+   the request id and exact result/error payload back to the worker. *)
+let test_ui_request_resolution (h : host) =
+  let* () = settle h 40 in
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let seen = ref [] in
+  Runtime.worker := Some
+    { worker with
+      Worker_client.invoke_fn = (fun name args ->
+        seen := !seen @ [ name, args ];
+        Js.Promise.resolve W.Nil)
+    };
+  let request ?(payload=[]) id action =
+    W.Map
+      ([ W.kw "request-id", W.String id
+       ; W.kw "action", W.Keyword action ] @ payload)
+  in
+  let drain () =
+    let result = !seen in
+    seen := [];
+    result
+  in
+  Ui_requests.handle
+    (request "req-keychain" "native-get-e2ee-password"
+       ~payload:[ W.kw "payload", W.Map [ W.kw "key", W.String "test-account" ] ]);
+  let* () = h.wait_ms 10 in
+  check "web keychain resolution forwards id and unsupported result"
+    (drain ()
+     = [ "thread-api/resolve-ui-request",
+         [ W.String "req-keychain"
+         ; W.Map [ W.kw "supported?", W.Bool false ] ] ]);
+  Ui_requests.handle (request "req-unknown" "unknown-action");
+  let* () = h.wait_ms 10 in
+  (match drain () with
+   | [ "thread-api/reject-ui-request", [ W.String "req-unknown"; payload ] ] ->
+       let code = W.get payload "code" in
+       check "unsupported action returns a rejection code"
+         (match code with
+          | Some (W.Keyword ("ui-request-rejected" | "unsupported-ui-action")) -> true
+          | _ -> false);
+       xfail "unsupported ui request rejects with the master error code"
+         (code = Some (W.Keyword "unsupported-ui-action"))
+   | _ -> check "unsupported action rejects the original request exactly once" false);
+  Ui_requests.handle
+    (request "req-missing-import" "read-import-file"
+       ~payload:[ W.kw "payload", W.Map [ W.kw "path", W.String "missing.md" ] ]);
+  let* () = h.wait_ms 10 in
+  (match drain () with
+   | [ (("thread-api/reject-ui-request" as method_), [ W.String "req-missing-import"; _ ]) ]
+   | [ (("thread-api/resolve-ui-request" as method_), [ W.String "req-missing-import"; W.Nil ]) ] ->
+       xfail "missing import session rejects instead of resolving nil"
+         (method_ = "thread-api/reject-ui-request")
+   | _ -> check "missing import answers the original request exactly once" false);
+  Runtime.worker := Some worker;
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
+(* frontend.handler.page-test favorite-page-actions: the toggle reads the
+   target's persisted favorite state immediately before writing, so a stale
+   menu or another view cannot flip it in the wrong direction. *)
+let test_favorite_toggle_uses_persisted_state (h : host) =
+  let sidebar_state () =
+    let state v = Signal.state (Signal.scheduler ()) v in
+    ({ favorites = state []; home_page = state None
+     ; favorite_drop = state None; recents = state []
+     ; nav_checked = state []; nav_tag_uuids = state []
+     ; block_sources = Hashtbl.create 4; items = state []
+     ; open_menu = state ""; groups_collapsed = state []
+     ; left_width = state 246.; right_fraction = state 0.3
+     ; viewport_w = state 1280.
+     ; restored_repo = ref None; restoring = ref true
+     ; history_repo = ref None; history_state = ref None } : Sidebar_state.t)
+  in
+  let run initial =
+    let* () = settle h 40 in
+    reset_editor ();
+    stage_page h [ Test_check.block "b1" "Host" ];
+    install_worker ~repo:h.repo h;
+    let worker = Option.get !Runtime.worker in
+    let writes = ref [] in
+    Runtime.worker := Some
+      { worker with
+        Worker_client.invoke_fn = (fun name args ->
+          match name, args with
+          | "thread-api/favorited-page?", [ W.String _; W.Uuid "fav-page" ] ->
+              Js.Promise.resolve (W.Bool initial)
+          | "thread-api/set-page-favorite",
+            [ W.String _; W.Uuid "fav-page"; W.Bool value ] ->
+              writes := value :: !writes;
+              Js.Promise.resolve W.Nil
+          | "thread-api/get-favorite-pages", [ W.String _ ] ->
+              Js.Promise.resolve (W.List [])
+          | _ -> worker.Worker_client.invoke_fn name args)
+      };
+    Sidebar_state.toggle_favorite_uuid (sidebar_state ()) "fav-page";
+    let* () = settle h 40 in
+    Js.Promise.resolve (List.rev !writes)
+  in
+  let* favorited_writes = run true in
+  check "favorite toggle removes a currently favorited page"
+    (favorited_writes = [ false ]);
+  let* unfavorited_writes = run false in
+  check "favorite toggle adds a currently unfavorited page"
+    (unfavorited_writes = [ true ]);
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
 let test_asset_insert_placement (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -5369,6 +6055,24 @@ let test_asset_insert_placement (h : host) =
   check "Slash upload captures the editing middle block, not its following sibling"
     (upload.A.upload_target = "asset-target");
   let* () = run None true false false in
+  (* master editor-async db-based asset saves preserve the active editor by
+     serializing its dirty text before inserting the asset. *)
+  reset_editor ();
+  stage_page h [ block "asset-target" "Before" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"asset-target" ~buffer:"Draft" ~caret:5 ~base:"Before";
+  let upload = Option.get (A.capture_asset_upload ()) in
+  let* () = A.commit_uploaded_assets upload [asset] in
+  check "Asset insertion saves dirty editor text before inserting"
+    (op_names () = [ "save-block"; "insert-blocks" ]);
+  (match !ops with
+   | W.Array [ W.Keyword "save-block"; W.Array (saved :: _) ]
+     :: W.Array [ W.Keyword "insert-blocks"; W.Array [ _; W.Uuid "asset-target"; W.Map insert_opts ] ]
+        :: _ ->
+       check "Asset insertion saves the active target and inserts as its sibling"
+         (Wire.map_get_string saved "block/title" = Some "Draft"
+          && W.get (W.Map insert_opts) "sibling?" = Some (W.Bool true))
+   | _ -> check "asset save/insert op shapes" false);
   reset_editor ();
   install_worker ~repo:h.repo h;
   let upload = Option.get (A.capture_asset_upload ~drop_target:"asset-target" ()) in
@@ -5990,7 +6694,8 @@ let test_journal_refresh_identity () =
 let run (_h : host) =
   test_journal_refresh_identity ();
   test_measure_deferred ();
-  test_stale_line_ranges ()
+  test_stale_line_ranges ();
+  test_external_paste_text_transforms ()
 
 (* async stage: chained into the drive runner's promise drain *)
 let async_stage (h : host) : unit Js.Promise.t =
@@ -6018,6 +6723,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_query_navigation_conversion h in
   let* () = test_youtube_timestamp_selection h in
   let* () = test_quick_add_opening h in
+  let* () = test_quick_add_current_user_block h in
   let* () = test_quick_add_pending_indent h in
   let* () = test_reference_preview h in
   let* () = test_autocomplete_dismiss_resumes_pending_save h in
@@ -6030,6 +6736,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_quick_add_resync_preserves_saved_draft h in
   let* () = test_undo_redo_resync h in
   let* () = test_enter_split h in
+  let* () = test_enter_at_block_start_inserts_above h in
   let* () = test_new_block_command_ignores_quick_add_binding h in
   let* () = test_exit_during_input h in
   let* () = test_fast_numbered_enter h in
@@ -6048,12 +6755,20 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_indent_undo_key_dispatch h in
   let* () = test_indent_type_double_undo_caret h in
   let* () = test_indent_undo_restores_start_pos h in
+  let* () = test_clipboard_text_paste_editor_lifetime h in
+  let* () = test_memory_clipboard_block_paste h in
+  let* () = test_markdown_paste_extract_lifetime h in
+  let* () = test_collapsed_parent_structured_clipboard h in
   let* () = test_exit_waits_for_save h in
+  let* () = test_exit_race_preserves_clicked_editor h in
+  let* () = test_shift_exit_without_click_selects h in
+  let* () = test_rejected_exit_save_preserves_clicked_editor h in
   let* () = test_modifier_select_preserves_sidebar_scope h in
   let* () = test_sidebar_escape_selection h in
   let* () = test_select_all_exit h in
   let* () = test_task_cycle h in
   let* () = test_number_list_shortcut h in
+  let* () = test_backtick_fence_conversion h in
   let* () = test_enter_edit_origin h in
   let* () = test_exit_after_navigation h in
   let* () = test_navigation_retires_dirty_editor h in
@@ -6097,6 +6812,9 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_drop_top_owner h in
   let* () = test_zoom_out_origin h in
   let* () = test_append_owner h in
+  let* () = test_recent_pages_storage_order h in
+  let* () = test_ui_request_resolution h in
+  let* () = test_favorite_toggle_uses_persisted_state h in
   let* () = test_asset_insert_placement h in
   let* () = test_breadcrumb_parent_loading h in
   h.restore saved;

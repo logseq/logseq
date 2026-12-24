@@ -5197,6 +5197,62 @@ let test_cards_retry ~finish =
         model_stub := saved;
         finish ()) 0)) 0)) 0)
 
+(* frontend.handler.search-test: the SDK search handler resolves a string
+   page filter through the worker before invoking block search. *)
+let test_sdk_search_page_filter ~finish =
+  let saved = !model_stub and previous_worker = !Runtime.worker in
+  let repo = "sdk-search-page-filter" in
+  let calls = ref [] in
+  let worker =
+    { Worker_client.invoke_fn = (fun name args ->
+          calls := !calls @ [ name, args ];
+          Js.Promise.resolve
+            (match name with
+             | "thread-api/pull" -> Wire.Map [ Wire.kw "db/id", Wire.Int 42 ]
+             | "thread-api/search-blocks" -> Wire.List []
+             | _ -> Wire.Nil))
+    ; on_message = (fun _ _ -> ())
+    ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())
+    }
+  in
+  model_stub := { Model.initial with Model.repo = Some repo };
+  Runtime.worker := Some worker;
+  let options = Js.Dict.empty () in
+  Js.Dict.set options "pageDbId" (Js.Json.string "page-name");
+  Js.Dict.set options "limit" (Js.Json.number 5.);
+  ignore
+    (let open Promise_ext in
+     let* _ =
+       Sdk_read.search (Js.Json.string "needle") (Js.Json.object_ options)
+         Js.Json.null Js.Json.null
+     in
+     let pull_resolves_page =
+       List.exists
+         (fun (name, args) ->
+           name = "thread-api/pull"
+           && args
+              = [ Wire.String repo
+                ; Wire.Array [ Wire.kw "db/id" ]
+                ; Wire.Array [ Wire.kw "block/name"; Wire.String "page-name" ] ])
+         !calls
+     in
+     let search_uses_db_id =
+       List.exists
+         (fun (name, args) ->
+           match name, args with
+           | ( "thread-api/search-blocks"
+             , [ Wire.String r; Wire.String "needle"; opts ] ) ->
+               r = repo && Wire.get opts "page" = Some (Wire.String "42")
+           | _ -> false)
+         !calls
+     in
+     xfail "sdk search resolves a string page filter through the worker"
+       (pull_resolves_page && search_uses_db_id);
+     Runtime.worker := previous_worker;
+     model_stub := saved;
+     finish ();
+     Js.Promise.resolve ())
+
 let test_graphs_ops () =
   check "invalid_chars"
     (Graphs_ops.invalid_chars "a:b*c+d" = [ ':'; '*'; '+' ]);
@@ -5210,12 +5266,39 @@ let test_graphs_ops () =
   let saved = !model_stub in
   model_stub := {saved with Model.repos=[ "logseq_db_A"; "logseq_db_Demo" ]};
   check "already_exists" (Graphs_ops.already_exists "A");
+  (* frontend.handler.repo-test/graph-already-exists-trims-input-name *)
+  check "already_exists trims input" (Graphs_ops.already_exists "  A  ");
   check "already_exists no" (not (Graphs_ops.already_exists "B"));
   check "removable demo multi" (Graphs_ops.removable "logseq_db_Demo");
   model_stub := {saved with Model.repos=[ "logseq_db_Demo" ]};
   check "removable demo single" (not (Graphs_ops.removable "logseq_db_Demo"));
   check "removable normal" (Graphs_ops.removable "logseq_db_A");
   model_stub := saved
+
+(* frontend.handler.events.rtc-error-test: E2EE password failures are
+   recognized through direct error codes and nested worker causes, while
+   unrelated download failures keep their generic handling. *)
+let test_rtc_error () =
+  let error inner = Wire.Tagged ("error", inner) in
+  let coded code =
+    error (Wire.Map [ Wire.kw "code", Wire.Keyword code ])
+  in
+  check "RTC errors recognize an invalid E2EE password code"
+    (Rtc_error.report (coded "db-sync/invalid-e2ee-password"));
+  let nested =
+    error
+      (Wire.Map
+         [ ( Wire.kw "error"
+           , Wire.Map [ Wire.kw "message", Wire.String "decrypt-aes-key" ] ) ])
+  in
+  check "RTC errors recognize a nested E2EE decrypt failure"
+    (Rtc_error.report nested);
+  let unrelated =
+    error
+      (Wire.Map [ Wire.kw "error-message", Wire.String "snapshot download failed" ])
+  in
+  check "RTC errors ignore unrelated download failures"
+    (not (Rtc_error.report unrelated))
 
 let test_boot () =
   Array.iter (fun (key, value) ->
@@ -7285,6 +7368,7 @@ let () =
   test_settings_state ();
   test_cards_state ();
   test_graphs_ops ();
+  test_rtc_error ();
   test_boot ();
   test_update3 ();
   test_runtime_nav ();
@@ -7336,6 +7420,7 @@ let () =
   test_embedded_undo ~finish:(fun () ->
   test_embedded_enter ~finish:(fun () ->
   test_annotation_writes ~finish:(fun () ->
+  test_sdk_search_page_filter ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
   test_cmdk_filter_dispatch ~finish:(fun () ->
   test_cmdk_enter_pending ~finish:(fun () ->
@@ -7352,4 +7437,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))))))))))
+          test_editor_cmds ())))))))))))))))))))))

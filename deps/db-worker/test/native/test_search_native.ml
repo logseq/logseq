@@ -2349,6 +2349,86 @@ let test_search_result_resolves_node_ref_uuids () =
              "see [[Target block]]"
              (Option.value (br_string br "block/title") ~default:""))
 
+(* frontend.handler.block-test block-unique-title cases: truncation is
+   optional, visible tags survive truncation, and conflicting class titles
+   are disambiguated through their parent class after resolving plain
+   pulled maps. *)
+let test_block_unique_title_frontend_cases () =
+  let long_title = repeat_str 300 "a" in
+  let tag_base = repeat_str 252 "a" in
+  let conn =
+    T.create_conn_with_blocks
+      ~classes:[ "example", T.{ default_class with c_title = Some "example" } ]
+      ~pages_and_blocks:
+        [ { T.page = { T.default_page with pg_title = Some "Title fixtures" }
+          ; blocks =
+              [ T.{ default_block with b_title = Some long_title }
+              ; T.{ default_block with b_title = Some tag_base; b_tags = [ "example" ] } ] } ]
+      ()
+  in
+  let db = Datascript.db conn in
+  let block_by_title title = Option.get (T.find_block_by_content db title) in
+  check_eq "block-unique-title-no-truncate-when-disabled" long_title
+    (Option.get
+       (Db_block_title.block_unique_title ~truncate:false (Some db)
+          (Ev.of_entity (block_by_title long_title))));
+  let tagged =
+    Option.get
+      (Db_block_title.block_unique_title (Some db)
+         (Ev.of_entity (block_by_title tag_base)))
+  in
+  check "block-unique-title-keeps-full-tag-label"
+    (starts_with tagged tag_base && ends_with tagged "#example"
+     && String.length tagged > 256);
+  let unique_conn =
+    T.create_conn_with_blocks
+      ~classes:
+        [ "Project", T.{ default_class with c_title = Some "Project" }
+        ; ( "Milestone"
+          , T.{ default_class with c_title = Some "Milestone"; c_extends = [ "Project" ] } ) ]
+      ()
+  in
+  let unique_db = Datascript.db unique_conn in
+  let unique_milestone =
+    Option.get (Datascript.entity unique_db (Ident "user.class/Milestone"))
+  in
+  check_eq "block-unique-title-hides-class-parent-when-title-is-unique" "Milestone"
+    (Option.get
+       (Db_block_title.block_unique_title (Some unique_db) (Ev.of_entity unique_milestone)));
+  let conflict_conn =
+    T.create_conn_with_blocks
+      ~classes:
+        [ "Project", T.{ default_class with c_title = Some "Project" }
+        ; "Area", T.{ default_class with c_title = Some "Area" }
+        ; ( "user.class/Milestone"
+          , T.{ default_class with c_title = Some "Milestone"; c_extends = [ "Project" ] } )
+        ; ( "other.class/Milestone"
+          , T.{ default_class with c_title = Some "Milestone"; c_extends = [ "Area" ] } ) ]
+      ()
+  in
+  let conflict_db = Datascript.db conflict_conn in
+  let class_at ident = Option.get (Datascript.entity conflict_db (Ident ident)) in
+  let project_milestone = class_at "user.class/Milestone" in
+  let area_milestone = class_at "other.class/Milestone" in
+  let unique_title entity =
+    Option.get
+      (Db_block_title.block_unique_title (Some conflict_db) (Ev.of_entity entity))
+  in
+  check_eq "block-unique-title-shows-project-parent-when-title-conflicts"
+    "Project/Milestone" (unique_title project_milestone);
+  check_eq "block-unique-title-shows-area-parent-when-title-conflicts"
+    "Area/Milestone" (unique_title area_milestone);
+  let tag_class = class_at "logseq.class/Tag" in
+  let plain =
+    pulled_node project_milestone.id
+      [ pscalar "block/title" (String "Milestone")
+      ; ( Keyword "block/tags"
+        , Pulled_many [ Pulled_scalar (Int64 (Int64.of_int tag_class.id)) ] ) ]
+  in
+  check_eq "block-unique-title-resolves-plain-class-map-before-title-formatting"
+    "Project/Milestone"
+    (Option.get (Db_block_title.block_unique_title (Some conflict_db) plain))
+
 let test_search_result_includes_block_unique_title () =
   let conn =
     T.create_conn_with_blocks
@@ -2927,6 +3007,7 @@ let () =
   test_search_result_resolves_node_ref_uuids ();
   test_search_result_snippet_uses_canonical_page_title ();
   test_search_result_keeps_valid_page_snippet ();
+  test_block_unique_title_frontend_cases ();
   test_search_result_includes_block_unique_title ();
   test_upsert_blocks_batched_single_statement ();
   test_upsert_blocks_throws_on_invalid_input ();
