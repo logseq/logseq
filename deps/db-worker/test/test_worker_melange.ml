@@ -38,7 +38,7 @@ let archive_digest title =
 
 let archive_digest_suffix path =
   let len = String.length path in
-  if len >= 20 && String.get path (len - 20) = '-' then
+  if len >= 22 && String.sub path (len - 22) 3 = "%2D" then
     String.sub path (len - 19) 16
   else ""
 
