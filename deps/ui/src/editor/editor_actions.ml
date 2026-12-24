@@ -720,7 +720,10 @@ let run_structure ?recover ?current_guard ~restore p finish =
       if current () then (
         let restore =
           match restore, S.editing () with
-          | Some original, Some live when original.S.epoch == live.S.epoch -> Some live
+          (* A failed commit must never resurrect its older session over
+             whichever editor is live now. The same epoch case covers a
+             refresh-created twin of that live session. *)
+          | Some _, Some live -> Some live
           | _ -> restore
         in
         S.set (fun st -> { st with S.editing = restore });
