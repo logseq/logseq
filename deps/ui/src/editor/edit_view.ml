@@ -69,9 +69,13 @@ let frag_tag = function
   | Frag_pill -> "a"
   | Frag_raw -> "r"
 
+let inline_math f =
+  f.kind = Frag_pill && List.mem "ed-latex" (String.split_on_char ' ' f.cls)
+  && String.starts_with ~prefix:"$" f.text && not (String.starts_with ~prefix:"$$" f.text)
+
 let frag_key f =
   let identity =
-    if Edit_model.is_uuid_tag f.cls
+    if inline_math f || Edit_model.is_uuid_tag f.cls
        || List.mem "ed-block-ref" (String.split_on_char ' ' f.cls)
     then f.display
     else ""
@@ -478,6 +482,12 @@ let frag_view ~on_input ~start_off_of (frag_s : frag Signal.signal) : t =
                 ])
            (text ~value:(reactive (fun f -> f.text) frag_s)
               ~style_class:"ed-r ed-raw" []))
+  | Frag_pill when inline_math initial ->
+      Ui_parts.pressable ~on_press:(fun _ ->
+        on_input (Edit_input.Pointer
+          { offset = start_off_of initial.idx + 1; extend = false; upstream = false }))
+        (row ~style_class:("ed-r ed-pill" ^ cls_suffix initial)
+           [Logseq_katex.el ~block:false ~display:false ~tex:initial.display ()])
   | Frag_pill when List.mem "ed-block-ref" (String.split_on_char ' ' (Signal.sample frag_s).cls) ->
       let f = Signal.sample frag_s in
       Ui_components.with_props
