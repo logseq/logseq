@@ -1074,6 +1074,30 @@ let register_reset_db () =
                    Db_worker_effect.pure Wire.nil
                | None -> Db_worker_effect.pure Wire.nil)))
 
+(* Remove obsolete storage rows and record the local maintenance time.
+   Returns false when the graph is not fully open, matching the manual
+   endpoint's missing-graph behavior. *)
+let gc_open_graph repo =
+  match Worker_state.sqlite_conn repo, Worker_state.datascript_conn repo with
+  | Some db, Some conn ->
+      Worker_log.info "gc-sqlite-dbs"
+        [ ("message", "gc current graph") ];
+      Graph_gc.gc_kvs_table ~full_gc:true db;
+      Sqlite.exec db ~sql:"VACUUM" ~bind:[||];
+      ignore
+        (Db_transact.transact
+           (Option.value (Sync_state.confirmed_conn repo)
+              ~default:conn)
+           [ Wire.Map
+               [ ( Wire.Keyword "db/ident"
+                 , Wire.Keyword "logseq.kv/graph-last-gc-at" )
+               ; ( Wire.Keyword "kv/value"
+                 , Ds_wire.wire_int64 (Date_time_util.time_ms ()) ) ] ]
+           [ "skip-validate-db?", Datascript.Bool true
+           ; "persist-op?", Datascript.Bool false ]);
+      true
+  | _ -> false
+
 (* :thread-api/gc-graph [repo] — handler/maintenance.cljs: a missing or
    unopened repo resolves nil; the graph-last-gc-at tx goes through the
    worker pipeline like cljs ldb/transact!. *)
@@ -1084,25 +1108,8 @@ let register_gc_graph () =
         | Wire.String r :: _ -> r
         | _ -> ""
       in
-      (match Worker_state.sqlite_conn repo, Worker_state.datascript_conn repo with
-       | Some db, Some conn ->
-           Worker_log.info "gc-sqlite-dbs"
-             [ ("message", "gc current graph") ];
-           Graph_gc.gc_kvs_table ~full_gc:true db;
-           Sqlite.exec db ~sql:"VACUUM" ~bind:[||];
-           ignore
-             (Db_transact.transact
-                (Option.value (Sync_state.confirmed_conn repo)
-                   ~default:conn)
-                [ Wire.Map
-                    [ ( Wire.Keyword "db/ident"
-                      , Wire.Keyword "logseq.kv/graph-last-gc-at" )
-                    ; ( Wire.Keyword "kv/value"
-                      , Ds_wire.wire_int64 (Date_time_util.time_ms ()) ) ] ]
-                [ "skip-validate-db?", Datascript.Bool true
-                ; "persist-op?", Datascript.Bool false ]);
-           Db_worker_effect.pure Wire.nil
-       | _ -> Db_worker_effect.pure Wire.nil))
+      ignore (gc_open_graph repo);
+      Db_worker_effect.pure Wire.nil)
 
 (* :thread-api/backup-db-sqlite [repo dst-path] — sqlite backup to dst-path *)
 let register_backup_db_sqlite () =
@@ -1131,6 +1138,10 @@ let register_backup_db_sqlite () =
                    then backup; resolves {:path dst-path}. *)
                 if not (Sqlite.pooled_runtime ()) then
                   ignore (File_sys.mkdir_p (Filename.dirname dst));
+                (* Snapshots are retained for hours. Remove obsolete KVS rows
+                   before copying so backup retention does not multiply storage
+                   garbage that is invisible to the graph. *)
+                ignore (gc_open_graph repo);
                 Sqlite.checkpoint db;
                 (* cljs checks [:sqlite :backup-db] is a platform fn —
                    every runtime here implements Sqlite.backup. *)

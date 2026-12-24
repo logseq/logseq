@@ -2108,6 +2108,46 @@ let test_import_normalizes_graph_identity () =
          && Sync_client_op.get_graph_uuid edn_remote = Some "live-remote-graph"
          && Sync_client_op.get_local_tx edn_remote = Some 13))
 
+let count_kvs_rows (db : Sqlite.db) =
+  match Sqlite.query db ~sql:"select count(*) from kvs" ~bind:[||] with
+  | [ [| Sqlite.Integer n |] ] -> Int64.to_int n
+  | _ -> Alcotest.fail "expected a kvs row count"
+
+let test_backup_gc_graph_before_snapshot () =
+  with_repo_env (fun () ->
+    let repo = "backup-gc-graph" in
+    ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+    let conn = Option.get (Worker_state.datascript_conn repo) in
+    let open Datascript in
+    let tx_data =
+      List.init 100 (fun i ->
+        let uuid = Printf.sprintf "0180a55d-0000-7000-0000-%012d" i in
+        uuid,
+        [ Add (Temp_id ("backup-gc-" ^ string_of_int i), "block/uuid", Uuid uuid)
+        ; Add (Temp_id ("backup-gc-" ^ string_of_int i), "block/name"
+             , String ("backup gc " ^ string_of_int i))
+        ; Add (Temp_id ("backup-gc-" ^ string_of_int i), "block/title"
+             , String ("backup gc " ^ string_of_int i)) ])
+    in
+    List.iter (fun (_, tx) -> ignore (transact_conn conn tx)) tx_data;
+    let retracts =
+      tx_data
+      |> List.filteri (fun i _ -> i < 80)
+      |> List.map (fun (uuid, _) -> RetractEntity (Lookup_ref ("block/uuid", Uuid uuid)))
+    in
+    ignore (transact_conn conn retracts);
+    let graph_db = Option.get (Worker_state.sqlite_conn repo) in
+    let before = count_kvs_rows graph_db in
+    let dst = Filename.concat (Filename.temp_dir "logseq-backup-gc" "") "db.sqlite" in
+    ignore (invoke "thread-api/backup-db-sqlite" [ Wire.String repo; Wire.String dst ]);
+    let after = count_kvs_rows graph_db in
+    let snapshot_db = Sqlite.open_db ~path:dst in
+    Fun.protect
+      ~finally:(fun () -> Sqlite.close snapshot_db)
+      (fun () ->
+        check "backup removes obsolete kvs rows before snapshotting"
+          (after < before && count_kvs_rows snapshot_db = after)))
+
 (* ---------- case list ---------- *)
 
 let cases : unit Alcotest.test_case list =
@@ -2215,6 +2255,8 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "thread-api-export-client-ops-db-binary-supports-normalized-browser-client-ops-path-test"
       `Quick test_export_client_ops_normalized_path
+  ; Alcotest.test_case "backup-db-sqlite-gcs-graph-before-snapshot-test" `Quick
+      test_backup_gc_graph_before_snapshot
   ; Alcotest.test_case "thread-api-db-core-registers-all-thread-apis-test"
       `Quick test_registers_all_thread_apis
   ; Alcotest.test_case "validate-export-is-graph-independent-test"
