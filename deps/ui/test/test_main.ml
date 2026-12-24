@@ -5738,6 +5738,54 @@ let test_graph_creation_and_open ~finish =
           restore ();
           Js.Promise.resolve ()))
 
+(* frontend.handler.repo-config-test restore cases: reading graph config
+   goes through the worker file endpoint, and a missing or malformed file
+   falls back to usable defaults instead of breaking startup/settings. *)
+let test_repo_config_restore_fallback ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker in
+  let file_content = ref (Wire.String "{:ui/show-brackets? false}") in
+  let calls = ref [] in
+  let restore () =
+    Runtime.worker := previous_worker;
+    Sdk_config.set_global_config (Wire.Map []);
+    finish ()
+  in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ name, args ];
+         match name with
+         | "thread-api/get-file-content" -> !file_content
+         | _ -> Wire.Nil));
+  let bool_value key config = Wire.get config key in
+  ignore
+    ((let* valid = Sdk_config.read_config "logseq_db_repo_config_restore" in
+      check "Repo config restore reads config.edn through the worker"
+        (List.exists
+           (fun (name, args) ->
+             name = "thread-api/get-file-content"
+             && args = [ Wire.String "logseq_db_repo_config_restore"
+                       ; Wire.String Sdk_config.config_path ])
+           !calls);
+      check "Repo config restore uses the persisted setting"
+        (bool_value "ui/show-brackets?" valid = Some (Wire.Bool false));
+      file_content := Wire.Nil;
+      let* missing = Sdk_config.read_config "logseq_db_repo_config_restore" in
+      check "A missing repo config still provides default settings"
+        (bool_value "feature/enable-search-remove-accents?" missing
+         = Some (Wire.Bool true));
+      file_content := Wire.String "{:ui/show-brackets?";
+      let* invalid = Sdk_config.read_config "logseq_db_repo_config_restore" in
+      check "A malformed repo config falls back to default settings"
+        (bool_value "feature/enable-search-remove-accents?" invalid
+         = Some (Wire.Bool true));
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("repo config restore test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
 (* frontend.handler.config-test/set-config-reads-current-config-through-worker-test,
    set-config-recreates-missing-config-edn-test, and
    set-config-repairs-invalid-config-edn-test. LUI persists file entities through
@@ -8092,6 +8140,7 @@ let () =
      stage, so it does not depend on the shared drive mount. *)
   test_startup_graph_resolution ~finish:(fun () ->
   test_graph_creation_and_open ~finish:(fun () ->
+  test_repo_config_restore_fallback ~finish:(fun () ->
   test_config_mutation_recovery ~finish:(fun () ->
   Ui_dom_web_regression_test.backup_pruning ~finish:(fun () ->
   Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
@@ -8120,4 +8169,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))))))))))))))))
+          test_editor_cmds ())))))))))))))))))))))))))))
