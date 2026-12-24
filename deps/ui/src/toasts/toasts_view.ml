@@ -30,6 +30,7 @@ let toast_item (t : Model.toast) : t =
   let duration =
     Option.value t.toast_duration ~default:(
     if kind = "error" || Option.is_some t.toast_code then 0
+    else if kind = "warning" then 5000
     else if t.toast_key = None then 1500 else 2000)
   in
   let dismiss () = Toast.dismiss t.toast_id in
