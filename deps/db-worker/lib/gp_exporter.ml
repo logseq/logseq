@@ -4240,7 +4240,7 @@ let handle_quotes (block : BM.t) (options : options) : BM.t =
     BM.merge block
       [ "block/title", String combined_title
       ; "logseq.property.node/display-type", kw "quote"
-      ; "block/tags", List [ kw "logseq.class/Quote-block" ] ]
+      ; "block/tags", List (collv (getv block "block/tags") @ [ kw "logseq.class/Quote-block" ]) ]
   else if has_quote_body && org_quote then begin
     let ordered_blocks =
       match ast_blocks with
@@ -4541,15 +4541,15 @@ let complete_block_tx_data (db : db) (block_src : BM.t)
     prepared
     |> (fun b -> fix_pre_block_references b pre_blocks per_file_state.pfs_page_names_to_uuids)
     |> (fun b -> fix_block_name_lookup_ref b per_file_state.pfs_page_names_to_uuids)
+    |> (fun b ->
+          handle_embeds b per_file_state.pfs_page_names_to_uuids walked options)
+    |> (fun b -> handle_quotes b options)
+    |> (fun b -> rewrite_asset_links b asset_links)
     |> (fun b -> update_block_refs b per_file_state.pfs_page_names_to_uuids)
     |> dissoc_nil_block_refs
     |> (fun b ->
           update_block_tags b db options.user_options per_file_state
             options.import_state.all_idents)
-    |> (fun b ->
-          handle_embeds b per_file_state.pfs_page_names_to_uuids walked options)
-    |> (fun b -> handle_quotes b options)
-    |> (fun b -> rewrite_asset_links b asset_links)
     |> (fun b -> update_block_marker b db options)
     |> handle_math
     |> (fun b -> update_block_priority b options)

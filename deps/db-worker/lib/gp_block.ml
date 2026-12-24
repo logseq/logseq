@@ -528,6 +528,18 @@ let extract_block_refs ~db_graph_mode (nodes : value list) : value list =
   |> List.filter Common_util.uuid_string
   |> List.map (fun id -> Vector [ Keyword "block/uuid"; Uuid id ])
 
+(* Keep the first position of each key and the last value, as in cljs maps. *)
+let dedup_last_by key items =
+  let latest = Hashtbl.create 7 in
+  let keys =
+    List.fold_left (fun keys item ->
+      let k = key item in
+      let keys = if Hashtbl.mem latest k then keys else k :: keys in
+      Hashtbl.replace latest k item;
+      keys) [] items
+  in
+  List.rev_map (Hashtbl.find latest) keys
+
 (* extract-properties result *)
 type extract_properties_result =
   { properties : (attr * value) list
@@ -583,6 +595,11 @@ let extract_properties ~db_graph_mode (properties : value list)
                  None
                end
              | _ -> None)
+    in
+    let triples =
+      if List.assoc_opt "format" user_config = Some (String "org") then
+        dedup_last_by (fun (k, _, _, _) -> k) triples
+      else triples
     in
     let as_triples = List.map (fun (k, v, mldoc_ast, _orig) ->
         Vector [ Keyword k; v; mldoc_ast ]) triples in
@@ -1502,6 +1519,18 @@ let extract_blocks (ast : value list) (content : string) (format : string)
   let encoded_content = Gp_utf8.encode content in
   let all_blocks = List.rev ast in
   let ast_blocks = all_blocks in
+  let parse_properties entries =
+    match extract_properties ~db_graph_mode:opts.db_graph_mode entries
+            (("format", String format) :: opts.user_config) with
+    | None -> empty_properties_result
+    | Some props ->
+      (* File graphs treat filetags as built-in. DB imports store its raw
+         value on a user property, which needs a property page. *)
+      if opts.export_to_db_graph_flag && format = "org"
+         && List.mem_assoc "filetags" props.properties then
+        { props with page_refs = "filetags" :: props.page_refs }
+      else props
+  in
   let headings, body, pre_block_properties, pre_block_property_ranges =
     (* `consumed` accumulates the ast blocks seen since the last heading, in
        reverse order — the cljs `(take prev-block-num (drop ... all-blocks))`
@@ -1510,7 +1539,7 @@ let extract_blocks (ast : value list) (content : string) (format : string)
         property_ranges property_run body consumed prev_block_num =
       match ast_blocks with
       | [] ->
-        (sanity_blocks_data headings, List.rev body, properties, property_ranges)
+        (sanity_blocks_data headings, List.rev body, parse_properties properties, property_ranges)
       | pair :: rest ->
         let ast_block, pos_meta =
           match pair with
@@ -1532,26 +1561,15 @@ let extract_blocks (ast : value list) (content : string) (format : string)
             | Vector [ _; props ] | List [ _; props ] -> Clj_value.coll_items props
             | _ -> []
           in
-          let extracted =
-            match
-              extract_properties ~db_graph_mode:opts.db_graph_mode props_list
-                (("format", String format) :: opts.user_config)
-            with
-            | Some r -> r
-            | None -> empty_properties_result
-          in
-          let extracted_ranges =
-            property_source_ranges pos_meta
-          in
-          (* Org directives and a following drawer are pieces of one metadata
-             group. Once other content separates them, keep the replacement
-             semantics used for independent Markdown property groups. *)
-          let property_ranges =
+          let ranges = property_source_ranges pos_meta in
+          (* The reverse walk prepends directives to the adjacent Org drawer.
+             Parse them together so the later value wins for duplicate keys. *)
+          let properties, property_ranges =
             if property_run && format = "org" then
-              extracted_ranges @ property_ranges
-            else extracted_ranges
+              props_list @ properties, ranges @ property_ranges
+            else props_list, ranges
           in
-          loop headings rest (block_idx + 1) timestamps extracted
+          loop headings rest (block_idx + 1) timestamps properties
             property_ranges true body consumed' (prev_block_num + 1)
         else if heading_block ast_block then
           let cut_multiline =
@@ -1606,7 +1624,7 @@ let extract_blocks (ast : value list) (content : string) (format : string)
                 opts.export_to_db_graph_flag && has_deadline }
           in
           let block' =
-            construct_block ast_block properties (List.rev timestamps)
+            construct_block ast_block (parse_properties properties) (List.rev timestamps)
               (List.rev body) encoded_content format pos_meta' opts'
           in
           let block'' =
@@ -1615,13 +1633,13 @@ let extract_blocks (ast : value list) (content : string) (format : string)
               ("block.temp/ast-blocks", List (ast_block :: List.rev body)) :: block'
             else ("macros", extract_macros_from_ast (ast_block :: List.rev body)) :: block'
           in
-          loop (block'' :: headings) rest (block_idx + 1) [] empty_properties_result
+          loop (block'' :: headings) rest (block_idx + 1) [] []
             [] false [] [] 0
         else
           loop headings rest (block_idx + 1) timestamps properties
             property_ranges false (ast_block :: body) consumed' (prev_block_num + 1)
     in
-    loop [] ast_blocks 0 [] empty_properties_result [] false [] [] 0
+    loop [] ast_blocks 0 [] [] [] false [] [] 0
   in
   let result =
     with_pre_block_if_exists headings body pre_block_properties

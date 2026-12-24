@@ -1377,6 +1377,8 @@ let test_import_org_page_title_when_property_appears_in_middle () =
     (find_page db "end_to_end_note") "";
   check_none "Importer should not fall back to the org-roam file stem"
     (find_page db "20230410145300-end_to_end_note") "";
+  Alcotest.(check (option string)) "Org file tags retain the directive value"
+    (Some ":PUBLIC:") (prop_get_string (find_page_exn db "end_to_end_note") "user.property/filetags");
   check_valid "Imported graph validates" db
 
 let test_import_empty_journal_file () =
@@ -2742,7 +2744,7 @@ let test_import_missing_local_pdf_asset_link_is_ignored_quietly () =
      asset entry + clean validation) is asserted. *)
   check_valid "Imported graph validates" db
 
-let check_opening_asset ?literal ?(embed = false) content =
+let check_opening_asset ?literal ?(embed = false) ?(backlink = false) content =
   let graph_dir =
     write_temp_file_graph
       [ ("logseq/config.edn", "{:file/name-format :triple-lowbar}")
@@ -2768,12 +2770,23 @@ let check_opening_asset ?literal ?(embed = false) content =
   check "opening paragraph refs include the imported asset entity"
     (List.exists (fun e -> e.id = asset.id) (ref_ents' block "block/refs"))
     "";
+  if backlink then
+    check "the quote links back to Agenda"
+      (List.mem "Agenda" (ref_titles block "block/refs")) "";
   if embed then
     let agenda = find_page_exn db "Agenda" in
     check "the embed points to Agenda"
       (List.exists (fun child ->
         List.exists (fun target -> target.id = agenda.id) (ref_ents' child "block/link"))
         (ordered_children block)) ""
+
+let test_quoted_attachment_backlink () =
+  check_opening_asset ~backlink:true
+    "> Opening paragraph [[Agenda]] and [diagram](../assets/opening.png)\n"
+
+let test_tagged_attachment () =
+  check_opening_asset
+    "Opening paragraph [Diagram for #Work](../assets/opening.png) #Work\n"
 
 let test_opening_attachment_rule () =
   check_opening_asset "Opening paragraph `code` [x](../assets/opening.png)\n\n---\n\nAfter\n"
@@ -2973,8 +2986,12 @@ let test_opening_drawer () =
 
 let test_org_metadata_only () =
   let page = import_opening "Demo.org"
-    "#+title: Demo\n\n:PROPERTIES:\n:ID: c537c812-1ec9-4f13-adaf-1a39fd7da967\n:END:\n" in
-  Alcotest.(check (list string)) "title and drawer are metadata" [] (child_titles page)
+    "#+title: Demo\n#+project: [[Mercury]]\n\n:PROPERTIES:\n:Project: Apollo\n:ID: c537c812-1ec9-4f13-adaf-1a39fd7da967\n:END:\n" in
+  Alcotest.(check (list string)) "title and drawer are metadata" [] (child_titles page);
+  Alcotest.(check (option string)) "drawer value belongs to page"
+    (Some "Apollo") (prop_get_string page "user.property/project");
+  check_none "overridden directive does not create a referenced page"
+    (find_page page.db "Mercury") ""
 
 let test_org_drawer_after_opening_text_remains_content () =
   let page = import_opening "split-metadata.org"
@@ -4410,10 +4427,11 @@ let test_export_basic_graph_with_convert_all_tags () =
     (Option.is_none
        (prop_get (find_block_re_exn db "Saito")
           "logseq.property.node/display-type")) "";
+  let quote = find_block_re_exn db "markdown quote" in
+  let quote_refs = ref_ents' quote "block/refs" in
   eq "Markdown quote imports as full multi-line quote"
     "markdown quote\n[[wut]]\nline 3"
-    (Option.value ~default:""
-       (get_string' (find_block_re_exn db "markdown quote") "block/title"))
+    (Db_content.id_ref_to_title_ref (Option.get (get_string' quote "block/title")) quote_refs)
     "";
   check
     "Mixed #+BEGIN_QUOTE block retains heading and quote content in block title"
@@ -6329,4 +6347,6 @@ let cases : unit Alcotest.test_case list =
     tc "opening-attachment-rule" test_opening_attachment_rule;
     tc "opening-attachment-embed" test_opening_attachment_embed;
     tc "query-hard-break" test_query_hard_break;
-    tc "query-blank-paragraph" test_query_blank_paragraph ]
+    tc "query-blank-paragraph" test_query_blank_paragraph;
+    tc "quoted-attachment-backlink" test_quoted_attachment_backlink;
+    tc "tagged-attachment" test_tagged_attachment ]
