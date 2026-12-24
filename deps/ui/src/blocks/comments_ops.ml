@@ -83,7 +83,12 @@ let eligible_target_uuids uuids =
         else (
           match data_parent_in parent.Model.block_children uuid with
           | Some _ as found -> found
-          | None -> data_parent_in rest uuid)
+          | None -> (
+              (* Embedded roots are not children of their host, but their
+                 descendants keep their real source-tree relationships. *)
+              match data_parent_in parent.Model.block_embed_children uuid with
+              | Some _ as found -> found
+              | None -> data_parent_in rest uuid))
   in
   let data_parent uuid =
     let scope =

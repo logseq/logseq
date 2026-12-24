@@ -2580,6 +2580,23 @@ let test_comment_selection_targets (h : host) =
   let* () = h.wait_ms 5 in
   check "embed projection does not hide a selected source block"
     (target_refs () = [ "embed-host"; "embedded-source" ]);
+  let embedded_child = Test_check.block "embedded-child" "child" in
+  let embedded_parent =
+    Test_check.block ~children:[ embedded_child ] "embedded-parent" "parent"
+  in
+  let nested_embed_host =
+    { (Test_check.block "nested-embed-host" "") with
+      Model.block_link = Some 1
+    ; block_embed_children = [ embedded_parent ] }
+  in
+  stage_page h [ nested_embed_host ];
+  ensure_args := [];
+  S.set (fun st -> { st with S.selection_scope = "main" });
+  Comments_ops.ensure_for ~on_ready:(fun _ -> ())
+    [ "embedded-parent"; "embedded-child" ];
+  let* () = h.wait_ms 5 in
+  check "embedded source children remain descendants of their source parent"
+    (target_refs () = [ "embedded-parent" ]);
   A.clear_selection ();
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
