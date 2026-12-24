@@ -278,7 +278,13 @@ let task_history_visibility ~registry ~profile =
        check "task history is hidden by default" (not (visible ()));
        show true;
        check "showing task history reveals the elapsed time on a mounted task" (visible ());
+       let button = List.find (fun node -> M.string_prop node "text" = Some "1m") (nodes session) in
+       let anchor = Option.get (M.string_prop button "accessibility-identifier") in
+       let pending = ref None in
+       Properties_popup.toggle_value anchor (fun ~key:_ ~generation -> pending := Some generation);
        show false;
+       check "Removing a status history trigger retires its pending overlay measurement"
+         (Option.exists (fun generation -> generation <> !Properties_state.overlay_generation) !pending);
        check "hiding task history removes the elapsed time from a mounted task" (not (visible ())))
 
 let task_history_refetch_on_enable ~registry ~profile ~finish =
