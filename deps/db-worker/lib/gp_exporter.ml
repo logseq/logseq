@@ -4577,10 +4577,10 @@ let complete_block_tx_data (db : db) (block_src : BM.t)
   let embed_links = collv (getv block' "block.temp/embed-links") in
   let final_block, code_children = handle_code_blocks (BM.dissoc block' ["block.temp/embed-links"]) options in
   let embed_children =
-    match get_string final_block "block/order", !(walked.wa_first_child_order) with
-    | Some parent_order, Some first_child_order when embed_links <> [] ->
+    match !(walked.wa_first_child_order) with
+    | Some first_child_order when embed_links <> [] && code_children = [] ->
       let orders =
-        Db_order.gen_n_keys (List.length embed_links) (Some parent_order)
+        Db_order.gen_n_keys (List.length embed_links) None
           (Some first_child_order)
       in
       List.map2 (build_embed_child_block final_block) embed_links orders
