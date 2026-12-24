@@ -5905,11 +5905,6 @@ let () =
   let vertical_wheel = ref false in
   let fast_journals = ref false in
   let handle_input ?key_name input =
-    let input = match input with
-      | Input.Wheel _ | Input.Wheel_mods _ ->
-          Host_interaction.document_wheel store
-            ~path:(fun () -> let x, y = Ui.pointer ui in scrollbar_path x y) input
-      | _ -> input in
     (if Sys.win32 then match input with
      | Input.Move _ when !scrollbar_drag <> None || !window_drag <> None -> ()
      | Input.Move (x, y) | Input.Button_down (x, y, Input.Left, _, _)

@@ -1309,25 +1309,3 @@ let () =
     (measure 900. = [FrameChanged (2,4.,20.,450.,500.)]);
   apply [DetachSubtree 1];
   check "Detached views release frame observers" (measure 400. = [])
-
-let () =
-  let open Lui_window.Input in
-  let store = Lui_store.create () in
-  Lui_store.apply_batch store {generation=1; ops=[
-    CreateNode (1, Scroll); CreateNode (2, Column); CreateNode (3, Scroll);
-    CreateNode (4, Box);
-    SetProp (1, AccessibilityIdentifier, StringValue "main-content-container");
-    SetProp (4, DataAttrs, StringValue (data_attrs_encode ["data-plugin-canvas-wheel", "chart"]));
-    InsertChild (1,2,0); InsertChild (2,3,0); InsertChild (2,4,1)]};
-  let wheel ?(path=[2;1]) input =
-    Host_interaction.document_wheel store ~path:(fun () -> path) input in
-  check "Document wheel notches move further in both directions"
-    (wheel (Wheel (0., -1.)) = Wheel (0., -1.5)
-     && wheel (Wheel_mods (0., 2., mods_none)) = Wheel_mods (0., 3., mods_none));
-  List.iter (fun input ->
-    check "Precise, horizontal and modified scrolling stay unchanged" (wheel input = input))
-    [Wheel (0., -0.25); Wheel (1., 1.); Wheel_mods (0., 1., {mods_none with ctrl=true})];
-  let tick = Wheel (0., 1.) in
-  check "Nested and unrelated scroll surfaces keep their own wheel steps"
-    (wheel ~path:[3;2;1] tick = tick && wheel ~path:[2] tick = tick
-     && wheel ~path:[4;2;1] tick = tick)
