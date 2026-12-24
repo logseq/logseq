@@ -8085,6 +8085,7 @@ let () =
       ; "pending_batches", Obj.repr Native_embed.pending_batches
       ; "caption_layouts", Obj.repr text_engine.Text_engine.layouts
       ; "editing_layouts", Obj.repr text_engine.editing_layouts
+      ; "static_layouts", Obj.repr text_engine.static_layouts
       ; "glyph_slots", Obj.repr text_engine.slots
       ; "metric_layouts", Obj.repr metrics_text_engine.layouts
       ; "icon_sources", Obj.repr Host_icons.svgs
@@ -8139,6 +8140,7 @@ let () =
           ; "subtree_snapshots",`Int (Hashtbl.length Native_embed.subtree_cache)
           ; "caption_layouts",`Int (Host_platform.Text.Cache.length text_engine.layouts)
           ; "editing_nodes",`Int (Hashtbl.length text_engine.editing_layouts)
+          ; "static_nodes",`Int (Hashtbl.length text_engine.static_layouts)
           ; "page_signals",`Int (Hashtbl.length Subs_state.page_items)
           ; "journal_signals",`Int (Hashtbl.length Subs_state.journal_items)
           ; "property_areas",`Int (Hashtbl.length Properties_state.areas)
