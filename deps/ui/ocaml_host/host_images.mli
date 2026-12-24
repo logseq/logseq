@@ -1,3 +1,4 @@
+val shared_asset_path : asset_dir:string -> Uri.t -> string option
 type t
 val source_of_url : string -> Lui_resource_loaders.source
 val create : ?pixel_scale:(unit -> float) -> ?executor:Lui_resource.executor ->

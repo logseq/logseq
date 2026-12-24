@@ -32,6 +32,23 @@ type t={pixel_scale:(unit -> float) option;cache:decoded Resource.t;owners:(int,
   defer_webp:bool;previews:(int,string) Hashtbl.t;
   source:Lui_store.t -> int -> string -> Lui_resource_loaders.source;on_change:int -> unit;mutable disposed:bool}
 
+(* Only resolve pasted share URLs inside the active graph's asset directory. *)
+let shared_asset_path ~asset_dir uri =
+  let root = Uri.of_string (Platform_native.external_file_url ~windows:true asset_dir) in
+  let path = Uri.pct_decode (Uri.path uri) in
+  let prefix = Uri.pct_decode (Uri.path root) ^ "/" in
+  if Uri.scheme uri <> Some "file" || Uri.host uri <> Uri.host root
+     || Uri.userinfo uri <> None || Uri.port uri <> None
+     || not (String.starts_with ~prefix path) then None
+  else
+    let start = String.length prefix in
+    let name = String.sub path start (String.length path - start) in
+    match String.split_on_char '.' name with
+    | [uuid; ext] when Wire.is_canonical_uuid_string uuid
+        && ext <> "" && String.for_all (function 'a'..'z' | 'A'..'Z' | '0'..'9' -> true | _ -> false) ext ->
+        Some (Resource_native.asset_path ~asset_dir name)
+    | _ -> None
+
 let source_of_url url =
   if Native_katex.is_resource_url url then
     let png = Option.bind (Native_katex.resource_of_url url) (fun (resource : Native_katex.resource) ->
@@ -41,7 +58,14 @@ let source_of_url url =
   else
     let uri = Uri.of_string url in
     match Uri.scheme uri, Uri.host uri with
-    | Some "file", (None | Some "" | Some "localhost") -> Loaders.Path (Platform_native.file_uri_path uri)
+    | Some "file", (None | Some "") -> Loaders.Path (Platform_native.file_uri_path uri)
+    | Some "file", Some host when Sys.win32 ->
+        (match Option.bind (Resource_native.current_asset_dir ()) (fun asset_dir ->
+           shared_asset_path ~asset_dir uri) with
+         | Some path -> Loaders.Path path
+         | None when host = "localhost" -> Loaders.Path (Platform_native.file_uri_path uri)
+         | None -> Loaders.Bytes Bytes.empty)
+    | Some "file", Some "localhost" -> Loaders.Path (Platform_native.file_uri_path uri)
     | _ ->
         (* Browser image loading in master does not impose a Logseq-level
            private-network policy. Match it for remote image content; general

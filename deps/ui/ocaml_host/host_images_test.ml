@@ -137,6 +137,17 @@ let () =
     ; false, "/tmp/" ^ escaped ^ "/assets",
       "file:///tmp/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets"
     ; false, "//server/share/assets", "file:////server/share/assets" ];
+  let asset_dir = "//server/share (1)/" ^ escaped ^ "/assets" in
+  let file = "10000000-0000-4000-8000-000000000015.png" in
+  let root = Platform_native.external_file_url ~windows:true asset_dir in
+  let resolve url = Host_images.shared_asset_path ~asset_dir (Uri.of_string url) in
+  let markdown = "file://server/share%20%281%29/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets/" in
+  check "Copied share images resolve under the active graph"
+    (resolve (markdown ^ file) = Some (Filename.concat asset_dir file));
+  List.iter (fun url -> check "Only the active graph's own assets resolve" (resolve url = None))
+    [ root ^ "/..%5C" ^ file; root ^ "/%2F" ^ file; root ^ "/other/" ^ file;
+      Uri.to_string (Uri.with_host (Uri.of_string (markdown ^ file)) (Some "other"));
+      root ^ "/unrelated.png" ];
   print_endline "native external clipboard file URLs: OK"
 
 
