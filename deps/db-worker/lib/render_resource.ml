@@ -564,19 +564,27 @@ let render_block_ref_counts db key _runtime =
       [ (Wire.keyword "count", Wire.Int (List.length uuid_values))
       ; (Wire.keyword "limit", Wire.Int block_ref_counts_batch_limit) ];
   let block_uuids = List.map (require_uuid "block-uuid") uuid_values in
-  let counts =
-    List.map
-      (fun block_uuid ->
-        let block = entity_by_uuid db "block-uuid" block_uuid in
-        let count =
-          if Ldb.is_property block then 0
-          else Db_view.get_block_refs_count db block.id
-        in
-        (Wire.Uuid block_uuid, Wire.Int count))
-      block_uuids
+  let counts, watch_keys =
+    List.split
+      (List.map
+         (fun block_uuid ->
+           match entity db (Lookup_ref ("block/uuid", Uuid block_uuid)) with
+           | Some block ->
+               let count =
+                 if Ldb.is_property block then 0
+                 else Db_view.get_block_refs_count db block.id
+               in
+               ( (Wire.Uuid block_uuid, Wire.Int count)
+               , wk1 "refs" (Wire.Uuid block_uuid) )
+           | None ->
+               (* Snapshot requests can outlive a row while rebase rebinds or
+                  deletes its entity. A missing row has no countable references;
+                  watch the entity key so the value reloads if it materializes. *)
+               ( (Wire.Uuid block_uuid, Wire.Int 0)
+               , watch_entity block_uuid ))
+         block_uuids)
   in
-  ( Watch_keys (List.map (fun uuid -> wk1 "refs" (Wire.Uuid uuid)) block_uuids)
-  , Wire.Map counts )
+  (Watch_keys watch_keys, Wire.Map counts)
 
 (* Linked-reference membership and reference-count labels share one
    conservative dependency declaration. The owner entity covers alias, filter

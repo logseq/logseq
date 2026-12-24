@@ -1812,6 +1812,22 @@ let test_block_ref_counts_batches_counts_by_uuid () =
     (Wire.Map [ wu referenced_uuid, Wire.Int 1; wu zero_uuid, Wire.Int 0 ])
     (call_resource db resource_key)
 
+let test_block_ref_counts_tolerates_missing_entities () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let referenced_uuid = u "resource-block" in
+  let missing_uuid = "00000000-0000-0000-0000-000000000999" in
+  let resource_key =
+    wkey
+      [ kw "block-ref-counts"
+      ; Wire.Array [ wu referenced_uuid; wu missing_uuid ] ]
+  in
+  assert_resource_envelope db resource_key
+    [ wkey [ kw "refs"; wu referenced_uuid ]
+    ; wkey [ kw "entity"; wu missing_uuid ] ]
+    (Wire.Map [ wu referenced_uuid, Wire.Int 1; wu missing_uuid, Wire.Int 0 ])
+    (call_resource db resource_key)
+
 (* block-ref-count-resource-counts-class-page-link-refs-test: a tag page
    with [[tag]] page-link refs reports a positive :block-ref-count so
    Linked References can mount; tagged #tag instances do not count. *)
@@ -4190,6 +4206,8 @@ let cases : unit Alcotest.test_case list =
       test_block_ref_count_authoritative_zero
   ; Alcotest.test_case "block-ref-counts-resource-batches-counts-by-uuid-test" `Quick
       test_block_ref_counts_batches_counts_by_uuid
+  ; Alcotest.test_case "block-ref-counts-resource-tolerates-missing-entities-test" `Quick
+      test_block_ref_counts_tolerates_missing_entities
   ; Alcotest.test_case "block-ref-count-resource-counts-class-page-link-refs-test" `Quick
       test_block_ref_count_counts_class_page_link_refs
   ; Alcotest.test_case "block-ref-count-resource-skips-class-incoming-refs-test" `Quick
