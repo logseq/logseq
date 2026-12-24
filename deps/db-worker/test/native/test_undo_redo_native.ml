@@ -769,6 +769,15 @@ let test_paste_cursor_resolves_inserted_uuid () =
           (wire_get "editor-cursors" kvs = Some (Wire.List [before; expected]))
       | _ -> Alcotest.fail "history result not a map")
 
+(* Intentional master non-ports:
+   undo-missing-history-action-row-replays-from-inline-ops-test and
+   undo-row-missing-and-poisoned-tx-data-does-not-clear-history-test.
+   Master falls back to inline forward/inverse ops when the durable
+   client-op row is missing. LUI deliberately treats that durable row as
+   authoritative and returns :history-conflict instead, because LUI's
+   design does not replay reverse client ops/inline history. The strict
+   missing-row and invalid-stored-step tests below pin that design; do not
+   "fix" them by copying master's fallback semantics. *)
 let test_undo_missing_history_action_row_stops_before_older_action () =
   with_worker_conns (fun () ->
       Undo_redo.clear_history test_repo;

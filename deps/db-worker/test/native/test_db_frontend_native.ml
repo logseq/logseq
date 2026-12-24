@@ -155,8 +155,30 @@ let test_get_class_objects_dedupes_inherited_tags () =
      = List.sort compare (Db_class.get_class_object_ids db parent_id))
 
 (* (deftest get-class-object-ids-does-not-hydrate-each-object-test ...)
-   SKIPPED — cljs asserts on d/entity call count via with-redefs; no OCaml
-   equivalent. *)
+   Ldb.entity_lookups is the established OCaml equivalent of the cljs
+   with-redefs d/entity counter (also used by view_test ports). *)
+let test_get_class_object_ids_does_not_hydrate_each_object () =
+  let pages =
+    List.init 80
+      (fun idx ->
+        { page =
+            { default_page with
+              pg_title = Some (Printf.sprintf "Object %d" idx);
+              pg_tags = [ "Parent" ] };
+          blocks = [] })
+  in
+  let conn =
+    create_conn_with_blocks
+      ~classes: [ "Parent", { default_class with c_title = Some "Parent" } ]
+      ~pages_and_blocks:pages ()
+  in
+  let db = db_of conn in
+  let parent_id = (ident_ent_exn db "user.class/Parent").id in
+  Ldb.entity_lookups := 0;
+  let ids = Db_class.get_class_object_ids db parent_id in
+  check "get-class-object-ids-does-not-hydrate count" (List.length ids = 80);
+  check "get-class-object-ids-does-not-hydrate no entity lookups"
+    (!Ldb.entity_lookups = 0)
 
 (* (deftest get-class-objects-filters-hidden-objects-test ...) *)
 let test_get_class_objects_filters_hidden_objects () =
@@ -1334,6 +1356,7 @@ let test_resolve_input_for_relative_date_queries () =
 let cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "create-db-ident-from-name" `Quick test_create_db_ident_from_name;
     Alcotest.test_case "get-class-objects-dedupes-inherited-tags-test" `Quick test_get_class_objects_dedupes_inherited_tags;
+    Alcotest.test_case "get-class-object-ids-does-not-hydrate-each-object-test" `Quick test_get_class_object_ids_does_not_hydrate_each_object;
     Alcotest.test_case "get-class-objects-filters-hidden-objects-test" `Quick test_get_class_objects_filters_hidden_objects;
     Alcotest.test_case "get-class-objects-includes-hide-by-default-properties-test" `Quick test_get_class_objects_includes_hide_by_default_properties;
     Alcotest.test_case "private-create-page-tag-test" `Quick test_private_create_page_tag;
