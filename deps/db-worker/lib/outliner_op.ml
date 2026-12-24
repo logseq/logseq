@@ -1010,6 +1010,7 @@ let resolve_relative_position (db : db) (op : string) (args : Wire.t list)
    transaction and history of the insert, including during preview. *)
 let resolve_input_names temp entries =
   let page name =
+    let name = Outliner_page.sanitize_title name in
     let matches =
       Ldb.pages_by_name (Conn.db temp) name
       |> List.filter_map (fun (d : datom) -> Ldb.ent_of_id (Conn.db temp) d.e)
