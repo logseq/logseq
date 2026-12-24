@@ -445,7 +445,10 @@ let get_page_by_parent db (parent : entity) (child_title : string)
    nested page that merely shares the segment title must not capture the
    root position. Class hierarchies use logseq.property.class/extends
    instead of block/parent; extending only Root Tag is the class analogue
-   of that root position, while extending another class is nested. *)
+   of that root position, while extending another class is nested. Ordinary
+   pages are ineligible for class namespaces even when their titles collide;
+   other ontology entities remain visible so an incompatible exact-title
+   collision is rejected instead of shadowed. *)
 let get_root_page db (name : string) (class_ : bool) : entity option =
   let title_datoms =
     (* Tags are case-sensitive identities (unlike ordinary pages), so a
@@ -461,31 +464,57 @@ let get_root_page db (name : string) (class_ : bool) : entity option =
     |> List.map (fun (d : datom) -> d.e)
     |> List.sort compare
   in
-  (* Apply the established page-name identity precedence to the eligible
-     root candidates, so an ordinary root page wins a title collision with
-     an older custom journal. *)
-  let candidates =
+  let pages =
     List.filter_map
       (fun id ->
          match Ldb.ent_of_id db id with
          | Some page
            when Ldb.is_page page && not (Ldb.expired_recycled_page page) ->
-             let parent_ok =
-               match Ldb.ref_ent page "block/parent" with
-               | None -> true
-               | Some parent -> Ldb.is_library parent
-             in
-             let class_ok =
-               (not class_)
-               || List.for_all
-                    (fun parent ->
-                      Ldb.ident_of parent = Some "logseq.class/Root")
-                    (Ldb.ref_ents page "logseq.property.class/extends")
-             in
-             if parent_ok && class_ok then Some (id, page) else None
+             Some (id, page)
          | _ -> None)
       ids
   in
+  let parent_ok (page : entity) =
+    match Ldb.ref_ent page "block/parent" with
+    | None -> true
+    | Some parent -> Ldb.is_library parent
+  in
+  let extends_root_only (page : entity) =
+    List.for_all
+      (fun parent -> Ldb.ident_of parent = Some "logseq.class/Root")
+      (Ldb.ref_ents page "logseq.property.class/extends")
+  in
+  let ordinary_page (page : entity) =
+    Ldb.internal_page page
+    && not (Ldb.is_class page || Ldb.is_property page)
+  in
+  let eligible =
+    List.filter
+      (fun (_, page) ->
+         parent_ok page && ((not class_) || extends_root_only page))
+      pages
+  in
+  (* Class namespaces prefer same-kind class roots. If no such root exists,
+     retain non-ordinary collisions so validation rejects an incompatible
+     property or journal root instead of silently shadowing it. Ordinary
+     pages themselves belong to a different namespace kind and never capture
+     class paths. *)
+  let candidates =
+    if not class_ then eligible
+    else
+      let class_candidates, other_candidates =
+        List.partition (fun (_, page) -> Ldb.is_class page) eligible
+      in
+      (match class_candidates with
+       | _ :: _ -> class_candidates
+       | [] ->
+           List.filter
+             (fun (_, page) -> not (ordinary_page page))
+             other_candidates)
+  in
+  (* Apply the established page-name identity precedence to the eligible
+     root candidates, so an ordinary root page wins a title collision with
+     an older custom journal. *)
   match
     Ldb.select_page_name_candidate db name (List.map fst candidates)
   with

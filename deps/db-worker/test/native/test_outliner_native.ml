@@ -2091,6 +2091,27 @@ let test_create_namespace_class_uses_exact_case_root () =
   check "namespaced class does not extend case-variant root"
     (not (List.exists (fun parent -> parent.id = uppercase.id) extends))
 
+(* Regression: an ordinary page and a root tag may share an exact title.
+   A namespaced class must still resolve its root to the same-kind class
+   rather than letting the unrelated page capture the namespace. *)
+let test_create_namespace_class_prefers_class_root_over_page_collision () =
+  let conn = create_conn_with_blocks () in
+  let _, ordinary_uuid = create_page conn "movie" () in
+  let _, class_uuid = create_page conn "movie" ~class_:true () in
+  let ordinary = entity_by_uuid_exn conn (Option.get ordinary_uuid) in
+  let class_root = entity_by_uuid_exn conn (Option.get class_uuid) in
+  check "same-title ordinary page and root class coexist"
+    (ordinary.id <> class_root.id && Ldb.is_class class_root
+     && not (Ldb.is_class ordinary));
+  let _, drama_uuid =
+    create_page conn "movie/Drama" ~split_namespace:true ~class_:true ()
+  in
+  let drama = entity_by_uuid_exn conn (Option.get drama_uuid) in
+  check "namespaced class extends the same-title class root"
+    (List.map (fun (parent : entity) -> parent.id)
+       (Ldb.ref_ents drama "logseq.property.class/extends")
+     = [ class_root.id ])
+
 (* (deftest create-page ...) *)
 let test_create_page () =
   let conn = create_conn_with_blocks () in
@@ -2705,6 +2726,7 @@ let page_cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "create-class" `Quick test_create_class;
     Alcotest.test_case "create-namespace-pages" `Quick test_create_namespace_pages;
     Alcotest.test_case "create-namespace-class-uses-exact-case-root" `Quick test_create_namespace_class_uses_exact_case_root;
+    Alcotest.test_case "create-namespace-class-prefers-class-root-over-page-collision" `Quick test_create_namespace_class_prefers_class_root_over_page_collision;
     Alcotest.test_case "create-page" `Quick test_create_page;
     Alcotest.test_case "rename-page-rejects-case-variant-of-existing-page" `Quick test_rename_page_rejects_case_variant_of_existing_page;
     Alcotest.test_case "create-page-with-tag-named-tag" `Quick test_create_page_with_tag_named_tag;
