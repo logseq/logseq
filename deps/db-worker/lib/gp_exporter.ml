@@ -4617,17 +4617,15 @@ let build_block_tx (db : db) (block : BM.t)
 let index_walked_ast_blocks (user_config : (attr * value) list)
     (blocks : BM.t list) : (string, walked_ast) Hashtbl.t =
   let tbl = Hashtbl.create (List.length blocks) in
-  let parent_uuids = Hashtbl.create (List.length blocks) in
   let first_child_orders = Hashtbl.create (List.length blocks) in
   List.iter
     (fun b ->
       match get_parent_uuid (getv b "block/parent") with
       | Some parent_uuid ->
-        Hashtbl.replace parent_uuids parent_uuid ();
-        (match get_string b "block/order" with
-         | Some order when not (Hashtbl.mem first_child_orders parent_uuid) ->
-           Hashtbl.replace first_child_orders parent_uuid order
-         | _ -> ())
+        (match Hashtbl.find_opt first_child_orders parent_uuid with
+         | Some (Some _) -> ()
+         | None | Some None ->
+           Hashtbl.replace first_child_orders parent_uuid (get_string b "block/order"))
       | None -> ())
     blocks;
   List.iter
@@ -4637,8 +4635,11 @@ let index_walked_ast_blocks (user_config : (attr * value) list)
         let walked =
           walk_ast_blocks user_config (collv (getv b "block.temp/ast-blocks"))
         in
-        if Hashtbl.mem parent_uuids u then walked.wa_has_children := true;
-        walked.wa_first_child_order := Hashtbl.find_opt first_child_orders u;
+        Option.iter
+          (fun order ->
+            walked.wa_has_children := true;
+            walked.wa_first_child_order := order)
+          (Hashtbl.find_opt first_child_orders u);
         Hashtbl.replace tbl u walked
       | None -> ())
     blocks;
