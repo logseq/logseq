@@ -622,7 +622,11 @@ let () =
              (remote_graphs ())
          with
          | Some graph -> graph.ready
-         | None -> false))
+         (* The remote list can still be loading during startup. Do not
+            treat absence from that incomplete cache as proof that the
+            graph is local; otherwise a reload can stop an already-synced
+            graph before the list arrives. *)
+         | None -> true))
 
 let upload ~graph_e2ee repo =
   with_transfer (Uploading repo)
