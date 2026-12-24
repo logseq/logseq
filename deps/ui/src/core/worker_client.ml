@@ -172,6 +172,9 @@ let memory_invoke name args =
 external finally : 'a Js.Promise.t -> ((unit -> unit)[@mel.uncurry]) -> 'a Js.Promise.t
   = "finally" [@@mel.send]
 
+external u8_buffer : Js.Typed_array.Uint8Array.t -> Js.Typed_array.ArrayBuffer.t
+  = "buffer" [@@mel.get]
+
 (* A race against a shared worker-lifetime promise would retain one
    reaction per completed call until the worker crashes. *)
 module Pending_calls = struct
@@ -255,6 +258,9 @@ let create () =
       | "thread-api/import-db-binary",
         [ Wire.String repo; Wire.Binary payload; Wire.Map _ ] ->
           let payload_u8 = Web_dom.binary_to_u8 payload in
+          let payload_u8 =
+            Comlink.transfer payload_u8 [| u8_buffer payload_u8 |]
+          in
           let* result =
             Pending_calls.invoke calls (fun () ->
               Comlink.remote_invoke_binary proxy name
