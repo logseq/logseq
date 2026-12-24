@@ -1968,8 +1968,8 @@ let get_target_block (db : db) (blocks : Block_map.t list)
       else Some (target, false)
   else if
     opts.outliner_op = Some "indent-outdent-blocks"
-    && ((not opts.indent) || (opts.indent && sibling))
-  then Some (target_block, sibling)
+    && ((not opts.indent) || (opts.indent && opts.sibling))
+  then Some (target_block, opts.sibling)
   else if
     opts.outliner_op = Some "insert-blocks"
     || opts.outliner_op = Some "move-blocks"
