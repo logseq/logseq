@@ -663,6 +663,17 @@ let test_ac_tag st (s : ('m, 'a) S.t) =
   type_char "b1" "#";
   type_char "b1" "#";
   check "## clears the tag popup" (ac_of st = None);
+  (* frontend.handler.editor-test/org-directive cases: typing #+ closes a
+     hashtag search, and inserting # before an existing + must not open one. *)
+  set_editing "b1" "";
+  type_char "b1" "#";
+  type_char "b1" "+";
+  check "#+ closes the tag popup" (ac_of st = None);
+  set_editing "b1" "+BEGIN_NOTE" ~caret:0;
+  type_char "b1" "#";
+  check "inserting # before + keeps the org directive text"
+    (Editor_actions.live_buffer "b1" = "#+BEGIN_NOTE");
+  check "inserting # before + does not open tag search" (ac_of st = None);
   clear_editing ()
 
 let test_ac_parens (s : ('m, 'a) S.t) =

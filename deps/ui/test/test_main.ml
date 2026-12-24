@@ -1985,6 +1985,62 @@ let test_outliner_ops3 () =
      && Editor_actions.decode_block_clipboard ~repo:"graph" ("[[" ^ parent ^ "]]") = None);
   check "Logseq clipboard preserves cut intent, preorder, parent refs and properties"
     (cut && maps = [parent_block; block child "Child" [Wire.kw "block/parent", parent_ref]]);
+  (* frontend.handler.common-test: copied block payloads keep the
+     original raw title even when the fetched entity also carries a
+     display-resolved title. *)
+  let raw_title_block =
+    block parent "rendered title"
+      [ Wire.kw "block/raw-title", Wire.String "raw title" ]
+  in
+  let copied_title data =
+    match Editor_actions.decode_block_clipboard ~repo:"graph" data with
+    | Some (Editor_actions.Clipboard_blocks (_, [ copied ])) ->
+        Wire.map_get_string copied "block/title"
+    | _ -> None
+  in
+  xfail "structured clipboard uses raw titles instead of display titles"
+    (copied_title
+       (Editor_actions.encode_block_clipboard ~repo:"graph" ~cut:false
+          [ raw_title_block ])
+     = Some "raw title");
+  check "structured clipboard keeps titles without raw titles"
+    (copied_title
+       (Editor_actions.encode_block_clipboard ~repo:"graph" ~cut:false
+          [ block parent "plain title" [] ])
+     = Some "plain title");
+  (* frontend.handler.editor-test/copied-blocks-exclude-render-only-identity-fields *)
+  let render_only_block =
+    block child "child"
+      [ Wire.kw "db/id", Wire.Int 10
+      ; Wire.kw "block/raw-title", Wire.String "child"
+      ; Wire.kw "block/parent", Wire.Map
+          [ Wire.kw "db/id", Wire.Int 9; Wire.kw "block/uuid", Wire.Uuid parent ]
+      ; Wire.kw "block/parent-id", Wire.Int 9
+      ; Wire.kw "block/parent-uuid", Wire.Uuid parent
+      ; Wire.kw "block/page-id", Wire.Int 1
+      ; Wire.kw "block/page-uuid", Wire.Uuid parent
+      ; Wire.kw "block.temp/has-children?", Wire.Bool false ]
+  in
+  let copied_fields data =
+    match Editor_actions.decode_block_clipboard ~repo:"graph" data with
+    | Some (Editor_actions.Clipboard_blocks (_, [ Wire.Map fields ])) -> fields
+    | _ -> []
+  in
+  let copied_fields =
+    copied_fields
+      (Editor_actions.encode_block_clipboard ~repo:"graph" ~cut:false
+         [ render_only_block ])
+  in
+  let has_field name = List.exists (fun (key, _) -> key = Wire.kw name) copied_fields in
+  check "structured clipboard excludes render-only identity fields"
+    (has_field "db/id" && has_field "block/uuid" && has_field "block/title"
+     && has_field "block/parent"
+     && not (has_field "block/raw-title")
+     && not (has_field "block/parent-id")
+     && not (has_field "block/parent-uuid")
+     && not (has_field "block/page-id")
+     && not (has_field "block/page-uuid")
+     && not (has_field "block.temp/has-children?"));
   check "paste_blocks op"
     (match
        op_name_args (Outliner_ops.paste_blocks maps "tgt"
@@ -5316,7 +5372,26 @@ let test_boot () =
         (try ignore (Sdk_config.calendar_week_starts_on ());false with Invalid_argument _ -> true))
       [Wire.Int (-1);Wire.Int 7;Wire.Float 0.;Wire.String "0"];
     model_stub:={previous with Model.graph_config=Wire.Map []};
-    eqi "An unset calendar preference starts on Sunday" 0 (Sdk_config.calendar_week_starts_on ()));
+    eqi "An unset calendar preference starts on Sunday" 0 (Sdk_config.calendar_week_starts_on ());
+    (* frontend.handler.common.config-edn-test: config content validation
+       accepts valid maps and rejects non-map, malformed, schema-invalid and
+       duplicate-key inputs at the validation boundary. *)
+    check "config validation accepts a valid map"
+      (match Sdk_config.validate_config_content "{:macros {}}" with
+       | Wire.Map _ -> true
+       | _ -> false);
+    check "config validation rejects a non-map document"
+      (try ignore (Sdk_config.validate_config_content ":export/bullet-indentation :two-spaces"); false
+       with Invalid_argument _ -> true);
+    check "config validation rejects malformed EDN"
+      (try ignore (Sdk_config.validate_config_content "{:macros"); false
+       with Edn.Parse_error _ -> true);
+    check "config validation rejects schema-invalid values"
+      (try ignore (Sdk_config.validate_config_content "{:start-of-week 7}"); false
+       with Invalid_argument _ | Sdk_config.Config_schema_error _ -> true);
+    check "config validation rejects duplicate keys"
+      (try ignore (Sdk_config.validate_config_content "{:start-of-week 5\n:start-of-week 6}"); false
+       with Sdk_config.Config_duplicate_key key -> key = ":start-of-week"));
   eqs "unquote" "x" (Platform.storage_unquote "\"x\"");
   eqs "unquote bare" "x" (Platform.storage_unquote "x");
   eqs "unquote empty" "" (Platform.storage_unquote "\"\"");
