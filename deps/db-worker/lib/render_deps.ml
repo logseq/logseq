@@ -14,6 +14,12 @@ let search_blocks_fn :
     (repo:string -> db:Datascript.db -> string -> int -> Datascript.entity list) option ref =
   ref None
 
+(* None means the index could not answer and generic search is needed. *)
+let search_substring_blocks_fn :
+    (repo:string -> db:Datascript.db -> string -> int ->
+     matches:(Datascript.entity -> bool) -> bool option) option ref =
+  ref None
+
 (* sci/eval-string result transform — :result-transform-edn EDN source ->
    row list -> row list. Rows/result are Wire.t so the hook stays free of
    entity representations; entity_attr resolves datascript/Entity lookups
@@ -30,6 +36,11 @@ let search_blocks ~repo ~db query limit : Datascript.entity list =
       raise
         (Dispatcher.Exn_info
            ("Search is not available in this worker", []))
+
+let search_substring_blocks ~repo ~db query limit ~matches =
+  match !search_substring_blocks_fn with
+  | Some f -> f ~repo ~db query limit ~matches
+  | None -> None
 
 let apply_result_transform ~(entity_attr : int -> string -> Datascript.value)
     (edn : string) (rows : Wire.t list) : Wire.t =

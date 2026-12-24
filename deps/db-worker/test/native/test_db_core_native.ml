@@ -6028,23 +6028,30 @@ let test_worker_export_image_asset_markdown () =
     (Datascript.transact_conn_string conn
        (Printf.sprintf
           "[{:db/id -1 :block/title \"Page\" :block/name \"page\" :block/uuid #uuid \"11111111-2222-3333-4444-555555555555\"}
-            {:db/id -2 :block/title \"caption\" :block/uuid #uuid \"%s\" :block/page -1 :block/parent -1 :block/order \"a\" :logseq.property.asset/type \"png\"}]"
+            {:db/id -2 :block/title \"Parent\" :block/uuid #uuid \"12345678-1234-4234-8234-123456789abc\" :block/page -1 :block/parent -1 :block/order \"a\"}
+            {:db/id -3 :block/title \"caption\" :block/uuid #uuid \"%s\" :block/page -1 :block/parent -2 :block/order \"a\" :logseq.property.asset/type \"png\"}
+            {:db/id -4 :block/title \"remote\" :block/uuid #uuid \"bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -2 :block/order \"b\" :logseq.property.asset/type \"png\" :logseq.property.asset/external-url \"https://example.org/image.png\"}]"
           asset_uuid));
-  let result =
-    Worker_export.export_blocks_as_format (db_of conn) (Uuid asset_uuid)
-      (Worker_export.Format_markdown)
+  let export root format config =
+    Worker_export.export_blocks_as_format (db_of conn) (Uuid root) format
       (Map [ Keyword "remove-options", List [ Keyword "property" ] ])
-      (Map [])
+      (Map config)
   in
+  let file = asset_uuid ^ ".png" in
   check "image asset export keeps a local markdown asset link"
-    (try
-       ignore
-         (Str.search_forward
-            (Str.regexp_string
-               (Printf.sprintf "![caption](../assets/%s.png)" asset_uuid))
-            result 0);
-       true
-     with Not_found -> false)
+    (Ns_util.str_contains (export asset_uuid Format_markdown []) ("![caption](../assets/" ^ file ^ ")"));
+  let parent = "12345678-1234-4234-8234-123456789abc" in
+  let base = "file:///tmp/My%20Graph%23%25/assets" in
+  let clipboard = [ Keyword "asset-base-url", String base ] in
+  let url = base ^ "/" ^ file in
+  let markdown = export parent Format_markdown clipboard in
+  let html = export parent Format_html clipboard in
+  check "clipboard preserves remote image links"
+    (Ns_util.str_contains markdown "![remote](https://example.org/image.png)");
+  check "clipboard markdown links to the local file"
+    (Ns_util.str_contains markdown ("![caption](" ^ url ^ ")"));
+  check "clipboard HTML links to the local file"
+    (Ns_util.str_contains html ("src=\"" ^ url ^ "\""))
 
 let test_worker_export_separates_math_from_next_block () =
   let result =

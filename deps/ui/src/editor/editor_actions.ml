@@ -3275,9 +3275,10 @@ let block_clipboard ?(include_page_content = false) ~repo ~cut ids =
       (Wire.Array (List.map (fun id -> Wire.Map
         [Wire.kw "id", Wire.Uuid id; Wire.kw "opts", children_opts]) ids)) in
   let config = Wire.Map
-      [Wire.kw "export-bullet-indentation", Wire.String "\t";
-       Wire.kw "date-formatter", Wire.String "MMM do, yyyy";
-       Wire.kw "encode-highlight-as-mark?", Wire.Bool true] in
+      ([Wire.kw "export-bullet-indentation", Wire.String "\t";
+        Wire.kw "date-formatter", Wire.String "MMM do, yyyy";
+        Wire.kw "encode-highlight-as-mark?", Wire.Bool true]
+       @ Export_page.clipboard_config repo) in
   let export = Export_state.defaults () in
   let options fields =
     Wire.Map ((Wire.kw "include-page-content?", Wire.Bool include_page_content) :: fields) in

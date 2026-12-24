@@ -7,6 +7,7 @@ val sample_online : unit -> bool option
 val online : unit -> bool
 val asset_path : string -> string
 val resource_url : string -> string
+val external_file_url : windows:bool -> string -> string
 val file_uri_path : Uri.t -> string
 val host_request : (string -> unit) ref
 val request_host : string -> string -> unit

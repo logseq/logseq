@@ -1605,7 +1605,7 @@ let show_asset_in_folder uuid =
   Option.bind (Editor_state.find uuid) (Editor_state.local_asset_file uuid)
   |> Option.iter (fun file -> show_image_file (Asset_store.asset_path (Runtime.repo ()) file))
 
-let image_menu uuid (b : Model.block) ~source ~file ~clicked =
+let image_menu uuid (b : Model.block) ~source ~file ~image_node =
   let repo = Runtime.repo () in
   let item ?variant icon key action =
     Ui_components.dropdown_menu_item ~key ~icon:(`app icon) ~text:(I18n.t key) ?variant
@@ -1633,7 +1633,7 @@ let image_menu uuid (b : Model.block) ~source ~file ~clicked =
         ~label:(I18n.t "ui/show-more") ~icon:(`app "dots-vertical")
         (Ui_components.dropdown_menu ~min_width:192
           ([Ui_components.submenu ~icon:(`app "layout-align-left") ~text:(I18n.t "asset/align") (List.map align ["left"; "center"; "right"]);
-            item "copy" "asset/copy" (fun () -> copy_image !clicked source)]
+            item "copy" "asset/copy" (fun () -> copy_image (image_node ()) source)]
            @ open_source @ [Menu_item.separator ~key:"separator" ();
              item ~variant:`destructive "trash" "asset/delete" confirm_delete])) ]
 
@@ -1787,10 +1787,15 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
          in
          if is_image ext then begin
            let clicked = ref None in
+           (* Reconciliation can retain the previous image instead of the
+              node allocated when its dimensions were updated. *)
+           let mounted_image () =
+             Option.map (Lui_runtime.canonical_node context.Lui_ui.ui_application) !clicked
+           in
            let open_ () =
              open_image_lightbox ~numbering:`From_clicked
                ~selector:".asset-container img"
-               ~clicked:!clicked ~source ~alt:file in
+               ~clicked:(mounted_image ()) ~source ~alt:file in
            let width, height = image_block_dimensions b in
            let width_state = Signal.state context.ui_scheduler width in
            let drag = Signal.state context.ui_scheduler None in
@@ -1850,7 +1855,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
            in
            let preview = Ui_parts.pressable ~on_press:(fun _ -> open_ ()) container in
            if image_mode <> `Editable then preview else
-           let menu = image_menu uuid b ~source ~file ~clicked in
+           let menu = image_menu uuid b ~source ~file ~image_node:mounted_image in
            resizable_image context uuid b ~width_state ~drag ~trigger:preview ~action_menu:menu
          end
          else if audio_extension ext || video_extension ext then

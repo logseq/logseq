@@ -6195,6 +6195,46 @@ let () = with_test_entry (fun () ->
   print_endline "native empty journals projection: OK")
 
 let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry; Logseq_katex.register registry; Logseq_codemirror.register registry; Logseq_editor.register registry;
+  let worker = !Runtime.worker in
+  Runtime.worker := Some {
+    Worker_client.invoke_fn = (fun name _ -> match name with
+      | "thread-api/get-display-properties" -> Js.Promise.resolve Wire.Nil
+      | _ -> failwith ("Unexpected journal layout request: " ^ name));
+    on_message=(fun _ _ -> ()); dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
+    (fun context _ _ ->
+      Editor_state.ensure context;
+      let day date =
+        let key = string_of_int date in
+        Option.get (Decode.page_of_route_info (Wire.Map
+          [Wire.kw "block/uuid", Wire.Uuid key; Wire.kw "block/title", Wire.String key;
+           Wire.kw "block/journal-day", Wire.Int date])) in
+      Page.journals_view_ms (Signal.constant context.Lui_ui.ui_scheduler
+        {Model.initial with route=Model.Journals; journals_status=Model.Journal_loaded;
+         journals=[day 20261224; day 20261223]})) in
+  Fun.protect ~finally:(fun () -> Runtime.worker := worker; ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let layout = Lui_layout.create () in
+    Lui_layout.sync ~width:800. ~height:1200. layout store;
+    let rect id = Option.get (Lui_layout.rect layout id) in
+    let nodes = Lui_store.preorder store in
+    let separator = nodes |> List.filter_map (Lui_layout.rect layout)
+      |> List.find (fun (r : Lui_scene.rect) -> r.h = 1. && r.w = 800.) in
+    let actions = List.find (fun id -> Lui_store.string_prop store id "style-class" =
+      Some "ls-page-title-actions") (List.rev nodes) in
+    let buttons = Lui_store.child_ids store actions
+      |> List.filter (fun id -> Lui_store.kind store id = "button") |> List.map rect in
+    check "Journal title buttons must clear the separator without shrinking"
+      (List.length buttons = 2 && List.for_all (fun (r : Lui_scene.rect) ->
+         r.y > separator.y +. separator.h && r.h = 24.) buttons));
+  print_endline "native journal title actions: OK")
+
+let () = with_test_entry (fun () ->
   let module W = Wire in
   let days = List.init 9 (fun i ->
     W.Map [W.kw "block/uuid", W.Uuid ("day-" ^ string_of_int i);
@@ -6420,23 +6460,31 @@ let () = with_test_entry (fun () ->
   let uuid = "10000000-0000-4000-8000-000000000015" and title = "Trail map" in
   let block = { (Model.empty_block ~uuid ~title ~is_page:false) with
     block_children = [Model.empty_block ~uuid:"note" ~title:"Trail notes" ~is_page:false];
-    block_asset_type = Some "png"; block_asset_url = Some "https://example.org/map.png";
-    block_asset_width = Some 400; block_asset_height = Some 300 } in
+    block_asset_type = Some "png"; block_asset_url = Some "https://example.org/map.png" } in
+  let measured = {block with block_asset_width = Some 400; block_asset_height = Some 300} in
   let tiny = {block with block_uuid = Some "tiny"; block_title = "Pin";
     block_asset_width = Some 16; block_asset_height = Some 16} in
   Properties_state.prime_empty_block_areas [uuid; "tiny"];
   let previous = !Runtime.model_source and dialogs = !Dialogs_state.st in
+  let block_state = ref None in
   let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
     (fun context models _ ->
       Editor_state.ensure context;
       Dialogs_state.mount context Dialogs_state.initial;
       Runtime.model_source := Some models;
-      Lui_elements.column [Tree.block_row block; Tree.block_row ~editable:false tiny]) in
+      let source = Signal.state context.Lui_ui.ui_scheduler block in
+      block_state := Some source;
+      Lui_elements.column
+        [ Asset_dom.content_view uuid {tiny with block_uuid = Some uuid}
+        ; Tree.block_row_sig (Signal.value source)
+        ; Tree.block_row ~editable:false tiny ]) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);
     Runtime.model_source := previous;
     Dialogs_state.st := dialogs) (fun () ->
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    Signal.set (Option.get !block_state) measured;
+    ignore (Lui_app.flush app);
     let nodes () = Lui_store.preorder store in
     let named label id = Lui_store.string_prop store id "text" = Some label in
     check "Image block displays its human title once" (List.length (List.filter (named title) (nodes ())) = 1);
@@ -6452,7 +6500,12 @@ let () = with_test_entry (fun () ->
     let rect = Lui_window.Rects.get rects in
     Lui_window.Ui.set_content_rect ui rect;
     let button = rect trigger in
-    let image = rect (Option.get (Lui_store.find_identifier store ("asset-img-" ^ uuid))) in
+    let live_image =
+      match List.filter (fun id ->
+        Lui_store.string_prop store id "accessibility-identifier" = Some ("asset-img-" ^ uuid)) (nodes ()) with
+      | [_thumbnail; editable] -> editable
+      | _ -> failwith "Expected a thumbnail and an editable image for the same asset" in
+    let image = rect live_image in
     let caption = rect (List.find (named title) (nodes ())) in
     check "Image title sits below its preview" (caption.y >= image.y +. image.h);
     check (Printf.sprintf "Image action button hit area %.1fx%.1f" button.w button.h)
@@ -6491,6 +6544,15 @@ let () = with_test_entry (fun () ->
     press Escape;
     press Escape;
     check "Escape returns focus to image actions" (menu () = 0 && Lui_window.Ui.focused ui = trigger);
+    let copied = ref None in
+    let previous_image_png = !Asset_dom.image_png in
+    Fun.protect ~finally:(fun () -> Asset_dom.image_png := previous_image_png) (fun () ->
+      Asset_dom.image_png := (fun node -> copied := Some node; None);
+      press Return;
+      press Arrow_down;
+      press Return;
+      check "Image copy uses the live node retained across dimension updates"
+        (!copied = Some live_image));
     press Return;
     press End;
     press Return;
@@ -6916,7 +6978,9 @@ let () = with_test_entry (fun () ->
                Wire.Keyword "block/title", Wire.String "outline"])) in
   let page = {summary with Model.page_blocks = List.init 4200 (fun id ->
     let block = Model.empty_block ~uuid:(uuid id) ~title:(if id = 5 then "Visible preview" else "") ~is_page:false in
-    if id = 0 then {block with block_db_collapsable=true} else block)} in
+    if id = 0 then {block with block_db_collapsable=true}
+    else if id = 1 then {block with block_asset_type=Some "png"; block_asset_width=Some 64; block_asset_height=Some 32}
+    else block)} in
   let project ?previous page =
     P.create ?previous ~reuse_roots:true ~expanded:(fun ~scope:_ _ -> true)
       ~children_of:Editor_state.children_of
@@ -7077,9 +7141,10 @@ let () = with_test_entry (fun () ->
         (row 2 = reversal_row);
       offset := 600.;
       update ~fast:true ();
-      check "The reversal stability band stays bounded" (row 2 = None);
+      check "The reversal stability band stays bounded" (row 2 = None && row 1 = None);
       offset := 0.;
       update ~fast:true ();
+      check "A returning image has a real row instead of an empty preview during a fling" (row 1 <> None);
       update ();
       check "A distant outline end does not request a page" (!page_requests = 0);
       let report_extent ~top extent =

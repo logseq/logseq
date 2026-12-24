@@ -1113,6 +1113,56 @@ let page_or_object (n : Ev.node) : bool =
 
 let sanitize (content : string) : string = search_index_normalize content
 
+(* Use trigrams where SQLite folding agrees with the reference predicate.
+   For short or cased Unicode queries, LIKE only folds ASCII. Search the
+   pre-normalized title instead and verify candidates against the live DB. *)
+let substring_block_exists (db : Sqlite.db) (q : string) ~limit ~matches =
+  let indexed_q = Unicode.lowercase (sanitize q) in
+  let units = U16.of_string indexed_q in
+  let incompatible_unicode_case =
+    let rec loop i =
+      if i >= Array.length units then false
+      else
+        let width =
+          if i + 1 < Array.length units && low_surrogate units.(i + 1) then 2 else 1
+        in
+        let scalar = U16.sub_string units i width in
+        (* U+0307 is the combining mark produced by lowercasing U+0130. *)
+        let non_ascii_cased =
+          (width = 2 || units.(i) >= 0x80)
+          && Unicode.uppercase scalar <> Unicode.lowercase scalar
+        in
+        if units.(i) = 0x0307 || non_ascii_cased then true else loop (i + width)
+    in
+    loop 0
+  in
+  if is_blank indexed_q || limit <= 0 then false
+  else
+    let sql, query =
+      if not incompatible_unicode_case && has_trigram indexed_q then
+        "SELECT blocks_fts.rowid, b.id FROM blocks_fts JOIN blocks b ON b.rowid = blocks_fts.rowid
+         WHERE blocks_fts MATCH ? AND blocks_fts.rowid > ? ORDER BY blocks_fts.rowid LIMIT ?",
+        "title:" ^ fts_literal indexed_q
+      else
+        match Fz.normalize_for_score indexed_q with
+        | "" -> "SELECT rowid, id FROM blocks WHERE instr(title, ?) AND rowid > ? ORDER BY rowid LIMIT ?", indexed_q
+        | key -> "SELECT rowid, id FROM blocks WHERE instr(fuzzy_title, ?) AND rowid > ? ORDER BY rowid LIMIT ?", key
+    in
+    let rec page after =
+      let rows = exec_rows db ~sql
+        ~bind:[| Sqlite.Text query; Sqlite.Integer after; Sqlite.Integer (Int64.of_int limit) |] in
+      let rec visit remaining = function
+        | [] -> false
+        | [| Sqlite.Integer rowid; Sqlite.Text id |] :: rest ->
+            if matches id then true
+            else if remaining = 1 then page rowid
+            else visit (remaining - 1) rest
+        | _ -> failwith "Invalid substring search result"
+      in
+      visit limit rows
+    in
+    page 0L
+
 (* ---- recur-replace-uuid-in-block-title on nodes ----
    Same as Db_content but operates on Entity_view nodes and accepts the
    (possibly overridden) title — cljs assocs :block/title before calling. *)

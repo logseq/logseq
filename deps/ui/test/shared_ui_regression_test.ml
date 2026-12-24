@@ -7388,6 +7388,10 @@ let run_views ~registry ~profile ~finish =
   push "success" "First";
   let first = List.find (fun n -> n.M.kind = "toast") (nodes notifications) in
   check "notifications use the platform toast lifecycle" (first.M.kind = "toast");
+  push "warning" "Missing file";
+  let warning = List.find (fun n -> class_has n "warning") (nodes notifications) in
+  check "warnings stay visible for five seconds by default"
+    (Hashtbl.find_opt warning.M.props "duration" = Some (P.IntValue 5000));
   push "error" "Persistent";
   check "adding a notification preserves previous toast identity"
     (List.exists (fun n -> n.M.id = first.M.id) (nodes notifications));
