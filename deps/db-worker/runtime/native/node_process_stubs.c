@@ -1,5 +1,9 @@
 #include <caml/mlvalues.h>
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 #ifdef _WIN32
 #include <windows.h>
 #include <io.h>
@@ -55,6 +59,19 @@ CAMLprim value logseq_macos_arm64(value unit)
 {
 #if defined(__APPLE__) && defined(__aarch64__)
   return Val_true;
+#else
+  return Val_false;
+#endif
+}
+
+/* Native graph work runs on several short-lived socket threads. glibc
+   gives those threads separate arenas and keeps their free memory mapped
+   after allocation bursts; expose the platform trim hook so the worker can
+   return that memory when the graph is idle. */
+CAMLprim value caml_logseq_malloc_trim(value unit)
+{
+#if defined(__GLIBC__)
+  return Val_bool(malloc_trim(0) != 0);
 #else
   return Val_false;
 #endif

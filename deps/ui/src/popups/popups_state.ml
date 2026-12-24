@@ -3214,7 +3214,7 @@ let mod_cap () =
 
 (* mirrors content.cljs block-context-menu-content. Shortcut caps match
    shortcut utils decorate-binding/print-shortcut-key output *)
-let block_entries ~delete_label =
+let block_entries ~show_file_in_folder ~delete_label =
   let mod_ = mod_cap () in
   [ Ci_colors; Ci_headings; Ci_sep
   ; Ci_item (U.t "sidebar.right/open", Some ("shift+click", [ {js|⇧|js}; "Click" ]), "open-in-sidebar")
@@ -3226,6 +3226,9 @@ let block_entries ~delete_label =
   ]
   @ (if Ui_services.env_native_block_controls () then
        [Ci_item (U.t "block/copy-url", None, "copy-block-url")]
+     else [])
+  @ (if show_file_in_folder then
+       [Ci_item (U.t "asset/show-file-in-folder", None, "show-file-in-folder")]
      else [])
   @ [
     Ci_item (U.t "export/copy-or-export-as", None, "copy-export-as")
@@ -3359,6 +3362,7 @@ let icon_of_cmd = function
   | "edit-paste" -> "clipboard"
   | "edit-select-all" | "read-select-all" -> "select-all"
   | "copy-ref" | "copy-block-url" -> "link"
+  | "show-file-in-folder" -> "folder-pin"
   | "copy-export-as" -> "export"
   | "open-in-sidebar" -> "layout-sidebar-right"
   | "add-comment" -> "message-circle-plus"
@@ -3396,7 +3400,12 @@ let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type =
         if Editor_actions.library_context ~scope () then U.t "library/remove-pages"
         else U.t "editor/delete-selection" in
       if multi then multi_entries ~delete_label ?allow_cut ?allow_delete ()
-      else block_entries ~delete_label @ dev_entries ()
+      else
+        let show_file_in_folder =
+          Ui_services.env_native_block_controls ()
+          && Option.is_some (Option.bind (Editor_state.find block_id) (Editor_state.local_asset_file block_id))
+        in
+        block_entries ~show_file_in_folder ~delete_label @ dev_entries ()
     in
     let available =
       if not multi || selection_can_comment ~scope then base

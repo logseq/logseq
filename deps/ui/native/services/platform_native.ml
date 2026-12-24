@@ -21,6 +21,7 @@ let native_system =
 
 let is_mac () = native_system = "Darwin"
 
+external reveal_in_explorer : string -> unit = "logseq_native_reveal_in_explorer"
 external process_id : int -> int = "logseq_native_process_id"
 
 external read_online : unit -> bool option = "logseq_native_network_online"
@@ -351,6 +352,17 @@ let local_storage_set k v =
 let local_storage_remove k =
   if is_auth_token k then invalid_arg "Authentication requires OS keychain removal";
   update_preferences (fun () -> Hashtbl.remove ls k)
+
+let content_zoom_key = "desktop-content-zoom"
+
+let content_zoom () =
+  match Option.bind (local_storage_get content_zoom_key) float_of_string_opt with
+  | Some value when value >= 0.5 && value <= 3. -> value
+  | _ -> 1.
+
+let save_content_zoom value =
+  if value = 1. then local_storage_remove content_zoom_key
+  else local_storage_set content_zoom_key (Printf.sprintf "%.17g" value)
 
 let session : (string, string) Hashtbl.t = Hashtbl.create 16
 
