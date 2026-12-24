@@ -291,7 +291,7 @@ let file_item_lazy (path, (file : Ui_services.file)) =
 
 let read_import_file_content (path : string) =
   match Hashtbl.find_opt import_file_handles path with
-  | None -> Js.Promise.resolve Wire.Nil
+  | None -> Js.Promise.reject (Failure "Import file handle missing")
   | Some file ->
     let asset = is_import_asset path in
     let read = if asset then file.file_binary else file.file_text in

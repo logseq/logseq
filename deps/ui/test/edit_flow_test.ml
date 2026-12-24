@@ -6392,7 +6392,7 @@ let test_ui_request_resolution (h : host) =
          (match code with
           | Some (W.Keyword ("ui-request-rejected" | "unsupported-ui-action")) -> true
           | _ -> false);
-       xfail "unsupported ui request rejects with the master error code"
+       check "unsupported ui request rejects with the master error code"
          (code = Some (W.Keyword "unsupported-ui-action"))
    | _ -> check "unsupported action rejects the original request exactly once" false);
   Ui_requests.handle
@@ -6402,7 +6402,7 @@ let test_ui_request_resolution (h : host) =
   (match drain () with
    | [ (("thread-api/reject-ui-request" as method_), [ W.String "req-missing-import"; _ ]) ]
    | [ (("thread-api/resolve-ui-request" as method_), [ W.String "req-missing-import"; W.Nil ]) ] ->
-       xfail "missing import session rejects instead of resolving nil"
+       check "missing import session rejects instead of resolving nil"
          (method_ = "thread-api/reject-ui-request")
    | _ -> check "missing import answers the original request exactly once" false);
   Runtime.worker := Some worker;
