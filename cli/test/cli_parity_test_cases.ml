@@ -1107,15 +1107,20 @@ let () =
                 write_json res 404 (error_response "not found")))
       in
       let login_authorize_url config ~state ~code =
-        let login = effect_to_promise (Auth_state.login config) in
+        let login =
+          effect_to_promise (Auth_state.login config Auth_state.Browser_login)
+        in
         let callback_url =
           Printf.sprintf "http://localhost:8765/auth/callback?state=%s&code=%s"
             state code
         in
         let* () = fetch_with_retry 100 callback_url in
         let* result = login in
-        let result = expect_ok "login" result in
-        Js.Promise.resolve result.authorize_url
+        match (expect_ok "login" result).details with
+        | Auth_state.Browser_login_result { authorize_url; _ } ->
+            Js.Promise.resolve authorize_url
+        | Password_login_result ->
+            fail_promise "expected a browser login result"
       in
       let logout_url config =
         (expect_ok "logout" (effect_result "logout" (Auth_state.logout config)))
