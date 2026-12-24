@@ -5494,6 +5494,98 @@ let test_remote_graph_account_isolation ~finish =
           restore ();
           Js.Promise.resolve ()))
 
+(* frontend.handler.db-based.sync-test/remove-member-request-test,
+   leave-graph-uses-current-user-test, and leave-graph-missing-user-test.
+   Member management is a plain authenticated REST DELETE; it must not carry
+   the worker client-revision header used by sync HTTP coercion. *)
+let test_collaborator_member_requests ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker in
+  let capture_fetch : (string -> string -> unit) -> (unit -> unit) =
+    [%mel.raw {|function(capture) {
+      const previous = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        capture(String(url), JSON.stringify({
+          method: init && init.method,
+          headers: init && init.headers,
+          body: init && init.body
+        }));
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ ok: true }),
+          text: () => Promise.resolve('{"ok":true}')
+        });
+      };
+      return () => { globalThis.fetch = previous; };
+    }|}]
+  in
+  let restore_fetch = ref (fun () -> ()) in
+  let restore () =
+    !restore_fetch ();
+    restore_storage "id-token" previous_id;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    finish ()
+  in
+  let requests = ref [] in
+  restore_fetch := capture_fetch (fun url init -> requests := !requests @ [ url, init ]);
+  let jwt_user2 = "x.eyJzdWIiOiJ1c2VyLTIifQ.y" in
+  let ensure_token = ref jwt_user2 in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun _name _args ->
+            Js.Promise.resolve
+              (Wire.Map [ Wire.kw "id-token", Wire.String !ensure_token ]))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" jwt_user2;
+  Ui_services.storage_set "refresh-token" "refresh-token";
+  ignore
+    ((let* removed = Collaborators.leave_graph ~uuid:"graph-1" in
+      check "Removing a collaborator accepts the REST success response" removed;
+      let jwt_user1 = "x.eyJzdWIiOiJ1c2VyLTEifQ.y" in
+      ensure_token := jwt_user1;
+      Ui_services.storage_set "id-token" jwt_user1;
+      let* left = Collaborators.leave_graph ~uuid:"graph-1" in
+      check "Leaving a graph accepts the REST success response" left;
+      Ui_services.storage_set "id-token" "token-without-user-claim";
+      let* missing = Collaborators.leave_graph ~uuid:"graph-1" in
+      check "Leaving a graph without a user claim does not issue a request"
+        (not missing);
+      let delete_requests =
+        List.filter
+          (fun (_url, init) ->
+            Str_util.contains init "\"method\":\"DELETE\"")
+          !requests
+      in
+      check "Member removal uses the member REST DELETE URL"
+        (List.exists
+           (fun (url, init) ->
+             url = "https://api.logseq.io/graphs/graph-1/members/user-2"
+             && Str_util.contains init ("Bearer " ^ jwt_user2)
+             && not (Str_util.contains init "x-sync-client-revision"))
+           delete_requests);
+      check "Leaving a graph deletes the current user's own member row"
+        (List.exists
+           (fun (url, _init) ->
+             url = "https://api.logseq.io/graphs/graph-1/members/user-1")
+           delete_requests);
+      check "The missing-user leave attempt stays below the REST layer"
+        (List.length delete_requests = 2);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("collaborator member request test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
 (* frontend.handler.common.page-test/favorite-mutations-use-atomic-worker-commands:
    favorite writes go through the worker's atomic set-page-favorite command,
    not renderer-side transaction reconstruction. *)
@@ -8125,6 +8217,7 @@ let () =
   test_user_token_lifecycle ~finish:(fun () ->
   test_rtc_start_ordering ~finish:(fun () ->
   test_remote_graph_account_isolation ~finish:(fun () ->
+  test_collaborator_member_requests ~finish:(fun () ->
   test_favorite_atomic_mutations ~finish:(fun () ->
   test_sdk_search_page_filter ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
@@ -8143,4 +8236,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))))))))))))))))
+          test_editor_cmds ()))))))))))))))))))))))))))))
