@@ -326,17 +326,15 @@ jobs:
             deps/ui/_build
           key: ${{ steps.build-cache.outputs.cache-primary-key }}
 
-      - name: CSS build
+      - name: Build web bundles and install Playwright
         if: matrix.suite == 'web'
-        run: pnpm gulp:build
-
-      - name: db-worker bundle
-        if: matrix.suite == 'web'
-        run: pnpm db-worker:build
-
-      - name: Web bundle (vite)
-        if: matrix.suite == 'web'
-        run: pnpm ui:build
+        run: |
+          pnpm exec playwright install --with-deps chromium &
+          browser_pid=$!
+          pnpm gulp:build
+          pnpm db-worker:build
+          pnpm ui:build
+          wait "$browser_pid"
 
       - name: Cache-safe asset contract
         if: matrix.suite == 'web'
@@ -346,10 +344,6 @@ jobs:
         if: matrix.suite != 'sdk'
         working-directory: ocaml-e2e
         run: opam exec -- dune build ${{ matrix.suite == 'web' && '@test/test_node' || '@native/test_native' }}
-
-      - name: Install Playwright browser
-        if: matrix.suite == 'web'
-        run: pnpm exec playwright install --with-deps chromium
 
       - name: CodeMirror ML browser contract
         if: matrix.suite == 'web'
