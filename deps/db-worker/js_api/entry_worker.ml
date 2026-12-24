@@ -97,10 +97,11 @@ let remote_invoke_js =
           (fun result -> resolve result [@u])
           (fun exn -> reject (rejection_of_exn name exn) [@u]))
 
-(* cljs remoteInvokeBinary — bypasses the service; payload arrives as
-   Uint8Array (or undefined for export calls), result is a
-   Uint8Array transferred back (or null when the handler returns
-   nil). *)
+(* cljs remoteInvokeBinary — payload arrives as Uint8Array (or
+   undefined for export calls), result is a Uint8Array transferred back
+   (or null when the handler returns nil). Worker_core routes slave
+   clients through the graph service because the master owns the
+   exclusive SQLite handles. *)
 let remote_invoke_binary_js =
   fun [@u] name repo payload ->
     Js.Promise.make (fun ~resolve ~reject ->

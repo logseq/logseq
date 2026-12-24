@@ -297,13 +297,26 @@ let remote_invoke (method_str : string) (transit_args : string)
         E.bind p (fun service -> via_proxy service)
     | Some (_, Ready service) -> via_proxy service
 
-(* cljs remote-binary-function — bypasses the service entirely;
-   the binary payload crosses as a raw byte string, the result comes
-   back as Wire.Binary (converted to Uint8Array by the js entry). *)
+(* cljs remote-binary-function — the binary payload crosses as a raw
+   byte string, and the result comes back as Wire.Binary (converted to
+   Uint8Array by the js entry). A slave client cannot touch the master's
+   exclusive SQLite OPFS handles, so only the master uses the direct
+   binary path; slave calls use the ordinary service transit route. *)
 let remote_invoke_binary (method_str : string) (repo : string)
     (payload : string option) : Wire.t E.t =
   init ();
-  Dispatcher.invoke method_str
-    (match payload with
-     | Some p -> [ Wire.String repo; Wire.Binary p ]
-     | None -> [ Wire.String repo ])
+  let args =
+    match payload with
+    | Some p -> [ Wire.String repo; Wire.Binary p ]
+    | None -> [ Wire.String repo ]
+  in
+  let use_service =
+    match !service_cell with
+    | Some (_, Ready _) -> not (Shared_service.is_master_client ())
+    | Some (_, Pending _) -> true
+    | None -> false
+  in
+  if use_service then
+    let transit_args = Transit_codec.to_string (Wire.Array args) in
+    E.map Transit_codec.of_string (remote_invoke method_str transit_args)
+  else Dispatcher.invoke method_str args
