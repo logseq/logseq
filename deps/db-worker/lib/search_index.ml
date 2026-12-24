@@ -703,6 +703,12 @@ let fts_literal (match_input : string) : string =
 
 let fts_phrase_input match_input = fts_literal match_input ^ "*"
 
+let search_index_normalize content =
+  Fz.search_normalize ~lower_case:false true content
+
+let fts_literal_search_input q =
+  fts_phrase_input (search_index_normalize q)
+
 let dangling_bool_re = Regexp.compile "(^|\\s)(AND|OR|NOT)\\s*$"
 let whitespace_re = Regexp.compile "\\s"
 let dangling_boolean_operator (s : string) = Regexp.test dangling_bool_re s
@@ -809,11 +815,12 @@ let bind_text_opt = function Sqlite.Text s -> Some s | _ -> None
 
 (* ---- build-search-bind / search-blocks-aux ---- *)
 
-let build_search_bind q input page limit use_namespace_last_part : Sqlite.bind array =
+let build_search_bind ?(match_input = get_match_input) q input page limit
+    use_namespace_last_part : Sqlite.bind array =
   let namespace = use_namespace_last_part && Ns_util.namespace_page (Some q) in
   let last_part =
     if namespace then
-      Some (get_match_input (Ns_util.get_last_part q))
+      Some (match_input (Ns_util.get_last_part q))
     else None
   in
   let t s = Sqlite.Text s in
@@ -825,9 +832,13 @@ let build_search_bind q input page limit use_namespace_last_part : Sqlite.bind a
 
 let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~q
     ~input ~page ~limit : result list =
-  try
-    let bind = build_search_bind q input page limit use_namespace_last_part in
-    let rows = Sqlite.query db ~sql ~bind in
+  let rows_of ~match_input input =
+    let bind =
+      build_search_bind ~match_input q input page limit use_namespace_last_part
+    in
+    Sqlite.query db ~sql ~bind
+  in
+  let results_of rows =
     List.filter_map
       (fun row ->
          match row with
@@ -840,9 +851,24 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
               | None -> None)
          | _ -> None)
       rows
-  with exn ->
-    Worker_log.error "Search blocks failed" [ ("error", Printexc.to_string exn) ];
-    []
+  in
+  let rows =
+    try
+      match input with
+      | `Like pattern -> rows_of ~match_input:get_match_input pattern
+      | `Match ->
+          (try rows_of ~match_input:get_match_input (get_match_input q)
+           with Sqlite.Sqlite_error message
+             when Ns_util.str_contains message "fts5: syntax error"
+                  || Ns_util.str_contains message "unterminated string"
+                  || Ns_util.str_contains message "unknown special query:"
+                  || (String.contains q ':' && Ns_util.str_contains message "no such column:") ->
+             rows_of ~match_input:fts_literal_search_input (fts_literal_search_input q))
+    with Sqlite.Sqlite_error _ as exn ->
+      Worker_log.error "Search blocks failed" [ "error", Printexc.to_string exn ];
+      []
+  in
+  results_of rows
 
 (* ---- fuzzy ---- *)
 
@@ -1014,8 +1040,7 @@ let hidden_entity (n : Ev.node) : bool =
 let page_or_object (n : Ev.node) : bool =
   (Ev.is_page n || Ev.object_ n) && not (hidden_entity n)
 
-let sanitize (content : string) : string =
-  Fz.search_normalize ~lower_case:false true content
+let sanitize (content : string) : string = search_index_normalize content
 
 (* ---- recur-replace-uuid-in-block-title on nodes ----
    Same as Db_content but operates on Entity_view nodes and accepts the
@@ -2341,7 +2366,6 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
   |> fuzzy_block_rows_to_results q
 
 let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p opts node_picker =
-  let match_input = get_match_input q in
   let short_literal =
     if has_trigram q then None
     else
@@ -2397,7 +2421,7 @@ let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p 
   let matched_result =
     if (not opts.opt_page_only) && (not tag_title) && (not enough_exact_title)
     then
-      search_blocks_aux search_db ~sql:match_sql ~q ~input:match_input ~page:opts.opt_page
+      search_blocks_aux search_db ~sql:match_sql ~q ~input:`Match ~page:opts.opt_page
         ~limit:match_limit ~use_namespace_last_part:(Ns_util.namespace_page (Some q))
     else []
   in
@@ -2407,7 +2431,7 @@ let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p 
     | Some literal when (not opts.opt_page_only) && (not tag_title) ->
         let lookup term =
           let input = "%" ^ ws_to_pct (like_escape term) ^ "%" in
-          search_blocks_aux search_db ~sql:non_match_sql ~q ~input ~page:opts.opt_page
+          search_blocks_aux search_db ~sql:non_match_sql ~q ~input:(`Like input) ~page:opts.opt_page
             ~limit:limit_p
         in
         let rows = lookup literal in

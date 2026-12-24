@@ -680,7 +680,7 @@ let test_search_blocks_aux_bind_count () =
          (Array.length bind = sql_placeholder_count sql);
        let res =
          Search_index.search_blocks_aux ~use_namespace_last_part:ns sdb ~sql ~q
-           ~input ~page ~limit
+           ~input:(if ns then `Match else `Like input) ~page ~limit
        in
        check (Printf.sprintf "aux returns rows [%d]" i) (res = []))
     cases
@@ -713,6 +713,44 @@ let test_search_blocks_dangling_boolean () =
        check_eq (Printf.sprintf "dangling boolean [%d]" i) expected
          (Search_index.get_match_input q))
     cases
+
+let test_search_blocks_malformed_fts_falls_back_to_literal () =
+  let sdb = open_search_db () in
+  let page = test_uuid_string 99 and id = test_uuid_string 42 in
+  let q = "café and $Δ$" and special = "*foo and bar" in
+  let task_id = test_uuid_string 43 and special_id = test_uuid_string 44 in
+  Search_index.upsert_blocks sdb
+    [ Search_index.mk_index_item ~id ~page
+        ~title:("alpha " ^ Search_index.sanitize q ^ " omega") ()
+    ; Search_index.mk_index_item ~id:task_id ~page ~title:"Task status:open and urgent today" ()
+    ; Search_index.mk_index_item ~id:special_id ~page ~title:("query " ^ special) () ];
+  let ids rows = List.map (fun (r : Search_index.result) -> r.id) rows in
+  let search q =
+    Search_index.search_blocks_aux sdb
+      ~sql:"select id, page, title, rank from blocks_fts where title match ? limit ?"
+      ~q ~input:`Match ~page:None ~limit:10 |> ids
+  in
+  let scoped q =
+    Search_index.search_blocks_aux ~use_namespace_last_part:true sdb
+      ~sql:"select id, page, title, rank from blocks_fts where page = ? and (title match ? or title match ?) limit ?"
+      ~q ~input:`Match ~page:(Some page) ~limit:10 |> ids
+  in
+  check "malformed boolean-like input still searches literally" (search q = [ id ]);
+  check "unknown special queries match literally" (search special = [ special_id ]);
+  check "malformed namespace tail retries within its page" (scoped ("folder/" ^ q) = [ id ]);
+  check "unknown column selectors in namespace tails match literally"
+    (scoped "projects/status:open and urgent" = [ task_id ]);
+  Sqlite.close sdb
+
+let test_search_blocks_does_not_retry_unrelated_sql_errors () =
+  let sdb = open_search_db () in
+  let rows =
+    Search_index.search_blocks_aux sdb
+      ~sql:"select 'id', 'page', 'title' where case when ? = '%ab%' then abs(-9223372036854775808) else 1 end limit ?"
+      ~q:"ab" ~input:(`Like "%ab%") ~page:None ~limit:10
+  in
+  check "SQL errors do not replace a LIKE pattern with a literal FTS phrase" (rows = []);
+  Sqlite.close sdb
 
 (* cljs search-blocks-large-graph-benchmark-regression: the cljs spy asserts
    the generated SQL never orders by rank; on native the query SQL is a
@@ -2404,7 +2442,7 @@ let search_ids sdb q : string list =
        (fun (r : Search_index.result) -> r.Search_index.id)
        (Search_index.search_blocks_aux sdb
           ~sql:"select id, page, title, rank from blocks_fts where title match ? limit ?"
-          ~q ~input:(Search_index.get_match_input q) ~page:None ~limit:10))
+          ~q ~input:`Match ~page:None ~limit:10))
 
 (* cljs fts-rows-out-of-step: ids of blocks rows whose FTS row, looked
    up by the blocks rowid, is missing or holds other values. *)
@@ -2838,6 +2876,8 @@ let () =
   test_search_blocks_aux_bind_count ();
   test_search_blocks_escapes_quotes_for_fts ();
   test_search_blocks_dangling_boolean ();
+  test_search_blocks_malformed_fts_falls_back_to_literal ();
+  test_search_blocks_does_not_retry_unrelated_sql_errors ();
   test_search_blocks_large_graph_no_rank_scan ();
   test_short_block_search ();
   test_search_blocks_fuzzy_matches_from_search_db ();
