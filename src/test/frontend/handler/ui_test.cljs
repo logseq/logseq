@@ -176,6 +176,51 @@
                (state/replace-state! previous-state)
                (done))))))))
 
+(deftest mount-and-highlight-anchor-reveals-hidden-property-value-test
+  (async done
+    (let [repo "logseq_db_hidden_property_anchor"
+          anchor-uuid #uuid "11111111-1111-1111-1111-111111111111"
+          owner-uuid #uuid "22222222-2222-2222-2222-222222222222"
+          initial {:mode :global :show? false}
+          previous-state (state/get-state)
+          jump! (fn [hide? shown]
+                  (state/set-state! :ui/show-empty-and-hidden-properties? shown)
+                  (p/let [_ (p/with-redefs
+                             [ui-handler/<invoke-db-worker
+                              (fn [api _repo & _args]
+                                (p/resolved
+                                 (case api
+                                   :thread-api/pull
+                                   {:db/id 42
+                                    :block/uuid anchor-uuid
+                                    :block/parent {:block/uuid owner-uuid}
+                                    :logseq.property/created-from-property
+                                    {:logseq.property/hide? hide?}}
+
+                                   :thread-api/get-block-parents
+                                   [{:db/id 7 :block/uuid owner-uuid}])))
+                              ui-handler/highlight-element! (fn [_fragment] nil)]
+                              (ui-handler/mount-and-highlight-anchor!
+                               (str "ls-block-" anchor-uuid)))]
+                    (state/get-state :ui/show-empty-and-hidden-properties?)))]
+      (state/swap-state! assoc :git/current-repo repo)
+      (-> (p/let [hidden (jump! true initial)
+                  visible (jump! false initial)
+                  all-shown (jump! true {:mode :global :show? true})]
+            (is (= {:mode :block :ids #{owner-uuid} :show? true} hidden)
+                "The owner shows hidden properties so the value's row can render.")
+            (is (= initial visible)
+                "Values of visible properties change nothing.")
+            (is (= {:mode :global :show? true} all-shown)
+                "Hidden properties shown everywhere stay that way."))
+          (p/catch
+           (fn [error]
+             (is false (str error))))
+          (p/finally
+           (fn []
+             (state/replace-state! previous-state)
+             (done)))))))
+
 (deftest get-file-content-skips-when-db-worker-not-ready-test
   (let [previous @state/*db-worker]
     (try
