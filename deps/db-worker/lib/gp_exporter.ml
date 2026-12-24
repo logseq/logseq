@@ -3173,18 +3173,21 @@ let handle_queries (block : BM.t) (db : db)
 
 (* A single query can own the block. Mixed opening prose must keep its source. *)
 let standalone_query block =
+  let content node =
+    match coll_items node with
+    | [ String "Paragraph"; items ] -> coll_items items
+    | _ -> [ node ]
+  in
   let meaningful item =
     match coll_items item with
-    | [ String "Break_Line" ] -> false
+    | [ String ("Break_Line" | "Hard_Break_Line") ] -> false
     | [ String "Plain"; String s ] -> Unicode.trim s <> ""
     | _ -> true
   in
-  match List.map coll_items (collv (getv block "block.temp/ast-blocks")) with
-  | [ String "Custom" :: String "query" :: _ ] -> true
-  | [ [ String "Paragraph"; content ] ] ->
-    (match List.filter meaningful (coll_items content) with
-     | [ Vector (String "Macro" :: _) ] -> true
-     | _ -> false)
+  let items = collv (getv block "block.temp/ast-blocks") |> List.concat_map content in
+  match List.filter meaningful items with
+  | [ Vector (String "Custom" :: String "query" :: _) ]
+  | [ Vector (String "Macro" :: _) ] -> true
   | _ -> false
 
 let handle_block_properties (block : BM.t) (db : db)
@@ -3369,7 +3372,7 @@ let map_outside_code format title transform =
     Common_util.json_clj_of_wire (Json.parse raw) |> coll_items
     |> List.iter (fun pair ->
       match coll_items pair with
-      | [node; pos] ->
+      | [ ((Vector _ | List _) as node); (Map _ as pos) ] ->
         f (coll_items node) (Option.get (Clj_value.map_get_int pos "start_pos"))
           (Option.get (Clj_value.map_get_int pos "end_pos"))
       | _ -> ())
@@ -3975,7 +3978,7 @@ let build_asset_tx (asset_data : BM.t) (asset_name : string option)
 (* <handle-assets-in-block *)
 let handle_assets_in_block (block : BM.t) (walked : walked_ast)
     (import_state : import_state) (options : options) :
-    (BM.t * BM.t list) Eff.t =
+    ((string * string) list * BM.t list) Eff.t =
   let linked_files = ref !(walked.wa_zotero_linked_files) in
   let linked_base_dir =
     if !linked_files <> [] then
@@ -3989,7 +3992,7 @@ let handle_assets_in_block (block : BM.t) (walked : walked_ast)
     else None
   in
   match !(walked.wa_asset_links) with
-  | [] -> Eff.pure (block, [])
+  | [] -> Eff.pure ([], [])
   | asset_links ->
     List.map
       (fun asset_link ->
@@ -4055,15 +4058,19 @@ let handle_assets_in_block (block : BM.t) (walked : walked_ast)
                  else Some (link_text, uuid))
                asset_maps
            in
-           let title = Option.value ~default:"" (get_string block "block/title") in
-           let rewrite text = update_asset_links_in_block_title text link_text_uuids in
-           let title =
-             if String.contains title '`' || Common_util.str_includes title "~~~" then
-               map_outside_code (Option.get (get_string block "block/format")) title rewrite
-             else rewrite title
-           in
-           let block' = BM.put block "block/title" (strv title) in
-           (block', asset_blocks))
+           (link_text_uuids, asset_blocks))
+
+let rewrite_asset_links block = function
+  | [] -> block
+  | links ->
+    let title = Option.get (get_string block "block/title") in
+    let rewrite text = update_asset_links_in_block_title text links in
+    let title =
+      if String.contains title '`' || Common_util.str_includes title "~~~" then
+        map_outside_code (Option.get (get_string block "block/format")) title rewrite
+      else rewrite title
+    in
+    BM.put block "block/title" (strv title)
 
 (* ---------- hls linked pdfs (cljs ~1900-1930) ---------- *)
 
@@ -4509,10 +4516,10 @@ let build_block_tx_core (db : db) (block : BM.t)
   (block_after, properties_tx @ deadline_tx)
 
 let complete_block_tx_data (db : db) (block_src : BM.t)
-    (block_after_assets : BM.t) (pre_blocks : (string, unit) Hashtbl.t)
+    (block_after : BM.t) (pre_blocks : (string, unit) Hashtbl.t)
     (per_file_state : per_file_state) (walked : walked_ast)
     (options : options) (properties_tx : BM.t list)
-    (asset_blocks_tx : BM.t list) : BM.t list =
+    ((asset_links, asset_blocks_tx) : (string * string) list * BM.t list) : BM.t list =
   let journal_page_created_at =
     match getv block_src "block/page" with
     | Some v ->
@@ -4526,9 +4533,9 @@ let complete_block_tx_data (db : db) (block_src : BM.t)
   let prepared =
     match journal_page_created_at with
     | Some ms ->
-      BM.put block_after_assets "block/created-at"
+      BM.put block_after "block/created-at"
         (Common_util.value_of_ms (Time.epoch_ms_to_int64 ms))
-    | None -> block_after_assets
+    | None -> block_after
   in
   let block' =
     prepared
@@ -4541,7 +4548,8 @@ let complete_block_tx_data (db : db) (block_src : BM.t)
             options.import_state.all_idents)
     |> (fun b ->
           handle_embeds b per_file_state.pfs_page_names_to_uuids walked options)
-    |> (fun b -> if !(walked.wa_asset_links) = [] then handle_quotes b options else b)
+    |> (fun b -> handle_quotes b options)
+    |> (fun b -> rewrite_asset_links b asset_links)
     |> (fun b -> update_block_marker b db options)
     |> handle_math
     |> (fun b -> update_block_priority b options)
@@ -4564,7 +4572,7 @@ let build_block_tx_sync (db : db) (block : BM.t)
     build_block_tx_core db block per_file_state walked options
   in
   complete_block_tx_data db block block_after pre_blocks per_file_state walked
-    options properties_tx []
+    options properties_tx ([], [])
 
 let build_block_tx (db : db) (block : BM.t)
     (pre_blocks : (string, unit) Hashtbl.t) (per_file_state : per_file_state)
@@ -4572,17 +4580,10 @@ let build_block_tx (db : db) (block : BM.t)
   let block_after, properties_tx =
     build_block_tx_core db block per_file_state walked options
   in
-  if !(walked.wa_asset_links) <> [] then
-    (* Quote formatting rebuilds the title from source, before asset UUIDs replace links. *)
-    handle_assets_in_block (handle_quotes block_after options) walked options.import_state options
-    |> Eff.map
-         (fun (block_after_assets, asset_blocks_tx) ->
-           complete_block_tx_data db block block_after_assets pre_blocks
-             per_file_state walked options properties_tx asset_blocks_tx)
-  else
-    Eff.pure
-      (complete_block_tx_data db block block_after pre_blocks per_file_state
-         walked options properties_tx [])
+  handle_assets_in_block block_after walked options.import_state options
+  |> Eff.map (fun assets ->
+    complete_block_tx_data db block block_after pre_blocks
+      per_file_state walked options properties_tx assets)
 
 (* index-walked-ast-blocks *)
 let index_walked_ast_blocks (user_config : (attr * value) list)

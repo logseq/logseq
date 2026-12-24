@@ -1541,7 +1541,8 @@ let extract_blocks (ast : value list) (content : string) (format : string)
             | None -> empty_properties_result
           in
           let property_ranges =
-            property_source_ranges pos_meta
+            let ranges = property_source_ranges pos_meta in
+            if format = "org" then List.rev_append ranges property_ranges else ranges
           in
           loop headings rest (block_idx + 1) timestamps properties
             property_ranges body consumed' (prev_block_num + 1)

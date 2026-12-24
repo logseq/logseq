@@ -714,17 +714,18 @@ let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = 
              let with_body heading body =
                column ~grow:1. ~min_width:0 ~cross:`stretch [ heading; body ]
              in
-             (match highlight, Render_inline.plain_text ~allow_newlines:true rest with
-              | None, Some _ ->
-                  let body = String.sub rest (i + 1) (String.length rest - i - 1) in
-                  with_body (heading_line (String.sub rest 0 i))
-                    (wrap ~cls:"block-body" body)
-              | _ ->
-                  let first, body = Render_inline.native_heading_lines ~self ?query_function ?highlight rest in
-                  let heading = heading_line ~parsed:first "" in
-                  match body with
-                  | None -> heading
-                  | Some body -> with_body heading (wrap ~cls:"block-body" ~parsed:body "")))
+             if not Platform.desktop ||
+                (Option.is_none highlight && Option.is_some (Render_inline.plain_text ~allow_newlines:true rest))
+             then
+               let body = String.sub rest (i + 1) (String.length rest - i - 1) in
+               with_body (heading_line (String.sub rest 0 i))
+                 (wrap ~cls:"block-body" ~self ?query_function ?highlight body)
+             else
+               let first, body = Render_inline.native_heading_lines ~self ?query_function ?highlight rest in
+               let heading = heading_line ~parsed:first "" in
+               match body with
+               | None -> heading
+               | Some body -> with_body heading (wrap ~cls:"block-body" ~parsed:body ""))
     | None ->
         if rest = "" then
           D.el ~key:"btw-empty" ~tag:"span"
