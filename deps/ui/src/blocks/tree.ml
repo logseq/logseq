@@ -140,15 +140,9 @@ let query_body ?page_title ~scope (b : Model.block) =
             (S.collapse_sig ()))
           (Render.query_below_el ?page_title uuid) ]
 
-let journal_entity (b : Model.block) =
-  List.mem "logseq.class/Journal" b.block_tag_idents
-
-let editable_for_block editable (b : Model.block) =
-  editable && not (journal_entity b)
-
 let row_attrs_of ~scope ~depth ~editable uuid (b : Model.block)
     (v : S.collapse_view) =
-  let editable = editable_for_block editable b in
+  let editable = Model.editable_for_block editable b in
   let can_fold = S.can_fold_block b in
   let embed = b.Model.block_original <> None in
   (* the row's DOM id is the kind's accessibility-identifier — it stays
@@ -862,7 +856,7 @@ let query_owner (b : Model.block) =
 
 let content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~editable uuid (b : Model.block) : t =
   let oversized = S.title_too_long uuid b in
-  let editable = editable_for_block editable b && not oversized in
+  let editable = Model.editable_for_block editable b && not oversized in
   let b = match live with
     | `Rich title -> { b with Model.block_title = title }
     | `Plain | `Stored -> b
@@ -1043,7 +1037,7 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
   (* cljs unmounts .block-content while editing and removes the editor
      entirely in normal mode — .block-title-wrap must be absent for the
      edited block or e2e counts a stale title *)
-  let editable = editable_for_block editable b in
+  let editable = Model.editable_for_block editable b in
 
   title_slot @@ reactive
     (fun editing ->
