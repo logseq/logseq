@@ -76,6 +76,7 @@ type job =
   ; page_id : entity_id
   ; db : db
   ; opts : opts
+  ; old_stem : string option
   ; old_path : string option
   ; new_path : string option
   ; delete_ : bool }
@@ -365,6 +366,42 @@ let affected_page_ids ~(db_before : db) ~(db_after : db) ~(tx_data : datom list)
   |> List.rev_append (hosts db_before)
   |> List.rev_append (hosts db_after)
   |> dedup_ids
+
+let expand_collision_page_ids ~(db_before : db) ~(db_after : db)
+    ~(index_before : stem_index) ~(index_after : stem_index)
+    (affected : entity_id list) : entity_id list =
+  let seen = Hashtbl.create 16 in
+  let add id =
+    if not (Hashtbl.mem seen id) then Hashtbl.add seen id ()
+  in
+  List.iter add affected;
+  let add_group db index stem =
+    match Hashtbl.find_opt index stem with
+    | Some uuids ->
+        SS.iter
+          (fun uuid ->
+            match entity db (Lookup_ref ("block/uuid", Uuid uuid)) with
+            | Some page when non_journal_page page -> add page.id
+            | _ -> ())
+          uuids
+    | None -> ()
+  in
+  List.iter
+    (fun pid ->
+      (match entity db_before (Entity_id pid) with
+       | Some page when non_journal_page page ->
+           (match normalize_file_stem_opt (Ldb.string_value page "block/title") with
+            | Some stem -> add_group db_before index_before stem
+            | None -> ())
+       | _ -> ());
+      match entity db_after (Entity_id pid) with
+      | Some page when non_journal_page page ->
+          (match normalize_file_stem_opt (Ldb.string_value page "block/title") with
+           | Some stem -> add_group db_after index_after stem
+           | None -> ())
+      | _ -> ())
+    affected;
+  Hashtbl.fold (fun id () acc -> id :: acc) seen []
 
 (* ---------- enabled / platform ---------- *)
 
@@ -919,6 +956,9 @@ let page_job repo ~(db_before : db) ~(db_after : db) (page_id : entity_id)
   ; page_id
   ; db = db_after
   ; opts
+  ; old_stem =
+      Option.bind before_page (fun p ->
+          normalize_file_stem_opt (Ldb.string_value p "block/title"))
   ; old_path
   ; new_path
   ; delete_ = deleted_page after_page }
@@ -939,7 +979,11 @@ let queue_job (job : job) : unit =
             superseded by another edit must still delete the original mirror
             file, not merely the intermediate renamed path. *)
          { job with
-           old_path =
+           old_stem =
+             (match old.old_path with
+              | Some _ -> old.old_stem
+              | None -> job.old_stem)
+         ; old_path =
              (match old.old_path with
               | Some _ -> old.old_path
               | None -> job.old_path) }
@@ -952,12 +996,28 @@ let drain_repo_jobs repo : job list =
       Hashtbl.remove queued_page_jobs repo;
       Hashtbl.fold (fun _ j acc -> j :: acc) t []
 
+let path_claimed_by_other (job : job) (path : string) : bool =
+  match job.old_stem with
+  | None -> false
+  | Some stem ->
+      pages_with_file_stem job.repo job.db stem
+      |> List.exists (fun (other : entity) ->
+             other.id <> job.page_id
+             &&
+             match page_relative_path job.repo job.db other ~opts:job.opts with
+             | Some relative -> mirror_path job.repo relative = path
+             | None -> false)
+
+let delete_unclaimed_file job path =
+  if path_claimed_by_other job path then Db_worker_effect.pure ()
+  else delete_file path
+
 let rec run_job (job : job) : Wire.t Db_worker_effect.t =
   let open Db_worker_effect.Infix in
   if job.delete_ then
     match job.old_path with
     | Some old_path ->
-        delete_file old_path
+        delete_unclaimed_file job old_path
         >>= fun () ->
         Db_worker_effect.pure
           (Wire.Map
@@ -980,7 +1040,7 @@ let rec run_job (job : job) : Wire.t Db_worker_effect.t =
                     Wire.get "reason" result
                     = Some (Wire.Keyword "unchanged")
                 | _ -> false) ->
-         delete_file old_path
+         delete_unclaimed_file job old_path
      | _ -> Db_worker_effect.pure ())
     >>= fun () -> Db_worker_effect.pure result
 
@@ -1016,6 +1076,10 @@ let handle_tx_report repo (report : tx_report) (opts : opts)
         ~db_after:report.db_after ~page_ids:affected
     in
     Hashtbl.replace stem_cache repo (report.db_after, index_after);
+    let affected =
+      expand_collision_page_ids ~db_before:report.db_before
+        ~db_after:report.db_after ~index_before ~index_after affected
+    in
     let from_disk =
       List.exists
         (fun (k, v) ->

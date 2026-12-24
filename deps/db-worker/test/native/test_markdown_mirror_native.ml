@@ -1593,6 +1593,42 @@ let test_rename_removes_old_mirror_path_test () =
         (page_path "pages/New Name.md")
         (Some (page_marker page_uuid ^ "\n\n- body")))
 
+let test_collision_group_reorders_without_losing_mirror_test () =
+  with_mirror_fs (fun () ->
+      let lower_uuid = "11111111-1111-4111-8111-111111111111" in
+      let existing_uuid = "22222222-2222-4222-8222-222222222222" in
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:
+            [ pb "Other Collision" ~uuid:lower_uuid
+                ~children:[ blk "incoming" () ] ()
+            ; pb "Same Collision" ~uuid:existing_uuid
+                ~children:[ blk "original" () ] () ]
+          ()
+      in
+      let db = db_of conn in
+      let existing = page_by_title db "Same Collision" in
+      MM.set_enabled repo true;
+      ignore (mirror_page db existing ());
+      check_file "existing collision starts at base path"
+        (page_path "pages/Same Collision.md")
+        (Some (page_marker existing_uuid ^ "\n\n- original"));
+      let lower = page_by_title db "Other Collision" in
+      let report =
+        Datascript.with_tx_string db
+          (Printf.sprintf
+             "[{:db/id %d :block/title \"Same Collision\" :block/name \"same collision\"}]"
+             lower.id)
+      in
+      ignore (Datascript.reset_conn_bang conn report.db_after);
+      ignore (handle_tx_report report ());
+      check_file "lower uuid page moves into the base collision path"
+        (page_path "pages/Same Collision.md")
+        (Some (page_marker lower_uuid ^ "\n\n- incoming"));
+      check_file "existing collision moves to its suffixed path"
+        (page_path "pages/Same Collision (2).md")
+        (Some (page_marker existing_uuid ^ "\n\n- original")))
+
 (* (deftest rename-updates-linking-page-mirror-test ...) *)
 let test_rename_updates_linking_page_mirror_test () =
   with_mirror_fs (fun () ->
@@ -2540,6 +2576,8 @@ let cases : unit Alcotest.test_case list =
       `Quick test_repeated_edits_coalesce_to_latest_content_test
   ; Alcotest.test_case "rename-removes-old-mirror-path-test" `Quick
       test_rename_removes_old_mirror_path_test
+  ; Alcotest.test_case "collision-group-reorders-without-losing-mirror-test" `Quick
+      test_collision_group_reorders_without_losing_mirror_test
   ; Alcotest.test_case "rename-updates-linking-page-mirror-test" `Quick
       test_rename_updates_linking_page_mirror_test
   ; Alcotest.test_case
