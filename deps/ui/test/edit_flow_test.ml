@@ -1798,6 +1798,24 @@ let test_cut_selection_waits_for_clipboard_write (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+(* frontend.handler.editor-test/select-parent-target-uses-page-ness:
+   a nested selection expands to its parent block, while a top-level block
+   expands to the whole page rather than treating the page as a nested block. *)
+let test_select_parent_block_targets (h : host) =
+  let child = Test_check.block "child" "Child" in
+  let parent = Test_check.block ~children:[ child ] "parent" "Parent" in
+  stage_page h [ parent; Test_check.block "sibling" "Sibling" ];
+  install_worker ~repo:h.repo h;
+  A.select_single_in ~scope:"main" "child";
+  A.select_parent ();
+  check "select-parent on a nested block selects its parent block"
+    (S.selected () = S.String_set.singleton "parent");
+  A.select_parent ();
+  check "select-parent on a top-level block selects the whole page"
+    (S.selected () = S.String_set.of_list [ "parent"; "child"; "sibling" ]);
+  reset_editor ();
+  Js.Promise.resolve ()
+
 (* ---------- structural input ---------- *)
 
 let test_enter_split (h : host) =
@@ -7235,6 +7253,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_markdown_paste_extract_lifetime h in
   let* () = test_collapsed_parent_structured_clipboard h in
   let* () = test_cut_selection_waits_for_clipboard_write h in
+  let* () = test_select_parent_block_targets h in
   let* () = test_exit_waits_for_save h in
   let* () = test_exit_race_preserves_clicked_editor h in
   let* () = test_shift_exit_without_click_selects h in
