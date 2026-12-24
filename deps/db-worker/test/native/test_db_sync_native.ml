@@ -1520,21 +1520,14 @@ let test_flush_pending_splits_large_upload_request () =
       check "second chunk 2" (List.length uploaded2 = 2);
       check "inflight [tx-id]" (requested_tx_ids client = [ tx_id ]))
 
-(* flush-pending-waits-for-large-upload-chunk-ack-test was removed: its
-   "one send while awaiting ACK" assertion encoded behavior that is stale
-   versus current master. The master oracle — an unacknowledged leading
-   fragment is re-sent by every flush until the server acks it — is covered
-   by flush-pending-retries-large-upload-chunk-until-server-ack below, and
-   timeout/reconnect recovery remains covered by
-   flush-pending-reports-upload-response-timeout and
-   reopen-after-lost-fragment-ack. *)
-
-(* (deftest flush-pending-retries-large-upload-chunk-until-server-ack-test ...)
-   master oracle: two flush-pending! calls before the server ack each send
-   the same leading 5000-datom fragment — fragments are fire-and-forget in
-   cljs inflight, so a repeat flush re-prepares and re-sends the chunk
-   until the server acks it. *)
-let test_flush_pending_retries_large_upload_chunk_until_server_ack () =
+(* (deftest flush-pending-waits-for-large-upload-chunk-ack-test ...)
+   LUI intentionally serializes a large fragment behind its upload response;
+   timeout/reconnect recovery is covered separately. The current-master
+   flush-pending-retries-large-upload-chunk-until-server-ack-test oracle is
+   not copied verbatim: tx/batch responses carry no fragment-generation
+   correlation id, so two physically outstanding retries of the same logical
+   chunk can misattribute a stale rejection to the newer request. *)
+let test_flush_pending_waits_for_large_upload_chunk_ack () =
   with_large_upload (fun client sent tx_id child1 ->
       let child_ref = block_uuid_lookup (entity_block_uuid child1) in
       let tx_data =
@@ -1550,24 +1543,17 @@ let test_flush_pending_retries_large_upload_chunk_until_server_ack () =
             ~tx_data_v:(Wire.Array tx_data) tx_id ];
       await_unit (Sync_apply.flush_pending test_repo client);
       await_unit (Sync_apply.flush_pending test_repo client);
-      check "two flushes before the ack resend the chunk"
-        (List.length !sent = 2);
+      check "one send while awaiting ACK" (List.length !sent = 1);
       List.iter
         (fun payload ->
            let tx_entry = payload_tx_entry payload in
            let uploaded_tx = uploaded_tx_of tx_entry in
            check "type tx/batch"
              (Wire.get "type" payload = Some (Wire.String "tx/batch"));
-           (* cljs (is (nil? (:tx-id tx-entry))): the leading chunk is a
-              fragment — its wire id is never the parent tx id *)
-           check "fragment id is not the parent tx id"
+           check "first chunk has its own ID"
              (str_field "tx-id" tx_entry <> tx_id);
            check "5000 chunk" (List.length uploaded_tx = 5000))
-        !sent;
-      let first_chunk = uploaded_tx_of (payload_tx_entry (List.hd !sent)) in
-      let retry_chunk = uploaded_tx_of (payload_tx_entry (List.nth !sent 1)) in
-      check "the retry resends the same chunk contents"
-        (List.for_all2 wire_equal first_chunk retry_chunk))
+        !sent)
 
 (* (deftest flush-pending-splits-large-upload-request-with-dependent-blocks-test
    ...) *)
@@ -9529,14 +9515,7 @@ let test_batch_ack_confirms_chunk_without_pull () =
       check "intermediate chunk has its own ID" (str_field "tx-id" entry <> tx_id);
       let sent_count = List.length !sent in
       await_unit (Sync_apply.flush_pending test_repo client);
-      (* master flush-pending-retries-large-upload-chunk-until-server-ack-test:
-         an unacknowledged leading fragment is re-sent by every flush; the
-         content-keyed fragment registration keeps the same wire id *)
-      check "an unacknowledged intermediate chunk is re-sent"
-        (List.length !sent = sent_count + 1);
-      check "the re-sent chunk keeps its wire id"
-        (str_field "tx-id" (payload_tx_entry (List.nth !sent sent_count))
-         = str_field "tx-id" entry);
+      check "intermediate chunk waits for its ACK" (List.length !sent = sent_count);
       let row = journal_uploaded_entry server 1 entry in
       ack_journal client 0 1 [ row ];
       check_no_pull sent;
@@ -21974,8 +21953,8 @@ let () =
         ; Alcotest.test_case "flush-pending-splits-large-upload-request"
             `Quick test_flush_pending_splits_large_upload_request
         ; Alcotest.test_case
-            "flush-pending-retries-large-upload-chunk-until-server-ack"
-            `Quick test_flush_pending_retries_large_upload_chunk_until_server_ack
+            "flush-pending-waits-for-large-upload-chunk-ack"
+            `Quick test_flush_pending_waits_for_large_upload_chunk_ack
         ; Alcotest.test_case
             "flush-pending-splits-large-upload-request-with-dependent-blocks"
             `Quick

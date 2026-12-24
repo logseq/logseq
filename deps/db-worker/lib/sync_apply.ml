@@ -244,23 +244,6 @@ let start_upload_request (client : Sync_state.client)
   request.response <- Awaiting_response (Some timer);
   client.upload_request := Some request
 
-(* cljs inflight holds only the batch entries that carry their own tx-id;
-   leading fragments of a split large upload are fire-and-forget there, so
-   a repeat flush re-sends the same leading chunk until the server acks it
-   (flush-pending-retries-large-upload-chunk-until-server-ack-test). A
-   fragment-only upload request must not hold the upload slot; a request
-   covering a final chunk (id = parent) or one closing its socket does. *)
-let upload_request_covers_inflight (request : Sync_state.upload_request) : bool =
-  List.exists (fun (id, parent) -> id = parent) request.Sync_state.entries
-
-let upload_slot_held (client : Sync_state.client) : bool =
-  match !(client.upload_request) with
-  | Some (request : Sync_state.upload_request) -> (
-      match request.response with
-      | Closing_socket -> true
-      | Awaiting_response _ -> upload_request_covers_inflight request)
-  | None -> false
-
 (* ---- large title wrappers ---- *)
 
 let upload_large_title repo graph_id title (aes_key : Wire.t)
@@ -2553,17 +2536,6 @@ let send_tx_batch (client : Sync_state.client)
       tx_entries
     |> List.sort_uniq compare
   in
-  (* A re-sent leading fragment supersedes the still-unacknowledged
-     fragment-only request: same pending source, same chunks — the slot is
-     replaced rather than stacked, and its response timer restarts (cljs
-     start-upload-response-timeout! per send). *)
-  (match !(client.upload_request) with
-   | Some (request : Sync_state.upload_request) -> (
-       match request.response with
-       | Awaiting_response _ when not (upload_request_covers_inflight request) ->
-           finish_upload_request client
-       | _ -> ())
-   | None -> ());
   start_upload_request client
     { Sync_state.entries
     ; outliner_ops
@@ -2664,7 +2636,7 @@ let upload_pending_batch ~repair repo (client : Sync_state.client) (conn : conn)
            >>= fun tx_entries' ->
            Sync_state.with_graph_access (fun () ->
                if is_current () && Sync_transport.ws_open ws
-                  && not (upload_slot_held client)
+                  && !(client.upload_request) = None
                   && Sync_client_op.get_local_tx repo = local_tx
                   && Hashtbl.find_opt repo_latest_remote_tx repo = local_tx then
                  send_tx_batch client ws local_tx tx_entries tx_entries'
@@ -2683,6 +2655,7 @@ let flush_pending ?(repair = fun repo _ ->
       (Sync_util.ex_info "Confirmed graph checksum differs from server"
          [ Wire.keyword "repo", Wire.String repo ])) repo
     (client : Sync_state.client) : unit Db_worker_effect.t =
+  let request = !(client.upload_request) in
   let local_tx = Sync_client_op.get_local_tx repo in
   let remote_tx = Hashtbl.find_opt repo_latest_remote_tx repo in
   let conn = Worker_state.datascript_conn repo in
@@ -2702,7 +2675,7 @@ let flush_pending ?(repair = fun repo _ ->
     not snapshot_conflict
     && not (Sync_state.awaiting_hello client)
     && local_tx = remote_tx
-    && not (upload_slot_held client)
+    && request = None
     && ws_open_state && online
     && not upload_stopped_state
   in
