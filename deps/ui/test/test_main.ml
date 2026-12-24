@@ -5738,6 +5738,81 @@ let test_graph_creation_and_open ~finish =
           restore ();
           Js.Promise.resolve ()))
 
+(* frontend.handler.config-test/set-config-reads-current-config-through-worker-test,
+   set-config-recreates-missing-config-edn-test, and
+   set-config-repairs-invalid-config-edn-test. LUI persists file entities through
+   thread-api/transact instead of master's save-file!, but the recovery contract
+   is the same: a settings write must not be locked by a missing or malformed
+   config.edn. *)
+let test_config_mutation_recovery ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker in
+  let restore () =
+    Runtime.worker := previous_worker;
+    finish ()
+  in
+  let file_content = ref (Wire.String "{:ui/show-brackets? false}") in
+  let calls = ref [] in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ name, args ];
+         match name with
+         | "thread-api/get-file-content" -> !file_content
+         | _ -> Wire.Nil));
+  let transacted_contents () =
+    List.filter_map
+      (fun (name, args) ->
+        match name, args with
+        | "thread-api/transact", [ Wire.String _repo; Wire.Array [ file ]; _; _ ] ->
+            Wire.map_get_string file "file/content"
+        | _ -> None)
+      !calls
+  in
+  let write_brackets repo value =
+    Sdk_config.mutate_config repo (fun _cfg ->
+        Wire.Map [ Wire.kw "ui/show-brackets?", Wire.Bool value ])
+  in
+  let contains needle text = Str_util.contains text needle in
+  ignore
+    ((let* () = write_brackets "logseq_db_config_valid" true in
+      check "Config mutation reads the current config through the worker"
+        (List.exists
+           (fun (name, args) ->
+             name = "thread-api/get-file-content"
+             && args = [ Wire.String "logseq_db_config_valid"
+                       ; Wire.String Sdk_config.config_path ])
+           !calls);
+      check "Config mutation preserves and updates the current config entry"
+        (transacted_contents () = [ "{:ui/show-brackets? true}" ]);
+      calls := [];
+      file_content := Wire.Nil;
+      let* () = write_brackets "logseq_db_config_missing" false in
+      let missing_content = String.concat "
+" (transacted_contents ()) in
+      check "A missing config file is recreated with the requested setting"
+        (contains ":ui/show-brackets? false" missing_content);
+      xfail "A missing config file is recreated from the default config"
+        (contains ":meta/version 1" missing_content);
+      calls := [];
+      file_content := Wire.String "{:ui/show-brackets?";
+      let* invalid_write_succeeded =
+        (let* () = write_brackets "logseq_db_config_invalid" false in
+         Js.Promise.resolve true)
+        |> Js.Promise.catch (fun _ -> Js.Promise.resolve false)
+      in
+      let invalid_content = String.concat "
+" (transacted_contents ()) in
+      xfail "An invalid config file is repaired instead of locking settings writes"
+        (invalid_write_succeeded
+         && contains ":ui/show-brackets? false" invalid_content
+         && contains ":meta/version 1" invalid_content);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("config mutation recovery test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
 let test_boot () =
   Array.iter (fun (key, value) ->
     check ("English UI text follows the canonical dictionary: " ^ key)
@@ -7988,6 +8063,7 @@ let () =
      stage, so it does not depend on the shared drive mount. *)
   test_startup_graph_resolution ~finish:(fun () ->
   test_graph_creation_and_open ~finish:(fun () ->
+  test_config_mutation_recovery ~finish:(fun () ->
   Ui_dom_web_regression_test.backup_pruning ~finish:(fun () ->
   Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
   Ui_dom_web_regression_test.desktop_create_reservation ~finish:(fun () ->
@@ -8015,4 +8091,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))))))))))))))
+          test_editor_cmds ()))))))))))))))))))))))))))
