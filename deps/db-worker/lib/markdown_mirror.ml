@@ -1003,6 +1003,7 @@ let path_claimed_by_other (job : job) (path : string) : bool =
       pages_with_file_stem job.repo job.db stem
       |> List.exists (fun (other : entity) ->
              other.id <> job.page_id
+             && mirrorable_page other
              &&
              match page_relative_path job.repo job.db other ~opts:job.opts with
              | Some relative -> mirror_path job.repo relative = path

@@ -1629,6 +1629,38 @@ let test_collision_group_reorders_without_losing_mirror_test () =
         (page_path "pages/Same Collision (2).md")
         (Some (page_marker existing_uuid ^ "\n\n- original")))
 
+let test_hidden_collision_member_does_not_preserve_stale_mirror_test () =
+  with_mirror_fs (fun () ->
+      let active_uuid = "11111111-1111-4111-8111-111111111111" in
+      let hidden_uuid = "22222222-2222-4222-8222-222222222222" in
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:
+            [ pb "Same Collision" ~uuid:active_uuid
+                ~children:[ blk "active" () ] ()
+            ; pb "Same Collision" ~uuid:hidden_uuid
+                ~properties:[ "logseq.property/hide?", Bool true ]
+                ~children:[ blk "hidden" () ] () ]
+          ()
+      in
+      let db = db_of conn in
+      let active = page_by_title db "Same Collision" in
+      MM.set_enabled repo true;
+      ignore (mirror_page db active ());
+      check_file "active collision starts at base path"
+        (page_path "pages/Same Collision.md")
+        (Some (page_marker active_uuid ^ "\n\n- active"));
+      let report =
+        Datascript.with_tx_string db
+          (Printf.sprintf
+             "[{:db/id %d :block/title \"Moved Away\" :block/name \"moved away\"}]"
+             active.id)
+      in
+      ignore (Datascript.reset_conn_bang conn report.db_after);
+      ignore (handle_tx_report report ());
+      check "hidden collision member does not keep stale mirror"
+        (not (file_exists (page_path "pages/Same Collision.md"))))
+
 (* (deftest rename-updates-linking-page-mirror-test ...) *)
 let test_rename_updates_linking_page_mirror_test () =
   with_mirror_fs (fun () ->
@@ -2578,6 +2610,8 @@ let cases : unit Alcotest.test_case list =
       test_rename_removes_old_mirror_path_test
   ; Alcotest.test_case "collision-group-reorders-without-losing-mirror-test" `Quick
       test_collision_group_reorders_without_losing_mirror_test
+  ; Alcotest.test_case "hidden-collision-member-does-not-preserve-stale-mirror-test" `Quick
+      test_hidden_collision_member_does_not_preserve_stale_mirror_test
   ; Alcotest.test_case "rename-updates-linking-page-mirror-test" `Quick
       test_rename_updates_linking_page_mirror_test
   ; Alcotest.test_case
