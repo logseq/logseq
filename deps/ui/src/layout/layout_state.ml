@@ -541,7 +541,12 @@ let close_workspace st ws_id =
   let active = (Runtime.signal_get st.layout).active_ws in
   let close () =
     apply ~save:flush_persist st (fun l -> L.close_workspace l ws_id);
-    if active <> (Runtime.signal_get st.layout).active_ws then follow_main_leaf st
+    if active <> (Runtime.signal_get st.layout).active_ws then begin
+      (* Closing a tab can reveal another visit to the same URL. The
+         router will not commit again when the hash stays unchanged. *)
+      anchor_workspace st;
+      follow_main_leaf st
+    end
   in
   if active = ws_id then before_navigation st close else close ()
 
