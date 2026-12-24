@@ -5377,6 +5377,111 @@ let test_rtc_error () =
   check "RTC errors ignore unrelated download failures"
     (not (Rtc_error.report unrelated))
 
+(* frontend.handler.graph-test/resolve-startup-repo — startup selection is a
+   stable navigation guard: deep links win, then this tab's graph, then the
+   persisted current graph, then the first registered graph. *)
+let test_startup_graph_resolution ~finish =
+  let open Promise_ext in
+  let first = "logseq_db_boot-test-first"
+  and tab = "logseq_db_boot-test-tab"
+  and current = "logseq_db_boot-test-current"
+  and url = "logseq_db_boot-test-url"
+  and source = "logseq_db_boot-test-source"
+  and work = "logseq_db_boot-test-work" in
+  let repos = [ first; tab; current; url; source; work ] in
+  let url_uuid = "11111111-1111-1111-1111-111111111111"
+  and shared_uuid = "22222222-2222-4222-8222-222222222222"
+  and tab_uuid = "33333333-3333-4333-8333-333333333333" in
+  let previous_hash = Ui_services.nav_hash ()
+  and previous_tab_repo = Ui_services.session_get "ls-tab-repo"
+  and previous_tab_graph_id = Ui_services.session_get "ls-tab-graph-id"
+  and previous_last_repo = Ui_services.storage_get "ls-last-repo" in
+  let restore_session key = function
+    | Some value -> Ui_services.session_set key value
+    | None -> Ui_services.session_set key ""
+  in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let clear () =
+    Ui_services.session_set "ls-tab-repo" "";
+    Ui_services.session_set "ls-tab-graph-id" "";
+    Ui_services.storage_remove "ls-last-repo";
+    Ui_services.nav_set_hash "#/"
+  in
+  let run_case (name, expected, setup, expected_failure) =
+    clear ();
+    setup ();
+    let* selected = Boot.pick_graph repos in
+    if expected_failure then xfail name (selected = expected)
+    else check name (selected = expected);
+    Js.Promise.resolve ()
+  in
+  let rec sequence cases =
+    match cases with
+    | [] ->
+        Ui_services.nav_set_hash previous_hash;
+        restore_session "ls-tab-repo" previous_tab_repo;
+        restore_session "ls-tab-graph-id" previous_tab_graph_id;
+        restore_storage "ls-last-repo" previous_last_repo;
+        List.iter Graphs_meta.drop [ first; tab; current; url; source; work ];
+        finish ();
+        Js.Promise.resolve ()
+    | case :: rest ->
+        let* () = run_case case in
+        sequence rest
+  in
+  ignore
+    (sequence
+       [ ( "startup resolution prefers this tab's repo over the persisted graph"
+         , tab
+         , (fun () ->
+             Ui_services.session_set "ls-tab-repo" tab;
+             Ui_services.storage_set "ls-last-repo" current)
+         , false )
+       ; ( "startup resolution resolves a tab graph id through graph metadata"
+         , tab
+         , (fun () ->
+             Graphs_meta.remember_uuid tab tab_uuid;
+             Ui_services.session_set "ls-tab-graph-id" tab_uuid)
+         , false )
+       ; ( "startup resolution prefers a graph-id deep link over the tab graph"
+         , url
+         , (fun () ->
+             Graphs_meta.remember_uuid url url_uuid;
+             Ui_services.session_set "ls-tab-repo" tab;
+             Ui_services.nav_set_hash ("#/page/Home?graph-id=" ^ url_uuid))
+         , false )
+       ; ( "startup resolution keeps the tab copy when graphs share a graph id"
+         , tab
+         , (fun () ->
+             Graphs_meta.remember_uuid tab shared_uuid;
+             Graphs_meta.remember_uuid source shared_uuid;
+             Ui_services.session_set "ls-tab-repo" tab;
+             Ui_services.nav_set_hash ("#/page/Home?graph-id=" ^ shared_uuid))
+         , false )
+       ; ( "startup resolution ignores an unknown graph id and uses the persisted graph"
+         , current
+         , (fun () ->
+             Ui_services.storage_set "ls-last-repo" current;
+             Ui_services.nav_set_hash "#/page/Home?graph-id=99999999-9999-4999-8999-999999999999")
+         , false )
+       ; ( "startup resolution skips a missing tab repo before the persisted graph"
+         , current
+         , (fun () ->
+             Ui_services.session_set "ls-tab-repo" "logseq_db_boot-test-missing";
+             Ui_services.storage_set "ls-last-repo" current)
+         , false )
+       ; ( "startup resolution skips a stale persisted repo before the first graph"
+         , first
+         , (fun () -> Ui_services.storage_set "ls-last-repo" "logseq_db_boot-test-deleted")
+         , false )
+       ; ( "startup resolution accepts legacy graph-name deep links"
+         , work
+         , (fun () -> Ui_services.nav_set_hash "#/page/Home?graph=boot-test-work")
+         , true ) ])
+
 let test_boot () =
   Array.iter (fun (key, value) ->
     check ("English UI text follows the canonical dictionary: " ^ key)
@@ -7625,6 +7730,7 @@ let () =
      the summary + exit must wait for that stage. The parity suite runs
      first: it mounts its own app session and cleans up on its own drain
      stage, so it does not depend on the shared drive mount. *)
+  test_startup_graph_resolution ~finish:(fun () ->
   Ui_dom_web_regression_test.backup_pruning ~finish:(fun () ->
   Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
   Ui_dom_web_regression_test.desktop_create_reservation ~finish:(fun () ->
@@ -7650,4 +7756,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))))))))))
+          test_editor_cmds ()))))))))))))))))))))))
