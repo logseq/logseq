@@ -4935,13 +4935,6 @@ let test_get_page_route_info () =
        && Option.is_some (Option.bind (Wire.get "db/id" tag) Wire.as_int)
        && Wire.get "id" (Wire.get_exn "icon" tag) = Some (Wire.String "wave")) tags)
 
-(* cljs page-route-info carries :route/eligible-for-recent? for
-   frontend.handler.recent-test's navigation eligibility contract. Keep the
-   missing-key defect as an expected failure: a true condition means the
-   worker now exposes the key and this assertion must be promoted. *)
-let xfail_route_eligibility name cond =
-  Alcotest.(check bool) (name ^ " (expected failure until route eligibility is exposed)") false cond
-
 let test_get_page_route_info_recent_eligibility () =
   let visible_uuid = "00000000-0000-4000-8000-000000000101" in
   let hidden_uuid = "00000000-0000-4000-8000-000000000102" in
@@ -4965,17 +4958,24 @@ let test_get_page_route_info_recent_eligibility () =
   let info uuid =
     api "get-page-route-info" [ Wire.String test_repo; Wire.Uuid uuid ]
   in
+  let visible = info visible_uuid and hidden = info hidden_uuid and blank = info blank_uuid in
   check "recent-eligibility fixtures resolve through route info"
-    (Wire.get "page-title" (info visible_uuid) = Some (Wire.String "Visible recent")
-     && Wire.get "page-title" (info hidden_uuid) = Some (Wire.String "Hidden recent")
-     && Wire.get "page-title" (info blank_uuid) = Some (Wire.String " ")
-     && Wire.get "hidden?" (info hidden_uuid) = Some (Wire.Bool true));
-  xfail_route_eligibility "route info marks a visible nonblank page recent-eligible"
-    (Wire.get "route/eligible-for-recent?" (info visible_uuid) = Some (Wire.Bool true));
-  xfail_route_eligibility "route info rejects hidden pages from recents"
-    (Wire.get "route/eligible-for-recent?" (info hidden_uuid) = Some (Wire.Bool false));
-  xfail_route_eligibility "route info rejects blank-title pages from recents"
-    (Wire.get "route/eligible-for-recent?" (info blank_uuid) = Some (Wire.Bool false))
+    (Wire.get "page-title" visible = Some (Wire.String "Visible recent")
+     && Wire.get "page-title" hidden = Some (Wire.String "Hidden recent")
+     && Wire.get "page-title" blank = Some (Wire.String " ")
+     && Wire.get "hidden?" hidden = Some (Wire.Bool true));
+  (* The worker currently omits the CLJS route eligibility flag. Only that
+     omission is expected. Promote the assertions when the flag lands. *)
+  let xfail_eligibility name page expected =
+    match Wire.get "route/eligible-for-recent?" page with
+    | None -> ()
+    | Some value ->
+        check name (value = Wire.Bool expected);
+        Alcotest.failf "Unexpected pass: %s" name
+  in
+  xfail_eligibility "visible nonblank page is recent-eligible" visible true;
+  xfail_eligibility "hidden page is excluded from recents" hidden false;
+  xfail_eligibility "blank-title page is excluded from recents" blank false
 
 let test_expired_page_restore () =
   let conn =
