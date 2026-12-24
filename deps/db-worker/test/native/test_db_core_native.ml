@@ -5372,6 +5372,137 @@ let test_search_upsert_and_fallback () =
       in
       check "search-blocks result" (result <> Wire.Nil))
 
+let edn_wire (s : string) : Wire.t =
+  Ds_wire.transit_of_value (Edn_util.value_of_edn (Edn_parser.of_edn_string s))
+
+(* Incremental sqlite.build EDN imports must use the same transaction-scoped
+   search-index listener path as ordinary edits. The sqlite rows are the
+   persisted index backing both live queries and page search across reloads. *)
+let test_batch_import_edn_updates_search_index () =
+  let repo = fresh_repo () in
+  with_search_db repo (fun () ->
+      let conn = create_conn () in
+      Worker_state.set_datascript_conn repo conn;
+      Db_listener.listen_db_changes repo conn;
+      let manual_page_uuid = "11111111-1111-4111-8111-000000000001" in
+      let manual_block_uuid = "11111111-1111-4111-8111-000000000002" in
+      ignore
+        (transact_maps conn
+           [ [ "db/id", Int64 (-100); "block/uuid", Uuid manual_page_uuid
+             ; "block/name", Str "manualhome"; "block/title", Str "ManualHome"
+             ; "block/tags", Vec [ Kw "logseq.class/Page" ]
+             ; "block/created-at", Int64 1; "block/updated-at", Int64 1 ]
+           ; [ "db/id", Int64 (-101); "block/uuid", Uuid manual_block_uuid
+             ; "block/page", Int64 (-100); "block/parent", Int64 (-100)
+             ; "block/order", Str "a0"; "block/title", Str "zzalpha manual sentence"
+             ; "block/created-at", Int64 1; "block/updated-at", Int64 1 ] ]);
+      let export_map =
+        edn_wire
+          {|{:logseq.db.sqlite.export/export-type :page
+            :pages-and-blocks [{:page {:block/title "R22ImportOnly"
+                                       :block/uuid #uuid "6a74e6b2-874c-4b0b-a6ff-b6af4cc6eac2"
+                                       :build/keep-uuid? true}
+                                :blocks [{:block/title "zzalpha imported sentence"}
+                                         {:block/title "template semantic" :build/tags [:logseq.class/Template]}
+                                         {:block/title "card semantic" :build/tags [:logseq.class/Card]}]}]}|}
+      in
+      let ops =
+        Wire.Array
+          [ Wire.Array
+              [ kw "batch-import-edn"; Wire.Array [ export_map; Wire.Map [] ] ] ]
+      in
+      let result = api "apply-outliner-ops" [ Wire.String repo; ops; Wire.Map [] ] in
+      (match wire_field "result" result with
+       | Some Wire.Nil -> ()
+       | Some (Wire.Map result_map) ->
+           check "batch import has no error" (wire_get "error" result_map = None)
+       | _ ->
+           check "batch import returns a result" false);
+      let search_db =
+        match Worker_state.sqlite_conn_of repo Worker_state.Search with
+        | Some db -> db
+        | None -> Alcotest.fail "search db missing"
+      in
+      let titles =
+        Sqlite.query search_db ~sql:"select title from blocks order by title" ~bind:[||]
+        |> List.filter_map (fun row ->
+               match row.(0) with Sqlite.Text title -> Some title | _ -> None)
+      in
+      check "manual control is indexed"
+        (List.mem "zzalpha manual sentence" titles);
+      check "imported block is indexed"
+        (List.mem "zzalpha imported sentence" titles);
+      check "imported page is indexed"
+        (List.mem "R22ImportOnly" titles);
+      let block_results =
+        api "search-blocks" [ Wire.String repo; Wire.String "zzalpha"
+          ; Wire.Map [ kw "enable-snippet?", Wire.Bool false ] ]
+      in
+      let result_has_title needle wire =
+        wire_array_items wire
+        |> List.exists (fun item ->
+               match item with
+               | Wire.Map m ->
+                   (match wire_get "block/title" m with
+                    | Some (Wire.String title) -> title = needle
+                    | _ -> false)
+               | _ -> false)
+      in
+      check "full-text search finds imported block"
+        (result_has_title "zzalpha imported sentence" block_results);
+      let page_results =
+        api "search-blocks"
+          [ Wire.String repo; Wire.String "R22ImportOnly"
+          ; Wire.Map [ kw "page-only?", Wire.Bool true
+                    ; kw "enable-snippet?", Wire.Bool false ] ]
+      in
+      check "page search discovers imported page"
+        (result_has_title "R22ImportOnly" page_results);
+      let imported_block_id title =
+        match
+          Datascript.q_string (db_of conn)
+            (Printf.sprintf
+               "[:find [?e ...] :where [?e :block/title \"%s\"]]" title)
+        with
+        | (Result_entity id :: _) :: _ -> id
+        | _ -> Alcotest.fail ("imported block missing: " ^ title)
+      in
+      let assert_imported_tag title ident =
+        let block_id = imported_block_id title in
+        let class_id =
+          match Datascript.entity (db_of conn) (Ident ident) with
+          | Some class_ -> class_.id
+          | None -> Alcotest.fail ("class missing: " ^ ident)
+        in
+        match Ldb.ent_of_id (db_of conn) block_id with
+        | Some block ->
+            check ("imported block retains semantic tag " ^ ident)
+              (List.mem class_id (Ldb.ref_ids block "block/tags"))
+        | None -> Alcotest.fail ("imported entity missing: " ^ title)
+      in
+      assert_imported_tag "template semantic" "logseq.class/Template";
+      assert_imported_tag "card semantic" "logseq.class/Card";
+      let template_class_id =
+        match Datascript.entity (db_of conn) (Ident "logseq.class/Template") with
+        | Some class_ -> class_.id
+        | None -> Alcotest.fail "template class missing"
+      in
+      let template_objects =
+        api "get-class-objects" [ Wire.String repo; Wire.Int template_class_id ]
+      in
+      check "template picker query discovers imported template object"
+        (result_has_title "template semantic" template_objects);
+      let card_block_id = imported_block_id "card semantic" in
+      let card_ids =
+        api "get-fsrs-card-block-ids" [ Wire.String repo; Wire.Nil ]
+      in
+      check "flashcard query discovers imported card object"
+        (wire_array_items card_ids
+         |> List.exists (function
+                | Wire.Int id -> id = card_block_id
+                | Wire.Int64 id -> Int64.equal id (Int64.of_int card_block_id)
+                | _ -> false)))
+
 (* (deftest search-blocks-falls-back-to-query-when-search-index-misses-test ...) *)
 let test_search_blocks_falls_back () =
   let repo = fresh_repo () in
@@ -6227,6 +6358,8 @@ let cases =
       test_search_build_starts_for_version_two
   ; Alcotest.test_case "search-upsert-blocks-and-search-blocks-fallback-test" `Quick
       test_search_upsert_and_fallback
+  ; Alcotest.test_case "batch-import-edn-updates-search-index" `Quick
+      test_batch_import_edn_updates_search_index
   ; Alcotest.test_case "search-blocks-falls-back-to-query-when-search-index-misses-test" `Quick
       test_search_blocks_falls_back
   ; Alcotest.test_case "db-sync-get-all-block-conflicts-groups-by-block-test" `Quick
