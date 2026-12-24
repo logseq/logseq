@@ -8716,7 +8716,7 @@ let () =
           let idle_delay =
             if not editing && heap_words >= idle_heap_pressure then 5.
             else if first_compaction then 15. else 20. in
-          if use_cocoa && !last_idle_heap_check <> idle_state && idle_for >= idle_delay then begin
+          if !last_idle_heap_check <> idle_state && idle_for >= idle_delay then begin
             last_idle_heap_check := idle_state;
             if (first_compaction || heap_words - !last_compacted_heap_words >= heap_growth_limit)
                && Native_embed.with_entry_lock (fun () ->
