@@ -1848,9 +1848,9 @@ let truthy_datom (db : db) (e : entity_id) (a : attr) : bool =
   | None -> false
 
 (* Ev.hidden: own hide?/deleted-at or any block/parent ancestor's *)
-let hidden_datom (db : db) (e : entity_id) : bool =
+let hidden_datom ?(include_hidden = false) (db : db) (e : entity_id) : bool =
   let flags id =
-    truthy_datom db id "logseq.property/hide?"
+    (not include_hidden && truthy_datom db id "logseq.property/hide?")
     || truthy_datom db id "logseq.property/deleted-at"
   in
   let parent_of id =
@@ -1878,10 +1878,11 @@ let has_tag_datom (db : db) (e : entity_id) (tag_ident : string) : bool =
 (* hidden_entity: is_property entities check deleted-at or private
    built-in (property: built-in? && not public?); others take the
    hidden walk; plus the block/page hidden-unless-"Quick add" rule. *)
-let hidden_entity_datom (db : db) (e : entity_id) : bool =
+let hidden_entity_datom ?(outline = false) (db : db) (e : entity_id) : bool =
   (if has_tag_datom db e "logseq.class/Property" then
-     (* hidden_search_node treats deleted-at by presence, not truthy *)
-     Option.is_some
+     (* Outline searches also respect explicit hide flags on properties and ancestors. *)
+     (outline && hidden_datom db e)
+     || Option.is_some
        (find_datom db Eavt ~e ~a:"logseq.property/deleted-at" ())
      || (truthy_datom db e "logseq.property/built-in?"
          && not (truthy_datom db e "logseq.property/public?"))

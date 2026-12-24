@@ -278,7 +278,13 @@ let task_history_visibility ~registry ~profile =
        check "task history is hidden by default" (not (visible ()));
        show true;
        check "showing task history reveals the elapsed time on a mounted task" (visible ());
+       let button = List.find (fun node -> M.string_prop node "text" = Some "1m") (nodes session) in
+       let anchor = Option.get (M.string_prop button "accessibility-identifier") in
+       let pending = ref None in
+       Properties_popup.toggle_value anchor (fun ~key:_ ~generation -> pending := Some generation);
        show false;
+       check "Removing a status history trigger retires its pending overlay measurement"
+         (Option.exists (fun generation -> generation <> !Properties_state.overlay_generation) !pending);
        check "hiding task history removes the elapsed time from a mounted task" (not (visible ())))
 
 let task_history_refetch_on_enable ~registry ~profile ~finish =
@@ -4564,6 +4570,15 @@ let run_views ~registry ~profile ~finish =
       Wire.kw "block/title",Wire.String "Flag";
       Wire.kw "logseq.property/type",Wire.kw "checkbox"] in
     let picker = mount (fun _ -> Properties_dialog.view) in
+    let closed_choice id title =
+      Wire.Map [Wire.kw "db/id",Wire.Int id;
+        Wire.kw "block/uuid",Wire.Uuid ("choice-" ^ string_of_int id);
+        Wire.kw "block/title",Wire.String title]
+    in
+    let first_choice = Wire.Map [
+      Wire.kw "db/id", Wire.Int 90; Wire.kw "block/title", Wire.String "Scoped choice";
+      Wire.kw "logseq.property/choice-classes", Wire.Array [Wire.Map [Wire.kw "db/id", Wire.Int 93]]] in
+    let default_choice = closed_choice 91 "Default choice" in
     let rec defaults = function
       | [] ->
           ignore (Lui_app.dispose picker.S.app);
@@ -4575,11 +4590,14 @@ let run_views ~registry ~profile ~finish =
           Runtime.read_model := previous_model;
           Properties_value.pending_edit := previous_pending;
           done_ ()
-      | (ty,default,expected)::rest ->
+      | (ty,default,closed,expectation)::rest ->
           operations := [];
           available := [Wire.Map ([Wire.kw "db/ident",Wire.kw "fixture/batch-flag";
             Wire.kw "block/title",Wire.String "Flag";
             Wire.kw "logseq.property/type",Wire.kw ty]
+            @ (if closed then
+                 [Wire.kw "property/closed-values",Wire.Array [first_choice;default_choice]]
+               else [])
             @ match default with None -> [] | Some value ->
               [Wire.kw (if ty="checkbox" then "logseq.property/scalar-default-value"
                  else "logseq.property/default-value"),value])];
@@ -4590,27 +4608,41 @@ let run_views ~registry ~profile ~finish =
             let choice=List.find (fun n -> n.M.kind="list-item") (nodes picker) in
             S.press picker choice.M.id;
             ignore (Js.Global.setTimeout ~f:(fun () ->
-              check "Adding a property through its picker writes its configured default"
-                (match !operations,expected with
-                 | [Wire.Array [Wire.Keyword "batch-set-property";
-                     Wire.Array [Wire.List [Wire.Uuid "batch-first"];
-                       Wire.Keyword "fixture/batch-flag";value;_]]],Wire.Bool _ -> value=expected
-                 | [Wire.Array [Wire.Keyword "create-property-text-block";
-                     Wire.Array [Wire.Uuid "batch-first";
-                       Wire.Keyword "fixture/batch-flag";value;_]]],Wire.String _ -> value=expected
-                 | _ -> false);
-              check "Successful default application closes the Set property picker"
-                (not (Properties_dialog.is_open ()));
+              (match expectation with
+               | `write expected ->
+                   check "Adding a property through its picker writes its configured default"
+                     (match !operations,expected with
+                      | [Wire.Array [Wire.Keyword "batch-set-property";
+                          Wire.Array [Wire.List [Wire.Uuid "batch-first"];
+                            Wire.Keyword "fixture/batch-flag";value;_]]],(Wire.Bool _ | Wire.Int _) ->
+                          value=expected
+                      | [Wire.Array [Wire.Keyword "create-property-text-block";
+                          Wire.Array [Wire.Uuid "batch-first";
+                            Wire.Keyword "fixture/batch-flag";value;_]]],Wire.String _ -> value=expected
+                      | _ -> false);
+                   check "Successful default application closes the Set property picker"
+                     (not (Properties_dialog.is_open ()))
+               | `prompt ->
+                   check "A choice property without an eligible default still prompts for a value"
+                     (!operations=[]
+                      && match !Properties_dialog.current with
+                         | Some {d_phase=Properties_dialog.Value_edit _;_} -> true
+                         | _ -> false);
+                   check "The value selection prompt remains open without a configured default"
+                     (Properties_dialog.is_open ()));
               defaults rest) 0)) 0)
     in
     let rec next = function
       | [] -> defaults [
-          "checkbox",Some (Wire.Bool true),Wire.Bool true;
-          "checkbox",Some (Wire.Bool false),Wire.Bool false;
-          "checkbox",None,Wire.Bool false;
-          "default",Some (Wire.Map [Wire.kw "block/title",Wire.String "Default text"]),Wire.String "Default text";
-          "url",Some (Wire.Map [Wire.kw "block/title",Wire.String "https://example.com"]),Wire.String "https://example.com";
-          "default",None,Wire.String ""]
+          "checkbox",Some (Wire.Bool true),false,`write (Wire.Bool true);
+          "checkbox",Some (Wire.Bool false),false,`write (Wire.Bool false);
+          "checkbox",None,false,`write (Wire.Bool false);
+          "default",Some (Wire.Map [Wire.kw "block/title",Wire.String "Default text"]),false,`write (Wire.String "Default text");
+          "url",Some (Wire.Map [Wire.kw "block/title",Wire.String "https://example.com"]),false,`write (Wire.String "https://example.com");
+          "default",None,false,`write (Wire.String "");
+          "default",Some default_choice,true,`write (Wire.Int 91);
+          "default",Some first_choice,true,`prompt;
+          "default",None,true,`prompt]
       | value :: rest ->
           operations := [];
           Properties_dialog.open_at ~on_close:(fun () -> incr dismissed)
@@ -5688,6 +5720,32 @@ let run_views ~registry ~profile ~finish =
       "number",false,true,false;"number",true,true,false;
       "number",false,true,true;"number",true,true,true]
   in
+  let () =
+    let ctx : Properties_value.ctx =
+      {owner_key="property-url-warning";block_uuid="44444444-4444-4444-8444-444444444444";
+       navigation_owner=Property_navigation.owner ~scope:"main" ~container:"44444444-4444-4444-8444-444444444444";
+       block_id=Some 84;refresh=(fun () -> ());is_page=false;class_schema=false} in
+    let property = Wire.Map [
+      Wire.kw "db/ident",Wire.kw "fixture/url-warning";
+      Wire.kw "block/title",Wire.String "URL warning";
+      Wire.kw "logseq.property/type",Wire.kw "url";
+      Wire.kw "db/cardinality",Wire.kw "db.cardinality/one"] in
+    let row title = Wire.Map [
+      Wire.kw "property-id",Wire.kw "fixture/url-warning";
+      Wire.kw "property",property;
+      Wire.kw "value",Wire.Map [
+        Wire.kw "block/uuid",Wire.Uuid "55555555-5555-4555-8555-555555555555";
+        Wire.kw "block/title",Wire.String title]] in
+    let warning_icons session = List.filter (fun n ->
+      n.M.kind="icon" && M.string_prop n "name"=Some "app:alert-triangle"
+      && M.string_prop n "tooltip"=Some (I18n.t "block/invalid-url")) (nodes session) in
+    List.iter (fun (title, warn) ->
+      let session = mount (fun _ -> Properties_value.view ~hover:None ctx (row title)) in
+      check ("URL property warning for " ^ title) ((warning_icons session <> []) = warn);
+      ignore (Lui_app.dispose session.S.app))
+      ["not a url", true; "file://server:443/path", true; "file:///tmp/a.pdf", false; "https://example.org:abc", true; "https://example.org:123abc", true;
+       "https://example.org:999999999999999999999999", true; "https://example.org:443/path", false; "{{youtube example}}", false]
+  in
   let property_text_many_check done_ =
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model in
     let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt in
@@ -6757,9 +6815,11 @@ let run_views ~registry ~profile ~finish =
         ; Wire.Keyword "block/title", Wire.String "T98MenuNumber"
         ; Wire.Keyword "logseq.property/type", Wire.Keyword "number" ]
     ; Wire.Keyword "value", Wire.Int 42 ] in
+  let property_menu_close_count = ref 0 in
   let property_menu = mount (fun _ -> Properties_menu.menu_view
     ~owner_uuid:"menu-number-owner" ~owner_id:None ~owner_is_tag:false
-    ~owner_title:"Menu fixture" ~refresh:(fun () -> ()) ~close:(fun () -> ()) property_row) in
+    ~owner_title:"Menu fixture" ~refresh:(fun () -> ())
+    ~close:(fun () -> incr property_menu_close_count) property_row) in
   let surface = List.find (fun n -> n.M.kind = "popover") (nodes property_menu) in
   check "property-name menu applies its 260px width and 6px padding to the surface"
     (Hashtbl.find_opt surface.M.props "width" = Some (P.IntValue 260)
@@ -6843,6 +6903,9 @@ let run_views ~registry ~profile ~finish =
       check "Hovering another trigger closes its sibling submenu during the dwell"
         (popover_count () = 1);
       fire_timers ();
+      check "The mounted rename popup belongs to the property configuration menu"
+        (List.assoc_opt "data-property-menu-part"
+           (P.data_attrs_decode (Option.get (M.string_prop (submenu ()) "data-attrs"))) = Some "nested");
       check "Hovering Property name opens the rename form beside the root menu"
         (popover_count () = 2
          && M.string_prop (submenu ()) "role" = Some "dialog"
@@ -6855,6 +6918,18 @@ let run_views ~registry ~profile ~finish =
   check "Activating the property-name menu's first row opens the rename form"
     (List.exists (fun node -> node.M.kind = "text-field"
       && M.string_prop node "text" = Some "T98MenuNumber") (nodes property_menu));
+  let dispatch_stub_event target name =
+    let dispatch : Js.Json.t -> bool = Stub_dom.get_field target "dispatchEvent" in
+    ignore (dispatch (Stub_dom.make_event ~target name)) in
+  let menu_part = Stub_dom.make_element "div" in
+  (Stub_dom.get_field menu_part "setAttribute" : string -> string -> unit)
+    "data-property-menu-part" "true";
+  dispatch_stub_event menu_part "mousedown";
+  check "Pressing inside a nested property popup does not close the configuration menu"
+    (!property_menu_close_count = 0);
+  dispatch_stub_event (Stub_dom.make_element "div") "mousedown";
+  check "One outside press closes a property configuration menu even while a nested popup is open"
+    (!property_menu_close_count = 1);
   ignore (Lui_app.dispose property_menu.S.app);
   List.iter (fun empty ->
     let shared_menu = mount (fun _ -> Lui_elements.dropdown_menu_view
@@ -7626,7 +7701,7 @@ let run_views ~registry ~profile ~finish =
     check "block-menu listeners cannot focus or activate foreign menu items" (!foreign_actions=0);
     let cm : Popups_state.cm = {epoch=0;cx=0.;cy=0.;atop=0.;flip=false;block_id="context-fixture";occurrence_id=None;occurrence_type=None;scope="main";
       multi=false;entries=[Ci_item ("Action",None,"fixture-action")];
-      sub_open=(-1);sub_xy=(0.,0.);sub_focus_first=false;highlighted=None;tag=None;ref_target=None;
+      sub_open=(-1);sub_xy=(0.,0.);sub_focus_first=false;highlighted=None;tag=None;ref_target=None;link_target=None;
       math_tex=None} in
     Signal.set context.vs {ac=None;cm=Some cm;pv=None};
     Signal.stabilize context_scheduler;
@@ -7660,6 +7735,8 @@ let run_views ~registry ~profile ~finish =
         columns=[(Views_table.updated_column ()); (Views_table.created_column ())];
         sorting=[{Views_state.s_id="block/updated-at"; s_asc=false};
                  {Views_state.s_id="block/created-at"; s_asc=true}] } in
+      Hashtbl.replace initial.Views_state.blocks "width-a"
+        (Wire.Map [Wire.kw "block/created-at", Wire.Int64 1775300400000L]);
       let inst = {created with Views_state.st=Signal.state sched initial} in
       sorting_inst := Some inst;
       Views_state.install_ops
@@ -7753,6 +7830,12 @@ let run_views ~registry ~profile ~finish =
   let width_cell row column =
     let id = Views_table.cell_id inst ~group_key:None row column in
     List.find (fun n -> M.string_prop n "accessibility-identifier" = Some id) (nodes sorting) in
+  check "A timestamp cell links its local date to the journal"
+    (List.exists (fun node -> node.M.kind = "link" &&
+      Option.exists (String.starts_with ~prefix:"2026-04-") (M.string_prop node "text")) (nodes sorting));
+  check "A table row spans the minimum width of both timestamp cells"
+    (List.exists (fun node -> M.string_prop node "accessibility-identifier" = Some "ls-block-width-a"
+       && Hashtbl.find_opt node.M.props "min-width" = Some (P.IntValue 320)) (nodes sorting));
   let created_cells = List.map (fun row -> row, width_cell row "block/created-at") ["width-a"; "width-b"] in
   let has_width node width =
     List.for_all (fun key -> Hashtbl.find_opt node.M.props key = Some (P.IntValue width))

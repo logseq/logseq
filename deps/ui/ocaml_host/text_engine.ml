@@ -108,6 +108,7 @@ type t = {
   layouts : Lui_text.Cache.t;
   font_cache : font_cache;
   editing_layouts : (int, int * Lui_text.Cache.t) Hashtbl.t;
+  static_layouts : (int, Lui_text.Cache.t) Hashtbl.t;
   mutable layout_revision : int;
   flow_bodies : (int, int * int * flow_body option) Hashtbl.t;
   flow_placements : (int, Lui_paint.text_placement) Hashtbl.t;
@@ -132,7 +133,8 @@ let create_with_coverage ~coverage ~scene ~scale ~store =
   { scene; scale; store; coverage;
     slots = Hashtbl.create 512; layouts = Lui_text.Cache.create ~max_bytes:4096 384;
     font_cache = {fonts=Hashtbl.create 64; font_metrics=Hashtbl.create 64; font_stamp=None};
-    editing_layouts = Hashtbl.create 4; layout_revision = -1;
+    editing_layouts = Hashtbl.create 4; static_layouts = Hashtbl.create 4;
+    layout_revision = -1;
     flow_bodies = Hashtbl.create 4; flow_placements = Hashtbl.create 64;
     flow_placement_stamp = None; flow_revision = -1;
     input_node = 0; input_session = 0; input_caret = 0; input_anchor = 0;
@@ -167,7 +169,13 @@ let editable_text store id =
     | None -> false
 
 (* Editing shapes belong to the current node version, including its caret
-   prefixes and wrap offers. Keep them out of the shared caption history. *)
+   prefixes and wrap offers. Static mounted text is node-scoped too: a
+   shared source-byte history cannot model the much larger shaped-layout
+   memory and can evict the current viewport when several long labels are
+   visible. Node lifetime bounds the working set without retaining caption
+   history after unmount; four entries cover the intrinsic, measurement,
+   and snapped paint widths used for one stable node. Node zero and other
+   synthetic callers still use the shared caption cache. *)
 let layout_cache t id =
   let store = t.store () in
   let store_revision = Lui_store.revision store in
@@ -175,10 +183,12 @@ let layout_cache t id =
     t.layout_revision <- store_revision;
     Hashtbl.filter_map_inplace (fun node cached ->
       if Lui_store.mem store node && editable_text store node then Some cached else None)
-      t.editing_layouts
+      t.editing_layouts;
+    Hashtbl.filter_map_inplace (fun node cache ->
+      if Lui_store.mem store node && not (editable_text store node) then Some cache else None)
+      t.static_layouts
   end;
-  if not (editable_text store id) then t.layouts
-  else
+  if editable_text store id then
     let node_revision = Lui_store.node_revision (Option.get (Lui_store.find_opt store id)) in
     match Hashtbl.find_opt t.editing_layouts id with
     | Some (previous,cache) ->
@@ -190,6 +200,14 @@ let layout_cache t id =
     | None ->
       let cache = Lui_text.Cache.create 32 in
       Hashtbl.add t.editing_layouts id (node_revision,cache);
+      cache
+  else if not (Lui_store.mem store id) then t.layouts
+  else
+    match Hashtbl.find_opt t.static_layouts id with
+    | Some cache -> cache
+    | None ->
+      let cache = Lui_text.Cache.create ~max_bytes:max_int ~max_total_bytes:max_int 4 in
+      Hashtbl.add t.static_layouts id cache;
       cache
 
 (* ---- font + text prop plumbing ---- *)

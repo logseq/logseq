@@ -1161,7 +1161,7 @@ let () =
   input (Lui_window.Input.Move (201.,50.));
   expect "Popup content inherits a divider cursor from a background split" (cursor 7="default");
   Lui_store.apply_op store (SetProp (5,Cursor,StringValue "pointer"));
-  expect "An explicit pointer should use the native arrow" (cursor 5="default");
+  expect "An explicit pointer should use the native hand" (cursor 5="pointer");
   List.iter prerr_endline (List.rev !failures);
   check "Native split cursor regression" (!failures=[]);
   print_endline "native split resize cursor: OK"
@@ -1171,7 +1171,7 @@ let () =
   let store=Lui_store.create () and rects=Lui_window.Rects.create () in
   List.iter (Lui_store.apply_op store)
     [ CreateNode (1,Column); CreateNode (2,Link); CreateNode (3,Text);
-      CreateNode (4,Box); CreateNode (5,Box); CreateNode (6,Box);
+      CreateNode (4,Row); CreateNode (5,Box); CreateNode (6,Box);
       CreateNode (7,Link); CreateNode (8,Box); CreateNode (9,Box);
       CreateNode (10,Link); CreateNode (11,Box);
       SetProp (2,StyleClass,StringValue "page-ref");
@@ -1195,6 +1195,9 @@ let () =
     expect (name ^ " keeps its Shift cursor after release") (cursor id<>"e-resize"))
     [2,"page-ref";4,"bullet";6,"main page title";7,"tag";8,"page title";
      9,"journal title";10,"block ref"];
+  expect "Clickable bullets should show the hand cursor" (cursor 4="pointer");
+  expect "Link labels should inherit the hand cursor" (cursor 3="pointer");
+  expect "Block refs should show the hand cursor" (cursor 10="pointer");
   expect "A link child does not inherit the Shift cursor target" (cursor ~shift:true 3="e-resize");
   expect "A bullet without its interactive cursor class became a Shift target" (cursor ~shift:true 5<>"e-resize");
   expect "An unrelated node became a Shift cursor target" (cursor ~shift:true 11<>"e-resize");
@@ -1244,6 +1247,29 @@ let () =
     ~height:800. ~scale:2. (`Page 1.) = 2000.);
   check "Horizontal navigation stays with the widget" (target Arrow_left = None);
   print_endline "native keyboard navigation: OK"
+
+let () =
+  let first ?(menu_open=false) ?(overlay_open=false) ?(selection_bar_chrome=false)
+      ?(selection_active=false) ?(initial_selection_available=false) ?(focused_in_main=false) () =
+    Host_interaction.outliner_vertical_key_first ~menu_open ~overlay_open
+      ~selection_bar_chrome ~selection_active ~initial_selection_available ~focused_in_main in
+  check "An active outliner selection keeps vertical arrows before native navigation"
+    (first ~selection_active:true ());
+  check "An initial outliner selection in the main surface owns vertical arrows"
+    (first ~initial_selection_available:true ~focused_in_main:true ());
+  check "A focused outside pane keeps its scrolling when no selection is active"
+    (not (first ~initial_selection_available:true ~focused_in_main:false ()));
+  check "The document keeps scrolling when no outliner target exists"
+    (not (first ~focused_in_main:true ()));
+  check "Open menus keep vertical arrow navigation"
+    (not (first ~menu_open:true ~selection_active:true ~initial_selection_available:true
+       ~focused_in_main:true ()));
+  check "Ordinary overlays keep vertical arrow navigation"
+    (not (first ~overlay_open:true ~selection_active:true ~initial_selection_available:true
+       ~focused_in_main:true ()));
+  check "Selection chrome keeps outliner arrows over its overlay"
+    (first ~overlay_open:true ~selection_bar_chrome:true ~selection_active:true ());
+  print_endline "native outliner vertical key ownership: OK"
 
 let () =
   let store = Lui_store.create () in

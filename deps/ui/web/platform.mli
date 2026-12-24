@@ -51,6 +51,7 @@ external error_obj : Js.Promise.error -> Js.Json.t = "%identity"
 type url_search_params
 val query_param : string -> string option
 val hash_query_param : string -> string option
+val parses_url : string -> bool
 val is_file_url : string -> bool
 val open_url : string -> unit
 val on_hash_change : (unit -> unit) -> unit

@@ -562,6 +562,24 @@ let list_remote_graphs () : Wire.t list Db_worker_effect.t =
         (Wire.Map [ (Wire.Keyword "op", Wire.Keyword "list-remote-graphs") ]);
       Sync_util.fetch_json (base ^ "/graphs") ~response_schema:"graphs/list" ()
       >>= fun resp ->
+      (match Wire.get "user-rsa-keys-exists?" resp with
+        | Some (Wire.Bool false) -> (
+            match !Sync_deps.ensure_user_rsa_keys with
+            | Some ensure ->
+                Db_worker_effect.catch
+                  (ensure
+                     (Wire.kw_map
+                        [ "ensure-server?", Wire.Bool true
+                        ; "server-rsa-keys-exists?", Wire.Bool false ])
+                   >>= fun _ -> Db_worker_effect.pure ())
+                  (fun error ->
+                    Worker_log.error "db-sync/ensure-user-rsa-keys-failed"
+                      [ "error", Printexc.to_string error
+                      ; "reason", "server-rsa-keys-missing" ];
+                    Db_worker_effect.pure ())
+            | None -> Db_worker_effect.pure ())
+        | _ -> Db_worker_effect.pure ())
+      >>= fun () ->
       (match Wire.get "graphs" resp with
        | Some (Wire.Array gs) | Some (Wire.List gs) ->
            Db_worker_effect.pure gs
@@ -863,6 +881,9 @@ let upload_graph ?graph_e2ee repo =
           Db_worker_effect.error
             (Sync_util.ex_info "db-sync missing datascript conn" [ Wire.Keyword "repo", Wire.String repo ])
       | Some _, Some _ when Option.is_some (Sync_state.server_conn repo) ->
+          (* Report duplicate names like create-remote-graph! before rejecting
+             a connected graph whose remote name no longer matches. *)
+          check_remote_graph_name repo >>= fun () ->
           Db_worker_effect.error (Failure "The graph already has a confirmed sync connection")
       | Some conn, Some e2ee ->
           reserve_graph_creation repo ~base ~mode:Snapshot ~e2ee (Some conn))

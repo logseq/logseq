@@ -558,7 +558,10 @@ let overlays ?(quick_capture = false) (ms : Model.t Signal.signal) =
   Ui_components.overlay_typography (
   if Ui_services.env_publishing () then
     Ui_parts.viewport_cover
-      (box ~style_class:"cp__overlays" [ Cmdk_view.render ~services:(Cmdk_host.services ()) ms; Toasts_view.render ms ])
+      (box ~style_class:"cp__overlays"
+         [ Cmdk_view.render ~services:(Cmdk_host.services ()) ms
+         ; Toasts_view.render ms
+         ; Properties_view.overlays ])
   else
     Ui_parts.viewport_cover
       (box ~key:"overlays" ~style_class:"cp__overlays"

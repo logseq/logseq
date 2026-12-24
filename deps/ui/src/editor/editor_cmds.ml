@@ -24,6 +24,8 @@ type host =
     open_right_sidebar : string -> unit
   ; (* open the host file picker for asset upload *)
     pick_files : unit -> unit
+  ; (* reveal a local asset file in the host file manager *)
+    show_file_in_folder : (string -> unit) capability
   ; (* run "plugin-ctx:<plugin-id>/<command-key>" — absent where no
        plugin runtime exists *)
     exec_plugin_ctx :
@@ -216,6 +218,14 @@ let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome 
           | "copy-block-url" ->
               Page_ops.copy_url ~block:true (Some uuid);
               Handled
+          | "show-file-in-folder" -> (
+              match h.show_file_in_folder with
+              | Supported show ->
+                  show uuid;
+                  Handled
+              | Unavailable ->
+                  h.report_error "editor command unavailable on this host" command;
+                  Unavailable_command command)
           | "copy" ->
               let title =
                 match Editor_state.find uuid with

@@ -65,165 +65,11 @@ let items_value items =
   Edn_util.map_vec
     (Vec.of_array [| (Edn_util.keyword "items", Edn_util.vector_vec items) |])
 
-let sym name = Edn_util.symbol name
-let kw name = Edn_util.keyword name
-let vector_vec values = Edn_util.vector_vec values
-let vector values = vector_vec values
-let list_vec values = Edn_util.list_vec values
-let variable name = sym ("?" ^ name)
-let call name args = Edn_util.list_vec (Vec.push_front args (sym name))
-let where_v values = Cli_primitive.V (Edn_util.vector_t_vec values)
-
-let query_value query =
-  Edn_util.any (Cli_primitive.datascript_query_to_edn query)
-
-let pull_attrs = function
-  | Block ->
-      Vec.of_array
-        [|
-          kw "db/id";
-          kw "db/ident";
-          kw "block/title";
-          kw "logseq.property/hide?";
-          kw "logseq.property/deleted-at";
-          Edn_util.map_vec (Vec.of_array [| (kw "block/parent", sym "...") |]);
-          Edn_util.map_vec
-            (Vec.of_array
-               [|
-                 ( kw "block/page",
-                   vector
-                     (Vec.of_array
-                        [|
-                          kw "db/id";
-                          kw "block/title";
-                          kw "logseq.property/hide?";
-                          kw "logseq.property/deleted-at";
-                          Edn_util.map_vec
-                            (Vec.of_array [| (kw "block/parent", sym "...") |]);
-                        |]) );
-               |]);
-        |]
-  | Page ->
-      Vec.of_array
-        [|
-          kw "db/id";
-          kw "db/ident";
-          kw "block/title";
-          kw "logseq.property/hide?";
-          kw "logseq.property/deleted-at";
-          Edn_util.map_vec (Vec.of_array [| (kw "block/parent", sym "...") |]);
-        |]
-  | Property | Tag ->
-      Vec.of_array [| kw "db/id"; kw "db/ident"; kw "block/title" |]
-
-let text_attr = function
-  | Block -> kw "block/title"
-  | Page -> kw "block/name"
-  | Property | Tag -> kw "block/title"
-
-let class_filter = function
-  | Property -> Some (kw "logseq.class/Property")
-  | Tag -> Some (kw "logseq.class/Tag")
-  | Block | Page -> None
-
-let query_of_scope scope =
-  let entity = variable "e" in
-  let query = variable "query" in
-  let title = variable "title" in
-  let title_lower = variable "title-lower" in
-  let query_lower = variable "query-lower" in
-  let where =
-    Vec.of_array
-      [|
-        where_v (Vec.of_array [| entity; text_attr scope; title |]);
-        where_v
-          (Vec.of_array
-             [|
-               call "clojure.string/lower-case" (Vec.singleton title);
-               title_lower;
-             |]);
-        where_v
-          (Vec.of_array
-             [|
-               call "clojure.string/lower-case" (Vec.singleton query);
-               query_lower;
-             |]);
-        where_v
-          (Vec.of_array
-             [|
-               call "clojure.string/includes?"
-                 (Vec.of_array [| title_lower; query_lower |]);
-             |]);
-      |]
-    |> fun clauses ->
-    match class_filter scope with
-    | Some class_ ->
-        Vec.push_front clauses
-          (where_v (Vec.of_array [| entity; kw "block/tags"; class_ |]))
-    | None -> clauses
-  in
-  Cli_primitive.make_datascript_query
-    ~find:
-      (Vec.of_array
-         [|
-           vector_vec
-             (Vec.of_array
-                [|
-                  list_vec
-                    (Vec.of_array
-                       [| sym "pull"; entity; vector (pull_attrs scope) |]);
-                  sym "...";
-                |]);
-         |])
-    ~in_:
-      (Vec.of_array
-         [|
-           Melange_edn_melange.symbol "$"; Melange_edn_melange.symbol "?query";
-         |])
-    ~where ()
-
-let search_result_keys = Vec.of_array [| "db/id"; "db/ident"; "block/title" |]
-
-let select_search_item item =
-  Edn_util.map_vec
-    (Vec.filter_map
-       (fun key ->
-         Option.map
-           (fun value -> (Edn_util.keyword key, value))
-           (Edn_util.get item key))
-       search_result_keys)
-
-let rec recycled item =
-  match Edn_util.as_map item with
-  | Some _ -> (
-      Option.is_some (Edn_util.get item "logseq.property/deleted-at")
-      ||
-      match Edn_util.get item "block/parent" with
-      | Some parent -> recycled parent
-      | None -> false)
-  | None -> false
-
-let rec hidden item =
-  match Edn_util.as_map item with
-  | Some _ -> (
-      Edn_util.get_bool item "logseq.property/hide?" = Some true
-      || Option.is_some (Edn_util.get item "logseq.property/deleted-at")
-      ||
-      match Edn_util.get item "block/parent" with
-      | Some parent -> hidden parent
-      | None -> false)
-  | None -> false
-
-let quick_add_page_name = "Quick add"
-
-let hidden_search_item item =
-  hidden item
-  ||
-  match Edn_util.get item "block/page" with
-  | Some page ->
-      hidden page
-      && Edn_util.get_string page "block/title" <> Some quick_add_page_name
-  | None -> false
+let scope_name = function
+  | Block -> "block"
+  | Page -> "page"
+  | Tag -> "tag"
+  | Property -> "property"
 
 let compare_search_item a b =
   let title item =
@@ -235,19 +81,6 @@ let compare_search_item a b =
   in
   let title_cmp = String.compare (title a) (title b) in
   if title_cmp <> 0 then title_cmp else Int64.compare (id a) (id b)
-
-let normalize_items scope include_hidden items =
-  let items =
-    match scope with
-    | Block | Page ->
-        Vec.filter (fun item -> not (recycled item)) items
-        |> Vec.filter (fun item -> include_hidden || not (hidden_search_item item))
-    | Property | Tag -> items
-  in
-  items
-  |> Vec.filter (fun value -> Option.is_some (Edn_util.as_map value))
-  |> Vec.map select_search_item
-  |> Vec.sort compare_search_item
 
 let normalize_uuid_refs invoke_config repo items =
   let entities = Vec.map Entity.of_value items in
@@ -272,22 +105,15 @@ let execute_with_mode action config mode =
     | Error err -> pure (Output_mode.error ~command:action.command mode err)
     | Ok invoke_config ->
         bind
-          (Transport.thread_api_q invoke_config ~repo:action.repo
-             ~query:
-               (Edn_util.vector_t_vec
-                  (Vec.of_array
-                     [|
-                       query_value (query_of_scope action.scope);
-                       Edn_util.string action.query;
-                     |])))
+          (Transport.thread_api_cli_search invoke_config ~repo:action.repo
+             ~scope:(scope_name action.scope) ~query:action.query
+             ~include_hidden:action.include_hidden)
           (fun value ->
             let items =
               match Edn_util.as_seq value with
-              | Some xs -> Vec.map Edn_util.unwrap_row xs
-              | _ when Edn_util.is_null value -> Vec.empty
-              | _ -> Vec.singleton value
+              | Some items -> Vec.sort compare_search_item items
+              | None -> invalid_arg "invalid search results"
             in
-            let items = normalize_items action.scope action.include_hidden items in
             bind (normalize_uuid_refs invoke_config action.repo items) (fun items ->
                 pure
                   (Cli_result.ok ~command:action.command mode

@@ -450,11 +450,9 @@ let goto_annotations_page ?id (asset : Model.pdf_asset) =
         (Runtime.nav_hash ("#/page/" ^ u ^ anchor))
   | None -> ()
 
-let open_block_ref_in_new_window = None
-
 (* cljs db-based-open-block-ref! — annotation-block click opens its pdf
    and arms :pdf/ref-highlight for the next viewer boot *)
-let open_block_ref (b : Model.block) =
+let open_annotation ~new_window (b : Model.block) =
   match b.Model.block_asset_ref, b.block_hl with
   | Some asset_dbid, Some hl ->
       ignore
@@ -487,7 +485,11 @@ let open_block_ref (b : Model.block) =
                        ~name:(u ^ ".pdf") ~mime:"application/pdf"
                  | None -> Js.Promise.resolve file_path)
            in
-           (match
+           (if new_window then (
+              if web_link href || String.starts_with ~prefix:"blob:" href then
+                let url = List.hd (String.split_on_char '#' href) in
+                Ui_services.env_open_url (url ^ "#page=" ^ string_of_int hl.Model.hl_page))
+            else match
               inflate_asset ~original_path:file_path ~href
                 ~block_uuid:asset_uuid ~block_db_id:(Some asset_dbid)
                 ~block_external_url:external_url
@@ -497,6 +499,9 @@ let open_block_ref (b : Model.block) =
                 Ui_services.log_error ("pdf inflate failed", file_path));
            Js.Promise.resolve ())
   | _ -> ()
+
+let open_block_ref = open_annotation ~new_window:false
+let open_block_ref_in_new_window = Some (open_annotation ~new_window:true)
 
 (* cljs area-display helpers — resolve the hl-image asset block *)
 

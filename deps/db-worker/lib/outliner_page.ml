@@ -530,6 +530,11 @@ let split_namespace_pages db (page : Wire.t) (date_formatter : string option)
             let last_part = rest = [] in
             let existing =
               match acc with
+              | [] when rest <> [] && Ldb.is_uuid_string part ->
+                  (match Ldb.ent_of_ref db (Lookup_ref ("block/uuid", Uuid part)) with
+                   | Some parent when Ldb.is_page parent && not (Ldb.recycled parent) ->
+                       Some parent
+                   | _ -> get_root_page db part create_class)
               | [] -> get_root_page db part create_class
               | Existing parent :: _ ->
                   get_page_by_parent db parent part create_class
