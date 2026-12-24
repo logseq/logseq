@@ -1014,11 +1014,14 @@ let resolve_input_names temp entries =
       Ldb.pages_by_name (Conn.db temp) name
       |> List.filter_map (fun (d : datom) -> Ldb.ent_of_id (Conn.db temp) d.e)
     in
-    if matches <> [] && List.for_all Ldb.recycled matches then
-      raise (Invalid_outliner_op ("page is recycled: " ^ name));
-    match input_page temp name with
-    | Some page -> page
-    | None -> raise (Invalid_outliner_op ("invalid page name: " ^ name))
+    match List.find_opt (fun entity -> not (Ldb.recycled entity)) matches with
+    | Some existing -> existing
+    | None when matches <> [] ->
+        raise (Invalid_outliner_op ("page is recycled: " ^ name))
+    | None ->
+        (match input_page temp name with
+         | Some page -> page
+         | None -> raise (Invalid_outliner_op ("invalid page name: " ^ name)))
   in
   let named_lookup = function
     | Wire.Array [ Wire.Keyword "block/name"; Wire.String name ]
