@@ -3806,7 +3806,8 @@ let test_import_file_graph_scan_cache_lifecycle_equivalence () =
              [ Wire.String repo
              ; Wire.Map
                  [ kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"
-                 ; kw "graph-git-sha", Wire.Nil
+                 ; kw "graph-git-sha", Wire.String (Common_version.revision ())
+                 ; kw "import-type", Wire.Keyword "file-graph"
                  ; kw "background?", Wire.Bool true
                  ; kw "close-other-db?", Wire.Bool false ] ])
       in
