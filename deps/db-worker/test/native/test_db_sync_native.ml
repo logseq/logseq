@@ -5014,7 +5014,7 @@ let test_process_asset_ops_retries_missing_file_without_blocking_later_ops
               | None -> false);
            check "broadcasts" (!broadcast_count = 3)))
 
-let test_process_asset_op_recovers_missing_file_from_remote () =
+let test_process_asset_op_recovers_missing_file_from_remote scenario () =
   preserve_state (fun () ->
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
       let repo = test_repo ^ "-asset-remote-recovery" in
@@ -5047,35 +5047,62 @@ let test_process_asset_op_recovers_missing_file_from_remote () =
       Hashtbl.replace Sync_state.client_ops_conns repo ops;
       Fun.protect
         ~finally:(fun () ->
+            if Sys.file_exists asset_path then Unix.unlink asset_path;
             Worker_state.drop_datascript_conn repo;
             Hashtbl.remove Sync_state.client_ops_conns repo)
         (fun () ->
            let client = Sync_state.new_client repo in
            client.Sync_state.graph_id <- Some "graph-id";
-           let download_calls = ref [] in
+           let asset_ref = Lookup_ref ("block/uuid", Uuid asset_uuid) in
+           let file = asset_uuid ^ ".pdf" in
+           let set_checksum value =
+             ignore (Datascript.transact_conn conn
+                       [ Add (asset_ref, "logseq.property.asset/checksum", String value) ])
+           in
+           let downloads = ref 0 in
            Sync_assets.download_remote_asset_fn :=
-             (fun repo _graph_id asset_uuid asset_type ->
-                let asset_type = Option.get asset_type in
-                download_calls := !download_calls @ [ asset_uuid, asset_type ];
-                Asset_store.write_bytes ~repo
-                  ~name:(asset_uuid ^ "." ^ asset_type) payload);
+             (fun _ _ _ _ ->
+                incr downloads;
+                match scenario with
+                | `Changed -> set_checksum "new-revision"; Db_worker_effect.pure ()
+                | `Rejected -> Db_worker_effect.error (Failure "download rejected")
+                | _ -> Asset_store.write_bytes ~repo ~name:file payload);
+           (match scenario with
+            | `Present ->
+                await_unit (Asset_store.write_bytes ~repo ~name:file "local revision");
+                Sync_assets.upload_remote_asset_fn := (fun _ _ _ _ _ ->
+                  Db_worker_effect.error (Sync_util.ex_info "read failed"
+                    [ Wire.Keyword "type", kw "rtc.exception/read-asset-failed" ]))
+            | `Stale -> set_checksum "unpublished"
+            | _ -> ());
            Sync_client_op.add_asset_ops repo
              [ Wire.Array
                  [ kw "update-asset"; Wire.Int 10
                  ; wire_map [ "block-uuid", Wire.Uuid asset_uuid ] ] ];
-           await_unit
-             (Sync_assets.process_asset_ops repo client
-                ~current_client:(fun _ -> Some client)
-                ~broadcast_rtc_state:ignore);
-           let recovered =
-             await_task
-               (Asset_store.read_bytes ~repo ~name:(asset_uuid ^ ".pdf"))
+           let process () =
+             await_unit (Sync_assets.process_asset_ops repo client
+               ~current_client:(fun _ -> Some client) ~broadcast_rtc_state:ignore)
            in
-           check "remote asset downloaded once"
-             (!download_calls = [ asset_uuid, "pdf" ]);
-           check "missing payload recovered" (recovered = payload);
-           check "asset op completed"
-             (Sync_client_op.get_unpushed_asset_ops_count repo = 0)))
+           process ();
+           let pending () = Sync_client_op.get_unpushed_asset_ops_count repo in
+           let read () = await_task (Asset_store.read_bytes ~repo ~name:file) in
+           match scenario with
+           | `Missing ->
+               check "missing file recovered once" (!downloads = 1 && read () = payload);
+               check "verified operation completed" (pending () = 0)
+           | `Present ->
+               check "a failed local read cannot replace an existing file"
+                 (!downloads = 0 && read () = "local revision" && pending () = 1)
+           | `Changed ->
+               check "a rebase during recovery keeps the operation pending"
+                 (!downloads = 1 && pending () = 1)
+           | `Stale ->
+               process ();
+               check "stale metadata does not trigger repeated downloads"
+                 (!downloads = 0 && pending () = 1)
+           | `Rejected ->
+               check "a rejected download stays queued"
+                 (!downloads = 1 && not (Sys.file_exists asset_path) && pending () = 1)))
 
 let test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph () =
   preserve_state (fun () ->
@@ -21081,7 +21108,15 @@ let () =
         ; Alcotest.test_case
             "process-asset-op-recovers-missing-file-from-remote"
             `Quick
-            test_process_asset_op_recovers_missing_file_from_remote
+            (test_process_asset_op_recovers_missing_file_from_remote `Missing)
+        ; Alcotest.test_case "asset-recovery-preserves-existing-file" `Quick
+            (test_process_asset_op_recovers_missing_file_from_remote `Present)
+        ; Alcotest.test_case "asset-recovery-keeps-rebased-revision" `Quick
+            (test_process_asset_op_recovers_missing_file_from_remote `Changed)
+        ; Alcotest.test_case "asset-recovery-skips-stale-metadata" `Quick
+            (test_process_asset_op_recovers_missing_file_from_remote `Stale)
+        ; Alcotest.test_case "asset-recovery-retries-rejected-download" `Quick
+            (test_process_asset_op_recovers_missing_file_from_remote `Rejected)
         ; Alcotest.test_case "asset-upload-keeps-newer-operation" `Quick
             (test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph:false)
         ; Alcotest.test_case "asset-upload-keeps-replacement-graph-operation" `Quick
