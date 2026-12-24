@@ -67,8 +67,11 @@ let row_key (element : Ui_services.el) =
 
 let mounted ~anchor ~uuid target =
   let candidates = Ui_services.dom_query_all ("[data-blockid=\"" ^ uuid ^ "\"]") in
+  let focused = Option.is_some (!S.focused_pane_scope ()) in
+  let in_pane (element : Ui_services.el) =
+    not focused || Option.is_some (element.closest "#main-content-container") in
   List.find_opt (fun (element : Ui_services.el) ->
-    element.connected () && element.id () = anchor && row_key element = Some target.key)
+    element.connected () && in_pane element && element.id () = anchor && row_key element = Some target.key)
     candidates
 
 let visible (element : Ui_services.el) =

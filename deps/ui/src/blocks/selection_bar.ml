@@ -40,21 +40,35 @@ let resolve_parent (model : Model.t) ~scope ~selected =
       | Some page when contains_selection first page -> ready_parent page
       | Some _ -> Invalid "selection-outside-page"
   in
+  let journal_parent first =
+    match model.journals_status with
+    | Model.Journal_pending -> Pending
+    | Model.Journal_failed -> Invalid "journal-load-failed"
+    | Model.Journal_loaded -> (
+        match List.filter (contains_selection first) model.journals with
+        | [ page ] -> ready_parent page
+        | [] -> Invalid "missing-journal-owner"
+        | _ -> Invalid "ambiguous-journal-owner") in
+  (* A pane shows its own document, whatever the route is. *)
+  let pane_parent id first =
+    if S.journals_in_scope scope <> None then journal_parent first
+    else
+      match Pane_items.find_item id with
+      | Some { Sidebar_state.page = Some page; _ } when contains_selection first page ->
+          ready_parent page
+      | Some { uuid = Some uuid; _ } -> Ready uuid
+      | Some _ -> Invalid "selection-outside-pane"
+      | None -> Pending in
   match (model.phase, model.repo, selected) with
   | Model.Booting, _, _ | Model.Ready, None, _ -> Pending
   | Model.Failed reason, _, _ -> Invalid reason
   | _, _, [] -> Invalid "empty-selection"
   | Model.Ready, Some _, first :: _ -> (
+      match Layout_state.pane_of_scope scope with
+      | Some id -> pane_parent id first
+      | None ->
       match (model.route, scope) with
-      | (Model.Home | Model.Journals), "main" -> (
-          match model.journals_status with
-          | Model.Journal_pending -> Pending
-          | Model.Journal_failed -> Invalid "journal-load-failed"
-          | Model.Journal_loaded -> (
-              match List.filter (contains_selection first) model.journals with
-              | [ page ] -> ready_parent page
-              | [] -> Invalid "missing-journal-owner"
-              | _ -> Invalid "ambiguous-journal-owner"))
+      | (Model.Home | Model.Journals), "main" -> journal_parent first
       | (Model.Page _ | Model.Library), "main" -> page_parent first
       | Model.Block_zoom uuid, scope when scope = "zoom-" ^ uuid -> (
           match model.route_page with
@@ -248,7 +262,8 @@ let bar_hidden (state : S.t) popup cmdk dialog =
   popup || cmdk || Option.is_some dialog || Option.is_some state.S.editing
   || not state.S.action_bar || S.String_set.is_empty state.S.selected
 
-let view ~model () : t =
+(* Pages own the bar of their selection. The panes of a split share one. *)
+let view ?(panes = false) ~model () : t =
  Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
   install_listeners ();
@@ -267,7 +282,8 @@ let view ~model () : t =
      route, owner or model revision starts a new toolbar lifetime. *)
   keyed
     ~source:(reactive (fun (state : S.t) popup cmdk dialog model ->
-      if bar_hidden state popup cmdk dialog then []
+      if bar_hidden state popup cmdk dialog
+         || Option.is_some (Layout_state.pane_of_scope state.S.selection_scope) <> panes then []
       else
         let selected = Editor_actions.selected_uuids () in
         let context = selection_context model selected in
@@ -321,7 +337,7 @@ let view ~model () : t =
           (popover ?transition ~key:"sbar"
              ~target:(reactive (function
                | None -> Cover
-               | Some uuid -> Anchor { side = `above; source = Target ("ls-block-" ^ uuid)
+               | Some uuid -> Anchor { side = `above; source = Target (S.row_id ~scope uuid)
                                      ; align = `start; offset = 0.; align_offset = 0. }) anchor)
              ~margin_left:(-5) ~padding:0 ~background:"transparent" ~border_width:0 ~corner_radius:0
              ~style_class:"selection-action-bar" ~data_attrs:["data-keep-selection", "true"]

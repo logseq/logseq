@@ -5,6 +5,8 @@ val workspace_new_hook : (unit -> unit) ref
 val workspace_close_hook : (unit -> unit) ref
 val workspace_cycle_hook : (int -> unit) ref
 val workspace_index_hook : (int -> unit) ref
+val pane_split_hook : (unit -> unit) ref
+val pane_focus_hook : (int -> unit) ref
 module Find_in_page :
   sig
     type state = {
@@ -99,7 +101,7 @@ type view = {
   tip : int;
   sidebar : bool;
 }
-type split_picker = { trigger : string; finish : unit -> bool }
+type split_picker = { trigger : string; finish : ?anchor:string -> string -> bool }
 
 type t = {
   vs : view Signal.state;
@@ -198,5 +200,5 @@ val open_commands : t -> unit
 val dispatch_id : string -> unit
 val hl_group : t -> group_id option
 val open_latest : ?move:bool -> unit -> unit
-val pick_split : trigger:string -> (unit -> bool) -> unit
+val pick_split : trigger:string -> (?anchor:string -> string -> bool) -> unit
 val open_in_page : unit -> unit

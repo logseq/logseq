@@ -229,6 +229,11 @@ let number_of_text text =
   | Some n when Float.is_finite n -> Some n
   | _ -> None
 
+let display_float f =
+  if Float.is_integer f && f >= float_of_int min_int && f < -. (float_of_int min_int)
+  then string_of_int (int_of_float f)
+  else string_of_float f
+
 let rec ref_title w =
   let w = untag w in
   let fallback =
@@ -247,9 +252,7 @@ and value_display w =
   | W.Bool b -> if b then "true" else "false"
   | W.Int n -> string_of_int n
   | W.Int64 n -> Int64.to_string n
-  | W.Float f ->
-      if Float.is_integer f then string_of_int (int_of_float f)
-      else string_of_float f
+  | W.Float f -> display_float f
   | W.String s -> s
   | W.Keyword s -> s
   | W.Map _ ->
@@ -261,9 +264,7 @@ and value_display w =
           | W.Bool b -> if b then "true" else "false"
           | W.Int n -> string_of_int n
           | W.Int64 n -> Int64.to_string n
-          | W.Float f ->
-              if Float.is_integer f then string_of_int (int_of_float f)
-              else string_of_float f
+          | W.Float f -> display_float f
           | W.String s -> s
           | W.Keyword s -> ":" ^ s
           | W.Map entries ->
@@ -496,6 +497,26 @@ let entity ref_wire = invoke "entity" [ repo (); ref_wire ]
 
 let entity_by_uuid uuid = entity (uuid_ref uuid)
 
+let displays_checkbox owner property_id =
+  match getf (untag owner) "logseq.property/checkbox-display-properties" with
+  | None -> false
+  | Some refs -> List.exists (fun entry ->
+      match untag entry with
+      | W.Int id -> id = property_id
+      | ref_map -> entity_id_of ref_map = Some property_id) (W.elems refs)
+
+let choice_checkbox_scope block_uuid property_id =
+  let selector = W.String
+    "[:db/id {:logseq.property/checkbox-display-properties [:db/id]} {:block/tags [:db/id {:logseq.property/checkbox-display-properties [:db/id]} {:logseq.property/choice-exclusions [:db/id]}]}]" in
+  let* block = invoke "pull" [repo (); selector; uuid_ref block_uuid] in
+  let tags = Option.fold ~none:[] ~some:W.elems (getf block "block/tags") in
+  if not (List.exists (fun owner -> displays_checkbox owner property_id) (block :: tags)) then
+    Js.Promise.resolve None
+  else
+    let exclusions = List.concat_map (fun tag ->
+      Option.fold ~none:[] ~some:W.elems (getf tag "logseq.property/choice-exclusions")) tags in
+    Js.Promise.resolve (Some (List.filter_map entity_id_of (block :: tags), List.filter_map entity_id_of exclusions))
+
 (* Journal pages arrive in separate batches. Share identical definitions
    across them, but always use the incoming data when a definition changes. *)
 let shared_definition =
@@ -553,12 +574,16 @@ let unpack_property_areas wire =
       | _ -> invalid_arg "Invalid block property area")
     (fields "areas" wire)
 
+let show_task_history () =
+  W.get (Runtime.model ()).Model.graph_config "ui/show-task-history?" = Some (W.Bool true)
+
 (* Both route priming and mounted rows use the same compact reply. Each
    distinct property definition travels only once per batch. *)
 let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t =
   match uuids with
   | [] -> Js.Promise.resolve []
   | _ ->
+      let include_task_history = show_task_history () in
       (try
          (let* w =
             invoke "get-block-property-areas"
@@ -571,7 +596,9 @@ let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t 
                          ; ( W.String "opts"
                            , W.Map
                                [ ( W.Keyword "show-empty-and-hidden-properties?"
-                                 , W.Bool (show_hidden_for u) ) ]
+                                 , W.Bool (show_hidden_for u) )
+                               ; ( W.Keyword "include-task-spent-time?"
+                                 , W.Bool include_task_history ) ]
                            ) ])
                      (List.sort_uniq String.compare uuids))
               ]

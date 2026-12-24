@@ -9101,3 +9101,65 @@ CAMLprim value logseq_native_decode_platform(value encoded_v, value limit_v) {
   caml_failwith("Platform image decoding is unsupported on this platform");
 #endif
 }
+
+/* Pictures of moving panes: premultiplied RGBA, tightly packed. */
+CAMLprim value logseq_native_halve_image(value source_v, value w_v, value h_v) {
+  CAMLparam1(source_v);
+  CAMLlocal1(result);
+  const long w = Long_val(w_v), h = Long_val(h_v), hw = w / 2, hh = h / 2;
+  if (hw <= 0 || hh <= 0 || caml_string_length(source_v) < (size_t)(w * h * 4))
+    caml_invalid_argument("Cannot halve this image");
+  result = caml_alloc_string(hw * hh * 4);
+  const unsigned char *source = Bytes_val(source_v);
+  unsigned char *out = Bytes_val(result);
+  for (long y = 0; y < hh; y++) {
+    const unsigned char *a = source + 2 * y * w * 4, *b = a + w * 4;
+    for (long x = 0; x < hw * 4; x++) {
+      long i = (x / 4) * 8 + x % 4;
+      *out++ = (unsigned char)((a[i] + a[i + 4] + b[i] + b[i + 4] + 2) >> 2);
+    }
+  }
+  CAMLreturn(result);
+}
+
+/* Bilinear affine copy. Pixels outside the source are transparent, which
+   also smooths the edges. */
+CAMLprim value logseq_native_warp_image(value target_v, value source_v, value matrix_v) {
+  CAMLparam3(target_v, source_v, matrix_v);
+  const long tw = Long_val(Field(target_v, 1)), th = Long_val(Field(target_v, 2));
+  const long sw = Long_val(Field(source_v, 1)), sh = Long_val(Field(source_v, 2));
+  if (caml_string_length(Field(target_v, 0)) < (size_t)(tw * th * 4)
+      || caml_string_length(Field(source_v, 0)) < (size_t)(sw * sh * 4)
+      || Wosize_val(matrix_v) < 6 * Double_wosize)
+    caml_invalid_argument("Cannot copy this image");
+  unsigned char *target = Bytes_val(Field(target_v, 0));
+  const uint32_t *source = (const uint32_t *)Bytes_val(Field(source_v, 0));
+  const double a = Double_field(matrix_v, 0), b = Double_field(matrix_v, 1), c = Double_field(matrix_v, 2);
+  const double d = Double_field(matrix_v, 3), e = Double_field(matrix_v, 4), f = Double_field(matrix_v, 5);
+  for (long y = 0; y < th; y++) {
+    uint32_t *row = (uint32_t *)(target + y * tw * 4);
+    double u = (a * 0.5 + b * (y + 0.5) + c - 0.5) * 256., v = (d * 0.5 + e * (y + 0.5) + f - 0.5) * 256.;
+    const double du = a * 256., dv = d * 256.;
+    for (long x = 0; x < tw; x++, u += du, v += dv) {
+      if (u < -256. || v < -256. || u >= sw * 256. || v >= sh * 256.) { row[x] = 0; continue; }
+      const long iu = (long)(u + 256.) - 256, iv = (long)(v + 256.) - 256;
+      const long sx = iu >> 8, sy = iv >> 8;
+      const uint32_t fx = iu & 255, fy = iv & 255;
+      const bool left = sx >= 0, right = sx + 1 < sw, top = sy >= 0, bottom = sy + 1 < sh;
+      const uint32_t p00 = left && top ? source[sy * sw + sx] : 0;
+      const uint32_t p10 = right && top ? source[sy * sw + sx + 1] : 0;
+      const uint32_t p01 = left && bottom ? source[(sy + 1) * sw + sx] : 0;
+      const uint32_t p11 = right && bottom ? source[(sy + 1) * sw + sx + 1] : 0;
+      /* Two channels at a time. */
+#define MIX(p, q, t) (((p) * (256 - (t)) + (q) * (t)) >> 8)
+      const uint32_t even = 0x00ff00ff;
+      const uint32_t t0 = MIX(p00 & even, p10 & even, fx) & even;
+      const uint32_t t1 = MIX((p00 >> 8) & even, (p10 >> 8) & even, fx) & even;
+      const uint32_t b0 = MIX(p01 & even, p11 & even, fx) & even;
+      const uint32_t b1 = MIX((p01 >> 8) & even, (p11 >> 8) & even, fx) & even;
+      row[x] = (MIX(t0, b0, fy) & even) | ((MIX(t1, b1, fy) & even) << 8);
+#undef MIX
+    }
+  }
+  CAMLreturn(Val_unit);
+}

@@ -84,7 +84,6 @@ val fill_embed_children :
 val ancestors_of : Model.page -> int list
 val internal_tag_ident : string -> bool
 val collect_tag_ids : int list -> Model.block -> int list
-val tag_hidden : Wire.t -> bool
 val resolve_block_tags_for :
   ?load_titles:(string ->
                 int list ->
@@ -105,15 +104,23 @@ val fetch_page_tree_for :
   prefetch_refs:bool ->
   ?publish_collapsed:(current:(unit -> bool) -> S.String_set.t -> unit) ->
   string -> Model.page -> Model.block list Js.Promise.t
+val prime_query_rows :
+  current:(unit -> bool) ->
+  ?collapsed:S.String_set.t ->
+  ?visible_query_rows:int -> Model.block list -> unit Js.Promise.t
 val prime_rows :
   current:(unit -> bool) ->
-  ?task:String.t -> ?visible_query_rows:int -> Model.block list -> unit Js.Promise.t
+  ?collapsed:S.String_set.t ->
+  ?task:String.t ->
+  ?visible_query_rows:int ->
+  ?prime_queries:bool -> Model.block list -> unit Js.Promise.t
 (** [visible_query_rows] limits how many rows of a flat query table priming
     waits for. The remaining rows load in the background. *)
 val fetch_page_blocks_for :
   current:(unit -> bool) ->
   ?plain:bool ->
   ?initial_viewport:bool ->
+  ?prime_queries:bool ->
   ?publish_collapsed:(current:(unit -> bool) -> S.String_set.t -> unit) ->
   string -> Model.page -> Model.block list Js.Promise.t
 val fetch_page_blocks :
@@ -196,6 +203,7 @@ val apply_parsed_and_refresh :
   ?opts:Wire.t ->
   ?retract_attributes:bool ->
   rest:Wire.t list -> (String.t * string) list -> unit Js.Promise.t
+val apply_block_prefix : string -> [ `Math | `Quote | `Number ] -> string -> unit Js.Promise.t
 val apply_and_refresh_result :
   ?opts:Wire.t -> Wire.t list -> Wire.t option Js.Promise.t
 val fetch_block_by_uuid : string -> string -> Model.block option Js.Promise.t

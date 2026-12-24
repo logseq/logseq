@@ -1068,7 +1068,12 @@ let plugin_surfaces ctx =
    docked track animates to/from ~0 the inner column keeps its
    expanded layout and is clipped by the pane's overflow:hidden
    (slide-out) instead of reflowing/shrinking its text *)
-let inner st ms ~cap_dock_width =
+let inner ?viewport st ms ~cap_dock_width =
+  let viewport =
+    match viewport with
+    | Some width -> width
+    | None -> Signal.value st.Sidebar_state.viewport_w
+  in
   Ui_parts.int_prop Lui_protocol.MinWidth
     ~value:(reactive (fun (m : Model.t) rf vw lw ->
          let fraction =
@@ -1080,7 +1085,7 @@ let inner st ms ~cap_dock_width =
          int_of_float (Float.round (fraction *. vw)))
        ms
        (Signal.value st.Sidebar_state.right_fraction)
-       (Signal.value st.Sidebar_state.viewport_w)
+       viewport
        (Signal.value st.Sidebar_state.left_width))
     (column ~key:"rs-inner" ~accessibility_identifier:"right-sidebar-container"
        ~grow:1. ~min_height:0
@@ -1088,6 +1093,7 @@ let inner st ms ~cap_dock_width =
        ~style_class:"cp__right-sidebar-inner"
     [ topbar st
     ; scroll ~key:"rs-scroll" ~orientation:`vertical ~grow:1. ~min_height:0
+        ~accessibility_identifier:"rs-scroll"
         ~style_class:"cp__right-sidebar-scrollable"
         [ Ui_components.with_props [ Ui_components.Prop.padding_bottom 150 ]
           (column ~key:"rs-items" ~padding_horizontal:8
@@ -1113,7 +1119,7 @@ let inner st ms ~cap_dock_width =
             ; Lui_elements.scoped (fun ctx -> plugin_surfaces ctx) ]) ]
     ])
 
-let render ?(cap_dock_width=false) (ms : Model.t Signal.signal) : t =
+let render ?(cap_dock_width=false) ?viewport (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let st = Sidebar_state.ensure ms in
   Sidebar_state.bind_editor_sources st ctx;
@@ -1126,5 +1132,5 @@ let render ?(cap_dock_width=false) (ms : Model.t Signal.signal) : t =
               (Signal.map
                  (fun (m : Model.t) -> m.Model.right_sidebar_open)
                  ms))
-         (inner st ms ~cap_dock_width)
+         (inner st ms ~cap_dock_width ?viewport)
      ]))

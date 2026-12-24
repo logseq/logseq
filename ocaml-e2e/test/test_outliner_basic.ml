@@ -763,6 +763,30 @@ let paste_embed env source host =
 
 let () =
   if Util.is_main "test_outliner_basic.js" then
+  Fest.Promise.test "quick-add-keeps-selected-embed" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* block = Api.ls_api_call env "editor.appendBlockInPage"
+        [| Api.str "Quick add"; Api.str "Sprint plan" |] in
+    let source = Option.get (Api.get_string block "uuid") in
+    let* host = append_parent env "" in
+    let* () = paste_embed env source host in
+    let row = ".ls-block[data-embed][data-blockid='" ^ source ^ "']" in
+    let* () = Pw.click env (row ^ " .block-content") in
+    let* () = K.esc env in
+    let* () = Assert.have_count env (row ^ ".selected") 1 in
+    let* () = K.press env (if Util.is_mac () then "Meta+e" else "Control+Alt+e") in
+    let* _ = Pw.wait_for env ".ls-dialog-quick-add textarea" in
+    let* () = Pw.click_l
+      (Ls_locator.filter env ".ls-dialog-quick-add button" ~has_text:"Add to today") in
+    let* () = Pw.wait_for_hidden env ".ls-dialog-quick-add" in
+    let* () = Assert.have_count env (row ^ ".selected") 1 in
+    let* () = K.enter env in
+    let* _ = Pw.wait_for env (row ^ " textarea:focus") in
+    Fixtures.validate_graph env)
+
+let () =
+  if Util.is_main "test_outliner_basic.js" then
   Fest.Promise.test "node-embed-keyboard-boundaries" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in

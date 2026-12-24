@@ -278,6 +278,7 @@ Windows stores UI state under `%LOCALAPPDATA%\Logseq` and also accepts
 Set `LOGSEQ_NATIVE_TEST_DIR` to enable the native host's test endpoint
 on Linux or macOS.
 Use a fresh, short absolute path owned by the running user with mode 0700.
+Set `HOME` to the test directory to isolate the native profile.
 The host requires `LOGSEQ_ROOT_DIR`, `LOGSEQ_GRAPHS_DIR` and
 `LOGSEQ_UI_STATE_DIR` to point to that directory's `root`, `graphs` and
 `state` children, respectively. Those directories must also be owned by
@@ -294,7 +295,7 @@ an X11 session. For a private display, run the shell under
 ```sh
 test_dir=$(mktemp -d /tmp/ls-e2e.XXXXXX)
 mkdir -m 700 "$test_dir"/root "$test_dir"/graphs "$test_dir"/state
-LOGSEQ_NATIVE_TEST_DIR="$test_dir" \
+HOME="$test_dir" LOGSEQ_NATIVE_TEST_DIR="$test_dir" \
   LOGSEQ_ROOT_DIR="$test_dir"/root \
   LOGSEQ_GRAPHS_DIR="$test_dir"/graphs \
   LOGSEQ_UI_STATE_DIR="$test_dir"/state \

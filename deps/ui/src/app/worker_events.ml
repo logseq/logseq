@@ -278,7 +278,8 @@ let init () =
         Editor_actions.structure_owner := None;
         Option.iter Editor_actions.retire_split !Editor_actions.active_split_batch;
         Editor_actions.cancel_pending_focus ();
-        if Editor_state.ready () then Editor_actions.clear_selection ~scope:"main" ()
+        if Editor_state.ready () && not (Option.exists Layout_state.owns_selection destination) then
+          Editor_actions.clear_selection ~scope:"main" ()
       end);
   List.iter (fun event ->
     Ui_services.dom_on_document_event ~capture:true event

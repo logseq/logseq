@@ -493,26 +493,29 @@ let apply_template template_uuid target_uuid =
 
 (* mirror :block/collapsed? from the raw wire into editor state — the
    decoded Model.block drops it *)
-let rec collect_collapsed set (w : Wire.t) =
+let rec collect_blocks ~collapsed set (w : Wire.t) =
   match w with
   | Wire.Array xs | Wire.List xs ->
-      List.fold_left collect_collapsed set xs
+      List.fold_left (collect_blocks ~collapsed) set xs
   | _ -> (
       let set =
-        match
-          (Wire.map_get_uuid w "block/uuid", Wire.get w "block/collapsed?")
-        with
-        | Some u, Some (Wire.Bool true) -> S.String_set.add u set
+        match Wire.map_get_uuid w "block/uuid" with
+        | Some u when (Wire.get w "block/collapsed?" = Some (Wire.Bool true)) = collapsed ->
+            S.String_set.add u set
         | _ -> set
       in
       match Wire.get w "block/children" with
-      | Some children -> collect_collapsed set children
+      | Some children -> collect_blocks ~collapsed set children
       | None -> set)
 
+let collect_collapsed = collect_blocks ~collapsed:true
+
+(* Several pages can be on screen. Loading one of them must not unfold the
+   blocks of the others, so what was known about other blocks stays. *)
 let set_collapsed ?current set =
   let apply st =
     if Option.fold ~none:true ~some:(fun f -> f ()) current then
-      { st with S.collapsed = set }
+      { st with S.collapsed = S.String_set.union set st.S.collapsed }
     else st
   in
   (* on an empty page the first op's refresh runs before any block_row has
@@ -656,18 +659,6 @@ let rec collect_tag_ids acc (b : Model.block) =
   List.fold_left collect_tag_ids (List.rev_append b.Model.block_tag_ids acc)
     b.block_children
 
-(* cljs block.cljs also hides a tag on a node when its entity carries
-   :logseq.property.class/hide-from-node (Quote-block, Code-block,
-   Math-block, ...). The worker's own hidden? flag is the primary signal —
-   the property is the fallback. *)
-let tag_hidden blk =
-  Option.bind (Wire.get blk "block/hidden?") Wire.as_bool = Some true
-  || Option.bind (Wire.get blk "hidden?") Wire.as_bool = Some true
-  ||
-  match Wire.get blk "logseq.property.class/hide-from-node" with
-  | Some (Wire.Bool hidden) -> hidden
-  | _ -> false
-
 (* (db-id, (title, ident, hidden, uuid, icon)) per tag entity *)
 let tag_metadata blk =
   match Wire.map_get_int blk "db/id", Wire.map_get_string blk "block/title" with
@@ -675,7 +666,7 @@ let tag_metadata blk =
       let ident = match Wire.get blk "db/ident" with
         | Some (Wire.Keyword ident | Wire.String ident) -> ident
         | _ -> "" in
-      Some (id, (title, ident, tag_hidden blk,
+      Some (id, (title, ident, Decode.tag_hidden blk,
         Option.value (Wire.map_get_uuid blk "block/uuid") ~default:"", Node_icon.own blk))
   | _ -> None
 
@@ -757,6 +748,8 @@ let resolve_block_tags_for ?(load_titles = tag_titles) repo (blocks : Model.bloc
                  node icon and structural checks even though
                  they never render as chips *)
               block_tag_idents = idents
+            ; block_chip_idents =
+                List.map (fun (_, (_, ident, _, _, _)) -> ident) visible
             ; block_tag_db_ids =
                 List.map (fun (i, _) -> i) visible
             ; block_tag_icons =
@@ -774,25 +767,35 @@ let resolve_block_tags_for ?(load_titles = tag_titles) repo (blocks : Model.bloc
 let resolve_block_tags blocks =
   resolve_block_tags_for (Runtime.model ()).Model.repo blocks
 
-(* the page entity's own block/tags -> resolved titles (page-title chips) *)
+let fetch_page_parents repo uuid : Model.block list Js.Promise.t =
+  let* parents_w =
+    Runtime.invoke3 "thread-api/get-block-parents" (Wire.String repo)
+      (Wire.List [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ])
+      (Wire.Int 1000)
+  in
+  check_loader_result parents_w;
+  Js.Promise.resolve
+    (Wire.elems parents_w
+     |> List.filter_map (fun w ->
+            match w with
+            | Wire.Map _ -> Some (Decode.block_of_wire w)
+            | _ -> None))
+
 (* Worker ldb/recycled? including ancestor soft-deletes — used after
    history/subscription refreshes so undo of delete-page clears the
    recycle shell (page_recycled is otherwise sticky from route load). *)
-let fetch_page_recycled repo (page : Model.page) : bool Js.Promise.t =
+let fetch_page_recycle_state repo (page : Model.page) =
   match page.Model.page_uuid with
-  | None -> Js.Promise.resolve page.page_recycled
+  | None -> Js.Promise.resolve (page.page_recycled, page.page_can_restore)
   | Some u ->
       let* info =
         Runtime.invoke2 "thread-api/get-page-route-info" (Wire.String repo)
           (Wire.Uuid u)
       in
       check_loader_result info;
-      Js.Promise.resolve
-        (match Option.bind (Wire.get info "recycled?") Wire.as_bool with
-         | Some b -> b
-         | None ->
-             Option.is_some (Wire.get info "logseq.property/deleted-at"))
+      Js.Promise.resolve (Decode.page_recycle_state info)
 
+(* the page entity's own block/tags -> resolved titles (page-title chips) *)
 let resolve_page_tags repo (page : Model.page) : Model.page Js.Promise.t =
   (* Prefer UUID — title "Asset" collides with logseq.property/asset
      (lower eid), which made the Asset class page show "# Property". *)
@@ -829,7 +832,12 @@ let resolve_page_tags repo (page : Model.page) : Model.page Js.Promise.t =
     List.mem i ids && ident <> "logseq.class/Page"
   in
   let kept = List.filter keep titles in
-  let* page_recycled = fetch_page_recycled repo page in
+  let* page_recycled, page_can_restore = fetch_page_recycle_state repo page in
+  let* page_parents =
+    match page.page_uuid with
+    | Some uuid when page_recycled <> page.page_recycled -> fetch_page_parents repo uuid
+    | _ -> Js.Promise.resolve page.page_parents
+  in
   Js.Promise.resolve
     { page with
       Model.page_icon = Node_icon.own w
@@ -841,6 +849,9 @@ let resolve_page_tags repo (page : Model.page) : Model.page Js.Promise.t =
         List.map (fun (_, (_, _, _, u, _)) -> u) kept
     ; page_tag_db_ids =
         List.map (fun (i, _) -> i) kept
+    ; page_hidden_tag_ids =
+        List.filter_map (fun (id, (_, _, hidden, _, _)) ->
+          if hidden then Some id else None) kept
     ; page_tag_icons =
         titles |> List.sort (fun (a, _) (b, _) -> Int.compare a b)
         |> List.filter_map (fun (_, (_, _, _, _, icon)) -> icon)
@@ -851,6 +862,8 @@ let resolve_page_tags repo (page : Model.page) : Model.page Js.Promise.t =
             && ident = "logseq.class/Page")
           titles
     ; page_recycled
+    ; page_can_restore
+    ; page_parents
     }
 
 (* block zoom: the route root is a block, not a page — refetch it via
@@ -978,17 +991,21 @@ let prefetch_anchor_refs repo blocks =
 
 (* shared page-blocks pipeline: collapse-state collection → embed-children
    fill → collapse application → library view filter → tag-title resolution.
-   ~plain skips the collapse/embed/view shaping — sidebar items only need
-   decoded + tag-resolved blocks and must not touch editor collapse state. *)
+   ~plain skips the embed/view shaping — sidebar items and panes only need
+   decoded + tag-resolved blocks. *)
 let blocks_of_tree_wire_for ~current ?(plain = false) ?(prefetch_refs = true)
     ?(publish_collapsed = fun ~current collapsed -> set_collapsed ~current collapsed)
     repo (p : Model.page) blocks_w =
   check_loader_result blocks_w;
   let load_titles = tag_titles_from_tree blocks_w in
-  if plain then resolve_block_tags_for ~load_titles (Some repo) (Decode.blocks_of_wire blocks_w)
-  else
-    let collapsed = ref S.String_set.empty in
-    collapsed := collect_collapsed !collapsed blocks_w;
+  let folded = collect_collapsed S.String_set.empty blocks_w in
+  let unfolded = collect_blocks ~collapsed:false S.String_set.empty blocks_w in
+  if plain then begin
+    merge_collapsed ~current folded unfolded;
+    resolve_block_tags_for ~load_titles (Some repo) (Decode.blocks_of_wire blocks_w)
+  end else
+    let collapsed = ref folded in
+    merge_collapsed ~current S.String_set.empty unfolded;
     let decoded = Decode.blocks_of_wire blocks_w in
     let refs = if prefetch_refs then prefetch_anchor_refs_for ~current repo decoded
       else Js.Promise.resolve () in
@@ -1022,62 +1039,71 @@ let fetch_page_tree_for ~current ~plain ~prefetch_refs ?publish_collapsed repo (
   if not (current ()) then Js.Promise.resolve [] else
   Js.Promise.resolve (Model.page_outliner_blocks p blocks)
 
-(* The input is flat. Following children here would cross the viewport boundary. *)
-let prime_rows ~current ?task ?visible_query_rows rows =
-  let rich, queries = List.fold_left (fun (rich, queries) (block : Model.block) ->
+let query_uuids_of_rows ?(collapsed = S.String_set.empty) rows =
+  List.fold_left (fun queries (block : Model.block) ->
     match block.block_uuid with
-    | None -> rich, queries
-    | Some uuid ->
-        let rich = if Properties_state.block_needs_area block then uuid :: rich else rich in
-        let queries =
-          if List.mem "logseq.class/Query" block.block_tag_idents
-             && not (Editor_state.effective_collapsed ~scope:"main" block)
-          then uuid :: queries else queries in
-        rich, queries) ([], []) rows in
-  let rich = match task with None -> rich | Some uuid -> uuid :: rich in
-  let* () = Properties_state.prime_block_areas ~current rich in
+    | Some uuid
+      when List.mem "logseq.class/Query" block.block_tag_idents ->
+        let block =
+          if S.String_set.mem uuid collapsed then
+            { block with Model.block_default_collapsed = true }
+          else block
+        in
+        if Editor_state.effective_collapsed ~scope:"main" block then queries
+        else uuid :: queries
+    | _ -> queries) [] rows
+
+let prime_query_rows ~current ?collapsed ?visible_query_rows rows =
+  let queries = query_uuids_of_rows ?collapsed rows in
   if queries <> [] && current () && Sys.getenv_opt "LOGSEQ_NO_PRIME" <> Some "1"
   then !prime_queries_hook ?visible_rows:visible_query_rows queries
   else Js.Promise.resolve ()
 
+(* The input is flat. Following children here would cross the viewport boundary. *)
+let prime_rows ~current ?collapsed ?task ?visible_query_rows ?(prime_queries = true) rows =
+  let rich = List.fold_left (fun rich (block : Model.block) ->
+    match block.block_uuid with
+    | Some uuid when Properties_state.block_needs_area block -> uuid :: rich
+    | _ -> rich) [] rows in
+  let rich = match task with None -> rich | Some uuid -> uuid :: rich in
+  let* () = Properties_state.prime_block_areas ~current rich in
+  if prime_queries then prime_query_rows ~current ?collapsed ?visible_query_rows rows
+  else Js.Promise.resolve ()
+
 let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
-    ?publish_collapsed repo (p : Model.page) =
-  let* blocks = fetch_page_tree_for ~current ~plain ~prefetch_refs:true ?publish_collapsed repo p in
+    ?(prime_queries = true) ?publish_collapsed repo (p : Model.page) =
+  let fetched_collapsed = ref S.String_set.empty in
+  let capture_collapsed ~current flags =
+    fetched_collapsed := S.String_set.union !fetched_collapsed flags;
+    match publish_collapsed with
+    | Some publish -> publish ~current flags
+    | None -> set_collapsed ~current flags
+  in
+  let* blocks =
+    fetch_page_tree_for ~current ~plain ~prefetch_refs:true
+      ~publish_collapsed:capture_collapsed repo p
+  in
   if not (current ()) then Js.Promise.resolve [] else
   let rec collect acc (block : Model.block) =
     List.fold_left collect (block :: acc) block.block_children in
   let all = List.fold_left collect [] blocks in
   Properties_state.prime_empty_block_areas (List.filter_map (fun block ->
     if Properties_state.block_needs_area block then None else block.Model.block_uuid) all);
-  let rows = if initial_viewport then
-      fst (Outliner_projection.initial_page_window
-        ~height:(Ui_services.dom_viewport_height ()) {p with Model.page_blocks = blocks})
-    else List.rev all in
+  let height = Ui_services.dom_viewport_height () in
+  let collapsed = !fetched_collapsed in
+  let rows, visible_query_rows =
+    if initial_viewport then
+      fst (Outliner_projection.initial_page_window ~collapsed ~height {p with Model.page_blocks = blocks}),
+      Some (int_of_float (ceil (2. *. height /. 33.)))
+    else List.rev all, None in
   let task = if not plain && List.mem "logseq.class/Task" p.page_tag_idents
     then p.page_uuid else None in
-  let* () = prime_rows ~current ?task rows in
-  if initial_viewport && current () then Properties_state.prime_tree_in_background blocks;
+  let* () = prime_rows ~current ~collapsed ?task ?visible_query_rows ~prime_queries rows in
   Js.Promise.resolve blocks
 
 let fetch_page_blocks ?plain repo p =
   let context = Runtime.model () in
   fetch_page_blocks_for ~current:(fun () -> context_current context) ?plain repo p
-
-(* block-zoom breadcrumb chain: ancestor titles must be refetched on
-   refresh too — a renamed parent shows stale text otherwise *)
-let fetch_page_parents repo uuid : Model.block list Js.Promise.t =
-  let* parents_w =
-    Runtime.invoke3 "thread-api/get-block-parents" (Wire.String repo)
-      (Wire.List [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ])
-      (Wire.Int 1000)
-  in
-  check_loader_result parents_w;
-  Js.Promise.resolve
-    (Wire.elems parents_w
-     |> List.filter_map (fun w ->
-            match w with
-            | Wire.Map _ -> Some (Decode.block_of_wire w)
-            | _ -> None))
 
 (* cljs :block-unlinked-ref-exists resource — a cheap search-based check
    that gates whether the collapsed .unlinked-references section renders
@@ -2168,12 +2194,14 @@ let tag_ends_at source stop =
    Reuse metadata loaded by the renderer and resolve only cache misses. *)
 let title_for_edit (title : string) : string Js.Promise.t =
   let n = String.length title in
+  let literal = Title_refs.source_ranges title in
   (* collect (start, end_excl, has_hash, uuid) tokens *)
   let toks = ref [] in
   let rec scan i =
     if i + 3 >= n then ()
     else if
       title.[i] = '[' && title.[i + 1] = '['
+      && not (Title_refs.in_source literal i)
       && i + 40 <= n
       && Block_parse.uuid_shaped (String.sub title (i + 2) 36)
       && title.[i + 38] = ']' && title.[i + 39] = ']'
@@ -2255,6 +2283,23 @@ let apply_parsed_and_refresh ?opts ?(retract_attributes = true) ~rest pairs =
   in
   let* resp = apply_result_for ~current context ?opts (Array.to_list a @ rest) in
   if current () then refresh_via_delta ?owner resp else Js.Promise.resolve ()
+
+let apply_block_prefix uuid kind title =
+  Option.iter release_save (take_pending_save_for uuid);
+  let property key value =
+    apply_parsed_and_refresh
+      ~rest:[set_block_property uuid key value] [uuid, title] in
+  match kind with
+  | `Number -> property "logseq.property/order-list-type" (Wire.String "number")
+  | `Quote -> property "logseq.property.node/display-type" (Wire.Keyword "quote")
+  | `Math ->
+      invalidate_autosave uuid;
+      let block = Wire.Map
+          [ str "block/uuid" (Wire.Uuid uuid)
+          ; str "block/title" (Wire.String title)
+          ; str "block/refs" (Wire.List [])
+          ; str "logseq.property.node/display-type" (Wire.Keyword "math") ] in
+      apply_and_refresh [op "save-block" [block; Wire.Map []]]
 
 let apply_and_refresh_result ?opts ops =
   let context = Runtime.model () in
@@ -2419,8 +2464,9 @@ let restore_history ?owner ?(wait_for_properties = true) result =
   else Js.Promise.resolve ()
 
 let apply_history_result ?owner result =
-  match Wire.get result "ui-state-str" with
-  | Some (Wire.String _) -> !(S.restore_history) result
+  let data_action = match Wire.get result "editor-cursors" with Some _ -> true | None -> false in
+  match Wire.get result "ui-state-str", data_action with
+  | Some (Wire.String _), false -> !(S.restore_history) result
   | _ ->
       let* () =
         match Wire.get result "delta" with

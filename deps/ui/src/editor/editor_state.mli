@@ -93,6 +93,13 @@ type t = {
   inv_tick : int;
   drag : drag_preview option;
 }
+type selection_snapshot = {
+  snapshot_selected : String_set.t;
+  snapshot_scope : string;
+  snapshot_footer : string option;
+  snapshot_anchor : string option;
+  snapshot_action_bar : bool;
+}
 val initial : t
 val st : t Signal.state option ref
 val mount : Lui_ui.ui_context -> t -> unit
@@ -112,6 +119,7 @@ type focus_request = {
   mutable focus_owner : (string * int ref) option;
 }
 val pending_focus : focus_request option ref
+val add_block_entry_in_flight : bool ref
 type read_hit =
     Math_hit of Edit_runs.math_hit
   | Text_hit of { offset : int; source : string; }
@@ -123,7 +131,25 @@ val surface_input :
 val focused_block : string option ref
 val get_standalone_buffer : unit -> string option
 val get_standalone_uuid : unit -> string option
-val pending_focus_actions : (unit -> unit) list ref
+type focus_replay_result =
+  | Focus_replay_consumed
+  | Focus_replay_waiting
+
+type focus_action_kind =
+  | Focus_action_entry
+  | Focus_action_input
+  | Focus_action_control
+  | Focus_action_racing_key
+
+type focus_action = {
+  focus_action_run : unit -> focus_replay_result;
+  focus_action_kind : focus_action_kind;
+}
+val make_focus_action :
+  focus_action_kind -> (unit -> focus_replay_result) -> focus_action
+val pending_focus_actions : focus_action list ref
+val enqueue_focus_action_first : focus_action -> unit
+val enqueue_focus_entry_before_racing : focus_action -> unit
 type structure_phase = Structure_committing | Structure_finishing
 type structure_operation = {
   structure_token : unit ref;
@@ -153,8 +179,8 @@ val close_property_editor : (unit -> unit) ref
 val commit_route_draft : (unit -> unit Js.Promise.t) ref
 val on_window_close :
   scope:Signal.scope -> (unit -> unit Js.Promise.t) -> unit
-val on_edit_exit : (string -> unit) -> unit
-val notify_edit_exit : string -> unit
+val on_edit_exit : (scope:string -> string -> unit) -> unit
+val notify_edit_exit : scope:string -> string -> unit
 val caret_changed : (string -> unit) ref
 val premeasured_model : Edit_model.t option ref
 val scroll_key_into_view : (string -> unit) ref
@@ -199,12 +225,17 @@ val note_exited_editing : editing -> unit
 val clear_exited_editing : unit -> unit
 val exited_editing : unit -> editing option
 val selection_state : unit -> t
+val selection_snapshot : unit -> selection_snapshot option
 val selected : unit -> String_set.t
 val selection_scope : unit -> string
 val interaction_scope : unit -> string
 val is_selected : String_set.elt -> bool
+val pane_scope_prefix : string
+val is_pane_scope : string -> bool
+val focused_pane_scope : (unit -> string option) ref
+val row_id : scope:string -> string -> string
 val is_selected_in_view :
-  scope:'a -> String_set.elt -> 'b * String_set.t -> bool
+  scope:string -> string -> string * String_set.t -> bool
 val is_collapsed : String_set.elt -> bool
 val is_expanded : String_set.elt -> bool
 type block_source_kind = Outliner | Journal_list | Field_editor
@@ -240,6 +271,8 @@ val is_collapsed_in : ?scope:string -> String_set.elt -> bool
 val collapsed_ui_transform : scope:string -> string -> bool -> t -> t
 val expand_occurrence_transform : scope:string -> string -> t -> t
 val set_collapsed : ?scope:string -> string -> bool -> unit
+val becoming_pane : unit -> bool
+val copy_collapse : from:string -> into:string -> unit
 val clear_collapse_scope : ?descendants:bool -> scope:string -> unit -> unit
 val expand_root : scope:string -> string -> unit
 val effective_collapsed_in_view :

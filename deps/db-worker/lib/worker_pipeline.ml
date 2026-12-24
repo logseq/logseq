@@ -91,18 +91,6 @@ let rebuild_block_refs (report : tx_report) (blocks : entity list)
 
 (* ---------- template journals ---------- *)
 
-let journal_title (db : db) (journal_day : int) : string =
-  let fmt =
-    match entity db (Ident "logseq.class/Journal") with
-    | Some j -> Ldb.string_value j "logseq.property.journal/title-format"
-    | None -> None
-  in
-  match fmt with
-  | Some f -> Ldb.journal_title_of_day journal_day f
-  | None ->
-      Ldb.journal_title_of_day journal_day
-        Date_time_util.default_journal_title_formatter
-
 (* cljs ensure-template-journal-pages *)
 let ensure_template_journal_pages (db : db) (blocks : Block_map.t list)
     : db * datom list =
@@ -112,7 +100,8 @@ let ensure_template_journal_pages (db : db) (blocks : Block_map.t list)
       | Some _ -> (db, tx_data)
       | None ->
           let r =
-            Outliner_page.create db (journal_title db journal_day)
+            Outliner_page.create db
+              (Ldb.journal_title_of_day journal_day (Ldb.journal_title_format db))
               ~journal:true ()
           in
           if r.tx_data = [] then
@@ -132,81 +121,39 @@ let ensure_template_journal_pages (db : db) (blocks : Block_map.t list)
 (* cljs insert-tag-templates *)
 let insert_tag_templates (tx_report : tx_report) : tx_op list =
   let db = tx_report.db_after in
-  let journal_id =
-    match entity db (Ident "logseq.class/Journal") with
-    | Some e -> Some e.id
-    | None -> None
+  let tag_to_templates tag =
+    Db_class.get_class_extends tag @ [ tag ]
+    |> List.concat_map (fun t -> Ldb.ref_ents t "logseq.property/_template-applied-to")
   in
-  let journal_page =
-    List.find_map
-      (fun (d : datom) ->
-        if d.a = "block/journal-day" && d.added then
-          entity db (Entity_id d.e)
-        else None)
-      tx_report.tx_data
-  in
-  let journal_template =
-    match journal_id with
-    | Some jid ->
-        List.exists
-          (fun (d : datom) ->
-            d.added && d.a = "block/tags"
-            && (match d.v with
-                | Ref i -> i = jid
-                | Int64 i -> Int64.equal i (Int64.of_int jid)
-                | _ -> false))
-          tx_report.tx_data
-    | None -> false
-  in
-  (* (template entity, journal entity option) *)
-  let tag_to_templates (id : entity_id) : (entity * entity option) list =
-    match entity db (Entity_id id) with
-    | None -> []
-    | Some tag ->
-        Db_class.get_class_extends tag @ [ tag ]
-        |> List.concat_map
-             (fun (t : entity) ->
-               Ldb.ref_ents t "logseq.property/_template-applied-to")
-        |> List.map (fun t -> (t, journal_page))
-  in
-  let raw_template_blocks (template : entity) (journal : entity option)
-      : Block_map.t list =
-    match Ldb.value template "block/uuid" with
-    | Some (Uuid tu) -> begin
-        (match
-           Ldb.get_block_and_children db
-             ~include_property_block:true tu
-         with
-         | [] -> []
-         | _self :: children ->
-             (* cljs (next children-list) — childless templates skipped *)
-             (match children with
-              | [] -> []
-              | first_child :: rest_children ->
-                  (Block_map.put (Block_map.of_entity first_child)
-                     "logseq.property/used-template" (Int64 (Int64.of_int template.id))
-                   :: List.map Block_map.of_entity rest_children)
-                  |> List.map
-                       (fun (m : Block_map.t) ->
-                         match journal with
-                         | Some jp ->
-                             let ju =
-                               (match Ldb.value jp "block/uuid" with
-                                | Some (Uuid u) -> u
-                                | _ -> "")
-                             in
-                             let bu =
-                               Block_map.uuid_attr m "block/uuid"
-                               |> Option.value
-                                    ~default:(Common_uuid.new_block_id ())
-                             in
-                             Block_map.put m "block/uuid"
-                               (Uuid
-                                  (Common_uuid.gen_journal_template_block
-                                     ju bu))
-                         | None -> m)))
-                  end
+  let raw_template_blocks journal_uuid copies (template : entity) =
+    let uuid = Option.get (Ldb.uuid_value template "block/uuid") in
+    match Ldb.get_block_and_children db ~include_property_block:true uuid with
+    | _ :: first :: rest ->
+        let copy child =
+          let block = Block_map.of_entity child in
+          match journal_uuid with
+          | None -> block
+          | Some journal ->
+              let source = Option.get (Ldb.uuid_value child "block/uuid") in
+              let copy = Option.value (Hashtbl.find_opt copies source) ~default:0 in
+              Hashtbl.replace copies source (copy + 1);
+              Block_map.put block "block/uuid"
+                (Uuid (Common_uuid.gen_journal_template_block ~copy journal source))
+        in
+        Block_map.put (copy first) "logseq.property/used-template" (Ref template.id)
+        :: List.map copy rest
     | _ -> []
+  in
+  (* Reserve sibling positions together, but copy each tree independently.
+     A nested template can share source blocks with an outer template. *)
+  let order_groups target groups =
+    let orders = Outliner_core.get_block_orders (List.concat groups) target false false in
+    let assign orders block =
+      match orders with
+      | order :: rest -> rest, Block_map.put block "block/order" (String order)
+      | [] -> invalid_arg "Missing template block order"
+    in
+    snd (List.fold_left_map (List.fold_left_map assign) orders groups)
   in
   let tag_additions =
     let tbl = Hashtbl.create 16 in
@@ -226,41 +173,36 @@ let insert_tag_templates (tx_report : tx_report) : tx_op list =
   let insertion_inputs =
     List.concat_map
       (fun (e, (ds : datom list)) ->
-        let tag_ids =
-          List.sort_uniq compare
-            (List.filter_map
-               (fun (d : datom) ->
-                 match d.v with
-                 | Ref i -> Some i
-                 | Int64 i -> Datascript.Util.int64_to_int i
-                 | _ -> None)
-               ds)
-        in
+        let tags = List.filter_map (fun (d : datom) -> ent_of_datom_v db d.v) ds in
         let templates =
-          tag_ids
-          |> List.concat_map tag_to_templates
-          |> List.sort_uniq (fun (a, _) (b, _) -> compare a.id b.id)
-          |> List.sort
-               (fun (a, _) (b, _) ->
-                 Int64.compare
-                   (Option.value ~default:0L
-                      (Ldb.int64_value a "block/created-at"))
-                   (Option.value ~default:0L
-                      (Ldb.int64_value b "block/created-at")))
+          List.concat_map tag_to_templates tags
+          |> List.sort_uniq (fun (a : entity) b -> compare a.id b.id)
+          |> List.filter (fun t -> not (Ldb.hidden t))
+          |> List.stable_sort (fun a b ->
+               compare (Ldb.int64_value a "block/created-at") (Ldb.int64_value b "block/created-at"))
         in
-        List.map
-          (fun (template, journal) ->
-            (e, raw_template_blocks template journal))
-          templates)
+        match (if templates = [] then None else Ldb.ent_of_id db e) with
+        | None -> []
+        | Some target ->
+            let journal_uuid =
+              if List.exists (fun tag -> Ldb.ident_of tag = Some "logseq.class/Journal") tags
+              then Ldb.uuid_value target "block/uuid"
+              else None
+            in
+            let copies = Hashtbl.create 8 in
+            List.map (raw_template_blocks journal_uuid copies) templates
+            |> List.filter (fun blocks -> blocks <> [])
+            |> order_groups target
+            |> List.map (fun blocks -> e, Option.is_some journal_uuid, blocks))
       tag_additions
   in
   let db_with_pages, page_tx_data =
     ensure_template_journal_pages db
-      (List.concat_map snd insertion_inputs)
+      (List.concat_map (fun (_, _, blocks) -> blocks) insertion_inputs)
   in
   let insert_tx_data =
     List.concat_map
-      (fun (object_id, blocks) ->
+      (fun (object_id, journal_template, blocks) ->
         match entity db_with_pages (Entity_id object_id) with
         | None -> []
         | Some object_ ->
@@ -269,11 +211,15 @@ let insert_tag_templates (tx_report : tx_report) : tx_op list =
                 db_with_pages object_ blocks
             in
             let tx_result, inserted_blocks =
-              Outliner_core.insert_blocks db_with_pages blocks_to_insert
+              (* Each target shares this transaction, so local negative IDs would collide. *)
+              Outliner_core.insert_blocks
+                ~temp_id:(fun _ block -> String (Option.get (Block_map.uuid_attr block "block/uuid")))
+                db_with_pages blocks_to_insert
                 (Block_map.of_entity object_)
                 { Outliner_core.default_insert_opts with
                   sibling = false
                 ; keep_uuid = journal_template
+                ; keep_block_order = true
                 ; outliner_op = Some "insert-template-blocks" }
             in
             tx_result.tx_data

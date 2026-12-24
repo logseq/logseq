@@ -184,7 +184,20 @@ let page_items (p : Model.page) =
     | Model.Block_zoom _ -> true
     | _ -> false
   in
-  if zoomed_block then fav @ publish_page
+  if p.page_recycled then
+    let restore =
+      match p.page_uuid with
+      | Some uuid when p.page_can_restore ->
+          [ icon_item "restore" (I18n.t "storage.recycle/restore") "rotate-clockwise" (fun () ->
+                Runtime.send (Action.Page_menu_set None);
+                ignore (Page_ops.restore_recycled uuid p.page_title)) ]
+      | Some _ | None -> []
+    in
+    restore
+    @ [ icon_item "open-recycle" (I18n.t "storage.recycle/open") "trash" (fun () ->
+            Runtime.send (Action.Page_menu_set None);
+            Page_ops.open_recycle ()) ]
+  else if zoomed_block then fav @ publish_page
   else
     fav @ rename @ copy_url @ del @ export_page @ publish_page @ public @ convert @ dev
     @ plugin_items
@@ -301,8 +314,7 @@ let global_items () =
         Runtime.send (Action.Appearance_set true))
   ; icon_item "recycle" (I18n.t "storage.recycle/title") "trash" (fun () ->
         close ();
-        Runtime.mark_nav ();
-        Ui_services.nav_set_hash "#/page/Recycle")
+        Page_ops.open_recycle ())
   ; icon_item "export" (I18n.t "export/graph") "database-export" (fun () ->
         close ();
         Sidebar_state.open_dialog "export-graph")

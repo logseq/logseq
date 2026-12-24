@@ -446,11 +446,11 @@ let test_cmdk_restored_split search =
     check "Back follows the focused right pane and preserves the left visit"
       (Runtime.signal_get layout = L.go_back both right
        && Platform.location_hash () = Runtime.nav_hash "#/page/right");
-    (* Restored zoom can hide the pane that last held focus. *)
-    let restored = L.toggle_zoom both main in
+    (* Minimizing the focused pane hands Back to the visible one. *)
+    let restored = L.minimize_leaf both right in
     Runtime.signal_set layout restored;
     Cmdk_state.dispatch_id "go/backward";
-    check "Back traverses only the visible main pane of a restored split"
+    check "Back traverses only the visible pane beside a minimized one"
       (Runtime.signal_get layout = L.go_back restored main);
     Cmdk_state.dispatch_id "go/backward";
     check "Back stops at the start of the visible pane"
@@ -782,7 +782,7 @@ let test_context_menu () =
   (match !Popups_state.active with
    | Some t ->
        Popups_state.open_cm ~scope:"main" t ~ax:10. ~atop:10. ~abot:10. ~block_id:"b1" ~multi:false;
-       Editor_state.notify_edit_exit "b1";
+       Editor_state.notify_edit_exit ~scope:"main" "b1";
        flush ();
        let menu =
          find_where (fun n -> has_tok n "ls-context-menu-content")
@@ -1646,6 +1646,69 @@ let test_readonly_block_interaction () =
   run [false,"preview",true; false,"preview",false;
        true,"main",true; true,"main",false;
        true,"sidebar",true; true,"sidebar",false]
+
+let test_comments_area_click_interaction () =
+  let previous_reader = !Runtime.read_model
+  and previous_page = !Runtime.current_page
+  and previous_editor = Editor_state.read ()
+  and previous_click = !Editor_state.click_point
+  and previous_down = !Editor_keys.last_block_mousedown in
+  let area_uuid = "comments-click-area" in
+  let area = {(block area_uuid "Comments") with Model.block_is_comments_area = true} in
+  let model = { Model.initial with repo = Some "comments-click-fixture";
+    route = Model.Page "comments-click"; route_page = Some (page [area]) } in
+  Runtime.read_model := (fun () -> model);
+  Runtime.current_page := None;
+  let rec settle n =
+    if n = 0 then Js.Promise.resolve ()
+    else Js.Promise.then_ (fun () -> settle (n - 1)) (Js.Promise.resolve ())
+  in
+  let host () =
+    let host = Web_dom.create_element "div" in
+    Web_dom.el_set_class host "ls-block";
+    Web_dom.el_set_attr host "id" ("ls-block-" ^ area_uuid);
+    Web_dom.el_set_attr host "data-cid" "main";
+    Web_dom.el_set_attr host "data-blockid" area_uuid;
+    host
+  in
+  let click target =
+    Editor_state.set (fun st -> { st with Editor_state.editing = None });
+    let down = Ui_dom_web.ev_of (Stub_dom.make_event ~target "mousedown") in
+    Editor_keys.on_mousedown down;
+    Editor_keys.on_click (Ui_dom_web.ev_of (Stub_dom.make_event ~target "click"))
+  in
+  let row_host = host () in
+  let row_padding = Web_dom.create_element "div" in
+  Web_dom.el_set_class row_padding "block-main-container";
+  Web_dom.el_append_child row_host row_padding;
+  click row_padding;
+  Js.Promise.then_ (fun () ->
+    check "generic row fallback never edits a comments-area backing block"
+      (Editor_state.editing () = None);
+    let panel_host = host () in
+    let main = Web_dom.create_element "div" in
+    let panel = Web_dom.create_element "div"
+    and count = Web_dom.create_element "span" in
+    Web_dom.el_set_class main "block-main-container";
+    Web_dom.el_set_class panel "ls-comments-area";
+    Web_dom.el_set_class count "ls-comments-count";
+    Web_dom.el_append_child panel count;
+    Web_dom.el_append_child main panel;
+    Web_dom.el_append_child panel_host main;
+    click count;
+    Js.Promise.then_ (fun () ->
+      check "clicking comments panel chrome never edits the backing block"
+        (Editor_state.editing () = None);
+      Editor_actions.cancel_pending_focus ();
+      Editor_actions.clear_pending_blur ();
+      Runtime.read_model := previous_reader;
+      Runtime.current_page := previous_page;
+      Editor_state.set (fun _ -> previous_editor);
+      Editor_state.click_point := previous_click;
+      Editor_keys.last_block_mousedown := previous_down;
+      Js.Promise.resolve ())
+      (settle 20))
+    (settle 20)
 
 let test_delayed_field_press () =
   let previous_reader = !Runtime.read_model
@@ -3727,6 +3790,7 @@ let run ~finish =
                                   (Js.Promise.then_
                                      (fun () ->
                                        test_readonly_block_interaction ()
+                                       |> Js.Promise.then_ test_comments_area_click_interaction
                                        |> Js.Promise.then_ test_delayed_field_press)
                                      (test_virtualizer_first_window ()))))
                            settled)))))))

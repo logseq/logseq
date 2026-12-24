@@ -529,7 +529,9 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
   let draft = Signal.state ctx.Lui_ui.ui_scheduler ([], false) in
   let saved = Signal.state ctx.ui_scheduler (Keymap_data.revision (), None, "") in
   let timer = ref None in
+  let generation = ref 0 in
   let cancel () =
+    incr generation;
     Option.iter Ui_services.timers_clear_timeout !timer;
     timer := None
   in
@@ -544,16 +546,24 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
     Keymap_data.row_with_shortcut ~mac:(Ui_services.env_is_mac ()) r
       (Keymap_data.effective_shortcut id)
   in
-  let persist ?(undo=true) message f =
+  let persist ?(undo=true) ?(auto_close=false) message save =
     cancel ();
-    match f () with
-    | snapshot ->
+    let request = !generation in
+    let on_saved snapshot =
+      if Ui_effect.alive ctx.ui_scope then begin
         let revision = Keymap_data.revision () in
         Runtime.signal_set st { (Runtime.signal_get st) with km_revision = revision };
-        Runtime.signal_set draft ([], false);
-        Runtime.signal_set saved
-          (revision, (if undo then Some snapshot else None), message)
-    | exception _ -> Toast.error (T.t "ui/save-changes-error")
+        if request = !generation then begin
+          Runtime.signal_set draft ([], false);
+          Runtime.signal_set saved (revision, (if undo then Some snapshot else None), message);
+          if auto_close then
+            timer := Some (Ui_services.timers_timeout (fun () ->
+              timer := None;
+              if Ui_effect.alive ctx.ui_scope then close ()) 300)
+        end
+      end
+    in
+    try save on_saved with _ -> Toast.error (T.t "ui/save-changes-error")
   in
   let accept () =
     let keys, _ = Runtime.signal_get draft in
@@ -565,7 +575,7 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
         else T.t1 "keymap/reassigned-from"
           (String.concat ", " (List.map keymap_label conflicts.exact)) in
       persist ~undo:(global_capture || conflicts.exact <> [] || conflicts.prefix <> [])
-        message (fun () -> Keymap_data.reassign_binding id value)
+        message (fun on_saved -> Keymap_data.reassign_binding ~on_saved id value)
   in
   let record ev =
     let strokes, evaluated = Runtime.signal_get draft in
@@ -581,7 +591,7 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
       (match List.rev (Keymap_data.bindings id) with
        | [] -> ()
        | value :: _ -> persist (T.t "keymap/shortcut-removed")
-           (fun () -> Keymap_data.remove_binding id value))
+           (fun on_saved -> Keymap_data.remove_binding ~on_saved id value))
     else if evaluated && conflicts.exact <> [] then ()
     else match Keymap_record.key ev with
       | None -> ()
@@ -601,8 +611,9 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
           end
   in
   acquire_capture ~scope:ctx.ui_scope record;
+  Ui_components.with_props [Ui_components.Prop.position `fixed; Ui_components.Prop.collision_padding 12.] @@
   (popover ~key:"shortcut-customize" ~target:(Anchor { side = `below; source = Target anchor;
-                                      align = `end_; offset = 0.; align_offset = 0. })
+                                      align = `start; offset = 0.; align_offset = 0. })
     ~width:288 ~min_width:0 ~padding:12 ~corner_radius:8
     ~background:"hsl(var(--background))" ~border_width:1
     ~border_color:"hsl(var(--border))"
@@ -616,8 +627,8 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
                 [ keymap_binding ~key:("bound-" ^ string_of_int i) binding
                 ; Ui_components.icon_button ~variant:`ghost ~size:`icon
                     ~width:24 ~height:24 ~padding:4 ~icon:(`app "x") ~label:(T.t "keymap/remove-binding")
-                    ~on_press:(fun _ -> persist (T.t "keymap/shortcut-removed") (fun () ->
-                        Keymap_data.remove_binding id binding.data)) [] ])
+                    ~on_press:(fun _ -> persist (T.t "keymap/shortcut-removed") (fun on_saved ->
+                        Keymap_data.remove_binding ~on_saved id binding.data)) [] ])
               (current ()).bindings)) (Signal.value saved)
         ; text ~value:(T.t (if global_capture then "keymap/press-a-global-shortcut"
                             else "keymap/press-a-shortcut")) []
@@ -649,14 +660,8 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
                | Some snapshot ->
                    [Ui_components.button ~variant:`ghost ~size:`sm
                      ~text:(T.t "keymap/undo") ~on_press:(fun _ ->
-                       cancel ();
-                       match Keymap_data.save_shortcuts ~expected snapshot with
-                       | () ->
-                           let revision = Keymap_data.revision () in
-                           Runtime.signal_set st { (Runtime.signal_get st) with km_revision = revision };
-                           Runtime.signal_set draft ([], false);
-                           Runtime.signal_set saved (revision, None, "")
-                       | exception _ -> Toast.error (T.t "ui/save-changes-error")) []]))
+                       persist ~undo:false "" (fun on_saved ->
+                         Keymap_data.undo_shortcuts ~on_saved ~expected snapshot)) []]))
             (Signal.value saved)
         ; divider ~height:1 ~background:"hsl(var(--border))" []
         ; reactive (fun (keys, evaluated) _ ->
@@ -670,13 +675,8 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
                     [ Ui_components.button ~variant:`ghost ~size:`sm
                         ~text:(T.t "keymap/reset")
                         ~on_press:(fun _ ->
-                          let revision = Keymap_data.revision () in
-                          persist (T.t "keymap/reset-to-default")
-                            (fun () -> Keymap_data.reset_binding id);
-                          if Keymap_data.revision () <> revision then
-                            timer := Some (Ui_services.timers_timeout (fun () ->
-                              timer := None;
-                              if Ui_effect.alive ctx.ui_scope then close ()) 300)) [] ]
+                          persist ~auto_close:true (T.t "keymap/reset-to-default")
+                            (fun on_saved -> Keymap_data.reset_binding ~on_saved id)) [] ]
                    else [])
               ; row ~gap:8 ~cross:`center
                   ((if evaluated && conflict then
@@ -696,7 +696,7 @@ let keymap_row st editing ~key ~anchor (r : Keymap_data.row) =
   let id = command_id r.title in
   let editing_row selected = selected = Some (id, anchor) in
   Ui_components.row_feedback @@
-  list_item ~key ~style_class:"shortcut-row" ~accessibility_identifier:anchor
+  list_item ~key ~style_class:"shortcut-row"
     ~min_height:38 ~padding_vertical:6 ~padding_horizontal:10
     ~on_press:(fun _ -> Runtime.signal_set st
         { (Runtime.signal_get st) with km_recording = false };
@@ -730,7 +730,8 @@ let keymap_row st editing ~key ~anchor (r : Keymap_data.row) =
               Ui_parts.string_prop Lui_protocol.BorderColorValue
                 ~value:(reactive (fun selected ->
                   if editing_row selected then "hsl(var(--primary))" else "transparent") (Signal.value editing))
-              (row ~key:(key ^ "a") ~cross:`center ~main:`center ~gap:12 ~width:160
+              (row ~key:(key ^ "a") ~accessibility_identifier:anchor
+                ~cross:`center ~main:`center ~gap:12 ~width:160
                 ~min_height:26 ~padding_horizontal:6 ~flex_wrap:`wrap ~corner_radius:6
                 ~border_width:1
                 ~background:(if current.unset || Keymap_data.disabled current then "var(--lx-gray-04)"

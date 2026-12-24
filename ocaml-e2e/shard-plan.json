@@ -92,6 +92,7 @@
       "file": "test_editor_basic.js",
       "shard": "7/7",
       "shardNames": [
+        "restore-page-from-recycled-route-test",
         "recycle-restore-removes-row-immediately-test",
         "virtualized-late-editor-and-code-editor-test",
         "page-icon-in-library",
@@ -104,7 +105,7 @@
         "shift-arrow-up-selects-inside-a-block-test",
         "click-rendered-block-focuses-editor"
       ],
-      "namePattern": "^(recycle-restore-removes-row-immediately-test|virtualized-late-editor-and-code-editor-test|page-icon-in-library|favorite-menu-and-sidebar-follow-page-updates-test|plain-multiline-and-html-paste-test|text-format-shortcuts-and-source-roundtrip-test|selection-direction-and-hierarchical-select-all-test|shift-click-page-title-opens-in-sidebar|external-property-update-preserves-edit-buffer-test|shift-arrow-up-selects-inside-a-block-test|click-rendered-block-focuses-editor)$",
+      "namePattern": "^(restore-page-from-recycled-route-test|recycle-restore-removes-row-immediately-test|virtualized-late-editor-and-code-editor-test|page-icon-in-library|favorite-menu-and-sidebar-follow-page-updates-test|plain-multiline-and-html-paste-test|text-format-shortcuts-and-source-roundtrip-test|selection-direction-and-hierarchical-select-all-test|shift-click-page-title-opens-in-sidebar|external-property-update-preserves-edit-buffer-test|shift-arrow-up-selects-inside-a-block-test|click-rendered-block-focuses-editor)$",
       "slow": false,
       "estSecs": 44.07810647300002
     },
@@ -179,12 +180,14 @@
         "create-nested-pages-in-library",
         "empty-enter-and-soft-line-break-test",
         "quick-add-moves-all-blocks-to-today-test",
+        "quick-add-submission-releases-moved-selection",
+        "quick-add-restores-only-an-empty-journal-footer",
         "cmdk-block-results-render-breadcrumbs-test",
         "escape-save-never-paints-stale-block-content-test",
         "block-context-menu-tab-does-not-overflow-test",
         "saved-page-reference-reopens-with-page-title-test"
       ],
-      "namePattern": "^(move-pages-to-library|cursor-boundaries-word-motion-and-kill-test|task-date-and-priority-slash-lifecycle-test|journals-list-remounts-complete-long-journal-with-one-scroller|create-nested-pages-in-library|empty-enter-and-soft-line-break-test|quick-add-moves-all-blocks-to-today-test|cmdk-block-results-render-breadcrumbs-test|escape-save-never-paints-stale-block-content-test|block-context-menu-tab-does-not-overflow-test|saved-page-reference-reopens-with-page-title-test)$",
+      "namePattern": "^(move-pages-to-library|cursor-boundaries-word-motion-and-kill-test|task-date-and-priority-slash-lifecycle-test|journals-list-remounts-complete-long-journal-with-one-scroller|create-nested-pages-in-library|empty-enter-and-soft-line-break-test|quick-add-moves-all-blocks-to-today-test|quick-add-submission-releases-moved-selection|quick-add-restores-only-an-empty-journal-footer|cmdk-block-results-render-breadcrumbs-test|escape-save-never-paints-stale-block-content-test|block-context-menu-tab-does-not-overflow-test|saved-page-reference-reopens-with-page-title-test)$",
       "slow": false,
       "estSecs": 43.981135831
     },
@@ -232,6 +235,7 @@
       "shard": "4/4",
       "shardNames": [
         "indent-outdent-embed-page-test",
+        "quick-add-keeps-selected-embed",
         "node-embed-keyboard-boundaries",
         "node-embed-mixed-history",
         "indent-selected-block-into-collapsed-block-expands-it-test",
@@ -242,7 +246,7 @@
         "delete-concat-test-3-blocks",
         "delete-end-test"
       ],
-      "namePattern": "^(indent-outdent-embed-page-test|node-embed-keyboard-boundaries|node-embed-mixed-history|indent-selected-block-into-collapsed-block-expands-it-test|drag-reorders-once-and-is-undoable-test|backspace-at-parent-start-keeps-children-test|move-up-down-test|focused-root-block-cannot-indent-or-move-test|delete-concat-test-3-blocks|delete-end-test)$",
+      "namePattern": "^(indent-outdent-embed-page-test|quick-add-keeps-selected-embed|node-embed-keyboard-boundaries|node-embed-mixed-history|indent-selected-block-into-collapsed-block-expands-it-test|drag-reorders-once-and-is-undoable-test|backspace-at-parent-start-keeps-children-test|move-up-down-test|focused-root-block-cannot-indent-or-move-test|delete-concat-test-3-blocks|delete-end-test)$",
       "slow": false,
       "estSecs": 41.307527288
     },

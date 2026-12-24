@@ -13,8 +13,17 @@ module L = Layout_model
 
 let storage_key repo = "ls-layout-state-v2-" ^ repo
 
+(* Where the panes would go if the current drag ended now. *)
+type preview = {
+  carried : L.id option; (* a pane of this workspace, [None] for a tab *)
+  index : int;
+}
+
 type t = {
   layout : L.t Signal.state;
+  preview : preview option Signal.state;
+  (* Survives a remount, so a tab switch has its geometry on the first frame. *)
+  canvas_width : int Signal.state;
   (* content generation: bumped when async item loads land, so views
      re-render even though the tree itself did not change *)
   gen : int Signal.state;
@@ -71,7 +80,7 @@ let flush_persist st =
    Strip and floating panes can have focus outside the document tree. *)
 let main_leaf_id layout =
   let w = L.active layout in
-  let id = if w.zoomed <> 0 then w.zoomed else w.focus in
+  let id = w.focus in
   let leaves = L.leaves w.root in
   if List.exists (fun (leaf : L.leaf) -> leaf.leaf_id = id) leaves
   then id else (List.hd leaves).leaf_id
@@ -166,19 +175,41 @@ let shows st route =
   | None -> false
 
 let pane_scope id = Printf.sprintf "pane-%d" id
+let editing_scope id = "sidebar-" ^ pane_scope id
 
 let focused_split route =
   Option.bind !st_ref (fun st ->
     let layout = Runtime.signal_get st.layout in
-    match (L.active layout).root with
-    | L.Split _ when shows st route -> L.find_leaf_in layout (main_leaf_id layout)
-    | _ -> None)
+    if L.tiled (L.active layout) && shows st route then L.find_leaf_in layout (main_leaf_id layout)
+    else None)
 
 let owns_editor route =
   match focused_split route, Editor_state.editing () with
-  | Some leaf, Some e when e.scope = "sidebar-" ^ pane_scope leaf.leaf_id ->
+  | Some leaf, Some e when e.scope = editing_scope leaf.leaf_id ->
       Option.is_some (Editor_state.find_in (Editor_state.blocks_in_scope e.scope) e.uuid)
   | _ -> false
+
+(* The pane that renders blocks under [scope]. *)
+let pane_of_scope scope =
+  let prefix = Editor_state.pane_scope_prefix in
+  if Editor_state.is_pane_scope scope then
+    int_of_string_opt (String.sub scope (String.length prefix)
+      (String.length scope - String.length prefix))
+  else None
+
+(* A press in another pane selects there and moves the route with it. *)
+let owns_selection route =
+  match focused_split route with
+  | Some leaf when Editor_state.ready () ->
+      let scope = Editor_state.selection_scope () in
+      let blocks = Editor_state.blocks_in_scope scope in
+      scope = editing_scope leaf.leaf_id
+      && List.exists (fun uuid -> Option.is_some (Editor_state.find_in blocks uuid))
+           (Option.to_list (Editor_state.anchor ())
+            @ Editor_state.String_set.elements (Editor_state.selected ()))
+  | _ -> false
+
+let single_pane layout = L.leaf_count layout = 1
 
 let sync_pane_from_route st route =
   st.last_synced_route <- Some route;
@@ -289,11 +320,38 @@ let focus_control selector =
   ignore (Ui_services.timers_timeout (fun () ->
     Option.iter (fun (el : Ui_services.el) -> el.focus ()) (Ui_services.dom_query selector)) 0)
 
-let change_panes ?focus st change = before_navigation st (fun () ->
+(* A page keeps its folded blocks when it becomes a pane. *)
+let carry_folds before after =
+  let was = L.active before and now = L.active after in
+  if L.tiled now && not (L.tiled was) then
+    List.iter (fun (leaf : L.leaf) ->
+      Editor_state.copy_collapse ~from:"main" ~into:(editing_scope leaf.leaf_id))
+      (L.leaves was.root)
+
+let commit ?focus st change =
+  let layout = Runtime.signal_get st.layout in
+  carry_folds layout (change layout);
   apply ~save:flush_persist st change;
   follow_main_leaf st;
   restore_scrolls st;
-  Option.iter focus_control focus)
+  Option.iter focus_control focus
+
+let change_panes ?focus st change = before_navigation st (fun () -> commit ?focus st change)
+
+(* Installed by Pane_items: resolve the documents a layout is about to show,
+   so panes arrive with their content instead of a spinner. *)
+let prepare : (L.t -> (unit -> unit) -> unit) ref = ref (fun _ ready -> ready ())
+
+let arrange ?(move = Pane_driver.Arrange) ?focus st change =
+  before_navigation st (fun () ->
+    let origin = Runtime.signal_get st.layout in
+    let repo = st.repo in
+    !prepare (change origin) (fun () ->
+      let current = Runtime.signal_get st.layout in
+      if st.repo = repo && current.active_ws = origin.active_ws then
+        (Pane_driver.current ()).transition move (fun () -> commit ?focus st change)))
+
+let main_focus = "#main-content-container"
 
 let splittable (leaf : L.leaf) =
   match leaf.payload with
@@ -303,54 +361,68 @@ let splittable (leaf : L.leaf) =
 let can_split (w : L.workspace) =
   Option.exists splittable (L.find_leaf w.focus w.root)
 
-let open_split st leaf_id dir payload =
-  change_panes st (fun l -> L.split_leaf l leaf_id dir payload)
+let is_split (w : L.workspace) =
+  match w.root with L.Split _ -> true | L.Leaf _ -> w.minimized <> []
 
-let split_right ?leaf_id st =
+let split_trigger = "#split-add"
+
+let open_split st payload =
   let w = L.active (Runtime.signal_get st.layout) in
-  let id = Option.value leaf_id ~default:w.focus in
-  match L.find_leaf id w.root with
-  | Some leaf when splittable leaf && can_split w ->
-      let repo = st.repo in
-      let trigger = match leaf_id with
-        | None -> "[data-workspace-id][aria-current=page]"
-        | Some id -> Printf.sprintf "#pane-%d-split" id in
-      Cmdk_state.pick_split ~trigger (fun () ->
-        let current = L.active (Runtime.signal_get st.layout) in
-        match L.find_leaf id current.root with
-        | Some target when repo = st.repo && current.ws_id = w.ws_id &&
-            current.focus = w.focus && can_split current && target.payload = leaf.payload ->
-            open_split st id L.H leaf.payload;
-            true
-        | _ -> false)
-  | _ -> ()
+  if can_split w then arrange st (fun l -> L.split_leaf l w.focus L.H payload)
 
-let join_workspace st id =
-  let layout = Runtime.signal_get st.layout in
-  if can_split (L.active layout) &&
-     List.exists (fun (w : L.workspace) -> w.ws_id = id && can_split w) layout.workspaces
-  then change_panes st (fun l -> L.join_workspace l id)
+let pick_split st =
+  let w = L.active (Runtime.signal_get st.layout) in
+  if can_split w then begin
+    let repo = st.repo in
+    Cmdk_state.pick_split ~trigger:split_trigger (fun ?anchor uuid ->
+      let current = L.active (Runtime.signal_get st.layout) in
+      if repo = st.repo && current.ws_id = w.ws_id && current.focus = w.focus then begin
+        open_split st (match anchor with
+          | Some anchor -> L.Anchored_page (uuid, anchor)
+          | None -> L.Page uuid);
+        true
+      end else false)
+  end
+
+let joinable layout id =
+  can_split (L.active layout) && id <> layout.L.active_ws &&
+  List.exists (fun (w : L.workspace) -> w.ws_id = id && can_split w && w.floating = [])
+    layout.workspaces
+
+let join_workspace ?move ?index st id =
+  if joinable (Runtime.signal_get st.layout) id then
+    arrange ?move st (fun l -> L.join_workspace ?index l id)
 
 let separate_workspace st id =
   if (Runtime.signal_get st.layout).active_ws = id then
     change_panes st (fun l -> L.separate_workspace l id)
   else apply ~save:flush_persist st (fun l -> L.separate_workspace l id)
 
-let divider =
-  if Platform.desktop then "#workspace-divider"
-  else ".ls-workspace-split > .lui-split-divider"
+let extract_leaf ?before st id =
+  change_panes ~focus:main_focus st (fun l -> L.extract_leaf ?before l id)
 
 let minimize_leaf st id =
-  change_panes ~focus:".ls-pane [id$='-restore']" st (fun l -> L.minimize_leaf l id)
+  if L.leaf_count (Runtime.signal_get st.layout) > 1 then
+    arrange ~move:(Pane_driver.Minimize id) ~focus:main_focus st (fun l -> L.minimize_leaf l id)
 
-let restore_split st =
-  change_panes ~focus:divider st L.restore_split
+let restore_leaf st id =
+  arrange ~move:(Pane_driver.Restore id) ~focus:main_focus st (fun l -> L.restore_leaf l id)
 
-let swap_panes st = change_panes st L.swap_panes
+let equalize st = arrange st L.equalize
+
+let move_leaf st id index = arrange st (fun l -> L.move_leaf l id index)
+
+let shift_leaf st id offset =
+  let layout = Runtime.signal_get st.layout in
+  Option.iter (fun index ->
+    let target = index + offset in
+    if target >= 0 && target < L.leaf_count layout then move_leaf st id target)
+    (L.column_index layout id)
 
 let close_leaf st leaf_id =
-  if L.leaf_count (Runtime.signal_get st.layout) > 1 then
-    change_panes ~focus:"#main-content-container" st (fun l -> L.close_leaf_real l leaf_id)
+  let layout = Runtime.signal_get st.layout in
+  if List.length (L.workspace_leaves (L.active layout)) > 1 then
+    arrange ~focus:main_focus st (fun l -> L.close_leaf_real l leaf_id)
 
 (* ⇧click target: the right strip — a dock-owned column of content-sized
    panes outside the split tree *)
@@ -380,9 +452,48 @@ let focus st leaf_id =
     if L.leaf_count layout > 2 then reveal_pane leaf_id
   end
 
-let set_ratio st split_id ratio =
-  Runtime.signal_set st.layout (L.set_ratio (Runtime.signal_get st.layout) split_id ratio);
-  persist st
+let focus_pane_offset st offset =
+  let layout = Runtime.signal_get st.layout in
+  if L.leaf_count layout > 1 then begin
+    change_panes ~focus:main_focus st (fun l -> L.focus_offset l offset);
+    reveal_pane (main_leaf_id (Runtime.signal_get st.layout))
+  end
+
+(* Direct manipulation follows the pointer without motion. *)
+let set_widths st sizes =
+  let layout = Runtime.signal_get st.layout in
+  let panes = L.all_leaves layout in
+  if List.compare_lengths panes sizes = 0 then begin
+    let total = List.fold_left ( +. ) 0. sizes in
+    Runtime.signal_set st.layout
+      (L.with_columns layout (List.map2 (fun leaf w -> leaf, w /. total) panes sizes));
+    persist st
+  end
+
+(* The columns on screen, with a stand-in for a tab that hovers over them. *)
+let incoming = -1
+
+let columns (layout : L.t) preview =
+  let columns = List.map (fun ((l : L.leaf), share) -> l.leaf_id, share)
+      (L.fractions (L.active layout).root) in
+  let insert index item list = List.take index list @ (item :: List.drop index list) in
+  match preview with
+  | None -> columns
+  | Some { carried = Some id; index } ->
+      (match List.partition (fun (other, _) -> other = id) columns with
+       | [ item ], others -> insert index item others
+       | _ -> columns)
+  | Some { carried = None; index } ->
+      let share = 1. /. float (List.length columns + 1) in
+      insert index (incoming, share)
+        (List.map (fun (id, f) -> id, f *. (1. -. share)) columns)
+
+let show_preview st preview =
+  if Runtime.signal_get st.preview <> preview then
+    let move = match preview, Runtime.signal_get st.preview with
+      | Some { carried = Some _; _ }, _ | None, Some { carried = Some _; _ } -> Pane_driver.Carry
+      | _ -> Make_room in
+    (Pane_driver.current ()).transition move (fun () -> Runtime.signal_set st.preview preview)
 
 let set_scroll st leaf_id px =
   (* scroll position writes must not re-render: mutate the signal value
@@ -397,8 +508,6 @@ let open_floating st payload ~x ~y ~w ~h =
 let close_floating st flo_id = apply st (fun l -> L.close_floating l flo_id)
 
 let raise_floating st flo_id = apply st (fun l -> L.raise_floating l flo_id)
-
-let toggle_zoom st leaf_id = apply st (fun l -> L.toggle_zoom l leaf_id)
 
 (* Header history follows the pane that owns the route. *)
 let can_back layout = L.can_back layout (main_leaf_id layout)
@@ -464,9 +573,48 @@ let select_workspace_index st i =
 
 let close_active_workspace st =
   let layout = Runtime.signal_get st.layout in
+  let w = L.active layout in
+  if L.leaf_count layout > 1 then close_leaf st w.focus else
   match layout.L.workspaces with
   | [_] when Platform.desktop -> Cmdk_state.dispatch_id "window/close"
   | _ -> close_workspace st layout.L.active_ws
+
+(* ---------- rename tracking ----------
+
+   Tab titles resolve through the shared reference-metadata cache (see
+   layout_view.payload_title). A page/block rename never mutates the
+   layout tree and the debounced route reload can lag a broadcast by
+   seconds, so without a trigger here nothing ever recomputed the tab
+   strip: the label kept the title committed at navigation time. Bump
+   the content generation when a broadcast touches an entity a leaf
+   points at — the recompute then misses the invalidated cache,
+   re-pulls it and lands the fresh title. *)
+
+let payload_uuid (p : L.payload) =
+  match p with
+  | L.Page u | L.Anchored_page (u, _) | L.Block u ->
+      if Wire.is_canonical_uuid_string u then Some u else None
+  | _ -> None
+
+let layout_uuids (layout : L.t) =
+  let acc = ref [] in
+  let collect (leaf : L.leaf) =
+    match payload_uuid leaf.L.payload with
+    | Some u -> acc := u :: !acc
+    | None -> ()
+  in
+  List.iter
+    (fun (w : L.workspace) ->
+      List.iter collect (L.workspace_leaves w);
+      List.iter (fun (f : L.floating) -> collect f.L.flo_leaf) w.L.floating)
+    layout.L.workspaces;
+  List.iter collect layout.L.strip;
+  !acc
+
+let entity_key_hit uuids key =
+  match key with
+  | Wire.Array [ Wire.Keyword "entity"; Wire.Uuid u ] -> List.mem u uuids
+  | _ -> false
 
 (* ---------- init ---------- *)
 
@@ -482,6 +630,8 @@ let init (ms : Model.t Signal.signal) : t =
       let st =
         {
           layout = Signal.state owner (L.empty ());
+          preview = Signal.state owner None;
+          canvas_width = Signal.state owner (int_of_float (Ui_services.dom_viewport_width ()));
           gen = Signal.state owner 0;
           repo = None;
           last_synced_route = None;
@@ -495,6 +645,11 @@ let init (ms : Model.t Signal.signal) : t =
       Cmdk_state.workspace_new_hook := (fun () -> new_workspace st);
       Cmdk_state.workspace_close_hook := (fun () -> close_active_workspace st);
       Cmdk_state.workspace_cycle_hook := (fun dir -> cycle_workspace st dir);
+      Editor_state.focused_pane_scope := (fun () ->
+        let layout = Runtime.signal_get st.layout in
+        if L.tiled (L.active layout) then Some (editing_scope (main_leaf_id layout)) else None);
+      Cmdk_state.pane_split_hook := (fun () -> pick_split st);
+      Cmdk_state.pane_focus_hook := (fun offset -> focus_pane_offset st offset);
       Cmdk_state.workspace_index_hook := (fun i -> select_workspace_index st i);
       (* follow graph switches: restore the per-graph layout document *)
       ignore
@@ -509,8 +664,24 @@ let init (ms : Model.t Signal.signal) : t =
                  sync_pane_from_route st m.route;
                  (* The incoming document has now replaced the boot screen. *)
                  let layout = Runtime.signal_get st.layout in
-                 if L.leaf_count layout > 1 then anchor_leaf st (main_leaf_id layout)
+                 if is_split (L.active layout) then anchor_leaf st (main_leaf_id layout)
              | _ -> ()));
+      (* rename broadcasts carry no layout mutation — recompute titles
+         when a touched entity is one a leaf points at. [] means the
+         keys are unknown, so refresh conservatively *)
+      ignore
+        (Runtime.on_sync (fun affected ->
+           match !st_ref with
+           | Some live when live == st ->
+               let hit =
+                 affected = []
+                 || (match layout_uuids (Runtime.signal_get st.layout) with
+                     | [] -> false
+                     | uuids -> List.exists (entity_key_hit uuids) affected)
+               in
+               if hit then
+                 Runtime.signal_set st.gen (Runtime.signal_get st.gen + 1)
+           | _ -> ()));
       st
 
 let ensure ms = init ms
@@ -520,37 +691,9 @@ let get () =
   | Some st -> st
   | None -> failwith "layout_state used before init"
 
-let switch_pane st =
-  let l = Runtime.signal_get st.layout in
-  match List.find_opt (fun (leaf : L.leaf) -> leaf.leaf_id <> main_leaf_id l) (L.all_leaves l) with
-  | Some leaf ->
-      change_panes ~focus:".ls-pane [id$='-switch']" st (fun l -> L.focus_leaf l leaf.leaf_id)
-  | None -> ()
-
-(* The web split host creates its own separator. *)
-let identify_divider st =
-  match (L.active (Runtime.signal_get st.layout)).root, Ui_services.dom_query divider with
-  | L.Split { a = Leaf primary; _ }, Some el ->
-      el.set_attr "aria-controls" (Printf.sprintf "leaf-%d" primary.leaf_id)
-  | _ -> ()
-
-let bind_split_events ~scope st =
+let persist_when_hidden ~scope st =
   Ui_services.dom_subscribe_document_event ~scope "visibilitychange" (fun _ ->
     if not (Ui_services.dom_document_visible ()) then begin
       capture_scrolls st;
       flush_persist st
-    end);
-  let on_divider (event : Ui_services.ev) action =
-    match Option.bind event.target (fun target -> target.closest divider),
-          (L.active (Runtime.signal_get st.layout)).root with
-    | Some _, L.Split { a = Leaf primary; b = Leaf _; split_id; _ } ->
-        event.prevent_default ();
-        event.stop_propagation ();
-        action primary.leaf_id split_id
-    | _ -> () in
-  if not Platform.desktop then
-    Ui_services.dom_subscribe_document_event ~scope ~capture:true "keydown" (fun event ->
-      if event.key = Some "Enter" && not event.repeat then
-        on_divider event (fun id _ -> minimize_leaf st id));
-  Ui_services.dom_subscribe_document_event ~scope "dblclick" (fun event ->
-    on_divider event (fun _ split_id -> set_ratio st split_id 0.5))
+    end)

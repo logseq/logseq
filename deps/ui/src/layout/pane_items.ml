@@ -170,6 +170,16 @@ let remove id =
   Hashtbl.remove documents id;
   Hashtbl.remove items id
 
+(* Documents resolved ahead of the layout change that shows them. *)
+let prepared : (string * L.payload, Sidebar_state.item) Hashtbl.t = Hashtbl.create 2
+
+let install id doc it =
+  let item = rekey_item id it in
+  Hashtbl.replace items id item;
+  match doc.payload with
+  | L.Sidebar_item _ -> ()
+  | _ -> ensure_leaf_source id ~repo:doc.repo item
+
 let rec load st id doc =
   let current () =
     st.Layout_state.repo = Some doc.repo &&
@@ -190,12 +200,7 @@ let rec load st id doc =
             Js.Promise.resolve (Some fresh)
       in
       if current () then begin
-        Option.iter (fun it ->
-          let item = rekey_item id it in
-          Hashtbl.replace items id item;
-          match doc.payload with
-          | L.Sidebar_item _ -> ()
-          | _ -> ensure_leaf_source id ~repo:doc.repo item) result;
+        Option.iter (install id doc) result;
         finish ();
         if previous = None then Layout_state.anchor_leaf st id
       end;
@@ -215,13 +220,11 @@ let independent = function
 let ensure_loads st layout =
   let workspace = L.active layout in
   let main = Layout_state.main_leaf_id layout in
-  let visible = match workspace.root with
-    | L.Leaf _ -> []
-    | L.Split _ ->
-        List.filter (fun (leaf : L.leaf) ->
-          (workspace.zoomed = 0 || leaf.leaf_id = workspace.zoomed) &&
-          leaf.payload <> L.Screen All_pages && leaf.payload <> L.Home &&
-          (leaf.leaf_id <> main || independent leaf.payload)) (L.leaves workspace.root) in
+  let visible =
+    if not (L.tiled workspace) then []
+    else List.filter (fun (leaf : L.leaf) ->
+      leaf.payload <> L.Screen All_pages && leaf.payload <> L.Home &&
+      (leaf.leaf_id <> main || independent leaf.payload)) (L.workspace_leaves workspace) in
   let leaves = visible @ layout.strip @ List.map (fun (f : L.floating) -> f.flo_leaf) workspace.floating in
   Hashtbl.iter (fun id doc ->
     if st.Layout_state.repo <> Some doc.repo ||
@@ -234,8 +237,40 @@ let ensure_loads st layout =
       if not (Hashtbl.mem documents id) then begin
         let doc = { repo; payload = leaf.payload; state = Idle } in
         Hashtbl.add documents id doc;
-        load st id doc
+        match Hashtbl.find_opt prepared (repo, leaf.payload) with
+        | Some it -> install id doc it
+        | None -> load st id doc
       end) leaves) st.repo
+
+(* Resolve the pages a split is about to show. A slow one falls back to
+   the ordinary loading state so the command never feels stuck. *)
+let prepare st layout ready =
+  match st.Layout_state.repo with
+  | Some repo when L.tiled (L.active layout) ->
+      let missing = List.filter (fun (leaf : L.leaf) ->
+        independent leaf.payload && leaf.payload <> L.Screen All_pages
+        && not (Hashtbl.mem documents leaf.leaf_id)) (L.all_leaves layout) in
+      if missing = [] then ready ()
+      else begin
+        let pending = ref true in
+        let go () = if !pending then begin
+          pending := false;
+          ready ();
+          Hashtbl.reset prepared
+        end in
+        ignore (Ui_services.timers_timeout go 200);
+        let resolve (leaf : L.leaf) =
+          item_of_payload repo leaf.payload
+          |> Js.Promise.then_ (fun item ->
+            if !pending then Option.iter (Hashtbl.replace prepared (repo, leaf.payload)) item;
+            Js.Promise.resolve ())
+          |> Js.Promise.catch (fun error ->
+            Ui_services.log_error ("Split pane load failed", error);
+            Js.Promise.resolve ()) in
+        ignore (Js.Promise.all (Array.of_list (List.map resolve missing))
+          |> Js.Promise.then_ (fun _ -> go (); Js.Promise.resolve ()))
+      end
+  | _ -> ready ()
 
 let subscription = ref None
 
@@ -244,6 +279,7 @@ let init st =
   | Some (owner, _) when owner == st -> ()
   | previous ->
       Option.iter (fun (_, dispose) -> dispose ()) previous;
+      Layout_state.prepare := prepare st;
       let layout = Signal.value st.Layout_state.layout in
       scheduler_ref := Some (Signal.signal_owner layout);
       let changes = Signal.subscribe ~emit_initial:true layout (ensure_loads st) in

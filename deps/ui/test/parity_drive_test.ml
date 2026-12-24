@@ -566,6 +566,74 @@ let test_ac_template st (s : ('m, 'a) S.t) =
   check "Enter on empty template search closes" (ac_of st = None);
   clear_editing ()
 
+let test_ac_template_display_title st (s : ('m, 'a) S.t) ~finish =
+  stage_main_session [ block "b1" "" ];
+  set_editing "b1" "";
+  let template_uuid = "00000000-0000-0000-0000-0000000000a1"
+  and tag_uuid = "00000000-0000-0000-0000-0000000000a2"
+  and page_uuid = "00000000-0000-0000-0000-0000000000a3"
+  and missing_uuid = "00000000-0000-0000-0000-0000000000a4"
+  and other_uuid = "00000000-0000-0000-0000-0000000000a5"
+  and plain_uuid = "00000000-0000-0000-0000-0000000000a6" in
+  let prefix = {js|中😀 |js} in
+  let title refs literal =
+    prefix ^ refs ^ " [[" ^ missing_uuid ^ "]]\n```md\nliteral [[" ^ literal ^ "]]\n```"
+  in
+  let raw = title ("#[[" ^ tag_uuid ^ "]] [[" ^ page_uuid ^ "]]") page_uuid in
+  let resolved = title "#AlphaTag [[AlphaPage]]" in
+  let row uuid raw display =
+    W.Map [ W.kw "block/uuid", W.Uuid uuid
+          ; W.kw "block/raw-title", W.String raw
+          ; W.kw "block/title", W.String display ]
+  in
+  let mixed uuid = row uuid raw (resolved "AlphaPage") in
+  let plain = row plain_uuid ("[[" ^ page_uuid ^ "]]") "[[AlphaPage]]"
+  in
+  let worker = Option.get !Runtime.worker in
+  Runtime.worker := Some { worker with Worker_client.invoke_fn =
+    (fun name args ->
+      match name, args with
+      | "thread-api/pull", [_; _; W.Keyword "logseq.class/Template"] ->
+          Js.Promise.resolve (W.Map [W.kw "db/id", W.Int 42])
+      | "thread-api/get-class-objects", [_; W.Int 42] ->
+          Js.Promise.resolve (W.Array [mixed template_uuid; mixed other_uuid; plain])
+      | "thread-api/pull",
+        [_; _; W.Array [W.Keyword "block/uuid"; W.Uuid uuid]]
+        when uuid = tag_uuid || uuid = page_uuid ->
+          let title = if uuid = tag_uuid then "AlphaTag" else "AlphaPage" in
+          Js.Promise.resolve
+            (W.Map
+               [ W.kw "block/title", W.String title
+               ; W.kw "block/name", W.String (String.lowercase_ascii title)
+               ; W.kw "block/uuid", W.Uuid uuid ])
+      | _ -> worker.invoke_fn name args) };
+  P.open_ac ~query:"Alpha" st P.Template_search;
+  S.flush s;
+  after 30 (fun () ->
+    (match ac_of st with
+     | Some ac ->
+         let identities items =
+           List.map (fun item -> item.P.ai_key, item.P.ai_act) items |> List.sort compare
+         in
+         let expected =
+           List.map (fun id -> "tpl:" ^ id, P.Template_apply id) [template_uuid; other_uuid]
+         in
+         check "matching duplicate template labels retain both UUIDs"
+           (identities ac.P.items = expected @ ["tpl:" ^ plain_uuid, P.Template_apply plain_uuid]);
+         List.iter (fun item ->
+           let label = if item.P.ai_act = P.Template_apply plain_uuid then "[[AlphaPage]]"
+             else resolved page_uuid in
+           eqs "template picker resolves only references outside code fences"
+             label item.P.ai_label) ac.P.items;
+         P.ac_update st ac page_uuid;
+         check "literal UUID text remains searchable in templates"
+           (Option.map (fun ac -> identities ac.P.items) (ac_of st) = Some expected)
+     | None -> check "template picker remains open while templates load" false);
+    Runtime.worker := Some worker;
+    P.close_ac st;
+    clear_editing ();
+    finish ())
+
 (* cljs: "#" at a word boundary opens the tag search; "# " closes it *)
 let test_ac_tag st (s : ('m, 'a) S.t) =
   stage_main_session [ block "b1" "" ];
@@ -1011,31 +1079,69 @@ let test_editor_paste_url_over_visual_selection () =
      && Editor_actions.live_buffer "b1" = "[label text](https://example.com)");
   clear_editing ()
 
-(* cljs ctrl+p/ctrl+n inside editing move to the previous/next block *)
-let test_selected_clipboard_paste () =
-  let clipboard = !Editor_state.clipboard in
+(* Clipboard routing mirrors copy/cut: selected outliner rows and the
+   document body belong to block paste; editable controls keep native paste. *)
+let test_selected_clipboard_target () =
   let previous = Editor_state.read () in
-  List.iter (fun (internal, text) ->
-    stage_main_session [ block "b1" "Plain second block" ];
-    clear_editing ();
-    Editor_actions.select_single "b1";
-    Editor_state.clipboard := (if internal then Some
-      {Ui_services.text = "Plain second block"; html = "<ul><li>Plain second block</li></ul>";
-       logseq = Editor_actions.encode_block_clipboard ~repo:(Runtime.repo ()) ~cut:false
-         [Wire.Map [Wire.kw "block/uuid", Wire.Uuid "b1";
-                    Wire.kw "block/title", Wire.String text]]}
-      else None);
+  stage_main_session
+    [ block "b1" "Plain second block" ];
+  clear_editing ();
+  Editor_actions.select_single "b1";
+  let paste target =
     let prevented = ref false in
-    Editor_keys.on_paste { (key_event "") with
-      Ui_services.clipboard_get = (function "text/plain" -> text | _ -> "");
-      prevent_default = (fun () -> prevented := true) };
-    check "Document paste outside an editor preserves the selected block without taking ownership"
-      (not !prevented && Editor_state.editing () = None
-       && Editor_state.String_set.elements (Editor_state.selected ()) = ["b1"]
-       && List.length (Editor_state.page_blocks ()) = 1))
-    [true,"Plain second block";false,"external text";false,""];
-  Editor_state.clipboard := clipboard;
+    Editor_keys.on_paste
+      { (key_event "") with Ui_services.target
+      ; clipboard_get = (function "text/plain" -> "external text" | _ -> "")
+      ; prevent_default = (fun () -> prevented := true) };
+    !prevented
+  in
+  check "Selection mode routes document paste to the outliner" (paste None);
+  let editable =
+    { (Ui_services.dom_body ()) with Ui_services.editable = (fun () -> true) }
+  in
+  check "Selection mode does not steal paste inside editable controls"
+    (not (paste (Some editable)));
   Editor_state.set (fun _ -> previous)
+
+let empty_journal_owner = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+
+(* Starts the footer-selection paste; async_checks asserts the worker op
+   after the fake worker's promise chain settles. *)
+let test_empty_journal_footer_paste () =
+  let journal = { (page []) with Model.page_uuid = Some empty_journal_owner } in
+  staged_model :=
+    { Model.initial with
+      Model.repo = Some "logseq_db_test"
+    ; route = Model.Journals
+    ; journals = [ journal ] };
+  Runtime.current_page := None;
+  Editor_state.set (fun st ->
+      { st with
+        Editor_state.editing = None
+      ; selected = Editor_state.String_set.empty
+      ; selected_footer = Some empty_journal_owner
+      ; selection_scope = "main"
+      ; anchor = None });
+  let current = Editor_actions.paste_session_current () in
+  Editor_state.set (fun st -> { st with selected_footer = Some "other-journal" });
+  check "Changing the selected journal cancels a pending paste" (not (current ()));
+  Editor_state.set (fun st -> { st with selected_footer = Some empty_journal_owner });
+  let copied_uuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" in
+  let copied =
+    [ W.Map
+        [ W.kw "block/uuid", W.Uuid copied_uuid
+        ; W.kw "block/title", W.String "copied parent" ] ]
+  in
+  let data =
+    Editor_actions.encode_block_clipboard ~repo:"logseq_db_test" ~cut:false copied
+  in
+  Editor_keys.on_paste
+    { (key_event "") with
+      Ui_services.clipboard_get =
+        (function
+          | "application/logseq" -> data
+          | "text/plain" -> "copied parent"
+          | _ -> "") }
 
 (* Cocoa control keys that are not plain editor operations must not fall
    through to destructive block editing or document shortcuts. *)
@@ -1922,7 +2028,103 @@ let test_page_menu () =
           check "tag page offers convert-tag-to-page"
             (List.mem
                (I18n.t "page.convert/tag-to-page-action")
-               (texts ()))))
+               (texts ())));
+      (* a recycled page keeps recovery actions but drops live-page operations *)
+      let recycled_page =
+        { (page [ block "b1" "hidden" ]) with
+          Model.page_uuid = Some "pu"
+        ; page_recycled = true
+        ; page_can_restore = true }
+      in
+      let recycled =
+        S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+          ~initial:Model.initial ~reducer:(fun m _ -> m)
+          ~view:(fun _ _ _ ->
+            Page_menu.view (100., 10., 100., false) (Some recycled_page))
+            ()
+      in
+      Fun.protect
+        ~finally:(fun () -> ignore (Lui_app.dispose recycled.S.app))
+        (fun () ->
+          S.flush recycled;
+          let texts () =
+            List.filter_map texts (M.all_nodes recycled.S.tree)
+          in
+          check "recycled page menu offers restore"
+            (List.mem (I18n.t "storage.recycle/restore") (texts ()));
+          check "recycled page menu offers open-recycle"
+            (List.mem (I18n.t "storage.recycle/open") (texts ()));
+          List.iter
+            (fun label ->
+              check ("recycled page menu hides " ^ label)
+                (not (List.mem label (texts ()))))
+            [ I18n.t "page/rename"; I18n.t "page/delete"
+            ; I18n.t "export/page"; I18n.t "publish/dialog-title"
+            ; I18n.t "page/copy-url" ]);
+      let recycled_route =
+        S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+          ~initial:{ Model.initial with Model.route_page = Some recycled_page }
+          ~reducer:Update.apply
+          ~view:(fun _ ms _ -> Page.page_view_ms ms)
+          ()
+      in
+      Fun.protect
+        ~finally:(fun () -> ignore (Lui_app.dispose recycled_route.S.app))
+        (fun () ->
+          S.flush recycled_route;
+          check "recycled route keeps the moved-to-recycle notice"
+            (find_text recycled_route (I18n.t "page/moved-to-recycle"));
+          check "recycled route offers direct restore"
+            (find_text recycled_route (I18n.t "storage.recycle/restore"));
+          check "recycled route offers open-recycle"
+            (find_text recycled_route (I18n.t "storage.recycle/open"));
+          ignore
+            (Lui_app.send recycled_route.S.app
+               (Action.Page_loaded
+                  { recycled_page with Model.page_can_restore = false }));
+          S.flush recycled_route;
+          check "same recycled route drops restore when eligibility expires"
+            (not (find_text recycled_route (I18n.t "storage.recycle/restore"))));
+      (* expired pages stay addressable for journal replay, but manual restore
+         is outside the retention window and would shadow replacement pages *)
+      let expired_page =
+        { recycled_page with Model.page_can_restore = false }
+      in
+      let expired_menu =
+        S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+          ~initial:Model.initial ~reducer:(fun m _ -> m)
+          ~view:(fun _ _ _ ->
+            Page_menu.view (100., 10., 100., false) (Some expired_page))
+            ()
+      in
+      Fun.protect
+        ~finally:(fun () -> ignore (Lui_app.dispose expired_menu.S.app))
+        (fun () ->
+          S.flush expired_menu;
+          let texts () =
+            List.filter_map texts (M.all_nodes expired_menu.S.tree)
+          in
+          check "expired recycled page menu hides restore"
+            (not (List.mem (I18n.t "storage.recycle/restore") (texts ())));
+          check "expired recycled page menu keeps open-recycle"
+            (List.mem (I18n.t "storage.recycle/open") (texts ())));
+      let expired_route =
+        S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+          ~initial:{ Model.initial with Model.route_page = Some expired_page }
+          ~reducer:(fun m _ -> m)
+          ~view:(fun _ ms _ -> Page.page_view_ms ms)
+          ()
+      in
+      Fun.protect
+        ~finally:(fun () -> ignore (Lui_app.dispose expired_route.S.app))
+        (fun () ->
+          S.flush expired_route;
+          check "expired recycled route keeps the moved-to-recycle notice"
+            (find_text expired_route (I18n.t "page/moved-to-recycle"));
+          check "expired recycled route hides direct restore"
+            (not (find_text expired_route (I18n.t "storage.recycle/restore")));
+          check "expired recycled route keeps open-recycle"
+            (find_text expired_route (I18n.t "storage.recycle/open"))))
 
 (* ================================================================
    E. Settings dialog — cljs components/settings.cljs: nav items
@@ -2130,14 +2332,31 @@ let async_checks () =
   check "Enter emits the split commit"
     (ops_named "insert-blocks" <> [] || ops_named "save-block" <> []
      || (Editor_state.editing_uuid () <> Some "b1"
-         && Editor_state.editing_uuid () <> None))
+         && Editor_state.editing_uuid () <> None));
+  check "Copied blocks paste into the selected empty journal footer"
+    (List.exists
+       (function
+         | [ _; W.Uuid target; W.Map _ as opts ]
+           when target = empty_journal_owner ->
+             W.get opts "sibling?" = Some (W.Bool false)
+             && W.get opts "outliner-op" = Some (W.Keyword "paste")
+         | _ -> false)
+       (ops_named "insert-blocks"))
 
 
 let test_comments_area () =
   let editor = !Editor_state.st and fields = !Editor_state.field_sigs_opt in
+  let previous_language = Platform.local_storage_get "preferred-language" in
+  let previous_dictionary = Hashtbl.find_opt I18n.locale_tbls "zh-CN" in
   Editor_state.st := None;
   Editor_state.field_sigs_opt := None;
-  let area = { (block "thread" "") with Model.block_is_comments_area = true } in
+  let dictionary = Hashtbl.create 4 in
+  Hashtbl.replace dictionary "block.comments/label" "评论";
+  Hashtbl.replace I18n.locale_tbls "zh-CN" (Some dictionary);
+  Platform.local_storage_set "preferred-language" "\"zh-CN\"";
+  let area =
+    { (block "thread" "Stored English title") with Model.block_is_comments_area = true }
+  in
   let comment = { (block "reply" "First reply") with
     Model.block_created_at = Some 1704110400000.; block_reactions_loaded = true } in
   let session =
@@ -2149,9 +2368,22 @@ let test_comments_area () =
   Fun.protect ~finally:(fun () ->
       ignore (Lui_app.dispose session.S.app);
       Editor_state.st := editor;
-      Editor_state.field_sigs_opt := fields)
+      Editor_state.field_sigs_opt := fields;
+      (match previous_language with
+       | Some language -> Platform.local_storage_set "preferred-language" language
+       | None -> Platform.local_storage_remove "preferred-language");
+      (match previous_dictionary with
+       | Some existing -> Hashtbl.replace I18n.locale_tbls "zh-CN" existing
+       | None -> Hashtbl.remove I18n.locale_tbls "zh-CN"))
     (fun () ->
       S.flush session;
+      check "comments header is localized static text independent of the stored title"
+        (match matches "ls-comments-label" with
+         | [label] ->
+             label.M.kind = "text" && M.string_prop label "text" = Some "评论"
+         | _ -> false);
+      check "comments header never mounts a title editor"
+        (matches "ls-comments-title-editor" = []);
       check "empty thread shows reply without a scroll region"
         (matches "ls-comment-reply-placeholder" <> [] && matches "ls-comments-list" = []);
       ignore (Lui_app.send session.S.app [comment]);
@@ -2317,7 +2549,7 @@ type snapshot =
   ; editor_fields : Editor_state.field_sigs option
   ; editor_pending_focus : Editor_state.focus_request option
   ; editor_focused : string option
-  ; editor_pending_actions : (unit -> unit) list
+  ; editor_pending_actions : Editor_state.focus_action list
   ; editor_display_overrides : (string, Editor_state.title_override) Hashtbl.t
   ; sidebar : Sidebar_state.t option
   ; cards : Cards_state.t option
@@ -2564,7 +2796,7 @@ let run ~finish =
   test_editor_paste_newline_normalization ();
   test_editor_paste_source_block ();
   test_editor_paste_url_over_visual_selection ();
-  test_selected_clipboard_paste ();
+  test_selected_clipboard_target ();
   test_editor_ctrl_np ();
   test_editor_enter_split ();
   (* D. page menu *)
@@ -2576,7 +2808,9 @@ let run ~finish =
   test_property_commits ();
   (* G. sidebar *)
   test_sidebar_nav ();
+  test_empty_journal_footer_paste ();
   after 30 (fun () ->
+      test_ac_template_display_title st s ~finish:(fun () ->
       test_editor_tab ~finish:(fun () ->
       async_checks ();
       test_editor_escape ~finish:(fun () ->
@@ -2595,4 +2829,4 @@ let run ~finish =
       P.close_cm st;
       ignore (Lui_app.dispose s.S.app);
       restore snap;
-      finish ()))))))
+      finish ())))))))

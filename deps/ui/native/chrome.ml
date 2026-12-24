@@ -18,7 +18,12 @@
 open Lui_elements
 
 let header_height = Ui_components.window_header_height
-let leading_controls_width = 3 * 32
+(* One page shows its history here. Each pane of a split has its own. *)
+let leading_controls_width single = if single then 3 * 32 else 32
+let single_pane context ms =
+  let own signal = Logseq_el.own context signal in
+  own (Signal.cutoff Bool.equal (own (Signal.map Layout_state.single_pane
+    (Signal.value (Layout_state.ensure ms).Layout_state.layout))))
 let pdf_controls_width = 2 * 32
 
 (* the web twin mounts #skip-to-main (a11y skip link, CSS-hidden until
@@ -173,14 +178,14 @@ let graph_transfer ~download (ms : Model.t Signal.signal) : t =
 let leading_spacer (ms : Model.t Signal.signal) inset : t =
  Lui_elements.scoped (fun context ->
   let st = Sidebar_state.ensure ms in
-  let reserved (m : Model.t) left width viewport =
-    let controls = left + leading_controls_width in
+  let reserved (m : Model.t) left width viewport single =
+    let controls = left + leading_controls_width single in
     if Sidebar_state.left_docked m.left_sidebar_open viewport then
       max controls (Float.to_int (Float.round width))
     else controls in
   Ui_parts.int_prop Lui_protocol.MinWidth
     ~value:(reactive reserved ms inset (Signal.value st.Sidebar_state.left_width)
-      (Signal.value st.Sidebar_state.viewport_w))
+      (Signal.value st.Sidebar_state.viewport_w) (single_pane context ms))
     (box ~key:"head-leading" ~shrink:0. ~height:header_height ~min_height:header_height []))
 
 let leading_overlay action =
@@ -198,7 +203,9 @@ let workspace_controls ms (st : Sidebar_state.t) ~window_inset ~workspace_inset 
   let floating = Logseq_el.own context (Signal.map2 (fun (m : Model.t) width ->
     m.left_sidebar_open && not (Sidebar_state.left_docked true width)) ms viewport) in
   let offset fixed window workspace = if fixed then window else workspace in
-  let width (m : Model.t) fixed window workspace sidebar viewport =
+  let single = single_pane context ms in
+  let width (m : Model.t) fixed window workspace sidebar viewport single =
+    let leading_controls_width = leading_controls_width single in
     if m.left_sidebar_open then
       let left = offset fixed window workspace in
       max leading_controls_width (Sidebar_state.left_inner_width sidebar viewport - left - 12)
@@ -209,8 +216,8 @@ let workspace_controls ms (st : Sidebar_state.t) ~window_inset ~workspace_inset 
        ~value:(reactive offset floating window_inset workspace_inset)
        (Ui_parts.int_prop Lui_protocol.WidthValue
           ~value:(reactive width ms floating window_inset workspace_inset
-            (Signal.value st.left_width) viewport)
-          (leading_overlay (back_and_forward ms)))))
+            (Signal.value st.left_width) viewport single)
+          (leading_overlay (if_ ~test:single (back_and_forward ms))))))
 
 let local_graph_upload_action repo cloud_graphs : t =
   Lui_elements.scoped (fun ctx ->
@@ -279,11 +286,13 @@ let topbar ~inset (ms : Model.t Signal.signal) : t =
       ; Ui_components.with_props [Ui_components.Prop.overflow `hidden;Ui_components.Prop.padding_right 6]
           (row ~key:"head-acts" ~cross:`center ~shrink:1. ~min_width:0 ~main:`end_
             ~style_class:"cp__header-r"
-            [ Collaborators.widget ms
+            [ Rtc_indicator.recent_slider ms
+            ; Collaborators.widget ms
             ; graph_transfer ~download:true ms
             ; graph_transfer ~download:false ms
             ; rtc_item ms
             ; local_graph_sync_button ms
+            ; Layout_view.split_controls ms
             ; home_item ms
             ; Settings_server_view.server_indicator ()
             ; Left_sidebar_view.plugins_toolbar ms
@@ -387,26 +396,39 @@ let hidden_chrome (ms : Model.t Signal.signal) : t =
   box ~key:"chrome-hidden" ~display:`none
     [ rtc_indicator ms ]
 
-(* cljs right_sidebar.cljs: #right-sidebar.cp__right-sidebar.h-screen
-   carries .open/.closed; only renders contents while open. The pane
-   stays mounted — the docked split's track owns its width (0 while
-   closed). *)
-let right_sidebar (ms : Model.t Signal.signal) : t =
- Lui_elements.scoped (fun context ->
-  let viewport=Signal.value (Sidebar_state.ensure ms).Sidebar_state.viewport_w in
-  (Ui_parts.class_signal ms
+(* Keep the scroller and its contents mounted as the dock becomes a
+   fixed overlay. The leading track is the dismissal shade. *)
+let right_sidebar (ms : Model.t Signal.signal) ~viewport : t =
+  let window = Signal.value (Sidebar_state.ensure ms).viewport_w in
+  let shade =
+    Ui_parts.float_prop Lui_protocol.Opacity
+      ~value:(reactive (fun (m : Model.t) -> if m.theme_dark then 0.15 else 0.7) ms)
+      (Ui_parts.pressable ~on_press:(fun _ -> Runtime.send Action.Toggle_right_sidebar)
+         (box ~key:"rs-shade" ~style_class:"shade-mask" ~background:"#000000" [])) in
+  let panel = row ~key:"rs-dock" ~min_height:0 ~grow:1. ~cross:`stretch
+    ~background:"muted" [Right_sidebar_view.render ~cap_dock_width:true ~viewport ms] in
+  Ui_parts.class_signal ms
     (fun (m : Model.t) -> "cp__right-sidebar " ^ if m.right_sidebar_open then "open" else "closed")
-    (Ui_parts.int_prop Lui_protocol.MinWidth
-       ~value:(reactive (fun (m : Model.t) width -> if m.right_sidebar_open && width>=640. then 320 else 0) ms viewport)
-     (Ui_parts.int_prop Lui_protocol.MaxWidth
-       ~value:(reactive (fun width -> if width>=640. then int_of_float (width*.Sidebar_state.right_fraction_max) else 0) viewport)
-       (box ~key:"right-sidebar" ~accessibility_identifier:"right-sidebar"
-          ~container_relative_frame:`both
-          ~inert:(reactive (fun (m : Model.t) width -> not m.right_sidebar_open || width<640.) ms viewport)
-          ~min_height:0 ~style_class:"cp__right-sidebar closed"
-          [Ui_components.with_props [Ui_components.Prop.overflow `hidden]
-             (row ~key:"rs-dock" ~min_height:0 ~grow:1. ~cross:`stretch
-                ~background:"muted" [Right_sidebar_view.render ~cap_dock_width:true ms])])) )))
+    (Ui_parts.string_prop Lui_protocol.Position
+       ~value:(reactive (fun width -> if width<640. then "fixed" else "relative") viewport)
+      (Ui_parts.int_prop Lui_protocol.ZIndex ~value:(reactive (fun width -> if width<640. then 3 else 1) viewport)
+        (Ui_parts.int_prop Lui_protocol.MinWidth
+          ~value:(reactive (fun (m : Model.t) width -> if m.right_sidebar_open && width>=640. then 320 else 0) ms viewport)
+         (Ui_parts.int_prop Lui_protocol.MaxWidth
+          ~value:(reactive (fun (m : Model.t) width window ->
+            if width>=640. then int_of_float (width*.Sidebar_state.right_fraction_max)
+            else if m.right_sidebar_open then int_of_float (Float.round window) else 0) ms viewport window)
+          (Ui_components.with_props
+            [Ui_components.Prop.width_viewport 1.; Ui_components.Prop.inset_top 0.;Ui_components.Prop.inset_right 0.]
+            (box ~key:"right-sidebar" ~accessibility_identifier:"right-sidebar"
+              ~container_relative_frame:`vertical
+              ~inert:(reactive (fun (m : Model.t) -> not m.right_sidebar_open) ms)
+              ~min_height:0 ~style_class:"cp__right-sidebar closed"
+              [split ~key:"right-sidebar-reveal" ~container_relative_frame:`both ~gap:0 ~resize_handle_width:0
+                ~sizing:(reactive (fun (m : Model.t) width window ->
+                  First_width (if width<640. && m.right_sidebar_open then window -. Sidebar_state.small_overlay_width width else 0.))
+                  ms viewport window)
+                shade panel]))))))
 
 (* A stable sidebar surface uses the same dock breakpoint and inner width
    as Web. Its own split reveals the small-window panel without squeezing text. *)
@@ -455,7 +477,7 @@ let left_sidebar (ms : Model.t Signal.signal) : t =
                ~container_relative_frame:`both
                ~resize_handle_width:0 ~gap:0
                ~sizing:(reactive (fun (m : Model.t) width window ->
-                 First_width (if window<640. then (if m.left_sidebar_open then window*.0.74 else 0.) else width))
+                 First_width (if window<640. then (if m.left_sidebar_open then Sidebar_state.small_overlay_width window else 0.) else width))
                  ms (Signal.value st.Sidebar_state.left_width) viewport)
                ~motion:{duration_ms=300; easing=`standard; origin=None} panel shade]))))))))
 
@@ -475,7 +497,7 @@ let left_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
     (left_sidebar ms) content))
 
 let right_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
-    (first : t) (second : t) : t =
+    ~viewport (first : t) (second : t) : t =
   split ~key:"right-split" ~grow:1.
     ~gap:0 ~resize_handle_width:3 ~resize_handle_offset:2.5
     ~sizing:
@@ -488,9 +510,10 @@ let right_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
                   ~left_width:(Runtime.signal_get st.Sidebar_state.left_width)
                   ~viewport fraction)
            else Fraction 1.)
-         ms (Signal.value st.Sidebar_state.right_fraction) (Signal.value st.Sidebar_state.viewport_w))
+         ms (Signal.value st.Sidebar_state.right_fraction) viewport)
     ~motion:{duration_ms=300; easing=`standard; origin=None}
-    ~on_resize:(Sidebar_state.on_right_split_resize st)
+    ~on_resize:(fun v ->
+      Sidebar_state.on_right_split_resize ~viewport:(Signal.get viewport) st v)
     first second
 
 (* #main-content-container scroll — the detail column's page area.
@@ -557,7 +580,9 @@ let detail_column (ms : Model.t Signal.signal) : t =
             document events through this extension node *)
          Logseq_el.carrier
        ; hidden_chrome ms
-       ; box ~key:"head-space" ~height:header_height ~min_height:header_height []
+       ; box ~key:"head-space" ~height:header_height ~min_height:header_height
+           ~background_signal:(Layout_view.header_background ms)
+           ~transition:"background-color 200ms ease" []
        ; reactive ~equal:(fun a b -> uploading a = uploading b)
            (fun transfer ->
              if uploading transfer then
@@ -678,6 +703,20 @@ let shell_contents (ms : Model.t Signal.signal) : t =
     if pdf_popout then Logseq_el.own context (Signal.map (fun left -> left + pdf_controls_width) inset)
     else inset in
   let pdf = Pdf.container_el ~key:"asc" ~id:"app-single-container" ~toolbar_left in
+  (* Right-dock width, breakpoint and clamping are container-relative. An
+     inline PDF consumes the leading part of the window before the workspace,
+     so using the physical viewport here can make supplemental chrome claim
+     nearly all of the remaining workspace at narrow widths. *)
+  let workspace_viewport =
+    Logseq_el.own context
+      (Signal.map2
+         (fun viewport asset ->
+           if Option.is_some asset && not pdf_popout then
+             Pdf.inline_workspace_width viewport
+           else viewport)
+         (Signal.value st.Sidebar_state.viewport_w)
+         (Pdf.asset_signal context))
+  in
   let workspace () =
     (* An inline PDF already separates the workspace from the system window buttons. *)
     let workspace_inset = Logseq_el.own context
@@ -694,7 +733,8 @@ let shell_contents (ms : Model.t Signal.signal) : t =
             ; Ui_components.Prop.z_index 2 ]
             (topbar ~inset:workspace_inset ms)
         ; workspace_controls ms st ~window_inset:inset ~workspace_inset ]) in
-    right_split ms st panes (right_sidebar ms)
+    right_split ms st ~viewport:workspace_viewport panes
+      (right_sidebar ms ~viewport:workspace_viewport)
   in
   (stack ~key:"shell-content"
     [ Ui_components.with_props [Ui_components.Prop.width_viewport 1.;Ui_components.Prop.height_viewport 1.]

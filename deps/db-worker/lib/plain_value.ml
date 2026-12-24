@@ -61,6 +61,7 @@ let ref_value_summary db (eid : entity_id) : Wire.t =
           match d.a with
           | "block/title" | "block/uuid" | "block/name" | "block/journal-day"
           | "db/ident" | "logseq.property/value" | "logseq.property/icon"
+          | "logseq.property.class/hide-from-node"
           | "logseq.property/choice-checkbox-state" | "logseq.property.asset/type"
           | "logseq.property.asset/width" | "logseq.property.asset/height"
           | "logseq.property.asset/resize-metadata" | "logseq.property.asset/external-url" ->
@@ -101,6 +102,7 @@ let ref_value_summary db (eid : entity_id) : Wire.t =
       in
       let m = List.fold_left add m
         [ "block/name"; "block/journal-day"; "logseq.property/icon"
+        ; "logseq.property.class/hide-from-node"
         ; "logseq.property/choice-checkbox-state"; "logseq.property/value"
         ; "logseq.property.asset/type"; "logseq.property.asset/width"
         ; "logseq.property.asset/height"; "logseq.property.asset/resize-metadata"

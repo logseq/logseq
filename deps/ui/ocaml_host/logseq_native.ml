@@ -2012,7 +2012,7 @@ let () =
                     let caret =
                       match !editor_ime with
                       | Some (_, ime) -> Host_requests.editor_overlay_ops ~ime ~color
-                      | None when !caret_blink_on ->
+                      | None when !caret_blink_on && not (Pane_driver_host.moving ()) ->
                           Host_requests.editor_overlay_ops ~ime:Lui_ime.initial ~color
                       | None -> []
                     in
@@ -2065,7 +2065,9 @@ let () =
                          cached_overlay := Some
                            (retained_ops, retained_glyphs, key, s.Lui_scene.ops,
                             s.Lui_scene.glyphs, s.Lui_scene.width)))
-                  (fun () -> (!renderer_cell).Lui_host.render s))) }
+                  (fun () ->
+                    Pane_driver_host.decorate ~now:(perf_s ()) s;
+                    (!renderer_cell).Lui_host.render s))) }
   in
   let host_cell = ref None in
   let host_req_repaint = ref false in
@@ -2122,6 +2124,7 @@ let () =
     Lui_host.note_paint host id;
     host_req_repaint:=true) () in
   images_cell := Some images;
+  Asset_dom.image_png := Host_images.clipboard_png images;
   let rects = Rects.create () in
   let ui = Ui.create () in
   Ui.set_scale ui scale;
@@ -3687,8 +3690,8 @@ let () =
       | Input.Key_down (key, mods, false) when selection_bar_owns_escape key mods ->
           (* The selection action bar is app-controlled chrome, not a modal
              overlay: unmodified Escape belongs to the outliner document
-             handler so the first press hides the bar and the next clears
-             the selection. Reserve repeats with that same physical press. *)
+             handler, which clears the selection and hides the bar. Reserve
+             repeats with that same physical press. *)
           Hashtbl.replace overlay_key_releases key ();
           []
       | Input.Key_down _ when Keyboard_capture.active () -> []
@@ -4254,6 +4257,12 @@ let () =
     match dom_hit_path ~x ~y () with
     | id :: _ -> dom_target id
     | [] -> None);
+  Platform.scroll_top_of := (fun identifier ->
+    match Lui_store.find_identifier store identifier with
+    | Some id ->
+        Some (Host_interaction.logical_scroll_offset ~current_scale:!scale_cell
+          ~pending_rescale:!previous_scroll_scale (Ui.scroll_offset ui id))
+    | None -> None);
   (* Give backdrop presses to the active modal, even with a child popup
      above it. The modal also owns the release so it cannot click through. *)
   let backdrop_pressed = ref false in
@@ -4911,6 +4920,11 @@ let () =
     else if cmdk_activation key || sidebar_search_keydown key mods
             || focused_editor_escape key mods || search_field_key key
             || handbook_escape key || move_block_key key mods then true
+    (* Give the configured tab shortcuts a chance to prevent native focus traversal. *)
+    else if key = Input.Tab && mods.Input.ctrl && not (mods.Input.alt || mods.Input.meta)
+    then not (Settings_window.is_child || capture_window) && Ui.overlay_top ui = 0
+         && Native_embed.with_entry_lock (fun () ->
+           Editor_keys.modified_tab_chord ~shift:mods.Input.shift)
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
     then false
@@ -5101,7 +5115,7 @@ let () =
                 && (current_ime ()).Lui_ime.marked_text = "" ->
            scroll_by_key (vertical_scroll_ancestor target) step
          | _ -> ());
-        if before_default then on_component_input ();
+        if before_default && (prevented || key <> Input.Tab || not mods.Input.ctrl) then on_component_input ();
         (* A key binding can cancel the default paste on any platform. *)
         prevented && (windows_clipboard_insert || clipboard_action = Some `Paste)
       end
@@ -5434,6 +5448,15 @@ let () =
   (* Keep disclosures immediate on hosts without a motion preference. *)
   if Host_platform.is_macos || Sys.win32 then
     Platform_native.reduced_motion := Native_window.reduced_motion;
+    if not (Settings_window.is_child || capture_window) then
+      Pane_driver_host.install
+        { store = store_of; scene = (fun () -> Lui_host.scene (Option.get !host_cell));
+          rect_of = shifted_layout_rect; scale = (fun () -> !scale_cell);
+          color = (fun _ -> Option.value ~default:(Lui_scene.color 255 255 255 255)
+            (Theme_vars.color_of "var(--ls-primary-background-color, background)"));
+          request_frame = (fun () -> host_req_repaint := true); now = perf_s;
+          snap_layout = (fun () ->
+            Option.iter (fun host -> Lui_host.set_reduced_motion host true) !host_cell) };
   Platform_native.document_restart := Some restart_renderer;
 
   let new_window () = Native_embed.platform_event "menu-new-window\n{}" in
@@ -7521,6 +7544,7 @@ let () =
       apply_actions;
       set_ime_rect;
       focused_text_input;
+      open_graph_link = Host_deep_link.open_from_ui;
       toggle_native_performance;
       (* host requests mark dirty instead of repainting inline: the
          loop already coalesces all pending work into one paint per
@@ -8014,7 +8038,7 @@ let () =
   let repaint_exposed () =
     let started = perf_s () in
     Host_interaction.advance_frame ui host ~now:started
-      ~reduced_motion:(Native_window.reduced_motion ());
+      ~reduced_motion:(Native_window.reduced_motion () || Pane_driver_host.changing_layout ());
     let w,h = Sdl.get_window_size !win in
     let resized = (w, h) <> !window_size || (use_cocoa && drawable () <> !window_pixels) in
     if resized then apply_actions (handle_input (Input.Resize (w, h)));
@@ -8189,7 +8213,7 @@ let () =
       Daemon_client.boot_mark "raise end"
     end;
     Host_interaction.advance_frame ui host ~now:(perf_s ())
-      ~reduced_motion:(Native_window.reduced_motion ());
+      ~reduced_motion:(Native_window.reduced_motion () || Pane_driver_host.changing_layout ());
     let events_before = metrics.event_count in
     let keys_before = metrics.key_downs in
     let events_started = perf_s () in
@@ -8550,6 +8574,7 @@ let () =
     let render_at = perf_s () in
     let frame_due = Renderer_metrics.frame_due ~vsync:frame_vsync
       ~deadline:!frame_deadline ~now:render_at in
+    let pane_motion = can_present && Pane_driver_host.active () in
     let present_interaction = Option.is_some metal && can_present
       && render_at -. !last_presentation_input < 0.75 in
     let input_frame_due = dirty && (frame_due || Option.is_some metrics.input_at) in
@@ -8578,7 +8603,7 @@ let () =
     else if not dirty && (frame_due || retry_input)
         && Host_interaction.can_render ~replay:replay_mode ~visible:can_present
           ~backing:use_cocoa
-        && ((present_interaction && render_at -. !last_render >= !replay_interval) || retry
+        && (pane_motion || (present_interaction && render_at -. !last_render >= !replay_interval) || retry
             || Renderer_metrics.panel_due metrics ~now:(perf_s ()) ~last_render:!last_render)
         && (match metal with Some m -> Lui_metal.ready m | None -> true) then begin
       (* Reuse the retained scene between input updates. A fresh scene
@@ -8685,7 +8710,7 @@ let () =
          if busy then test_last_activity := (!frame, now);
          let idle = !frame > 0 && not busy && now -. last_activity >= 0.05 in
          Host_test_control.tick control ~now ~run:(run_test_command ~idle));
-    match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction) ~now ~last_busy:!last_busy with
+    match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction || pane_motion) ~now ~last_busy:!last_busy with
     | Some timeout ->
         (* Trimming shrinks the drawable to 1x1. Keep it full size while
            visible so an idle accessibility action can present its update. *)

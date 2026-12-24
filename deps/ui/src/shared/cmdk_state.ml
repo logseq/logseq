@@ -19,6 +19,8 @@ let workspace_new_hook : (unit -> unit) ref = ref (fun () -> ())
 let workspace_close_hook : (unit -> unit) ref = ref (fun () -> ())
 let workspace_cycle_hook : (int -> unit) ref = ref (fun _ -> ())
 let workspace_index_hook : (int -> unit) ref = ref (fun _ -> ())
+let pane_split_hook : (unit -> unit) ref = ref (fun () -> ())
+let pane_focus_hook : (int -> unit) ref = ref (fun _ -> ())
 
 module Find_in_page = struct
   type state =
@@ -198,7 +200,8 @@ type view =
                       show-more link *)
   }
 
-type split_picker = { trigger : string; finish : unit -> bool }
+(* [finish] opens the chosen document. False means the panes moved on. *)
+type split_picker = { trigger : string; finish : ?anchor:string -> string -> bool }
 
 type t =
   { vs : view Signal.state
@@ -1583,14 +1586,20 @@ let apply_create st op label on_ok =
                 st.svs.Svs.console_error label e;
                 Ui_task.resolve ()))
 
-let enter_destination = function None -> true | Some split -> split ()
+let navigate ?(split : (?anchor:string -> string -> bool) option) ?anchor st repo uuid =
+  match split with
+  | None -> goto_page ?anchor st repo uuid
+  | Some finish ->
+      st.svs.Svs.exit_edit ();
+      st.svs.Svs.mark_nav ();
+      ignore (finish ?anchor uuid)
 
 let create_page ?split st title =
   apply_create st
     (st.svs.Svs.create_page_op title)
     "cmdk create-page failed"
     (fun repo uuid ->
-      if st.svs.Svs.repo () <> Some repo || not (enter_destination split) then Ui_task.resolve ()
+      if st.svs.Svs.repo () <> Some repo then Ui_task.resolve ()
       else begin
       (* a fresh page has no blocks; append_block inserts the first
          block and enters edit mode on it — wait for the navigation's
@@ -1603,7 +1612,7 @@ let create_page ?split st title =
          loaded page. *)
       st.svs.Svs.on_page_loaded uuid (fun () ->
           st.svs.Svs.set_timeout (fun () -> st.svs.Svs.append_block ()) 0);
-      goto_page st repo uuid;
+      navigate ?split st repo uuid;
       Ui_task.resolve ()
       end)
 
@@ -1809,6 +1818,8 @@ let shortcut_action cid : (unit -> unit) option =
   | "tabs/close" -> Some (fun () -> !workspace_close_hook ())
   | "tabs/next" -> Some (fun () -> !workspace_cycle_hook 1)
   | "tabs/prev" -> Some (fun () -> !workspace_cycle_hook (-1))
+  | "tabs/next-pane" -> Some (fun () -> !pane_focus_hook 1)
+  | "tabs/prev-pane" -> Some (fun () -> !pane_focus_hook (-1))
   | "tabs/select-1" -> Some (fun () -> !workspace_index_hook 0)
   | "tabs/select-2" -> Some (fun () -> !workspace_index_hook 1)
   | "tabs/select-3" -> Some (fun () -> !workspace_index_hook 2)
@@ -1844,8 +1855,7 @@ let rec run_item ?(destination = `Current) st it =
   (* Closing the picker clears its intent. Commit it only once the selected
      destination is known and the request is still current. *)
   let split = if destination = `Current then Option.map (fun p -> p.finish) st.split_picker else None in
-  let navigate ?anchor repo uuid =
-    if enter_destination split then goto_page ?anchor st repo uuid in
+  let navigate ?anchor repo uuid = navigate ?split ?anchor st repo uuid in
   (match v.move_mode, destination, it.act with
    | true, _, (Open_page target | Open_block target) -> run_move st target
    | false, `Tab, (Open_page uuid | Open_block uuid) ->
@@ -1968,6 +1978,10 @@ and run_command st repo (cid : string) =
      pollute commands-history (otherwise Alt+Shift+I / mod+shift+k
      reorder the palette ahead of Toggle wide mode). *)
   match cid with
+  | "tabs/split" ->
+      (* The picker takes the place of the palette it was chosen from. *)
+      close st;
+      !pane_split_hook ()
   | "editor/move-blocks" ->
       (* stay open in move-blocks mode; cljs go-to-search! :nodes scopes
          the palette to the nodes group — no recents/filters *)

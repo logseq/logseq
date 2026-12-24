@@ -1857,11 +1857,24 @@ let test_outliner_ops5 () =
     (Outliner_ops.internal_tag_ident "logseq.class/Page"
     && not (Outliner_ops.internal_tag_ident "user.class/x"));
   check "tag_hidden"
-    (Outliner_ops.tag_hidden
+    (Decode.tag_hidden
        (wmap [ ("block/hidden?", Wire.Bool true) ])
-    && Outliner_ops.tag_hidden
+    && Decode.tag_hidden
          (wmap [ ("logseq.property.class/hide-from-node", Wire.Bool true) ])
-    && not (Outliner_ops.tag_hidden (wmap [])));
+    && not (Decode.tag_hidden (wmap [ "block/hidden?", Wire.Bool true
+                                    ; "logseq.property.class/hide-from-node", Wire.Bool false ]))
+    && not (Decode.tag_hidden (wmap [])));
+  let mixed = Decode.block_of_wire (wmap [
+    "block/tags", Wire.Array [
+      wmap ["db/id", Wire.Int 1; "db/ident", Wire.kw "logseq.class/Math-block";
+            "block/title", Wire.String "Math"; "logseq.property.class/hide-from-node", Wire.Bool true];
+      wmap ["db/id", Wire.Int 2; "db/ident", Wire.kw "user.class/Topic";
+            "block/title", Wire.String "Topic"; "block/uuid", Wire.Uuid "topic";
+            "logseq.property.class/hide-from-node", Wire.Bool false]]]) in
+  check "Hidden tags keep their class without displacing visible chip identities"
+    (mixed.block_tag_idents = ["logseq.class/Math-block"; "user.class/Topic"]
+     && mixed.block_tags = ["Topic"] && mixed.block_chip_idents = ["user.class/Topic"]
+     && mixed.block_tag_uuids = ["topic"] && mixed.block_tag_db_ids = [2]);
   let tagged =
     { (block ~children:[ { (block "k" "c") with Model.block_tag_ids = [ 3 ] } ]
          "r" "p")
@@ -2444,7 +2457,11 @@ let test_cmdk_block_reveal ~finish =
         let splits = ref 0 in
         let reveal () = C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block") in
         if origin_shape = `None then begin
-          let pick () = st.split_picker <- Some {trigger="#ws-1"; finish=(fun () -> incr splits; true)} in
+          let pick () = st.split_picker <- Some {trigger="#ws-1"; finish=(fun ?anchor uuid ->
+            incr splits;
+            Ui_services.nav_set_hash ("#/page/" ^ uuid ^ "?graph-id=graph-g"
+              ^ Option.fold ~none:"" ~some:(fun anchor -> "&anchor=" ^ anchor) anchor);
+            true)} in
           pick ();
           reveal ();
           ignore (C.clear_or_close st);
@@ -5349,6 +5366,10 @@ let test_scoped_keyboard_selection () =
         (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.selected ()));
       check "Empty selection does not highlight an embedded occurrence"
         (not (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.String_set.empty)));
+      let selected = S.String_set.singleton "shared" in
+      let shows scope = S.is_selected_in_view ~scope "shared" ("sidebar-pane-2", selected) in
+      check "a selection stays in the pane where it was made"
+        (shows "sidebar-pane-2" && not (shows "sidebar-pane-3") && not (shows "main"));
       let embedded scope owner = S.make_block_source ~scope ~kind:S.Outliner
         (fun () -> [{linked with Model.block_original = Some ("link", owner)}]) in
       S.extra_sources := [embedded "first-embed" "main"; embedded "second-embed" "main";

@@ -675,7 +675,19 @@ let materialize_page ?(incoming = SMap.empty) ~strict ~epoch (h : helpers) (page
           && not (Hashtbl.mem env.consumed k))
         p.patches
     in
-    if env.failed || unconsumed then Ui_task.resolve Failed
+    (* A moved row's canonical wire omits unchanged descendants. If the
+       source is outside the loaded trees, refetch the destination rather
+       than publishing the row as a leaf. *)
+    let missing_subtree =
+      SMap.exists (fun _ patch ->
+        SSet.exists (fun uuid ->
+          match SMap.find_opt uuid env.destinations with
+          | Some parent when Hashtbl.mem env.consumed parent ->
+              not (Hashtbl.mem idx_nodes uuid || SMap.mem uuid incoming)
+              && Option.fold ~none:false ~some:Decode.renderable_child (SMap.find_opt uuid p.canon)
+          | _ -> false) patch.remove) p.patches
+    in
+    if env.failed || unconsumed || missing_subtree then Ui_task.resolve Failed
     else
       let page' = { page with Model.page_blocks = top } in
       let* page' =

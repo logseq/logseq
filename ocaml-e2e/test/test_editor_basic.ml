@@ -20,28 +20,28 @@ let env = Fixtures.shared_open_page ()
 external js_string_of : 'a -> string = "String" [@@mel.scope "globalThis"]
 
 let open_recycle env =
-  let item = "[role='menuitem'] div:text('Recycle')" in
+  let item = Playwright.get_by_role ~name:"Recycle" (Env.page env) "menuitem" in
   let rec attempt n =
     let* () = Pw.click env ".toolbar-dots-btn" in
     let* opened =
       Pw.catch_timeout
         (Js.Promise.then_
            (fun _ -> Js.Promise.resolve true)
-           (Pw.wait_for env ~timeout:8000 item))
+           (Pw.wait_for_l ~timeout:8000 item))
         (fun () -> Js.Promise.resolve false)
     in
-    if opened then Pw.click env item
+    if opened then Pw.click_l item
     else if n > 1 then begin
       (* close whatever state the swallowed click left, then retry *)
       let* () = K.esc env in
       attempt (n - 1)
     end
-    else Pw.click env item
+    else Pw.click_l item
   in
   attempt 3
 
 let recycle_root env page_name =
-  Loc.filter env ".ls-recycle-page-content section > div > div"
+  Loc.filter env ".ls-recycle-page-content div:has(> .ls-block)"
     ~has_text:page_name
 
 let open_left_sidebar env =
@@ -617,6 +617,15 @@ let t name body =
       Fixtures.validate_graph env)
 
 
+let open_quick_add env =
+  let* () = K.press env (if Util.is_mac () then "Meta+e" else "Control+Alt+e") in
+  Pw.wait_for env ".ls-dialog-quick-add textarea"
+
+let submit_quick_add env =
+  let* () = Pw.click_l
+    (Loc.filter env ".ls-dialog-quick-add button" ~has_text:"Add to today") in
+  Pw.wait_for_hidden env ".ls-dialog-quick-add"
+
 let new_editor_test_page env =
   let name = "editor-test-" ^ Util.random_uuid () in
   let* page = Api.ls_api_call env "editor.createPage" [| Api.str name |] in
@@ -1008,6 +1017,34 @@ let () =
 
 let () =
   if Util.is_main "test_editor_basic.js" then (
+    t "restore-page-from-recycled-route-test" (fun env ->
+        iter_seq (fun from_menu ->
+            let name = "trip-" ^ Util.random_uuid () in
+            let* page = Api.ls_api_call env "editor.createPage" [| Api.str name |] in
+            let uuid = Option.get (Api.get_uuid page ()) in
+            let* _ = Api.ls_api_call env "editor.appendBlockInPage"
+                [| Api.str uuid; Api.str "Book the train" |] in
+            let* () = Page.delete_page env name in
+            let* () = Pw.wait_for_hidden env (Printf.sprintf "[data-testid='page title'][data-page-uuid='%s']" uuid) in
+            let* () = Pw.eval_js_arg env "uuid => { location.hash = '#/page/' + uuid }" uuid in
+            let* () = Pw.wait_for env "#recycled-open-recycle" in
+            let* () = Pw.click env "#recycled-open-recycle" in
+            let* _ = Assert.is_visible_l (recycle_root env name) in
+            let* () = Pw.eval_js_arg env "uuid => { location.hash = '#/page/' + uuid }" uuid in
+            let* () = Pw.wait_for env "#recycled-restore" in
+            let* () =
+              if from_menu then (
+                let* () = Pw.click env ".toolbar-dots-btn" in
+                Pw.click env "[role='menuitem']:has-text('Restore')")
+              else Pw.click env "#recycled-restore"
+            in
+            let* () = Pw.wait_for env ".ls-block .block-title-wrap:has-text('Book the train')" in
+            let* () = Pw.wait_for_hidden env ".breadcrumb__label:text-is('Recycle')" in
+            let* hash = Pw.eval_js env "window.location.hash" in
+            Fest.equal (Util.contains_sub hash uuid) true Fest.expect;
+            Pw.wait_for_hidden env "#recycled-restore")
+          [false; true]);
+
     t "recycle-restore-removes-row-immediately-test" (fun env ->
         let page_name = "recycle-restore-" ^ Util.random_uuid () in
         let* () = Page.new_page env page_name in
@@ -1016,7 +1053,7 @@ let () =
         let root = recycle_root env page_name in
         let* _ = Assert.is_visible_l root in
         let* () =
-          Pw.click_l (Playwright.locator_locator root "button:text('Restore')")
+          Pw.click_l (Playwright.locator_locator root "button:has-text('Restore')")
         in
         let* _ = Assert.have_count_l root 0 in
         Pw.wait_for_hidden_l
@@ -2065,7 +2102,7 @@ let () =
         Util.repeat_until_visible env 5 breadcrumb (fun () ->
             Util.search env title));
 
-    t "comments-update-and-title-edit" (fun env ->
+    t "comments-update-and-static-title" (fun env ->
         let* () = Page.new_page env "Comments reactivity" in
         let* () = B.new_blocks env [ "comment target" ] in
         let* () = Util.search_and_click env "Add comment" in
@@ -2082,7 +2119,10 @@ let () =
         in
         let* () = Pw.click env ".ls-comments-label" in
         let* _ =
-          Assert.is_visible env ".ls-comments-title-editor textarea"
+          Assert.is_hidden env ".ls-comments-title-editor textarea"
+        in
+        let* _ =
+          Assert.is_visible env ".ls-comments-label:text('Comments')"
         in
         Assert.is_hidden env ":text('Something went wrong')");
 
@@ -3057,7 +3097,7 @@ let () =
         let* () = Util.exit_edit env in
         let* _ =
           Assert.is_visible_l
-            (Loc.filter env ".ls-page-blocks" ~has_text:"child")
+            (Loc.filter env "#main-content-container .ls-block" ~has_text:"child")
         in
         let* () = B.new_block env "" in
         let* _ =
@@ -3073,7 +3113,7 @@ let () =
         in
         let* _ =
           Assert.is_visible_l
-            (Loc.filter env ".ls-page-blocks" ~has_text:"Rich title")
+            (Loc.filter env "#main-content-container .ls-block" ~has_text:"Rich title")
         in
         let* () = K.esc env in
         let* () = Util.exit_edit env in
@@ -3309,19 +3349,11 @@ let () =
              ~has_text:"reference autocomplete updated target"));
 
     t "quick-add-moves-all-blocks-to-today-test" (fun env ->
-        let key = if Util.is_mac () then "Meta+e" else "Control+Alt+e" in
-        let* () = K.press env key in
-        let* _ = Assert.is_visible env ".ls-dialog-quick-add" in
-        let* () = Pw.wait_for env Util.editor_q in
+        let* () = open_quick_add env in
         let* () =
           B.new_blocks env [ "quick add first"; "quick add second" ]
         in
-        let* () =
-          Pw.click_l
-            (Loc.filter env ".ls-dialog-quick-add button"
-               ~has_text:"Add to today")
-        in
-        let* () = Pw.wait_for_hidden env ".ls-dialog-quick-add" in
+        let* () = submit_quick_add env in
         let* () = Util.goto_journals env in
         let* _ =
           Assert.have_count_l
@@ -3333,6 +3365,49 @@ let () =
           (Loc.filter env "#journals .block-title-wrap"
              ~has_text:"quick add second")
           1);
+
+    t "quick-add-submission-releases-moved-selection" (fun env ->
+        let title = "Review the sprint plan" in
+        let* _ = Api.ls_api_call env "editor.appendBlockInPage"
+          [| Api.str "Quick add"; Api.str title |] in
+        let* _ = Api.ls_api_call env "app.pushState"
+          [| Api.str "page"; Api.obj ["name", Api.str "Quick add"] |] in
+        let* () = Pw.click_l (Loc.filter env ".block-title-wrap" ~has_text:title) in
+        let* () = K.esc env in
+        let* _ = Assert.selected_block_text env title in
+        let* () = open_quick_add env in
+        let* () = submit_quick_add env in
+        let* () = Assert.have_count_l (Loc.filter env ".block-title-wrap" ~has_text:title) 0 in
+        let* selected = Api.ls_api_call env "editor.getSelectedBlocks" [||] in
+        Fest.deep_equal (Array.length selected) 0 Fest.expect;
+        Js.Promise.resolve ());
+
+    Fest.Promise.test "quick-add-restores-only-an-empty-journal-footer" (fun () ->
+      Fixtures.with_page_open (fun env ->
+        let* (previous : string) = Pw.eval_js env {|
+          (async () => {
+            const day = new Date();
+            day.setDate(day.getDate() - 1);
+            const page = await logseq.api.create_journal_page(day.getTime());
+            return (await logseq.api.insert_block(page.uuid, "Previous day", {sibling: false})).uuid;
+          })()
+        |} in
+        let* _ = Pw.refresh env in
+        let* () = Pw.click env ("#block-content-" ^ previous) in
+        let* () = K.esc env in
+        let* () = K.arrow_up env in
+        let footer = "#journals .block-add-button.selected" in
+        let* () = Assert.have_count env footer 1 in
+        let* () = open_quick_add env in
+        let* () = Pw.click env ".ls-dialog-quick-add button[aria-label='Close']" in
+        let* () = Pw.wait_for_hidden env ".ls-dialog-quick-add" in
+        let* () = Assert.have_count env footer 1 in
+        let* () = open_quick_add env in
+        let* () = Util.press_seq env "Make a plan" in
+        let* () = submit_quick_add env in
+        let* _ = Assert.is_visible env "#journals .block-title-wrap:text('Make a plan')" in
+        let* () = Assert.have_count env footer 0 in
+        Fixtures.validate_graph env));
 
     t "external-property-update-preserves-edit-buffer-test" (fun env ->
         let* () = B.new_block env "active editor text" in

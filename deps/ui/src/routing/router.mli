@@ -90,5 +90,6 @@ val fetch_blocks :
   ?source_repo:string ->
   ?current:(unit -> bool) ->
   ?initial_viewport:bool ->
+  ?prime_queries:bool ->
   ?publish_collapsed:(current:(unit -> bool) -> SSet.t -> unit) ->
   Model.page -> Model.page Js.Promise.t

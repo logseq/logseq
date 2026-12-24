@@ -30,114 +30,17 @@ let extends_hidden_tags = private_tags @ block_kind_tags
 (* db-class/hidden-tags *)
 let hidden_tags = [ "logseq.class/Page"; "logseq.class/Root"; "logseq.class/Asset" ]
 
-(* db-class/built-in-classes — data needed by helpers: per class ident the
-   top-level :properties map keys, [:schema :properties] list and
-   [:schema :required-properties] list (cljs class.cljs 16-99). *)
-type built_in_class =
-  { ident : string
-  ; title : string
-  ; properties : (string * value) list (* cljs :properties map *)
-  ; schema_properties : string list (* cljs [:schema :properties] *)
-  ; schema_required_properties : string list
-  }
-
-let icon id =
-  Map [ Keyword "type", Keyword "tabler-icon"; Keyword "id", String id ]
-
-let built_in_classes =
-  [ { ident = "logseq.class/Root"; title = "Root Tag"; properties = [];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Tag"; title = "Tag"; properties = [];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Property"; title = "Property"; properties = [];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Page"; title = "Page"; properties = [];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Journal"; title = "Journal";
-      properties =
-        [ "logseq.property.class/extends", Keyword "logseq.class/Page"
-        ; "logseq.property.journal/title-format", String "MMM do, yyyy" ];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Whiteboard"; title = "Whiteboard";
-      properties =
-        [ "logseq.property.class/extends", Keyword "logseq.class/Page" ];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Task"; title = "Task"; properties = [];
-      schema_properties =
-        [ "logseq.property/status"; "logseq.property/priority";
-          "logseq.property/deadline"; "logseq.property/scheduled" ];
-      schema_required_properties = [] }
-  ; { ident = "logseq.class/Comments"; title = "Comments";
-      properties =
-        [ "logseq.property.class/hide-from-node", Bool true
-        ; "logseq.property/icon", icon "message-circle" ];
-      schema_properties = [ "logseq.property.comments/blocks" ];
-      schema_required_properties = [] }
-  ; { ident = "logseq.class/Comment"; title = "Comment";
-      properties = [ "logseq.property.class/hide-from-node", Bool true ];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Query"; title = "Query";
-      properties = [ "logseq.property/icon", icon "search" ];
-      schema_properties = [ "logseq.property/query" ];
-      schema_required_properties = [] }
-  ; { ident = "logseq.class/Card"; title = "Card"; properties = [];
-      schema_properties = [ "logseq.property.fsrs/state"; "logseq.property.fsrs/due" ];
-      schema_required_properties = [] }
-  ; { ident = "logseq.class/Cards"; title = "Cards";
-      properties =
-        [ "logseq.property/icon", icon "search"
-        ; "logseq.property.class/extends", Keyword "logseq.class/Query" ];
-      schema_properties = []; schema_required_properties = [] }
-  ; { ident = "logseq.class/Asset"; title = "Asset";
-      properties =
-        [ "logseq.property.class/hide-from-node", Bool true
-        ; "logseq.property.view/type", Keyword "logseq.property.view/type.gallery" ];
-      schema_properties =
-        [ "logseq.property.asset/type"; "logseq.property.asset/size";
-          "logseq.property.asset/checksum" ];
-      schema_required_properties =
-        [ "logseq.property.asset/type"; "logseq.property.asset/size";
-          "logseq.property.asset/checksum" ] }
-  ; { ident = "logseq.class/Code-block"; title = "Code";
-      properties = [ "logseq.property.class/hide-from-node", Bool true ];
-      schema_properties =
-        [ "logseq.property.node/display-type"; "logseq.property.code/lang" ];
-      schema_required_properties = [] }
-  ; { ident = "logseq.class/Quote-block"; title = "Quote";
-      properties = [ "logseq.property.class/hide-from-node", Bool true ];
-      schema_properties = [ "logseq.property.node/display-type" ];
-      schema_required_properties = [] }
-  ; { ident = "logseq.class/Math-block"; title = "Math";
-      properties = [ "logseq.property.class/hide-from-node", Bool true ];
-      schema_properties = [ "logseq.property.node/display-type" ];
-      schema_required_properties = [] }
-  ; { ident = "logseq.class/Pdf-annotation"; title = "PDF Annotation";
-      properties = [ "logseq.property.class/hide-from-node", Bool true ];
-      schema_properties =
-        [ "logseq.property/ls-type"; "logseq.property.pdf/hl-color";
-          "logseq.property/asset"; "logseq.property.pdf/hl-page";
-          "logseq.property.pdf/hl-value"; "logseq.property.pdf/hl-type";
-          "logseq.property.pdf/hl-image" ];
-      schema_required_properties =
-        [ "logseq.property/ls-type"; "logseq.property.pdf/hl-color";
-          "logseq.property/asset"; "logseq.property.pdf/hl-page";
-          "logseq.property.pdf/hl-value" ] }
-  ; { ident = "logseq.class/Template"; title = "Template"; properties = [];
-      schema_properties = [ "logseq.property.template-applied-to" ];
-      schema_required_properties = [] }
-  ]
-
-let built_in_class (ident : string) : built_in_class option =
-  List.find_opt (fun c -> c.ident = ident) built_in_classes
+let built_in_class ident =
+  List.find_opt (fun c -> c.Builtin_data.c_ident = ident) Builtin_data.built_in_classes
 
 (* db-class/page-children-classes *)
 let page_children_classes =
   List.filter_map
     (fun c ->
-       match List.assoc_opt "logseq.property.class/extends" c.properties with
-       | Some (Keyword "logseq.class/Page") -> Some c.ident
+       match List.assoc_opt "logseq.property.class/extends" c.Builtin_data.c_properties with
+       | Some (Keyword "logseq.class/Page") -> Some c.Builtin_data.c_ident
        | _ -> None)
-    built_in_classes
+    Builtin_data.built_in_classes
 
 (* db-class/page-classes *)
 let page_classes =
@@ -152,10 +55,10 @@ let disallowed_inline_tags = page_classes @ private_tags @ block_kind_tags
 let private_tag_titles =
   List.filter_map
     (fun c ->
-       if List.mem c.ident private_tags && c.ident <> "logseq.class/Page"
-       then Some c.title
+       if List.mem c.Builtin_data.c_ident private_tags && c.c_ident <> "logseq.class/Page"
+       then c.c_title
        else None)
-    built_in_classes
+    Builtin_data.built_in_classes
 
 (* db-class/private-create-page-tag? — tag is an entity or ident option pair;
    callers pass the resolved ident (or None) plus the title. *)
@@ -174,9 +77,9 @@ let private_create_page_tag ?(ident : string option) ~(title : string option) ()
 let built_in_class_property_pairs : (string * string) list =
   List.concat_map
     (fun c ->
-      List.map (fun p -> (c.ident, p))
-        ("block/tags" :: List.map fst c.properties))
-    built_in_classes
+      List.map (fun p -> (c.Builtin_data.c_ident, p))
+        ("block/tags" :: List.map fst c.Builtin_data.c_properties))
+    Builtin_data.built_in_classes
 
 (* logseq.db.frontend.db/built-in-class-property? *)
 let built_in_class_property (class_ : entity) (property : entity) : bool =
@@ -185,7 +88,7 @@ let built_in_class_property (class_ : entity) (property : entity) : bool =
   (match (Ldb.ident_of class_, Ldb.ident_of property) with
    | Some ci, Some pi ->
        (match built_in_class ci with
-        | Some c -> List.mem pi c.schema_properties
+        | Some c -> List.mem pi c.c_schema_properties
         | None -> false)
    | _ -> false)
 
@@ -272,16 +175,21 @@ let parent_eid db (eid : entity_id) : entity_id option =
   | None -> None
 
 (* db-class/hidden-by-ancestor? *)
-let hidden_by_ancestor db (eid : entity_id) ~hide_eids ~deleted_eids : bool =
+let hidden_by_ancestor db (eid : entity_id) ~hide_set ~deleted_set : bool =
   let rec loop id seen =
     match id with
     | None -> false
     | Some id when List.mem id seen -> false
     | Some id ->
-        if List.mem id hide_eids || List.mem id deleted_eids then true
+        if Hashtbl.mem hide_set id || Hashtbl.mem deleted_set id then true
         else loop (parent_eid db id) (id :: seen)
   in
   loop (Some eid) []
+
+let set_of_eids (eids : entity_id list) : (entity_id, unit) Hashtbl.t =
+  let tbl = Hashtbl.create (List.length eids + 4) in
+  List.iter (fun id -> Hashtbl.replace tbl id ()) eids;
+  tbl
 
 (* db-class/eid-has-true-attr? *)
 let eid_has_true_attr db (eid : entity_id) (a : attr) : bool =
@@ -300,10 +208,12 @@ let ident_eid db (ident : attr) : entity_id option =
 (* db-class/class-object-hidden-index (no WeakMap cache — recomputed per
    call like the cljs cache miss path) *)
 type class_object_hidden_index =
-  { property_eids : entity_id list
+  { property_set : (entity_id, unit) Hashtbl.t
   ; hide_eids : entity_id list
+  ; hide_set : (entity_id, unit) Hashtbl.t
   ; deleted_eids : entity_id list
-  ; built_in_eids : entity_id list
+  ; deleted_set : (entity_id, unit) Hashtbl.t
+  ; built_in_set : (entity_id, unit) Hashtbl.t
   }
 
 let class_object_hidden_index db : class_object_hidden_index =
@@ -312,10 +222,17 @@ let class_object_hidden_index db : class_object_hidden_index =
     | Some tag_id -> eids_with_attr_value db "block/tags" (Ref tag_id)
     | None -> []
   in
-  { property_eids
-  ; hide_eids = eids_with_attr_value db "logseq.property/hide?" (Bool true)
-  ; deleted_eids = eids_with_attr db "logseq.property/deleted-at"
-  ; built_in_eids = eids_with_attr_value db "logseq.property/built-in?" (Bool true)
+  let hide_eids = eids_with_attr_value db "logseq.property/hide?" (Bool true) in
+  let deleted_eids = eids_with_attr db "logseq.property/deleted-at" in
+  let built_in_eids =
+    eids_with_attr_value db "logseq.property/built-in?" (Bool true)
+  in
+  { property_set = set_of_eids property_eids
+  ; hide_eids
+  ; hide_set = set_of_eids hide_eids
+  ; deleted_eids
+  ; deleted_set = set_of_eids deleted_eids
+  ; built_in_set = set_of_eids built_in_eids
   }
 
 (* Reverse parent seeks are local to the parent index. Stop if the
@@ -344,16 +261,16 @@ let descendant_set db ~budget roots =
 
 (* db-class/hidden-class-object-eid? *)
 let hidden_class_object_eid ?descendants db (eid : entity_id) (idx : class_object_hidden_index) : bool =
-  if List.mem eid idx.property_eids then
-    List.mem eid idx.deleted_eids
-    || (List.mem eid idx.built_in_eids
+  if Hashtbl.mem idx.property_set eid then
+    Hashtbl.mem idx.deleted_set eid
+    || (Hashtbl.mem idx.built_in_set eid
         && not (eid_has_true_attr db eid "logseq.property/public?"))
   else
     (idx.hide_eids <> [] || idx.deleted_eids <> [])
     && (match descendants with
         | Some hidden -> Hashtbl.mem hidden eid
-        | None -> hidden_by_ancestor db eid ~hide_eids:idx.hide_eids
-                    ~deleted_eids:idx.deleted_eids)
+        | None -> hidden_by_ancestor db eid ~hide_set:idx.hide_set
+                    ~deleted_set:idx.deleted_set)
 
 (* Share visibility checks across classes, stopping at the requested window. *)
 let class_object_ids_for_classes db class_ids limit =
@@ -431,33 +348,56 @@ let get_class_objects db (class_id : entity_id) : entity list =
   incr get_class_objects_calls;
   List.filter_map (Ldb.ent_of_id db) (class_object_eids db class_id)
 
-(* view.cljs :property-objects — the
-   has-property-or-object-property? rules query (with
-   object-has-class-property? and class-extends deps, as
-   rules/extract-rules resolves). Callers apply hidden filtering. *)
+(* view.cljs :property-objects — direct index equivalent of
+   has-property-or-object-property? (direct attribute holders plus instances
+   of classes owning the property or any subclass of them). *)
 let property_object_eids db (prop_ident : string) : entity_id list =
-  let rules_edn =
-    "[[(class-extends ?p ?c) [?c :logseq.property.class/extends ?p]] \
-     [(class-extends ?p ?c) [?t :logseq.property.class/extends ?p] \
-      (class-extends ?t ?c)] \
-     [(object-has-class-property? ?b ?prop) \
-      [?prop-e :db/ident ?prop] \
-      [?t :logseq.property.class/properties ?prop-e] \
-      [?b :block/tags ?tc] \
-      (or [(= ?t ?tc)] (class-extends ?t ?tc))] \
-     [(has-property-or-object-property? ?b ?prop) \
-      [?prop-e :db/ident ?prop] \
-      (or [?b ?prop _] \
-          (object-has-class-property? ?b ?prop))]]"
-  in
-  Ds_timed.q_string ~caller:__FUNCTION__ db
-    "[:find [?b ...] :in $ % ?prop :where \
-     (has-property-or-object-property? ?b ?prop)]"
-    ~inputs:
-      [ Arg_rules (Parser.parse_rules (Parser.read_edn rules_edn));
-        Arg_scalar (Result_value (Keyword prop_ident)) ]
-  |> List.filter_map
-       (fun row -> match row with [ Result_entity b ] -> Some b | _ -> None)
+  match ident_eid db prop_ident with
+  | None -> []
+  | Some prop_e ->
+      let seen = Hashtbl.create 64 in
+      let acc = ref [] in
+      let add eid =
+        if not (Hashtbl.mem seen eid) then begin
+          Hashtbl.add seen eid ();
+          acc := eid :: !acc
+        end
+      in
+      Seq.iter (fun (d : datom) -> add d.e) (datoms db Aevt ~a:prop_ident ());
+      let seen_classes = Hashtbl.create 16 in
+      let add_class cid =
+        if not (Hashtbl.mem seen_classes cid) then begin
+          Hashtbl.add seen_classes cid ();
+          Seq.iter
+            (fun (d : datom) -> add d.e)
+            (datoms db Avet ~a:"block/tags" ~v:(Ref cid) ())
+        end
+      in
+      Seq.iter
+        (fun (d : datom) ->
+          add_class d.e;
+          List.iter add_class (get_structured_children db d.e))
+        (datoms db Avet ~a:"logseq.property.class/properties" ~v:(Ref prop_e) ());
+      List.rev !acc
+
+let filter_visible_property_object_ids db (eids : entity_id list) : entity_id list =
+  let hide_eids = eids_with_attr_value db "logseq.property/hide?" (Bool true) in
+  let deleted_eids = eids_with_attr db "logseq.property/deleted-at" in
+  if hide_eids = [] && deleted_eids = [] then eids
+  else
+    let hide_set = set_of_eids hide_eids in
+    let deleted_set = set_of_eids deleted_eids in
+    let descendants =
+      let budget = 4 * List.length eids in
+      if List.length hide_eids + List.length deleted_eids > budget then None
+      else descendant_set db ~budget (hide_eids @ deleted_eids)
+    in
+    let hidden eid =
+      match descendants with
+      | Some hidden_set -> Hashtbl.mem hidden_set eid
+      | None -> hidden_by_ancestor db eid ~hide_set ~deleted_set
+    in
+    List.filter (fun eid -> not (hidden eid)) eids
 
 (* db-class/build-new-class — creates a fresh :db/ident via
    create-user-class-ident-from-name then sqlite-util/build-new-class. *)

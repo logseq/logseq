@@ -72,18 +72,17 @@ let entity_by_uuid db (label : string) (uuid : string) : entity =
   | Some e -> e
   | None -> fail "Missing renderer resource entity" [ (Wire.keyword label, Wire.Uuid uuid) ]
 
-let entity_uuid db (eid : entity_id) : string =
+let entity_uuid_opt db (eid : entity_id) : string option =
   match Render_snapshot.eavt_scalar db eid "block/uuid" with
-  | Some (Uuid u) -> u
-  | _ -> fail "Renderer resource row has no UUID" [ (Wire.keyword "db-id", Wire.Int eid) ]
+  | Some (Uuid u) -> Some u
+  | _ -> None
+
+let entity_uuid db (eid : entity_id) : string =
+  match entity_uuid_opt db eid with
+  | Some u -> u
+  | None -> fail "Renderer resource row has no UUID" [ (Wire.keyword "db-id", Wire.Int eid) ]
 
 let basis_rev db = Render_snapshot.render_basis_rev db
-
-(* Resolves only the UUID index, without reading the entity itself. *)
-let entity_id_by_uuid db (label : string) (uuid : string) : entity_id =
-  match entid db "block/uuid" (Uuid uuid) with
-  | Some id -> id
-  | None -> fail "Missing renderer resource entity" [ (Wire.keyword label, Wire.Uuid uuid) ]
 
 (* {uuid -> block-wire} -> {[:block uuid] {:value block}} *)
 let block_slots (blocks : (Wire.t * Wire.t) list) : (Wire.t * Wire.t) list =
@@ -397,16 +396,14 @@ let render_recycle_roots db _key _runtime =
   in
   ( Watch_keys [ wkey [ Wire.keyword "recycle-roots" ] ]
   , Wire.Array
-      (List.map
-         (fun u ->
-           match
-             List.find_opt
-               (fun (k, _) -> k = Wire.Uuid u)
-               blocks
-           with
-           | Some (_, b) -> b
-           | None -> Wire.Nil)
-         root_uuids) )
+      (List.map2
+         (fun root u ->
+           match List.assoc_opt (Wire.Uuid u) blocks with
+           | Some (Wire.Map fields) ->
+               let can_restore = not (Ldb.is_page root) || Outliner_recycle.can_restore_page root in
+               Wire.Map ((Wire.keyword "can-restore?", Wire.Bool can_restore) :: fields)
+           | _ -> Wire.Nil)
+         roots root_uuids) )
 
 let render_property_choices db key _runtime =
   let property_uuid = require_uuid "property-uuid" (List.nth key 1) in
@@ -1787,7 +1784,13 @@ let filter_block_query_result db (cells : query_result list)
      || not (List.for_all (fun c -> Option.is_some (query_result_cell_id c)) cells)
   then cells
   else
-    let ids = List.filter_map query_result_cell_id cells in
+    let id_set = Hashtbl.create (List.length cells + 4) in
+    List.iter
+      (fun c ->
+        match query_result_cell_id c with
+        | Some id -> Hashtbl.replace id_set id ()
+        | None -> ())
+      cells;
     List.filter
       (fun cell ->
         match query_result_cell_id cell with
@@ -1806,7 +1809,7 @@ let filter_block_query_result db (cells : query_result list)
                     Wire.as_int
             in
             not (Option.fold ~none:false
-                   ~some:(fun id -> List.mem id ids) parent_id))
+                   ~some:(fun id -> Hashtbl.mem id_set id) parent_id))
         | None -> true)
       cells
 
@@ -2183,19 +2186,24 @@ let render_views db key _runtime =
     | v -> fail "Invalid view feature type" [ (Wire.keyword "feature-type", v) ]
   in
   let views_eids =
-    Ds_timed.q_string ~caller:__FUNCTION__ db
-      ~inputs:
-        [ Arg_scalar (Result_value (Int64 (Int64.of_int owner.id)))
-        ; Arg_scalar (Result_value (Keyword feature_type)) ]
-      "[:find [?view ...] \
-        :in $ ?owner ?feature-type \
-        :where \
-        [?view :logseq.property/view-for ?owner] \
-        [?view :logseq.property.view/feature-type ?feature-type]]"
-    |> List.filter_map (function
-           | [ Result_entity id ] -> Ldb.ent_of_id db id
-           | _ -> None)
-    |> Ldb.sort_by_order
+    let seen = Hashtbl.create 4 in
+    let matched = ref [] in
+    Seq.iter
+      (fun (d : datom) ->
+        if not (Hashtbl.mem seen d.e) then begin
+          Hashtbl.add seen d.e ();
+          let has_feature =
+            Seq.exists
+              (fun (fd : datom) -> fd.v = Keyword feature_type)
+              (datoms db Eavt ~e:d.e ~a:"logseq.property.view/feature-type" ())
+          in
+          if has_feature then
+            Option.iter
+              (fun e -> matched := e :: !matched)
+              (Ldb.ent_of_id db d.e)
+        end)
+      (datoms db Avet ~a:"logseq.property/view-for" ~v:(Ref owner.id) ());
+    Ldb.sort_by_order (List.rev !matched)
   in
   ( Watch_keys [ wkey [ Wire.keyword "views"; Wire.Uuid owner_uuid; Wire.keyword feature_type ] ]
   , Wire.Array (List.map (fun (v : entity) -> Wire.Uuid (entity_uuid db v.id)) views_eids) )
@@ -2271,7 +2279,7 @@ let require_view_context (context : Wire.t) : (Wire.t * Wire.t) list =
                   | Some (Wire.Keyword f) -> f
                   | _ -> ""
                 in
-                List.mem ft [ "all-pages"; "class-objects"; "linked-references" ]
+                List.mem ft [ "all-pages"; "class-objects"; "property-objects"; "linked-references" ]
                 && n > 0 && n <= 1000
             | None -> true
             | _ -> false)
@@ -2499,21 +2507,31 @@ let view_watch_keys db (view_uuid : string) (owner : entity option)
         | None -> Watch_keys base)
     | _ -> Watch_keys base
 
-let normalize_view_row db (row : Wire.t) : Wire.t =
+let skip_row_without_uuid (eid : entity_id) : Wire.t option =
+  Worker_log.warn "renderer-resource/row-missing-uuid"
+    [ ("db-id", string_of_int eid) ];
+  None
+
+let row_uuid_or_skip db (eid : entity_id) : Wire.t option =
+  match entity_uuid_opt db eid with
+  | Some u -> Some (Wire.Uuid u)
+  | None -> skip_row_without_uuid eid
+
+let normalize_view_row db (row : Wire.t) : Wire.t option =
   match row with
-  | Wire.Int id -> Wire.Uuid (entity_uuid db id)
+  | Wire.Int id -> row_uuid_or_skip db id
   | Wire.Map kvs -> (
       match Plain_value.map_get "block/uuid" kvs with
-      | Some (Wire.Uuid u) -> Wire.Uuid u
+      | Some (Wire.Uuid u) -> Some (Wire.Uuid u)
       | _ -> (
           match Plain_value.map_get "db/id" kvs with
-          | Some (Wire.Int id) -> Wire.Uuid (entity_uuid db id)
+          | Some (Wire.Int id) -> row_uuid_or_skip db id
           | _ -> fail "Unsupported view resource row" [ (Wire.keyword "row", row) ]))
-  | Wire.Tagged ("datascript/Entity", Wire.Int id) -> Wire.Uuid (entity_uuid db id)
+  | Wire.Tagged ("datascript/Entity", Wire.Int id) -> row_uuid_or_skip db id
   | _ -> fail "Unsupported view resource row" [ (Wire.keyword "row", row) ]
 
 let normalize_view_rows db (rows : Wire.t list) : Wire.t =
-  Wire.Array (List.map (normalize_view_row db) rows)
+  Wire.Array (List.filter_map (normalize_view_row db) rows)
 
 let normalize_group_value (v : Wire.t) : Wire.t =
   match v with
@@ -2704,11 +2722,12 @@ let normalize_view_data ?(all_pages_table = false) db (result : Wire.t) (grouped
               , match Plain_value.map_get "ref-matched-children-ids" kvs with
                 | Some (Wire.Set ids) | Some (Wire.Array ids) | Some (Wire.List ids) ->
                     Wire.Set
-                      (List.map
+                      (List.filter_map
                          (fun i ->
                            match i with
-                           | Wire.Int id -> Wire.Uuid (entity_uuid db id)
-                           | other -> other)
+                           | Wire.Int id ->
+                               Option.map (fun u -> Wire.Uuid u) (entity_uuid_opt db id)
+                           | other -> Some other)
                          ids)
                 | _ -> Wire.Nil ) ]
         else base
@@ -2818,10 +2837,9 @@ let render_view_data db key _runtime =
       let query_entity_ids =
         match query_row_uuids with
         | Some (Wire.Array us) ->
-            List.map
+            List.filter_map
               (fun u ->
-                entity_id_by_uuid db "query-row-uuid"
-                  (require_uuid "query-row-uuid" u))
+                entid db "block/uuid" (Uuid (require_uuid "query-row-uuid" u)))
               us
         | _ -> []
       in
@@ -2835,7 +2853,8 @@ let render_view_data db key _runtime =
                           | "row-offset" | "all-pages-table?") -> false
             | _ -> true)
           ctx
-        @ [ (Wire.keyword "view-feature-type", Wire.keyword feature_type) ]
+        @ [ (Wire.keyword "view-feature-type", Wire.keyword feature_type)
+          ; (Wire.keyword "require-uuid?", Wire.Bool true) ]
         @ (match owner with Some o -> [ (Wire.keyword "view-for-id", Wire.Int o.id) ] | None -> [])
         @ (if feature_type = "query-result" then
              [ ( Wire.keyword "query-entity-ids"

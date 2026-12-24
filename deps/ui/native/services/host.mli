@@ -2,6 +2,7 @@ val await_task : unit -> unit
 val set_wakeup : (unit -> unit) -> unit
 val enqueue : (unit -> unit) -> unit
 val drain : unit -> unit
+val drain_turn : unit -> unit
 module Timer_deadlines :
   sig
     type elt = float * int

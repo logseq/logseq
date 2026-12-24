@@ -42,6 +42,7 @@ type block = {
   block_code_lang : string option;
   block_tag_uuids : string list;
   block_tag_idents : string list;
+  block_chip_idents : string list;
   block_tag_db_ids : int list;
   block_page_name : string option;
   block_page_uuid : string option;
@@ -126,6 +127,7 @@ type page = {
   page_tag_idents : string list;
   page_tag_uuids : string list;
   page_tag_db_ids : int list;
+  page_hidden_tag_ids : int list;
   page_tag_icons : icon list;
   page_blocks : block list;
   page_outline_pending : bool;
@@ -133,6 +135,7 @@ type page = {
   page_parents : block list;
   page_db_collapsable : bool;
   page_recycled : bool;
+  page_can_restore : bool;
 }
 val navigation_title : page -> string
 val page_node_icon : page -> Node_icon.t option

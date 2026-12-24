@@ -25,7 +25,7 @@ type item =
   | Shortcut of row
 
 let items_json = {|
-[["c","Basics"],["s","Search commands",":command-palette/toggle#global-prevent-default"],["s","Copy (copies either selection, or block reference)",":editor/copy#editor-global"],["s","Copy selections as text",":editor/copy-text#editor-global"],["s","Cut",":editor/cut#editor-global"],["s","Indent block",":editor/indent#editor-global"],["s","Create new block",":editor/new-block#block-editing-only"],["s","New line in current block",":editor/new-line#block-editing-only"],["s","Outdent block",":editor/outdent#editor-global"],["s","Quick add",":editor/quick-add#global-prevent-default"],["s","Redo",":editor/redo#global-prevent-default"],["s","Select all blocks",":editor/select-all-blocks#global-prevent-default"],["s","Select parent block",":editor/select-parent#editor-global"],["s","Undo",":editor/undo#global-prevent-default"],["s","Search pages and blocks",":go/search#global-prevent-default"],["s","Search blocks in page",":go/search-in-page#global-prevent-default"],["s","Search themes",":go/search-themes#global-prevent-default"],["c","Navigation"],["s","Collapse",":editor/collapse-block-children#editor-global"],["s","Move cursor down / Select down",":editor/down#editor-global"],["s","Expand",":editor/expand-block-children#editor-global"],["s","Move cursor left / Open selected block at beginning",":editor/left#editor-global"],["s","Move cursor right / Open selected block at end",":editor/right#editor-global"],["s","Toggle expand/collapse",":editor/toggle-block-children#editor-global"],["s","Toggle open blocks (collapse or expand all blocks)",":editor/toggle-open-blocks#global-non-editing-only"],["s","Move cursor up / Select up",":editor/up#editor-global"],["s","Go to all graphs",":go/all-graphs#global-non-editing-only"],["s","Go to all pages",":go/all-pages#global-non-editing-only"],["s","Backwards",":go/backward#global-prevent-default"],["s","Toggle flashcards",":go/flashcards#global-non-editing-only"],["s","Forwards",":go/forward#global-prevent-default"],["s","New tab",":tabs/new#global-prevent-default"],["s","Next tab",":tabs/next#global-prevent-default"],["s","Previous tab",":tabs/prev#global-prevent-default"],["s","Go to home",":go/home#global-non-editing-only"],["s","Go to journals",":go/journals#global-non-editing-only"],["s","Go to keyboard shortcuts",":go/keyboard-shortcuts#global-non-editing-only"],["s","Go to next journal",":go/next-journal#global-non-editing-only"],["s","Go to previous journal",":go/prev-journal#global-non-editing-only"],["s","Go to tomorrow",":go/tomorrow#global-non-editing-only"],["c","Block editing general"],["s","Backspace / Delete backwards",":editor/backspace#block-editing-only"],["s","Rotate the TODO state",":editor/cycle-todo#editor-global"],["s","Delete / Delete forwards",":editor/delete#block-editing-only"],["s","Escape editing",":editor/escape-editing#block-editing-only"],["s","Follow link under cursor",":editor/follow-link#block-editing-only"],["s","Indent block",":editor/indent#editor-global"],["s","Move block down",":editor/move-block-down#editor-global"],["s","Move block up",":editor/move-block-up#editor-global"],["s","Move blocks to",":editor/move-blocks#editor-global"],["s","Create new block",":editor/new-block#block-editing-only"],["s","New line in current block",":editor/new-line#block-editing-only"],["s","Open link in sidebar",":editor/open-link-in-sidebar#block-editing-only"],["s","Outdent block",":editor/outdent#editor-global"],["s","Zoom in editing block / Forwards otherwise",":editor/zoom-in#block-editing-only"],["s","Zoom out editing block / Backwards otherwise",":editor/zoom-out#block-editing-only"],["c","Block command editing"],["s","Backspace / Delete backwards",":editor/backspace#block-editing-only"],["s","Delete a word backwards",":editor/backward-kill-word#block-editing-only"],["s","Move cursor backward a word",":editor/backward-word#block-editing-only"],["s","Move cursor to the beginning of a block",":editor/beginning-of-block#block-editing-only"],["s","Delete entire block content",":editor/clear-block#block-editing-only"],["s","Copy a block embed pointing to the current block",":editor/copy-embed#block-editing-only"],["s","Move cursor to the end of a block",":editor/end-of-block#block-editing-only"],["s","Delete a word forwards",":editor/forward-kill-word#block-editing-only"],["s","Move cursor forward a word",":editor/forward-word#block-editing-only"],["s","Delete line after cursor position",":editor/kill-line-after#block-editing-only"],["s","Delete line before cursor position",":editor/kill-line-before#block-editing-only"],["s","Paste text into one block at point",":editor/paste-text-in-one-block-at-point#block-editing-only"],["s","Select content below",":editor/select-down#editor-global"],["s","Select content above",":editor/select-up#editor-global"],["c","Block selection (press Esc to quit selection)"],["s","Add comment",":editor/add-comment#global-non-editing-only"],["s","Add property",":editor/add-property#global-prevent-default"],["s","Add task deadline to selected block",":editor/add-property-deadline#global-non-editing-only"],["s","Add icon",":editor/add-property-icon#global-non-editing-only"],["s","Add task priority to selected block",":editor/add-property-priority#global-non-editing-only"],["s","Add task status to selected block",":editor/add-property-status#global-non-editing-only"],["s","Add reaction",":editor/add-reaction#global-non-editing-only"],["s","Delete selected blocks",":editor/delete-selection#editor-global"],["s","Edit selected block",":editor/open-edit#editor-global"],["s","Open selected block(s) in sidebar",":editor/open-selected-blocks-in-sidebar#editor-global"],["s","Select all blocks",":editor/select-all-blocks#global-prevent-default"],["s","Select block below",":editor/select-block-down#editor-global"],["s","Select block above",":editor/select-block-up#editor-global"],["s","Select parent block",":editor/select-parent#editor-global"],["s","Set tags for selected block(s)",":editor/set-tags#global-non-editing-only"],["s","Toggle display hidden properties",":editor/toggle-display-hidden-properties#global-non-editing-only"],["c","Formatting"],["s","Bold",":editor/bold#block-editing-only"],["s","Highlight",":editor/highlight#block-editing-only"],["s","HTML Link",":editor/insert-link#global-prevent-default"],["s","Italics",":editor/italics#block-editing-only"],["s","Strikethrough",":editor/strike-through#block-editing-only"],["c","Toggle"],["s","Toggle number list",":editor/toggle-number-list#global-prevent-default"],["s","Toggle open blocks (collapse or expand all blocks)",":editor/toggle-open-blocks#global-non-editing-only"],["s","Customize appearance",":ui/customize-appearance#global-non-editing-only"],["s","Toggle highlight recent blocks",":ui/highlight-recent-blocks#global-non-editing-only"],["s","Toggle whether to display brackets",":ui/toggle-brackets#global-prevent-default"],["s","Toggle Contents in sidebar",":ui/toggle-contents#global-prevent-default"],["s","Toggle help",":ui/toggle-help#global-non-editing-only"],["s","Toggle left sidebar",":ui/toggle-left-sidebar#global-non-editing-only"],["s","Toggle right sidebar",":ui/toggle-right-sidebar#global-non-editing-only"],["s","Toggle settings",":ui/toggle-settings#global-non-editing-only"],["s","Toggle between dark/light theme",":ui/toggle-theme#global-non-editing-only"],["s","Toggle wide mode",":ui/toggle-wide-mode#global-non-editing-only"],["c","Plugins"],["c","Others"],["s","Auto-complete: Choose selected item",":auto-complete/complete#auto-complete"],["s","Auto-complete: Cmd + Enter to choose selected item",":auto-complete/meta-complete#auto-complete"],["s","Auto-complete: Select next item",":auto-complete/next#auto-complete"],["s","Auto-complete: Select previous item",":auto-complete/prev#auto-complete"],["s","Auto-complete: Open selected item in sidebar",":auto-complete/shift-complete#auto-complete"],["s","Insert youtube timestamp",":editor/insert-youtube-timestamp#block-editing-only"],["s","Add a graph",":graph/add#editor-global"],["s","Export public graph pages as HTML",":graph/export-as-html#editor-global"],["s","Select graph to open",":graph/open#editor-global"],["s","Remove a graph",":graph/remove#editor-global"],["s","Export block EDN data",":misc/export-block-data#global-non-editing-only"],["s","Export graph's tags and properties EDN data",":misc/export-graph-ontology-data#global-non-editing-only"],["s","Export page EDN data",":misc/export-page-data#global-non-editing-only"],["s","Import EDN data",":misc/import-edn-data#global-non-editing-only"],["s","Add to/remove from favorites",":page/toggle-favorite#editor-global"],["s","PDF: Close current pdf doc",":pdf/close#pdf"],["s","PDF: Search text of current pdf doc",":pdf/find#pdf"],["s","PDF: Next page of current pdf doc",":pdf/next-page#pdf"],["s","PDF: Previous page of current pdf doc",":pdf/previous-page#pdf"],["s","Open publish dialog for current page",":publish/open-dialog#global-prevent-default"],["s","Rebuild search index",":search/re-index#global-prevent-default"],["s","Clear all in the right sidebar",":sidebar/clear#global-prevent-default"],["s","Closes the top item in the right sidebar",":sidebar/close-top#global-non-editing-only"],["s","Open today's page in the right sidebar",":sidebar/open-today-page#global-prevent-default"],["s","Clear all notifications",":ui/clear-all-notifications#global-non-editing-only"]]
+[["c","Basics"],["s","Search commands",":command-palette/toggle#global-prevent-default"],["s","Copy (copies either selection, or block reference)",":editor/copy#editor-global"],["s","Copy selections as text",":editor/copy-text#editor-global"],["s","Cut",":editor/cut#editor-global"],["s","Indent block",":editor/indent#editor-global"],["s","Create new block",":editor/new-block#block-editing-only"],["s","New line in current block",":editor/new-line#block-editing-only"],["s","Outdent block",":editor/outdent#editor-global"],["s","Quick add",":editor/quick-add#global-prevent-default"],["s","Redo",":editor/redo#global-prevent-default"],["s","Select all blocks",":editor/select-all-blocks#global-prevent-default"],["s","Select parent block",":editor/select-parent#editor-global"],["s","Undo",":editor/undo#global-prevent-default"],["s","Search pages and blocks",":go/search#global-prevent-default"],["s","Search blocks in page",":go/search-in-page#global-prevent-default"],["s","Search themes",":go/search-themes#global-prevent-default"],["c","Navigation"],["s","Collapse",":editor/collapse-block-children#editor-global"],["s","Move cursor down / Select down",":editor/down#editor-global"],["s","Expand",":editor/expand-block-children#editor-global"],["s","Move cursor left / Open selected block at beginning",":editor/left#editor-global"],["s","Move cursor right / Open selected block at end",":editor/right#editor-global"],["s","Toggle expand/collapse",":editor/toggle-block-children#editor-global"],["s","Toggle open blocks (collapse or expand all blocks)",":editor/toggle-open-blocks#global-non-editing-only"],["s","Move cursor up / Select up",":editor/up#editor-global"],["s","Go to all graphs",":go/all-graphs#global-non-editing-only"],["s","Go to all pages",":go/all-pages#global-non-editing-only"],["s","Backwards",":go/backward#global-prevent-default"],["s","Toggle flashcards",":go/flashcards#global-non-editing-only"],["s","Forwards",":go/forward#global-prevent-default"],["s","New tab",":tabs/new#global-prevent-default"],["s","Next tab",":tabs/next#global-prevent-default"],["s","Previous tab",":tabs/prev#global-prevent-default"],["s","command.tabs/split",":tabs/split#global-prevent-default"],["s","command.tabs/next-pane",":tabs/next-pane#global-prevent-default"],["s","command.tabs/prev-pane",":tabs/prev-pane#global-prevent-default"],["s","Go to home",":go/home#global-non-editing-only"],["s","Go to journals",":go/journals#global-non-editing-only"],["s","Go to keyboard shortcuts",":go/keyboard-shortcuts#global-non-editing-only"],["s","Go to next journal",":go/next-journal#global-non-editing-only"],["s","Go to previous journal",":go/prev-journal#global-non-editing-only"],["s","Go to tomorrow",":go/tomorrow#global-non-editing-only"],["c","Block editing general"],["s","Backspace / Delete backwards",":editor/backspace#block-editing-only"],["s","Rotate the TODO state",":editor/cycle-todo#editor-global"],["s","Delete / Delete forwards",":editor/delete#block-editing-only"],["s","Escape editing",":editor/escape-editing#block-editing-only"],["s","Follow link under cursor",":editor/follow-link#block-editing-only"],["s","Indent block",":editor/indent#editor-global"],["s","Move block down",":editor/move-block-down#editor-global"],["s","Move block up",":editor/move-block-up#editor-global"],["s","Move blocks to",":editor/move-blocks#editor-global"],["s","Create new block",":editor/new-block#block-editing-only"],["s","New line in current block",":editor/new-line#block-editing-only"],["s","Open link in sidebar",":editor/open-link-in-sidebar#block-editing-only"],["s","Outdent block",":editor/outdent#editor-global"],["s","Zoom in editing block / Forwards otherwise",":editor/zoom-in#block-editing-only"],["s","Zoom out editing block / Backwards otherwise",":editor/zoom-out#block-editing-only"],["c","Block command editing"],["s","Backspace / Delete backwards",":editor/backspace#block-editing-only"],["s","Delete a word backwards",":editor/backward-kill-word#block-editing-only"],["s","Move cursor backward a word",":editor/backward-word#block-editing-only"],["s","Move cursor to the beginning of a block",":editor/beginning-of-block#block-editing-only"],["s","Delete entire block content",":editor/clear-block#block-editing-only"],["s","Copy a block embed pointing to the current block",":editor/copy-embed#block-editing-only"],["s","Move cursor to the end of a block",":editor/end-of-block#block-editing-only"],["s","Delete a word forwards",":editor/forward-kill-word#block-editing-only"],["s","Move cursor forward a word",":editor/forward-word#block-editing-only"],["s","Delete line after cursor position",":editor/kill-line-after#block-editing-only"],["s","Delete line before cursor position",":editor/kill-line-before#block-editing-only"],["s","Paste text into one block at point",":editor/paste-text-in-one-block-at-point#block-editing-only"],["s","Select content below",":editor/select-down#editor-global"],["s","Select content above",":editor/select-up#editor-global"],["c","Block selection (press Esc to quit selection)"],["s","Add comment",":editor/add-comment#global-non-editing-only"],["s","Add property",":editor/add-property#global-prevent-default"],["s","Add task deadline to selected block",":editor/add-property-deadline#global-non-editing-only"],["s","Add icon",":editor/add-property-icon#global-non-editing-only"],["s","Add task priority to selected block",":editor/add-property-priority#global-non-editing-only"],["s","Add task status to selected block",":editor/add-property-status#global-non-editing-only"],["s","Add reaction",":editor/add-reaction#global-non-editing-only"],["s","Delete selected blocks",":editor/delete-selection#editor-global"],["s","Edit selected block",":editor/open-edit#editor-global"],["s","Open selected block(s) in sidebar",":editor/open-selected-blocks-in-sidebar#editor-global"],["s","Select all blocks",":editor/select-all-blocks#global-prevent-default"],["s","Select block below",":editor/select-block-down#editor-global"],["s","Select block above",":editor/select-block-up#editor-global"],["s","Select parent block",":editor/select-parent#editor-global"],["s","Set tags for selected block(s)",":editor/set-tags#global-non-editing-only"],["s","Toggle display hidden properties",":editor/toggle-display-hidden-properties#global-non-editing-only"],["c","Formatting"],["s","Bold",":editor/bold#block-editing-only"],["s","Highlight",":editor/highlight#block-editing-only"],["s","HTML Link",":editor/insert-link#global-prevent-default"],["s","Italics",":editor/italics#block-editing-only"],["s","Strikethrough",":editor/strike-through#block-editing-only"],["c","Toggle"],["s","Toggle number list",":editor/toggle-number-list#global-prevent-default"],["s","Toggle open blocks (collapse or expand all blocks)",":editor/toggle-open-blocks#global-non-editing-only"],["s","Customize appearance",":ui/customize-appearance#global-non-editing-only"],["s","Toggle highlight recent blocks",":ui/highlight-recent-blocks#global-non-editing-only"],["s","Toggle whether to display brackets",":ui/toggle-brackets#global-prevent-default"],["s","Toggle Contents in sidebar",":ui/toggle-contents#global-prevent-default"],["s","Toggle help",":ui/toggle-help#global-non-editing-only"],["s","Toggle left sidebar",":ui/toggle-left-sidebar#global-non-editing-only"],["s","Toggle right sidebar",":ui/toggle-right-sidebar#global-non-editing-only"],["s","Toggle settings",":ui/toggle-settings#global-non-editing-only"],["s","Toggle between dark/light theme",":ui/toggle-theme#global-non-editing-only"],["s","Toggle wide mode",":ui/toggle-wide-mode#global-non-editing-only"],["c","Plugins"],["c","Others"],["s","Auto-complete: Choose selected item",":auto-complete/complete#auto-complete"],["s","Auto-complete: Cmd + Enter to choose selected item",":auto-complete/meta-complete#auto-complete"],["s","Auto-complete: Select next item",":auto-complete/next#auto-complete"],["s","Auto-complete: Select previous item",":auto-complete/prev#auto-complete"],["s","Auto-complete: Open selected item in sidebar",":auto-complete/shift-complete#auto-complete"],["s","Insert youtube timestamp",":editor/insert-youtube-timestamp#block-editing-only"],["s","Add a graph",":graph/add#editor-global"],["s","Export public graph pages as HTML",":graph/export-as-html#editor-global"],["s","Select graph to open",":graph/open#editor-global"],["s","Remove a graph",":graph/remove#editor-global"],["s","Export block EDN data",":misc/export-block-data#global-non-editing-only"],["s","Export graph's tags and properties EDN data",":misc/export-graph-ontology-data#global-non-editing-only"],["s","Export page EDN data",":misc/export-page-data#global-non-editing-only"],["s","Import EDN data",":misc/import-edn-data#global-non-editing-only"],["s","Add to/remove from favorites",":page/toggle-favorite#editor-global"],["s","PDF: Close current pdf doc",":pdf/close#pdf"],["s","PDF: Search text of current pdf doc",":pdf/find#pdf"],["s","PDF: Next page of current pdf doc",":pdf/next-page#pdf"],["s","PDF: Previous page of current pdf doc",":pdf/previous-page#pdf"],["s","Open publish dialog for current page",":publish/open-dialog#global-prevent-default"],["s","Rebuild search index",":search/re-index#global-prevent-default"],["s","Clear all in the right sidebar",":sidebar/clear#global-prevent-default"],["s","Closes the top item in the right sidebar",":sidebar/close-top#global-non-editing-only"],["s","Open today's page in the right sidebar",":sidebar/open-today-page#global-prevent-default"],["s","Clear all notifications",":ui/clear-all-notifications#global-non-editing-only"]]
 |}
 
 let jstr j =
@@ -43,7 +43,7 @@ type shortcut = Unbound | Disabled | Binds of string list
 module Command_map = Map.Make (String)
 
 let defaults_json = {|
-[["command-palette/toggle",["mod+shift+p"]],["editor/copy",["mod+c"]],["editor/copy-text",["mod+shift+c"]],["editor/cut",["mod+x"]],["editor/indent",["tab"]],["editor/new-block",["enter"]],["editor/new-line",["shift+enter"]],["editor/outdent",["shift+tab"]],["editor/quick-add",["mod+e"]],["editor/redo",["mod+shift+z","mod+y"]],["editor/select-all-blocks",["mod+shift+a"]],["editor/select-parent",["mod+a"]],["editor/undo",["mod+z"]],["go/search",["mod+k"]],["go/search-in-page",["mod+shift+k"]],["go/search-themes",["mod+shift+i"]],["editor/collapse-block-children",["mod+up"]],["editor/down",["down","ctrl+n"]],["editor/expand-block-children",["mod+down"]],["editor/left",["left"]],["editor/right",["right"]],["editor/toggle-block-children",["mod+;"]],["editor/toggle-open-blocks",["t o"]],["editor/up",["up","ctrl+p"]],["go/all-graphs",["g shift+g"]],["go/all-pages",["g a"]],["go/backward",["mod+open-square-bracket"]],["go/flashcards",["g f","t c"]],["go/forward",["mod+close-square-bracket"]],["tabs/new",["mod+t"]],["tabs/next",["ctrl+tab","mod+shift+close-square-bracket"]],["tabs/prev",["ctrl+shift+tab","mod+shift+open-square-bracket"]],["tabs/select-1",["mod+1"]],["tabs/select-2",["mod+2"]],["tabs/select-3",["mod+3"]],["tabs/select-4",["mod+4"]],["tabs/select-5",["mod+5"]],["tabs/select-6",["mod+6"]],["tabs/select-7",["mod+7"]],["tabs/select-8",["mod+8"]],["tabs/select-last",["mod+9"]],["go/home",["g h"]],["go/journals",["g j"]],["go/keyboard-shortcuts",["g s"]],["go/next-journal",["g n"]],["go/prev-journal",["g p"]],["go/tomorrow",["g t"]],["editor/backspace",["backspace"]],["editor/cycle-todo",["mod+enter"]],["editor/delete",["delete"]],["editor/escape-editing",null],["editor/follow-link",["mod+o"]],["editor/move-block-down",["mod+shift+down"]],["editor/move-block-up",["mod+shift+up"]],["editor/move-blocks",["mod+shift+m"]],["editor/open-link-in-sidebar",["mod+shift+o"]],["editor/zoom-in",["mod+.","mod+shift+."]],["editor/zoom-out",["mod+,"]],["editor/backward-kill-word",[]],["editor/backward-word",["ctrl+shift+b"]],["editor/beginning-of-block",[]],["editor/clear-block",["ctrl+l"]],["editor/copy-embed",["mod+shift+e"]],["editor/end-of-block",[]],["editor/forward-kill-word",["ctrl+w"]],["editor/forward-word",["ctrl+shift+f"]],["editor/kill-line-after",[]],["editor/kill-line-before",["ctrl+u"]],["editor/paste-text-in-one-block-at-point",["mod+shift+v"]],["editor/select-down",["shift+down"]],["editor/select-up",["shift+up"]],["editor/add-comment",["ctrl+space"]],["editor/add-property",["mod+p"]],["editor/add-property-deadline",["p d"]],["editor/add-property-icon",["p i"]],["editor/add-property-priority",["p p"]],["editor/add-property-status",["p s"]],["editor/add-reaction",["p r"]],["editor/delete-selection",["backspace","delete"]],["editor/open-edit",["enter"]],["editor/open-selected-blocks-in-sidebar",["shift+enter"]],["editor/select-block-down",["alt+down"]],["editor/select-block-up",["alt+up"]],["editor/set-tags",["p t"]],["editor/toggle-display-hidden-properties",["p a"]],["editor/bold",["mod+b"]],["editor/highlight",["mod+shift+h"]],["editor/insert-link",["mod+l"]],["editor/italics",["mod+i"]],["editor/strike-through",["mod+shift+s"]],["editor/toggle-number-list",["t n"]],["ui/customize-appearance",["c c"]],["ui/highlight-recent-blocks",["t h"]],["ui/toggle-brackets",["t b"]],["ui/toggle-contents",["alt+shift+c"]],["ui/toggle-help",["shift+/"]],["ui/toggle-left-sidebar",["t l"]],["ui/toggle-right-sidebar",["t r"]],["ui/toggle-settings",["t s","mod+,"]],["ui/toggle-theme",["t t"]],["ui/toggle-wide-mode",["t w"]],["auto-complete/complete",["enter"]],["auto-complete/meta-complete",["mod+enter"]],["auto-complete/next",["down","ctrl+n"]],["auto-complete/prev",["up","ctrl+p"]],["auto-complete/shift-complete",["shift+enter"]],["editor/insert-youtube-timestamp",["mod+shift+y"]],["graph/add",null],["graph/export-as-html",null],["graph/open",["alt+shift+g"]],["graph/remove",null],["misc/export-block-data",null],["misc/export-graph-ontology-data",null],["misc/export-page-data",null],["misc/import-edn-data",null],["page/toggle-favorite",["mod+shift+f"]],["pdf/close",["alt+x"]],["pdf/find",["alt+f"]],["pdf/next-page",["alt+n"]],["pdf/previous-page",["alt+p"]],["publish/open-dialog",["mod+m"]],["search/re-index",["mod+c mod+s"]],["sidebar/clear",["mod+c mod+c"]],["sidebar/close-top",["c t"]],["sidebar/open-today-page",["mod+shift+j"]],["ui/clear-all-notifications",null],["graph/db-add",[]],["ui/toggle-document-mode",["t d"]],["ui/select-theme-color",["t i"]],["ui/goto-plugins",["t p"]],["dev/show-block-data",null],["dev/show-block-ast",null],["dev/show-page-data",null],["dev/validate-db",null],["dev/recompute-checksum",null],["dev/export-client-ops-sqlite",null],["dev/gc-graph",null],["dev/rtc-stop",null],["dev/rtc-start",null],["dev/performance-debug",null],["cards/toggle-answers",["s"]],["cards/again",["1"]],["cards/hard",["2"]],["cards/good",["3"]],["cards/easy",["4"]]]
+[["command-palette/toggle",["mod+shift+p"]],["editor/copy",["mod+c"]],["editor/copy-text",["mod+shift+c"]],["editor/cut",["mod+x"]],["editor/indent",["tab"]],["editor/new-block",["enter"]],["editor/new-line",["shift+enter"]],["editor/outdent",["shift+tab"]],["editor/quick-add",["mod+e"]],["editor/redo",["mod+shift+z","mod+y"]],["editor/select-all-blocks",["mod+shift+a"]],["editor/select-parent",["mod+a"]],["editor/undo",["mod+z"]],["go/search",["mod+k"]],["go/search-in-page",["mod+shift+k"]],["go/search-themes",["mod+shift+i"]],["editor/collapse-block-children",["mod+up"]],["editor/down",["down","ctrl+n"]],["editor/expand-block-children",["mod+down"]],["editor/left",["left"]],["editor/right",["right"]],["editor/toggle-block-children",["mod+;"]],["editor/toggle-open-blocks",["t o"]],["editor/up",["up","ctrl+p"]],["go/all-graphs",["g shift+g"]],["go/all-pages",["g a"]],["go/backward",["mod+open-square-bracket"]],["go/flashcards",["g f","t c"]],["go/forward",["mod+close-square-bracket"]],["tabs/new",["mod+t"]],["tabs/next",["ctrl+tab","mod+shift+close-square-bracket"]],["tabs/prev",["ctrl+shift+tab","mod+shift+open-square-bracket"]],["tabs/split",["mod+\\"]],["tabs/next-pane",["mod+alt+right"]],["tabs/prev-pane",["mod+alt+left"]],["tabs/select-1",["mod+1"]],["tabs/select-2",["mod+2"]],["tabs/select-3",["mod+3"]],["tabs/select-4",["mod+4"]],["tabs/select-5",["mod+5"]],["tabs/select-6",["mod+6"]],["tabs/select-7",["mod+7"]],["tabs/select-8",["mod+8"]],["tabs/select-last",["mod+9"]],["go/home",["g h"]],["go/journals",["g j"]],["go/keyboard-shortcuts",["g s"]],["go/next-journal",["g n"]],["go/prev-journal",["g p"]],["go/tomorrow",["g t"]],["editor/backspace",["backspace"]],["editor/cycle-todo",["mod+enter"]],["editor/delete",["delete"]],["editor/escape-editing",null],["editor/follow-link",["mod+o"]],["editor/move-block-down",["mod+shift+down"]],["editor/move-block-up",["mod+shift+up"]],["editor/move-blocks",["mod+shift+m"]],["editor/open-link-in-sidebar",["mod+shift+o"]],["editor/zoom-in",["mod+.","mod+shift+."]],["editor/zoom-out",["mod+,"]],["editor/backward-kill-word",[]],["editor/backward-word",["ctrl+shift+b"]],["editor/beginning-of-block",[]],["editor/clear-block",["ctrl+l"]],["editor/copy-embed",["mod+shift+e"]],["editor/end-of-block",[]],["editor/forward-kill-word",["ctrl+w"]],["editor/forward-word",["ctrl+shift+f"]],["editor/kill-line-after",[]],["editor/kill-line-before",["ctrl+u"]],["editor/paste-text-in-one-block-at-point",["mod+shift+v"]],["editor/select-down",["shift+down"]],["editor/select-up",["shift+up"]],["editor/add-comment",["ctrl+space"]],["editor/add-property",["mod+p"]],["editor/add-property-deadline",["p d"]],["editor/add-property-icon",["p i"]],["editor/add-property-priority",["p p"]],["editor/add-property-status",["p s"]],["editor/add-reaction",["p r"]],["editor/delete-selection",["backspace","delete"]],["editor/open-edit",["enter"]],["editor/open-selected-blocks-in-sidebar",["shift+enter"]],["editor/select-block-down",["alt+down"]],["editor/select-block-up",["alt+up"]],["editor/set-tags",["p t"]],["editor/toggle-display-hidden-properties",["p a"]],["editor/bold",["mod+b"]],["editor/highlight",["mod+shift+h"]],["editor/insert-link",["mod+l"]],["editor/italics",["mod+i"]],["editor/strike-through",["mod+shift+s"]],["editor/toggle-number-list",["t n"]],["ui/customize-appearance",["c c"]],["ui/highlight-recent-blocks",["t h"]],["ui/toggle-brackets",["t b"]],["ui/toggle-contents",["alt+shift+c"]],["ui/toggle-help",["shift+/"]],["ui/toggle-left-sidebar",["t l"]],["ui/toggle-right-sidebar",["t r"]],["ui/toggle-settings",["t s","mod+,"]],["ui/toggle-theme",["t t"]],["ui/toggle-wide-mode",["t w"]],["auto-complete/complete",["enter"]],["auto-complete/meta-complete",["mod+enter"]],["auto-complete/next",["down","ctrl+n"]],["auto-complete/prev",["up","ctrl+p"]],["auto-complete/shift-complete",["shift+enter"]],["editor/insert-youtube-timestamp",["mod+shift+y"]],["graph/add",null],["graph/export-as-html",null],["graph/open",["alt+shift+g"]],["graph/remove",null],["misc/export-block-data",null],["misc/export-graph-ontology-data",null],["misc/export-page-data",null],["misc/import-edn-data",null],["page/toggle-favorite",["mod+shift+f"]],["pdf/close",["alt+x"]],["pdf/find",["alt+f"]],["pdf/next-page",["alt+n"]],["pdf/previous-page",["alt+p"]],["publish/open-dialog",["mod+m"]],["search/re-index",["mod+c mod+s"]],["sidebar/clear",["mod+c mod+c"]],["sidebar/close-top",["c t"]],["sidebar/open-today-page",["mod+shift+j"]],["ui/clear-all-notifications",null],["graph/db-add",[]],["ui/toggle-document-mode",["t d"]],["ui/select-theme-color",["t i"]],["ui/goto-plugins",["t p"]],["dev/show-block-data",null],["dev/show-block-ast",null],["dev/show-page-data",null],["dev/validate-db",null],["dev/recompute-checksum",null],["dev/export-client-ops-sqlite",null],["dev/gc-graph",null],["dev/rtc-stop",null],["dev/rtc-start",null],["dev/performance-debug",null],["cards/toggle-answers",["s"]],["cards/again",["1"]],["cards/hard",["2"]],["cards/good",["3"]],["cards/easy",["4"]]]
 |}
 
 let default_shortcuts =
@@ -171,12 +171,17 @@ let parse_stored_shortcuts text =
   try parse_user_shortcuts (Edn.parse text)
   with Edn.Parse_error _ -> Command_map.empty, true
 
-let reload_shortcuts () =
-  let configured, invalid =
-    match Ui_services.storage_get "ls-shortcuts" with
+let profile_shortcuts = ref None
+
+let read_storage = ref (fun () ->
+  let configured, invalid = match Ui_services.storage_get "ls-shortcuts" with
     | None -> Command_map.empty, false
-    | Some value -> parse_stored_shortcuts value
-  in
+    | Some value -> parse_stored_shortcuts value in
+  configured, invalid, None)
+
+let reload_shortcuts () =
+  let configured, invalid, profile = !read_storage () in
+  profile_shortcuts := profile;
   if invalid then report_invalid_preference "ls-shortcuts";
   if not (Command_map.equal (=) configured !user_shortcuts) then begin
     user_shortcuts := configured;
@@ -201,14 +206,16 @@ let canonical_binding binding =
 
 let same_binding a b = canonical_binding a = canonical_binding b
 
-let effective_shortcut id =
-  match Command_map.find_opt id !user_shortcuts with
+let shortcut_in configured id =
+  match Command_map.find_opt id configured with
   | Some binding -> binding
   | None when id = "tabs/close" ->
-      (match default_shortcut id, Command_map.find_opt "window/close" !user_shortcuts with
+      (match default_shortcut id, Command_map.find_opt "window/close" configured with
        | Binds [key], Some (Binds keys) when List.exists (same_binding key) keys -> Disabled
        | default, _ -> default)
   | None -> default_shortcut id
+
+let effective_shortcut id = shortcut_in !user_shortcuts id
 
 let tooltip_keys id =
   match effective_shortcut id with
@@ -330,7 +337,7 @@ let match_event ?(editing = false) chord ~ids ev =
     match_key chord ~ids ~key:(Option.value ev.key ~default:"")
       ~meta:ev.meta ~ctrl:ev.ctrl ~shift:ev.shift ~alt:ev.alt
 
-let encode_changes changes =
+let encode_changes ~inherited configured changes =
   let binding_set bindings =
     List.map canonical_binding bindings |> List.sort_uniq compare
   in
@@ -349,10 +356,10 @@ let encode_changes changes =
     in
     match binding with
     | None -> Command_map.remove id configured
-    | Some binding when matches_default binding ->
+    | Some binding when matches_default binding && Wire.get inherited id = None ->
         Command_map.remove id configured
     | Some binding -> Command_map.add id binding configured)
-      !user_shortcuts changes
+      configured changes
   in
   let entries = Command_map.bindings configured |> List.map (fun (id, binding) ->
       Wire.Keyword id,
@@ -360,29 +367,39 @@ let encode_changes changes =
       | Unbound -> Wire.Nil
       | Disabled -> Wire.Bool false
       | Binds bindings -> Wire.Array (List.map (fun value -> Wire.String value) bindings)) in
-  Edn.to_string (Wire.Map entries)
+  Wire.Map entries
 
 (* Native windows share one profile. The host holds the file lock across
    the reload, conflict calculation and write, including the undo snapshot. *)
-let update_storage = ref (fun compute ->
-  let data, snapshot = compute () in
-  Ui_services.storage_set "ls-shortcuts" data;
-  snapshot)
+type bindings = (Command_map.key * shortcut option) list
+type patch = (Command_map.key * Wire.t option * Wire.t option) list
+type sources = { repo : string; global : patch; graph : patch }
+type snapshot = Local of bindings | Scoped of sources
+type compute = inherited:Wire.t -> shortcut Command_map.t -> Wire.t * bindings
 
-let edit_shortcuts make_changes =
-  let snapshot = !update_storage (fun () ->
-    reload_shortcuts ();
-    let changes = make_changes () in
-    let previous = List.map (fun (id, _) -> id, Command_map.find_opt id !user_shortcuts) changes in
-    encode_changes changes, previous) in
+let update_storage = ref (fun ~restore:_ ~on_saved (compute : compute) ->
+  let data, previous = compute ~inherited:(Wire.Map []) !user_shortcuts in
+  Ui_services.storage_set "ls-shortcuts" (Edn.to_string data);
+  on_saved (Local previous))
+
+let edit_shortcuts ?expected ?restore ~on_saved make_changes =
   reload_shortcuts ();
-  snapshot
+  Option.iter (fun rev -> if rev <> revision () then
+    invalid_arg "Cannot undo a stale shortcut change") expected;
+  !update_storage ~restore ~on_saved:(fun snapshot ->
+    reload_shortcuts ();
+    on_saved snapshot) (fun ~inherited configured ->
+      let changes = make_changes configured in
+      let previous = List.map (fun (id, _) -> id, Command_map.find_opt id configured) changes in
+      encode_changes ~inherited configured changes, previous)
 
-let save_shortcuts ?expected changes =
-  ignore (edit_shortcuts (fun () ->
-    Option.iter (fun rev -> if rev <> revision () then
-      invalid_arg "Cannot undo a stale shortcut change") expected;
-    changes))
+let save_shortcuts changes =
+  edit_shortcuts ~on_saved:ignore (fun _ -> changes)
+
+let undo_shortcuts ?expected ?(on_saved=ignore) snapshot =
+  match snapshot with
+  | Local previous -> edit_shortcuts ?expected ~on_saved (fun _ -> previous)
+  | Scoped sources -> edit_shortcuts ?expected ~restore:sources ~on_saved (fun _ -> [])
 
 let decode_item j =
   let a = jarr j in
@@ -412,11 +429,11 @@ let hidden_handler_rows : row list =
     ; unset = false; bindings = [] }
   ]
 
-let resolve_items ~mac base =
+let resolve_items ?(configured = !user_shortcuts) ~mac base =
   List.map (function
     | Category _ as item -> item
     | Shortcut row -> Shortcut (row_with_shortcut ~mac
-        row (effective_shortcut (command_id row.title)))) base
+        row (shortcut_in configured (command_id row.title)))) base
 
 let cached_items = ref None
 
@@ -513,8 +530,12 @@ let coactive a b =
 
 type conflicts = { exact : row list; prefix : row list; cross_context : row list }
 
-let binding_conflicts id binding =
-  let rows = dispatch_items () |> unique_rows in
+let bindings_in configured id = match shortcut_in configured id with Binds bindings -> bindings | _ -> []
+
+let binding_conflicts_in ?profile configured id binding =
+  let items = dispatch_items () in
+  let rows = unique_rows (if configured == !user_shortcuts then items
+    else resolve_items ~mac:(Ui_services.env_is_mac ()) ~configured items) in
   let group = handler (List.find (fun row -> command_id row.title = id) rows) in
   let same_context other =
     group = "system-global" || other = "system-global"
@@ -526,20 +547,28 @@ let binding_conflicts id binding =
     if candidate = [] || command_id row.title = id then result
     else
       let other = handler row in
-      let exact = List.exists (fun bound -> same_binding binding bound.data) row.bindings in
+      (* Preview both scopes before accepting a reassignment. Each write
+         still computes changes against its own bindings only. *)
+      let bound predicate =
+        List.exists (fun shortcut -> predicate binding shortcut.data) row.bindings ||
+        Option.exists (fun global ->
+          List.exists (predicate binding) (bindings_in global (command_id row.title))) profile in
+      let exact = bound same_binding in
       if exact && same_context other then { result with exact = row :: result.exact }
       else if exact && not (global_handler group && global_handler other)
       then { result with cross_context = row :: result.cross_context }
       else if (group = other || group = "system-global" || other = "system-global")
-        && List.exists (fun bound -> bindings_overlap binding bound.data) row.bindings
+        && bound bindings_overlap
       then { result with prefix = row :: result.prefix }
       else result) rows { exact = []; prefix = []; cross_context = [] }
+
+let binding_conflicts id binding = binding_conflicts_in ?profile:!profile_shortcuts !user_shortcuts id binding
 
 let conflicting_rows id binding =
   let conflicts = binding_conflicts id binding in
   conflicts.exact @ conflicts.prefix
 
-let bindings id = match effective_shortcut id with Binds bindings -> bindings | _ -> []
+let bindings id = bindings_in !user_shortcuts id
 
 let already_bound id binding =
   let candidate = canonical_binding binding in
@@ -555,32 +584,35 @@ let custom_binding_exists binding =
 let binding_value values : shortcut option =
   Some (match values with [] -> Disabled | bindings -> Binds bindings)
 
-let remove_binding id value =
-  edit_shortcuts (fun () ->
-    [id, binding_value (List.filter (fun other -> not (same_binding value other)) (bindings id))])
+let remove_binding ?(on_saved=ignore) id value =
+  edit_shortcuts ~on_saved (fun configured ->
+    let before = bindings_in configured id in
+    let after = List.filter (fun other -> not (same_binding value other)) before in
+    if before = after then [] else [id, binding_value after])
 
-let reassign_binding id value =
-  edit_shortcuts (fun () ->
-    if canonical_binding value = [] || already_bound id value then
-      invalid_arg "Keymap_data: shortcut already bound or empty";
-    let conflicts = (binding_conflicts id value).exact in
+let reassign_binding ?(on_saved=ignore) id value =
+  if canonical_binding value = [] then invalid_arg "Keymap_data: empty shortcut";
+  edit_shortcuts ~on_saved (fun configured ->
+    let conflicts = (binding_conflicts_in configured id value).exact in
     let changes = List.map (fun row ->
         let peer = command_id row.title in
-        peer, binding_value (List.filter (fun binding -> not (same_binding value binding)) (bindings peer))) conflicts in
-    let previous = if id = quick_capture_id then [] else bindings id in
-    (id, Some (Binds (previous @ [value]))) :: changes)
+        peer, binding_value (List.filter (fun binding -> not (same_binding value binding))
+          (bindings_in configured peer))) conflicts in
+    let previous = if id = quick_capture_id then [] else bindings_in configured id in
+    if List.exists (same_binding value) previous then changes
+    else (id, Some (Binds (previous @ [value]))) :: changes)
 
-let reset_binding id =
-  edit_shortcuts (fun () ->
+let reset_binding ?(on_saved=ignore) id =
+  edit_shortcuts ~on_saved (fun configured ->
     let defaults = match default_shortcut id with Binds values -> values | _ -> [] in
-    let peers = List.concat_map (fun value -> (binding_conflicts id value).exact) defaults
+    let peers = List.concat_map (fun value -> (binding_conflicts_in configured id value).exact) defaults
       |> List.sort_uniq (fun a b -> String.compare a.title b.title) in
     let changes = List.filter_map (fun row ->
         let peer = command_id row.title in
         let peer_defaults = match default_shortcut peer with Binds values -> values | _ -> [] in
         let strip value = List.exists (same_binding value) defaults
           && not (List.exists (same_binding value) peer_defaults) in
-        let before = bindings peer in
+        let before = bindings_in configured peer in
         let after = List.filter (fun value -> not (strip value)) before in
         if before = after then None else Some (peer, binding_value after)) peers in
     (id, None) :: changes)

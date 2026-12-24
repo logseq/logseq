@@ -127,8 +127,10 @@ let root_header ~restore ~delete_forever root : t =
             []
         ]
     ; row ~key:("rhb-" ^ uuid) ~cross:`center ~gap:4
-        [ ghost_btn ~key:("rhr-" ^ uuid) (T.t "storage.recycle/restore") (fun () ->
-              restore uuid title)
+        [ (if Wire.get root "can-restore?" = Some (Wire.Bool true) then
+             ghost_btn ~key:("rhr-" ^ uuid) (T.t "storage.recycle/restore")
+               (fun () -> restore uuid title)
+           else Logseq_el.nothing)
         ; ghost_btn ~key:("rhd-" ^ uuid) (T.t "ui/delete") (fun () ->
               delete_forever uuid title page)
         ]
@@ -209,8 +211,9 @@ let view (_ms : Model.t Signal.signal) : t =
   in
   let restore uuid title =
     ignore
-      (let* _ = outliner_op "restore-recycled" uuid in
-       Toast.success (T.restored title);
+      (let* response = outliner_op "restore-recycled" uuid in
+       if Wire.get response "result" = Some (Wire.Bool true) then
+         Toast.success (T.restored title);
        refresh ();
        Js.Promise.resolve ())
   in

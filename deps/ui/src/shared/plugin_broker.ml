@@ -132,12 +132,10 @@ let surface_export_svg_hook : (Plugin_protocol.plugin_id -> string -> Plugin_ui.
    did not change *)
 let settings_event_hook : (plugin_id -> unit) ref = ref (fun _ -> ())
 
-(* persistence is platform-specific (the native host writes files, the
-   web host would use storage): the broker owns the semantics, the host
-   owns the bytes. Load is consulted once when a session opens, persist
-   fires after every accepted write with the full current values *)
+(* Sessions cache a snapshot. Persist only the edited key so a stale
+   session cannot overwrite another window's settings. *)
 let settings_load_hook : (plugin_id -> (string * Json.t) list) ref = ref (fun _ -> [])
-let settings_persist_hook : (plugin_id -> (string * Json.t) list -> unit) ref = ref (fun _ _ -> ())
+let settings_persist_hook : (plugin_id -> string -> Json.t -> unit) ref = ref (fun _ _ _ -> ())
 
 let navigation_hook = ref None
 
@@ -354,13 +352,15 @@ let write_setting session key value =
   | None -> Error Invalid_request
   | Some entry ->
       if not (valid_setting_value entry value) then Error Invalid_request
-      else begin
-        session.settings_values <-
-          (key, value) :: List.remove_assoc key session.settings_values;
-        !settings_persist_hook session.plugin session.settings_values;
-        !settings_event_hook session.plugin;
-        Ok Setting_updated
-      end
+      else match !settings_persist_hook session.plugin key value with
+        | () ->
+            session.settings_values <-
+              (key, value) :: List.remove_assoc key session.settings_values;
+            !settings_event_hook session.plugin;
+            Ok Setting_updated
+        | exception error ->
+            Ui_services.log_error ("Failed to persist plugin setting", error);
+            Error Runtime_failure
 
 (* resolved settings for host UI: every schema key with its effective
    value (written value or declared default) *)

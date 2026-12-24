@@ -187,7 +187,7 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
                 h.click
                   { search_button =
                       el.Ui_services.closest "#search-button" <> None ||
-                      el.Ui_services.closest ".ls-split-picker-trigger" <> None
+                      el.Ui_services.closest "#split-add" <> None
                   ; mod_key = (if env.is_mac () then ev.Ui_services.meta else ev.Ui_services.ctrl)
                   ; shift = ev.Ui_services.shift
                   ; inside_modal =
@@ -390,8 +390,7 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; undo = Editor_actions.undo
   ; redo = Editor_actions.redo
   ; quick_add = Editor_actions.quick_add
-  ; toggle_own_list =
-      (fun us -> List.iter (fun u -> Editor_commands.toggle_own_list u 0) us)
+  ; toggle_own_list = Editor_cmds.toggle_numbered_list
   ; ensure_comments =
       (fun ~repo ~uuids ->
         if Runtime.repo () = repo then Comments_ops.ensure_for ~on_ready:(fun _ -> ()) uuids)

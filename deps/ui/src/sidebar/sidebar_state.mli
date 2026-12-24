@@ -70,10 +70,11 @@ val left_width_min : int
 val left_width_max : int
 val right_fraction_max : float
 val on_left_split_resize : t -> float -> unit
-val on_right_split_resize : t -> float -> unit
+val on_right_split_resize : ?viewport:float -> t -> float -> unit
 val left_docked : bool -> float -> bool
 val effective_right_fraction :
   left_open:bool -> left_width:float -> viewport:float -> Float.t -> Float.t
+val small_overlay_width : float -> float
 val left_inner_width : float -> float -> int
 val recent_ids_of_storage : string -> int list
 val push_recent : string -> int -> unit

@@ -101,7 +101,7 @@ val surface_export_png_hook : (Plugin_protocol.plugin_id -> string -> string -> 
 val surface_export_svg_hook : (Plugin_protocol.plugin_id -> string -> Plugin_ui.node -> string -> ((unit -> unit), Plugin_protocol.error) result) ref
 val settings_event_hook : (Plugin_protocol.plugin_id -> unit) ref
 val settings_load_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list) ref
-val settings_persist_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list -> unit) ref
+val settings_persist_hook : (Plugin_protocol.plugin_id -> string -> Json.t -> unit) ref
 val navigation_hook : (Plugin_protocol.navigation_target -> in_sidebar:bool -> unit) option ref
 val asset_services_hook : (unit -> asset_services option) ref
 val network_services_hook : (unit -> network_services option) ref

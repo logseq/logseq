@@ -100,6 +100,9 @@ let drag_target_zone ~scope uuid = function
     when target.S.scope = scope && target.S.uuid = uuid -> Some zone
   | _ -> None
 
+let pane_row_id ~scope uuid =
+  if S.is_pane_scope scope && uuid <> "" then Some (S.row_id ~scope uuid) else None
+
 let row_class_str ~scope (b : Model.block) uuid selection
     (drag : S.drag_preview option) =
   let order_list = b.Model.block_order_list = Some "number" in
@@ -245,11 +248,15 @@ let bullet_height ~library (b : Model.block) =
 let children_indent = 30
 let collapse_control_width = 22
 
-let guide_offset ~library b =
+let fold_width_for_scope scope =
+  if Option.is_some (Property_navigation.field_owner scope) then Properties_value.panel_column_gap
+  else collapse_control_width
+
+let guide_offset ?(fold_width = collapse_control_width) ~library b =
   let center =
     if b.Model.block_order_list = Some "number" then number_width b / 2 - 3
     else bullet_size ~library b / 2 in
-  collapse_control_width + center - children_indent
+  fold_width + center - children_indent
 
 let native_collapse_rail_props =
   [ Ui_components.Prop.cursor `pointer
@@ -290,13 +297,13 @@ let guide_line_left ~width center =
   else center
 
 (* Flat rows with children already draw a connector over the full row. *)
-let property_guide ~library ~flat block =
+let property_guide ?fold_width ~library ~flat block =
   if flat && S.children_of block <> [] then Logseq_el.nothing
   else
     Ui_components.with_props
       [ Ui_components.Prop.position `absolute
       ; Ui_components.Prop.inset_left
-          (guide_line_left ~width:1 (float_of_int (children_indent + guide_offset ~library block)))
+          (guide_line_left ~width:1 (float_of_int (children_indent + guide_offset ?fold_width ~library block)))
       ; Ui_components.Prop.inset_top 0.
       ; Ui_components.Prop.inset_bottom (-2.) ]
       (box ~style_class:"block-children-indent-guide" ~width:1 ~inert:true
@@ -306,10 +313,11 @@ let children_container ~scope ~persist ~library uuid
     (bs : Model.block Signal.signal) content =
  Lui_elements.scoped (fun ctx ->
   let threading_config, threading_chain = threading_inputs ctx.Lui_ui.ui_scheduler in
+  let fold_width = fold_width_for_scope scope in
   let guide_left b =
     let size = bullet_size ~library b in
     guide_line_left ~width:1
-      (float_of_int (guide_offset ~library b)
+      (float_of_int (guide_offset ~fold_width ~library b)
        +. float_of_int size /. 2. -. float_of_int (size / 2) +. 1.) in
   let rail =
     Ui_parts.pressable ~on_press:(fun _ ->
@@ -331,7 +339,7 @@ let children_container ~scope ~persist ~library uuid
            @ if Ui_services.env_native_block_controls () then native_collapse_rail_props
              else [Ui_components.Prop.cursor `pointer])
           (Ui_parts.float_prop Lui_protocol.InsetLeft
-            ~value:(reactive (fun b -> float_of_int (guide_offset ~library b - 1)) bs)
+            ~value:(reactive (fun b -> float_of_int (guide_offset ~fold_width ~library b - 1)) bs)
             rail)
       ; Ui_components.with_props
           [ Ui_components.Prop.position `absolute
@@ -450,15 +458,6 @@ let private_tag_ident (ident : string) : bool =
       "logseq.class/Asset"; "logseq.class/Journal";
       "logseq.class/Whiteboard"; "logseq.class/Pdf-annotation" ]
 
-(* cljs tags-cp hides internal classes plus built-ins marked
-   :logseq.property.class/hide-from-node. *)
-let hidden_tag_ident (ident : string) : bool =
-  Outliner_ops.internal_tag_ident ident
-  || List.mem ident
-       [ "logseq.class/Comments"; "logseq.class/Comment"
-       ; "logseq.class/Code-block"; "logseq.class/Quote-block"
-       ; "logseq.class/Math-block"; "logseq.class/Pdf-annotation" ]
-
 (* cljs block-control-icon-size: heading chrome sizes differ, collapsed
    bullets shrink *)
 let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
@@ -533,9 +532,17 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
      --ls-block-icon-size lives in the lui-core.css [data-heading]
      rules *)
 
+  let fold_width = fold_width_for_scope scope in
+  let compact_fold = fold_width < collapse_control_width in
+  let fold_padding = if compact_fold then 0 else 2 in
   let control_shell native =
     let glyph =
-      if native then
+      if compact_fold then
+        icon ~key:("arw-" ^ uuid)
+          ~name:(reactive (fun collapsed ->
+            if native && not collapsed then `app "rotating-arrow-down" else `app "rotating-arrow") cs)
+          ~point_size:fold_width []
+      else if native then
         reactive
           (fun c ->
             if c then Ui_parts.rotating_arrow ("arw-" ^ uuid)
@@ -609,7 +616,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
       (* Leaf rows can never expand. Keep the control column width without
          paying for a link, two visibility wrappers and an icon that are
          always invisible in the native outliner. *)
-      spacer ~key:("ctrlleaf-" ^ uuid) ~width:collapse_control_width ~height:24 []
+      spacer ~key:("ctrlleaf-" ^ uuid) ~width:fold_width ~height:24 []
     else
       let key = "ctrl-" ^ uuid in
       let accessibility_identifier = "control-" ^ uuid in
@@ -636,7 +643,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
             ~value:(I18n.t "block/children-label")
             (list_item ~key ~style_class:"block-control" ~background:"transparent"
                ~cross:`stretch
-               ~min_width:collapse_control_width ~min_height:22 ~padding:2 ~margin_top:1
+               ~min_width:fold_width ~min_height:22 ~padding_horizontal:fold_padding ~padding_vertical:2 ~margin_top:1
                ~accessibility_identifier ~data_attrs:[ "data-collapse-owned", "true" ]
                ~expanded:(reactive not cs)
                ~on_press:(fun _ -> toggle ())
@@ -646,8 +653,8 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
                children)
         else
           link ~key ~style_class:"block-control"
-            ~url:"#" ~target:`self_ ~min_width:collapse_control_width ~min_height:22
-            ~padding:2 ~margin_top:1 ~accessibility_identifier
+            ~url:"#" ~target:`self_ ~min_width:fold_width ~min_height:22
+            ~padding_horizontal:fold_padding ~padding_vertical:2 ~margin_top:1 ~accessibility_identifier
             ?on_press:(Option.map (fun toggle -> fun _ -> toggle ()) on_toggle)
             ~data_attrs:
               ([ "style", "text-decoration:none" ]
@@ -1032,11 +1039,23 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
               Render_inline.remember_asset b;
               Asset_dom.preview_dimensions b
             end else None in
+          let native_image = Ui_services.env_native_block_controls () && Asset_dom.is_image ext in
           Ui_components.with_props [Ui_components.Prop.position `relative] @@
           column ~key:("ae-" ^ uuid) ~grow:1.
-            [ Asset_dom.block_view uuid b
+            [ (if native_image && not editable then Asset_dom.content_view uuid b
+               else Asset_dom.block_view uuid b)
             ; asset_transfer ~image_size uuid
-            ; if editing && editable then editor_el uuid scope else Logseq_el.nothing ]
+            ; if editing && editable then editor_el uuid scope
+              else if native_image then
+                Ui_components.with_props [Ui_components.Prop.cursor `text] @@
+                column ~style_class:"block-content" ~min_height:24 ~margin_top:4
+                  ~accessibility_identifier:("block-content-" ^ uuid)
+                  ~data_attrs:(["data-blockid", uuid; "data-containerid", uuid]
+                    @ if editable then ["data-edit-scope", scope] else [])
+                  [text ~style_class:"block-title-wrap" ~font_size:"0.75rem"
+                     ~foreground:"var(--ls-secondary-text-color)"
+                     ~value:(reactive (Option.value ~default:b.block_title) mirror) []]
+              else Logseq_el.nothing ]
       | _ -> (
           match b.Model.block_display_type with
           | Some "code" ->
@@ -1149,7 +1168,7 @@ let tags_el uuid (b : Model.block) : t =
     try List.map2
           (fun (tag, (tuuid, ident)) dbid -> (tag, tuuid, ident, dbid))
           (List.combine b.block_tags
-             (List.combine b.block_tag_uuids b.block_tag_idents))
+             (List.combine b.block_tag_uuids b.block_chip_idents))
           b.block_tag_db_ids
     with Invalid_argument _ ->
         List.map (fun t -> (t, "", "", 0)) b.block_tags
@@ -1168,7 +1187,7 @@ let tags_el uuid (b : Model.block) : t =
           || (I18n.contains b.block_title ("#" ^ tag)
               && not (I18n.contains b.block_title ("[#" ^ tag ^ "]")))
         in
-        if inline || hidden_tag_ident ident then None
+        if inline || Outliner_ops.internal_tag_ident ident then None
         else Some (tag, tuuid, ident, dbid))
       quads
   in
@@ -1260,6 +1279,7 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
               if flat then ("data-cid", scope) :: attrs else attrs)
             bs (S.collapse_sig ()) depth_signal)
           [ row ~style_class:"block-main-container" ~gap:4 ~min_height:24
+              ?accessibility_identifier:(pane_row_id ~scope uuid)
               ?on_pointer_enter:(Option.map (fun hover -> fun _ ->
                 Signal.set hover true;
                 Runtime.flush ()) row_hover)
@@ -1419,6 +1439,7 @@ and row_main ~row_hover ?page_title ?extras ?inherited_query ?(wide_order_gutter
   (* data-has-heading feeds block.css selectors — rides ~data_attrs *)
   (row ~key:("main-" ^ key)
       ~style_class:"block-main-container" ~gap:4 ~min_height:24
+              ?accessibility_identifier:(pane_row_id ~scope uuid)
         ?on_pointer_enter:(Option.map (fun hover -> fun _ ->
           Signal.set hover true;
           Runtime.flush ()) row_hover)
@@ -1468,7 +1489,7 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
           (fun collapse ->
             not (effective_collapsed_cv ~scope uuid b.Model.block_default_collapsed collapse))
           (S.collapse_sig ()))
-        (Properties_area.block_area ~scope ~uuid ~guide:(property_guide ~library ~flat:false b))
+        (Properties_area.block_area ~scope ~uuid ~guide:(property_guide ~fold_width:(fold_width_for_scope scope) ~library ~flat:false b))
     ; query_body ~scope b
     ] @ (match extras with None -> [] | Some extras -> Option.to_list (extras.below_block b))
       @ [ (if has_children && not (Comments.is_comments_area b) then
@@ -1566,7 +1587,7 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
             not (Editor_state.effective_collapsed_in_view ~scope
               (Option.value b.Model.block_uuid ~default:"") b.Model.block_default_collapsed collapse))
           bs (Editor_state.collapse_sig ()))
-        (Properties_area.block_area ~scope ~guide:(Logseq_el.fragment [reactive (property_guide ~library ~flat) bs])
+        (Properties_area.block_area ~scope ~guide:(Logseq_el.fragment [reactive (property_guide ~fold_width:(fold_width_for_scope scope) ~library ~flat) bs])
           ~uuid:(Option.value b0.Model.block_uuid ~default:""))
     ; (* the query/cards shell keys off the live block record — a block
          that becomes a query/cards block after mount (title or property

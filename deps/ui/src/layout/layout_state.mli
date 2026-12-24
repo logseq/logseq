@@ -1,6 +1,9 @@
 module L = Layout_model
+type preview = { carried : L.id option; index : int; }
 type t = {
   layout : L.t Signal.state;
+  preview : preview option Signal.state;
+  canvas_width : int Signal.state;
   gen : int Signal.state;
   mutable repo : string option;
   mutable last_synced_route : Model.route option;
@@ -9,7 +12,13 @@ type t = {
 val st_ref : t option ref
 val pane_scope : int -> string
 val owns_editor : Model.route -> bool
+val owns_selection : Model.route -> bool
+val pane_of_scope : string -> int option
+val single_pane : L.t -> bool
 val focused_split : Model.route -> L.leaf option
+val payload_uuid : L.payload -> string option
+val layout_uuids : L.t -> string list
+val entity_key_hit : string list -> Wire.t -> bool
 val shows : t -> Model.route -> bool
 val sync_pane_from_route : t -> Model.route -> unit
 val current_hash : ?initial:bool -> t -> string option
@@ -24,28 +33,38 @@ val anchor_leaf : t -> L.id -> unit
 val go_back : t -> L.id -> unit
 val go_fwd : t -> L.id -> unit
 val main_leaf_id : L.t -> L.id
+val prepare : (L.t -> (unit -> unit) -> unit) ref
 val can_split : L.workspace -> bool
+val is_split : L.workspace -> bool
 val splittable : L.leaf -> bool
-val split_right : ?leaf_id:L.id -> t -> unit
-val join_workspace : t -> L.id -> unit
+val split_trigger : string
+val pick_split : t -> unit
+val open_split : t -> L.payload -> unit
+val joinable : L.t -> L.id -> bool
+val join_workspace : ?move:Pane_driver.move -> ?index:int -> t -> L.id -> unit
 val separate_workspace : t -> L.id -> unit
+val extract_leaf : ?before:L.id -> t -> L.id -> unit
 val minimize_leaf : t -> L.id -> unit
-val restore_split : t -> unit
-val swap_panes : t -> unit
-val open_split : t -> L.id -> L.direction -> L.payload -> unit
+val restore_leaf : t -> L.id -> unit
+val equalize : t -> unit
+val shift_leaf : t -> L.id -> int -> unit
+val commit : ?focus:string -> t -> (L.t -> L.t) -> unit
 val close_leaf : t -> L.id -> unit
+val set_widths : t -> float list -> unit
+val incoming : L.id
+val columns : L.t -> preview option -> (L.id * float) list
+val show_preview : t -> preview option -> unit
 val open_in_strip : t -> L.payload -> unit
 val close_strip_leaf : t -> L.id -> unit
 val strip_has_panes : t -> bool
 val reveal_pane : L.id -> unit
 val focus : t -> L.id -> unit
-val set_ratio : t -> L.id -> Float.t -> unit
+val focus_pane_offset : t -> int -> unit
 val set_scroll : t -> L.id -> float -> unit
 val open_floating :
   t -> L.payload -> x:float -> y:float -> w:float -> h:float -> unit
 val close_floating : t -> L.id -> unit
 val raise_floating : t -> L.id -> unit
-val toggle_zoom : t -> L.id -> unit
 val can_back : L.t -> bool
 val can_fwd : L.t -> bool
 val nav_back : t -> unit
@@ -57,6 +76,4 @@ val close_workspace : t -> L.id -> unit
 val reorder_workspace : t -> L.id -> L.id -> unit
 val ensure : Model.t Signal.signal -> t
 val get : unit -> t
-val switch_pane : t -> unit
-val identify_divider : t -> unit
-val bind_split_events : scope:Signal.scope -> t -> unit
+val persist_when_hidden : scope:Signal.scope -> t -> unit

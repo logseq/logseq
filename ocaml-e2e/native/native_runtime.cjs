@@ -215,6 +215,7 @@ async function withHost(run, { prepare } = {}) {
         stdio: ['ignore', logFd, logFd],
         env: {
           ...hostEnv,
+          HOME: dir,
           LOGSEQ_NATIVE_TEST_DIR: dir,
           LOGSEQ_ROOT_DIR: join(dir, 'root'),
           LOGSEQ_GRAPHS_DIR: join(dir, 'graphs'),

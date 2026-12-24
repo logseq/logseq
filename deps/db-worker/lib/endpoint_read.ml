@@ -36,6 +36,8 @@ let tags_wire (page : entity) : Wire.t =
                (Option.value (Ldb.value t "block/uuid") ~default:Nil)
            ; Wire.keyword "icon", Ds_wire.transit_of_value
                (Option.value (Ldb.value t "logseq.property/icon") ~default:Nil)
+           ; Wire.keyword "logseq.property.class/hide-from-node",
+             Wire.Bool (Ldb.truthy (Ldb.value t "logseq.property.class/hide-from-node"))
            ; ( Wire.keyword "ident",
                match Ldb.ident_of t with
                | Some i -> Wire.String i
@@ -639,6 +641,8 @@ let get_page_route_info args =
                     ; (* cljs page.cljs ldb/recycled? — soft-delete shell *)
                       ( Wire.keyword "recycled?",
                         Wire.Bool (Ldb.recycled page) )
+                    ; ( Wire.keyword "can-restore?",
+                        Wire.Bool (Outliner_recycle.can_restore_page page) )
                     ]
                   in
                   let base =

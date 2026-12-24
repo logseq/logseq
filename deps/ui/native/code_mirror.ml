@@ -96,7 +96,8 @@ let languages () =
 
 let open_lang_picker uuid =
   match
-    Ui_services.dom_query ("#ls-block-" ^ uuid ^ " .select-language")
+    Ui_services.dom_query ("#" ^ Editor_state.row_id
+          ~scope:(Option.value (!Editor_state.focused_pane_scope ()) ~default:"main") uuid ^ " .select-language")
   with
   | Some anchor ->
       Views_popup.show_native_code_language_picker ~anchor

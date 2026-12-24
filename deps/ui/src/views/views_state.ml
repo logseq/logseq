@@ -27,6 +27,7 @@ type table_resize =
   ; resize_column : string
   ; resize_x : float
   ; resize_width : int
+  ; resize_prefix : int Smap.t
   ; resize_preview : int
   }
 
@@ -80,6 +81,7 @@ type vstate =
   ; table_cell_focus : (string option * string * string) option
     (* Group key, row UUID, column ID. A row can appear in multiple groups. *)
   ; table_resize : table_resize option
+  ; table_flex_widths : int Smap.t
   ; hidden : Sset.t
   ; hidden_explicit : bool
   ; ordered : string list
@@ -195,6 +197,7 @@ let empty_vstate () : vstate =
   ; edited_row = None
   ; table_cell_focus = None
   ; table_resize = None
+  ; table_flex_widths = Smap.empty
   ; hidden = Sset.empty
   ; hidden_explicit = false
   ; ordered = []
@@ -344,6 +347,7 @@ let get inst : vstate = Runtime.signal_get inst.st
 
 let windowed_objects inst =
   inst.feature = "all-pages" || inst.feature = "class-objects"
+  || inst.feature = "property-objects"
 
 let more_object_rows inst = function
   | Views_wire.VFlat { rows; count; _ } when windowed_objects inst ->
@@ -412,12 +416,12 @@ let table_select_row (s : vstate) ~rows ~uuid ~checked ~shift =
         else if s.table_anchor = Some uuid then None else s.table_anchor
     }
 
-let start_table_resize (s : vstate) ~owner ~column ~x ~width =
+let start_table_resize (s : vstate) ~owner ~column ~x ~width ~prefix =
   if s.view_uuid = "" || not (Float.is_finite x) then s
   else
     { s with table_resize = Some
         { resize_owner = owner; resize_view = s.view_uuid; resize_column = column
-        ; resize_x = x; resize_width = width; resize_preview = width } }
+        ; resize_x = x; resize_width = width; resize_prefix = prefix; resize_preview = width } }
 
 let move_table_resize (s : vstate) ~owner ~x =
   match s.table_resize with
@@ -429,18 +433,18 @@ let move_table_resize (s : vstate) ~owner ~x =
         (* A flexible column can already be wider than the manual sizing limit. *)
         let upper = float_of_int (max 500 resize.resize_width) in
         let preview = int_of_float (Float.round (Float.max 40. (Float.min upper width))) in
-        { s with table_resize = Some { resize with resize_preview = preview } }
+        if preview = resize.resize_preview then s
+        else { s with table_resize = Some { resize with resize_preview = preview } }
   | _ -> s
 
 let finish_table_resize (s : vstate) ~owner ~commit =
   match s.table_resize with
   | Some resize when resize.resize_owner = owner ->
-      { s with table_resize = None
-      ; sized =
-          if commit && resize.resize_view = s.view_uuid then
-            Smap.add resize.resize_column resize.resize_preview s.sized
-          else s.sized
-      }
+      if commit && resize.resize_view = s.view_uuid then
+        { s with table_resize = None
+        ; table_flex_widths = resize.resize_prefix
+        ; sized = Smap.add resize.resize_column resize.resize_preview s.sized }
+      else { s with table_resize = None }
   | _ -> s
 
 (* -- wire encode/decode of persisted table state -- *)
@@ -601,13 +605,14 @@ let ctx_of ?state inst : W.t =
           | _ -> base in
         base @ [ W.kw "all-pages-table?", W.Bool true
                ; W.kw "initial-row-count", W.Int (min Views_wire.max_row_window (max 32 (n + 4))) ]
-    | "class-objects", None when s.display_type = "table" && Ui_services.env_paints_caret () ->
+    | ("class-objects" | "property-objects"), None
+      when s.display_type = "table" && Ui_services.env_paints_caret () ->
         let chrome_height = Outliner_projection.estimated_heading_height +. 66. in
         let n =
           (Ui_services.dom_viewport_height () -. chrome_height) /. 33.
           |> max 1. |> ceil |> int_of_float |> min 1000 in
         base @ [ (W.kw "initial-row-count", W.Int (max n s.fetch_limit)) ]
-    | ("all-pages" | "class-objects"), None ->
+    | ("all-pages" | "class-objects" | "property-objects"), None ->
         let n =
           Ui_services.dom_viewport_height () /. 33.
           |> max 0. |> ceil |> int_of_float |> max 1 |> min 1000
@@ -624,7 +629,8 @@ let ctx_of ?state inst : W.t =
 (* apply persisted view-entity state — pure vstate -> vstate *)
 let apply_view_entity s (v : Views_wire.view_ent) : vstate =
   let s = if s.view_uuid = v.vu then s else
-    { (table_clear_selection s) with table_resize = None; edited_row = None; new_row_title = None } in
+    { (table_clear_selection s) with table_resize = None; table_flex_widths = Smap.empty;
+        edited_row = None; new_row_title = None } in
   let display_type =
     match v.vtype with
     | "logseq.property.view/type.list" -> "list"

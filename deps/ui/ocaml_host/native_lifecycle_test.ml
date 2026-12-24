@@ -304,6 +304,26 @@ let () =
   print_endline "native mailbox blocking wake: OK"
 
 let () =
+  let timers = Ui_dom_native.timers in
+  let ticks = ref 0 and interval = ref 0 in
+  let cutoff = 1000 in
+  interval := timers.interval (fun () ->
+    incr ticks;
+    (* Stop a runaway drain so the regression fails instead of hanging CI. *)
+    if !ticks = cutoff then timers.clear_interval !interval) 0;
+  Atomic.set Bridge.pending_wakeup false;
+  ignore (Native_embed.keyboard_event 0 {|{"key":"Escape"}|} "{}");
+  check "Recurring timer starved keyboard input" (!ticks > 0 && !ticks < cutoff);
+  check "Pending timer did not wake the next frame" (Atomic.exchange Bridge.pending_wakeup false);
+  let before = !ticks in
+  ignore (Native_embed.pump ());
+  check "Recurring timer starved the frame pump or lost its next tick"
+    (!ticks > before && !ticks < cutoff);
+  timers.clear_interval !interval;
+  ignore (Native_embed.pump ());
+  print_endline "native keyboard and pump during recurring timer: OK"
+
+let () =
   let failures = ref [] in
   let expect message condition = if not condition then failures := message :: !failures in
   Host.set_wakeup Native_embed.wakeup;
@@ -789,6 +809,106 @@ let () = Native_embed.with_entry_lock (fun () ->
       check "Tab and Return activate each available file exactly once"
         (!opened = [file; remote]))))
 
+let test_image_resize ~align ~start_width ~minimum = Native_embed.with_entry_lock (fun () ->
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_codemirror.register registry;
+  Logseq_katex.register registry;
+  Logseq_editor.register registry;
+  let uuid = "00000000-0000-4000-8000-000000000092" in
+  let block = {(Model.empty_block ~uuid ~title:"Photo" ~is_page:false) with
+    block_asset_type=Some "png"; block_asset_url=Some "https://example.invalid/photo.png";
+    block_asset_width=Some 800; block_asset_height=Some 400; block_asset_resize=Some start_width;
+    block_asset_align=align} in
+  let writes = ref [] in
+  let previous_model = !Runtime.read_model and previous_worker = !Runtime.worker in
+  let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
+    (fun _ _ _ -> Asset_dom.block_view uuid block) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    Runtime.read_model := previous_model;
+    Runtime.worker := previous_worker) (fun () ->
+    Runtime.read_model := (fun () -> {Model.initial with repo=Some "resize"});
+    Runtime.worker := Some {Worker_client.invoke_fn=(fun name args ->
+        if name = "thread-api/apply-outliner-ops" then writes := args :: !writes;
+        Js.Promise.resolve (if name = "thread-api/get-latest-journals" then Wire.Array [] else Wire.Nil));
+      on_message=(fun _ _ -> ()); dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let nodes = Lui_store.preorder store in
+    let image = List.find (fun id -> Lui_store.kind store id = "image") nodes in
+    let size w h = Lui_store.int_prop store image "width" = Some w
+      && Lui_store.int_prop store image "height" = Some h in
+    check "Images reopen at the saved width" (size start_width (start_width / 2));
+    let handle side =
+      let found = List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"
+        = Some ("asset-resize-" ^ side ^ "-" ^ uuid)) nodes in
+      check ("Missing " ^ side ^ " image resize handle") (Option.is_some found);
+      Option.get found in
+    let left = handle "left" and right = handle "right" in
+    let dispatch event = ignore (Lui_app.dispatch_event app event); ignore (Lui_app.flush app) in
+    let point x = Lui_query.detail_of store image x 50. Lui_input.mods_none 0 in
+    let layout = Lui_layout.create () in
+    let position id =
+      Lui_layout.sync ~width:800. ~height:600. layout store;
+      (Option.get (Lui_layout.rect layout id)).Lui_scene.x in
+    let resizing () = Lui_query.data_attr store image "data-asset-resizing" = Some "true" in
+    let overlay = Option.get (Lui_store.parent store left) in
+    let visible id = Lui_store.float_prop store id "opacity" = Some 1. in
+    check "Handles are hidden until hover" (not (visible left || visible right));
+    dispatch (PointerEnter overlay);
+    check "Hover reveals both handles" (visible left && visible right);
+    let left_x = position left and right_x = position right in
+    dispatch (PointerDown (left, point left_x));
+    List.iter (fun dx ->
+      dispatch (PointerMove (left, point (left_x +. dx)));
+      check "Left grip tracks the captured pointer" (position left = left_x +. dx);
+      if align <> Some "center" then
+        check "The opposite grip stays in place" (position right = right_x);
+      check "The mounted image stays in live resize mode" (resizing () && !writes = []))
+      [-4.; -20.; -8.; 0.];
+    dispatch (PointerLeave overlay);
+    check "Handles remain visible during capture" (visible left && visible right);
+    dispatch (PointerMove (left, point (left_x +. 180.)));
+    check "Left drag previews the minimum width without saving" (size minimum (minimum / 2) && !writes = []);
+    dispatch (PointerCancel (left, point (left_x +. 180.)));
+    check "Cancel restores the original size" (size start_width (start_width / 2) && !writes = [] && not (visible left));
+    check "Cancel restores the grip and releases the preview" (position left = left_x && not (resizing ()));
+    if start_width = minimum then begin
+      dispatch (PointerDown (right, point right_x));
+      dispatch (PointerUp (right, point (right_x -. 5.)));
+      check "Inward drag on a small image does not enlarge or save it"
+        (size start_width (start_width / 2) && !writes = [])
+    end;
+    dispatch (PointerDown (right, point right_x));
+    dispatch (PointerUp (right, point right_x));
+    check "Click without dragging does not save" (!writes = []);
+    dispatch (PointerDown (right, point right_x));
+    let growth, final_growth = if align = Some "center" then 140, 160 else 70, 80 in
+    let move_width = start_width + growth and final_width = start_width + final_growth in
+    let move_x = right_x +. 70. in
+    dispatch (PointerMove (right, point move_x));
+    check "Right grip tracks the captured pointer"
+      (position right = move_x && resizing ());
+    check "Right drag preserves aspect ratio" (size move_width (move_width / 2) && !writes = []);
+    dispatch (PointerUp (right, point (right_x +. 80.)));
+    check "Release saves the final width once on the asset" (size final_width (final_width / 2) && not (resizing ()) &&
+      match !writes with
+      | [[Wire.String "resize"; Wire.Array [op]; _]] ->
+          op = Outliner_ops.set_block_property uuid "logseq.property.asset/resize-metadata"
+            (Wire.Map [Wire.Keyword "width", Wire.Int final_width])
+      | _ -> false)))
+
+let () =
+  List.iter (fun align -> test_image_resize ~align ~start_width:200 ~minimum:60)
+    [None; Some "center"; Some "right"];
+  test_image_resize ~align:None ~start_width:40 ~minimum:40;
+  List.iter (fun align -> test_image_resize ~align ~start_width:16 ~minimum:16)
+    [None; Some "center"; Some "right"];
+  print_endline "native image resize: OK"
+
 let () = Native_embed.with_entry_lock (fun () ->
   let store = Lui_store.create () in
   let backend = Lui_protocol.{backend_profile=generic_profile ();
@@ -813,6 +933,73 @@ let () = Native_embed.with_entry_lock (fun () ->
     let labels = List.filter_map (fun id -> Lui_store.string_prop store id "text") nodes in
     check "File covers show the format without repeating the caption"
       (labels = ["ZIP"; "PDF"])))
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let module V = Views_state in
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=generic_profile ();
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let measure = !Platform.text_width_hook in
+  let cell_id = ref "" in
+  let column = Views_table.builtin_column "block/title" "Value" "string" () in
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+    (fun ctx _ _ ->
+      let inst = V.make ~sched:ctx.Lui_ui.ui_scheduler ~kind:(V.KQuery {block_uuid="query"})
+          ~feature:"query" ~owner:Wire.Nil in
+      let state = V.get inst in
+      List.iter (fun (id, value) -> Hashtbl.add state.blocks id
+        (Wire.Map [Wire.kw "block/title", Wire.String value]))
+        ["a", "narrow"; "b", "[wide](https://example.org/a-long-hidden-destination)"; "unrelated", "ignored"];
+      cell_id := Views_table.cell_id inst ~group_key:None "a" column.c_id;
+      Signal.set inst.st {state with view_uuid="fit"; columns=[column]; sized=V.Smap.singleton column.c_id 180;
+        data=Views_wire.VFlat {rows=["a";"b"];count=2;previews=Hashtbl.create 0;qprops=[]}};
+      Views_table.table_el inst (V.get inst)) in
+  Fun.protect ~finally:(fun () ->
+    Platform.text_width_hook := measure;
+    ignore (Lui_app.dispose app)) (fun () ->
+    let wide = ref 204.5 in
+    Platform.text_width_hook := (fun ~font_family:_ ~font_size:_ labels ->
+      Some (List.fold_left (fun w label -> max w (match label with
+        | "wide" -> !wide | "ignored" -> 700. | text when String.contains text '[' -> 700. | _ -> 32.)) 0. labels));
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let handle = List.find (fun id -> Lui_store.string_prop store id "style-class" =
+      Some "ls-table-resize-handle") (Lui_store.preorder store) in
+    let cell = List.find (fun id -> Lui_store.string_prop store id "accessibility-identifier" =
+      Some !cell_id) (Lui_store.preorder store) in
+    let width () = Lui_store.int_prop store cell "width" in
+    let pointer x = Lui_protocol.{x;y=10.;button=0;modifiers=0;target_class=""} in
+    let click x =
+      ignore (Lui_app.dispatch_event app (PointerDown (handle,pointer 180.)));
+      ignore (Lui_app.dispatch_event app (PointerUp (handle,pointer x)));
+      ignore (Lui_app.flush app) in
+    let parent id = Option.get (Lui_store.parent store id) in
+    let header_width () = Lui_store.int_prop store (parent (parent handle)) "width" in
+    ignore (Lui_app.dispatch_event app (PointerDown (handle, pointer 180.)));
+    ignore (Lui_app.dispatch_event app (PointerMove (handle, pointer 220.)));
+    ignore (Lui_app.flush app);
+    check "The header and cells resize together before release"
+      (header_width () = Some 220 && width () = Some 220);
+    ignore (Lui_app.dispatch_event app (PointerCancel (handle, pointer 220.)));
+    ignore (Lui_app.flush app);
+    check "Cancelling restores the previous header and cell widths"
+      (header_width () = Some 180 && width () = Some 180);
+    click 180.;
+    check "A single separator click leaves the query column alone" (width () = Some 180);
+    click 181.;
+    check "Double-click fits the widest query cell plus padding and divider" (width () = Some 222);
+    click 160.;
+    check "Dragging after fitting still resizes the query column" (width () = Some 202);
+    click 180.; click 182.;
+    check "A two-pixel drag after a click commits the manual width" (width () = Some 204);
+    wide := 10.;
+    click 180.; click 180.;
+    check "A shorter column shrinks only as far as its header" (width () = Some 68);
+    wide := 700.;
+    click 180.; click 180.;
+    check "Double-click respects the manual width limit" (width () = Some 500);
+    wide := 10.;
+    click 220.; click 180.;
+    check "A drag against the width limit cannot start a double-click" (width () = Some 500)))
 
 let () = Native_embed.with_entry_lock (fun () ->
   let module S = Editor_state in

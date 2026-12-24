@@ -555,9 +555,9 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
           Js.Promise.resolve ())
         |> Db.catch_quiet ~on_error:fail))
 
-let load_blocks ?(merge = false) ?(fresh = fun () -> true)
+let load_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
     ?on_error ?(finally = fun () -> ()) ?fetch_limit ?(list_row_uuids = []) ?breadcrumb_uuids inst uuids f =
-  fetch_blocks ~merge ~fresh ?on_error ~finally ?breadcrumb_uuids (V.get inst) ~list_row_uuids uuids
+  fetch_blocks ~merge ~metadata ~fresh ?on_error ~finally ?breadcrumb_uuids (V.get inst) ~list_row_uuids uuids
     (fun blocks collapse ->
       collapse ~current:fresh;
       V.update inst (fun s ->
@@ -657,21 +657,24 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
       keys
   in
   let remaining_rows = ref [] in
+  let hydrate_batch = ref visible_rows in
+  let hydrate_metadata = ref true in
   (* Start before the first paint so the rest of the table is ready when it
      scrolls into view. The rows nearest the viewport arrive first; batches
      double, so long tables still take few requests. The first mount does not
      refetch, so a failure here must reload the query. *)
   let hydrate_remaining () =
     let data = (V.get inst).V.data in
+    let metadata = !hydrate_metadata in
     let rec load size = function
       | [] -> ()
       | rows ->
-          load_blocks ~merge:true ~fresh:(fun () -> (V.get inst).V.data == data)
+          load_blocks ~merge:true ~metadata ~fresh:(fun () -> (V.get inst).V.data == data)
             ~on_error:(fun () -> (V.ops ()).V.o_refresh inst)
             inst (List.take size rows)
             (fun () -> load (2 * size) (List.drop size rows))
     in
-    Option.iter (fun size -> load size !remaining_rows) visible_rows in
+    Option.iter (fun size -> load size !remaining_rows) !hydrate_batch in
   let commit_watch () = V.set_resource_watch inst !watch_keys !watch_all in
   let fresh () = V.fetch_fresh inst gen in
   let publish update collapse =
@@ -843,11 +846,22 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
              in
              let metadata = match inst.V.kind with
                | V.KTagPage _ | V.KPropertyPage _ -> state.V.display_type <> "table"
-               | V.KQuery _ when on_journals (Runtime.route ()) && not state.V.is_advanced
+               | V.KQuery _ when not state.V.is_advanced
                                   && state.V.query_view = None && state.V.display_type = "table" ->
                    List.mem "block.temp/refs-count" query_idents
                | _ -> true in
-             let uuids = match visible_rows, data with
+             hydrate_metadata := metadata;
+             let effective_visible_rows =
+               match visible_rows, inst.V.kind, data with
+               | Some limit, _, _ -> Some limit
+               | None, V.KQuery _, Wr.VFlat _
+                 when state.V.display_type = "table" && state.V.query_view = None
+                      && List.length uuids > 48 ->
+                   Some 32
+               | _ -> None
+             in
+             hydrate_batch := effective_visible_rows;
+             let uuids = match effective_visible_rows, data with
                | Some limit, Wr.VFlat _
                  when state.V.display_type = "table" && state.V.query_view = None ->
                    remaining_rows := List.drop limit uuids;
@@ -886,8 +900,8 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
         | W.Keyword "feature-type" -> Some (W.kw "view-feature-type",v)
         | _ -> Some (k,v)) fields in
       let fields = (W.kw "render?",W.Bool true) ::
-        (W.kw "query-entity-ids",W.Array (List.map (fun entity ->
-          W.Int (Option.get (W.map_get_int entity "db/id"))) (W.elems entities))) :: fields in
+        (W.kw "query-entity-ids",W.Array (List.filter_map (fun entity ->
+          Option.map (fun id -> W.Int id) (W.map_get_int entity "db/id")) (W.elems entities))) :: fields in
       let* data = Runtime.invoke3 "thread-api/get-view-data" (W.String repo) W.Nil (W.Map fields) in
       Outliner_ops.check_loader_result data;
       if fresh () then resume (fun () -> apply (Some data));
@@ -1024,6 +1038,10 @@ let query_caret_ops progress =
                 line 2.07 (-0.44); curve 2.32 (-0.2) 2.32 0.2 2.07 0.44;
                 line (-1.93) 4.44; curve (-2.33) 4.84 (-3.) 4.56 (-3.) 4.; Close]]
 
+(* The last answer of each journal query. A page that becomes a pane starts
+   with it instead of a gap. *)
+let answers : (string * string * string, V.vstate * bool) Hashtbl.t = Hashtbl.create 8
+
 let configured_query ~(page : Model.page) query : t =
  Lui_elements.scoped (fun ctx ->
   let uuid = match page.Model.page_uuid with Some uuid -> uuid | None -> Ui_services.env_random_uuid () in
@@ -1031,7 +1049,11 @@ let configured_query ~(page : Model.page) query : t =
     ~kind:(V.KQuery {block_uuid=uuid}) ~feature:"query-result" ~owner:(W.Uuid uuid) in
   let inst = {inst with V.virtualize=false} in
   let show_breadcrumbs = W.get query "breadcrumb-show?" <> Some (W.Bool false) in
-  let start_collapsed = W.get query "collapsed?" <> Some (W.Bool false) in
+  let answer_key = Runtime.repo (), uuid, Edn.to_string query in
+  let answer = if Editor_state.becoming_pane () then Hashtbl.find_opt answers answer_key else None in
+  let start_collapsed = match answer with
+    | Some (_, collapsed) -> collapsed
+    | None -> W.get query "collapsed?" <> Some (W.Bool false) in
   let collapsed = Signal.state ctx.Lui_ui.ui_scheduler start_collapsed in
   let refresh_ref = ref (fun () -> ()) in
   let render_content = Signal.state ctx.Lui_ui.ui_scheduler (not start_collapsed) in
@@ -1046,6 +1068,7 @@ let configured_query ~(page : Model.page) query : t =
     Option.iter Ui_services.timers_clear_timeout !idle_timer;
     idle_timer := None in
   let rec run_when_idle () =
+    Option.iter Ui_services.timers_clear_timeout !idle_timer;
     idle_timer := None;
     if Ui_effect.alive ctx.Lui_ui.ui_scope then
       match Editor_state.journal_query_delay_ms () with
@@ -1190,14 +1213,27 @@ let configured_query ~(page : Model.page) query : t =
     group_by=None});
   (* Configured journal queries supply the header count even while
      collapsed. Outliner query blocks have a separate folding lifecycle. *)
+  Option.iter (fun (state, _) -> V.update inst (fun _ -> V.table_clear_selection state)) answer;
+  let remember state collapsed =
+    if not state.V.loading then begin
+      if Hashtbl.length answers > 32 then Hashtbl.reset answers;
+      Hashtbl.replace answers answer_key (state, collapsed)
+    end in
+  ignore (Signal.own ctx.ui_scope (Signal.subscribe ~emit_initial:false (sig_of inst)
+    (fun state -> remember state (Runtime.signal_get collapsed))));
+  ignore (Signal.own ctx.ui_scope (Signal.subscribe ~emit_initial:false (Signal.value collapsed)
+    (fun collapsed -> remember (V.get inst) collapsed)));
   let refresh ~resume () =
     if Ui_effect.alive ctx.Lui_ui.ui_scope then begin
       Ui_services.perf_mark "query:configured-journal";
       Views_query.run ~page_title:page.page_title ~built_in:true ~resume inst
         (load_query_results ~built_in:true ~resume ~after:refresh_breadcrumbs inst)
     end in
+  let refresh_now () =
+    cancel_pending ();
+    refresh ~resume:(fun task -> if Ui_effect.alive ctx.Lui_ui.ui_scope then task ()) () in
   let refresh_when_idle () = schedule (refresh ~resume) in
-  refresh_ref := refresh_when_idle;
+  refresh_ref := refresh_now;
   (* The same block can be edited in the journal or in several queries.
      Only the originating view bypasses idle on editor exit, including
      the continuations that fetch and publish its result rows. *)
@@ -2156,7 +2192,7 @@ let prime_query ?page_title ?visible_rows ~sched block_uuid : unit Js.Promise.t 
           resolve unit_value [@u]
         end
       in
-      ignore (Ui_services.timers_timeout settle 800);
+      ignore (Ui_services.timers_timeout settle 15);
       let revision = !view_data_revision in
       refresh ?visible_rows ~after:(fun () ->
         let s = V.get inst in

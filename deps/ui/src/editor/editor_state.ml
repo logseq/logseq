@@ -129,6 +129,18 @@ let initial =
   ; drag = None
   }
 
+(* Logical block selection is orthogonal to DOM focus: a selected outliner
+   normally leaves document.activeElement on <body>. Dialogs snapshot this
+   complete selection context so an overlay-owned editor can temporarily
+   replace it without losing the user's keyboard anchor. *)
+type selection_snapshot =
+  { snapshot_selected : String_set.t
+  ; snapshot_scope : string
+  ; snapshot_footer : string option
+  ; snapshot_anchor : string option
+  ; snapshot_action_bar : bool
+  }
+
 include State_cell.Make (struct
   type nonrec t = t
   let name = "editor"
@@ -148,6 +160,12 @@ type focus_request =
   }
 
 let pending_focus : focus_request option ref = ref None
+
+(* Add-block creation stages its editing record imperatively rather than
+   through enter_edit's structure operation. Publish that narrow entry window
+   explicitly so keystrokes typed during the mouse press can remain queued
+   while the pre-stage flush drains the old editor. *)
+let add_block_entry_in_flight = ref false
 
 type read_hit =
   | Math_hit of Edit_runs.math_hit
@@ -182,8 +200,51 @@ let get_standalone_uuid () = Option.map fst !standalone_editor
 
 (* editing keys that arrive while a structure op's editor is still
    remounting (keydown landed on <body>): queued here and replayed by
-   focus_pending once the refreshed model and DOM exist *)
-let pending_focus_actions : (unit -> unit) list ref = ref []
+   focus_pending once the refreshed model and DOM exist. Waiting actions
+   are still tied to an edit entry that has not landed yet; forced drains
+   must defer them instead of treating their requeue as a stuck replay. *)
+type focus_replay_result =
+  | Focus_replay_consumed
+  | Focus_replay_waiting
+
+type focus_action_kind =
+  | Focus_action_entry
+  | Focus_action_input
+  | Focus_action_control
+  | Focus_action_racing_key
+
+type focus_action =
+  { focus_action_run : unit -> focus_replay_result
+  ; focus_action_kind : focus_action_kind
+  }
+
+let make_focus_action kind focus_action_run =
+  { focus_action_run; focus_action_kind = kind }
+
+let pending_focus_actions : focus_action list ref = ref []
+
+(* The pending list is stored newest-first. Appending to the end of that
+   representation puts an action at the front of logical replay order.
+   Waiting input uses this to stay ahead of newer input; a deferred click
+   entry also uses it because queued text cannot be interpreted before that
+   entry has had a chance to open its editor. *)
+let enqueue_focus_action_first action =
+  pending_focus_actions := !pending_focus_actions @ [ action ]
+
+(* A click entry is a prerequisite for racing keys that physically preceded
+   it, but it must not jump ahead of ordinary input already accepted by the
+   previous editor. Insert it at the first queued racing key in logical
+   replay order. *)
+let enqueue_focus_entry_before_racing action =
+  let rec split prefix_rev logical =
+    match logical with
+    | x :: rest when x.focus_action_kind = Focus_action_racing_key ->
+        List.rev prefix_rev, x :: rest
+    | x :: rest -> split (x :: prefix_rev) rest
+    | [] -> List.rev prefix_rev, []
+  in
+  let before, after = split [] (List.rev !pending_focus_actions) in
+  pending_focus_actions := List.rev (before @ action :: after)
 
 (* Structural edits depend on the preceding worker transaction. Input
    received while it commits is replayed in order against the resulting
@@ -286,9 +347,9 @@ let on_window_close ~scope commit =
       commit_route_draft := (fun () -> Js.Promise.resolve ()))
 
 (* Owners release block-attached popups after the live buffer is saved. *)
-let edit_exit_handlers : (string -> unit) list ref = ref []
+let edit_exit_handlers : (scope:string -> string -> unit) list ref = ref []
 let on_edit_exit f = edit_exit_handlers := f :: !edit_exit_handlers
-let notify_edit_exit uuid = List.iter (fun f -> f uuid) !edit_exit_handlers
+let notify_edit_exit ~scope uuid = List.iter (fun f -> f ~scope uuid) !edit_exit_handlers
 let caret_changed : (string -> unit) ref = ref (fun _ -> ())
 
 (* A caret-only input measures unchanged text before publication. The web
@@ -460,13 +521,22 @@ let clear_exited_editing () = last_exited_editing := None
 let exited_editing () = !last_exited_editing
 
 let selection_state () = if ready () then value () else initial
+let selection_snapshot () =
+  let st = selection_state () in
+  if String_set.is_empty st.selected && st.selected_footer = None then None
+  else
+    Some
+      { snapshot_selected = st.selected
+      ; snapshot_scope = st.selection_scope
+      ; snapshot_footer = st.selected_footer
+      ; snapshot_anchor = st.anchor
+      ; snapshot_action_bar = st.action_bar
+      }
 let selected () = (selection_state ()).selected
 let selection_scope () = (selection_state ()).selection_scope
 let interaction_scope () =
   match editing () with Some e -> e.scope | None -> selection_scope ()
 let is_selected uuid = String_set.mem uuid (selected ())
-let is_selected_in_view ~scope:_ uuid (_, selected) =
-  String_set.mem uuid selected
 let collapsed () = (read ()).collapsed
 let is_collapsed uuid = String_set.mem uuid (collapsed ())
 let is_expanded uuid = String_set.mem uuid (read ()).expanded
@@ -506,6 +576,30 @@ let rec selection_owner_scope scope =
       | {Model.block_original = Some (_, owner); _} :: _ -> selection_owner_scope owner
       | _ -> scope)
   | None -> scope
+
+(* The panes of a split. Each one is a separate place to work, even when
+   two of them show the same blocks. *)
+let pane_scope_prefix = "sidebar-pane-"
+let is_pane_scope scope = String.starts_with ~prefix:pane_scope_prefix scope
+
+(* The scope of the pane with focus, installed by the layout. *)
+let focused_pane_scope : (unit -> string option) ref = ref (fun () -> None)
+
+(* Embeds of a block follow its selection. Another pane does not. *)
+let is_selected_in_view ~scope uuid (selection, selected) =
+  String_set.mem uuid selected
+  && (scope = selection
+      ||
+      let view = selection_owner_scope scope and owner = selection_owner_scope selection in
+      let surface scope = scope = "main" || String.starts_with ~prefix:"sidebar-" scope
+        || String.starts_with ~prefix:"zoom-" scope in
+      view = owner || not (surface view && surface owner)
+      || not (is_pane_scope view || is_pane_scope owner))
+
+(* The first line of a block. Rows of two panes can share an id, so rows in
+   a pane carry a second one. *)
+let row_id ~scope uuid =
+  if is_pane_scope scope then scope ^ "-ls-block-" ^ uuid else "ls-block-" ^ uuid
 
 (* per-scope collapse: cljs scopes UI collapse overrides by container
    (the same block can render collapsed in the page but expanded as a
@@ -558,6 +652,25 @@ let expand_occurrence_transform ~scope uuid (st : t) =
 let set_collapsed ?(scope = "main") uuid v =
   if ready () then set (collapsed_ui_transform ~scope uuid v)
   else defer_init (collapsed_ui_transform ~scope uuid v)
+
+(* A page that becomes a pane mounts again. For that moment its content may
+   continue from what was on screen. *)
+let became_pane = ref neg_infinity
+let becoming_pane () = Ui_services.time_now () -. !became_pane < 1000.
+
+let copy_collapse ~from ~into =
+  became_pane := Ui_services.time_now ();
+  let translate = List.map (fun key -> key from "", key into "")
+      [ collapse_key; occurrence_collapse_key ] in
+  let copy keys = String_set.fold (fun key keys ->
+    List.fold_left (fun keys (prefix, target) ->
+      if String.starts_with ~prefix key then
+        String_set.add (target ^ String.sub key (String.length prefix)
+          (String.length key - String.length prefix)) keys
+      else keys) keys translate) keys keys in
+  if ready () then
+    set_silent (fun st -> { st with collapsed_ui = copy st.collapsed_ui;
+                                    expanded_ui = copy st.expanded_ui })
 
 let clear_collapse_scope ?(descendants=false) ~scope () =
   let prefixes = collapse_key scope "" :: occurrence_collapse_keys scope ""
