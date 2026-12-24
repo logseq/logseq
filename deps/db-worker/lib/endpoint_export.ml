@@ -229,6 +229,9 @@ let importing_pools = Hashtbl.create 4
 
 let import_into_fresh_pool ~repo ~name import =
   let open Db_worker_effect.Infix in
+  (* Reject impossible storage names before prepare_pool creates the
+     browser OPFS directory that import rollback cannot remove. *)
+  Endpoint_lifecycle.validate_graph_storage_name repo;
   let busy () = Db_worker_effect.error (Failure "Import target is already in use") in
   let occupied () =
     if Sqlite.pooled_runtime () then Sqlite.db_exists ~repo
