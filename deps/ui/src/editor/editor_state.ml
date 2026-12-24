@@ -55,6 +55,7 @@ type selection_snapshot =
   ; snapshot_scope : string
   ; snapshot_footer : string option
   ; snapshot_anchor : string option
+  ; snapshot_anchor_owner : (string * string) option
   ; snapshot_action_bar : bool
   }
 
@@ -120,6 +121,7 @@ type t =
   ; selection_scope : string
   ; selected_footer : string option
   ; anchor : string option (* selection focus end for shift-arrow *)
+  ; anchor_owner : (string * string) option
   ; action_bar : bool
   ; collapsed : String_set.t
   ; expanded : String_set.t
@@ -143,6 +145,7 @@ let initial =
   ; selection_scope = "main"
   ; selected_footer = None
   ; anchor = None
+  ; anchor_owner = None
   ; action_bar = false
   ; collapsed = String_set.empty
   ; expanded = String_set.empty
@@ -505,6 +508,10 @@ let bump_invalidation () =
    identify a placement. Forget that placement as soon as it is deselected. *)
 let update_selection f (before : t) =
   let after = f before in
+  let after =
+    if after.anchor = before.anchor && after.selection_scope = before.selection_scope
+       && after.selected == before.selected then after
+    else {after with anchor_owner = None} in
   if Hosts.is_empty after.selected_hosts || after.selected == before.selected then after
   else {after with selected_hosts = Hosts.filter (fun uuid _ ->
     String_set.mem uuid after.selected) after.selected_hosts}
@@ -513,6 +520,14 @@ let set f =
   Signal.update (state ()) (update_selection f);
   Ui_services.request_flush ()
 let set_silent f = Signal.update (state ()) (update_selection f)
+
+(* The fixed endpoint and the structural target can be different occurrences
+   of one UUID. A new selection drops the old endpoint unless explicitly kept. *)
+let set_with_anchor_owner owner f =
+  Signal.update (state ()) (fun before ->
+    let after = update_selection f before in
+    {after with anchor_owner = if after.anchor = None then None else owner});
+  Ui_services.request_flush ()
 
 (* reads fall back to `initial` before the first editor mounts — e.g. on
    an empty page only the title editor exists, but renderers still query
@@ -562,6 +577,7 @@ let selection_snapshot () =
       ; snapshot_scope = st.selection_scope
       ; snapshot_footer = st.selected_footer
       ; snapshot_anchor = st.anchor
+      ; snapshot_anchor_owner = st.anchor_owner
       ; snapshot_action_bar = st.action_bar
       }
 let selected () = (selection_state ()).selected
@@ -996,6 +1012,13 @@ let selected_owner_in_scope ~scope uuid =
         (* The anchor already has an exact editing or navigation scope.
            Only intermediate range members need the outline projection. *)
         owner_in_scope ~project:(st.anchor <> Some uuid) ~scope uuid
+
+let range_anchor_owner ~scope uuid =
+  let st = selection_state () in
+  match st.anchor, st.anchor_owner, st.editing with
+  | Some anchor, Some owner, _ when anchor = uuid && scope = st.selection_scope -> owner
+  | None, _, Some e when e.uuid = uuid -> original_owner_in_scope ~scope:e.scope uuid
+  | _ -> selected_owner_in_scope ~scope uuid
 
 (* Every mounted embedded root owns a narrow editing scope. Selection keeps
    the surrounding outline scope for navigation, so editing must rediscover

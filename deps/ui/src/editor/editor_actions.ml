@@ -433,7 +433,7 @@ let arm_focus ?(schedule = true) request =
 let request_focus uuid caret = arm_focus (make_focus_request uuid caret)
 
 let restore_selection_snapshot (snapshot : S.selection_snapshot) =
-  S.set (fun st ->
+  S.set_with_anchor_owner snapshot.snapshot_anchor_owner (fun st ->
       { st with
         S.selected = snapshot.S.snapshot_selected
       ; selected_hosts = snapshot.S.snapshot_hosts
@@ -502,7 +502,10 @@ let visible_selection_snapshot (snapshot : S.selection_snapshot) =
     | None -> empty
   in
   let current =
-    {current with snapshot_hosts =
+    {current with
+     snapshot_anchor_owner = (if current.snapshot_anchor = snapshot.snapshot_anchor
+       then snapshot.snapshot_anchor_owner else None);
+     snapshot_hosts =
        S.Hosts.filter (fun uuid _ -> Set.mem uuid current.snapshot_selected)
          current.snapshot_hosts}
   in
@@ -2387,13 +2390,15 @@ let anchor_is_page_title anchor =
 (* range anchor..head (inclusive) in visible order; [] when either
    endpoint isn't a visible block (e.g. a journal row's page uuid from a
    co-mounted virt list extending on the same scroller) *)
-let selection_range ?head_scope anchor head =
+let selection_range ?head_scope ?head_owner anchor head =
   let scope = S.selection_scope () in
   let rows = List.map (fun r -> r.id, r.owner) (selection_rows ~scope) in
   let index uuid owner =
     List.find_index (fun (u, host) -> u = uuid && Option.fold ~none:true ~some:((=) host) owner) rows in
-  let start = S.selected_owner_in_scope ~scope anchor in
-  let finish = Option.map (fun scope -> S.original_owner_in_scope ~scope head) head_scope in
+  let start = S.range_anchor_owner ~scope anchor in
+  let finish = match head_owner with
+    | Some _ as owner -> owner
+    | None -> Option.map (fun scope -> S.original_owner_in_scope ~scope head) head_scope in
   let ia = match index anchor (Some start) with
     | None -> index anchor None
     | found -> found in
@@ -4880,7 +4885,9 @@ let open_selected_block ~at_end () =
            let selection_scope = S.selection_scope () in
            let host, owner = S.selected_owner_in_scope ~scope:selection_scope uuid in
            let edit_scope =
-             if host = uuid then selection_scope
+             if host = uuid then
+               if S.selection_owner_scope owner = S.selection_owner_scope selection_scope
+               then owner else selection_scope
              else Option.value
                  (S.embedded_occurrence_scope ~owner ~host uuid)
                  ~default:selection_scope
@@ -4998,7 +5005,9 @@ let selection_after_quick_add ~journal ~blocks (snapshot : S.selection_snapshot)
         S.Hosts.filter (fun uuid _ -> S.String_set.mem uuid selected)
           snapshot.snapshot_hosts
       in
-      Some {snapshot with snapshot_selected = selected; snapshot_hosts; snapshot_anchor}
+      let snapshot_anchor_owner =
+        if snapshot_anchor = snapshot.snapshot_anchor then snapshot.snapshot_anchor_owner else None in
+      Some {snapshot with snapshot_selected = selected; snapshot_hosts; snapshot_anchor; snapshot_anchor_owner}
 
 (* Append the open drafts after the last journal block, regardless of its author. *)
 let move_qa_blocks_to_today repo blocks uuids =
