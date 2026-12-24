@@ -1374,36 +1374,36 @@ let tag_with_alias_conn () : conn * string * string * string =
           class_uuid alias_uuid page_alias_uuid));
   (conn, class_uuid, alias_uuid, page_alias_uuid)
 
-(* (deftest entity-forward-map-marks-class-alias-pages) — OMITTED, open
-   master-vs-LUI design/performance question: cljs
-   plain-value/entity-forward-map derives
-   :block/alias-source-page-id/-uuid/-class? from the entity's
-   :block/_alias reverse ref. OCaml Plain_value.entity_forward_map walks
-   only forward Eavt datoms; deriving the alias source for every forward
-   map means a reverse Avet seek per entity, which is not free on the
-   storage-backed OCaml index the way the in-memory cljs index made it
-   look. LUI currently surfaces alias sources only through dedicated
-   endpoints (thread-api/get-alias-source-page,
-   thread-api/get-block-source) and endpoint_property choice hydration
-   (block/alias-source-page-id only, never the -class? flag). Until the
-   design question is answered the cljs test has no faithful port; the
-   partial check below covers only the behavior that exists today —
-   serialized class pages keep their db/ident. *)
-let test_entity_forward_map_class_page_keeps_ident () =
-  let conn, class_uuid, _alias_uuid, _page_alias_uuid = tag_with_alias_conn () in
+(* master: entity-forward-map-marks-class-alias-pages *)
+let test_entity_forward_map_marks_class_alias_pages () =
+  let conn, class_uuid, alias_uuid, page_alias_uuid = tag_with_alias_conn () in
   let db = db_of conn in
   let fm uuid =
     Plain_value.entity_forward_map db (Option.get (e_at_uuid db uuid))
   in
+  let class_alias = fm alias_uuid in
+  let page_alias = fm page_alias_uuid in
   let class_map = fm class_uuid in
+  let get key w = wire_get key (Wire.as_map w) in
+  check "class alias source is a class"
+    (get "block/alias-source-page-class?" class_alias = Some (Wire.Bool true));
+  (match get "block/alias-source-page-id" class_alias with
+   | Some (Wire.Int id) -> (
+       match Ldb.ent_of_id db id with
+       | Some source ->
+           check "class alias source resolves to the aliased class"
+             (Ldb.string_value source "block/title" = Some "Example Tag")
+       | None -> check "class alias source entity exists" false)
+   | _ -> check "class alias source id present" false);
   (* cljs (true? (entity/class? class-map)) — serialized class pages must
      stay recognizable as classes: the forward map keeps the class ident *)
   check "class page keeps its ident"
-    (match class_map with
-     | Wire.Map kvs -> (
-         match wire_get "db/ident" kvs with
-         | Some (Wire.Keyword "user.class/ExampleTag") -> true
-         | _ -> false)
+    (get "db/ident" class_map = Some (Wire.Keyword "user.class/ExampleTag"));
+  check "page alias source is not a class"
+    (get "block/alias-source-page-class?" page_alias = Some (Wire.Bool false));
+  check "page alias source id present"
+    (match get "block/alias-source-page-id" page_alias with
+     | Some (Wire.Int _) -> true
      | _ -> false)
 
 let plain_value_cases : unit Alcotest.test_case list =
@@ -1433,8 +1433,8 @@ let plain_value_cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "get-block-display-properties-use-resolved-node-values" `Quick
       test_get_block_display_properties_use_resolved_node_values
-  ; Alcotest.test_case "entity-forward-map-class-page-keeps-ident"
-      `Quick test_entity_forward_map_class_page_keeps_ident ]
+  ; Alcotest.test_case "entity-forward-map-marks-class-alias-pages"
+      `Quick test_entity_forward_map_marks_class_alias_pages ]
 
 (* ---------- commands_test.cljs ---------- *)
 

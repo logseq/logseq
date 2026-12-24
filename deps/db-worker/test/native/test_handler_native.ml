@@ -1647,16 +1647,43 @@ let test_get_block_and_children_positions_default_task_status () =
   check "untagged blocks skip positioned status"
     (left_idents plain_result = [])
 
-(* (deftest get-block-and-children-includes-class-alias-flag ...) —
-   OMITTED: depends on the same plain-value/entity-forward-map
-   alias-source derivation as entity-forward-map-marks-class-alias-pages
-   (see test_misc_native.ml). Master expects
-   :block/alias-source-page-class? inside get-block-and-children block
-   rows; whether LUI forward maps should derive alias-source fields at
-   all — given the per-entity reverse Avet seek cost on the
-   storage-backed OCaml index — is an open design question. LUI today
-   exposes alias sources only via thread-api/get-alias-source-page and
-   thread-api/get-block-source. *)
+(* master: get-block-and-children-includes-class-alias-flag *)
+let test_get_block_and_children_includes_class_alias_flag () =
+  let conn = create_conn () in
+  let class_uuid = "31000000-0000-0000-0000-000000000001"
+  and alias_uuid = "31000000-0000-0000-0000-000000000002" in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:db/id -1
+            :db/ident :user.class/ExampleTag
+            :block/title \"Example Tag\"
+            :block/name \"example tag\"
+            :block/uuid #uuid \"%s\"
+            :block/tags :logseq.class/Tag
+            :block/alias [-2]}
+           {:db/id -2
+            :block/title \"ET\"
+            :block/name \"et\"
+            :block/uuid #uuid \"%s\"
+            :block/tags :logseq.class/Page}]"
+          class_uuid alias_uuid));
+  let result =
+    Endpoint_block.get_block_and_children (db_of conn) (Uuid alias_uuid)
+      (Endpoint_block.opts_of_wire (kwm [ "children?", Wire.Bool false ]))
+  in
+  let block =
+    match get_in result [ `K "block" ] with
+    | Some (Wire.Map _ as block) -> block
+    | _ -> Alcotest.fail "get-block-and-children returned no block"
+  in
+  let fields = Wire.as_map block in
+  check "class alias flag included"
+    (wire_get "block/alias-source-page-class?" fields = Some (Wire.Bool true));
+  check "result is the alias block"
+    (wire_get "block/uuid" fields = Some (Wire.Uuid alias_uuid));
+  check "reverse alias key is not serialized"
+    (wire_get "block/_alias" fields = None)
 
 (* ---------- cover-row fixture ---------- *)
 let cover_page_uuid = "20000000-0000-0000-0000-000000000001"
@@ -2149,6 +2176,8 @@ let block_cases =
   ; Alcotest.test_case
       "get-block-and-children-positions-default-task-status-test" `Quick
       test_get_block_and_children_positions_default_task_status
+  ; Alcotest.test_case "get-block-and-children-includes-class-alias-flag" `Quick
+      test_get_block_and_children_includes_class_alias_flag
   ; Alcotest.test_case "canonical-page-property-values-keep-eavt-tags-test"
       `Quick test_canonical_page_property_values_keep_eavt_tags
   ; Alcotest.test_case "canonical-blocks-reuse-shared-ref-identities-test"

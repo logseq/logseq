@@ -403,6 +403,31 @@ let entity_forward_map ?(properties : attr list option)
         field "block.temp/order-list-index" idx :: m
     | _ -> m
   in
+  let m =
+    if not include_derived then m
+    else
+      (* cljs reads the reverse :block/_alias from the in-memory index. On
+         the storage-backed OCaml index keep the same behavior with one
+         bounded attr+value Avet seek. *)
+      match
+        Seq.uncons (Datascript.datoms db Avet ~a:"block/alias" ~v:(Ref e.id) ())
+      with
+      | Some (alias_d, _) -> (
+          match Ldb.ent_of_id db alias_d.e with
+          | Some source ->
+              let uuid =
+                match Ldb.value source "block/uuid" with
+                | Some (Uuid u) -> Wire.Uuid u
+                | _ -> Wire.Nil
+              in
+              field "block/alias-source-page-class?"
+                (Wire.Bool (Ldb.is_class source))
+              :: field "block/alias-source-page-uuid" uuid
+              :: field "block/alias-source-page-id" (Wire.Int source.id)
+              :: m
+          | None -> m)
+      | None -> m
+  in
   Wire.Map m
 
 (* ---- with-explicit-ref-fields (Wire.Map level) ---- *)
