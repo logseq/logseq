@@ -343,10 +343,13 @@ let pane_loaded st leaf_id =
     | Some leaf when leaf.L.scroll > 0.5 -> anchor_leaf ~committed:true st leaf_id
     | _ -> ()
 
-let anchor_workspace st =
+let anchor_workspace ?(include_main = true) st =
   let layout = Runtime.signal_get st.layout in
   let w = L.active layout in
-  List.iter (fun (leaf : L.leaf) -> anchor_leaf st leaf.L.leaf_id) (L.leaves w.L.root);
+  let main = main_leaf_id layout in
+  List.iter (fun (leaf : L.leaf) ->
+    if include_main || leaf.leaf_id <> main then anchor_leaf st leaf.leaf_id)
+    (L.leaves w.L.root);
   List.iter (fun (f : L.floating) -> anchor_leaf st f.flo_leaf.L.leaf_id) w.L.floating
 
 (* The router commits after the route data has been published. That is the
@@ -390,8 +393,7 @@ let before_leaf_navigation st leaf_id change =
     before_navigation st change
   else change ()
 
-let visit_history move st leaf_id = before_leaf_navigation st leaf_id (fun () ->
-  apply ~save:flush_persist st (fun l -> move l leaf_id);
+let restore_visit st leaf_id =
   let layout = Runtime.signal_get st.layout in
   if leaf_id <> main_leaf_id layout then anchor_leaf st leaf_id
   else match current_payload st, current_hash st, Runtime.route () with
@@ -407,7 +409,15 @@ let visit_history move st leaf_id = before_leaf_navigation st leaf_id (fun () ->
         (* The outgoing route still owns the shared viewport. The new
            route will restore its own scroll position on commit. *)
         Ui_services.nav_set_hash hash
-    | _ -> anchor_leaf st leaf_id)
+    | _ -> anchor_leaf st leaf_id
+
+let reveal_workspace st =
+  anchor_workspace ~include_main:false st;
+  restore_visit st (main_leaf_id (Runtime.signal_get st.layout))
+
+let visit_history move st leaf_id = before_leaf_navigation st leaf_id (fun () ->
+  apply ~save:flush_persist st (fun l -> move l leaf_id);
+  restore_visit st leaf_id)
 
 let go_back = visit_history L.go_back
 let go_fwd = visit_history L.go_fwd
@@ -528,14 +538,7 @@ let new_workspace st = before_navigation st (fun () -> apply ~save:flush_persist
 
 let switch_workspace st ws_id = before_navigation st (fun () ->
   apply ~save:flush_persist st (fun l -> L.switch_workspace l ws_id);
-  (* capture_scrolls ran on the outgoing workspace inside apply; restore
-     every incoming offset, including zero. The main scroller is one reused
-     DOM element, so skipping a zero restore leaks the outgoing tab's
-     offset into the incoming tab. *)
-  anchor_workspace st;
-  (* the main leaf embeds the route-driven view: switching tabs re-points
-     the route at the incoming workspace's document *)
-  follow_main_leaf st)
+  reveal_workspace st)
 
 let close_workspace st ws_id =
   let active = (Runtime.signal_get st.layout).active_ws in
@@ -544,8 +547,7 @@ let close_workspace st ws_id =
     if active <> (Runtime.signal_get st.layout).active_ws then begin
       (* Closing a tab can reveal another visit to the same URL. The
          router will not commit again when the hash stays unchanged. *)
-      anchor_workspace st;
-      follow_main_leaf st
+      reveal_workspace st
     end
   in
   if active = ws_id then before_navigation st close else close ()
