@@ -100,6 +100,17 @@ jobs:
             exit 1
           fi
           tar --use-compress-program='zstd -T0'             -xf /tmp/opamroot-artifact/opamroot.tar.zst -C /cygdrive/d
+          # Cygwin tar restores Unix symlinks in a form native Windows
+          # executables cannot necessarily follow. The compiler toolchain uses
+          # them for canonical tool names such as ocamlc.exe; replace links
+          # with their resolved payloads before invoking opam.
+          find /cygdrive/d/opamroot -type l -print | while IFS= read -r link; do
+            target=$(readlink -f "$link" 2>/dev/null || true)
+            if [ -n "$target" ] && [ -e "$target" ]; then
+              rm "$link"
+              cp -a "$target" "$link"
+            fi
+          done
           test -x /cygdrive/d/opamroot/arm64/bin/ocamlc.exe
 
       - name: Download opam

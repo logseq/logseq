@@ -248,7 +248,7 @@ jobs:
           # GitHub's repository-wide cache quota evicts this large tree too
           # quickly. Keep the same bootstrapping payload as a short-lived
           # artifact so the host workflow can recover even after cache eviction.
-          tar --use-compress-program='zstd -T0 -3'             -cf "$archive_dir/opamroot.tar.zst" -C /cygdrive/d opamroot
+          tar -h --use-compress-program='zstd -T0 -3'             -cf "$archive_dir/opamroot.tar.zst" -C /cygdrive/d opamroot
           ls -lh "$archive_dir/opamroot.tar.zst"
 
       - name: Upload opam deps artifact
