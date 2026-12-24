@@ -974,125 +974,42 @@ let add_uuid_to_page_map (m : BM.t)
 
 let fence_line_re = Regexp.compile "^```.*$"
 
-(* Tag rewrite helpers operate on textual block content. Fenced code is data
-   inside that text, so hide each fenced segment behind a sentinel before
-   rewriting. Applying the rewrite to the complete masked text preserves the
-   original whitespace and tag-boundary behavior, while restoring the sentinel
-   keeps the fenced lines byte-for-byte unchanged. *)
+(* Tag rewrite helpers operate on textual block content. Inline tags cannot
+   span lines, so rewrite each non-fenced line independently and copy fence
+   delimiters and code lines byte-for-byte. Trim once after reassembly, matching
+   the whole-content rewrite behavior without trimming indentation inside the
+   block. *)
 let map_text_outside_code_fences (title : string) ~(f : string -> string) :
     string =
-  let lines_with_newlines =
-    let n = String.length title in
-    let rec loop pos acc =
-      if pos >= n then List.rev acc
-      else
-        match String.index_from_opt title pos '\n' with
-        | Some newline ->
-            let next = newline + 1 in
-            loop next (String.sub title pos (next - pos) :: acc)
-        | None -> loop n (String.sub title pos (n - pos) :: acc)
-    in
-    if title = "" then [] else loop 0 []
-  in
-  let segments_rev = ref [] in
-  let current_kind = ref `Outside in
-  let buf = Buffer.create (String.length title) in
-  let flush () =
-    if Buffer.length buf > 0 then (
-      segments_rev := (!current_kind, Buffer.contents buf) :: !segments_rev;
-      Buffer.clear buf)
-  in
-  let set_kind kind =
-    if kind <> !current_kind then (
-      flush ();
-      current_kind := kind)
-  in
   let in_code = ref false in
-  List.iter
-    (fun line ->
-      let trimmed = Unicode.trim line in
-      if (not !in_code) && Regexp.test fence_line_re trimmed then (
-        set_kind `Fenced;
-        Buffer.add_string buf line;
-        in_code := true)
-      else if !in_code then (
-        Buffer.add_string buf line;
-        if trimmed = "```" then (
-          set_kind `Outside;
-          in_code := false))
-      else Buffer.add_string buf line)
-    lines_with_newlines;
-  flush ();
-  let next_fence = ref 0 in
-  let replacements_rev = ref [] in
-  let masked =
-    List.rev !segments_rev
-    |> List.map (fun (kind, segment) ->
-           match kind with
-           | `Outside -> segment
-           | `Fenced ->
-               let fence_index = !next_fence in
-               incr next_fence;
-               let rec sentinel attempt =
-                 let candidate =
-                   Printf.sprintf "\000logseq-fence-%d-%d\000" fence_index attempt
-                 in
-                 if Common_util.str_includes title candidate then sentinel (attempt + 1)
-                 else candidate
-               in
-               let marker = sentinel 0 in
-               replacements_rev := (marker, segment) :: !replacements_rev;
-               marker)
-    |> String.concat ""
-  in
-  let transformed = f masked in
-  match !replacements_rev with
-  | [] -> transformed
-  | replacements ->
-      let by_marker = Hashtbl.create (List.length replacements) in
-      List.iter
-        (fun (marker, segment) -> Hashtbl.replace by_marker marker segment)
-        replacements;
-      let prefix = "\000logseq-fence-" in
-      let prefix_len = String.length prefix in
-      let n = String.length transformed in
-      let restored = Buffer.create n in
-      let rec scan pos =
-        if pos < n then
-          if pos + prefix_len <= n && Common_util.str_match_at transformed pos prefix then
-            match String.index_from_opt transformed (pos + 1) '\000' with
-            | Some marker_end ->
-                let marker_len = marker_end - pos + 1 in
-                let marker = String.sub transformed pos marker_len in
-                (match Hashtbl.find_opt by_marker marker with
-                 | Some segment ->
-                     Buffer.add_string restored segment;
-                     scan (marker_end + 1)
-                 | None ->
-                     Buffer.add_char restored transformed.[pos];
-                     scan (pos + 1))
-            | None ->
-                Buffer.add_char restored transformed.[pos];
-                scan (pos + 1)
-          else (
-            Buffer.add_char restored transformed.[pos];
-            scan (pos + 1))
-      in
-      scan 0;
-      Buffer.contents restored
+  String.split_on_char '\n' title
+  |> List.map (fun line ->
+         let trimmed = Unicode.trim line in
+         if !in_code then (
+           if trimmed = "```" then in_code := false;
+           line)
+         else if Regexp.test fence_line_re trimmed then (
+           in_code := true;
+           line)
+         else f line)
+  |> String.concat "\n"
+  |> Unicode.trim
 
 (* content-without-tags-ignore-case *)
-let content_without_tags_ignore_case (content : string) (tags : string list) :
-    string =
+let content_without_tags_ignore_case_no_trim (content : string)
+    (tags : string list) : string =
   let sorted = List.sort (fun a b -> compare b a) tags in
   List.fold_left
     (fun content tag -> Db_content.replace_inline_tag content tag "")
     content sorted
-  |> Unicode.trim
+
+let content_without_tags_ignore_case (content : string) (tags : string list) :
+    string =
+  Unicode.trim (content_without_tags_ignore_case_no_trim content tags)
 
 (* replace-namespaced-tags-with-id-refs — tags are ref-map values *)
-let replace_namespaced_tags_with_id_refs (content : string) (tags : value list)
-    : string =
+let replace_namespaced_tags_with_id_refs_no_trim (content : string)
+    (tags : value list) : string =
   let sorted =
     List.sort
       (fun a b ->
@@ -1110,7 +1027,10 @@ let replace_namespaced_tags_with_id_refs (content : string) (tags : value list)
         Db_content.replace_inline_tag content name ("#" ^ id_ref)
       | _ -> content)
     content sorted
-  |> Unicode.trim
+
+let replace_namespaced_tags_with_id_refs (content : string) (tags : value list)
+    : string =
+  Unicode.trim (replace_namespaced_tags_with_id_refs_no_trim content tags)
 
 let imported_original_tags tags =
   List.filter
@@ -1149,7 +1069,7 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
            BM.put block "block/title"
              (String
                 (map_text_outside_code_fences title
-                   ~f:(fun text -> content_without_tags_ignore_case text tag_names)))
+                   ~f:(fun text -> content_without_tags_ignore_case_no_trim text tag_names)))
          | None -> block)
       else
         let namespaced =
@@ -1161,7 +1081,7 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
              (String
                 (map_text_outside_code_fences title
                    ~f:(fun text ->
-                     replace_namespaced_tags_with_id_refs text namespaced)))
+                     replace_namespaced_tags_with_id_refs_no_trim text namespaced)))
          | None -> block)
     in
     let block =
@@ -1183,7 +1103,7 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
           (String
              (map_text_outside_code_fences title
                 ~f:(fun text ->
-                  Db_content.replace_tags_with_id_refs text
+                  Db_content.replace_tags_with_id_refs_no_trim text
                     (List.map bm_of_value (List.map Option.some refs)))))
       | None -> block
     in
