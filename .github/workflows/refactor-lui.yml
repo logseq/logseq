@@ -436,8 +436,11 @@ jobs:
           output="$RUNNER_TEMP/logseq-native-package"
           python3 deps/ui/ocaml_host/build.py --output "$output"
           bundle="$output/logseq-native"
-          dependencies=$(ldd "$bundle/bin/LogseqNative")
-          for library in liblcms2.so.2 libwebp.so.7 libwebpdemux.so.2; do
+          dependencies=$(LC_ALL=C ldd -r "$bundle/bin/LogseqNative" 2>&1)
+          if grep -E 'undefined symbol|not found' <<< "$dependencies"; then
+            exit 1
+          fi
+          for library in libjpeg.so.8 liblcms2.so.2 libwebp.so.7 libwebpdemux.so.2; do
             resolved=$(awk -v library="$library" '$1 == library && $2 == "=>" { print $3 }' <<< "$dependencies")
             test "$resolved" -ef "$bundle/lib/$library"
           done
@@ -446,6 +449,7 @@ jobs:
             test "$resolved" -ef "$bundle/lib/$library"
           done
           test -s "$bundle/Resources/licenses/lcms2/LICENSE"
+          test -s "$bundle/Resources/licenses/libjpeg-turbo/LICENSE"
           test -s "$bundle/Resources/licenses/libwebp/LICENSE"
 
   macos:
@@ -566,7 +570,7 @@ jobs:
           # content view"). The lane must exercise the bundled runtime.
           unset SDL3_LIBRARY
           LUI_GPU=metal node --test \
-            --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start|search-opens-created-page|saved-page-survives-restart|page-reference-appears-in-linked-references)|native-(code-block-opens-editor|search-result-keys|search-enter-after-restoring-split))$' \
+            --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start|search-opens-created-page|saved-page-survives-restart|page-reference-appears-in-linked-references)|native-(block-selection-scroll|code-block-opens-editor|search-result-keys|search-enter-after-restoring-split))$' \
             ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js \
             ocaml-e2e/native/test_cmdk.cjs
 

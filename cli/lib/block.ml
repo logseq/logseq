@@ -16,6 +16,11 @@ type t = {
 
 type tree = { root : t }
 
+let relative_position = function
+  | First_child -> "first-child"
+  | Last_child -> "last-child"
+  | Sibling -> "after"
+
 let position_of_string = function
   | "first-child" | "first_child" -> Some First_child
   | "last-child" | "last_child" -> Some Last_child
