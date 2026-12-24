@@ -853,6 +853,13 @@ let scalar_edit_cell ?bind_edit ?(panel = false) ?(register_control = true) ?(bo
             [])))
      ]))
 
+let url_warning title =
+  let value = String.trim title in
+  if value = "" || (String.starts_with ~prefix:"{{" value && String.ends_with ~suffix:"}}" value)
+     || Platform.parses_url value then []
+  else [icon ~name:(`app "alert-triangle") ~point_size:15 ~foreground:"hsl(var(--destructive))"
+          ~tooltip:(I18n.t "block/invalid-url") []]
+
 let contains_substring s pat =
   let n = String.length s and m = String.length pat in
   let rec matches i j =
@@ -1045,7 +1052,8 @@ let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
                         ~foreground:"var(--ls-primary-text-color)" ~data_attrs:(edit_attrs data_attrs)
                         ~on_press_detail:note_mouse_press
                         ~on_press:(fun _ -> press ())
-                        [ column ~grow:1.0 ~min_width:0 [ content ] ])
+                        ((if D.row_type row = "url" then url_warning title else [])
+                         @ [ column ~grow:1.0 ~min_width:0 [ content ] ]))
                else if ident = D.description_ident && ctx.class_schema then
                    value_button ~placeholder:true ~data_attrs ~text:(I18n.t "property/add-description")
                      ~on_press:(fun _ -> activate ()) ()
@@ -2928,6 +2936,9 @@ and url_view ~register_control ~panel_indent ctx row : t =
          (link ~url ~target:`blank ~style_class:"external-link"
          ~data_attrs:[ ("data-type", "url") ]
          ~text:url [])) in
+    let url_link = match url_warning url with
+      | [] -> url_link
+      | warning -> Lui_elements.row ~gap:4 ~cross:`center ~min_width:0 (url_link :: warning) in
     if D.row_ident row = Some Publish_view.published_url_ident && not (Ui_services.env_publishing ()) then
       Lui_elements.row ~gap:8
         [url_link; Ui_components.button ~variant:`ghost ~size:`sm

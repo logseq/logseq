@@ -8,6 +8,24 @@ let text_width_hook :
 let text_width ~font_family ~font_size labels =
   !text_width_hook ~font_family ~font_size labels
 
+(* Uri.of_string moves malformed port suffixes into the path. Check the
+   original authority before relying on its normalized host and port. *)
+let network_authority =
+  Str.regexp {|^[^:]+://\([^/?#]*@\)?\(\[[^]]+\]\|[^][:/?#@ 	]+\)\(:\([0-9]+\)?\)?\([/?#]\|$\)|}
+
+let parses_url value =
+  let url = Uri.of_string value in
+  match Uri.scheme url with
+  | None -> false
+  | Some ("http" | "https" | "ftp" | "ws" | "wss") ->
+      Str.string_match network_authority value 0
+      && (match Str.matched_group 4 value with
+          | exception Not_found -> true
+          | port -> Option.exists (fun n -> n <= 65535) (int_of_string_opt port))
+      && Option.exists (fun host -> host <> "" && not (String.exists (fun c -> c <= ' ') host))
+        (Uri.host url)
+  | Some _ -> true
+
 let is_file_url s =
   String.length s >= 5 && String.lowercase_ascii (String.sub s 0 5) = "file:"
 
