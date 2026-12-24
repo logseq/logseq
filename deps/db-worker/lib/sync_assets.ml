@@ -213,6 +213,18 @@ let clear_upload_retry_timers repo =
          | None -> ())
     upload_retry_batches
 
+let clear_superseded_upload_retries repo asset_uuid retry_key =
+  Sync_state.with_graph_access (fun () ->
+      let stale =
+        Hashtbl.fold
+          (fun ((retry_repo, _, retry_uuid, _, _) as key) _ stale ->
+             if retry_repo = repo && retry_uuid = asset_uuid && key <> retry_key
+             then key :: stale
+             else stale)
+          upload_retries []
+      in
+      List.iter (Hashtbl.remove upload_retries) stale)
+
 let note_upload_failure key =
   Sync_state.with_graph_access (fun () ->
       let failures =
@@ -1014,6 +1026,7 @@ let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op
                             [ ("persist-op?", Bool true) ]);
                        complete ())
              in
+             clear_superseded_upload_retries repo asset_uuid retry_key;
              if upload_retry_active retry_key then Db_worker_effect.pure ()
              else
              Db_worker_effect.catch
