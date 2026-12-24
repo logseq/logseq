@@ -719,11 +719,13 @@ let test_search_blocks_malformed_fts_falls_back_to_literal () =
   let page = test_uuid_string 99 and id = test_uuid_string 42 in
   let q = "café and $Δ$" and special = "*foo and bar" in
   let task_id = test_uuid_string 43 and special_id = test_uuid_string 44 in
+  let braced_id = test_uuid_string 45 and braced_q = "task {client} and urgent" in
   Search_index.upsert_blocks sdb
     [ Search_index.mk_index_item ~id ~page
         ~title:("alpha " ^ Search_index.sanitize q ^ " omega") ()
     ; Search_index.mk_index_item ~id:task_id ~page ~title:"Task status:open and urgent today" ()
-    ; Search_index.mk_index_item ~id:special_id ~page ~title:("query " ^ special) () ];
+    ; Search_index.mk_index_item ~id:special_id ~page ~title:("query " ^ special) ()
+    ; Search_index.mk_index_item ~id:braced_id ~page ~title:("Task " ^ braced_q ^ " today") () ];
   let ids rows = List.map (fun (r : Search_index.result) -> r.id) rows in
   let search q =
     Search_index.search_blocks_aux sdb
@@ -740,6 +742,8 @@ let test_search_blocks_malformed_fts_falls_back_to_literal () =
   check "malformed namespace tail retries within its page" (scoped ("folder/" ^ q) = [ id ]);
   check "unknown column selectors in namespace tails match literally"
     (scoped "projects/status:open and urgent" = [ task_id ]);
+  check "braced unknown column input without a colon matches literally"
+    (search braced_q = [ braced_id ]);
   Sqlite.close sdb
 
 let test_search_blocks_does_not_retry_unrelated_sql_errors () =

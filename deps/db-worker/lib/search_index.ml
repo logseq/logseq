@@ -862,7 +862,7 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
              when Ns_util.str_contains message "fts5: syntax error"
                   || Ns_util.str_contains message "unterminated string"
                   || Ns_util.str_contains message "unknown special query:"
-                  || (String.contains q ':' && Ns_util.str_contains message "no such column:") ->
+                  || Ns_util.str_contains message "no such column:" ->
              rows_of ~match_input:fts_literal_search_input (fts_literal_search_input q))
     with Sqlite.Sqlite_error _ as exn ->
       Worker_log.error "Search blocks failed" [ "error", Printexc.to_string exn ];
