@@ -687,6 +687,7 @@ let test_url_parses_master_authority_cases () =
     (fun (x, y) -> check (Printf.sprintf "url-parses %S" x) (Ns_util.url_parses x = y))
     [ "http://user%zz@example.com/", true
     ; "http://example.com\\path", true
+    ; "http:\\\\example.com", true
     ; {|http://exa"mple.com/|}, true
     ; "http://exa{mple.com/", true
     ; "https://[2001:db8::1]:8443/path", true

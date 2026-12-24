@@ -179,6 +179,12 @@ let drop_leading c s =
   while !i < n && s.[!i] = c do incr i done;
   String.sub s !i (n - !i)
 
+let drop_leading_special_slashes (s : string) : string =
+  let n = String.length s in
+  let i = ref 0 in
+  while !i < n && (s.[!i] = '/' || s.[!i] = '\\') do incr i done;
+  String.sub s !i (n - !i)
+
 let take_authority ?(special = false) (s : string) : string =
   let n = String.length s in
   let i = ref 0 in
@@ -211,7 +217,7 @@ let url_parse (s : string) : url_parse option =
         let scheme = Unicode.lowercase scheme in
         let rest = String.sub t (i + 1) (String.length t - i - 1) in
         if List.mem scheme special_schemes then
-          let authority = take_authority ~special:true (drop_leading '/' rest) in
+          let authority = take_authority ~special:true (drop_leading_special_slashes rest) in
           if authority = "" || not (valid_authority ~special:true authority)
           then None
           else Some { scheme; rest }
