@@ -587,9 +587,30 @@ let write_config repo cfg =
   let cfg = validate_config cfg in
   serialize_config_mutation repo (fun () -> persist_config repo (edit_config "{}" (fun _ -> cfg)))
 
+let mutation_config_text repo =
+  let* content =
+    Runtime.invoke2 "thread-api/get-file-content" (Wire.String repo)
+      (Wire.String config_path)
+  in
+  let default_text = "{:meta/version 1}
+" in
+  match content with
+  | Wire.Nil -> Js.Promise.resolve default_text
+  | Wire.String text when String.trim text = "" ->
+      Js.Promise.resolve default_text
+  | Wire.String text -> (
+      try
+        ignore (validate_config_file_structure (Edn.parse text));
+        Js.Promise.resolve text
+      with
+      | (Edn.Parse_error _ | Invalid_argument _ | Config_duplicate_key _) as error ->
+          report_config_error error;
+          Js.Promise.resolve default_text)
+  | _ -> invalid_arg "Graph configuration file must be text"
+
 let mutate_config repo transform =
   serialize_config_mutation repo (fun () ->
-    let* text = read_repo_config_text repo in
+    let* text = mutation_config_text repo in
     persist_config repo (edit_config text transform))
 
 (* :app.getCurrentGraphConfigs [...keys] -> value at key path.

@@ -5855,7 +5855,7 @@ let test_config_mutation_recovery ~finish =
 " (transacted_contents ()) in
       check "A missing config file is recreated with the requested setting"
         (contains ":ui/show-brackets? false" missing_content);
-      xfail "A missing config file is recreated from the default config"
+      check "A missing config file is recreated from the default config"
         (contains ":meta/version 1" missing_content);
       calls := [];
       file_content := Wire.String "{:ui/show-brackets?";
@@ -5866,7 +5866,7 @@ let test_config_mutation_recovery ~finish =
       in
       let invalid_content = String.concat "
 " (transacted_contents ()) in
-      xfail "An invalid config file is repaired instead of locking settings writes"
+      check "An invalid config file is repaired instead of locking settings writes"
         (invalid_write_succeeded
          && contains ":ui/show-brackets? false" invalid_content
          && contains ":meta/version 1" invalid_content);
