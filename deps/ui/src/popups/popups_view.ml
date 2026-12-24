@@ -1155,6 +1155,7 @@ let pv_open st (wrap : Ui_services.el) =
 
 let pv_track st (el : Ui_services.el) =
   if el.Ui_services.closest ".ls-preview-popup" <> None
+     || el.Ui_services.closest ".preview-task-history" <> None
      || preview_editing () then (
     pv_cancel_show ();
     pv_cancel_hide ())
