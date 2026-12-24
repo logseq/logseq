@@ -6202,6 +6202,136 @@ let test_import_removable_tag_embed_stays_on_parent () =
       check "embed source imports as one top-level block" false
         (Printf.sprintf "top-blocks=%d" (List.length top_blocks))
 
+let test_import_embed_child_precedes_imported_children () =
+  let graph_dir =
+    write_temp_file_graph
+      [ "logseq/config.edn", "{}"
+      ; ( "pages/embed-source.md"
+        , "- {{embed [[Embed Target]]}}\n  - first nested note\n  - second nested note\n" )
+      ; "pages/Embed Target.md", "- target body\n" ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore
+    (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let page = find_page_exn db "embed-source" in
+  let top_blocks =
+    Ldb.sort_by_order
+      (q_entities_in db
+         "[:find [?b ...] :in $ ?page :where [?b :block/page ?page] [?b :block/parent ?page]]"
+         [ Int64 (Int64.of_int page.id) ])
+  in
+  match top_blocks with
+  | [ block ] ->
+      let child_rows =
+        List.map
+          (fun child ->
+            ( getv' child "block/link" <> None
+            , Option.value ~default:"" (get_string' child "block/title") ))
+          (ordered_children block)
+      in
+      check "embed row precedes nested imported bullets"
+        (child_rows = [ true, ""; false, "first nested note"; false, "second nested note" ])
+        (Printf.sprintf "children=%s"
+           (String.concat ","
+              (List.map
+                 (fun (is_embed, title) ->
+                   Printf.sprintf "%s:%S"
+                     (if is_embed then "embed" else "block") title)
+                 child_rows)))
+  | _ ->
+      check "embed source imports as one top-level block" false
+        (Printf.sprintf "top-blocks=%d" (List.length top_blocks))
+
+let test_import_template_embed_child_precedes_reparented_notes () =
+  let graph_dir =
+    write_temp_file_graph
+      [ "logseq/config.edn", "{}"
+      ; ( "pages/template-source.md"
+        , "- {{embed [[Embed Target]]}}\n  template:: embed-template\n  - first nested note\n  - second nested note\n" )
+      ; "pages/Embed Target.md", "- target body\n" ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore
+    (import_file_graph_to_db graph_dir conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  match find_template_by_title db "embed-template" with
+  | Some template_root ->
+      (match ordered_children template_root with
+       | [ content_block ] ->
+           let child_rows =
+             List.map
+               (fun child ->
+                 ( getv' child "block/link" <> None
+                 , Option.value ~default:"" (get_string' child "block/title") ))
+               (ordered_children content_block)
+           in
+           check "template embed row precedes reparented notes"
+             (child_rows = [ true, ""; false, "first nested note"; false, "second nested note" ])
+             (Printf.sprintf "children=%s"
+                (String.concat ","
+                   (List.map
+                      (fun (is_embed, title) ->
+                        Printf.sprintf "%s:%S"
+                          (if is_embed then "embed" else "block") title)
+                      child_rows)))
+       | content_blocks ->
+           check "template has one content block" false
+             (Printf.sprintf "content-blocks=%d" (List.length content_blocks)))
+  | None -> check "embed-template imports" false ""
+
+let test_import_code_snippet_precedes_later_embed_with_children () =
+  let graph_dir =
+    write_temp_file_graph
+      [ "logseq/config.edn", "{}"
+      ; ( "pages/embed-source.md"
+        , "- before\n  ```bash\n  echo \"ok\"\n  ```\n  {{embed [[Embed Target]]}}\n  - nested imported note\n" )
+      ; "pages/Embed Target.md", "- target body\n" ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore
+    (import_file_graph_to_db graph_dir conn
+       { (default_import_opts ()) with extract_code_snippets = true });
+  let db = Datascript.db conn in
+  let page = find_page_exn db "embed-source" in
+  let top_blocks =
+    Ldb.sort_by_order
+      (q_entities_in db
+         "[:find [?b ...] :in $ ?page :where [?b :block/page ?page] [?b :block/parent ?page]]"
+         [ Int64 (Int64.of_int page.id) ])
+  in
+  match top_blocks with
+  | [ block ] ->
+      let child_rows =
+        List.map
+          (fun child ->
+            ( getv' child "block/link" <> None
+            , List.exists
+                (fun ident -> ident = "logseq.class/Code-block")
+                (ref_idents child "block/tags")
+            , Option.value ~default:"" (get_string' child "block/title") ))
+          (ordered_children block)
+      in
+      check "extracted code keeps source order before the later embed"
+        (child_rows
+         = [ false, false, "nested imported note"
+           ; false, true, "echo \"ok\""
+           ; true, false, "" ])
+        (Printf.sprintf "children=%s"
+           (String.concat ","
+              (List.map
+                 (fun (is_embed, is_code, title) ->
+                   Printf.sprintf "%s:%S"
+                     (if is_embed then "embed" else if is_code then "code" else "block")
+                     title)
+                 child_rows)))
+  | _ ->
+      check "embed source imports as one top-level block" false
+        (Printf.sprintf "top-blocks=%d" (List.length top_blocks))
+
 let test_import_removable_tag_embed_preserves_imported_children () =
   let graph_dir =
     write_temp_file_graph
@@ -6459,6 +6589,12 @@ let cases : unit Alcotest.test_case list =
     tc "tagged-attachment" test_tagged_attachment;
     tc "import-quote-preserves-page-ref-inside-inline-code"
       test_import_quote_preserves_page_ref_inside_inline_code;
+    tc "import-embed-child-precedes-imported-children"
+      test_import_embed_child_precedes_imported_children;
+    tc "import-template-embed-child-precedes-reparented-notes"
+      test_import_template_embed_child_precedes_reparented_notes;
+    tc "import-code-snippet-precedes-later-embed-with-children"
+      test_import_code_snippet_precedes_later_embed_with_children;
     tc "import-removable-tag-embed-stays-on-parent"
       test_import_removable_tag_embed_stays_on_parent;
     tc "import-removable-tag-embed-preserves-imported-children"

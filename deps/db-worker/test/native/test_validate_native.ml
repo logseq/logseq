@@ -134,6 +134,32 @@ let test_repairs_block_missing_uuid () =
   check "no errors after repair"
     (errors_empty (Worker_db_validate.validate_db conn))
 
+let test_repairs_file_entity_created_by_without_deleting_file () =
+  let conn = create_db_graph_conn () in
+  let root = ident_ent_exn (Datascript.db conn) "logseq.class/Root" in
+  let file_uuid = Db_test_util.gen_uuid () in
+  let file_tx =
+    Datascript.transact_conn_string conn
+      (Printf.sprintf
+         {|[{:db/id "file" :block/uuid #uuid "%s" :file/path "logseq/custom.css" :file/content "body{}" :file/created-at #inst "2020-01-01T00:00:00.000Z" :file/last-modified-at #inst "2020-01-01T00:00:00.000Z" :block/tx-id 1 :logseq.property/created-by-ref %d}]|}
+         file_uuid root.id)
+  in
+  let file_id = List.assoc "file" file_tx.tempids in
+  check "created-by-stamped file entity is invalid"
+    (db_error_count (Datascript.db conn) > 0);
+  let result =
+    with_transact_pipeline (fun () -> Worker_db_validate.validate_db conn)
+  in
+  let db = Datascript.db conn in
+  let file = ent_of_ref_exn db (Entity_id file_id) in
+  check "no errors in result" (errors_empty result);
+  check "file entity survives repair"
+    (Ldb.string_value file "file/path" = Some "logseq/custom.css");
+  check "created-by-ref removed from file entity"
+    (Ldb.value file "logseq.property/created-by-ref" = None);
+  check "no errors after repair"
+    (errors_empty (Worker_db_validate.validate_db conn))
+
 (* validate-db-repairs-invalid-pages-properties-and-classes *)
 let test_repairs_invalid_pages_properties_and_classes () =
   let conn = create_db_graph_conn () in
@@ -374,6 +400,9 @@ let () =
             `Quick test_count_fields_without_counts_wrapper
         ; Alcotest.test_case "validate-db-repairs-block-missing-uuid"
             `Quick test_repairs_block_missing_uuid
+        ; Alcotest.test_case
+            "validate-db-repairs-file-entity-created-by-without-deleting-file"
+            `Quick test_repairs_file_entity_created_by_without_deleting_file
         ; Alcotest.test_case
             "validate-db-repairs-invalid-pages-properties-and-classes"
             `Quick test_repairs_invalid_pages_properties_and_classes

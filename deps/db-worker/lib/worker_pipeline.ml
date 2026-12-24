@@ -899,7 +899,8 @@ let add_created_by_ref_hook (db_before : db) (db_after : db)
                 | Some e
                   when Ldb.value e
                          "logseq.property/created-by-ref"
-                       = None ->
+                       = None
+                       && Ldb.value e "file/path" = None ->
                     Some
                       (add d.e "logseq.property/created-by-ref"
                          created_by_ref)
@@ -920,11 +921,11 @@ let add_created_by_ref_hook (db_before : db) (db_after : db)
                           | None -> false)
               then
                 (match entity db_after (Entity_id d.e) with
-                 | Some _ ->
+                 | Some e when Ldb.value e "file/path" = None ->
                      Some
                        (add d.e "logseq.property/created-by-ref"
                           created_by_ref)
-                 | None -> None)
+                 | Some _ | None -> None)
               else None)
             tx_data
         in

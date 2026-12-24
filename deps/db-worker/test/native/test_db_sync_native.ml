@@ -13120,7 +13120,19 @@ let test_first_collaboration_attribution_requires_ref () =
       let block = Option.get (ent_by_block_uuid db block_uuid) in
       check "new block links to the new user page"
         (Option.map ent_block_uuid (Ldb.ref_ent block "logseq.property/created-by-ref")
-         = Some user_uuid))
+         = Some user_uuid);
+      let file_uuid = fresh_uuid () in
+      let db =
+        attribute db
+          [ Add (Temp_id "config-file", "block/uuid", Uuid file_uuid)
+          ; Add (Temp_id "config-file", "file/path", String "logseq/config.edn")
+          ; Add (Temp_id "config-file", "file/content", String "{}")
+          ; Add (Temp_id "config-file", "file/created-at", Instant 1L)
+          ; Add (Temp_id "config-file", "file/last-modified-at", Instant 1L) ]
+      in
+      let file = Option.get (ent_by_block_uuid db file_uuid) in
+      check "file entities are not attribution nodes"
+        (Ldb.ref_ent file "logseq.property/created-by-ref" = None))
 
 let test_local_fallback_delete_preserves_moved_subtree () =
   let conn, _, parent, moved, left_behind, _ = setup_parent_child () in

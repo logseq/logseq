@@ -222,13 +222,13 @@ let rec generate_n_keys_between ?(digits : string = base62_digits)
       in
       go []
   | _ when a = None ->
-      let rec go col =
-        if List.length col >= n then col
+      let rec prepend remaining upper keys =
+        if remaining <= 0 then keys
         else
-          let last = match List.rev col with l :: _ -> Some l | [] -> b in
-          go (col @ [ generate_key_between ~digits a last ])
+          let key = generate_key_between ~digits None upper in
+          prepend (remaining - 1) (Some key) (key :: keys)
       in
-      List.rev (go [])
+      prepend n b []
   | _ ->
       let mid = n / 2 in
       let c = generate_key_between ~digits a b in
