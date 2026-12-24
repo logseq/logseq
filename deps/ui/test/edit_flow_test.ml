@@ -1919,6 +1919,44 @@ let test_library_empty_entry_discard_ops (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+(* frontend.handler.editor-async-test insert-above-awaits-async-insert:
+   Enter at the start of a non-empty block creates the empty block above it
+   and serializes the insertion/move as one asynchronous operation batch. *)
+let test_enter_at_block_start_inserts_above (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "first" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"first" ~caret:0 ~base:"first";
+  Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Enter", false));
+  let inserted = editing_now () in
+  check "Enter at block start edits the empty block above"
+    (inserted.S.uuid <> "b1" && inserted.S.buffer = ""
+     && inserted.S.model.EM.caret = 0);
+  check "Enter at block start preserves the original text below"
+    (current_titles () = [ ""; "first" ]);
+  let* () = settle h 40 in
+  check "insert-above persists save, insert and reorder in order"
+    (op_names () = [ "save-block"; "insert-blocks"; "move-blocks" ]);
+  (match !ops with
+   | [ _save
+     ; W.Array
+         [ W.Keyword "insert-blocks"
+         ; W.Array [ W.List [ block ]; W.Uuid "b1"; W.Map insert_opts ] ]
+     ; W.Array
+         [ W.Keyword "move-blocks"
+         ; W.Array [ W.List [ W.Uuid "b1" ]; W.Uuid move_target; W.Map move_opts ] ] ] ->
+       check "insert-above inserts the focused empty block after the source"
+         (Wire.map_get_uuid block "block/uuid" = Some inserted.S.uuid
+          && Wire.map_get_string block "block/title" = Some ""
+          && W.get (W.Map insert_opts) "sibling?" = Some (W.Bool true));
+       check "insert-above then moves the source below the new block"
+         (move_target = inserted.S.uuid
+          && W.get (W.Map move_opts) "sibling?" = Some (W.Bool true))
+   | _ -> check "insert-above op shapes" false);
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_fast_enter_backspace_empty_new_block (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "abcd" ];
@@ -6557,6 +6595,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_quick_add_resync_preserves_saved_draft h in
   let* () = test_undo_redo_resync h in
   let* () = test_enter_split h in
+  let* () = test_enter_at_block_start_inserts_above h in
   let* () = test_new_block_command_ignores_quick_add_binding h in
   let* () = test_exit_during_input h in
   let* () = test_fast_numbered_enter h in
