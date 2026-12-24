@@ -356,14 +356,14 @@ let anchor_workspace ?(include_main = true) st =
    earliest point at which a reloaded route owns enough content for its
    saved scroll offset to stick; retrying in anchor_scroll covers the rest
    of the virtualized render. *)
-let route_committed st route =
+let route_committed ?(context = Fresh_route_commit) st route =
   match payload_of_route route with
   | Some payload when current_payload st = Some payload ->
       let layout = Runtime.signal_get st.layout in
       let leaf_id = main_leaf_id layout in
       let restore =
         match L.find_leaf_in layout leaf_id with
-        | Some leaf -> restores_scroll Fresh_route_commit payload leaf.L.scroll
+        | Some leaf -> restores_scroll context payload leaf.L.scroll
         | None -> false
       in
       (* An anchored visit names an explicit block target. Navigation_reveal
@@ -397,10 +397,8 @@ let restore_visit st leaf_id =
   let layout = Runtime.signal_get st.layout in
   if leaf_id <> main_leaf_id layout then anchor_leaf st leaf_id
   else match current_payload st, current_hash st, Runtime.route () with
-    | Some (L.Page name), Some hash, Model.Page displayed when name = displayed ->
-        anchor_leaf st leaf_id;
-        Ui_services.nav_set_hash hash
-    | Some (L.Anchored_page _), Some hash, _ ->
+    | Some (L.Page name | L.Anchored_page (name, _)), Some hash, Model.Page displayed
+      when name = displayed ->
         (* A different anchor on the same page may skip route commit.
            Restore the stored visit, including a deliberate zero. *)
         anchor_leaf st leaf_id;
