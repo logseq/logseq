@@ -2449,7 +2449,9 @@ let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p 
     (* Keep short LIKE metacharacter queries literal. Fuzzy cleaning
        drops underscores, and inserted wildcards break adjacency. *)
     || literal_only
-    || (multi_term_query q && matched_result <> [])
+    (* Code-only filtering happens after candidate generation, so a raw
+       literal hit does not prove that a visible code hit exists. *)
+    || ((not opts.opt_code_only) && multi_term_query q && matched_result <> [])
   in
   let fuzzy_result =
     if skip_fuzzy then []

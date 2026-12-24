@@ -746,6 +746,31 @@ let test_search_blocks_malformed_fts_falls_back_to_literal () =
     (search braced_q = [ braced_id ]);
   Sqlite.close sdb
 
+
+let test_code_only_literal_hit_does_not_skip_fuzzy () =
+  let conn = T.create_conn () in
+  let q = "task {client} and urgent" in
+  let page = test_uuid_string 990 in
+  let normal_id = test_uuid_string 991 and code_id = test_uuid_string 992 in
+  let code_title = "task x{client} and urgent" in
+  ignore
+    (transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid \"%s\" :block/title \"%s\"}
+            {:block/uuid #uuid \"%s\" :block/title \"%s\" :logseq.property.node/display-type :code}]"
+          normal_id q code_id code_title));
+  let sdb = open_search_db () in
+  Search_index.upsert_blocks sdb
+    [ Search_index.mk_index_item ~id:normal_id ~page ~title:q ()
+    ; Search_index.mk_index_item ~id:code_id ~page ~title:code_title () ];
+  let rows =
+    run_search conn sdb q ~opts:(opts ~code_only:true ~enable_snippet:false ()) ()
+    |> outcome_rows |> result_titles
+  in
+  check "code-only search keeps fuzzy code hits behind literal non-code hits"
+    (rows = [ code_title ]);
+  Sqlite.close sdb
+
 let test_search_blocks_does_not_retry_unrelated_sql_errors () =
   let sdb = open_search_db () in
   let rows =
@@ -2961,6 +2986,7 @@ let () =
   test_search_blocks_escapes_quotes_for_fts ();
   test_search_blocks_dangling_boolean ();
   test_search_blocks_malformed_fts_falls_back_to_literal ();
+  test_code_only_literal_hit_does_not_skip_fuzzy ();
   test_search_blocks_does_not_retry_unrelated_sql_errors ();
   test_search_blocks_large_graph_no_rank_scan ();
   test_short_block_search ();
