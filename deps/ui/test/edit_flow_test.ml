@@ -2225,6 +2225,45 @@ let test_master_boundary_parity (h : host) =
     install_worker ~repo:h.repo h in
   let key uuid name = Editor_keys.apply_input uuid (EI.Key (EM.key_ev name, false)) in
   let* () = settle h 40 in
+  let backspace_value ?(children=[]) ?(many=false) ?(property=true) ?(text=true) ?order buffer =
+    let uuid = "text-value" and scope = "value-outline" in
+    let blocks = { (block ~children uuid buffer) with Model.block_order_list = order } ::
+      (if many then [block "next-value" "Keep"] else []) in
+    (* The same value can have a shallow occurrence outside the active outline. *)
+    stage [block "value-owner" "Owner"; block uuid buffer] ~uuid ~buffer ~caret:0;
+    let lifetime = Signal.scope scope in
+    let focused_root = if many then None else Some uuid in
+    Signal.on_dispose lifetime
+      (S.register_block_source ~scope ~kind:S.Outliner ?focused_root (fun () -> blocks));
+    if property then
+      Property_navigation.register_field ~text_outline:text ?many_property:(if many then Some "notes" else None)
+        lifetime scope (Property_navigation.owner ~scope:"main" ~container:"value-owner");
+    S.set (fun st -> { st with editing = Some { (editing_now ()) with scope } });
+    key uuid "Backspace";
+    let* () = settle h 40 in
+    Signal.dispose_scope lifetime;
+    Js.Promise.resolve () in
+  let cleared () =
+    S.editing () = None &&
+    match !ops with
+    | [W.Array [W.Keyword "delete-blocks"; W.Array [W.List [W.Uuid "text-value"]; _]]] -> true
+    | _ -> false in
+  let* () = backspace_value "Keep" in
+  check "Backspace at the start of a nonempty value preserves its content"
+    (op_names () = [] && S.editing_uuid () = Some "text-value");
+  let* () = backspace_value ~children:[block "value-child" "Keep"] "" in
+  check "Backspace preserves an empty property root with children" (op_names () = []);
+  let* () = backspace_value ~order:"number" "" in
+  check "Backspace removes the value's number before deleting the empty value"
+    (op_names () = ["save-block"; "remove-block-property"] && S.editing_uuid () = Some "text-value");
+  let* () = backspace_value ~many:true ~text:false "" in
+  check "Backspace leaves a non-text property outline alone" (op_names () = []);
+  let* () = backspace_value ~property:false "" in
+  check "Backspace preserves an ordinary focused root" (op_names () = []);
+  let* () = backspace_value "" in
+  check "Backspace clears an empty text value and exits its editor" (cleared ());
+  let* () = backspace_value ~many:true "" in
+  check "Backspace removes only the first empty value in a multi-value property" (cleared ());
   let numbered = {(Test_check.block "ordered-last" "") with
     Model.block_order_list = Some "number"} in
   stage [Test_check.block ~children:[numbered] "ordered-parent" "parent"]
