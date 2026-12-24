@@ -1627,7 +1627,7 @@ let image_menu uuid (b : Model.block) ~source ~file ~clicked =
       ~desc:(I18n.t "asset/confirm-delete-image-desc")
       ~destructive:true ~confirm_label:(I18n.t "asset/delete")
       ~on_confirm:(fun () -> if Runtime.repo () = repo then delete_asset uuid) () in
-  Lui_elements.box ~width:24 ~height:24 ~corner_radius:4
+  Lui_elements.box ~width:32 ~height:32 ~corner_radius:4
     ~background:"var(--ls-primary-background-color)"
     [ Lui_elements.menu_trigger ~accessibility_identifier:("asset-menu-btn-" ^ uuid)
         ~label:(I18n.t "ui/show-more") ~icon:(`app "dots-vertical")
