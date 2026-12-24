@@ -219,7 +219,8 @@ let sanitize_repo_name repo =
 let search_db_path repo =
   let base = Root_dir.worker_db_dir () in
   let sibling = sanitize_repo_name repo ^ "-search.sqlite" in
-  if String.length sibling <= 255 then Filename.concat base sibling
+  (* SQLite may append -wal, -shm or -journal to the filename. *)
+  if Common_sqlite.fits_storage_component (sibling ^ "-journal") then Filename.concat base sibling
   else
     (* Long legal graph names cannot use the historical sibling filename.
        Keep their derived search database inside the already bounded graph

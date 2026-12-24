@@ -70,9 +70,12 @@ let invalid_chars name =
 
 let invalid_name name =
   invalid_chars name <> [] || not (Platform.discoverable_graph_name name)
+  || Platform.graph_name_too_long name
 
 let warn_invalid_name name =
-  if not (Platform.discoverable_graph_name name) then
+  if Platform.graph_name_too_long name then
+    Toast.error (T.t "graph.validation/name-too-long-error")
+  else if not (Platform.discoverable_graph_name name) then
     Toast.error (T.t "graph.validation/name-reserved-error")
   else
     let lines =

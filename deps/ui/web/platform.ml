@@ -358,6 +358,14 @@ let encode_utf8_bytes text =
   String.init (Js.Typed_array.Uint8Array.length bytes) (fun i ->
     Char.chr (Js.Typed_array.Uint8Array.unsafe_get bytes i))
 
+(* Match Graph_dir.pool_name, including removal of embedded version prefixes.
+   The reserved separators are already rejected by the name validator. *)
+let graph_name_too_long name =
+  let graph =
+    Js.String.split ~sep:"logseq_db_" name |> Array.to_list |> String.concat "" |> String.trim
+  in
+  Js.Typed_array.Uint8Array.length (encode_text (text_encoder ()) (".logseq-pool-" ^ graph)) > 255
+
 external text_decoder : string -> < ignoreBOM : bool > Js.t -> text_decoder =
   "TextDecoder" [@@mel.new]
 external decode_text : text_decoder -> Js.Typed_array.Uint8Array.t -> string =

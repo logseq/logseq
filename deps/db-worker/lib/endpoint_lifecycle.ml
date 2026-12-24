@@ -21,26 +21,28 @@ let db_dir repo =
 
 let db_path repo = Filename.concat (db_dir repo) "db.sqlite"
 
-let max_storage_component_bytes = 255
-
 let graph_dir_too_long repo =
   match Graph_dir.repo_to_encoded_graph_dir_name repo with
-  | Some encoded -> String.length encoded > max_storage_component_bytes
+  | Some encoded -> not (Common_sqlite.fits_storage_component encoded)
   | None -> false
 
 (* Browser OPFS prefixes pool directories with one dot. *)
 let pool_dir_too_long repo =
-  String.length (Graph_dir.pool_name repo) + 1 > max_storage_component_bytes
+  not (Common_sqlite.fits_storage_component ("." ^ Graph_dir.pool_name repo))
 
 (* Validate only the storage representation this runtime will create.
    Browser pool names and native graph-directory names have different
    prefixes/escaping, so either one can be a few bytes longer than the
    other for the same graph name. *)
+let storage_name_too_long repo =
+  if Sqlite.pooled_runtime () then pool_dir_too_long repo
+  else graph_dir_too_long repo
+
+let storage_name_error = "Graph name is too long for graph storage"
+
 let validate_graph_storage_name repo =
-  if
-    (if Sqlite.pooled_runtime () then pool_dir_too_long repo
-     else graph_dir_too_long repo)
-  then failwith "Graph name is too long for graph storage"
+  if storage_name_too_long repo then Db_worker_effect.error (Failure storage_name_error)
+  else Db_worker_effect.pure ()
 
 (* :thread-api/list-db -> [{:name repo} ...]
    cljs <list-all-dbs: platform :list-graphs returns decoded graph
@@ -390,19 +392,22 @@ let graph_storage_occupied repo =
             (fun entries -> List.exists ((<>) "log") entries)
             (File_sys.readdir dir))
 
+let search_db_files repo =
+  let path = Endpoint_search.search_db_path repo in
+  [path; path ^ "-wal"; path ^ "-shm"; path ^ "-journal"]
+
 (* Remove only storage created after an empty creation-owned target was
    admitted. The worker log directory predates creation and stays behind;
    explicit graph deletion remains responsible for removing it. *)
-let remove_created_graph_storage repo =
+let remove_created_graph_storage ?(preserve = []) repo =
   if Sqlite.pooled_runtime () then Sqlite.remove_vfs ~repo
   else
     let dir = db_dir repo in
-    let search_db = Endpoint_search.search_db_path repo in
     let graph_db = db_path repo in
     Db_worker_effect.map (fun _ -> ())
       (Db_worker_effect.all
          (List.map remove_file_if_present
-            [ search_db; search_db ^ "-shm"; search_db ^ "-wal" ]
+            (List.filter (fun path -> not (List.mem path preserve)) (search_db_files repo))
           @ List.map remove_path_if_present
               [ graph_db; graph_db ^ "-shm"; graph_db ^ "-wal"; graph_db ^ "-journal"
               ; Filename.concat dir "client-ops-"; Filename.concat dir "search" ]))
@@ -782,10 +787,9 @@ let graph_ready repo =
   | Some Ready -> Option.is_some (Worker_state.datascript_conn repo)
   | _ -> false
 
-let create_or_open_db ?before_restore args =
+let open_admitted_db ?before_restore args =
   match args with
   | Wire.String repo :: opts_rest ->
-      validate_graph_storage_name repo;
       let opts = match opts_rest with t :: _ -> t | [] -> Wire.Nil in
       let creating_remote_graph = opt_bool "creating-remote-graph?" false opts in
       let current =
@@ -868,6 +872,18 @@ let create_or_open_db ?before_restore args =
                 end);
            task)
   | _ -> invalid_arg "create-or-open-db expects (repo opts)"
+
+let create_or_open_db ?before_restore args =
+  match args with
+  | Wire.String repo :: _ when storage_name_too_long repo ->
+      (* OPFS can already contain longer names. Check without creating a pool
+         so existing graphs remain accessible after the limit is introduced. *)
+      if Sqlite.pooled_runtime () then
+        Db_worker_effect.bind (Sqlite.db_exists ~repo) (fun exists ->
+          if exists then open_admitted_db ?before_restore args
+          else Db_worker_effect.error (Failure storage_name_error))
+      else Db_worker_effect.error (Failure storage_name_error)
+  | _ -> open_admitted_db ?before_restore args
 
 (* cljs sync-crypt/cancel-ui-requests! {:reason <r> :repo repo} *)
 let cancel_ui_requests reason repo =
@@ -968,10 +984,9 @@ let unsafe_unlink_db args =
           (if Sqlite.pooled_runtime () then Sqlite.remove_vfs ~repo
            else
              let dir = db_dir repo in
-             let search_db = Endpoint_search.search_db_path repo in
              let open Db_worker_effect in
              bind (all (List.map remove_file_if_present
-                          [ search_db; search_db ^ "-shm"; search_db ^ "-wal" ]))
+                          (search_db_files repo)))
                (fun _ ->
                  (* Replacement imports reopen the admitted directory. Only
                     explicit native deletion also retires its worker. *)

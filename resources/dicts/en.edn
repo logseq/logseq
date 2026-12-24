@@ -879,6 +879,7 @@
  :graph.validation/invalid-blocks-detected "Validation detected {1} invalid block(s). These blocks may be buggy. Attempting to fix invalid blocks. Run validation again to see if they were fixed."
  :graph.validation/name-reserved-characters-warning "Graph name can't contain following reserved characters:"
  :graph.validation/name-reserved-error "Choose a different graph name. Names cannot start with “.” or “logseq_db_”, and “backup” and “Unlinked graphs” are reserved."
+ :graph.validation/name-too-long-error "This graph name is too long. Choose a shorter name."
  :graph.validation/reserved-character-asterisk "asterisk"
  :graph.validation/reserved-character-backslash "backslash"
  :graph.validation/reserved-character-colon "colon"
