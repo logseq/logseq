@@ -723,9 +723,12 @@ let resolve_page_ref (db : db) ~creation_db ?(base_db : db option) (v : value)
       | _ -> ""
     in
     let class_ = List.mem name tag_names in
-    match
-      if not class_ then Ldb.get_page db (String name) else None
-    with
+    (* Qualified links can reuse a pending parent. Bare names still
+       resolve in the original graph so A/B cannot capture B. *)
+    let lookup_db =
+      if String.contains name '/' then Lazy.force creation_db else db
+    in
+    match (if class_ then None else Ldb.get_page lookup_db (String name)) with
     | Some page ->
         let m =
           match entity_select_map page with
@@ -738,10 +741,10 @@ let resolve_page_ref (db : db) ~creation_db ?(base_db : db option) (v : value)
            eids, so that :db/id would pin a different entity. block/uuid
            upsert resolves the same page — drop the stale pin. *)
         let m =
-          match base_db with
-          | Some base_db when Ldb.ent_of_id base_db page.id = None ->
-              List.filter (fun (k, _) -> k <> Keyword "db/id") m
-          | _ -> m
+          let base = Option.value base_db ~default:db in
+          if lookup_db != base && Ldb.ent_of_id base page.id = None then
+            List.filter (fun (k, _) -> k <> Keyword "db/id") m
+          else m
         in
         let m =
           match map_key_of v "block.temp/original-page-name" with
@@ -825,8 +828,7 @@ type ref_dedup_key =
   | Class_ref of value option
   | Page_ref of value option
 
-(* Look up links in the original graph. Only creation sees pending pages,
-   so siblings share a parent without a new A/B capturing a bare [[B]]. *)
+(* Apply pending page transactions lazily when a later reference needs them. *)
 let resolve_refs_dedup (db : db) ?(base_db : db option) ?pasted_pages (refs : value list)
     (tag_names : string list) : (value * tx_op list) list =
   let resolved, _seen, _db =

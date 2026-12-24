@@ -3852,6 +3852,32 @@ let test_save_block_namespaced_root_prefers_ordinary_page_over_custom_journal ()
      | Some parent -> parent.id = ordinary.id
      | None -> false)
 
+let test_paste_namespace_and_parent () =
+  let conn = conn_with_target () in
+  let block_uuid = gen_uuid () in
+  let notes = gen_uuid () and launch = gen_uuid () in
+  let block =
+    [ "block/uuid", Uuid block_uuid
+    ; "block/title", String ("[[" ^ notes ^ "]] [[" ^ launch ^ "]]")
+    ; "block/refs", Datascript.List
+        [ canonical_inline_ref "Projects/Launch/Notes" notes
+        ; canonical_inline_ref "Projects/Launch" launch ] ]
+  in
+  let db = db_of conn in
+  let _, txs = Outliner_core.resolve_page_refs db ~base_db:db block in
+  check "paste never writes to speculative entity IDs"
+    (not (List.exists (function
+        | Entity { db_id = Some (Entity_id id); _ } -> id > 0 && Ldb.ent_of_id db id = None
+        | _ -> false) txs));
+  paste_blocks conn [block];
+  let db = db_of conn in
+  let parent = Option.get (Ldb.get_page db (String "Projects/Launch")) in
+  let child = Option.get (Ldb.get_page db (String "Projects/Launch/Notes")) in
+  check "paste reuses the parent created by the longer link"
+    (page_count db "launch" = 1
+     && ref_uuid_set (entity_by_uuid_exn conn block_uuid)
+        = List.sort String.compare [uuid_of parent; uuid_of child])
+
 let test_insert_cross_block_repeated_page_refs_creates_one_page () =
   let conn = conn_with_target () in
   paste_blocks conn
@@ -4654,6 +4680,7 @@ let core_cases : unit Alcotest.test_case list =
     Alcotest.test_case "save-block-nested-leaf-does-not-capture-namespace-root" `Quick test_save_block_nested_leaf_does_not_capture_namespace_root;
     Alcotest.test_case "namespaced-class-ref-reuses-root-tag" `Quick test_namespaced_class_ref_reuses_root_tag;
     Alcotest.test_case "save-block-namespaced-root-prefers-ordinary-page-over-custom-journal" `Quick test_save_block_namespaced_root_prefers_ordinary_page_over_custom_journal;
+    Alcotest.test_case "paste-namespace-and-parent" `Quick test_paste_namespace_and_parent;
     Alcotest.test_case "insert-cross-block-repeated-page-refs-creates-one-page" `Quick test_insert_cross_block_repeated_page_refs_creates_one_page;
     Alcotest.test_case "insert-case-distinct-class-refs-creates-both" `Quick test_insert_case_distinct_class_refs_creates_both;
     Alcotest.test_case "all-pages-classifies-paste-created-pages-as-pages" `Quick test_all_pages_classifies_paste_created_pages_as_pages;
