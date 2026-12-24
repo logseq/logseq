@@ -718,6 +718,23 @@ let test_search_blocks_dangling_boolean () =
    the generated SQL never orders by rank; on native the query SQL is a
    compile-time literal inside search_blocks (no "order by rank" — visible
    in search_index.ml) so only the empty-result half is asserted here. *)
+let test_search_blocks_malformed_fts_falls_back_to_literal () =
+  let sdb = open_search_db () in
+  let page = test_uuid_string 99 and id = test_uuid_string 42 in
+  let q = "$$ broken math \\frac{1$$ and $inline$" in
+  Search_index.upsert_blocks sdb
+    [ Search_index.mk_index_item ~id ~page ~title:("alpha " ^ q ^ " omega") () ];
+  let ids =
+    List.sort_uniq String.compare
+      (List.map
+         (fun (r : Search_index.result) -> r.Search_index.id)
+         (Search_index.search_blocks_aux sdb
+            ~sql:"select id, page, title, rank from blocks_fts where title match ? limit ?"
+            ~q ~input:(Search_index.get_match_input q) ~page:None ~limit:10))
+  in
+  check_list "malformed boolean-like input still searches literally" [ id ] ids Fun.id;
+  Sqlite.close sdb
+
 let test_search_blocks_large_graph_no_rank_scan () =
   let sdb = open_search_db () in
   let conn = T.create_conn () in
@@ -2815,6 +2832,7 @@ let () =
   test_search_blocks_aux_bind_count ();
   test_search_blocks_escapes_quotes_for_fts ();
   test_search_blocks_dangling_boolean ();
+  test_search_blocks_malformed_fts_falls_back_to_literal ();
   test_search_blocks_large_graph_no_rank_scan ();
   test_short_block_search ();
   test_search_blocks_fuzzy_matches_from_search_db ();

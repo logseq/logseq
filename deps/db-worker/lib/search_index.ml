@@ -746,11 +746,12 @@ let bind_text_opt = function Sqlite.Text s -> Some s | _ -> None
 
 (* ---- build-search-bind / search-blocks-aux ---- *)
 
-let build_search_bind q input page limit use_namespace_last_part : Sqlite.bind array =
+let build_search_bind ?(match_input = get_match_input) q input page limit
+    use_namespace_last_part : Sqlite.bind array =
   let namespace = use_namespace_last_part && Ns_util.namespace_page (Some q) in
   let last_part =
     if namespace then
-      Some (get_match_input (Ns_util.get_last_part q))
+      Some (match_input (Ns_util.get_last_part q))
     else None
   in
   let t s = Sqlite.Text s in
@@ -762,9 +763,13 @@ let build_search_bind q input page limit use_namespace_last_part : Sqlite.bind a
 
 let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~q
     ~input ~page ~limit : result list =
-  try
-    let bind = build_search_bind q input page limit use_namespace_last_part in
-    let rows = Sqlite.query db ~sql ~bind in
+  let rows_of ~match_input input =
+    let bind =
+      build_search_bind ~match_input q input page limit use_namespace_last_part
+    in
+    Sqlite.query db ~sql ~bind
+  in
+  let results_of rows =
     List.filter_map
       (fun row ->
          match row with
@@ -777,9 +782,18 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
               | None -> None)
          | _ -> None)
       rows
-  with exn ->
-    Worker_log.error "Search blocks failed" [ ("error", Printexc.to_string exn) ];
-    []
+  in
+  try results_of (rows_of ~match_input:get_match_input input)
+  with first_exn ->
+    (* Boolean operator rewriting can turn arbitrary pasted text into invalid
+       FTS syntax. Treat that text as a literal phrase instead of making the
+       search backend error and return no rows. *)
+    try results_of (rows_of ~match_input:fts_phrase_input (fts_phrase_input q))
+    with exn ->
+      Worker_log.error "Search blocks failed"
+        [ "error", Printexc.to_string exn
+        ; "first-error", Printexc.to_string first_exn ];
+      []
 
 (* ---- fuzzy ---- *)
 
