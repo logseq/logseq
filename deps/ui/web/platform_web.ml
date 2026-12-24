@@ -304,10 +304,9 @@ let install ~request_flush ~dom ~timers ~files =
     ; timers
     ; files
     };
-  Version.set_revision
-    (match Js.Undefined.toOption global##logseq_revision with
-     | Some r -> r
-     | None -> "");
+  (match Js.Undefined.toOption global##logseq_revision with
+   | Some r when String.trim r <> "" -> Version.set_revision r
+   | _ -> ());
   Icon_tabler_data.install
     { get =
         (fun name ->

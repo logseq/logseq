@@ -5684,7 +5684,7 @@ let test_graph_creation_and_open ~finish =
       check "Graph creation trims whitespace without changing the entered name"
         (created = first);
       let* created_import =
-        Graph.create_graph ~background:true ~create_only:true "Lifecycle Import"
+        Graph.create_graph ~background:true ~create_only:true ~import_type:"file-graph" "Lifecycle Import"
       in
       check "Background import creation returns its normalized graph name"
         (created_import = imported);
@@ -5706,14 +5706,14 @@ let test_graph_creation_and_open ~finish =
               && Wire.get opts1 "creating-remote-graph?" = Some (Wire.Bool true)
               && Wire.get opts1 "background?" = None
               && Wire.get opts1 "create-only?" = None);
-           xfail "Interactive creation records the application revision as graph-git-sha"
+           check "Interactive creation records the application revision as graph-git-sha"
              (match Wire.get opts1 "graph-git-sha" with
               | Some (Wire.String sha) -> sha <> ""
               | _ -> false);
            check "File import creation carries create-only intent"
              (Wire.get opts2 "creating-remote-graph?" = None
               && Wire.get opts2 "create-only?" = Some (Wire.Bool true));
-           xfail "File import creation marks the graph as a file-graph import"
+           check "File import creation marks the graph as a file-graph import"
              (Wire.get opts2 "import-type" = Some (Wire.Keyword "file-graph"))
        | _ -> check "Graph creation invokes the worker once per graph" false);
       Ui_services.session_set "ls-tab-repo" "";

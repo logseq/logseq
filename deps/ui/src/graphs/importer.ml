@@ -444,7 +444,7 @@ let run_file_graph_import ?scan_cache ~options repo config files =
     (* Only a successful creation proves this import made the target:
        creation is rejected when the graph already exists, and rolling
        back then must never delete a graph this import did not create. *)
-    let* _ = Graph.create_graph ~background:true ~create_only:true (Graphs_ops.short_name repo) in
+    let* _ = Graph.create_graph ~background:true ~create_only:true ~import_type:"file-graph" (Graphs_ops.short_name repo) in
     attaching := true;
     if Hashtbl.mem import_cancellations repo then
       import_error "Import cancelled";
