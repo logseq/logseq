@@ -1492,7 +1492,10 @@ let () =
     | None -> not Host_platform.is_macos
     | Some value -> bool_of_string value in
   Settings_page.install_titlebar ~get:native_titlebar
-    ~set:(fun on -> Platform_native.local_storage_set titlebar_key (string_of_bool on));
+    ~set:(fun on ->
+      try Platform_native.local_storage_set titlebar_key (string_of_bool on)
+      with Sys_error _ | Unix.Unix_error _ ->
+        Toast.error (I18n.t "ui/save-changes-error"));
   (* Freeze the frame and its controls together for the window's lifetime. *)
   let titlebar =
     let main = window = Boot.Main && not (Pdf.popout_mode ()) in

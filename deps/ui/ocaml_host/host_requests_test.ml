@@ -4579,10 +4579,45 @@ let () = with_test_entry (fun () ->
     Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
     press "window-restore";
     press "window-close";
-    Lui_layout.sync ~scale:3. ~width:720. ~height:1200. layout store;
-    let close = bounds "window-close" in
-    check "Close remains visible in a narrow zoomed window"
-      (close.w > 0. && close.x >= 0. && close.x +. close.w <= 720.);
+    let st = Option.get (Sidebar_state.current ()) in
+    let viewport = Signal.get_state st.viewport_w and dock = Signal.get_state st.left_width in
+    let resize width sidebar =
+      Signal.set st.viewport_w width;
+      Signal.set st.left_width 460.;
+      ignore (Lui_app.send app {page with left_sidebar_open=sidebar});
+      ignore (Lui_app.flush app);
+      Lui_layout.sync ~scale:3. ~width:(width *. 3.) ~height:1200. layout store;
+      let r = bounds "toolbar-space" in
+      ignore (Lui_app.dispatch_event app
+        (FrameChanged (toggle "toolbar-space", 0., 0., r.w /. 3., r.h /. 3.)));
+      ignore (Lui_app.flush app);
+      Lui_layout.sync ~scale:3. ~width:(width *. 3.) ~height:1200. layout store;
+      let rects = Lui_window.Rects.create () in
+      List.iter (fun id -> Option.iter (Hashtbl.replace rects id)
+        (Lui_layout.rect layout id)) (Lui_store.preorder store);
+      let hit name =
+        let r = bounds name in
+        let x = r.x +. r.w /. 2. and y = r.y +. r.h /. 2. in
+        check (Printf.sprintf "%s must be clickable at %.0f logical pixels" name width)
+          (r.w > 0. && r.x >= 0. && r.x +. r.w <= width *. 3.
+           && Lui_query.press_target store (Lui_query.hit_path store rects ~x ~y) = Some (toggle name))
+      in
+      List.iter hit ["window-minimize"; "window-restore"; "window-close"];
+      hit "left-menu";
+      if sidebar && width < 640. then (
+        let forward = bounds "nav-fwd" and minimize = bounds "window-minimize" in
+        check "Floating history must clear the window controls"
+          (forward.y >= minimize.y +. minimize.h))
+      else List.iter hit ["toolbar-dots-btn"; "rs-toggle"]
+    in
+    resize 240. true;
+    resize 240. false;
+    resize 640. true;
+    resize 160. false;
+    resize 1440. false;
+    Signal.set st.viewport_w viewport;
+    Signal.set st.left_width dock;
+    ignore (Lui_app.flush app);
     Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
     print_endline "native borderless window controls: OK");
   let closed_menu_rect = Option.get (Lui_layout.rect layout closed_menu) in

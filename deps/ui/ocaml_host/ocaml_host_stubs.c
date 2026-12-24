@@ -1031,9 +1031,17 @@ CAMLprim value logseq_native_prepare_capture_pipe(value fd_v) {
 
 static const char *logseq_window_key = "logseq-native-window";
 
+#if defined(__APPLE__)
+static void logseq_install_window_event_hook(void);
+#endif
+
 static LogseqWindowState *logseq_window_state(SDL_Window *window) {
   LogseqWindowState *state = logseq_get_window_data(window, logseq_window_key);
   if (!state) {
+#if defined(__APPLE__)
+    /* WKWebView presses also need routing in windows with a system titlebar. */
+    logseq_install_window_event_hook();
+#endif
     state = calloc(1, sizeof(*state));
     if (!state) caml_raise_out_of_memory();
     state->window_id = SDL_GetWindowID(window);
@@ -1089,7 +1097,7 @@ CAMLprim value logseq_native_test_client_hit(value id, value x, value y) {
 }
 
 #if defined(__APPLE__)
-static void logseq_install_window_dragging(SDL_Window *window);
+static void logseq_disable_native_window_dragging(SDL_Window *window);
 static void logseq_cancel_titlebar_drag(LogseqWindowState *state);
 #endif
 
@@ -1113,7 +1121,7 @@ CAMLprim value logseq_native_drag_regions(value id, value regions) {
 #if defined(__APPLE__)
   /* Cocoa's background-drag flag tracks the previous mouse event. Route
      titlebar presses before AppKit selects a drag responder instead. */
-  logseq_install_window_dragging(window);
+  if (count) logseq_disable_native_window_dragging(window);
   if (!SDL_SetWindowHitTest(window, NULL, NULL))
     caml_failwith(SDL_GetError());
 #else
@@ -2118,11 +2126,11 @@ CAMLprim void logseq_native_app_op(value tag) {
 /* A titlebar gesture belongs to the region at mouse-down, regardless of
    the pointer's previous hover position or movement after the press. */
 static bool logseq_titlebar_press(SDL_Window *window, id event) {
+  LogseqWindowState *state = logseq_get_window_data(window, logseq_window_key);
+  if (!state || !state->count) return false;
   id cocoa = (id)logseq_cocoa_window(window);
   ((void (*)(id, SEL, int))objc_msgSend)(
       cocoa, sel_registerName("setMovableByWindowBackground:"), 0);
-  LogseqWindowState *state = logseq_get_window_data(window, logseq_window_key);
-  if (!state || !state->count) return false;
   typedef struct { double x, y; } point_t;
   point_t location = ((point_t (*)(id, SEL))objc_msgSend)(
       event, sel_registerName("locationInWindow"));
@@ -2236,9 +2244,7 @@ static void logseq_window_send_event(id self, SEL selector, id event) {
   ((void (*)(id, SEL, id))logseq_window_send_event_parent)(self, selector, event);
 }
 
-static void logseq_install_window_dragging(SDL_Window *window) {
-  id cocoa = (id)logseq_cocoa_window(window);
-  if (!cocoa) caml_failwith("Native titlebar requires a Cocoa window");
+static void logseq_install_window_event_hook(void) {
   if (!logseq_window_send_event_parent) {
     /* SDL registers KVO observers on its window. Preserve that instance's
        runtime class and observer bookkeeping when installing the route. */
@@ -2250,6 +2256,11 @@ static void logseq_install_window_dragging(SDL_Window *window) {
     class_replaceMethod(cls, selector, (IMP)logseq_window_send_event,
                         method_getTypeEncoding(method));
   }
+}
+
+static void logseq_disable_native_window_dragging(SDL_Window *window) {
+  id cocoa = (id)logseq_cocoa_window(window);
+  if (!cocoa) caml_failwith("Native titlebar requires a Cocoa window");
   ((void (*)(id, SEL, int))objc_msgSend)(
       cocoa, sel_registerName("setMovableByWindowBackground:"), 0);
   /* Window Server can begin native titlebar tracking before sendEvent:.

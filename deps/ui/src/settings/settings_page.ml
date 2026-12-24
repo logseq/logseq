@@ -994,7 +994,10 @@ let inner ?(window = false) ms : t =
      Only consume the requested tab and read journal settings once ready. *)
   if not window || (Runtime.model ()).Model.phase = Model.Ready then S.activate ();
   let items = nav_items () in
-  let field, query, clear, results = N.search_settings ~updates:(Option.is_some !updater) items ctx in
+  let field, query, clear, results =
+    N.search_settings ~updates:(Option.is_some !updater)
+      ~titlebar:(Option.is_some !titlebar) items ctx
+  in
   let keymap = Signal.state ctx.Lui_ui.ui_scheduler (Settings_shortcuts.initial_keymap ()) in
   let viewport=Ui_services.viewport_width_signal ~scheduler:ctx.Lui_ui.ui_scheduler
     ~scope:ctx.Lui_ui.ui_scope in
