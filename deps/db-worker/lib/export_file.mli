@@ -46,4 +46,4 @@ val structured_tree :
   block_uuid:string -> opts:tree_opts -> ctx:context -> export_node list
 
 val get_all_page_content :
-  Datascript.db -> ctx:context -> (string option * string) list
+  Datascript.db -> ctx:context -> (string option * string * int option) list

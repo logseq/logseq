@@ -190,7 +190,15 @@ let pointer_reorder ~finish () =
     Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar "sidebar-pointer-test")
     |> List.filter_map (fun wire -> Wire.map_get_string wire "key") in
   Stub_dom.set_field document "getElementById" (fun id ->
-    match List.find_index (fun key -> id = "sbi-" ^ key) (order ()) with
+    if id = "rs-scroll" then begin
+      let element = Stub_dom.make_element "div" in
+      Stub_dom.set_field element "getBoundingClientRect" (fun () ->
+        Js.Json.object_ (Js.Dict.fromList
+          [ "x", Js.Json.number 92.; "y", Js.Json.number 80.
+          ; "width", Js.Json.number 216.; "height", Js.Json.number 520. ]));
+      element
+    end
+    else match List.find_index (fun key -> id = "sbi-" ^ key) (order ()) with
     | None -> previous_get id
     | Some index ->
         let element = Stub_dom.make_element "div" in
@@ -230,29 +238,34 @@ let pointer_reorder ~finish () =
     dispatch "sidebar-panel-header-1" (fun node -> Lui_protocol.PointerUp (node, detail ~button:1 210.));
     check "sidebar middle-click closes the selected panel"
       (order () = ["pointer-b"; "pointer-c"]);
-    let id = drag "pointer-b" 280. in
-    dispatch id (fun node -> Lui_protocol.PointerCancel (node, detail 280.));
-    dispatch id (fun node -> Lui_protocol.PointerUp (node, detail 280.));
+    let id = drag "pointer-b" 450. in
+    dispatch id (fun node -> Lui_protocol.PointerUp (node, detail 450.));
     after_tasks (fun () ->
-      check "cancelled sidebar drops cannot reorder panels"
-        (order () = ["pointer-b"; "pointer-c"]);
-      let id = drag "pointer-b" 280. in
+      check "sidebar pointer drop below the list reorders to the end"
+        (order () = ["pointer-c"; "pointer-b"]);
+      let id = drag "pointer-c" 280. in
+      dispatch id (fun node -> Lui_protocol.PointerCancel (node, detail 280.));
       dispatch id (fun node -> Lui_protocol.PointerUp (node, detail 280.));
-      incr Runtime.load_gen;
       after_tasks (fun () ->
-        check "stale sidebar drops cannot reorder panels"
-          (order () = ["pointer-b"; "pointer-c"]);
-        dispatch "sidebar-panel-header-0" (fun node -> Lui_protocol.PointerUp (node, detail ~button:1 110.));
-        dispatch "sidebar-panel-header-0" (fun node -> Lui_protocol.PointerUp (node, detail ~button:1 110.));
-        check "middle-closing the last panel closes the right sidebar"
-          (Runtime.signal_get state.items = [] && not (Drive.Session.read_model session).Model.right_sidebar_open);
-        Stub_dom.set_field document "getElementById" previous_get;
-        Runtime.read_model := previous_reader;
-        Runtime.load_gen := previous_generation;
-        Sidebar_state.set_items state previous_items;
-        if (Drive.Session.read_model session).Model.right_sidebar_open <> was_open then
-          Runtime.send Action.Toggle_right_sidebar;
-        finish ())))
+        check "cancelled sidebar drops cannot reorder panels"
+          (order () = ["pointer-c"; "pointer-b"]);
+        let id = drag "pointer-c" 280. in
+        dispatch id (fun node -> Lui_protocol.PointerUp (node, detail 280.));
+        incr Runtime.load_gen;
+        after_tasks (fun () ->
+          check "stale sidebar drops cannot reorder panels"
+            (order () = ["pointer-c"; "pointer-b"]);
+          dispatch "sidebar-panel-header-0" (fun node -> Lui_protocol.PointerUp (node, detail ~button:1 110.));
+          dispatch "sidebar-panel-header-0" (fun node -> Lui_protocol.PointerUp (node, detail ~button:1 110.));
+          check "middle-closing the last panel closes the right sidebar"
+            (Runtime.signal_get state.items = [] && not (Drive.Session.read_model session).Model.right_sidebar_open);
+          Stub_dom.set_field document "getElementById" previous_get;
+          Runtime.read_model := previous_reader;
+          Runtime.load_gen := previous_generation;
+          Sidebar_state.set_items state previous_items;
+          if (Drive.Session.read_model session).Model.right_sidebar_open <> was_open then
+            Runtime.send Action.Toggle_right_sidebar;
+          finish ()))))
 
 let class_navigation ~finish =
   let module M = Drive.Model in

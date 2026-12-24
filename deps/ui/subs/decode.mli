@@ -7,6 +7,7 @@ val count_refs : Wire.t -> string -> int
 val renderable_child : Wire.t -> bool
 val order_str_of_wire : Wire.t -> string option
 val hl_of_wire : Wire.t option -> Model.hl option
+val annotation_hl_of_wire : Wire.t -> Model.hl option
 val tag_hidden : Wire.t -> bool
 val block_of_wire :
   ?order_index:int ->
