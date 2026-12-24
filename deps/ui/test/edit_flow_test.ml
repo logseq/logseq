@@ -5984,6 +5984,39 @@ let test_zoom_out_origin (h : host) =
           h.restore { (h.snapshot ()) with Model.repo = Some "different-graph" };
           Ui_services.nav_replace_hash "#/page/different-graph-destination"), false ]
 
+(* frontend.handler.db-based.recent-test: new navigations prepend without
+   reordering an existing entry, the list is capped at 15, and storage is
+   partitioned per graph. *)
+let test_recent_pages_storage_order (h : host) =
+  let repo = h.repo and other_repo = h.repo ^ "-other" in
+  let previous = Ui_services.storage_get "recent-pages" in
+  let restore () =
+    match previous with
+    | Some value -> Ui_services.storage_set "recent-pages" value
+    | None -> Ui_services.storage_remove "recent-pages"
+  in
+  Ui_services.storage_remove "recent-pages";
+  for id = 1 to 15 do
+    Sidebar_state.push_recent repo id
+  done;
+  let initial = Sidebar_state.recent_ids_of_storage repo in
+  check "recent pages prepend new navigations in reverse visit order"
+    (initial = List.init 15 (fun i -> 15 - i));
+  Sidebar_state.push_recent repo 10;
+  check "reopening an existing recent page keeps its position"
+    (Sidebar_state.recent_ids_of_storage repo = initial);
+  Sidebar_state.push_recent repo 16;
+  let capped = Sidebar_state.recent_ids_of_storage repo in
+  check "recent pages retain only the newest fifteen entries"
+    (List.length capped = 15 && List.hd capped = 16
+     && not (List.mem 1 capped) && List.mem 2 capped);
+  Sidebar_state.push_recent other_repo 99;
+  check "recent page storage is independent per graph"
+    (Sidebar_state.recent_ids_of_storage repo = capped
+     && Sidebar_state.recent_ids_of_storage other_repo = [ 99 ]);
+  restore ();
+  Js.Promise.resolve ()
+
 (* frontend.handler.page-test favorite-page-actions: the toggle reads the
    target's persisted favorite state immediately before writing, so a stale
    menu or another view cannot flip it in the wrong direction. *)
@@ -6821,6 +6854,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_drop_top_owner h in
   let* () = test_zoom_out_origin h in
   let* () = test_append_owner h in
+  let* () = test_recent_pages_storage_order h in
   let* () = test_favorite_toggle_uses_persisted_state h in
   let* () = test_asset_insert_placement h in
   let* () = test_breadcrumb_parent_loading h in

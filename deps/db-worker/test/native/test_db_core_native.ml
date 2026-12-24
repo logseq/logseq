@@ -4935,6 +4935,48 @@ let test_get_page_route_info () =
        && Option.is_some (Option.bind (Wire.get "db/id" tag) Wire.as_int)
        && Wire.get "id" (Wire.get_exn "icon" tag) = Some (Wire.String "wave")) tags)
 
+(* cljs page-route-info carries :route/eligible-for-recent? for
+   frontend.handler.recent-test's navigation eligibility contract. Keep the
+   missing-key defect as an expected failure: a true condition means the
+   worker now exposes the key and this assertion must be promoted. *)
+let xfail_route_eligibility name cond =
+  Alcotest.(check bool) (name ^ " (expected failure until route eligibility is exposed)") false cond
+
+let test_get_page_route_info_recent_eligibility () =
+  let visible_uuid = "00000000-0000-4000-8000-000000000101" in
+  let hidden_uuid = "00000000-0000-4000-8000-000000000102" in
+  let blank_uuid = "00000000-0000-4000-8000-000000000103" in
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Visible recent";
+              pg_uuid = Some visible_uuid }
+          ; blocks = [] }
+        ; { page = { default_page with pg_title = Some "Hidden recent";
+              pg_uuid = Some hidden_uuid
+            ; pg_extra = [ "logseq.property/hide?", Bool true ] }
+          ; blocks = [] }
+        ; { page = { default_page with pg_title = Some " ";
+              pg_uuid = Some blank_uuid }
+          ; blocks = [] } ]
+      ()
+  in
+  register_conn conn;
+  let info uuid =
+    api "get-page-route-info" [ Wire.String test_repo; Wire.Uuid uuid ]
+  in
+  check "recent-eligibility fixtures resolve through route info"
+    (Wire.get "page-title" (info visible_uuid) = Some (Wire.String "Visible recent")
+     && Wire.get "page-title" (info hidden_uuid) = Some (Wire.String "Hidden recent")
+     && Wire.get "page-title" (info blank_uuid) = Some (Wire.String " ")
+     && Wire.get "hidden?" (info hidden_uuid) = Some (Wire.Bool true));
+  xfail_route_eligibility "route info marks a visible nonblank page recent-eligible"
+    (Wire.get "route/eligible-for-recent?" (info visible_uuid) = Some (Wire.Bool true));
+  xfail_route_eligibility "route info rejects hidden pages from recents"
+    (Wire.get "route/eligible-for-recent?" (info hidden_uuid) = Some (Wire.Bool false));
+  xfail_route_eligibility "route info rejects blank-title pages from recents"
+    (Wire.get "route/eligible-for-recent?" (info blank_uuid) = Some (Wire.Bool false))
+
 let test_expired_page_restore () =
   let conn =
     create_conn_with_blocks
@@ -6412,6 +6454,8 @@ let cases =
   ; Alcotest.test_case "get-page-blocks-tree-shape-contract" `Quick
       test_get_page_blocks_tree_shape_contract
   ; Alcotest.test_case "get-page-route-info" `Quick test_get_page_route_info
+  ; Alcotest.test_case "get-page-route-info-recent-eligibility" `Quick
+      test_get_page_route_info_recent_eligibility
   ; Alcotest.test_case "expired-page-restore" `Quick test_expired_page_restore
   ; Alcotest.test_case "reset-db-replaces-conn-db" `Quick test_reset_db
   ; Alcotest.test_case "get-class-objects-returns-entities-for-class-test" `Quick
