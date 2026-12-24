@@ -390,6 +390,7 @@ let download_source_is_current repo source =
 
 let download_target_changed () =
   err "rtc.exception/download-asset-failed" "The graph changed during asset download"
+    ~data:[ Wire.Keyword "graph-changed", Wire.Bool true ]
 
 (* download-remote-asset! *)
 let download_remote_asset_impl repo graph_id asset_uuid asset_type
@@ -528,12 +529,60 @@ let download_remote_asset_fn = ref download_remote_asset_impl
 let download_remote_asset repo graph_id asset_uuid asset_type =
   !download_remote_asset_fn repo graph_id asset_uuid asset_type
 
+let exn_data_field name e =
+  match e with
+  | Dispatcher.Exn_info (_, fields) ->
+      Option.bind (Wire.get "data" (Wire.Map fields)) (Wire.get name)
+  | _ -> None
+
 let pending_downloads = Hashtbl.create 16
+
+type download_retry =
+  { failures : int
+  ; last_failure : Time.monotonic_ms
+  }
+
+let download_retries = Hashtbl.create 16
+let initial_download_retry_delay_ms = 2_000.
+let max_download_retry_delay_ms = 300_000.
+
+let download_retry_delay failures =
+  min max_download_retry_delay_ms
+    (initial_download_retry_delay_ms
+     *. (2. ** float_of_int (failures - 1)))
+
+let download_retry_active key =
+  Sync_state.with_graph_access (fun () ->
+      match Hashtbl.find_opt download_retries key with
+      | Some state ->
+          Time.diff_monotonic_ms state.last_failure (Time.monotonic_now ())
+          < download_retry_delay state.failures
+      | None -> false)
+
+let clear_download_retry key =
+  Sync_state.with_graph_access (fun () -> Hashtbl.remove download_retries key)
+
+let note_download_failure key =
+  Sync_state.with_graph_access (fun () ->
+      let failures =
+        match Hashtbl.find_opt download_retries key with
+        | Some state -> state.failures + 1
+        | None -> 1
+      in
+      Hashtbl.replace download_retries key
+        { failures; last_failure = Time.monotonic_now () })
+
+let download_retry_cooldown_error () =
+  err "rtc.exception/download-asset-failed" "download asset failed"
+    ~data:[ Wire.Keyword "retry-cooldown", Wire.Bool true ]
 
 (* A view request can race the download initiated by RTC replay. Reserve
    the download before checking storage so both callers share one result. *)
 let download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
   let key = repo, graph_id, asset_uuid, asset_type in
+  if download_retry_active key then
+    Db_worker_effect.error (download_retry_cooldown_error ())
+  else
   let source, task, start =
     Sync_state.with_graph_access (fun () ->
         let source = Worker_state.datascript_conn repo in
@@ -551,10 +600,20 @@ let download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
       >>= fun exists ->
       Sync_state.with_graph_access (fun () ->
           if not (download_source_is_current repo source) then Db_worker_effect.error (download_target_changed ())
-          else if exists then Db_worker_effect.pure false
-          else
-            download_remote_asset repo (Some graph_id) asset_uuid (Some asset_type)
-            >>= fun () -> Db_worker_effect.pure true)
+          else if exists then begin
+            clear_download_retry key;
+            Db_worker_effect.pure false
+          end else
+            Db_worker_effect.catch
+              (download_remote_asset repo (Some graph_id) asset_uuid (Some asset_type)
+               >>= fun () ->
+               clear_download_retry key;
+               Db_worker_effect.pure true)
+              (fun e ->
+                 (match exn_data_field "status" e, exn_data_field "graph-changed" e with
+                  | Some (Wire.Int (401 | 403)), _ | _, Some (Wire.Bool true) -> ()
+                  | _ -> note_download_failure key);
+                 Db_worker_effect.error e))
     in
     let download =
       Db_worker_effect.finally download (fun () ->
@@ -778,22 +837,23 @@ let enqueue_asset_sync repo client ~enqueue_asset_task ~current_client
      : unit)
 
 let auth_denied_error e =
-  let status = match e with
-    | Dispatcher.Exn_info (_, fields) ->
-        Option.bind (Wire.get "data" (Wire.Map fields)) (Wire.get "status")
-    | _ -> None in
-  match status with Some (Wire.Int (401 | 403)) -> true | _ -> false
+  match exn_data_field "status" e with
+  | Some (Wire.Int (401 | 403)) -> true
+  | _ -> false
+
+let download_retry_cooldown e =
+  exn_data_field "retry-cooldown" e = Some (Wire.Bool true)
 
 let log_request_asset_download_failed repo asset_uuid e =
-  if not (auth_denied_error e) then
+  if not (auth_denied_error e) && not (download_retry_cooldown e) then
     Worker_log.error "db-sync/request-asset-download-failed"
-    [ ("repo", repo); ("asset-uuid", asset_uuid)
-    ; ("error", Printexc.to_string e)
-    ; ("cause", match e with
-        | Dispatcher.Exn_info (_, fields) ->
-            (match Option.bind (Wire.get "data" (Wire.Map fields)) (Wire.get "cause") with
-             | Some (Wire.String cause) -> cause | _ -> "")
-        | _ -> "") ]
+    ([ ("repo", repo); ("asset-uuid", asset_uuid)
+     ; ("error", Printexc.to_string e)
+     ; ("cause", match exn_data_field "cause" e with
+         | Some (Wire.String cause) -> cause | _ -> "") ]
+     @ match exn_data_field "status" e with
+       | Some (Wire.Int status) -> [ "status", string_of_int status ]
+       | _ -> [])
 
 let eager_remote_asset_download_owner () : bool =
   Sync_util.cli_node_owner () || Runtime_env.electron_owner ()

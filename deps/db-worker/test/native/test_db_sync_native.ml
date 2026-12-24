@@ -21416,6 +21416,33 @@ let test_failed_pull_does_not_confirm_journal_echo () =
           check "failed pull does not upload against an incomplete journal"
             (not (List.exists (fun m -> Wire.get "type" m = Some (Wire.String "tx/batch")) !sent))))
 
+let test_asset_download_failure_backs_off_retry () =
+  preserve_state (fun () ->
+      let conn = Db_test_util.create_conn_bare () in
+      let ops = Sqlite.open_db ~path:":memory:" in
+      Fun.protect ~finally:(fun () -> Sqlite.close ops) (fun () ->
+          with_datascript_conns conn (Some ops) (fun () ->
+              let graph_id = fresh_uuid () in
+              let asset_uuid = fresh_uuid () in
+              let downloads = ref 0 in
+              Sync_assets.download_remote_asset_fn := (fun _ _ _ _ ->
+                  incr downloads;
+                  Db_worker_effect.error
+                    (Sync_util.ex_info "download asset failed"
+                       [ Wire.Keyword "type", kw "rtc.exception/download-asset-failed"
+                       ; ( Wire.Keyword "data"
+                         , Wire.Map [ Wire.Keyword "status", Wire.Int 404 ] ) ]));
+              ignore
+                (await_error
+                   (Sync_assets.download_remote_asset_if_missing test_repo graph_id
+                      asset_uuid "png"));
+              ignore
+                (await_error
+                   (Sync_assets.download_remote_asset_if_missing test_repo graph_id
+                      asset_uuid "png"));
+              check "an immediate retry does not repeat a failed asset download"
+                (!downloads = 1))))
+
 let test_desktop_snapshot_assets_do_not_block () =
   preserve_state (fun () ->
       Unix.putenv "LOGSEQ_OWNER_SOURCE" "electron";
@@ -21706,7 +21733,9 @@ let () =
         ; Alcotest.test_case "a failed graph seed rolls back its bootstrap intent" `Quick
             test_bootstrap_seed_and_intent_commit_together ] )
     ; ( "snapshot-assets"
-      , [ Alcotest.test_case "desktop-starts-background-download" `Quick
+      , [ Alcotest.test_case "asset-download-failure-backs-off-retry" `Quick
+            test_asset_download_failure_backs_off_retry
+        ; Alcotest.test_case "desktop-starts-background-download" `Quick
             test_desktop_snapshot_assets_do_not_block
         ; Alcotest.test_case "journal-auth-drop-recovers-on-hello" `Quick
             test_journal_asset_auth_drop_recovers_on_hello ] )
