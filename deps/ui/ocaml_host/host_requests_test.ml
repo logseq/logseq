@@ -6978,7 +6978,9 @@ let () = with_test_entry (fun () ->
                Wire.Keyword "block/title", Wire.String "outline"])) in
   let page = {summary with Model.page_blocks = List.init 4200 (fun id ->
     let block = Model.empty_block ~uuid:(uuid id) ~title:(if id = 5 then "Visible preview" else "") ~is_page:false in
-    if id = 0 then {block with block_db_collapsable=true} else block)} in
+    if id = 0 then {block with block_db_collapsable=true}
+    else if id = 1 then {block with block_asset_type=Some "png"; block_asset_width=Some 64; block_asset_height=Some 32}
+    else block)} in
   let project ?previous page =
     P.create ?previous ~reuse_roots:true ~expanded:(fun ~scope:_ _ -> true)
       ~children_of:Editor_state.children_of
@@ -7139,9 +7141,10 @@ let () = with_test_entry (fun () ->
         (row 2 = reversal_row);
       offset := 600.;
       update ~fast:true ();
-      check "The reversal stability band stays bounded" (row 2 = None);
+      check "The reversal stability band stays bounded" (row 2 = None && row 1 = None);
       offset := 0.;
       update ~fast:true ();
+      check "A returning image has a real row instead of an empty preview during a fling" (row 1 <> None);
       update ();
       check "A distant outline end does not request a page" (!page_requests = 0);
       let report_extent ~top extent =

@@ -392,7 +392,11 @@ let window_rows ?can_preview_journal ~preview_row ~mount ~estimate_height ~estim
       let fresh = in_window && not defer && not pinned && not retained in
       (* A jump can leave no mounted row to anchor the landing. Keep the
          estimated space of cold rows above it until they enter the viewport. *)
-      let previewable = fresh && (pending || Option.for_all (fun eligible -> eligible row) can_preview_journal) in
+      let previewable = fresh && (pending || match can_preview_journal, row with
+        | Some eligible, _ -> eligible row
+        | None, Outliner_projection.Block {block; _} when Hashtbl.mem measured id ->
+            not (Option.exists Asset_dom.is_image block.block_asset_type)
+        | None, _ -> true) in
       let leading = fresh && last <= bounds.visible_start
         && (pending || (journals && not !exporting && not (Hashtbl.mem measured id))) in
       if leading then pending_above := Some last;
