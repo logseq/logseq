@@ -52,6 +52,7 @@ let context_of_value (v : value) : Export_file.context =
   ; export_default_property_values_as_blocks =
       b "export-default-property-values-as-blocks?"
   ; preserve_block_refs = b "preserve-block-refs?"
+  ; link_attachments = b "link-attachments?"
   ; date_formatter = s "date-formatter"
   ; encode_highlight_as_mark = b "encode-highlight-as-mark?" }
 
@@ -63,12 +64,13 @@ let tree_opts_of_value (v : value) : Export_file.tree_opts =
   (* Mixed clipboard selections need page titles as roots above their children,
      just like a page linked into an outline. *)
   let include_pages = Clj_value.truthy (Clj_value.map_get v "include-page-content?") in
-  { Export_file.default_tree_opts with
-    link = include_pages
+  {
+    Export_file.link = include_pages
   ; init_level =
       (match Sqlite_build.bm_get_opt m "init-level" with
        | Some (Int64 n) -> Datascript.Util.int64_to_int n
        | _ -> if include_pages then Some 1 else None)
+  ; include_page_properties = Clj_value.truthy (Clj_value.map_get v "include-page-properties?")
   ; open_blocks_only =
       (match Sqlite_build.bm_get_opt m "open-blocks-only?" with
        | Some v -> Sqlite_build.truthy v
@@ -311,7 +313,8 @@ let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
     Map
       [ Keyword "open-blocks-only?", Bool open_blocks_only
       ; Keyword "include-properties?", Bool include_properties
-      ; Keyword "include-page-content?", Clj_value.map_get options_v "include-page-content?" ]
+      ; Keyword "include-page-content?", Clj_value.map_get options_v "include-page-content?"
+      ; Keyword "include-page-properties?", Clj_value.map_get options_v "include-page-properties?" ]
   in
   let format_string = function Keyword f | String f -> f | _ -> "markdown" in
   match format_type with

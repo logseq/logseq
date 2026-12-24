@@ -158,7 +158,9 @@ let test_filter_only_public_pages_and_blocks () =
                ; ( kw "block/alias"
                  , Set [ Vector [ kw "build/page"
                                 ; Map [ kw "block/title"
-                                      , String "page2-alias" ] ] ] ) ])
+                                      , String "page2-alias" ] ]
+                       ; Vector [ kw "build/page"
+                                ; Map [ kw "block/title", String "page1" ] ] ] ) ])
           [ block "b21"
           ; block "![thumb-on-fire.PNG](../assets/thumb-on-fire_1648822523866_0.PNG)" ]
       ; pab
@@ -211,6 +213,7 @@ let publishing_fixture_conn () =
   let conn = conn_with_blocks
     [ pab (page "Home")
         [ block "Published **bold** [[Other]] and $x^2$"
+        ; block "Public document"
         ; block "Public asset"
         ; query "Published query" "Linked page content"
         ; query "Empty published query" "No published block matches this title"
@@ -223,14 +226,15 @@ let publishing_fixture_conn () =
         ; block "Private asset" ] ]
   in
   let asset_class = Option.get (Datascript.entity (db_of conn) (Ident "logseq.class/Asset")) in
-  List.iter (fun (title, uuid) ->
+  List.iter (fun (title, uuid, ext) ->
     let asset = Option.get (block_by_title (db_of conn) title) in
     ignore (Datascript.transact_conn conn
       [ Add (Entity_id asset.id, "block/uuid", Uuid uuid)
       ; Add (Entity_id asset.id, "block/tags", Ref asset_class.id)
-      ; Add (Entity_id asset.id, "logseq.property.asset/type", String "png") ]))
-    [ "Public asset", "11111111-1111-4111-8111-111111111111"
-    ; "Private asset", "22222222-2222-4222-8222-222222222222" ];
+      ; Add (Entity_id asset.id, "logseq.property.asset/type", String ext) ]))
+    [ "Public asset", "11111111-1111-4111-8111-111111111111", "png"
+    ; "Private asset", "22222222-2222-4222-8222-222222222222", "png"
+    ; "Public document", "33333333-3333-4333-8333-333333333333", "pdf" ];
   conn
 
 let publishing_fixture () =
@@ -334,6 +338,117 @@ let test_publishing_frontend () =
         && (String.sub html i (String.length needle) = needle || contains (i + 1)) in
       contains 0)))
 
+let contains s needle =
+  let n = String.length needle in
+  let rec go i =
+    i + n <= String.length s
+    && (String.sub s i n = needle || go (i + 1))
+  in
+  n = 0 || go 0
+
+let test_recycled_page () =
+  let conn = conn_with_blocks
+    [ pab (page "Formerly public" ~properties:[kw "logseq.property/publishing-public?", Bool true])
+        [block "Deleted child"] ] in
+  let page = Option.get (block_by_title (db_of conn) "Formerly public") in
+  ignore (Db_tx.transact conn (Outliner_recycle.recycle_page_tx_data (db_of conn) page ()));
+  List.iter (fun export ->
+    let filtered, _ = export (db_of conn) in
+    check "Recycle hides previously public pages" (block_by_title filtered "Formerly public" = None);
+    check "Recycle hides their children" (block_by_title filtered "Deleted child" = None))
+    [Publishing_db.clean_export; Publishing_db.filter_only_public_pages_and_blocks]
+
+let test_standalone_links () =
+  let conn = conn_with_blocks
+    [ pab (page "Home" ~properties:
+          [ kw "block/alias", Set [Vector [kw "build/page"; Map [kw "block/title", String "Nickname"]]]
+          ; kw "logseq.property/description", String "Page property marker" ])
+        [block "Linked targets"]
+    ; pab (page "One") [block "First target"]
+    ; pab (page "Two") [block "Second target"] ] in
+  let find title = Option.get (block_by_title (db_of conn) title) in
+  let reference title = "[[" ^ Option.get (Ldb.uuid_value (find title) "block/uuid") ^ "]]" in
+  let refs = reference "One" ^ " " ^ reference "Two" in
+  ignore (Datascript.transact_conn conn
+    [ Add (Entity_id (find "Linked targets").id, "block/title", String refs)
+    ; Add (Entity_id (find "One").id, "block/title", String "Same")
+    ; Add (Entity_id (find "Two").id, "block/title", String "Same") ]);
+  let html = Publishing_html.standalone_document (db_of conn) ~graph:"Demo" in
+  check "Aliases target the owning section"
+    (contains html "<span id=\"/page/Nickname\"></span>\n<section id=\"/page/Home\">");
+  check "Same-title references resolve to separate pages"
+    (contains html "href=\"#/page/Same\">[[Same]]</a>"
+     && contains html ("href=\"#" ^ Publishing_html.standalone_anchor "Same (2)" ^ "\">[[Same (2)]]</a>"));
+  check "Standalone pages include page properties" (contains html "Page property marker");
+  check "Standalone exports disable scripts" (contains html "script-src 'none'")
+
+let test_public_downloads () =
+  let conn = publishing_fixture_conn () in
+  let repo = "logseq_db_Public_downloads" in
+  let graph_id = Db_test_util.gen_uuid () in
+  Sync_download.set_graph_sync_metadata conn graph_id false;
+  let remote title =
+    let asset = Option.get (block_by_title (db_of conn) title) in
+    Add (Entity_id asset.id, "logseq.property.asset/remote-metadata", Map []) in
+  ignore (Datascript.transact_conn conn [remote "Private asset"; remote "Public asset"]);
+  let previous = !Sync_assets.download_remote_assets_if_missing_fn in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect ~finally:(fun () ->
+    Worker_state.drop_datascript_conn repo;
+    Sync_assets.download_remote_assets_if_missing_fn := previous) (fun () ->
+      let requested = ref [] in
+      Sync_assets.download_remote_assets_if_missing_fn := (fun _ _ candidates ->
+        requested := candidates; Db_worker_effect.pure Wire.Nil);
+      ignore (await (Endpoint_export.build_publishing_html
+        [Wire.String repo; Wire.kw_map ["standalone?", Wire.Bool true;
+          "repo-config", Wire.kw_map ["publishing/all-pages-public?", Wire.Bool true]] ]));
+      check "Only public synced attachments are requested"
+        (!requested = ["11111111-1111-4111-8111-111111111111", "png"]))
+
+let test_standalone_frontend () =
+  let conn = publishing_fixture_conn () in
+  let result =
+    Publishing_html.build_html (db_of conn)
+      (Map
+        [ kw "repo", String "logseq_db_Published"
+        ; kw "standalone?", Bool true
+        ; kw "repo-config", Map
+            [ kw "publishing/all-pages-public?", Bool true ] ])
+  in
+  let html = match result with
+    | Map fields -> (match List.assoc_opt (kw "html") fields with
+        | Some (String s) -> s | _ -> failwith "HTML missing")
+    | _ -> failwith "export result missing"
+  in
+  let asset_filenames = match result with
+    | Map fields -> (match List.assoc_opt (kw "asset-filenames") fields with
+        | Some (Vector names) ->
+            List.filter_map (function String s -> Some s | _ -> None) names
+        | _ -> [])
+    | _ -> []
+  in
+  check "Standalone export renders public block content"
+    (contains html "<b>bold</b>");
+  check "Standalone export keeps the public image asset reference"
+    (contains html "../assets/11111111-1111-4111-8111-111111111111.png");
+  check "Standalone export lists only public assets"
+    (List.sort String.compare asset_filenames =
+        [ "11111111-1111-4111-8111-111111111111.png"; "33333333-3333-4333-8333-333333333333.pdf" ]);
+  check "Standalone export links non-image attachments"
+    (contains html "href=\"../assets/33333333-3333-4333-8333-333333333333.pdf\"");
+  check "Standalone export never includes private content"
+    (not (contains html "Private content must not ship"));
+  check "Standalone export never references private assets"
+    (not (contains html "22222222-2222-4222-8222-222222222222"));
+  check "Standalone export anchors each public page"
+    (contains html "<section id=\"/page/Other\">");
+  check "Standalone page references resolve to in-page anchors"
+    (contains html "href=\"#/page/Other\"");
+  check "Standalone export ships no JavaScript"
+    (not (contains html "<script"));
+  check "Standalone export does not reference the app shell"
+    (not (contains html "static/js/main.js"))
+
 let test_memory_api () =
   let conn = conn_with_blocks
       [ pab (page "Home") [ block "Visible block" ]
@@ -411,8 +526,8 @@ let test_memory_api () =
     | Some w -> Alcotest.(check (option int)) ("Default " ^ feature ^ " rows")
         (Some count) (Option.bind (Wire.get "count" w) Wire.as_int)
     | None -> failwith ("Missing " ^ feature))
-    [ "property-objects", "logseq.property.asset/type", 2, []
-    ; "class-objects", "logseq.class/Asset", 2,
+    [ "property-objects", "logseq.property.asset/type", 3, []
+    ; "class-objects", "logseq.class/Asset", 3,
         [ "group-by-property-ident", Wire.Keyword "block/page" ] ];
   let _, error = call "thread-api/apply-outliner-ops" [ Wire.String repo; Wire.Array [] ] in
   check "Publishing rejects graph mutations" (error <> None);
@@ -487,6 +602,10 @@ let () =
       , [ Alcotest.test_case "memory publishing API" `Quick test_memory_api
         ; Alcotest.test_case "memory publishing search" `Quick test_memory_search
         ; Alcotest.test_case "LUI publishing frontend" `Quick test_publishing_frontend
+        ; Alcotest.test_case "deleted pages" `Quick test_recycled_page
+        ; Alcotest.test_case "standalone page links" `Quick test_standalone_links
+        ; Alcotest.test_case "public attachment downloads" `Quick test_public_downloads
+        ; Alcotest.test_case "standalone publishing export" `Quick test_standalone_frontend
         ; Alcotest.test_case "portable export artifact" `Quick test_export_artifact
         ; Alcotest.test_case "export failure" `Quick test_export_failure
         ; Alcotest.test_case "clean-export!" `Quick test_clean_export

@@ -221,6 +221,20 @@ let strip_trailing_slashes s =
   done;
   String.sub s 0 !j
 
+(* RFC 4648 base64 over a byte-packed string — pure OCaml so the same
+   source runs on Melange and native. *)
+let base64_encode payload =
+  let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" in
+  let len = String.length payload in
+  String.init (((len + 2) / 3) * 4) (fun index ->
+    let b = index / 4 * 3 in
+    let byte i = if i < len then Char.code payload.[i] else 0 in
+    match index mod 4 with
+    | 0 -> alphabet.[byte b lsr 2]
+    | 1 -> alphabet.[((byte b land 3) lsl 4) lor (byte (b + 1) lsr 4)]
+    | 2 -> if b + 1 >= len then '=' else alphabet.[((byte (b + 1) land 15) lsl 2) lor (byte (b + 2) lsr 6)]
+    | _ -> if b + 2 >= len then '=' else alphabet.[byte (b + 2) land 63])
+
 (* binary string -> Uint8Array — the Js.Typed_array stub makes this
    identical source compile on both platforms (Bytes.t on native) *)
 let binary_to_u8 (s : string) : Js.Typed_array.Uint8Array.t =

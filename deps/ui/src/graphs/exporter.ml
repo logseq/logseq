@@ -257,27 +257,70 @@ let export_transit = with_graph (fun graph ->
     ~mime:"application/transit+json" text;
   Js.Promise.resolve ())
 
-(* Browser downloads the embedded HTML; desktop installs its existing
-   asset-copy bridge at boot. *)
-let save_publishing : (string -> string -> string list -> unit Js.Promise.t) ref =
-  ref (fun _repo html _assets ->
-    Ui_services.files_download_text ~filename:"index.html"
-      ~mime:"text/html" html;
-    Js.Promise.resolve ())
+(* MIME for embedded asset data URIs — the extension drives decoding,
+   matching Asset_store.object_url. *)
+let publishing_mime filename =
+  let ext =
+    match String.rindex_opt filename '.' with
+    | Some i -> String.sub filename (i + 1) (String.length filename - i - 1)
+    | None -> ""
+  in
+  match String.lowercase_ascii ext with
+  | "png" -> "image/png"
+  | "jpg" | "jpeg" -> "image/jpeg"
+  | "gif" -> "image/gif"
+  | "svg" -> "image/svg+xml"
+  | "webp" -> "image/webp"
+  | "avif" -> "image/avif"
+  | "bmp" -> "image/bmp"
+  | "ico" -> "image/x-icon"
+  | "pdf" -> "application/pdf"
+  | _ -> "application/octet-stream"
+
+(* Embed the referenced public assets as data URIs so the single file works
+   from an empty folder over file://. Only filenames in the worker's asset
+   list are embedded — the worker computes it from the privacy-filtered db,
+   so bytes of private assets never enter the export. *)
+let embed_publishing_assets ~repo html asset_filenames =
+  let public = Hashtbl.create (List.length asset_filenames) in
+  List.iter (fun name -> Hashtbl.replace public ("../assets/" ^ name) name) asset_filenames;
+  let embedded = Hashtbl.create 16 in
+  let load name =
+    match Hashtbl.find_opt embedded name with
+    | Some url -> Js.Promise.resolve url
+    | None ->
+        let* data = Asset_store.read_asset ~repo ~name in
+        let payload = String.init (Js.Typed_array.Uint8Array.length data)
+            (fun i -> Char.chr (Js.Typed_array.Uint8Array.unsafe_get data i)) in
+        let url = "data:" ^ publishing_mime name ^ ";base64," ^ Str_util.base64_encode payload in
+        Hashtbl.add embedded name url;
+        Js.Promise.resolve url
+  in
+  (* The HTML writer quotes attributes and escapes quotes in their values.
+     Match entire URLs in one pass, leaving prose and filenames with a
+     common prefix unchanged. *)
+  let rec embed acc = function
+    | attr :: url :: rest when (Str_util.ends_with attr " src=" || Str_util.ends_with attr " href=")
+                               && Hashtbl.mem public url ->
+        let* data_url = load (Hashtbl.find public url) in
+        let attr = if Str_util.ends_with attr " href=" then
+            String.sub attr 0 (String.length attr - 6) ^ " download href="
+          else attr in
+        embed (data_url :: attr :: acc) rest
+    | part :: rest -> embed (part :: acc) rest
+    | [] -> Js.Promise.resolve (String.concat "\"" (List.rev acc))
+  in
+  embed [] (String.split_on_char '"' html)
 
 let export_html () =
   (let repo = Runtime.repo () in
    if repo = "" then failwith "Publishing requires an open graph";
    let* config = Sdk_config.read_config repo in
-   let theme = match Settings_view.current_mode () with
-     | "system" -> if Ui_services.theme_prefers_dark () then "dark" else "light"
-     | mode -> mode in
    let* w = Runtime.invoke2 "thread-api/build-publishing-html" (Wire.String repo)
      (Wire.Map
        [ Wire.Keyword "repo", Wire.String repo
        ; Wire.Keyword "repo-config", config
-       ; Wire.Keyword "app-state", Wire.Map
-           [ Wire.Keyword "ui/theme", Wire.String theme ] ]) in
+       ; Wire.Keyword "standalone?", Wire.Bool true ]) in
    let html = match Wire.get w "html" with
      | Some (Wire.String html) -> html
      | _ -> failwith "Publishing HTML missing" in
@@ -286,7 +329,10 @@ let export_html () =
          | Wire.String name -> name
          | _ -> failwith "Publishing asset filename must be a string") assets
      | _ -> failwith "Publishing assets missing" in
-   !save_publishing repo html assets)
+   let* html = embed_publishing_assets ~repo html assets in
+   Ui_services.files_download_binary ~filename:"index.html"
+     ~mime:"text/html" (Platform.encode_utf8_bytes html);
+   Js.Promise.resolve ())
   |> Js.Promise.catch (fun error ->
        Ui_services.log_error ("Publishing export failed", error);
        Toast.error (T.t "export/public-pages-failed-error");

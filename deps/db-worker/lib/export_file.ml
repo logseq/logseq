@@ -11,6 +11,7 @@ type context =
   ; export_node_property_values_as_page_refs : bool
   ; export_default_property_values_as_blocks : bool
   ; preserve_block_refs : bool
+  ; link_attachments : bool
   ; date_formatter : string option
   ; encode_highlight_as_mark : bool }
 
@@ -22,6 +23,7 @@ let mirror_context =
   ; export_node_property_values_as_page_refs = true
   ; export_default_property_values_as_blocks = true
   ; preserve_block_refs = true
+  ; link_attachments = false
   ; date_formatter = None
   ; encode_highlight_as_mark = false }
 
@@ -466,12 +468,13 @@ and asset_export_href (b : entity) : string option =
 
 (* cljs asset-export-title: image assets keep their hidden file metadata out
    of the property export, so the block title must carry the image reference. *)
-and asset_export_title (b : entity) (title : string) : string option =
-  if Ldb.asset b && image_asset_type (Ldb.value b "logseq.property.asset/type") then
+and asset_export_title ctx (b : entity) (title : string) : string option =
+  let image = image_asset_type (Ldb.value b "logseq.property.asset/type") in
+  if Ldb.asset b && (image || ctx.link_attachments) then
     match asset_export_href b with
     | Some href ->
         Some
-          ("![" ^ markdown_link_label title ^ "](" ^ markdown_link_url href ^ ")")
+          ((if image then "![" else "[") ^ markdown_link_label title ^ "](" ^ markdown_link_url href ^ ")")
     | None -> None
   else None
 
@@ -485,11 +488,11 @@ and block_title_content db (b : entity) (ctx : context) : string option =
       in
       (match title with
        | Some title ->
-           (match asset_export_title b title with
+           (match asset_export_title ctx b title with
             | Some _ as asset_title -> asset_title
             | None -> Some title)
        | None ->
-           (match asset_export_title b "" with
+           (match asset_export_title ctx b "" with
             | Some _ as asset_title -> asset_title
             | None -> None))
 

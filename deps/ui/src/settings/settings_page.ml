@@ -717,17 +717,7 @@ module Account_settings = struct
 
   let encryption_key value = T.t ("encryption/" ^ value)
 
-  let key_base64 bytes =
-    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" in
-    let len = String.length bytes in
-    String.init (((len + 2) / 3) * 4) (fun index ->
-      let b = index / 4 * 3 in
-      let byte i = if i < len then Char.code bytes.[i] else 0 in
-      match index mod 4 with
-      | 0 -> alphabet.[byte b lsr 2]
-      | 1 -> alphabet.[((byte b land 3) lsl 4) lor (byte (b + 1) lsr 4)]
-      | 2 -> if b + 1 >= len then '=' else alphabet.[((byte (b + 1) land 15) lsl 2) lor (byte (b + 2) lsr 6)]
-      | _ -> if b + 2 >= len then '=' else alphabet.[byte (b + 2) land 63])
+  let key_base64 = Str_util.base64_encode
 
   let encryption : t =
    Lui_elements.custom (fun ctx parent ->

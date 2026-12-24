@@ -560,6 +560,11 @@ let hiccup_attr_value = function
   | Bool false | Nil -> None
   | _ -> None
 
+let valid_attribute_name name =
+  name <> "" && String.for_all (function
+    | 'a' .. 'z' | '0' .. '9' | '_' | '-' | ':' | '.' -> true
+    | _ -> false) name
+
 let hiccup_attrs kvs =
   List.filter_map
     (fun (k, v) ->
@@ -568,7 +573,7 @@ let hiccup_attrs kvs =
           let name = String.lowercase_ascii raw in
           match hiccup_attr_value v with
           | Some value
-            when not (hiccup_event_attr name)
+            when valid_attribute_name name && not (hiccup_event_attr name)
                  && name <> "srcdoc"
                  && not (hiccup_bad_url_attr name value) ->
               Some (name, value)

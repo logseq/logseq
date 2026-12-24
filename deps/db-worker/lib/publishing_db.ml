@@ -38,7 +38,7 @@ let property_idents (e : entity) : string list =
 
 (* cljs get-db-public-pages — public pages plus directly related tag and
    property pages. Returns the full (concat ...) list like cljs. *)
-let get_db_public_pages (db : db) : entity_id list =
+let get_db_public_pages ~excluded (db : db) : entity_id list =
   let pages =
     Ds_timed.q_string ~caller:__FUNCTION__ db
       ~inputs:[ prop_rules () ]
@@ -47,6 +47,7 @@ let get_db_public_pages (db : db) : entity_id list =
         :where (property ?p :logseq.property/publishing-public? true) [?p :block/name]]"
     |> result_eids |> IntSet.of_list
   in
+  let pages = IntSet.diff pages excluded in
   let page_ents =
     List.filter_map
       (fun id -> Datascript.entity db (Entity_id id))
@@ -171,16 +172,28 @@ let add_missing_built_in_block_timestamps (db : db) : db =
 
 let eid_of_v = function Ref n -> n | _ -> -1
 
+(* Apply explicit privacy and deletion before expanding aliases, tags and
+   properties, and again before extracting assets from the resulting graph. *)
+let excluded_entities db =
+  let denied = get_db_public_false_pages db in
+  let rec descendants seen = function
+    | [] -> seen
+    | id :: rest when IntSet.mem id seen -> descendants seen rest
+    | id :: rest ->
+        let children = Seq.fold_left (fun acc (d : datom) -> d.e :: acc) rest
+            (datoms db Avet ~a:"block/parent" ~v:(Ref id) ()) in
+        descendants (IntSet.add id seen) children
+  in
+  let deleted = Seq.fold_left (fun acc (d : datom) -> d.e :: acc) []
+      (datoms db Avet ~a:"logseq.property/deleted-at" ()) in
+  let excluded = IntSet.union denied (descendants IntSet.empty deleted) in
+  IntSet.fold (fun page ids ->
+    Seq.fold_left (fun ids (d : datom) -> IntSet.add d.e ids) ids
+      (datoms db Avet ~a:"block/page" ~v:(Ref page) ())) excluded excluded
+
 (* cljs clean-export! — all pages public unless publishing-public? false *)
 let clean_export (db : db) : db * string list =
-  let private_pages = get_db_public_false_pages db in
-  let non_public =
-    IntSet.fold
-      (fun page ids ->
-        Seq.fold_left (fun ids (d : datom) -> IntSet.add d.e ids) ids
-          (datoms db Avet ~a:"block/page" ~v:(Ref page) ()))
-      private_pages private_pages
-  in
+  let non_public = excluded_entities db in
   let filtered =
     Datascript.filter db (fun _db (d : datom) ->
       let ns =
@@ -270,12 +283,14 @@ let get_db_public_ents (db : db) (public_pages : IntSet.t) : IntSet.t =
 (* cljs filter-only-public-pages-and-blocks — all pages private unless
    publishing-public? true *)
 let filter_only_public_pages_and_blocks (db : db) : db * string list =
-  let public_pages' = get_db_public_pages db in
+  let excluded = excluded_entities db in
+  let public_pages' = get_db_public_pages ~excluded db |> List.filter (fun id -> not (IntSet.mem id excluded)) in
   let public_pages =
     IntSet.union (IntSet.of_list public_pages')
       (get_aliases_for_page_ids db public_pages')
+    |> fun pages -> IntSet.diff pages excluded
   in
-  let public_ents = get_db_public_ents db public_pages in
+  let public_ents = IntSet.diff (get_db_public_ents db public_pages) excluded in
   let filtered =
     Datascript.filter db (fun _db (d : datom) -> IntSet.mem d.e public_ents)
   in

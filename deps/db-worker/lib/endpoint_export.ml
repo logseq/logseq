@@ -593,9 +593,20 @@ let build_publishing_html args =
   match Worker_state.datascript_conn repo with
   | None -> Db_worker_effect.pure Wire.Nil
   | Some conn ->
-      Db_worker_effect.pure
-        (Ds_wire.transit_of_value
-           (Publishing_html.build_html (Datascript.db conn) options_v))
+      let db = Datascript.db conn in
+      let result = Ds_wire.transit_of_value (Publishing_html.build_html db options_v) in
+      match Clj_value.map_get options_v "standalone?", Sync_util.get_graph_id repo,
+            Wire.get "asset-filenames" result with
+      | Bool true, Some graph_id, Some (Wire.Array (_ :: _ as names)) ->
+          (* Await the existing deduplicated download queue before the UI
+             reads the bytes. Keep private files out of the request. *)
+          let public = Hashtbl.create (List.length names) in
+          List.iter (function Wire.String name -> Hashtbl.replace public name () | _ -> ()) names;
+          let candidates = Sync_assets.remote_asset_download_candidates db
+            |> List.filter (fun (uuid, ext) -> Hashtbl.mem public (Sync_assets.asset_file_name uuid ext)) in
+          Db_worker_effect.map (fun _ -> result)
+            (Sync_assets.download_remote_assets_if_missing repo graph_id candidates)
+      | _ -> Db_worker_effect.pure result
 
 let register_build_publishing_html () =
   Dispatcher.register "thread-api/build-publishing-html" build_publishing_html
