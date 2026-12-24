@@ -5,6 +5,8 @@ module Editor_ime :
     val feed :
       ('a * Lui_ime.state) option ref -> sink:'a -> Lui_ime.input -> unit
   end
+val document_wheel :
+  Lui_store.t -> path:(unit -> int list) -> Lui_window.Input.t -> Lui_window.Input.t
 val windows_window_shortcut :
   Lui_window.Input.mods -> repeat:bool -> string -> [ `Restart | `New_window ] option
 val text_entry : string -> bool

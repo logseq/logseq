@@ -279,7 +279,8 @@ let leaf_of_focus st = (L.active (Runtime.signal_get st.layout)).L.focus
 (* write the leaf's model scroll offset into its live scroller once the
    content has had a chance to render — at navigate time the scroller is
    still empty, so retry on deferred beats until the offset sticks *)
-let anchor_scroll st leaf_id px =
+let anchor_scroll ~committed st leaf_id (leaf : L.leaf) =
+  let px = leaf.L.scroll in
   (* A later navigation may reuse the same scroller. Stop retrying when
      the graph, workspace, leaf history or saved position changes. *)
   let visit () =
@@ -287,7 +288,7 @@ let anchor_scroll st leaf_id px =
     st.repo, layout.L.active_ws, L.find_leaf_in layout leaf_id
   in
   let owner = visit () in
-  let rec attempt n =
+  let rec attempt delay n =
     if n > 0 then
       ignore
         (Ui_services.timers_timeout
@@ -296,15 +297,22 @@ let anchor_scroll st leaf_id px =
                let layout = Runtime.signal_get st.layout in
                match Ui_services.dom_by_id (scroller_dom_id layout leaf_id) with
                | Some el when el.Ui_services.connected () ->
-                   el.Ui_services.set_scroll_top px;
-                   if Float.abs (el.Ui_services.scroll_top () -. px) > 4. then attempt (n - 1)
-               | _ -> attempt (n - 1)
+                   (* During hydration the range may only cover a prefix of the
+                      page. Writing a clamped offset would visit every partial
+                      bottom. Only clamp on the last try if content shrank. *)
+                   (* The journal feed loads the next batch only when
+                      scrolling near the bottom of the current batch. *)
+                   let clamp = n = 1 || leaf.L.payload = L.Home in
+                   el.Ui_services.set_scroll_top ~clamp px;
+                   if Float.abs (el.Ui_services.scroll_top () -. px) > 4. then attempt 60 (n - 1)
+               | _ -> attempt 60 (n - 1)
              end)
-           60)
+           delay)
   in
-  (* Route data and virtualized rows can still be arriving when the route
+  (* A committed route can restore on the next turn, after the view flush.
+     Route data and virtualized rows can still be arriving when the route
      commits. Keep retrying long enough for the initial reload render. *)
-  attempt 40
+  attempt (if committed then 0 else 60) 40
 
 type scroll_restore_context =
   | Fresh_route_commit
@@ -319,12 +327,21 @@ let restores_scroll context payload px =
   | Fresh_route_commit, L.Anchored_page _ -> px > 0.5
   | _ -> true
 
-let anchor_leaf st leaf_id =
+let anchor_leaf ?(committed = false) st leaf_id =
   match L.find_leaf_in (Runtime.signal_get st.layout) leaf_id with
   | Some leaf
     when restores_scroll Stored_position leaf.L.payload leaf.L.scroll ->
-      anchor_scroll st leaf_id leaf.L.scroll
+      anchor_scroll ~committed st leaf_id leaf
   | _ -> ()
+
+let pane_loaded st leaf_id =
+  (* The main view owns its scroll position through route_committed.
+     Loading the pane cache must not start another restoration for it. *)
+  let layout = Runtime.signal_get st.layout in
+  if leaf_id <> main_leaf_id layout then
+    match L.find_leaf_in layout leaf_id with
+    | Some leaf when leaf.L.scroll > 0.5 -> anchor_leaf ~committed:true st leaf_id
+    | _ -> ()
 
 let anchor_workspace st =
   let layout = Runtime.signal_get st.layout in
@@ -351,7 +368,7 @@ let route_committed st route =
          during the restoration retry window; restoring a new visit's zero
          offset must not pull that target back offscreen. A nonzero offset is
          user-owned scroll state and still restores normally. *)
-      if restore then anchor_leaf st leaf_id
+      if restore then anchor_leaf ~committed:true st leaf_id
   | _ -> ()
 
 (* Workspace history is persisted before the router sees the new hash.
@@ -373,17 +390,27 @@ let before_leaf_navigation st leaf_id change =
     before_navigation st change
   else change ()
 
-let go_back st leaf_id = before_leaf_navigation st leaf_id (fun () ->
-  apply ~save:flush_persist st (fun l -> L.go_back l leaf_id);
-  anchor_leaf st leaf_id;
+let visit_history move st leaf_id = before_leaf_navigation st leaf_id (fun () ->
+  apply ~save:flush_persist st (fun l -> move l leaf_id);
   let layout = Runtime.signal_get st.layout in
-  if leaf_id = main_leaf_id layout then follow_main_leaf st)
+  if leaf_id <> main_leaf_id layout then anchor_leaf st leaf_id
+  else match current_payload st, current_hash st, Runtime.route () with
+    | Some (L.Page name), Some hash, Model.Page displayed when name = displayed ->
+        anchor_leaf st leaf_id;
+        Ui_services.nav_set_hash hash
+    | Some (L.Anchored_page _), Some hash, _ ->
+        (* A different anchor on the same page may skip route commit.
+           Restore the stored visit, including a deliberate zero. *)
+        anchor_leaf st leaf_id;
+        Ui_services.nav_set_hash hash
+    | _, Some hash, _ when hash <> Ui_services.nav_hash () ->
+        (* The outgoing route still owns the shared viewport. The new
+           route will restore its own scroll position on commit. *)
+        Ui_services.nav_set_hash hash
+    | _ -> anchor_leaf st leaf_id)
 
-let go_fwd st leaf_id = before_leaf_navigation st leaf_id (fun () ->
-  apply ~save:flush_persist st (fun l -> L.go_fwd l leaf_id);
-  anchor_leaf st leaf_id;
-  let layout = Runtime.signal_get st.layout in
-  if leaf_id = main_leaf_id layout then follow_main_leaf st)
+let go_back = visit_history L.go_back
+let go_fwd = visit_history L.go_fwd
 
 (* split-open spring: insert an H split at the near-full ratio so the
    new leaf mounts at ~zero width, then settle to a half share in a

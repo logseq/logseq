@@ -403,7 +403,8 @@ let rec el_of (e : Js.Json.t) : Ui_services.el =
         Web_dom.el_scroll_into_view_opts e (Js.Json.object_ o))
   ; scroll_by = (fun dx dy -> scroll_by_js e dx dy)
   ; scroll_top = (fun () -> scroll_top_js e)
-  ; set_scroll_top = (fun v -> set_scroll_top_js e v)
+  ; set_scroll_top = (fun ?(clamp = true) v ->
+      if clamp || v <= scroll_height_js e -. client_height_js e then set_scroll_top_js e v)
   ; scroll_height = (fun () -> scroll_height_js e)
   ; client_height = (fun () -> client_height_js e)
   ; scroll_width = (fun () -> scroll_width_js e)

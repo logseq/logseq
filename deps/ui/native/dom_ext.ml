@@ -996,11 +996,11 @@ let el_scroll_by (el : element) (dx : float) (dy : float) : unit =
        (Js.Json.JObject
           [ ("ref", el); ("dx", Js.Json.JNumber dx); ("dy", Js.Json.JNumber dy) ]))
 
-let el_set_scroll_top (el : element) (v : float) : unit =
+let el_set_scroll_top ?(clamp = true) (el : element) (v : float) : unit =
   Host.dom_op "set-scroll-top"
     (Js.Json.stringify
        (Js.Json.JObject
-          [ ("ref", el); ("top", Js.Json.JNumber v) ]))
+          [ ("ref", el); ("top", Js.Json.JNumber v); ("clamp", Js.Json.JBoolean clamp) ]))
 
 let el_click (el : element) : unit =
   Host.dom_op "click"
