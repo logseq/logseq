@@ -671,9 +671,10 @@ let test_router () =
   check "route page nested name"
     (Router.parse_path "page/ns%2Fchild" = Page "ns/child");
   (* A block uuid inside the page segment resolves to the zoom view at load
-     time, while /block/* itself is an unknown route. Master additionally
-     recognizes /page/:name/block/:block-route-name; LUI has no route model
-     for that deep link yet. *)
+     time, while /block/* itself is an unknown route. *)
+  check "route page block deep link"
+    (Router.parse_path "page/foo/block/header%202"
+     = Page_block ("foo", "header 2"));
   check "route block is Not_found"
     (match Router.parse_path "block/abc-123" with
      | Not_found _ -> true

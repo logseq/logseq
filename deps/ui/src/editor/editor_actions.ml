@@ -4299,6 +4299,9 @@ module History_ui = struct
       | Model.Home -> "home", []
       | Model.Journals -> "all-journals", []
       | Model.Page name | Model.Block_zoom name -> "page", ["name", Wire.String name]
+      | Model.Page_block (name, block_route_name) ->
+          "page-block", [ "name", Wire.String name
+                        ; "block-route-name", Wire.String block_route_name ]
       | Model.Library -> "page", ["name", Wire.String "Library"]
       | Model.All_pages -> "all-pages", []
       | Model.All_graphs -> "graphs", []
@@ -4321,10 +4324,18 @@ module History_ui = struct
         match Wire.get route "to" with
         | Some (Wire.Keyword "home") -> Some "#/"
         | Some (Wire.Keyword "all-journals") -> Some "#/all-journals"
-        | Some (Wire.Keyword ("page" | "page-block")) ->
+        | Some (Wire.Keyword "page") ->
             let parameters = Option.get (Wire.get route "path-params") in
             let name = Option.get (Wire.map_get_string parameters "name") in
             Some ("#/page/" ^ Ui_services.uri_encode_component name)
+        | Some (Wire.Keyword "page-block") ->
+            let parameters = Option.get (Wire.get route "path-params") in
+            let name = Option.get (Wire.map_get_string parameters "name") in
+            let block_route_name =
+              Option.get (Wire.map_get_string parameters "block-route-name")
+            in
+            Some ("#/page/" ^ Ui_services.uri_encode_component name
+                  ^ "/block/" ^ Ui_services.uri_encode_component block_route_name)
         | _ -> None
 
   let restoring : string option ref = ref None

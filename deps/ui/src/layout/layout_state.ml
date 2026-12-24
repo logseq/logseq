@@ -203,6 +203,7 @@ let payload_of_route (r : Model.route) =
       (match Ui_services.nav_hash_query_param "anchor" with
        | Some anchor -> Some (L.Anchored_page (name, anchor))
        | None -> Some (L.Page name))
+  | Model.Page_block (name, _) -> Some (L.Page name)
   | Model.Block_zoom name -> Some (L.Page name)
   | Model.Home | Model.Journals -> Some L.Home
   | Model.Plugin_page id -> Some (L.Plugin (id, None))

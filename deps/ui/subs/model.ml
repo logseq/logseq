@@ -3,6 +3,7 @@
 type route =
   | Home (* today's journal, or default-home config page *)
   | Page of string (* name or uuid *)
+  | Page_block of string * string (* page name/uuid, heading route name *)
   | Block_zoom of string
   | Journals
   | Library

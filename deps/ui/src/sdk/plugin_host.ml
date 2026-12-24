@@ -890,7 +890,7 @@ let fire_route_changed (route : Model.route) =
   let template =
     match route with
     | Model.Home -> "home"
-    | Model.Page _ | Model.Block_zoom _ -> "page"
+    | Model.Page _ | Model.Page_block _ | Model.Block_zoom _ -> "page"
     | Model.Journals -> "journals"
     | Model.Library -> "library"
     | Model.All_pages -> "all-pages"
