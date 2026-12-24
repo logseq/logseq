@@ -108,6 +108,34 @@ let max_file_stem_length = 160
 let reserved_windows_device_name s =
   List.mem (Unicode.uppercase s) reserved_windows_device_names
 
+let utf8_len cp =
+  if cp <= 0x7F then 1
+  else if cp <= 0x7FF then 2
+  else if cp <= 0xFFFF then 3
+  else 4
+
+let cap_utf8_bytes max_bytes s =
+  let units = Unicode.utf16_units s in
+  let n = Array.length units in
+  let rec loop index bytes units_used =
+    if index >= n then units_used
+    else
+      let u = units.(index) in
+      let cp, width =
+        if u >= 0xD800 && u <= 0xDBFF && index + 1 < n
+           && units.(index + 1) >= 0xDC00 && units.(index + 1) <= 0xDFFF
+        then
+          (0x10000 + ((u - 0xD800) lsl 10) + (units.(index + 1) - 0xDC00), 2)
+        else if u >= 0xD800 && u <= 0xDFFF then (0xFFFD, 1)
+        else (u, 1)
+      in
+      let bytes' = bytes + utf8_len cp in
+      if bytes' > max_bytes then units_used
+      else loop (index + width) bytes' (units_used + width)
+  in
+  let units_used = loop 0 0 0 in
+  if units_used = Array.length units then s else Unicode.js_sub s 0 units_used
+
 let normalize_file_stem (s : string) : string option =
   let s =
     Unicode.nfc s
@@ -116,10 +144,15 @@ let normalize_file_stem (s : string) : string option =
     |> replace_all_const trailing_space_or_dot_re ""
   in
   let s =
-    (* cljs (subs s' 0 max-file-stem-length) — UTF-16 code units *)
-    if Unicode.js_length s > max_file_stem_length then
-      Unicode.js_sub s 0 max_file_stem_length
-    else s
+    (* cljs (subs s' 0 max-file-stem-length) — UTF-16 code units. That
+       unit count does not bound on-disk UTF-8 filename bytes; cap both so
+       atomic temporary names also stay inside the 255-byte component limit. *)
+    let capped =
+      if Unicode.js_length s > max_file_stem_length then
+        Unicode.js_sub s 0 max_file_stem_length
+      else s
+    in
+    cap_utf8_bytes max_file_stem_length capped
   in
   if str_blank s || reserved_windows_device_name s then None else Some s
 

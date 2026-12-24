@@ -380,7 +380,11 @@ let test_normalize_file_name_is_cross_platform_and_deterministic_test () =
     (MM.normalize_file_stem "e\xcc\x81" = MM.normalize_file_stem "\xc3\xa9");
   check "reserved Windows device names are rejected"
     (MM.normalize_file_stem "CON" = None
-     && MM.normalize_file_stem "lpt9" = None)
+     && MM.normalize_file_stem "lpt9" = None);
+  let long_cjk = String.concat "" (List.init 160 (fun _ -> "汉")) in
+  let capped = Option.get (MM.normalize_file_stem long_cjk) in
+  check "multibyte stems remain within the filesystem byte budget"
+    (String.length capped <= 160)
 
 (* (deftest same-title-pages-write-distinct-stable-friendly-paths-test ...) *)
 let test_same_title_pages_write_distinct_stable_friendly_paths_test () =
