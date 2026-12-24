@@ -603,7 +603,7 @@ let get_linked_references db (id : entity_id)
   }
 
 (* reference/get-unlinked-references *)
-let get_unlinked_references db (id : entity_id) : entity list =
+let unlinked_reference_query db (id : entity_id) =
   let page_ids = Int_set.of_list (id :: get_block_alias_ids db id) in
   let titles = Int_set.elements page_ids
     |> List.filter_map (fun id -> Option.bind (Ldb.ent_of_id db id) (fun e -> Ldb.string_value e "block/title"))
@@ -618,16 +618,24 @@ let get_unlinked_references db (id : entity_id) : entity list =
       | Some matched ->
           mentions (String.sub text offset (matched.offset - offset)) || loop matched.last in
     mentions text && loop 0 in
+  let eligible (e : entity) =
+    not (Ldb.built_in e)
+    && Ldb.value e "block/link" = None
+    && not (List.exists (fun id -> Int_set.mem id page_ids) (Ldb.ref_ids e "block/refs"))
+    && not (List.exists (fun id -> Int_set.mem id page_ids) (Ldb.ref_ids e "block/page"))
+  in
+  let matches eid title = not (Int_set.mem eid page_ids) && mentions_outside_refs title in
+  titles, matches, eligible
+
+let get_unlinked_references db (id : entity_id) : entity list =
+  let titles, matches, eligible = unlinked_reference_query db id in
   if titles = [] then [] else
     datoms db Avet ~a:"block/title" ()
     |> Seq.filter_map (fun (d : datom) ->
       match d.v with
-      | String title when not (Int_set.mem d.e page_ids) && mentions_outside_refs title ->
+      | String title when matches d.e title ->
           (match Ldb.ent_of_id db d.e with
-           | Some e when not (Ldb.built_in e)
-             && Ldb.value e "block/link" = None
-             && not (List.exists (fun id -> Int_set.mem id page_ids) (Ldb.ref_ids e "block/refs"))
-             && not (List.exists (fun id -> Int_set.mem id page_ids) (Ldb.ref_ids e "block/page")) -> Some e
+           | Some e when eligible e -> Some e
            | _ -> None)
       | _ -> None)
     |> List.of_seq

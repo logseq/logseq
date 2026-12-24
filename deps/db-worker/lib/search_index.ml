@@ -1119,7 +1119,7 @@ let sanitize (content : string) : string = search_index_normalize content
    existing trigram FTS index for ASCII and caseless queries. Non-ASCII cased,
    contextual/expanding, and short queries keep the generic search path instead
    of scanning the index. *)
-let substring_block_uuids (db : Sqlite.db) (q : string) ~(limit : int) : string list option =
+let substring_block_exists (db : Sqlite.db) (q : string) ~limit ~matches =
   let indexed_q = Unicode.lowercase (sanitize q) in
   let units = U16.of_string indexed_q in
   let incompatible_unicode_case =
@@ -1142,17 +1142,27 @@ let substring_block_uuids (db : Sqlite.db) (q : string) ~(limit : int) : string 
     in
     loop 0
   in
-  if is_blank indexed_q || limit <= 0 then Some []
+  if is_blank indexed_q || limit <= 0 then Some false
   else if incompatible_unicode_case || not (has_trigram indexed_q) then None
   else
-    exec_rows db
-      ~sql:"select b.id from blocks b join blocks_fts on blocks_fts.rowid = b.rowid where blocks_fts match ? limit ?"
-      ~bind:[| Sqlite.Text ("title:" ^ fts_literal indexed_q)
-             ; Sqlite.Integer (Int64.of_int limit) |]
-    |> List.filter_map (function
-         | [| Sqlite.Text id |] -> Some id
-         | _ -> None)
-    |> Option.some
+    (* Seek in FTS order. An entire batch can consist of self references. *)
+    let query = Sqlite.Text ("title:" ^ fts_literal indexed_q) in
+    let rec page after =
+      let rows = exec_rows db
+        ~sql:"SELECT blocks_fts.rowid, b.id FROM blocks_fts JOIN blocks b ON b.rowid = blocks_fts.rowid
+              WHERE blocks_fts MATCH ? AND blocks_fts.rowid > ? ORDER BY blocks_fts.rowid LIMIT ?"
+        ~bind:[| query; Sqlite.Integer after; Sqlite.Integer (Int64.of_int limit) |] in
+      let rec visit remaining = function
+        | [] -> Some false
+        | [| Sqlite.Integer rowid; Sqlite.Text id |] :: rest ->
+            if matches id then Some true
+            else if remaining = 1 then page rowid
+            else visit (remaining - 1) rest
+        | _ -> failwith "Invalid substring search result"
+      in
+      visit limit rows
+    in
+    page 0L
 
 (* ---- recur-replace-uuid-in-block-title on nodes ----
    Same as Db_content but operates on Entity_view nodes and accepts the

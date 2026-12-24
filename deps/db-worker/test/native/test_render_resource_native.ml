@@ -2013,35 +2013,26 @@ let test_block_unlinked_ref_exists_gates_empty_reference_views () =
     | Some e -> e
     | None -> Alcotest.fail "missing view-row"
   in
-  let saved = !Render_deps.search_blocks_fn in
-  Render_deps.search_blocks_fn :=
-    Some (fun ~repo:_ ~db:_ _query _limit -> [ row_ent ]);
-  Fun.protect ~finally:(fun () -> Render_deps.search_blocks_fn := saved)
-    (fun () ->
-      let r = call_resource ~runtime db resource_key in
-      assert_resource_envelope db resource_key [] (Wire.Bool true) r);
-  Render_deps.search_blocks_fn := Some (fun ~repo:_ ~db:_ _query _limit -> []);
-  Fun.protect ~finally:(fun () -> Render_deps.search_blocks_fn := saved)
-    (fun () ->
-      let r = call_resource ~runtime db resource_key in
-      assert_resource_envelope db resource_key [] (Wire.Bool false) r);
-  let page_ent =
-    match Datascript.entity db (Lookup_ref ("block/uuid", Uuid (u "page"))) with
-    | Some e -> e
-    | None -> Alcotest.fail "missing page"
-  in
-  let saved_substring = !Render_deps.search_substring_blocks_fn in
-  Render_deps.search_blocks_fn :=
-    Some (fun ~repo:_ ~db:_ _query _limit -> [ row_ent ]);
-  Render_deps.search_substring_blocks_fn :=
-    Some (fun ~repo:_ ~db:_ _query _limit ->
-      Render_deps.Substring_candidates [ page_ent ]);
-  Fun.protect ~finally:(fun () ->
+  let check_gate db index generic expected =
+    let saved = !Render_deps.search_blocks_fn
+    and saved_substring = !Render_deps.search_substring_blocks_fn in
+    Fun.protect ~finally:(fun () ->
       Render_deps.search_blocks_fn := saved;
       Render_deps.search_substring_blocks_fn := saved_substring)
-    (fun () ->
-      let r = call_resource ~runtime db resource_key in
-      assert_resource_envelope db resource_key [] (Wire.Bool true) r);
+      (fun () ->
+        Render_deps.search_blocks_fn := Some (fun ~repo:_ ~db:_ _ _ ->
+          match generic with
+          | Some rows -> rows
+          | None -> Alcotest.fail "A complete index answer must not trigger ranked search");
+        Render_deps.search_substring_blocks_fn := Some (fun ~repo:_ ~db:_ _ _ ~matches ->
+          Option.map (List.exists matches) index);
+        let r = call_resource ~runtime db resource_key in
+        assert_resource_envelope db resource_key [] (Wire.Bool expected) r)
+  in
+  check_gate db None (Some [row_ent]) true;
+  check_gate db None (Some []) false;
+  check_gate db (Some []) None false;
+  check_gate db (Some [row_ent]) None true;
   let alias_id = entity_id db (u "creator-a") in
   let alias_row_id = entity_id db (u "property-value") in
   tx conn
@@ -2058,17 +2049,7 @@ let test_block_unlinked_ref_exists_gates_empty_reference_views () =
     | Some e -> e
     | None -> Alcotest.fail "missing alias-linked row"
   in
-  Render_deps.search_blocks_fn :=
-    Some (fun ~repo:_ ~db:_ _query _limit -> [ alias_row_ent ]);
-  Render_deps.search_substring_blocks_fn :=
-    Some (fun ~repo:_ ~db:_ _query _limit ->
-      Render_deps.Substring_candidates [ alias_row_ent ]);
-  Fun.protect ~finally:(fun () ->
-      Render_deps.search_blocks_fn := saved;
-      Render_deps.search_substring_blocks_fn := saved_substring)
-    (fun () ->
-      let r = call_resource ~runtime db resource_key in
-      assert_resource_envelope db resource_key [] (Wire.Bool false) r);
+  check_gate db (Some [alias_row_ent]) None false;
   let link_row_id = entity_id db (u "closed-value") in
   tx conn
     (Printf.sprintf
@@ -2083,17 +2064,7 @@ let test_block_unlinked_ref_exists_gates_empty_reference_views () =
     | Some e -> e
     | None -> Alcotest.fail "missing link row"
   in
-  Render_deps.search_blocks_fn :=
-    Some (fun ~repo:_ ~db:_ _query _limit -> [ link_row_ent ]);
-  Render_deps.search_substring_blocks_fn :=
-    Some (fun ~repo:_ ~db:_ _query _limit ->
-      Render_deps.Substring_candidates [ link_row_ent ]);
-  Fun.protect ~finally:(fun () ->
-      Render_deps.search_blocks_fn := saved;
-      Render_deps.search_substring_blocks_fn := saved_substring)
-    (fun () ->
-      let r = call_resource ~runtime db resource_key in
-      assert_resource_envelope db resource_key [] (Wire.Bool false) r);
+  check_gate db (Some [link_row_ent]) None false;
   tx conn
     (Printf.sprintf "[[:db/add %d :logseq.property/built-in? true]]" row_id);
   let db = db_of conn in
@@ -2102,17 +2073,7 @@ let test_block_unlinked_ref_exists_gates_empty_reference_views () =
     | Some e -> e
     | None -> Alcotest.fail "missing built-in row"
   in
-  Render_deps.search_blocks_fn :=
-    Some (fun ~repo:_ ~db:_ _query _limit -> [ builtin_ent ]);
-  Render_deps.search_substring_blocks_fn :=
-    Some (fun ~repo:_ ~db:_ _query _limit ->
-      Render_deps.Substring_candidates [ builtin_ent ]);
-  Fun.protect ~finally:(fun () ->
-      Render_deps.search_blocks_fn := saved;
-      Render_deps.search_substring_blocks_fn := saved_substring)
-    (fun () ->
-      let r = call_resource ~runtime db resource_key in
-      assert_resource_envelope db resource_key [] (Wire.Bool false) r)
+  check_gate db (Some [builtin_ent]) None false
 
 (* replication: unlinked-exists through the REAL trigram FTS search path —
    production wires Search_index.search_blocks against the per-graph search
@@ -2130,15 +2091,7 @@ let test_block_unlinked_ref_exists_real_search_path () =
   Search_index.upsert_blocks sdb (Search_index.build_blocks_indice db);
   let saved = !Render_deps.search_substring_blocks_fn in
   Render_deps.search_substring_blocks_fn :=
-    Some (fun ~repo:_ ~db:qdb query limit ->
-      (match Search_index.substring_block_uuids sdb query ~limit with
-       | Some [] -> Render_deps.No_substring_candidates
-       | Some uuids ->
-           Render_deps.Substring_candidates
-             (List.filter_map
-                (fun uuid -> Datascript.entity qdb (Lookup_ref ("block/uuid", Uuid uuid)))
-                uuids)
-       | None -> Render_deps.Substring_unavailable));
+    Some (fun ~repo:_ -> Endpoint_search.substring_block_exists sdb);
   Fun.protect ~finally:(fun () ->
       Render_deps.search_substring_blocks_fn := saved;
       Sqlite.close sdb)
@@ -2149,6 +2102,72 @@ let test_block_unlinked_ref_exists_real_search_path () =
       let runtime = { Render_resource.repo = Some test_repo } in
       let r = call_resource ~runtime db resource_key in
       assert_resource_envelope db resource_key [] (Wire.Bool true) r)
+
+let test_late_unlinked_mention () =
+  let conn, u = render_resource_fixture () in
+  let target = entity_id (db_of conn) (u "page") in
+  let own = List.init 105 (fun _ -> next_uuid ()) in
+  let other = next_uuid () in
+  let title = "Crystal Tidal" in
+  let row uuid page = Printf.sprintf
+    "{:block/uuid %s :block/title %S :block/page %d}" (quid uuid) title page in
+  tx conn (Printf.sprintf "[[:db/add %d :block/title %S] %s %s]"
+    target title (String.concat " " (List.map (fun uuid -> row uuid target) own))
+    (row other (entity_id (db_of conn) (u "journal-a"))));
+  let db = db_of conn in
+  let sdb = Sqlite.open_db ~path:":memory:" in
+  let saved = !Render_deps.search_substring_blocks_fn
+  and generic = !Render_deps.search_blocks_fn in
+  Fun.protect ~finally:(fun () ->
+      Render_deps.search_substring_blocks_fn := saved;
+      Render_deps.search_blocks_fn := generic;
+      Sqlite.close sdb)
+    (fun () ->
+      Search_index.create_tables_and_triggers sdb;
+      let add page ids =
+        Search_index.upsert_blocks sdb
+          (List.map (fun id -> Search_index.mk_index_item ~id ~page ~title ()) ids) in
+      Render_deps.search_blocks_fn := Some (fun ~repo:_ ~db:_ _ _ -> []);
+      Render_deps.search_substring_blocks_fn :=
+        Some (fun ~repo:_ -> Endpoint_search.substring_block_exists sdb);
+      let exists () = Render_resource.unlinked_reference_exists db test_repo target in
+      add (u "page") (next_uuid () :: own);
+      check "No off-page mentions" (not (exists ()));
+      add (u "journal-a") [other];
+      check "Mention after the first 100 self matches" (exists ()))
+
+let test_unlinked_alias_mention () =
+  let conn, u = render_resource_fixture () in
+  let eid name = entity_id (db_of conn) (u name) in
+  let page = eid "page" and alias = eid "creator-a" in
+  let linked = eid "property-value" and mention = eid "view-row" in
+  tx conn (Printf.sprintf
+    "[[:db/add %d :block/title \"Mercury\"]
+      [:db/add %d :block/title \"Venus\"]
+      [:db/add %d :block/alias %d]
+      [:db/add %d :block/title \"Mercury [[%s]]\"]
+      [:db/add %d :block/refs %d]
+      [:db/add %d :block/title \"plain Venus\"]]"
+    page alias page alias linked (u "creator-a") linked alias mention);
+  let db = db_of conn in
+  let saved = !Render_deps.search_blocks_fn
+  and saved_substring = !Render_deps.search_substring_blocks_fn in
+  Fun.protect ~finally:(fun () ->
+    Render_deps.search_blocks_fn := saved;
+    Render_deps.search_substring_blocks_fn := saved_substring)
+    (fun () ->
+      Render_deps.search_substring_blocks_fn := None;
+      Render_deps.search_blocks_fn := Some (fun ~repo:_ ~db query _limit ->
+        let id = match query with
+          | "mercury" -> linked
+          | "venus" -> mention
+          | _ -> Alcotest.fail "unexpected title" in
+        Option.to_list (Ldb.ent_of_id db id));
+      let rows = Db_view.get_unlinked_references db page in
+      check "Only the plain alias mention belongs in the list"
+        (List.map (fun (e : entity) -> e.id) rows = [mention]);
+      check "A plain alias mention opens the unlinked references section"
+        (Render_resource.unlinked_reference_exists db test_repo page))
 
 (* block-comment-threads-resource-returns-only-ordered-thread-uuids-test *)
 let test_block_comment_threads_returns_only_ordered_thread_uuids () =
@@ -4974,6 +4993,8 @@ let cases : unit Alcotest.test_case list =
       test_block_unlinked_ref_exists_gates_empty_reference_views
   ; Alcotest.test_case "block-unlinked-ref-exists-real-search-path-test" `Quick
       test_block_unlinked_ref_exists_real_search_path
+  ; Alcotest.test_case "unlinked-alias-mention" `Quick test_unlinked_alias_mention
+  ; Alcotest.test_case "late-unlinked-mention" `Quick test_late_unlinked_mention
   ; Alcotest.test_case "block-comment-threads-resource-returns-only-ordered-thread-uuids-test" `Quick
       test_block_comment_threads_returns_only_ordered_thread_uuids
   ; Alcotest.test_case "block-comment-threads-resource-has-an-authoritative-empty-value-test" `Quick
