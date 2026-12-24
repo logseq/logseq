@@ -974,26 +974,43 @@ let add_uuid_to_page_map (m : BM.t)
 
 let fence_line_re = Regexp.compile "^```.*$"
 
+(* A title consisting solely of one $$ formula is math content, not inline
+   Markdown text. Keep this predicate aligned with handle-math below. *)
+let whole_block_math_content (title : string) : string option =
+  let trimmed = String.trim title in
+  let n = String.length trimmed in
+  if n > 4 && String.sub trimmed 0 2 = "$$"
+     && String.sub trimmed (n - 2) 2 = "$$"
+     && not
+          (Common_util.str_includes
+             (String.sub trimmed 2 (n - 4))
+             "$$")
+  then Some (String.trim (String.sub trimmed 2 (n - 4)))
+  else None
+
 (* Tag rewrite helpers operate on textual block content. Inline tags cannot
    span lines, so rewrite each non-fenced line independently and copy fence
-   delimiters and code lines byte-for-byte. Trim once after reassembly, matching
-   the whole-content rewrite behavior without trimming indentation inside the
+   delimiters and code lines byte-for-byte. Whole-block math is entirely math
+   content and is not rewritten. Trim once after reassembly, matching the
+   whole-content rewrite behavior without trimming indentation inside the
    block. *)
-let map_text_outside_code_fences (title : string) ~(f : string -> string) :
+let map_text_outside_fenced_content (title : string) ~(f : string -> string) :
     string =
-  let in_code = ref false in
-  String.split_on_char '\n' title
-  |> List.map (fun line ->
-         let trimmed = Unicode.trim line in
-         if !in_code then (
-           if trimmed = "```" then in_code := false;
-           line)
-         else if Regexp.test fence_line_re trimmed then (
-           in_code := true;
-           line)
-         else f line)
-  |> String.concat "\n"
-  |> Unicode.trim
+  if whole_block_math_content title <> None then Unicode.trim title
+  else
+    let in_code = ref false in
+    String.split_on_char '\n' title
+    |> List.map (fun line ->
+           let trimmed = Unicode.trim line in
+           if !in_code then (
+             if trimmed = "```" then in_code := false;
+             line)
+           else if Regexp.test fence_line_re trimmed then (
+             in_code := true;
+             line)
+           else f line)
+    |> String.concat "\n"
+    |> Unicode.trim
 
 (* content-without-tags-ignore-case *)
 let content_without_tags_ignore_case_no_trim (content : string)
@@ -1068,7 +1085,7 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
          | Some title ->
            BM.put block "block/title"
              (String
-                (map_text_outside_code_fences title
+                (map_text_outside_fenced_content title
                    ~f:(fun text -> content_without_tags_ignore_case_no_trim text tag_names)))
          | None -> block)
       else
@@ -1079,7 +1096,7 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
          | Some title ->
            BM.put block "block/title"
              (String
-                (map_text_outside_code_fences title
+                (map_text_outside_fenced_content title
                    ~f:(fun text ->
                      replace_namespaced_tags_with_id_refs_no_trim text namespaced)))
          | None -> block)
@@ -1101,7 +1118,7 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
         in
         BM.put block "block/title"
           (String
-             (map_text_outside_code_fences title
+             (map_text_outside_fenced_content title
                 ~f:(fun text ->
                   Db_content.replace_tags_with_id_refs_no_trim text
                     (List.map bm_of_value (List.map Option.some refs)))))
@@ -4328,22 +4345,14 @@ let handle_quotes (block : BM.t) (options : options) : BM.t =
    becomes a #Math-block *)
 let handle_math (block : BM.t) : BM.t =
   match get_string block "block/title" with
-  | Some raw ->
-    let title = String.trim raw in
-    let n = String.length title in
-    if n > 4 && String.sub title 0 2 = "$$"
-       && String.sub title (n - 2) 2 = "$$"
-       && not
-            (Common_util.str_includes
-               (String.sub title 2 (n - 4))
-               "$$")
-    then
-      let math_content = String.trim (String.sub title 2 (n - 4)) in
-      BM.merge block
-        [ "block/title", String math_content
-        ; "logseq.property.node/display-type", kw "math"
-        ; "block/tags", List (collv (getv block "block/tags") @ [ kw "logseq.class/Math-block" ]) ]
-    else block
+  | Some raw -> (
+      match whole_block_math_content raw with
+      | Some math_content ->
+        BM.merge block
+          [ "block/title", String math_content
+          ; "logseq.property.node/display-type", kw "math"
+          ; "block/tags", List (collv (getv block "block/tags") @ [ kw "logseq.class/Math-block" ]) ]
+      | None -> block)
   | None -> block
 
 

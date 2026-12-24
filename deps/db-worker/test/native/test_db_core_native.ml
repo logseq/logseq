@@ -3271,7 +3271,7 @@ let test_markdown_export_import_fenced_block_tags () =
                     [ "logseq.property.node/display-type", Kw "code"
                     ; "logseq.property.code/lang", Str "python" ] }
               ; { default_block with
-                  b_title = Some "x + y"
+                  b_title = Some "x + y  #Formula"
                 ; b_tags = [ "Formula" ]
                 ; b_properties =
                     [ "logseq.property.node/display-type", Kw "math" ] } ] } ]
@@ -3290,7 +3290,7 @@ let test_markdown_export_import_fenced_block_tags () =
     (Graph_dir.contains_substring content "```python\n  print(\"hi\")  #Example\n  ```"
      && not (Graph_dir.contains_substring content "```python #Example"));
   check "math fence opening is preserved without an inline tag"
-    (Graph_dir.contains_substring content "$$\n  x + y\n  $$"
+    (Graph_dir.contains_substring content "$$\n  x + y  #Formula\n  $$"
      && not (Graph_dir.contains_substring content "$$ #Formula"));
   check "fenced block tags export as block properties"
     (Graph_dir.contains_substring content "tags:: [[Example]]"
@@ -3305,7 +3305,7 @@ let test_markdown_export_import_fenced_block_tags () =
      || wire_field "status" target_result = Some (Wire.Keyword "completed"));
   let target_db = db_of target_conn in
   let code_block = find_block_by_content target_db "print(\"hi\")  #Example" in
-  let math_block = find_block_by_content target_db "x + y" in
+  let math_block = find_block_by_content target_db "x + y  #Formula" in
   check "roundtrip code content language and display type survive"
     (match code_block with
      | Some block ->
