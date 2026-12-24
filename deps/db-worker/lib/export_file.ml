@@ -53,6 +53,16 @@ type export_node =
 
 let split_lines s = if s = "" then [] else String.split_on_char '\n' s
 
+let decorate_file_format_content db (block : entity) (content : string) : string =
+  let status = Markdown_file_format.task_status_marker db block in
+  let tag_tokens = Markdown_file_format.tag_tokens block in
+  match split_lines content with
+  | [] -> Markdown_file_format.decorate_block_content ~status ~tag_tokens (Some "")
+  | first :: rest ->
+      String.concat "\n"
+        (Markdown_file_format.decorate_block_content ~status ~tag_tokens (Some first)
+         :: rest)
+
 (* ---------- db-property predicates ---------- *)
 
 let logseq_property_namespaces =
@@ -283,6 +293,18 @@ let visible_sorted_properties db (block : entity) (ctx : context)
 let rec block_properties_content db ~ancestors (block : entity) level ~(opts : tree_opts)
     (ctx : context) : string option =
   let props, sorted = visible_sorted_properties db block ctx in
+  let status_is_encoded = Markdown_file_format.task_status_marker db block <> None in
+  let props, sorted =
+    if status_is_encoded then
+      ( List.filter (fun (a, _) -> a <> "logseq.property/status") props
+      , List.filter
+          (fun property ->
+             match Ldb.value property "db/ident" with
+             | Some (Keyword "logseq.property/status") -> false
+             | _ -> true)
+          sorted )
+    else (props, sorted)
+  in
   match props with
   | [] -> None
   | props ->
@@ -612,6 +634,7 @@ and transform_content db ~ancestors (b : entity) level ~(opts : tree_opts) (ctx 
   let prefix = spaces ^ "-" in
   let property_spaces = spaces ^ "  " in
   let content = logical_block_content db b original_level ~opts ctx in
+  let content = decorate_file_format_content db b content in
   let new_content = indented_block_content (Unicode.trim content) property_spaces in
   let sep = if Unicode.trim new_content = "" then "" else " " in
   let content = prefix ^ sep ^ new_content in

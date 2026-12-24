@@ -3017,6 +3017,151 @@ let test_markdown_export_import_custom_journal_title_roundtrip () =
          (Ldb.ref_ents block "block/refs")
      | _ -> false)
 
+let status_ident_of (block : entity) : string option =
+  match Ldb.ref_ent block "logseq.property/status" with
+  | Some status -> Ldb.ident_of status
+  | None -> None
+
+let status_content_of (block : entity) : string option =
+  match Ldb.ref_ent block "logseq.property/status" with
+  | Some status -> Ldb.property_value_content status
+  | None -> None
+
+(* Markdown is the file-format exchange surface: structured task and tag
+   memberships need the same inline markers that the file-graph importer
+   already recognizes. *)
+let test_markdown_export_import_task_and_tag_fidelity () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  let source_result =
+    import_markdown_archive source_repo source_conn
+      [ ( "pages/Tasks.md"
+        , "- TODO task one\n- DONE task done one\n- WAIT task waiting\n- IN-PROGRESS task progressing\n- tagged block #tagalpha\n" ) ]
+  in
+  check "task/tag source import completed"
+    (wire_str "status" source_result = Some "completed"
+     || wire_field "status" source_result = Some (Wire.Keyword "completed"));
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let tasks_content = Option.value ~default:"" (List.assoc_opt "pages/Tasks.md" exported_files) in
+  check "markdown export emits TODO task marker"
+    (Graph_dir.contains_substring tasks_content "- TODO task one");
+  check "markdown export emits DONE task marker"
+    (Graph_dir.contains_substring tasks_content "- DONE task done one");
+  check "markdown export emits structured tag inline"
+    (Graph_dir.contains_substring tasks_content "#tagalpha");
+  check "represented TODO status is not duplicated as a property"
+    (not (Graph_dir.contains_substring tasks_content "Status:: Todo"));
+  check "represented DONE status is not duplicated as a property"
+    (not (Graph_dir.contains_substring tasks_content "Status:: Done"));
+  check "markdown export emits importer-supported custom WAIT marker"
+    (Graph_dir.contains_substring tasks_content "- WAIT task waiting");
+  check "markdown export emits importer-supported custom IN-PROGRESS marker"
+    (Graph_dir.contains_substring tasks_content "- IN-PROGRESS task progressing");
+  check "represented custom statuses are not duplicated as properties"
+    (not (Graph_dir.contains_substring tasks_content "Status:: WAIT")
+     && not (Graph_dir.contains_substring tasks_content "Status:: IN-PROGRESS"));
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "task/tag roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let todo_block = find_block_by_content target_db "task one" in
+  let done_block = find_block_by_content target_db "task done one" in
+  let tagged_block = find_block_by_content target_db "tagged block" in
+  let waiting_block = find_block_by_content target_db "task waiting" in
+  let progressing_block = find_block_by_content target_db "task progressing" in
+  check "roundtrip TODO block is a task"
+    (match todo_block with
+     | Some block -> Ldb.has_tag block "logseq.class/Task"
+     | None -> false);
+  check "roundtrip TODO status survives"
+    (match todo_block with
+     | Some block -> status_ident_of block = Some "logseq.property/status.todo"
+     | None -> false);
+  check "roundtrip DONE block is a task"
+    (match done_block with
+     | Some block -> Ldb.has_tag block "logseq.class/Task"
+     | None -> false);
+  check "roundtrip DONE status survives"
+    (match done_block with
+     | Some block -> status_ident_of block = Some "logseq.property/status.done"
+     | None -> false);
+  check "roundtrip WAIT custom status survives"
+    (match waiting_block with
+     | Some block ->
+       Ldb.has_tag block "logseq.class/Task"
+       && status_content_of block = Some "WAIT"
+     | None -> false);
+  check "roundtrip IN-PROGRESS custom status survives"
+    (match progressing_block with
+     | Some block ->
+       Ldb.has_tag block "logseq.class/Task"
+       && status_content_of block = Some "IN-PROGRESS"
+     | None -> false);
+  check "roundtrip structured tag membership survives"
+    (match tagged_block with
+     | Some block -> Ldb.has_tag block "user.class/tagalpha"
+     | None -> false);
+  let edge_repo = fresh_repo () in
+  let edge_conn = create_pipeline_conn () in
+  Worker_state.set_datascript_conn edge_repo edge_conn;
+  let edge_page_uuid = "11111111-2222-4333-8444-555555555555" in
+  let edge_page_ref = Ref_to (Lookup_ref ("block/uuid", Uuid edge_page_uuid)) in
+  ignore
+    (Datascript.transact_conn edge_conn
+       [ Entity
+           { db_id = None
+           ; attrs =
+               [ "block/title", One_value (String "Edge")
+               ; "block/name", One_value (String "edge")
+               ; "block/uuid", One_value (Uuid edge_page_uuid) ] }
+       ; Entity
+           { db_id = None
+           ; attrs =
+               [ "block/title", One_value (String "backlog task")
+               ; ( "block/uuid"
+                 , One_value (Uuid "22222222-2222-4333-8444-555555555555") )
+               ; "block/page", One_value edge_page_ref
+               ; "block/parent", One_value edge_page_ref
+               ; "block/order", One_value (String "a0")
+               ; ( "block/tags"
+                 , One_value (Ref_to (Ident "logseq.class/Task")) )
+               ; ( "logseq.property/status"
+                 , One_value (Ref_to (Ident "logseq.property/status.backlog")) ) ] }
+       ; Entity
+           { db_id = None
+           ; attrs =
+               [ "block/title", One_value (String "ordinary status")
+               ; ( "block/uuid"
+                 , One_value (Uuid "33333333-2222-4333-8444-555555555555") )
+               ; "block/page", One_value edge_page_ref
+               ; "block/parent", One_value edge_page_ref
+               ; "block/order", One_value (String "a1")
+               ; ( "logseq.property/status"
+                 , One_value (Ref_to (Ident "logseq.property/status.todo")) ) ] } ]);
+  let edge_export =
+    api "export-get-all-markdown-files" [ Wire.String edge_repo; Wire.Map [] ]
+  in
+  let edge_content =
+    Option.value ~default:""
+      (List.assoc_opt "pages/Edge.md" (markdown_export_pairs edge_export))
+  in
+  let edge_content_lowercase = Unicode.lowercase edge_content in
+  check "unsupported Backlog status remains a property instead of a lossy marker"
+    (Graph_dir.contains_substring edge_content_lowercase "status::"
+     && Graph_dir.contains_substring edge_content_lowercase "backlog");
+  check "unsupported Backlog status does not emit an importer-coerced marker"
+    (not (Graph_dir.contains_substring edge_content "- BACKLOG"));
+  check "built-in status datom uses the established task marker encoding"
+    (Graph_dir.contains_substring edge_content "- TODO ordinary status")
+
 let test_import_file_graph_strips_utf8_bom () =
   let repo = fresh_repo () in
   let conn = create_pipeline_conn () in
@@ -6456,6 +6601,8 @@ let cases =
       test_markdown_export_import_journal_page_collision
   ; Alcotest.test_case "markdown-export-import-custom-journal-title-roundtrip" `Quick
       test_markdown_export_import_custom_journal_title_roundtrip
+  ; Alcotest.test_case "markdown-export-import-task-and-tag-fidelity" `Quick
+      test_markdown_export_import_task_and_tag_fidelity
   ; Alcotest.test_case "import-file-graph-strips-utf8-bom" `Quick
       test_import_file_graph_strips_utf8_bom
   ; Alcotest.test_case "import-file-graph-bom-properties-do-not-abort" `Quick
