@@ -123,6 +123,24 @@ let () =
 
 
 let () =
+  let escaped = "café 中文 # %20" in
+  List.iter
+    (fun (windows, path, expected) ->
+      let actual = Platform_native.external_file_url ~windows path in
+      check (Printf.sprintf "external clipboard file URL %S" path) (actual = expected))
+    [ true, "\\\\server\\share name\\" ^ escaped ^ "\\assets",
+      "file://server/share%20name/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets"
+    ; true, {|\\?\UNC\server\share\assets|}, "file://server/share/assets"
+    ; true, {|\\?\C:\Graphs\assets|}, "file:///C:/Graphs/assets"
+    ; true, "C:\\Graphs\\" ^ escaped ^ "\\assets",
+      "file:///C:/Graphs/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets"
+    ; false, "/tmp/" ^ escaped ^ "/assets",
+      "file:///tmp/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets"
+    ; false, "//server/share/assets", "file:////server/share/assets" ];
+  print_endline "native external clipboard file URLs: OK"
+
+
+let () =
   let path = Filename.temp_file "native image café 中文 # %20 " ".png" in
   Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
     Out_channel.with_open_bin path (fun output -> output_bytes output (png ()));

@@ -116,18 +116,28 @@ let clipboard_write ~(fmt : S.fmt) (s : string) : unit Js.Promise.t =
   | _ -> Subs_state.promise_of_task (Platform.clipboard_write_text s)
 
 let copied_flash (st : S.t Signal.state) p =
-  (let* _ = p in
-  S.mutate st (fun s -> { s with copied = true });
-  Runtime.flush ();
-  ignore (Host.set_timeout (fun () ->
-      S.mutate st (fun s -> { s with copied = false });
-      Runtime.flush ()) 2000);
-  Js.Promise.resolve ())
-  |> Js.Promise.catch (fun _ -> Js.Promise.resolve ())
+  let current = S.current_request (Runtime.repo ()) in
+  (let* () = p in
+   if current () then (
+     S.mutate st (fun s -> { s with copied = true });
+     Runtime.flush ();
+     ignore (Host.set_timeout (fun () ->
+         if current () then (
+           S.mutate st (fun s -> { s with copied = false });
+           Runtime.flush ())) 2000));
+   Js.Promise.resolve ())
+  |> Js.Promise.catch (function
+       | Ui_task.Cancelled -> Js.Promise.resolve ()
+       | error ->
+           if current () then (
+             Ui_services.log_error ("Page export failed", error);
+             Toast.error (I18n.t1 "ui/error-boundary-error" "page-export:failed"));
+           Js.Promise.resolve ())
   |> ignore
 
 let clipboard_config repo =
-  [Wire.kw "asset-base-url", Wire.String (Platform.resource_url (Asset_store.asset_dir repo))]
+  [Wire.kw "asset-base-url", Wire.String
+     (Platform_native.external_file_url ~windows:Sys.win32 (Asset_store.asset_dir repo))]
 
 let copy (st : S.t Signal.state) =
   let state = S.cur st in
