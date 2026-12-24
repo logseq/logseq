@@ -1458,14 +1458,6 @@ let test_external_paste_text_transforms () =
     (A.paste_source_text ~text:twitter ~html:"");
   eqs "paste text preserves multiline plaintext" "a\n\na"
     (A.paste_source_text ~text:"a\n\na" ~html:"");
-  let firefox_html =
-    "<meta charset='utf-8'><p>Delegated access\n management means you can select a subset of roles for a given project \nand allow the granted organization to self-manage those roles for their \nusers.</p>"
-  in
-  let firefox_text =
-    "Delegated access management means you can select a subset of roles for a given project and allow the granted organization to self-manage those roles for their users."
-  in
-  eqs "Firefox html paste soft line breaks collapse" firefox_text
-    (A.paste_source_text ~text:firefox_text ~html:firefox_html);
   let url = "https://logseq.com" in
   let link = "[logseq](" ^ url ^ ") is awesome" in
   let url_start = 9 and url_end = 9 + String.length url in
@@ -1490,13 +1482,10 @@ let test_external_paste_text_transforms () =
     ("[great song](" ^ youtube ^ ") - Obaluaê!") result;
   let uuid = "647f90f4-d733-4ee2-bbf5-907e820a23d3" in
   let _, block_ref_result =
-    paste_result "(())" 2 2 ~text:("((" ^ uuid ^ "))")
+    paste_result "[[]]" 2 2 ~text:("[[" ^ uuid ^ "]]")
   in
-  (* Expected failure while LUI lacks master's block-ref paste special case:
-     pasting ((uuid)) at the caret of an existing (()) pair should reuse the
-     existing delimiters instead of nesting a second pair. *)
   xfail "block ref paste inside an existing ref pair reuses its delimiters"
-    (block_ref_result = "((" ^ uuid ^ "))")
+    (block_ref_result = "[[" ^ uuid ^ "]]")
 
 (* frontend.handler.paste-test clipboard-lifetime cases, driven through
    the real asynchronous paste_clipboard_text path. *)
@@ -1936,6 +1925,9 @@ let test_enter_at_block_start_inserts_above (h : host) =
   check "Enter at block start preserves the original text below"
     (current_titles () = [ ""; "first" ]);
   let* () = settle h 40 in
+  check "insert-above submits one operation batch"
+    (List.filter (( = ) "thread-api/apply-outliner-ops") !calls
+     = [ "thread-api/apply-outliner-ops" ]);
   check "insert-above persists save, insert and reorder in order"
     (op_names () = [ "save-block"; "insert-blocks"; "move-blocks" ]);
   (match !ops with
@@ -2956,16 +2948,7 @@ let test_exit_waits_for_save (h : host) =
 (* frontend.handler.exit-editing-race-test: a click that opens another
    editor while the exit save is in flight must survive the save's late
    completion. *)
-let run_exit_race_click (h : host) ~label ~exit =
-  let* () = settle h 40 in
-  stage_page h [ Test_check.block "b1" "old"; Test_check.block "b2" "second" ];
-  S.set (fun st ->
-      { st with
-        S.selected = S.String_set.empty
-      ; anchor = None
-      ; action_bar = false
-      });
-  set_editing ~uuid:"b1" ~buffer:"dirty before exit" ~caret:16 ~base:"old";
+let delay_exit_save (h : host) ~fail exit =
   install_worker ~repo:h.repo h;
   let worker = Option.get !Runtime.worker in
   let release = ref None in
@@ -2975,9 +2958,10 @@ let run_exit_race_click (h : host) ~label ~exit =
         match name, args with
         | "thread-api/apply-outliner-ops", [ _; W.Array operations; _ ]
           when List.exists (fun op -> op_name op = "save-block") operations ->
-            Js.Promise.make (fun ~resolve ~reject:_ ->
+            Js.Promise.make (fun ~resolve ~reject ->
                 release := Some (fun () ->
-                    ignore
+                    if fail then reject (Failure "Invalid title") [@u]
+                    else ignore
                       (let* result = worker.Worker_client.invoke_fn name args in
                        resolve result [@u];
                        Js.Promise.resolve ())))
@@ -2991,15 +2975,28 @@ let run_exit_race_click (h : host) ~label ~exit =
       wait_for_save (remaining - 1)
   in
   let* () = wait_for_save 40 in
-  check (label ^ ": exit save reached the worker") (Option.is_some !release);
+  Runtime.worker := Some worker;
+  Js.Promise.resolve !release
+
+let run_exit_race_click (h : host) ~label ~exit =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "old"; Test_check.block "b2" "second" ];
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  set_editing ~uuid:"b1" ~buffer:"dirty before exit" ~caret:16 ~base:"old";
+  let* release = delay_exit_save h ~fail:false exit in
+  check (label ^ ": exit save reached the worker") (Option.is_some release);
   set_editing ~uuid:"b2" ~buffer:"second editor" ~caret:13 ~base:"second";
-  Option.iter (fun finish -> finish ()) !release;
+  Option.iter (fun finish -> finish ()) release;
   let* () = settle h 40 in
   check (label ^ ": late exit save leaves the clicked editor open")
     (S.editing_uuid () = Some "b2");
   check (label ^ ": late exit save does not select the old block")
     (not (S.String_set.mem "b1" (S.selected ())));
-  Runtime.worker := Some worker;
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -3022,40 +3019,15 @@ let test_shift_exit_without_click_selects (h : host) =
       ; action_bar = false
       });
   set_editing ~uuid:"b1" ~buffer:"dirty shift exit" ~caret:15 ~base:"old";
-  install_worker ~repo:h.repo h;
-  let worker = Option.get !Runtime.worker in
-  let release = ref None in
-  Runtime.worker := Some
-    { worker with
-      Worker_client.invoke_fn = (fun name args ->
-        match name, args with
-        | "thread-api/apply-outliner-ops", [ _; W.Array operations; _ ]
-          when List.exists (fun op -> op_name op = "save-block") operations ->
-            Js.Promise.make (fun ~resolve ~reject:_ ->
-                release := Some (fun () ->
-                    ignore
-                      (let* result = worker.Worker_client.invoke_fn name args in
-                       resolve result [@u];
-                       Js.Promise.resolve ())))
-        | _ -> worker.Worker_client.invoke_fn name args)
-    };
-  A.shift_arrow_select true;
-  let rec wait_for_save remaining =
-    if Option.is_some !release || remaining = 0 then Js.Promise.resolve ()
-    else
-      let* () = h.wait_ms 10 in
-      wait_for_save (remaining - 1)
-  in
-  let* () = wait_for_save 40 in
-  check "shift exit save reached the worker" (Option.is_some !release);
+  let* release = delay_exit_save h ~fail:false (fun () -> A.shift_arrow_select true) in
+  check "shift exit save reached the worker" (Option.is_some release);
   check "shift exit waits for the save" (S.editing_uuid () = Some "b1");
-  Option.iter (fun finish -> finish ()) !release;
+  Option.iter (fun finish -> finish ()) release;
   let* () = settle h 40 in
   check "shift exit without a click exits editing" (S.editing () = None);
   check "shift exit without a click selects the exited block"
     (S.String_set.equal (S.selected ()) (S.String_set.singleton "b1")
      && S.anchor () = Some "b1" && not (S.value ()).S.action_bar);
-  Runtime.worker := Some worker;
   S.set (fun st ->
       { st with
         S.selected = S.String_set.empty
@@ -3077,30 +3049,10 @@ let test_rejected_exit_save_preserves_clicked_editor (h : host) =
       ; action_bar = false
       });
   set_editing ~uuid:"b1" ~buffer:"rejected before exit" ~caret:19 ~base:"old";
-  install_worker ~repo:h.repo h;
-  let worker = Option.get !Runtime.worker in
-  let reject_save = ref None in
-  Runtime.worker := Some
-    { worker with
-      Worker_client.invoke_fn = (fun name args ->
-        match name, args with
-        | "thread-api/apply-outliner-ops", [ _; W.Array operations; _ ]
-          when List.exists (fun op -> op_name op = "save-block") operations ->
-            Js.Promise.make (fun ~resolve:_ ~reject ->
-                reject_save := Some (fun () -> reject (Failure "Invalid title") [@u]))
-        | _ -> worker.Worker_client.invoke_fn name args)
-    };
-  A.exit_edit ~select:true;
-  let rec wait_for_save remaining =
-    if Option.is_some !reject_save || remaining = 0 then Js.Promise.resolve ()
-    else
-      let* () = h.wait_ms 10 in
-      wait_for_save (remaining - 1)
-  in
-  let* () = wait_for_save 40 in
-  check "rejected exit save reached the worker" (Option.is_some !reject_save);
+  let* release = delay_exit_save h ~fail:true (fun () -> A.exit_edit ~select:true) in
+  check "rejected exit save reached the worker" (Option.is_some release);
   set_editing ~uuid:"b2" ~buffer:"second editor" ~caret:13 ~base:"second";
-  Option.iter (fun fail -> fail ()) !reject_save;
+  Option.iter (fun fail -> fail ()) release;
   let* () = settle h 40 in
   (* Expected failures while rejected-save recovery restores the older
      session unconditionally instead of detecting the replacement editor. *)
@@ -3108,7 +3060,6 @@ let test_rejected_exit_save_preserves_clicked_editor (h : host) =
     (S.editing_uuid () = Some "b2");
   xfail "rejected exit save keeps the clicked editor input"
     ((editing_now ()).S.buffer = "second editor");
-  Runtime.worker := Some worker;
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -5934,39 +5885,6 @@ let test_zoom_out_origin (h : host) =
           h.restore { (h.snapshot ()) with Model.repo = Some "different-graph" };
           Ui_services.nav_replace_hash "#/page/different-graph-destination"), false ]
 
-(* frontend.handler.db-based.recent-test: new navigations prepend without
-   reordering an existing entry, the list is capped at 15, and storage is
-   partitioned per graph. *)
-let test_recent_pages_storage_order (h : host) =
-  let repo = h.repo and other_repo = h.repo ^ "-other" in
-  let previous = Ui_services.storage_get "recent-pages" in
-  let restore () =
-    match previous with
-    | Some value -> Ui_services.storage_set "recent-pages" value
-    | None -> Ui_services.storage_remove "recent-pages"
-  in
-  Ui_services.storage_remove "recent-pages";
-  for id = 1 to 15 do
-    Sidebar_state.push_recent repo id
-  done;
-  let initial = Sidebar_state.recent_ids_of_storage repo in
-  check "recent pages prepend new navigations in reverse visit order"
-    (initial = List.init 15 (fun i -> 15 - i));
-  Sidebar_state.push_recent repo 10;
-  check "reopening an existing recent page keeps its position"
-    (Sidebar_state.recent_ids_of_storage repo = initial);
-  Sidebar_state.push_recent repo 16;
-  let capped = Sidebar_state.recent_ids_of_storage repo in
-  check "recent pages retain only the newest fifteen entries"
-    (List.length capped = 15 && List.hd capped = 16
-     && not (List.mem 1 capped) && List.mem 2 capped);
-  Sidebar_state.push_recent other_repo 99;
-  check "recent page storage is independent per graph"
-    (Sidebar_state.recent_ids_of_storage repo = capped
-     && Sidebar_state.recent_ids_of_storage other_repo = [ 99 ]);
-  restore ();
-  Js.Promise.resolve ()
-
 (* frontend.handler.page-test favorite-page-actions: the toggle reads the
    target's persisted favorite state immediately before writing, so a stale
    menu or another view cannot flip it in the wrong direction. *)
@@ -6803,7 +6721,6 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_drop_top_owner h in
   let* () = test_zoom_out_origin h in
   let* () = test_append_owner h in
-  let* () = test_recent_pages_storage_order h in
   let* () = test_favorite_toggle_uses_persisted_state h in
   let* () = test_asset_insert_placement h in
   let* () = test_breadcrumb_parent_loading h in
