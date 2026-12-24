@@ -5835,6 +5835,10 @@ let run_views ~registry ~profile ~finish =
       ignore (Js.Global.setTimeout ~f:(fun () ->
         check "Editing a many URL value preserves the selected existing UUID"
           (Editor_state.editing_uuid ()=Some "22222222-2222-4222-8222-222222222222");
+        check "Editing a many URL value outside zoom keeps normal Enter splitting"
+          (match Editor_state.editing () with
+           | Some e -> not e.submit_on_enter
+           | None -> false);
         Option.iter (fun _ -> Editor_state.set (fun st -> {st with editing=None})) !Editor_state.st;
         ignore (Lui_app.dispose url.S.app);
         reset_editor ();
