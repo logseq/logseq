@@ -791,11 +791,15 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
   in
   let rows =
     try
-      try rows_of ~match_input:get_match_input input
-      with Sqlite.Sqlite_error message
-        when Ns_util.str_contains message "fts5: syntax error"
-             || Ns_util.str_contains message "unterminated string" ->
-        rows_of ~match_input:fts_literal_search_input (fts_literal_search_input q)
+      match input with
+      | `Like pattern -> rows_of ~match_input:get_match_input pattern
+      | `Match ->
+          (try rows_of ~match_input:get_match_input (get_match_input q)
+           with Sqlite.Sqlite_error message
+             when Ns_util.str_contains message "fts5: syntax error"
+                  || Ns_util.str_contains message "unterminated string"
+                  || (String.contains q ':' && Ns_util.str_contains message "no such column:") ->
+             rows_of ~match_input:fts_literal_search_input (fts_literal_search_input q))
     with Sqlite.Sqlite_error _ as exn ->
       Worker_log.error "Search blocks failed" [ "error", Printexc.to_string exn ];
       []
@@ -2297,7 +2301,6 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
   |> fuzzy_block_rows_to_results q
 
 let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p opts node_picker =
-  let match_input = get_match_input q in
   let short_literal =
     if has_trigram q then None
     else
@@ -2353,7 +2356,7 @@ let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p 
   let matched_result =
     if (not opts.opt_page_only) && (not tag_title) && (not enough_exact_title)
     then
-      search_blocks_aux search_db ~sql:match_sql ~q ~input:match_input ~page:opts.opt_page
+      search_blocks_aux search_db ~sql:match_sql ~q ~input:`Match ~page:opts.opt_page
         ~limit:match_limit ~use_namespace_last_part:(Ns_util.namespace_page (Some q))
     else []
   in
@@ -2363,7 +2366,7 @@ let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p 
     | Some literal when (not opts.opt_page_only) && (not tag_title) ->
         let lookup term =
           let input = "%" ^ ws_to_pct (like_escape term) ^ "%" in
-          search_blocks_aux search_db ~sql:non_match_sql ~q ~input ~page:opts.opt_page
+          search_blocks_aux search_db ~sql:non_match_sql ~q ~input:(`Like input) ~page:opts.opt_page
             ~limit:limit_p
         in
         let rows = lookup literal in

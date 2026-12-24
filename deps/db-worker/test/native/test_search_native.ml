@@ -680,7 +680,7 @@ let test_search_blocks_aux_bind_count () =
          (Array.length bind = sql_placeholder_count sql);
        let res =
          Search_index.search_blocks_aux ~use_namespace_last_part:ns sdb ~sql ~q
-           ~input ~page ~limit
+           ~input:(if ns then `Match else `Like input) ~page ~limit
        in
        check (Printf.sprintf "aux returns rows [%d]" i) (res = []))
     cases
@@ -727,17 +727,27 @@ let test_search_blocks_malformed_fts_falls_back_to_literal () =
          (fun (r : Search_index.result) -> r.Search_index.id)
          (Search_index.search_blocks_aux sdb
             ~sql:"select id, page, title, rank from blocks_fts where title match ? limit ?"
-            ~q ~input:(Search_index.get_match_input q) ~page:None ~limit:10))
+            ~q ~input:`Match ~page:None ~limit:10))
   in
   check_list "malformed boolean-like input still searches literally" [ id ] ids Fun.id;
   let scoped =
     Search_index.search_blocks_aux ~use_namespace_last_part:true sdb
       ~sql:"select id, page, title, rank from blocks_fts where page = ? and (title match ? or title match ?) limit ?"
-      ~q:("folder/" ^ q) ~input:(Search_index.get_match_input ("folder/" ^ q))
+      ~q:("folder/" ^ q) ~input:`Match
       ~page:(Some page) ~limit:10
   in
   check "malformed namespace tail retries within its page"
     (List.map (fun (r : Search_index.result) -> r.id) scoped = [ id ]);
+  let task_id = test_uuid_string 43 and query = "projects/status:open and urgent" in
+  Search_index.upsert_blocks sdb
+    [ Search_index.mk_index_item ~id:task_id ~page ~title:"Task status:open and urgent today" () ];
+  let tasks =
+    Search_index.search_blocks_aux ~use_namespace_last_part:true sdb
+      ~sql:"select id, page, title, rank from blocks_fts where page = ? and (title match ? or title match ?) limit ?"
+      ~q:query ~input:`Match ~page:(Some page) ~limit:10
+  in
+  check "unknown column selectors in namespace tails match literally"
+    (List.map (fun (r : Search_index.result) -> r.id) tasks = [ task_id ]);
   Sqlite.close sdb
 
 let test_search_blocks_does_not_retry_unrelated_sql_errors () =
@@ -745,7 +755,7 @@ let test_search_blocks_does_not_retry_unrelated_sql_errors () =
   let rows =
     Search_index.search_blocks_aux sdb
       ~sql:"select 'id', 'page', 'title' where case when ? = '%ab%' then abs(-9223372036854775808) else 1 end limit ?"
-      ~q:"ab" ~input:"%ab%" ~page:None ~limit:10
+      ~q:"ab" ~input:(`Like "%ab%") ~page:None ~limit:10
   in
   check "SQL errors do not replace a LIKE pattern with a literal FTS phrase" (rows = []);
   Sqlite.close sdb
@@ -2418,7 +2428,7 @@ let search_ids sdb q : string list =
        (fun (r : Search_index.result) -> r.Search_index.id)
        (Search_index.search_blocks_aux sdb
           ~sql:"select id, page, title, rank from blocks_fts where title match ? limit ?"
-          ~q ~input:(Search_index.get_match_input q) ~page:None ~limit:10))
+          ~q ~input:`Match ~page:None ~limit:10))
 
 (* cljs fts-rows-out-of-step: ids of blocks rows whose FTS row, looked
    up by the blocks rowid, is missing or holds other values. *)
