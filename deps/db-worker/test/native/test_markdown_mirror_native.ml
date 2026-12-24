@@ -84,20 +84,10 @@
    transitive-embed-edit-matches-full-test,
    embed-source-properties-match-full-test,
    source-child-embed-keeps-independent-context-test,
+   superseded-rename-cleans-original-path-test (native effects resolve
+   synchronously, so the flush race is reduced to the deterministic
+   coalesced-jobs case),
    deep-outline-renders-without-recursion-test.
-
-   Omitted current-master case:
-   - superseded-rename-cleans-original-path-test: master cljs merge-job
-     is (assoc new-job :old-path (or (:old-path old-job) (:old-path
-     new-job))) — the merged queued job ALWAYS keeps the earliest
-     old-path, so a rename superseded by a later edit still cleans the
-     original mirror file. The OCaml Markdown_mirror.queue_job inverts
-     this: it keeps the NEW job's old-path whenever present and only
-     falls back to the old job's when the new one has none, so the
-     original path is never cleaned in deferred mode. This is a lib
-     behavior conflict, not a testable LUI design decision; lib/ is
-     outside the test-porting scope, so the case is reported as a design
-     question rather than left red.
 
    HISTORICAL NOTE: this header previously listed four known lib bugs
    (property-value blocks leaking into the exported outline, missing
@@ -2351,6 +2341,43 @@ let test_source_child_embed_keeps_independent_context_test () =
       check_mirror_matches_render "nested embeds keep independent context"
         conn page.id "pages/Source.md")
 
+(* (deftest superseded-rename-cleans-original-path-test ...)
+   Native effects resolve synchronously, so the cljs flush-in-progress race
+   is reduced to the deterministic coalescing case it exercises: the rename
+   job and a later edit job for the same page are both queued before flush. *)
+let test_superseded_rename_cleans_original_path_test () =
+  with_mirror_fs (fun () ->
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:[ pb "Before" ~children:[ blk "initial" () ] () ]
+          ()
+      in
+      let db = db_of conn in
+      let page = page_by_title db "Before" in
+      let block = block_by_content db "initial" in
+      MM.set_enabled repo true;
+      ignore (mirror_page db page ());
+      let rename_report =
+        Datascript.transact_conn_string conn
+          (Printf.sprintf
+             "[{:db/id %d :block/title \"After\" :block/name \"after\"}]"
+             page.id)
+      in
+      ignore (handle_tx_report rename_report ~o:{ opts with defer = true } ());
+      let edit_report =
+        Datascript.transact_conn_string conn
+          (Printf.sprintf "[[:db/add %d :block/title \"latest\"]]" block.id)
+      in
+      ignore (handle_tx_report edit_report ~o:{ opts with defer = true } ());
+      ignore (flush_repo ());
+      check "superseded rename removes the original mirror path"
+        (not (file_exists (page_path "pages/Before.md")));
+      let db = db_of conn in
+      let page = page_by_title db "After" in
+      check_file "superseded rename keeps only the latest mirror"
+        (page_path "pages/After.md")
+        (Some (MM.render_page_content db page opts)))
+
 (* (deftest deep-outline-renders-without-recursion-test ...) *)
 let test_deep_outline_renders_without_recursion_test () =
   let depth = 1500 in
@@ -2551,5 +2578,7 @@ let cases : unit Alcotest.test_case list =
       test_embed_source_properties_match_full_test
   ; Alcotest.test_case "source-child-embed-keeps-independent-context-test"
       `Quick test_source_child_embed_keeps_independent_context_test
+  ; Alcotest.test_case "superseded-rename-cleans-original-path-test" `Quick
+      test_superseded_rename_cleans_original_path_test
   ; Alcotest.test_case "deep-outline-renders-without-recursion-test" `Quick
       test_deep_outline_renders_without_recursion_test ]
