@@ -24,14 +24,28 @@ native() {
   xvfb-run -a -s '-screen 0 1440x1000x24' node --test ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
 }
 
+native_ui() {
+  (cd deps/ui && node _build/default/test/ui_test/test/test_main.js)
+  xvfb-run -a -n 140 -s '-screen 0 1600x1000x24' node --test ocaml-e2e/smoke/linux-x11.cjs
+  fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
+  (cd deps/ui && SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a -n 140 opam exec -- dune runtest)
+}
+
+# Only RTC needs the adapter. Build it alongside the other test suites.
+build_adapter() (
+  cd deps/db-sync
+  pnpm install --ignore-workspace --frozen-lockfile
+  pnpm build:node-adapter
+)
+
 native_rtc() {
+  build_adapter
   # Keep the clipboard and display independent of the editor suite.
   xvfb-run -a -n 120 -s '-screen 0 1440x1000x24' node ocaml-e2e/native/run-rtc-linux.cjs
 }
 
 web_rtc() {
-  # Only RTC needs the adapter. Build it while the browser suites run.
-  (cd deps/db-sync && pnpm install --ignore-workspace --frozen-lockfile && pnpm build:node-adapter)
+  build_adapter
   # These suites each start an adapter on port 8787.
   cd ocaml-e2e
   node parallel-runner.mjs test_rtc_shared_basic --rtc-retries 0 --timeout 180 \
@@ -72,11 +86,14 @@ case "${1:?Expected web or native}" in
   native)
     native > "$RUNNER_TEMP/native.log" 2>&1 &
     native_pid=$!
+    native_ui > "$RUNNER_TEMP/native_ui.log" 2>&1 &
+    ui_pid=$!
     native_rtc > "$RUNNER_TEMP/native_rtc.log" 2>&1 &
     rtc_pid=$!
     worker > "$RUNNER_TEMP/worker.log" 2>&1 &
     worker_pid=$!
     report "$native_pid" native
+    report "$ui_pid" native_ui
     report "$rtc_pid" native_rtc
     report "$worker_pid" worker
     ;;

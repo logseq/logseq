@@ -268,13 +268,11 @@ jobs:
         with:
           key: ${{ steps.opam-cache.outputs.cache-primary-key }}
 
+      # The root postinstall already installs deps/db-worker and deps/ui.
       - &js-deps
-        name: JS deps (db-worker, ui, SDK)
-        # package-lock.json is out of sync with package.json; pnpm lock works
-        run: |
-          pnpm --dir deps/db-worker install --ignore-workspace --frozen-lockfile
-          pnpm --dir deps/ui install --ignore-workspace --frozen-lockfile
-          pnpm --dir libs install --ignore-workspace --frozen-lockfile
+        name: QuickJS SDK dependencies
+        if: env.SUITE == 'sdk'
+        run: pnpm --dir libs install --ignore-workspace --frozen-lockfile
 
       - &restore-build
         name: Restore incremental build cache
@@ -307,10 +305,29 @@ jobs:
         working-directory: deps/ui
         run: opam exec -- dune build
 
+      - &restore-sdk
+        name: Restore QuickJS build cache
+        if: env.SUITE == 'sdk'
+        id: sdk-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: &sdk-paths |
+            deps/db-worker/_build/quickjs-sdk
+            deps/ui/_build/quickjs-sdk
+          key: quickjs-${{ steps.opam-cache.outputs.cache-primary-key }}
+
       - &quickjs
         name: QuickJS SDK contract
         if: env.SUITE == 'sdk'
         run: sh deps/ui/scripts/check-quickjs-sdk.sh
+
+      - &save-sdk
+        name: Save QuickJS build cache
+        if: github.event_name == 'push' && env.SUITE == 'sdk' && steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *sdk-paths
+          key: ${{ steps.sdk-cache.outputs.cache-primary-key }}
 
       - name: Prune non-incremental native artifacts
         if: matrix.suite == 'native'
@@ -388,22 +405,6 @@ jobs:
             clojure -Sforce -P -Sdeps '{:mvn/repos {"central" {:url "https://maven-central.storage-download.googleapis.com/maven2/"}}}' -M:cljs
           fi
 
-      - name: Build db-sync and run native UI tests
-        if: matrix.suite == 'native'
-        shell: bash
-        run: |
-          (
-            cd deps/db-sync
-            pnpm install --ignore-workspace --frozen-lockfile
-            pnpm build:node-adapter
-          ) &
-          server_pid=$!
-          (cd deps/ui && node _build/default/test/ui_test/test/test_main.js)
-          xvfb-run -a -s '-screen 0 1600x1000x24' node --test ocaml-e2e/smoke/linux-x11.cjs
-          fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
-          (cd deps/ui && SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a opam exec -- dune runtest)
-          wait "$server_pid"
-
       - name: Run ${{ matrix.suite }} regressions
         if: matrix.suite != 'sdk'
         timeout-minutes: 12
@@ -419,6 +420,7 @@ jobs:
             ${{ runner.temp }}/shared_editor.log
             ${{ runner.temp }}/web_rtc.log
             ${{ runner.temp }}/native.log
+            ${{ runner.temp }}/native_ui.log
             ${{ runner.temp }}/native_rtc.log
             ${{ runner.temp }}/worker.log
             ${{ runner.temp }}/web-shared-rtc
@@ -542,6 +544,8 @@ jobs:
 
       - *restore-build
 
+      - *restore-sdk
+
       - *quickjs
 
       - name: Test experimental native host
@@ -551,7 +555,9 @@ jobs:
         run: |
           build_dir="$PWD/deps/ui/_build/quickjs-sdk"
           opam exec -- dune build --root deps/ui --build-dir="$build_dir" ocaml_host
-          opam exec -- dune runtest --root deps/ui --build-dir="$build_dir" ocaml_host -j 1
+          opam exec -- dune runtest --root deps/ui --build-dir="$build_dir" ocaml_host -j 1 --force
+
+      - *save-sdk
 
       - name: Build experimental native release
         if: matrix.suite == 'native'
