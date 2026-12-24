@@ -20,10 +20,10 @@ let source_of_element (el : Ui_services.el) =
   Option.map (fun (resource : Native_katex.resource) -> resource.tex, resource.display)
     (Option.bind (el.attr "src") Native_katex.resource_of_url)
 
-let fallback ?key ~block ~tex () =
+let fallback ?key ?foreground ~block ~tex () =
   if block then
       let lines = String.split_on_char '\n' tex in
-      Lui_elements.column ?key ~style_class:"latex"
+      Lui_elements.column ?key ?foreground ~style_class:"latex"
         (List.map
            (fun line ->
              let value = if line = "" then " " else line in
@@ -62,4 +62,7 @@ let el ?key ?(display_row = false) ?(source_formula = false) ?color ?font_size ~
         else image
       in
       Lui_elements.mount context ?parent source
+  | Error message when block && Str_util.contains message "KaTeX parse error:" ->
+      Lui_elements.mount context ?parent
+        (fallback ?key ~foreground:"hsl(var(--destructive))" ~block ~tex ())
   | Ok _ | Error _ -> Lui_elements.mount context ?parent (fallback ?key ~block ~tex ()))

@@ -652,34 +652,6 @@ let push_page_route target =
   Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ target));
   Ui_services.dom_dispatch "ls:navigate"
 
-(* cljs db-based-open-block-ref!: a page-ref to a Pdf-annotation opens
-   the PDF viewer at that highlight instead of zooming the annotation
-   block page. *)
-let try_open_pdf_annotation ?(open_pdf = Pdf_assets.open_block_ref) target : bool Js.Promise.t =
-  if not (Wire.is_uuid_string target) then Js.Promise.resolve false
-  else
-    let* w =
-      Runtime.invoke3 "thread-api/pull" (Wire.String (Runtime.repo ()))
-        (Wire.String
-           "[:block/uuid :db/id :logseq.property/ls-type \
-             :logseq.property.pdf/hl-value :logseq.property.pdf/hl-page \
-             :logseq.property.pdf/hl-type :logseq.property.pdf/hl-image \
-             {:logseq.property/asset [:db/id]} \
-             {:block/tags [:db/ident]}]")
-        (Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid target ])
-    in
-    let b = Decode.block_of_wire w in
-    let is_annot =
-      b.Model.block_ls_type = Some "annotation"
-      || List.mem "logseq.class/Pdf-annotation" b.block_tag_idents
-    in
-    if
-      is_annot && b.block_asset_ref <> None && b.block_hl <> None
-    then (
-      open_pdf b;
-      Js.Promise.resolve true)
-    else Js.Promise.resolve false
-
 (* cljs redirect-to-page!: route-info first — hidden and
    private-built-in pages warn instead of navigating, and alias pages
    redirect to their source page *)
@@ -691,7 +663,7 @@ let navigate_to_page ?open_known target =
   ignore
     ((let* opened = match open_known with
       | Some _ -> Js.Promise.resolve false
-      | None -> try_open_pdf_annotation target in
+      | None -> Page_ops.try_open_pdf_annotation target in
       if opened then Js.Promise.resolve ()
       else
         let* info =
@@ -1615,7 +1587,8 @@ let tab_modifier ~ctrl ~meta =
   Option.is_some !Layout_state.st_ref && (if Ui_services.env_is_mac () then meta else ctrl)
 
 let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt:_ ref_ =
-  if tab_modifier ~ctrl ~meta then open_ref_in_tab ref_
+  if shift && tab_modifier ~ctrl ~meta then Page_ops.open_ref_in_new_window ref_
+  else if tab_modifier ~ctrl ~meta then open_ref_in_tab ref_
   else if shift then begin
     Page_ops.cancel_title_navigation ();
     open_ref st ref_
@@ -1653,10 +1626,9 @@ let on_doc_click st ev =
       prevent_default ev;
       Option.iter (fun target ->
         match Pdf_assets.open_block_ref_in_new_window with
-        | Some open_pdf when (ev.ctrl || (Ui_services.env_is_mac () && ev.meta))
-                             && el.Ui_services.attr "data-pdf-annotation" = Some "true" ->
-            Page_ops.cancel_title_navigation ();
-            ignore (try_open_pdf_annotation ~open_pdf target)
+        | Some _ when (ev.ctrl || (Ui_services.env_is_mac () && ev.meta))
+                      && el.Ui_services.attr "data-pdf-annotation" = Some "true" ->
+            Page_ops.open_ref_in_new_window target
         | _ -> activate_page_ref st ev target) (page_ref_destination el)
   | None ->
       (* cljs left_sidebar.cljs: below the sm breakpoint a tap on a

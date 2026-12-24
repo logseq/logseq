@@ -440,8 +440,7 @@ let install () : unit =
   S.open_request := on_current_change;
   (* ![alt](x.pdf) embeds in block text: resolve the pfs asset to an
      object URL, then open it in this viewer *)
-  Render_inline.pdf_link_press :=
-    (fun ~src ->
+  let open_inline open_url ~src =
       let name =
         match Str_util.index_of "/assets/" src with
         | Some i -> String.sub src (i + 8) (String.length src - i - 8)
@@ -452,9 +451,12 @@ let install () : unit =
             Asset_store.object_url ~repo:(Runtime.repo ()) ~name
               ~mime:"application/pdf"
           in
-          Pdf_assets.open_pdf_link ~original_path:src ~href:url;
+          open_url ~original_path:src ~href:url;
           Js.Promise.resolve ())
-         |> Js.Promise.catch (fun _ -> Js.Promise.resolve ())));
+         |> Js.Promise.catch (fun _ -> Js.Promise.resolve ())) in
+  Render_inline.pdf_link_press := open_inline Pdf_assets.open_pdf_link;
+  Render_inline.pdf_link_new_window_press :=
+    Some (open_inline (fun ~original_path:_ ~href -> Ui_services.env_open_url href));
   Render_inline.zotero_pdf_press :=
     (fun ~path -> Pdf_assets.open_pdf_path path);
   S.create_today_journal :=
