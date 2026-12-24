@@ -9,6 +9,8 @@
 
 module E = Db_worker_effect
 
+external malloc_trim : unit -> bool = "caml_logseq_malloc_trim"
+
 let invoke_mu = Mutex.create ()
 let invoke_available = Condition.create ()
 let invoke_busy = ref false
@@ -38,11 +40,12 @@ let finish_invocation () =
   Condition.broadcast invoke_available;
   Mutex.unlock invoke_mu
 
-(* OCaml 5 keeps swept pools mapped until compaction, even when the
-   live graph is small. Return that burst capacity after five idle
-   seconds and at least 32 MiB of major allocations since the last
-   release. Check inactivity under the invoke mutex, then release it
-   before compacting so signal handlers can still close the graph. *)
+(* OCaml 5 keeps swept pools mapped until compaction, while glibc keeps
+   free memory in per-thread arenas after native allocation bursts. Return
+   both kinds of burst capacity after five idle seconds and at least 32 MiB
+   of major allocations since the last release. Check inactivity under the
+   invoke mutex, then release it before compacting so signal handlers can
+   still close the graph. *)
 let release_idle_heap () =
   let candidate =
     if Mutex.try_lock invoke_mu then
@@ -58,11 +61,13 @@ let release_idle_heap () =
   | Some stats ->
       let started = Time.monotonic_now () in
       Gc.compact ();
+      let malloc_trimmed = malloc_trim () in
       let after = Gc.quick_stat () in
       released_major_words := stats.major_words;
       Worker_log.debug "native/idle-heap-release"
         [ "heap-words-before", string_of_int stats.heap_words
         ; "heap-words-after", string_of_int after.heap_words
+        ; "malloc-trimmed", string_of_bool malloc_trimmed
         ; "duration-ms", string_of_float
             (Time.diff_monotonic_ms started (Time.monotonic_now ())) ]
 
