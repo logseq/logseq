@@ -859,6 +859,14 @@ let test_node_picker_ranks_multiword () =
       ["blue sky", "Blue sky"; "project plan", "Project plan overview"])
 
 let test_highlight_unicode_case_expansion_offsets () =
+  let terms = [ "i"; "\u{0307}" ] in
+  check "both terms contribute to vector ranking on a single scalar"
+    (Search_index.matched_term_set (Some "\u{0130}") terms = terms);
+  let hit = "ab\u{0130}foo" in
+  let title = String.make 300 'z' ^ " " ^ hit in
+  let snippet = Search_index.ensure_highlighted_snippet None (Some title) "abi \u{0307}foo" in
+  check "window keeps both terms sharing an expanded scalar"
+    (String.ends_with ~suffix:(mk_open ^ hit ^ mk_close) (Option.get snippet));
   let title = "\u{0130}\u{0130}x" in
   let query = "x" in
   let result = Search_index.ensure_highlighted_snippet None (Some title) query in
