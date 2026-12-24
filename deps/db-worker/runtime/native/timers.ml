@@ -61,16 +61,22 @@ let schedule_entry entry =
    callback behavior without paying one native thread per pending timer. *)
 let fire_entry entry =
   if not entry.handle.Native_test_hooks.cancelled then
-    ignore
-      (Thread.create
-         (fun () ->
-            if not entry.handle.Native_test_hooks.cancelled then entry.callback ();
-            match entry.interval_ms with
-            | Some ms when not entry.handle.Native_test_hooks.cancelled ->
-                entry.due_ms <- monotonic_ms_now () +. float_of_int ms;
-                schedule_entry entry
-            | _ -> ())
-         ())
+    try
+      ignore
+        (Thread.create
+           (fun () ->
+              if not entry.handle.Native_test_hooks.cancelled then entry.callback ();
+              match entry.interval_ms with
+              | Some ms when not entry.handle.Native_test_hooks.cancelled ->
+                  entry.due_ms <- monotonic_ms_now () +. float_of_int ms;
+                  schedule_entry entry
+              | _ -> ())
+           ())
+    with Sys_error _ ->
+      (* Thread exhaustion can be transient. Keep the timer pending instead
+         of killing the shared scheduler and losing every later timer. *)
+      entry.due_ms <- monotonic_ms_now () +. 50.;
+      schedule_entry entry
 
 let rec scheduler_loop () =
   drain_wakeup ();
@@ -102,10 +108,12 @@ let rec scheduler_loop () =
 
 let ensure_scheduler () =
   Mutex.protect entries_mu (fun () ->
-      if not !scheduler_started then begin
-        scheduler_started := true;
-        ignore (Thread.create scheduler_loop ())
-      end)
+      if not !scheduler_started then
+        match Thread.create scheduler_loop () with
+        | _ -> scheduler_started := true
+        | exception exn ->
+            scheduler_started := false;
+            raise exn)
 
 let schedule ?interval_ms ms f =
   let handle = { Native_test_hooks.cancelled = false } in
