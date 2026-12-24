@@ -1786,11 +1786,11 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
            | _ -> asset_source file
          in
          if is_image ext then begin
-           let identifier = "asset-img-" ^ uuid in
+           let clicked = ref None in
            (* Reconciliation can retain the previous image instead of the
               node allocated when its dimensions were updated. *)
            let mounted_image () =
-             Option.bind (Dom_ext.doc_query_selector ("#" ^ identifier)) Dom_ext.node_id_of
+             Option.map (Lui_runtime.canonical_node context.Lui_ui.ui_application) !clicked
            in
            let open_ () =
              open_image_lightbox ~numbering:`From_clicked
@@ -1813,7 +1813,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
                     (Lui_elements.image ~url:source
                       ~data_attrs:(reactive (function
                         | None -> [] | Some _ -> ["data-asset-resizing", "true"]) (Signal.value drag))
-                      ~accessibility_identifier:identifier
+                      ~accessibility_identifier:("asset-img-" ^ uuid)
                       ~corner_radius:4 ~background:Render_inline.image_backdrop
                       ~alt:"" ~loading:`lazy_ [])))
                in
@@ -1823,6 +1823,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
                     Signal.on_dispose context.Lui_ui.ui_scope
                       (fun () -> finish_asset_measurement node)
                 | _ -> ());
+               clicked := Some node;
                node)
            in
            let open_key nav =
