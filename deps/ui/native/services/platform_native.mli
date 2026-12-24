@@ -43,6 +43,8 @@ val unmigrated_legacy_tokens : unit -> bool
 val preferences_changed : (unit -> unit) ref
 val local_storage_set : string -> string -> unit
 val local_storage_remove : string -> unit
+val content_zoom : unit -> float
+val save_content_zoom : float -> unit
 val session_storage_get : string -> string option
 val session_storage_set : string -> string -> unit
 val clipboard_write_id : int ref
