@@ -3595,6 +3595,9 @@ let test_save_block_independent_paths () =
       check "the rendered title keeps both paths"
         (display = Some ("[[" ^ first ^ "]] [[" ^ second ^ "]]"));
       List.iter (fun (path, uuid) ->
+        if not (String.contains path '/') then
+          check ("resolve exact title on edit: " ^ path)
+            (Option.map uuid_of (Ldb.get_case_page db (String path)) = Some uuid);
         check ("resolve " ^ path)
           (Option.map uuid_of (Endpoint_block.resolve_block_entity db (String path))
            = Some uuid)) [ first, a; second, b ];

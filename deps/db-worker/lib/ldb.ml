@@ -246,17 +246,6 @@ let page_name_matches db segment =
   else
     fun page -> string_value page "block/name" = Some name
 
-(* initial-data/get-first-page-by-title — oldest page? id for :block/title. *)
-let first_page_by_title db page_name : entity_id option =
-  datoms db Avet ~a:"block/title" ~v:(String page_name) ()
-  |> List.of_seq
-  |> List.filter_map (fun d ->
-         match ent_of_id db d.e with
-         | Some e when is_page e && not (is_journal e) && not (expired_recycled_page e) -> Some d.e
-         | _ -> None)
-  |> List.sort compare
-  |> fun l -> List.nth_opt l 0
-
 (* cljs parse-uuid accepts the canonical 8-4-4-4-12 hex form. *)
 let is_uuid_string s =
   let hex c =
@@ -301,7 +290,17 @@ let is_namespace_root (page : entity) =
 (* A custom journal title can collide with an ordinary page name.
    Journals remain addressable by day or UUID. *)
 let select_page_name_candidate page_name (pages : entity list) =
-  match List.sort (fun a b -> compare a.id b.id) pages with
+  let candidates =
+    match pages with
+    | [] | [ _ ] -> pages
+    | _ ->
+        (* A bare name still finds a unique nested leaf. When a root page
+           shares that name, it owns the unqualified link. *)
+        if List.exists (fun p -> internal_page p && is_namespace_root p) pages
+        then List.filter (fun p -> not (internal_page p) || is_namespace_root p) pages
+        else pages
+  in
+  match List.sort (fun a b -> compare a.id b.id) candidates with
   | [] -> None
   | [ page ] -> Some page
   | page :: others ->
@@ -322,6 +321,16 @@ let select_page_name_candidate page_name (pages : entity list) =
         | None -> Some page
       else Some page
 
+let first_page_by_title db page_name : entity_id option =
+  datoms db Avet ~a:"block/title" ~v:(String page_name) ()
+  |> Seq.filter_map (fun d ->
+         match ent_of_id db d.e with
+         | Some e when is_page e && not (is_journal e) && not (expired_recycled_page e) -> Some e
+         | _ -> None)
+  |> List.of_seq
+  |> select_page_name_candidate page_name
+  |> Option.map (fun p -> p.id)
+
 let first_page_by_name db page_name : entity_id option =
   let pages =
     pages_by_name db page_name
@@ -330,17 +339,7 @@ let first_page_by_name db page_name : entity_id option =
            | Some page when not (expired_recycled_page page) -> Some page
            | _ -> None)
   in
-  let candidates =
-    match pages with
-    | [] | [ _ ] -> pages
-    | _ ->
-        (* A bare name still finds a unique nested leaf. When a root page
-           shares that name, it owns the unqualified link. *)
-        if List.exists (fun p -> internal_page p && is_namespace_root p) pages
-        then List.filter (fun p -> not (internal_page p) || is_namespace_root p) pages
-        else pages
-  in
-  Option.map (fun p -> p.id) (select_page_name_candidate page_name candidates)
+  Option.map (fun p -> p.id) (select_page_name_candidate page_name pages)
 
 let journal_title_format db : string =
   match counted_entity db (Ident "logseq.class/Journal") with
