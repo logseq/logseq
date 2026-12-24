@@ -2112,6 +2112,29 @@ let test_create_namespace_class_prefers_class_root_over_page_collision () =
        (Ldb.ref_ents drama "logseq.property.class/extends")
      = [ class_root.id ])
 
+let test_namespace_page_prefers_page_root () =
+  let conn = create_conn_with_blocks () in
+  ignore (create_page conn "Topic" ~class_:true ());
+  let _, root = create_page conn "Topic" () in
+  let _, child = create_page conn "Topic/Child" ~split_namespace:true () in
+  let page = entity_by_uuid_exn conn (Option.get child) in
+  check "ordinary child belongs to the page despite the older tag"
+    (Option.map uuid_of (Ldb.ref_ent page "block/parent") = root)
+
+let test_namespace_case_sensitive_child () =
+  let conn = create_conn_with_blocks () in
+  ignore (create_page conn "Topic" ());
+  let child name =
+    let _, uuid = create_page conn name ~split_namespace:true ~class_:true () in
+    entity_by_uuid_exn conn (Option.get uuid)
+  in
+  let upper = child "Topic/Movie" in
+  let lower = child "Topic/movie" in
+  check "case-distinct tags share the same parent"
+    (upper.id <> lower.id && ent_title lower = Some "movie"
+     && Ldb.ref_ids upper "logseq.property.class/extends"
+        = Ldb.ref_ids lower "logseq.property.class/extends")
+
 (* (deftest create-page ...) *)
 let test_create_page () =
   let conn = create_conn_with_blocks () in
@@ -2727,6 +2750,8 @@ let page_cases : unit Alcotest.test_case list =
     Alcotest.test_case "create-namespace-pages" `Quick test_create_namespace_pages;
     Alcotest.test_case "create-namespace-class-uses-exact-case-root" `Quick test_create_namespace_class_uses_exact_case_root;
     Alcotest.test_case "create-namespace-class-prefers-class-root-over-page-collision" `Quick test_create_namespace_class_prefers_class_root_over_page_collision;
+    Alcotest.test_case "namespace-page-prefers-page-root" `Quick test_namespace_page_prefers_page_root;
+    Alcotest.test_case "namespace-case-sensitive-child" `Quick test_namespace_case_sensitive_child;
     Alcotest.test_case "create-page" `Quick test_create_page;
     Alcotest.test_case "rename-page-rejects-case-variant-of-existing-page" `Quick test_rename_page_rejects_case_variant_of_existing_page;
     Alcotest.test_case "create-page-with-tag-named-tag" `Quick test_create_page_with_tag_named_tag;
@@ -3537,6 +3562,81 @@ let save_canonical_inline_refs conn block_uuid refs =
     ; "block/refs", Datascript.List (List.map fst refs) ]
     ()
 
+let test_save_block_namespace_uuid_leaf () =
+  let conn = conn_with_target () in
+  let block = Option.get (find_block_by_content (db_of conn) "anchor") in
+  let missing = gen_uuid () and leaf = gen_uuid () and sibling = gen_uuid () in
+  let path = "Project/" ^ missing in
+  save_canonical_inline_refs conn (uuid_of block)
+    [ canonical_inline_ref path leaf, leaf
+    ; canonical_inline_ref "Project/Notes" sibling, sibling
+    ; Datascript.Vector [ Datascript.Keyword "block/uuid"; Uuid missing ], missing ];
+  check "the dangling lookup does not drop a namespaced page or its parent"
+    (ref_uuid_set (entity_by_uuid_exn conn (uuid_of block))
+     = List.sort String.compare [ leaf; sibling ]);
+  check "the UUID leaf is still attached to Project"
+    (Option.map uuid_of (Ldb.get_page (db_of conn) (String path)) = Some leaf)
+
+let test_save_block_independent_paths () =
+  List.iter (fun (first, second) ->
+    let conn = conn_with_target () in
+    let block = Option.get (find_block_by_content (db_of conn) "anchor") in
+    let a = gen_uuid () and b = gen_uuid () in
+    let save a b =
+      save_canonical_inline_refs conn (uuid_of block)
+        [ canonical_inline_ref first a, a; canonical_inline_ref second b, b ]
+    in
+    save a b;
+    let check_refs () =
+      let db = db_of conn in
+      let saved = entity_by_uuid_exn conn (uuid_of block) in
+      let display = Render_snapshot.renderer_display_title db
+          (Ldb.value saved "block/title") saved.id in
+      check "the rendered title keeps both paths"
+        (display = Some ("[[" ^ first ^ "]] [[" ^ second ^ "]]"));
+      List.iter (fun (path, uuid) ->
+        check ("resolve " ^ path)
+          (Option.map uuid_of (Endpoint_block.resolve_block_entity db (String path))
+           = Some uuid)) [ first, a; second, b ];
+      check (first ^ " and " ^ second ^ " keep distinct targets")
+        (ref_uuid_set (entity_by_uuid_exn conn (uuid_of block))
+         = List.sort String.compare [ a; b ])
+    in
+    check_refs ();
+    save (gen_uuid ()) (gen_uuid ());
+    check_refs ())
+    [ "Home/Work/Notes", "Work/Notes"; "Work/Notes", "Home/Work/Notes"
+    ; "Projects/Alpha", "Alpha"; "Alpha", "Projects/Alpha" ]
+
+let test_save_block_reuses_class_leaf () =
+  let conn = conn_with_target () in
+  let block = Option.get (find_block_by_content (db_of conn) "anchor") in
+  let save () =
+    let tag = class_ref_map "Topic/Child" in
+    let u = Option.get (Outliner_core.uuid_of_value tag) in
+    save_block_bang conn
+      [ "block/uuid", Uuid (uuid_of block)
+      ; "block/title", String ("#[[" ^ u ^ "]]")
+      ; "block/refs", Datascript.List [ tag ]
+      ; "block/tags", Datascript.List [ tag ] ] ();
+    u
+  in
+  let leaf = save () in
+  let check_leaf () =
+    let saved = entity_by_uuid_exn conn (uuid_of block) in
+    check "saved tag and link both point to the child"
+      (List.map uuid_of (Ldb.ref_ents saved "block/tags") = [ leaf ]
+       && List.mem leaf (ref_uuid_set saved)
+       && ent_title saved = Some ("#[[" ^ leaf ^ "]]"));
+    let child = entity_by_uuid_exn conn leaf in
+    check "child extends only Topic"
+      (List.map ent_title (Ldb.ref_ents child "logseq.property.class/extends")
+       = [ Some "Topic" ])
+  in
+  check_leaf ();
+  ignore (save ());
+  check_leaf ()
+
 let test_save_block_namespaced_ref_matches_parent_identity () =
   let conn = conn_with_target () in
   let block_uuid = uuid_of (Option.get (find_block_by_content (db_of conn) "anchor")) in
@@ -3605,8 +3705,8 @@ let test_save_block_sibling_namespaced_refs_share_parent () =
    populated first: both reference orders must build the same two
    independent hierarchies. *)
 let test_save_block_nested_leaf_does_not_capture_namespace_root () =
-  [ "nested-first", [ "Projects/Alpha"; "Alpha/Beta" ]
-  ; "root-first", [ "Alpha/Beta"; "Projects/Alpha" ] ]
+  [ "nested-first", [ "Projects/Alpha"; "Alpha/Beta"; "Alpha" ]
+  ; "root-first", [ "Alpha/Beta"; "Projects/Alpha"; "Alpha" ] ]
   |> List.iter (fun (label, titles) ->
        let conn = conn_with_target () in
        let block_uuid =
@@ -3638,6 +3738,9 @@ let test_save_block_nested_leaf_does_not_capture_namespace_root () =
        let beta_parent =
          Option.get (Ldb.ref_ent beta "block/parent")
        in
+       check (label ^ ": the bare link uses the same root as Beta")
+         (List.mem (uuid_of beta_parent)
+            (ref_uuid_set (entity_by_uuid_exn conn block_uuid)));
        check (label ^ ": Beta nests under a root Alpha")
          (ent_title beta_parent = Some "Alpha"
           && (match Ldb.ref_ent beta_parent "block/parent" with
@@ -4540,6 +4643,9 @@ let core_cases : unit Alcotest.test_case list =
     Alcotest.test_case "insert-blocks-resolves-journal-class-tagged-refs" `Quick test_insert_blocks_resolves_journal_class_tagged_refs;
     Alcotest.test_case "insert-same-block-repeated-page-refs-creates-one-page" `Quick test_insert_same_block_repeated_page_refs_creates_one_page;
     Alcotest.test_case "save-block-resolves-namespaced-page-refs" `Quick test_save_block_resolves_namespaced_page_refs;
+    Alcotest.test_case "save-block-namespace-uuid-leaf" `Quick test_save_block_namespace_uuid_leaf;
+    Alcotest.test_case "save-block-independent-paths" `Quick test_save_block_independent_paths;
+    Alcotest.test_case "save-block-reuses-class-leaf" `Quick test_save_block_reuses_class_leaf;
     Alcotest.test_case "save-block-namespaced-ref-matches-parent-identity" `Quick test_save_block_namespaced_ref_matches_parent_identity;
     Alcotest.test_case "save-block-sibling-namespaced-refs-share-parent" `Quick test_save_block_sibling_namespaced_refs_share_parent;
     Alcotest.test_case "save-block-nested-leaf-does-not-capture-namespace-root" `Quick test_save_block_nested_leaf_does_not_capture_namespace_root;
