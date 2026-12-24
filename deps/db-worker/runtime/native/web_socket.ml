@@ -123,11 +123,11 @@ let connect ~url ~on_event =
       resolved := true;
       Db_worker_effect.reject resolver (Failure msg))
   in
-  let emit_close code =
+  let emit_close ?(reason = "") code =
     mark_setup_done ();
     if not !close_sent then begin
       close_sent := true;
-      on_event (Close (code, ""))
+      on_event (Close (code, reason))
     end
   in
   let run () =
@@ -199,14 +199,46 @@ let connect ~url ~on_event =
                              read_payload ())
                        in
                        read_payload ()
-                   | `Connection_close | `Ping | `Pong | `Other _ ->
+                   | `Connection_close ->
+                       let close_payload = Buffer.create 8 in
+                       let rec read_payload () =
+                         Httpun_ws.Payload.schedule_read
+                           payload
+                           ~on_eof:(fun () ->
+                             let s = Buffer.contents close_payload in
+                             let len = String.length s in
+                             let code =
+                               if len >= 2 then
+                                 (Char.code s.[0] lsl 8) lor Char.code s.[1]
+                               else 1000
+                             in
+                             let reason =
+                               if len > 2 then String.sub s 2 (len - 2) else ""
+                             in
+                             (* httpun-ws 0.2 misindexes Close_code.of_int
+                                for standard codes; `Other preserves the
+                                exact wire code. *)
+                             let close_code =
+                               if code >= 1000 then `Other code
+                               else `Normal_closure
+                             in
+                             Httpun_ws.Wsd.close ~code:close_code wsd;
+                             emit_close ~reason code)
+                           ~on_read:(fun b ~off ~len ->
+                             Buffer.add_string
+                               close_payload
+                               (Bigstringaf.substring b ~off ~len);
+                             read_payload ())
+                       in
+                       read_payload ()
+                   | `Ping | `Pong | `Other _ ->
                        Httpun_ws.Payload.schedule_read payload
                          ~on_eof:(fun () -> ())
                          ~on_read:(fun _ ~off:_ ~len:_ -> ()))
             ; eof =
                 (fun ?error:_ () ->
                    finish ws;
-                   emit_close 1000)
+                   emit_close (if ws.state >= 2 then 1000 else 1006))
             }
           in
           let conn =
