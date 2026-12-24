@@ -5339,7 +5339,26 @@ let test_boot () =
         (try ignore (Sdk_config.calendar_week_starts_on ());false with Invalid_argument _ -> true))
       [Wire.Int (-1);Wire.Int 7;Wire.Float 0.;Wire.String "0"];
     model_stub:={previous with Model.graph_config=Wire.Map []};
-    eqi "An unset calendar preference starts on Sunday" 0 (Sdk_config.calendar_week_starts_on ()));
+    eqi "An unset calendar preference starts on Sunday" 0 (Sdk_config.calendar_week_starts_on ());
+    (* frontend.handler.common.config-edn-test: config content validation
+       accepts valid maps and rejects non-map, malformed, schema-invalid and
+       duplicate-key inputs at the validation boundary. *)
+    check "config validation accepts a valid map"
+      (match Sdk_config.validate_config_content "{:macros {}}" with
+       | Wire.Map _ -> true
+       | _ -> false);
+    check "config validation rejects a non-map document"
+      (try ignore (Sdk_config.validate_config_content ":export/bullet-indentation :two-spaces"); false
+       with Invalid_argument _ -> true);
+    check "config validation rejects malformed EDN"
+      (try ignore (Sdk_config.validate_config_content "{:macros"); false
+       with Edn.Parse_error _ -> true);
+    check "config validation rejects schema-invalid values"
+      (try ignore (Sdk_config.validate_config_content "{:start-of-week 7}"); false
+       with Invalid_argument _ | Sdk_config.Config_schema_error _ -> true);
+    check "config validation rejects duplicate keys"
+      (try ignore (Sdk_config.validate_config_content "{:start-of-week 5\n:start-of-week 6}"); false
+       with Sdk_config.Config_duplicate_key key -> key = ":start-of-week"));
   eqs "unquote" "x" (Platform.storage_unquote "\"x\"");
   eqs "unquote bare" "x" (Platform.storage_unquote "x");
   eqs "unquote empty" "" (Platform.storage_unquote "\"\"");
