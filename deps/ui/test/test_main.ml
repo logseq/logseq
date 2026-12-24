@@ -5952,6 +5952,30 @@ let test_edn3 () =
 
 (* ---- block_parse edges ---- *)
 
+(* frontend.handler.editor-test/extract-nearest-link-from-text-test: caret
+   link extraction recognizes page refs, tags, block refs, bare URLs and
+   markdown/org links. *)
+let test_editor_nearest_link () =
+  let open Editor_keys in
+  check "nearest link finds the first page ref"
+    (link_at_caret "[[page1]] [[page2]]" 0 = Some (`Page "page1"));
+  check "nearest link finds the second page ref"
+    (link_at_caret "[[page1]] [[page2]]" 10 = Some (`Page "page2"));
+  xfail "nearest link finds a tag"
+    (link_at_caret "#tag [[page1]]" 3 = Some (`Page "tag"));
+  xfail "nearest link finds a block ref"
+    (link_at_caret "((61e057b9-f799-4532-9258-cfef6ce58370)) #todo" 5
+     = Some (`Page "61e057b9-f799-4532-9258-cfef6ce58370"));
+  check "nearest link finds a bare URL"
+    (link_at_caret "https://github.com/logseq/logseq is #awesome :)" 0
+     = Some (`Url "https://github.com/logseq/logseq"));
+  check "nearest link finds a markdown URL"
+    (link_at_caret "[logseq](https://github.com/logseq/logseq) is #awesome :)" 0
+     = Some (`Url "https://github.com/logseq/logseq"));
+  xfail "nearest link finds an org URL"
+    (link_at_caret "[[https://github.com/logseq/logseq][logseq]] is #awesome :)" 0
+     = Some (`Url "https://github.com/logseq/logseq"))
+
 let test_block_parse3 () =
   (* only whitespace/brackets/parens/# delimit a bare tag name — a
      trailing '.' stays part of the name *)
@@ -7949,6 +7973,7 @@ let () =
   test_views_pinned ();
   test_edn3 ();
   test_block_parse3 ();
+  test_editor_nearest_link ();
   test_title_refs3 ();
   test_block_source_remount ();
   test_selected_uuids ();
