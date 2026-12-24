@@ -18,7 +18,7 @@
    [frontend.worker.handler.flashcard]
    [frontend.worker.handler.graph]
    [frontend.worker.handler.markdown]
-   [frontend.worker.handler.maintenance]
+   [frontend.worker.handler.maintenance :as maintenance]
    [frontend.worker.handler.page]
    [frontend.worker.handler.property]
    [frontend.worker.handler.query]
@@ -163,6 +163,17 @@
                  (checkpoint-db! repo db))
                wal-checkpoint-idle-ms)]
     (swap! *wal-checkpoint-timers assoc repo timer)))
+
+(defn- maybe-gc-kvs-on-open!
+  "Collect unreachable kvs nodes after migrate/recycle and before listeners.
+  Auto GC stays on open: Datascript snapshots can still reload replaced
+  B-tree nodes from disk (search rebuild is one holder), so idle GC after
+  writes is not safe."
+  [repo]
+  (try
+    (maintenance/maybe-gc-graph! repo {:vacuum? :when-needed})
+    (catch :default e
+      (log/error :kvs-gc-on-open-failed {:repo repo :error e}))))
 
 (defn- <export-db-file
   ([repo]
@@ -890,7 +901,8 @@
                           (<handle-migrate-result-local-txs! repo migrate-result)
                           (maybe-enqueue-built-in-sync-repair! repo conn migrate-result initial-data-exists?))))]
             (when-not sync-download-graph?
-              (transaction-handler/maybe-run-recycle-gc! conn))
+              (transaction-handler/maybe-run-recycle-gc! conn)
+              (maybe-gc-kvs-on-open! repo))
 
             (when initial-tx-report
               (db-sync/handle-local-tx! repo initial-tx-report))
