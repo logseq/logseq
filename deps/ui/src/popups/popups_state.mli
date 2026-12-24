@@ -107,6 +107,7 @@ type cm = {
   highlighted : cm_highlight option;
   tag : (string * int * bool) option;
   ref_target : (string * string) option;
+  link_target : string option;
   math_tex : string option;
 }
 type preview_content = {
@@ -290,6 +291,15 @@ val open_cm_link_block :
   t ->
   scope:string ->
   ax:float -> atop:float -> abot:float -> block_id:string -> unit
+val open_cm_link :
+  t ->
+  scope:string ->
+  ax:float ->
+  atop:float ->
+  abot:float ->
+  block_id:string ->
+  target:string ->
+  unit
 val open_cm_tag :
   t ->
   scope:string ->

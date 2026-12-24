@@ -1532,6 +1532,7 @@ let install () =
       set_view None;
       Pdf_assets.publish_current_asset a);
   Render_inline.pdf_link_press := Pdf_assets.open_inline_pdf;
+  Render_inline.pdf_link_new_window_press := Some Pdf_assets.open_inline_pdf_in_new_window;
   Render_inline.zotero_pdf_press :=
     (fun ~path -> Pdf_assets.open_pdf_path path);
   Pdf_state.create_today_journal :=

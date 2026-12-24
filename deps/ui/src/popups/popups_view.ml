@@ -1648,6 +1648,23 @@ let handle_contextmenu st (ev : Ui_services.ev) =
               | None -> ())
           | _ -> ())
       | None ->
+      match Sidebar_state.page_ref_target ev with
+      | Some link -> (
+          match Sidebar_state.page_ref_destination link with
+          | Some target ->
+              ev.Ui_services.prevent_default ();
+              ev.Ui_services.stop_propagation ();
+              let block_id =
+                match el.Ui_services.closest ".block-content[data-blockid]" with
+                | Some content -> Option.value (content.Ui_services.attr "data-blockid") ~default:""
+                | None -> ""
+              in
+              let ax, atop, abot =
+                S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+              in
+              S.open_cm_link st ~scope ~ax ~atop ~abot ~block_id ~target
+          | None -> ())
+      | None ->
       if el.Ui_services.closest ".ls-page-title-context" <> None then (
         let title = Option.get (el.Ui_services.closest ".ls-page-title-context") in
         let uuid = title.Ui_services.attr "data-page-uuid" in
