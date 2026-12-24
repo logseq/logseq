@@ -27,7 +27,7 @@ RTC won't start when major-schema-versions don't match"
                                               :rtc {:rtc/ignore-entity-when-init-upload true}}
      :logseq.kv/graph-initial-schema-version {:doc "Graph's schema version when created"}
 
-     :logseq.kv/graph-last-gc-at             {:doc "Last time graph gc at"
+     :logseq.kv/graph-last-gc-at             {:doc "Last time graph kvs GC ran. Read on graph open and idle to decide whether to collect unreachable kvs nodes."
                                               :rtc {:rtc/ignore-entity-when-init-upload true}}
      :logseq.kv/graph-rtc-e2ee?              {:doc "true if it's a rtc graph with E2EE enabled"}
      :logseq.kv/graph-remote?                {:doc "true if it's a remote graph"})))

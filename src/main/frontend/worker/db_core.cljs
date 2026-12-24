@@ -18,7 +18,7 @@
    [frontend.worker.handler.flashcard]
    [frontend.worker.handler.graph]
    [frontend.worker.handler.markdown]
-   [frontend.worker.handler.maintenance]
+   [frontend.worker.handler.maintenance :as maintenance]
    [frontend.worker.handler.page]
    [frontend.worker.handler.property]
    [frontend.worker.handler.query]
@@ -71,8 +71,10 @@
 
 (defonce ^:private *client-ops-cleanup-timers (atom {}))
 (defonce ^:private *wal-checkpoint-timers (atom {}))
+(defonce ^:private *kvs-gc-idle-timers (atom {}))
 (def ^:private client-ops-cleanup-interval-ms (* 3 60 60 1000))
 (def ^:private wal-checkpoint-idle-ms 2000)
+(def ^:private kvs-gc-idle-ms (* 30 1000))
 (def ^:private wal-checkpoint-sql "PRAGMA wal_checkpoint(TRUNCATE)")
 (def ^:private default-graph-config-content (rc/inline "templates/config.edn"))
 
@@ -163,6 +165,33 @@
                  (checkpoint-db! repo db))
                wal-checkpoint-idle-ms)]
     (swap! *wal-checkpoint-timers assoc repo timer)))
+
+(defn- clear-kvs-gc-idle-timer!
+  [repo]
+  (when-let [timer (get @*kvs-gc-idle-timers repo)]
+    (js/clearTimeout timer))
+  (swap! *kvs-gc-idle-timers dissoc repo))
+
+(defn- schedule-kvs-gc!
+  [repo]
+  (clear-kvs-gc-idle-timer! repo)
+  (when (and repo (not @*publishing?))
+    (let [timer (js/setTimeout
+                 (fn []
+                   (swap! *kvs-gc-idle-timers dissoc repo)
+                   (try
+                     (maintenance/maybe-gc-graph! repo {:vacuum? :never})
+                     (catch :default e
+                       (log/error :kvs-gc-idle-failed {:repo repo :error e}))))
+                 kvs-gc-idle-ms)]
+      (swap! *kvs-gc-idle-timers assoc repo timer))))
+
+(defn- maybe-gc-kvs-on-open!
+  [repo]
+  (try
+    (maintenance/maybe-gc-graph! repo {:vacuum? :when-needed})
+    (catch :default e
+      (log/error :kvs-gc-on-open-failed {:repo repo :error e}))))
 
 (defn- <export-db-file
   ([repo]
@@ -561,6 +590,7 @@
                   addr+data-seq)]
         (upsert-addr-content! db data)
         (schedule-wal-checkpoint! repo db)
+        (schedule-kvs-gc! repo)
         nil))
 
     (-restore [_ addr]
@@ -574,6 +604,7 @@
     (when-let [timer (get @*wal-checkpoint-timers repo)]
       (js/clearTimeout timer))
     (swap! *wal-checkpoint-timers dissoc repo)
+    (clear-kvs-gc-idle-timer! repo)
     (doseq [^js handle [db search client-ops]]
       (when (and handle (fn? (.-exec handle)))
         (attempt! #(.exec handle wal-checkpoint-sql))))
@@ -890,7 +921,8 @@
                           (<handle-migrate-result-local-txs! repo migrate-result)
                           (maybe-enqueue-built-in-sync-repair! repo conn migrate-result initial-data-exists?))))]
             (when-not sync-download-graph?
-              (transaction-handler/maybe-run-recycle-gc! conn))
+              (transaction-handler/maybe-run-recycle-gc! conn)
+              (maybe-gc-kvs-on-open! repo))
 
             (when initial-tx-report
               (db-sync/handle-local-tx! repo initial-tx-report))

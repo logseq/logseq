@@ -488,8 +488,6 @@
                                              :fn      #(state/pub-event! [:ui/toggle-appearance])}
 
    :dev/gc-graph {:binding []
-                  :desc "(Dev) Garbage collect graph (remove unused data in SQLite)"
-                  :inactive (not (state/developer-mode?))
                   :fn #(repo-handler/gc-graph! (state/get-current-repo))}
 
    :dev/replace-graph-with-db-file {:binding []
