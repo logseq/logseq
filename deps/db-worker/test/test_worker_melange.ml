@@ -691,6 +691,53 @@ let () =
       in
       promise_finally (promise_of_task run) (fun [@u] () -> restore ()));
 
+  (* cljs db_worker_test.cljs:
+     (deftest temp-sqlite-open-failure-removes-allocated-pool ...)
+     The cljs test stubs install-temp-storage-pool/sqlite-open/
+     remove-storage-pool. LUI's filesystem runtimes have no OPFS pool, so
+     the port forces the pooled branch through the narrow Sync_temp_sqlite
+     seams and verifies the same resource-cleanup contract. *)
+  Fest.Promise.test "temp-sqlite-open-failure-removes-allocated-pool" (fun () ->
+      let graph_id = "temp-open-failure" in
+      let repo = Sync_temp_sqlite.upload_temp_repo graph_id in
+      let open_error = Failure "simulated SQLite open failure" in
+      let removed = ref [] in
+      let prev_pooled = !Sync_temp_sqlite.pooled_runtime_fn in
+      let prev_prepare = !Sync_temp_sqlite.prepare_pool_fn in
+      let prev_open = !Sync_temp_sqlite.open_db_pool_fn in
+      let prev_remove = !Sync_temp_sqlite.remove_vfs_fn in
+      let restore () =
+        Sync_temp_sqlite.pooled_runtime_fn := prev_pooled;
+        Sync_temp_sqlite.prepare_pool_fn := prev_prepare;
+        Sync_temp_sqlite.open_db_pool_fn := prev_open;
+        Sync_temp_sqlite.remove_vfs_fn := prev_remove
+      in
+      Sync_temp_sqlite.pooled_runtime_fn := (fun () -> true);
+      Sync_temp_sqlite.prepare_pool_fn := (fun ~name:_ ->
+          (* Drop the initial stale-pool cleanup from the count; assertions
+             below cover only cleanup after the failed open. *)
+          removed := [];
+          Db_worker_effect.pure ());
+      Sync_temp_sqlite.open_db_pool_fn := (fun ~name:_ ~path:_ -> raise open_error);
+      Sync_temp_sqlite.remove_vfs_fn := (fun ~repo ->
+          removed := repo :: !removed;
+          Db_worker_effect.pure ());
+      let run =
+        Db_worker_effect.map
+          (fun rejected ->
+            Fest.expect
+            |> Fest.equal
+                 (match rejected with
+                  | Some exn when exn == open_error -> true
+                  | _ -> false)
+                 true;
+            Fest.expect |> Fest.deep_equal !removed [ repo ])
+          (outcome_of_task
+             (Db_worker_effect.map ignore
+                (Sync_temp_sqlite.create_temp_sqlite_db graph_id)))
+      in
+      promise_finally (promise_of_task run) (fun [@u] () -> restore ()));
+
   Fest.test "storage addresses decode persisted JSON arrays" (fun () ->
       List.iter
         (fun (json, expected) ->
