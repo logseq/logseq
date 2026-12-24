@@ -61,16 +61,12 @@ module Request = struct
        | Some (W.String s) -> s
        | _ -> default_date_formatter)
 
-  let content_config_wire formatter =
-    W.Map
+  let content_config_wire ?(extra_config = []) formatter =
+    W.Map (extra_config @
       [ (W.kw "export-bullet-indentation", W.String "\t")
       ; (W.kw "date-formatter", W.String formatter)
       ; (W.kw "encode-highlight-as-mark?", W.Bool true)
-      ; (W.kw "export-default-property-values-as-blocks?", W.Bool true) ]
-
-  let fetch_content_config graph =
-    let* formatter = date_formatter graph in
-    Js.Promise.resolve (content_config_wire formatter)
+      ; (W.kw "export-default-property-values-as-blocks?", W.Bool true) ])
 
   let format_uuids st =
     match st.block_uuids with
@@ -148,21 +144,17 @@ module Request = struct
     | W.String text -> Js.Promise.resolve text
     | _ -> Js.Promise.reject (Failure "Invalid text export response")
 
-  let export_text graph st =
-    let valid_graph = graph_or_fail graph in
-    let* config = fetch_content_config valid_graph in
-    let* w = export_blocks_as_format valid_graph st "markdown" config in
-    string_content w
-
-  let export_structured graph st =
+  let export_formatted ?extra_config graph st =
     let format =
       match st.fmt with
+      | Text -> "markdown"
       | Opml -> "opml"
       | Html -> "html"
-      | _ -> invalid_arg "export_structured expects OPML or HTML"
+      | _ -> invalid_arg "Expected a formatted text export"
     in
     let valid_graph = graph_or_fail graph in
-    let* config = fetch_content_config valid_graph in
+    let* formatter = date_formatter valid_graph in
+    let config = content_config_wire ?extra_config formatter in
     let* w = export_blocks_as_format valid_graph st format config in
     string_content w
 
@@ -321,10 +313,14 @@ let dispose_preview () =
   preview_cleanup := None;
   Option.iter (fun release -> release ()) cleanup
 
+let current_request graph =
+  let request = !generation in
+  fun () -> request = !generation && graph = Runtime.repo ()
+
 let regenerate ~serialize ~png ~pdf st =
   dispose_preview ();
-  let request = !generation and graph = Runtime.repo () in
-  let current () = request = !generation && graph = Runtime.repo () in
+  let graph = Runtime.repo () in
+  let current = current_request graph in
   let visible () = current () && Dialogs_state.is_open "export-page" in
   mutate st (fun s -> { s with copied = false; content = None; png = None;
     png_url = None; png_bytes = None; png_ready = false; pdf_bytes = None;
@@ -336,8 +332,7 @@ let regenerate ~serialize ~png ~pdf st =
   | Text | Opml | Html | Edn ->
       (let* () = Js.Promise.resolve () in
        let* content = match state.fmt with
-         | Text -> Request.export_text graph state
-         | Opml | Html -> Request.export_structured graph state
+         | Text | Opml | Html -> Request.export_formatted graph state
          | Edn -> Request.export_edn graph state ~serialize
          | Png | Pdf -> assert false in
        if current () then (

@@ -11,6 +11,7 @@ type context =
   ; export_node_property_values_as_page_refs : bool
   ; export_default_property_values_as_blocks : bool
   ; preserve_block_refs : bool
+  ; asset_base_url : string option
   ; date_formatter : string option
   ; encode_highlight_as_mark : bool }
 
@@ -22,6 +23,7 @@ let mirror_context =
   ; export_node_property_values_as_page_refs = true
   ; export_default_property_values_as_blocks = true
   ; preserve_block_refs = true
+  ; asset_base_url = None
   ; date_formatter = None
   ; encode_highlight_as_mark = false }
 
@@ -445,7 +447,7 @@ and image_asset_type (asset_type : value option) : bool =
        [ "gif"; "svg"; "jpeg"; "ico"; "png"; "jpg"; "bmp"; "webp";
          "avif"; "cr2"; "jxl" ]
 
-and asset_export_href (b : entity) : string option =
+and asset_export_href (b : entity) (ctx : context) : string option =
   let external_url =
     match Ldb.value b "logseq.property.asset/external-url" with
     | Some (String s) when Unicode.trim s <> "" -> Some s
@@ -461,14 +463,15 @@ and asset_export_href (b : entity) : string option =
       in
       (match ext, Ldb.value b "block/uuid" with
        | Some ext, Some (Uuid uuid) ->
-           Some ("../" ^ Common_config.local_assets_dir ^ "/" ^ uuid ^ "." ^ ext)
+           let base = Option.value ctx.asset_base_url ~default:("../" ^ Common_config.local_assets_dir) in
+           Some (base ^ "/" ^ uuid ^ "." ^ ext)
        | _ -> None)
 
 (* cljs asset-export-title: image assets keep their hidden file metadata out
    of the property export, so the block title must carry the image reference. *)
-and asset_export_title (b : entity) (title : string) : string option =
+and asset_export_title (b : entity) (title : string) (ctx : context) : string option =
   if Ldb.asset b && image_asset_type (Ldb.value b "logseq.property.asset/type") then
-    match asset_export_href b with
+    match asset_export_href b ctx with
     | Some href ->
         Some
           ("![" ^ markdown_link_label title ^ "](" ^ markdown_link_url href ^ ")")
@@ -485,11 +488,11 @@ and block_title_content db (b : entity) (ctx : context) : string option =
       in
       (match title with
        | Some title ->
-           (match asset_export_title b title with
+           (match asset_export_title b title ctx with
             | Some _ as asset_title -> asset_title
             | None -> Some title)
        | None ->
-           (match asset_export_title b "" with
+           (match asset_export_title b "" ctx with
             | Some _ as asset_title -> asset_title
             | None -> None))
 
