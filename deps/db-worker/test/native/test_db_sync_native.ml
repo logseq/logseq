@@ -21432,16 +21432,30 @@ let test_asset_download_failure_backs_off_retry () =
                        [ Wire.Keyword "type", kw "rtc.exception/download-asset-failed"
                        ; ( Wire.Keyword "data"
                          , Wire.Map [ Wire.Keyword "status", Wire.Int 404 ] ) ]));
-              ignore
-                (await_error
-                   (Sync_assets.download_remote_asset_if_missing test_repo graph_id
-                      asset_uuid "png"));
-              ignore
-                (await_error
-                   (Sync_assets.download_remote_asset_if_missing test_repo graph_id
-                      asset_uuid "png"));
-              check "an immediate retry does not repeat a failed asset download"
-                (!downloads = 1))))
+              let retry_callbacks = Queue.create () in
+              let retry_delays = Queue.create () in
+              Native_test_hooks.install_timers
+                ~set_timeout:(fun delay callback ->
+                  Queue.push delay retry_delays;
+                  Queue.push callback retry_callbacks;
+                  { Native_test_hooks.cancelled = false })
+                ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+              Fun.protect ~finally:Native_test_hooks.restore_timers (fun () ->
+                  ignore
+                    (await_error
+                       (Sync_assets.download_remote_asset_if_missing test_repo graph_id
+                          asset_uuid "png"));
+                  ignore
+                    (await_error
+                       (Sync_assets.download_remote_asset_if_missing test_repo graph_id
+                          asset_uuid "png"));
+                  check "an immediate retry does not repeat a failed asset download"
+                    (!downloads = 1);
+                  check "a failed asset download schedules a delayed retry"
+                    (Queue.length retry_callbacks = 1
+                     && Queue.length retry_delays = 1
+                     && Queue.peek retry_delays > 0);
+                  Sync_assets.clear_download_retry (test_repo, graph_id, asset_uuid, "png")))))
 
 let test_desktop_snapshot_assets_do_not_block () =
   preserve_state (fun () ->
