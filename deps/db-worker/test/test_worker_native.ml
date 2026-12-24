@@ -47,6 +47,44 @@ let archive_digest title =
        (Db_sync_checksum.fnv_offset, Db_sync_checksum.djb_offset)
        title)
 
+let markdown_input_tests () =
+  let parse = Markdown_blocks.of_markdown in
+  let title node = Cljs_map.get node "title" in
+  let children node = Wire.as_seq (Option.get (Cljs_map.get node "children")) in
+  let first input = List.hd (Wire.as_seq (parse input)) in
+  let titles blocks = List.filter_map title blocks in
+  let roots = Wire.as_seq (parse "- Root\n  - Child\n- Loose") in
+  check "markdown outline order"
+    (titles roots = [Wire.String "Root"; Wire.String "Loose"]
+     && titles (children (List.hd roots)) = [Wire.String "Child"]);
+  check "irregular outdent"
+    (titles (children (first "- a\n    - deep\n  - mid")) =
+      [Wire.String "deep"; Wire.String "mid"]);
+  List.iter (fun input ->
+    check ("reject unsupported input " ^ input)
+      (Option.is_some (Cljs_map.get (parse input) "error")))
+    ["plain text"; "intro paragraph\n- b"; "1. ordered\n- b";
+     "- a\n1. ordered\n- b"; "status:: todo\n- b"];
+  let section = first "- ## Section" in
+  check "heading marker" (title section = Some (Wire.String "Section")
+    && Cljs_map.get section "heading" = Some (Wire.Int 2));
+  check "property drawer"
+    (Cljs_map.get (first "- Note\n  status:: todo") "properties" =
+     Some (Wire.Array [Wire.Array [Wire.String "status"; Wire.String "todo"]]));
+  let uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" in
+  let reference = "((" ^ uuid ^ "))" and link = "[[" ^ uuid ^ "]]" in
+  List.iter (fun (text, expected) ->
+      check ("markdown title " ^ text) (title (first ("- " ^ text)) = Some (Wire.String expected)))
+    [ "CJK 测试 🎉 tail", "CJK 测试 🎉 tail";
+      "see " ^ reference ^ " done", "see " ^ link ^ " done";
+      "lit \\` then " ^ reference, "lit \\` then " ^ link;
+      "text `code\\` then " ^ reference, "text `code\\` then " ^ link;
+      "`" ^ reference ^ "`", "`" ^ reference ^ "`";
+      "**" ^ reference ^ "** and " ^ reference ^ " code `" ^ reference ^ "`",
+      "**" ^ link ^ "** and " ^ link ^ " code `" ^ reference ^ "`";
+      "ex\r\n  ```\r\n  code\r\n  ```\r\n  see " ^ reference,
+      "ex\r\n```\r\ncode\r\n```\r\nsee " ^ link ]
+
 let markdown_archive_filename_tests () =
   let open Datascript in
   let exact_title = repeat_text 84 "日" in
@@ -790,6 +828,7 @@ let () =
   (* --- dispatcher --- *)
   Worker_core.init ();
   let _worker_db_dir = setup () in
+  markdown_input_tests ();
   markdown_archive_filename_tests ();
   search_normalization_memory_tests ();
   search_build_memory_tests ();

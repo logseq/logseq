@@ -37,6 +37,26 @@ val thread_api_backup_db_sqlite :
   path:Cli_primitive.path ->
   Melange_edn_melange.any Cli_effect.t
 
+val thread_api_get_page_blocks_tree :
+  invoke_config -> repo:Cli_primitive.repo -> root:int64 ->
+  selector:Melange_edn_melange.any -> max_depth:int option ->
+  Melange_edn_melange.any Cli_effect.t
+
+val thread_api_lookup_named :
+  invoke_config -> repo:Cli_primitive.repo -> kind:string -> string ->
+  Melange_edn_melange.any -> Melange_edn_melange.any Cli_effect.t
+
+val thread_api_get_property_closed_values :
+  invoke_config -> repo:Cli_primitive.repo -> int64 -> Melange_edn_melange.any Cli_effect.t
+
+val thread_api_parse_markdown_blocks :
+  invoke_config -> repo:Cli_primitive.repo -> string ->
+  Melange_edn_melange.any Cli_effect.t
+
+val thread_api_cli_search :
+  invoke_config -> repo:Cli_primitive.repo -> scope:string -> query:string ->
+  include_hidden:bool -> Melange_edn_melange.any Cli_effect.t
+
 val thread_api_cli_list_nodes :
   invoke_config ->
   repo:Cli_primitive.repo ->
