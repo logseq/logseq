@@ -4104,9 +4104,7 @@ let test_backtick_fence_conversion (h : host) =
         | _ -> false)
       !ops
   in
-  (* Expected failure while LUI only offers code conversion through the
-     slash command and never recognizes the typed fence on input. *)
-  xfail "typing a backtick fence converts the block to code" converts_to_code;
+  check "typing a backtick fence converts the block to code" converts_to_code;
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -4697,10 +4695,52 @@ let test_quick_add_current_user_block (h : host) =
     "x.eyJzdWIiOiJkZGRkZGRkZC1kZGRkLWRkZGQtZGRkZC1kZGRkZGRkZGRkZGQifQ.y";
   let* loaded = A.load_quick_add h.repo in
   check "Quick Add loads for a signed-in user" loaded;
-  (* Expected failure while LUI reuses any existing Quick Add block without
-     comparing logseq.property/created-by-ref with the current user. *)
-  xfail "Quick Add creates a draft when existing notes belong to another user"
+  check "Quick Add creates a draft when existing notes belong to another user"
     (List.mem "insert-blocks" (op_names ()));
+  Dialogs_state.close_named "quick-add";
+  (match previous_token with
+   | Some token -> Ui_services.storage_set "id-token" token
+   | None -> Ui_services.storage_remove "id-token");
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_quick_add_reuses_current_user_block (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let current_user = "dddddddd-dddd-dddd-dddd-dddddddddddd" in
+  Runtime.worker := Some
+    { worker with
+      Worker_client.invoke_fn = (fun name args ->
+        match name, args with
+        | "thread-api/get-case-page", [ _; W.String "Quick add" ] ->
+            Js.Promise.resolve
+              (W.Map
+                 [ W.kw "block/uuid", W.Uuid "quick-page"
+                 ; W.kw "block/title", W.String "Quick add" ])
+        | "thread-api/get-page-blocks-tree", [ _; W.Uuid "quick-page"; _ ] ->
+            Js.Promise.resolve
+              (W.List
+                 [ W.Map
+                     [ W.kw "block/uuid", W.Uuid "quick-note"
+                     ; W.kw "block/title", W.String "My note"
+                     ; W.kw "logseq.property/created-by-ref",
+                       W.Map
+                         [ W.kw "block/uuid", W.Uuid current_user
+                         ; W.kw "block/title", W.String "Current user" ] ] ])
+        | _ -> worker.Worker_client.invoke_fn name args)
+    };
+  let previous_token = Ui_services.storage_get "id-token" in
+  Ui_services.storage_set "id-token"
+    "x.eyJzdWIiOiJkZGRkZGRkZC1kZGRkLWRkZGQtZGRkZC1kZGRkZGRkZGRkZGQifQ.y";
+  let inserts_before = List.length (List.filter (fun name -> name = "insert-blocks") (op_names ())) in
+  let* loaded = A.load_quick_add h.repo in
+  let inserts_after = List.length (List.filter (fun name -> name = "insert-blocks") (op_names ())) in
+  check "Quick Add loads for a signed-in user with an existing draft" loaded;
+  check "Quick Add reuses an existing block created by the current user"
+    (inserts_after = inserts_before);
   Dialogs_state.close_named "quick-add";
   (match previous_token with
    | Some token -> Ui_services.storage_set "id-token" token
@@ -6715,6 +6755,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_youtube_timestamp_selection h in
   let* () = test_quick_add_opening h in
   let* () = test_quick_add_current_user_block h in
+  let* () = test_quick_add_reuses_current_user_block h in
   let* () = test_quick_add_pending_indent h in
   let* () = test_reference_preview h in
   let* () = test_autocomplete_dismiss_resumes_pending_save h in

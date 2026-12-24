@@ -4905,15 +4905,27 @@ let load_quick_add repo =
   | None -> Js.Promise.resolve false
   | Some puuid when Runtime.repo () = repo ->
       let* blocks = fetch_qa_blocks repo puuid in
+      let needs_draft =
+        match Option.bind (Ui_services.storage_get "id-token") (fun token ->
+                  Auth_token.claim token "sub") with
+        | Some user_uuid ->
+            not
+              (List.exists
+                 (fun (block : Model.block) ->
+                   Option.bind block.Model.block_created_by (fun author ->
+                       author.Model.author_uuid)
+                   = Some user_uuid)
+                 blocks)
+        | None -> blocks = []
+      in
       let* blocks =
-        match blocks with
-        | _ :: _ -> Js.Promise.resolve blocks
-        | [] when Runtime.repo () <> repo -> Js.Promise.resolve []
-        | [] ->
-            let uuid = Ui_services.env_random_uuid () in
-            let* () = Ops.apply ~opts:(Ops.op_opts "insert-blocks")
-              [Ops.insert_blocks [Ops.block_map ~title:"" uuid] puuid ~sibling:false] in
-            fetch_qa_blocks repo puuid
+        if not needs_draft then Js.Promise.resolve blocks
+        else if Runtime.repo () <> repo then Js.Promise.resolve []
+        else
+          let uuid = Ui_services.env_random_uuid () in
+          let* () = Ops.apply ~opts:(Ops.op_opts "insert-blocks")
+            [Ops.insert_blocks [Ops.block_map ~title:"" uuid] puuid ~sibling:false] in
+          fetch_qa_blocks repo puuid
       in
       if Runtime.repo () <> repo then Js.Promise.resolve false
       else begin
