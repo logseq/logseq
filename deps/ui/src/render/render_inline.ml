@@ -95,8 +95,8 @@ let title_span ?key ?(attrs = []) ~style_class children =
    the dependency graph, so the gesture dispatch arrives through this
    hook rather than a direct reference *)
 let page_ref_gesture_press :
-    (ctrl:bool -> shift:bool -> meta:bool -> alt:bool -> string -> unit) ref =
-  ref (fun ~ctrl:_ ~shift:_ ~meta:_ ~alt:_ _ -> ())
+    (ctrl:bool -> shift:bool -> meta:bool -> string -> unit) ref =
+  ref (fun ~ctrl:_ ~shift:_ ~meta:_ _ -> ())
 
 let reference_hover =
   [ Ui_components.Prop.hover_background "var(--lx-accent-03, var(--ls-tertiary-background-color))"

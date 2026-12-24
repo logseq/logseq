@@ -1845,6 +1845,9 @@ let rec run_item ?(destination = `Current) st it =
    | false, `Tab, (Open_page uuid | Open_block uuid) ->
        close st;
        st.svs.Svs.layout_open_tab_uuid uuid
+   | false, `Split, (Open_page uuid | Open_block uuid) ->
+       close st;
+       st.svs.Svs.layout_open_beside uuid
    | _ -> (
    match it.act with
    | Create_page title ->

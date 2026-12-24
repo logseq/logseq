@@ -730,23 +730,22 @@ let on_doc_auxclick (ev : Ui_services.ev) =
     Option.iter (fun ref_ -> prevent_default ev; open_ref_in_tab ref_) target
 
 (* workspace tab gesture vocabulary — aligned with browsers/Obsidian:
-   plain click navigates in place, mod+click opens a new tab, alt+click
+   plain click navigates in place, mod+click opens a new tab, shift+click
    opens a split *)
 let tab_modifier ~ctrl ~meta =
   Option.is_some !Layout_state.st_ref && (if Ui_services.env_is_mac () then meta else ctrl)
 
-let activate_page_ref_gesture ~ctrl ~shift ~meta ~alt ref_ =
+let activate_page_ref_gesture ~ctrl ~shift ~meta ref_ =
   if shift && tab_modifier ~ctrl ~meta then Page_ops.open_ref_in_new_window ref_
   else if tab_modifier ~ctrl ~meta then open_ref_in_tab ref_
-  else if alt then begin
+  else if shift then begin
     Page_ops.cancel_title_navigation ();
-    Option.iter (fun layout -> Layout_state.open_split layout (Layout_model.Page ref_))
-      !Layout_state.st_ref
+    Layout_state.open_beside ref_
   end else
     Page_ops.after_title_edit (fun () -> navigate_to_page ref_)
 
 let activate_page_ref (ev : Ui_services.ev) ref_ =
-  activate_page_ref_gesture ~ctrl:ev.ctrl ~shift:ev.shift ~meta:ev.meta ~alt:ev.alt ref_
+  activate_page_ref_gesture ~ctrl:ev.ctrl ~shift:ev.shift ~meta:ev.meta ref_
 
 (* native element presses reach the dispatcher through the render_inline
    hook *)
@@ -781,6 +780,7 @@ let on_doc_click ev =
                #left-sidebar .favorites .bd, \
                #left-sidebar .recent .bd, #left-sidebar .nav-header" ev <> None
       then Runtime.send Action.Toggle_left_sidebar
+      else Option.iter Layout_state.open_beside (Block_selection.shift_page_title_uuid ev)
 
 (* Keyboard activations registered by rows whose press logic is a
    view-local closure (nav items navigate through hash side effects

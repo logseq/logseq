@@ -189,8 +189,8 @@ type block_reveal = {
 val goto_today_journal : t -> string -> unit Ui_task.t
 val created_uuid : Wire.t -> string option
 val editor_action : t -> string -> (unit -> unit) option
-val run_item : ?destination:[ `Current | `Tab ] -> t -> item -> unit
-val run_highlighted : ?destination:[ `Current | `Tab ] -> t -> unit
+val run_item : ?destination:[ `Current | `Split | `Tab ] -> t -> item -> unit
+val run_highlighted : ?destination:[ `Current | `Split | `Tab ] -> t -> unit
 val copy_highlighted_ref : t -> bool
 val open_current_item_link : t -> unit
 val open_commands : t -> unit

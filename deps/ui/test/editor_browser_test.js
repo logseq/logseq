@@ -39,7 +39,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     link.className = 'page-ref';
     link.dataset.uuid = uuid;
     document.body.append(link);
-    link.dispatchEvent(new MouseEvent('click', {altKey: true, bubbles: true, cancelable: true}));
+    link.dispatchEvent(new MouseEvent('click', {shiftKey: true, bubbles: true, cancelable: true}));
     link.remove();
   };
   const fixture = async (titles, child = false) => {

@@ -448,16 +448,25 @@ let test_link_new_window_gesture () =
       if Ui_services.env_is_mac () then false, true else true, false
     in
     let target = "New Window Target" in
-    !Render_inline.page_ref_gesture_press ~ctrl ~shift:true ~meta ~alt:false target;
+    !Render_inline.page_ref_gesture_press ~ctrl ~shift:true ~meta target;
     check "mod+shift click on a page reference opens the page in a new browser window"
       (!opened = [ Runtime.nav_hash "#/page/New%20Window%20Target" ]);
     check "mod+shift click does not consume the new-workspace gesture"
       (List.length (Runtime.signal_get st.layout).L.workspaces = 1);
     opened := [];
-    !Render_inline.page_ref_gesture_press ~ctrl ~shift:false ~meta ~alt:false target;
+    !Render_inline.page_ref_gesture_press ~ctrl ~shift:false ~meta target;
     check "mod click still opens the reference in a workspace tab"
       (!opened = []
-       && List.length (Runtime.signal_get st.layout).L.workspaces = 2))
+       && List.length (Runtime.signal_get st.layout).L.workspaces = 2);
+    Runtime.signal_set st.layout (L.of_page (L.Page "gesture-source"));
+    let prepare = !Layout_state.prepare in
+    Layout_state.prepare := (fun _ ready -> ready ());
+    Fun.protect ~finally:(fun () -> Layout_state.prepare := prepare) (fun () ->
+      !Render_inline.page_ref_gesture_press ~ctrl:false ~shift:true ~meta:false target);
+    check "shift click opens the reference beside the current page"
+      (List.map (fun leaf -> leaf.L.payload)
+         (L.all_leaves (Runtime.signal_get st.layout))
+       = [ L.Page "gesture-source"; L.Page target ]))
 
 let test_link_context_menu () =
   let st = Option.get !Popups_state.active in

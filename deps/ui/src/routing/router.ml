@@ -847,9 +847,20 @@ let navigate ?boot_config ?sidebar_page requested =
   let publish_collapsed ~current:_ flags =
     collapsed := Editor_state.String_set.union !collapsed flags
   in
+  (* A click can activate a mounted journal pane and start editing before its
+     reload returns. The reload lacks those edits, so the days on screen win. *)
+  let keep_edited_journals route = function
+    | Some (Action.Journals_loaded pages) when Layout_state.owns_editor route ->
+        let shown = List.to_seq (Runtime.model ()).Model.journals
+          |> Seq.map (fun page -> Runtime.journal_item_key page, page) |> Hashtbl.of_seq in
+        Some (Action.Journals_loaded (List.map (fun page ->
+          Option.value (Hashtbl.find_opt shown (Runtime.journal_item_key page)) ~default:page)
+          pages))
+    | result -> result in
   let commit route result publish_views =
     let publish () =
       if current () then begin
+        let result = keep_edited_journals route result in
         pending_navigation := None;
         let origin =
           if route = requested then None else Some (source_repo, requested, route)

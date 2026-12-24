@@ -195,7 +195,7 @@ Selectors are grouped by feature area. `:`-suffixes denote text filters (`:text(
 - `move-blocks-mod+shift+m` — move-blocks via hotkey.
 - `move-blocks-cmdk` — move blocks via cmdk.
 - `move-editing-block-cmdk` — move the block under edit.
-- `alt-click-page-reference-opens-beside` — Alt+click opens a split pane.
+- `shift-click-page-reference-opens-beside` — Shift+click opens a split pane.
 - `shift-click-page-title-opens-in-sidebar` — same on page title.
 - `cmdk-block-results-render-breadcrumbs-test` — cmdk block breadcrumbs.
 - `comments-update-and-title-edit` — block comments lifecycle.

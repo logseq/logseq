@@ -1733,14 +1733,14 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
           mods := 0;
           let ctrl = m land 1 <> 0 in
           let meta = m land 4 <> 0 in
-          let modified = ctrl || meta in
+          let shift = m land 2 <> 0 in
+          let modified = ctrl || shift || meta in
           match on_activate with
           | Some activate when bottom_pill || not modified -> activate ()
           | _ -> (match D.ref_uuid r with
             | Some u ->
                 if modified then
-                  !Render_inline.page_ref_gesture_press ~ctrl
-                    ~shift:(m land 2 <> 0) ~meta ~alt:false u
+                  !Render_inline.page_ref_gesture_press ~ctrl ~shift ~meta u
                 else begin
                   Runtime.mark_nav ();
                   Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ u))

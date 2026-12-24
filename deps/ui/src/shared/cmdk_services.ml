@@ -32,6 +32,7 @@ let url_pattern = {|[^\s\(\[]+://[^\s\)\]]+|}
    host adapter runs the closest()/attr lookups *)
 type click_ev =
   { search_button : bool (* target inside #search-button *)
+  ; shift : bool
   ; mod_key : bool
   ; inside_modal : bool (* target inside .cp__cmdk__modal *)
   ; item_key : string option (* closest [data-item-key] value *)
@@ -185,6 +186,7 @@ type t =
   ; config_toggle : string -> bool -> unit
     (* -- sidebar --------------------------------------------------------------- *)
   ; layout_open_tab_uuid : string -> unit
+  ; layout_open_beside : string -> unit
   ; sidebar_toggle_cards : unit -> unit
   ; sidebar_toggle_favorite : unit -> unit
   ; sidebar_recent_ids : string -> int list (* repo *)

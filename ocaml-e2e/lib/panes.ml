@@ -9,7 +9,7 @@ let id_of env selector =
   Pw.eval_js env
     (Printf.sprintf "document.querySelector(\"%s\")?.id ?? ''" selector)
 
-(* The document handles an Alt-click on any page link. A temporary link opens
+(* The document handles a Shift-click on any page link. A temporary link opens
    an exact page or block without a search. *)
 let open_beside env uuid =
   let* before = id_of env selected in
@@ -20,7 +20,7 @@ let open_beside env uuid =
         link.dataset.uuid = uuid
         document.body.append(link)
         link.dispatchEvent(new MouseEvent('click',
-          { altKey: true, bubbles: true, cancelable: true }))
+          { shiftKey: true, bubbles: true, cancelable: true }))
         link.remove()
       }|js} uuid in
   let* _ = Playwright.wait_for_function_value (Env.page env)

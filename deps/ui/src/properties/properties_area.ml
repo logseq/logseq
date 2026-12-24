@@ -1215,7 +1215,7 @@ let bidi_source entity =
     let m = !modifiers in
     modifiers := 0;
     !Render_inline.page_ref_gesture_press ~ctrl:(m land 1 <> 0)
-      ~shift:(m land 2 <> 0) ~meta:(m land 4 <> 0) ~alt:(m land 8 <> 0) uuid
+      ~shift:(m land 2 <> 0) ~meta:(m land 4 <> 0) uuid
   in
   Ui_components.with_props (Ui_components.Prop.height_auto :: Render_inline.reference_hover)
     (Ui_components.button ~key:uuid ~variant:`ghost ~text:"" ~label:title

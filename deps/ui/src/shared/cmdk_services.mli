@@ -11,6 +11,7 @@ type key_answer = { prevent : bool; stop : bool; }
 val url_pattern : string
 type click_ev = {
   search_button : bool;
+  shift : bool;
   mod_key : bool;
   inside_modal : bool;
   item_key : string option;
@@ -132,6 +133,7 @@ type t = {
   config_bool : string -> bool -> bool;
   config_toggle : string -> bool -> unit;
   layout_open_tab_uuid : string -> unit;
+  layout_open_beside : string -> unit;
   sidebar_toggle_cards : unit -> unit;
   sidebar_toggle_favorite : unit -> unit;
   sidebar_recent_ids : string -> int list;

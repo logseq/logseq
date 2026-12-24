@@ -195,6 +195,7 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
                       el.Ui_services.closest "#search-button" <> None ||
                       el.Ui_services.closest "#split-add" <> None
                   ; mod_key = (if env.is_mac () then ev.Ui_services.meta else ev.Ui_services.ctrl)
+                  ; shift = ev.Ui_services.shift
                   ; inside_modal =
                       el.Ui_services.closest root <> None
                   ; item_key =
@@ -334,6 +335,7 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
         | Some lst ->
             Layout_state.open_in_new_workspace lst (Layout_model.Page uuid)
         | None -> ())
+  ; layout_open_beside = (fun uuid -> Layout_state.open_beside uuid)
   ; sidebar_toggle_cards = Sidebar_state.toggle_cards
   ; sidebar_toggle_favorite =
       (fun () -> with_sidebar Sidebar_state.toggle_favorite)

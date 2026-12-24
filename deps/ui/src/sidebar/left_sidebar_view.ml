@@ -654,6 +654,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
   let go_page modifiers =
     if Sidebar_state.tab_modifier ~ctrl:(modifiers land 1 <> 0) ~meta:(modifiers land 4 <> 0) then
       Sidebar_state.open_ref_in_tab lp_ref
+    else if modifiers land 2 <> 0 then Layout_state.open_beside lp_ref
     else
       (* cljs page-name -> redirect-to-page! prefers :block/uuid so the
          hash is #/page/<uuid>, matching master's recent/favorite clicks. *)

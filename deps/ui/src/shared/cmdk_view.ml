@@ -349,8 +349,8 @@ let shortcut_slot svs (item_sig : S.item Signal.signal) : t =
            item_sig
        ])
 
-let click_item st ~mod_key item =
-  let destination = if mod_key then `Tab else `Current in
+let click_item st ~mod_key ~shift item =
+  let destination = if mod_key then `Tab else if shift then `Split else `Current in
   S.run_item ~destination st item
 
 (* data-item-index / data-item-key drive the delegated click +
@@ -388,6 +388,7 @@ let item_row svs (st : S.t) (item_sig : S.item Signal.signal) : t =
              | detail when (S.get st).open_ ->
                  let primary = if svs.Svs.is_mac () then 4 else 1 in
                  click_item st ~mod_key:(detail.modifiers land primary <> 0)
+                   ~shift:(detail.modifiers land 2 <> 0)
                    (Signal.get item_sig)
              | _ -> ())
            ~data_attrs:(reactive row_data_attrs item_sig)
@@ -877,7 +878,7 @@ let handle_click st (ev : Svs.click_ev) =
     | Some key ->
         let v = S.get st in
         (match item_by_key v key with
-         | Some it -> click_item st ~mod_key:ev.Svs.mod_key it
+         | Some it -> click_item st ~mod_key:ev.Svs.mod_key ~shift:ev.Svs.shift it
          | None -> ())
     | None -> ())
 

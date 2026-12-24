@@ -12,6 +12,15 @@ module S = Editor_state
 let closest sel t =
   match t with Some el -> el.Ui_services.closest sel | None -> None
 
+(* Pointer selection and navigation must agree on the same title, even when
+   the Journals route contains several pages. *)
+let shift_page_title_uuid (ev : Ui_services.ev) =
+  if not ev.shift then None
+  else
+    Option.bind (closest ".ls-page-title[data-page-uuid]" ev.target) (fun title ->
+      Option.bind (title.Ui_services.attr "data-page-uuid") (fun uuid ->
+        if uuid = "" then None else Some uuid))
+
 type origin = Title | Margin | Row
 
 (* Keep per-pixel feedback independent of the editor state. Rows only
@@ -268,6 +277,8 @@ let pointerdown ev =
     ev.Ui_services.buttons = 1
     (* The native host already routed this press to a scrollbar or split. *)
     && ev.detail "hostDrag" = None
+    (* Title Shift-click is navigation. Do not consume its click as a range. *)
+    && Option.is_none (shift_page_title_uuid ev)
     (* a press inside the editing surface is a text-selection gesture,
        not a block-range one *)
     && closest

@@ -327,6 +327,7 @@ val register_block_source :
 val is_page_scope : string -> bool
 val journals_in_scope : string -> Model.page list option
 val builtin_blocks_in_scope : string -> Model.block list option
+val shows_journals : unit -> bool
 val blocks_in_scope : string -> Model.block list
 val outliner_blocks_in_scope : string -> Model.block list option
 val project_outline : String.t option -> Model.block list -> Model.block list

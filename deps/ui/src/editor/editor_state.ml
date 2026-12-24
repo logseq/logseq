@@ -1000,6 +1000,9 @@ let builtin_blocks_in_scope scope =
     | "quick-add" -> Some (Quick_add_state.value ()).Quick_add_state.blocks
     | _ -> None
 
+let shows_journals () =
+  List.exists (fun source -> source.source_kind = Journal_list) !extra_sources
+
 let blocks_in_scope scope =
   match builtin_blocks_in_scope scope with
   | Some blocks -> blocks

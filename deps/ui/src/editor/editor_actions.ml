@@ -1421,28 +1421,26 @@ let drop_own_order_list uuid block buffer parent =
    these placeholders when it lands *)
 let optimistic_edit ?owner ?(before_publish = fun () -> ())
     (f : Model.page -> Model.page option) =
+  let rec splice_journals acc = function
+    | [] -> ()
+    | (p : Model.page) :: rest -> (
+        match f p with
+        | Some p' ->
+            before_publish ();
+            Ops.send_refresh ?owner
+              (Action.Journals_spliced (List.rev_append acc (p' :: rest)))
+        | None -> splice_journals (p :: acc) rest)
+  in
   match !Runtime.current_page with
-  | Some page -> (
-      match f page with
-      | Some page' ->
-          before_publish ();
-          Page_delta.mark_own_commit page';
-          (let _ = Ui_services.perf_mark "optimistic:page-loaded" in
-           Ops.send_refresh ?owner (Action.Page_loaded page'))
-      | None -> ())
-  | None -> (
-      let rec loop acc = function
-        | [] -> ()
-        | (p : Model.page) :: rest -> (
-            match f p with
-            | Some p' ->
-                before_publish ();
-                Ops.send_refresh ?owner
-                  (Action.Journals_spliced
-                     (List.rev_append acc (p' :: rest)))
-            | None -> loop (p :: acc) rest)
-      in
-      loop [] !Runtime.current_journals)
+  | None -> splice_journals [] !Runtime.current_journals
+  | Some page ->
+      Option.iter (fun page' ->
+        before_publish ();
+        Page_delta.mark_own_commit page';
+        (let _ = Ui_services.perf_mark "optimistic:page-loaded" in
+         Ops.send_refresh ?owner (Action.Page_loaded page'))) (f page);
+      (* A pane can show the journals before the route follows its focus. *)
+      if S.shows_journals () then splice_journals [] (Runtime.model ()).Model.journals
 
 (* Apply the same splice to each mounted copy, staging the new editor
    exactly once before the first changed outline is published. *)

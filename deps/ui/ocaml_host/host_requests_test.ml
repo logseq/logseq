@@ -16679,7 +16679,7 @@ let verify_reverse_links key view =
   let previous = !Render_inline.page_ref_gesture_press and opened = ref [] in
   Fun.protect ~finally:(fun () -> Render_inline.page_ref_gesture_press := previous;
     ignore (Lui_app.dispose app)) (fun () ->
-    Render_inline.page_ref_gesture_press := (fun ~ctrl:_ ~shift:_ ~meta:_ ~alt:_ uuid ->
+    Render_inline.page_ref_gesture_press := (fun ~ctrl:_ ~shift:_ ~meta:_ uuid ->
       opened := uuid :: !opened);
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
     let find key = List.find_opt (fun id -> Lui_store.string_prop store id
@@ -17068,8 +17068,10 @@ let () = with_test_entry (fun () ->
       (click glyph false=0);
     expect "Title content owns exactly one edit request"
       (click title false=1);
-    expect "Shift-click title content edits like a plain click"
-      (click title true=1);
+    expect "Shift-click title content leaves the click to navigation"
+      (click title true=0);
+    let hit = List.find (fun id ->
+      Lui_store.string_prop store id "style-class" = Some "block-title-wrap") nodes in
     let settle () = for _ = 1 to 8 do Host.drain (); ignore (Lui_app.flush app) done in
     let editing uuid title =
       List.exists (fun id -> Lui_store.string_prop store id "accessibility-identifier"
@@ -17091,7 +17093,20 @@ let () = with_test_entry (fun () ->
     Runtime.signal_set (Hashtbl.find Properties_state.areas area_key).a_state (data [block uuid ""]);
     settle ();
     expect "An empty many-valued Text property edits its first value inline" (editing uuid "");
-    Editor_actions.exit_edit ~select:false);
+    Editor_actions.exit_edit ~select:false;
+    let snapshot = Native_embed.ext_snapshot (Lui_app.runtime app) hit in
+    let event shift = Ui_dom_native.ev_of (Js.Json.JObject
+      ["shiftKey",Js.Json.JBoolean shift; "buttons",Js.Json.JNumber 1.;
+       "target",snapshot]) in
+    Runtime.read_model := (fun () -> {model with route=Model.Journals; route_page=None});
+    let press = event true in
+    Block_selection.pointerdown press;
+    expect "A journal title must not consume Shift-click as a block range"
+      (not (Block_selection.consume_suppress ()));
+    expect "Shift-click resolves the title's page without a route page"
+      (Block_selection.shift_page_title_uuid press = page.page_uuid);
+    expect "Plain title clicks stay on the main navigation path"
+      (Block_selection.shift_page_title_uuid (event false) = None));
   List.iter prerr_endline (List.rev !failures);
   check "Native title content and header action click ownership" (!failures=[]);
   print_endline "native title content and header action click ownership: OK")

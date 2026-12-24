@@ -2072,18 +2072,24 @@ let () =
           true Fest.expect;
         Js.Promise.resolve ());
 
-    t "alt-click-page-reference-opens-beside" (fun env ->
+    t "shift-click-page-reference-opens-beside" (fun env ->
         let* page = Api.ls_api_call env "editor.createPage"
           [| Api.str "Ordinary page"; Api.obj []; Api.obj [ "redirect", Api.bool false ] |] in
         let* _ = Api.ls_api_call env "editor.appendBlockInPage"
           [| Api.get_raw page "uuid"; Api.str "ordinary page block" |] in
         let* () = B.new_blocks env [ "[[Ordinary page]]" ] in
         let* () = Util.exit_edit env in
-        let* () = Pw.click_l ~modifiers:[| "Alt" |]
+        let* () = Pw.click_l ~modifiers:[| "Shift" |]
           (Pw.q env ".page-blocks-inner a.page-ref") in
         let* _ = Assert.is_visible env
           (Panes.selected ^ " :text('ordinary page block')") in
-        Assert.have_count env ".ls-pane" 2);
+        let* () = Assert.have_count env ".ls-pane" 2 in
+        let* () = Panes.close_all env in
+        let* () = Pw.click_l ~modifiers:[| "Alt" |]
+          (Pw.q env ".page-blocks-inner a.page-ref") in
+        let* () = Pw.wait_for env
+          "div[data-testid='page title'] .block-title-wrap:text-is('Ordinary page')" in
+        Assert.have_count env ".ls-pane" 0);
 
     t "cmdk-block-results-render-breadcrumbs-test" (fun env ->
         let* page_name = Page.get_page_name env in

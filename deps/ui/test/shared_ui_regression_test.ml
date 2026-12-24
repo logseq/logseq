@@ -8290,6 +8290,7 @@ let run_views ~registry ~profile ~finish =
     ; create_class_op = (fun title -> record_effect ("tag:" ^ title); Wire.Nil)
     ; nav_hash = (fun hash -> record_effect hash; hash)
     ; layout_open_tab_uuid = (fun uuid -> record_effect ("tab:" ^ uuid))
+    ; layout_open_beside = (fun uuid -> record_effect ("split:" ^ uuid))
     ; toggle_left_sidebar = (fun () -> record_effect "toggle-sidebar")
     ; editor_ready = (fun () -> true)
     ; selected_uuids = (fun () -> ["moving-block"])
@@ -8492,7 +8493,7 @@ let run_views ~registry ~profile ~finish =
     Cmdk_state.set search_st {(Cmdk_state.get search_st) with
       restore_selection_at_open = Some selection};
     let outside_click () = Cmdk_view.handle_click search_st
-      {search_button=false; inside_modal=false; mod_key=false; item_key=None} in
+      {search_button=false; inside_modal=false; mod_key=false; item_key=None; shift=false} in
     outside_click ();
     outside_click ();
     drain ();
@@ -8508,15 +8509,17 @@ let run_views ~registry ~profile ~finish =
     check "Reopening the palette cancels pending Escape body focus"
       ((Cmdk_state.get search_st).open_
        && Stub_dom.get_field document "activeElement" == input)) in
-  List.iter (fun (action, mod_key, expected) ->
+  List.iter (fun (action, mod_key, shift, expected) ->
     select [item 0 action; item 1 (Open_page "other")] 1;
     Cmdk_view.handle_click footer_st
-      {search_button=false; inside_modal=true; mod_key; item_key=Some "0"};
+      {search_button=false; inside_modal=true; mod_key; item_key=Some "0"; shift};
     check "Document click opens the clicked result regardless of keyboard highlight"
       (!footer_effects = [expected] && not (Cmdk_state.get footer_st).open_))
-    [Open_page "first-page", true, "tab:first-page";
-     Open_block "first-block", true, "tab:first-block";
-     Open_page "first-page", false, "#/page/first-page"];
+    [Open_page "first-page", true, false, "tab:first-page";
+     Open_block "first-block", true, false, "tab:first-block";
+     Open_page "first-page", false, true, "split:first-page";
+     Open_block "first-block", false, true, "split:first-block";
+     Open_page "first-page", false, false, "#/page/first-page"];
   List.iter (fun (meta, expected) ->
     select pages 1;
     let answer = Cmdk_view.handle_keydown footer_st
@@ -8527,12 +8530,12 @@ let run_views ~registry ~profile ~finish =
     [true, "tab:second-page"; false, "#/page/second-page"];
   select [] (-1);
   Cmdk_view.handle_click footer_st
-    {search_button=false; inside_modal=true; mod_key=false; item_key=Some "0"};
+    {search_button=false; inside_modal=true; mod_key=false; item_key=Some "0"; shift=false};
   check "An empty palette cannot dispatch a stale pointer result"
     (!footer_effects=[] && (Cmdk_state.get footer_st).open_);
   select pages 0;
   Cmdk_view.handle_click footer_st
-    {search_button=false; inside_modal=true; mod_key=false; item_key=Some "absent"};
+    {search_button=false; inside_modal=true; mod_key=false; item_key=Some "absent"; shift=false};
   check "Unknown document result keys do not navigate"
     (!footer_effects=[] && (Cmdk_state.get footer_st).open_);
   List.iter (fun (action, modifiers, expected) ->
@@ -8555,6 +8558,7 @@ let run_views ~registry ~profile ~finish =
     ignore (Lui_app.dispose pointer.S.app))
     [Open_page "first-page", 4, "tab:first-page";
      Open_block "first-block", 4, "tab:first-block";
+     Open_page "first-page", 2, "split:first-page";
      Open_page "first-page", 0, "#/page/first-page";
      Run "ui/toggle-left-sidebar", 2, "toggle-sidebar"];
   List.iter (fun (action, expected) ->

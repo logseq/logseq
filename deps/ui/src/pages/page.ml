@@ -515,7 +515,10 @@ let title_content (page : Model.page) : t =
         ( [ "click" ]
         , Some
             (fun _name payload ->
-              if page.page_uuid <> None && not (click_interactive payload) then (
+              (* The document handles a Shift-click. Editing the title here
+                 would replace the clicked node first. *)
+              if page.page_uuid <> None && not (Json_payload.bool payload "shiftKey")
+                 && not (click_interactive payload) then (
                 (* cljs edit entry clears any block selection *)
                 if S.ready () then Editor_actions.clear_selection ();
                 Runtime.send (Action.Title_edit_start_at

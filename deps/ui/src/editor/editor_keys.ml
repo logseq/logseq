@@ -2993,6 +2993,7 @@ let on_click ev =
                         ev.Ui_services.prevent_default ();
                         if Sidebar_state.tab_modifier ~ctrl:ev.ctrl ~meta:ev.meta then
                           Sidebar_state.open_ref_in_tab u
+                        else if ev.Ui_services.shift then Layout_state.open_beside u
                         else A.zoom_to u
                     | None -> ())
                 | None -> (
@@ -3046,7 +3047,8 @@ let on_click ev =
                                             target
                                         with
                                         | Some el
-                                          when el.Ui_services.attr "data-edit-scope" = None
+                                          when Block_selection.shift_page_title_uuid ev <> None
+                                               || el.Ui_services.attr "data-edit-scope" = None
                                                && closest ".ls-page-title" target <> None ->
                                             (* The title owns its clicks, but nested property
                                                blocks have their own editing scope. *)

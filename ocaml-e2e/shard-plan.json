@@ -116,7 +116,7 @@
         "page-ref-navigate-persists-unsaved-edit-buffer-test",
         "editor-exit-and-unicode-persistence-test",
         "move-blocks-mod+shift+m",
-        "alt-click-page-reference-opens-beside",
+        "shift-click-page-reference-opens-beside",
         "multi-selection-indent-roundtrip-test",
         "first-comment-actions-stay-inside-scroll-container",
         "toggle-between-page-and-block",
@@ -124,7 +124,7 @@
         "slash-menu-filter-scroll-and-cleanup-test",
         "drag-and-drop-asset-does-not-create-blank-asset"
       ],
-      "namePattern": "^(page-alias-can-be-added-and-removed-from-the-property-picker-test|page-ref-navigate-persists-unsaved-edit-buffer-test|editor-exit-and-unicode-persistence-test|move-blocks-mod\\+shift\\+m|alt-click-page-reference-opens-beside|multi-selection-indent-roundtrip-test|first-comment-actions-stay-inside-scroll-container|toggle-between-page-and-block|enter-splits-block-at-cursor-test|slash-menu-filter-scroll-and-cleanup-test|drag-and-drop-asset-does-not-create-blank-asset)$",
+      "namePattern": "^(page-alias-can-be-added-and-removed-from-the-property-picker-test|page-ref-navigate-persists-unsaved-edit-buffer-test|editor-exit-and-unicode-persistence-test|move-blocks-mod\\+shift\\+m|shift-click-page-reference-opens-beside|multi-selection-indent-roundtrip-test|first-comment-actions-stay-inside-scroll-container|toggle-between-page-and-block|enter-splits-block-at-cursor-test|slash-menu-filter-scroll-and-cleanup-test|drag-and-drop-asset-does-not-create-blank-asset)$",
       "slow": false,
       "estSecs": 44.02171527700001
     },
