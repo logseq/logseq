@@ -60,7 +60,68 @@ let request_reveal uuid =
 let reveal_if_requested uuid =
   if !reply_focus_request = Some (Runtime.repo (), uuid) then reveal uuid
 
+(* cljs ensure-comments-area-for-selected-blocks!: reduce the incoming
+   refs to top-level comment targets before touching the worker. Selection
+   membership can outlive a virtualized row; unresolved rows are preserved
+   rather than dropped because the loaded model cannot prove them nested or
+   ineligible. *)
+let eligible_target_uuids uuids =
+  let selected = Editor_state.String_set.of_list uuids in
+  (* Master filters through the entity's real :block/parent chain. Scan
+     block_children rather than children_of here: embedded rows are a view
+     projection, not a containment relation, so an embedded occurrence must
+     not make the embed host the source block's ancestor. *)
+  let rec data_parent_in blocks uuid =
+    match blocks with
+    | [] -> None
+    | parent :: rest ->
+        if
+          List.exists
+            (fun (child : Model.block) -> child.Model.block_uuid = Some uuid)
+            parent.Model.block_children
+        then Some parent
+        else (
+          match data_parent_in parent.Model.block_children uuid with
+          | Some _ as found -> found
+          | None -> (
+              (* Embedded roots are not children of their host, but their
+                 descendants keep their real source-tree relationships. *)
+              match data_parent_in parent.Model.block_embed_children uuid with
+              | Some _ as found -> found
+              | None -> data_parent_in rest uuid))
+  in
+  let data_parent uuid =
+    let scope =
+      Editor_state.selection_owner_scope (Editor_state.interaction_scope ())
+    in
+    match Editor_state.outliner_blocks_in_scope scope with
+    | Some blocks -> data_parent_in blocks uuid
+    | None -> None
+  in
+  let parent_of (b : Model.block) =
+    Option.bind b.Model.block_uuid data_parent
+  in
+  let rec selected_ancestor uuid =
+    match data_parent uuid with
+    | Some parent -> (
+        match parent.Model.block_uuid with
+        | Some parent_uuid ->
+            Editor_state.String_set.mem parent_uuid selected
+            || selected_ancestor parent_uuid
+        | None -> false)
+    | None -> false
+  in
+  List.filter
+    (fun uuid ->
+      match Editor_state.find uuid with
+      | None -> true
+      | Some block ->
+          (not (selected_ancestor uuid))
+          && comment_target_block_p ~parent:(parent_of block) block)
+    uuids
+
 let ensure_for ~on_ready uuids =
+  let uuids = eligible_target_uuids uuids in
   match (Runtime.model ()).Model.repo, uuids with
   | None, _ | _, [] -> ()
   | Some repo, _ ->
