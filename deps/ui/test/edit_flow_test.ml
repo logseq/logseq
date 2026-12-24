@@ -1490,10 +1490,10 @@ let test_external_paste_text_transforms () =
     ("[great song](" ^ youtube ^ ") - Obaluaê!") result;
   let uuid = "647f90f4-d733-4ee2-bbf5-907e820a23d3" in
   let _, block_ref_result =
-    paste_result "[[]]" 2 2 ~text:("[[" ^ uuid ^ "]]")
+    paste_result "(())" 2 2 ~text:("((" ^ uuid ^ "))")
   in
-  xfail "block ref paste inside an existing ref pair reuses its delimiters"
-    (block_ref_result = "[[" ^ uuid ^ "]]")
+  check "block ref paste inside an existing ref pair reuses its delimiters"
+    (block_ref_result = "((" ^ uuid ^ "))")
 
 (* frontend.handler.paste-test clipboard-lifetime cases, driven through
    the real asynchronous paste_clipboard_text path. *)
@@ -1745,6 +1745,85 @@ let test_collapsed_parent_structured_clipboard (h : host) =
   let* () = run_case ~cut:false in
   run_case ~cut:true
 
+(* frontend.handler.editor-test/cutting-selected-blocks-waits-for-the-
+   structured-copy-test: the delete operation starts only after the clipboard
+   write itself completes, not merely after copy selection begins. *)
+let test_cut_selection_waits_for_clipboard_write (h : host) =
+  let root_uuid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" in
+  let root =
+    W.Map [ W.kw "block/uuid", W.Uuid root_uuid; W.kw "block/title", W.String "Cut me" ]
+  in
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [ Test_check.block root_uuid "Cut me" ];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  Runtime.worker := Some
+    { worker with
+      Worker_client.invoke_fn = (fun name args ->
+        match name, args with
+        | "thread-api/get-blocks", _ ->
+            Js.Promise.resolve (W.Array [ W.Map [ W.kw "block", root; W.kw "children", W.Array [] ] ])
+        | "thread-api/export-blocks-as-format", [ _; _; W.Keyword format; _; _ ] ->
+            Js.Promise.resolve
+              (W.String
+                 (if format = "html" then "<ul><li>Cut me</li></ul>" else "- Cut me"))
+        | _ -> worker.Worker_client.invoke_fn name args)
+    };
+  let navigator : Js.Json.t = Stub_dom.get_field Stub_dom.global "navigator" in
+  let previous_clipboard : Js.Json.t = Stub_dom.get_field navigator "clipboard" in
+  let clipboard = Js.Json.object_ (Js.Dict.empty ()) in
+  let write_started = ref false in
+  let finish_write = ref None in
+  Stub_dom.set_field clipboard "writeText" (fun (_ : string) ->
+    write_started := true;
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+      finish_write := Some (fun () -> let value = () in resolve value [@u])));
+  Stub_dom.set_field navigator "clipboard" clipboard;
+  let restore_clipboard () = Stub_dom.set_field navigator "clipboard" previous_clipboard in
+  S.set (fun st ->
+    { st with
+      S.selection_scope = "main"
+    ; anchor = Some root_uuid
+    ; selected = S.String_set.singleton root_uuid
+    ; selected_hosts = S.Hosts.empty
+    });
+  ops := [];
+  A.cut_selection_text ();
+  let* () = h.wait_ms 40 in
+  check "cut starts its clipboard write before deleting"
+    !write_started;
+  check "cut does not delete while the clipboard write is pending"
+    (not (List.mem "delete-blocks" (op_names ())));
+  (match !finish_write with
+   | Some finish -> finish ()
+   | None -> check "cut clipboard write can finish" false);
+  let* () = h.wait_ms 25 in
+  let* () = settle h 80 in
+  check "cut deletes the selected block after the clipboard write"
+    (List.mem "delete-blocks" (op_names ()));
+  restore_clipboard ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
+(* frontend.handler.editor-test/select-parent-target-uses-page-ness:
+   a nested selection expands to its parent block, while a top-level block
+   expands to the whole page rather than treating the page as a nested block. *)
+let test_select_parent_block_targets (h : host) =
+  let child = Test_check.block "child" "Child" in
+  let parent = Test_check.block ~children:[ child ] "parent" "Parent" in
+  stage_page h [ parent; Test_check.block "sibling" "Sibling" ];
+  install_worker ~repo:h.repo h;
+  A.select_single_in ~scope:"main" "child";
+  A.select_parent ();
+  check "select-parent on a nested block selects its parent block"
+    (S.selected () = S.String_set.singleton "parent");
+  A.select_parent ();
+  check "select-parent on a top-level block selects the whole page"
+    (S.selected () = S.String_set.of_list [ "parent"; "child"; "sibling" ]);
+  reset_editor ();
+  Js.Promise.resolve ()
+
 (* ---------- structural input ---------- *)
 
 let test_enter_split (h : host) =
@@ -1916,6 +1995,88 @@ let test_library_empty_entry_discard_ops (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+(* frontend.handler.editor-test/library-enter-inserts-sibling-for-page-blocks-test:
+   Library page rows are page nodes, so Enter must create a sibling even when
+   the row has children; outside Library the same expanded row nests a child. *)
+let test_library_enter_sibling_placement (h : host) =
+  let entry uuid title children =
+    { (Test_check.block ~children uuid title) with Model.block_is_page = true }
+  in
+  let insert_sibling target =
+    List.find_map
+      (function
+        | W.Array [ W.Keyword "insert-blocks"; W.Array [ _; W.Uuid uuid; opts ] ]
+          when uuid = target ->
+            Wire.map_get opts "sibling?"
+        | _ -> None)
+      !ops
+  in
+  let child = entry "library-child" "Child" [] in
+  let parent = entry "library-parent" "Library Parent" [ child ] in
+  let library_page =
+    { (Test_check.page [ parent ]) with Model.page_is_library = true }
+  in
+  let* () = settle h 40 in
+  reset_editor ();
+  h.stage (Some library_page);
+  Runtime.send (Action.Page_loaded library_page);
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"library-parent" ~buffer:"Library Parent" ~caret:14 ~base:"Library Parent";
+  Editor_keys.apply_input "library-parent" (EI.Key (EM.key_ev "Enter", false));
+  let* () = h.wait_ms 25 in
+  let* () = settle h 80 in
+  check "Enter on a Library page row inserts a sibling"
+    (insert_sibling "library-parent" = Some (W.Bool true)
+     && (match S.editing () with
+         | Some editing -> editing.S.uuid <> "library-parent"
+         | None -> false));
+  reset_editor ();
+  let plain_child = Test_check.block "plain-child" "Child" in
+  stage_page h [ Test_check.block ~children:[ plain_child ] "plain-parent" "Plain Parent" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"plain-parent" ~buffer:"Plain Parent" ~caret:12 ~base:"Plain Parent";
+  Editor_keys.apply_input "plain-parent" (EI.Key (EM.key_ev "Enter", false));
+  let* () = h.wait_ms 25 in
+  let* () = settle h 80 in
+  check "Enter on an expanded non-Library row nests a child"
+    (insert_sibling "plain-parent" = Some (W.Bool false)
+     && (match S.editing () with
+         | Some editing -> editing.S.uuid <> "plain-parent"
+         | None -> false));
+  reset_editor ();
+  Js.Promise.resolve ()
+
+(* frontend.handler.editor-test/enter-on-url-property-value-saves-and-exits:
+   a property-value editor marked submit-on-enter persists its edit and closes
+   instead of splitting or inserting an outliner sibling. *)
+let test_submit_on_enter_exits_without_insert (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  let original = "https://example.com/path" in
+  let edited = "https://example.com/path-updated" in
+  stage_page h [ Test_check.block "url-value" original ];
+  install_worker ~repo:h.repo h;
+  S.set (fun st ->
+    { st with
+      S.editing =
+        Some
+          (S.mk_editing ~submit_on_enter:true ~caret:(String.length edited)
+             ~uuid:"url-value" ~buffer:edited ~scope:"main" ~base:original ())
+    });
+  Editor_keys.apply_input "url-value" (EI.Key (EM.key_ev "Enter", false));
+  let* () = h.wait_ms 25 in
+  let* () = settle h 80 in
+  check "Enter in a single-value property editor closes the editor"
+    (S.editing () = None);
+  check "Enter in a single-value property editor saves without inserting"
+    (List.mem "save-block" (op_names ())
+     && not (List.mem "insert-blocks" (op_names ()))
+     && (match save_ops () with
+         | [ op ] -> wire_has edited op
+         | _ -> false));
+  reset_editor ();
+  Js.Promise.resolve ()
+
 (* frontend.handler.editor-async-test insert-above-awaits-async-insert:
    Enter at the start of a non-empty block creates the empty block above it
    and serializes the insertion/move as one asynchronous operation batch. *)
@@ -2072,6 +2233,45 @@ let test_master_boundary_parity (h : host) =
     install_worker ~repo:h.repo h in
   let key uuid name = Editor_keys.apply_input uuid (EI.Key (EM.key_ev name, false)) in
   let* () = settle h 40 in
+  let backspace_value ?(children=[]) ?(many=false) ?(property=true) ?(text=true) ?order buffer =
+    let uuid = "text-value" and scope = "value-outline" in
+    let blocks = { (block ~children uuid buffer) with Model.block_order_list = order } ::
+      (if many then [block "next-value" "Keep"] else []) in
+    (* The same value can have a shallow occurrence outside the active outline. *)
+    stage [block "value-owner" "Owner"; block uuid buffer] ~uuid ~buffer ~caret:0;
+    let lifetime = Signal.scope scope in
+    let focused_root = if many then None else Some uuid in
+    Signal.on_dispose lifetime
+      (S.register_block_source ~scope ~kind:S.Outliner ?focused_root (fun () -> blocks));
+    if property then
+      Property_navigation.register_field ~text_outline:text ?many_property:(if many then Some "notes" else None)
+        lifetime scope (Property_navigation.owner ~scope:"main" ~container:"value-owner");
+    S.set (fun st -> { st with editing = Some { (editing_now ()) with scope } });
+    key uuid "Backspace";
+    let* () = settle h 40 in
+    Signal.dispose_scope lifetime;
+    Js.Promise.resolve () in
+  let cleared () =
+    S.editing () = None &&
+    match !ops with
+    | [W.Array [W.Keyword "delete-blocks"; W.Array [W.List [W.Uuid "text-value"]; _]]] -> true
+    | _ -> false in
+  let* () = backspace_value "Keep" in
+  check "Backspace at the start of a nonempty value preserves its content"
+    (op_names () = [] && S.editing_uuid () = Some "text-value");
+  let* () = backspace_value ~children:[block "value-child" "Keep"] "" in
+  check "Backspace preserves an empty property root with children" (op_names () = []);
+  let* () = backspace_value ~order:"number" "" in
+  check "Backspace removes the value's number before deleting the empty value"
+    (op_names () = ["save-block"; "remove-block-property"] && S.editing_uuid () = Some "text-value");
+  let* () = backspace_value ~many:true ~text:false "" in
+  check "Backspace leaves a non-text property outline alone" (op_names () = []);
+  let* () = backspace_value ~property:false "" in
+  check "Backspace preserves an ordinary focused root" (op_names () = []);
+  let* () = backspace_value "" in
+  check "Backspace clears an empty text value and exits its editor" (cleared ());
+  let* () = backspace_value ~many:true "" in
+  check "Backspace removes only the first empty value in a multi-value property" (cleared ());
   let numbered = {(Test_check.block "ordered-last" "") with
     Model.block_order_list = Some "number"} in
   stage [Test_check.block ~children:[numbered] "ordered-parent" "parent"]
@@ -2606,6 +2806,134 @@ let test_comment_selection_targets (h : host) =
   check "embedded source children remain descendants of their source parent"
     (target_refs () = [ "embedded-parent" ]);
   A.clear_selection ();
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
+(* frontend.handler.editor-async-test/add-comment-to-non-empty-edit-block and
+   add-comment-to-empty-edit-block: the live editor wins over stale selection;
+   a blank editor is converted into the comments area itself. *)
+let test_comment_current_context (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  let ensure_args = ref [] in
+  let events = ref [] in
+  let base_handler name args =
+    if name = "thread-api/apply-outliner-ops" then events := !events @ [ "save" ]
+    else if name = "thread-api/ensure-comments-area-for-blocks" then begin
+      events := !events @ [ "ensure" ];
+      ensure_args := args
+    end;
+    h.base_handler name args
+  in
+  stage_page h
+    [ Test_check.block "editing" "editing"; Test_check.block "selected" "selected" ];
+  install_worker ~repo:h.repo { h with base_handler };
+  set_editing ~uuid:"editing" ~buffer:"typing" ~caret:6 ~base:"";
+  S.set (fun st ->
+    { st with
+      selected = S.String_set.singleton "selected"
+    ; selection_scope = "main"
+    ; anchor = Some "selected"
+    ; action_bar = true
+    });
+  Comments.add_comment ();
+  let* () = h.wait_ms 450 in
+  let targets =
+    match !ensure_args with
+    | [ W.String _repo; W.List refs ] | [ W.String _repo; W.Array refs ] ->
+        List.filter_map
+          (function W.String u | W.Uuid u -> Some u | _ -> None)
+          refs
+    | _ -> []
+  in
+  check "comment creation prefers the editing block over stale selection"
+    (targets = [ "editing" ]);
+  check "comment creation saves the editing block before opening the thread"
+    (!events = [ "save"; "ensure" ]
+     && List.exists
+          (fun op ->
+            match op with
+            | W.Array (W.Keyword "save-block" :: _) -> true
+            | W.List (W.Keyword "save-block" :: _) -> true
+            | _ -> false)
+          !ops);
+  check "comment creation leaves the original block editor"
+    (S.editing () = None);
+  reset_editor ();
+  stage_page h [ Test_check.block "blank" "" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"blank" ~buffer:"" ~caret:0 ~base:"";
+  Comments.add_comment ();
+  let* () = h.wait_ms 30 in
+  check "blank comment target becomes the comments area"
+    (List.mem
+       (Ops.set_block_property "blank" "block/tags"
+          (W.Keyword "logseq.class/Comments"))
+       !ops);
+  check "blank comment conversion leaves the original block editor"
+    (S.editing () = None);
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
+(* frontend.handler.editor-async-test/insert-comment-tags-created-comment-block and
+   comment-delete-uses-atomic-worker-command. *)
+let test_comment_insert_and_delete_contract (h : host) =
+  let document = Stub_dom.document () in
+  let previous_by_id : string -> Js.Json.t = Stub_dom.get_field document "getElementById" in
+  let area_el = Stub_dom.make_element "div" in
+  let box_el = Stub_dom.make_element "div" in
+  let textarea_el = Stub_dom.make_element "textarea" in
+  Stub_dom.set_field area_el "id" "area-area";
+  Stub_dom.add_class box_el "ls-comment-add";
+  Stub_dom.append_child box_el textarea_el;
+  Stub_dom.append_child area_el box_el;
+  Stub_dom.set_field textarea_el "value" "  review this  ";
+  Stub_dom.set_field document "getElementById"
+    (fun id -> if id = "area-area" then area_el else previous_by_id id);
+  stage_page h [ Test_check.block "area" "Comments" ];
+  install_worker ~repo:h.repo h;
+  Comments_ops.submit "area";
+  let* () = h.wait_ms 30 in
+  Stub_dom.set_field document "getElementById" previous_by_id;
+  let insertion =
+    List.find_opt (fun op -> op_name op = "insert-blocks") !ops
+  in
+  let rec has_keyword keyword wire =
+    wire = W.Keyword keyword
+    ||
+    match wire with
+    | W.Array xs | W.List xs | W.Set xs -> List.exists (has_keyword keyword) xs
+    | W.Map kvs -> List.exists (fun (k, v) -> has_keyword keyword k || has_keyword keyword v) kvs
+    | W.Tagged (_, x) -> has_keyword keyword x
+    | _ -> false
+  in
+  let insertion_contract =
+    match insertion with
+    | Some (W.Array [ W.Keyword "insert-blocks"
+                    ; W.Array [ W.List [ block ]; W.Uuid area_uuid; W.Map opts ] ]) ->
+        area_uuid = "area"
+        && wire_has "review this" block
+        && has_keyword "logseq.class/Comment" block
+        && List.mem (Wire.Keyword "sibling?", Wire.Bool false) opts
+        && List.mem (Wire.Keyword "bottom?", Wire.Bool true) opts
+    | _ -> false
+  in
+  check "comment submission inserts a tagged child at the comments end"
+    insertion_contract;
+  check "comment submission clears the reply box"
+    ((Stub_dom.get_field textarea_el "value" : string) = "");
+  let delete_args = ref [] in
+  let base_handler name args =
+    if name = "thread-api/delete-comment" then delete_args := args;
+    h.base_handler name args
+  in
+  stage_page h [ Test_check.block "comment" "first" ];
+  install_worker ~repo:h.repo { h with base_handler };
+  Comments_ops.delete "comment";
+  let* () = h.wait_ms 5 in
+  check "comment deletion uses the atomic worker command"
+    (!delete_args = [ W.String h.repo; W.Uuid "comment" ]
+     || !delete_args = [ W.String h.repo; W.String "comment" ]);
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
 
@@ -3160,9 +3488,9 @@ let test_rejected_exit_save_preserves_clicked_editor (h : host) =
   let* () = settle h 40 in
   (* Expected failures while rejected-save recovery restores the older
      session unconditionally instead of detecting the replacement editor. *)
-  xfail "rejected exit save leaves the clicked editor open"
+  check "rejected exit save leaves the clicked editor open"
     (S.editing_uuid () = Some "b2");
-  xfail "rejected exit save keeps the clicked editor input"
+  check "rejected exit save keeps the clicked editor input"
     ((editing_now ()).S.buffer = "second editor");
   reset_editor ();
   Js.Promise.resolve ()
@@ -4179,6 +4507,83 @@ let test_backtick_fence_conversion (h : host) =
     (match S.editing () with
      | Some e -> S.is_draft e && e.S.buffer <> "" && !ops = []
      | None -> false);
+  reset_editor ();
+  Js.Promise.resolve ()
+
+
+let test_quote_prefix_conversion (h : host) =
+  let* () = settle h 40 in
+  let quote_ops () =
+    List.filter
+      (function
+        | W.Array
+            [ W.Keyword "set-block-property"
+            ; W.Array
+                [ W.Uuid "b1"
+                ; W.Keyword "logseq.property.node/display-type"
+                ; W.Keyword "quote" ] ] -> true
+        | _ -> false)
+      !ops
+  in
+  let remove_quote_ops () =
+    List.filter
+      (function
+        | W.Array
+            [ W.Keyword "remove-block-property"
+            ; W.Array
+                [ W.Uuid "b1"
+                ; W.Keyword "logseq.property.node/display-type" ] ] -> true
+        | _ -> false)
+      !ops
+  in
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"" ~caret:0 ~base:"";
+  Editor_keys.apply_input "b1" (EI.Insert ">");
+  let* () = settle h 40 in
+  check "typing a leading greater-than converts to a quote immediately"
+    (quote_ops () <> [] && (editing_now ()).S.buffer = "");
+  Editor_keys.apply_input "b1" (EI.Insert " ");
+  let* () = settle h 40 in
+  check "the space after an instant quote marker is part of the shortcut"
+    ((editing_now ()).S.buffer = "");
+  Editor_keys.apply_input "b1" (EI.Insert "x");
+  check "quote text starts without a stray leading space"
+    ((editing_now ()).S.buffer = "x");
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"" ~caret:0 ~base:"";
+  Editor_keys.apply_input "b1" (EI.Insert ">");
+  let* () = settle h 40 in
+  Editor_keys.apply_input "b1"
+    (EI.Key (EM.key_ev "Backspace", false));
+  let* () = settle h 40 in
+  check "backspace immediately after conversion restores literal greater-than"
+    ((editing_now ()).S.buffer = ">"
+     && (editing_now ()).S.model.EM.caret = 1
+     && remove_quote_ops () <> []);
+  Editor_keys.apply_input "b1" (EI.Insert "x");
+  check "literal greater-than remains editable after conversion rollback"
+    ((editing_now ()).S.buffer = ">x");
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "a" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"a" ~caret:1 ~base:"a";
+  ops := [];
+  Editor_keys.apply_input "b1" (EI.Insert ">");
+  check "a non-leading greater-than remains literal"
+    ((editing_now ()).S.buffer = "a>" && quote_ops () = []);
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "existing" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"existing" ~caret:0 ~base:"existing";
+  ops := [];
+  Editor_keys.apply_input "b1" (EI.Insert ">");
+  let* () = settle h 40 in
+  check "a leading marker converts existing text without consuming it"
+    (quote_ops () <> [] && (editing_now ()).S.buffer = "existing");
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -6162,7 +6567,7 @@ let test_ui_request_resolution (h : host) =
          (match code with
           | Some (W.Keyword ("ui-request-rejected" | "unsupported-ui-action")) -> true
           | _ -> false);
-       xfail "unsupported ui request rejects with the master error code"
+       check "unsupported ui request rejects with the master error code"
          (code = Some (W.Keyword "unsupported-ui-action"))
    | _ -> check "unsupported action rejects the original request exactly once" false);
   Ui_requests.handle
@@ -6172,7 +6577,7 @@ let test_ui_request_resolution (h : host) =
   (match drain () with
    | [ (("thread-api/reject-ui-request" as method_), [ W.String "req-missing-import"; _ ]) ]
    | [ (("thread-api/resolve-ui-request" as method_), [ W.String "req-missing-import"; W.Nil ]) ] ->
-       xfail "missing import session rejects instead of resolving nil"
+       check "missing import session rejects instead of resolving nil"
          (method_ = "thread-api/reject-ui-request")
    | _ -> check "missing import answers the original request exactly once" false);
   Runtime.worker := Some worker;
@@ -7079,6 +7484,8 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_fast_numbered_enter h in
   let* () = test_fast_enter_backspace_empty_new_block h in
   let* () = test_library_empty_entry_discard_ops h in
+  let* () = test_library_enter_sibling_placement h in
+  let* () = test_submit_on_enter_exits_without_insert h in
   let* () = test_delete_merge_next h in
   let* () = test_modified_delete_boundary h in
   let* () = test_continuous_delete_xfail h in
@@ -7087,6 +7494,8 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_comments_area_arrow_navigation h in
   let* () = test_draft_selection_restoration h in
   let* () = test_comment_selection_targets h in
+  let* () = test_comment_current_context h in
+  let* () = test_comment_insert_and_delete_contract h in
   let* () = test_backspace_crosses_journal_boundary h in
   let* () = test_cross_journal_move_keeps_descendants h in
   let* () = test_indent_outdent h in
@@ -7097,6 +7506,8 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_memory_clipboard_block_paste h in
   let* () = test_markdown_paste_extract_lifetime h in
   let* () = test_collapsed_parent_structured_clipboard h in
+  let* () = test_cut_selection_waits_for_clipboard_write h in
+  let* () = test_select_parent_block_targets h in
   let* () = test_exit_waits_for_save h in
   let* () = test_exit_race_preserves_clicked_editor h in
   let* () = test_shift_exit_without_click_selects h in
@@ -7107,6 +7518,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_task_cycle h in
   let* () = test_number_list_shortcut h in
   let* () = test_backtick_fence_conversion h in
+  let* () = test_quote_prefix_conversion h in
   let* () = test_enter_edit_origin h in
   let* () = test_exit_after_navigation h in
   let* () = test_navigation_retires_dirty_editor h in

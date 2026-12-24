@@ -612,8 +612,28 @@ let visible_multi_values (c : V.column) xs =
       else Wr.prop_text x <> "")
     xs
 
-let prop_cell ~blk (c : V.column) : t =
+let datetime_cell ?bind_toggle ms =
+  let date = Dates.fields ms in
+  let title = Dates.journal_title_ymd ~y:date.year ~m:date.month ~d:date.day in
+  let url = "#/page/" ^ Ui_services.uri_encode_component title in
+  let date_text = Printf.sprintf "%04d-%02d-%02d" date.year date.month date.day in
+  let time_text = Printf.sprintf "%02d:%02d" date.hours date.minutes in
+  let activate () =
+    Runtime.mark_nav ();
+    Ui_services.nav_set_hash (Runtime.nav_hash url) in
+  Lui_elements.scoped (fun context ->
+    Option.iter (fun bind -> bind context.ui_scope activate) bind_toggle;
+    row ~gap:4 ~cross:`center ~min_width:0
+    [ link ~style_class:"page-ref" ~url ~target:`self_ ~text:date_text
+        ~data_attrs:["tabindex", "-1"] ~foreground:"var(--ls-primary-text-color)"
+        ~on_press:(fun _ -> activate ()) []
+    ; text ~value:time_text ~white_space:`nowrap ~overflow:`hidden
+        ~text_overflow:`ellipsis [] ])
+
+let prop_cell ?bind_toggle ~blk (c : V.column) : t =
   match cell_value blk c with
+  | W.Int ms when c.c_type = "datetime" && not (Ui_services.env_publishing ()) -> datetime_cell ?bind_toggle (float_of_int ms)
+  | (W.Int64 ms | W.Date_ms ms) when c.c_type = "datetime" && not (Ui_services.env_publishing ()) -> datetime_cell ?bind_toggle (Int64.to_float ms)
   | W.Map _ as v when Wr.ref_uuid v <> None ->
       let t_ = Option.value (Wr.ref_title v) ~default:"" in
       let href = Option.value (Wr.ref_uuid v) ~default:t_ in
@@ -736,7 +756,7 @@ let table_cell_navigation ?activate ?edit inst ~group_key ~row_uuid ~rows ~colum
            (fun cell -> cell.Ui_services.closest ".ls-table-row"))
   | _ -> ()
 
-let file_cell inst c ~row_uuid blk =
+let file_cell ?bind_edit ?bind_toggle inst c ~row_uuid blk =
   let ext = Option.value (W.map_get_string blk "logseq.property.asset/type") ~default:"" in
   if Asset_dom.is_image ext then
     reactive ~equal:(fun a b -> column_width a c = column_width b c)
@@ -745,7 +765,17 @@ let file_cell inst c ~row_uuid blk =
   else
     let title = Option.value (W.map_get_string blk "block/title") ~default:"" in
     let label = Wr.asset_file_label ~title ~uuid:row_uuid ~ext in
-    inner_cell [text ~value:label ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis []]
+    let open_file ~new_window = Asset_dom.open_table_file ~uuid:row_uuid ~ext ~label ~new_window blk in
+    let activate () = open_file ~new_window:false in
+    Lui_elements.scoped (fun ctx ->
+      Option.iter (fun bind -> bind ctx.ui_scope activate) bind_edit;
+      Option.iter (fun bind -> bind ctx.ui_scope activate) bind_toggle;
+      inner_cell [text ~value:label ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+        ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
+        ~on_press_detail:(fun detail ->
+          if detail.button = 0 then
+            let modifier = if Ui_services.env_is_mac () then 4 else 1 in
+            open_file ~new_window:(detail.modifiers land modifier <> 0)) []])
 
 let refresh_cell inst row_uuid =
   let view_uuid = (V.get inst).V.view_uuid and repo = Runtime.repo () in
@@ -800,7 +830,7 @@ let cell_content ?bind_edit ?bind_toggle inst ~row_uuid ~blk (c : V.column) : t 
   match c.V.c_id with
        | "select" -> select_cell inst ~row_uuid ~blk
        | "block/title" -> title_cell inst ~row_uuid ~blk c
-       | "file" -> file_cell inst c ~row_uuid blk
+       | "file" -> file_cell ?bind_edit ?bind_toggle inst c ~row_uuid blk
        | "block.temp/refs-count" when inst.V.kind = V.KAllPages
            && W.get blk c.V.c_id = Some W.Nil -> backlink_count inst row_uuid
        | _ -> (
@@ -830,7 +860,7 @@ let cell_content ?bind_edit ?bind_toggle inst ~row_uuid ~blk (c : V.column) : t 
                    let pctx, value_row = property_cell inst ~row_uuid ~blk c property (W.Array values) in
                    Properties_value.node_view ~positioned:false ~register_control:false
                      ~surface:`Tag_cell pctx value_row
-               | _ -> prop_cell ~blk c))
+               | _ -> prop_cell ?bind_toggle ~blk c))
 
 (* The focus and navigation target also owns the content padding.
    File previews use the entire width up to the one-pixel separator. *)
@@ -878,7 +908,7 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
           reactive (fun (row_uuid, blk) -> title_cell inst ~row_uuid ~blk c) item
       | "block/title" -> block_title_cell inst item c
       | "block.temp/refs-count" when inst.V.kind = V.KAllPages -> reactive content_of item
-      | ("block.temp/refs-count" | "block/created-at" | "block/updated-at")
+      | "block.temp/refs-count"
         when c.V.c_prop = None ->
           text ~value:(reactive (fun (_, blk) ->
             fmt_cell_value c (cell_value blk c)) item)
@@ -1806,6 +1836,12 @@ let virtualize_rows inst ~more count =
   inst.V.virtualize && (more ||
     Virt_list.enabled_min ~virtualize:true ~min:(initial_rows + 1) count)
 
+let table_min_width inst cols s =
+  let extra =
+    if not (Ui_services.env_publishing ()) && Option.is_some (show_add_property inst)
+    then add_property_width else 0 in
+  List.fold_left (fun width c -> width + column_layout_min_width inst s c) extra cols
+
 let row_stream ?(paginate = false) ?(live_rows = false) ?group_key
     inst cols uuids : t =
  Lui_elements.custom (fun ctx parent ->
@@ -1813,8 +1849,10 @@ let row_stream ?(paginate = false) ?(live_rows = false) ?group_key
      for both dimensions and release only their own bindings. *)
   let columns = List.map (fun c ->
     c, Lui_ui.map ctx (fun state -> column_layout_width inst state c) (sig_of inst)) cols in
+  let minimum = Lui_ui.map ctx (table_min_width inst cols) (sig_of inst) in
   let render_item rows ?shown ?reuse item =
-    row_el ~rows ?shown ?reuse ~group_key inst columns item in
+    Ui_parts.int_prop L.MinWidth ~value:(reactive Fun.id minimum)
+      (row_el ~rows ?shown ?reuse ~group_key inst columns item) in
   let render_row rows item : t =
     Lui_elements.scoped (fun ctx -> (render_item rows (Signal.constant ctx.ui_scheduler item)))
   in
@@ -2050,12 +2088,6 @@ let merge_column_order ~previous ~group ~in_group =
   in
   let merged, seen = loop [] [] previous in
   merged @ List.filter (fun id -> not (List.mem id seen)) !remaining
-
-let table_min_width inst cols s =
-  let extra =
-    if not (Ui_services.env_publishing ()) && Option.is_some (show_add_property inst)
-    then add_property_width else 0 in
-  List.fold_left (fun width c -> width + column_layout_min_width inst s c) extra cols
 
 let resize_scroll_extent inst cols =
   let width (s : V.vstate) =
@@ -2743,12 +2775,19 @@ let group_title s gv =
 let table_group_heading inst s gv : t =
  Lui_elements.custom (fun ctx parent ->
   let title = group_title s gv in
-  match Wr.group_value_uuid gv with
-  | Some uuid when Hashtbl.mem s.V.blocks uuid || Hashtbl.mem s.V.ref_titles uuid ->
-      Lui_elements.mount ctx ?parent (Render_inline.page_link ~tag:false ~label:(Render_inline.Ref_label_plain title)
-        ~preview:(inst.V.kind = V.KLinkedRefs && V.effective_group_by s = Some "block/page")
-        ~uuid_sig:(Signal.constant ctx.Lui_ui.ui_scheduler uuid) title)
-  | _ -> Lui_elements.mount ctx ?parent (text ~value:title []))
+  let heading = match Wr.group_value_uuid gv with
+    | Some uuid when V.effective_group_by s = Some "block/page"
+                     && (Hashtbl.mem s.V.blocks uuid || Hashtbl.mem s.V.ref_titles uuid) ->
+        Render_inline.page_link ~tag:false ~label:(Render_inline.Ref_label_plain title)
+          ~preview:(inst.V.kind = V.KLinkedRefs)
+          ~uuid_sig:(Signal.constant ctx.Lui_ui.ui_scheduler uuid) title
+    | Some uuid ->
+        (match Option.bind (Hashtbl.find_opt s.V.blocks uuid) Node_icon.own with
+         | Some icon -> row ~cross:`center ~gap:4 ~min_width:0
+             [ Node_icon_view.el ~size:18. icon; text ~value:title ~min_width:0 [] ]
+         | None -> text ~value:title [])
+    | None -> text ~value:title [] in
+  Lui_elements.mount ctx ?parent heading)
 
 (* ---------- body dispatch ---------- *)
 
@@ -2981,7 +3020,7 @@ let ref_grouped_lines inst (s : V.vstate) (gs : Wr.vrow_group list) : t list =
          let key = "g" ^ string_of_int i in
          let header =
            ref_header inst ~key ~first:(i = 0)
-             ~title:(text ~value:(group_title s g.Wr.gv) [])
+             ~title:(table_group_heading inst s g.Wr.gv)
          in
          header :: ref_group_body inst key s (fun () -> List.map (block_line inst s) g.Wr.grows))
        gs)
@@ -3057,7 +3096,7 @@ let render_list ?list_row_prefix inst s : t =
         (List.mapi
            (fun i g ->
              foldable inst ~key:("g" ^ string_of_int i)
-               ~title:(text ~value:(group_title s g.Wr.gv) [])
+               ~title:(table_group_heading inst s g.Wr.gv)
                ~body:
                  (box ~margin_left:(-8)
                     [ list_stream ?list_row_prefix ~paginate:(more && i = last) inst g.Wr.grows ]))

@@ -14,6 +14,7 @@ type payload =
   | Help
   | Home
   | Screen of screen
+  | Pdf of string
   | File of string
   | Search of string
   | Sidebar_item of string

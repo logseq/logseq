@@ -1135,6 +1135,16 @@ let register_backup_db_sqlite () =
                 (* cljs checks [:sqlite :backup-db] is a platform fn —
                    every runtime here implements Sqlite.backup. *)
                 Sqlite.backup db ~dst_path:dst;
+                (* Display projections can still reference lazy index pages
+                   that are obsolete in the live graph. Compact only the
+                   disconnected snapshot so backup retention does not multiply
+                   storage garbage or mutate pages that readers still use. *)
+                let snapshot_db = Sqlite.open_db ~path:dst in
+                Fun.protect
+                  ~finally:(fun () -> Sqlite.close snapshot_db)
+                  (fun () ->
+                     Graph_gc.gc_kvs_table ~full_gc:true snapshot_db;
+                     Sqlite.exec snapshot_db ~sql:"VACUUM" ~bind:[||]);
                 Db_worker_effect.pure
                   (Wire.Map [ Wire.Keyword "path", Wire.String dst ])
             | None -> Db_worker_effect.pure Wire.nil)))

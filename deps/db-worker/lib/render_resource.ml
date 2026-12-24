@@ -183,6 +183,19 @@ let favorite_targets db : entity list =
              | Some id -> Ldb.ent_of_id db id
              | None -> None)
          | _ -> None)
+  (* A page can be linked by more than one favorite block, e.g. after
+     importing an OG config.edn that listed it as both `foo` and `Foo`
+     (master #8596). Keep the first ordered link. *)
+  |> List.fold_left
+       (fun (seen, rev_targets) (e : entity) ->
+         if Hashtbl.mem seen e.id then (seen, rev_targets)
+         else begin
+           Hashtbl.replace seen e.id ();
+           (seen, e :: rev_targets)
+         end)
+       (Hashtbl.create 7, [])
+  |> snd
+  |> List.rev
   |> List.filter (fun (e : entity) -> not (Ldb.recycled e))
 
 let render_favorites db _key _runtime =
@@ -1296,6 +1309,15 @@ let query_current_page_title (db : db) (ctx : (Wire.t * Wire.t) list) : string o
                 | None -> None)
             | None -> None))
 
+let journal_day_of_wire (w : Wire.t) : Time.local_date option =
+  match w with
+  | Wire.Int n -> Time.local_date_of_journal_day (Time.local_tz ()) n
+  | Wire.Int64 n -> (
+      match Datascript.Util.int64_to_int n with
+      | Some n -> Time.local_date_of_journal_day (Time.local_tz ()) n
+      | None -> None)
+  | _ -> None
+
 let resolve_custom_query_input (db : db) (input : Wire.t)
     (ctx : (Wire.t * Wire.t) list) : value =
   let get k = List.assoc_opt (Wire.Keyword k) ctx in
@@ -1307,9 +1329,8 @@ let resolve_custom_query_input (db : db) (input : Wire.t)
   in
   let today_day =
     match get "today-day" with
-    | Some (Wire.Int n) ->
-        Time.local_date_of_journal_day (Time.local_tz ()) n
-    | _ -> None
+    | Some w -> journal_day_of_wire w
+    | None -> None
   in
   let require_today_day =
     match get "require-today-day?" with
@@ -1522,9 +1543,8 @@ let query_watch_keys db (spec_kvs : (Wire.t * Wire.t) list) (kind : string)
         | _ -> None
       and day =
         match List.assoc_opt (Wire.keyword "today-day") spec_kvs with
-        | Some (Wire.Int n) ->
-            Time.local_date_of_journal_day (Time.local_tz ()) n
-        | _ -> None
+        | Some w -> journal_day_of_wire w
+        | None -> None
       in
       let attrs, task_attrs, tasks, opaque =
         dsl_query_watch_dependencies db
@@ -1887,16 +1907,15 @@ let execute_query_spec db (spec_kvs : (Wire.t * Wire.t) list) (kind : string)
                    | Some (Wire.Bool b) -> b
                    | _ -> false)
               ; opt_block_attrs =
-                  Some "[:db/id :block/uuid :block/parent]"
+                  Some "[:db/id :block/uuid {:block/parent [:db/id]}]"
               ; opt_current_page_title =
                   (match get "current-page-title" with
                    | Some (Wire.String s) -> Some s
                    | _ -> None)
               ; opt_today_day =
                   (match get "today-day" with
-                   | Some (Wire.Int n) ->
-                     Time.local_date_of_journal_day (Time.local_tz ()) n
-                   | _ -> None)
+                   | Some w -> journal_day_of_wire w
+                   | None -> None)
               }
             in
             (match Db_query_dsl.execute_query db qs opts with

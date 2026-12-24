@@ -4499,6 +4499,99 @@ let test_offline_delete_preserves_concurrent_move () =
             (Option.bind insert (fun entity -> Ldb.string_value entity "block/title")))
         [ server.srv_conn; conn_a; conn_b ])
 
+(* master db-sync-test/merge-delete-keeps-moved-children-on-server-and-other-clients-test.
+   The LUI server journal is simulated here, but the oracle is unchanged:
+   deleting the merged block must close over the children that the editor
+   moved out and over server-only descendants that the deleting client did
+   not know about. *)
+let test_merge_delete_keeps_moved_children_on_server_and_other_clients () =
+  let page = Uuid_gen.uuid ()
+  and prev = Uuid_gen.uuid ()
+  and merged = Uuid_gen.uuid ()
+  and moved = Uuid_gen.uuid ()
+  and grandchild = Uuid_gen.uuid ()
+  and concurrent_child = Uuid_gen.uuid () in
+  let conn_a = create_remote_conn ()
+  and conn_b = create_remote_conn () in
+  let a =
+    { repo = repo_a; conn = conn_a; client = make_client repo_a; online = true
+    ; gen_uuid = None }
+  and b =
+    { repo = repo_b; conn = conn_b; client = make_client repo_b; online = true
+    ; gen_uuid = None }
+  in
+  let server = make_server () in
+  with_test_repos
+    [ repo_a, { conn = conn_a; ops_conn = Some (new_client_ops_db ()) }
+    ; repo_b, { conn = conn_b; ops_conn = Some (new_client_ops_db ()) } ]
+    (fun () ->
+      List.iter (fun repo -> Sync_client_op.update_local_tx repo 0) [ repo_a; repo_b ];
+      let block conn uuid = Option.get (ent_at_uuid (db_of_conn conn) uuid) in
+      ensure_base_page_bang conn_a page;
+      create_block_bang conn_a (block conn_a page) "prev" prev;
+      create_block_bang conn_a (block conn_a page) "merged" merged;
+      create_block_bang conn_a (block conn_a merged) "moved" moved;
+      create_block_bang conn_a (block conn_a moved) "grandchild" grandchild;
+      create_block_bang conn_a (block conn_a merged) "concurrent child" concurrent_child;
+      sync_loop_bang server [ a; b ];
+      check "the concurrent child reached the other client"
+        (ent_at_uuid (db_of_conn conn_b) concurrent_child <> None);
+
+      (* Client A is behind that confirmed shape. This raw write mirrors
+         master's pre-listener retraction: it is not an uploadable local
+         delete, so the server still has to expand the later delete. *)
+      let lookup uuid = Wire.Array [ kw "block/uuid"; Wire.Uuid uuid ] in
+      ignore
+        (Db_transact.transact conn_a
+           [ Wire.Array [ kw "db/retractEntity"; lookup concurrent_child ] ]
+           [ "persist-op?", Bool false; "skip-validate-db?", Bool true ]);
+      check "client A does not know the concurrent child"
+        (ent_at_uuid (db_of_conn conn_a) concurrent_child = None);
+
+      ignore
+        (apply_ops_bang conn_a
+           (edn_wire
+              (Printf.sprintf
+                 "[[:move-blocks [[%s] %s {:sibling? false}]] [:delete-blocks [[%s] {}]]]"
+                 (uuid_lit moved) (uuid_lit prev) (uuid_lit merged)))
+           (wire_map [ "outliner-op", kw "delete-blocks" ]));
+      let tree conn =
+        let entity uuid = ent_at_uuid (db_of_conn conn) uuid in
+        let parent_uuid uuid =
+          Option.bind (entity uuid) (fun child ->
+            Option.bind (Ldb.ref_ent child "block/parent") ent_uuid)
+        in
+        ( entity merged <> None
+        , entity concurrent_child <> None
+        , parent_uuid moved
+        , parent_uuid grandchild )
+      in
+      let expected = (false, false, Some prev, Some moved) in
+      check "local merge-delete shape" (tree conn_a = expected);
+      check "one delete-blocks upload shape"
+        (List.exists
+           (fun (row : Sync_client_op.local_tx_entry) -> row.outliner_op = Some "delete-blocks")
+           (Sync_apply.pending_txs repo_a ()));
+
+      sync_loop_bang server [ a; b ];
+      check "server merge-delete shape" (tree server.srv_conn = expected);
+      check "other client merge-delete shape" (tree conn_b = expected);
+      check "server journal contains the server-only descendant delete"
+        (List.exists
+           (fun stx ->
+              List.exists
+                (fun item ->
+                   match item with
+                   | Wire.Array [ op; target ] | Wire.List [ op; target ] ->
+                       op = kw "db/retractEntity"
+                       && target = lookup concurrent_child
+                   | _ -> false)
+                stx.srv_tx)
+           server.srv_txs);
+      check "client checksums converge"
+        (Db_sync_checksum.recompute_checksum (db_of_conn conn_a)
+         = Db_sync_checksum.recompute_checksum (db_of_conn conn_b)))
+
 (* deftest recycled-entities-are-excluded-from-sim-comparison-test *)
 let test_recycled_entities_are_excluded_from_sim_comparison () =
   let base_uuid = Uuid_gen.uuid ()
@@ -7894,6 +7987,9 @@ let () =
             test_three_clients_missing_reference_seeds
         ; Alcotest.test_case "offline-delete-and-concurrent-move" `Quick
             test_offline_delete_preserves_concurrent_move
+        ; Alcotest.test_case
+            "merge-delete-keeps-moved-children-on-server-and-other-clients"
+            `Quick test_merge_delete_keeps_moved_children_on_server_and_other_clients
         ; Alcotest.test_case "offline-subtree-inherits-moved-parent-page" `Quick
             test_offline_subtree_inherits_moved_parent_page
         ; Alcotest.test_case "three-clients-offline-subtree-seed" `Quick

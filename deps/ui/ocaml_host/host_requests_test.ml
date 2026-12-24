@@ -3351,11 +3351,26 @@ let () = with_test_entry (fun () ->
     Unix.mkdir graph 0o700;
     let root = Filename.concat graph "backup" in
     Unix.mkdir root 0o700;
-    let manual = Filename.concat root "manual" in
-    Unix.mkdir manual 0o700;
     let write path = Out_channel.with_open_bin path (fun out -> output_string out "fixture") in
-    write (Native_backup.db manual);
-    write (Native_backup.metadata manual);
+    let write_backup name metadata =
+      let dir = Filename.concat root (Graph_dir.encode_graph_dir_name name) in
+      Unix.mkdir dir 0o700;
+      write (Native_backup.db dir);
+      (match metadata with
+       | Some (source, created) ->
+           let info = Wire.Map
+             [ Wire.kw "schema-version", Wire.Int 1; Wire.kw "source", Wire.kw source;
+               Wire.kw "name", Wire.String name; Wire.kw "repo", Wire.String repo;
+               Wire.kw "created-at-ms", Wire.Int created;
+               Wire.kw "db-path", Wire.String (Native_backup.db dir) ] in
+           Out_channel.with_open_bin (Native_backup.metadata dir)
+             (fun out -> output_string out (Edn.to_string info))
+       | None -> ());
+      dir
+    in
+    let malformed = write_backup "malformed-old" None in
+    Out_channel.with_open_bin (Native_backup.metadata malformed)
+      (fun out -> output_string out "{");
     let time i = 1_700_000_000_000 + i * Native_backup.hour_ms in
     let delayed = ref None in
     let run_at now snapshot = Native_backup.run ~graphs_dir ~repo ~now ~snapshot
@@ -3379,13 +3394,49 @@ let () = with_test_entry (fun () ->
     resolve (); finish first;
     finish (run_at (time 1 - 1000) unexpected);
     check "Reopening keeps the original hourly deadline" (!delayed = Some 1000);
-    for i = 1 to Native_backup.keep do
+    for i = 1 to Native_backup.keep - 1 do
       finish (run i (fun path -> write path; Js.Promise.resolve ()))
     done;
-    check "Rotation retains the newest automatic snapshots and preserves manual backups"
+    let oldest_auto = match List.assoc_opt (time 0) (Native_backup.entries root repo) with
+      | Some path -> path
+      | None -> failwith "Missing the oldest automatic backup before rotation" in
+    let manual = write_backup "manual-old" (Some ("native-manual", 1)) in
+    let cli = write_backup "cli-old" (Some ("cli", 1)) in
+    let unknown = write_backup "unknown-old" None in
+    let loose_file = Filename.concat root "loose-user-file.txt" in
+    write loose_file;
+    let nonbackup = Filename.concat root "not-a-backup" in
+    Unix.mkdir nonbackup 0o700;
+    let nonbackup_file = Filename.concat nonbackup "user-note.txt" in
+    write nonbackup_file;
+    (* master graph_backup_test.cljs automatic-retention-only-prunes-explicit-auto-backups,
+       adapted to native-auto. Extra user content in an automatic backup is a deliberate
+       safety exception: rotation may select that backup, but deletion is limited to the
+       standard two-file backup layout. *)
+    let nonstandard_time = time 0 + (Native_backup.hour_ms / 2) in
+    let nonstandard = write_backup "auto-nonstandard" (Some ("native-auto", nonstandard_time)) in
+    let nonstandard_file = Filename.concat nonstandard "user-note.txt" in
+    write nonstandard_file;
+    finish (run Native_backup.keep (fun path -> write path; Js.Promise.resolve ()));
+    check "Rotation prunes only the oldest standard automatic snapshot"
       (List.map fst (Native_backup.entries root repo) =
-       List.init Native_backup.keep (fun i -> time (Native_backup.keep - i))
-       && Sys.file_exists (Native_backup.db manual))))
+       List.init Native_backup.keep (fun i -> time (Native_backup.keep - i)) @ [nonstandard_time]
+       && not (Sys.file_exists oldest_auto));
+    let intact_backup dir =
+      Sys.file_exists (Native_backup.db dir) && Sys.file_exists (Native_backup.metadata dir) in
+    check "Rotation preserves manual, CLI, unknown, and malformed backups"
+      (intact_backup manual && intact_backup cli
+       && Sys.file_exists (Native_backup.db unknown)
+       && intact_backup malformed);
+    check "Rotation preserves unrelated and nonstandard backup contents"
+      (Sys.file_exists loose_file && Sys.file_exists nonbackup_file
+       && intact_backup nonstandard && Sys.file_exists nonstandard_file);
+    (* master graph_backup_test.cljs backup-paths-reject-directory-traversal-names,
+       adapted: the native host rejects dot-encoded graph directory names. *)
+    let traversal = Native_backup.run ~graphs_dir ~repo:"logseq_db_.." ~now:0
+        ~snapshot:(fun _ -> Js.Promise.resolve ()) ~defer:(fun _ -> ()) in
+    check "Automatic backups reject directory traversal graph names"
+      (try finish traversal; false with Invalid_argument _ -> true)))
 
 let test_pdf_asset_link () =
   with_test_entry (fun () ->
@@ -3411,9 +3462,12 @@ let test_pdf_asset_link () =
           ignore (Layout_state.ensure model);
           ignore (Sidebar_state.ensure model);
           Asset_dom.content_view uuid block) in
+    let old_parent = !Platform.dom_parent_of in
     Fun.protect ~finally:(fun () ->
       ignore (Lui_app.dispose app);
+      Platform.dom_parent_of := old_parent;
       Pdf_assets.current_asset_state := previous) (fun () ->
+      Platform.dom_parent_of := Lui_store.parent store;
       ignore (Lui_app.start app);
       ignore (Lui_app.flush app);
       let labels = List.filter_map (fun id -> Lui_store.string_prop store id "text")
@@ -3428,21 +3482,39 @@ let test_pdf_asset_link () =
         (fun () ->
           Platform.host_request := (fun request ->
             if String.starts_with ~prefix:"pdf-popout\n" request then incr windows);
+          let press detail =
+            ignore (Lui_app.dispatch_event app (PressDetail (id, detail)));
+            ignore (Lui_app.flush app)
+          in
+          let current_uuid () =
+            Option.bind !Pdf_state.current (fun asset -> asset.Model.pdf_block_uuid)
+          in
+          press { x = 0.; y = 0.; modifiers = 0; button = 0; target_class = "" };
+          check "Primary PDF click opens the viewer without a tab or another window"
+            (current_uuid () = Some uuid && !windows = 0
+             && Runtime.signal_get layout.layout = original);
+          Pdf_state.current := None;
           let modifiers = if Ui_services.env_is_mac () then 4 else 1 in
-          let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
-          ignore (Lui_app.dispatch_event app (PressDetail (id, detail)));
-          ignore (Lui_app.flush app);
+          press { x = 0.; y = 0.; modifiers; button = 0; target_class = "" };
           check "Modified PDF click opens a separate window without a tab"
-            (!windows = 1 && Runtime.signal_get layout.layout = original);
+            (!windows = 1 && current_uuid () = None
+             && Runtime.signal_get layout.layout = original);
           let target = Native_embed.ext_snapshot (Lui_app.runtime app) id in
-          Platform.emit_event "auxclick" (Js.Json.JObject ["target", target; "button", Js.Json.JNumber 1.]);
+          Platform.emit_event "auxclick"
+            (Js.Json.JObject
+               [ "nodeId", Js.Json.JNumber (float_of_int id)
+               ; "target", target
+               ; "button", Js.Json.JNumber 1. ]);
           let after = Runtime.signal_get layout.layout in
-          check "Middle-click opens the PDF block in a new workspace without another window"
+          check "Middle-click opens a dedicated PDF tab without a new window"
             (!windows = 1 && after.active_ws <> original.active_ws
              && List.length after.workspaces = List.length original.workspaces + 1
              && match (Layout_model.active after).root with
-                | Leaf leaf -> leaf.payload = Layout_model.Page uuid
-                | Split _ -> false))))
+                | Leaf leaf -> leaf.payload = Layout_model.Pdf uuid
+                | Split _ -> false);
+          Layout_state.switch_workspace layout original.active_ws;
+          check "Switching back keeps the source workspace intact"
+            (Layout_model.active (Runtime.signal_get layout.layout) = Layout_model.active original))))
 
 let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote () =
   with_test_entry (fun () ->
@@ -4152,6 +4224,8 @@ let check_pdf_page_shortcuts () =
     state.scroll_y <- 0.;
     let before_click = press arrow_down "ArrowDown" 0 in
     ignore (Pdf.handle_pointer_press ~focused:0 ~hit_path:(fun () -> [id]));
+    check "A click inside the PDF gives it scroll keys even without widget focus"
+      (Pdf.owns_scroll_keys store);
     state.scroll_y <- 0.;
     let clicked_arrow = press arrow_down "ArrowDown" 0 in
     let arrow_scroll = state.scroll_y in
@@ -4186,6 +4260,8 @@ let check_pdf_page_shortcuts () =
     let drag_scroll = state.scroll_y in
     state.drag <- None;
     ignore (Pdf.handle_pointer_press ~focused:0 ~hit_path:(fun () -> []));
+    check "A click outside the PDF returns scroll keys to the outliner"
+      (not (Pdf.owns_scroll_keys store));
     state.scroll_y <- 0.;
     let outside_arrow = press arrow_down "ArrowDown" 0 in
     let outside_scroll = state.scroll_y in
@@ -6469,6 +6545,9 @@ let () = with_test_entry (fun () ->
     let menu () = Lui_window.Ui.open_menu ui in
     let visible key = List.exists (fun id -> named (I18n.t key) id && Lui_query.is_desc store id (menu ())) (nodes ()) in
     check "Image actions start closed" (menu () = 0);
+    let frame = rect (Option.get (Lui_store.parent store trigger)) in
+    check "The image menu trigger fits the visible square"
+      (button.x = frame.x && button.y = frame.y && button.w = frame.w && button.h = frame.h);
     let x = button.x +. button.w /. 2. and y = button.y +. button.h /. 2. in
     dispatch (Button_down (x,y,Left,1,Lui_window.Input.mods_none));
     dispatch (Button_up (x,y,Left,Lui_window.Input.mods_none));
@@ -6478,11 +6557,17 @@ let () = with_test_entry (fun () ->
     check "Enter opens image actions" (menu () <> 0);
     List.iter (fun key -> check ("Image menu opens with " ^ key) (visible key))
       ["asset/align"; "asset/copy"; "asset/open-in-browser"; "asset/delete"];
+    let check_icon key icon =
+      let id = List.find (fun id -> named (I18n.t key) id && Lui_query.is_desc store id (menu ())) (nodes ()) in
+      check ("Image menu icon for " ^ key) (Lui_store.string_prop store id "icon" = Some ("app:" ^ icon)) in
+    check_icon "asset/align" "layout-align-left";
+    check_icon "asset/copy" "copy";
     let top = menu () in
     press Arrow_right;
     check "Right opens the alignment submenu" (menu () <> 0 && menu () <> top);
     List.iter (fun key -> check ("Image alignment has " ^ key) (visible key))
       ["asset/align-left"; "asset/align-center"; "asset/align-right"];
+    check_icon "asset/align-center" "layout-align-center";
     press Escape;
     press Escape;
     check "Escape returns focus to image actions" (menu () = 0 && Lui_window.Ui.focused ui = trigger);
@@ -7653,9 +7738,11 @@ let () =
   let verify message condition = if not condition then errors := message :: !errors in
   List.iter (fun kind ->
     let store=Lui_store.create () in
+    let long_caption=String.make 4101 'l' in
     Lui_store.apply_batch store {generation=1;ops=[CreateNode (1,kind);
       SetProp (1,TextValue,StringValue "x");
-      CreateNode (2,Text);SetProp (2,TextValue,StringValue "Unchanged caption")
+      CreateNode (2,Text);SetProp (2,TextValue,StringValue "Unchanged caption");
+      CreateNode (3,Text);SetProp (3,TextValue,StringValue long_caption)
     ]};
     if kind=Text then
       Lui_store.apply_op store (SetProp (1,StyleClass,StringValue "ed-r ed-raw"));
@@ -7693,6 +7780,17 @@ let () =
      verify "Caret-prefix measurement evicted the current wrapped layout" (current==repeated));
     let repeated_caption,_,_=Text_engine.text_layout engine 2 rect "Unchanged caption" in
     verify "Editing invalidated an unrelated caption layout" (caption==repeated_caption);
+    let long_disposed=Weak.create 1 in
+    (let current,_,_=Text_engine.text_layout engine 3 rect long_caption in
+     Weak.set long_disposed 0 (Some current);
+     ignore (Text_engine.measure_text ~width:0. engine 3 long_caption);
+     ignore (Text_engine.text_layout engine 3 {rect with w=320.} long_caption);
+     let repeated,_,_=Text_engine.text_layout engine 3 rect long_caption in
+     verify "Long static text was not cached while its node was mounted" (current==repeated));
+    Lui_store.apply_op store (DropNode 3);
+    ignore (Text_engine.text_layout engine 2 rect "Unchanged caption");
+    Gc.full_major ();
+    verify "A disposed long static caption retained its layout" (Weak.get long_disposed 0=None);
     Lui_store.apply_op store (DropNode 1);
     ignore (Text_engine.text_layout engine 2 rect "Unchanged caption");
     Gc.full_major ();
@@ -10558,7 +10656,10 @@ let () = with_test_entry (fun () ->
       reset_view_state ();
       let writes=ref [] and complete=ref (fun () -> ()) in
       Runtime.worker:=Some {Worker_client.invoke_fn=(fun method_ args ->
-        if method_="thread-api/apply-outliner-ops" then begin
+        if method_="thread-api/pull" then
+          Js.Promise.resolve (Wire.Map [Wire.kw "block/uuid",Wire.Uuid "title-edit-owner";
+                                        Wire.kw "block/title",Wire.String "Task"])
+        else if method_="thread-api/apply-outliner-ops" then begin
           writes:=args::!writes;
           let response=Js.Promise.make (fun ~resolve ~reject:_ ->
             complete:=(fun () -> resolve Wire.Nil [@u])) in

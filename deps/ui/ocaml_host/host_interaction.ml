@@ -56,6 +56,12 @@ let navigation_offset ~offset ~cap ~height ~scale step =
     | `Line direction -> offset +. direction *. 40. *. scale in
   Float.max 0. (Float.min cap target)
 
+let outliner_vertical_key_first ~menu_open ~overlay_open ~selection_bar_chrome
+    ~selection_active ~initial_selection_available ~focused_in_main =
+  not menu_open
+  && (not overlay_open || selection_bar_chrome)
+  && (selection_active || (initial_selection_available && focused_in_main))
+
 (* During a preserve-scroll zoom transition the host scale is published
    before layout rescales the mounted scroll offsets. Read those still
    old-scale device pixels with the scale that produced them. *)
@@ -729,7 +735,8 @@ let pointer_cursor ?(shift=false) ui store rects node =
            || kind = "textarea" || kind = "input"
            || kind = "search-field" || kind = "secure-field"
         then "text"
-        else if kind = "link" || kind = "button" || kind = "menu-item"
+        else if kind = "link" || (kind = "row" && shift_target id kind) then "pointer"
+        else if kind = "button" || kind = "menu-item"
                 || kind = "toggle" || kind = "checkbox"
         then "default"
         else if kind = "split" &&
@@ -742,6 +749,4 @@ let pointer_cursor ?(shift=false) ui store rects node =
           | None -> "default")
   in
   if Lui_window.Ui.resizing_split ui then "col-resize"
-  else match up node 0 with
-    | "pointer" -> "default"
-    | cursor -> cursor
+  else up node 0

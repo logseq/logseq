@@ -199,6 +199,18 @@ let popout_uuid () = argv_value "--pdf-open"
 
 let popout_mode () = popout_uuid () <> None
 
+let close_viewer () =
+  if popout_mode () then Host.request_window_close ()
+  else
+    match !Layout_state.st_ref with
+    | Some st when (match Layout_model.leaves
+        (Layout_model.active (Runtime.signal_get st.layout)).root with
+      | {payload = Layout_model.Pdf _; _} :: _ -> true
+      | _ -> false) ->
+        !Cmdk_state.workspace_close_hook ()
+    | _ -> Pdf_state.set_current None
+
+
 (* The inline PDF and workspace are the two children of the native pane row.
    Keep the workspace share derived from the PDF grow value so responsive
    chrome measures the same width the row allocates. *)
@@ -792,8 +804,7 @@ let on_dom_event name payload =
   in
   if current then match name with
   | "pdf-close" ->
-      if popout_mode () then Host.request_window_close ()
-      else Pdf_state.set_current None
+      close_viewer ()
   | "pdf-popout" ->
       if popout_uuid () <> None then Host.request_window_close ()
       else
@@ -1011,8 +1022,7 @@ let load_view (a : Model.pdf_asset) =
                if Option.exists (fun pending -> pending == submit) !password_prompt then begin
                  password_prompt := None;
                  if current () then
-                   if popout_mode () then Host.request_window_close ()
-                   else Pdf_state.set_current None
+                   close_viewer ()
                end)
              ~on_submit:submit ()
          end else show_view ()
@@ -1511,6 +1521,31 @@ let viewer_el ~toolbar_left : Lui_elements.t =
                 view_s
                ])) (asset_signal context)))
 
+let tab_view uuid =
+  Lui_elements.scoped (fun context ->
+    let previous = !Pdf_state.current in
+    let repo = Runtime.repo () in
+    Signal.on_dispose context.ui_scope (fun () ->
+      if Runtime.repo () = repo then Pdf_state.set_current previous);
+    Pdf_state.set_current None;
+    let active () = Ui_effect.alive context.ui_scope && Runtime.repo () = repo in
+    let missing () =
+      Toast.error (I18n.t1 "pdf/missing-file-error" uuid);
+      close_viewer () in
+    ignore ((let* wire = Properties_data.entity_by_uuid uuid in
+      if active () then (
+        let block = Decode.block_of_wire (Properties_data.untag wire) in
+        if block.block_asset_type = Some "pdf" then
+          Pdf_assets.open_pdf_file ~uuid ~ext:"pdf" ~b:block
+        else missing ());
+      Js.Promise.resolve ())
+      |> Js.Promise.catch (fun error ->
+         if active () then (
+           Ui_services.log_error ("Cannot load PDF tab", error);
+           missing ());
+         Js.Promise.resolve ()));
+    viewer_el ~toolbar_left:(Signal.constant context.ui_scheduler 0))
+
 let container_el ~key ~id ~toolbar_left : Lui_elements.t =
   Lui_elements.scoped (fun context ->
     Lui_elements.column ~key ~accessibility_identifier:id
@@ -1532,6 +1567,7 @@ let install () =
       set_view None;
       Pdf_assets.publish_current_asset a);
   Render_inline.pdf_link_press := Pdf_assets.open_inline_pdf;
+  Render_inline.pdf_link_new_window_press := Some Pdf_assets.open_inline_pdf_in_new_window;
   Render_inline.zotero_pdf_press :=
     (fun ~path -> Pdf_assets.open_pdf_path path);
   Pdf_state.create_today_journal :=

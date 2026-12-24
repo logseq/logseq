@@ -58,11 +58,25 @@ let add_comment () =
          end;
          Js.Promise.resolve ())
   | _ -> (
-      Editor_actions.exit_edit ~select:false;
-      let uuids =
-        match S.editing_uuid () with
-        | Some u -> [ u ]
-        | None -> (
+      match S.editing () with
+      | Some e when String.trim e.S.buffer <> "" ->
+          let dirty =
+            Outliner_ops.trim_title e.S.uuid e.S.buffer
+            <> Outliner_ops.trim_title e.S.uuid e.S.base
+            || Outliner_ops.pending_autosave_revision e.S.uuid <> None
+          in
+          if dirty then
+            (* Master saves and leaves the current editor before opening the
+               thread. exit_editing_session defers this callback behind the
+               commit structure instead of racing the save. *)
+            Editor_actions.exit_editing_session e (fun () -> ensure_for [ e.S.uuid ])
+          else begin
+            Editor_actions.exit_edit ~select:false;
+            ensure_for [ e.S.uuid ]
+          end
+      | _ ->
+          Editor_actions.exit_edit ~select:false;
+          let uuids =
             match Editor_actions.selected_uuids () with
             | [] when (S.selection_state ()).selected_footer <> None -> []
             | [] -> (
@@ -71,9 +85,9 @@ let add_comment () =
                 match !(Editor_actions.last_edit_uuid) with
                 | Some u -> [ u ]
                 | None -> [])
-            | sel -> sel)
-      in
-      match uuids with [] -> () | _ -> ensure_for uuids)
+            | sel -> sel
+          in
+          (match uuids with [] -> () | _ -> ensure_for uuids))
 
 (* ---- view ---- *)
 

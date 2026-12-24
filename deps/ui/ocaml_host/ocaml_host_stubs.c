@@ -51,6 +51,7 @@
 #include <unistd.h>
 #include <limits.h>
 #include <pthread.h>
+#include <malloc.h>
 #endif
 #if defined(__APPLE__) || defined(_WIN32)
 #include <webp/encode.h>
@@ -64,6 +65,14 @@
 #include <pthread.h>
 #include <Security/Security.h>
 #endif
+
+CAMLprim value logseq_native_malloc_trim(value unit) {
+#if defined(__GLIBC__)
+  return Val_bool(malloc_trim(0) != 0);
+#else
+  return Val_false;
+#endif
+}
 
 CAMLprim value logseq_native_pool_push(value unit) {
 #ifdef __APPLE__

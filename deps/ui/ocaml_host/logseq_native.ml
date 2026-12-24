@@ -19,6 +19,7 @@ module Lui_shell = Host_platform.Shell
 (* ocaml_host_stubs.c: NSApplication activation for a bare-binary
    launch — see its comment. *)
 external native_activate : unit -> unit = "logseq_native_activate"
+external native_malloc_trim : unit -> bool = "logseq_native_malloc_trim"
 
 (* ocaml_host_stubs.c: fullSizeContentView + transparent titlebar so
    cp__header renders where the title bar sits. *)
@@ -1603,6 +1604,8 @@ let () =
     Native_embed.initialize ?prefers_dark ~window Host_platform.platform_code 0
       {|{"paintsCaret":true}|}
   in
+  (* Load shared preferences before the initialization domain reads them. *)
+  let content_zoom = ref (Platform_native.content_zoom ()) in
   let initial_patches =
     if accessory then Host_requests.start_accessory initialize
     else
@@ -1794,6 +1797,8 @@ let () =
   in
   let backing, scale = window_scales () in
   if scale <= 0. then failwith ("Initial window display scale: " ^ Sdl.get_error ());
+  let display_scale_cell = ref scale in
+  let scale = !display_scale_cell *. !content_zoom in
   let initial_layout_width, initial_layout_height =
     layout_size ~backing ~scale !window_size in
   let dw, dh = !window_pixels in
@@ -1810,8 +1815,6 @@ let () =
   in
   let scale_cell = ref scale in
   let backing_scale = ref backing in
-  let display_scale_cell = ref scale in
-  let content_zoom = ref 1. in
   let metrics = Renderer_metrics.create ~now:(perf_s ()) in
   (* CPU presentation stays in C so SDL can read the raster rows directly;
      the portable ctypes texture API requires a byte-wise bigarray copy. *)
@@ -3206,6 +3209,9 @@ let () =
   in
   let set_content_zoom zoom =
     let zoom = Float.max 0.5 (Float.min 3. zoom) in
+    (try Platform_native.save_content_zoom zoom with
+     | (Sys_error _ | Unix.Unix_error _) as exn ->
+         warn "Cannot save desktop zoom: %s" (Printexc.to_string exn));
     if zoom <> !content_zoom then begin
       content_zoom := zoom;
       sync_display_scale ~preserve_scroll:true ();
@@ -4562,6 +4568,7 @@ let () =
     | None ->
       let kind =
         match name with
+        | "pointer" -> Sdl3.T.SYSTEM_CURSOR_POINTER
         | "text" -> Sdl.System_cursor.ibeam
         | "not-allowed" -> Sdl.System_cursor.no
         | "wait" | "progress" -> Sdl.System_cursor.waitarrow
@@ -4603,7 +4610,21 @@ let () =
         previous_cursor_query := Some query;
         let spatial = Host_interaction.point_hit_index ~store ~rects
           ~x:(x *. !scale_cell) ~y:(y *. !scale_cell) in
-        update_cursor (dom_hit ~spatial ~x ~y ())
+        let target = dom_hit ~spatial ~x ~y () in
+        update_cursor target;
+        (* Zooming into a block reuses its row at a new position. Refresh
+           the retained hover path when the bullet moves off the pointer. *)
+        let hovered = Ui.hovered ui in
+        if hovered <> 0 && hovered <> target && Ui.pressed ui = 0 && not (Ui.drag_active ui)
+           && Lui_store.mem store hovered then begin
+          let rec on_bullet id =
+            match Lui_store.string_prop store id "style-class" with
+            | Some cls when String.starts_with ~prefix:"bullet-container" cls -> true
+            | _ -> Option.exists on_bullet (Lui_store.parent store id)
+          in
+          if on_bullet hovered then
+            apply_actions (handle_pointer x y (Input.Move (x, y)))
+        end
       end
     | None -> ()
   in
@@ -4909,6 +4930,21 @@ let () =
             ~shift:mods.Input.shift ~alt:mods.Input.alt)
     | _ -> false
   in
+  let focus_in_main_surface () =
+    match Ui.focused ui with
+    | 0 -> true
+    | focused ->
+        let rec up node depth =
+          node <> 0 && depth <= 64
+          && (Lui_store.string_prop store node "accessibility-identifier"
+              = Some "main-content-container"
+              ||
+              (match Lui_store.parent store node with
+               | Some parent -> up parent (depth + 1)
+               | None -> false))
+        in
+        up focused 0
+  in
   let shared_keydown_first key mods =
     if Keyboard_capture.active ()
        || (current_ime ()).Lui_ime.marked_text <> ""
@@ -4945,8 +4981,15 @@ let () =
            focus acquisition is unchanged. *)
         block_context_menu_key_target () || property_submenu_key_target ()
       | Input.Arrow_up | Input.Arrow_down
-        when Ui.open_menu ui = 0 && Editor_state.selection_active ()
-             && (Ui.overlay_top ui = 0 || selection_bar_chrome_active ()) ->
+        when not (Host_pdf_viewer.owns_scroll_keys store)
+             && Host_interaction.outliner_vertical_key_first
+             ~menu_open:(Ui.open_menu ui <> 0)
+             ~overlay_open:(Ui.overlay_top ui <> 0)
+             ~selection_bar_chrome:(selection_bar_chrome_active ())
+             ~selection_active:(Editor_state.selection_active ())
+             ~initial_selection_available:(not (Editor_state.selection_active ())
+               && Editor_actions.initial_selection_available ())
+             ~focused_in_main:(focus_in_main_surface ()) ->
         (* Fold controls are list items. Let the outliner consume the arrow
            before native list navigation scrolls to an unrelated control. *)
         true
@@ -8102,6 +8145,7 @@ let () =
       ; "pending_batches", Obj.repr Native_embed.pending_batches
       ; "caption_layouts", Obj.repr text_engine.Text_engine.layouts
       ; "editing_layouts", Obj.repr text_engine.editing_layouts
+      ; "static_layouts", Obj.repr text_engine.static_layouts
       ; "glyph_slots", Obj.repr text_engine.slots
       ; "metric_layouts", Obj.repr metrics_text_engine.layouts
       ; "icon_sources", Obj.repr Host_icons.svgs
@@ -8156,6 +8200,7 @@ let () =
           ; "subtree_snapshots",`Int (Hashtbl.length Native_embed.subtree_cache)
           ; "caption_layouts",`Int (Host_platform.Text.Cache.length text_engine.layouts)
           ; "editing_nodes",`Int (Hashtbl.length text_engine.editing_layouts)
+          ; "static_nodes",`Int (Hashtbl.length text_engine.static_layouts)
           ; "page_signals",`Int (Hashtbl.length Subs_state.page_items)
           ; "journal_signals",`Int (Hashtbl.length Subs_state.journal_items)
           ; "property_areas",`Int (Hashtbl.length Properties_state.areas)
@@ -8749,15 +8794,18 @@ let () =
                   ready) then begin
               if not editing then begin
                 Host_platform.Text.Cache.clear text_engine.layouts;
+                Hashtbl.reset text_engine.static_layouts;
                 Hashtbl.reset text_engine.flow_bodies;
                 Hashtbl.reset measure_memo;
                 Lui_layout.discard_mirror (Option.get !layout_engine);
                 Lui_host.invalidate_paint host;
                 idle_paint_trimmed := true
               end;
-              (* Reclaim major heap capacity after staging or sustained activity. *)
+              (* Reclaim OCaml heap and native allocator capacity after staging or
+                 sustained activity. *)
               Daemon_client.boot_mark "compact idle heap";
               Gc.compact ();
+              ignore (native_malloc_trim ());
               last_compacted_heap_words := (Gc.quick_stat ()).heap_words;
               Daemon_client.boot_mark "idle heap compacted"
             end

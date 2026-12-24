@@ -1191,8 +1191,26 @@ let download_blob ~filename ~mime payload_u8 =
       el_remove a;
       revoke_object_url url)
 
+let save_binary_with_picker : string -> Js.Typed_array.Uint8Array.t -> (unit -> unit) -> bool =
+  [%mel.raw {|function(filename, data, fallback) {
+    if (typeof window === "undefined" || typeof window.showSaveFilePicker !== "function") return false;
+    try {
+      window.showSaveFilePicker({suggestedName: filename})
+        .then((handle) => handle.createWritable())
+        .then((writable) => writable.write(data).then(() => writable.close()))
+        .catch((error) => {
+          if (!error || error.name !== "AbortError") fallback();
+        });
+      return true;
+    } catch (_error) {
+      return false;
+    }
+  }|}]
+
 let download_binary ~filename ~mime payload =
-  download_blob ~filename ~mime (binary_to_u8 payload)
+  let data = binary_to_u8 payload in
+  let fallback () = download_blob ~filename ~mime data in
+  if not (save_binary_with_picker filename data fallback) then fallback ()
 
 let download_text ~filename ~mime text =
   download_blob ~filename ~mime (Platform.encode_text (Platform.text_encoder ()) text)

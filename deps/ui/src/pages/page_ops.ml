@@ -49,6 +49,55 @@ let after_title_edit navigate =
         Js.Promise.resolve ())
         |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
 
+(* cljs db-based-open-block-ref!: a page-ref to a Pdf-annotation opens
+   the PDF viewer at that highlight instead of zooming the annotation
+   block page. *)
+let try_open_pdf_annotation ?(open_pdf = Pdf_assets.open_block_ref) target : bool Js.Promise.t =
+  if not (Wire.is_uuid_string target) then Js.Promise.resolve false
+  else
+    let* w =
+      Runtime.invoke3 "thread-api/pull" (Wire.String (Runtime.repo ()))
+        (Wire.String
+           "[:block/uuid :db/id :logseq.property/ls-type \
+             :logseq.property.pdf/hl-value :logseq.property.pdf/hl-page \
+             :logseq.property.pdf/hl-type :logseq.property.pdf/hl-image \
+             {:logseq.property/asset [:db/id]} \
+             {:block/tags [:db/ident]}]")
+        (Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid target ])
+    in
+    let b = Decode.block_of_wire w in
+    let is_annot =
+      b.Model.block_ls_type = Some "annotation"
+      || List.mem "logseq.class/Pdf-annotation" b.block_tag_idents
+    in
+    if
+      is_annot && b.block_asset_ref <> None && b.block_hl <> None
+    then (
+      open_pdf b;
+      Js.Promise.resolve true)
+    else Js.Promise.resolve false
+
+let open_ref_in_new_window ?(open_pdf = Pdf_assets.open_block_ref_in_new_window) target =
+  cancel_title_navigation ();
+  let open_hash () =
+    let encode = Ui_services.uri_encode_component in
+    let url =
+      if Platform.desktop then "#/?graph-repo=" ^ encode (repo ()) ^ "&page=" ^ encode target
+      else Runtime.nav_hash ("#/page/" ^ encode target)
+    in
+    Ui_services.env_open_url url
+  in
+  match open_pdf with
+  | Some open_pdf when Wire.is_uuid_string target ->
+      ignore
+        ((let* opened = try_open_pdf_annotation ~open_pdf target in
+          if not opened then open_hash ();
+          Js.Promise.resolve ())
+         |> Js.Promise.catch (fun _ ->
+             open_hash ();
+             Js.Promise.resolve ()))
+  | _ -> open_hash ()
+
 let cloud_graph ~sync_server id =
   String.trim id <> "" && not (String.starts_with ~prefix:"00000000-" id)
   && not (Option.exists (fun url -> String.trim url <> "") sync_server)
@@ -71,6 +120,66 @@ let copy_url ?(block = false) uuid =
       | Some url -> Ui_services.clipboard_copy url
       | None -> Toast.warning (I18n.t (if block then "block/copy-url-unavailable-warning"
                                       else "page/copy-url-unavailable-warning"))
+
+let trim_edge_slashes s =
+  let n = String.length s in
+  let first = ref 0 and last = ref n in
+  while !first < n && s.[!first] = '/' do incr first done;
+  while !last > !first && s.[!last - 1] = '/' do decr last done;
+  String.sub s !first (!last - !first)
+
+let page_name_key s = String.lowercase_ascii (trim_edge_slashes (String.trim s))
+
+let configured_home_page () =
+  match Wire.get (Runtime.model ()).Model.graph_config "default-home" with
+  | Some home -> Wire.map_get_string home "page"
+  | None -> None
+
+let is_configured_home title =
+  match configured_home_page () with
+  | Some home -> page_name_key home = page_name_key title
+  | None -> false
+
+let update_default_home_config update cfg =
+  match cfg with
+  | Wire.Map entries ->
+      Wire.Map
+        (List.map
+           (fun ((key, value) as entry) ->
+             if key = Wire.kw "default-home" then
+               match value with
+               | Wire.Map home -> key, Wire.Map (update home)
+               | _ -> entry
+             else entry)
+           entries)
+  | _ -> cfg
+
+let replace_home_page home new_title =
+  List.map
+    (fun ((key, value) as entry) ->
+      if key = Wire.kw "page" then key, Wire.String new_title
+      else if key = Wire.kw "sidebar" then key, value
+      else entry)
+    home
+
+let remove_home_page home =
+  List.filter (fun (key, _) -> key <> Wire.kw "page") home
+
+let mutate_default_home repo title update =
+  if not (is_configured_home title) then Js.Promise.resolve ()
+  else
+    Sdk_config.mutate_config repo (update_default_home_config update)
+    |> Js.Promise.catch (fun error ->
+           Ui_services.log_error ("Failed to update default home page", error);
+           Js.Promise.resolve ())
+
+let pull_page_title graph uuid =
+  let* page =
+    Runtime.invoke3 "thread-api/pull" (Wire.String graph)
+      (Wire.String "[:block/uuid :block/title]")
+      (Wire.Array [ Wire.kw "block/uuid"; Wire.Uuid uuid ])
+  in
+  Js.Promise.resolve (Wire.map_get_string page "block/title")
 
 let set_public uuid value =
   let graph = repo () in
@@ -95,11 +204,18 @@ let rename uuid new_title =
       repo () = graph && Runtime.route () = route
       && (live_hash = hash || live_hash = renamed_hash)
     in
+    let* old_title = pull_page_title graph uuid in
     let* _ =
       Sdk_util.apply_ops_for_repo ~origin:User_edit ~refresh:false graph
         [ Wire.Array [ Wire.Keyword "rename-page"
                      ; Wire.Array [ Wire.Uuid uuid; Wire.String new_title ] ] ]
         (Wire.Map [])
+    in
+    let* () =
+      match old_title with
+      | Some old_title ->
+          mutate_default_home graph old_title (fun home -> replace_home_page home new_title)
+      | None -> Js.Promise.resolve ()
     in
     if not (current ()) then Js.Promise.resolve ()
     else begin
@@ -124,6 +240,16 @@ let restore_recycled uuid title =
 
 let delete uuid =
   let context = Runtime.model () in
+  let graph = repo () in
+  let* title = pull_page_title graph uuid in
+  let* () =
+    match title with
+    | Some title when is_configured_home title ->
+        let* () = mutate_default_home graph title remove_home_page in
+        Toast.success (I18n.t "settings.features/home-default-page-update-success");
+        Js.Promise.resolve ()
+    | _ -> Js.Promise.resolve ()
+  in
   let* response = Outliner_ops.apply_result
       [ Outliner_ops.op "delete-page" [Wire.Uuid uuid; Wire.Map []] ] in
   (match Option.bind response (fun r -> Wire.get r "result") with

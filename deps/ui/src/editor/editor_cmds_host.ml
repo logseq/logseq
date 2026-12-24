@@ -11,6 +11,7 @@ let host () : Editor_cmds.host =
           (Js.Json.object_
              (Js.Dict.fromList [ ("uuid", Js.Json.string uuid) ])))
   ; pick_files = Asset_dom.pick_files
+  ; show_file_in_folder = Editor_cmds.Unavailable
   ; exec_plugin_ctx =
       Editor_cmds.Supported
         (fun ~uuid ~plugin ~key ->

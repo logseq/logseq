@@ -92,6 +92,7 @@ val library_context : scope:string -> unit -> bool
 val with_escape_edit_exit : (unit -> 'a) -> 'a
 val escape_edit_exit_in_progress : unit -> bool
 val exit_edit : select:bool -> unit
+val exit_editing_session : Editor_state.editing -> (unit -> unit) -> unit
 val blur_commit : unit -> unit
 val flush_edit : unit -> unit
 val after_pending_input :
@@ -146,6 +147,7 @@ val show_action_bar : unit -> unit
 val hide_action_bar : unit -> unit
 val shift_arrow_select : bool -> unit
 val select_parent : unit -> unit
+val initial_selection_available : unit -> bool
 val move_selection_focus : bool -> unit
 val select_footer : scope:string -> string -> unit
 val indent_or_outdent : indent:bool -> unit

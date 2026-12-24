@@ -55,14 +55,18 @@ let test_layout_scroll_restore_retry () =
   Stub_dom.set_field descriptor "set"
     (fun v -> scroll := Float.max 0. (Float.min v !scroll_max));
   Stub_dom.define_prop scroller "scrollTop" descriptor;
+  Stub_dom.set_field scroller "clientHeight" 200.;
+  Stub_dom.set_field scroller "scrollHeight" 500.;
+  scroll_max := 300.;
   let document = Stub_dom.document () and window = Stub_dom.window () in
   let previous_by_id : string -> Js.Json.t = Stub_dom.get_field document "getElementById" in
   let previous_timeout : (unit -> unit) -> int -> int = Stub_dom.get_field window "setTimeout" in
-  let pending = Queue.create () in
+  let pending = Queue.create () and delay = ref None in
   Stub_dom.set_field document "getElementById"
     (fun id -> if id = "main-content-container" then scroller else previous_by_id id);
   Stub_dom.set_field window "setTimeout"
-    (fun f _ms ->
+    (fun f ms ->
+      delay := Some ms;
       Queue.add f pending;
       Queue.length pending);
   let previous_hash = Ui_services.nav_hash () in
@@ -76,16 +80,35 @@ let test_layout_scroll_restore_retry () =
     ~finally:restore
     (fun () ->
       Ui_services.nav_replace_hash "#/page/short";
+      Layout_state.pane_loaded st (L.active layout).focus;
+      check "loading the main pane cache does not compete with route restoration"
+        (Queue.is_empty pending);
       Layout_state.route_committed st (Model.Page "short");
+      check "the committed route restores on the next turn" (!delay = Some 0);
       run_timer ();
-      check "the short page clamps the first restored offset"
+      check "a short page backs off between retries" (!delay = Some 60);
+      check "the growing page never jumps to a partial bottom"
         ((Stub_dom.get_field scroller "scrollTop" : float) = 0.);
       scroll_max := 1000.;
+      Stub_dom.set_field scroller "scrollHeight" 1200.;
+      run_timer ();
+      check "a ready page lands on the saved offset" (!scroll = 720.);
+      scroll := 0.;
+      Stub_dom.set_field scroller "scrollHeight" 500.;
+      Layout_state.route_committed st (Model.Page "short");
+      run_timer ();
+      Stub_dom.set_field scroller "scrollHeight" 1200.;
       Ui_services.nav_replace_hash "#/page/long?anchor=ls-block-b";
       Layout_state.sync_pane_from_route st (Model.Page "long");
       run_timer ();
       check "a stale scroll retry cannot cross into another visit"
-        ((Stub_dom.get_field scroller "scrollTop" : float) = 0.))
+        ((Stub_dom.get_field scroller "scrollTop" : float) = 0.);
+      scroll := 120.;
+      Layout_state.route_committed st (Model.Page "long");
+      check "a fresh deep link leaves the anchor reveal in control" (Queue.is_empty pending);
+      Layout_state.route_committed ~context:Layout_state.Stored_position st (Model.Page "long");
+      run_timer ();
+      check "returning to a stored anchor restores an intentional zero" (!scroll = 0.))
 
 let () = test_layout_scroll_restore_retry ()
 
@@ -294,7 +317,7 @@ let rec cmds_after n f =
          else (cmds_after (n - 1) f; Js.Promise.resolve ()))))
 
 let test_editor_cmds () =
-  let clip = ref [] and side = ref [] and dialogs = ref []
+  let clip = ref [] and side = ref [] and reveals = ref [] and dialogs = ref []
   and picked = ref 0 and plugs = ref [] and reports = ref [] in
   let invokes = ref [] in
   let prev_model = !Runtime.read_model in
@@ -302,6 +325,8 @@ let test_editor_cmds () =
     { Editor_cmds.clipboard_write = (fun s -> clip := !clip @ [ s ])
     ; open_right_sidebar = (fun u -> side := !side @ [ u ])
     ; pick_files = (fun () -> incr picked)
+    ; show_file_in_folder =
+        Editor_cmds.Supported (fun uuid -> reveals := !reveals @ [ uuid ])
     ; exec_plugin_ctx =
         Editor_cmds.Supported
           (fun ~uuid ~plugin ~key ->
@@ -370,6 +395,7 @@ let test_editor_cmds () =
                     u }))
     ; clipboard = (fun () -> !clip)
     ; sidebars = (fun () -> !side)
+    ; reveals = (fun () -> !reveals)
     ; dialogs = (fun () -> !dialogs)
     ; picked = (fun () -> !picked)
     ; plugin_calls = (fun () -> !plugs)
@@ -1517,6 +1543,12 @@ let test_decode5 () =
     (a.block_asset_type = Some "image" && a.block_asset_width = Some 100
     && a.block_asset_height = Some 50 && a.block_asset_resize = Some 33
     && a.block_asset_align = Some "center");
+  let file block = Editor_state.local_asset_file "u1" block in
+  check "local assets use the stored extension for reveal" (file a = Some "u1.image");
+  check "remote assets do not offer local reveal"
+    (file {a with block_asset_url = Some "https://example.test/asset"} = None);
+  check "ordinary blocks do not offer local reveal"
+    (file {a with block_asset_type = None} = None);
   (* comment targets count *)
   let c =
     Decode.block_of_wire
@@ -2011,7 +2043,7 @@ let test_outliner_ops3 () =
         Wire.map_get_string copied "block/title"
     | _ -> None
   in
-  xfail "structured clipboard uses raw titles instead of display titles"
+  check "structured clipboard uses raw titles instead of display titles"
     (copied_title
        (Editor_actions.encode_block_clipboard ~repo:"graph" ~cut:false
           [ raw_title_block ])
@@ -5344,6 +5376,76 @@ let test_sdk_search_page_filter ~finish =
      finish ();
      Js.Promise.resolve ())
 
+(* frontend.handler.export-test/export-sqlite-db-on-web-uses-file-system-writable:
+   when the browser exposes showSaveFilePicker, SQLite export should stream
+   the worker snapshot through the picker instead of falling back to a silent
+   blob download. *)
+let test_web_sqlite_export_save_picker ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker
+  and previous_model = !model_stub in
+  let repo = "logseq_db_team/fieldlogseq_db_notes\\archive" in
+  let picked = ref [] in
+  let writes = ref [] in
+  let capture_save_file_picker : (string -> unit) -> (string -> unit) -> unit -> unit =
+    [%mel.raw {|function(pick, write) {
+      const previous = window.showSaveFilePicker;
+      window.showSaveFilePicker = (opts) => {
+        pick((opts && opts.suggestedName) || "");
+        return Promise.resolve({createWritable() {
+          return Promise.resolve({
+            write() { write("write"); return Promise.resolve(); },
+            close() { write("close"); return Promise.resolve(); }
+          });
+        }});
+      };
+      return () => { window.showSaveFilePicker = previous; };
+    }|}]
+  in
+  let restore_picker = capture_save_file_picker
+      (fun name -> picked := !picked @ [ name ])
+      (fun event -> writes := !writes @ [ event ]) in
+  let restore () =
+    restore_picker ();
+    Runtime.worker := previous_worker;
+    model_stub := previous_model;
+    finish ()
+  in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name _args ->
+            Js.Promise.resolve
+              (if name = "thread-api/export-db-binary"
+               then Wire.Binary ""
+               else Wire.Nil))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  model_stub := { Model.initial with Model.repo = Some repo };
+  let valid_suggested_name name =
+    let prefix = "logseq_db_team_fieldlogseq_db_notes_archive_" in
+    Str_util.starts_with_ci name prefix
+    && Str_util.ends_with name ".sqlite"
+    && String.length name > String.length prefix + 7 + 1
+  in
+  ignore
+    ((let* () = Exporter.export_binary () in
+      let* () =
+        Js.Promise.make (fun ~resolve ~reject:_ ->
+            ignore
+              (Js.Global.setTimeout ~f:(fun () ->
+                   let value = () in
+                   resolve value [@u])
+                10))
+      in
+      check "Web SQLite export uses the File System Access save picker"
+        (List.exists valid_suggested_name !picked && !writes = [ "write"; "close" ]);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("web sqlite export test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
 (* frontend.handler.user-test: refreshed tokens keep the existing refresh token,
    and logout asks the worker to discard the persisted E2EE password before
    clearing the auth session. *)
@@ -5380,7 +5482,7 @@ let test_user_token_lifecycle ~finish =
              calls := !calls @ [ name ];
              Wire.Nil));
       let* () = Rtc_flows.sign_out () in
-      xfail "Logout asks the worker to clear the persisted E2EE password"
+      check "Logout asks the worker to clear the persisted E2EE password"
         (List.mem "thread-api/clear-e2ee-password" !calls);
       check "Logout clears all stored auth tokens"
         (Ui_services.storage_get "id-token" = None
@@ -5390,6 +5492,566 @@ let test_user_token_lifecycle ~finish =
       Js.Promise.resolve ())
      |> Js.Promise.catch (fun error ->
           Ui_services.log_error ("user token lifecycle test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.common.page-test/delete-page and after-page-renamed:
+   deleting or renaming the configured default-home page must update
+   :default-home without dropping its sidebar configuration. *)
+let test_page_home_config_updates ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker
+  and previous_model = !model_stub in
+  let repo = "logseq_db_page_home_config" in
+  let uuid = "11111111-1111-1111-1111-111111111111" in
+  let initial_config = "{:default-home {:page \"Old Page\" :sidebar [\"Contents\"]}}" in
+  let file_content = ref (Wire.String initial_config) in
+  let calls = ref [] in
+  let restore () =
+    Runtime.worker := previous_worker;
+    model_stub := previous_model;
+    Sdk_config.set_global_config (Wire.Map []);
+    finish ()
+  in
+  let transacted_contents () =
+    List.filter_map
+      (fun (name, args) ->
+        match name, args with
+        | ( "thread-api/transact"
+          , [ Wire.String _; Wire.Array [ file ]; _; _ ] ) -> (
+            match Wire.map_get_string file "file/content" with
+            | Some content -> Some content
+            | None -> None)
+        | _ -> None)
+      !calls
+  in
+  let contains needle text = Str_util.contains text needle in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve
+              (match name with
+               | "thread-api/get-file-content" -> !file_content
+               | "thread-api/pull" ->
+                   Wire.Map
+                     [ Wire.kw "block/uuid", Wire.Uuid uuid
+                     ; Wire.kw "block/title", Wire.String "Old Page" ]
+               | "thread-api/apply-outliner-ops" ->
+                   Wire.Map [ Wire.kw "result", Wire.Nil ]
+               | _ -> Wire.Nil))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  model_stub := { Model.initial with Model.repo = Some repo
+    ; graph_config = Wire.Map [ Wire.kw "default-home", Wire.Map [ Wire.kw "page", Wire.String "Old Page"; Wire.kw "sidebar", Wire.Array [ Wire.String "Contents" ] ] ] };
+  ignore
+    ((let* () = Page_ops.rename uuid "New Page" in
+      check "Page rename uses the atomic worker rename op"
+        (List.exists
+           (fun (name, args) ->
+             match name, args with
+             | ( "thread-api/apply-outliner-ops"
+               , [ Wire.String r
+                 ; Wire.Array
+                     [ Wire.Array
+                         [ Wire.Keyword "rename-page"
+                         ; Wire.Array [ Wire.Uuid u; Wire.String "New Page" ] ] ]
+                 ; _ ] ) -> r = repo && u = uuid
+             | _ -> false)
+           !calls);
+      check "Renaming the default home page updates default-home config"
+        (List.exists
+           (fun content ->
+             contains ":page \"New Page\"" content
+             && not (contains ":page \"Old Page\"" content)
+             && contains ":sidebar" content)
+           (transacted_contents ()));
+      calls := [];
+      file_content := Wire.String initial_config;
+      let* () = Page_ops.delete uuid in
+      check "Page delete uses the atomic worker delete op"
+        (List.exists
+           (fun (name, args) ->
+             match name, args with
+             | ( "thread-api/apply-outliner-ops"
+               , [ Wire.String r
+                 ; Wire.Array
+                     [ Wire.Array
+                         [ Wire.Keyword "delete-page"
+                         ; Wire.Array [ Wire.Uuid u; Wire.Map [] ] ] ]
+                 ; _ ] ) -> r = repo && u = uuid
+             | _ -> false)
+           !calls);
+      check "Deleting the default home page clears only its default-home page entry"
+        (List.exists
+           (fun content ->
+             not (contains ":page \"Old Page\"" content)
+             && contains ":sidebar" content)
+           (transacted_contents ()));
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("page home config test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/rtc-start-syncs-auth-state-before-db-sync-start:
+   the worker must receive the auth app state before db-sync-start tries to
+   open the remote-graph websocket. LUI also awaits the sync config because
+   daemon transports do not preserve un-awaited invocation ordering. *)
+let test_rtc_start_ordering ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_access = Ui_services.storage_get "access-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker
+  and previous_cache = !Graphs_ops.remote_cache in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    restore_storage "access-token" previous_access;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    Graphs_ops.remote_cache := previous_cache;
+    finish ()
+  in
+  let repo = "logseq_db_RTCOrdering" in
+  let calls = ref [] in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve Wire.Nil)
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "id-token";
+  Ui_services.storage_set "access-token" "access-token";
+  Ui_services.storage_set "refresh-token" "refresh-token";
+  (match Rtc_flows.graph_session () with
+   | Some session ->
+       Graphs_ops.remote_cache :=
+         Some
+           ( session
+           , [ { Graphs_ops.name = "RTCOrdering"
+               ; uuid = "rtc-ordering-graph"
+               ; e2ee = false
+               ; role = "manager"
+               ; ready = true
+               ; schema_version = None
+               ; created_at = None } ] )
+   | None -> check "RTC ordering test has a graph session" false);
+  Rtc_ops.start repo;
+  let settle () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore
+          (Js.Global.setTimeout ~f:(fun () ->
+               let value = () in
+               resolve value [@u])
+            0))
+  in
+  ignore
+    ((let* () = settle () in
+      let expected_payload =
+        Wire.Map
+          [ Wire.kw "git/current-repo", Wire.String repo
+          ; Wire.kw "auth/id-token", Wire.String "id-token"
+          ; Wire.kw "auth/access-token", Wire.String "access-token"
+          ; Wire.kw "auth/refresh-token", Wire.String "refresh-token"
+          ; Wire.kw "auth/oauth-client-id", Wire.String Rtc_ops.client_id
+          ; Wire.kw "auth/oauth-token-url", Wire.String Rtc_ops.oauth_token_url
+          ]
+      in
+      check "RTC start sends auth state, sync config, then db-sync-start"
+        (!calls
+         = [ "thread-api/sync-app-state", [ expected_payload ]
+           ; "thread-api/set-db-sync-config", [ Rtc_ops.db_sync_config () ]
+           ; "thread-api/db-sync-start", [ Wire.String repo ] ]);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("RTC start ordering test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/rtc-start-skips-while-graph-upload-is-active
+   and rtc-start-skips-when-remote-graph-is-not-ready-for-use: start must
+   refuse an upload-in-progress or not-ready remote graph and stop sync instead
+   of opening db-sync-start. *)
+let test_rtc_start_readiness_gate ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_worker = !Runtime.worker
+  and previous_transfer = !Graphs_ops.active_transfer
+  and previous_cache = !Graphs_ops.remote_cache
+  and previous_session = !Rtc_flows.graph_session_state in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    Runtime.worker := previous_worker;
+    Graphs_ops.set_transfer previous_transfer;
+    Graphs_ops.remote_cache := previous_cache;
+    Rtc_flows.graph_session_state := previous_session;
+    finish ()
+  in
+  let repo = "logseq_db_StartGate" in
+  let remote ?(ready=true) () =
+    { Graphs_ops.name = "StartGate"
+    ; uuid = "start-gate-graph"
+    ; e2ee = false
+    ; role = "manager"
+    ; ready
+    ; schema_version = None
+    ; created_at = None }
+  in
+  let calls = ref [] in
+  let stop_requested () = List.exists (fun (name, _) -> name = "thread-api/db-sync-stop") !calls in
+  let start_requested () = List.exists (fun (name, _) -> name = "thread-api/db-sync-start") !calls in
+  let settle () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore
+          (Js.Global.setTimeout ~f:(fun () ->
+               let value = () in
+               resolve value [@u])
+            10))
+  in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve Wire.Nil)
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "id-token";
+  Rtc_flows.graph_session_state := None;
+  (match Rtc_flows.graph_session () with
+   | Some session -> Graphs_ops.remote_cache := Some (session, [ remote () ])
+   | None -> check "RTC readiness test has a graph session" false);
+  ignore
+    ((Graphs_ops.set_transfer (Some (Graphs_ops.Uploading repo));
+      Rtc_ops.start repo;
+      let* () = settle () in
+      check "RTC start skips db-sync-start while graph upload is active"
+        ((not (start_requested ())) && stop_requested ());
+      Graphs_ops.set_transfer None;
+      calls := [];
+      (match Rtc_flows.graph_session () with
+       | Some session -> Graphs_ops.remote_cache := Some (session, [ remote ~ready:false () ])
+       | None -> check "RTC readiness test keeps its graph session" false);
+      Rtc_ops.start repo;
+      let* () = settle () in
+      check "RTC start skips db-sync-start when the remote graph is not ready"
+        ((not (start_requested ())) && stop_requested ());
+      Graphs_ops.set_transfer None;
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("RTC readiness gate test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/remote-graph-list-is-isolated-across-account-switch:
+   a slow account-A response must not populate the remote-graph cache after
+   the user has switched to account B. *)
+let test_remote_graph_account_isolation ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_worker = !Runtime.worker
+  and previous_cache = !Graphs_ops.remote_cache
+  and previous_session = !Rtc_flows.graph_session_state in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    Runtime.worker := previous_worker;
+    Graphs_ops.remote_cache := previous_cache;
+    Rtc_flows.graph_session_state := previous_session;
+    finish ()
+  in
+  let finish_request = ref None in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name _args ->
+            if name = "thread-api/db-sync-list-remote-graphs" then
+              Js.Promise.make (fun ~resolve ~reject:_ ->
+                  finish_request := Some (fun value -> resolve value [@u]))
+            else Js.Promise.resolve Wire.Nil)
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "account-a";
+  Graphs_ops.remote_cache := None;
+  Rtc_flows.graph_session_state := None;
+  let request = Graphs_ops.list_remote_graphs () in
+  check "Remote graph list is loading for the first account"
+    (Graphs_ops.remote_loading ());
+  Ui_services.storage_set "id-token" "account-b";
+  let graph =
+    Wire.Map
+      [ Wire.kw "graph-name", Wire.String "Sample"
+      ; Wire.kw "graph-id", Wire.String "graph-id"
+      ; Wire.kw "role", Wire.String "manager"
+      ; Wire.kw "graph-ready-for-use?", Wire.Bool true ]
+  in
+  (match !finish_request with
+   | Some finish -> finish (Wire.List [ graph ])
+   | None -> check "Remote graph list reached the worker" false);
+  ignore
+    ((let* result = request in
+      check "A stale account response resolves without remote graphs"
+        (result = []);
+      check "A stale account response does not populate the cache"
+        (Graphs_ops.remote_graphs () = [] && not (Graphs_ops.remote_loading ()));
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("remote graph account isolation test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test graph transfer mutex tests: a download
+   or upload must reject before touching the worker while another graph
+   transfer is active. *)
+let test_transfer_operation_mutex ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker
+  and previous_transfer = !Graphs_ops.active_transfer in
+  let calls = ref [] in
+  let restore () =
+    Runtime.worker := previous_worker;
+    Graphs_ops.set_transfer previous_transfer;
+    finish ()
+  in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ name, args ];
+         Wire.Nil));
+  let rejected promise =
+    (let* () = promise in Js.Promise.resolve false)
+    |> Js.Promise.catch (fun _ -> Js.Promise.resolve true)
+  in
+  let remote =
+    { Graphs_ops.name = "Demo"
+    ; uuid = "graph-2"
+    ; e2ee = false
+    ; role = "manager"
+    ; ready = true
+    ; schema_version = None
+    ; created_at = None }
+  in
+  ignore
+    ((Graphs_ops.set_transfer (Some (Graphs_ops.Uploading "logseq_db_Demo"));
+      let* download_rejected = rejected (Graphs_ops.download_remote remote) in
+      check "Downloading a graph rejects while an upload is active"
+        (download_rejected && !calls = []);
+      Graphs_ops.set_transfer (Some (Graphs_ops.Downloading "graph-1"));
+      let* upload_rejected =
+        rejected (Graphs_ops.upload ~graph_e2ee:false "logseq_db_Demo")
+      in
+      check "Uploading a graph rejects while a download is active"
+        (upload_rejected && !calls = []);
+      Graphs_ops.set_transfer None;
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("transfer mutex test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/rtc-upload-graph-creates-remote-graph-as-not-ready
+   and rtc-upload-graph-syncs-cleared-refresh-token: upload syncs auth state
+   first, passes the requested e2ee flag to the worker, refreshes remote
+   graphs, and restarts sync. *)
+let test_rtc_upload_graph_flow ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_access = Ui_services.storage_get "access-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker
+  and previous_model = !model_stub
+  and previous_transfer = !Graphs_ops.active_transfer
+  and previous_cache = !Graphs_ops.remote_cache
+  and previous_session = !Rtc_flows.graph_session_state in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    restore_storage "access-token" previous_access;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    model_stub := previous_model;
+    Graphs_ops.set_transfer previous_transfer;
+    Graphs_ops.remote_cache := previous_cache;
+    Rtc_flows.graph_session_state := previous_session;
+    finish ()
+  in
+  let repo = "logseq_db_UploadFlow" in
+  let calls = ref [] in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun name args ->
+            calls := !calls @ [ name, args ];
+            Js.Promise.resolve
+              (match name with
+               | "thread-api/db-sync-upload-graph" ->
+                   Wire.Map [ Wire.kw "graph-id", Wire.String "uploaded-graph" ]
+               | "thread-api/db-sync-list-remote-graphs" ->
+                   Wire.Array
+                     [ Wire.Map
+                         [ Wire.kw "graph-name", Wire.String "UploadFlow"
+                         ; Wire.kw "graph-id", Wire.String "uploaded-graph"
+                         ; Wire.kw "graph-e2ee?", Wire.Bool false
+                         ; Wire.kw "graph-ready-for-use?", Wire.Bool true ] ]
+               | _ -> Wire.Nil))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" "id-token";
+  Ui_services.storage_set "access-token" "access-token";
+  Ui_services.storage_remove "refresh-token";
+  Rtc_flows.graph_session_state := None;
+  model_stub := { Model.initial with Model.repo = Some repo };
+  let settle () =
+    Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore
+          (Js.Global.setTimeout ~f:(fun () ->
+               let value = () in
+               resolve value [@u])
+            10))
+  in
+  ignore
+    ((let* () = Graphs_ops.upload ~graph_e2ee:false repo in
+      let* () = settle () in
+      let first_calls = List.take 4 !calls in
+      check "RTC upload syncs auth and config before uploading"
+        (List.map fst first_calls
+         = [ "thread-api/sync-app-state"
+           ; "thread-api/set-db-sync-config"
+           ; "thread-api/db-sync-upload-graph"
+           ; "thread-api/db-sync-list-remote-graphs" ]);
+      check "RTC upload preserves a cleared refresh token key"
+        (match first_calls with
+         | ("thread-api/sync-app-state", [ Wire.Map entries ]) :: _ ->
+             List.exists
+               (fun (key, value) ->
+                 key = Wire.kw "auth/refresh-token" && value = Wire.Nil)
+               entries
+         | _ -> false);
+      check "RTC upload passes the requested e2ee flag"
+        (List.exists
+           (fun (name, args) ->
+             name = "thread-api/db-sync-upload-graph"
+             && args = [ Wire.String repo; Wire.Bool false ])
+           !calls);
+      check "RTC upload refreshes graphs and starts sync"
+        (List.exists (fun (name, _) -> name = "thread-api/db-sync-list-remote-graphs") !calls
+         && List.exists
+              (fun (name, args) ->
+                name = "thread-api/db-sync-start" && args = [ Wire.String repo ])
+              !calls);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("RTC upload flow test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.db-based.sync-test/remove-member-request-test,
+   leave-graph-uses-current-user-test, and leave-graph-missing-user-test.
+   Member management is a plain authenticated REST DELETE; it must not carry
+   the worker client-revision header used by sync HTTP coercion. *)
+let test_collaborator_member_requests ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker in
+  let capture_fetch : (string -> string -> unit) -> (unit -> unit) =
+    [%mel.raw {|function(capture) {
+      const previous = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        capture(String(url), JSON.stringify({
+          method: init && init.method,
+          headers: init && init.headers,
+          body: init && init.body
+        }));
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ ok: true }),
+          text: () => Promise.resolve('{"ok":true}')
+        });
+      };
+      return () => { globalThis.fetch = previous; };
+    }|}]
+  in
+  let restore_fetch = ref (fun () -> ()) in
+  let restore () =
+    !restore_fetch ();
+    restore_storage "id-token" previous_id;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    finish ()
+  in
+  let requests = ref [] in
+  restore_fetch := capture_fetch (fun url init -> requests := !requests @ [ url, init ]);
+  let jwt_user2 = "x.eyJzdWIiOiJ1c2VyLTIifQ.y" in
+  let ensure_token = ref jwt_user2 in
+  Runtime.worker :=
+    Some
+      { Worker_client.invoke_fn = (fun _name _args ->
+            Js.Promise.resolve
+              (Wire.Map [ Wire.kw "id-token", Wire.String !ensure_token ]))
+      ; on_message = (fun _ _ -> ())
+      ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+  Ui_services.storage_set "id-token" jwt_user2;
+  Ui_services.storage_set "refresh-token" "refresh-token";
+  ignore
+    ((let* removed = Collaborators.leave_graph ~uuid:"graph-1" in
+      check "Removing a collaborator accepts the REST success response" removed;
+      let jwt_user1 = "x.eyJzdWIiOiJ1c2VyLTEifQ.y" in
+      ensure_token := jwt_user1;
+      Ui_services.storage_set "id-token" jwt_user1;
+      let* left = Collaborators.leave_graph ~uuid:"graph-1" in
+      check "Leaving a graph accepts the REST success response" left;
+      Ui_services.storage_set "id-token" "token-without-user-claim";
+      let* missing = Collaborators.leave_graph ~uuid:"graph-1" in
+      check "Leaving a graph without a user claim does not issue a request"
+        (not missing);
+      let delete_requests =
+        List.filter
+          (fun (_url, init) ->
+            Str_util.contains init "\"method\":\"DELETE\"")
+          !requests
+      in
+      check "Member removal uses the member REST DELETE URL"
+        (List.exists
+           (fun (url, init) ->
+             url = "https://api.logseq.io/graphs/graph-1/members/user-2"
+             && Str_util.contains init ("Bearer " ^ jwt_user2)
+             && not (Str_util.contains init "x-sync-client-revision"))
+           delete_requests);
+      check "Leaving a graph deletes the current user's own member row"
+        (List.exists
+           (fun (url, _init) ->
+             url = "https://api.logseq.io/graphs/graph-1/members/user-1")
+           delete_requests);
+      check "The missing-user leave attempt stays below the REST layer"
+        (List.length delete_requests = 2);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("collaborator member request test failed", error);
           restore ();
           Js.Promise.resolve ()))
 
@@ -5566,8 +6228,10 @@ let test_startup_graph_resolution ~finish =
   and current = "logseq_db_boot-test-current"
   and url = "logseq_db_boot-test-url"
   and source = "logseq_db_boot-test-source"
-  and work = "logseq_db_boot-test-work" in
-  let repos = [ first; tab; current; url; source; work ] in
+  and work = "logseq_db_boot-test-work"
+  and prefixed = "logseq_db_LOGSEQ_DB_Work"
+  and unicode = "logseq_db_" ^ {js|Équipe|js} in
+  let repos = [ first; tab; current; url; source; work; prefixed; unicode ] in
   let url_uuid = "11111111-1111-1111-1111-111111111111"
   and shared_uuid = "22222222-2222-4222-8222-222222222222"
   and tab_uuid = "33333333-3333-4333-8333-333333333333" in
@@ -5604,7 +6268,7 @@ let test_startup_graph_resolution ~finish =
         restore_session "ls-tab-repo" previous_tab_repo;
         restore_session "ls-tab-graph-id" previous_tab_graph_id;
         restore_storage "ls-last-repo" previous_last_repo;
-        List.iter Graphs_meta.drop [ first; tab; current; url; source; work ];
+        List.iter Graphs_meta.drop [ first; tab; current; url; source; work; prefixed; unicode ];
         finish ();
         Js.Promise.resolve ()
     | case :: rest ->
@@ -5659,7 +6323,15 @@ let test_startup_graph_resolution ~finish =
        ; ( "startup resolution accepts legacy graph-name deep links"
          , work
          , (fun () -> Ui_services.nav_set_hash "#/page/Home?graph=boot-test-work")
-         , true ) ])
+         , false )
+       ; ( "startup resolution preserves names that only share the database prefix case-insensitively"
+         , prefixed
+         , (fun () -> Ui_services.nav_set_hash "#/page/Home?graph=logseq_db_LOGSEQ_DB_Work")
+         , false )
+       ; ( "startup resolution matches legacy graph names with Unicode casing"
+         , unicode
+         , (fun () -> Ui_services.nav_set_hash ("#/page/Home?graph=" ^ {js|équipe|js}))
+         , false ) ])
 
 (* frontend.handler.graph-test: graph creation trims and lowercases the
    user-entered short name, passes creation/opening intent explicitly to the
@@ -5709,7 +6381,7 @@ let test_graph_creation_and_open ~finish =
       check "Graph creation trims whitespace without changing the entered name"
         (created = first);
       let* created_import =
-        Graph.create_graph ~background:true ~create_only:true "Lifecycle Import"
+        Graph.create_graph ~background:true ~create_only:true ~import_type:"file-graph" "Lifecycle Import"
       in
       check "Background import creation returns its normalized graph name"
         (created_import = imported);
@@ -5731,14 +6403,14 @@ let test_graph_creation_and_open ~finish =
               && Wire.get opts1 "creating-remote-graph?" = Some (Wire.Bool true)
               && Wire.get opts1 "background?" = None
               && Wire.get opts1 "create-only?" = None);
-           xfail "Interactive creation records the application revision as graph-git-sha"
+           check "Interactive creation records the application revision as graph-git-sha"
              (match Wire.get opts1 "graph-git-sha" with
               | Some (Wire.String sha) -> sha <> ""
               | _ -> false);
            check "File import creation carries create-only intent"
              (Wire.get opts2 "creating-remote-graph?" = None
               && Wire.get opts2 "create-only?" = Some (Wire.Bool true));
-           xfail "File import creation marks the graph as a file-graph import"
+           check "File import creation marks the graph as a file-graph import"
              (Wire.get opts2 "import-type" = Some (Wire.Keyword "file-graph"))
        | _ -> check "Graph creation invokes the worker once per graph" false);
       Ui_services.session_set "ls-tab-repo" "";
@@ -5760,6 +6432,173 @@ let test_graph_creation_and_open ~finish =
       Js.Promise.resolve ())
      |> Js.Promise.catch (fun error ->
           Ui_services.log_error ("graph creation lifecycle test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.repo-config-test restore cases: reading graph config
+   goes through the worker file endpoint, and a missing or malformed file
+   falls back to usable defaults instead of breaking startup/settings. *)
+let test_repo_config_restore_fallback ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker in
+  let file_content = ref (Wire.String "{:ui/show-brackets? false}") in
+  let calls = ref [] in
+  let restore () =
+    Runtime.worker := previous_worker;
+    Sdk_config.set_global_config (Wire.Map []);
+    finish ()
+  in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ name, args ];
+         match name with
+         | "thread-api/get-file-content" -> !file_content
+         | _ -> Wire.Nil));
+  let bool_value key config = Wire.get config key in
+  ignore
+    ((let* valid = Sdk_config.read_config "logseq_db_repo_config_restore" in
+      check "Repo config restore reads config.edn through the worker"
+        (List.exists
+           (fun (name, args) ->
+             name = "thread-api/get-file-content"
+             && args = [ Wire.String "logseq_db_repo_config_restore"
+                       ; Wire.String Sdk_config.config_path ])
+           !calls);
+      check "Repo config restore uses the persisted setting"
+        (bool_value "ui/show-brackets?" valid = Some (Wire.Bool false));
+      file_content := Wire.Nil;
+      let* missing = Sdk_config.read_config "logseq_db_repo_config_restore" in
+      check "A missing repo config still provides default settings"
+        (bool_value "feature/enable-search-remove-accents?" missing
+         = Some (Wire.Bool true));
+      file_content := Wire.String "{:ui/show-brackets?";
+      let* invalid = Sdk_config.read_config "logseq_db_repo_config_restore" in
+      check "A malformed repo config falls back to default settings"
+        (bool_value "feature/enable-search-remove-accents?" invalid
+         = Some (Wire.Bool true));
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          check "repo config restore completed" false;
+          Ui_services.log_error ("repo config restore test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
+(* frontend.handler.config-test/set-config-reads-current-config-through-worker-test,
+   set-config-recreates-missing-config-edn-test, and
+   set-config-repairs-invalid-config-edn-test. LUI persists file entities through
+   thread-api/transact instead of master's save-file!, but the recovery contract
+   is the same: a settings write must not be locked by a missing or malformed
+   config.edn. *)
+let test_config_mutation_recovery ~finish =
+  let open Promise_ext in
+  let previous_worker = !Runtime.worker in
+  let restore () =
+    Runtime.worker := previous_worker;
+    finish ()
+  in
+  let file_content = ref (Wire.String "{:ui/show-brackets? false}") in
+  let calls = ref [] in
+  let writes = ref [] in
+  let reject = ref false in
+  ignore
+    (Fake_worker.install (fun name args ->
+         calls := !calls @ [ name, args ];
+         match name, args with
+         | "thread-api/get-file-content", _ -> !file_content
+         | "thread-api/transact", [ Wire.String _; Wire.Array files; _; _ ] ->
+             let batch = List.map (fun file ->
+               Option.get (Wire.map_get_string file "file/path"),
+               Option.get (Wire.map_get_string file "file/content")) files in
+             writes := batch :: !writes;
+             if !reject then Wire.Tagged ("error", Wire.String "Write failed")
+             else (
+               file_content := Wire.String (List.assoc Sdk_config.config_path batch);
+               Wire.Nil)
+         | _ -> Wire.Nil));
+  let transacted_contents () =
+    List.concat !writes |> List.filter_map (fun (path, text) ->
+      if path = Sdk_config.config_path then Some text else None)
+  in
+  let write_key repo key value =
+    Sdk_config.mutate_config repo (fun cfg ->
+        let key_wire = Wire.kw key in
+        let entries =
+          match cfg with Wire.Map entries -> entries | _ -> []
+        in
+        let kept =
+          List.filter (fun (existing, _) -> existing <> key_wire) entries
+        in
+        Wire.Map (kept @ [ key_wire, Wire.Bool value ]))
+  in
+  let write_brackets repo value = write_key repo "ui/show-brackets?" value in
+  let contains needle text = Str_util.contains text needle in
+  ignore
+    ((let* () = write_brackets "logseq_db_config_valid" true in
+      check "Config mutation reads the current config through the worker"
+        (List.exists
+           (fun (name, args) ->
+             name = "thread-api/get-file-content"
+             && args = [ Wire.String "logseq_db_config_valid"
+                       ; Wire.String Sdk_config.config_path ])
+           !calls);
+      check "Config mutation preserves and updates the current config entry"
+        (!writes = [[Sdk_config.config_path, "{:ui/show-brackets? true}"]]);
+      writes := [];
+      file_content := Wire.Nil;
+      let* () = write_brackets "logseq_db_config_missing" false in
+      let missing_content = String.concat "
+" (transacted_contents ()) in
+      check "A missing config file is recreated with the requested setting"
+        (contains ":ui/show-brackets? false" missing_content);
+      check "A missing config file is recreated from the default config"
+        (contains ":meta/version 1" missing_content);
+      writes := [];
+      let check_repair source =
+        writes := [];
+        file_content := Wire.String source;
+        let* () = write_brackets "logseq_db_config_invalid" false in
+        let backup = match !writes with
+          | [[(path, original); (config, repaired)]]
+            when config = Sdk_config.config_path && path <> config && original = source
+                 && contains ":ui/show-brackets? false" repaired && contains ":meta/version 1" repaired
+                 && Wire.map_get_int (Edn.parse_exact repaired) "start-of-week" = Some 6 ->
+              Some path
+          | _ -> None in
+        check "A single transaction backs up the exact source before repairing config"
+          (Option.is_some backup);
+        Js.Promise.resolve backup in
+      let broken = "{; preserve this comment\r\n :preferred-format :markdown :ui/show-brackets?" in
+      let* first_backup = check_repair broken in
+      let* second_backup = check_repair "{:a 1 :a 2}" in
+      check "Successive config repairs retain distinct backups" (first_backup <> second_backup);
+      writes := [];
+      file_content := Wire.String broken;
+      reject := true;
+      let* failed =
+        (let* () = write_brackets "logseq_db_config_invalid" true in Js.Promise.resolve false)
+        |> Js.Promise.catch (fun _ -> Js.Promise.resolve true) in
+      reject := false;
+      check "A failed transaction leaves the original file intact without a repair-only retry"
+        (failed && !file_content = Wire.String broken && List.length !writes = 1);
+      writes := [];
+      file_content := Wire.String "{}";
+      let first = write_key "logseq_db_config_overlap" "ui/enable-tooltip?" true in
+      let second = write_key "logseq_db_config_overlap" "ui/show-brackets?" false in
+      let* () = first in
+      let* () = second in
+      let final_content =
+        match !file_content with Wire.String text -> text | _ -> ""
+      in
+      check "Overlapping config mutations preserve both settings"
+        (contains ":ui/enable-tooltip? true" final_content
+         && contains ":ui/show-brackets? false" final_content
+         && List.length (transacted_contents ()) = 2);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          check "config mutation recovery completed" false;
+          Ui_services.log_error ("config mutation recovery test failed", error);
           restore ();
           Js.Promise.resolve ()))
 
@@ -5977,6 +6816,27 @@ let test_edn3 () =
 
 (* ---- block_parse edges ---- *)
 
+(* frontend.handler.editor-test/extract-nearest-link-from-text-test: caret
+   link extraction recognizes page refs, tags, block refs, bare URLs and
+   markdown/org links. *)
+let test_editor_nearest_link () =
+  let open Editor_keys in
+  check "nearest link finds the first page ref"
+    (link_at_caret "[[page1]] [[page2]]" 0 = Some (`Page "page1"));
+  check "nearest link finds the second page ref"
+    (link_at_caret "[[page1]] [[page2]]" 10 = Some (`Page "page2"));
+  check "nearest link finds a tag"
+    (link_at_caret "#tag [[page1]]" 3 = Some (`Page "tag"));
+  check "nearest link finds a bare URL"
+    (link_at_caret "https://github.com/logseq/logseq is #awesome :)" 0
+     = Some (`Url "https://github.com/logseq/logseq"));
+  check "nearest link finds a markdown URL"
+    (link_at_caret "[logseq](https://github.com/logseq/logseq) is #awesome :)" 0
+     = Some (`Url "https://github.com/logseq/logseq"));
+  check "nearest link finds an org URL"
+    (link_at_caret "[[https://github.com/logseq/logseq][logseq]] is #awesome :)" 0
+     = Some (`Url "https://github.com/logseq/logseq"))
+
 let test_block_parse3 () =
   (* only whitespace/brackets/parens/# delimit a bare tag name — a
      trailing '.' stays part of the name *)
@@ -6098,6 +6958,15 @@ let test_scoped_keyboard_selection () =
         [journal "today" [block "a" "First"]; journal "empty" [];
          journal "older" [block "b" "Last"]] };
       S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      let full = !model_stub in
+      model_stub := {full with journals = [journal "today" []; journal "older" [block "b" "Last"]]};
+      A.move_selection_focus false;
+      check "Down starts on the first empty journal without creating a block"
+        ((S.value ()).selected_footer = Some "today" && A.selected_uuids () = []);
+      A.move_selection_focus false;
+      check "Down from the empty journal reaches the next journal"
+        (A.selected_uuids () = ["b"] && (S.value ()).selected_footer = None);
+      model_stub := full;
       A.select_single_in ~scope:"main" "a";
       List.iter (fun (up, blocks, footer) ->
         A.move_selection_focus up;
@@ -7978,6 +8847,7 @@ let () =
   test_views_pinned ();
   test_edn3 ();
   test_block_parse3 ();
+  test_editor_nearest_link ();
   test_title_refs3 ();
   test_block_source_remount ();
   test_selected_uuids ();
@@ -8017,6 +8887,8 @@ let () =
      stage, so it does not depend on the shared drive mount. *)
   test_startup_graph_resolution ~finish:(fun () ->
   test_graph_creation_and_open ~finish:(fun () ->
+  test_repo_config_restore_fallback ~finish:(fun () ->
+  test_config_mutation_recovery ~finish:(fun () ->
   Ui_dom_web_regression_test.backup_pruning ~finish:(fun () ->
   Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
   Ui_dom_web_regression_test.desktop_create_reservation ~finish:(fun () ->
@@ -8025,7 +8897,15 @@ let () =
   test_embedded_undo ~finish:(fun () ->
   test_embedded_enter ~finish:(fun () ->
   test_annotation_writes ~finish:(fun () ->
+  test_web_sqlite_export_save_picker ~finish:(fun () ->
   test_user_token_lifecycle ~finish:(fun () ->
+  test_page_home_config_updates ~finish:(fun () ->
+  test_rtc_start_ordering ~finish:(fun () ->
+  test_rtc_start_readiness_gate ~finish:(fun () ->
+  test_remote_graph_account_isolation ~finish:(fun () ->
+  test_rtc_upload_graph_flow ~finish:(fun () ->
+  test_collaborator_member_requests ~finish:(fun () ->
+  test_transfer_operation_mutex ~finish:(fun () ->
   test_favorite_atomic_mutations ~finish:(fun () ->
   test_sdk_search_page_filter ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
@@ -8044,4 +8924,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))))))))))))))
+          test_editor_cmds ())))))))))))))))))))))))))))))))))))

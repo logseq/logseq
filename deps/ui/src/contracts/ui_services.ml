@@ -356,7 +356,7 @@ type el = {
   scroll_into_view_nearest : unit -> unit;
   scroll_by : float -> float -> unit;
   scroll_top : unit -> float;
-  set_scroll_top : float -> unit;
+  set_scroll_top : ?clamp:bool -> float -> unit;
   scroll_height : unit -> float;
   client_height : unit -> float;
   scroll_width : unit -> float;

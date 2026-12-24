@@ -223,8 +223,30 @@ let run_lifecycle_create_graph (repo : string) : unit =
 
 (* ---------- daemon spawn ---------- *)
 
+let canonical_attachment_repo repo =
+  (* logout_targets uses an empty repo solely to recover the storage triple. *)
+  if repo = "" then "" else graph_name repo
+
 let attachment_key repo =
-  (realpath (root_dir ()), graphs_dir (), realpath (lifecycle_dir ()), repo)
+  ( realpath (root_dir ())
+  , graphs_dir ()
+  , realpath (lifecycle_dir ())
+  , canonical_attachment_repo repo )
+
+let lifecycle_state_generation (lifecycle_dir : string) (repo : string) =
+  let state_path =
+    Filename.concat
+      (Filename.concat lifecycle_dir (encode_graph repo))
+      "state.json"
+  in
+  if not (Sys.file_exists state_path) then None
+  else
+    let open Yojson.Safe.Util in
+    let state = Yojson.Safe.from_file state_path in
+    match member "generation" state, member "phase" state with
+    | `String generation, `String phase ->
+        if phase = "available" then Some generation else None
+    | _ -> failwith ("Invalid lifecycle state: " ^ state_path)
 
 (* Only workers spawned by this window have a lifetime pipe. *)
 type attachment =
@@ -282,7 +304,7 @@ let embedding_daemon_args () =
 
 (* Closing the graph or exiting the host releases the writer, including
    when the host exits during prewarm. Other windows pin the graph via SSE. *)
-let spawn_daemon (repo : string) =
+let spawn_daemon ?generation (repo : string) =
   boot_mark ("spawn_daemon " ^ repo);
   mkdir_p (root_dir ());
   mkdir_p (graphs_dir ());
@@ -298,6 +320,9 @@ let spawn_daemon (repo : string) =
   let args =
     [ "--parent-pipe"; "--root-dir"; root_dir (); "--graphs-dir"; graphs_dir (); "--repo"; repo
     ; "--owner-source"; "electron"; "--shutdown-on-graph-delete" ]
+    @ (match generation with
+       | Some generation -> [ "--graph-generation"; generation ]
+       | None -> [])
     @ embedding_daemon_args ()
   in
   let process, lifetime =
@@ -441,18 +466,29 @@ let daemon_health ~pid ~port =
         in
         if (status = 503 || member "status" health = `String "ready")
            && member "pid" health = `Int pid && member "port" health = `Int port
-        then
+        then begin
           let fingerprint =
             match member "embedding-config-fingerprint" health with
             | `String fingerprint when compatible -> Some fingerprint
+            | _ -> None
+          in
+          let repo =
+            let repo = member "repo" health |> to_string in
+            try graph_name repo with _ -> repo
+          in
+          let generation =
+            match member "generation" health with
+            | `String generation -> Some generation
             | _ -> None
           in
           Some
             (( path "root"
              , path "graphsDir"
              , path "lifecycleDir"
-             , member "repo" health |> to_string )
-            , if status = 503 then `Unavailable else `Ready fingerprint)
+             , repo )
+            , if status = 503 then `Unavailable generation
+              else `Ready (fingerprint, generation))
+        end
         else None
       with _ -> None)
   | _ -> None
@@ -464,17 +500,29 @@ let daemon_identity ~pid ~port =
 
 let probe_daemon ~pid ~port ~key =
   (* A closing worker returns 503 before it releases SQLite ownership.
-     Only wait for the exact graph, never an unrelated server-list entry. *)
+     Only wait for the exact graph and lifecycle generation, never an
+     unrelated or deleted/recreated server-list entry. *)
   let deadline = Unix.gettimeofday () +. 15. in
+  let generation_matches generation =
+    let _, _, lifecycle_dir, repo = key in
+    match generation, lifecycle_state_generation lifecycle_dir repo with
+    | Some worker_generation, Some current_generation ->
+        worker_generation = current_generation
+    | _ -> false
+  in
   let rec probe () =
     match daemon_health ~pid ~port with
-    | Some (identity, `Unavailable) when identity = key ->
-        if Unix.gettimeofday () >= deadline then
-          failwith "Timed out waiting for the graph worker to become ready or stop";
-        Unix.sleepf 0.05;
-        probe ()
-    | Some (identity, `Ready fingerprint) when identity = key ->
-        if fingerprint = Some (embedding_config_fingerprint ()) then Probe_reusable
+    | Some (identity, `Unavailable generation) when identity = key ->
+        if not (generation_matches generation) then Probe_missing
+        else begin
+          if Unix.gettimeofday () >= deadline then
+            failwith "Timed out waiting for the graph worker to become ready or stop";
+          Unix.sleepf 0.05;
+          probe ()
+        end
+    | Some (identity, `Ready (fingerprint, generation)) when identity = key ->
+        if not (generation_matches generation) then Probe_missing
+        else if fingerprint = Some (embedding_config_fingerprint ()) then Probe_reusable
         else Probe_embedding_mismatch
     | _ -> Probe_missing
   in
@@ -632,13 +680,23 @@ let record_last_repo (repo : string) : unit =
     Unix.close fd
   with _ -> ()
 
-let ensure_attached (repo : string) =
+let ensure_attached ?generation (repo : string) =
   Mutex.lock attach_mu;
   Fun.protect ~finally:(fun () -> Mutex.unlock attach_mu) (fun () ->
       let key = attachment_key repo in
+      let _, _, lifecycle_dir, canonical_repo = key in
+      let assert_requested_generation () =
+        match generation, lifecycle_state_generation lifecycle_dir canonical_repo with
+        | Some requested, Some current when requested = current -> ()
+        | Some _, _ -> failwith "graph-not-exists: Graph generation changed"
+        | None, _ -> ()
+      in
+      assert_requested_generation ();
       match Hashtbl.find_opt attached key with
       | Some { pid; port; base; _ }
-        when probe_daemon ~pid ~port ~key = Probe_reusable -> base, None
+        when probe_daemon ~pid ~port ~key = Probe_reusable ->
+          assert_requested_generation ();
+          base, None
       | _ ->
           detach key;
           let daemon, spawned =
@@ -647,9 +705,16 @@ let ensure_attached (repo : string) =
                 boot_mark ("reuse daemon " ^ base);
                 { pid; port; base; lifetime = None }, None
             | None ->
-                let daemon, exited = spawn_daemon repo in
+                let daemon, exited = spawn_daemon ?generation repo in
                 daemon, Some exited
           in
+          (try assert_requested_generation () with
+           | exn ->
+               Option.iter
+                 (fun lifetime ->
+                    try Unix.close lifetime with Unix.Unix_error _ -> ())
+                 daemon.lifetime;
+               raise exn);
           Hashtbl.replace attached key daemon;
           daemon.base, spawned)
 
@@ -726,7 +791,8 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
       | [ Wire.String "db-worker-runtime"; Wire.String repo; options ] ->
           boot_mark ("ipc db-worker-runtime " ^ repo);
           let background = Wire.get options "background?" = Some (Wire.Bool true) in
-          let base, _ = ensure_attached repo in
+          let generation = Wire.map_get_string options "generation" in
+          let base, _ = ensure_attached ?generation repo in
           if not background then record_last_repo repo;
           Host.enqueue (fun () ->
               resolve (Wire.Map [ Wire.kw "base-url", Wire.String base ]))
@@ -1564,7 +1630,20 @@ let open_runtime t repo =
              else Js.Promise.reject error
            else Js.Promise.reject error)
   in
-  let* base = runtime_base repo (Wire.Map []) in
+  let* base =
+    runtime_base repo (Wire.Map [])
+    |> Js.Promise.catch (fun error ->
+        (* A failed runtime rediscovery for the current graph means the
+           cached worker was unhealthy or generation-stale. Its active SSE
+           connection is the old observer/pin: retire it even when no
+           replacement could be started, or that pin can keep the old worker
+           alive and block the replacement's ownership admission. *)
+        (match t.sse with
+         | Some state when t.repo = repo && not (Atomic.get state.stopped) ->
+             stop_events state
+         | _ -> ());
+        Js.Promise.reject error)
+  in
   connect ~retry:true base
 
 let invoke (t : transport) (name : string) (args : Wire.t list) :

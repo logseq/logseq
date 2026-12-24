@@ -61,40 +61,41 @@
 
    All 51 deftests are ported; none skipped.
 
-   KNOWN LIB BUGS (failing tests document OCaml-side divergences from
-   cljs semantics; lib/ is intentionally untouched):
+   Current-master incremental-render regressions (9 newer deftests):
+   master drives a cache-aware incremental renderer
+   (markdown-mirror/<render-page-content) invalidated per tx by
+   evict-block-render-cache! and compares it against
+   render-page-content-full. The LUI OCaml port has NO block render
+   cache — Markdown_mirror.render_page_content is always a full render —
+   so those tests are adapted to the end-to-end invariant that survives:
+   after each edit is driven through handle_tx_report, the mirror file
+   must equal a fresh full render of the page (see the porting note above
+   apply_tx_edn). Ported with that adaptation:
+   incremental-page-render-matches-full-across-edits-test,
+   incremental-render-invalidates-properties-embeds-and-options-test
+   (the cljs :export-bullet-indentation sub-assertion is dropped —
+   Markdown_mirror.opts has no such field in the OCaml port),
+   large-page-single-block-edit-is-incremental-test (the cljs
+   update-block-content call-count assertions are dropped — no injection
+   seam and no render cache exist),
+   cold-render-edit-keeps-latest-content-test (native effects resolve
+   synchronously, so the cljs flush-in-progress interleaving cannot be
+   reproduced; the sequenced calls and final invariant are kept),
+   transitive-embed-edit-matches-full-test,
+   embed-source-properties-match-full-test,
+   source-child-embed-keeps-independent-context-test,
+   superseded-rename-cleans-original-path-test (native effects resolve
+   synchronously, so the flush race is reduced to the deterministic
+   coalesced-jobs case),
+   deep-outline-renders-without-recursion-test.
 
-   1. Export_file.node_children reads :block/_parent unfiltered
-      (Ldb.ref_ents), while cljs entity-plus :block/_parent removes
-      children that carry :logseq.property/created-from-property or
-      :block/closed-value-property (the filtered variant exists as
-      Ldb.parent_children but is not used here). Property-value blocks
-      therefore leak into the exported outline as extra
-      "- * prop:: value" lines, including under the page root and inside
-      their owner block's subtree. Failing: property-value-lines-do-not-
-      render-db-id-comments-test, page-mirror-exports-property-values-
-      test, page-mirror-preserves-numbered-list-markers-status-and-tags-
-      test, page-mirror-exports-default-property-value-children-test,
-      page-mirror-does-not-export-url-property-value-children-test,
-      page-mirror-exports-page-property-values-test,
-      journal-mirror-exports-page-and-block-property-values-test.
-   2. Markdown_mirror.block_line_info resolves :logseq.property/status
-      via Ldb.value only — no :logseq.property/default-value fallback
-      (cljs entity-plus lookup-kv). A Task block without a status datom
-      gets no TODO marker. Failing:
-      page-mirror-emits-todo-for-task-with-default-status-test.
-   3. Markdown_mirror.decorate_rendered_content splices the multi-line
-      result of decorate_block_line (embed rendering) via
-      `List.rev_append (List.rev decorated) out'` — the double reversal
-      re-inverts the decorated lines, so an embedded node's subtree
-      comes out children-first. Failing:
-      page-mirror-renders-embedded-node-content-and-tags-test.
-   4. Markdown_mirror.mirror_page drops write_if_changed's reason —
-      the wire result carries :status :skipped but no :reason
-      "unchanged" — so run_job's rename path never sees
-      skipped+unchanged and keeps the old mirror file on a
-      content-unchanged rename. Failing:
-      rename-with-unchanged-content-removes-old-mirror-path-test. *)
+   HISTORICAL NOTE: this header previously listed four known lib bugs
+   (property-value blocks leaking into the exported outline, missing
+   status default-value fallback, reversed embedded-node subtrees,
+   dropped write_if_changed reason breaking content-unchanged renames)
+   with the tests above left red to document them. The lib has since
+   been fixed — the entire suite is green, and the tests assert correct
+   cljs semantics. *)
 
 open Datascript
 open Test_shared
@@ -1902,6 +1903,516 @@ let test_unrelated_page_tx_does_not_delete_contents_mirror_test () =
       check_file "contents mirror not deleted" contents_path
         (Some contents_content))
 
+(* ---------- current-master incremental-render regressions ----------
+
+   The cljs tests compare markdown-mirror/<render-page-content (a
+   cache-aware incremental render) against render-page-content-full,
+   invalidating the cache per tx with evict-block-render-cache!. The LUI
+   OCaml port has NO block render cache: Markdown_mirror.render_page_content
+   is always a full render, so the cljs "incremental matches full"
+   assertion degenerates to equality with itself. What remains meaningful
+   — and what these ports assert — is the end-to-end invariant that the
+   mirror pipeline rewrites the mirror file to the current full render of
+   the page after each edit is driven through handle_tx_report. *)
+
+(* cljs (evict-tx! ...) + d/transact! — build the report, reset the conn *)
+let apply_tx_edn conn edn : tx_report =
+  let report = Datascript.with_tx_string (db_of conn) edn in
+  ignore (Datascript.reset_conn_bang conn report.db_after);
+  report
+
+(* cljs <assert-incremental-matches-full adapted: the mirror file must
+   equal a fresh full render of the page's current db state. *)
+let check_mirror_matches_render name conn page_id rel_path =
+  let db = db_of conn in
+  match Datascript.entity db (Entity_id page_id) with
+  | Some page ->
+      check_file name (page_path rel_path)
+        (Some (MM.render_page_content db page opts))
+  | None -> check (name ^ ": page exists") false
+
+(* (deftest incremental-page-render-matches-full-across-edits-test ...)
+   LUI adaptation: no render cache exists; each edit is driven through
+   handle_tx_report and the rewritten mirror file is compared against a
+   full render. *)
+let test_incremental_page_render_matches_full_across_edits_test () =
+  with_mirror_fs (fun () ->
+      let target_uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01"
+      and embed_uuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01"
+      and nested_uuid = "cccccccc-cccc-4ccc-8ccc-cccccccccc01" in
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:
+            [ Db_test_util.
+                { page = { default_page with pg_title = Some "TargetOld" }
+                ; blocks =
+                    [ { default_block with
+                        b_title = Some "Target"
+                      ; b_uuid = Some target_uuid
+                      ; b_children = [ blk "Target child" () ] } ] }
+            ; Db_test_util.
+                { page = { default_page with pg_title = Some "Source" }
+                ; blocks =
+                    [ blk "See [[TargetOld]]" ()
+                    ; { default_block with
+                        b_title = Some "parent"
+                      ; b_uuid = Some nested_uuid
+                      ; b_children = [ blk "child a" (); blk "child b" () ] }
+                    ; { default_block with
+                        b_title = Some ""
+                      ; b_uuid = Some embed_uuid }
+                    ; blk "tail" () ] } ]
+          ()
+      in
+      let db = db_of conn in
+      let embed_eid = page_id_of_uuid db embed_uuid
+      and target_eid = page_id_of_uuid db target_uuid in
+      ignore
+        (Datascript.transact_conn_string conn
+           (Printf.sprintf "[{:db/id %d :block/link %d}]" embed_eid target_eid));
+      let db = db_of conn in
+      let page = page_by_title db "Source" in
+      let page_id = page.id in
+      let child_a = block_by_content db "child a" in
+      let child_b = block_by_content db "child b" in
+      let tail = block_by_content db "tail" in
+      let parent = ent_uuid_exn db nested_uuid in
+      let target_page = page_by_title db "TargetOld" in
+      MM.set_enabled repo true;
+      ignore (mirror_page db page ());
+      check_mirror_matches_render "initial render matches full" conn page_id
+        "pages/Source.md";
+      let step name edn rel_path =
+        let report = apply_tx_edn conn edn in
+        ignore (handle_tx_report report ());
+        check_mirror_matches_render name conn page_id rel_path
+      in
+      step "edit of nested child matches full"
+        (Printf.sprintf "[[:db/add %d :block/title \"child a edited\"]]" child_a.id)
+        "pages/Source.md";
+      step "referenced page rename matches full"
+        (Printf.sprintf
+           "[{:db/id %d :block/title \"TargetNew\" :block/name \"targetnew\"}]"
+           target_page.id)
+        "pages/Source.md";
+      step "embedded block edit matches full"
+        (Printf.sprintf "[[:db/add %d :block/title \"Target edited\"]]" target_eid)
+        "pages/Source.md";
+      step "block move matches full"
+        (Printf.sprintf "[{:db/id %d :block/parent %d :block/order \"a9\"}]"
+           tail.id parent.id)
+        "pages/Source.md";
+      step "move between parents matches full"
+        (Printf.sprintf "[{:db/id %d :block/parent %d :block/order \"a0\"}]"
+           child_b.id tail.id)
+        "pages/Source.md";
+      step "collapse matches full"
+        (Printf.sprintf "[[:db/add %d :block/collapsed? true]]" parent.id)
+        "pages/Source.md";
+      step "delete matches full"
+        (Printf.sprintf "[[:db/retractEntity %d]]" child_a.id)
+        "pages/Source.md";
+      step "page rename matches full"
+        (Printf.sprintf
+           "[{:db/id %d :block/title \"Source Renamed\" :block/name \"source renamed\"}]"
+           page_id)
+        "pages/Source Renamed.md";
+      let content =
+        Option.value ~default:""
+          (read_file_opt (page_path "pages/Source Renamed.md"))
+      in
+      check "renamed page link updated"
+        (contains_sub content "See [[TargetNew]]");
+      check "embedded block edit present"
+        (contains_sub content "Target edited"))
+
+(* (deftest incremental-render-invalidates-properties-embeds-and-options-test ...)
+   LUI adaptation: no render cache exists; the property-edit/rename steps
+   assert the rewritten mirror content fragments. The cljs
+   :export-bullet-indentation invalidation sub-assertion is dropped —
+   Markdown_mirror.opts has no export-bullet-indentation field in the
+   OCaml port. *)
+let test_incremental_render_invalidates_properties_embeds_and_options_test () =
+  with_mirror_fs (fun () ->
+      let block_a_uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03"
+      and block_b_uuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb03" in
+      let conn =
+        conn_with_blocks
+          ~properties:
+            [ "user.property/notes",
+              Db_test_util.{ default_property with p_type = "default" }
+            ; "user.property/priority",
+              Db_test_util.{ default_property with p_type = "number" } ]
+          ~pages_and_blocks:
+            [ Db_test_util.
+                { page =
+                    { default_page with
+                      pg_title = Some "Props Page"
+                    ; pg_properties =
+                        [ "user.property/notes", pvalue_ref "old notes" ] }
+                ; blocks =
+                    [ blk "has prop"
+                        ~properties:[ "user.property/priority", Int64 1 ]
+                        ()
+                    ; blk "other" () ] }
+            ; Db_test_util.
+                { page = { default_page with pg_title = Some "Embed A" }
+                ; blocks =
+                    [ { default_block with
+                        b_title = Some "A"
+                      ; b_uuid = Some block_a_uuid } ] }
+            ; Db_test_util.
+                { page = { default_page with pg_title = Some "Embed B" }
+                ; blocks =
+                    [ { default_block with
+                        b_title = Some "B"
+                      ; b_uuid = Some block_b_uuid
+                      ; b_children = [ blk "B child" () ] } ] } ]
+          ~pre_txs:hidden_built_in_property_pre_txs ()
+      in
+      let db = db_of conn in
+      ignore
+        (Datascript.transact_conn_string conn
+           (Printf.sprintf "[{:db/id %d :block/link %d} {:db/id %d :block/link %d}]"
+              (page_id_of_uuid db block_a_uuid) (page_id_of_uuid db block_b_uuid)
+              (page_id_of_uuid db block_b_uuid) (page_id_of_uuid db block_a_uuid)));
+      let db = db_of conn in
+      let props_page = page_by_title db "Props Page" in
+      let notes_value = block_by_content db "old notes" in
+      let other = block_by_content db "other" in
+      let priority =
+        match Datascript.entity db (Ident "user.property/priority") with
+        | Some e -> e
+        | None -> failwith "no priority property"
+      in
+      MM.set_enabled repo true;
+      ignore (mirror_page db props_page ());
+      check_mirror_matches_render "initial properties page matches full" conn
+        props_page.id "pages/Props Page.md";
+      let report =
+        apply_tx_edn conn
+          (Printf.sprintf "[[:db/add %d :block/title \"new notes\"]]" notes_value.id)
+      in
+      ignore (handle_tx_report report ());
+      check_mirror_matches_render "edited page property value matches full"
+        conn props_page.id "pages/Props Page.md";
+      let content =
+        Option.value ~default:""
+          (read_file_opt (page_path "pages/Props Page.md"))
+      in
+      check "edited property value present" (contains_sub content "new notes");
+      let report =
+        apply_tx_edn conn
+          (Printf.sprintf
+             "[{:db/id %d :block/title \"urgency\" :block/name \"urgency\"}]"
+             priority.id)
+      in
+      ignore (handle_tx_report report ());
+      let report =
+        apply_tx_edn conn
+          (Printf.sprintf "[[:db/add %d :block/title \"other edited\"]]" other.id)
+      in
+      ignore (handle_tx_report report ());
+      check_mirror_matches_render
+        "property rename then unrelated edit matches full" conn props_page.id
+        "pages/Props Page.md";
+      let content =
+        Option.value ~default:""
+          (read_file_opt (page_path "pages/Props Page.md"))
+      in
+      check "renamed property present" (contains_sub content "urgency");
+      check "old property name gone" (not (contains_sub content "priority::"));
+      (* cyclic embeds A <-> B: rendering must terminate and produce the
+         same content as a fresh full render (trivially true in LUI —
+         the meaningful assertion is termination plus mirror output). *)
+      let db = db_of conn in
+      let embed_a = page_by_title db "Embed A" in
+      let embed_b = page_by_title db "Embed B" in
+      ignore (mirror_page db embed_a ());
+      ignore (mirror_page db embed_b ());
+      check_mirror_matches_render "cyclic embed A matches full" conn embed_a.id
+        "pages/Embed A.md";
+      check_mirror_matches_render "cyclic embed B matches full" conn embed_b.id
+        "pages/Embed B.md")
+
+(* (deftest large-page-single-block-edit-is-incremental-test ...)
+   LUI adaptation: the cljs test counts db-content/update-block-content
+   calls through a mutation injection seam to prove the edit reuses the
+   cache. LUI has neither the render cache nor the injection seam, so the
+   call-count assertions are dropped; what remains is the correctness
+   regression — a single edit on a large page rewrites the mirror to the
+   full render. *)
+let test_large_page_single_block_edit_is_incremental_test () =
+  with_mirror_fs (fun () ->
+      let nested_n = 200 and top_n = 800 in
+      let target_uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02"
+      and embed_uuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb02" in
+      let top_blocks =
+        List.init top_n (fun i ->
+            blk
+              (if i mod 11 = 0 then Printf.sprintf "see [[RefTarget]] %d" i
+               else Printf.sprintf "block %d" i)
+              ())
+      in
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:
+            [ Db_test_util.
+                { page = { default_page with pg_title = Some "RefTarget" }
+                ; blocks =
+                    [ { default_block with
+                        b_title = Some "embedded target"
+                      ; b_uuid = Some target_uuid
+                      ; b_children = [ blk "embedded child" () ] } ] }
+            ; Db_test_util.
+                { page = { default_page with pg_title = Some "Large Page" }
+                ; blocks =
+                    { default_block with
+                      b_title = Some ""
+                    ; b_uuid = Some embed_uuid }
+                    :: blk "parent"
+                         ~children:
+                           (List.init nested_n (fun i ->
+                                blk (Printf.sprintf "nested %d" i) ()))
+                         ()
+                    :: top_blocks } ]
+          ()
+      in
+      let db = db_of conn in
+      ignore
+        (Datascript.transact_conn_string conn
+           (Printf.sprintf "[{:db/id %d :block/link %d}]"
+              (page_id_of_uuid db embed_uuid) (page_id_of_uuid db target_uuid)));
+      let db = db_of conn in
+      let page = page_by_title db "Large Page" in
+      let edit_block = block_by_content db "block 3" in
+      MM.set_enabled repo true;
+      ignore (mirror_page db page ());
+      check_mirror_matches_render "initial large page matches full" conn
+        page.id "pages/Large Page.md";
+      let report =
+        apply_tx_edn conn
+          (Printf.sprintf "[[:db/add %d :block/title \"block 3 edited\"]]"
+             edit_block.id)
+      in
+      ignore (handle_tx_report report ());
+      check_mirror_matches_render "single edit rewrites to full render" conn
+        page.id "pages/Large Page.md";
+      let content =
+        Option.value ~default:""
+          (read_file_opt (page_path "pages/Large Page.md"))
+      in
+      check "edit present in large page mirror"
+        (contains_sub content "block 3 edited"))
+
+(* (deftest cold-render-edit-keeps-latest-content-test ...)
+   LUI adaptation: the cljs test races a flush in progress against a
+   second edit; native effects resolve synchronously so the interleaving
+   cannot be reproduced. The sequence is preserved — deferred handle,
+   flush, second deferred handle, flush — and the final invariant (the
+   mirror file carries the latest full render) is asserted. *)
+let test_cold_render_edit_keeps_latest_content_test () =
+  with_mirror_fs (fun () ->
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:
+            [ pb "Batch"
+                ~children:
+                  (List.init 130 (fun i -> blk (Printf.sprintf "row %d" i) ()))
+                () ]
+          ()
+      in
+      let db = db_of conn in
+      let block = block_by_content db "row 100" in
+      MM.set_enabled repo true;
+      let report1 = with_title db block.id "intermediate" in
+      ignore (Datascript.reset_conn_bang conn report1.db_after);
+      ignore (handle_tx_report report1 ~o:{ opts with defer = true } ());
+      ignore (flush_repo ());
+      let report2 = with_title (db_of conn) block.id "revised" in
+      ignore (Datascript.reset_conn_bang conn report2.db_after);
+      ignore (handle_tx_report report2 ~o:{ opts with defer = true } ());
+      ignore (flush_repo ());
+      let db = db_of conn in
+      let page = page_by_title db "Batch" in
+      check_file "mirror keeps latest content after superseded flush"
+        (page_path "pages/Batch.md")
+        (Some (MM.render_page_content db page opts)))
+
+(* (deftest transitive-embed-edit-matches-full-test ...)
+   LUI adaptation: no render cache; asserts the mirror rewrite after
+   editing the deepest embed target matches a full render. *)
+let test_transitive_embed_edit_matches_full_test () =
+  with_mirror_fs (fun () ->
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:
+            [ pb "Chain"
+                ~children:
+                  [ blk "A" (); blk "B" (); blk "C" (); blk "D" () ]
+                () ]
+          ()
+      in
+      let db = db_of conn in
+      let ids =
+        List.map (fun t -> (block_by_content db t).id) [ "A"; "B"; "C"; "D" ]
+      in
+      let link source target =
+        ignore
+          (Datascript.transact_conn_string conn
+             (Printf.sprintf "[{:db/id %d :block/link %d}]" source target))
+      in
+      List.iter2 link
+        [ List.nth ids 0; List.nth ids 1; List.nth ids 2 ]
+        [ List.nth ids 1; List.nth ids 2; List.nth ids 3 ];
+      let db = db_of conn in
+      let page = page_by_title db "Chain" in
+      MM.set_enabled repo true;
+      ignore (mirror_page db page ());
+      let report =
+        apply_tx_edn conn
+          (Printf.sprintf "[[:db/add %d :block/title \"revised\"]]"
+             (List.nth ids 3))
+      in
+      ignore (handle_tx_report report ());
+      check_mirror_matches_render "transitive embed edit matches full" conn
+        page.id "pages/Chain.md")
+
+(* (deftest embed-source-properties-match-full-test ...)
+   LUI adaptation: no render cache; initial mirror output must equal a
+   full render when the embed source carries properties. *)
+let test_embed_source_properties_match_full_test () =
+  with_mirror_fs (fun () ->
+      let conn =
+        conn_with_blocks
+          ~properties:
+            [ "user.property/priority",
+              Db_test_util.{ default_property with p_type = "number" } ]
+          ~pages_and_blocks:
+            [ pb "Properties"
+                ~children:
+                  [ blk "source"
+                      ~properties:[ "user.property/priority", Int64 1 ]
+                      ()
+                  ; blk "target" () ]
+                () ]
+          ()
+      in
+      let db = db_of conn in
+      let source = block_by_content db "source" in
+      let target = block_by_content db "target" in
+      ignore
+        (Datascript.transact_conn_string conn
+           (Printf.sprintf "[{:db/id %d :block/link %d}]" source.id target.id));
+      let db = db_of conn in
+      let page = page_by_title db "Properties" in
+      MM.set_enabled repo true;
+      ignore (mirror_page db page ());
+      check_mirror_matches_render "embed source properties match full" conn
+        page.id "pages/Properties.md")
+
+(* (deftest source-child-embed-keeps-independent-context-test ...)
+   LUI adaptation: no render cache; initial mirror output must equal a
+   full render when both a block and its child embed the same target. *)
+let test_source_child_embed_keeps_independent_context_test () =
+  with_mirror_fs (fun () ->
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:
+            [ pb "Source"
+                ~children:[ blk "outer" ~children:[ blk "child" () ] () ]
+                ()
+            ; pb "Target" ~children:[ blk "target" () ] () ]
+          ()
+      in
+      let db = db_of conn in
+      let target = block_by_content db "target" in
+      List.iter
+        (fun title ->
+           let host = block_by_content db title in
+           ignore
+             (Datascript.transact_conn_string conn
+                (Printf.sprintf "[{:db/id %d :block/link %d}]" host.id target.id)))
+        [ "outer"; "child" ];
+      let db = db_of conn in
+      let page = page_by_title db "Source" in
+      MM.set_enabled repo true;
+      ignore (mirror_page db page ());
+      check_mirror_matches_render "nested embeds keep independent context"
+        conn page.id "pages/Source.md")
+
+(* (deftest superseded-rename-cleans-original-path-test ...)
+   Native effects resolve synchronously, so the cljs flush-in-progress race
+   is reduced to the deterministic coalescing case it exercises: the rename
+   job and a later edit job for the same page are both queued before flush. *)
+let test_superseded_rename_cleans_original_path_test () =
+  with_mirror_fs (fun () ->
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:[ pb "Before" ~children:[ blk "initial" () ] () ]
+          ()
+      in
+      let db = db_of conn in
+      let page = page_by_title db "Before" in
+      let block = block_by_content db "initial" in
+      MM.set_enabled repo true;
+      ignore (mirror_page db page ());
+      let rename_report =
+        Datascript.transact_conn_string conn
+          (Printf.sprintf
+             "[{:db/id %d :block/title \"After\" :block/name \"after\"}]"
+             page.id)
+      in
+      ignore (handle_tx_report rename_report ~o:{ opts with defer = true } ());
+      let edit_report =
+        Datascript.transact_conn_string conn
+          (Printf.sprintf "[[:db/add %d :block/title \"latest\"]]" block.id)
+      in
+      ignore (handle_tx_report edit_report ~o:{ opts with defer = true } ());
+      ignore (flush_repo ());
+      check "superseded rename removes the original mirror path"
+        (not (file_exists (page_path "pages/Before.md")));
+      let db = db_of conn in
+      let page = page_by_title db "After" in
+      check_file "superseded rename keeps only the latest mirror"
+        (page_path "pages/After.md")
+        (Some (MM.render_page_content db page opts)))
+
+(* (deftest deep-outline-renders-without-recursion-test ...) *)
+let test_deep_outline_renders_without_recursion_test () =
+  let depth = 1500 in
+  let page_uuid = "dddddddd-dddd-4ddd-8ddd-dddddddddddd01" in
+  let conn =
+    conn_with_blocks
+      ~pages_and_blocks:[ pb "Deep" ~uuid:page_uuid () ]
+      ()
+  in
+  let db = db_of conn in
+  let page = page_by_title db "Deep" in
+  let buf = Buffer.create 65536 in
+  Buffer.add_char buf '[';
+  for i = 0 to depth - 1 do
+    let parent =
+      if i = 0 then string_of_int page.id else string_of_int (-i)
+    in
+    Buffer.add_string buf
+      (Printf.sprintf
+         "{:db/id %d :block/uuid #uuid \"%s\" :block/title \"node\" :block/page %d :block/parent %s :block/order \"a0\"}"
+         (-(i + 1)) (Uuid_gen.uuid ()) page.id parent)
+  done;
+  Buffer.add_char buf ']';
+  ignore (Datascript.transact_conn_string conn (Buffer.contents buf));
+  let db = db_of conn in
+  let page = page_by_title db "Deep" in
+  let content = MM.render_page_content db page opts in
+  let expected =
+    page_marker page_uuid ^ "\n\n"
+    ^ String.concat "\n"
+        (List.init depth (fun i -> String.make (2 * i) ' ' ^ "- node"))
+  in
+  Alcotest.(check string) "deep outline renders without recursion" expected
+    content
+
 let cases : unit Alcotest.test_case list =
   [ Alcotest.test_case
       "replacing-graph-keeps-colliding-mirror-paths-distinct-test" `Quick
@@ -2051,4 +2562,23 @@ let cases : unit Alcotest.test_case list =
       test_contents_page_edit_updates_mirror_without_deleting_test
   ; Alcotest.test_case
       "unrelated-page-tx-does-not-delete-contents-mirror-test" `Quick
-      test_unrelated_page_tx_does_not_delete_contents_mirror_test ]
+      test_unrelated_page_tx_does_not_delete_contents_mirror_test
+  ; Alcotest.test_case "incremental-page-render-matches-full-across-edits-test"
+      `Quick test_incremental_page_render_matches_full_across_edits_test
+  ; Alcotest.test_case
+      "incremental-render-invalidates-properties-embeds-and-options-test"
+      `Quick test_incremental_render_invalidates_properties_embeds_and_options_test
+  ; Alcotest.test_case "large-page-single-block-edit-is-incremental-test"
+      `Quick test_large_page_single_block_edit_is_incremental_test
+  ; Alcotest.test_case "cold-render-edit-keeps-latest-content-test" `Quick
+      test_cold_render_edit_keeps_latest_content_test
+  ; Alcotest.test_case "transitive-embed-edit-matches-full-test" `Quick
+      test_transitive_embed_edit_matches_full_test
+  ; Alcotest.test_case "embed-source-properties-match-full-test" `Quick
+      test_embed_source_properties_match_full_test
+  ; Alcotest.test_case "source-child-embed-keeps-independent-context-test"
+      `Quick test_source_child_embed_keeps_independent_context_test
+  ; Alcotest.test_case "superseded-rename-cleans-original-path-test" `Quick
+      test_superseded_rename_cleans_original_path_test
+  ; Alcotest.test_case "deep-outline-renders-without-recursion-test" `Quick
+      test_deep_outline_renders_without_recursion_test ]

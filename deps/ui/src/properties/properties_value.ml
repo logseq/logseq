@@ -206,6 +206,7 @@ let ymd_of_ms ms =
   f.year, f.month, f.day
 
 let ms_of_value = function
+  | W.Date_ms i -> Some (Int64.to_float i)
   | W.Float f -> Some f
   | W.Int64 i -> Some (Int64.to_float i)
   | W.Int i -> Some (float_of_int i)
@@ -853,6 +854,19 @@ let scalar_edit_cell ?bind_edit ?(panel = false) ?(register_control = true) ?(bo
             [])))
      ]))
 
+let url_warning title =
+  let value = String.trim title in
+  if value = "" || (String.starts_with ~prefix:"{{" value && String.ends_with ~suffix:"}}" value)
+     || Platform.parses_url value then []
+  else [icon ~name:(`app "alert-triangle") ~point_size:15 ~foreground:"hsl(var(--destructive))"
+          ~tooltip:(I18n.t "block/invalid-url") []]
+
+let multi_url_warning row =
+  if D.row_type row <> "url" then [] else
+    D.text_value_blocks (D.row_value row)
+    |> List.find_map (fun (_, value) -> List.nth_opt (url_warning (D.ref_title value)) 0)
+    |> Option.to_list
+
 let contains_substring s pat =
   let n = String.length s and m = String.length pat in
   let rec matches i j =
@@ -1045,7 +1059,8 @@ let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
                         ~foreground:"var(--ls-primary-text-color)" ~data_attrs:(edit_attrs data_attrs)
                         ~on_press_detail:note_mouse_press
                         ~on_press:(fun _ -> press ())
-                        [ column ~grow:1.0 ~min_width:0 [ content ] ])
+                        ((if D.row_type row = "url" then url_warning title else [])
+                         @ [ column ~grow:1.0 ~min_width:0 [ content ] ]))
                else if ident = D.description_ident && ctx.class_schema then
                    value_button ~placeholder:true ~data_attrs ~text:(I18n.t "property/add-description")
                      ~on_press:(fun _ -> activate ()) ()
@@ -1577,6 +1592,8 @@ let date_view ?panel_active ?(register_control = true) ?(table_view = false)
             ~data_attrs:(reactive overdue_attrs (Signal.value now) (Signal.value repeated))
             ~foreground:(reactive foreground (Signal.value now) (Signal.value repeated))
             [date_label (match ymd_of_datetime_value value with
+           | Some _ when Ui_services.env_publishing () && D.ref_uuid value = None ->
+               text ~value:(date_display value) []
            | Some (y, m, d) ->
                let target = match D.ref_uuid value with
                  | Some uuid -> uuid
@@ -1648,7 +1665,14 @@ let many_dates_view ~register_control ~hover ctx row : t =
       (if index = 0 then [] else [text ~value:"," ~foreground:"var(--lx-gray-09)" []])
       @ [match D.ref_uuid value with
          | Some uuid -> link ~url:("#/page/" ^ uuid) ~target:`self_ ~text:label []
-         | None -> text ~value:label []])
+         | None when Ui_services.env_publishing () -> text ~value:label []
+         | None -> (match ymd_of_datetime_value value with
+             | None -> text ~value:label []
+             | Some (y, m, d) ->
+                 let url = "#/page/" ^ Ui_services.uri_encode_component
+                   (Dates.journal_title_ymd ~y ~m ~d) in
+                 link ~url ~target:`self_ ~style_class:"page-ref" ~text:label
+                   ~on_press:(fun _ -> Runtime.mark_nav (); Ui_services.nav_set_hash (Runtime.nav_hash url)) [])])
       (List.mapi (fun index value -> index, value) values)
       @ [date_view ~register_control ~hover ctx (D.row_with_value row W.Nil)])
 
@@ -2020,8 +2044,13 @@ let closed_value_view ~panel ?(register_control = true) ?(icon_size = 18.) ~posi
        | None, _ -> []
        | Some id, Some (`Single _) ->
            [icon ~name:(Icons.app_ref_of_id id) ~point_size:(int_of_float icon_size) []]
+       | Some id, _ when table_view ->
+           [box ~shrink:0. [Icons.icon ~size:icon_size id]]
        | Some id, _ -> [Icons.icon ~size:icon_size id])
     @ if title = "" || (positioned && Option.is_some icon_id) then []
+      else if table_view then
+        [Ui_components.with_props [Ui_components.Prop.overflow `hidden] (box ~min_width:0
+           [text ~value:title ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis []])]
       else [text ~value:title []] in
   let height = if bottom_pill then 20 else 24 in
   let activate () =
@@ -2122,7 +2151,8 @@ let closed_value_view ~panel ?(register_control = true) ?(icon_size = 18.) ~posi
             ~padding_horizontal:0 ~padding_vertical:0 ~main:(if Option.is_some icons then `center else `start)
             ~cross:`center ~style_class:"pv-closed-value" ~data_attrs:["data-table-edit", "true"]
          ~on_press:(fun _ -> activate ())
-         [ Lui_elements.row ~gap:4 ~cross:`center ~min_width:0 ~flex_wrap:`wrap
+         [ Lui_elements.row ~gap:4 ~cross:`center ~min_width:0
+             ~flex_wrap:(if table_view then `nowrap else `wrap)
              (List.concat (List.mapi render_item items)) ])
      ])))
 
@@ -2725,7 +2755,7 @@ and many_text_values_view ~register_control ~panel_indent ctx row : t =
       let blocks = Signal.state context.ui_scheduler
           (List.map decode (D.text_value_blocks (D.row_value row))) in
       let focused_root = if D.row_many row then None else Some first_uuid in
-      Property_navigation.register_field
+      Property_navigation.register_field ~text_outline:(D.row_type row = "default")
         ?many_property:(if D.row_many row then Some ident else None)
         context.ui_scope scope ctx.navigation_owner;
       Signal.on_dispose context.ui_scope
@@ -2745,7 +2775,7 @@ and many_text_values_view ~register_control ~panel_indent ctx row : t =
         (column ~style_class:"property-block-container content" ~grow:1. ~min_width:0
            ~margin_left:(if panel_indent then -panel_column_gap else 0)
            ~data_attrs:["data-cid", scope]
-           [!Render_state.property_blocks ~scope (Signal.value blocks)]))
+           (multi_url_warning row @ [!Render_state.property_blocks ~scope (Signal.value blocks)])))
 
 (* Master renders many-valued text properties as one inline, comma-separated
    table cell. The full vertical block editors live in the cell editor popup;
@@ -2826,7 +2856,7 @@ and table_many_text_values_view ~compact ctx row : t =
     (Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
        (Lui_elements.row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
           ~flex_wrap:`nowrap ~accessibility_identifier:anchor_id
-          ~data_attrs:["data-table-edit", "true"] value_parts)))
+          ~data_attrs:["data-table-edit", "true"] (multi_url_warning row @ value_parts))))
 
 (* :logseq.property/icon's editing cell is the icon picker, not a
    text/closed-value editor — the {:type :id} map value can't be
@@ -2928,6 +2958,9 @@ and url_view ~register_control ~panel_indent ctx row : t =
          (link ~url ~target:`blank ~style_class:"external-link"
          ~data_attrs:[ ("data-type", "url") ]
          ~text:url [])) in
+    let url_link = match url_warning url with
+      | [] -> url_link
+      | warning -> Lui_elements.row ~gap:4 ~cross:`center ~min_width:0 (url_link :: warning) in
     if D.row_ident row = Some Publish_view.published_url_ident && not (Ui_services.env_publishing ()) then
       Lui_elements.row ~gap:8
         [url_link; Ui_components.button ~variant:`ghost ~size:`sm

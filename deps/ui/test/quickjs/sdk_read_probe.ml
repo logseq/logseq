@@ -151,7 +151,6 @@ let check_shortcuts invoke =
   reject_write (fun () -> write global concurrent);
   check "rollback preserves a newer global shortcut from another window"
     (source global = concurrent && !completed = 2 && graph_text () = graph_saved);
-  let before_failure = source global in
   let now = Wire.Date_ms (Int64.of_float (Js.Date.now ())) in
   ignore (invoke "thread-api/transact" [Wire.String repo; Wire.Array [
     Wire.Map [Wire.kw "block/uuid", Wire.Uuid (Ui_services.env_random_uuid ());
@@ -161,8 +160,23 @@ let check_shortcuts invoke =
     Wire.Map []; Wire.Nil]);
   reload ();
   Keymap_data.reassign_binding ~on_saved right "ctrl+shift+f12";
-  check "a rejected graph edit never reports success or changes either file"
-    (graph_text () = "{" && !completed = 2 && source global = before_failure);
+  spin (fun () -> !completed = 3);
+  reload ();
+  let parseable text = try ignore (Edn.parse_exact text); true with _ -> false in
+  let paths = invoke "thread-api/q" [Wire.String repo; Wire.Array [
+    Wire.String "[:find ?path :where [?file :file/path ?path]]"]] in
+  let backups = Wire.elems paths |> List.filter_map (fun row ->
+    match Wire.elems row with
+    | [Wire.String path] when String.starts_with ~prefix:"logseq/config.edn.bak-" path ->
+        Some (invoke "thread-api/get-file-content" [Wire.String repo; Wire.String path])
+    | _ -> None) in
+  check "config repair keeps the original source in a graph backup" (backups = [Wire.String "{"]);
+  let global_after = source global in
+  check "a malformed graph config is repaired before saving a later edit"
+    (parseable (graph_text ()) && Keymap_data.already_bound right "ctrl+shift+f12"
+     && parseable global_after
+     && Str_util.contains global_after "ctrl+shift+f5"
+     && Str_util.contains global_after "ctrl+shift+f12");
   model := Model.initial
 
 let check_registry () =

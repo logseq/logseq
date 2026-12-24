@@ -3115,7 +3115,9 @@ let create_graph_storage_conn path =
   Worker_db_fix.heal_instant_values conn;
   let tx =
     Sqlite_create_graph.initial_tx_data ~db:(Datascript.db conn)
-      ~config_content:Templates.config_edn ()
+      ~config_content:Templates.config_edn
+      ~import_type:(Keyword "file-graph")
+      ~graph_git_sha:(Common_version.revision ()) ()
   in
   ignore (Db_tx.transact ~tx_meta:[] conn tx);
   ignore (Outliner_recycle.gc conn ());
@@ -3804,7 +3806,8 @@ let test_import_file_graph_scan_cache_lifecycle_equivalence () =
              [ Wire.String repo
              ; Wire.Map
                  [ kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"
-                 ; kw "graph-git-sha", Wire.Nil
+                 ; kw "graph-git-sha", Wire.String (Common_version.revision ())
+                 ; kw "import-type", Wire.Keyword "file-graph"
                  ; kw "background?", Wire.Bool true
                  ; kw "close-other-db?", Wire.Bool false ] ])
       in
@@ -3872,7 +3875,8 @@ let test_import_file_graph_scan_cache_hits_create_only_fresh_graph () =
            [ Wire.String repo
            ; Wire.Map
                [ kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"
-               ; kw "graph-git-sha", Wire.Nil
+               ; kw "graph-git-sha", Wire.String (Common_version.revision ())
+               ; kw "import-type", Wire.Keyword "file-graph"
                ; kw "background?", Wire.Bool true
                ; kw "create-only?", Wire.Bool true
                ; kw "close-other-db?", Wire.Bool false ] ]);
@@ -4964,18 +4968,12 @@ let test_get_page_route_info_recent_eligibility () =
      && Wire.get "page-title" hidden = Some (Wire.String "Hidden recent")
      && Wire.get "page-title" blank = Some (Wire.String " ")
      && Wire.get "hidden?" hidden = Some (Wire.Bool true));
-  (* The worker currently omits the CLJS route eligibility flag. Only that
-     omission is expected. Promote the assertions when the flag lands. *)
-  let xfail_eligibility name page expected =
-    match Wire.get "route/eligible-for-recent?" page with
-    | None -> ()
-    | Some value ->
-        check name (value = Wire.Bool expected);
-        Alcotest.failf "Unexpected pass: %s" name
+  let check_eligibility name page expected =
+    check name (Wire.get "route/eligible-for-recent?" page = Some (Wire.Bool expected))
   in
-  xfail_eligibility "visible nonblank page is recent-eligible" visible true;
-  xfail_eligibility "hidden page is excluded from recents" hidden false;
-  xfail_eligibility "blank-title page is excluded from recents" blank false
+  check_eligibility "visible nonblank page is recent-eligible" visible true;
+  check_eligibility "hidden page is excluded from recents" hidden false;
+  check_eligibility "blank-title page is excluded from recents" blank false
 
 (* frontend.handler.db-based.recent-test: worker-side recents dedupe the
    navigation history and omit pages that are hidden, recycled, blank-titled,

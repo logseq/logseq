@@ -123,12 +123,23 @@ let measure_anchor ~is_current (anchor : Ui_services.el) f =
 
 let pending_value = ref None
 
-let toggle_value anchor_id open_value =
-  let key = "property-value:" ^ anchor_id in
-  if S.view_overlay_open_key key || !pending_value = Some (key, !S.overlay_generation) then begin
-    pending_value := None;
+let value_key anchor_id = "property-value:" ^ anchor_id
+
+let value_active key =
+  S.view_overlay_open_key key || !pending_value = Some (key, !S.overlay_generation)
+
+let close_value anchor_id =
+  let key = value_key anchor_id in
+  if value_active key then begin
+    if Option.exists (fun (pending, _) -> pending = key) !pending_value then
+      pending_value := None;
     S.remove_view_overlay key
-  end else begin
+  end
+
+let toggle_value anchor_id open_value =
+  let key = value_key anchor_id in
+  if value_active key then close_value anchor_id
+  else begin
     incr S.overlay_generation;
     let generation = !S.overlay_generation in
     pending_value := Some (key, generation);

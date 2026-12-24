@@ -303,6 +303,8 @@ let rec apply_focus () =
           if !S.last_edit_input_ms <= armed_ms then
             (match S.editing () with
              | Some e when Edit_model.selection_range e.S.model <> None -> ()
+             | Some e when e.S.model.pending_closer = `Quote_space
+                           && e.S.model.caret = request.S.focus_caret -> ()
              | _ -> set_caret uuid request.S.focus_caret);
           (* the sink's runs prop and first layout can lag the landing —
              a split/merge's remount by far more than a patch or two —
@@ -720,7 +722,10 @@ let run_structure ?recover ?current_guard ~restore p finish =
       if current () then (
         let restore =
           match restore, S.editing () with
-          | Some original, Some live when original.S.epoch == live.S.epoch -> Some live
+          (* A failed commit must never resurrect its older session over
+             another live editor. A live row created by that failed commit
+             disappears during rollback, though, so it cannot be kept. *)
+          | Some _, Some live when Option.is_some (S.find live.S.uuid) -> Some live
           | _ -> restore
         in
         S.set (fun st -> { st with S.editing = restore });
@@ -1073,12 +1078,34 @@ let with_escape_edit_exit f =
 
 let escape_edit_exit_in_progress () = !escape_edit_exit_depth > 0
 
-let rec exit_edit_impl ~remember_editing ~select =
+let protected_comment (block : Model.block) =
+  Comments_ops.is_comments_area block || block.block_is_comment
+
+let preserve_empty_title (block : Model.block) =
+  protected_comment block || block.block_asset_type <> None
+
+(* The same UUID may appear in another outline without its children.
+   Only the first value in this property can be deleted without a merge. *)
+let text_value_root ~scope uuid =
+  if not (Property_navigation.is_text_outline scope) then None
+  else match S.outliner_blocks_in_scope scope with
+    | Some (b :: _) when Model.block_has_uuid uuid b -> Some b
+    | _ -> None
+
+let empty_text_value (e : S.editing) =
+  not (Edit_model.composing e.model) && live_buffer e.uuid = ""
+  && match text_value_root ~scope:e.scope e.uuid with
+     | Some b ->
+         b.block_children = [] && b.block_link = None && not b.block_is_page
+         && b.block_order_list = None && not (preserve_empty_title b || Ops.is_source_block b)
+     | None -> false
+
+let rec exit_edit_impl mode =
   if not (Option.exists initial_click_pending (S.editing_uuid ())) then drain_exit_input ();
   let before = S.editing () in
   if S.structure_pending () then
     enqueue_after_structure (fun () ->
-      if S.replay_current before (S.editing ()) then exit_edit_impl ~remember_editing ~select)
+      if S.replay_current before (S.editing ()) then exit_edit_impl mode)
   else if S.ready () then
     match S.editing () with
     | None -> ()
@@ -1086,9 +1113,10 @@ let rec exit_edit_impl ~remember_editing ~select =
     | Some e when initial_click_pending e.S.uuid ->
         S.pending_focus_actions :=
           S.make_focus_action S.Focus_action_control (fun () ->
-            if S.replay_current before (S.editing ()) then exit_edit_impl ~remember_editing ~select;
+            if S.replay_current before (S.editing ()) then exit_edit_impl mode;
             S.Focus_replay_consumed)
           :: !S.pending_focus_actions
+    | Some e when mode = `Clear_value && not (empty_text_value e) -> ()
     | Some e ->
         last_edit_uuid := Some e.uuid;
         cancel_pending_focus ();
@@ -1096,8 +1124,8 @@ let rec exit_edit_impl ~remember_editing ~select =
         let discard =
           Option.exists (fun b -> blank_library_entry e b buf) (S.find e.uuid)
         in
-        let select = select && not discard in
-        if select || not remember_editing then S.clear_exited_editing () else S.note_exited_editing e;
+        let select = mode = `Select && not discard in
+        if mode <> `Blur then S.clear_exited_editing () else S.note_exited_editing e;
         let finish_exit () =
           match S.editing () with
           (* same session + same buffer text: safe to exit. Physical
@@ -1160,8 +1188,10 @@ let rec exit_edit_impl ~remember_editing ~select =
         (* Exit belongs to the editing session, even when its route changes
            while the save is pending. A newer session must remain intact. *)
         let p =
-          if discard then (
-            let* () = discard_library_entry e.uuid in
+          if discard || mode = `Clear_value then (
+            let* () =
+              if discard then discard_library_entry e.uuid
+              else Ops.apply_and_refresh [Ops.delete_blocks [e.uuid]] in
             finish_exit ();
             Js.Promise.resolve ())
           else commit_result ~after:finish_exit e.uuid buf
@@ -1169,7 +1199,7 @@ let rec exit_edit_impl ~remember_editing ~select =
         run_structure ~restore:(Some e) p (fun () -> ())
 
 (* click outside the editor commits without selecting *)
-let exit_edit ~select = exit_edit_impl ~remember_editing:false ~select
+let exit_edit ~select = exit_edit_impl (if select then `Select else `Commit)
 
 let exit_editing_session (expected : S.editing) after =
   match S.editing () with
@@ -1185,7 +1215,7 @@ let exit_editing_session (expected : S.editing) after =
 
 let () = Dialogs_state.set_editing_exit_hook exit_editing_session
 
-let blur_commit () = exit_edit_impl ~remember_editing:true ~select:false
+let blur_commit () = exit_edit_impl `Blur
 
 (* route change: persist the live buffer without refreshing — the
    navigation itself reloads whatever route is current *)
@@ -1942,12 +1972,6 @@ let same_parent a_uuid b_uuid =
       | _ -> false)
   | _ -> false
 
-let protected_comment (block : Model.block) =
-  Comments_ops.is_comments_area block || block.block_is_comment
-
-let preserve_empty_title (block : Model.block) =
-  protected_comment block || block.block_asset_type <> None
-
 (* A block with children can merge only within its sibling list. *)
 let boundary_merge_allowed (source : Model.block) (target : Model.block) =
   not (protected_comment source || protected_comment target)
@@ -2029,14 +2053,16 @@ let merge_prev uuid =
       (Ops.apply_parsed_and_refresh
          ~rest:[Ops.remove_block_property uuid "logseq.property/order-list-type"]
          [uuid, buf]) in
-  match
-    ( S.editing ()
-    , S.find uuid
-    , S.prev_visible ~scope:(match S.editing () with Some e -> e.scope | None -> "main") uuid )
-  with
+  let editing = S.editing () in
+  let scope = match editing with Some e -> e.scope | None -> "main" in
+  let root = text_value_root ~scope uuid in
+  let current = match root with Some _ -> root | None -> S.find uuid in
+  match editing, current, S.prev_visible ~scope uuid with
   | Some e, Some b, None
     when e.uuid = uuid && ordered_block b && not (preserve_empty_title b) ->
       if Runtime.route () <> Model.Block_zoom uuid then remove_number e (live_buffer uuid)
+  | Some e, Some _, None when e.uuid = uuid && Option.is_some root ->
+      exit_edit_impl `Clear_value
   | Some e, Some b, Some prev when e.uuid = uuid -> (
       match prev.Model.block_uuid with
       | None -> ()
@@ -2648,6 +2674,16 @@ let select_footer ~scope owner =
     !(S.scroll_key_into_view) owner
   end
 
+let initial_selection_available () =
+  S.editing () = None
+  &&
+  (let scope = S.selection_scope () in
+   let st = S.selection_state () in
+   S.String_set.is_empty st.S.selected
+   && st.S.selected_footer = None
+   && Option.is_some (S.outliner_blocks_in_scope scope)
+   && navigation_targets ~scope ~vertical:true <> [])
+
 (* move selection up/down one block (single-block arrow nav in normal
    mode, plain move for shift-extend callers) *)
 let move_selection_focus up =
@@ -3192,9 +3228,15 @@ let encode_block_clipboard ~repo ~cut blocks =
     ; Wire.kw "embed-block?", Wire.Nil
     ; Wire.kw "op", Wire.Keyword (if cut then "cut" else "copy")
     ; Wire.kw "blocks", Wire.Array (List.map (fun block ->
+          let raw_title = Wire.get block "block/raw-title" in
           Wire.Map (List.filter_map (fun (k, v) ->
               if k = Wire.kw "logseq.property/order-list-type" then
                 Option.map (fun list_type -> k, Wire.String list_type) (Decode.order_list_type_of_wire block)
+              else if k = Wire.kw "block/title" then
+                (match raw_title with
+                 | Some raw when raw <> Wire.Nil -> Some (k, clipboard_value raw)
+                 | _ when v <> Wire.Nil -> Some (k, clipboard_value v)
+                 | _ -> None)
               else if clipboard_attr k && v <> Wire.Nil then Some (k, clipboard_value v)
               else None) (clipboard_attrs block))) blocks) ])
 
@@ -3601,11 +3643,28 @@ let selection_within_link source lo hi =
   in
   scan 0 None false
 
+let enclosed_at source pos left right =
+  let left_len = String.length left and right_len = String.length right in
+  pos >= left_len
+  && pos + right_len <= String.length source
+  && String.sub source (pos - left_len) left_len = left
+  && String.sub source pos right_len = right
+
+let block_ref_id text =
+  let n = String.length text in
+  if n = 40 && String.sub text 0 2 = "((" && String.sub text (n - 2) 2 = "))"
+     && Wire.is_canonical_uuid_string (String.sub text 2 36)
+  then Some (String.sub text 2 36)
+  else None
+
 let paste_editor_text (model : Edit_model.t) ~text ~html =
   let lo, hi = sel_span_of model in
   let selected = String.sub model.source lo (hi - lo) in
   let text = normalize_clipboard_newlines text in
   let text_url = is_url text and selected_url = is_url selected in
+  match block_ref_id text with
+  | Some uuid when lo = hi && enclosed_at model.source lo "((" "))" -> uuid
+  | _ ->
   if String.trim selected <> "" && (text_url || selected_url) then
     if (text_url && selected_url) || selection_within_link model.source lo hi then text
     else if selected_url then "[" ^ text ^ "](" ^ selected ^ ")"

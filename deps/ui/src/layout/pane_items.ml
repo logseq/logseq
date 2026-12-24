@@ -152,7 +152,7 @@ let item_of_payload repo payload : Sidebar_state.item option Js.Promise.t =
       (match Wire.map_get_uuid page "block/uuid" with
        | Some uuid -> Sidebar_state.page_item_of_ref repo uuid
        | None -> Js.Promise.resolve None)
-  | L.Screen _ | L.File _ | L.Plugin _ | L.Browser _ | L.Terminal _ ->
+  | L.Pdf _ | L.Screen _ | L.File _ | L.Plugin _ | L.Browser _ | L.Terminal _ ->
       Js.Promise.resolve None
 
 (* Each mounted document owns its request. Removing the entry invalidates
@@ -202,7 +202,7 @@ let rec load st id doc =
       if current () then begin
         Option.iter (install id doc) result;
         finish ();
-        if previous = None then Layout_state.anchor_leaf st id
+        if previous = None then Layout_state.pane_loaded st id
       end;
       Js.Promise.resolve ())
      |> Js.Promise.catch (fun error ->
