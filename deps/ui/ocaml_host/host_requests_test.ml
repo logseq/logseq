@@ -3455,8 +3455,15 @@ let test_pdf_asset_link () =
                ; "target", target
                ; "button", Js.Json.JNumber 1. ]);
           let after = Runtime.signal_get layout.layout in
-          check "Middle-click opens the PDF viewer in place without a tab or another window"
-            (current_uuid () = Some uuid && !windows = 1 && after = original))))
+          check "Middle-click opens a dedicated PDF tab without a new window"
+            (!windows = 1 && after.active_ws <> original.active_ws
+             && List.length after.workspaces = List.length original.workspaces + 1
+             && match (Layout_model.active after).root with
+                | Leaf leaf -> leaf.payload = Layout_model.Pdf uuid
+                | Split _ -> false);
+          Layout_state.switch_workspace layout original.active_ws;
+          check "Switching back keeps the source workspace intact"
+            (Layout_model.active (Runtime.signal_get layout.layout) = Layout_model.active original))))
 
 let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote () =
   with_test_entry (fun () ->

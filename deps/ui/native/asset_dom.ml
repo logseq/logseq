@@ -1737,7 +1737,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
         | "auxclick" when Ui_dom_native.jnum "button" event = 1. && filename_target ->
             Platform.request_prevent ();
             Platform.request_stop ();
-            open_pdf false
+            !Pdf_state.open_tab uuid
         | _ -> ())
     [ (if is_pdf then
          let is_open = function

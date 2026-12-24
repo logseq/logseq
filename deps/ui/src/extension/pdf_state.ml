@@ -144,3 +144,5 @@ let set_stored_scale ~repo uuid s =
 (* interact.js handles live on hls-region elements inside removed
    layers — collected so teardown can unset them *)
 let hls_interactables : Js.Json.t list ref = ref []
+
+let open_tab : (string -> unit) ref = ref (fun _ -> invalid_arg "Missing PDF workspace handler")

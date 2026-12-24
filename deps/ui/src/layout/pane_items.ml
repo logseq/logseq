@@ -168,7 +168,7 @@ let item_of_payload repo payload : Sidebar_state.item option Js.Promise.t =
             Sidebar_state.page_item_of_ref repo (Dates.today ())
           else Sidebar_state.block_item_of_uuid repo (Dates.today ())
       | _ -> Sidebar_state.page_item_of_ref repo (Dates.today ()))
-  | L.Screen _ | L.File _ | L.Plugin _ | L.Browser _ | L.Terminal _ ->
+  | L.Pdf _ | L.Screen _ | L.File _ | L.Plugin _ | L.Browser _ | L.Terminal _ ->
       Js.Promise.resolve None
 
 let payloads : (pane_cache_key, L.payload) Hashtbl.t = Hashtbl.create 8
