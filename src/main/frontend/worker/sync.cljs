@@ -164,12 +164,6 @@
     (js/clearTimeout timer)
     (swap! reconnect assoc :timer nil)))
 
-(defn- reset-reconnect!
-  [client]
-  (when-let [reconnect (:reconnect client)]
-    (clear-reconnect-timer! reconnect)
-    (swap! reconnect assoc :attempt 0)))
-
 (defn- clear-stale-ws-loop-timer!
   [client]
   (when-let [*timer (:stale-kill-timer client)]
@@ -360,23 +354,16 @@
     (stop-client! client))
   (log/info :db-sync/connect! {:repo repo})
   (let [ws (platform/websocket-connect (platform/current) (sync-transport/append-token url token))
-        updated (assoc client :ws ws)]
+        updated (assoc client :ws ws :ws-url url :ws-token token)]
     ;; Start the connect timeout from this attempt, not the previous socket's last message.
     (touch-last-ws-message! updated)
     (attach-ws-handlers! repo updated ws url)
     (set! (.-onopen ws)
           (fn [_]
-            (reset-reconnect! updated)
             (touch-last-ws-message! updated)
             (set-ws-state! updated :open)
             (sync-util/clear-last-sync-error! updated)
-            (send! ws {:type "hello" :client repo})
-            (sync-assets/enqueue-asset-sync!
-             repo updated
-             {:enqueue-asset-task-f sync-assets/enqueue-asset-task!
-              :current-client-f current-client
-              :broadcast-rtc-state!-f broadcast-rtc-state!
-              :fail-fast-f fail-fast})))
+            (send! ws {:type "hello" :client repo})))
     (close-stale-ws-loop updated ws url)))
 
 (defn- stop-current-client!
@@ -421,6 +408,14 @@
 
         (not (client-op-ready? repo))
         (log/info :db-sync/start-skipped {:repo repo :graph-id graph-id :base base :reason :client-op-not-ready})
+
+        ;; A visibility or network event may restart sync during backoff.
+        (and (= repo (:repo current))
+             (= graph-id (:graph-id current))
+             (some-> current :reconnect deref :timer)
+             (= (:ws-url current) (sync-transport/format-ws-url base graph-id))
+             (= (:ws-token current) (sync-util/auth-token)))
+        nil
 
         (active-client-for? current repo graph-id)
         (do
@@ -495,8 +490,8 @@
   (sync-apply/rehydrate-large-titles-from-db! repo graph-id))
 
 (defn upload-graph!
-  [repo]
-  (sync-upload/upload-graph! repo))
+  [repo graph-e2ee?]
+  (sync-upload/upload-graph! repo {:graph-e2ee? graph-e2ee?}))
 
 (defn create-remote-graph!
   [repo opts]

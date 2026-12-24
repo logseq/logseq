@@ -5,6 +5,7 @@
             [clojure.string :as string]
             [datascript.core :as d]
             [frontend.components.property.value :as property-value]
+            [frontend.components.select :as select]
             [frontend.db.async :as db-async]
             [frontend.db.hooks :as db-hooks]
             [frontend.handler.block :as block-handler]
@@ -29,6 +30,14 @@
         (if (some? previous-react)
           (gobj/set js/globalThis "React" previous-react)
           (js-delete js/globalThis "React"))))))
+
+(deftest expanding-node-suggestions-preserves-keyboard-selection
+  (let [initial (mapv #(hash-map :value %) (range 80 100))
+        expanded (mapv #(hash-map :value %) (range 100))
+        rows (#'select/append-results initial expanded 100)]
+    (is (= initial (take 20 rows)))
+    (is (= (nth initial 8) (nth rows 8)))
+    (is (= (range 80) (map :value (drop 20 rows))))))
 
 (deftest alias-node-selection-preserves-entity-id-semantics-test
   (async done
@@ -498,15 +507,36 @@
            (#'property-value/scoped-class-nodes
             property [page-class tag-class] nil {} [])))))
 
-(deftest property-value-selected-detects-current-ref-value-test
-  (is (true? (#'property-value/property-value-selected?
-              [{:db/id 4
-                :db/ident :logseq.class/Page}]
-              4)))
-  (is (false? (#'property-value/property-value-selected?
-               [{:db/id 5
-                 :db/ident :logseq.class/Tag}]
-               4))))
+(deftest selected-option-ids-preserve-refs-and-match-local-text-copies
+  (is (= [4] (#'property-value/selected-option-ids [{:db/id 4 :db/ident :logseq.class/Page}] nil)))
+  (is (= [10] (#'property-value/selected-option-ids [{:db/id 5 :block/title "red"}] {"red" 10})))
+  (is (empty? (#'property-value/selected-option-ids [{:db/id 5 :block/title "blue"}] {"red" 10}))))
+
+(deftest batch-toggle-removes-local-text-by-picker-id
+  (async done
+         (let [a (random-uuid)
+               b (random-uuid)
+               block {:block/uuid a :user.property/color [{:db/id 5 :block/title "red"}
+                                                          {:db/id 6 :block/title "blue"}]}
+               property {:db/ident :user.property/color
+                         :db/valueType :db.type/ref
+                         :db/cardinality :db.cardinality/many}
+               calls* (atom [])]
+           (-> (p/with-redefs [state/get-current-repo (constantly "test")
+                               property-value/get-operating-blocks (constantly [block {:block/uuid b}])
+                               db-async/<get-block (fn [& _] (p/resolved block))
+                               db-property-handler/batch-set-property!
+                               (fn [& _] (is false "Already selected") (p/resolved nil))
+                               db-property-handler/batch-delete-property-value!
+                               (fn [ids k v] (swap! calls* conj [(vec ids) k v]) (p/resolved nil))]
+                 (#'property-value/add-or-remove-property-value
+                  block property 10 true {:ids-by-label {"red" 10}}))
+               (p/then (fn [_]
+                         (is (= [[[a b] :user.property/color 10]] @calls*))
+                         (done)))
+               (p/catch (fn [error]
+                          (is false (str error))
+                          (done)))))))
 
 (deftest property-multiple-values-treats-tags-as-many-test
   (is (true? (#'property-value/property-multiple-values?

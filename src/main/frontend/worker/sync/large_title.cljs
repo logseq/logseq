@@ -3,6 +3,7 @@
   (:require [datascript.core :as d]
             [logseq.db :as ldb]
             [promesa.core :as p]
+            [frontend.worker.sync.auth :as sync-auth]
             [frontend.worker.sync.util :refer [get-graph-id]]))
 
 (def large-title-byte-limit 4096)
@@ -74,7 +75,6 @@
            title
            aes-key
            http-base
-           auth-headers
            fail-fast-f
            encrypt-text-value-f]}]
   (when-not (seq http-base)
@@ -88,12 +88,11 @@
                       (p/let [payload-str (encrypt-text-value-f aes-key title)]
                         (.encode text-encoder payload-str))
                       (p/resolved title))
-            headers (merge {"content-type" "text/plain; charset=utf-8"
-                            "x-amz-meta-type" asset-type}
-                           auth-headers)
-            resp (js/fetch url #js {:method "PUT"
-                                    :headers (clj->js headers)
-                                    :body payload})]
+            ^js resp (sync-auth/<fetch-asset!
+                      graph-id url
+                      {:method "PUT" :body payload
+                       :headers {"content-type" "text/plain; charset=utf-8"
+                                 "x-amz-meta-type" asset-type}})]
       (if (.-ok resp)
         (large-title-object asset-uuid asset-type)
         (fail-fast-f :db-sync/large-title-upload-failed
@@ -105,7 +104,6 @@
            obj
            aes-key
            http-base
-           auth-headers
            fail-fast-f
            decrypt-text-value-f]}]
   (when-not (seq http-base)
@@ -113,8 +111,7 @@
   (when-not (seq graph-id)
     (fail-fast-f :db-sync/missing-field {:repo repo :field :graph-id}))
   (let [url (asset-url http-base graph-id (:asset-uuid obj) (:asset-type obj))]
-    (p/let [resp (js/fetch url #js {:method "GET"
-                                    :headers (clj->js auth-headers)})]
+    (p/let [^js resp (sync-auth/<fetch-asset! graph-id url {:method "GET"})]
       (when-not (.-ok resp)
         (fail-fast-f :db-sync/large-title-download-failed
                      {:repo repo :status (.-status resp)}))
@@ -146,6 +143,29 @@
                        (conj acc placeholder
                              [:db/add (nth item 1) large-title-object-attr obj]))))
           (p/recur (rest remaining) (conj acc item)))))))
+
+(defn- <download-title-batches!
+  [download! items]
+  ;; A missing file must not prevent unrelated titles from loading.
+  (let [failure (atom nil)
+        attempt (fn [item]
+                  (-> (download! item)
+                      (p/catch (fn [error]
+                                 (when (#{401 403} (:status (ex-data error)))
+                                   (throw error))
+                                 (compare-and-set! failure nil error)
+                                 nil))))]
+    (p/loop [batches (partition-all 10 items)
+             results []]
+      (if-let [batch (first batches)]
+        (p/let [downloaded (p/all (mapv attempt batch))]
+          (p/recur (rest batches) (into results downloaded)))
+        (if-let [error @failure] (throw error) results)))))
+
+(defn- title-placeholder? [db eid obj]
+  (let [block (d/entity db eid)]
+    (and (= obj (get block large-title-object-attr))
+         (or (nil? (:block/title block)) (= "" (:block/title block))))))
 
 (defn rehydrate-large-titles!
   [repo {:keys [graph-id
@@ -182,19 +202,24 @@
                                (ensure-graph-aes-key-f repo graph-id*)))
                 _ (when (and (graph-e2ee?-f repo) (nil? aes-key*))
                     (fail-fast-f :db-sync/missing-field {:repo repo :field :aes-key}))]
-          (p/all
-           (mapv (fn [{:keys [e obj]}]
-                   (let [eid (resolve-large-title-item-eid @conn* {:e e :obj obj})]
-                     (when-not eid
-                       (fail-fast-f :db-sync/large-title-entity-missing
-                                     {:repo repo :e e :obj obj}))
-                     (p/let [title (download-fn repo graph-id* obj aes-key*)]
-                       (ldb/transact! conn*
-                                      [[:db/add eid :block/title title]]
-                                      {:rtc-tx? true
-                                       :persist-op? false
-                                       :op :large-title-rehydrate}))))
-                 items)))))))
+          (<download-title-batches!
+           (fn [{:keys [e obj]}]
+             (let [eid (resolve-large-title-item-eid @conn* {:e e :obj obj})]
+               (when-not eid
+                 (fail-fast-f :db-sync/large-title-entity-missing
+                               {:repo repo :e e :obj obj}))
+               (if-not (title-placeholder? @conn* eid obj)
+                 (p/resolved nil)
+                 (p/let [title (download-fn repo graph-id* obj aes-key*)]
+                   ;; Edits, newer journal rows or a graph switch can win the race.
+                   (when (and (or conn (identical? conn* (get-conn-f repo)))
+                              (title-placeholder? @conn* eid obj))
+                     (ldb/transact! conn*
+                                    [[:db/add eid :block/title title]]
+                                    {:rtc-tx? true
+                                     :persist-op? false
+                                     :op :large-title-rehydrate}))))))
+           items))))))
 
 (defn offload-large-titles-in-datoms-batch
   ([repo graph-id datoms aes-key upload-fn]

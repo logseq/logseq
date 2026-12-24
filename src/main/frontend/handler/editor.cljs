@@ -833,18 +833,27 @@
              {:outliner-op :cycle-todos}
              (db-based-cycle-todo! block))))))))
 
+(defn- blank-library-entry?
+  [config block value]
+  (and (:library? config)
+       (string/blank? value)
+       (string/blank? (:block/title block))
+       (= "" (:block/name block))))
+
 (defn delete-block-aux!
   ([block]
    (delete-block-aux! block nil))
   ([block edit-block-f]
    (when block
-     (let [blocks (block-handler/get-top-level-blocks [block])]
+     (let [blocks (block-handler/get-top-level-blocks [block])
+           [_ _ config] (state/get-editor-args)
+           discard? (blank-library-entry? config block (:block/title block))]
        (ui-outliner-tx/transact!
         (cond-> (merge {:outliner-op :delete-blocks}
                        (block-handler/outliner-tx-meta block))
           edit-block-f
           (assoc :editor/edit-block-fn (fn [_rows] (edit-block-f))))
-        (outliner-op/delete-blocks! blocks {}))))))
+        (outliner-op/delete-blocks! blocks (if discard? {:discard-empty-library-page? true} {})))))))
 
 (defn- previous-block-edit
   [block value container-id node]
@@ -1883,6 +1892,21 @@
     "" @commands/*initial-commands
     (commands/get-matched-commands command)))
 
+(defn- update-command-matches!
+  [input]
+  ;; Delete can change the text after the caret without changing the query.
+  (if (= commands/command-trigger (second (re-find #"(\S+)\s+$" (.-value input))))
+    (state/clear-editor-action!)
+    (let [command (get-last-command input)
+          latest @commands/*latest-matched-command]
+      ;; After a miss, backspacing to the last match must restore its results.
+      (when-not (and (= command latest) @commands/*matched-commands)
+        (if-let [matches (seq (get-matched-commands command))]
+          (commands/set-matched-commands! command matches)
+          (if (> (- (count command) (count latest)) 2)
+            (state/clear-editor-action!)
+            (reset! commands/*matched-commands nil)))))))
+
 (defn auto-complete?
   []
   (or @*asset-uploading?
@@ -2151,7 +2175,7 @@
       ;; in an effect of the editor box, which re-rendered on every keystroke.
       (if (state/get-state :editor/on-paste?)
         (state/set-state! :editor/on-paste? false)
-        (handle-last-input)))))
+        (handle-last-input e)))))
 
 (defn- start-of-new-word?
   [input pos]
@@ -2174,7 +2198,7 @@
    (when (string? q)
      (re-find #"^#?\+[A-Za-z]" (string/trim q)))))
 
-(defn handle-last-input []
+(defn handle-last-input [e]
   (let [input           (state/get-input)
         input-id        (state/get-edit-input-id)
         edit-block      (state/get-edit-block)
@@ -2222,6 +2246,11 @@
         (state/set-editor-action-data! {:pos (cursor/get-caret-pos input)})
         (state/set-editor-last-pos! pos)
         (state/set-editor-action! :page-search-hashtag))
+
+      ;; Enter can select a command before the last character's keyup.
+      (and (= :commands (state/get-editor-action))
+           (not (util/native-event-is-composing? e)))
+      (update-command-matches! input)
 
       :else
       nil)))
@@ -2519,8 +2548,14 @@
   (when-not (auto-complete?)
     (let [{:keys [block config value]} state]
       (when block
-        (if-not (string/blank? value)
+        (cond
+          (blank-library-entry? config block value)
+          (escape-editing)
+
+          (not (string/blank? value))
           (insert-new-block! state value nil)
+
+          :else
           (let [repo (state/get-current-repo)
                 top-level? (last-top-level-child? config block)
                 ordered? (own-order-number-list? (latest-renderer-block block))]
@@ -3557,17 +3592,8 @@
                                                           :type :quote
                                                           :update-current-block? true}]))
 
-          ;; When you type something after /
           (and (= :commands (state/get-editor-action)) (not= k commands/command-trigger))
-          (if (= commands/command-trigger (second (re-find #"(\S+)\s+$" value)))
-            (state/clear-editor-action!)
-            (let [command (get-last-command input)
-                  matched-commands (get-matched-commands command)]
-              (if (seq matched-commands)
-                (commands/set-matched-commands! command matched-commands)
-                (if (> (- (count command) (count @commands/*latest-matched-command)) 2)
-                  (state/clear-editor-action!)
-                  (reset! commands/*matched-commands nil)))))
+          (update-command-matches! input)
 
           :else
           (default-case-for-keyup-handler input current-pos k code is-processed?))
@@ -4353,12 +4379,21 @@
 (defn escape-editing
   [& {:keys [select? save-block? editing-another-block?]
       :or {save-block? true}}]
-  (let [input-id (state/get-edit-input-id)]
+  (let [input-id (state/get-edit-input-id)
+        [_ _ config] (state/get-editor-args)
+        block (state/get-edit-block)
+        discard? (and save-block? (:library? config)
+                      (not (state/editor-in-composition?))
+                      (blank-library-entry? config block (or (editor-input-value input-id)
+                                                             (state/get-edit-content))))]
     (p/do!
-     (when save-block? (save-current-block!))
+     (when save-block?
+       (if discard?
+         (delete-block-aux! block)
+         (save-current-block!)))
      ;; a click during the save opened another editor: it stays open
      (when (still-editing? input-id)
-       (if select?
+       (if (and select? (not discard?))
          (when-let [node (some-> (state/get-input) (util/rec-get-node "ls-block"))]
            (state/exit-editing-and-set-selected-blocks! [node]))
          (when-not editing-another-block?

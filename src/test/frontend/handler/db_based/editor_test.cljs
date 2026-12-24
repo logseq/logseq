@@ -1,10 +1,16 @@
 (ns frontend.handler.db-based.editor-test
   (:require [cljs.test :refer [are async deftest is testing]]
+            [datascript.core :as d]
             [frontend.db :as db]
             [frontend.db.async :as db-async]
             [frontend.handler.db-based.editor :as db-editor-handler]
             [frontend.handler.property :as property-handler]
             [frontend.state :as state]
+            [frontend.worker.handler.block :as block-handler]
+            [frontend.worker.pipeline :as worker-pipeline]
+            [logseq.db :as ldb]
+            [logseq.db.test.helper :as db-test]
+            [logseq.outliner.core :as outliner-core]
             [promesa.core :as p]))
 
 (deftest wrap-parse-block-standalone-fenced-code-test
@@ -101,6 +107,73 @@
                  (:block/title result)))
           (is (= [tag-uuid] (map :block/uuid (:block/refs result)))))))))
 
+(deftest save-block-with-autocompleted-page-ref-test
+  (testing "a page chosen in autocomplete is saved as a reference and isn't rewritten"
+    (let [conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "Source"}
+                  :blocks [{:block/title "first"}]}
+                 {:page {:block/title "Target"}}])
+          block (db-test/find-block-by-content @conn "first")
+          target (ldb/get-page @conn "Target")
+          page-class (d/entity @conn :logseq.class/Page)
+          entity-datoms (fn [entity]
+                          (mapv (juxt :a :v) (d/datoms @conn :eavt (:db/id entity))))
+          ;; same block map that the editor receives from the worker
+          chosen-page (:block (block-handler/get-block-and-children
+                               @conn (:block/uuid target) {:children? false}))
+          ;; The worker may commit a rename while the editor holds the snapshot.
+          _ (d/transact! conn [{:db/id (:db/id target)
+                                :block/title "Renamed"
+                                :block/name "renamed"}])
+          target-before (entity-datoms target)
+          page-class-before (entity-datoms page-class)
+          pipeline-before @ldb/*transact-pipeline-fn]
+      (ldb/register-transact-pipeline-fn! worker-pipeline/transact-pipeline)
+      (try
+        (let [parsed (with-redefs [state/get-state (fn [k]
+                                                     (when (= :editor/block-refs k)
+                                                       #{chosen-page}))]
+                       (db-editor-handler/wrap-parse-block
+                        {:db/id (:db/id block)
+                         :block/uuid (:block/uuid block)
+                         :block/title "[[Target]]"}))]
+          (outliner-core/save-block! conn parsed)
+          (is (= [(:db/id target)]
+                 (map :db/id (:block/refs (d/entity @conn (:db/id block))))))
+          (is (= target-before (entity-datoms target)))
+          (is (= page-class-before (entity-datoms page-class))))
+        (finally
+          (reset! ldb/*transact-pipeline-fn pipeline-before))))))
+
+(deftest block-reference-preserves-target-page-ref-test
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Source"}
+                :blocks [{:block/title "first"} {:block/title "second"}]}
+               {:page {:block/title "LabTarget"}}])
+        target (db-test/find-block-by-content @conn "first")
+        second-block (db-test/find-block-by-content @conn "second")
+        page (ldb/get-page @conn "LabTarget")
+        parse (fn [id title]
+                (db-editor-handler/wrap-parse-block {:block/uuid id :block/title title}))
+        refs (fn [id] (map :db/id (:block/refs (d/entity @conn [:block/uuid id]))))
+        pipeline-before @ldb/*transact-pipeline-fn]
+    (ldb/register-transact-pipeline-fn! worker-pipeline/transact-pipeline)
+    (try
+      (outliner-core/save-block! conn (parse (:block/uuid target) "[[LabTarget]]"))
+      (is (= [(:db/id page)] (refs (:block/uuid target))))
+      (doseq [insert? [false true]]
+        (let [id (if insert? (random-uuid) (:block/uuid second-block))
+              block (parse id (str "[[" (:block/uuid target) "]]"))]
+          (if insert?
+            (outliner-core/insert-blocks! conn [block] target {:sibling? true :keep-uuid? true})
+            (outliner-core/save-block! conn block))
+          (is (= [(:db/id target)] (refs id)))
+          (is (= (str "[[" (:block/uuid page) "]]")
+                 (:block/raw-title (d/entity @conn (:db/id target)))))
+          (is (= [(:db/id page)] (refs (:block/uuid target))))))
+      (finally
+        (reset! ldb/*transact-pipeline-fn pipeline-before)))))
+
 (deftest wrap-parse-block-preserves-multiple-block-refs-test
   (testing "multiple block refs are preserved without renderer DB validation"
     (let [block-uuid #uuid "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -142,11 +215,12 @@
                     :block/title "Cached Ref"}]
     (with-redefs [state/get-state (fn [k]
                                     (case k
-                                      :editor/block-refs #{cached-ref}
+                                      :editor/block-refs #{(assoc cached-ref :block/properties {:block/tags #{4}})}
                                       nil))]
       (let [result (db-editor-handler/wrap-parse-block
                     {:block/uuid block-uuid
                      :block/title "[[Cached Ref]]"})]
+        (is (not (contains? (first (:block/refs result)) :block/properties)))
         (is (= (str "[[" cached-ref-uuid "]]")
                (:block/title result)))
         (is (= [cached-ref-uuid]

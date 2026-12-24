@@ -92,6 +92,35 @@
     (k/backspace)
     (w/wait-for-not-visible ".ui__popover-content")))
 
+(deftest slash-command-forward-delete-test
+  (b/new-block "x ")
+  (util/move-cursor-to-start)
+  (util/press-seq "/")
+  (w/wait-for ".cp__commands-slash")
+  (k/delete)
+  (is (= "/ " (util/get-edit-content)))
+  (w/wait-for-not-visible ".cp__commands-slash")
+  (let [editor-id (.getAttribute (util/get-editor) "id")]
+    (k/enter)
+    (w/wait-for (str util/editor-q ":not(#" editor-id ")"))
+    (is (= "" (util/get-edit-content)))))
+
+(deftest youtube-timestamp-without-player-test
+  (let [command "a.menu-link.chosen:has-text('Embed YouTube timestamp')"
+        selection "() => [document.activeElement.selectionStart, document.activeElement.selectionEnd]"]
+    (b/new-block "Project notes after")
+    (util/move-cursor-to-end)
+    (dotimes [_ (count " after")]
+      (k/arrow-left))
+    (util/press-seq " /youtube timestamp" {:delay 20})
+    (w/wait-for command)
+    (let [caret (w/eval-js selection)]
+      (k/enter)
+      (w/wait-for-not-visible command)
+      (is (= "Project notes /youtube timestamp after" (util/get-edit-content)))
+      (is (= caret (w/eval-js selection)))
+      (assert/assert-is-visible (w/get-by-text "YouTube player isn't ready yet.")))))
+
 (deftest slash-command-group-headings-test
   (testing "unfiltered slash popup shows section headings"
     (b/new-block "slash-headings")
@@ -172,6 +201,25 @@
     (util/exit-edit)
     (is (= "block test" (util/get-text "a.page-ref")))))
 
+(defn- assert-command-input-arrow-navigation
+  [command url expected-edit-content]
+  (b/new-block "")
+  (util/input-command command)
+  (w/wait-for "[data-editor-popup-ref='input'] input")
+  (util/press-seq url)
+  (k/arrow-left)
+  (util/press-seq "$")
+  (k/arrow-right)
+  (util/press-seq "1")
+  (k/tab)
+  (util/press-seq "Price 5")
+  (k/arrow-left)
+  (util/press-seq "$")
+  (k/arrow-right)
+  (util/press-seq "0")
+  (k/enter)
+  (is (= expected-edit-content (util/get-edit-content))))
+
 (deftest link-test
   (testing "/link"
     (let [add-logseq-link (fn []
@@ -191,6 +239,13 @@
                   " some content "
                   "[Logseq](https://logseq.com)") (util/get-edit-content))))))
 
+(deftest link-arrow-navigation-test
+  (testing "/link ArrowLeft/ArrowRight stay in the command inputs"
+    (assert-command-input-arrow-navigation
+     "link"
+     "https://logseq.com/a"
+     "[Price $50](https://logseq.com/$a1)")))
+
 (deftest link-image-test
   (testing "/image link"
     (b/new-block "")
@@ -201,6 +256,13 @@
     (k/tab)
     (k/enter)
     (is (= "![Logseq](https://logseq.com/test.png)" (util/get-edit-content)))))
+
+(deftest image-link-arrow-navigation-test
+  (testing "/image link ArrowLeft/ArrowRight stay in the command inputs"
+    (assert-command-input-arrow-navigation
+     "image link"
+     "https://logseq.com/test.png?v=a"
+     "![Price $50](https://logseq.com/test.png?v=$a1)")))
 
 (deftest underline-test
   (testing "/underline"
@@ -284,6 +346,20 @@
         (is (= text (util/get-edit-content)))
         (util/exit-edit)
         (w/wait-for heading)))))
+
+(deftest heading-enter-before-keyup-test
+  (b/new-block "Fast heading ")
+  (util/press-seq "/h")
+  (w/wait-for "a.menu-link.chosen:has-text('Heading 1')")
+  (let [keyboard (.keyboard (w/get-page))]
+    (.down keyboard "3")
+    (try
+      (k/enter)
+      (finally
+        (.up keyboard "3"))))
+  (is (= "Fast heading " (util/get-edit-content)))
+  (util/exit-edit)
+  (assert/assert-is-visible "h3.block-title-wrap.as-heading:has-text('Fast heading')"))
 
 (deftest clear-heading-test
   (testing "/clear heading"
@@ -486,6 +562,9 @@
   (testing "calculator"
     (b/new-block "")
     (util/input-command "calculator")
+    ;; util/input fills the focused element: wait until CodeMirror has the focus,
+    ;; or the text goes to the block's textarea the calculator replaces
+    (w/wait-for ".CodeMirror-focused")
     (util/input "1 + 2")
     (w/wait-for "div.extensions__code-calc-output-line")
     (is (= "3" (util/get-text "div.extensions__code-calc-output-line")))

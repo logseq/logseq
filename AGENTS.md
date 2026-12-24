@@ -40,6 +40,11 @@
 - PR titles must describe the code change only.
 - Before creating or updating commits or PRs, verify that the generated metadata does not contain "Codex" or any agent name in any casing.
 
+## UI/UX Pull Requests
+- Every PR that changes UI or UX must include a before-and-after comparison video showing the experience before and after the change.
+- Attach the video to the PR description so it plays inline, for example with `gh pr create --body-file ... --attach ...` or `gh pr edit --body-file ... --attach ...`.
+- Keep video files out of Git commits.
+
 ## Agent-Specific Notes
 - Use repo-local skills discovered under `.agents/skills/`; load the matching `SKILL.md` before editing files or proposing changes.
 - **i18n (mandatory)**: Always load `.agents/skills/logseq-i18n/SKILL.md` before any change that adds, edits, or removes user-facing UI text, regardless of whether other skills also apply.

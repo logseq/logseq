@@ -176,6 +176,7 @@
 (hsx/defc property-select
   [select-opts]
   (let [[properties set-properties!] (hooks/use-state nil)
+        [conversion-page set-conversion-page!] (hooks/use-state nil)
         [q set-q!] (hooks/use-state "")]
     (hooks/use-effect!
      (fn []
@@ -187,15 +188,17 @@
      [])
     (hooks/use-effect!
      (fn []
-       (p/let [repo (state/get-current-repo)
-               block (when-not (string/blank? q)
-                       (db-async/<get-block repo q {:children? false}))
-               internal-page-exists? (entity/internal-page? block)]
-         (when internal-page-exists?
-           (set-properties!
-            (cons (assoc block :convert-page-to-property? true) properties)))))
+       (let [active? (volatile! true)]
+         (when-not (string/blank? q)
+           (p/let [block (db-async/<get-block (state/get-current-repo) q {:children? false})]
+             (when (and @active? (entity/internal-page? block) (not (ldb/hidden? block)))
+               (set-conversion-page! [q (assoc block :convert-page-to-property? true)]))))
+         #(vreset! active? false)))
      [q])
     (let [transform-fn (:transform-fn select-opts)
+          property-options (if (= q (first conversion-page))
+                             (cons (second conversion-page) properties)
+                             properties)
           items (->>
                  (map (fn [x]
                         (let [convert? (:convert-page-to-property? x)]
@@ -219,7 +222,7 @@
                            :db/ident (:db/ident x)
                            :block/title (or (db-property/built-in-display-title x t)
                                             (:block/title x))
-                           :convert-page-to-property? convert?})) properties)
+                           :convert-page-to-property? convert?})) property-options)
                  (util/distinct-by-last-wins (fn [item] (or (:value item) (:db/ident item)))))
           property-transform-fn (fn [results input]
                                   (let [results (prefer-exact-property-title-match results input)
@@ -244,6 +247,7 @@
                          :show-new-when-not-exact-match? true
                          ;; :exact-match-exclude-items (fn [s] (contains? excluded-properties s))
                          :input-default-placeholder (t :property/add-or-change)
+                         :input-debounce-ms 25
                          :on-input set-q!
                          :transform-fn property-transform-fn}
                         select-opts))]])))
@@ -339,31 +343,38 @@
   [block property class-schema?]
   (let [title (db-property/built-in-display-title property t)
         description (property-description-title property)
+        show-menu! (fn [^js e]
+                     (shui/popup-show! (.-currentTarget e)
+                                       (fn []
+                                         (property-config/property-dropdown property block {:debug? (.-altKey e)
+                                                                                            :class-schema? class-schema?}))
+                                       {:content-props
+                                        {:class "ls-property-dropdown as-root"
+                                         :onEscapeKeyDown (fn [e]
+                                                            (util/stop e)
+                                                            (shui/popup-hide!)
+                                                            (when-let [input (state/get-input)]
+                                                              (.focus input)))}
+                                        :align "start"
+                                        :dropdown-menu? true
+                                        :as-dropdown? true}))
         key-title (shui/trigger-as
                    :a
                    {:tabIndex 0
                     :class "property-k flex select-none jtrigger w-full"
                     :on-pointer-down (fn [^js e]
-                                       (when (util/meta-key? e)
+                                       ;; Prevent the page title from recording a pending context menu.
+                                       (when (util/right-click? e)
+                                         (util/stop-propagation e))
+                                       (when (and (zero? (.-button e)) (util/meta-key? e))
                                          (route-handler/redirect-to-page! (:block/uuid property))
                                          (.preventDefault e)))
-                    :on-click (fn [^js/MouseEvent e]
+                    :on-click (fn [e]
                                 (when-not (util/meta-key? e)
-                                  (shui/popup-show! (.-target e)
-                                                    (fn []
-                                                      (property-config/property-dropdown property block {:debug? (.-altKey e)
-                                                                                                         :class-schema? class-schema?}))
-                                                    {:content-props
-                                                     {:class "ls-property-dropdown as-root"
-                                                      :onEscapeKeyDown (fn [e]
-                                                                         (util/stop e)
-                                                                         (shui/popup-hide!)
-                                                                         (when-let [input (state/get-input)]
-                                                                           (.focus input)))}
-                                                     :align "start"
-                                                     :dropdown-menu? true
-                                                     :as-dropdown? true})))}
-
+                                  (show-menu! e)))
+                    :on-context-menu (fn [e]
+                                       (util/stop e)
+                                       (show-menu! e))}
                    title)]
     (if (string/blank? description)
       key-title

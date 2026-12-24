@@ -14,8 +14,14 @@ let bot_key =
     root = "11111111-1111-4111-8111-111111111111" }
 
 let bot_input revision outline_edn =
-  Bot_session.{ revision; outline_edn; human_blocks = [bot_key.root];
+  Bot_session.{ origin = Journal; revision; outline_edn; human_blocks = [bot_key.root];
     legacy_digest = Digest.to_hex (Digest.string outline_edn) }
+
+let scheduled_bot_input revision outline_edn =
+  let task = "55555555-5555-4555-8555-555555555555" in
+  let open Bot_session in
+  let origin = Scheduled { task; scheduled_ms = 1797300000000L; journal_day = 20261215 } in
+  { (bot_input revision outline_edn) with origin; human_blocks = [ task ] }
 
 let bot_thread = "22222222-2222-4222-8222-222222222222"
 
@@ -93,6 +99,186 @@ let () =
               | [], [ Start { thread = Some id; _ } ] when id = bot_thread -> ()
               | _ -> fail_test "Expected no replay and one resumed turn for the edit")
           | _ -> fail_test "Expected a new turn"));
+
+  test "Scheduled Bot publication survives restart and only human tasks resume its thread"
+    (fun () ->
+      let open Bot_session in
+      let task = "55555555-5555-4555-8555-555555555555" in
+      let origin = Scheduled { task; scheduled_ms = 1797300000000L; journal_day = 20261215 } in
+      let request = { (bot_input 1L "daily brief") with origin; human_blocks = [ task ] } in
+      let started = step (initial (empty bot_key) |> Result.get_ok) (Observed request) in
+      let run = match started.effects with
+        | Start { run; _ } :: _ -> run
+        | _ -> failwith "Expected the due task to start"
+      in
+      let running = (step started.next (Thread_bound (run, bot_thread))).next in
+      let ready = step running (Finished { run; applied = 1L; result = bot_result }) in
+      let saved = encode (snapshot ready.next) |> decode bot_key ~legacy_inputs:[] |> Result.get_ok in
+      (match recovery saved with
+      | [], Publish { expected; result; _ } :: _ when expected = request && result.response_id = bot_key.root -> ()
+      | _ -> fail_test "Only publication should resume at the original result UUID");
+      let restored = initial saved |> Result.get_ok in
+      let committed = step restored (Publication_finished (run, Committed 2L)) in
+      let output = { (bot_input 3L "brief") with human_blocks = [] } in
+      let idle = step committed.next (Observed output) in
+      if idle.effects <> [] then fail_test "The Bot's own output triggered work";
+      let follow_up = { (bot_input 4L "expand brief") with human_blocks = [ bot_result.memory_id ] } in
+      match (step idle.next (Observed follow_up)).effects with
+      | Start { thread = Some id; _ } :: _ when id = bot_thread -> ()
+      | _ -> fail_test "Expected the human follow-up to resume the same thread");
+
+  test "Bot scheduling requests reject invalid recurrence and survive publication recovery"
+    (fun () ->
+      let open Bot_session in
+      let response frequency =
+        Printf.sprintf
+          {|{"revision":"1","conclusion":"Scheduled","details":[],"tasks":[],"memory":[],
+             "schedule":{"title":"Check builds","scheduled_ms":1797300000000,
+             "repeat":{"type":"++","unit":"hour","frequency":%d}}}|} frequency
+        |> Bot_agent_support.decode_response
+      in
+      (match response 0 with
+      | exception Invalid_argument _ -> ()
+      | _ -> fail_test "Expected a nonpositive repeat interval to be rejected");
+      let applied, reply, _ = response 2 in
+      let started = step (initial (empty bot_key) |> Result.get_ok) (Observed (bot_input 1L "schedule")) in
+      let run = match started.effects with
+        | Start { run; _ } :: _ -> run
+        | _ -> failwith "Expected a new request"
+      in
+      let running = (step started.next (Thread_bound (run, bot_thread))).next in
+      let result = { bot_result with reply } in
+      let ready = step running (Finished { run; applied; result }) in
+      let saved = encode (snapshot ready.next) |> decode bot_key ~legacy_inputs:[] |> Result.get_ok in
+      match recovery saved with
+      | [], Publish { result = restored; _ } :: _ when restored = result -> ()
+      | _ -> fail_test "Expected to recover the entire scheduling request");
+
+  test "Bot snapshot rejects persisted input without a schedule key"
+    (fun () ->
+      let open Bot_session in
+      let encoded = at_startup bot_key (bot_input 1L "original") |> encode in
+      let latest = Edn_util.get encoded "latest" |> Option.get in
+      let malformed = Edn_util.assoc "latest" (Edn_util.remove "schedule" latest) encoded in
+      match decode bot_key ~legacy_inputs:[] malformed with
+      | Error Invalid_snapshot -> ()
+      | Ok _ -> fail_test "Expected a missing schedule key to reject the snapshot");
+
+  test "Bot snapshot restores explicit nil schedule as Journal"
+    (fun () ->
+      let open Bot_session in
+      let encoded = at_startup bot_key (bot_input 1L "original") |> encode in
+      let latest = Edn_util.get encoded "latest" |> Option.get in
+      (match Edn_util.get latest "schedule" with
+      | Some value when Edn_util.is_null value -> ()
+      | _ -> fail_test "Expected Journal input to encode an explicit nil schedule");
+      match decode bot_key ~legacy_inputs:[] encoded with
+      | Ok decoded ->
+          let latest = Edn_util.get (encode decoded) "latest" |> Option.get in
+          (match Edn_util.get latest "schedule" with
+          | Some value when Edn_util.is_null value -> ()
+          | _ -> fail_test "Expected explicit nil schedule to restore Journal")
+      | Error _ -> fail_test "Expected explicit nil schedule to restore");
+
+  test "Bot snapshot roundtrips a valid scheduled input"
+    (fun () ->
+      let open Bot_session in
+      let input = scheduled_bot_input 1L "daily brief" in
+      let encoded = at_startup bot_key input |> encode in
+      match decode bot_key ~legacy_inputs:[] encoded with
+      | Ok decoded ->
+          let latest = Edn_util.get (encode decoded) "latest" |> Option.get in
+          let schedule = Edn_util.get latest "schedule" |> Option.get in
+          if Edn_util.is_null schedule
+             || Edn_util.get_string schedule "task" <> Some "55555555-5555-4555-8555-555555555555"
+             || Edn_util.get_int64 schedule "scheduled-ms" <> Some 1797300000000L
+             || Edn_util.get_int schedule "journal-day" <> Some 20261215
+          then fail_test "Expected the scheduled input to roundtrip"
+      | Error _ -> fail_test "Expected the scheduled snapshot to decode");
+
+  test "Scheduled Bot retries the same due input after failure"
+    (fun () ->
+      let open Bot_session in
+      let request = scheduled_bot_input 1L "daily brief" in
+      let started = step (initial (empty bot_key) |> Result.get_ok) (Observed request) in
+      let run = match started.effects with
+        | Start { run; _ } :: _ -> run
+        | _ -> failwith "Expected the due task to start"
+      in
+      let running = (step started.next (Thread_bound (run, bot_thread))).next in
+      let failed = step running (Failed (run, 1L)) in
+      if failed.effects <> [] then fail_test "Scheduled failure should not start immediately";
+      let due = scheduled_bot_input 2L "daily brief" in
+      match (step failed.next (Observed due)).effects with
+      | Start { input; _ } :: _ when input = due -> ()
+      | _ -> fail_test "Expected the same scheduled input to start again after failure");
+
+  test "Scheduled Bot keeps a newer revision when a failed run reports an older one"
+    (fun () ->
+      let open Bot_session in
+      let request = scheduled_bot_input 1L "daily brief" in
+      let started = step (initial (empty bot_key) |> Result.get_ok) (Observed request) in
+      let run = match started.effects with
+        | Start { run; _ } :: _ -> run
+        | _ -> failwith "Expected the due task to start"
+      in
+      let running = (step started.next (Thread_bound (run, bot_thread))).next in
+      let updated = scheduled_bot_input 2L "updated brief" in
+      let steered = step running (Observed updated) in
+      (match steered.effects with
+      | [ Steer _ ] -> ()
+      | _ -> fail_test "Expected the scheduled input edit to steer the active run");
+      let failed = step steered.next (Failed (run, 1L)) in
+      match failed.effects with
+      | [ Start { input; _ } ] when input = updated -> ()
+      | _ -> fail_test "Expected the newer scheduled revision to launch after failure");
+
+  test "Scheduled Bot retries after restoring a running checkpoint"
+    (fun () ->
+      let open Bot_session in
+      let request = scheduled_bot_input 1L "daily brief" in
+      let started = step (initial (empty bot_key) |> Result.get_ok) (Observed request) in
+      let run = match started.effects with
+        | Start { run; _ } :: _ -> run
+        | _ -> failwith "Expected the due task to start"
+      in
+      let running = (step started.next (Thread_bound (run, bot_thread))).next in
+      let directory = temp_dir "logseq-cli-bot-scheduled-restart-" in
+      Fun.protect ~finally:(fun () -> remove_tree directory) (fun () ->
+          let store = Bot_store.{ directory } in
+          Bot_store.save store bot_key (snapshot running);
+          let restored = Bot_store.load store bot_key |> Option.get |> initial |> Result.get_ok in
+          let recovery_events, _ = recovery (snapshot restored) in
+          (match recovery_events with
+          | [ Failed (failed_run, _) ] when failed_run = run -> ()
+          | _ -> fail_test "Expected recovery to fail the interrupted run without replay");
+          let recovered =
+            List.fold_left (fun state event -> (step state event).next) restored recovery_events
+          in
+          let due = scheduled_bot_input 2L "daily brief" in
+          match (step recovered (Observed due)).effects with
+          | Start { input; _ } :: _ when input = due -> ()
+          | _ -> fail_test "Expected the restored scheduled input to retry"));
+
+  test "Journal Bot still deduplicates identical input after failure"
+    (fun () ->
+      let open Bot_session in
+      let request = bot_input 1L "original" in
+      let started = step (initial (empty bot_key) |> Result.get_ok) (Observed request) in
+      let run = match started.effects with
+        | Start { run; _ } :: _ -> run
+        | _ -> failwith "Expected a new request"
+      in
+      let running = (step started.next (Thread_bound (run, bot_thread))).next in
+      let failed = step running (Failed (run, 1L)) in
+      if failed.effects <> [] then fail_test "Journal failure should not start immediately";
+      let identical = bot_input 2L "original" in
+      if (step failed.next (Observed identical)).effects <> [] then
+        fail_test "Journal failure should ignore identical input";
+      let edited = bot_input 3L "edited" in
+      match (step failed.next (Observed edited)).effects with
+      | Start { input; _ } :: _ when input = edited -> ()
+      | _ -> fail_test "Expected edited Journal input to start after failure");
 
   test "Journal bot steers an active run and discards an older result"
     (fun () ->
@@ -1211,10 +1397,10 @@ let () =
              "{:open-browser false\n\
              \ :logout-timeout-ms 5000\n\
              \ :auth-path %S\n\
-             \ :http-base %S\n\
+             \ :oauth-logout-endpoint %S\n\
              \ :oauth-client-id \"test-client\"\n\
              \ :oauth-logout-state %S}\n"
-             auth_path base_url state);
+             auth_path (base_url ^ "/logout") state);
         let logout =
           run_cli_p
             [|
@@ -4117,6 +4303,54 @@ let () =
               !invoke_calls
           then Js.Promise.resolve pass
           else fail_promise "missing sync-app-state auth payload"));
+
+  test_promise "sync worker token url ignores custom http-base" (fun () ->
+      let root = temp_dir "logseq-cli-sync-worker-token-url-" in
+      let auth_path = Node.Path.join [| root; "auth.json" |] in
+      let config_path = Node.Path.join [| root; "cli.edn" |] in
+      let invoke_calls = ref Vec.empty in
+      let server =
+        invoke_server (fun body ->
+            invoke_calls := Vec.push_front !invoke_calls body;
+            "null")
+      in
+      with_server server (fun base_url ->
+          write_file auth_path
+            "{\"provider\":\"cognito\",\"id-token\":\"id-token\",\"access-token\":\"access-token\",\"refresh-token\":\"refresh-token\",\"expires-at\":4102444800000}\n";
+          write_file config_path
+            (Printf.sprintf "{:auth-path %S :http-base %S}\n" auth_path
+               "https://sync.invalid");
+          let env = [| ("LOGSEQ_CLI_BASE_URL", base_url) |] in
+          let* result =
+            run_cli_p ~env
+              [|
+                "--root-dir";
+                root;
+                "--output";
+                "json";
+                "sync";
+                "ensure-keys";
+                "--e2ee-password";
+                "pw";
+                "--upload-keys";
+              |]
+          in
+          remove_tree root;
+          ignore (expect_cli_exit_zero "sync worker token url" result);
+          if
+            Vec.exists
+              (fun body ->
+                Js.String.includes ~search:"thread-api/sync-app-state" body
+                && Js.String.includes
+                     ~search:
+                       "https://logseq-prod.auth.us-east-1.amazoncognito.com/oauth2/token"
+                     body
+                && not
+                     (Js.String.includes
+                        ~search:"https://sync.invalid/oauth2/token" body))
+              !invoke_calls
+          then Js.Promise.resolve pass
+          else fail_promise "worker did not get the Cognito token url"));
 
   test_promise "fetch timeout exits non-zero with timeout message" (fun () ->
       Js.Promise.make (fun ~resolve ~reject ->

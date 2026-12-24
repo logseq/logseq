@@ -57,12 +57,34 @@
        " join json_each(kvs.addresses) as child"
        ") select addr from reachable"))
 
+(defn- index-address [value]
+  ;; OCaml DataScript writes decimal strings. CLJS DataScript writes integers.
+  (let [addr (if (and (string? value) (re-matches #"[1-9][0-9]*" value))
+               (js/Number value)
+               value)]
+    (when (and (js/Number.isSafeInteger addr) (pos? addr))
+      addr)))
+
 (defn- index-roots [metadata-content]
   (when metadata-content
     (let [{:keys [eavt aevt avet]} (common/read-transit metadata-content)
-          roots [eavt aevt avet]]
-      (when (every? pos-int? roots)
+          roots (mapv index-address [eavt aevt avet])]
+      (when (every? some? roots)
         (js/JSON.stringify (to-array roots))))))
+
+(defn snapshot-index-complete?
+  "Check the stored root and every reachable index address without decoding the nodes."
+  [sql]
+  (let [content (some-> (select-one sql "select content from kvs where addr = 0")
+                        (aget "content"))
+        roots (try (index-roots content)
+                   (catch :default _ nil))]
+    (and (some? roots)
+         (nil? (select-one sql
+                           (str "select reachable.addr from (" reachable-index-addresses-sql ") as reachable"
+                                " left join kvs as node on node.addr = reachable.addr"
+                                " where node.content is null limit 1")
+                           roots)))))
 
 (defn snapshot-index
   "Capture DataScript's mutable metadata rows and the immutable node addresses they reference."
@@ -135,6 +157,20 @@
                     (binding [*in-sql-transaction?* true]
                       (f))))))
 
+;; Format 2 includes the content digest of offloaded plaintext titles.
+(def ^:private checksum-format "2")
+
+(defn verified-checksum? [sql]
+  (and (= checksum-format (get-meta sql :checksum-format))
+       (string? (get-checksum sql))))
+
+(defn set-verified-checksum! [sql checksum]
+  (with-sql-transaction!
+    sql
+    (fn []
+      (set-checksum! sql checksum)
+      (set-meta! sql :checksum-format checksum-format))))
+
 (defn set-initial-checksum! [sql checksum]
   (with-sql-transaction!
     sql
@@ -156,8 +192,8 @@
                            :t current-t
                            :snapshot-checksum checksum}))
 
-          (nil? existing-checksum)
-          (set-checksum! sql checksum))))))
+          :else
+          (set-verified-checksum! sql checksum))))))
 
 (defn- outliner-op->sql [outliner-op]
   (cond
@@ -178,6 +214,24 @@
                    created-at
                    (outliner-op->sql outliner-op)
                    (when tx-id (str tx-id))))
+
+(defn fetch-tx-receipts [sql through tx-ids]
+  (if (zero? through)
+    []
+    ;; Build the covering index on demand. Snapshot repair needs receipt
+    ;; positions without reading or decoding any journal payloads.
+    (do
+      (common/sql-exec sql "create index if not exists tx_log_receipts on tx_log(tx_id, t) where tx_id is not null")
+      (into []
+            (keep (fn [row]
+                    (when-some [t (aget row "t")]
+                      {:tx-id (aget row "tx_id") :t t})))
+            (common/get-sql-rows
+             (common/sql-exec sql
+                              (str "select ids.value as tx_id, ("
+                                   "select max(t) from tx_log where tx_id = ids.value and t <= ?"
+                                   ") as t from json_each(?) as ids")
+                              through (js/JSON.stringify (clj->js tx-ids))))))))
 
 (defn fetch-tx-since [sql since-t]
   (let [rows (common/get-sql-rows
@@ -209,6 +263,17 @@
         (assoc data :addresses addresses)
         data))))
 
+(defn- raise-address-high-water!
+  "DataScript hands out node addresses from a counter that a restore sets from the
+  root's :max-addr. A store interrupted after some node rows were written but
+  before the root was, leaves rows above that :max-addr; a fresh process would
+  then give new nodes those addresses and overwrite rows the restored indexes
+  may read (logseq/db-test#1525). Start the counter above every stored row."
+  [sql]
+  (when-let [max-stored (some-> (select-one sql "select max(addr) as m from kvs") (aget "m"))]
+    (when (number? max-stored)
+      (vswap! @#'datascript.storage/*max-addr max max-stored))))
+
 (defn new-sqlite-storage [sql]
   (reify IStorage
     (-store [_ addr+data-seq _delete-addrs]
@@ -222,9 +287,37 @@
                            "content" (common/write-transit data')
                            "addresses" addresses}))
                   addr+data-seq)]
-        (upsert-addr-content! sql data)))
+        ;; one transaction: an interrupted store leaves no part of itself on disk
+        (with-sql-transaction! sql #(upsert-addr-content! sql data))))
     (-restore [_ addr]
       (restore-data-from-addr sql addr))))
+
+(def ^:private asset-deletion-prefix "delete-asset:")
+
+(defn- queue-asset-deletions! [sql db-before tx-data]
+  ;; Journal cleanup in the same SQLite transaction as the deletion. Moving
+  ;; a block to the recycle bin keeps its UUID and therefore its file.
+  (doseq [datom tx-data
+          :when (and (= :block/uuid (:a datom)) (not (:added datom)))
+          :let [asset-type (:logseq.property.asset/type (d/entity db-before (:e datom)))]
+          :when (and (uuid? (:v datom)) (string? asset-type)
+                     (re-matches #"[^/\\]+" asset-type))]
+    (set-meta! sql (str asset-deletion-prefix (:v datom)) asset-type)))
+
+(defn pending-asset-deletions [sql]
+  (let [rows (common/sql-exec sql "select key, value from sync_meta where key glob ? limit 16"
+                              (str asset-deletion-prefix "*"))]
+    (mapv (fn [row]
+            [(uuid (subs (aget row "key") (count asset-deletion-prefix))) (aget row "value")])
+          (common/get-sql-rows rows))))
+
+(defn complete-asset-deletions! [sql deletions]
+  (with-sql-transaction!
+    sql
+    (fn []
+      (doseq [[id ext] deletions]
+        (common/sql-exec sql "delete from sync_meta where key = ? and value = ?"
+                         (str asset-deletion-prefix id) ext)))))
 
 (defn- append-tx-for-tx-report
   [sql {:keys [db-after db-before tx-data tx-meta] :as tx-report}]
@@ -240,6 +333,7 @@
         (fn []
           (let [new-t (inc (get-t sql))]
             (append-tx! sql new-t tx-str created-at (:outliner-op tx-meta) (:tx-id tx-meta))
+            (queue-asset-deletions! sql db-before tx-data)
             (set-t! sql new-t)
             (when-not (:db-sync/skip-checksum-update? tx-meta)
               (let [prev-checksum (get-checksum sql)
@@ -257,6 +351,7 @@
 (defn open-conn
   [sql]
   (init-schema! sql)
+  (raise-address-high-water! sql)
   (let [storage (new-sqlite-storage sql)
         schema db-schema/schema
         conn (common-sqlite/get-storage-conn storage schema)]

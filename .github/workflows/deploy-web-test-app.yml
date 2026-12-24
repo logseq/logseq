@@ -11,6 +11,12 @@ env:
 
 jobs:
   build-and-deploy:
+    environment:
+      name: >-
+        ${{ (github.event_name != 'push' ||
+             contains(fromJSON(vars.CI_TRUSTED_AUTHOR_IDS), fromJSON(github.actor_id)))
+            && 'ci-auto' || 'ci-review' }}
+      deployment: false
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -60,8 +66,8 @@ jobs:
 
       - name: Set Build Environment Variables
         run: |
-          echo "ENABLE_FILE_SYNC_PRODUCTION=true" >> $GITHUB_ENV
-          echo "ENABLE_RTC_SYNC_PRODUCTION=true" >> $GITHUB_ENV
+          echo "ENABLE_FILE_SYNC_PRODUCTION=true" >> "$GITHUB_ENV"
+          echo "ENABLE_RTC_SYNC_PRODUCTION=true" >> "$GITHUB_ENV"
 
       - name: Build Released-Web
         run: |

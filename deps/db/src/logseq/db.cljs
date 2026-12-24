@@ -8,6 +8,7 @@
             [datascript.storage :as storage]
             [datascript.impl.entity :as de]
             [logseq.common.config :as common-config]
+            [logseq.common.defkeywords :refer [defkeyword]]
             [logseq.common.plural :as common-plural]
             [logseq.common.util :as common-util]
             [logseq.common.uuid :as common-uuid]
@@ -54,7 +55,8 @@
   [tx-data]
   (let [remove-block-temp-f (fn [m]
                               (->> (remove (fn [[k _v]]
-                                             (= "block.temp" (namespace k))) m)
+                                             (or (= :block/properties k)
+                                                 (= "block.temp" (namespace k)))) m)
                                    (into {})))]
     (keep (fn [data]
             (cond
@@ -158,39 +160,105 @@
     (log/error :invalid-data debug-data)
     (throw (ex-info "DB write failed with invalid data" debug-data))))
 
+(defn- tail-max-tx
+  "The largest tx among the datoms of the stored tail restore-conn replayed."
+  [conn]
+  (reduce (fn [max-tx datoms]
+            (reduce (fn [max-tx datom] (max max-tx (:tx datom))) max-tx datoms))
+          0
+          (:tx-tail @(:atom conn))))
+
+(defn restore-storage-conn
+  "Restores a datascript connection from `storage`, or nil when it holds no db.
+  A restore replays each stored tail entry (the datoms of 1 transact!) and
+  sets :max-tx to the tx of its first datom. A transaction the worker
+  pipeline extends spans several tx ids (1 d/with each) in 1 entry, and the
+  replayed datoms keep their own tx ids, so the restored :max-tx fell short
+  of the one the graph had: the next transaction took a tx id the graph's
+  datoms already carried, and the checksum, stored with the :max-tx it
+  covers, was recomputed on every such reopen. Take the largest tx of the
+  tail's datoms."
+  [storage]
+  (when-let [conn (d/restore-conn storage)]
+    (let [max-tx (tail-max-tx conn)]
+      (when (> max-tx (:max-tx @conn))
+        (swap! conn assoc :max-tx max-tx))
+      conn)))
+
+(defkeyword ::reload-required? "A failed store could not be read back. Reload before the next write.")
+
+(defn reload-conn-from-storage!
+  "Reloads a stored connection in place, preserving listeners. Call after any
+  enclosing storage transaction has rolled back. Returns nil for an in-memory conn."
+  [conn]
+  (when-some [storage (storage/storage @conn)]
+    (let [restored (or (restore-storage-conn storage)
+                       (throw (ex-info "Stored connection has no root to restore" {})))]
+      (swap! (:atom conn)
+             (fn [state]
+               (merge (dissoc state ::reload-required?)
+                      (select-keys @(:atom restored) [:db :tx-tail :db-last-stored])))))))
+
+(defn- ensure-storage-ready!
+  [conn]
+  (when (::reload-required? @(:atom conn))
+    (reload-conn-from-storage! conn)))
+
+(defn- recover-from-store-failure!
+  "A store that throws, in any storage and at any point, leaves the in-memory
+  db ahead of or apart from what the storage holds. Its b-tree nodes can be
+  marked as stored without their rows on disk, so the next store would write
+  a root that points at missing rows, and its tail bookkeeping no longer
+  matches the stored root. Continue from what the storage holds."
+  [conn db-before]
+  (try
+    (reload-conn-from-storage! conn)
+    (catch :default e
+      ;; Keep the last known snapshot for reads. Only storage can tell us
+      ;; whether the failed write actually committed.
+      (swap! (:atom conn) assoc :db db-before ::reload-required? true)
+      (log/error :reload-conn-from-storage-failed {:error (str e)}))))
+
 (defn- transact-sync
   [conn tx-data tx-meta]
   (try
     (loop []
       (let [db @conn
-            run-pipeline? (should-run-transact-pipeline? conn db tx-meta)]
-        (if run-pipeline?
-          (let [tx-report* (d/with db tx-data tx-meta)
-                pipeline-f @*transact-pipeline-fn
-                tx-report (if pipeline-f (pipeline-f tx-report*) tx-report*)
-                validate-db? (not (and (:rtc-tx? tx-meta) (:db-migrate? tx-meta)))
-                _ (when validate-db?
-                    (throw-if-page-has-block-parent! (:db-after tx-report) (:tx-data tx-report)))
-                [validate-result errors] (if (and validate-db? (not (:fix-db? tx-meta)))
-                                           (db-validate/validate-tx-report tx-report nil)
-                                           [true nil])]
-            (cond
-              (not validate-result)
-              (if (identical? db @conn)
-                (throw-invalid-tx! tx-meta tx-data errors tx-report)
-                (recur))
+            run-pipeline? (should-run-transact-pipeline? conn db tx-meta)
+            pipeline-f (when run-pipeline? @*transact-pipeline-fn)
+            report (d/with db tx-data (if run-pipeline? tx-meta (dissoc tx-meta :skip-store?)))
+            tx-report (if pipeline-f (pipeline-f report) report)
+            ;; Derived properties must never be stored, even during imports or
+            ;; temporary transactions that skip schema validation.
+            _ (when (some #(and (= :block/properties (:a %)) (:added %)) (:tx-data tx-report))
+                (throw (ex-info ":block/properties is a derived attribute" {})))
+            validate-db? (and run-pipeline? (not (and (:rtc-tx? tx-meta) (:db-migrate? tx-meta))))
+            _ (when validate-db?
+                (throw-if-page-has-block-parent! (:db-after tx-report) (:tx-data tx-report)))
+            [validate-result errors] (if (and validate-db? (not (:fix-db? tx-meta)))
+                                       (db-validate/validate-tx-report tx-report nil)
+                                       [true nil])]
+        (cond
+          (not validate-result)
+          (if (identical? db @conn)
+            (throw-invalid-tx! tx-meta tx-data errors tx-report)
+            (recur))
 
-              (and tx-report (seq (:tx-data tx-report)))
-              (if (compare-and-set! conn db (:db-after tx-report))
-                (do
-                  (dc/store-after-transact! conn tx-report)
-                  (dc/run-callbacks conn tx-report)
-                  tx-report)
-                (recur))
+          ;; DataScript also stores the report and calls listeners on a no-op.
+          (or (not run-pipeline?) (seq (:tx-data tx-report)))
+          (if (compare-and-set! conn db (:db-after tx-report))
+            (do
+              (try
+                (dc/store-after-transact! conn tx-report)
+                (catch :default e
+                  (recover-from-store-failure! conn db)
+                  (throw e)))
+              (dc/run-callbacks conn tx-report)
+              tx-report)
+            (recur))
 
-              :else
-              tx-report))
-          (d/transact! conn tx-data tx-meta))))
+          :else
+          tx-report)))
     (catch :default e
       (when-not (or (:db-sync/suppress-transact-failed-log? tx-meta)
                     (and (:db-sync/suppress-stale-rebase-transact-failed-log? tx-meta)
@@ -203,6 +271,8 @@
   ([repo-or-conn tx-data]
    (transact! repo-or-conn tx-data nil))
   ([repo-or-conn tx-data tx-meta]
+   (when-not (string? repo-or-conn)
+     (ensure-storage-ready! repo-or-conn))
    (let [expand-tx? (and (not (string? repo-or-conn))
                          (not (:replay-datoms? tx-meta)))
          tx-data (->> tx-data
@@ -304,6 +374,7 @@
   - Do not rely on returned tx-report shape for undo/redo behavior."
   [conn tx-meta batch-tx-fn & {:keys [listen-db before-commit transform-tx-meta]
                              :or {transform-tx-meta identity}}]
+  (ensure-storage-ready! conn)
   (let [temp-conn (temp-conn-from-db @conn)
         *batch-tx-data (volatile! [])
         *complete? (volatile! false)]
@@ -349,8 +420,12 @@
   "Run batched tx work on `conn` and persist once at the end.
   Not nestable; throws when called inside another `:batch-tx?`."
   [conn tx-meta batch-tx-fn & {:keys [listen-db]}]
+  (ensure-storage-ready! conn)
   (let [db-before @conn
-        *tx-data (atom [])]
+        *tx-data (atom [])
+        ;; Once storage takes over, recovery or a successful store determines
+        ;; the connection state, even if a listener then throws.
+        *store-attempted? (volatile! false)]
     (try
       (when (:batch-tx? @conn)
         (throw (ex-info "batch-transact! can't be nested called" {:tx-meta tx-meta})))
@@ -360,7 +435,12 @@
         (batch-tx-fn conn))
       (batch-transact-cleanup! conn)
       (when-some [_storage (storage/storage @conn)]
-        (d/store @conn)
+        (vreset! *store-attempted? true)
+        (try
+          (d/store @conn)
+          (catch :default e
+            (recover-from-store-failure! conn db-before)
+            (throw e)))
         ;; batch-transact! bypasses conn/store-after-transact!, so keep tail bookkeeping in sync
         ;; with the just-persisted root snapshot.
         (swap! (:atom conn) assoc
@@ -376,7 +456,8 @@
         tx-report)
       (catch :default e
         (log/error e)
-        (reset! conn db-before)
+        (when-not @*store-attempted?
+          (reset! conn db-before))
         (throw e))
       (finally
         (batch-transact-cleanup! conn)

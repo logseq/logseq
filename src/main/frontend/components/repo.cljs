@@ -62,39 +62,48 @@
   (when (rtc-error/e2ee-decrypt-failed? error)
     (notification/show! (t :encryption/wrong-password) :error false)))
 
-(defn- graph-e2ee-enabled?
-  [{:keys [url graph-e2ee?] :as graph}]
-  (cond
-    (contains? graph :graph-e2ee?)
-    (p/resolved (true? graph-e2ee?))
-
-    (= url (state/get-current-repo))
-    (p/let [e2ee? (<invoke-db-worker :thread-api/get-key-value url :logseq.kv/graph-rtc-e2ee?)]
-      (if (nil? e2ee?) true (true? e2ee?)))
-
-    :else
-    (p/resolved true)))
-
 (defn- <ensure-current-graph-for-upload!
   [repo]
   (if (= repo (state/get-current-repo))
     (p/resolved nil)
     (state/pub-event! [:graph/switch repo])))
 
+(hsx/defc upload-local-graph-e2ee-checkbox
+  [initial-e2ee? *e2ee?]
+  (let [[graph-e2ee? set-graph-e2ee?] (hooks/use-state initial-e2ee?)]
+    [:div.flex.flex-row.items-center.gap-1.mb-6
+     (shui/checkbox
+      {:id "rtc-upload-graph-e2ee"
+       :checked graph-e2ee?
+       :on-checked-change
+       (fn []
+         (let [v (not graph-e2ee?)]
+           (set-graph-e2ee? v)
+           (reset! *e2ee? v)))})
+     [:label.opacity-70.text-sm
+      {:for "rtc-upload-graph-e2ee"}
+      (t :graph/encrypt-data-label)]]))
+
 (defn upload-local-graph-with-confirm!
   [{:keys [url] :as graph}]
   (when-not (state/get-state :rtc/downloading-graph-uuid)
-    (let [graph-name (config/db-graph-name url)
+    (let [initial-e2ee? (if (contains? graph :graph-e2ee?)
+                          (true? (:graph-e2ee? graph))
+                          true)
+          graph-name (config/db-graph-name url)
           dialog-config {:cancel-label (t :ui/cancel)
-                         :ok-label (t :ui/confirm)}]
+                         :ok-label (t :ui/confirm)}
+          *e2ee? (atom initial-e2ee?)]
       (-> (shui/dialog-confirm!
-           [:p.font-medium.mb-6 (t :graph/upload-local-confirm-desc graph-name)]
+           [:div
+            [:p.font-medium.mb-6 (t :graph/upload-local-confirm-desc graph-name)]
+            (upload-local-graph-e2ee-checkbox initial-e2ee? *e2ee?)]
            dialog-config)
           (p/then
            (fn []
              (when-not (state/get-state :rtc/downloading-graph-uuid)
                (p/let [_ (<ensure-current-graph-for-upload! url)
-                       graph-e2ee? (graph-e2ee-enabled? graph)]
+                       graph-e2ee? @*e2ee?]
                  (let [mobile? (util/mobile?)
                        hide-upload-log! (fn []
                                            (when mobile?

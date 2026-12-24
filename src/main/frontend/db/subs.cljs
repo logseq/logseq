@@ -398,9 +398,17 @@
 
 (defn reset-graph!
   [graph-id]
-  (let [generation (inc (:generation @*store))
+  (let [previous-graph-id (:graph-id @*store)
+        ;; File-graph import restores the same graph after worker import without
+        ;; broadcasting renderer deltas. Mounted slots such as [:favorites] keep
+        ;; the same React subscription key, so they must reload here instead of
+        ;; staying on the empty pre-import snapshot (db-test #1619).
+        reload-mounted? (and (some? graph-id)
+                             (= graph-id previous-graph-id))
+        generation (inc (:generation @*store))
         resource-slot-keys (into #{} (filter #(= :resource (first %)))
                                  (keys @*listeners))
+        mounted-slot-keys (vec (keys @*listeners))
         listeners (mapcat vals (vals @*listeners))
         error (ex-info "Graph changed during renderer load" {:graph-id graph-id})]
     (clear-query-reloads!)
@@ -408,7 +416,11 @@
                           :resource-slot-keys resource-slot-keys))
     (reset! *in-flight {})
     (loader/reject-pending! error)
-    (run! (fn [listener] (listener)) listeners))
+    (run! (fn [listener] (listener)) listeners)
+    (when reload-mounted?
+      (doseq [slot-key mounted-slot-keys]
+        (when (mounted? slot-key)
+          (start-load! slot-key)))))
   nil)
 
 (defn- retry-mounted-errors!
