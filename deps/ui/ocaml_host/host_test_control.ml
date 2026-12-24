@@ -12,7 +12,8 @@ type command =
   | Keypress of string * string list
   | Navigate of string
   | Scroll of float * float * float * float * int
-  | Drag of float * float * float * float * int * int
+  | Drag of { x1 : float; y1 : float; x2 : float; y2 : float;
+              steps : int; hold_ms : int; escape : bool }
   | Drop_files of string list
   | Rtc of bool
   | Export_pdf of string list * string option
@@ -162,7 +163,11 @@ let parse line =
       let count name default = match field name with
         | None -> default | Some (`Int i) when i >= 1 -> i
         | Some _ -> invalid ("Expected a positive integer " ^ name) in
-      Drag (num "x1", num "y1", num "x2", num "y2", count "steps" 24, count "holdMs" 400)
+      let escape = match field "escape" with
+        | None -> false | Some (`Bool value) -> value
+        | Some _ -> invalid "Expected a boolean escape field" in
+      Drag { x1 = num "x1"; y1 = num "y1"; x2 = num "x2"; y2 = num "y2";
+             steps = count "steps" 24; hold_ms = count "holdMs" 400; escape }
   | "drop-files" ->
       (match required "paths" with
        | `List (_ :: _ as paths) -> Drop_files (List.map string paths)
@@ -284,7 +289,7 @@ let tick server ~now ~run =
                 let timeout = match cmd with
                   | Wait (_, _, timeout) -> timeout
                   | Invoke _ -> 10.
-                  | Drag (_, _, _, _, steps, hold_ms) ->
+                  | Drag { steps; hold_ms; _ } ->
                       (* press hold + one move per frame at the fastest paint
                          cadence, plus slack for a busy host *)
                       float_of_int hold_ms /. 1000. +. (float_of_int steps /. 30.) +. 2.

@@ -8,9 +8,6 @@ void logseq.ready(async () => {
     arrange({ shares }) { return shares.map((_, i) => [405 * i, 400]) },
     canvas() { return 'panes' },
   })
-  await logseq.Workspace.registerSidebar('focus', {
-    header: ['graph'], body: ['recents', 'favorites'],
-  })
   await logseq.useSettingsSchema([
     { key: 'enabled', type: 'boolean', title: 'Enabled', default: true },
     { key: 'label', type: 'string', title: 'Label', default: 'def' },
@@ -126,7 +123,7 @@ void logseq.ready(async () => {
       penCurrent = null
     }
   }
-  function penCanvas(): unknown {
+  function penCanvas() {
     const children: unknown[] = [
       ui.positioned({ key: 'anchor', x: 0, y: 0, child: ui.text('pen') }),
     ]
@@ -296,5 +293,13 @@ void logseq.ready(async () => {
   await logseq.UI.popup(
     { key: 'late-popup', title: 'Late popup', width: 0.5, height: 0.5, chrome: 'frameless' },
     () => logseq.ui.text(latePopup.value)
+  )
+  const reviews = logseq.state(0)
+  await logseq.Workspace.registerSidebar('reading', () =>
+    ui.column({ gap: 8, padding: 12 }, [
+      ui.text(`Reviews: ${reviews.value}`),
+      ui.button({ label: 'Review', onPress: () => { reviews.value++ } }),
+      ui.text(text.value),
+    ])
   )
 })

@@ -1,3 +1,4 @@
+(copy_files ../../../plugin_sdk/logseq.ml)
 ; Use the same sources as the host without linking its UI and platform services.
 (copy_files ../../../src/layout/layout_model.ml*)
 (copy_files ../../../src/layout/layout_json.ml*)
@@ -5,7 +6,7 @@
 
 (melange.emit
  (target js)
- (modules logseq layout_json layout_model fsrs_sched layout flashcards)
+ (modules logseq navigation layout_json layout_model fsrs_sched layout flashcards)
  (module_systems esm)
  (libraries logseq_ui_contracts logseq_ui_shared melange.js)
  (preprocess (pps melange.ppx)))

@@ -129,7 +129,7 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
   let prompt = I18n.t "split.search/placeholder" in
   column ~key:("split-picker-" ^ suffix) ~grow:1. ~padding:16 ~gap:8 ~min_width:0 ~min_height:0
     [ Ui_components.with_props
-        [Ui_components.Prop.focus_shadow "0 0 0 1px var(--lx-gray-08)"]
+        [Ui_components.Prop.focus_shadow Ui_navigation.field_focus]
         (Ui_components.input ~key:"search" ~accessibility_identifier:input_id
         ~data_attrs:["data-search-keys", "escape"] ~label:prompt ~placeholder:prompt ~autofocus:true ~height:40 ~padding_horizontal:12
         ~corner_radius:10 ~text:(reactive (Signal.value query))

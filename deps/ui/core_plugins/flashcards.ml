@@ -4,15 +4,15 @@ module F = Fsrs_sched
 let state = "logseq.property.fsrs/state"
 let due = "logseq.property.fsrs/due"
 let ratings =
-  [ F.Again, "1", "var(--rx-red-10)"
-  ; Hard, "2", "var(--rx-purple-10)"
-  ; Good, "3", "hsl(200 97% 37%)"
-  ; Easy, "4", "var(--rx-green-10)" ]
+  [ F.Again, "1", Plugin_ui.Danger
+  ; Hard, "2", Warning
+  ; Good, "3", Info
+  ; Easy, "4", Success ]
 
-let actions = Json.Array (Array.of_list (List.map (fun (rating, shortcut, color) ->
+let actions = Json.Array (Array.of_list (List.map (fun (rating, shortcut, tone) ->
   let id = F.string_of_rating rating in
   Json.Object ["id", String id; "label", String ("flashcard.rating/" ^ id);
-               "shortcut", String shortcut; "color", String color]) ratings))
+               "shortcut", String shortcut; "tone", String (Plugin_ui.tone_name tone)]) ratings))
 
 let view input =
   let cloze = flag (member "cloze" input) and phase = string (member "phase" input) in

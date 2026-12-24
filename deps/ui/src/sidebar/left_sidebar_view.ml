@@ -17,12 +17,11 @@ module P = Lui_protocol
 let t = Sidebar_state.t
 
 (* Navigation and authored pages share the same icon and text columns. *)
-let sidebar_link_font_size = "var(--lx-sidebar-item-size, 0.8125rem)"
-let sidebar_text = "var(--ls-left-sidebar-text-color)"
-let sidebar_heading = "var(--ls-left-sidebar-heading-color)"
-let sidebar_current = "var(--ls-left-sidebar-current-background)"
-let sidebar_strong = "var(--ls-left-sidebar-current-color)"
-let sidebar_hover = "var(--ls-left-sidebar-hover-background)"
+let sidebar_text = Ui_navigation.text_color
+let sidebar_heading = Ui_navigation.heading
+let sidebar_current = Ui_navigation.current
+let sidebar_strong = Ui_navigation.strong
+let sidebar_hover = Ui_navigation.hover
 let sidebar_row_height = 28
 let sidebar_padding = 8
 let sidebar_icon_size = 14
@@ -31,16 +30,11 @@ let sidebar_icon_gap = 6
 let sidebar_focus element =
   if Ui_services.env_native_block_controls () then
     Ui_components.with_props
-      [Ui_components.Prop.focus_shadow "inset 0 0 0 2px var(--ls-left-sidebar-focus-color, var(--ls-focus-ring-color))"]
+      [Ui_components.Prop.focus_shadow Ui_navigation.focus]
       element
   else element
 
-let sidebar_row_style ~active =
-  let open Ui_components.Prop in
-  [ cursor `pointer; font_size sidebar_link_font_size; font_weight 500
-  ; line_height "1rem"; foreground (if active then sidebar_strong else sidebar_text)
-  ; hover_foreground sidebar_strong
-  ; hover_background (if active then sidebar_current else sidebar_hover) ]
+let sidebar_row_style = Ui_navigation.row_style
 
 (* Container activation must opt into Press as well as pointer details;
    otherwise a passive text or icon leaf can own the native click. *)
@@ -1169,18 +1163,20 @@ let when_enabled ms render =
 let panel ms st ~graph =
   Lui_elements.scoped (fun context ->
     reactive (fun _ ->
-      let header, body = Workspace_sdk.Sidebar.sections () in
-      let slots =
-        match header with
-        | [] -> []
-        | _ ->
-            [column ~key:"ls-head" ~gap:4 ~margin_bottom:4 ~style_class:"sidebar-header-container"
-              (List.map (function
-                | `Graph -> graph ()
-                | `Navigation -> nav_group ms st) header)] in
-      Ui_components.with_props [Ui_components.Prop.position `relative]
-        (column ~key:"ls-wrap" ~grow:1. ~min_height:0 ~margin_top:4 ~style_class:"wrap"
-          (slots @ if body = [] then [] else [contents ms body])))
+      match Workspace_sdk.Sidebar.content () with
+      | `Surface key -> Plugin_popup_view.sidebar ~key
+      | `Sections (header, body) ->
+          let slots =
+            match header with
+            | [] -> []
+            | _ ->
+                [column ~key:"ls-head" ~gap:4 ~margin_bottom:4 ~style_class:"sidebar-header-container"
+                  (List.map (function
+                    | `Graph -> graph ()
+                    | `Navigation -> nav_group ms st) header)] in
+          Ui_components.with_props [Ui_components.Prop.position `relative]
+            (column ~key:"ls-wrap" ~grow:1. ~min_height:0 ~margin_top:4 ~style_class:"wrap"
+              (slots @ if body = [] then [] else [contents ms body])))
       (Workspace_sdk.Sidebar.revision context))
 
 let menus (ms : Model.t Signal.signal) : t =

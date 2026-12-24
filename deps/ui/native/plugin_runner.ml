@@ -246,10 +246,16 @@ let start ~commands ~renderers ~id ~grants ~source =
             (match result with
              | Error error -> crash runner error; close runner
              | Ok () ->
-                 runner.remove_providers <- Plugin_broker.providers broker session
+                 let providers = Plugin_broker.providers broker session
                    |> List.map (fun (kind, (key, callback)) ->
                      Workspace_providers.install kind (id_string ^ "/" ^ key)
-                       (Quickjs_runtime.project runtime callback)));
+                       (Quickjs_runtime.project runtime callback)) in
+                 runner.remove_providers <- List.fold_left (fun removers (descriptor, _) ->
+                   if surface_kind descriptor <> Sidebar_surface then removers
+                   else
+                     let key = id_string ^ "/" ^ surface_key descriptor in
+                     Workspace_providers.Sidebar.install key `Surface :: removers)
+                   providers (surfaces runner));
             Ui_task.resolve (Result.map (fun () -> runner) result)))
 
 let start_read ~id ~grants ~source =

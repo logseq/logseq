@@ -10,11 +10,14 @@ let () = ignore (ready (fun () ->
   let phase = state Question in
   popup ~key:"flashcards" ~title:"Flashcards" (fun () ->
     let grade rating label =
-      button (Fsrs.string_of_rating rating ^ " - " ^ label) (fun () ->
+      let tone = match rating with
+        | Fsrs.Again -> Danger | Hard -> Warning | Good -> Info | Easy -> Success in
+      action ~tone (Fsrs.string_of_rating rating ^ " - " ^ label) (fun () ->
         set phase (Graded (Fsrs.next_card ~now card rating))) in
     match get phase with
-    | Question -> column [| text "Capital of Japan?"; button "Reveal" (fun () -> set phase Answer) |]
+    | Question -> action_card ~title:"Capital of Japan?"
+        ~actions:[| action "Reveal" (fun () -> set phase Answer) |] ()
     | Answer ->
         let buttons = List.map2 grade Fsrs.[Again; Hard; Good; Easy] (Fsrs.due_labels ~now card) in
-        column [| text "Tokyo"; row (Array.of_list buttons) |]
+        action_card ~title:"Capital of Japan?" ~body:"Tokyo" ~actions:(Array.of_list buttons) ()
     | Graded next -> text ("Due " ^ Int64.to_string next.due))))

@@ -64,6 +64,7 @@ type log_level = Log_debug | Log_info | Log_warn | Log_error
 type settings_type = Settings_boolean | Settings_number | Settings_string | Settings_enum of string list
 type settings_entry
 type surface_chrome = Framed | Frameless
+type surface_kind = Popup_surface | Pane_surface | Sidebar_surface
 type surface_descriptor
 type network_capability =
   { network_domains : string list
@@ -266,7 +267,7 @@ val valid_asset_path : string -> bool
 val valid_asset_dir : string -> bool
 val max_asset_bytes : int
 val surface_descriptor : Json.t -> (surface_descriptor, error) result
-val surface_is_pane : surface_descriptor -> bool
+val surface_kind : surface_descriptor -> surface_kind
 val surface_key : surface_descriptor -> string
 val surface_chrome_of : surface_descriptor -> surface_chrome
 val surface_width_of : surface_descriptor -> float option

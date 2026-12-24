@@ -758,8 +758,8 @@ test('native workspace providers switch without remounting open panes', () => wi
     const tree = await nodes();
     const left = tree.find(n => n.identifier === 'leaf-2');
     const right = tree.find(n => n.identifier === 'leaf-3');
-    if (!left || !right || !tree.some(n => n.identifier === 'graph-selector')) return false;
-    if (tree.some(n => n.text === 'Navigations') === custom) return false;
+    if (!left || !right || tree.some(n => n.identifier === 'graph-selector') === custom) return false;
+    if (tree.some(n => n.identifier === 'sbi-plugin-workspace-probe/reading') !== custom) return false;
     const delta = left.rect.width - right.rect.width;
     if (custom ? delta < 50 : Math.abs(delta) > 1) return false;
     return [left.id, right.id];
@@ -767,12 +767,30 @@ test('native workspace providers switch without remounting open panes', () => wi
   await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
   if (!(await send('state')).leftSidebarOpen) await click('left-menu');
   const ids = await mounted(true);
+  const input = (await nodes()).find(n => n.kind === 'input' && n.rect.x < 240);
+  assert.ok(input);
+  await send('click', { target: { id: input.id } });
+  for (const text of 'ab') {
+    await send('type', { text });
+    const value = text === 'a' ? 'a' : 'ab';
+    await waitFor('live filter keeps focus', 4000, async () => {
+      const tree = await nodes();
+      return tree.some(n => n.id === input.id && n.focused && n.text === value)
+        && tree.some(n => n.label === 'Search: ' + value)
+        && !tree.some(n => n.text === 'All notes');
+    });
+  }
+  const clear = (await nodes()).find(n => n.label === 'Search: ab');
+  await send('click', { target: { id: clear.id } });
+  await waitFor('clear filter', 4000, async () => (await nodes()).some(n => n.text === 'All notes'));
   await toggle();
   assert.deepEqual(await mounted(false), ids);
   await toggle();
   assert.deepEqual(await mounted(true), ids);
 }, { prepare(dir) {
   prepare(dir);
+  const state = join(dir, 'state', 'ui-state.json');
+  writeFileSync(state, JSON.stringify({ ...JSON.parse(readFileSync(state)), 'ls-left-sidebar-open?': 'true' }));
   const path = join(dir, '.logseq', 'plugins', 'workspace-probe');
   mkdirSync(path, { recursive: true });
   writeFileSync(join(path, 'manifest.json'), JSON.stringify({
@@ -781,8 +799,23 @@ test('native workspace providers switch without remounting open panes', () => wi
   }));
   writeFileSync(join(path, 'main.mjs'), `
     export async function run(host) {
-      await host.registerWorkspaceProvider('sidebar', 'reading', () =>
-        ({ header: ['graph'], body: ['recents'] }));
+      await host.registerSurface({kind:'sidebar', key:'reading', title:'Reading'});
+      const publish = (current, value) => current.setUiTree('reading', {
+        type: 'column', children: [
+          {type:'text-input', value, onChange},
+          {type:'button', label:'Search: ' + value, onPress: clear},
+          ...(value ? [] : [{type:'text', content:'All notes'}]),
+        ],
+      });
+      const clear = await host.allocateCallback(async current => {
+        await publish(current, '');
+        return [];
+      });
+      const onChange = await host.allocateCallback(async (current, event) => {
+        await publish(current, event.value);
+        return [];
+      });
+      await publish(host, '');
       await host.registerWorkspaceProvider('layout', 'reading', ({method, input}) => {
         if (method === 'canvas') return 'panes';
         if (method === 'tabs')

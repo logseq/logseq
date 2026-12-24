@@ -229,7 +229,169 @@ Return one ordered, non-overlapping integer pixel pair `[left, width]` per
 column. Wider layouts scroll horizontally. A tiled workspace must keep
 `panes`. Sidebar sections are unique, ordered host views. Choose from
 `graph` and `navigation` in the header, and `favorites` and `recents` in the
-body. Include at least one section. Use `logseq.UI.pane` for custom content.
+body. Include at least one section.
+
+### Render a custom sidebar
+
+Pass a view function instead of the section list to replace the entire sidebar
+below the window controls. The host keeps the resize handle, hide/show
+behavior and narrow-window overlay. The plugin controls the content.
+
+```ts
+import { logseq, ui } from '@logseq/libs'
+
+void logseq.ready(async () => {
+  const count = logseq.state(0)
+  await logseq.Workspace.registerSidebar('review', () =>
+    ui.column({ gap: 8, padding: 12 }, [
+      ui.text(`Reviewed today · ${count.value}`),
+      ui.button({ label: 'Mark reviewed', onPress: () => { count.value++ } }),
+    ])
+  )
+})
+```
+
+The view can return a `UiTree` or a promise for one. It uses the same
+validated widgets, event handlers and graph permissions as a pane. Use
+`ui.scroll` for long lists. Keep the filter input at a stable child index so
+it retains focus while results change. Surface keys are unique across
+sidebars, panes and popups within a plugin. Sidebars cannot be shown as
+popups and never appear in split search. Activation requires a valid initial
+tree. A failed update leaves the last accepted tree visible.
+
+### Build a sidebar from data and actions
+
+Start with the semantic controls. The host supplies spacing, theme colors,
+keyboard navigation, focus and drag feedback. This example filters a small
+set of tabs and lets the user bring a shortcut back into view.
+
+```ts
+import { logseq, ui } from '@logseq/libs'
+
+void logseq.ready(async () => {
+  const sites = [
+    { id: 'notes', label: 'Notes', icon: 'book-2' },
+    { id: 'docs', label: 'Documentation', icon: 'world' },
+  ]
+  const query = logseq.state('')
+  const selected = logseq.state('notes')
+  const select = (id: string) => {
+    selected.value = id
+    query.value = ''
+  }
+
+  await logseq.Workspace.registerSidebar('sites', () => {
+    const term = query.value.toLowerCase()
+    const items = sites.filter(site => site.label.toLowerCase().includes(term))
+    return ui.sidebar({
+      search: ui.searchField({
+        placeholder: 'Search tabs', value: query,
+        onChange: ({ value }) => { query.value = value },
+        onSubmit: () => { if (items.length) select(items[0].id) },
+      }),
+      shortcuts: ui.shortcutDock({ items: sites, onSelect: select }),
+      content: ui.tabList({
+        heading: 'Tabs', items, selected: selected.value, onSelect: select,
+        emptyLabel: 'No matching tabs',
+      }),
+    })
+  })
+})
+```
+
+Use a stable, unique string ID for each item. Two items may share a label.
+Keep the selected ID when filtering hides the selected tab. Pass a small
+array of shortcuts to the dock. The SDK sends only each item's ID, label and
+optional app icon to the host. Keep URLs and graph data in plugin state.
+
+Supply `onClose(id)` to enable closing and `onReorder(id, targetId)` to enable
+dragging. Move the source to the target's original index. The host sends one
+event on a changed drop. The plugin controls the resulting order. Omit
+`onReorder` during filtering if moving a hidden neighbor would be ambiguous.
+Press Escape in a nonempty search field to clear the query and keep focus.
+
+The [Melange bindings](../deps/ui/plugin_sdk/logseq.ml) expose the same
+controls. The [Melange example](../deps/ui/test/quickjs/melange/navigation.ml)
+runs in the native QuickJS test harness. Run
+`bash test/quickjs/melange/run.sh` from `deps/ui` to verify both the bindings
+and the events returned by the host.
+
+See the [vertical sidebar example](examples/vertical-sidebar/index.ts).
+Its website shortcuts and tabs use local plugin state. Selecting a site
+shows an explicit link to open it. The example does not manipulate the
+host's workspace tabs or live browser sessions.
+
+From `libs/`, build the example with the SDK dependencies installed.
+
+```sh
+mkdir -p /tmp/vertical-sidebar
+cp examples/vertical-sidebar/manifest.json /tmp/vertical-sidebar/
+./node_modules/.bin/webpack --config webpack.config.quickjs.js \
+  --env plugin="$PWD/examples/vertical-sidebar/index.ts" \
+  --env output=/tmp/vertical-sidebar/main.mjs
+```
+
+The resulting `vertical-sidebar` folder is a native plugin package.
+
+### Choose controls by task
+
+For a new sidebar, start with `ui.sidebar({ content })`. Pick the controls
+below by the action the user should be able to take. The same recipes work
+when generating a plugin from a short description.
+
+| Task | Supply | Host behavior |
+| --- | --- | --- |
+| Filter notes | `ui.searchField({ value, placeholder, onChange })` | Focus, caret, clear button and Escape |
+| Jump to a favorite | `ui.shortcutDock({ items, onSelect })` | App icons, wrapping, labels and tooltips |
+| Select a result | `ui.tabList({ items, selected, onSelect, emptyLabel })` | Highlight, arrow navigation and empty state |
+| Manage tabs | Add `onClose` and `onReorder` to the list | Close affordance, focus transfer, drag preview and cancellation |
+| Read details or grade a card | `ui.actionCard({ title, body, actions })` | Title hierarchy, single action emphasis or a two-column action grid |
+
+Use `ui.column([...])` to combine a list with a detail card. The optional
+`heading` on a list can include a count. A shortcut with no icon displays
+its label. Keep search mounted during
+empty states. For example, change `items` to an empty array and provide
+`emptyLabel`. Keep the selected ID in plugin state and pass its string value
+to the list. A search field accepts a string or a state reference.
+
+Each card action takes a label and an `onPress` function. Choose an optional
+semantic variant for the action's meaning. Core Flashcards uses `accent`
+for reveal, then `danger`, `warning`, `info` and `success` for the four
+ratings. Always include labels so that colors are supplementary. Let the
+host resolve colors in the current theme. Reserve brand colors for content.
+
+Start from the [search example](examples/search-results/index.ts) or
+[review example](examples/review/index.ts). Both use local sample data.
+The [Melange review example](../deps/ui/test/quickjs/melange/flashcards.ml)
+uses the shared scheduler with the same card controls.
+
+The SDK checks props before dispatch. For instance, an error naming
+`tab-list.items[2].id` points to the third item's ID. IDs must be unique
+within the list, nonempty and at most 256 UTF-8 bytes. Use lowercase app
+icon names such as `book-2`. A list accepts at most 512 items and counts
+toward the overall UI budget. Filter large result sets in the plugin.
+
+### Preview a sidebar
+
+On macOS with Cocoa, FFmpeg and the native build prerequisites installed,
+run the following from the repository root. The preview type-checks one
+entry point, builds it with the public SDK, starts a disposable Demo profile
+with the editor command grant and captures the same mounted view in light
+and dark modes. It writes `light.png` and `dark.png` to the output directory.
+
+```sh
+(cd deps/db-worker && opam exec -- dune build bin/main.exe)
+(cd deps/ui && opam exec -- dune build ocaml_host/logseq_native.exe)
+export LOGSEQ_NATIVE_HOST_BIN="$PWD/deps/ui/_build/default/ocaml_host/logseq_native.exe"
+export LOGSEQ_DB_WORKER_BIN="$PWD/deps/db-worker/_build/default/bin/main.exe"
+node ocaml-e2e/native/plugin_preview.cjs libs/examples/search-results/index.ts /tmp/notes-preview
+node --test ocaml-e2e/native/test_plugin_navigation.cjs
+```
+
+Try a narrow window, a long title, no matches and keyboard-only navigation.
+Check that switching themes preserves selection, scroll position and any
+query in progress. The application supplies transient pointer feedback
+locally. Only the completed selection, close or move needs plugin state.
 
 ### Linked providers
 

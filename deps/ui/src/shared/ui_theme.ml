@@ -344,6 +344,24 @@ let semantic_color_var name = List.assoc_opt name semantic_color_vars
 let application_foreground =
   "var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))))"
 
+let application_background = "var(--ls-primary-background-color, hsl(var(--background)))"
+
+let gray_token step =
+  Printf.sprintf "var(--lx-gray-%02d, var(--rx-gray-%02d))" step step
+
+(* Keep ANSI black and bright white distinct even on themes where the
+   default text is gray-12. Ghostty owns explicit RGB and extended colors. *)
+let terminal_palette mode ~resolve =
+  let gray step = resolve (gray_token step) in
+  let black, white = match mode with
+    | Light -> gray 12, gray 10
+    | Dark -> gray 10, gray 12 in
+  let hues step = List.map (fun name ->
+      resolve (Printf.sprintf "var(--rx-%s-%d)" name step))
+      ["red"; "green"; "amber"; "blue"; "purple"; "cyan"] in
+  Array.of_list ([black] @ hues 11 @ [gray 11; resolve "muted-foreground"]
+                 @ hues 12 @ [white])
+
 let faded_link_opacity = 0.8
 
 (* canonical-only tokens: elevation/overlay, status colors, component

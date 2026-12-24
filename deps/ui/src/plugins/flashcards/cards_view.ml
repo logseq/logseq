@@ -88,41 +88,32 @@ let selector_row st =
         [])
     ]
 
-let action_button ~key ~id ~label ~shortcut ~color ?disabled_signal on_press =
+let action_button ~key ~id ~label ~shortcut ~tone ?disabled_signal on_press =
   Lui_elements.scoped (fun ctx ->
     let viewport = Ui_services.viewport_width_signal
         ~scheduler:ctx.Lui_ui.ui_scheduler ~scope:ctx.ui_scope in
-    let tint percent =
-      Printf.sprintf "color-mix(in srgb, %s %d%%, transparent)" color percent in
-    Ui_components.with_props [Ui_components.Prop.opacity 0.9; Ui_components.Prop.hover_opacity 1.]
-      (Ui_components.button ~text:"" ~key ~accessibility_identifier:id
-         ~style_class:id ~variant:`outline ~size:`sm
-         ~padding_horizontal:8 ~padding_vertical:4
-         ~background:(tint 5) ~border_color:color
-         ~foreground:Ui_theme.application_foreground
-         ~style:(Slot_style.make ~hover_background:(tint 10)
-                  ~hover_foreground:Ui_theme.application_foreground ())
+    Ui_components.toned_button ~tone ~text:"" ~key ~accessibility_identifier:id
+         ~style_class:id
          ~label ?disabled_signal ~tooltip:(I18n.t1 "flashcard/shortcut-tooltip" shortcut)
          ~on_press [ row ~cross:`center ~gap:4
            [ text ~value:label []
            ; if_ ~test:(reactive (fun width -> width >= 640.) viewport)
                (Ui_components.keycap ~key:"shortcut" ~boxed:true ~glow:false
                   ~min_slot:16 ~value:shortcut)
-           ] ]))
+           ] ])
 
-let rating_btn st i (rating, label_key, shortcut, color) =
+let rating_btn st i (rating, label_key, shortcut, tone) =
   let id = "card-" ^ rating in
   row ~key:id ~cross:`center ~gap:8
-    [ action_button ~key:"rate" ~id ~label:(t_ label_key) ~shortcut ~color
+    [ action_button ~key:"rate" ~id ~label:(t_ label_key) ~shortcut ~tone
         ~disabled_signal:(Signal.value st.Cards_state.grading)
         (fun _ -> Cards_state.rate st rating)
-    ; Ui_components.with_props [Ui_components.Prop.opacity 0.5]
-        (text ~key:"due" ~style_class:"ls-desc" ~font_size:"0.875rem"
+    ; text ~foreground:Ui_components.control_secondary ~key:"due" ~style_class:"ls-desc" ~font_size:"0.875rem"
            ~value:(reactive
                      (fun (ls : string list) ->
                        Option.value (List.nth_opt ls i) ~default:"")
                      (Signal.value st.Cards_state.due_labels))
-           [])
+           []
     ]
 
 (* the ⓘ descriptions popup — cljs rating-desc popup *)
@@ -205,7 +196,7 @@ let rec card_view ~scope st b phase =
              | Some prompt ->
                let label = t_ prompt in
                action_button ~key:"answers" ~id:"card-answers" ~label ~shortcut:"S"
-                 ~color:"hsl(var(--primary))" (fun _ -> Cards_state.advance_phase st)
+                 ~tone:Plugin_ui.Accent (fun _ -> Cards_state.advance_phase st)
              | None -> rating_buttons st view.actions ])
     ]
 

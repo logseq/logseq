@@ -1,4 +1,4 @@
-(* Exercise both SDK bundles in the native sandbox without a graph or a window. *)
+(* Exercise SDK bundles in the native sandbox without a graph or a window. *)
 open Plugin_protocol
 module Runtime = Quickjs_runtime
 module Broker = Plugin_broker
@@ -26,7 +26,20 @@ let await runtime task =
   match Option.get !result with Ok x -> get x | Error exn -> raise exn
 
 let rec controls = function
-  | Plugin_ui.Button b -> [b.label, Some b.on_press]
+  | Plugin_ui.Scroll s -> controls s.child
+  | Text_input input -> ["Search " ^ input.value, Some input.on_change]
+  | Navigation {kind = Shortcut_dock; on_select; _} -> ["Shortcut", Some on_select]
+  | Navigation n -> [Option.get n.selected, Some n.on_select; Option.get n.heading, n.on_reorder]
+  | Plugin_ui.Button b ->
+      let expected = match String.split_on_char ' ' b.label with
+        | ["Reveal"] -> Some Plugin_ui.Accent
+        | "again" :: _ -> Some Danger | "hard" :: _ -> Some Warning
+        | "good" :: _ -> Some Info | "easy" :: _ -> Some Success
+        | _ -> None in
+      Option.iter (fun tone ->
+        if b.variant <> Toned tone then failwith ("Wrong action tone for " ^ b.label)) expected;
+      [b.label, Some b.on_press]
+  | Grid g -> children g.children
   | Text t -> [t.content, None]
   | Row r -> children r.children
   | Column c -> children c.children
@@ -53,15 +66,23 @@ let run key path exercise =
       let expect labels =
         let actual = List.map fst (read ()) in
         if actual <> labels then failwith (key ^ ": " ^ String.concat ", " actual) in
-      let press label =
+      let press ?(args = Json.Object []) label =
         let slot = Option.get (List.assoc label (read ())) in
         let callback = get (Runtime.event_callback runtime slot) in
-        let program = await runtime (Runtime.invoke_event runtime (invoke ()) callback (Json.Object [])) in
+        let program = await runtime (Runtime.invoke_event runtime (invoke ()) callback args) in
         if actions program <> [] then failwith "Unexpected editor action" in
-      exercise expect press;
+      exercise expect (fun ?args label -> press ?args label);
       Printf.printf "PASS %s\n%!" key)
 
 let () =
+  run "navigation" Sys.argv.(3) (fun expect press ->
+    expect ["Search "; "Shortcut"; "one"; ""];
+    press ~args:(Json.Object ["id", Json.String "two"]) "Shortcut";
+    expect ["Search "; "Shortcut"; "two"; ""];
+    press ~args:(Json.Object ["value", Json.String "中😀"]) "Search ";
+    expect ["Search 中😀"; "Shortcut"; "two"; "中😀"];
+    press ~args:(Json.Object ["id", Json.String "one"; "targetId", Json.String "two"]) "中😀";
+    expect ["Search one to two"; "Shortcut"; "two"; "one to two"]);
   run "layout" Sys.argv.(1) (fun expect press ->
     let check panes = expect ("Split right" :: "Split down" :: panes) in
     check ["Pane 2"; "Minimize"];
@@ -79,7 +100,7 @@ let () =
     run "flashcards" Sys.argv.(2) (fun expect press ->
       expect ["Capital of Japan?"; "Reveal"];
       press "Reveal";
-      expect ["Tokyo"; "again - 1 minute"; "hard - 5 minutes"; "good - 10 minutes"; "easy - 6 days"];
+      expect ["Capital of Japan?"; "Tokyo"; "again - 1 minute"; "hard - 5 minutes"; "good - 10 minutes"; "easy - 6 days"];
       press label;
       expect ["Due " ^ due])
   in

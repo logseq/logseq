@@ -54,9 +54,9 @@ let pane_grip st id =
   let title () = Option.fold ~none:"" ~some:leaf_title
       (L.find_leaf_in (Runtime.signal_get st.Layout_state.layout) id) in
   Ui_components.with_props
-    [ Ui_components.Prop.hover_background "var(--lx-gray-04, hsl(var(--accent)))" ]
+    [ Ui_components.Prop.hover_background Ui_navigation.field_background ]
     (row ~key:"grip" ~accessibility_identifier:(Printf.sprintf "pane-%d-grip" id)
-      ~width:22 ~height:24 ~main:`center ~cross:`center ~corner_radius:6 ~shrink:0.
+      ~width:22 ~height:28 ~main:`center ~cross:`center ~corner_radius:7 ~shrink:0.
       ~style_class:"ls-pane-grip"
       ~data_attrs:["data-tooltip", t "ui/move-pane"; "aria-label", t "ui/move-pane"]
       ~pointer_capture:true
@@ -85,11 +85,9 @@ let pane_header st id toolbar =
   let layout = Signal.value st.Layout_state.layout in
   let leaf l = L.find_leaf_in l id in
   let control ?disabled key label name action =
-    Ui_components.icon_button ~key ~variant:`ghost ~size:`icon
+    Ui_navigation.toolbar_button ~key ~label:(t label) ~icon:name
       ~accessibility_identifier:(Printf.sprintf "pane-%d-%s" id key)
-      ~width:24 ~height:24 ~min_width:24 ~min_height:24 ~padding:4 ~corner_radius:6
-      ~label:(t label) ~tooltip:(t label) ~icon:(`app name) ?disabled_signal:disabled
-      ~on_press:(fun _ -> action ()) [] in
+      ?disabled_signal:disabled (fun () -> action ()) in
   let title l _gen = Option.fold ~none:"" ~some:leaf_title (leaf l) in
   Lui_elements.scoped (fun ctx ->
     let missing stack = Logseq_el.own ctx (Signal.cutoff Bool.equal (Logseq_el.own ctx
@@ -98,7 +96,7 @@ let pane_header st id toolbar =
     row ~key:"pane-header" ~height:header_height ~min_height:header_height ~gap:2
       ~padding_horizontal:6 ~cross:`center ~style_class:"ls-pane-header"
       ~opacity:(reactive (fun l -> if Layout_state.main_leaf_id l = id then 1. else 0.45) layout)
-      ~transition:"opacity 150ms ease"
+      ~transition:(Ui_navigation.transition "opacity 150ms ease")
       [ row ~key:"lead" ~cross:`center ~gap:2 ~grow:1. ~min_width:0 ~style_class:"ls-pane-lead"
           (pane_grip st id :: (match toolbar with
           | Some controls -> [controls]

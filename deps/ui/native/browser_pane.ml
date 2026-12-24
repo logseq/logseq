@@ -149,10 +149,8 @@ let browser_surface leaf_id repo target command_s navigation draft error =
     node)
 
 let nav_button key icon label ~accessibility_identifier ?disabled_signal on_press =
-  Ui_components.icon_button ~key ~variant:`ghost ~size:`icon
-    ~accessibility_identifier ~width:28 ~height:28 ~min_width:28 ~min_height:28
-    ~padding:4 ~corner_radius:6 ~label ~tooltip:label ~icon:(`app icon)
-    ?disabled_signal ~on_press:(fun _ -> on_press ()) []
+  Ui_navigation.toolbar_button ~key ~accessibility_identifier ~label ~icon
+    ?disabled_signal (fun () -> on_press ())
 
 let view ~frame leaf_id initial =
   Lui_elements.scoped (fun context ->
@@ -212,10 +210,11 @@ let view ~frame leaf_id initial =
               ~disabled_signal:(reactive (fun url -> url = "") target_s)
               (fun () -> send_command "reload")
           ; Ui_components.with_props
-              [Ui_components.Prop.focus_shadow "0 0 0 1px var(--lx-gray-08)"]
+              [Ui_components.Prop.focus_shadow Ui_navigation.field_focus;
+               Ui_components.Prop.focus_within_background Ui_navigation.field_active]
               (Ui_components.input ~key:"address" ~autofocus:(initial = "") ~grow:1. ~min_width:0 ~height:28
               ~padding_horizontal:12 ~padding_vertical:0 ~corner_radius:14
-              ~style:(Slot_style.typography ~font_size:"0.8125rem" ()) ~border_width:0 ~background:"var(--lx-gray-04)"
+              ~style:(Slot_style.typography ~font_size:"0.8125rem" ()) ~border_width:0 ~background:Ui_navigation.field_background
               ~accessibility_identifier:(Printf.sprintf "browser-%d-address" leaf_id)
               ~label:(I18n.t "browser/address-label")
               ~placeholder:(I18n.t "browser/address-placeholder")

@@ -19,7 +19,10 @@ type overlay_alignment =
   | Bottom
   | Bottom_trailing
 type callback_ref = int
-type button_variant = Default | Primary | Outline | Ghost | Destructive
+type action_tone = Accent | Danger | Warning | Info | Success
+val action_tone : string -> action_tone option
+val tone_name : action_tone -> string
+type button_variant = Default | Primary | Secondary | Outline | Ghost | Destructive | Toned of action_tone
 type media_kind = Audio_media | Video_media
 type canvas_cursor = Pencil_cursor
 type path_command =
@@ -28,12 +31,26 @@ type path_command =
   | Cubic_to of { x1 : float; y1 : float; x2 : float; y2 : float; x : float;
       y : float;
     }
+type navigation_item = { id : string; label : string; icon : string option }
+type navigation_kind = Shortcut_dock | Tab_list
+type navigation = {
+  kind : navigation_kind;
+  items : navigation_item list;
+  selected : string option;
+  heading : string option;
+  empty_label : string option;
+  on_select : callback_ref;
+  on_close : callback_ref option;
+  on_reorder : callback_ref option;
+}
+
 type node =
     Text of { content : string; style : text_style; }
+  | Navigation of navigation
   | Button of { label : string; on_press : callback_ref;
       variant : button_variant; icon : string option; children : node array;
     }
-  | Text_input of { value : string; placeholder : string;
+  | Text_input of { search : bool; value : string; placeholder : string;
       on_change : callback_ref; on_submit : callback_ref option;
     }
   | Checkbox of { checked : bool; label : string; on_toggle : callback_ref; }

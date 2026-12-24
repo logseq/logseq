@@ -178,10 +178,16 @@ let session_current t session =
   require_owner t session;
   not session.closed
 
+let has_sidebar session =
+  List.mem_assoc `Sidebar session.providers ||
+  List.exists (fun (d, _) -> surface_kind d = Sidebar_surface) session.surfaces
+
 let activate_commands t session =
   require_owner t session;
   if session.closed then Error Cancelled
   else if not session.registering then Error Invalid_request
+  else if List.exists (fun (d, tree) ->
+    surface_kind d = Sidebar_surface && Option.is_none tree) session.surfaces then Error Invalid_request
   else begin
     session.registering <- false;
     if session.renderers <> [] then !macro_change_hook ();
@@ -477,7 +483,7 @@ let rec authorize_images session node =
       Drop_target { target with target_child = authorize_images session target.target_child }
   | Drag_source source ->
       Drag_source { source with source_child = authorize_images session source.source_child }
-  | Text _ | Text_input _ | Checkbox _ | Link _ | Math _ | Circle _ | Slider _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ -> node
 
 (* Media redirect resolution. Images never follow redirects (the platform
@@ -882,7 +888,7 @@ let rec collect_media_sources acc node =
         acc record.children
   | Drop_target target -> collect_media_sources acc target.target_child
   | Drag_source source -> collect_media_sources acc source.source_child
-  | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _ | Slider _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> acc
 
 let rec rewrite_media_sources mapping node =
@@ -917,7 +923,7 @@ let rec rewrite_media_sources mapping node =
       Drop_target { target with target_child = rewrite_media_sources mapping target.target_child }
   | Drag_source source ->
       Drag_source { source with source_child = rewrite_media_sources mapping source.source_child }
-  | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _ | Slider _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> node
 
 (* Resolution is asynchronous, so tree updates for one surface can overlap.
@@ -1007,7 +1013,11 @@ let service t invocation request =
       let session = invocation.session in
       Ui_task.resolve (
         if not session.registering then Error Unsupported
-        else if List.mem_assoc kind session.providers || not (valid_surface_key key) then Error Invalid_request
+        else if not (valid_surface_key key) ||
+                (match kind with
+                 | `Sidebar -> has_sidebar session
+                 | `Layout -> List.mem_assoc `Layout session.providers)
+        then Error Invalid_request
         else begin
           session.providers <- (kind, (key, callback)) :: session.providers;
           Ok Workspace_registered
@@ -1040,6 +1050,7 @@ let service t invocation request =
       let session = invocation.session in
       let result =
         if not session.registering then Error Unsupported
+        else if surface_kind descriptor = Sidebar_surface && has_sidebar session then Error Invalid_request
         else if List.exists (fun (existing, _) ->
                   surface_key existing = surface_key descriptor) session.surfaces then Error Invalid_request
         else begin
@@ -1117,7 +1128,7 @@ let service t invocation request =
   | Set_surface_visible (key, visible) ->
       let session = invocation.session in
       Ui_task.resolve
-        (if List.exists (fun (descriptor, _) -> not (surface_is_pane descriptor)
+        (if List.exists (fun (descriptor, _) -> surface_kind descriptor = Popup_surface
              && surface_key descriptor = key) session.surfaces
          then begin
            !surface_visibility_hook session.plugin key visible;
@@ -1127,7 +1138,7 @@ let service t invocation request =
   | Set_surface_anchor (key, anchor) ->
       let session = invocation.session in
       Ui_task.resolve
-        (if List.exists (fun (descriptor, _) -> not (surface_is_pane descriptor)
+        (if List.exists (fun (descriptor, _) -> surface_kind descriptor = Popup_surface
              && surface_key descriptor = key) session.surfaces
          then begin
            !surface_anchor_hook session.plugin key anchor;

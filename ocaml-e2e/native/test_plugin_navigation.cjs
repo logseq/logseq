@@ -1,0 +1,166 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { writeFileSync } = require('node:fs');
+const { join, resolve } = require('node:path');
+const { request, waitFor, withHost } = require('./native_runtime.cjs');
+
+const { install, toggleTheme } = require('./plugin_preview.cjs');
+
+async function prepareExample(dir, name) {
+  const example = resolve(__dirname, '../../libs/examples', name);
+  const manifest = name === 'vertical-sidebar' ? require(join(example, 'manifest.json')) :
+    { id: name, name, version: '1.0.0', main: 'main.mjs', capabilities: ['editor-command'] };
+  await install(dir, join(example, 'index.ts'), manifest);
+  writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({
+    'system-theme?': 'false', theme: JSON.stringify('light'),
+    'ls-left-sidebar-open?': 'true', 'ls-left-sidebar-width-px': '240',
+  }));
+}
+
+test('vertical sidebar preserves search, tab identity and keyboard focus', () =>
+  withHost(async fixture => {
+    const send = (op, fields = {}) => request(fixture, op, fields);
+    const nodes = async () => (await send('tree', { visible: true })).nodes;
+    const until = (description, predicate) => waitFor(description, 8000, async () => predicate(await nodes()));
+    const key = key => send('key', { key });
+    const click = node => send('click', { target: { id: node.id } });
+    const tabs = tree => tree.filter(node => /^nav-\d+-\d+$/.test(node.identifier))
+      .sort((a, b) => a.rect.y - b.rect.y);
+    const active = title => until('selected ' + title,
+      tree => tree.some(node => node.kind === 'link' && node.text === 'Open ' + title + ' ↗'));
+    const input = await until('search field', tree =>
+      tree.find(node => node.kind === 'search-field' && node.identifier?.startsWith('nav-search-')));
+    const query = (text, focused = true) => until('search field retains identity', tree =>
+      tree.some(node => node.id === input.id && node.focused === focused && node.text === text));
+    await click(input);
+    await send('type', { text: 'wiki' });
+    await query('wiki');
+    await until('one matching tab', tree => tabs(tree).length === 1 && tabs(tree)[0].label === 'Wikipedia');
+    // Leave the text editor so the application receives the theme shortcut.
+    await key('Tab');
+    await query('wiki', false);
+    for (const mode of ['dark', 'light']) {
+      await toggleTheme(fixture, mode);
+      await query('wiki', false);
+      assert.deepEqual(tabs(await nodes()).map(n => n.label), ['Wikipedia']);
+    }
+    await click(input);
+    await key('Escape');
+    await query('');
+    await key('Escape');
+    await query('', false);
+
+    const initial = await until('unfiltered tabs', tree => tabs(tree).length === 5 && tabs(tree));
+    const hit = await until('pointer target', tree =>
+      tree.find(node => node.identifier?.endsWith('-hit-1')));
+    await click(hit);
+    await active('MDN Web Docs');
+    await key('Down');
+    await until('arrow moves focus', tree => tabs(tree).some(node => node.focused && node.label === 'GitHub'));
+    await active('MDN Web Docs');
+    await key('Return');
+    await active('GitHub');
+    const close = await until('close action', tree =>
+      tree.find(node => node.label === 'Close tab GitHub'));
+    await click(close);
+    await active('Hacker News');
+    const remaining = await until('focus follows close', tree =>
+      tabs(tree).some(node => node.focused && node.label === 'Hacker News') && tabs(tree));
+    assert.deepEqual(remaining.map(n => n.id), initial.filter(n => n.label !== 'GitHub').map(n => n.id));
+    const from = remaining[1].rect;
+    const to = remaining[3].rect;
+    const x = from.x + from.width / 2;
+    const gesture = { x1: x, y1: from.y + from.height / 2,
+      x2: x, y2: to.y + to.height / 2, steps: 16, holdMs: 50 };
+    await send('drag', { ...gesture, escape: true });
+    await send('wait');
+    assert.deepEqual(tabs(await nodes()).map(n => n.id), remaining.map(n => n.id));
+    await active('Hacker News');
+    await send('drag', gesture);
+    await until('reordered by stable ID', tree => tabs(tree)[3]?.id === remaining[1].id);
+    await active('Hacker News');
+    const github = await until('dock shortcut', tree => tree.find(n => n.kind === 'button' && n.label === 'GitHub'));
+    await click(github);
+    await active('GitHub');
+    await until('reopen closed tab', tree => tabs(tree)[0]?.label === 'GitHub' && tabs(tree).length === 5);
+  }, { prepare: dir => prepareExample(dir, 'vertical-sidebar') }));
+
+function sidebar(fixture) {
+  const nodes = async () => (await request(fixture, 'tree', { visible: true })).nodes;
+  const find = (label, predicate) => waitFor(label, 8000, async () =>
+    (await nodes()).find(n => n.rect.x < 240 && predicate(n)));
+  const text = value => find(value, n => n.text === value);
+  const button = label => find(label, n => n.kind === 'button' && n.label === label);
+  const click = node => request(fixture, 'click', { target: { id: node.id } });
+  return { nodes, find, text, button, click };
+}
+
+test('search results preserve the field across empty and populated states', () =>
+  withHost(async fixture => {
+    const { find, text, button, click } = sidebar(fixture);
+    const input = await find('search', n => n.kind === 'search-field');
+    await click(await button('Reading list'));
+    await text('Bird migration, navigation and memory.');
+    await click(input);
+    await request(fixture, 'type', { text: 'swallows' });
+    await text('A pair of swallows returned to the barn on April 2.');
+    await request(fixture, 'type', { text: 'zz' });
+    await text('No matching notes');
+    await find('original input', n => n.id === input.id && n.focused && n.text === 'swallowszz');
+    await request(fixture, 'key', { key: 'Escape' });
+    await text('Bird migration, navigation and memory.');
+    await find('restored input', n => n.id === input.id && n.focused && !n.text);
+  }, { prepare: dir => prepareExample(dir, 'search-results') }));
+
+test('review card actions fit the sidebar and keep their state across theme changes', () =>
+  withHost(async fixture => {
+    const { text, button, click } = sidebar(fixture);
+    const press = async label => click(await button(label));
+    await press('Reveal answer');
+    const answer = await text('Uranus. Its axis tilts by about 98 degrees.');
+    const [again, hard, good, easy] = await Promise.all(['Again', 'Hard', 'Good', 'Easy'].map(button));
+    for (const { rect } of [again, hard, good, easy]) {
+      assert.ok(rect.width >= 44 && rect.height >= 24 && rect.x + rect.width <= 240);
+    }
+    assert.equal(again.rect.y, hard.rect.y);
+    assert.equal(good.rect.y, easy.rect.y);
+    assert.ok(again.rect.x + again.rect.width < hard.rect.x);
+    assert.ok(again.rect.y + again.rect.height < good.rect.y);
+    await toggleTheme(fixture, 'dark');
+    assert.equal((await text(answer.text)).id, answer.id);
+    await click(again);
+    await text('Which planet has the shortest day?');
+    await press('Reveal answer');
+    await press('Good');
+    await text('Which planet rotates on its side?');
+    await press('Reveal answer');
+    await press('Easy');
+    await text('Review complete');
+    await press('Start again');
+    await button('Reveal answer');
+  }, { prepare: dir => prepareExample(dir, 'review') }));
+
+test('large sidebar wraps shortcuts and retains the scrolled row on theme changes', () =>
+  withHost(async fixture => {
+    const { button, find, click } = sidebar(fixture);
+    const first = await button('Shortcut tab-0');
+    const last = await button('Shortcut tab-9');
+    assert.ok(last.rect.y > first.rect.y);
+    assert.ok(last.rect.x + last.rect.width <= 240 && last.rect.width >= 36);
+    const before = await button('Document 5');
+    await request(fixture, 'scroll', { x: 110, y: before.rect.y + 8, dy: -3 });
+    const row = await find('scrolled document', n =>
+      n.kind === 'button' && n.label === 'Document 5' && n.rect.y < before.rect.y);
+    await click(row);
+    await toggleTheme(fixture, 'dark');
+    const after = await button('Document 5');
+    assert.equal(after.id, row.id);
+    assert.equal(after.rect.y, row.rect.y);
+  }, { prepare: async dir => {
+    await install(dir, resolve(__dirname, '../../deps/ui/test/quickjs/navigation_plugin.ts'),
+      { id: 'navigation', name: 'Navigation', version: '1.0.0', main: 'main.mjs', capabilities: ['editor-command'] });
+    writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({
+      'system-theme?': 'false', theme: JSON.stringify('light'),
+      'ls-left-sidebar-open?': 'true', 'ls-left-sidebar-width-px': '240',
+    }));
+  } }));

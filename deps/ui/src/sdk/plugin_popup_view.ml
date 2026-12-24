@@ -1,4 +1,4 @@
-(* The popup a plugin renders over the app. *)
+(* Shared renderer for plugin popups, workspace panes and the left sidebar. *)
 
 open Lui_elements
 
@@ -12,6 +12,9 @@ let surface_panel ?(fill = false) ?(frameless = false) surface_s =
   let surface = Signal.get surface_s in
   let key = surface.Plugin_host.surface_id ^ "/" ^
     Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor in
+  let sidebar = Plugin_protocol.surface_kind surface.surface_descriptor = Plugin_protocol.Sidebar_surface in
+  let fingerprint = if sidebar then Plugin_surface_view.sidebar_fingerprint
+    else Plugin_surface_view.fingerprint_string in
   let dispatch ~slot ~args =
     match Plugin_protocol.plugin_id surface.Plugin_host.surface_id with
     | Error _ -> ()
@@ -20,12 +23,12 @@ let surface_panel ?(fill = false) ?(frameless = false) surface_s =
         ignore
           (Plugin_host.invoke_surface_event ~writes ~id:surface.Plugin_host.surface_id
              ~slot ~args services reads) in
-  column ~key:("plugin-surface-" ^ key) ~corner_radius:6 ~margin_bottom:(if fill then 0 else 8)
+  column ~key:("plugin-surface-" ^ key) ~corner_radius:(if sidebar then 0 else 6) ~margin_bottom:(if fill then 0 else 8)
     ?grow:(if fill then Some 1. else None)
     ?min_width:(if fill then Some 0 else None)
     ?min_height:(if fill then Some 0 else None)
-    ~background:Ui_components.panel_background
-    ~style_class:"content color-level cp__plugin-surface"
+    ~background:(if sidebar then "transparent" else Ui_components.panel_background)
+    ~style_class:(if sidebar then "cp__plugin-surface" else "content color-level cp__plugin-surface")
     ~accessibility_identifier:("sbi-plugin-" ^ key)
     ((if frameless then []
      else
@@ -37,7 +40,7 @@ let surface_panel ?(fill = false) ?(frameless = false) surface_s =
         ~source:(reactive
           (fun current ->
              match current.Plugin_host.surface_tree with
-             | Some tree -> [ Plugin_surface_view.fingerprint_string tree, tree ]
+             | Some tree -> [ fingerprint tree, tree ]
              | None -> [])
           surface_s)
         ~key:(fun (fingerprint, _) -> fingerprint)
@@ -48,7 +51,7 @@ let surface_panel ?(fill = false) ?(frameless = false) surface_s =
             let tree_s = Logseq_el.own ctx
               (Signal.map (fun (_, tree) -> tree) entry) in
             let content =
-              [ Plugin_surface_view.render_signaled dispatch tree_s [] tree ] in
+              [ Plugin_surface_view.render_signaled ~sidebar dispatch tree_s [] tree ] in
             if fill then
               (* box is a plain container, so a growing plugin tree inside
                  it has no flexible parent. Popup filling needs a real
@@ -63,20 +66,21 @@ let surface_panel ?(fill = false) ?(frameless = false) surface_s =
                 ~padding_vertical:(if frameless then 0 else 4) content))
     ])
 
-let panes () =
+let surfaces kind =
   Plugin_host.portable_surfaces () |> List.filter_map (fun surface ->
     let descriptor = surface.Plugin_host.surface_descriptor in
-    if Plugin_protocol.surface_is_pane descriptor then
+    if Plugin_protocol.surface_kind descriptor = kind then
       Some (surface.surface_id ^ "/" ^ Plugin_protocol.surface_key descriptor, surface)
     else None)
 
 let destinations () =
   List.map (fun (key, surface) ->
-    key, Plugin_protocol.surface_title surface.Plugin_host.surface_descriptor) (panes ())
+    key, Plugin_protocol.surface_title surface.Plugin_host.surface_descriptor)
+    (surfaces Plugin_protocol.Pane_surface)
   |> List.sort compare
 
-let pane ~key ~unavailable = scoped (fun ctx ->
-  let surface = Logseq_el.own ctx (Signal.map (fun _ -> List.assoc_opt key (panes ()))
+let embedded kind ~key ~unavailable = scoped (fun ctx ->
+  let surface = Logseq_el.own ctx (Signal.map (fun _ -> List.assoc_opt key (surfaces kind))
     (Plugin_host.dirty_value ctx.Lui_ui.ui_scheduler)) in
   column ~grow:1. ~min_width:0 ~min_height:0
     [ keyed ~source:(reactive (fun entry -> [entry]) surface)
@@ -85,6 +89,11 @@ let pane ~key ~unavailable = scoped (fun ctx ->
           else scoped (fun child ->
             surface_panel ~fill:true ~frameless:true
               (Logseq_el.own child (Signal.map Option.get item)))) ])
+
+let pane = embedded Plugin_protocol.Pane_surface
+let sidebar ~key =
+  Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+    (embedded Plugin_protocol.Sidebar_surface ~key ~unavailable:(fun () -> Logseq_el.nothing))
 
 let overlay ctx =
   let visible_s = Plugin_host.popup_visible_value ctx.Lui_ui.ui_scheduler in
@@ -95,7 +104,7 @@ let overlay ctx =
         | None -> []
         | Some (id, key, chrome_key) ->
             List.filter_map (fun (surface : Plugin_host.portable_surface) ->
-              if not (Plugin_protocol.surface_is_pane surface.surface_descriptor)
+              if Plugin_protocol.surface_kind surface.surface_descriptor = Plugin_protocol.Popup_surface
                  && surface.Plugin_host.surface_id = id
                  && Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = key
               then Some ((id, key, chrome_key), surface)

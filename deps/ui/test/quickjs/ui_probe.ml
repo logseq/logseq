@@ -576,7 +576,7 @@ let run path =
    | Error _ -> check "invalid surface chrome rejected" true
    | Ok _ -> failwith "invalid surface chrome accepted");
   let module L = Workspace_sdk.Layout in
-  let sections = Workspace_sdk.Sidebar.sections in
+  let sections = Workspace_sdk.Sidebar.content in
   let tabs () = L.tabs ~count:6 ~active:3 ~width:(Some 800) ~previous:0 in
   let split () = L.arrange ~width:800 [0.5; 0.5] in
   let canvas () = L.canvas ~tiled:false ~tool:false in
@@ -591,8 +591,25 @@ let run path =
   check "installed layout overrides the cached canvas and tab geometry"
     (canvas () = `Panes && (tabs ()).first = 3 && (tabs ()).limit = 133 &&
      split () = [0,400; 405,400]);
-  check "sidebar providers can omit and reorder sections"
-    (sections () = ([`Graph], [`Recents; `Favorites]));
+  let custom_sidebar () = sections () = `Surface "ui-probe/reading" in
+  check "sidebar is bound to its owning plugin" (custom_sidebar ());
+  let sidebar_plugin code =
+    let source = "export async function run(host) { " ^ code ^ " return []; }" in
+    task (Plugin_host.load_command_plugin ~renderers:[] ~id:(success (plugin_id "sidebar-probe"))
+      ~grants:[Editor_command] ~source) in
+  let surface = "await host.registerSurface({key:'reading',title:'Reading',kind:'sidebar'});" in
+  let projection = "await host.registerWorkspaceProvider('sidebar','compact',() => " ^
+    "({header:['graph'],body:['recents','favorites']}));" in
+  let alternate = success (sidebar_plugin projection) in
+  check "a section provider can replace a custom tree"
+    (sections () = `Sections ([`Graph], [`Recents; `Favorites]));
+  Plugin_host.unload_command_plugin alternate;
+  check "removing the section provider restores the tree" (custom_sidebar ());
+  List.iter (fun code ->
+    check "failed activation cannot replace the current sidebar"
+      (Result.is_error (sidebar_plugin code) && custom_sidebar ()))
+    [surface; surface ^ projection; projection ^ surface;
+     surface ^ "await host.setUiTree('reading',{type:'bad'});"];
   let overlay body =
     let source = "export async function run(host) { await host.registerWorkspaceProvider(" ^
       "'layout', 'override', req => {" ^ body ^ "}); return []; }" in
@@ -613,14 +630,14 @@ let run path =
      "return Promise.resolve([]);"; "while (true) {}"];
 
   let surfaces = Plugin_host.portable_surfaces () in
-  check "five surfaces registered" (List.length surfaces = 5);
+  check "six surfaces registered" (List.length surfaces = 6);
   check "only panes are workspace destinations"
     (Plugin_popup_view.destinations () = ["ui-probe/study", "Study"]);
   check "surface registration order"
     (List.map
        (fun surface -> Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor)
        surfaces
-     = [ "main"; "growth"; "churn"; "study"; "late-popup" ]);
+     = [ "main"; "growth"; "churn"; "study"; "late-popup"; "reading" ]);
   (* the growth panel re-rendered 40 structurally different trees; hoarding the
      path-keyed callback slots would be ~6500 live entries against a bounded
      table, so the runtime would already have retired with Resource_limit *)
@@ -736,10 +753,20 @@ let run path =
     | Ok _ -> ()
     | Error error -> failwith ("event: " ^ error_name error) in
 
+  let sidebar_children () =
+    children_of (Option.get (surface_of "reading").Plugin_host.surface_tree) in
+  let review_slot = match (sidebar_children ()).(1) with
+    | Plugin_ui.Button b -> b.on_press
+    | _ -> failwith "missing sidebar button" in
+  fire review_slot Json.Null;
+  check "sidebar event publishes a new tree"
+    (text_is "Reviews: 1" (sidebar_children ()).(0));
   fire press_slot Json.Null;
   check "button press increments" (text_is "count:1 text: enabled:true label:def" (tree_of ()));
 
   fire input_slot (Json.Object ["value", Json.String "hi"]);
+  check "sidebar reacts to values shared with a popup"
+    (text_is "hi" (sidebar_children ()).(2));
   check "input change updates text" (text_is "count:1 text:hi enabled:true label:def" (tree_of ()));
 
   fire toggle_slot Json.Null;

@@ -368,6 +368,76 @@ export interface UiDragEvent {
   readonly targetWidth?: number | null
   readonly targetHeight?: number | null
 }
+const buttonVariants = [
+  'default', 'primary', 'secondary', 'outline', 'ghost', 'destructive',
+  'accent', 'danger', 'warning', 'info', 'success',
+] as const
+export type ButtonVariant = typeof buttonVariants[number]
+
+type ReactiveValue<T> = T | StateRef<T>
+
+export type StackProps = {
+  gap?: ReactiveValue<number>
+  padding?: ReactiveValue<number>
+  paddingHorizontal?: ReactiveValue<number>
+  paddingVertical?: ReactiveValue<number>
+  main?: ReactiveValue<'start' | 'center' | 'end' | 'space-between'>
+  cross?: ReactiveValue<'start' | 'center' | 'end'>
+  background?: ReactiveValue<string>
+  borderColor?: ReactiveValue<string>
+  borderWidth?: ReactiveValue<number>
+  cornerRadius?: ReactiveValue<number>
+  shadow?: ReactiveValue<boolean>
+  /** Omit dimensions to fit the parent. Explicit sizes are integer pixels. */
+  width?: ReactiveValue<number>
+  maxWidth?: ReactiveValue<number>
+  height?: ReactiveValue<number>
+  widthViewport?: ReactiveValue<number>
+  heightViewport?: ReactiveValue<number>
+  shrink?: ReactiveValue<number>
+  children?: UiTree[]
+}
+export type RowProps = StackProps & { flexWrap?: ReactiveValue<boolean> }
+
+export type TextProps = {
+  content: ReactiveValue<string>
+  size?: ReactiveValue<number>
+  weight?: ReactiveValue<number>
+  /** Absolute line height in pixels. Omit for the theme default. */
+  lineHeight?: ReactiveValue<number>
+  color?: ReactiveValue<string>
+  mono?: ReactiveValue<boolean>
+  align?: ReactiveValue<'start' | 'center' | 'end'>
+}
+
+export type ActionCardProps = {
+  title: string
+  body?: string
+  actions?: readonly { label: string; variant?: ButtonVariant; onPress: () => unknown }[]
+}
+
+export type NavigationItem = {
+  /** Stable across selection, filtering and reordering. */
+  readonly id: string
+  readonly label: string
+  readonly icon?: string
+}
+
+export type ShortcutDockProps = {
+  items: readonly NavigationItem[]
+  onSelect: (id: string) => unknown
+}
+
+export type TabListProps = ShortcutDockProps & {
+  selected?: string
+  /** Displayed as supplied. Include a count here if useful. */
+  heading?: string
+  emptyLabel?: string
+  onClose?: (id: string) => unknown
+  /** Move id to the position occupied by targetId before the move. */
+  onReorder?: (id: string, targetId: string) => unknown
+}
+
 export type UiTree = { readonly type: string; readonly [key: string]: unknown }
 export type UiCanvasChild = {
   readonly type: 'node' | 'path'
@@ -387,8 +457,8 @@ export type UiPathCommand =
     }
 
 export class PluginError extends Error {
-  constructor(readonly code: ErrorCode) {
-    super(code)
+  constructor(readonly code: ErrorCode, detail?: string) {
+    super(detail ? code + ': ' + detail : code)
     this.name = 'PluginError'
   }
 }
@@ -1161,7 +1231,8 @@ type UiProps = Record<string, unknown>
 
 function checkedKeys(props: UiProps, allowed: string[]): void {
   for (const key of Object.keys(props)) {
-    if (!allowed.includes(key)) failure('Invalid_request')
+    if (!allowed.includes(key))
+      throw new PluginError('Invalid_request', 'Unknown UI prop ' + key + '. Expected ' + allowed.join(', '))
   }
 }
 
@@ -1169,10 +1240,98 @@ function frozenNode(kind: string, props: UiProps): UiTree {
   return Object.freeze({ type: kind, ...props }) as UiTree
 }
 
+const stackKeys = ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross',
+  'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth',
+  'height', 'widthViewport', 'heightViewport', 'shrink', 'children']
+const rowKeys = [...stackKeys, 'flexWrap']
+
+function stack(kind: 'row' | 'column', props: RowProps | UiTree[], children?: UiTree[]): UiTree {
+  if (Array.isArray(props)) return frozenNode(kind, { children: props })
+  checkedKeys(props, kind === 'row' ? rowKeys : stackKeys)
+  if (props.flexWrap !== undefined && typeof props.flexWrap !== 'boolean' && !stateRefs.has(props.flexWrap))
+    throw new TypeError('row.flexWrap must be a boolean')
+  for (const key of ['width', 'maxWidth', 'height'] as const) {
+    const value = props[key]
+    if (value === undefined || (typeof value === 'object' && stateRefs.has(value))) continue
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 4096)
+      throw new TypeError(kind + '.' + key + ' must be an integer from 1 to 4096. Omit it to fit the parent.')
+  }
+  return frozenNode(kind, { ...props, children: children ?? props.children })
+}
+
+function navigation(kind: 'tab-list' | 'shortcut-dock', props: TabListProps): UiTree {
+  const tabs = kind === 'tab-list'
+  checkedKeys(props, tabs
+    ? ['items', 'onSelect', 'selected', 'heading', 'emptyLabel', 'onClose', 'onReorder']
+    : ['items', 'onSelect'])
+  if (!Array.isArray(props.items)) throw new TypeError(kind + '.items must be an array')
+  if (props.items.length > 512) throw new PluginError('Resource_limit', kind + ' accepts at most 512 items')
+  if (typeof props.onSelect !== 'function') throw new TypeError(kind + '.onSelect must be a function')
+  for (const key of ['onClose', 'onReorder'] as const) {
+    if (props[key] !== undefined && typeof props[key] !== 'function')
+      throw new TypeError(kind + '.' + key + ' must be a function')
+  }
+  for (const key of ['selected', 'heading', 'emptyLabel'] as const) {
+    if (props[key] !== undefined && typeof props[key] !== 'string')
+      throw new TypeError(kind + '.' + key + ' must be a string')
+  }
+  const ids = new Set<string>()
+  const items = props.items.map((item, index) => {
+    const path = kind + '.items[' + index + ']'
+    if (!item || typeof item.id !== 'string' || !item.id || bytes(item.id) > 256 || ids.has(item.id))
+      throw new TypeError(path + '.id must be a unique nonempty string of at most 256 bytes')
+    const { id, label, icon } = item
+    if (typeof label !== 'string' || !label) throw new TypeError(path + '.label must be a nonempty string')
+    if (icon !== undefined && (typeof icon !== 'string' || !/^[a-z0-9-]{1,64}$/.test(icon)))
+      throw new TypeError(path + '.icon must be a lowercase app icon name such as book-2')
+    ids.add(id)
+    return { id, label, icon }
+  })
+  const { onSelect, onClose, onReorder } = props
+  return frozenNode(kind, {
+    ...props, items,
+    onSelect: ({ id }: { id: string }) => onSelect(id),
+    onClose: onClose && (({ id }: { id: string }) => onClose(id)),
+    onReorder: onReorder && (({ id, targetId }: { id: string; targetId: string }) => onReorder(id, targetId)),
+  })
+}
+
 export const ui = surface({
-  text(
-    props: string | { content: unknown; size?: unknown; weight?: unknown; lineHeight?: unknown; color?: unknown; mono?: unknown; align?: unknown }
-  ): UiTree {
+  /** Use for a flashcard question and answer, or details of a selected result.
+   * A single action is emphasized. Multiple actions share a two-column grid. */
+  actionCard(props: ActionCardProps): UiTree {
+    checkedKeys(props, ['title', 'body', 'actions'])
+    const { title, body, actions = [] } = props
+    if (typeof title !== 'string' || !title) throw new TypeError('actionCard.title must be a nonempty string')
+    if (body !== undefined && typeof body !== 'string') throw new TypeError('actionCard.body must be a string')
+    if (!Array.isArray(actions)) throw new TypeError('actionCard.actions must be an array')
+    const children = [ui.text({ content: title, weight: 600 })]
+    if (body) children.push(ui.text(body))
+    if (actions.length) {
+      const buttons = actions.map(({ label, variant, onPress }, i) => {
+        if (typeof label !== 'string' || !label || typeof onPress !== 'function')
+          throw new TypeError('actionCard.actions[' + i + '] requires a label and an onPress function')
+        return ui.button({ label, onPress, variant: variant ?? (actions.length === 1 ? 'accent' : 'default') })
+      })
+      children.push(buttons.length === 1 ? buttons[0] : ui.grid({ columns: 2, gap: 6 }, buttons))
+    }
+    return ui.column({ gap: 12, padding: 8 }, children)
+  },
+  shortcutDock(props: ShortcutDockProps): UiTree {
+    return navigation('shortcut-dock', props)
+  },
+  /** Use for vertical tabs or selectable search results. Supply emptyLabel for no matches. */
+  tabList(props: TabListProps): UiTree {
+    return navigation('tab-list', props)
+  },
+  /** Root for registerSidebar views. Handles spacing and scrolling, including long results. */
+  sidebar(props: { search?: UiTree; shortcuts?: UiTree; content: UiTree }): UiTree {
+    checkedKeys(props, ['search', 'shortcuts', 'content'])
+    if (!props.content) throw new TypeError('sidebar.content requires a UI node')
+    const children = [props.search, props.shortcuts, props.content].filter(child => child !== undefined)
+    return ui.scroll(ui.column({ paddingHorizontal: 12, paddingVertical: 10, gap: 12 }, children))
+  },
+  text(props: string | TextProps): UiTree {
     if (typeof props === 'string') return frozenNode('text', { content: props })
     checkedKeys(props as UiProps, ['content', 'size', 'weight', 'lineHeight', 'color', 'mono', 'align'])
     return frozenNode('text', props as UiProps)
@@ -1180,7 +1339,7 @@ export const ui = surface({
   button(props: {
     label: unknown
     onPress: UiEventHandler
-    variant?: unknown
+    variant?: ButtonVariant | StateRef<ButtonVariant>
     icon?: unknown
     children?: unknown[]
   }): UiTree {
@@ -1190,10 +1349,22 @@ export const ui = surface({
        strings here; resolved values are still validated host-side */
     if (
       typeof props.variant === 'string' &&
-      !['default', 'primary', 'outline', 'ghost', 'destructive'].includes(props.variant)
+      !buttonVariants.includes(props.variant)
     )
-      failure('Invalid_request')
+      throw new PluginError('Invalid_request', 'button.variant must be one of ' + buttonVariants.join(', '))
     return frozenNode('button', props as UiProps)
+  },
+  searchField(props: {
+    value?: string | StateRef<string>
+    placeholder?: string
+    onChange: (event: { value: string }) => unknown
+    onSubmit?: () => unknown
+  }): UiTree {
+    checkedKeys(props, ['value', 'placeholder', 'onChange', 'onSubmit'])
+    if (typeof props.onChange !== 'function') throw new TypeError('searchField.onChange must be a function')
+    if (props.onSubmit !== undefined && typeof props.onSubmit !== 'function')
+      throw new TypeError('searchField.onSubmit must be a function')
+    return frozenNode('search-field', props)
   },
   input(props: {
     value?: unknown
@@ -1218,16 +1389,11 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['label', 'url'])
     return frozenNode('link', props as UiProps)
   },
-  column(props: { gap?: unknown; padding?: unknown; paddingHorizontal?: unknown; paddingVertical?: unknown; main?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; maxWidth?: unknown; height?: unknown; widthViewport?: unknown; heightViewport?: unknown; shrink?: unknown } | unknown[], children?: unknown[]): UiTree {
-    if (Array.isArray(props)) return frozenNode('column', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'widthViewport', 'heightViewport', 'shrink', 'children'])
-    return frozenNode('column', { ...(props as UiProps), children: children ?? (props as UiProps).children })
+  column(props: StackProps | UiTree[], children?: UiTree[]): UiTree {
+    return stack('column', props, children)
   },
-  row(props: { gap?: unknown; padding?: unknown; paddingHorizontal?: unknown; paddingVertical?: unknown; main?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; maxWidth?: unknown; height?: unknown; widthViewport?: unknown; heightViewport?: unknown; shrink?: unknown; flexWrap?: unknown } | unknown[], children?: unknown[]): UiTree {
-    if (Array.isArray(props)) return frozenNode('row', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'widthViewport', 'heightViewport', 'shrink', 'flexWrap', 'children'])
-    if (props && typeof props === 'object' && 'flexWrap' in props && typeof (props as UiProps).flexWrap !== 'boolean' && !(stateRefs.has((props as UiProps).flexWrap as object))) failure('Invalid_request')
-    return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
+  row(props: RowProps | UiTree[], children?: UiTree[]): UiTree {
+    return stack('row', props, children)
   },
   grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('grid', { columns: 1, children: props })
@@ -1756,11 +1922,13 @@ function ensureNetworkEvents(): Promise<void> {
   return networkEventsReady
 }
 
+type SurfaceKind = 'popup' | 'pane' | 'sidebar'
+
 function surfaceDescriptor(
-  descriptor: UiSurfaceDescriptor, kind: 'popup' | 'pane'
+  descriptor: UiSurfaceDescriptor, kind: SurfaceKind
 ): UiSurfaceDescriptor {
   const copy = data(descriptor)
-  const allowedKeys = kind === 'pane' ? ['key', 'title'] : ['key', 'title', 'width', 'height', 'chrome']
+  const allowedKeys = kind === 'popup' ? ['key', 'title', 'width', 'height', 'chrome'] : ['key', 'title']
   if (
     !copy ||
     typeof copy !== 'object' ||
@@ -1796,7 +1964,7 @@ function surfaceDescriptor(
 async function registerSurface(
   descriptor: UiSurfaceDescriptor,
   view: () => unknown,
-  kind: 'popup' | 'pane'
+  kind: SurfaceKind
 ): Promise<void> {
   if (typeof view !== 'function')
     failure('Invalid_request')
@@ -1839,7 +2007,13 @@ export const logseq = surface({
     return info
   },
   Workspace: surface({
-    registerSidebar(key: string, provider: SidebarProvider): Promise<void> {
+    /** Supply ordered built-in sections or replace the entire sidebar content
+     * with a reactive view. The host keeps the window controls and resize handle. */
+    registerSidebar(key: string, provider: SidebarProvider | (() => UiTree | Promise<UiTree>)): Promise<void> {
+      // Activation needs both the descriptor and the first tree. A view can
+      // yield between host calls even when its registration is fire-and-forget.
+      if (typeof provider === 'function')
+        return track(registerSurface({ key, title: key }, provider, 'sidebar'))
       return call((host) => host.registerWorkspaceProvider('sidebar', surfaceKey(key), () => provider))
     },
     registerLayout(key: string, provider: LayoutProvider): Promise<void> {

@@ -87,6 +87,9 @@ let install_pdf_shortcuts () =
 
 let main root =
   Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files;
+  Platform_web.on_appearance_change (fun dark ->
+    if Ui_services.theme_mode () = "system" then
+      Settings_view.apply_theme_dom (if dark then "dark" else "light"));
   Keyboard_capture.install ();
   Pane_driver_web.install ();
   install_error_reporting ();

@@ -7737,7 +7737,7 @@ let () =
         enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
         for _ = 1 to count do enqueue (Mouse_wheel (dx, dy)) done;
         Some input_reply
-    | Drag (x1, y1, x2, y2, steps, hold_ms) ->
+    | Drag { x1; y1; x2; y2; steps; hold_ms; escape } ->
         let backing = !backing_scale in
         let sx x = x /. backing and sy y = y /. backing in
         (match !test_drag with
@@ -7761,6 +7761,11 @@ let () =
              else begin
                let x = sx x2 and y = sy y2 in
                enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+               if escape then begin
+                 let key = test_key (Sdl3.Categories.Keyboard.Scancode.get_from_name "Escape") [] in
+                 enqueue (Key_down key);
+                 enqueue (Key_up key)
+               end;
                enqueue (Mouse_button_up { x; y; button = 1; clicks = 1 });
                test_drag := None;
                Some input_reply

@@ -893,7 +893,7 @@ let toggle_popup ?chrome_key id =
             match !slot with
             | Some plugin ->
                 List.filter_map (fun (descriptor, _) ->
-                  if Plugin_protocol.surface_is_pane descriptor then None
+                  if Plugin_protocol.surface_kind descriptor <> Plugin_protocol.Popup_surface then None
                   else Some (Plugin_protocol.surface_key descriptor))
                   (Plugin_runner.surfaces plugin.runner)
             | None -> [])

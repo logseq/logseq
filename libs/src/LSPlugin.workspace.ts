@@ -30,7 +30,7 @@ export interface PaneAction {
   id: string
   label: string
   shortcut: string
-  color: string
+  tone: 'accent' | 'danger' | 'warning' | 'info' | 'success'
 }
 export interface PaneProvider<Model extends object, View extends object> {
   slots: readonly string[]

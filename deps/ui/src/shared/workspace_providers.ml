@@ -1,11 +1,12 @@
 (* Only successfully activated sessions enter the stack. Removal is by
    registration identity, so a stale unload cannot undo a newer activation. *)
-type provider = {
-  name : string;
-  project : Json.t -> Json.t option;
-}
+type projection = Json.t -> Json.t option
 
-module Slot () = struct
+let project callback method_ input =
+  Option.get (callback (Json.Object ["method", String method_; "input", Object input]))
+
+module Slot (P : sig type t end) = struct
+  type provider = { name : string; value : P.t }
   let stack : provider list ref = ref []
   let version = ref 0
   let listeners : int Signal.state list ref = ref []
@@ -30,30 +31,29 @@ module Slot () = struct
     stack := List.filter (fun p -> p != provider) !stack;
     if active then changed ()
 
-  let install provider =
+  let install name value =
+    let provider = {name; value} in
     stack := provider :: !stack;
     changed ();
     fun () -> remove provider
 
-  let rec resolve ~linked method_ input decode =
+  let rec resolve ~linked method_ render =
     match !stack with
-    | [] -> decode (linked method_ input)
+    | [] -> linked ()
     | provider :: _ ->
-        let request = Json.Object ["method", String method_; "input", Object input] in
-        match decode (Option.get (provider.project request)) with
+        match render provider.name provider.value with
         | result -> result
         | exception Invalid_argument _ ->
             Printf.eprintf "[workspace:%s] rejected %s, deactivating provider\n%!"
               provider.name method_;
             remove provider;
-            resolve ~linked method_ input decode
+            resolve ~linked method_ render
 end
 
-module Layout = Slot ()
-module Sidebar = Slot ()
+module Layout = Slot (struct type t = projection end)
+module Sidebar = Slot (struct type t = [ `Sections of projection | `Surface ] end)
 
 let install kind name project =
-  let provider = {name; project} in
   match kind with
-  | `Layout -> Layout.install provider
-  | `Sidebar -> Sidebar.install provider
+  | `Layout -> Layout.install name project
+  | `Sidebar -> Sidebar.install name (`Sections project)

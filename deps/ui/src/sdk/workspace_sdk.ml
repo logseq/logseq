@@ -21,7 +21,8 @@ module Layout = struct
   module Providers = Workspace_providers.Layout
   let revision = Providers.revision
   let invoke method_ input decode =
-    Providers.resolve ~linked:(call "logseq.layout") method_ input decode
+    Providers.resolve ~linked:(fun () -> decode (call "logseq.layout" method_ input))
+      method_ (fun _ callback -> decode (Workspace_providers.project callback method_ input))
 
   type window = { first:int; count:int; limit:int; show_more:bool; show_new:bool }
   let tabs ~count ~active ~width ~previous =
@@ -69,33 +70,41 @@ end
 
 module Sidebar = struct
   let revision = Workspace_providers.Sidebar.revision
-  let sections () =
-    Workspace_providers.Sidebar.resolve ~linked:(call "logseq.sidebar") "sections" []
-      (fun result ->
-        let read key decode =
-          let items = list decode (member key result) in
-          if List.length (List.sort_uniq compare items) <> List.length items then
-            invalid_arg "Duplicate sidebar section";
-          items in
-        let header = read "header" (function
-          | J.String "graph" -> `Graph | J.String "navigation" -> `Navigation
-          | _ -> invalid_arg "Invalid sidebar header") in
-        let body = read "body" (function
-          | J.String "favorites" -> `Favorites | J.String "recents" -> `Recents
-          | _ -> invalid_arg "Invalid sidebar body") in
-        if header = [] && body = [] then invalid_arg "Empty sidebar";
-        header, body)
+  let sections result =
+    let read key decode =
+      let items = list decode (member key result) in
+      if List.length (List.sort_uniq compare items) <> List.length items then
+        invalid_arg "Duplicate sidebar section";
+      items in
+    let header = read "header" (function
+      | J.String "graph" -> `Graph | J.String "navigation" -> `Navigation
+      | _ -> invalid_arg "Invalid sidebar header") in
+    let body = read "body" (function
+      | J.String "favorites" -> `Favorites | J.String "recents" -> `Recents
+      | _ -> invalid_arg "Invalid sidebar body") in
+    if header = [] && body = [] then invalid_arg "Empty sidebar";
+    `Sections (header, body)
+
+  let content () =
+    Workspace_providers.Sidebar.resolve "sections"
+      ~linked:(fun () -> sections (call "logseq.sidebar" "sections" []))
+      (fun key -> function
+        | `Surface -> `Surface key
+        | `Sections callback -> sections (Workspace_providers.project callback "sections" []))
 end
 
 module Pane = struct
-  type action = string * string * string * string
+  type action = string * string * string * Plugin_ui.action_tone
   type descriptor = { key: string; properties: string list; slots: string list;
                       actions: action list }
   let describe key =
     let data = call key "describe" [] in
     let action item =
       let field k = string (member k item) in
-      field "id", field "label", field "shortcut", field "color" in
+      let tone = match Plugin_ui.action_tone (field "tone") with
+        | Some tone -> tone
+        | None -> invalid_arg "Invalid pane action tone" in
+      field "id", field "label", field "shortcut", tone in
     { key; properties = list string (member "properties" data);
       slots = list string (member "slots" data);
       actions = list action (member "actions" data) }

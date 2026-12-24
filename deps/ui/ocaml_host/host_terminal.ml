@@ -90,20 +90,16 @@ let prune_unmounted store =
   in
   List.iter (Hashtbl.remove node_sessions) stale
 
-let paper = "var(--ls-primary-background-color, hsl(var(--background)))"
+let paper = Ui_theme.application_background
 
 let theme_rgb token =
   let c = Option.get (Theme_vars.color_of token) in
   (c.r lsl 16) lor (c.g lsl 8) lor c.b
 
 let apply_theme ghost =
-  let fg = theme_rgb "foreground" and bg = theme_rgb paper in
+  let fg = theme_rgb Ui_theme.application_foreground and bg = theme_rgb paper in
   let dark = !Theme_vars.mode = Lui_theme.Dark in
-  let color name = theme_rgb ("var(--lx-" ^ name ^ "-11, hsl(var(--foreground)))") in
-  let ansi = [| 0x181818; color "red"; color "green"; color "amber"; color "blue";
-                color "purple"; color "cyan"; 0xd4d4d4; theme_rgb "muted-foreground";
-                color "red"; color "green"; color "amber"; color "blue";
-                color "purple"; color "cyan"; 0xffffff |] in
+  let ansi = Ui_theme.terminal_palette (if dark then Dark else Light) ~resolve:theme_rgb in
   Ghostty.set_theme ghost ~dark ~fg ~bg ~ansi
 
 let paint ~repaint:_ ctx store node frame_rect =

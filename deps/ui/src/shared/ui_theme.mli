@@ -200,6 +200,9 @@ val stylesheet_owned_var : string -> bool
 val semantic_color_var : string -> string option
 
 val application_foreground : string
+val application_background : string
+val gray_token : int -> string
+val terminal_palette : mode -> resolve:(string -> 'a) -> 'a array
 
 val faded_link_opacity : float
 
