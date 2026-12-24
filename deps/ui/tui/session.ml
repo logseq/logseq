@@ -54,7 +54,10 @@ let key ?submit ~save ~reload terminal app (key : Lui_tui.key) =
   | Edit _, Ctrl 'g' -> set browse
   | Edit ((Root | After _ | Child _), ""), Escape -> set browse
   | Edit (target, s), (Enter | Escape | Ctrl 's') -> commit target s (key = Enter)
-  | Edit (After id, s), Tab -> edit (Child id) s
+  | Edit (After id, s), Tab ->
+      (match selected m with
+       | Some b when b.id = id && not b.linked -> edit (Child id) s
+       | _ -> fail "Cannot add a child here")
   | Edit (Child id, s), Backtab -> edit (After id) s
   | Edit _, Ctrl 'c' -> fail "Ctrl-G discard, Esc save"
   | Find (_, origin), (Escape | Ctrl 'c') -> set (jump browse origin)
