@@ -1170,6 +1170,19 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     target.dispatchEvent(event);
     return event;
   };
+  await test('Firefox HTML paste collapses soft line breaks', async () => {
+    const {blocks: [block]} = await fixture(['Notes:']);
+    key('End');
+    const data = new DataTransfer();
+    data.setData('text/plain', 'plain text fallback');
+    data.setData('text/html', "<meta charset='utf-8'><p>Delegated access\n management means you can select a subset of roles for a given project \nand allow the granted organization to self-manage those roles for their \nusers.</p>");
+    input().dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+    await wait(() => text().includes('users.') || text().includes('fallback'));
+    const expected = 'Notes:Delegated access management means you can select a subset of roles for a given project and allow the granted organization to self-manage those roles for their users.';
+    assert(text() === expected, text());
+    key('Escape');
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === expected);
+  });
   await test('Node embed: double parentheses stay literal after saving', async () => {
     const {blocks: [host, source]} = await fixture(['host', 'source']);
     const literal = '((' + source.uuid + '))';

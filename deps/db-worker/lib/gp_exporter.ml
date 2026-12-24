@@ -2891,7 +2891,8 @@ type walked_ast =
   ; wa_asset_links : value list ref
   ; wa_zotero_imported_files : (string, value) Hashtbl.t
   ; wa_zotero_linked_files : string list ref
-  ; wa_has_children : bool ref }
+  ; wa_has_children : bool ref
+  ; wa_first_child_order : string option ref }
 
 let new_walked_ast () : walked_ast =
   { wa_simple_queries = ref []
@@ -2900,7 +2901,8 @@ let new_walked_ast () : walked_ast =
   ; wa_asset_links = ref []
   ; wa_zotero_imported_files = Hashtbl.create 7
   ; wa_zotero_linked_files = ref []
-  ; wa_has_children = ref false }
+  ; wa_has_children = ref false
+  ; wa_first_child_order = ref None }
 
 (* cljs walk/prewalk: visits each node top-down including map keys/vals *)
 let rec value_prewalk_iter (f : value -> unit) (v : value) : unit =
@@ -4447,13 +4449,13 @@ let handle_embeds (block : BM.t)
       else BM.merge block ["block/title", strv (if body = "" then "" else text);
                             "block.temp/embed-links", Vector (List.map snd spans)]
 
-let build_embed_child_block parent link =
+let build_embed_child_block parent link order =
   with_timestamps
     ["block/uuid", uuidv (squuid ()); "block/title", strv "";
      "block/link", link;
      "block/parent", vec [kw "block/uuid"; uuidv (Option.get (get_uuid parent "block/uuid"))];
      "block/page", Option.get (getv parent "block/page");
-     "block/order", strv (Db_order.gen_key_from_max ())]
+     "block/order", strv order]
 
 
 let dissoc_nil_block_refs (block : BM.t) : BM.t =
@@ -4574,7 +4576,20 @@ let complete_block_tx_data (db : db) (block_src : BM.t)
   in
   let embed_links = collv (getv block' "block.temp/embed-links") in
   let final_block, code_children = handle_code_blocks (BM.dissoc block' ["block.temp/embed-links"]) options in
-  let embed_children = List.map (build_embed_child_block final_block) embed_links in
+  let embed_children =
+    match !(walked.wa_first_child_order) with
+    | Some first_child_order when embed_links <> [] && code_children = [] ->
+      let orders =
+        Db_order.gen_n_keys (List.length embed_links) None
+          (Some first_child_order)
+      in
+      List.map2 (build_embed_child_block final_block) embed_links orders
+    | _ ->
+      List.map
+        (fun link ->
+          build_embed_child_block final_block link (Db_order.gen_key_from_max ()))
+        embed_links
+  in
   List.iter (fun child -> Hashtbl.replace options.import_state.embed_child_uuids (Option.get (get_uuid child "block/uuid")) ()) embed_children;
   properties_tx @ asset_blocks_tx @ [ final_block ] @ embed_children @ code_children
 
@@ -4602,11 +4617,15 @@ let build_block_tx (db : db) (block : BM.t)
 let index_walked_ast_blocks (user_config : (attr * value) list)
     (blocks : BM.t list) : (string, walked_ast) Hashtbl.t =
   let tbl = Hashtbl.create (List.length blocks) in
-  let parent_uuids = Hashtbl.create (List.length blocks) in
+  let first_child_orders = Hashtbl.create (List.length blocks) in
   List.iter
     (fun b ->
       match get_parent_uuid (getv b "block/parent") with
-      | Some parent_uuid -> Hashtbl.replace parent_uuids parent_uuid ()
+      | Some parent_uuid ->
+        (match Hashtbl.find_opt first_child_orders parent_uuid with
+         | Some (Some _) -> ()
+         | None | Some None ->
+           Hashtbl.replace first_child_orders parent_uuid (get_string b "block/order"))
       | None -> ())
     blocks;
   List.iter
@@ -4616,7 +4635,11 @@ let index_walked_ast_blocks (user_config : (attr * value) list)
         let walked =
           walk_ast_blocks user_config (collv (getv b "block.temp/ast-blocks"))
         in
-        if Hashtbl.mem parent_uuids u then walked.wa_has_children := true;
+        Option.iter
+          (fun order ->
+            walked.wa_has_children := true;
+            walked.wa_first_child_order := order)
+          (Hashtbl.find_opt first_child_orders u);
         Hashtbl.replace tbl u walked
       | None -> ())
     blocks;

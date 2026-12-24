@@ -242,10 +242,9 @@ let arm ev origin (block_el : Ui_services.el) =
             if S.String_set.is_empty previous.selected && st.anchor = Some uuid
             then scope else st.selection_scope in
           {st with S.selected_hosts = hosts; selection_scope});
-        (* The prevented pointer press leaves keyboard events on the
-           disclosure link that expanded the selected rows. *)
+        (* Preventing the press leaves focus on the control that revealed the rows. *)
         if S.selection_active ()
-           && closest ".block-control" (Ui_services.dom_active_element ()) <> None
+           && closest ".block-control,.block-refs-count" (Ui_services.dom_active_element ()) <> None
         then Ui_services.dom_focus_body ())
       else (
         if origin <> Row && S.selection_active () then Editor_actions.clear_selection ();

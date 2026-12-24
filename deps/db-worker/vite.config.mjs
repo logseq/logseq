@@ -9,7 +9,7 @@
 // Build order: `dune build js_api` (deps/db-worker — plain `dune build`
 // does not run the melange emit) then `vite build --mode ...`.
 import { execFileSync } from "node:child_process";
-import { builtinModules } from "node:module";
+import { builtinModules, isBuiltin } from "node:module";
 import { resolve } from "node:path";
 import { defineConfig } from "vite";
 import { browserVectorBackend, externalSqliteWasm } from "./browser-platform.mjs";
@@ -24,9 +24,19 @@ const nodeEntry = resolve(
   "_build/default/js_api/js_api/js_api/entry_node.js",
 );
 
+// Node 22 exposes node:sqlite but some releases omit sqlite from
+// builtinModules. isBuiltin is authoritative for prefixed imports; keep the
+// explicit list for the browser alias below, which cannot use a predicate.
+const builtinModuleNames = [
+  ...new Set([
+    ...builtinModules,
+    ...(isBuiltin("node:sqlite") ? ["sqlite"] : []),
+  ]),
+];
+
 const nodeBuiltins = [
-  ...builtinModules,
-  ...builtinModules.map((moduleName) => `node:${moduleName}`),
+  ...builtinModuleNames,
+  ...builtinModuleNames.map((moduleName) => `node:${moduleName}`),
 ];
 
 const nodeExternalsStub = resolve(
@@ -131,7 +141,7 @@ export default defineConfig(({ mode }) => {
         // browser.
         {
           find: new RegExp(
-            `^(node:)?(${builtinModules.join("|")})$`,
+            `^(node:)?(${builtinModuleNames.join("|")})$`,
           ),
           replacement: nodeExternalsStub,
         },
