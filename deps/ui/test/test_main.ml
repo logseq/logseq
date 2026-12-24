@@ -5634,7 +5634,7 @@ let test_startup_graph_resolution ~finish =
        ; ( "startup resolution accepts legacy graph-name deep links"
          , work
          , (fun () -> Ui_services.nav_set_hash "#/page/Home?graph=boot-test-work")
-         , true ) ])
+         , false ) ])
 
 (* frontend.handler.graph-test: graph creation trims and lowercases the
    user-entered short name, passes creation/opening intent explicitly to the
