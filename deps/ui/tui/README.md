@@ -1,7 +1,7 @@
 # Logseq terminal outline
 
 Open an existing page in a POSIX terminal. Use the UI opam switch with
-the pinned LUI version and a matching Logseq CLI and db-worker.
+the pinned LUI version and the matching Logseq CLI and db-worker (including `--content-stdin`).
 From `deps/ui`:
 
 ```sh
@@ -10,8 +10,8 @@ dune exec tui/main.exe -- --graph Work --page "Field notes"
 
 The default command is `logseq` on PATH. Pass `--cli /path/to/logseq-cli.js`
 to run a local bundle with Node, or `--root-dir DIR` to select another CLI root.
-Reads and writes run synchronously through the CLI. Block text is passed as
-a command argument and may be visible in process listings.
+Reads and writes run synchronously through the CLI. Draft text goes to
+`upsert block --content-stdin` over a pipe, not in the argument list.
 
 Use arrows to move and fold. Press `/` to search visible blocks, `Enter`
 to edit, `o` for a sibling or Tab for a child. Enter saves and starts a

@@ -3,17 +3,21 @@ open Yojson.Safe.Util
 
 type t = { cli : string; graph : string; page : string; root : string option }
 
-let invoke t args parse =
+let invoke ?input t args parse =
   let root = match t.root with None -> [] | Some path -> ["--root-dir"; path] in
   let command = if Filename.check_suffix t.cli ".js" then ["node"; t.cli] else [t.cli] in
   let argv = Array.of_list
     (command @ ["--graph"; t.graph; "--output"; "json"] @ root @ args) in
   try
-    let channel = Unix.open_process_args_in argv.(0) argv in
-    let body = match In_channel.input_all channel with
-      | body -> body
-      | exception exn -> ignore (Unix.close_process_in channel); raise exn in
-    let status = Unix.close_process_in channel in
+    let ((reader, writer) as process) = Unix.open_process_args argv.(0) argv in
+    let body =
+      try
+        Option.iter (output_string writer) input;
+        close_out writer;
+        In_channel.input_all reader
+      with exn -> ignore (Unix.close_process process); raise exn
+    in
+    let status = Unix.close_process process in
     let json = Yojson.Safe.from_string body in
     match member "status" json, status with
     | `String "ok", Unix.WEXITED 0 -> Ok (parse (member "data" json))
@@ -49,7 +53,7 @@ let save t target text =
     | After id -> ["--target-id"; string_of_int id; "--pos"; "sibling"]
     | Child id -> ["--target-id"; string_of_int id; "--pos"; "last-child"]
   in
-  invoke t (["upsert"; "block"; "--content=" ^ text] @ location)
+  invoke ~input:text t (["upsert"; "block"; "--content-stdin"] @ location)
     (fun data ->
       match target with
       | Update id -> id

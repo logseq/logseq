@@ -55,7 +55,7 @@ let boolean_option = function
   | "fix" | "force" | "include-built-in" | "include-journal" | "journal-only"
   | "include-hidden" | "with-properties" | "with-extends" | "with-classes"
   | "with-type" | "page-hierarchy" | "linked-references" | "ref-id-footer"
-  | "progress" | "upload-keys" | "pretty-print" | "dry-run" | "no-repeat" ->
+  | "progress" | "upload-keys" | "pretty-print" | "content-stdin" | "dry-run" | "no-repeat" ->
       true
   | _ -> false
 
@@ -247,6 +247,7 @@ let allowed_options_for_path path =
         "target-page";
         "pos";
         "content";
+        "content-stdin";
         "blocks";
         "blocks-file";
         "dry-run";
@@ -845,9 +846,21 @@ let parse ?stdin argv =
     && positional_array.(0) = "upsert"
     && positional_array.(1) = "block"
   then
-    match parsed_upsert_command ~args:(positional_tail 2) options "block" with
-    | Some command -> make [| "upsert"; "block" |] command
-    | None -> Error (Error.unknown_command "unknown command: upsert block")
+    let args = positional_tail 2 in
+    let parse_block options =
+      match parsed_upsert_command ~args options "block" with
+      | Some command -> make [| "upsert"; "block" |] command
+      | None -> Error (Error.unknown_command "unknown command: upsert block")
+    in
+    if option_value "content-stdin" options <> Some "true" then parse_block options
+    else if not (Vec.is_empty args)
+            || List.exists (fun key -> option_present key options)
+                 [ "content"; "blocks"; "blocks-file" ]
+    then Error (Error.invalid_options "--content-stdin requires a single content source")
+    else
+      match stdin with
+      | Some _ -> parse_block (Vec.push_back options ("content", stdin))
+      | None -> Error (Error.invalid_options "--content-stdin requires stdin")
   else if Array.length positional_array >= 1 && positional_array.(0) = "example"
   then
     let selector = positional_tail 1 in
