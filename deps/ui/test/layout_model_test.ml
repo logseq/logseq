@@ -199,10 +199,7 @@ let () =
   let newer = L.open_workspace base (pg "new-tab") in
   let update =
     { L.su_home = Some base.active_ws
-    ; su_leaf = leaf_id
-    ; su_payload = pg "p1"
-    ; su_back = []
-    ; su_fwd = []
+    ; su_leaf = Option.get (L.find_leaf_in base leaf_id)
     ; su_offset = 400.
     }
   in
@@ -232,6 +229,19 @@ let () =
   let rejected_revisit = L.merge_scroll_values [ update ] revisited in
   check "unload scroll merge does not cross a revisited payload"
     (match L.find_leaf_in (L.switch_workspace rejected_revisit base.active_ws) leaf_id with
+     | Some leaf -> leaf.scroll = 0.
+     | None -> false);
+  let latest_scroll = L.set_scroll base leaf_id 95. in
+  let untouched = { update with L.su_offset = 0. } in
+  let untouched_merge = L.merge_scroll_values [ untouched ] latest_scroll in
+  check "untouched unload scroll does not overwrite a newer saved position"
+    (match L.find_leaf_in untouched_merge leaf_id with
+     | Some leaf -> leaf.scroll = 95.
+     | None -> false);
+  let explicit_top = { untouched with L.su_leaf = Option.get (L.find_leaf_in latest_scroll leaf_id) } in
+  let explicit_top_merge = L.merge_scroll_values [ explicit_top ] latest_scroll in
+  check "an explicit unload top scroll still writes zero"
+    (match L.find_leaf_in explicit_top_merge leaf_id with
      | Some leaf -> leaf.scroll = 0.
      | None -> false);
   check "a new anchored visit lets block reveal own scrolling"

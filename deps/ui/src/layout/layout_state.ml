@@ -96,13 +96,7 @@ let capture_scroll_values layout =
     match L.find_leaf_in layout leaf_id, Ui_services.dom_by_id (scroller_dom_id layout leaf_id) with
     | Some leaf, Some el when el.Ui_services.connected () ->
         let px = el.Ui_services.scroll_top () in
-        { L.su_home = home
-        ; su_leaf = leaf_id
-        ; su_payload = leaf.L.payload
-        ; su_back = List.map (fun h -> h.L.h_payload) leaf.L.back
-        ; su_fwd = List.map (fun h -> h.L.h_payload) leaf.L.fwd
-        ; su_offset = px
-        } :: acc
+        { L.su_home = home; su_leaf = leaf; su_offset = px } :: acc
     | _ -> acc
   in
   let w = L.active layout in
@@ -113,7 +107,7 @@ let capture_scroll_values layout =
 
 let capture_scrolls_layout layout =
   List.fold_left
-    (fun l u -> L.set_scroll l u.L.su_leaf u.L.su_offset)
+    (fun l u -> L.set_scroll l u.L.su_leaf.L.leaf_id u.L.su_offset)
     layout (capture_scroll_values layout)
 
 let capture_scrolls st =
@@ -129,7 +123,7 @@ let capture_and_flush_scrolls st =
   let values = capture_scroll_values layout in
   let captured =
     List.fold_left
-      (fun l u -> L.set_scroll l u.L.su_leaf u.L.su_offset)
+      (fun l u -> L.set_scroll l u.L.su_leaf.L.leaf_id u.L.su_offset)
       layout values
   in
   if captured != layout then Signal.set st.layout captured;
@@ -279,17 +273,26 @@ let leaf_of_focus st = (L.active (Runtime.signal_get st.layout)).L.focus
    content has had a chance to render — at navigate time the scroller is
    still empty, so retry on deferred beats until the offset sticks *)
 let anchor_scroll st leaf_id px =
+  (* A later navigation may reuse the same scroller. Stop retrying when
+     the graph, workspace, leaf history or saved position changes. *)
+  let visit () =
+    let layout = Runtime.signal_get st.layout in
+    st.repo, layout.L.active_ws, L.find_leaf_in layout leaf_id
+  in
+  let owner = visit () in
   let rec attempt n =
     if n > 0 then
       ignore
         (Ui_services.timers_timeout
            (fun () ->
-             let layout = Runtime.signal_get st.layout in
-             match Ui_services.dom_by_id (scroller_dom_id layout leaf_id) with
-             | Some el when el.Ui_services.connected () ->
-                 el.Ui_services.set_scroll_top px;
-                 if Float.abs (el.Ui_services.scroll_top () -. px) > 4. then attempt (n - 1)
-             | _ -> attempt (n - 1))
+             if visit () = owner then begin
+               let layout = Runtime.signal_get st.layout in
+               match Ui_services.dom_by_id (scroller_dom_id layout leaf_id) with
+               | Some el when el.Ui_services.connected () ->
+                   el.Ui_services.set_scroll_top px;
+                   if Float.abs (el.Ui_services.scroll_top () -. px) > 4. then attempt (n - 1)
+               | _ -> attempt (n - 1)
+             end)
            60)
   in
   (* Route data and virtualized rows can still be arriving when the route

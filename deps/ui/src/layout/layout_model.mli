@@ -27,10 +27,7 @@ type leaf = {
 }
 type scroll_update = {
   su_home : id option;
-  su_leaf : id;
-  su_payload : payload;
-  su_back : payload list;
-  su_fwd : payload list;
+  su_leaf : leaf;
   su_offset : float;
 }
 type direction = H | V

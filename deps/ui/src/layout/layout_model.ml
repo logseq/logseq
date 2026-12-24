@@ -55,10 +55,7 @@ type leaf = {
 
 type scroll_update = {
   su_home : id option; (* [None] is the graph-wide strip *)
-  su_leaf : id;
-  su_payload : payload;
-  su_back : payload list;
-  su_fwd : payload list;
+  su_leaf : leaf;
   su_offset : float;
 }
 
@@ -267,8 +264,8 @@ let without_scrolls st =
 (* Copy only the live scroll offsets owned by one browser tab into the
    newest persisted structural document. The workspace, leaf id and complete
    visit identity (payload plus the payload shapes of both navigation stacks)
-   must all match. This prevents a stale tab from applying its offset to an
-   unrelated pane or to a later visit that happens to reuse the same page. *)
+   must all match. An untouched tab must not overwrite another tab's
+   newer offset on unload. *)
 let merge_scroll_values updates st =
   let payloads hists = List.map (fun h -> h.h_payload) hists in
   map_leaf_locations
@@ -276,10 +273,12 @@ let merge_scroll_values updates st =
       match
         List.find_opt
           (fun u ->
-            u.su_home = home && u.su_leaf = l.leaf_id
-            && u.su_payload = l.payload
-            && u.su_back = payloads l.back
-            && u.su_fwd = payloads l.fwd)
+            let saved = u.su_leaf in
+            u.su_home = home && saved.leaf_id = l.leaf_id
+            && u.su_offset <> saved.scroll
+            && saved.payload = l.payload
+            && payloads saved.back = payloads l.back
+            && payloads saved.fwd = payloads l.fwd)
           updates
       with
       | Some u -> { l with scroll = u.su_offset }
