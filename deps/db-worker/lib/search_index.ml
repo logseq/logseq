@@ -1851,11 +1851,11 @@ let get_affected_blocks (r : tx_report) : (entity list * entity list) option =
         (fun (d : datom) -> if List.mem d.a direct_vis then Some d.e else None)
         datoms'
     in
-    let block_page_eids =
-      List.filter_map
-        (fun (d : datom) -> if d.a = "block/page" then Some d.e else None)
-        datoms'
-    in
+    let block_page_eids = Hashtbl.create 128 in
+    List.iter
+      (fun (d : datom) ->
+         if d.a = "block/page" then Hashtbl.replace block_page_eids d.e ())
+      datoms';
     let page_hierarchy_eids =
       List.filter_map
         (fun (d : datom) ->
@@ -1863,7 +1863,7 @@ let get_affected_blocks (r : tx_report) : (entity list * entity list) option =
            (* Descendant titles include the namespace path. A rename retracts
               the old value, whereas initial page creation only adds one. *)
            | "block/title" | "block/name" when not d.added -> Some d.e
-           | "block/parent" when not (List.mem d.e block_page_eids) -> Some d.e
+           | "block/parent" when not (Hashtbl.mem block_page_eids d.e) -> Some d.e
            | _ -> None)
         datoms'
     in

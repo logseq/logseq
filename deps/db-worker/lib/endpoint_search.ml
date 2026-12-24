@@ -1151,7 +1151,10 @@ let invalidate_search_db args : Wire.t E.t =
 
    cljs db-listener :search (handler/search.cljs): on each committed tx,
    sync-search-indice then call the delete/upsert thread-api fns. Skipped
-   for tx-meta :from-disk? and the importer flags. *)
+   for tx-meta :from-disk? and graph-parser file imports, whose loader
+   performs a separate full index build. sqlite.build EDN imports commit a
+   normal user-visible transaction, so they use this transaction-scoped
+   listener like ordinary edits. *)
 
 let search_listener repo (r : tx_report) : unit =
   (* cljs wraps the whole handler in p/do! — the index update is deferred
@@ -1168,7 +1171,6 @@ let search_listener repo (r : tx_report) : unit =
         in
         if meta "from-disk?"
            || meta "logseq.graph-parser.exporter/imported-data?"
-           || meta "logseq.db.sqlite.export/imported-data?"
         then Db_worker_effect.pure ()
         else
           let include_vector_title =
