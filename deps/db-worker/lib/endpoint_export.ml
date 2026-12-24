@@ -248,8 +248,16 @@ let import_into_fresh_pool ~repo ~name import =
       let dir = Endpoint_lifecycle.db_dir repo in
       File_sys.readdir dir >>= fun entries ->
       let generated = ["db.sqlite"; "db.sqlite-wal"; "db.sqlite-shm"; "db.sqlite-journal"; "client-ops-"] in
-      List.filter (fun file -> List.mem file generated) entries
-      |> List.map (fun file -> File_sys.remove (Filename.concat dir file))
+      let graph_entries =
+        List.filter (fun file -> List.mem file generated) entries
+        |> List.map (fun file -> Filename.concat dir file)
+      in
+      let search_db = Endpoint_search.search_db_path repo in
+      let search_entries =
+        [ search_db; search_db ^ "-wal"; search_db ^ "-shm"; search_db ^ "-journal" ]
+      in
+      graph_entries @ search_entries
+      |> List.map File_sys.remove
       |> Db_worker_effect.all |> Db_worker_effect.map (fun _ -> ())
   in
   if Hashtbl.mem importing_pools name then busy ()
