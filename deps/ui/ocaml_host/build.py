@@ -257,6 +257,29 @@ def bundle_linux_decor(libraries, resources, env):
     shutil.copy2("/usr/share/doc/libdecor-0-plugin-1-cairo/copyright", licenses / "LICENSE")
 
 
+def bundle_linux_jpeg(host, libraries, resources, env):
+    # A system library with the same SONAME may lack libjpeg-turbo's ICC API.
+    needed = subprocess.check_output(
+        ["patchelf", "--print-needed", host], text=True, env=env).splitlines()
+    jpeg, = [name for name in needed if name.startswith("libjpeg.so.")]
+    libdir = subprocess.check_output(
+        ["pkg-config", "--variable=libdir", "libjpeg"], text=True, env=env).strip()
+    shutil.copy2(Path(libdir) / jpeg, libraries / jpeg)
+
+    license_override = env.get("LIBJPEG_LICENSE_FILE")
+    candidates = [Path(license_override)] if license_override else [
+        Path("/usr/share/doc/libjpeg-turbo8/copyright"),
+        Path("/usr/share/doc/libjpeg62-turbo/copyright"),
+        Path("/usr/share/licenses/libjpeg-turbo/LICENSE.md"),
+    ]
+    license_file = next((path for path in candidates if path.is_file()), None)
+    if license_file is None:
+        raise ValueError("Set LIBJPEG_LICENSE_FILE to the license notice for libjpeg-turbo")
+    licenses = resources / "licenses/libjpeg-turbo"
+    licenses.mkdir(parents=True)
+    shutil.copy2(license_file, licenses / "LICENSE")
+
+
 def bundle_linux_webp(libraries, resources, env):
     def pkg_variable(package, variable):
         return Path(subprocess.check_output(
@@ -474,6 +497,7 @@ def build(output, lui_source=None, build_root=None, identity=None):
         if sys.platform == "linux":
             bundle_pdfium(PDFIUM_LINUX_ARCHIVES, "lib/libpdfium.so", staged / "lib", resources)
             bundle_little_cms(staged / "lib", resources, build_environment)
+            bundle_linux_jpeg(host, staged / "lib", resources, build_environment)
             bundle_linux_webp(staged / "lib", resources, build_environment)
             sdl = Path(subprocess.check_output(
                 ["pkg-config", "--variable=libdir", "sdl3"], text=True, env=build_environment).strip())
