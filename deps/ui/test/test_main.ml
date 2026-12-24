@@ -8895,4 +8895,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))))))))))))))))))))))))
+          test_editor_cmds ())))))))))))))))))))))))))))))))))))
