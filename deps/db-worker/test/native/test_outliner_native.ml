@@ -3268,11 +3268,13 @@ let test_existing_inline_class_uses_its_canonical_uuid () =
     (first_ref_uuid block "block/tags" = Some class_uuid)
 
 let save_block_with_stale_cached_ref ~reuse_id =
+  let sibling = gen_uuid () in
   let conn =
     Db_test_util.create_conn_with_blocks
       ~pages_and_blocks:
         [ { page = { default_page with pg_title = Some "target" };
-            blocks = [ { default_block with b_title = Some "anchor" } ] } ]
+            blocks = [ { default_block with b_title = Some "anchor" }
+                     ; { default_block with b_title = Some "merged"; b_uuid = Some sibling } ] } ]
       ()
   in
   let anchor = Option.get (find_block_by_content (db_of conn) "anchor") in
@@ -3306,6 +3308,19 @@ let save_block_with_stale_cached_ref ~reuse_id =
   let saved = entity_by_uuid_exn conn (uuid_of anchor) in
   check "only the rebound entity id is stored"
     (Ldb.ref_ids saved "block/refs" = [ new_target.id ]);
+  let merged_title = "merged [[" ^ target_uuid ^ "]]" in
+  let merged_input = Block_map.put input "block/title" (String merged_title) in
+  ignore (Outliner_op.apply_ops conn
+    (Wire.List
+       [ Wire.List [ Wire.Keyword "delete-blocks"; Wire.List
+           [ Wire.List [ Wire.Uuid sibling ]; Wire.Map [] ] ]
+       ; Wire.List [ Wire.Keyword "save-block"; Wire.List
+           [ Ds_wire.transit_of_value (bm_as_value merged_input); Wire.Map [] ] ] ])
+    (Wire.Map [ Wire.Keyword "outliner-op", Wire.Keyword "delete-blocks" ]));
+  let merged = entity_by_uuid_exn conn (uuid_of anchor) in
+  check "a merge retains the sole link to the empty page"
+    (Ldb.string_value merged "block/title" = Some merged_title
+     && Ldb.ref_ids merged "block/refs" = [ new_target.id ]);
   let upload =
     Outliner_op_construct.sanitize_block_payload (db_of conn)
       (Ds_wire.transit_of_value (bm_as_value input))

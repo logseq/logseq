@@ -389,11 +389,20 @@ let remove_orphaned_refs_when_save ?(orphan_cleanup = Immediate)
   let new_refs =
     match Block_map.attr_value m "block/refs" with
     | Some (Vector vs) | Some (List vs) | Some (Set vs) ->
-        List.filter
+        List.filter_map
           (fun v ->
-            match id_of_value v with
-            | Some id -> Some id <> self_page_id
-            | None -> true)
+            let ref_value =
+              match v with
+              | Vector [ Keyword "block/uuid"; Uuid u ]
+              | List [ Keyword "block/uuid"; Uuid u ] ->
+                  (match entity db (Lookup_ref ("block/uuid", Uuid u)) with
+                   | Some page -> Ref page.id
+                   | None -> v)
+              | _ -> v
+            in
+            match id_of_value ref_value with
+            | Some id when Some id = self_page_id -> None
+            | _ -> Some ref_value)
           vs
     | _ -> []
   in
