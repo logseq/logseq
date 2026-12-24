@@ -1061,6 +1061,37 @@ let test_toggle_reaction_op () =
   let block'' = entity_by_uuid_exn conn target_uuid in
   check "toggle-reaction-op toggled off" (reactions_of block'' = [])
 
+(* frontend.handler.reaction-test/toggle-reaction-anonymous: reactions
+   without a signed-in user are keyed to the anonymous owner, so a second
+   toggle removes the same reaction instead of adding another. *)
+let test_toggle_reaction_anonymous_op () =
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Test" };
+            blocks = [ { default_block with b_title = Some "Block" } ] } ]
+      ()
+  in
+  let block = find_block conn "Block" in
+  let target_uuid = uuid_of block in
+  let op () =
+    apply_ops conn
+      [ Wire.List
+          [ Wire.Keyword "toggle-reaction"
+          ; Wire.List [ Wire.Uuid target_uuid; Wire.String "+1"; Wire.Nil ] ] ]
+  in
+  op ();
+  let reactions = reactions_of (entity_by_uuid_exn conn target_uuid) in
+  check "anonymous toggle adds one unowned reaction"
+    (match reactions with
+     | [ reaction ] ->
+         Ldb.string_value reaction "logseq.property.reaction/emoji-id" = Some "+1"
+         && Ldb.ref_ent reaction "logseq.property/created-by-ref" = None
+     | _ -> false);
+  op ();
+  check "anonymous toggle removes the unowned reaction"
+    (reactions_of (entity_by_uuid_exn conn target_uuid) = [])
+
 (* (deftest collapse-expand-blocks-op ...) *)
 let test_collapse_expand_blocks_op () =
   let conn =
@@ -2922,6 +2953,7 @@ let op_cases : unit Alcotest.test_case list =
   ; Alcotest.test_case "apply-outdent-modes" `Quick test_apply_outdent_modes
   ; Alcotest.test_case "insert-blocks-preserves-existing-reference-ids" `Quick test_insert_blocks_preserves_existing_reference_ids;
     Alcotest.test_case "toggle-reaction-op" `Quick test_toggle_reaction_op;
+    Alcotest.test_case "toggle-reaction-anonymous-op" `Quick test_toggle_reaction_anonymous_op;
     Alcotest.test_case "collapse-expand-blocks-op" `Quick test_collapse_expand_blocks_op;
     Alcotest.test_case "resolve-indent-outdent-parent-original-test" `Quick test_resolve_indent_outdent_parent_original;
     Alcotest.test_case "apply-ops-plugin-property-sequence-test" `Quick test_apply_ops_plugin_property_sequence;
