@@ -279,6 +279,87 @@ let upload_asset_payload ~graph_id ~url ~asset_type ~checksum ~size ~payload ~te
          | _ -> invalid_arg "invalid direct asset upload plan")
     | _ -> invalid_arg "invalid asset upload plan"
 
+(* Assets are content-addressed by their SHA-256 checksum even though their
+   local file names use the asset UUID. A cut/pasted asset can therefore be
+   restored from any other local asset carrying the same verified
+   checksum. This recovery is cheaper than a remote round trip and also works
+   when the pasted UUID was never published. *)
+let recover_asset_payload_from_checksum repo asset_uuid asset_type checksum =
+  match Worker_state.datascript_conn repo with
+  | None -> Db_worker_effect.pure None
+  | Some conn -> (
+      let db = Conn.db conn in
+      match Datascript.entity db (Ident "logseq.class/Asset") with
+      | None -> Db_worker_effect.pure None
+      | Some asset_class ->
+          let datom_value eid attr =
+            match find_datom db Eavt ~e:eid ~a:attr () with
+            | Some d -> Some d.v
+            | None -> None
+          in
+          let donors =
+            datoms db Avet ~a:"block/tags" ~v:(Ref asset_class.id) ()
+            |> List.of_seq
+            |> List.filter_map (fun (d : datom) ->
+                   let has_checksum =
+                     match find_datom db Eavt ~e:d.e
+                             ~a:"logseq.property.asset/checksum"
+                             ~v:(String checksum) ()
+                     with
+                     | Some _ -> true
+                     | None -> false
+                   in
+                   if not has_checksum then None
+                   else
+                     match
+                       ( datom_value d.e "block/uuid"
+                       , datom_value d.e "logseq.property.asset/type" )
+                     with
+                     | ( Some ((Uuid donor_uuid | String donor_uuid))
+                       , Some (String donor_type) )
+                       when donor_uuid <> asset_uuid && donor_type <> "" ->
+                         Some (donor_uuid, donor_type)
+                     | _ -> None)
+          in
+          let rec try_donor = function
+            | [] -> Db_worker_effect.pure None
+            | (donor_uuid, donor_type) :: rest ->
+                Db_worker_effect.catch
+                  (read_asset_bytes repo donor_uuid donor_type >>= fun payload ->
+                   Crypto.sha256_hex payload >>= fun digest ->
+                   if digest <> checksum then try_donor rest
+                   else
+                     let write =
+                       Sync_state.with_graph_access (fun () ->
+                           match Worker_state.datascript_conn repo with
+                           | Some current_conn ->
+                               let current_db = Conn.db current_conn in
+                               let current_value attr =
+                                 match Db_view.uuid_to_eid current_db asset_uuid with
+                                 | Some eid -> (
+                                     match find_datom current_db Eavt ~e:eid ~a:attr () with
+                                     | Some d -> Some d.v
+                                     | None -> None)
+                                 | None -> None
+                               in
+                               if current_value "logseq.property.asset/type" = Some (String asset_type)
+                                  && current_value "logseq.property.asset/checksum" = Some (String checksum)
+                               then Some (write_asset_bytes repo asset_uuid asset_type payload)
+                               else None
+                           | None -> None)
+                     in
+                     (match write with
+                      | None -> Db_worker_effect.pure None
+                      | Some write ->
+                          write >>= fun () ->
+                          Worker_log.info "db-sync/asset-restored-from-checksum-donor"
+                            [ ("repo", repo); ("asset-uuid", asset_uuid)
+                            ; ("donor-asset-uuid", donor_uuid) ];
+                          Db_worker_effect.pure (Some payload)))
+                  (fun _ -> try_donor rest)
+          in
+          try_donor donors)
+
 (* upload-remote-asset! *)
 let upload_remote_asset repo graph_id asset_uuid asset_type checksum
     : unit Db_worker_effect.t =
@@ -294,12 +375,16 @@ let upload_remote_asset repo graph_id asset_uuid asset_type checksum
          Db_worker_effect.catch
            (read_asset_bytes repo asset_id at)
            (fun e ->
-              Worker_log.error "read-asset-failed"
-                [ ("repo", repo); ("asset-id", asset_id)
-                ; ("error", Printexc.to_string e) ];
-              mark_missing_asset_upload_file repo asset_id at;
-              raise
-                (err "rtc.exception/read-asset-failed" "read-asset failed"))
+              recover_asset_payload_from_checksum repo asset_id at cs
+              >>= function
+              | Some payload -> Db_worker_effect.pure payload
+              | None ->
+                  Worker_log.error "read-asset-failed"
+                    [ ("repo", repo); ("asset-id", asset_id)
+                    ; ("error", Printexc.to_string e) ];
+                  mark_missing_asset_upload_file repo asset_id at;
+                  raise
+                    (err "rtc.exception/read-asset-failed" "read-asset failed"))
          >>= fun asset_bytes ->
          clear_missing_asset_upload_file repo asset_id;
          Crypto.sha256_hex asset_bytes >>= fun actual_checksum ->

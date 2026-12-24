@@ -5519,6 +5519,75 @@ let test_process_asset_op_recovers_missing_file_from_remote scenario () =
                check "a rejected download stays queued"
                  (!downloads = 1 && not (Sys.file_exists asset_path) && pending () = 1)))
 
+(* A cut/pasted asset can keep its UUID while its payload is missing. If the
+   same verified content still exists under another local asset UUID, the
+   checksum is enough to restore the missing payload instead of leaving the
+   upload queued forever. *)
+let test_upload_remote_asset_recovers_missing_file_from_checksum_donor () =
+  preserve_state (fun () ->
+      let conn, _ops, parent, _c1, _c2, _c3 = setup_parent_child () in
+      ignore (seed_asset_class_and_page conn parent);
+      let repo = test_repo ^ "-asset-checksum-donor" in
+      Worker_state.set_db_sync_config
+        (wire_map [ "http-base", Wire.String "https://sync.test" ]);
+      let asset_uuid = fresh_uuid () in
+      let donor_uuid = fresh_uuid () in
+      let payload = "recovered bytes" in
+      let checksum =
+        "6074758e3e57ecfc47a245b29715b34905145e2a8d4f9c3381b7e04596f0ea02"
+      in
+      let asset_file = asset_uuid ^ ".pdf" in
+      let donor_file = donor_uuid ^ ".pdf" in
+      let asset_path = Asset_store.path ~repo ~name:asset_file in
+      let donor_path = Asset_store.path ~repo ~name:donor_file in
+      List.iter (fun path -> if Sys.file_exists path then Unix.unlink path)
+        [ asset_path; donor_path ];
+      let asset_entity uuid title =
+        Datascript.Entity
+          { db_id = None
+          ; attrs =
+              [ "block/uuid", One_value (Uuid uuid)
+              ; "block/title", One_value (String title)
+              ; "logseq.property.asset/type", One_value (String "pdf")
+              ; "logseq.property.asset/checksum", One_value (String checksum)
+              ; "block/tags", One_value (Ref_to (Ident "logseq.class/Asset")) ] }
+      in
+      ignore
+        (Datascript.transact_conn conn
+           [ asset_entity asset_uuid "missing.pdf"
+           ; asset_entity donor_uuid "donor.pdf" ]);
+      Worker_state.set_datascript_conn repo conn;
+      Sync_util.auth_token_fn := (fun () -> Some "test-token");
+      Sync_deps.graph_e2ee := Some (fun _ -> false);
+      let posts = ref 0 in
+      let puts = ref 0 in
+      Native_test_hooks.install_http
+        ~send:(fun (request : Native_test_hooks.http_req) ->
+          incr posts;
+          check "asset upload control request" (request.method_ = "POST");
+          Db_worker_effect.pure
+            { Native_test_hooks.status = 200; headers = []
+            ; body = {|{"mode":"proxy"}|} })
+        ~send_binary:(fun (request : Native_test_hooks.http_req) ->
+          incr puts;
+          check "asset payload upload request" (request.method_ = "PUT");
+          Db_worker_effect.pure "");
+      Fun.protect
+        ~finally:(fun () ->
+            Native_test_hooks.restore_http ();
+            List.iter (fun path -> if Sys.file_exists path then Unix.unlink path)
+              [ asset_path; donor_path ];
+            Worker_state.drop_datascript_conn repo)
+        (fun () ->
+           await_unit (Asset_store.write_bytes ~repo ~name:donor_file payload);
+           await_unit
+             (Sync_assets.upload_remote_asset repo (Some "graph-id") asset_uuid
+                (Some "pdf") (Some checksum));
+           check "missing payload restored from checksum donor"
+             (await_task (Asset_store.read_bytes ~repo ~name:asset_file) = payload);
+           check "restored payload reached upload preparation" (!posts = 1);
+           check "restored payload uploaded" (!puts = 1)))
+
 let test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph () =
   preserve_state (fun () ->
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
@@ -22352,6 +22421,8 @@ let () =
             (test_process_asset_op_recovers_missing_file_from_remote `Stale)
         ; Alcotest.test_case "asset-recovery-retries-rejected-download" `Quick
             (test_process_asset_op_recovers_missing_file_from_remote `Rejected)
+        ; Alcotest.test_case "asset-upload-recovers-missing-file-from-checksum-donor"
+            `Quick test_upload_remote_asset_recovers_missing_file_from_checksum_donor
         ; Alcotest.test_case "asset-upload-keeps-newer-operation" `Quick
             (test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph:false)
         ; Alcotest.test_case "asset-upload-keeps-replacement-graph-operation" `Quick
