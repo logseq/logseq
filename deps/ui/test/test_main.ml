@@ -5758,6 +5758,14 @@ let test_config_mutation_recovery ~finish =
          calls := !calls @ [ name, args ];
          match name with
          | "thread-api/get-file-content" -> !file_content
+         | "thread-api/transact" -> (
+             (match args with
+              | [ Wire.String _repo; Wire.Array [ file ]; _; _ ] -> (
+                  match Wire.map_get_string file "file/content" with
+                  | Some content -> file_content := Wire.String content
+                  | None -> ())
+              | _ -> ());
+             Wire.Nil)
          | _ -> Wire.Nil));
   let transacted_contents () =
     List.filter_map
@@ -5768,10 +5776,18 @@ let test_config_mutation_recovery ~finish =
         | _ -> None)
       !calls
   in
-  let write_brackets repo value =
-    Sdk_config.mutate_config repo (fun _cfg ->
-        Wire.Map [ Wire.kw "ui/show-brackets?", Wire.Bool value ])
+  let write_key repo key value =
+    Sdk_config.mutate_config repo (fun cfg ->
+        let key_wire = Wire.kw key in
+        let entries =
+          match cfg with Wire.Map entries -> entries | _ -> []
+        in
+        let kept =
+          List.filter (fun (existing, _) -> existing <> key_wire) entries
+        in
+        Wire.Map (kept @ [ key_wire, Wire.Bool value ]))
   in
+  let write_brackets repo value = write_key repo "ui/show-brackets?" value in
   let contains needle text = Str_util.contains text needle in
   ignore
     ((let* () = write_brackets "logseq_db_config_valid" true in
@@ -5806,6 +5822,19 @@ let test_config_mutation_recovery ~finish =
         (invalid_write_succeeded
          && contains ":ui/show-brackets? false" invalid_content
          && contains ":meta/version 1" invalid_content);
+      calls := [];
+      file_content := Wire.String "{}";
+      let first = write_key "logseq_db_config_overlap" "ui/enable-tooltip?" true in
+      let second = write_key "logseq_db_config_overlap" "ui/show-brackets?" false in
+      let* () = first in
+      let* () = second in
+      let final_content =
+        match !file_content with Wire.String text -> text | _ -> ""
+      in
+      check "Overlapping config mutations preserve both settings"
+        (contains ":ui/enable-tooltip? true" final_content
+         && contains ":ui/show-brackets? false" final_content
+         && List.length (transacted_contents ()) = 2);
       restore ();
       Js.Promise.resolve ())
      |> Js.Promise.catch (fun error ->
