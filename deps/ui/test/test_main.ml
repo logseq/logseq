@@ -5628,7 +5628,7 @@ let test_scoped_keyboard_selection () =
       let endpoint_host = {(block "endpoint-host" "") with Model.block_link = Some 60;
         block_embed_children = [endpoint_source]} in
       model_stub := {Model.initial with route_page = Some
-        (page [endpoint_source; endpoint_between; endpoint_host])};
+        (page [endpoint_source; endpoint_between; endpoint_host; block "endpoint-tail" "Tail"])};
       register_embed endpoint_host;
       let reset_endpoint_selection () =
         S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
@@ -5648,6 +5648,19 @@ let test_scoped_keyboard_selection () =
       press ~shift:true "main" "endpoint-source" (Some "endpoint-host");
       check "The clicked embed row supplies its exact range endpoint"
         (endpoint_range_includes_between ());
+      check "Selecting both occurrences targets the embed for structural edits"
+        (List.mem "endpoint-host" (placements ()));
+      press ~shift:true "main" "endpoint-tail" None;
+      check "A second Shift-click extends from the original source"
+        (S.is_selected "endpoint-between" && S.is_selected "endpoint-tail");
+      press ~shift:true "main" "endpoint-between" None;
+      check "Shrinking back to the middle releases the embed host"
+        (endpoint_range_includes_between () && placements () = ["endpoint-source"; "endpoint-between"]);
+      A.clear_selection ();
+      press ~meta:true "main" "endpoint-source" (Some "endpoint-host");
+      press ~shift:true "main" "endpoint-tail" None;
+      check "A row with an explicit embed host anchors the range on that host"
+        (not (S.is_selected "endpoint-between") && placements () = ["endpoint-host"; "endpoint-tail"]);
       let duplicate_source = block "duplicate-source" "Duplicate source" in
       let duplicate_host = {(block "duplicate-host" "") with Model.block_link = Some 60;
         block_embed_children = [duplicate_source]} in

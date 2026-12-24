@@ -2377,7 +2377,9 @@ let selection_range ?head_scope ?head_owner anchor head =
   let rows = List.map (fun r -> r.id, r.owner) (selection_rows ~scope) in
   let index uuid owner =
     List.find_index (fun (u, host) -> u = uuid && Option.fold ~none:true ~some:((=) host) owner) rows in
-  let start = S.selected_owner_in_scope ~scope anchor in
+  (* The selection scope still identifies the range origin when the same
+     UUID acquires an embed host for copy, move or deletion. *)
+  let start = S.original_owner_in_scope ~scope anchor in
   let finish = match head_owner with
     | Some _ as owner -> owner
     | None -> Option.map (fun scope -> S.original_owner_in_scope ~scope head) head_scope in
