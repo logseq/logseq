@@ -171,6 +171,8 @@ let test_repairs_invalid_url_property_values () =
               [ { default_block with b_title = Some "owner"
                 ; b_properties = [ "link", Str "https://logseq.com" ] }
               ; { default_block with b_title = Some "owner-ipv6"
+                ; b_properties = [ "link", Str "https://logseq.com" ] }
+              ; { default_block with b_title = Some "owner-bad-ipv6"
                 ; b_properties = [ "link", Str "https://logseq.com" ] } ] } ]
       ()
   in
@@ -188,6 +190,14 @@ let test_repairs_invalid_url_property_values () =
     | Some (Ref id) -> Option.get (Ldb.ent_of_id (db_of conn) id)
     | _ -> failwith "valid url property value block missing"
   in
+  let bad_ipv6_owner =
+    Option.get (find_block_by_content (db_of conn) "owner-bad-ipv6")
+  in
+  let bad_ipv6_value_block =
+    match Ldb.value bad_ipv6_owner "user.property/link" with
+    | Some (Ref id) -> Option.get (Ldb.ent_of_id (db_of conn) id)
+    | _ -> failwith "malformed ipv6 url property value block missing"
+  in
   ignore
     (Datascript.transact_conn conn
        [ Add
@@ -197,7 +207,11 @@ let test_repairs_invalid_url_property_values () =
        ; Add
            ( Entity_id valid_value_block.id
            , "block/title"
-           , String "https://[2001:db8::1]:8443/path" ) ]);
+           , String "https://[2001:db8::1]:8443/path" )
+       ; Add
+           ( Entity_id bad_ipv6_value_block.id
+           , "block/title"
+           , String "https://[12345::]:65536/path" ) ]);
   check "invalid url value is flagged"
     (db_error_count (Datascript.db conn) > 0);
   let result =
@@ -206,6 +220,7 @@ let test_repairs_invalid_url_property_values () =
   let db = Datascript.db conn in
   let owner = ent_of_ref_exn db (Entity_id owner.id) in
   let valid_owner = ent_of_ref_exn db (Entity_id valid_owner.id) in
+  let bad_ipv6_owner = ent_of_ref_exn db (Entity_id bad_ipv6_owner.id) in
   check "no errors in result" (errors_empty result);
   check "invalid url property reference removed"
     (Ldb.value owner "user.property/link" = None);
@@ -219,6 +234,10 @@ let test_repairs_invalid_url_property_values () =
          Ldb.string_value e "block/title"
          = Some "https://[2001:db8::1]:8443/path"
      | None -> false);
+  check "malformed ipv6 url property reference removed"
+    (Ldb.value bad_ipv6_owner "user.property/link" = None);
+  check "released malformed ipv6 value block removed"
+    (Ldb.ent_of_id db bad_ipv6_value_block.id = None);
   check "no errors after repair"
     (errors_empty (Worker_db_validate.validate_db conn))
 

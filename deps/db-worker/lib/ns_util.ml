@@ -44,6 +44,91 @@ let all_digits s = String.for_all (fun c -> c >= '0' && c <= '9') s
 let is_hex c =
   (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 
+let valid_ipv4 (s : string) : bool =
+  let valid_part part =
+    let n = String.length part in
+    n >= 1 && n <= 3
+    && all_digits part
+    && (n = 1 || part.[0] <> '0')
+    && int_of_string part <= 255
+  in
+  match String.split_on_char '.' s with
+  | [ a; b; c; d ] -> List.for_all valid_part [ a; b; c; d ]
+  | _ -> false
+
+let valid_hextet (s : string) : bool =
+  let n = String.length s in
+  n >= 1 && n <= 4 && String.for_all is_hex s
+
+let valid_ipv6_side (side : string) : int option =
+  if side = "" then Some 0
+  else
+    let rec loop parts acc =
+      match parts with
+      | [] -> Some acc
+      | [ last ] ->
+          if valid_ipv4 last then Some (acc + 2)
+          else if valid_hextet last then Some (acc + 1)
+          else None
+      | part :: rest ->
+          if valid_hextet part then loop rest (acc + 1) else None
+    in
+    loop (String.split_on_char ':' side) 0
+
+let index_of_sub_opt (s : string) (sub : string) : int option =
+  let n = String.length s and m = String.length sub in
+  let rec go i =
+    if i + m > n then None
+    else if String.sub s i m = sub then Some i
+    else go (i + 1)
+  in
+  go 0
+
+let count_compression_markers (s : string) : int =
+  let n = String.length s in
+  let rec go i acc =
+    if i + 1 >= n then acc
+    else if s.[i] = ':' && s.[i + 1] = ':' then go (i + 2) (acc + 1)
+    else go (i + 1) acc
+  in
+  go 0 0
+
+(* RFC 3986 IPv6 literals as required by WHATWG URL: eight 16-bit
+   hextets, one zero-compression marker, and an optional trailing IPv4
+   address that counts as two hextets. Zone identifiers are invalid. *)
+let valid_ipv6 (s : string) : bool =
+  if s = "" || str_contains s "%" || str_contains s ":::" then false
+  else
+    let markers = count_compression_markers s in
+    if markers > 1 then false
+    else if markers = 1 then
+      match index_of_sub_opt s "::" with
+      | None -> false
+      | Some i ->
+          let left = String.sub s 0 i in
+          let right =
+            String.sub s (i + 2) (String.length s - i - 2)
+          in
+          (match valid_ipv6_side left, valid_ipv6_side right with
+           | Some left_count, Some right_count -> left_count + right_count < 8
+           | _ -> false)
+    else
+      match valid_ipv6_side s with
+      | Some count -> count = 8
+      | None -> false
+
+let valid_port (s : string) : bool =
+  s = ""
+  || all_digits s
+     &&
+     let rec loop i acc =
+       if i = String.length s then true
+       else
+         let acc = (acc * 10) + (Char.code s.[i] - Char.code '0') in
+         acc <= 65535 && loop (i + 1) acc
+     in
+     loop 0 0
+
 (* every '%' must start a 2-hex percent-encoding (special-scheme hosts) *)
 let valid_pct (s : string) : bool =
   let n = String.length s in
@@ -71,20 +156,20 @@ let valid_authority ~special (authority : string) : bool =
       match String.index_opt host_port ']' with
       | None -> false
       | Some j ->
-          j >= 2 (* non-empty IPv6 literal *)
+          valid_ipv6 (String.sub host_port 1 (j - 1))
           &&
           let after =
             String.sub host_port (j + 1) (String.length host_port - j - 1)
           in
           after = ""
           || (str_starts_with after ":"
-              && all_digits (String.sub after 1 (String.length after - 1)))
+              && valid_port (String.sub after 1 (String.length after - 1)))
     else if str_contains host_port "[" || str_contains host_port "]" then false
     else
       match String.rindex_opt host_port ':' with
       | None -> true
       | Some j ->
-          all_digits
+          valid_port
             (String.sub host_port (j + 1) (String.length host_port - j - 1))
 
 let drop_leading c s =
