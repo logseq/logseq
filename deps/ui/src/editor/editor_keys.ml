@@ -2193,17 +2193,11 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
             Edit_model.normalize_fullwidth_ref ~insert_end m'
         | _ -> m' in
       let typed_code_fence =
-        (match ev with
-         | Edit_input.Insert _ | Edit_input.Composition (Comp_end, _) -> true
-         | _ -> false)
-        &&
-        let len = String.length m'.Edit_model.source in
-        (len = 3 || len = 6)
-        &&
-        let rec only_backticks i =
-          i = len || (m'.Edit_model.source.[i] = '`' && only_backticks (i + 1))
-        in
-        only_backticks 0
+        not (S.is_draft e)
+        && (match ev with
+            | Edit_input.Insert _ | Edit_input.Composition (Comp_end, _) -> true
+            | _ -> false)
+        && (m'.Edit_model.source = "```" || m'.Edit_model.source = "``````")
       in
       let m' =
         if typed_code_fence then Edit_model.set_source m' "" else m'
@@ -2244,8 +2238,10 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
          model — republishing m' here would push the stale buffer back
          over the committed merge *)
       A.update_model uuid (fun m_cur -> if m_cur == e.S.model then m' else m_cur);
-      if typed_code_fence && A.live_buffer uuid = "" then
-        Editor_commands.upsert_type_block ~exit:true ~caret:0 uuid "code";
+      (match S.editing () with
+       | Some live when typed_code_fence && live.S.epoch == e.S.epoch && live.S.model == m' ->
+           Editor_commands.upsert_type_block ~exit:true ~caret:0 uuid "code"
+       | _ -> ());
       Option.iter (fun (_, _, kind) ->
         (* Queue focus first so subsequent input uses the new block type. *)
         enqueue ~real:true (fun live -> A.request_focus live.S.uuid live.S.model.caret);

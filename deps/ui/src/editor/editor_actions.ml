@@ -4904,28 +4904,20 @@ let load_quick_add repo =
   match Option.bind (Decode.page_of_summary page) (fun p -> p.Model.page_uuid) with
   | None -> Js.Promise.resolve false
   | Some puuid when Runtime.repo () = repo ->
-      let* blocks = fetch_qa_blocks repo puuid in
-      let needs_draft =
-        match Option.bind (Ui_services.storage_get "id-token") (fun token ->
-                  Auth_token.claim token "sub") with
-        | Some user_uuid ->
-            not
-              (List.exists
-                 (fun (block : Model.block) ->
-                   Option.bind block.Model.block_created_by (fun author ->
-                       author.Model.author_uuid)
-                   = Some user_uuid)
-                 blocks)
-        | None -> blocks = []
+      let fetch_drafts () =
+        let* blocks = fetch_qa_blocks repo puuid in
+        Js.Promise.resolve (Quick_add_state.drafts blocks)
       in
+      let* blocks = fetch_drafts () in
       let* blocks =
-        if not needs_draft then Js.Promise.resolve blocks
-        else if Runtime.repo () <> repo then Js.Promise.resolve []
-        else
-          let uuid = Ui_services.env_random_uuid () in
-          let* () = Ops.apply ~opts:(Ops.op_opts "insert-blocks")
-            [Ops.insert_blocks [Ops.block_map ~title:"" uuid] puuid ~sibling:false] in
-          fetch_qa_blocks repo puuid
+        match blocks with
+        | _ :: _ -> Js.Promise.resolve blocks
+        | [] when Runtime.repo () <> repo -> Js.Promise.resolve []
+        | [] ->
+            let uuid = Ui_services.env_random_uuid () in
+            let* () = Ops.apply ~opts:(Ops.op_opts "insert-blocks")
+              [Ops.insert_blocks [Ops.block_map ~title:"" uuid] puuid ~sibling:false] in
+            fetch_drafts ()
       in
       if Runtime.repo () <> repo then Js.Promise.resolve false
       else begin
@@ -4990,7 +4982,7 @@ let selection_after_quick_add ~journal ~blocks (snapshot : S.selection_snapshot)
       in
       Some {snapshot with snapshot_selected = selected; snapshot_hosts; snapshot_anchor}
 
-(* move every "Quick add" child to the end of today's journal *)
+(* Append the open drafts after the last journal block, regardless of its author. *)
 let move_qa_blocks_to_today repo blocks uuids =
   let day = Dates.today_journal_day () in
   let* page_w =

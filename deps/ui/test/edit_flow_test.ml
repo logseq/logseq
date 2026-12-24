@@ -4106,6 +4106,25 @@ let test_backtick_fence_conversion (h : host) =
   in
   check "typing a backtick fence converts the block to code" converts_to_code;
   reset_editor ();
+  install_worker ~repo:h.repo h;
+  let owner = object
+    method asset_target = "comments-area"
+    method changed _ = ()
+    method current = true
+    method dismiss = ()
+    method submit _ = ()
+  end in
+  A.enter_draft ~uuid:"comment-child" ~scope:"main" ~buffer:"" ~owner;
+  let* () = settle h 40 in
+  for _ = 1 to 3 do
+    Editor_keys.apply_input "comment-child" (EI.Insert "`")
+  done;
+  let* () = settle h 40 in
+  check "a comment draft retains its backticks without writing a block"
+    (match S.editing () with
+     | Some e -> S.is_draft e && e.S.buffer <> "" && !ops = []
+     | None -> false);
+  reset_editor ();
   Js.Promise.resolve ()
 
 let test_code_conversion_focus (h : host) =
@@ -4729,7 +4748,12 @@ let test_quick_add_reuses_current_user_block (h : host) =
                      ; W.kw "logseq.property/created-by-ref",
                        W.Map
                          [ W.kw "block/uuid", W.Uuid current_user
-                         ; W.kw "block/title", W.String "Current user" ] ] ])
+                         ; W.kw "block/title", W.String "Current user" ] ]
+                 ; W.Map
+                     [ W.kw "block/uuid", W.Uuid "other-note"
+                     ; W.kw "block/title", W.String "Someone else's note"
+                     ; W.kw "logseq.property/created-by-ref",
+                       W.Map [ W.kw "block/uuid", W.Uuid "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee" ] ] ])
         | _ -> worker.Worker_client.invoke_fn name args)
     };
   let previous_token = Ui_services.storage_get "id-token" in
@@ -4741,6 +4765,14 @@ let test_quick_add_reuses_current_user_block (h : host) =
   check "Quick Add loads for a signed-in user with an existing draft" loaded;
   check "Quick Add reuses an existing block created by the current user"
     (inserts_after = inserts_before);
+  let draft_ids () =
+    List.filter_map (fun b -> b.Model.block_uuid) (Quick_add_state.value ()).blocks
+  in
+  check "only the user's draft is available for focus and submission"
+    (draft_ids () = [ "quick-note" ]);
+  let* () = Quick_add_state.refresh () in
+  check "refresh keeps other authors' notes out of Quick Add"
+    (draft_ids () = [ "quick-note" ]);
   Dialogs_state.close_named "quick-add";
   (match previous_token with
    | Some token -> Ui_services.storage_set "id-token" token

@@ -44,6 +44,15 @@ let set f =
 
 let reset () = set (fun _ -> empty)
 
+let drafts blocks =
+  match Option.bind (Ui_services.storage_get "id-token") (fun token ->
+    Auth_token.claim token "sub") with
+  | None -> blocks
+  | Some user ->
+      List.filter (fun (block : Model.block) ->
+        Option.bind block.block_created_by (fun author -> author.Model.author_uuid)
+        = Some user) blocks
+
 (* A later transaction can finish fetching before an earlier one. Only the
    newest request for the still-mounted draft may publish its snapshot. *)
 let latest_request = ref 0
@@ -57,7 +66,7 @@ let refresh ?(current = fun () -> true) () =
           (Wire.String repo) (Wire.Uuid puuid) Wire.Nil
       in
       if request = !latest_request && current () && Runtime.repo () = repo && !latest == before then begin
-        let blocks = Model.merge_blocks before.blocks (Decode.blocks_of_wire w) in
+        let blocks = Model.merge_blocks before.blocks (drafts (Decode.blocks_of_wire w)) in
         if not (List.equal ( == ) before.blocks blocks) then publish { before with blocks }
       end;
       Js.Promise.resolve ()
