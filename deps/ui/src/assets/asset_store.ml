@@ -319,6 +319,20 @@ let is_enoent error path =
   | Some message -> message = "ENOENT: " ^ path
   | None -> false
 
+(* Only a plainly-owned, single graph directory may be recursively removed.
+   LightningFS normalizes POSIX dot segments and repeated slashes, so
+   "/./assets", "/../assets", and "//assets" all mean the shared root-level
+   "/assets" rather than a graph-owned directory. Slashes are already invalid
+   in graph names; rejecting them here is defense in depth for existing or
+   malformed repo ids. *)
+let graph_owned_assets_dir repo =
+  let graph = strip_db_prefix repo in
+  if
+    graph = "" || graph = "." || graph = ".." || String.contains graph '/'
+    || String.contains graph '\\'
+  then None
+  else Some (assets_dir repo)
+
 (* Browser-only graph cleanup. Desktop-backed graph files keep their
    existing platform lifetime. Recursive removal stays in the worker, which
    owns LightningFS and already waits for pending asset writes before
@@ -330,11 +344,16 @@ let delete_graph_assets ~repo =
     | None -> unit_promise ()
     | Some worker ->
         clear_repo_urls repo;
-        let path = assets_dir repo in
-        worker_rimraf worker path
-        |> Js.Promise.catch (fun error ->
-               if is_enoent error path then unit_promise ()
-               else Js.Promise.reject (Failure "Could not remove graph assets"))
+        (match graph_owned_assets_dir repo with
+         | None ->
+             Ui_services.log_error_message
+               ("Refusing to remove unsafe graph asset path: " ^ assets_dir repo);
+             unit_promise ()
+         | Some path ->
+             worker_rimraf worker path
+             |> Js.Promise.catch (fun error ->
+                    if is_enoent error path then unit_promise ()
+                    else Js.Promise.reject (Failure "Could not remove graph assets")))
 
 let sha256_hex (u8 : Js.Typed_array.Uint8Array.t) : string Js.Promise.t =
   let* dig = subtle_digest crypto_subtle "SHA-256" (u8_buffer u8) in
