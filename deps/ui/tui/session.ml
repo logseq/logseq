@@ -5,35 +5,49 @@ let create terminal page blocks =
   App.create (Lui_tui.backend terminal)
     (initial page blocks (Lui_tui.size terminal)) update View.view
 
-let key ~save ~reload terminal app (key : Lui_tui.key) =
+let key ?submit ~save ~reload terminal app (key : Lui_tui.key) =
   let m = App.model app in
   let set next = ignore (App.send app (Replace next)); true in
   let browse = { m with mode = Browse; error = None } in
   let edit target text = set { browse with mode = Edit (target, text) } in
   let fail message = set { m with error = Some message } in
-  let read focus =
+  let run label job =
+    match submit with
+    | None -> set (job ())
+    | Some submit -> submit job; set { m with error = Some label }
+  in
+  let read focus = run "Refreshing..." (fun () ->
     match reload () with
-    | Ok blocks -> set (refresh m blocks focus)
-    | Error message -> set { browse with error = Some message }
+    | Ok blocks -> refresh m blocks focus
+    | Error message -> { browse with error = Some message })
+  in
+  let check_title id =
+    Result.bind (reload ()) (fun blocks ->
+      match selected m, Array.find_opt (fun b -> b.id = id) blocks with
+      | Some original, Some current when original.title = current.title -> Ok ()
+      | _ -> Error "Block changed. Copy draft, Ctrl-G then r to refresh")
+  in
+  let write target text more () =
+    let check = match target with Update id -> check_title id | _ -> Ok () in
+    match Result.bind check (fun () -> save target text) with
+    | Error message -> { m with error = Some message }
+    | Ok id ->
+        let m = match target with
+          | Child parent -> { m with folded = Ids.remove parent m.folded }
+          | _ -> m in
+        match reload () with
+        | Error message -> { browse with error = Some ("Saved. " ^ message) }
+        | Ok blocks ->
+            let next = refresh m blocks (Some id) in
+            if more then { next with mode = Edit (After id, "") }
+            else next
   in
   let commit target text more =
     match target, selected m with
     | Update id, Some b when text = b.title ->
         if more then edit (After id) "" else set browse
     | _ when String.trim text = "" -> fail "Empty block. Ctrl-G cancels"
-    | _ ->
-    match save target text with
-    | Error message -> fail message
-    | Ok id ->
-        let m = match target with
-          | Child parent -> { m with folded = Ids.remove parent m.folded }
-          | _ -> m in
-        match reload () with
-        | Error message -> set { browse with error = Some ("Saved. " ^ message) }
-        | Ok blocks ->
-            let next = refresh m blocks (Some id) in
-            if more then set { next with mode = Edit (After id, "") }
-            else set next
+    | _ -> run "Saving..." (write target text more)
   in
   let open Lui_tui in
   match m.mode, key with

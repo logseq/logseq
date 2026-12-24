@@ -7,7 +7,7 @@
 (executable
  (name main)
  (modules main)
- (libraries logseq_tui))
+ (libraries logseq_tui threads))
 
 (test
  (name test_tui)
