@@ -717,37 +717,29 @@ let test_search_blocks_dangling_boolean () =
 let test_search_blocks_malformed_fts_falls_back_to_literal () =
   let sdb = open_search_db () in
   let page = test_uuid_string 99 and id = test_uuid_string 42 in
-  let q = "café and $Δ$" in
+  let q = "café and $Δ$" and special = "*foo and bar" in
+  let task_id = test_uuid_string 43 and special_id = test_uuid_string 44 in
   Search_index.upsert_blocks sdb
     [ Search_index.mk_index_item ~id ~page
-        ~title:("alpha " ^ Search_index.sanitize q ^ " omega") () ];
-  let ids =
-    List.sort_uniq String.compare
-      (List.map
-         (fun (r : Search_index.result) -> r.Search_index.id)
-         (Search_index.search_blocks_aux sdb
-            ~sql:"select id, page, title, rank from blocks_fts where title match ? limit ?"
-            ~q ~input:`Match ~page:None ~limit:10))
+        ~title:("alpha " ^ Search_index.sanitize q ^ " omega") ()
+    ; Search_index.mk_index_item ~id:task_id ~page ~title:"Task status:open and urgent today" ()
+    ; Search_index.mk_index_item ~id:special_id ~page ~title:("query " ^ special) () ];
+  let ids rows = List.map (fun (r : Search_index.result) -> r.id) rows in
+  let search q =
+    Search_index.search_blocks_aux sdb
+      ~sql:"select id, page, title, rank from blocks_fts where title match ? limit ?"
+      ~q ~input:`Match ~page:None ~limit:10 |> ids
   in
-  check_list "malformed boolean-like input still searches literally" [ id ] ids Fun.id;
-  let scoped =
+  let scoped q =
     Search_index.search_blocks_aux ~use_namespace_last_part:true sdb
       ~sql:"select id, page, title, rank from blocks_fts where page = ? and (title match ? or title match ?) limit ?"
-      ~q:("folder/" ^ q) ~input:`Match
-      ~page:(Some page) ~limit:10
+      ~q ~input:`Match ~page:(Some page) ~limit:10 |> ids
   in
-  check "malformed namespace tail retries within its page"
-    (List.map (fun (r : Search_index.result) -> r.id) scoped = [ id ]);
-  let task_id = test_uuid_string 43 and query = "projects/status:open and urgent" in
-  Search_index.upsert_blocks sdb
-    [ Search_index.mk_index_item ~id:task_id ~page ~title:"Task status:open and urgent today" () ];
-  let tasks =
-    Search_index.search_blocks_aux ~use_namespace_last_part:true sdb
-      ~sql:"select id, page, title, rank from blocks_fts where page = ? and (title match ? or title match ?) limit ?"
-      ~q:query ~input:`Match ~page:(Some page) ~limit:10
-  in
+  check "malformed boolean-like input still searches literally" (search q = [ id ]);
+  check "unknown special queries match literally" (search special = [ special_id ]);
+  check "malformed namespace tail retries within its page" (scoped ("folder/" ^ q) = [ id ]);
   check "unknown column selectors in namespace tails match literally"
-    (List.map (fun (r : Search_index.result) -> r.id) tasks = [ task_id ]);
+    (scoped "projects/status:open and urgent" = [ task_id ]);
   Sqlite.close sdb
 
 let test_search_blocks_does_not_retry_unrelated_sql_errors () =
