@@ -336,6 +336,7 @@ let options_for_command =
           Vec.of_array
             [|
               value "content" "text" "Block content";
+              flag "content-stdin" "Read block content from standard input";
               value "blocks" "markdown" "Blocks markdown";
               value "blocks-file" "path" "Path to blocks markdown file";
               flag "dry-run" "Print the planned outliner ops without writing";

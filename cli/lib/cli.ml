@@ -80,7 +80,7 @@ let boolean_option = function
   | "include-built-in" | "include-journal" | "journal-only" | "include-hidden"
   | "with-properties" | "with-extends" | "with-classes" | "with-type"
   | "page-hierarchy" | "linked-references" | "ref-id-footer" | "progress"
-  | "upload-keys" | "dry-run" ->
+  | "upload-keys" | "content-stdin" | "dry-run" ->
       true
   | _ -> false
 
@@ -121,12 +121,14 @@ let parse_tokens argv =
   in
   loop Vec.empty Vec.empty argv
 
-let stdin_required_for_show_id argv =
-  let options, positional = parse_tokens argv in
-  Vec.length positional = 1
-  && Vec.peek_front positional = "show"
-  && option_present "id" options
-  && Option.is_none (option_value "id" options)
+let stdin_required options positional =
+  match Vec.to_array positional with
+  | [| "upsert"; "block" |] ->
+      Cli_parse.content_from_stdin options Vec.empty = Ok true
+      && not (option_present "help" options)
+  | [| "show" |] ->
+      option_present "id" options && Option.is_none (option_value "id" options)
+  | _ -> false
 
 let read_stdin_all () = Cli_unix.read_stdin_all ()
 
@@ -298,7 +300,7 @@ let parse_args : type marker.
       let input =
         match input.stdin with
         | Some _ -> input
-        | None when stdin_required_for_show_id input.argv ->
+        | None when stdin_required options positional ->
             { input with stdin = Some (read_stdin_all ()) }
         | None -> input
       in
