@@ -88,14 +88,14 @@ let content_id_ref_to_page (content : string) (refs : entity list) : string =
 
 (* id-ref->title-ref — [[uuid]] -> [[title]] (and #[[uuid]] -> #title
    for single-word titles). Only page refs participate. *)
-let id_ref_to_title_ref ?(preserve_bracketed_tags = false)
+let id_ref_to_title_ref ?(preserve_bracketed_tags = false) ?(page_title = title_of)
     (content : string) (refs : entity list) : string =
   if not (Regexp.test id_ref_re content) then content
   else
     let page_refs = List.filter Ldb.is_page refs in
     List.fold_left
       (fun c (r : entity) ->
-        match title_of r, uuid_of r with
+        match page_title r, uuid_of r with
         | Some title, Some u ->
             let keep_tag =
               preserve_bracketed_tags
@@ -113,6 +113,14 @@ let id_ref_to_title_ref ?(preserve_bracketed_tags = false)
         | _ -> c)
       content
       (sort_refs (List.filter (fun e -> Option.is_some (title_of e)) page_refs))
+
+let renderer_title_refs content refs =
+  let page_title page =
+    if Ldb.internal_page page && not (Ldb.is_namespace_root page) then
+      Entity_view.get_title_with_parents (Entity_view.of_entity page)
+    else title_of page
+  in
+  id_ref_to_title_ref ~preserve_bracketed_tags:true ~page_title content refs
 
 (* heading-content->route-name — first line of a heading title after
    leading '#'s and whitespace, lowercased. *)

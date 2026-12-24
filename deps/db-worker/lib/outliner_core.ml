@@ -553,14 +553,13 @@ let tag_select (db : db) (v : value) : value =
 (* matching-ref-for-tag — class titles are case-sensitive while
    :block/name is not, so among same-name refs prefer the one whose
    :block/title equals the tag's. *)
-let matching_ref_for_tag (tag : value) (candidates : value list)
-    : value option =
+let matching_ref_for_tag ~source (tag : value) candidates =
   let by_title =
     match map_key_of tag "block/title" with
     | Some (Nil | Bool false) | None -> None
     | Some t ->
         List.find_opt
-          (fun r -> map_key_of r "block/title" = Some t)
+          (fun r -> map_key_of (source r) "block/title" = Some t)
           candidates
   in
   match by_title with
@@ -593,7 +592,7 @@ let fix_tag_ids (m : Block_map.t) (db : db) : Block_map.t =
           match tag_name db tag with
           | Some n when List.mem n ref_names ->
               let matched =
-                matching_ref_for_tag tag
+                matching_ref_for_tag ~source:Fun.id tag
                   (List.filter (fun r -> tag_name db r = Some n) refs_v)
               in
               let tag =
@@ -697,7 +696,7 @@ let entity_select_map (e : entity) : value =
           | None -> None) ])
 
 (* -> (resolved ref map, page creation tx) *)
-let resolve_page_ref (db : db) ?(base_db : db option) (v : value)
+let resolve_page_ref (db : db) ~creation_db ?(base_db : db option) (v : value)
     (tag_names : string list) : value * tx_op list =
   if not (new_page_ref v) then
     let tag_identity = function
@@ -765,8 +764,9 @@ let resolve_page_ref (db : db) ?(base_db : db option) (v : value)
            | _ -> false)
           || List.mem "logseq.class/Journal" (ref_tag_idents v)
         in
+        let snapshot = Lazy.force creation_db in
         let res =
-          Outliner_page.create db title ?uuid:uuid_ ~class_
+          Outliner_page.create snapshot title ?uuid:uuid_ ~class_
             ~journal:journal_ ~split_namespace:true ()
         in
         (match res.page_uuid with
@@ -781,14 +781,15 @@ let resolve_page_ref (db : db) ?(base_db : db option) (v : value)
                with
                | Some w -> Ds_wire.value_of_transit w
                | None ->
-                   (match entity db (Lookup_ref ("block/uuid", Uuid page_uuid)) with
+                   (match entity snapshot (Lookup_ref ("block/uuid", Uuid page_uuid)) with
                     | Some e -> entity_select_map e
                     | None -> invalid_arg "resolve-page-ref: resolved page is missing")
              in
              let page_fields =
                List.filter_map
                  (fun k -> Option.map (fun v -> Keyword k, v) (map_key_of page k))
-                 [ "block/title"; "block/name" ]
+                 (if class_ then [ "block/title"; "block/name"; "db/ident" ]
+                  else [ "block/title"; "block/name" ])
              in
              let m =
                match map_key_of v "block.temp/original-page-name" with
@@ -797,41 +798,9 @@ let resolve_page_ref (db : db) ?(base_db : db option) (v : value)
                | None -> page_fields
              in
              let m = m @ [ (Keyword "block/uuid", Uuid page_uuid) ] in
-             let m =
-               if class_ then
-                 (* cljs: (or (some :db/ident tx-data)
-                             (:db/ident (d/entity db [:block/uuid page-uuid])))
-                    — the ident comes from the creation tx itself; the entity
-                    is not in db yet since page_txs apply at commit. *)
-                 let ident =
-                   List.find_map
-                     (fun w ->
-                       match w with
-                       | Wire.Map _ -> (
-                           match Cljs_map.get w "db/ident" with
-                           | Some (Wire.Keyword i) -> Some i
-                           | _ -> None)
-                       | _ -> None)
-                     res.tx_data
-                 in
-                 let ident =
-                   match ident with
-                   | Some _ -> ident
-                   | None -> (
-                       match
-                         entity db (Lookup_ref ("block/uuid", Uuid page_uuid))
-                       with
-                       | Some e -> Ldb.ident_of e
-                       | None -> None)
-                 in
-                 match ident with
-                 | Some i -> m @ [ (Keyword "db/ident", Keyword i) ]
-                 | None -> m
-               else m
-             in
              let tx_data =
                List.filter_map
-                 (fun w -> tx_op_of_value db (Ds_wire.value_of_transit w))
+                 (fun w -> tx_op_of_value snapshot (Ds_wire.value_of_transit w))
                  res.tx_data
              in
              (Map m, tx_data)
@@ -856,15 +825,10 @@ type ref_dedup_key =
   | Class_ref of value option
   | Page_ref of value option
 
-(* resolve-refs-dedup — resolve new-page refs, deduping pages created
-   during the pass. Page creation txes are also applied to a speculative
-   db snapshot so overlapping namespace paths resolve against the parent
-   queued by an earlier ref rather than minting it again. Class titles are
-   case-sensitive (#Movie and #movie are distinct classes), so class refs
-   dedupe by :block/title instead. *)
+(* Look up links in the original graph. Only creation sees pending pages,
+   so siblings share a parent without a new A/B capturing a bare [[B]]. *)
 let resolve_refs_dedup (db : db) ?(base_db : db option) ?pasted_pages (refs : value list)
     (tag_names : string list) : (value * tx_op list) list =
-  let base_db = Some (Option.value base_db ~default:db) in
   let resolved, _seen, _db =
     List.fold_left
       (fun (resolved, seen, resolution_db) (r : value) ->
@@ -897,17 +861,18 @@ let resolve_refs_dedup (db : db) ?(base_db : db option) ?pasted_pages (refs : va
             let r', tx_data =
               match pasted_uuid with
               | Some uuid -> Vector [Keyword "block/uuid"; Uuid uuid], []
-              | None -> resolve_page_ref resolution_db ?base_db r tag_names
+              | None ->
+                  resolve_page_ref db ~creation_db:resolution_db ?base_db r tag_names
             in
             let resolution_db =
               if tx_data = [] then resolution_db
-              else Datascript.db_with tx_data resolution_db
+              else lazy (Datascript.db_with tx_data (Lazy.force resolution_db))
             in
             ( ((r', tx_data) :: resolved)
             , (if new_page && tx_data <> [] then (dedup_key, r') :: seen
                else seen)
             , resolution_db ))
-      ([], [], db) refs
+      ([], [], Lazy.from_val db) refs
   in
   List.rev resolved
 
@@ -978,10 +943,10 @@ let resolve_page_refs (db : db) ?(base_db : db option) ?pasted_pages
        name resolves to an existing page (empty tx) is kept. *)
     let dropped_tbl = Hashtbl.create (List.length dropped_uuids) in
     List.iter (fun u -> Hashtbl.replace dropped_tbl u ()) dropped_uuids;
-    let dead_stub ((src, (r', tx)) : value * (value * tx_op list)) : bool =
+    let dead_stub ((src, (_, tx)) : value * (value * tx_op list)) : bool =
       new_page_ref src && tx <> []
       &&
-      (match map_key_of r' "block/name" with
+      (match map_key_of src "block/name" with
        | Some (String n) -> Hashtbl.mem dropped_tbl n
        | _ -> false)
     in
@@ -996,19 +961,16 @@ let resolve_page_refs (db : db) ?(base_db : db option) ?pasted_pages
     in
     let refs' = List.map (fun (_, (r', _)) -> r') kept in
     let page_txs = List.concat_map (fun (_, (_, tx)) -> tx) kept in
-    let tag_refs : (value option, value list) Hashtbl.t =
-      Hashtbl.create 16
-    in
+    let tag_refs = Hashtbl.create 16 in
     List.iter
-      (fun (r : value) ->
+      (fun (src, (r, _)) ->
         match map_key_of r "db/ident" with
         | Some (Keyword _) ->
-            let n = map_key_of r "block/name" in
+            let n = map_key_of src "block/name" in
             Hashtbl.replace tag_refs n
-              (r
-              :: Option.value (Hashtbl.find_opt tag_refs n) ~default:[])
+              ((src, r) :: Option.value (Hashtbl.find_opt tag_refs n) ~default:[])
         | _ -> ())
-      refs';
+      kept;
     let tags =
       match mget block "block/tags" with
       | Some (Vector vs) | Some (List vs) | Some (Set vs) -> vs
@@ -1018,22 +980,20 @@ let resolve_page_refs (db : db) ?(base_db : db option) ?pasted_pages
       List.map
         (fun tag ->
           match
-            matching_ref_for_tag tag
+            matching_ref_for_tag ~source:fst tag
               (Option.value
                  (Hashtbl.find_opt tag_refs (map_key_of tag "block/name"))
                  ~default:[]
                  |> List.rev)
           with
-          | Some r ->
-              let tag = tag_dissoc tag "block/type" in
-              let tag =
-                match map_key_of r "block/uuid" with
-                | Some u -> tag_put tag "block/uuid" u
-                | None -> tag
-              in
-              (match map_key_of r "db/ident" with
-               | Some i -> tag_put tag "db/ident" i
-               | None -> tag)
+          | Some (_, r) ->
+              List.fold_left
+                (fun acc key ->
+                  match map_key_of r key with
+                  | Some v -> tag_put acc key v
+                  | None -> acc)
+                (tag_dissoc tag "block/type")
+                [ "block/uuid"; "db/ident"; "block/title"; "block/name" ]
           | None -> tag)
         tags
       |> List.filter (fun t -> not (dangling_ref db pending_tbl t))

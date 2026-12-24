@@ -198,7 +198,7 @@ let expand_page_refs ~summarize (db : db) (ws : Wire.t list) : Wire.t list =
       match Ldb.ent_of_id db id with
       | None -> title
       | Some e ->
-          Db_content.id_ref_to_title_ref ~preserve_bracketed_tags:true title
+          Db_content.renderer_title_refs title
             (Ldb.ref_ents e "block/refs")
   in
   let rec go (w : Wire.t) : Wire.t =
