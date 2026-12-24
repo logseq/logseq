@@ -227,6 +227,13 @@
 
 (defonce *resizing-image? (atom false))
 
+(defn asset-file-system-path
+  "The file system path of a local asset's `image-src`. `fs/asset-path-normalize`
+  leaves the path percent-encoded (`URL.pathname`): a space is %20 and a
+  non-ASCII character is %XX, so the file isn't found under that name."
+  [image-src]
+  (common-util/safe-decode-uri-component image-src))
+
 (hsx/defc ^:large-vars/cleanup-todo asset-container
   [asset-block src title metadata {:keys [breadcrumb? positioned? local? full-text gallery-view? file-url]}]
   (let [asset-width (:logseq.property.asset/width asset-block)
@@ -409,11 +416,12 @@
                                    (util/stop e)
                                    (if remote-src?
                                      (js/window.apis.openExternal image-src)
-                                     (-> (fs/file-exists? image-src)
-                                         (p/then (fn [exists?]
-                                                   (if exists?
-                                                     (ipc/ipc "openFileInFolder" image-src)
-                                                     (notification/show! (t :asset/missing-file image-src) :warning)))))))}
+                                     (let [file-path (asset-file-system-path image-src)]
+                                       (-> (fs/file-exists? file-path)
+                                           (p/then (fn [exists?]
+                                                     (if exists?
+                                                       (ipc/ipc "openFileInFolder" file-path)
+                                                       (notification/show! (t :asset/missing-file file-path) :warning))))))))}
                       [:span.flex.items-center.gap-1
                        (ui/icon "folder-pin") (t (if remote-src? :asset/open-in-browser :asset/show-file-in-folder))]))))
 
@@ -936,7 +944,7 @@
                (not (string/blank? label)))                 ; alias
           label
 
-          (coll? label)
+          (and (coll? label) (seq label))
           (->elem :span (map-inline config label))
 
           (entity/page? page-entity)
@@ -1114,7 +1122,10 @@
        (when tag? "#")
        (when-not tag?
          [:span.text-gray-500.bracket page-ref/left-brackets])
-       (or label (:block/name page))
+       (cond
+         (and (string? label) (not (string/blank? label))) label
+         (and (coll? label) (seq label)) (->elem :span (map-inline config label))
+         :else (:block/name page))
        (when-not tag?
          [:span.text-gray-500.bracket page-ref/right-brackets])]
 
@@ -1322,7 +1333,7 @@
         show-brackets? (if (some? show-brackets?) show-brackets? (state/show-brackets?))
         contents-page? (= "contents" (string/lower-case (str id)))
         config' (assoc config
-                       :label (mldoc/plain->text label)
+                       :label (mldoc/reference-label label)
                        :contents-page? contents-page?
                        :show-icon? true?
                        :with-tags? false)
@@ -1641,7 +1652,7 @@
       (str block-ref/left-parens id block-ref/right-parens)
 
       ["Page_ref" page]
-      (let [label* (if (seq (mldoc/plain->text label)) label nil)]
+      (let [label* (when (mldoc/reference-label label) label)]
         (if (and (string? page) (string/blank? page))
           [:span (ref/->page-ref page)]
           (page-reference config page label*)))
@@ -2461,7 +2472,7 @@
         fold-button-right? (state/use-enable-fold-button-right?)
         own-number-list? (:own-order-number-list? config)
         order-list? (boolean own-number-list?)
-        order-list-idx (:own-order-list-index config)
+        order-list-index (str (:own-order-list-index config))
         page-title? (:page-title? config)
         collapsable-page-title? (or page-title? (:collapsable-page-title? config))
         collapsable? (and (not (entity/leaf-property-value? block))
@@ -2481,6 +2492,9 @@
                                         :is-with-icon with-icon?
                                         :bullet-closed collapsed?
                                         :bullet-hidden (:hide-bullet? config)}])}
+       (and order-list? (> (count order-list-index) 1))
+       (assoc :data-wide-order-list-marker true)
+
        heading (assoc :data-heading heading
                       :style {"--ls-block-icon-size" (str icon-size "px")}))
      (when (and (not page-title?) editing-user)
@@ -2537,7 +2551,7 @@
                                         selected?
                                         (assoc :class "selected"))
                          (when order-list?
-                           [:label (str order-list-idx ".")])])
+                           [:label (str order-list-index ".")])])
                       (when with-icon? icon)]]
              bullet' (cond
                        (and (or (mobile-util/native-platform?)
@@ -2963,7 +2977,7 @@
               ;; would otherwise flush the editor via escape-editing
               (when-let [editing-block (state/get-edit-block)]
                 (when-not (= (:block/uuid editing-block) (:block/uuid block))
-                  (editor-handler/save-current-block!)))
+                  (editor-handler/save-current-block! {:flush-input? true})))
               (cond
                 (and meta? shift?)
                 (when-not (empty? selection-blocks)

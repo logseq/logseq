@@ -11,6 +11,8 @@ pnpm db-worker-node:release:bundle
 
 `pnpm cli:release` bundles the `cli/` runtime and stages it to `static/logseq-cli.js`, which is the stable local, npm package, and desktop packaging runtime path.
 
+Build with OCaml 5.5.2, opam 2.6.1, and Dune 3.24.2; compiler and Melange constraints are declared in `cli/dune-project`.
+
 `pnpm db-worker-node:release:bundle` compiles and bundles `db-worker-node` with Vite, and writes a standalone runtime to `dist/db-worker-node.js` plus an asset manifest at `dist/db-worker-node-assets.json` (which may contain an empty `assets` array when no extra files are required).
 
 ## db-worker-node lifecycle
@@ -171,6 +173,8 @@ Debug commands:
   - if `--graph` is omitted, CLI falls back to current graph config
 
 Utility commands:
+- `bot listen --graph <name> --bot <name> [--workspace <directory>]` - register a `#bot` page, process requests in today's Journal, and run due tasks from `[[<name>/schedule]]`
+- `bot scheduled <list|create|update|cancel> --graph <name> --bot <name>` - manage the bot's scheduled tasks
 - `completion <zsh|bash>` - generate shell completion script to stdout
 - `example <command-or-prefix...>` - show runnable command examples for a command path or command prefix (phase 1 covers Graph Inspect and Edit commands)
   - exact selector example: `logseq example upsert page`
@@ -179,6 +183,56 @@ Utility commands:
   - always prints raw markdown text, even when `--output json` or `--output edn` is set
 - `skill install` - install built-in skill to `./.agents/skills/logseq-cli/SKILL.md`
 - `skill install --global` - install built-in skill to `~/.agents/skills/logseq-cli/SKILL.md`
+
+### Journal bots
+
+Run one listener per graph and bot. The listener requires a signed-in Codex CLI with App Server and `turn/steer` support.
+
+Codex runs locally with Full Access (`danger-full-access`) and no approval prompts. It can read and write files and access the network with the permissions of the user running the listener. The `--workspace` option sets its working directory.
+
+```bash
+logseq bot listen --graph work --bot review --workspace ~/projects/release
+```
+
+When a reply would exceed 2,000 UTF-16 units in the conclusion or any array entry, or 24 nonempty entries across `details`, `tasks`, and `memory`, the agent writes the full result to a Markdown report. The final JSON supplies a short conclusion and the report filename in `markdown_asset`. The listener imports the report into a local graph as a native attachment under the reply and adds a block reference to it in the conclusion. If the agent sends oversized JSON, the listener asks it once to reformat the result in the same thread. Reports use the 32 MiB attachment limit.
+
+Reference the bot page with `[[review]]` in an ordinary top-level block in today's Journal. A request block must have no `:logseq.property.node/display-type` value. Each top-level block has its own session, and sessions run concurrently. A new top-level request runs when the listener sees it. For a top-level block already present at startup without a saved session, the listener waits for a root edit or a TODO follow-up.
+
+To submit a follow-up, set a non-empty child block to TODO. The listener changes submitted follow-ups to DOING before sending them to the session. New TODO follow-ups can steer a running turn, and pending TODOs are picked up at startup. On success the listener removes the status and Task tag from the processed follow-ups and appends the response. If you omit `--workspace`, the listener creates a local working directory in that bot's graph-local state directory.
+
+At startup, the listener creates `[[review/memory]]`, a child page of `[[review]]`, if it is missing. You can edit the page directly. The listener reads it each turn, appends new memory entries, and skips an append when the page changed during the turn. When a turn is interrupted, edit the Journal block to continue the session.
+
+The listener enables Codex's native `update_plan` tool when opening or resuming an App Server thread and listens for `turn/plan/updated`. When a step is in progress, its title appears in the request block's Description property (`:logseq.property/description`) as a line such as `Bot progress: Inspecting creator assignment paths`. The listener preserves existing Description text and skips shared block references. Each listener writes at most once every five seconds per block and clears its progress after the turn finishes, subject to the same cooldown. Progress updates do not change the agent's input.
+
+#### Schedule a bot task
+
+In Journal, select `review` in the usual bot menu and send a request such as "Every Monday at 09:00, summarize last week's merged pull requests." The bot asks for clarification if the time is unclear. The listener saves the task on `[[review/schedule]]` and links to it in the reply.
+
+You can also create a top-level `#Task` on that page. Set its status to TODO, set Scheduled, and optionally set Repeat. Write the instructions in the task title and put any context in child blocks.
+
+To manage tasks from the CLI, use `bot scheduled`. You can create tasks before starting the listener.
+
+```bash
+logseq bot scheduled create --graph work --bot review \
+  --content "Summarize last week's merged pull requests" \
+  --scheduled '2027-01-04T09:00:00+08:00' --repeat '++1w'
+logseq bot scheduled list --graph work --bot review --output json
+logseq bot scheduled update --graph work --bot review --uuid "$task_uuid" \
+  --scheduled '2027-01-05T09:00:00+08:00' --no-repeat
+logseq bot scheduled cancel --graph work --bot review --uuid "$task_uuid"
+```
+
+Use the UUID from `create` or `list` as `task_uuid`. With `--output json`, writes return `data.uuid` and `list` returns a `data` array with `uuid`, `title`, `status`, `scheduled` (epoch milliseconds), `scheduled-iso` (UTC), and `repeat`. The list includes completed tasks.
+
+`--scheduled` accepts an RFC3339 date and time or epoch milliseconds. For `--repeat`, combine a prefix, a positive integer, and a unit (`min`, `h`, `d`, `w`, `m` for months, or `y`). `++1w` skips missed weeks, `+1w` advances one week at a time, and `.+1w` counts from completion.
+
+`update` accepts any combination of `--content`, `--scheduled`, and either `--repeat` or `--no-repeat`. Setting a new time resets the task to TODO. `cancel` clears Scheduled and Repeat and keeps the block so previous Journal links still open.
+
+The listener picks up overdue tasks at startup and marks each task DOING while it runs. On success, the listener marks the task DONE. Logseq advances repeating tasks according to their Repeat settings and returns them to TODO.
+
+Each run writes its conclusion to a top-level block in the Journal for the day the run started, in the listener's local time. The first child of both the creation confirmation and the result links to the source as `[View scheduled task]([[<task-uuid>]])`. Details follow the link. To follow up with a bot, add a non-empty TODO under any top-level block it authored in today's Journal.
+
+### Shell completion
 
 Setup for zsh (add to `~/.zshrc`):
 ```bash

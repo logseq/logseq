@@ -323,15 +323,26 @@
 (def move_block
   (fn [src-block-uuid target-block-uuid ^js opts]
     (p/let [src-block (<get-block src-block-uuid {:children? false})
-            target-block (<get-block target-block-uuid {:children? false})]
-      (let [{:keys [before children]} (bean/->clj opts)]
-        (if before
-          (p/let [previous (db-async/<get-block-sibling (state/get-current-repo) (:db/id target-block) :left)]
-            (when-not (= (:block/uuid previous) (:block/uuid src-block))
-              (editor-dnd-handler/move-blocks nil [src-block] (or previous target-block) nil
-                                              (when-not previous :top))))
-          (editor-dnd-handler/move-blocks nil [src-block] target-block nil
-                                          (when children :nested)))))))
+            target-block (<get-block target-block-uuid {:children? false})
+            {:keys [before children]} (bean/->clj opts)
+            ;; `before` puts the block right before target, i.e. after target's left sibling.
+            ;; The dnd `:top` move (first child of target's parent) is only the same
+            ;; place when target has no left sibling.
+            left-sibling (when (and before target-block)
+                           (db-async/<get-block-sibling (state/get-current-repo) (:db/id target-block) :left))]
+      (cond
+        (and before left-sibling)
+        (when-not (= (:block/uuid left-sibling) (:block/uuid src-block))
+          (editor-dnd-handler/move-blocks nil [src-block] left-sibling nil nil))
+
+        before
+        (editor-dnd-handler/move-blocks nil [src-block] target-block nil :top)
+
+        children
+        (editor-dnd-handler/move-blocks nil [src-block] target-block nil :nested)
+
+        :else
+        (editor-dnd-handler/move-blocks nil [src-block] target-block nil nil)))))
 
 (def get_block
   (fn [id ^js opts]

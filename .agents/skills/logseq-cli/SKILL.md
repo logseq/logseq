@@ -29,7 +29,7 @@ Use `logseq` to inspect and edit graph entities, run Datascript queries, and con
 - `doctor`
 - `sync status|start|stop|upload|download|asset download|remote-graphs|ensure-keys|grant-access|config set|get|unset`
 - Authentication: `login|logout`
-- Utilities: `agent bridge`, `completion`, `debug`, `example`, `skill`
+- Utilities: `bot listen`, `bot scheduled list|create|update|cancel`, `completion`, `debug`, `example`, `skill`
 
 ## Global options
 
@@ -112,7 +112,9 @@ Use `logseq` to inspect and edit graph entities, run Datascript queries, and con
 ## Tips
 
 - `query list` returns both built-ins and `custom-queries` from `cli.edn`.
-- `agent bridge` starts/reuses db-worker-node, listens to db-worker-node events, scans routable tasks on startup and each event, starts one in-process master Codex session, and dispatches matched task/comment requests to that session.
+- `bot listen --bot <name>` registers a `#bot` page and creates its `memory` and `schedule` child pages. The listener uses Codex and accepts `--agent codex`. Each top-level Journal request that references the bot page has a persistent session.
+- To schedule work, ask the bot in a Journal request or use `bot scheduled create --bot <name> --content <instructions> --scheduled <RFC3339-or-epoch-ms> [--repeat ++1d]`. The listener runs due top-level tasks, including overdue tasks at startup. In the Journal for the local start date, each result has a first child labeled `[View scheduled task]([[<task-uuid>]])`. To follow up with a bot, add a non-empty TODO under any top-level block it authored in today's Journal.
+- Use `bot scheduled list --bot <name> --output json` to find a UUID. Use `bot scheduled update --bot <name> --uuid <uuid>` with `--content`, `--scheduled`, `--repeat` or `--no-repeat`. Use `bot scheduled cancel --bot <name> --uuid <uuid>` to clear the schedule and keep the source block.
 - `show --id` and `remove block --id` accept one positive db/id or a bracketed list such as `'[123,456]'`. Their id parser splits integers on commas or whitespace; it does not parse EDN.
 - `upsert block` enters update mode when `--id` or `--uuid` is provided.
 - If `logseq` reports that it doesn’t have read/write permission for `root-dir`, then check filesystem permissions or set `LOGSEQ_CLI_ROOT_DIR`.

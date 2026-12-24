@@ -432,9 +432,29 @@ let options_for_command =
             "Cognito sign-in identifier (requires --password)";
           value "password" "password" "Account password (requires --username)";
         |]
+  | Bot_listen ->
+      Vec.of_array
+        [| value ~required:true "bot" "name" "Bot name";
+           value "agent" "codex" "Agent backend (default: codex)";
+           value "workspace" "directory" "Local workspace directory" |]
+  | (Bot_scheduled_list | Bot_scheduled_create | Bot_scheduled_update
+    | Bot_scheduled_cancel) as command ->
+      let bot = value ~required:true "bot" "name" "Bot name" in
+      let uuid = value ~required:true "uuid" "uuid" "Scheduled task UUID" in
+      let required = command = Bot_scheduled_create in
+      let content = value ~required "content" "text" "One-line task instructions" in
+      let scheduled = value ~required "scheduled" "time" "RFC3339 datetime or epoch milliseconds" in
+      let repeat = value "repeat" "interval"
+          "Repeat e.g. ++1d (skip missed), +2w (stack), .+30min (from completion). Units min/h/d/w/m/y" in
+      (match command with
+      | Bot_scheduled_list -> Vec.singleton bot
+      | Bot_scheduled_cancel -> Vec.of_array [| bot; uuid |]
+      | Bot_scheduled_create -> Vec.of_array [| bot; content; scheduled; repeat |]
+      | _ -> Vec.of_array [| bot; uuid; content; scheduled; repeat;
+                              flag "no-repeat" "Remove the repetition" |])
   | Server_list | Server_cleanup | Server_start | Server_stop | Server_restart
   | Sync_status | Sync_stop | Sync_remote_graphs | Sync_config_get
-  | Sync_config_unset | Sync_config_set | Logout | Agent_bridge | Example
+  | Sync_config_unset | Sync_config_set | Logout | Example
   | Skill_show ->
       empty
   | Sync_start | Sync_upload -> Vec.singleton e2ee_password_option
@@ -483,7 +503,7 @@ let find_by_path path t =
   Vec.find_opt (fun c -> Vec.equal String.equal c.path path) t.commands
 
 let top_level_group_doc = function
-  | "agent" -> Some "Agent bridge commands"
+  | "bot" -> Some "Journal bot commands"
   | "debug" -> Some "Debug commands"
   | "graph" -> Some "Manage graphs"
   | "list" -> Some "List graph entities"

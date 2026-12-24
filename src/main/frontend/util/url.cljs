@@ -1,6 +1,7 @@
 (ns frontend.util.url
   "Util fns related to protocol url"
   (:require [clojure.string :as string]
+            [frontend.config :as config]
             [frontend.util.repo :as repo-util]))
 
 ;; Keep same as electron/electron.core
@@ -68,28 +69,54 @@
   v)
 
 (defn get-logseq-web-page-url
-  "Canonical web URL for a page. Page routes must always carry `graph-id`."
+  "Canonical web URL for a page. Page routes must always carry `graph-id`.
+
+   Uses a hash route so the URL loads the SPA (fragment routing). Path routes
+   such as `/page/...` 404 on app.logseq.com."
   [app-base-url graph-id page-id]
   (str (strip-trailing-slash (required-url-part! :app-base-url app-base-url))
-       "/page/" (encode-param (required-url-part! :page-id page-id))
+       "/#/page/" (encode-param (required-url-part! :page-id page-id))
        "?graph-id=" (encode-param (required-url-part! :graph-id graph-id))))
 
 (defn get-logseq-web-block-url
-  "Canonical web URL for a block. Block routes must always carry `graph-id`."
+  "Canonical web URL for a block. Block routes must always carry `graph-id`.
+
+   Emits the page hash route with the block UUID. `/block/:id` is not a router
+   path, so `/#/block/...` 404s on same-tab fragment navigation. Incoming
+   `/block/...` URLs are still parsed by `parse-web-url-target`."
   [app-base-url graph-id block-id]
-  (str (strip-trailing-slash (required-url-part! :app-base-url app-base-url))
-       "/block/" (encode-param (required-url-part! :block-id block-id))
-       "?graph-id=" (encode-param (required-url-part! :graph-id graph-id))))
+  (required-url-part! :block-id block-id)
+  (get-logseq-web-page-url app-base-url graph-id block-id))
+
+(def ^:private local-graph-id-prefix
+  "Prefix for local-only graph UUIDs written at graph creation.
+  Matches `logseq.db.sqlite.create-graph` and `frontend.worker.handler.graph`."
+  "00000000-")
+
+(defn local-graph-id?
+  "True when `graph-id` is a local-only graph UUID (`00000000-` prefix)."
+  [graph-id]
+  (and (string? graph-id)
+       (string/starts-with? graph-id local-graph-id-prefix)))
+
+(defn- shareable-cloud-graph-id?
+  "True when `graph-id` identifies a graph that exists on Logseq Cloud.
+  Local graphs and graphs on a self-hosted sync server have no identity at
+  app.logseq.com, so they must not copy web URLs."
+  [graph-id]
+  (and (present-url-part? graph-id)
+       (not (local-graph-id? graph-id))
+       (nil? (config/get-custom-sync-server-url))))
 
 (defn entity-url-for-copy
   "URL to put on the clipboard for a page or block.
 
-  Prefer the canonical web URL when `graph-id` is known. Local-only graphs have
-  no shareable web identity, so fall back to a desktop `logseq://` URL. Returns
-  nil when neither identity is available."
+  Use the canonical web URL only for graphs on Logseq Cloud. Local graphs
+  (`00000000-` ids) and graphs on a self-hosted sync server copy a desktop
+  `logseq://` URL. Returns nil when neither identity is available."
   [app-base-url graph-id repo entity-id kind]
   (cond
-    (present-url-part? graph-id)
+    (shareable-cloud-graph-id? graph-id)
     (case kind
       :page (get-logseq-web-page-url app-base-url graph-id entity-id)
       :block (get-logseq-web-block-url app-base-url graph-id entity-id))

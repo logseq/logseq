@@ -101,21 +101,24 @@
 (defn fuzzy-search-multi
   "Like fuzzy-search but scores each item against multiple extract-fns,
   taking the best score. Extract-fns that return nil or blank strings are
-  skipped — no score is computed for those fields."
+  skipped — no score is computed for those fields. Items with the same best
+  score rank by the score of their first field, so an item whose own name
+  matches comes before items that only share a matching group name."
   [data query & {:keys [limit extract-fns]
                  :or {limit 20}}]
   (->> (take limit
-             (sort-by :score (comp - compare)
+             (sort-by (juxt :score :first-score) (comp - compare)
                       (filter #(< 0 (:score %))
                               (for [item data]
-                                (let [strings (->> extract-fns
-                                                   (map (fn [f] (str (f item))))
-                                                   (remove string/blank?))
-                                      best-score (if (seq strings)
-                                                   (apply max (map #(score query %) strings))
-                                                   0)]
+                                (let [field-scores (->> extract-fns
+                                                        (map (fn [f]
+                                                               (let [s (str (f item))]
+                                                                 (when-not (string/blank? s)
+                                                                   (score query s))))))
+                                      present (remove nil? field-scores)]
                                   {:data item
-                                   :score best-score})))))
+                                   :score (if (seq present) (apply max present) 0)
+                                   :first-score (or (first field-scores) 0)})))))
        (map :data)))
 
 

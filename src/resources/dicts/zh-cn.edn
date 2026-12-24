@@ -1593,7 +1593,11 @@
 
  :property.choice/already-exists "选项已存在。"
  :property.choice/cant-delete-built-in "无法删除内置选项。"
+ :property.choice/has-children "请先移出属性值下的子块，再将属性值转为选项。"
+ :property.choice/incomplete-values "将属性值转为选项时，请包含所有正在使用的属性值。"
  :property.choice/invalid "此属性的选择“{1}”无效：{2}"
+ :property.choice/not-allowed "“{1}”不是此属性的有效选项。"
+ :property.choice/recycled-values "添加选项前，请先恢复或彻底删除回收站中使用此属性的块。"
 
  :property.color/blue "蓝色"
  :property.color/green "绿色"
@@ -1898,8 +1902,13 @@
  :sync/invitation-sent "邀请已发送！"
  :sync/last-synced-time-label "上次同步时间：{1}"
  :sync/mark-conflicts-resolved "标记为已解决"
+ :sync/missing-asset-delete-action "删除块"
+ :sync/missing-asset-delete-description "这会删除附件块及其下方的所有子块，删除操作也会同步到其他设备。"
+ :sync/missing-asset-delete-error "暂时无法删除附件块，请重试。"
+ :sync/missing-asset-delete-title "删除这个附件块？"
  :sync/missing-asset-files "缺失的资源文件"
- :sync/missing-asset-files-count "缺失的资源文件（{1}）"
+ :sync/missing-asset-files-count "缺失或无法读取的附件（{1}）"
+ :sync/missing-asset-files-description "页面和其他附件仍可同步。Logseq 无法在这台设备上读取这些文件。需要上传时，请把文件恢复到所示路径。如果已经不需要附件，可以删除对应的块。"
  :sync/more-debug-info "更多调试信息"
  :sync/offline "离线"
  :sync/online "在线"
@@ -2089,7 +2098,6 @@
  :window/minimize "最小化"
  :window/restore "还原"
 
- :youtube/embed-first-reminder-mobile "请先嵌入一个 YouTube 视频，然后再使用此图标。\r\n请记住：在移动端，你可以将原始 YouTube URL 直接粘贴为嵌入视频。"
  :youtube/player-not-ready "YouTube 播放器尚未准备好。"
  :youtube/timestamps-not-available-mobile "移动端暂不支持 YouTube 时间戳。"
 

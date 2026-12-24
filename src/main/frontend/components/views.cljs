@@ -880,6 +880,13 @@
                         :logseq.property.view/gallery-display-properties
                         (vec (keep identity property-ids)))))
 
+(defn- set-gallery-asset-property!
+  [view-entity property-ident]
+  (p/let [property-id (<property-ident->id property-ident)]
+    (set-view-property! view-entity
+                        :logseq.property.view/gallery-asset-property
+                        property-id)))
+
 (defn- gallery-display-properties-menu
   [view-entity columns]
   (let [asset-property-ident (gallery-asset-property-ident view-entity columns)
@@ -917,9 +924,7 @@
               :checked (= asset-property-ident (:id column))
               :onCheckedChange (fn [checked?]
                                  (when checked?
-                                   (set-view-property! view-entity
-                                                       :logseq.property.view/gallery-asset-property
-                                                       (<property-ident->id (:id column)))))
+                                   (set-gallery-asset-property! view-entity (:id column))))
               :onSelect (fn [e] (.preventDefault e))}
              (:name column)))))))))
 

@@ -107,13 +107,24 @@
                         :block/title "Parent"
                         :block/name "parent"
                         :block/tags :logseq.class/Tag
-                        :logseq.property.class/extends :logseq.class/Root}])
+                        :logseq.property.class/extends :logseq.class/Root}
+                       {:db/ident :user.class/Child
+                        :block/title "Child"
+                        :block/name "child"
+                        :block/tags :logseq.class/Tag
+                        :logseq.property.class/extends -1}])
     (let [topic (d/entity @conn :user.class/Topic)
+          child-id (:db/id (d/entity @conn :user.class/Child))
+          parent-id (:db/id (d/entity @conn :user.class/Parent))
           data (worker-property/property-node-selector-data
                 @conn
                 {:property (select-keys (d/entity @conn :logseq.property.class/extends)
                                         [:db/id :db/ident :logseq.property/type])
                  :block {:db/id (:db/id topic)}})]
+      (is (= {(:db/id topic) [child-id]} (:structured-children-by-class-id data))
+          "Only the edited tag needs its descendants for cycle prevention")
+      (is (some #(= :logseq.class/Root (:db/ident %)) (get-in data [:extends-by-class-id parent-id]))
+          "Other tags still include their ancestors")
       (is (some #(= :user.class/Parent (:db/ident %)) (:extends-class-options data))
           "Other tags are still offered as parents")
       (is (not-any? #(= :logseq.class/Root (:db/ident %)) (:extends-class-options data))

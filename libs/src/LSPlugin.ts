@@ -88,6 +88,9 @@ export type IEntityID = { id: EntityID; [key: string]: any }
 export type IBatchBlock = {
   content: string
 
+  /** UUID to assign to the new block in a DB graph. */
+  uuid?: string
+
   /**
    * @NOTE: not supported for DB graph
    */
@@ -689,7 +692,7 @@ export interface IEditorProxy extends Record<string, any> {
   /**
    * @example https://github.com/logseq/logseq-plugin-samples/tree/master/logseq-reddit-hot-news
    *
-   * `keepUUID` will allow you to set a custom UUID for blocks by setting their properties.id
+   * Set `uuid` on a batch block to choose its UUID in a DB graph.
    */
   insertBatchBlock: (
     srcBlock: BlockIdentity,

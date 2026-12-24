@@ -2,6 +2,12 @@
   (:require [cljs.test :refer [deftest is testing]]
             [frontend.components.block :as block]))
 
+(deftest asset-file-system-path-test
+  (testing "Show file in folder looks the asset up by its real name"
+    (is (= "/Users/jürgen/My Graphs/assets/x.png"
+           (block/asset-file-system-path "/Users/j%C3%BCrgen/My%20Graphs/assets/x.png")))
+    (is (= "/home/a/assets/x.png" (block/asset-file-system-path "/home/a/assets/x.png")))))
+
 (deftest hashtag-search-tag-page-name-test
   (testing "tag-search links resolve to their page name"
     (is (= "tag" (#'block/hashtag-search-tag-page-name "#tag")))

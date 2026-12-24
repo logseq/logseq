@@ -56,6 +56,24 @@
       (is (= "2024-12-18 Wednesday" (stored page-id :block/title)))
       (is (not= journal-id page-id)))))
 
+(deftest migrate-65-40-repairs-stale-journal-names
+  (let [conn (d/create-conn db-schema/schema)
+        stored #(-> (d/datoms @conn :eavt %1 %2) first :v)]
+    (d/transact! conn (sqlite-create-graph/build-db-initial-data ""))
+    (d/transact! conn [{:db/ident :logseq.kv/schema-version :kv/value {:major 65 :minor 39}}
+                      [:db/add :logseq.class/Journal :logseq.property.journal/title-format "dd-MM-yyyy"]
+                      {:block/title "Dec 4th, 2026"
+                       :block/name "dec 4th, 2026"
+                       :block/journal-day 20261204
+                       :block/tags :logseq.class/Journal}])
+    (db-migrate/migrate conn :target-version {:major 65 :minor 40})
+    (let [journal-id (:e (first (d/datoms @conn :avet :block/journal-day 20261204)))]
+      (is (= {:major 65 :minor 40}
+             (:kv/value (d/entity @conn :logseq.kv/schema-version))))
+      (is (= "04-12-2026" (stored journal-id :block/title)))
+      (is (= "04-12-2026" (stored journal-id :block/name))
+          "65.40 rewrites default-format journal names to the configured title-format"))))
+
 (deftest migrate-journal-title-format-name-swap-test
   (let [conn (d/create-conn db-schema/schema)]
     (d/transact! conn (sqlite-create-graph/build-db-initial-data ""))

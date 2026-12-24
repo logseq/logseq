@@ -1364,6 +1364,18 @@ html.is-mobile .ls-block-content-indent {
   }
 }
 
+/* Virtualized lists keep a stable gutter as rows enter and leave the DOM. */
+.blocks-list-wrap:not([data-virtuoso-scroller]) {
+  &:not(:has(> .ls-block > .block-main-container > .is-order-list:is(.is-with-icon, [data-wide-order-list-marker]))) {
+    > .ls-block > .block-main-container > .is-order-list .as-order-list {
+      display: inline-flex;
+      width: 1.4em;
+      min-width: 1.4em;
+      font-variant-numeric: normal;
+    }
+  }
+}
+
 .bullet-link-wrap {
   @apply inline-flex items-center;
   line-height: 1;

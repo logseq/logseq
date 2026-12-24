@@ -5,6 +5,15 @@
             [electron.embedding-server :as embedding-server]
             [promesa.core :as p]))
 
+(deftest server-args-ask-the-server-to-exit-with-the-app-test
+  (is (= ["/s/embedding_server.py" "--host" "127.0.0.1" "--port" "56789"
+          "--model" "m" "--log-file" "/l.log" "--exit-on-stdin-eof"]
+         (embedding-server/server-args {:script-path "/s/embedding_server.py"
+                                        :host "127.0.0.1"
+                                        :port 56789
+                                        :model-id "m"
+                                        :log-file "/l.log"}))))
+
 (defn- fake-app
   [user-data-dir packaged?]
   #js {:isPackaged packaged?

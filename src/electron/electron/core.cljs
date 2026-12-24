@@ -8,6 +8,7 @@
             ["url" :refer [fileURLToPath]]
             [cljs-bean.core :as bean]
             [clojure.string :as string]
+            [electron.app-menu :as app-menu]
             [electron.cli-install :as cli-install]
             [electron.configs :as cfgs]
             [electron.db :as db]
@@ -273,10 +274,9 @@
                                     {:role "about"
                                      :label (t :electron/about)
                                      :click about-fn}]}))
-        ;; Enable Cmd/Ctrl+= Zoom In
-        template (conj template
-                       {:role "zoomin"
-                        :accelerator "CommandOrControl+="})
+        ;; Extra zoom accelerators: Cmd/Ctrl+= and numpad +/- (viewMenu
+        ;; only binds the main-row Plus/- keys).
+        template (into template (app-menu/extra-zoom-accelerator-items))
         menu (.buildFromTemplate Menu (clj->js template))]
     (.setApplicationMenu Menu menu)))
 

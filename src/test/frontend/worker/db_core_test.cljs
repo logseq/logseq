@@ -3106,6 +3106,48 @@
              (is false (str error))))
           (p/finally done))))
 
+(deftest import-file-graph-keeps-unavailable-pdf-links-without-creating-assets
+  (async done
+         (-> (restoring-worker-state
+              (fn []
+                (let [import-file-graph! (get @thread-api/*thread-apis :thread-api/import-file-graph)
+                      conn (db-test/create-conn)
+                      missing-relative "Relative ![Missing](../assets/missing-relative.pdf)"
+                      missing-absolute "Absolute ![Missing](file:///old/missing-absolute.pdf)"
+                      unreadable "Unreadable ![Private](file:///old/private.pdf)"
+                      config-file {:path "logseq/config.edn" :file/content "{}"}
+                      files [config-file
+                             {:path "pages/Home.md"
+                              :file/content (str "- " missing-relative "\n"
+                                                 "- " missing-absolute "\n"
+                                                 "- " unreadable "\n"
+                                                 "- Available ![Present](file:///old/present.pdf)")}]
+                      fake-fsp #js {:open (fn [path _mode]
+                                           (if (= "/old/private.pdf" path)
+                                             (p/rejected (js/Error. "EACCES"))
+                                             (p/resolved #js {:close #(p/resolved nil)})))
+                                    :stat (fn [path]
+                                            (if (= "/old/missing-absolute.pdf" path)
+                                              (p/rejected (js/Error. "ENOENT"))
+                                              (p/resolved #js {:size 100 :isFile (constantly true)})))}]
+                  (reset! worker-state/*datascript-conns {test-repo conn})
+                  (platform/set-platform! (build-test-platform {:runtime :node}))
+                  (p/with-redefs [db-core/node-fs-promises (constantly fake-fsp)
+                                  shared-service/broadcast-to-clients! (fn [& _] nil)]
+                    (p/let [result (import-file-graph! test-repo config-file files {})]
+                      (is (= 3 (:ignored-assets-count result)))
+                      (is (some? (db-test/find-block-by-content @conn missing-relative)))
+                      (is (some? (db-test/find-block-by-content @conn missing-absolute)))
+                      (is (some? (db-test/find-block-by-content @conn unreadable)))
+                      (is (= ["present"]
+                             (d/q '[:find [?title ...]
+                                    :where
+                                    [?b :block/tags :logseq.class/Asset]
+                                    [?b :block/title ?title]]
+                                  @conn))))))))
+             (p/catch (fn [error] (is false (str error))))
+             (p/finally done))))
+
 (deftest import-file-graph-reports-progress-via-node-post-message
   (async done
          (->
@@ -3234,14 +3276,11 @@
 
 (deftest transact-failed-logs-tx-count-not-tx-data-test
   (let [conn (db-test/create-conn)
-        tx-data [{:db/id -1
-                  :block/uuid (random-uuid)
-                  :block/title "block-1"}]
         logs (atom [])
-        original-error (js/Error. "store failed")]
+        original-error (js/Error. "store failed")
+        tx-data [[:db.fn/call (fn [_db] (throw original-error))]]]
     (with-redefs [log/error (fn [& args]
-                              (swap! logs conj args))
-                  d/transact! (fn [& _] (throw original-error))]
+                              (swap! logs conj args))]
       (try
         (ldb/transact! conn tx-data {:skip-validate-db? true})
         (is false "expected transact! to throw")
@@ -3258,14 +3297,11 @@
 
 (deftest transact-failed-logs-non-error-object-test
   (let [conn (db-test/create-conn)
-        tx-data [{:db/id -1
-                  :block/uuid (random-uuid)
-                  :block/title "block-1"}]
         logs (atom [])
-        original-error #js {:foo 1}]
+        original-error #js {:foo 1}
+        tx-data [[:db.fn/call (fn [_db] (throw original-error))]]]
     (with-redefs [log/error (fn [& args]
-                              (swap! logs conj args))
-                  d/transact! (fn [& _] (throw original-error))]
+                              (swap! logs conj args))]
       (try
         (ldb/transact! conn tx-data {:skip-validate-db? true})
         (is false "expected transact! to throw")

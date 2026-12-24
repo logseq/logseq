@@ -110,11 +110,24 @@
                (dissoc repo->files repo)))))
   nil)
 
+(defn- external-asset?
+  [block]
+  (boolean (seq (:logseq.property.asset/external-url block))))
+
 (defn get-missing-asset-upload-files
   [repo]
-  (->> (vals (get @*repo->missing-asset-upload-files repo))
-       (sort-by :file)
-       vec))
+  (let [files (vals (get @*repo->missing-asset-upload-files repo))
+        db (when (seq files)
+             (some-> (worker-state/get-datascript-conn repo) deref))]
+    (into []
+          (keep (fn [{:keys [asset-id asset-type] :as file}]
+                  (let [block (when db (d/entity db [:block/uuid (uuid asset-id)]))]
+                    (when-not (external-asset? block)
+                      (cond-> file
+                        (= asset-type (:logseq.property.asset/type block))
+                        (assoc :block/uuid (:block/uuid block)
+                               :block/title (:block/title block)))))))
+          (sort-by :file files))))
 
 (defn clear-missing-asset-upload-files!
   [repo]
@@ -153,25 +166,26 @@
   response)
 
 (defn- <upload-asset-payload!
-  [url auth-headers asset-type checksum size payload]
-  (letfn [(put! [target headers]
-            (js/fetch target (clj->js {:method "PUT" :headers headers :body payload})))
-          (proxy! []
-            (p/let [resp (put! url (merge auth-headers {"x-amz-meta-checksum" checksum
-                                                       "x-amz-meta-type" asset-type}))]
-              (checked-upload! resp nil)))
-          (control! [action]
-            (p/let [resp (js/fetch url
-                                      (clj->js {:method "POST"
-                                                :headers (assoc auth-headers "content-type" "application/json")
-                                                :body (js/JSON.stringify #js {:action action :size size :checksum checksum})}))]
+  [graph-id url asset-type checksum size payload]
+  (letfn [(control! [action]
+            (p/let [resp (sync-auth/<fetch-asset!
+                          graph-id url
+                          {:method "POST"
+                           :headers {"content-type" "application/json"}
+                           :body (js/JSON.stringify #js {:action action :size size :checksum checksum})})]
               (checked-upload! resp nil)))]
     (p/let [^js resp (control! "prepare")
             ^js plan (.json resp)]
       (case (.-mode plan)
-        "proxy" (proxy!)
+        "proxy" (p/let [uploaded (sync-auth/<fetch-asset!
+                                  graph-id url
+                                  {:method "PUT" :body payload
+                                   :headers {"x-amz-meta-checksum" checksum
+                                             "x-amz-meta-type" asset-type}})]
+                  (checked-upload! uploaded nil))
         "present" (control! "complete")
-        "direct" (p/let [uploaded (put! (.-url plan) (.-headers plan))]
+        "direct" (p/let [uploaded (js/fetch (.-url plan)
+                                            #js {:method "PUT" :headers (.-headers plan) :body payload})]
                    (checked-upload! uploaded 412)
                    (control! "complete"))
         (throw (js/Error. "invalid asset upload plan"))))))
@@ -203,8 +217,10 @@
                               (ldb/write-transit-str encrypted-bytes)))
                   total (payload-size payload)
                   _ (notify-asset-progress! repo asset-id :upload 0 total)
-                  headers (sync-auth/auth-headers (worker-state/get-id-token))
-                  _ (<upload-asset-payload! put-url headers asset-type checksum size payload)
+                  _ (-> (<upload-asset-payload! graph-id put-url asset-type checksum size payload)
+                        (p/catch (fn [error]
+                                   (notify-asset-progress! repo asset-id :upload 0 0)
+                                   (throw error))))
                   _ (notify-asset-progress! repo asset-id :upload total total)]
             nil)
           (p/catch
@@ -224,6 +240,14 @@
                             :base base
                             :graph-id graph-id})))))
 
+(defn- clear-asset-upload-op!
+  [repo asset-uuid current-client-f broadcast-rtc-state!-f]
+  (clear-missing-asset-upload-file! repo (str asset-uuid))
+  (client-op/remove-asset-op repo asset-uuid)
+  (when-let [client (current-client-f repo)]
+    (broadcast-rtc-state!-f client))
+  (p/resolved nil))
+
 (defn- drop-asset-op!
   [repo asset-uuid reason data current-client-f broadcast-rtc-state!-f]
   (log/warn :db-sync/drop-asset-op
@@ -231,11 +255,7 @@
                    {:repo repo
                     :asset-uuid asset-uuid
                     :reason reason}))
-  (clear-missing-asset-upload-file! repo (str asset-uuid))
-  (client-op/remove-asset-op repo asset-uuid)
-  (when-let [client (current-client-f repo)]
-    (broadcast-rtc-state!-f client))
-  (p/resolved nil))
+  (clear-asset-upload-op! repo asset-uuid current-client-f broadcast-rtc-state!-f))
 
 (defn process-asset-op!
   [repo graph-id asset-op {:keys [current-client-f broadcast-rtc-state!-f fail-fast-f]}]
@@ -262,6 +282,9 @@
             (drop-asset-op! repo asset-uuid :missing-asset-type {:op :update-asset}
                             current-client-f broadcast-rtc-state!-f)
 
+            (external-asset? ent)
+            (clear-asset-upload-op! repo asset-uuid current-client-f broadcast-rtc-state!-f)
+
             (not (seq checksum))
             (drop-asset-op! repo asset-uuid :missing-checksum
                             {:op :update-asset
@@ -273,11 +296,10 @@
               (log/info :db-sync/asset-too-large {:repo repo
                                                   :asset-uuid asset-uuid
                                                   :size size})
-              (clear-missing-asset-upload-file! repo (str asset-uuid))
-              (client-op/remove-asset-op repo asset-uuid)
-              (when-let [client (current-client-f repo)]
-                (broadcast-rtc-state!-f client))
-              (p/resolved nil))
+              (clear-asset-upload-op! repo asset-uuid current-client-f broadcast-rtc-state!-f))
+
+            (sync-auth/asset-paused? graph-id)
+            (p/resolved nil)
 
             :else
             (-> (upload-remote-asset! repo graph-id asset-uuid asset-type checksum)
@@ -393,11 +415,7 @@
                            (fn [tag data]
                              (throw (ex-info (name tag) data))))
                   get-url (sync-large-title/asset-url base graph-id asset-id asset-type)
-                  headers (sync-auth/auth-headers (worker-state/get-id-token))
-                  request-opts (cond-> {:method "GET"}
-                                 (seq headers) (assoc :headers headers))
-                  ^js resp (js/fetch get-url
-                                     (clj->js request-opts))
+                  ^js resp (sync-auth/<fetch-asset! graph-id get-url {:method "GET"})
                   status (.-status resp)
                   _ (when-not (.-ok resp)
                       (throw (ex-info "download asset failed"
@@ -421,7 +439,8 @@
              (if (= :rtc.exception/download-asset-failed (:type (ex-data e)))
                (p/rejected e)
                (p/rejected (ex-info "download asset failed"
-                                    {:type :rtc.exception/download-asset-failed}
+                                    (cond-> {:type :rtc.exception/download-asset-failed}
+                                      (:status (ex-data e)) (assoc :data (ex-data e)))
                                     e))))))
       (p/rejected (ex-info "missing asset download info"
                            {:repo repo
@@ -432,10 +451,10 @@
 
 (defn log-request-asset-download-failed!
   [repo asset-uuid error]
-  (log/error :db-sync/request-asset-download-failed
-             {:repo repo
-              :asset-uuid asset-uuid
-              :error error}))
+  ;; Access failures are reported once per graph by the request boundary.
+  (when-not (#{401 403} (get-in (ex-data error) [:data :status]))
+    (log/error :db-sync/request-asset-download-failed
+               {:repo repo :asset-uuid asset-uuid :error error})))
 
 (defn request-asset-download!
   [repo asset-uuid {:keys [current-client-f enqueue-asset-task-f broadcast-rtc-state!-f]}]
@@ -447,7 +466,8 @@
                   (when-let [ent (d/entity @conn [:block/uuid asset-uuid])]
                     (let [asset-type (:logseq.property.asset/type ent)
                           asset-id (str asset-uuid)
-                          should-download? (and (seq asset-type)
+                          should-download? (and (not (sync-auth/asset-paused? graph-id))
+                                                (seq asset-type)
                                                 (:logseq.property.asset/remote-metadata ent))]
                       (p/let [meta (when should-download?
                                      (platform/asset-stat (platform/current)
@@ -477,7 +497,7 @@
             db)
        (keep (fn [[e asset-uuid asset-type]]
                (let [ent (d/entity db e)]
-                 (when-not (seq (some-> (:logseq.property.asset/external-url ent) str))
+                 (when-not (external-asset? ent)
                    {:asset-uuid asset-uuid
                     :asset-type asset-type}))))
        (sort-by (comp str :asset-uuid))))
@@ -506,7 +526,8 @@
                                   q)))
                        @selected))
         worker (fn worker []
-                 (if-let [{:keys [asset-uuid asset-type]} (pop-queue!)]
+                 (if-let [{:keys [asset-uuid asset-type]} (when-not (sync-auth/asset-paused? graph-id)
+                                                           (pop-queue!))]
                    (let [asset-id (str asset-uuid)]
                      (-> (p/let [meta (platform/asset-stat current-platform
                                                            repo
@@ -528,7 +549,8 @@
                    (p/resolved nil)))]
     (p/let [_ (p/all (mapv (fn [_] (worker))
                            (range (min parallelism (count candidates)))))]
-      @result)))
+      ;; Deferred items must keep the snapshot pending for a later retry.
+      (update @result :failed + (count @queue)))))
 
 (defn download-remote-assets-if-missing!
   [repo graph-id candidates]
@@ -558,6 +580,7 @@
   (let [download [repo graph-id]]
     (when (and (= :electron (get-in (platform/current) [:env :owner-source]))
                (seq graph-id)
+               (not (sync-auth/asset-paused? graph-id))
                (= graph-id (client-op/get-pending-snapshot-assets repo))
                (not (contains? @*snapshot-asset-downloads download)))
       (swap! *snapshot-asset-downloads conj download)

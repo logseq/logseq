@@ -1,9 +1,12 @@
 (ns frontend.handler.page-test
   (:require [cljs.test :refer [async deftest is]]
+            [clojure.string :as string]
+            [frontend.commands :as commands]
             [frontend.config :as config]
             [frontend.context.i18n :refer [t]]
             [frontend.date :as date]
             [frontend.db.async :as db-async]
+            [frontend.db.transact :as db-transact]
             [frontend.handler.common.page :as page-common-handler]
             [frontend.handler.db-based.page :as db-page-handler]
             [frontend.handler.editor :as editor-handler]
@@ -55,14 +58,16 @@
             (p/finally done))))))
 
 (defn- install-page-on-chosen-stubs!
-  [loaded-page calls]
-  (let [original-clear-editor-action! state/clear-editor-action!
+  [input loaded-page calls]
+  (let [original-get-input state/get-input
+        original-clear-editor-action! state/clear-editor-action!
         original-stop util/stop
         original-<get-block db-async/<get-block
-        original-insert-command! editor-handler/insert-command!
+        original-insert! commands/insert!
         original-get-selected-text editor-handler/get-selected-text
         original-conj-block-ref! state/conj-block-ref!
         original-create! page-handler/<create!]
+    (set! state/get-input (constantly input))
     (set! state/clear-editor-action!
           (fn []
             (swap! calls conj [:clear-editor-action])))
@@ -73,10 +78,11 @@
           (fn [repo id opts]
             (swap! calls conj [:get-block repo id opts])
             (p/resolved loaded-page)))
-    (set! editor-handler/insert-command!
-          (fn [& args]
-            (swap! calls conj (into [:insert-command] args))
-            (p/resolved nil)))
+    (set! commands/insert!
+          (fn [id value options]
+            (set! (.-value input) value)
+            (set! (.-selectionStart input) (count value))
+            (swap! calls conj [:insert-command id value options])))
     (set! editor-handler/get-selected-text (constantly nil))
     (set! state/conj-block-ref!
           (fn [& args]
@@ -85,10 +91,11 @@
           (fn [& _]
             (throw (js/Error. "existing worker-loaded page should not be recreated"))))
     (fn restore-page-on-chosen-stubs! []
+      (set! state/get-input original-get-input)
       (set! state/clear-editor-action! original-clear-editor-action!)
       (set! util/stop original-stop)
       (set! db-async/<get-block original-<get-block)
-      (set! editor-handler/insert-command! original-insert-command!)
+      (set! commands/insert! original-insert!)
       (set! editor-handler/get-selected-text original-get-selected-text)
       (set! state/conj-block-ref! original-conj-block-ref!)
       (set! page-handler/<create! original-create!))))
@@ -107,36 +114,36 @@
           calls (atom [])
           previous-state (state/get-state)
           previous-worker @state/*db-worker
-          restore! (install-page-on-chosen-stubs! loaded-page calls)]
+          input #js {:value "[[Pa]]" :selectionStart 4}
+          restore! (install-page-on-chosen-stubs! input loaded-page calls)]
       (state/swap-state! assoc :git/current-repo "test")
       (reset! state/*db-worker
               (fn [& args]
                 (swap! calls conj (vec args))
                 (p/resolved [])))
-      (let [handler (#'page-handler/page-on-chosen-handler "edit-input" :markdown "Pa")]
+      (let [handler (page-handler/on-chosen-handler input "edit-input" 2 :markdown)]
         (-> (try
-              (handler {:block/uuid page-id
-                        :block/title "Page"}
-                       event)
+              (let [pending (handler {:db/id 10 :block/uuid page-id :block/title "Page" :page-ref "Page"} event)]
+                (is (= "[[Page]]" (.-value input)))
+                pending)
               (catch :default error
                 (p/rejected error)))
             (p/then
              (fn []
                (let [calls' (vec (remove #(= :thread-api/update-thread-atom (first %)) @calls))
                      insert-call (some #(when (= :insert-command (first %)) %) calls')
-                     insert-opts (nth insert-call 4 nil)]
+                     insert-opts (nth insert-call 3 nil)]
                  (is (= [[:stop event]
-                         [:clear-editor-action]
-                         [:get-block "test" page-id {:children? false}]
-                         [:thread-api/datoms "test" :avet :block/name "page"]
-                         [:insert-command "edit-input" "[[Page]]" :markdown
+                         [:insert-command "edit-input" "[[Page]]"
                           {:last-pattern "[[Pa"
                            :end-pattern "]]"
                            :command :page-ref}]
+                         [:clear-editor-action]
+                         [:get-block "test" page-id {:children? false}]
                          [:conj-block-ref loaded-page]]
                         (mapv (fn [call]
                                 (if (= :insert-command (first call))
-                                  (update call 4 dissoc :postfix-fn)
+                                  (update call 3 dissoc :postfix-fn)
                                   call))
                               calls'))
                       (pr-str calls'))
@@ -332,6 +339,50 @@
     (aset "identifier" "auto-complete/select")
     (aset "preventDefault" (fn []))
     (aset "stopPropagation" (fn []))))
+
+(defn- <save-new-page-reference
+  [title page]
+  (let [block {:db/id 42 :block/uuid (random-uuid) :block/title ""}
+        input (autocomplete-input (str "[[" title "]]") (+ 2 (count title)))
+        creation (p/deferred)
+        saved (atom nil)
+        previous-state (state/get-state)]
+    (state/set-state! :editor/block-refs #{})
+    (p/with-redefs [state/get-input (constantly input)
+                    state/get-edit-block (constantly block)
+                    state/get-date-formatter (constantly "yyyy/MM/dd")
+                    state/get-editor-info (constantly nil)
+                    commands/insert! (fn [_ value _] (set! (.-value input) value))
+                    page-handler/<create! (fn [_ _] creation)
+                    db-transact/apply-outliner-ops
+                    (fn [_ ops _] (reset! saved (get-in ops [0 1 0])))]
+      (let [choose (page-handler/on-chosen-handler input "edit-input" 2 :markdown)
+            completion (choose {:block/title (str (t :editor/new-page) " " title)}
+                               (autocomplete-select-event))
+            value (.-value input)
+            expected-ref (str "[[" (:block/uuid page) "]]")
+            save (editor-handler/save-block-if-changed! block value)]
+        (is (= (str "[[" (:block/title page) "]]") value))
+        (p/resolve! creation page)
+        (-> (p/do!
+             (p/all [completion save])
+             (is (= expected-ref (:block/title @saved)))
+             (is (= [(:block/uuid page)] (mapv :block/uuid (:block/refs @saved))))
+             (editor-handler/save-block-if-changed! block (str value " more"))
+             (is (= (str expected-ref " more") (:block/title @saved))))
+            (p/finally #(state/replace-state! previous-state)))))))
+
+(deftest save-new-page-reference-before-creation-finishes-test
+  (async done
+    (-> (p/do!
+         (<save-new-page-reference "Projects/Launch"
+                                   {:db/id 12 :block/title "Launch" :block/name "launch"
+                                    :block/uuid (random-uuid)})
+         (<save-new-page-reference "2026/05/18"
+                                   {:db/id 13 :block/title "2026/05/18" :block/journal-day 20260518
+                                    :block/uuid #uuid "00000001-2026-0518-0000-000000000000"}))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
 
 (defn- run-hashtag-convert-selection
   [page-id]
@@ -640,6 +691,8 @@
                                                "remote-graph-uuid"
                                                (str page-uuid))
              @copied))
+      (is (string/includes? @copied "/#/page/"))
+      (is (not (string/starts-with? @copied "https://logseq.com/")))
       (is (empty? @shown)))))
 
 (deftest copy-page-url-uses-desktop-url-when-graph-id-is-missing-test
@@ -655,6 +708,39 @@
       (page-handler/copy-page-url page-uuid)
       (is (= "logseq://graph/work?block-id=33333333-3333-3333-3333-333333333333"
              @copied))
+      (is (empty? @shown)))))
+
+(deftest copy-page-url-uses-desktop-url-for-local-graph-id-test
+  (let [page-uuid #uuid "33333333-3333-3333-3333-333333333333"
+        copied (atom nil)
+        shown (atom [])]
+    (with-redefs [graph-handler/current-graph-id (constantly "00000000-b7a0-4824-9d31-60fdbf37d922")
+                  state/get-current-repo (constantly "logseq_db_work")
+                  util/copy-to-clipboard! (fn [text & _opts]
+                                            (reset! copied text))
+                  notification/show! (fn [content status & _]
+                                       (swap! shown conj [content status]))]
+      (page-handler/copy-page-url page-uuid)
+      (is (= "logseq://graph/work?block-id=33333333-3333-3333-3333-333333333333"
+             @copied))
+      (is (not (string/includes? @copied "app.logseq.com")))
+      (is (empty? @shown)))))
+
+(deftest copy-page-url-uses-desktop-url-for-self-hosted-sync-graph-test
+  (let [page-uuid #uuid "33333333-3333-3333-3333-333333333333"
+        copied (atom nil)
+        shown (atom [])]
+    (with-redefs [graph-handler/current-graph-id (constantly "remote-graph-uuid")
+                  config/get-custom-sync-server-url (constantly "https://sync.example.com")
+                  state/get-current-repo (constantly "logseq_db_work")
+                  util/copy-to-clipboard! (fn [text & _opts]
+                                            (reset! copied text))
+                  notification/show! (fn [content status & _]
+                                       (swap! shown conj [content status]))]
+      (page-handler/copy-page-url page-uuid)
+      (is (= "logseq://graph/work?block-id=33333333-3333-3333-3333-333333333333"
+             @copied))
+      (is (not (string/includes? @copied "app.logseq.com")))
       (is (empty? @shown)))))
 
 (deftest copy-page-url-warns-when-no-url-can-be-built-test
