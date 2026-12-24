@@ -4335,6 +4335,74 @@ let test_backtick_fence_conversion (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+
+let test_quote_prefix_conversion (h : host) =
+  let* () = settle h 40 in
+  let quote_ops () =
+    List.filter
+      (function
+        | W.Array
+            [ W.Keyword "set-block-property"
+            ; W.Array
+                [ W.Uuid "b1"
+                ; W.Keyword "logseq.property.node/display-type"
+                ; W.Keyword "quote" ] ] -> true
+        | _ -> false)
+      !ops
+  in
+  let remove_quote_ops () =
+    List.filter
+      (function
+        | W.Array
+            [ W.Keyword "remove-block-property"
+            ; W.Array
+                [ W.Uuid "b1"
+                ; W.Keyword "logseq.property.node/display-type" ] ] -> true
+        | _ -> false)
+      !ops
+  in
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"" ~caret:0 ~base:"";
+  Editor_keys.apply_input "b1" (EI.Insert ">");
+  let* () = settle h 40 in
+  check "typing a leading greater-than converts to a quote immediately"
+    (quote_ops () <> [] && (editing_now ()).S.buffer = "");
+  Editor_keys.apply_input "b1" (EI.Insert " ");
+  let* () = settle h 40 in
+  check "the space after an instant quote marker is part of the shortcut"
+    ((editing_now ()).S.buffer = "");
+  Editor_keys.apply_input "b1" (EI.Insert "x");
+  check "quote text starts without a stray leading space"
+    ((editing_now ()).S.buffer = "x");
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"" ~caret:0 ~base:"";
+  Editor_keys.apply_input "b1" (EI.Insert ">");
+  let* () = settle h 40 in
+  Editor_keys.apply_input "b1"
+    (EI.Key (EM.key_ev "Backspace", false));
+  let* () = settle h 40 in
+  check "backspace immediately after conversion restores literal greater-than"
+    ((editing_now ()).S.buffer = ">"
+     && (editing_now ()).S.model.EM.caret = 1
+     && remove_quote_ops () <> []);
+  Editor_keys.apply_input "b1" (EI.Insert "x");
+  check "literal greater-than remains editable after conversion rollback"
+    ((editing_now ()).S.buffer = ">x");
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "a" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b1" ~buffer:"a" ~caret:1 ~base:"a";
+  ops := [];
+  Editor_keys.apply_input "b1" (EI.Insert ">");
+  check "a non-leading greater-than remains literal"
+    ((editing_now ()).S.buffer = "a>" && quote_ops () = []);
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_code_conversion_focus (h : host) =
   let previous_focus = !S.code_focus in
   let mounted = ref false and focused = ref [] in
@@ -7264,6 +7332,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_task_cycle h in
   let* () = test_number_list_shortcut h in
   let* () = test_backtick_fence_conversion h in
+  let* () = test_quote_prefix_conversion h in
   let* () = test_enter_edit_origin h in
   let* () = test_exit_after_navigation h in
   let* () = test_navigation_retires_dirty_editor h in

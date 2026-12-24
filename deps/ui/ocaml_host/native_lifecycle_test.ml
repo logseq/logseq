@@ -221,7 +221,28 @@ let () = Native_embed.with_entry_lock (fun () ->
           (Lui_store.preorder store) in
         check "Native math did not produce a typeset image resource"
           (List.exists (fun url -> String.length url > 12 && String.sub url 0 12 = "logseq-math:")
-            urls))) [true,true; false,false]);
+            urls))) [true,true; false,false];
+    let invalid_tex = "\\frac{x}{" in
+    (match Native_katex.layout ~tex:invalid_tex ~display:true with
+     | Error message ->
+         check "Native KaTeX should report invalid input as a parse error"
+           (Str_util.contains message "KaTeX parse error:")
+     | Ok _ -> failwith "Invalid native math unexpectedly typeset");
+    let store = Lui_store.create () in
+    let backend = Lui_protocol.{backend_profile=generic_profile ();
+      apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+    let app = Lui_app.create backend Model.initial (fun model _ -> model)
+      (fun _ _ _ -> Logseq_katex.el ~block:true ~display:true ~tex:invalid_tex ()) in
+    Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+      ignore (Lui_app.start app); ignore (Lui_app.flush app);
+      let nodes = Lui_store.preorder store in
+      let fallback = List.find (fun id ->
+        Lui_store.string_prop store id "style-class" = Some "latex") nodes in
+      check "Invalid block math fallback should use the destructive theme token"
+        (Lui_store.string_prop store fallback "foreground" = Some "hsl(var(--destructive))");
+      check "Invalid block math fallback should keep its source visible without an image"
+        (List.exists (fun id -> Lui_store.string_prop store id "text" = Some invalid_tex) nodes
+         && not (List.exists (fun id -> Option.is_some (Lui_store.string_prop store id "url")) nodes))));
   print_endline "native math typesets without a browser renderer: OK")
 
 let () =

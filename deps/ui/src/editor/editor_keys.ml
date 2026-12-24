@@ -1631,6 +1631,7 @@ let block_prefix uuid (model : Edit_model.t) inserted =
     | _ -> None in
   if Edit_model.composing model then None
   else match inserted with
+    | ">" when model.source = "" -> display `Quote 0
     | "> " when lo = 0 && hi = 0 -> display `Quote 0
     | " " when lo = 1 && hi = 1 && model.source.[0] = '>' -> display `Quote 1
     | "$$" when lo = 0 && hi = 0 -> display `Math 0
@@ -2016,6 +2017,10 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
   let prefix = match ev, before with
     | Edit_input.Insert text, Some e when e.S.uuid = uuid && not (S.is_draft e) ->
         block_prefix uuid e.S.model text
+    | (Edit_input.Key ({key="Backspace"; ctrl=false; meta=false; alt=false; shift=false; _}, _)
+       | Edit_input.Delete Edit_input.Del_backward), Some e
+      when e.S.uuid = uuid && e.S.model.pending_closer = `Quote_space ->
+        Some (0, ">", `Undo_quote)
     | _ -> None in
   let local = S.structure_pending () && Option.is_none prefix && A.optimistic_split_input_ready ()
               && !S.pending_edit_real = 0
@@ -2175,6 +2180,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
       let vertical_outcome = ref Vertical_inside in
       let m' =
         match ev with
+        | _ when prefix = Some (0, ">", `Undo_quote) -> Edit_model.insert_text m0 ">"
         | Edit_input.Key _ when defer_measured_key -> m0
         | Edit_input.Key (kev, repeat) ->
             (* A measured line edge can resolve without moving the caret. *)
@@ -2191,7 +2197,11 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
               (if text = {js|【|js} then "[" else "(")
         | Edit_input.Insert text ->
             (match prefix with
+             | Some (0, "", `Quote) when text = ">" ->
+                 { m0 with pending_closer = `Quote_space }
              | Some (stop, replacement, _) -> Edit_model.splice m0 0 stop replacement
+             | None when m0.pending_closer = `Quote_space && text = " " ->
+                 { m0 with pending_closer = `None }
              | None -> insert_autopair m0 text)
         | Edit_input.Blur when S.is_draft e && Edit_model.composing m0 -> m0
         | Edit_input.Delete Edit_input.Del_backward ->
