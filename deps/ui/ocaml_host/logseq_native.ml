@@ -8739,6 +8739,7 @@ let () =
                   ready) then begin
               if not editing then begin
                 Host_platform.Text.Cache.clear text_engine.layouts;
+                Hashtbl.reset text_engine.static_layouts;
                 Hashtbl.reset text_engine.flow_bodies;
                 Hashtbl.reset measure_memo;
                 Lui_layout.discard_mirror (Option.get !layout_engine);
