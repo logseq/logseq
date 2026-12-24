@@ -459,6 +459,13 @@ let test_create_only_create_or_open_protects_existing_graphs () =
 
 let test_create_or_open_rejects_overlong_graph_name () =
   with_repo_env (fun () ->
+      let native_boundary_repo = "logseq_db_" ^ String.make 243 'b' in
+      ignore
+        (invoke "thread-api/create-or-open-db"
+           [ Wire.String native_boundary_repo ]);
+      check "native graph uses the graph-directory limit"
+        (await (Sqlite.db_exists ~repo:native_boundary_repo));
+      ignore (invoke "thread-api/close-db" [ Wire.String native_boundary_repo ]);
       let repo = "logseq_db_" ^ String.make 300 'a' in
       let error =
         await_error

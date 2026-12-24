@@ -21,24 +21,26 @@ let db_dir repo =
 
 let db_path repo = Filename.concat (db_dir repo) "db.sqlite"
 
-(* Both the graph directory and the browser OPFS pool directory are single
-   filesystem components. Reject names that cannot fit before open/create
-   mutates storage; 255 bytes is the component limit shared by the
-   supported desktop filesystems. *)
 let max_storage_component_bytes = 255
 
+let graph_dir_too_long repo =
+  match Graph_dir.repo_to_encoded_graph_dir_name repo with
+  | Some encoded -> String.length encoded > max_storage_component_bytes
+  | None -> false
+
+(* Browser OPFS prefixes pool directories with one dot. *)
+let pool_dir_too_long repo =
+  String.length (Graph_dir.pool_name repo) + 1 > max_storage_component_bytes
+
+(* Validate only the storage representation this runtime will create.
+   Browser pool names and native graph-directory names have different
+   prefixes/escaping, so either one can be a few bytes longer than the
+   other for the same graph name. *)
 let validate_graph_storage_name repo =
-  let graph_dir_too_long =
-    match Graph_dir.repo_to_encoded_graph_dir_name repo with
-    | Some encoded -> String.length encoded > max_storage_component_bytes
-    | None -> false
-  in
-  (* Browser OPFS prefixes pool directories with one dot. *)
-  let pool_dir_too_long =
-    String.length (Graph_dir.pool_name repo) + 1 > max_storage_component_bytes
-  in
-  if graph_dir_too_long || pool_dir_too_long then
-    failwith "Graph name is too long for graph storage"
+  if
+    (if Sqlite.pooled_runtime () then pool_dir_too_long repo
+     else graph_dir_too_long repo)
+  then failwith "Graph name is too long for graph storage"
 
 (* :thread-api/list-db -> [{:name repo} ...]
    cljs <list-all-dbs: platform :list-graphs returns decoded graph

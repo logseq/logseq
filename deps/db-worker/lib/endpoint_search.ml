@@ -218,7 +218,15 @@ let sanitize_repo_name repo =
 
 let search_db_path repo =
   let base = Root_dir.worker_db_dir () in
-  Filename.concat base (sanitize_repo_name repo ^ "-search.sqlite")
+  let sibling = sanitize_repo_name repo ^ "-search.sqlite" in
+  if String.length sibling <= 255 then Filename.concat base sibling
+  else
+    (* Long legal graph names cannot use the historical sibling filename.
+       Keep their derived search database inside the already bounded graph
+       directory instead of rejecting the graph itself. *)
+    match Graph_dir.repo_to_encoded_graph_dir_name repo with
+    | Some dir -> Filename.concat (Filename.concat base dir) "search.sqlite"
+    | None -> Filename.concat base sibling
 
 (* cljs get-dbs/resolve-db-path: the search sqlite lives inside the
    graph's OPFS pool as "search/db.sqlite" (browser path is the identity
