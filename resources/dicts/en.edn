@@ -1988,6 +1988,7 @@
  :settings.general/manage-themes "Manage themes"
  :settings.general/native-titlebar "Native title bar"
  :settings.general/native-titlebar-desc "Enables the native window title bar on Windows and Linux."
+ :settings.general/native-titlebar-new-windows "Show the system title bar in new main windows. Reopen this window to apply the change."
  :settings.general/portable-theme "Theme package"
  :settings.general/preview "Preview"
  :settings.general/preview-link "[[Ideas]]"

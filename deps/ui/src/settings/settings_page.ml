@@ -91,9 +91,19 @@ let file_row ~key ~label ~button file =
          Dialogs_state.close_named "settings";
          !S.open_file file) []] ()
 
+let titlebar = ref None
+let install_titlebar ~get ~set = titlebar := Some (get, set)
+
 let general_pane ctx =
   column ~key:"pane-general" ~style_class:"panel-wrap" ~gap:18 ~min_width:0
-    [ C.group ~key:"about" [version_row (); language_row ctx]
+    [ C.group ~key:"about" ([version_row (); language_row ctx] @
+        match !titlebar with
+        | None -> []
+        | Some (get, set) ->
+            [C.toggle_row ~key:"native-titlebar" ~label:(T.t "settings.general/native-titlebar")
+               ~detail:[Ui_components.form_desc ~key:"native-titlebar-detail"
+                 ~value:(T.t "settings.general/native-titlebar-new-windows")]
+               ~on:(get ()) ~on_checked:(fun on -> set on; S.poke ()) ()])
     ; A.group ~shortcut_hint ~compact:false ctx
     ; C.group ~key:"typography" [A.editor_font_row ()]
     ; C.group ~key:"configuration"
@@ -987,7 +997,10 @@ let inner ?(window = false) ms : t =
      Only consume the requested tab and read journal settings once ready. *)
   if not window || (Runtime.model ()).Model.phase = Model.Ready then S.activate ();
   let items = nav_items () in
-  let field, query, clear, results = N.search_settings ~updates:(Option.is_some !updater) items ctx in
+  let field, query, clear, results =
+    N.search_settings ~updates:(Option.is_some !updater)
+      ~titlebar:(Option.is_some !titlebar) items ctx
+  in
   let keymap = Signal.state ctx.Lui_ui.ui_scheduler (Settings_shortcuts.initial_keymap ()) in
   let viewport=Ui_services.viewport_width_signal ~scheduler:ctx.Lui_ui.ui_scheduler
     ~scope:ctx.Lui_ui.ui_scope in

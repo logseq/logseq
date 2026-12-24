@@ -80,7 +80,7 @@ type credential_operation = Get | Set of string | Delete | Add of string
 val start_accessory :
   (unit -> Lui_protocol.patch_batch list) ->
   unit -> Lui_protocol.patch_batch list
-val drain : unit -> unit
+val drain : Lui_sdl3.window -> unit
 val drain_dom_focus : ?keyboard_focus:bool -> unit -> unit
 val debug_log_path : unit -> string option
 val env : env option ref

@@ -4718,6 +4718,7 @@ let () = with_test_entry (fun () ->
   Logseq_editor.register registry;
   let initial = {Model.initial with left_sidebar_open=true; right_sidebar_open=false} in
   let page = {initial with route=Model.Page "tab-position"} in
+  Chrome.set_window_controls ~maximized:(Some false);
   Host.set_titlebar_left 80.;
   let app = Lui_app.create_with_extensions backend registry page
       (fun _ next -> next) (fun _ model _ -> Chrome.shell model) in
@@ -4770,6 +4771,95 @@ let () = with_test_entry (fun () ->
   let closed_menu = List.find (fun id ->
     Lui_store.string_prop store id "accessibility-identifier" = Some "left-menu")
       (Lui_store.preorder store) in
+  let requests = ref [] in
+  let previous = !Platform.host_request and previous_op = !Host.host_op in
+  let record request = requests := request :: !requests in
+  Platform.host_request := record;
+  Host.set_host_op (fun name payload -> record (name ^ "\n" ^ payload));
+  Fun.protect ~finally:(fun () ->
+    Platform.host_request := previous;
+    Host.set_host_op previous_op) (fun () ->
+    let draggable x y =
+      let candidates = Host_interaction.Node_ids.of_list (Lui_store.preorder store) in
+      let rect_of id = Option.value (Lui_layout.rect layout id) ~default:(Lui_scene.rect 0. 0. 0. 0.) in
+      let regions = Native_window.drag_regions ~candidates ~store ~rect_of ~scale:1. ~blocked:[] in
+      let rec hit i =
+        if i = Array.length regions then false
+        else if x >= regions.(i+1) && x < regions.(i+1) +. regions.(i+3)
+             && y >= regions.(i+2) && y < regions.(i+2) +. regions.(i+4)
+        then regions.(i) = 1. else hit (i+5) in
+      hit 0 in
+    let minimize = bounds "window-minimize" in
+    check "The gap beside the window controls must drag the window"
+      (draggable (minimize.x -. 32.) (minimize.y +. minimize.h /. 2.));
+    let press name =
+      let rect = bounds name in
+      check (name ^ " must be visible and excluded from dragging")
+        (rect.w > 0. && rect.x +. rect.w <= 2864.
+         && not (draggable (rect.x +. rect.w /. 2.) (rect.y +. rect.h /. 2.)));
+      requests := [];
+      let id = toggle name in
+      let detail = {x = rect.x +. rect.w /. 2.; y = rect.y +. rect.h /. 2.;
+                    modifiers = 0; button = 0; target_class = ""} in
+      ignore (Lui_app.dispatch_event app (PressDetail (id, detail)));
+      ignore (Lui_app.dispatch_event app (Press id));
+      ignore (Lui_app.flush app);
+      check (name ^ " must issue one window action, got " ^ String.concat "," !requests)
+        (!requests = [name ^ "\n"]) in
+    press "window-minimize";
+    press "window-maximize";
+    Chrome.set_window_controls ~maximized:(Some true);
+    ignore (Lui_app.flush app);
+    Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
+    press "window-restore";
+    press "window-close";
+    let st = Option.get (Sidebar_state.current ()) in
+    let viewport = Signal.get_state st.viewport_w and dock = Signal.get_state st.left_width in
+    let resize ?(right = false) width sidebar =
+      Signal.set st.viewport_w width;
+      Signal.set st.left_width 460.;
+      ignore (Lui_app.send app {page with left_sidebar_open=sidebar; right_sidebar_open=right});
+      ignore (Lui_app.flush app);
+      Lui_layout.sync ~scale:3. ~width:(width *. 3.) ~height:1200. layout store;
+      let r = bounds "toolbar-space" in
+      ignore (Lui_app.dispatch_event app
+        (FrameChanged (toggle "toolbar-space", 0., 0., r.w /. 3., r.h /. 3.)));
+      ignore (Lui_app.flush app);
+      Lui_layout.sync ~scale:3. ~width:(width *. 3.) ~height:1200. layout store;
+      let rects = Lui_window.Rects.create () in
+      List.iter (fun id -> Option.iter (Hashtbl.replace rects id)
+        (Lui_layout.rect layout id)) (Lui_store.preorder store);
+      let hit name =
+        let r = bounds name in
+        let x = r.x +. r.w /. 2. and y = r.y +. r.h /. 2. in
+        check (Printf.sprintf "%s must be clickable at %.0f logical pixels" name width)
+          (r.w > 0. && r.x >= 0. && r.x +. r.w <= width *. 3.
+           && Lui_query.press_target store (Lui_query.hit_path store rects ~x ~y) = Some (toggle name))
+      in
+      List.iter hit ["window-minimize"; "window-restore"; "window-close"];
+      if right then (
+        let reveal = List.hd (Lui_store.child_ids store (toggle "right-sidebar")) in
+        let panel = Option.get (Lui_layout.rect layout reveal) and close = bounds "window-close" in
+        check "Floating right sidebar must clear the window controls"
+          (panel.w > 0. && panel.y >= close.y +. close.h))
+      else if sidebar && width < 640. then (
+        hit "left-menu";
+        let forward = bounds "nav-fwd" and minimize = bounds "window-minimize" in
+        check "Floating history must clear the window controls"
+          (forward.y >= minimize.y +. minimize.h))
+      else List.iter hit ["left-menu"; "toolbar-dots-btn"; "rs-toggle"]
+    in
+    resize ~right:true 240. false;
+    resize 240. true;
+    resize 240. false;
+    resize 640. true;
+    resize 160. false;
+    resize 1440. false;
+    Signal.set st.viewport_w viewport;
+    Signal.set st.left_width dock;
+    ignore (Lui_app.flush app);
+    Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
+    print_endline "native borderless window controls: OK");
   let closed_menu_rect = Option.get (Lui_layout.rect layout closed_menu) in
   check (Printf.sprintf "Zero titlebar inset must leave controls at the window origin, got %.2f" closed_menu_rect.x)
     (abs_float closed_menu_rect.x <= 0.01);
@@ -5239,6 +5329,7 @@ let () = with_test_entry (fun () ->
     ((bounds "nav-fwd").x = (bounds "search-button").x);
   ignore (Lui_app.dispose app);
   Host.set_titlebar_left 0.;
+  Chrome.set_window_controls ~maximized:None;
   print_endline "native shell resize bounds: OK")
 
 let () = with_test_entry (fun () ->

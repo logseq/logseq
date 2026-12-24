@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import assert from 'node:assert/strict';
 import { createConnection } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -178,6 +179,13 @@ if (settings) {
   await request('click', {target: {kind: 'select', text: 'English'}});
   await request('click', {target: {text: 'Français'}});
   await until('French Settings', async () => (await nodes({kind: 'heading', text: 'Général'})).length);
+  await request('click', {target: {identifier: 'editor'}});
+  await request('wait');
+  await request('click', {target: field});
+  await request('type', {text: 'barre de titre'});
+  await request('key', {key: 'Return'});
+  await until('the localized native title bar setting', async () =>
+    (await nodes({identifier: 'settings-native-titlebar'})).length);
   await request('click', {target: {kind: 'select', text: 'Français'}});
   await request('key', {key: 'Up'});
   await request('key', {key: 'Return'});
@@ -221,6 +229,34 @@ if (settings) {
     await until('the recorder to close', async () => !(await nodes({kind: 'popover'})).length);
   }
   await request('click', {target: {identifier: 'general'}});
+  await request('wait');
+  const titlebar = {kind: 'switch', label: 'Native title bar'};
+  if (process.getuid() !== 0) {
+    const profile = join(dirname(socketPath), 'state');
+    const preferences = () => ['ui-preferences.json', 'ui-state.json']
+      .map(name => join(profile, name)).find(existsSync);
+    const saved = () => JSON.parse(readFileSync(preferences(), 'utf8'))['window/native-titlebar?'];
+    const initial = saved();
+    const enabled = initial === undefined ? process.platform !== 'darwin' : initial === 'true';
+    const failThenRetry = async (path, mode) => {
+      const previous = saved();
+      const originalMode = statSync(path).mode & 0o777;
+      chmodSync(path, mode);
+      try {
+        await request('click', {target: titlebar});
+        await request('wait');
+        await until('the save error', async () => (await nodes({text: 'Failed to save changes.'})).length);
+      } finally {
+        chmodSync(path, originalMode);
+      }
+      assert.equal(saved(), previous);
+      await request('click', {target: titlebar});
+    };
+    await failThenRetry(profile, 0o500);
+    await until('retry to save the original toggle action', () => saved() === String(!enabled));
+    await failThenRetry(preferences(), 0o000);
+    await until('restore the previous frame preference', () => saved() === String(enabled));
+  }
   await request('key', {key: 'Escape', modifiers: ['Shift']});
   await request('wait');
   assert.equal((await nodes(heading)).length, 1);

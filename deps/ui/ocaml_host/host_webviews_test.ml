@@ -2,6 +2,7 @@ open Host_webviews
 module Sdl = Lui_sdl3
 
 external live_count : unit -> int = "logseq_webview_live_count"
+external control_gesture : int -> float -> float -> bool * bool = "logseq_native_test_control_gesture"
 
 let run window =
   let host = Lui_webview.host_of_sdl_window (Sdl.unsafe_ptr_of_window window) in
@@ -42,6 +43,25 @@ let run window =
       if state.view <> None then failwith "Idle iframe stayed alive offscreen"
     in
     let view = mount () in
+    Native_window.install window (fun () -> ());
+    let win = Sdl.get_window_id window in
+    let click_notices ~custom =
+      let ev = Sdl.Event.create () in
+      while Sdl.poll_event (Some ev) do () done;
+      let blocked, restored = control_gesture win 100. 70. in
+      if blocked <> custom || not restored then failwith "Unexpected Cocoa window dragging state";
+      let notices = ref 0 in
+      while Sdl.poll_event (Some ev) do
+        match (Sdl.Event.value ev).kind with
+        | User 0x4c535750 -> incr notices
+        | _ -> ()
+      done;
+      !notices
+    in
+    if click_notices ~custom:false <> 1 then failwith "System window click missing WKWebView press notification";
+    Native_window.set_drag_regions win [|1.;0.;0.;320.;44.|];
+    if click_notices ~custom:true <> 1 then failwith "Custom drag regions lost WKWebView press notification";
+    Native_window.dispose window;
     hide t state;
     spin 0.2 (fun () -> false);
     if state.view = None then failwith "Transient overlay unloaded iframe";
