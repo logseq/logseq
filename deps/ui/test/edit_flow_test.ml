@@ -1438,6 +1438,106 @@ let test_stale_line_ranges () =
   check "unordered reply rejected"
     (not (A.measured_partitions "abc" [ (1, 3); (0, 1) ]))
 
+(* ---------- external paste text ---------- *)
+
+let paste_result source lo hi ~text =
+  let model = EM.select (EM.create source) ~anchor:lo ~focus:hi in
+  let inserted = A.paste_editor_text model ~text ~html:"" in
+  inserted, (EM.splice model lo hi inserted).EM.source
+
+(* frontend.handler.paste-test external-text cases that map onto LUI's
+   paste_editor_text/paste_source_text pipeline. *)
+let test_external_paste_text_transforms () =
+  let youtube = "https://www.youtube.com/watch?v=xu9p5ynlhZk" in
+  let twitter = "https://x.com/chiefnoah13/status/1792677792506843462" in
+  eqs "formatted paste wraps a video url"
+    ("{{video " ^ youtube ^ "}}")
+    (A.paste_source_text ~text:youtube ~html:"");
+  eqs "formatted paste wraps an x url"
+    ("{{twitter " ^ twitter ^ "}}")
+    (A.paste_source_text ~text:twitter ~html:"");
+  eqs "paste text preserves multiline plaintext" "a\n\na"
+    (A.paste_source_text ~text:"a\n\na" ~html:"");
+  let firefox_html =
+    "<meta charset='utf-8'><p>Delegated access\n management means you can select a subset of roles for a given project \nand allow the granted organization to self-manage those roles for their \nusers.</p>"
+  in
+  let firefox_text =
+    "Delegated access management means you can select a subset of roles for a given project and allow the granted organization to self-manage those roles for their users."
+  in
+  eqs "Firefox html paste soft line breaks collapse" firefox_text
+    (A.paste_source_text ~text:firefox_text ~html:firefox_html);
+  let url = "https://logseq.com" in
+  let link = "[logseq](" ^ url ^ ") is awesome" in
+  let url_start = 9 and url_end = 9 + String.length url in
+  let inserted, result = paste_result link url_start url_end ~text:"logseq" in
+  eqs "plain text over the destination inside a markdown link stays plain"
+    "logseq" inserted;
+  eqs "plain text replacement inside a markdown link splices in place"
+    "[logseq](logseq) is awesome" result;
+  let plain_source = url ^ " is awesome" in
+  let inserted, result = paste_result plain_source 0 (String.length url) ~text:"logseq" in
+  eqs "plain text over a bare url becomes a markdown link"
+    ("[logseq](" ^ url ^ ")") inserted;
+  eqs "bare url link replacement preserves trailing text"
+    ("[logseq](" ^ url ^ ") is awesome") result;
+  let selected_source = "great song - Obaluaê!" in
+  let inserted, result =
+    paste_result selected_source 0 (String.length "great song") ~text:youtube
+  in
+  eqs "special url over selected text becomes a markdown link"
+    ("[great song](" ^ youtube ^ ")") inserted;
+  eqs "selected-text link replacement preserves trailing text"
+    ("[great song](" ^ youtube ^ ") - Obaluaê!") result;
+  let uuid = "647f90f4-d733-4ee2-bbf5-907e820a23d3" in
+  let _, block_ref_result =
+    paste_result "(())" 2 2 ~text:("((" ^ uuid ^ "))")
+  in
+  (* Expected failure while LUI lacks master's block-ref paste special case:
+     pasting ((uuid)) at the caret of an existing (()) pair should reuse the
+     existing delimiters instead of nesting a second pair. *)
+  xfail "block ref paste inside an existing ref pair reuses its delimiters"
+    (block_ref_result = "((" ^ uuid ^ "))")
+
+(* frontend.handler.paste-test clipboard-lifetime cases, driven through
+   the real asynchronous paste_clipboard_text path. *)
+let test_clipboard_text_paste_editor_lifetime (h : host) =
+  let editing_is uuid buffer =
+    match S.editing () with
+    | Some e -> e.S.uuid = uuid && e.S.buffer = buffer
+    | None -> false
+  in
+  let run_case label change expected outcome =
+    let* () = settle h 40 in
+    stage_page h [ Test_check.block "b1" ""; Test_check.block "b2" "other" ];
+    install_worker ~repo:h.repo h;
+    set_editing ~uuid:"b1" ~buffer:"" ~caret:0 ~base:"";
+    let text = "pasted-" ^ label in
+    ignore (Ui_services.clipboard_write_text text);
+    ignore (A.paste_clipboard_text "b1");
+    change ();
+    let* () = h.wait_ms 30 in
+    check (label ^ ": " ^ expected) (outcome text);
+    reset_editor ();
+    Js.Promise.resolve ()
+  in
+  let* () = run_case "editor exits" reset_editor "late clipboard text is dropped"
+      (fun _ -> S.editing () = None && current_titles () = [ ""; "other" ]) in
+  let* () = run_case "another editor opens"
+      (fun () -> set_editing ~uuid:"b2" ~buffer:"other" ~caret:5 ~base:"other")
+      "late clipboard text is dropped"
+      (fun _ -> editing_is "b2" "other" && current_titles () = [ ""; "other" ]) in
+  let* () = run_case "same block editor reopens"
+      (fun () -> set_editing ~uuid:"b1" ~buffer:"" ~caret:0 ~base:"")
+      "late clipboard text is dropped"
+      (fun _ -> editing_is "b1" "") in
+  run_case "editor stays open" (fun () -> ()) "clipboard text inserts"
+    (fun text ->
+       match S.editing () with
+       | Some e ->
+           e.S.uuid = "b1" && e.S.buffer = text
+           && e.S.model.EM.caret = String.length text
+       | None -> false)
+
 (* ---------- structural input ---------- *)
 
 let test_enter_split (h : host) =
@@ -6158,7 +6258,8 @@ let test_journal_refresh_identity () =
 let run (_h : host) =
   test_journal_refresh_identity ();
   test_measure_deferred ();
-  test_stale_line_ranges ()
+  test_stale_line_ranges ();
+  test_external_paste_text_transforms ()
 
 (* async stage: chained into the drive runner's promise drain *)
 let async_stage (h : host) : unit Js.Promise.t =
@@ -6216,6 +6317,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_indent_undo_key_dispatch h in
   let* () = test_indent_type_double_undo_caret h in
   let* () = test_indent_undo_restores_start_pos h in
+  let* () = test_clipboard_text_paste_editor_lifetime h in
   let* () = test_exit_waits_for_save h in
   let* () = test_exit_race_preserves_clicked_editor h in
   let* () = test_shift_exit_without_click_selects h in
