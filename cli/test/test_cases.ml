@@ -358,7 +358,7 @@ let () =
           invoke_server (fun method_ _body ->
               let expected =
                 if import_type = "edn" then "thread-api/import-edn"
-                else "thread-api/import-db-binary"
+                else "thread-api/import-db-file"
               in
               if method_ = expected
               then (

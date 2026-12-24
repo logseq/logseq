@@ -33,6 +33,10 @@ let bytes value =
     (Melange_edn_melange.tagged "transit/bytes"
        (string (Bytes.to_string value)))
 
+let sqlite_import_path value =
+  any
+    (Melange_edn_melange.tagged "cli/sqlite-import-path" (string value))
+
 let list values = any (list_t values)
 let vector values = any (vector_t values)
 let set values = any (set_t values)
@@ -106,6 +110,12 @@ let as_bytes = function
   | Melange_edn_melange.Any
       (Melange_edn_melange.Tagged ("transit/bytes", value)) ->
       Option.map Bytes.of_string (raw_string value)
+  | _ -> None
+
+let as_sqlite_import_path = function
+  | Melange_edn_melange.Any
+      (Melange_edn_melange.Tagged ("cli/sqlite-import-path", value)) ->
+      as_string value
   | _ -> None
 
 let as_list = function

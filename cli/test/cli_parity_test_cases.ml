@@ -5984,7 +5984,7 @@ let () =
       let server =
         invoke_server (fun method_ body ->
             calls := Vec.push_front !calls (method_, body);
-            if method_ = "thread-api/import-db-binary"
+            if method_ = "thread-api/import-db-file"
             then "[\"^ \",\"~:ok\",true]"
             else "null")
       in
@@ -6052,7 +6052,7 @@ let () =
           expect_bool "restore ok" false (Cli_result.is_error restore_result);
           expect_bool "restore invokes import" true
             (Vec.exists
-               (fun (method_, _) -> method_ = "thread-api/import-db-binary")
+               (fun (method_, _) -> method_ = "thread-api/import-db-file")
                !calls);
           let* missing_remove =
             effect_to_promise
@@ -6345,7 +6345,7 @@ let () =
             else if method_ = "thread-api/import-edn" then
               "[\"^ \",\"~:ok\",true]"
             else if
-              method_ = "thread-api/import-db-binary"
+              method_ = "thread-api/import-db-file"
             then "[\"^ \",\"~:ok\",true]"
             else "null")
       in
@@ -6484,7 +6484,7 @@ let () =
           expect_named_contains "import edn invoked" joined
             "thread-api/import-edn";
           expect_named_contains "import sqlite invoked" joined
-            "thread-api/import-db-binary";
+            "thread-api/import-db-file";
           remove_tree root;
           Js.Promise.resolve pass));
 

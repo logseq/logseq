@@ -314,7 +314,7 @@ let validate_sqlite_import_file ~name ~path =
 (* Validate the replacement before touching the live graph, then move it
    into place only after the old database has checkpointed and closed. The
    backup copy lets a failed reopen roll back to the old database. *)
-let import_existing_sqlite_db ~repo ~name data =
+let import_existing_sqlite_db_with ~repo ~name stage_temp =
   let open Db_worker_effect.Infix in
   let dir = Endpoint_lifecycle.db_dir repo in
   let target = Endpoint_lifecycle.db_path repo in
@@ -334,7 +334,7 @@ let import_existing_sqlite_db ~repo ~name data =
   in
   let install =
     File_sys.mkdir_p dir >>= fun () ->
-    File_sys.write_binary temp data >>= fun () ->
+    stage_temp temp >>= fun () ->
     validate_sqlite_import_file ~name ~path:temp;
     Db_worker_effect.all
       (List.map remove_if_exists [ temp ^ "-wal"; temp ^ "-shm"; temp ^ "-journal" ])
@@ -369,6 +369,14 @@ let import_existing_sqlite_db ~repo ~name data =
   in
   Db_worker_effect.finally install cleanup_temp
 
+let import_existing_sqlite_db ~repo ~name data =
+  import_existing_sqlite_db_with ~repo ~name (fun temp ->
+      File_sys.write_binary temp data)
+
+let import_existing_sqlite_db_file ~repo ~name source_path =
+  import_existing_sqlite_db_with ~repo ~name (fun temp ->
+      File_sys.copy_file source_path temp)
+
 (* :thread-api/import-db-binary [repo data] *)
 let import_db_binary args =
   let repo = repo_arg0 args in
@@ -399,6 +407,26 @@ let import_db_binary args =
   else begin
     Endpoint_lifecycle.validate_graph_storage_name repo >>= fun () ->
     Sqlite.prepare_pool ~name >>= fun () -> import_existing_sqlite_db ~repo ~name data
+  end
+
+(* :thread-api/import-db-file [repo path] — local CLI/node-worker import path.
+   Keeping the file on disk avoids amplifying large SQLite databases through
+   the CLI JavaScript heap and transit transport. Browser OPFS has no host
+   filesystem path support, so File_sys.copy_file rejects there. *)
+let import_db_file args =
+  let repo = repo_arg0 args in
+  let source_path =
+    match Ds_wire.value_of_transit (Option.value ~default:Wire.Nil (arg args 1)) with
+    | String path when Unicode.trim path <> "" -> path
+    | _ -> invalid_arg "import-db-file: missing path arg"
+  in
+  let open Db_worker_effect.Infix in
+  let name = Graph_dir.pool_name repo in
+  if Unicode.trim repo = "" then Db_worker_effect.pure Wire.Nil
+  else begin
+    Endpoint_lifecycle.validate_graph_storage_name repo >>= fun () ->
+    Sqlite.prepare_pool ~name >>= fun () ->
+    import_existing_sqlite_db_file ~repo ~name source_path
   end
 
 (* cljs :export/error-unexpected notification posted via
@@ -620,6 +648,7 @@ let init () =
   Dispatcher.register "thread-api/export-db-binary" export_db_binary;
   register_export_client_ops_db_binary ();
   Dispatcher.register "thread-api/import-db-binary" import_db_binary;
+  Dispatcher.register "thread-api/import-db-file" import_db_file;
   Dispatcher.register "thread-api/export-edn" export_edn_endpoint;
   register_validate_export ();
   Dispatcher.register "thread-api/import-graph" import_graph;

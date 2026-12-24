@@ -263,9 +263,19 @@ let thread_api_get_e2ee_password config ~refresh_token =
     (Vec.singleton (Edn_util.string refresh_token))
 
 let thread_api_import_db_binary config ~(repo : Cli_primitive.repo) ~data =
-  invoke config
-    (thread_api_method "import-db-binary")
-    (Vec.of_array [| repo_value repo; data |])
+  match Edn_util.as_sqlite_import_path data with
+  | Some source_path ->
+      (* Large SQLite imports carry the host path instead of the payload. The
+         worker copies that file itself so the CLI JavaScript heap and transit
+         transport never amplify the database. In-memory callers still use the
+         normal import-db-binary invocation below. *)
+      invoke config
+        (thread_api_method "import-db-file")
+        (Vec.of_array [| repo_value repo; Edn_util.string source_path |])
+  | None ->
+      invoke config
+        (thread_api_method "import-db-binary")
+        (Vec.of_array [| repo_value repo; data |])
 
 let thread_api_import_edn config ~(repo : Cli_primitive.repo) ~data =
   invoke config

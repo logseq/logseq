@@ -1167,17 +1167,38 @@ let graph_import_rejection result =
       Some (Error.make Error.Graph_validation_failed message)
   | _ -> None
 
+let absolute_input_path path =
+  if Filename.is_relative path then Filename.concat (Sys.getcwd ()) path else path
+
+type prepared_import =
+  | Prepared_edn_data of Melange_edn_melange.any
+  | Prepared_sqlite_path of Cli_primitive.path
+
 let execute_graph_import mode graph repo opts config =
   let open Cli_effect in
   let new_graph = not (graph_exists config graph) in
-  bind
-    (Transport.read_input
-       ~format:(import_format opts.import_type)
-       ~path:opts.input)
-    (function
+  let input_path = absolute_input_path opts.input in
+  let prepare_import =
+    match opts.import_type with
+    | Import_sqlite ->
+        if Cli_unix.file_exists input_path then
+          pure (Ok (Prepared_sqlite_path input_path))
+        else
+          pure
+            (Error
+               (Error.invalid_options
+                  ("graph import --input does not exist: " ^ opts.input)))
+    | Import_edn ->
+        Cli_effect.map
+          (Result.map (fun data -> Prepared_edn_data data))
+          (Transport.read_input
+             ~format:(import_format opts.import_type)
+             ~path:opts.input)
+  in
+  bind prepare_import (function
       | Error err ->
           pure (Cli_result.error ~command:Command_id.Graph_import mode err)
-      | Ok input_data ->
+      | Ok prepared_import ->
           let import_after_stop () =
             bind (Server_runtime.create_graph config repo) (function
               | Error err ->
@@ -1196,13 +1217,14 @@ let execute_graph_import mode graph repo opts config =
                              mode err)
                     | Ok invoke_config ->
                         bind
-                          (match opts.import_type with
-                          | Import_edn ->
+                          (match prepared_import with
+                          | Prepared_edn_data input_data ->
                               Transport.thread_api_import_edn invoke_config
                                 ~repo ~data:input_data
-                          | Import_sqlite ->
+                          | Prepared_sqlite_path source_path ->
                               Transport.thread_api_import_db_binary
-                                invoke_config ~repo ~data:input_data)
+                                invoke_config ~repo
+                                ~data:(Edn_util.sqlite_import_path source_path))
                           (fun result ->
                             match graph_import_rejection result with
                             | Some err ->
