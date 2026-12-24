@@ -1125,14 +1125,18 @@ let test_search_blocks_skips_direct_page_scan_after_exact_title () =
   check "exact title hit returns Tag"
     (result_titles (outcome_rows res) = [ "Tag" ])
 
-let test_palette_alias_opens_canonical_page () =
-  let conn, sdb = graph_with_blocks [] in
+let add_project_alias conn =
   let canonical = test_uuid_string 1502 and alias = test_uuid_string 1503 in
   ignore (transact_conn_string conn (Printf.sprintf
     "[{:block/uuid #uuid \"%s\" :block/title \"项目\" :block/name \"项目\" :block/tags [:logseq.class/Page]}
       {:block/uuid #uuid \"%s\" :block/title \"Project notes\" :block/name \"project notes\"
        :block/alias [[:block/uuid #uuid \"%s\"]] :block/tags [:logseq.class/Page]}]"
     alias canonical alias));
+  canonical, alias
+
+let test_palette_alias_opens_canonical_page () =
+  let conn, sdb = graph_with_blocks [] in
+  let canonical, alias = add_project_alias conn in
   ignore (index_conn_blocks conn sdb);
   let opts = { (opts ~limit:1 ()) with opt_exact_built_in_properties = true } in
   let rows = run_search conn sdb "项目" ~opts () |> outcome_rows in
@@ -2538,22 +2542,78 @@ let index_items page id_titles : Search_index.index_item list =
     (fun (id, title) -> Search_index.mk_index_item ~id ~page ~title ())
     id_titles
 
-
 let test_fuzzy_title_backfill () =
-  let sdb = Sqlite.open_db ~path:":memory:" in
-  Search_index.create_tables_and_triggers sdb;
-  let page = test_uuid_string 99 and id = test_uuid_string 1 in
-  Search_index.upsert_blocks sdb (index_items page [ (id, "ABC") ]);
-  Sqlite.exec sdb ~sql:"UPDATE blocks SET fuzzy_title = NULL WHERE id = ?"
+  let conn = T.create_conn () in
+  let id, _ = add_project_alias conn in
+  let path = Filename.temp_file "search-v7-" ".sqlite" in
+  let sdb = Sqlite.open_db ~path in
+  let exec sql = Sqlite.exec sdb ~sql ~bind:[||] in
+  let query sql = Sqlite.query sdb ~sql ~bind:[||] in
+  exec "PRAGMA user_version = 7;
+    CREATE TABLE blocks (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, page TEXT);
+    CREATE VIRTUAL TABLE blocks_fts USING fts5(id, title, page, tokenize='trigram');
+    CREATE TABLE navigation (name TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL,
+      PRIMARY KEY(name, kind, id)) WITHOUT ROWID;
+    CREATE TRIGGER navigation_update AFTER UPDATE ON blocks WHEN old.id = old.page
+      BEGIN DELETE FROM navigation WHERE id = old.id; END;
+    CREATE TRIGGER blocks_au AFTER UPDATE ON blocks BEGIN
+      DELETE FROM blocks_fts WHERE rowid = old.rowid;
+      INSERT INTO blocks_fts (rowid, id, title, page)
+        VALUES (new.rowid, new.id, new.title, new.page);
+    END;";
+  Sqlite.exec sdb ~sql:"INSERT INTO blocks VALUES (?1, 'Project notes 项目', ?1)"
     ~bind:[| Sqlite.Text id |];
+  exec "INSERT INTO blocks_fts (rowid, id, title, page) SELECT rowid, id, title, page FROM blocks";
+  Search_index.insert_names sdb id ["Project notes"; "项目"];
+  exec "PRAGMA query_only = ON";
+  check "a failed v7 schema upgrade aborts initialization"
+    (match Search_index.create_tables_and_triggers sdb with
+     | () -> false
+     | exception Sqlite.Sqlite_error _ -> true);
+  exec "PRAGMA query_only = OFF";
+  Search_index.create_tables_and_triggers sdb;
+  let lookup db q =
+    Search_index.search_navigation ~conn db ~q ~opts:(opts ())
+    |> List.filter_map (fun row -> br_uuid row "block/uuid")
+  in
+  check_list "alias before backfill" [id] (lookup sdb "项目") Fun.id;
+  check_list "search before backfill" [id] (search_ids sdb "project") Fun.id;
+  let changes () =
+    match query "SELECT total_changes()" with
+    | [[| Sqlite.Integer n |]] -> n
+    | _ -> assert false
+  in
+  let before = changes () in
   Search_index.backfill_fuzzy_titles sdb ~after:0L ~last:Int64.max_int;
+  check "backfill writes only the cached title" (changes () = Int64.succ before);
   check "backfills normalized fuzzy title"
-    (match
-       Sqlite.query sdb ~sql:"SELECT fuzzy_title FROM blocks WHERE id = ?"
-         ~bind:[| Sqlite.Text id |]
-     with
-     | [ [| Sqlite.Text "abc" |] ] -> true
-     | _ -> false);
+    (query "SELECT fuzzy_title FROM blocks" = [[| Sqlite.Text "projectnotes项目" |]]);
+  Sqlite.close sdb;
+  let reopened = Sqlite.open_db ~path in
+  Search_index.create_tables_and_triggers reopened;
+  check_list "page survives interrupted upgrade" [id] (lookup reopened "Project notes") Fun.id;
+  check_list "alias survives interrupted upgrade" [id] (lookup reopened "项目") Fun.id;
+  Search_index.upsert_blocks reopened
+    [Search_index.mk_index_item ~id ~page:id ~title:"Renamed" ~names:["Renamed"] ()];
+  check_list "rename removes the old alias" [] (lookup reopened "项目") Fun.id;
+  check_list "rename updates full-text search" [id] (search_ids reopened "renamed") Fun.id;
+  Sqlite.close reopened;
+  Sys.remove path
+
+let test_large_fts_result () =
+  let sdb = open_search_db () in
+  let limit = 32767 in
+  Sqlite.exec sdb ~sql:"WITH RECURSIVE ids(i) AS
+    (VALUES(1) UNION ALL SELECT i + 1 FROM ids WHERE i < ?)
+    INSERT INTO blocks (id, page, title, fuzzy_title)
+    SELECT printf('00000000-0000-0000-0000-%012x',i), 'p', 'sample title', 'sampletitle' FROM ids"
+    ~bind:[| Sqlite.Integer (Int64.of_int limit) |];
+  let graph = Datascript.db (T.create_conn ()) in
+  let hits =
+    Search_index.keyword_candidates graph sdb "sample title" false limit limit
+      (opts ~limit ()) false
+  in
+  check "FTS returns more hits than SQLite's default bind limit" (List.length hits = limit);
   Sqlite.close sdb
 
 let test_fts_rows_keep_blocks_rowids () =
@@ -2632,11 +2692,13 @@ let test_fts_rowid_migration_keeps_search_right () =
            ids (search_ids sdb q) Fun.id)
       expected
   in
-  Search_index.upsert_blocks sdb
-    (index_items page
-       [ (a, "alpha apple"); (b, "bravo banana"); (c, "charlie cherry")
-       ; (d, "delta date"); (e, "echo elder"); (f, "foxtrot fig") ]);
-  Search_index.upsert_blocks sdb (index_items page [ (a, "alpha apricot") ]);
+  List.iter (fun (id, title) ->
+      Sqlite.exec sdb ~sql:"INSERT INTO blocks (id, title, page) VALUES (?, ?, ?)"
+        ~bind:[| Sqlite.Text id; Sqlite.Text title; Sqlite.Text page |])
+    [ (a, "alpha apple"); (b, "bravo banana"); (c, "charlie cherry")
+    ; (d, "delta date"); (e, "echo elder"); (f, "foxtrot fig") ];
+  Sqlite.exec sdb ~sql:"UPDATE blocks SET title = 'alpha apricot' WHERE id = ?"
+    ~bind:[| Sqlite.Text a |];
   (* the graph open path, which leaves an existing index as it is *)
   Search_index.create_tables_and_triggers sdb;
   check_list "version 4 moved the updated row to a new FTS rowid" [ a ]
@@ -3030,6 +3092,7 @@ let () =
   test_upsert_blocks_batched_single_statement ();
   test_upsert_blocks_throws_on_invalid_input ();
   test_fuzzy_title_backfill ();
+  test_large_fts_result ();
   test_fts_rows_keep_blocks_rowids ();
   test_fts_rowid_migration_keeps_search_right ();
   test_fuzzy_search_umlauts ();
