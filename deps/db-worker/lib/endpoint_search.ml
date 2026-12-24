@@ -1268,7 +1268,19 @@ let register_search_endpoints () =
                       | None -> None)
                   | _ -> None)
                rows
-         | None -> [])
+         | None -> []);
+  Render_deps.search_substring_blocks_fn :=
+    Some
+      (fun ~repo ~db q limit ->
+         match get_search_db repo with
+         | Some search_db when Search_index.search_index_version search_db = search_db_version -> (
+             match Search_index.substring_block_uuids search_db q ~limit with
+             | Some uuids ->
+                 List.filter_map
+                   (fun uuid -> Datascript.entity db (Lookup_ref ("block/uuid", Uuid uuid)))
+                   uuids
+             | None -> Render_deps.search_blocks ~repo ~db q limit)
+         | _ -> Render_deps.search_blocks ~repo ~db q limit)
 
 let init () =
   register_search_endpoints ()
