@@ -15,26 +15,6 @@ module Editor_ime = struct
     session := if Lui_ime.composing after then Some (sink, after) else None
 end
 
-(* Speed up whole wheel steps on long documents without multiplying
-   fractional trackpad motion, sideways gestures or nested scrolls. *)
-let document_wheel store ~path input =
-  let open Lui_window.Input in
-  let rec document = function
-    | [] -> false
-    | id :: _ when Lui_store.string_prop store id "accessibility-identifier"
-                   = Some "main-content-container" -> true
-    | id :: rest ->
-        not (Lui_query.presented_overlay store id || Lui_window.Ui.scrollable store id
-             || Option.is_some (Lui_query.data_attr store id "data-plugin-canvas-wheel"))
-        && document rest in
-  let notch dx dy =
-    dx = 0. && dy <> 0. && Float.is_integer dy && document (path ()) in
-  match input with
-  | Wheel (dx, dy) when notch dx dy -> Wheel (dx, dy *. 1.5)
-  | Wheel_mods (dx, dy, mods) when mods = mods_none && notch dx dy ->
-      Wheel_mods (dx, dy *. 1.5, mods)
-  | _ -> input
-
 let windows_window_shortcut (mods : Lui_window.Input.mods) ~repeat key =
   if repeat || not mods.ctrl || mods.alt || mods.meta then None
   else match key, mods.shift with
