@@ -6,15 +6,25 @@ browser() {
   tests=_build/default/test/test_node/test
   timeout 5m node --test "$tests/test_undo_redo.js"
   node --test --test-name-pattern fast-enter-creates-and-continues-numbered-lists "$tests/test_editor_basic.js"
-  node --test "$tests/test_shared_editor_basic.js"
 }
 
-native_and_rtc() {
+shared_editor() {
+  cd ocaml-e2e
+  node --test _build/default/test/test_node/test/test_shared_editor_basic.js
+}
+
+native() {
   xvfb-run -a -s '-screen 0 1440x1000x24' node --test ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
-  xvfb-run -a -s '-screen 0 1440x1000x24' node ocaml-e2e/native/run-rtc-linux.cjs
+}
+
+native_rtc() {
+  # Keep the clipboard and display independent of the editor suite.
+  xvfb-run -a -n 120 -s '-screen 0 1440x1000x24' node ocaml-e2e/native/run-rtc-linux.cjs
 }
 
 web_rtc() {
+  # Only RTC needs the adapter. Build it while the browser suites run.
+  (cd deps/db-sync && pnpm install --ignore-workspace --frozen-lockfile && pnpm build:node-adapter)
   # These suites each start an adapter on port 8787.
   cd ocaml-e2e
   node parallel-runner.mjs test_rtc_shared_basic --rtc-retries 0 --timeout 180 \
@@ -39,22 +49,28 @@ report() {
   cat "$RUNNER_TEMP/$2.log"
   echo "::endgroup::"
 }
-# Each runner owns its adapter and reports both processes even on failure.
+# Report all suites even if one fails.
 case "${1:?Expected web or native}" in
   web)
     browser > "$RUNNER_TEMP/browser.log" 2>&1 &
     browser_pid=$!
+    shared_editor > "$RUNNER_TEMP/shared_editor.log" 2>&1 &
+    shared_pid=$!
     web_rtc > "$RUNNER_TEMP/web_rtc.log" 2>&1 &
     rtc_pid=$!
     report "$browser_pid" browser
+    report "$shared_pid" shared_editor
     report "$rtc_pid" web_rtc
     ;;
   native)
-    native_and_rtc > "$RUNNER_TEMP/native.log" 2>&1 &
+    native > "$RUNNER_TEMP/native.log" 2>&1 &
     native_pid=$!
+    native_rtc > "$RUNNER_TEMP/native_rtc.log" 2>&1 &
+    rtc_pid=$!
     worker > "$RUNNER_TEMP/worker.log" 2>&1 &
     worker_pid=$!
     report "$native_pid" native
+    report "$rtc_pid" native_rtc
     report "$worker_pid" worker
     ;;
   *) exit 2 ;;

@@ -395,7 +395,7 @@ jobs:
           fi
 
       - name: Build db-sync and run native UI tests
-        if: matrix.suite != 'sdk'
+        if: matrix.suite == 'native'
         shell: bash
         run: |
           (
@@ -404,12 +404,10 @@ jobs:
             pnpm build:node-adapter
           ) &
           server_pid=$!
-          if [[ "$SUITE" == native ]]; then
-            (cd deps/ui && node _build/default/test/ui_test/test/test_main.js)
-            xvfb-run -a -s '-screen 0 1600x1000x24' node --test ocaml-e2e/smoke/linux-x11.cjs
-            fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
-            (cd deps/ui && SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a opam exec -- dune runtest)
-          fi
+          (cd deps/ui && node _build/default/test/ui_test/test/test_main.js)
+          xvfb-run -a -s '-screen 0 1600x1000x24' node --test ocaml-e2e/smoke/linux-x11.cjs
+          fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
+          (cd deps/ui && SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a opam exec -- dune runtest)
           wait "$server_pid"
 
       - name: Run ${{ matrix.suite }} regressions
@@ -424,8 +422,10 @@ jobs:
           name: linux-regression-logs-${{ matrix.suite }}
           path: |
             ${{ runner.temp }}/browser.log
+            ${{ runner.temp }}/shared_editor.log
             ${{ runner.temp }}/web_rtc.log
             ${{ runner.temp }}/native.log
+            ${{ runner.temp }}/native_rtc.log
             ${{ runner.temp }}/worker.log
             ${{ runner.temp }}/web-shared-rtc
             ${{ runner.temp }}/web-rtc
