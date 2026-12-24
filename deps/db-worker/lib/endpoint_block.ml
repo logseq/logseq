@@ -22,11 +22,7 @@ let resolve_block_entity db (id_or_page_name : value) : entity option =
       | Some i -> entity db (Entity_id i)
       | None -> None)
   | Keyword k -> entity db (Ident k)
-  | String s ->
-      if Ldb.is_uuid_string s then
-        entity db (Lookup_ref ("block/uuid", Uuid s))
-      else
-        Option.bind (Ldb.first_page_by_name db s) (Ldb.ent_of_id db)
+  | String _ -> Ldb.get_page db id_or_page_name
   | _ -> None
 
 let block_has_children (db : db) (block_id : entity_id) : bool =
