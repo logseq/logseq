@@ -723,9 +723,9 @@ let run_structure ?recover ?current_guard ~restore p finish =
         let restore =
           match restore, S.editing () with
           (* A failed commit must never resurrect its older session over
-             whichever editor is live now. The same epoch case covers a
-             refresh-created twin of that live session. *)
-          | Some _, Some live -> Some live
+             another live editor. A live row created by that failed commit
+             disappears during rollback, though, so it cannot be kept. *)
+          | Some _, Some live when Option.is_some (S.find live.S.uuid) -> Some live
           | _ -> restore
         in
         S.set (fun st -> { st with S.editing = restore });
