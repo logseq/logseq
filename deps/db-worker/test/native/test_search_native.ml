@@ -714,10 +714,6 @@ let test_search_blocks_dangling_boolean () =
          (Search_index.get_match_input q))
     cases
 
-(* cljs search-blocks-large-graph-benchmark-regression: the cljs spy asserts
-   the generated SQL never orders by rank; on native the query SQL is a
-   compile-time literal inside search_blocks (no "order by rank" — visible
-   in search_index.ml) so only the empty-result half is asserted here. *)
 let test_search_blocks_malformed_fts_falls_back_to_literal () =
   let sdb = open_search_db () in
   let page = test_uuid_string 99 and id = test_uuid_string 42 in
@@ -734,8 +730,30 @@ let test_search_blocks_malformed_fts_falls_back_to_literal () =
             ~q ~input:(Search_index.get_match_input q) ~page:None ~limit:10))
   in
   check_list "malformed boolean-like input still searches literally" [ id ] ids Fun.id;
+  let scoped =
+    Search_index.search_blocks_aux ~use_namespace_last_part:true sdb
+      ~sql:"select id, page, title, rank from blocks_fts where page = ? and (title match ? or title match ?) limit ?"
+      ~q:("folder/" ^ q) ~input:(Search_index.get_match_input ("folder/" ^ q))
+      ~page:(Some page) ~limit:10
+  in
+  check "malformed namespace tail retries within its page"
+    (List.map (fun (r : Search_index.result) -> r.id) scoped = [ id ]);
   Sqlite.close sdb
 
+let test_search_blocks_does_not_retry_unrelated_sql_errors () =
+  let sdb = open_search_db () in
+  let rows =
+    Search_index.search_blocks_aux sdb
+      ~sql:"select 'id', 'page', 'title' where case when ? = '%ab%' then abs(-9223372036854775808) else 1 end limit ?"
+      ~q:"ab" ~input:"%ab%" ~page:None ~limit:10
+  in
+  check "SQL errors do not replace a LIKE pattern with a literal FTS phrase" (rows = []);
+  Sqlite.close sdb
+
+(* cljs search-blocks-large-graph-benchmark-regression: the cljs spy asserts
+   the generated SQL never orders by rank; on native the query SQL is a
+   compile-time literal inside search_blocks (no "order by rank" — visible
+   in search_index.ml) so only the empty-result half is asserted here. *)
 let test_search_blocks_large_graph_no_rank_scan () =
   let sdb = open_search_db () in
   let conn = T.create_conn () in
@@ -2834,6 +2852,7 @@ let () =
   test_search_blocks_escapes_quotes_for_fts ();
   test_search_blocks_dangling_boolean ();
   test_search_blocks_malformed_fts_falls_back_to_literal ();
+  test_search_blocks_does_not_retry_unrelated_sql_errors ();
   test_search_blocks_large_graph_no_rank_scan ();
   test_short_block_search ();
   test_search_blocks_fuzzy_matches_from_search_db ();

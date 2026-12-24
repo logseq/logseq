@@ -789,20 +789,18 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
          | _ -> None)
       rows
   in
-  try results_of (rows_of ~match_input:get_match_input input)
-  with first_exn ->
-    (* Boolean operator rewriting can turn arbitrary pasted text into invalid
-       FTS syntax. Treat that text as a literal phrase instead of making the
-       search backend error and return no rows. *)
+  let rows =
     try
-      results_of
-        (rows_of ~match_input:fts_literal_search_input
-           (fts_literal_search_input q))
-    with exn ->
-      Worker_log.error "Search blocks failed"
-        [ "error", Printexc.to_string exn
-        ; "first-error", Printexc.to_string first_exn ];
+      try rows_of ~match_input:get_match_input input
+      with Sqlite.Sqlite_error message
+        when Ns_util.str_contains message "fts5: syntax error"
+             || Ns_util.str_contains message "unterminated string" ->
+        rows_of ~match_input:fts_literal_search_input (fts_literal_search_input q)
+    with Sqlite.Sqlite_error _ as exn ->
+      Worker_log.error "Search blocks failed" [ "error", Printexc.to_string exn ];
       []
+  in
+  results_of rows
 
 (* ---- fuzzy ---- *)
 

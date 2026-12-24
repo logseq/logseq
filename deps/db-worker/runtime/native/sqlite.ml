@@ -124,6 +124,7 @@ let query t ~sql ~bind =
            let row = Array.init ncols (fun i -> bind_of_data (Sqlite3.column stmt i)) in
            rows := row :: !rows;
            loop ()
+       | Sqlite3.Rc.ERROR -> raise (Sqlite_error (Sqlite3.errmsg t.handle))
        | rc -> raise (Sqlite_error (sql ^ ": " ^ Sqlite3.Rc.to_string rc))
      in
      loop ()
