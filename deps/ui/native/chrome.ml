@@ -558,7 +558,7 @@ let main_scroll (ms : Model.t Signal.signal) : t =
                       | _ -> spacer ~key:"content-end" ~height:120 []) ms ] ] ] ]))
 
 (* The detail column contains the page and its document event carrier. *)
-let detail_column (ms : Model.t Signal.signal) : t =
+let detail_column ~pdf_tab (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun context ->
   let transfer = Graphs_ops.transfer_signal ~scheduler:context.ui_scheduler in
   let uploading = function Some (Graphs_ops.Uploading _) -> true | _ -> false in
@@ -580,7 +580,9 @@ let detail_column (ms : Model.t Signal.signal) : t =
                  [ row ~cross:`center ~gap:8 ~data_attrs:[("role", "status")]
                      [ spinner []
                      ; text ~value:(I18n.t "sync/creating-remote-graph") [] ] ]
-             else main_scroll ms)
+             else reactive (function
+               | Some uuid -> Pdf.tab_view uuid
+               | None -> main_scroll ms) pdf_tab)
            transfer ])))
 
 (* Overlay layer — cmdk palette, popups (autocomplete/slash/context
@@ -688,6 +690,14 @@ let shell_contents (ms : Model.t Signal.signal) : t =
   let st = Sidebar_state.ensure ms in
   let inset = Host.titlebar_left_signal
     ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
+  let layout = Layout_state.ensure ms in
+  let pdf_tab = Logseq_el.own context (Signal.map (fun layout ->
+    if Pdf.popout_mode () then None else
+    match Layout_model.leaves (Layout_model.active layout).root with
+    | {payload = Layout_model.Pdf uuid; _} :: _ -> Some uuid
+    | _ -> None) (Signal.value layout.layout)) in
+  let inline_asset = Logseq_el.own context (Signal.map2 (fun tab asset ->
+    if Option.is_some tab then None else asset) pdf_tab (Pdf.asset_signal context)) in
   let pdf_popout = Pdf.popout_mode () in
   let toolbar_left =
     if pdf_popout then Logseq_el.own context (Signal.map (fun left -> left + pdf_controls_width) inset)
@@ -705,16 +715,16 @@ let shell_contents (ms : Model.t Signal.signal) : t =
              Pdf.inline_workspace_width viewport
            else viewport)
          (Signal.value st.Sidebar_state.viewport_w)
-         (Pdf.asset_signal context))
+         inline_asset)
   in
   let workspace () =
     (* An inline PDF already separates the workspace from the system window buttons. *)
     let workspace_inset = Logseq_el.own context
       (Signal.map2 (fun left asset -> if Option.is_some asset then 4 else left)
-         inset (Pdf.asset_signal context)) in
+         inset inline_asset) in
     let panes = Ui_components.with_props [Ui_components.Prop.position `relative]
       (column ~key:"workspace" ~grow:1. ~min_width:0 ~min_height:0
-        [ left_split ms st (detail_column ms)
+        [ left_split ms st (detail_column ~pdf_tab ms)
         ; Ui_components.with_props
             [ Ui_components.Prop.position `absolute
             ; Ui_components.Prop.inset_top 0.
@@ -741,7 +751,7 @@ let shell_contents (ms : Model.t Signal.signal) : t =
                      (workspace ());
                    Host_metrics.panel ()]
                 else
-                  [pdf;
+                  [if_ ~test:(reactive Option.is_none pdf_tab) pdf;
                    workspace ();
                    Host_metrics.panel ()])
            ; performance_bar () ])

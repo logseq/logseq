@@ -82,6 +82,8 @@ val pages_of_wire : Wire.t -> Model.page list
 val configured_home : Model.t -> string option
 val home_route_active : Model.t -> Model.page option -> bool
 val load_nav_tag_uuids : string -> t -> unit
+val page_ref_target : Ui_services.ev -> Ui_services.el option
+val page_ref_destination : Ui_services.el -> string option
 val navigate_to_page :
   ?open_known:(string -> Wire.t option -> unit) -> string -> unit
 val open_dialog : string -> unit

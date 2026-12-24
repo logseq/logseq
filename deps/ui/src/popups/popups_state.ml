@@ -221,6 +221,9 @@ type cm =
   ; ref_target : (string * string) option
     (* Some (uuid, title) => property-reference menu, matching the
        property value context menu in cljs *)
+  ; link_target : string option
+    (* Some ref => page/block link menu; the ref keeps its destination
+       exactly as the rendered anchor resolved it *)
   ; math_tex : string option
   }
 
@@ -3214,7 +3217,7 @@ let mod_cap () =
 
 (* mirrors content.cljs block-context-menu-content. Shortcut caps match
    shortcut utils decorate-binding/print-shortcut-key output *)
-let block_entries ~delete_label =
+let block_entries ~show_file_in_folder ~delete_label =
   let mod_ = mod_cap () in
   [ Ci_colors; Ci_headings; Ci_sep
   ; Ci_item (U.t "sidebar.right/open", Some ("shift+click", [ {js|⇧|js}; "Click" ]), "open-in-sidebar")
@@ -3226,6 +3229,9 @@ let block_entries ~delete_label =
   ]
   @ (if Ui_services.env_native_block_controls () then
        [Ci_item (U.t "block/copy-url", None, "copy-block-url")]
+     else [])
+  @ (if show_file_in_folder then
+       [Ci_item (U.t "asset/show-file-in-folder", None, "show-file-in-folder")]
      else [])
   @ [
     Ci_item (U.t "export/copy-or-export-as", None, "copy-export-as")
@@ -3359,6 +3365,7 @@ let icon_of_cmd = function
   | "edit-paste" -> "clipboard"
   | "edit-select-all" | "read-select-all" -> "select-all"
   | "copy-ref" | "copy-block-url" -> "link"
+  | "show-file-in-folder" -> "folder-pin"
   | "copy-export-as" -> "export"
   | "open-in-sidebar" -> "layout-sidebar-right"
   | "add-comment" -> "message-circle-plus"
@@ -3396,7 +3403,12 @@ let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type =
         if Editor_actions.library_context ~scope () then U.t "library/remove-pages"
         else U.t "editor/delete-selection" in
       if multi then multi_entries ~delete_label ?allow_cut ?allow_delete ()
-      else block_entries ~delete_label @ dev_entries ()
+      else
+        let show_file_in_folder =
+          Ui_services.env_native_block_controls ()
+          && Option.is_some (Option.bind (Editor_state.find block_id) (Editor_state.local_asset_file block_id))
+        in
+        block_entries ~show_file_in_folder ~delete_label @ dev_entries ()
     in
     let available =
       if not multi || selection_can_comment ~scope then base
@@ -3422,13 +3434,13 @@ let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type =
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
     ; block_id; occurrence_id; occurrence_type; scope; multi; entries; sub_open = -1; sub_xy = (0., 0.)
-    ; sub_focus_first = false; highlighted = None; tag = None; ref_target = None
+    ; sub_focus_first = false; highlighted = None; tag = None; ref_target = None; link_target = None
     ; math_tex = None }
   in
   set_cm t (Some cm)
 ;;
 
-let open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id ~entries ~highlighted =
+let open_cm_for_block ?math_tex ?link_target t ~scope ~ax ~atop ~abot ~block_id ~entries ~highlighted =
   prepare_context_menu ();
   close_ac t;
   let flip = anchor_above atop abot in
@@ -3437,7 +3449,7 @@ let open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id ~entries ~hig
     ; cx = ax; cy = (if flip then atop else abot); atop; flip
     ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false; entries
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false; tag = None
-    ; ref_target = None; highlighted; math_tex })
+    ; ref_target = None; link_target; highlighted; math_tex })
 ;;
 
 let open_cm_edit ?math_tex t ~scope ~ax ~atop ~abot ~block_id =
@@ -3461,6 +3473,18 @@ let open_cm_link_block t ~scope ~ax ~atop ~abot ~block_id =
     ~highlighted:(Some (Main_item 0))
 ;;
 
+let link_window_entry () =
+  Ci_item (U.t "context-menu/open-link-in-new-window", None, "open-link-in-new-window")
+
+let open_cm_link t ~scope ~ax ~atop ~abot ~block_id ~target =
+  let entries =
+    link_window_entry ()
+    :: (if block_id = "" then [] else [Ci_sep; Ci_item (U.t "editor/edit-block", None, "edit-block")])
+  in
+  open_cm_for_block ~link_target:target t ~scope ~ax ~atop ~abot ~block_id ~entries
+    ~highlighted:(Some (Main_item 0))
+;;
+
 (* Tag menu: Open #tag (click) / Open in
    sidebar (shift+click) / Remove tag — the last hidden for private
    class idents *)
@@ -3470,7 +3494,8 @@ let tag_entries ~title ~priv =
   ; Ci_item
       ( U.t "sidebar.right/open"
       , Some ("shift+click", [ {js|⇧|js}; U.t "ui/click" ])
-      , "open-tag-sidebar" ) ]
+      , "open-tag-sidebar" )
+  ; link_window_entry () ]
   @ if priv then []
     else [ Ci_item (U.t "block/remove-tag", None, "remove-tag") ]
 
@@ -3485,7 +3510,7 @@ let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
     ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false
     ; entries = tag_entries ~title:tag_title ~priv
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
-    ; tag = Some (tag_uuid, tag_id, priv); ref_target = None; math_tex = None
+    ; tag = Some (tag_uuid, tag_id, priv); ref_target = None; link_target = Some tag_uuid; math_tex = None
     ; highlighted = None })
 ;;
 
@@ -3502,9 +3527,10 @@ let open_cm_property_ref t ~scope ~ax ~atop ~abot ~ref_uuid ~ref_title =
     ; multi = false
     ; entries =
         [ Ci_item (U.tf "ui/open-named" [ ref_title ], None, "open-property-ref")
-        ; Ci_item (U.t "sidebar.right/open", None, "open-property-ref-sidebar") ]
+        ; Ci_item (U.t "sidebar.right/open", None, "open-property-ref-sidebar")
+        ; link_window_entry () ]
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
-    ; tag = None; ref_target = Some (ref_uuid, ref_title); math_tex = None
+    ; tag = None; ref_target = Some (ref_uuid, ref_title); link_target = Some ref_uuid; math_tex = None
     ; highlighted = None })
 ;;
 
@@ -3559,6 +3585,9 @@ let run_cm_item t label =
   | Some cm when label = "edit-block" ->
       close_cm t;
       Editor_actions.enter_edit ~scope:cm.scope cm.block_id (-1)
+  | Some cm when label = "open-link-in-new-window" ->
+      Option.iter Page_ops.open_ref_in_new_window cm.link_target;
+      close_cm t
   | Some cm ->
       (match cm.ref_target with
        | Some (ruuid, _) -> (

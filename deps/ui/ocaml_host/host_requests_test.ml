@@ -3411,9 +3411,12 @@ let test_pdf_asset_link () =
           ignore (Layout_state.ensure model);
           ignore (Sidebar_state.ensure model);
           Asset_dom.content_view uuid block) in
+    let old_parent = !Platform.dom_parent_of in
     Fun.protect ~finally:(fun () ->
       ignore (Lui_app.dispose app);
+      Platform.dom_parent_of := old_parent;
       Pdf_assets.current_asset_state := previous) (fun () ->
+      Platform.dom_parent_of := Lui_store.parent store;
       ignore (Lui_app.start app);
       ignore (Lui_app.flush app);
       let labels = List.filter_map (fun id -> Lui_store.string_prop store id "text")
@@ -3428,21 +3431,39 @@ let test_pdf_asset_link () =
         (fun () ->
           Platform.host_request := (fun request ->
             if String.starts_with ~prefix:"pdf-popout\n" request then incr windows);
+          let press detail =
+            ignore (Lui_app.dispatch_event app (PressDetail (id, detail)));
+            ignore (Lui_app.flush app)
+          in
+          let current_uuid () =
+            Option.bind !Pdf_state.current (fun asset -> asset.Model.pdf_block_uuid)
+          in
+          press { x = 0.; y = 0.; modifiers = 0; button = 0; target_class = "" };
+          check "Primary PDF click opens the viewer without a tab or another window"
+            (current_uuid () = Some uuid && !windows = 0
+             && Runtime.signal_get layout.layout = original);
+          Pdf_state.current := None;
           let modifiers = if Ui_services.env_is_mac () then 4 else 1 in
-          let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
-          ignore (Lui_app.dispatch_event app (PressDetail (id, detail)));
-          ignore (Lui_app.flush app);
+          press { x = 0.; y = 0.; modifiers; button = 0; target_class = "" };
           check "Modified PDF click opens a separate window without a tab"
-            (!windows = 1 && Runtime.signal_get layout.layout = original);
+            (!windows = 1 && current_uuid () = None
+             && Runtime.signal_get layout.layout = original);
           let target = Native_embed.ext_snapshot (Lui_app.runtime app) id in
-          Platform.emit_event "auxclick" (Js.Json.JObject ["target", target; "button", Js.Json.JNumber 1.]);
+          Platform.emit_event "auxclick"
+            (Js.Json.JObject
+               [ "nodeId", Js.Json.JNumber (float_of_int id)
+               ; "target", target
+               ; "button", Js.Json.JNumber 1. ]);
           let after = Runtime.signal_get layout.layout in
-          check "Middle-click opens the PDF block in a new workspace without another window"
+          check "Middle-click opens a dedicated PDF tab without a new window"
             (!windows = 1 && after.active_ws <> original.active_ws
              && List.length after.workspaces = List.length original.workspaces + 1
              && match (Layout_model.active after).root with
-                | Leaf leaf -> leaf.payload = Layout_model.Page uuid
-                | Split _ -> false))))
+                | Leaf leaf -> leaf.payload = Layout_model.Pdf uuid
+                | Split _ -> false);
+          Layout_state.switch_workspace layout original.active_ws;
+          check "Switching back keeps the source workspace intact"
+            (Layout_model.active (Runtime.signal_get layout.layout) = Layout_model.active original))))
 
 let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote () =
   with_test_entry (fun () ->
@@ -4152,6 +4173,8 @@ let check_pdf_page_shortcuts () =
     state.scroll_y <- 0.;
     let before_click = press arrow_down "ArrowDown" 0 in
     ignore (Pdf.handle_pointer_press ~focused:0 ~hit_path:(fun () -> [id]));
+    check "A click inside the PDF gives it scroll keys even without widget focus"
+      (Pdf.owns_scroll_keys store);
     state.scroll_y <- 0.;
     let clicked_arrow = press arrow_down "ArrowDown" 0 in
     let arrow_scroll = state.scroll_y in
@@ -4186,6 +4209,8 @@ let check_pdf_page_shortcuts () =
     let drag_scroll = state.scroll_y in
     state.drag <- None;
     ignore (Pdf.handle_pointer_press ~focused:0 ~hit_path:(fun () -> []));
+    check "A click outside the PDF returns scroll keys to the outliner"
+      (not (Pdf.owns_scroll_keys store));
     state.scroll_y <- 0.;
     let outside_arrow = press arrow_down "ArrowDown" 0 in
     let outside_scroll = state.scroll_y in
@@ -7635,9 +7660,11 @@ let () =
   let verify message condition = if not condition then errors := message :: !errors in
   List.iter (fun kind ->
     let store=Lui_store.create () in
+    let long_caption=String.make 4101 'l' in
     Lui_store.apply_batch store {generation=1;ops=[CreateNode (1,kind);
       SetProp (1,TextValue,StringValue "x");
-      CreateNode (2,Text);SetProp (2,TextValue,StringValue "Unchanged caption")
+      CreateNode (2,Text);SetProp (2,TextValue,StringValue "Unchanged caption");
+      CreateNode (3,Text);SetProp (3,TextValue,StringValue long_caption)
     ]};
     if kind=Text then
       Lui_store.apply_op store (SetProp (1,StyleClass,StringValue "ed-r ed-raw"));
@@ -7675,6 +7702,17 @@ let () =
      verify "Caret-prefix measurement evicted the current wrapped layout" (current==repeated));
     let repeated_caption,_,_=Text_engine.text_layout engine 2 rect "Unchanged caption" in
     verify "Editing invalidated an unrelated caption layout" (caption==repeated_caption);
+    let long_disposed=Weak.create 1 in
+    (let current,_,_=Text_engine.text_layout engine 3 rect long_caption in
+     Weak.set long_disposed 0 (Some current);
+     ignore (Text_engine.measure_text ~width:0. engine 3 long_caption);
+     ignore (Text_engine.text_layout engine 3 {rect with w=320.} long_caption);
+     let repeated,_,_=Text_engine.text_layout engine 3 rect long_caption in
+     verify "Long static text was not cached while its node was mounted" (current==repeated));
+    Lui_store.apply_op store (DropNode 3);
+    ignore (Text_engine.text_layout engine 2 rect "Unchanged caption");
+    Gc.full_major ();
+    verify "A disposed long static caption retained its layout" (Weak.get long_disposed 0=None);
     Lui_store.apply_op store (DropNode 1);
     ignore (Text_engine.text_layout engine 2 rect "Unchanged caption");
     Gc.full_major ();

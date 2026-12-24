@@ -23,6 +23,14 @@ val navigation_offset :
   height:float ->
   scale:float ->
   [< `End | `Line of float | `Page of float | `Start ] -> float
+val outliner_vertical_key_first :
+  menu_open:bool ->
+  overlay_open:bool ->
+  selection_bar_chrome:bool ->
+  selection_active:bool ->
+  initial_selection_available:bool ->
+  focused_in_main:bool ->
+  bool
 val logical_scroll_offset :
   current_scale:float -> pending_rescale:float option -> float -> float
 val navigation_pane :

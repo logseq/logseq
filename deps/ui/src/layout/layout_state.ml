@@ -566,7 +566,7 @@ let close_active_workspace st =
 
 let payload_uuid (p : L.payload) =
   match p with
-  | L.Page u | L.Anchored_page (u, _) | L.Block u ->
+  | L.Page u | L.Anchored_page (u, _) | L.Block u | L.Pdf u ->
       if Wire.is_canonical_uuid_string u then Some u else None
   | _ -> None
 
@@ -616,6 +616,7 @@ let init (ms : Model.t Signal.signal) : t =
       model_signal := Some ms;
       Cmdk_state.nav_back_hook := (fun () -> nav_back st);
       Cmdk_state.nav_fwd_hook := (fun () -> nav_fwd st);
+      Pdf_state.open_tab := (fun uuid -> open_in_new_workspace st (L.Pdf uuid));
       Cmdk_state.workspace_new_hook := (fun () -> new_workspace st);
       Cmdk_state.workspace_close_hook := (fun () -> close_active_workspace st);
       Cmdk_state.workspace_cycle_hook := (fun dir -> cycle_workspace st dir);

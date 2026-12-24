@@ -49,6 +49,55 @@ let after_title_edit navigate =
         Js.Promise.resolve ())
         |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
 
+(* cljs db-based-open-block-ref!: a page-ref to a Pdf-annotation opens
+   the PDF viewer at that highlight instead of zooming the annotation
+   block page. *)
+let try_open_pdf_annotation ?(open_pdf = Pdf_assets.open_block_ref) target : bool Js.Promise.t =
+  if not (Wire.is_uuid_string target) then Js.Promise.resolve false
+  else
+    let* w =
+      Runtime.invoke3 "thread-api/pull" (Wire.String (Runtime.repo ()))
+        (Wire.String
+           "[:block/uuid :db/id :logseq.property/ls-type \
+             :logseq.property.pdf/hl-value :logseq.property.pdf/hl-page \
+             :logseq.property.pdf/hl-type :logseq.property.pdf/hl-image \
+             {:logseq.property/asset [:db/id]} \
+             {:block/tags [:db/ident]}]")
+        (Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid target ])
+    in
+    let b = Decode.block_of_wire w in
+    let is_annot =
+      b.Model.block_ls_type = Some "annotation"
+      || List.mem "logseq.class/Pdf-annotation" b.block_tag_idents
+    in
+    if
+      is_annot && b.block_asset_ref <> None && b.block_hl <> None
+    then (
+      open_pdf b;
+      Js.Promise.resolve true)
+    else Js.Promise.resolve false
+
+let open_ref_in_new_window ?(open_pdf = Pdf_assets.open_block_ref_in_new_window) target =
+  cancel_title_navigation ();
+  let open_hash () =
+    let encode = Ui_services.uri_encode_component in
+    let url =
+      if Platform.desktop then "#/?graph-repo=" ^ encode (repo ()) ^ "&page=" ^ encode target
+      else Runtime.nav_hash ("#/page/" ^ encode target)
+    in
+    Ui_services.env_open_url url
+  in
+  match open_pdf with
+  | Some open_pdf when Wire.is_uuid_string target ->
+      ignore
+        ((let* opened = try_open_pdf_annotation ~open_pdf target in
+          if not opened then open_hash ();
+          Js.Promise.resolve ())
+         |> Js.Promise.catch (fun _ ->
+             open_hash ();
+             Js.Promise.resolve ()))
+  | _ -> open_hash ()
+
 let cloud_graph ~sync_server id =
   String.trim id <> "" && not (String.starts_with ~prefix:"00000000-" id)
   && not (Option.exists (fun url -> String.trim url <> "") sync_server)

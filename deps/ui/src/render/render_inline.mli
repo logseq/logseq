@@ -100,6 +100,7 @@ val name_uuid_state : Lui_ui.ui_context -> string -> string Signal.state
 val external_link :
   ?label:string -> string -> Lui_elements.t list -> Lui_elements.t
 val pdf_link_press : (src:string -> unit) ref
+val pdf_link_new_window_press : (src:string -> unit) option ref
 val zotero_pdf_press : (path:string -> unit) ref
 val read_source_start_attr : string
 val read_source_atomic_end_attr : string

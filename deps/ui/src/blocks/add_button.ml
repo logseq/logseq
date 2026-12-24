@@ -46,14 +46,15 @@ let el ?puuid ?(scope = "main") ?(library = false)
       | None, Some source -> source
       | _ -> invalid_arg "Add_button.el requires exactly one previous_blank source"
     in
+    let selected = Logseq_el.own context
+      (Signal.cutoff Bool.equal (Signal.map (fun (state : Editor_state.t) ->
+        puuid <> None && state.selected_footer = puuid
+        && state.selection_scope = scope) (Editor_state.signal ()))) in
     Lui_elements.mount context ?parent (Ui_parts.pressable
        ~on_press:(fun _ ->
          Editor_actions.append_block ?for_page:puuid ~scope ~library ())
        (Ui_parts.class_signal
-         (Logseq_el.own context (Signal.map2 (fun flags selected -> flags, selected)
-            fs (Signal.cutoff Bool.equal (Signal.map (fun (state : Editor_state.t) ->
-              puuid <> None && state.selected_footer = puuid
-              && state.selection_scope = scope) (Editor_state.signal ())))))
+         (Logseq_el.own context (Signal.map2 (fun flags selected -> flags, selected) fs selected))
        (fun ((_has, indented), selected) ->
          "ls-block block-add-button flex-1 flex-col rounded-sm cursor-text !py-0 "
          ^ (if selected then "selected " else "")
@@ -71,9 +72,10 @@ let el ?puuid ?(scope = "main") ?(library = false)
              :: (match puuid with
                  | Some u -> [ ("data-parentblockid", u) ]
                  | None -> []))
-          ~opacity:
-            (reactive
-               (fun (has, _) -> if has then 0. else 0.5) fs)
+          ~background:(reactive (fun selected ->
+            if selected then "var(--ls-block-highlight-color)" else "transparent") selected)
+          ~opacity:(reactive (fun (has, _) selected ->
+            if selected then 1. else if has then 0. else 0.5) fs selected)
           [ row ~key:"bab-row"
               [ (* The footer shares the collapse gutter and child indent
                    of the block that will replace it when editing starts. *)

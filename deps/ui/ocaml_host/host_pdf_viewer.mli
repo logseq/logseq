@@ -132,6 +132,8 @@ val activate_toolbar_action :
   scale:float ->
   frame:Lui_scene.rect ->
   node_id:int -> instance:int -> trigger:int -> string -> unit
+val owns_scroll_keys : Lui_store.t -> bool
+
 val handle_key :
   Lui_store.t ->
   ui:Lui_window.Ui.t ->

@@ -247,6 +247,11 @@ external remove_window_listener : string -> (Js.Json.t -> unit) -> unit
 
 external browser_open_url : string -> unit = "open" [@@mel.scope "window"]
 
+let parses_url value =
+  match Webapi.Url.make value with
+  | exception _ -> false
+  | _ -> true
+
 let is_file_url s =
   String.length s >= 5 && String.lowercase_ascii (String.sub s 0 5) = "file:"
 

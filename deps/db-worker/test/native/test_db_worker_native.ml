@@ -78,6 +78,7 @@ let with_repo_env f =
   let prev_decrypt = !Sync_deps.decrypt_snapshot_datoms_batch in
   let prev_grant = !Sync_crypt.grant_graph_access_fn in
   let prev_rsa = !Sync_crypt.ensure_user_rsa_keys_fn in
+  let prev_deps_rsa = !Sync_deps.ensure_user_rsa_keys in
   let prev_config = Worker_state.db_sync_config () in
   Fun.protect f
     ~finally:(fun () ->
@@ -93,6 +94,7 @@ let with_repo_env f =
       Sync_deps.decrypt_snapshot_datoms_batch := prev_decrypt;
       Sync_crypt.grant_graph_access_fn := prev_grant;
       Sync_crypt.ensure_user_rsa_keys_fn := prev_rsa;
+      Sync_deps.ensure_user_rsa_keys := prev_deps_rsa;
       Worker_state.set_db_sync_config prev_config;
       Broadcast.set_post_fn (fun ~kind:_ ~payload:_ -> ());
       Sync_download.import_state := None;
@@ -1719,6 +1721,12 @@ let test_db_sync_delegate_core_ops () =
              ("ensure-user-rsa-keys", "", None, "") :: !calls;
            last_rsa_opts := opts;
            Db_worker_effect.pure (Wire.Map [ kw "ok", Wire.Bool true ]));
+      let list_rsa_calls = ref [] in
+      Sync_deps.ensure_user_rsa_keys :=
+        Some
+          (fun opts ->
+            list_rsa_calls := opts :: !list_rsa_calls;
+            Db_worker_effect.pure Wire.Nil);
       Sync_deps.fetch_json :=
         Some
           (fun _url ?meth:_ ?headers:_ ?body:_ ?response_schema
@@ -1728,7 +1736,8 @@ let test_db_sync_delegate_core_ops () =
                 Db_worker_effect.pure
                   (Wire.Map
                      [ kw "graphs"
-                     , Wire.Array [ Wire.Map [ kw "graph-id", Wire.String "g1" ] ] ])
+                     , Wire.Array [ Wire.Map [ kw "graph-id", Wire.String "g1" ] ]
+                     ; kw "user-rsa-keys-exists?", Wire.Bool false ])
             | _ -> Db_worker_effect.pure (Wire.Map []));
       (* status: conn present -> sync_counts map (cljs forwards the
          db-sync/status result) *)
@@ -1783,6 +1792,15 @@ let test_db_sync_delegate_core_ops () =
         (invoke "thread-api/db-sync-list-remote-graphs" []
          = Wire.Array
              [ Wire.Map [ kw "graph-id", Wire.String "g1" ] ]);
+      (* frontend.handler.db-based.sync-test expects the remote-graph listing
+         flow to repair missing server RSA keys. The OCaml worker owns that
+         HTTP flow now, so the same contract belongs inside this endpoint. *)
+      (match !list_rsa_calls with
+       | [ opts ] ->
+           check "list-remote-graphs ensures missing server RSA keys"
+             (Wire.get "ensure-server?" opts = Some (Wire.Bool true)
+              && Wire.get "server-rsa-keys-exists?" opts = Some (Wire.Bool false))
+       | _ -> check "list-remote-graphs ensures missing server RSA keys once" false);
       Worker_state.merge_state
         (Wire.Map [ kw "auth/id-token", Wire.Nil ]);
       (* upload lifecycle: local repo_upload_stopped flag *)

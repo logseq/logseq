@@ -303,6 +303,8 @@ let rec apply_focus () =
           if !S.last_edit_input_ms <= armed_ms then
             (match S.editing () with
              | Some e when Edit_model.selection_range e.S.model <> None -> ()
+             | Some e when e.S.model.pending_closer = `Quote_space
+                           && e.S.model.caret = request.S.focus_caret -> ()
              | _ -> set_caret uuid request.S.focus_caret);
           (* the sink's runs prop and first layout can lag the landing —
              a split/merge's remount by far more than a patch or two —
@@ -2640,6 +2642,16 @@ let select_footer ~scope owner =
       selection_scope = scope; anchor = None; action_bar = false});
     !(S.scroll_key_into_view) owner
   end
+
+let initial_selection_available () =
+  S.editing () = None
+  &&
+  (let scope = S.selection_scope () in
+   let st = S.selection_state () in
+   S.String_set.is_empty st.S.selected
+   && st.S.selected_footer = None
+   && Option.is_some (S.outliner_blocks_in_scope scope)
+   && navigation_targets ~scope ~vertical:true <> [])
 
 (* move selection up/down one block (single-block arrow nav in normal
    mode, plain move for shift-extend callers) *)

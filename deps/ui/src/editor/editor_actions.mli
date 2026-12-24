@@ -144,6 +144,7 @@ val show_action_bar : unit -> unit
 val hide_action_bar : unit -> unit
 val shift_arrow_select : bool -> unit
 val select_parent : unit -> unit
+val initial_selection_available : unit -> bool
 val move_selection_focus : bool -> unit
 val select_footer : scope:string -> string -> unit
 val indent_or_outdent : indent:bool -> unit

@@ -501,6 +501,12 @@ let checkbox_vars = function
   | Light -> ["--lx-checkbox-border", "var(--lx-gray-12, var(--ls-primary-text-color))"]
   | Dark -> ["--lx-checkbox-border", "var(--lx-gray-11, var(--ls-primary-text-color))"]
 
+let workspace_vars = function
+  | Light -> ["--lx-active-tab-border", "#000000";
+              "--lx-active-tab-bg", "var(--lx-gray-03, var(--ls-tertiary-background-color))"]
+  | Dark -> ["--lx-active-tab-border", "hsl(var(--primary))";
+             "--lx-active-tab-bg", "var(--lx-accent-03, var(--ls-tertiary-background-color))"]
+
 let property_vars = function
   | Light -> ["--lx-property-overdue-fg", "var(--rx-yellow-08)"]
   | Dark -> ["--lx-property-overdue-fg", "var(--rx-yellow-10)"]
@@ -558,7 +564,7 @@ let base_snapshot mode =
   ; vars =
       List.filter (fun (name, _) -> not (stylesheet_owned_var name))
         (ls_vars @ lui_vars c @ canonical_vars c cs
-           typography e @ cmdk_vars mode @ checkbox_vars mode @ property_vars mode @ handbook_vars mode)
+           typography e @ cmdk_vars mode @ checkbox_vars mode @ workspace_vars mode @ property_vars mode @ handbook_vars mode)
   ; palette_overrides = []
   }
 

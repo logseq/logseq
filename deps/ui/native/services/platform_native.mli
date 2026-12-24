@@ -1,6 +1,7 @@
 val native_system : string
 val reduced_motion : (unit -> bool) ref
 val is_mac : unit -> bool
+external reveal_in_explorer : string -> unit = "logseq_native_reveal_in_explorer"
 external process_id : int -> int = "logseq_native_process_id"
 val sample_online : unit -> bool option
 val online : unit -> bool
@@ -43,6 +44,8 @@ val unmigrated_legacy_tokens : unit -> bool
 val preferences_changed : (unit -> unit) ref
 val local_storage_set : string -> string -> unit
 val local_storage_remove : string -> unit
+val content_zoom : unit -> float
+val save_content_zoom : float -> unit
 val session_storage_get : string -> string option
 val session_storage_set : string -> string -> unit
 val clipboard_write_id : int ref
