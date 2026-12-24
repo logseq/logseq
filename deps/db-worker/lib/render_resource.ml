@@ -650,7 +650,7 @@ let unlinked_reference_exists db repo (id : entity_id) : bool =
         Unicode.lowercase
           (Option.value (Ldb.string_value block "block/title") ~default:"")
       in
-      let result = Render_deps.search_blocks ~repo ~db title 100 in
+      let result = Render_deps.search_substring_blocks ~repo ~db title 100 in
       List.exists
         (fun (cand : entity) ->
           let cand =

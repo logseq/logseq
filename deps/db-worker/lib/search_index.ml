@@ -1113,6 +1113,47 @@ let page_or_object (n : Ev.node) : bool =
 
 let sanitize (content : string) : string = search_index_normalize content
 
+(* Contiguous substring candidates for unlinked-reference existence.
+   Interactive search broadens into ranked fuzzy matching and pulls complete
+   result documents; existence only needs exact substring candidates. Use the
+   existing trigram FTS index when Unicode full lowering is known to agree
+   with FTS's simple case folding. Rare contextual/expanding cases keep the
+   generic search path instead of scanning the index. *)
+let substring_block_uuids (db : Sqlite.db) (q : string) ~(limit : int) : string list option =
+  let indexed_q = Unicode.lowercase (sanitize q) in
+  let units = U16.of_string indexed_q in
+  let incompatible_unicode_case =
+    let rec loop i =
+      if i >= Array.length units then false
+      else
+        let width =
+          if i + 1 < Array.length units && low_surrogate units.(i + 1) then 2 else 1
+        in
+        let scalar = U16.sub_string units i width in
+        (* FTS folding is simple and uses SQLite's Unicode tables. Let the
+           generic search path handle non-ASCII cased text rather than hiding
+           its fuzzy recovery behind an empty exact result. U+0307 is the
+           combining mark produced by lowercasing U+0130. *)
+        let non_ascii_cased =
+          (width = 2 || units.(i) >= 0x80)
+          && Unicode.uppercase scalar <> Unicode.lowercase scalar
+        in
+        if units.(i) = 0x0307 || non_ascii_cased then true else loop (i + width)
+    in
+    loop 0
+  in
+  if is_blank indexed_q || limit <= 0 then Some []
+  else if incompatible_unicode_case || not (has_trigram indexed_q) then None
+  else
+    exec_rows db
+      ~sql:"select b.id from blocks b join blocks_fts on blocks_fts.rowid = b.rowid where blocks_fts match ? limit ?"
+      ~bind:[| Sqlite.Text ("title:" ^ fts_literal indexed_q)
+             ; Sqlite.Integer (Int64.of_int limit) |]
+    |> List.filter_map (function
+         | [| Sqlite.Text id |] -> Some id
+         | _ -> None)
+    |> Option.some
+
 (* ---- recur-replace-uuid-in-block-title on nodes ----
    Same as Db_content but operates on Entity_view nodes and accepts the
    (possibly overridden) title — cljs assocs :block/title before calling. *)

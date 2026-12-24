@@ -2040,31 +2040,17 @@ let test_block_unlinked_ref_exists_real_search_path () =
   let sdb = Sqlite.open_db ~path:":memory:" in
   Search_index.create_tables_and_triggers sdb;
   Search_index.upsert_blocks sdb (Search_index.build_blocks_indice db);
-  let saved = !Render_deps.search_blocks_fn in
-  Render_deps.search_blocks_fn :=
+  let saved = !Render_deps.search_substring_blocks_fn in
+  Render_deps.search_substring_blocks_fn :=
     Some (fun ~repo:_ ~db:qdb query limit ->
-      let opts =
-        { Search_index.default_opts with Search_index.opt_limit = limit }
-      in
-      let rows =
-        match
-          Search_index.search_blocks ~conn ~search_db:(Some sdb)
-            ~vector_index:None ~q0:query ~opts
-        with
-        | Search_index.Rows rows -> rows
-        | Search_index.Rows_with_count (rows, _) -> rows
-      in
-      List.filter_map
-        (fun (br : Search_index.block_result) ->
-          match List.assoc_opt "db/id" br with
-          | Some (Datascript.Int64 id) -> (
-              match Datascript.Util.int64_to_int id with
-              | Some id -> Ldb.ent_of_id qdb id
-              | None -> None)
-          | _ -> None)
-        rows);
+      (match Search_index.substring_block_uuids sdb query ~limit with
+       | Some uuids ->
+           List.filter_map
+             (fun uuid -> Datascript.entity qdb (Lookup_ref ("block/uuid", Uuid uuid)))
+             uuids
+       | None -> []));
   Fun.protect ~finally:(fun () ->
-      Render_deps.search_blocks_fn := saved;
+      Render_deps.search_substring_blocks_fn := saved;
       Sqlite.close sdb)
     (fun () ->
       let resource_key =
