@@ -253,6 +253,33 @@ let show_brackets_rendering ~registry ~profile =
       S.flush session;
       check_brackets 12 "Show brackets ignores a non-boolean graph setting")
 
+let index_progress_visibility ~registry ~profile =
+  let repo = "index-progress" in
+  let session = S.mount ~registry ~profile
+      ~initial:{ Model.initial with repo = Some repo }
+      ~reducer:Update.update
+      ~view:(fun _ model _ -> Index_progress.view model) () in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose session.S.app))
+    (fun () ->
+      let progress target status percent =
+        ignore (Lui_app.send session.S.app (Action.Search_index_progress
+          { Model.ip_repo = target; ip_status = status; ip_stage = "search-index";
+            ip_progress = percent; ip_build_id = Some "build" }));
+        S.flush session in
+      let visible () = List.exists (fun n -> n.M.kind = "progress") (nodes session) in
+      progress "other" "running" 20;
+      check "Indexing in another graph leaves the toolbar clear" (not (visible ()));
+      progress repo "running" 42;
+      check "The toolbar shows the worker percentage while indexing"
+        (visible () && List.exists (fun n -> M.string_prop n "text" =
+          Some (I18n.tf "search/index-progress" ["42"])) (nodes session));
+      progress repo "completed" 100;
+      progress repo "idle" 0;
+      check "Index completion stays visible through the idle event" (visible ());
+      ignore (Lui_app.send session.S.app (Action.Search_index_hide (repo, "build")));
+      S.flush session;
+      check "The completed index indicator clears" (not (visible ())))
+
 let task_history_visibility ~registry ~profile =
   let previous = !Runtime.model_source in
   let repo = "task-history-visibility" in
@@ -2509,6 +2536,7 @@ let run_views ~registry ~profile ~finish =
   reference_disclosure ~registry ~profile;
   preview_reference_disclosure ~registry ~profile;
   show_brackets_rendering ~registry ~profile;
+  index_progress_visibility ~registry ~profile;
   task_history_visibility ~registry ~profile;
   let finish () = task_history_refetch_on_enable ~registry ~profile ~finish:(fun () ->
     cross_window_routing_config_refresh ~finish:(fun () ->

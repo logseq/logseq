@@ -285,6 +285,7 @@ let topbar ~inset (ms : Model.t Signal.signal) : t =
             ; graph_transfer ~download:false ms
             ; rtc_item ms
             ; local_graph_sync_button ms
+            ; Index_progress.view ms
             ; home_item ms
             ; Settings_server_view.server_indicator ()
             ; Left_sidebar_view.plugins_toolbar ms

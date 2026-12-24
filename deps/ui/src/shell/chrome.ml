@@ -184,47 +184,6 @@ let local_graph_sync_button (ms : Model.t Signal.signal) : t =
           (fun (m : Model.t) a -> ((m.repo, m.repos, m.rtc), a))
           ms auth))))
 
-(* cljs components/svg.cljs loader-fn — the ui/loading spinner
-   (.lui-spinner default is size-5 = the old w-5 h-5 animate-spin svg) *)
-let loader_svg : t = spinner ~key:"ldr" []
-
-(* cljs header.cljs search-index-progress — renders while the worker
-   reports its FTS index build for the current repo *)
-let index_progress (ms : Model.t Signal.signal) : t =
-  reactive
-    ~equal:(fun (a : Model.t) (b : Model.t) ->
-      a.index_build = b.index_build)
-    (fun (m : Model.t) ->
-      let ib = m.Model.index_build in
-      if
-        (ib.ib_visible || ib.ib_running) && m.repo = Some ib.ib_repo
-      then
-        (* the progress kind emits the fill via --lui-progress-position;
-           the __bar class keeps the chip's track sizing on web *)
-        row ~key:"sip" ~cross:`center ~gap:8 ~corner_radius:4
-          ~padding_horizontal:8 ~padding_vertical:4
-          ~background:"var(--ls-tertiary-background-color)"
-          ~style_class:"search-index-progress"
-          ~data_attrs:
-            [ ("style", "opacity:0.9;-webkit-app-region:no-drag") ]
-          [ box ~key:"sip-l" 
-              [ box ~key:"sip-i" ~style_class:"icon" [ loader_svg ] ]
-          ; text ~key:"sip-t" ~white_space:`nowrap
-              ~font_size:"0.75rem"
-              ~style_class:"search-index-progress__text"
-              ~value:
-                (I18n.tf "search/index-progress"
-                   [ string_of_int ib.ib_progress ])
-              []
-          ; progress ~key:"sip-b" ~width:64 ~height:4 ~corner_radius:4
-              ~background:"var(--ls-quaternary-background-color)"
-              ~style_class:"search-index-progress__bar"
-              ~value:(Float.of_int ib.ib_progress /. 100.0)
-              []
-          ]
-      else spacer ~key:"sip-none" [])
-    ms
-
 (* cljs header.cljs with-shortcut :ui/toggle-left-sidebar *)
 let left_menu_button ?(key = "left-menu-btn") () =
   icon_btn ~key ~id:"left-menu" ~shortcut_id:"ui/toggle-left-sidebar"
@@ -334,7 +293,7 @@ let header (ms : Model.t Signal.signal) =
             ; transfer_detail_widget ~downloading:true ms
             ; transfer_detail_widget ~downloading:false ms
             ; local_graph_sync_button ms
-            ; index_progress ms
+            ; Index_progress.view ms
             ; home_button ms
             ; (* cljs header.cljs hook-ui-items :toolbar renders
                  .ui-items-container only when a plugin actually
