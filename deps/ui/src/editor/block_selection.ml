@@ -132,6 +132,19 @@ let shift_range_anchor uuid =
           Some e.S.uuid
       | _ -> None)
 
+(* Range rows can repeat a UUID through embeds. Remember the placement of
+   each row in the exact visual range before later structural operations
+   resolve that UUID. *)
+let remember_range_placements anchor head (st : S.t) =
+  let hosts =
+    List.fold_left
+      (fun hosts (uuid, owner) ->
+        (uuid, owner) :: List.remove_assoc uuid hosts)
+      st.S.selected_hosts
+      (Editor_actions.range_placements_between anchor head)
+  in
+  { st with S.selected_hosts = hosts }
+
 let modifier_select ev uuid =
   let shift = ev.Ui_services.shift in
   let meta = ev.Ui_services.meta || ev.Ui_services.ctrl in
@@ -147,15 +160,16 @@ let modifier_select ev uuid =
            let range = Editor_actions.range_between anchor uuid in
            if range <> [] then
              S.set (fun st ->
-                 {
-                   st with
-                   S.selected =
-                     List.fold_left
-                       (fun s u -> S.String_set.add u s)
-                       st.S.selected range;
-                   selected_footer = None;
-                   action_bar = true;
-                 })
+                 remember_range_placements anchor uuid
+                   {
+                     st with
+                     S.selected =
+                       List.fold_left
+                         (fun s u -> S.String_set.add u s)
+                         st.S.selected range;
+                     selected_footer = None;
+                     action_bar = true;
+                   })
        | None -> S.set (fun st -> { st with S.selected_footer = None })
      else if meta then
        (* meta: toggle the clicked block in the selection *)
@@ -180,13 +194,14 @@ let modifier_select ev uuid =
            let range = Editor_actions.range_between anchor uuid in
            if range <> [] then
              S.set (fun st ->
-                 {
-                   st with
-                   S.selected = S.String_set.of_list range;
-                   selected_footer = None;
-                   anchor = Some anchor;
-                   action_bar = true;
-                 })
+                 remember_range_placements anchor uuid
+                   {
+                     st with
+                     S.selected = S.String_set.of_list range;
+                     selected_footer = None;
+                     anchor = Some anchor;
+                     action_bar = true;
+                   })
            (* a stale/off-screen anchor yields no range — fall back to
               recording the clicked block as the new anchor *)
            else (
@@ -330,7 +345,8 @@ let pointermove ev =
                   dragged := true;
                   Ui_services.dom_clear_text_selection ();
                   S.set (fun st ->
-                      { st with S.selected = S.String_set.of_list range; action_bar = false }))
+                      remember_range_placements anchor uuid
+                        { st with S.selected = S.String_set.of_list range; action_bar = false }))
               end
           | _ -> ())
       | _ -> ()
@@ -367,12 +383,13 @@ let extend_to uuid =
       if range <> [] then (
         drag_head := None;
         S.set (fun st ->
-            {
-              st with
-              S.selected =
-                List.fold_left
-                  (fun s u -> S.String_set.add u s)
-                  st.S.selected range;
-              action_bar = false;
-            }))
+            remember_range_placements anchor uuid
+              {
+                st with
+                S.selected =
+                  List.fold_left
+                    (fun s u -> S.String_set.add u s)
+                    st.S.selected range;
+                action_bar = false;
+              }))
   | None -> ()

@@ -312,6 +312,8 @@ val iter_writable_outlines :
   unit
 val original_owner_in_scope : scope:string -> String.t -> String.t * string
 val selected_owner_in_scope : scope:string -> string -> string * string
+val embedded_occurrence_scope :
+  owner:string -> host:string -> string -> string option
 val original_uuid_in_scope : scope:string -> String.t -> String.t
 val find : String.t -> Model.block option
 type occurrence_registry = {

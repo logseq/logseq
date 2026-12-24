@@ -1,5 +1,16 @@
 # Plugin API Migrations
 
+## Selection placement identity in editor history cursors
+
+Selection-only entries in `editor-cursors` can now include an optional
+`selected-hosts` list. Each entry contains `block/uuid`, `host/uuid`, and
+`scope`, preserving whether a displayed UUID denoted the ordinary block or a
+particular embedded occurrence. The field is additive: older producers may
+omit it, and consumers that do not implement editor selection history can
+ignore it. Host integrations that snapshot and replay editor cursors must
+preserve the field so undo/redo does not retarget structural operations from
+an embed host to the displayed source block.
+
 ## Grouped route navigation in undo results
 
 Worker undo/redo results for user data transactions can now include the

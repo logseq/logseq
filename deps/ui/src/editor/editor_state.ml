@@ -725,6 +725,13 @@ let history_cursor ?scope () =
       [ Wire.Keyword "scope", Wire.String (Option.value scope ~default:(selection_scope ()))
       ; Wire.Keyword "selected-blocks", Wire.List
           (List.map (fun u -> Wire.Uuid u) (String_set.elements (selected ())))
+      ; Wire.Keyword "selected-hosts", Wire.List
+          (List.map (fun (uuid, (host, owner)) ->
+             Wire.Map
+               [ Wire.Keyword "block/uuid", Wire.Uuid uuid
+               ; Wire.Keyword "host/uuid", Wire.Uuid host
+               ; Wire.Keyword "scope", Wire.String owner ])
+             (selection_state ()).selected_hosts)
       ; Wire.Keyword "selection-anchor",
           (match anchor () with Some u -> Wire.Uuid u | None -> Wire.Nil)
       ]
@@ -940,6 +947,22 @@ let selected_owner_in_scope ~scope uuid =
         (* The anchor already has an exact editing or navigation scope.
            Only intermediate range members need the outline projection. *)
         owner_in_scope ~project:(st.anchor <> Some uuid) ~scope uuid
+
+(* Every mounted embedded root owns a narrow editing scope. Selection keeps
+   the surrounding outline scope for navigation, so editing must rediscover
+   the exact mounted occurrence from its structural host. *)
+let embedded_occurrence_scope ~owner ~host uuid =
+  List.find_map (fun source ->
+    if selection_owner_scope source.source_scope <> owner then None
+    else
+      match source.source_blocks () with
+      | root :: _
+        when Model.block_has_uuid uuid root
+          && (match root.Model.block_original with
+              | Some (original, _) -> original = host
+              | None -> false) ->
+          Some source.source_scope
+      | _ -> None) !extra_sources
 
 let find uuid =
   let model = Runtime.model () in
