@@ -1367,6 +1367,14 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       assert(saved === 'boundary' && !input(), {saved, editing: input()?.id});
     });
   }
+  const copyHeading = (start, end, expected) => {
+    const selection = window.getSelection();
+    selection.setBaseAndExtent(start, 0, end, end.childNodes.length);
+    const copied = new DataTransfer();
+    start.dispatchEvent(new ClipboardEvent('copy', {clipboardData: copied, bubbles: true, cancelable: true}));
+    selection.removeAllRanges();
+    assert(copied.getData('text/plain') === expected, {expected, copied: copied.getData('text/plain')});
+  };
   await test('Regression: multiline heading separates the body and preserves Markdown on copy', async () => {
     const link = '[site](https://example.org)';
     const {blocks} = await fixture(['# Roses\n' + link + '\nNotes']);
@@ -1377,18 +1385,22 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     const body = block.querySelector('.block-body');
     const anchor = body.querySelector('a');
     assert(heading.textContent === 'Roses' && body.textContent.includes('Notes'), {html: block.innerHTML});
-    const selection = window.getSelection();
-    const copy = (start, end, expected) => {
-      selection.setBaseAndExtent(start, 0, end, end.childNodes.length);
-      const copied = new DataTransfer();
-      start.dispatchEvent(new ClipboardEvent('copy', {clipboardData: copied, bubbles: true, cancelable: true}));
-      selection.removeAllRanges();
-      assert(copied.getData('text/plain') === expected, {expected, copied: copied.getData('text/plain')});
-    };
-    copy(body, body, link + '\nNotes');
-    copy(anchor, anchor, link);
-    copy(heading, heading, 'Roses');
-    copy(heading, anchor, 'Roses\n' + link);
+    copyHeading(body, body, link + '\nNotes');
+    copyHeading(anchor, anchor, link);
+    copyHeading(heading, heading, 'Roses');
+    copyHeading(heading, anchor, 'Roses\n' + link);
+  });
+
+  await test('Regression: multiline heading keeps bold across the first break', async () => {
+    const {blocks} = await fixture(['# **Meeting\nnotes**']);
+    key('Escape');
+    const block = document.querySelector('#block-content-' + blocks[0].uuid);
+    await wait(() => block.querySelector('.block-body'));
+    const heading = block.querySelector('.block-title-wrap');
+    const body = block.querySelector('.block-body');
+    assert(heading.textContent === 'Meeting' && body.textContent === 'notes', {html: block.innerHTML});
+    assert(heading.querySelector('b') && body.querySelector('b'), {html: block.innerHTML});
+    copyHeading(heading, body, '**Meeting\nnotes**');
   });
 
   await test('Review follow-up: heading autosave retains trailing whitespace', async () => {

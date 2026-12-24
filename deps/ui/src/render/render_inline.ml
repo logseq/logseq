@@ -3279,18 +3279,20 @@ and try_url s i =
 
 (* Parse before separating heading and body. Newlines inside atomic
    constructs (such as math) belong to the construct. *)
-let native_heading_lines ~self ?query_function ?highlight s =
+let heading_lines ~self ?query_function ?highlight s =
   let pieces = parse_phrasing ~refs:[] ~self ~table:false ~query_function ?highlight s
     |> List.concat_map (lift_flow_boundaries ~hard_breaks:true) in
-  let render_heading = List.map (render_phrasing ~display_math_row:true) in
+  let render = List.map (render_phrasing ~display_math_row:Platform.desktop) in
   let rec split head = function
-    | [] -> render_heading (List.rev head), None
+    | [] -> render (List.rev head), None
     | Hard_break _ :: body ->
         let body =
-          render_native_flow ~display_math_row:`Text_width ~hard_breaks:true
-            ~source_end:(String.length s) body
+          if Platform.desktop then
+            render_native_flow ~display_math_row:`Text_width ~hard_breaks:true
+              ~source_end:(String.length s) body
+          else render body
         in
-        render_heading (List.rev head), Some body
+        render (List.rev head), Some body
     | piece :: rest -> split (piece :: head) rest
   in
   split [] pieces
