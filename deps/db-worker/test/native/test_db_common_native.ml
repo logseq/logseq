@@ -710,6 +710,10 @@ let test_url_parses_master_authority_cases () =
     ; "http://exa%41mple", true
     ; "http://exa%C3%A9mple", true
     ; "zotero://exa%25mple", true
+    ; "http://./", true
+    ; "http://b9../", true
+    ; "file://../x", true
+    ; "zotero://ab/", true
     ; "http://user@", false
     ; "http://example.com:65536", false
     ; "http://[12345::]/", false
@@ -725,6 +729,7 @@ let test_url_parses_master_authority_cases () =
     ; "http://exa%20mple", false
     ; "http://exa%2fmple", false
     ; "http://%ff.com", false
+    ; "http://ab/", false
     ; "http://exa[mple.com/", false
     ; "http://exa mple.com/", false
     ; "http://exa%zzmple.com/", false ]

@@ -33,7 +33,7 @@ let is_scheme_char c =
   is_scheme_start c || (c >= '0' && c <= '9') || c = '+' || c = '-' || c = '.'
 
 let is_forbidden_host_char c =
-  Char.code c <= 0x20 || Char.code c = 0x7f
+  Char.code c <= 0x20
   ||
   match c with
   | '#' | '<' | '>' | '?' | '\\' | '^' | '|' -> true
@@ -181,7 +181,7 @@ let parse_ipv4_number (part : string) : int64 option =
 
 let ipv4_numberish (part : string) : bool =
   let n = String.length part in
-  all_digits part
+  (n > 0 && all_digits part)
   || (n >= 2 && part.[0] = '0' && (part.[1] = 'x' || part.[1] = 'X')
       && (n = 2 ||
           let rec hex_digits i = i = n || (is_hex part.[i] && hex_digits (i + 1)) in
@@ -260,7 +260,7 @@ let split_host_port (host_port : string) : (string * string option * bool) optio
     | _ -> None
 
 let is_forbidden_domain_char c =
-  is_forbidden_host_char c
+  Char.code c = 0x7f || is_forbidden_host_char c
   ||
   match c with
   | '%' | '/' | ':' | '@' | '[' | ']' -> true
