@@ -1277,7 +1277,7 @@ let register_search_endpoints () =
     Some (fun ~repo ~db query limit ~matches ->
       match get_search_db repo with
       | Some search_db when Search_index.search_index_version search_db = search_db_version ->
-          substring_block_exists search_db ~db query limit ~matches
+          Some (substring_block_exists search_db ~db query limit ~matches)
       | _ -> None)
 
 let init () =

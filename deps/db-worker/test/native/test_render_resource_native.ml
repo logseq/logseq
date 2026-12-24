@@ -2091,7 +2091,8 @@ let test_block_unlinked_ref_exists_real_search_path () =
   Search_index.upsert_blocks sdb (Search_index.build_blocks_indice db);
   let saved = !Render_deps.search_substring_blocks_fn in
   Render_deps.search_substring_blocks_fn :=
-    Some (fun ~repo:_ -> Endpoint_search.substring_block_exists sdb);
+    Some (fun ~repo:_ ~db q limit ~matches ->
+            Some (Endpoint_search.substring_block_exists sdb ~db q limit ~matches));
   Fun.protect ~finally:(fun () ->
       Render_deps.search_substring_blocks_fn := saved;
       Sqlite.close sdb)
@@ -2129,7 +2130,8 @@ let test_late_unlinked_mention () =
           (List.map (fun id -> Search_index.mk_index_item ~id ~page ~title ()) ids) in
       Render_deps.search_blocks_fn := Some (fun ~repo:_ ~db:_ _ _ -> []);
       Render_deps.search_substring_blocks_fn :=
-        Some (fun ~repo:_ -> Endpoint_search.substring_block_exists sdb);
+        Some (fun ~repo:_ ~db q limit ~matches ->
+            Some (Endpoint_search.substring_block_exists sdb ~db q limit ~matches));
       let exists () = Render_resource.unlinked_reference_exists db test_repo target in
       add (u "page") (next_uuid () :: own);
       check "No off-page mentions" (not (exists ()));
@@ -2167,7 +2169,20 @@ let test_unlinked_alias_mention () =
       check "Only the plain alias mention belongs in the list"
         (List.map (fun (e : entity) -> e.id) rows = [mention]);
       check "A plain alias mention opens the unlinked references section"
-        (Render_resource.unlinked_reference_exists db test_repo page))
+        (Render_resource.unlinked_reference_exists db test_repo page);
+      tx conn (Printf.sprintf
+        "[[:db/add %d :block/title \"ИИ\"] [:db/add %d :block/title \"Тест ИИ\"]]" alias mention);
+      let db = db_of conn in
+      let sdb = Sqlite.open_db ~path:":memory:" in
+      Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+        Search_index.create_tables_and_triggers sdb;
+        Search_index.upsert_blocks sdb (Search_index.build_blocks_indice db);
+        Render_deps.search_substring_blocks_fn :=
+          Some (fun ~repo:_ ~db q limit ~matches ->
+            Some (Endpoint_search.substring_block_exists sdb ~db q limit ~matches));
+        Render_deps.search_blocks_fn := Some (fun ~repo:_ ~db:_ _ _ -> []);
+        check "A short uppercase Cyrillic alias matches without ASCII-only LIKE"
+          (Render_resource.unlinked_reference_exists db test_repo page)))
 
 (* block-comment-threads-resource-returns-only-ordered-thread-uuids-test *)
 let test_block_comment_threads_returns_only_ordered_thread_uuids () =
