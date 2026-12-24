@@ -4,39 +4,20 @@
 
 open Model
 
-let is_js_whitespace = function
-  | 0x09 | 0x0A | 0x0B | 0x0C | 0x0D | 0x20 | 0xA0 | 0x1680
-  | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF -> true
-  | cp -> cp >= 0x2000 && cp <= 0x200A
-
-let trim_left s =
-  let n = String.length s in
-  let rec first i =
-    if i >= n then n
-    else if is_js_whitespace (Char.code s.[i]) then first (i + 1)
-    else i
-  in
-  let i = first 0 in
-  String.sub s i (n - i)
-
 (* cljs graph-parser.text/remove-level-spaces for markdown block titles:
    trim leading space, then remove a leading run of '-' plus at most one
    whitespace character. A horizontal-rule-like "---" title is left as is. *)
 let remove_level_spaces s =
   if String.length s >= 3 && String.sub s 0 3 = "---" then s
   else
-    let s = trim_left s in
+    let s = Ui_unicode.trim_left_js_whitespace s in
     let n = String.length s in
     let rec hyphens i =
       if i < n && s.[i] = '-' then hyphens (i + 1) else i
     in
     let i = hyphens 0 in
     if i = 0 then s
-    else
-      let start =
-        if i < n && is_js_whitespace (Char.code s.[i]) then i + 1 else i
-      in
-      String.sub s start (n - start)
+    else Ui_unicode.drop_js_whitespace (String.sub s i (n - i))
 
 (* cljs route.cljs format-page-route-title: block titles are plain block
    content truncated at 48 JavaScript string units. Melange strings use

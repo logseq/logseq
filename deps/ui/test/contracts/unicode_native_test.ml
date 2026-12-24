@@ -12,4 +12,8 @@ let () =
       if actual <> expected then
         failwith (Printf.sprintf "%s: expected %S, got %S" name expected actual))
     cases;
+  if Ui_unicode.trim_left_js_whitespace "\194\160- x" <> "- x" then
+    failwith "native trim_left_js_whitespace missed NBSP";
+  if Ui_unicode.drop_js_whitespace "\227\128\128x" <> "x" then
+    failwith "native drop_js_whitespace missed ideographic space";
   print_endline "PASS unicode native UTF-16 truncation"
