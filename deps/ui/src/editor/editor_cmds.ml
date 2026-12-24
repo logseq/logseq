@@ -211,7 +211,7 @@ let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome 
           | "copy-ref" ->
               h.clipboard_write
                 (String.concat "\n"
-                   (List.map (fun target -> "[[" ^ target ^ "]]") targets));
+                   (List.map (fun target -> "((" ^ target ^ "))") targets));
               Handled
           | "copy-block-url" ->
               Page_ops.copy_url ~block:true (Some uuid);
