@@ -93,7 +93,7 @@ val resolve_block_tags_for :
                 list Js.Promise.t) ->
   string option -> Model.block list -> Model.block list Js.Promise.t
 val resolve_block_tags : Model.block list -> Model.block list Js.Promise.t
-val resolve_page_tags : string -> Model.page -> Model.page Js.Promise.t
+val resolve_page_tags : ?refresh_title:bool -> string -> Model.page -> Model.page Js.Promise.t
 val fetch_zoom_blocks : string -> string -> Wire.t Js.Promise.t
 val prefetch_anchor_refs : string -> Model.block list -> unit Js.Promise.t
 val blocks_of_tree_wire :

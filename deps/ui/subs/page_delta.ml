@@ -485,6 +485,14 @@ let delta_affected (delta : Wire.t) : Wire.t list =
 let note_applied_of_delta (delta : Wire.t) =
   match parse delta with Some p -> note_applied p.rev | None -> ()
 
+(* Publishing a fresh tree resets the delta history. The refetch includes
+   both this batch and any newer local write that prompted the refetch. *)
+let publish_refetch deltas publish =
+  let previous = !basis in
+  publish ();
+  List.iter note_applied_of_delta deltas;
+  if previous > !basis then Option.iter note_applied previous
+
 (* does the delta touch this page's tree: a membership patch keys the
    page uuid (top-level children list) or any canon/deleted/patch uuid
    lives inside the block tree *)
@@ -597,6 +605,11 @@ let materialize_page ?(incoming = SMap.empty) ~strict ~epoch (h : helpers) (page
   if epoch <> !materialization_epoch || already_applied p.rev then Ui_task.resolve Unchanged
   else if not (delta_touches_parsed p page) then
     Ui_task.resolve Unchanged
+  else if strict && Option.exists (fun rev -> p.rev < rev) !basis then
+    (* After a reload, a local write can land before an older, unseen
+       broadcast. Its full rows would rewind the write, and dropping it
+       could lose edits to other rows. Refetch the touched page instead. *)
+    Ui_task.resolve Failed
   else if strict && !basis <> None && not (structural_ok p) then
     (* [basis] is unset only right after a full fetch, which
        already contains every committed tx — trust it and let the
