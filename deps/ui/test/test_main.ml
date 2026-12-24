@@ -5419,18 +5419,22 @@ let test_favorite_atomic_mutations ~finish =
   cmds_after 12 (fun () ->
     Sidebar_state.unfavorite st uuid;
     cmds_after 12 (fun () ->
-      let writes =
+      let operations =
         List.filter_map
           (fun (name, args) ->
             match name, args with
+            | "thread-api/favorited-page?", [ Wire.String r; Wire.Uuid u ] ->
+                Some (`Read (r, u))
             | ( "thread-api/set-page-favorite"
               , [ Wire.String r; Wire.Uuid u; Wire.Bool value ] ) ->
-                Some (r, u, value)
+                Some (`Write (r, u, value))
             | _ -> None)
           !calls
       in
-      check "Favorite mutations use atomic worker commands"
-        (writes = [ (repo, uuid, true); (repo, uuid, false) ]);
+      check "Favorite mutations read state and use atomic worker commands"
+        (operations
+         = [ `Read (repo, uuid); `Write (repo, uuid, true)
+           ; `Write (repo, uuid, false) ]);
       Sidebar_state.model_signal := previous_model_signal;
       Runtime.worker := previous_worker;
       finish ()))
