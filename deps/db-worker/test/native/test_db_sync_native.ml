@@ -5357,6 +5357,15 @@ let test_process_asset_ops_backs_off_missing_file_without_blocking_later_ops
         (fun () ->
            let client = Sync_state.new_client repo in
            client.Sync_state.graph_id <- Some "graph-id";
+           let retry_callbacks = Queue.create () in
+           let retry_delays = Queue.create () in
+           Native_test_hooks.install_timers
+             ~set_timeout:(fun delay callback ->
+               Queue.push delay retry_delays;
+               Queue.push callback retry_callbacks;
+               { Native_test_hooks.cancelled = false })
+             ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+           Fun.protect ~finally:Native_test_hooks.restore_timers (fun () ->
            Sync_assets.upload_remote_asset_fn :=
              (fun _repo _graph_id asset_uuid _asset_type _checksum ->
                 upload_calls := !upload_calls @ [ asset_uuid ];
@@ -5421,7 +5430,30 @@ let test_process_asset_ops_backs_off_missing_file_without_blocking_later_ops
               | Some e ->
                   Ldb.value e "logseq.property.asset/remote-metadata" = None
               | None -> false);
-           check "broadcasts" (!broadcast_count = 2)))
+           check "broadcasts" (!broadcast_count = 2);
+           check "missing upload schedules one delayed retry"
+             (Queue.length retry_callbacks = 1 && Queue.peek retry_delays > 0);
+           Unix.sleepf 2.1;
+           let retry = Queue.pop retry_callbacks in
+           retry ();
+           await_task !(client.Sync_state.asset_queue);
+           check "delayed retry uploads restored file"
+             (!upload_calls = [ missing_uuid; later_uuid; missing_uuid ]);
+           check "pending after delayed retry"
+             (Sync_client_op.get_unpushed_asset_ops_count repo = 0);
+           check "delayed retry writes remote metadata"
+             (match ent_by_block_uuid (Datascript.db conn) missing_uuid with
+              | Some e -> (
+                  match Ldb.value e "logseq.property.asset/remote-metadata" with
+                  | Some v ->
+                      let m = Ds_wire.transit_of_value v in
+                      Wire.get "checksum" m
+                      = Some (Wire.String "missing-sha-256")
+                      && Wire.get "type" m = Some (Wire.String "pdf")
+                  | None -> false)
+              | None -> false);
+           check "broadcasts after delayed retry" (!broadcast_count = 3);
+           Sync_assets.clear_upload_retries repo)))
 
 let test_process_asset_op_recovers_missing_file_from_remote scenario () =
   preserve_state (fun () ->
