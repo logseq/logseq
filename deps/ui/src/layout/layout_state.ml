@@ -21,10 +21,9 @@ type t = {
   mutable repo : string option;
   mutable last_synced_route : Model.route option;
   mutable restore_pending : bool;
-  (* Structural fingerprint of the layout this tab last read or wrote.
-     Scroll offsets are deliberately excluded: they are viewport state,
-     unlike workspace membership and navigation history. *)
-  mutable persisted_structure : string option;
+  (* Last layout read or written by this tab. A live leaf may already
+     contain an offset captured while the debounced save is pending. *)
+  mutable persisted_layout : L.t;
 }
 
 let st_ref : t option ref = ref None
@@ -40,7 +39,7 @@ let persist_now st =
   | Some repo when st.restore_pending = false ->
       let layout = Runtime.signal_get st.layout in
       Ui_services.storage_set (storage_key repo) (L.serialize layout);
-      st.persisted_structure <- Some (structural_fingerprint layout)
+      st.persisted_layout <- layout
   | _ -> ()
 
 (* mutations can arrive per-pointer-move (floating drags, divider
@@ -135,11 +134,13 @@ let capture_and_flush_scrolls st =
        | Some text -> (
            match L.deserialize text with
            | Some latest ->
+               let previous = st.persisted_layout in
+               let baseline = structural_fingerprint previous in
                let external_structural_edit =
-                 Some (structural_fingerprint latest) <> st.persisted_structure
+                 structural_fingerprint latest <> baseline
                in
                let current_structural_edit =
-                 Some (structural_fingerprint captured) <> st.persisted_structure
+                 structural_fingerprint captured <> baseline
                in
                if external_structural_edit || not current_structural_edit then begin
                  (* Another browser tab owns the newest structure, or this tab
@@ -147,7 +148,7 @@ let capture_and_flush_scrolls st =
                     replace workspace membership or navigation history with
                     this tab's older tree. Copy only scroll offsets whose
                     workspace, leaf and visit still match. *)
-                 let merged = L.merge_scroll_values values latest in
+                 let merged = L.merge_scroll_values ~previous values latest in
                  let merged_text = L.serialize merged in
                  if merged_text <> text then Ui_services.storage_set key merged_text
                end else
@@ -191,7 +192,7 @@ let restore st repo =
   in
   Runtime.signal_set st.layout layout;
   st.restore_pending <- false;
-  st.persisted_structure <- Some (structural_fingerprint layout);
+  st.persisted_layout <- layout;
   persist st
 
 let payload_of_route (r : Model.route) =
@@ -594,14 +595,15 @@ let init (ms : Model.t Signal.signal) : t =
   | Some st when (match !model_signal with Some prev -> prev == ms | None -> false) -> st
   | _ ->
       let owner = Signal.signal_owner ms in
+      let initial = L.empty () in
       let st =
         {
-          layout = Signal.state owner (L.empty ());
+          layout = Signal.state owner initial;
           gen = Signal.state owner 0;
           repo = None;
           last_synced_route = None;
           restore_pending = false;
-          persisted_structure = None;
+          persisted_layout = initial;
         }
       in
       st_ref := Some st;

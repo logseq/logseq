@@ -203,20 +203,20 @@ let () =
     ; su_offset = 400.
     }
   in
-  let merged = L.merge_scroll_values [ update ] newer in
+  let merged = L.merge_scroll_values ~previous:base [ update ] newer in
   check "unload scroll merge preserves newer workspace structure"
     (L.serialize (L.without_scrolls merged) = L.serialize (L.without_scrolls newer));
   check "unload scroll merge reaches a matching inactive-workspace leaf"
     (match L.find_leaf_in (L.switch_workspace merged base.active_ws) leaf_id with
      | Some leaf -> leaf.scroll = 400.
      | None -> false);
-  let wrong_workspace = L.merge_scroll_values [ { update with L.su_home = Some 999 } ] newer in
+  let wrong_workspace = L.merge_scroll_values ~previous:base [ { update with L.su_home = Some 999 } ] newer in
   check "unload scroll merge requires the workspace to match"
     (match L.find_leaf_in (L.switch_workspace wrong_workspace base.active_ws) leaf_id with
      | Some leaf -> leaf.scroll = 0.
      | None -> false);
   let navigated = L.open_workspace (L.navigate base leaf_id (pg "other-page")) (pg "new-tab") in
-  let rejected = L.merge_scroll_values [ update ] navigated in
+  let rejected = L.merge_scroll_values ~previous:base [ update ] navigated in
   check "unload scroll merge does not cross a changed payload"
     (match L.find_leaf_in (L.switch_workspace rejected base.active_ws) leaf_id with
      | Some leaf -> leaf.scroll = 0.
@@ -226,20 +226,29 @@ let () =
       (L.navigate (L.navigate base leaf_id (pg "other-page")) leaf_id (pg "p1"))
       (pg "new-tab")
   in
-  let rejected_revisit = L.merge_scroll_values [ update ] revisited in
+  let rejected_revisit = L.merge_scroll_values ~previous:base [ update ] revisited in
   check "unload scroll merge does not cross a revisited payload"
     (match L.find_leaf_in (L.switch_workspace rejected_revisit base.active_ws) leaf_id with
      | Some leaf -> leaf.scroll = 0.
      | None -> false);
   let latest_scroll = L.set_scroll base leaf_id 95. in
+  let captured =
+    { update with L.su_leaf = Option.get (L.find_leaf_in latest_scroll leaf_id)
+                ; su_offset = 95. }
+  in
+  let pending = L.merge_scroll_values ~previous:base [ captured ] base in
+  check "unload keeps a scroll captured before the scheduled save"
+    (match L.find_leaf_in pending leaf_id with
+     | Some leaf -> leaf.scroll = 95.
+     | None -> false);
   let untouched = { update with L.su_offset = 0. } in
-  let untouched_merge = L.merge_scroll_values [ untouched ] latest_scroll in
+  let untouched_merge = L.merge_scroll_values ~previous:base [ untouched ] latest_scroll in
   check "untouched unload scroll does not overwrite a newer saved position"
     (match L.find_leaf_in untouched_merge leaf_id with
      | Some leaf -> leaf.scroll = 95.
      | None -> false);
   let explicit_top = { untouched with L.su_leaf = Option.get (L.find_leaf_in latest_scroll leaf_id) } in
-  let explicit_top_merge = L.merge_scroll_values [ explicit_top ] latest_scroll in
+  let explicit_top_merge = L.merge_scroll_values ~previous:latest_scroll [ explicit_top ] latest_scroll in
   check "an explicit unload top scroll still writes zero"
     (match L.find_leaf_in explicit_top_merge leaf_id with
      | Some leaf -> leaf.scroll = 0.

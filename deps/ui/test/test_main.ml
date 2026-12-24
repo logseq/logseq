@@ -38,7 +38,7 @@ let test_layout_scroll_restore_retry () =
     ; repo = None
     ; last_synced_route = None
     ; restore_pending = false
-    ; persisted_structure = None
+    ; persisted_layout = layout
     }
   in
   let scroller = Stub_dom.make_element "div" in

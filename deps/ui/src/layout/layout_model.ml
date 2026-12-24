@@ -266,19 +266,23 @@ let without_scrolls st =
    visit identity (payload plus the payload shapes of both navigation stacks)
    must all match. An untouched tab must not overwrite another tab's
    newer offset on unload. *)
-let merge_scroll_values updates st =
+let merge_scroll_values ~previous updates st =
   let payloads hists = List.map (fun h -> h.h_payload) hists in
+  let same_visit a b =
+    a.leaf_id = b.leaf_id && a.payload = b.payload
+    && payloads a.back = payloads b.back && payloads a.fwd = payloads b.fwd
+  in
+  let changed u =
+    match find_leaf_in previous u.su_leaf.leaf_id with
+    | Some saved when same_visit saved u.su_leaf -> saved.scroll <> u.su_offset
+    | _ -> true
+  in
+  let updates = List.filter changed updates in
   map_leaf_locations
     (fun home l ->
       match
         List.find_opt
-          (fun u ->
-            let saved = u.su_leaf in
-            u.su_home = home && saved.leaf_id = l.leaf_id
-            && u.su_offset <> saved.scroll
-            && saved.payload = l.payload
-            && payloads saved.back = payloads l.back
-            && payloads saved.fwd = payloads l.fwd)
+          (fun u -> u.su_home = home && same_visit u.su_leaf l)
           updates
       with
       | Some u -> { l with scroll = u.su_offset }

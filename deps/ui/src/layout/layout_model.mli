@@ -76,7 +76,7 @@ val column_id : leaf list -> id
 val column_of_leaf : t -> id -> leaf list option
 val set_scroll : t -> id -> float -> t
 val without_scrolls : t -> t
-val merge_scroll_values : scroll_update list -> t -> t
+val merge_scroll_values : previous:t -> scroll_update list -> t -> t
 val navigate : t -> id -> payload -> t
 val replace_payload : t -> id -> payload -> t
 val discard_current : t -> id -> t

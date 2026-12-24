@@ -5,7 +5,7 @@ type t = {
   mutable repo : string option;
   mutable last_synced_route : Model.route option;
   mutable restore_pending : bool;
-  mutable persisted_structure : string option;
+  mutable persisted_layout : L.t;
 }
 val st_ref : t option ref
 val payload_uuid : L.payload -> string option
