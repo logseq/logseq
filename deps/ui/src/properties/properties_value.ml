@@ -2755,7 +2755,7 @@ and many_text_values_view ~register_control ~panel_indent ctx row : t =
       let blocks = Signal.state context.ui_scheduler
           (List.map decode (D.text_value_blocks (D.row_value row))) in
       let focused_root = if D.row_many row then None else Some first_uuid in
-      Property_navigation.register_field
+      Property_navigation.register_field ~text_outline:(D.row_type row = "default")
         ?many_property:(if D.row_many row then Some ident else None)
         context.ui_scope scope ctx.navigation_owner;
       Signal.on_dispose context.ui_scope
