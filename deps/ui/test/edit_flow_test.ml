@@ -2592,7 +2592,173 @@ let test_exit_waits_for_save (h : host) =
   !complete ();
   let* () = settle h 40 in
   check "successful save exits editing" (S.editing () = None);
+  check "successful escape selects the exited block"
+    (S.String_set.equal (S.selected ()) (S.String_set.singleton "b1")
+     && S.anchor () = Some "b1" && not (S.value ()).S.action_bar);
   check "saved text survives exit" (current_titles () = [ "saved before exit" ]);
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  reset_editor ();
+  Js.Promise.resolve ()
+
+(* frontend.handler.exit-editing-race-test: a click that opens another
+   editor while the exit save is in flight must survive the save's late
+   completion. *)
+let run_exit_race_click (h : host) ~label ~exit =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "old"; Test_check.block "b2" "second" ];
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  set_editing ~uuid:"b1" ~buffer:"dirty before exit" ~caret:16 ~base:"old";
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let release = ref None in
+  Runtime.worker := Some
+    { worker with
+      Worker_client.invoke_fn = (fun name args ->
+        match name, args with
+        | "thread-api/apply-outliner-ops", [ _; W.Array operations; _ ]
+          when List.exists (fun op -> op_name op = "save-block") operations ->
+            Js.Promise.make (fun ~resolve ~reject:_ ->
+                release := Some (fun () ->
+                    ignore
+                      (let* result = worker.Worker_client.invoke_fn name args in
+                       resolve result [@u];
+                       Js.Promise.resolve ())))
+        | _ -> worker.Worker_client.invoke_fn name args)
+    };
+  exit ();
+  let rec wait_for_save remaining =
+    if Option.is_some !release || remaining = 0 then Js.Promise.resolve ()
+    else
+      let* () = h.wait_ms 10 in
+      wait_for_save (remaining - 1)
+  in
+  let* () = wait_for_save 40 in
+  check (label ^ ": exit save reached the worker") (Option.is_some !release);
+  set_editing ~uuid:"b2" ~buffer:"second editor" ~caret:13 ~base:"second";
+  Option.iter (fun finish -> finish ()) !release;
+  let* () = settle h 40 in
+  check (label ^ ": late exit save leaves the clicked editor open")
+    (S.editing_uuid () = Some "b2");
+  check (label ^ ": late exit save does not select the old block")
+    (not (S.String_set.mem "b1" (S.selected ())));
+  Runtime.worker := Some worker;
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_exit_race_preserves_clicked_editor (h : host) =
+  let* () =
+    run_exit_race_click h ~label:"escape" ~exit:(fun () -> A.exit_edit ~select:true)
+  in
+  run_exit_race_click h ~label:"shift selection" ~exit:(fun () -> A.shift_arrow_select true)
+
+
+(* Shift+Up/Down at a boundary takes the same save-before-exit path; when
+   no newer editor appears, completion still selects the exited block. *)
+let test_shift_exit_without_click_selects (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "old" ];
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  set_editing ~uuid:"b1" ~buffer:"dirty shift exit" ~caret:15 ~base:"old";
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let release = ref None in
+  Runtime.worker := Some
+    { worker with
+      Worker_client.invoke_fn = (fun name args ->
+        match name, args with
+        | "thread-api/apply-outliner-ops", [ _; W.Array operations; _ ]
+          when List.exists (fun op -> op_name op = "save-block") operations ->
+            Js.Promise.make (fun ~resolve ~reject:_ ->
+                release := Some (fun () ->
+                    ignore
+                      (let* result = worker.Worker_client.invoke_fn name args in
+                       resolve result [@u];
+                       Js.Promise.resolve ())))
+        | _ -> worker.Worker_client.invoke_fn name args)
+    };
+  A.shift_arrow_select true;
+  let rec wait_for_save remaining =
+    if Option.is_some !release || remaining = 0 then Js.Promise.resolve ()
+    else
+      let* () = h.wait_ms 10 in
+      wait_for_save (remaining - 1)
+  in
+  let* () = wait_for_save 40 in
+  check "shift exit save reached the worker" (Option.is_some !release);
+  check "shift exit waits for the save" (S.editing_uuid () = Some "b1");
+  Option.iter (fun finish -> finish ()) !release;
+  let* () = settle h 40 in
+  check "shift exit without a click exits editing" (S.editing () = None);
+  check "shift exit without a click selects the exited block"
+    (S.String_set.equal (S.selected ()) (S.String_set.singleton "b1")
+     && S.anchor () = Some "b1" && not (S.value ()).S.action_bar);
+  Runtime.worker := Some worker;
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  reset_editor ();
+  Js.Promise.resolve ()
+
+(* A rejected exit save must not resurrect the older editing session over
+   the editor a click opened while the write was in flight. *)
+let test_rejected_exit_save_preserves_clicked_editor (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "old"; Test_check.block "b2" "second" ];
+  S.set (fun st ->
+      { st with
+        S.selected = S.String_set.empty
+      ; anchor = None
+      ; action_bar = false
+      });
+  set_editing ~uuid:"b1" ~buffer:"rejected before exit" ~caret:19 ~base:"old";
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let reject_save = ref None in
+  Runtime.worker := Some
+    { worker with
+      Worker_client.invoke_fn = (fun name args ->
+        match name, args with
+        | "thread-api/apply-outliner-ops", [ _; W.Array operations; _ ]
+          when List.exists (fun op -> op_name op = "save-block") operations ->
+            Js.Promise.make (fun ~resolve:_ ~reject ->
+                reject_save := Some (fun () -> reject (Failure "Invalid title") [@u]))
+        | _ -> worker.Worker_client.invoke_fn name args)
+    };
+  A.exit_edit ~select:true;
+  let rec wait_for_save remaining =
+    if Option.is_some !reject_save || remaining = 0 then Js.Promise.resolve ()
+    else
+      let* () = h.wait_ms 10 in
+      wait_for_save (remaining - 1)
+  in
+  let* () = wait_for_save 40 in
+  check "rejected exit save reached the worker" (Option.is_some !reject_save);
+  set_editing ~uuid:"b2" ~buffer:"second editor" ~caret:13 ~base:"second";
+  Option.iter (fun fail -> fail ()) !reject_save;
+  let* () = settle h 40 in
+  check "rejected exit save leaves the clicked editor open"
+    (S.editing_uuid () = Some "b2");
+  check "rejected exit save keeps the clicked editor input"
+    ((editing_now ()).S.buffer = "second editor");
+  Runtime.worker := Some worker;
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -5976,6 +6142,9 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_indent_type_double_undo_caret h in
   let* () = test_indent_undo_restores_start_pos h in
   let* () = test_exit_waits_for_save h in
+  let* () = test_exit_race_preserves_clicked_editor h in
+  let* () = test_shift_exit_without_click_selects h in
+  let* () = test_rejected_exit_save_preserves_clicked_editor h in
   let* () = test_modifier_select_preserves_sidebar_scope h in
   let* () = test_sidebar_escape_selection h in
   let* () = test_select_all_exit h in
