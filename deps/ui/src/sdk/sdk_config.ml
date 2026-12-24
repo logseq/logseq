@@ -415,12 +415,12 @@ let validate_config_file_structure config =
       | Wire.Map entries -> entries
       | _ -> invalid_arg "Graph configuration must be an EDN map")
 
-let read_repo_config_text repo =
+let read_repo_config_text ?(empty="{}") repo =
   let* content = Runtime.invoke2 "thread-api/get-file-content" (Wire.String repo)
     (Wire.String config_path) in
   let config = match content with
-    | Wire.Nil -> "{}"
-    | Wire.String text when String.trim text="" -> "{}"
+    | Wire.Nil -> empty
+    | Wire.String text when String.trim text="" -> empty
     | Wire.String text -> text
     | _ -> invalid_arg "Graph configuration file must be text" in
   Js.Promise.resolve config
@@ -558,22 +558,28 @@ let serialize_config_mutation repo operation =
        |> Js.Promise.catch (fun _ -> finished ();Js.Promise.resolve ()));
     result
 
-let persist_config repo (cfg, content) =
-  let runtime_cfg=validate_runtime_config cfg in
-  let now_ms = Int64.of_float (Js.Date.now ()) in
+let persist_config ?backup repo (cfg, content) =
+  let runtime_cfg = validate_runtime_config cfg in
+  let now = Wire.Date_ms (Int64.of_float (Js.Date.now ())) in
+  let file uuid path text =
+    Wire.Map
+      [ Wire.kw "block/uuid", Wire.Uuid uuid
+      ; Wire.kw "file/path", Wire.String path
+      ; Wire.kw "file/content", Wire.String text
+      ; Wire.kw "file/created-at", now
+      ; Wire.kw "file/last-modified-at", now ] in
+  let config = file (Ui_services.env_random_uuid ()) config_path content in
+  (* Keep the original and the repair in one graph transaction. A failed
+     backup must never leave the replacement as the only surviving copy. *)
+  let files = match backup with
+    | None -> [config]
+    | Some original ->
+        let uuid = Ui_services.env_random_uuid () in
+        [file uuid ("logseq/config.edn.bak-" ^ uuid) original; config] in
   let* result =
     Runtime.invoke "thread-api/transact"
       [ Wire.String repo
-      ; Wire.Array
-          [ Wire.Map
-              (* file-block schema requires :block/uuid *)
-              [ (Wire.kw "block/uuid", Wire.Uuid (Ui_services.env_random_uuid ()))
-              ; (Wire.kw "file/path", Wire.String config_path)
-              ; (Wire.kw "file/content", Wire.String content)
-              ; (Wire.kw "file/created-at", Wire.Date_ms now_ms)
-              ; (Wire.kw "file/last-modified-at", Wire.Date_ms now_ms)
-              ]
-          ]
+      ; Wire.Array files
       ; Wire.Map []
       ; Wire.Nil
       ]
@@ -587,31 +593,19 @@ let write_config repo cfg =
   let cfg = validate_config cfg in
   serialize_config_mutation repo (fun () -> persist_config repo (edit_config "{}" (fun _ -> cfg)))
 
-let mutation_config_text repo =
-  let* content =
-    Runtime.invoke2 "thread-api/get-file-content" (Wire.String repo)
-      (Wire.String config_path)
-  in
-  let default_text = "{:meta/version 1}
-" in
-  match content with
-  | Wire.Nil -> Js.Promise.resolve default_text
-  | Wire.String text when String.trim text = "" ->
-      Js.Promise.resolve default_text
-  | Wire.String text -> (
+let mutate_config repo transform =
+  serialize_config_mutation repo (fun () ->
+    let default_text = Graph_config_template.content in
+    let* text = read_repo_config_text ~empty:default_text repo in
+    let source, backup =
       try
-        ignore (validate_config_file_structure (Edn.parse text));
-        Js.Promise.resolve text
+        ignore (validate_config_file_structure (Edn.parse_exact text));
+        text, None
       with
       | (Edn.Parse_error _ | Invalid_argument _ | Config_duplicate_key _) as error ->
           report_config_error error;
-          Js.Promise.resolve default_text)
-  | _ -> invalid_arg "Graph configuration file must be text"
-
-let mutate_config repo transform =
-  serialize_config_mutation repo (fun () ->
-    let* text = mutation_config_text repo in
-    persist_config repo (edit_config text transform))
+          default_text, Some text in
+    persist_config ?backup repo (edit_config source transform))
 
 (* :app.getCurrentGraphConfigs [...keys] -> value at key path.
    Variadic: each positional arg is one key, so collect all of them. *)

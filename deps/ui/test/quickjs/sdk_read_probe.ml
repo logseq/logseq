@@ -163,6 +163,14 @@ let check_shortcuts invoke =
   spin (fun () -> !completed = 3);
   reload ();
   let parseable text = try ignore (Edn.parse_exact text); true with _ -> false in
+  let paths = invoke "thread-api/q" [Wire.String repo; Wire.Array [
+    Wire.String "[:find ?path :where [?file :file/path ?path]]"]] in
+  let backups = Wire.elems paths |> List.filter_map (fun row ->
+    match Wire.elems row with
+    | [Wire.String path] when String.starts_with ~prefix:"logseq/config.edn.bak-" path ->
+        Some (invoke "thread-api/get-file-content" [Wire.String repo; Wire.String path])
+    | _ -> None) in
+  check "config repair keeps the original source in a graph backup" (backups = [Wire.String "{"]);
   let global_after = source global in
   check "a malformed graph config is repaired before saving a later edit"
     (parseable (graph_text ()) && Keymap_data.already_bound right "ctrl+shift+f12"

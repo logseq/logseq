@@ -6374,6 +6374,7 @@ let test_repo_config_restore_fallback ~finish =
       restore ();
       Js.Promise.resolve ())
      |> Js.Promise.catch (fun error ->
+          check "repo config restore completed" false;
           Ui_services.log_error ("repo config restore test failed", error);
           restore ();
           Js.Promise.resolve ()))
@@ -6393,28 +6394,26 @@ let test_config_mutation_recovery ~finish =
   in
   let file_content = ref (Wire.String "{:ui/show-brackets? false}") in
   let calls = ref [] in
+  let writes = ref [] in
+  let reject = ref false in
   ignore
     (Fake_worker.install (fun name args ->
          calls := !calls @ [ name, args ];
-         match name with
-         | "thread-api/get-file-content" -> !file_content
-         | "thread-api/transact" -> (
-             (match args with
-              | [ Wire.String _repo; Wire.Array [ file ]; _; _ ] -> (
-                  match Wire.map_get_string file "file/content" with
-                  | Some content -> file_content := Wire.String content
-                  | None -> ())
-              | _ -> ());
-             Wire.Nil)
+         match name, args with
+         | "thread-api/get-file-content", _ -> !file_content
+         | "thread-api/transact", [ Wire.String _; Wire.Array files; _; _ ] ->
+             let batch = List.map (fun file ->
+               Option.get (Wire.map_get_string file "file/path"),
+               Option.get (Wire.map_get_string file "file/content")) files in
+             writes := batch :: !writes;
+             if !reject then Wire.Tagged ("error", Wire.String "Write failed")
+             else (
+               file_content := Wire.String (List.assoc Sdk_config.config_path batch);
+               Wire.Nil)
          | _ -> Wire.Nil));
   let transacted_contents () =
-    List.filter_map
-      (fun (name, args) ->
-        match name, args with
-        | "thread-api/transact", [ Wire.String _repo; Wire.Array [ file ]; _; _ ] ->
-            Wire.map_get_string file "file/content"
-        | _ -> None)
-      !calls
+    List.concat !writes |> List.filter_map (fun (path, text) ->
+      if path = Sdk_config.config_path then Some text else None)
   in
   let write_key repo key value =
     Sdk_config.mutate_config repo (fun cfg ->
@@ -6439,8 +6438,8 @@ let test_config_mutation_recovery ~finish =
                        ; Wire.String Sdk_config.config_path ])
            !calls);
       check "Config mutation preserves and updates the current config entry"
-        (transacted_contents () = [ "{:ui/show-brackets? true}" ]);
-      calls := [];
+        (!writes = [[Sdk_config.config_path, "{:ui/show-brackets? true}"]]);
+      writes := [];
       file_content := Wire.Nil;
       let* () = write_brackets "logseq_db_config_missing" false in
       let missing_content = String.concat "
@@ -6449,20 +6448,35 @@ let test_config_mutation_recovery ~finish =
         (contains ":ui/show-brackets? false" missing_content);
       check "A missing config file is recreated from the default config"
         (contains ":meta/version 1" missing_content);
-      calls := [];
-      file_content := Wire.String "{:ui/show-brackets?";
-      let* invalid_write_succeeded =
-        (let* () = write_brackets "logseq_db_config_invalid" false in
-         Js.Promise.resolve true)
-        |> Js.Promise.catch (fun _ -> Js.Promise.resolve false)
-      in
-      let invalid_content = String.concat "
-" (transacted_contents ()) in
-      check "An invalid config file is repaired instead of locking settings writes"
-        (invalid_write_succeeded
-         && contains ":ui/show-brackets? false" invalid_content
-         && contains ":meta/version 1" invalid_content);
-      calls := [];
+      writes := [];
+      let check_repair source =
+        writes := [];
+        file_content := Wire.String source;
+        let* () = write_brackets "logseq_db_config_invalid" false in
+        let backup = match !writes with
+          | [[(path, original); (config, repaired)]]
+            when config = Sdk_config.config_path && path <> config && original = source
+                 && contains ":ui/show-brackets? false" repaired && contains ":meta/version 1" repaired
+                 && Wire.map_get_int (Edn.parse_exact repaired) "start-of-week" = Some 6 ->
+              Some path
+          | _ -> None in
+        check "A single transaction backs up the exact source before repairing config"
+          (Option.is_some backup);
+        Js.Promise.resolve backup in
+      let broken = "{; preserve this comment\r\n :preferred-format :markdown :ui/show-brackets?" in
+      let* first_backup = check_repair broken in
+      let* second_backup = check_repair "{:a 1 :a 2}" in
+      check "Successive config repairs retain distinct backups" (first_backup <> second_backup);
+      writes := [];
+      file_content := Wire.String broken;
+      reject := true;
+      let* failed =
+        (let* () = write_brackets "logseq_db_config_invalid" true in Js.Promise.resolve false)
+        |> Js.Promise.catch (fun _ -> Js.Promise.resolve true) in
+      reject := false;
+      check "A failed transaction leaves the original file intact without a repair-only retry"
+        (failed && !file_content = Wire.String broken && List.length !writes = 1);
+      writes := [];
       file_content := Wire.String "{}";
       let first = write_key "logseq_db_config_overlap" "ui/enable-tooltip?" true in
       let second = write_key "logseq_db_config_overlap" "ui/show-brackets?" false in
@@ -6478,6 +6492,7 @@ let test_config_mutation_recovery ~finish =
       restore ();
       Js.Promise.resolve ())
      |> Js.Promise.catch (fun error ->
+          check "config mutation recovery completed" false;
           Ui_services.log_error ("config mutation recovery test failed", error);
           restore ();
           Js.Promise.resolve ()))
@@ -8799,4 +8814,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))))))))))))))))))))))
+          test_editor_cmds ()))))))))))))))))))))))))))))))))))
