@@ -191,6 +191,15 @@
   (when-not (:full-data-loading? table)
     (or (:full-data table) (:rows table))))
 
+(defn- windowed-full-data-loading?
+  "Select-all reads the unwindowed id list. While that snapshot is missing
+  or stale, bulk actions must not run against ids the windowed table
+  already hid (db-test #1633)."
+  [full-key full-rows]
+  (boolean (and full-key
+                (or (nil? full-rows)
+                    (db-hooks/resource-stale? full-key)))))
+
 (defn- table-selection-summary
   [table row-selection]
   (let [rows (table-action-rows table)
@@ -3965,6 +3974,10 @@
                                                 group-by-property-ident
                                                 query-row-uuids
                                                 initial-row-count))
+        ;; Omit :initial-row-count so subs delays this reload. A tag page
+        ;; keeps this resource mounted after first paint for bulk actions;
+        ;; refreshing it on every membership write rescans every object on
+        ;; the DB worker (db-test #1633). Do not add a row-limit here.
         full-context (view-resource-context view-feature-type sorting filters
                                             input
                                             group-by-property-ident
@@ -4160,8 +4173,9 @@
                                             :partition (:partition paint)
                                             :data data
                                             :full-data full-rows
-                                            :full-data-loading? (and (:full-key plan)
-                                                                     (nil? full-rows))
+                                            :full-data-loading? (windowed-full-data-loading?
+                                                                 (:full-key plan)
+                                                                 full-rows)
                                             :all-row-ids (when (= :flat (:partition paint))
                                                            all-row-ids)
                                             :offset-rows offset-rows

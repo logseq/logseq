@@ -807,6 +807,9 @@
         single (#'views/loaded-view-resource-plan
                 view-uuid :linked-references nil nil "" nil nil 990)]
     (is (= [:view-data view-uuid window-context] (:resource-key plan)))
+    (is (contains? window-context :initial-row-count))
+    (is (not (contains? (:full-context plan) :initial-row-count))
+        "Bulk-action view-data omits :initial-row-count so membership bursts delay that reload.")
     (is (= [:view-data view-uuid (:full-context plan)] (:full-key plan))
         "The full rows resource is available after the first table paint for bulk actions.")
     (is (nil? (#'views/offset-view-data-key view-uuid window-context nil))
@@ -1176,6 +1179,18 @@
         "Select-all actions must not silently fall back to the first window while full rows are loading.")
     (is (false? (:selected-some? summary)))))
 
+(deftest windowed-full-data-loading-waits-while-unwindowed-snapshot-is-stale-test
+  (let [full-key [:view-data (random-uuid) {:feature-type :class-objects}]
+        full-rows [{:block/uuid (random-uuid)}]]
+    (with-redefs [db-hooks/resource-stale? (fn [resource-key]
+                                             (= resource-key full-key))]
+      (is (true? (#'views/windowed-full-data-loading? full-key full-rows))
+          "A stale bulk-action list must not feed Select All after the windowed table hid a row."))
+    (with-redefs [db-hooks/resource-stale? (constantly false)]
+      (is (true? (#'views/windowed-full-data-loading? full-key nil)))
+      (is (false? (#'views/windowed-full-data-loading? full-key full-rows)))
+      (is (false? (#'views/windowed-full-data-loading? nil full-rows))))))
+
 (deftest first-paint-skips-unpinned-property-columns-test
   (let [columns [{:id :block/title} {:id :user.property/actors} {:id :select}]]
     (is (= [{:id :block/title} {:id :select}]
@@ -1366,7 +1381,8 @@
                target-uuid (random-uuid)
                user-uuid (random-uuid)
                view-key [:view-data view-uuid
-                         {:feature-type :class-objects}]
+                         {:feature-type :class-objects
+                          :initial-row-count 26}]
                reaction-key [:block-reactions target-uuid user-uuid]
                view-watch [:class-membership owner-uuid]
                reaction-watch [:reactions target-uuid]

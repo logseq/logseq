@@ -171,3 +171,10 @@
                    subs/resource-snapshot
                    nil-snapshot)]
     (use-external-store-snapshot subscribe! snapshot resource-key)))
+
+(defn resource-stale?
+  "Synchronous stale read for a resource key. Callers that already
+  re-render from another subscription (the windowed view) use this to
+  gate bulk actions while unwindowed view-data waits to reload."
+  [resource-key]
+  (boolean (and resource-key (subs/resource-stale? resource-key))))
