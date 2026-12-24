@@ -328,13 +328,46 @@ let valid_utf8 (s : string) : bool =
   in
   loop 0
 
+(* Only percent-encoded bytes need UTF-8 validation. Raw input text is
+   already Unicode; on Melange it is represented as UTF-16 code units rather
+   than UTF-8 bytes. A multi-byte encoded codepoint is necessarily written as
+   consecutive percent bytes, so each contiguous percent run can be validated
+   independently. *)
+let valid_encoded_utf8_sequences (host : string) : bool =
+  let n = String.length host in
+  let rec scan i =
+    if i >= n then true
+    else if host.[i] <> '%' then scan (i + 1)
+    else
+      let payload = Buffer.create 8 in
+      let rec collect j =
+        if j + 2 < n && host.[j] = '%' then begin
+          let high =
+            match digit_value host.[j + 1] with
+            | Some digit when digit < 16 -> digit
+            | _ -> 0
+          in
+          let low =
+            match digit_value host.[j + 2] with
+            | Some digit when digit < 16 -> digit
+            | _ -> 0
+          in
+          Buffer.add_char payload (Char.chr ((high * 16) + low));
+          collect (j + 3)
+        end else j
+      in
+      let next = collect i in
+      valid_utf8 (Buffer.contents payload) && scan next
+  in
+  scan 0
+
 (* Special-scheme and file hosts are percent-decoded and UTF-8 validated
    before host character and IPv4 validation. *)
 let valid_domain_host ~(ipv6 : bool) (host : string) : bool =
   match percent_decode_host host with
   | None -> false
   | Some decoded ->
-      valid_utf8 decoded
+      valid_encoded_utf8_sequences host
       && (ipv6
           || (not (String.exists is_forbidden_domain_char decoded))
              && valid_ipv4_host decoded)
