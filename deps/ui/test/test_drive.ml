@@ -3425,8 +3425,12 @@ let test_directory_import_preview (host : Edit_flow_test.host) =
         let dialogs = Dialogs_state.value () in
         check "Directory import scans a plain folder before creating a graph"
           (match !requests with
-           | [[Wire.Nil; Wire.Array [entry]; Wire.Map []]] ->
-             Wire.map_get_string entry "fs-path" = Some "/picked-root/notes.md"
+           | [[Wire.Nil; Wire.Array [entry]; options]] ->
+             let user = Option.get (Wire.get options "user-options") in
+             Wire.get user "convert-all-tags?" = Some (Wire.Bool false)
+             && Wire.get user "remove-inline-tags?" = Some (Wire.Bool true)
+             && Wire.get user "extract-code-snippets" = Some (Wire.Bool false)
+             && Wire.map_get_string entry "fs-path" = Some "/picked-root/notes.md"
              && dialogs.confirm = None
            | _ -> false);
         check "Import preview shows ignored paths"

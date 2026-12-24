@@ -23,12 +23,22 @@ type confirm =
   ; on_confirm : unit -> unit
   }
 
+type file_graph_options =
+  { extract_code : bool Signal.state
+  ; all_tags : bool Signal.state
+  ; tags : string Signal.state
+  ; remove_tags : bool Signal.state
+  ; properties : string Signal.state
+  ; parents : string Signal.state
+  }
+
 type prompt_preview =
   { heading : string
   ; summary : string
   ; details : string
   ; logo : string option
   ; change_file : (string -> unit) option
+  ; file_graph : file_graph_options option
   }
 
 type prompt =

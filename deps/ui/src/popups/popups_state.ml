@@ -825,6 +825,9 @@ let slash_items ~statuses ~priorities ~has_heading : ac_item list =
          ~english:(U.en_text "editor.slash/cloze") ~icon:"brackets-contain"
          (Emit ("{{cloze }}", 2))]
     ] in
+  let items =
+    if Settings_state.config_bool "ui/show-command-doc?" ~default:true then items
+    else List.map (fun item -> {item with ai_title = None; ai_help = false}) items in
   let labels = Hashtbl.create (List.length items) in
   let items = List.fold_right (fun item result ->
       if (match item.ai_act with Portable_command _ -> true | _ -> false) then item :: result

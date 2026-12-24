@@ -430,7 +430,7 @@ let discard_file_graph_scan scan_cache =
              Ui_services.log_error ("Directory scan cleanup failed", error);
              Js.Promise.resolve Wire.Nil)
 
-let run_file_graph_import ?scan_cache repo config files =
+let run_file_graph_import ?scan_cache ~options repo config files =
   let previous_repo = (Runtime.model ()).Model.repo in
   let attaching = ref false in
   let partial = ref false in
@@ -455,7 +455,7 @@ let run_file_graph_import ?scan_cache repo config files =
       | None -> [] in
     let* result =
       Runtime.invoke "thread-api/import-file-graph"
-        ([ Wire.String repo; config; files; Wire.Map [] ] @ scan_args)
+        ([ Wire.String repo; config; files; options ] @ scan_args)
     in
     import_in_progress := false;
     clear_import_file_handles ();
@@ -779,6 +779,20 @@ let directory_preview_details report ignored =
    even when the user has already chosen another source. *)
 let directory_scan = ref `Idle
 
+let file_graph_options (form : Dialogs_state.file_graph_options) =
+  let names field =
+    Signal.get_state field |> String.split_on_char ',' |> List.map String.trim
+    |> List.filter (( <> ) "") |> List.sort_uniq String.compare
+    |> List.map (fun name -> Wire.String name) in
+  let all_tags = Signal.get_state form.all_tags in
+  Wire.Map [Wire.kw "user-options", Wire.Map
+    [ Wire.kw "extract-code-snippets", Wire.Bool (Signal.get_state form.extract_code)
+    ; Wire.kw "convert-all-tags?", Wire.Bool all_tags
+    ; Wire.kw "tag-classes", Wire.Array (if all_tags then [] else names form.tags)
+    ; Wire.kw "remove-inline-tags?", Wire.Bool (Signal.get_state form.remove_tags)
+    ; Wire.kw "property-classes", Wire.Array (names form.properties)
+    ; Wire.kw "property-parent-classes", Wire.Array (names form.parents) ]]
+
 let preview_file_graph (first : Ui_services.file) files =
   if !directory_scan = `Idle && not !import_in_progress then begin
     directory_scan := `Scanning;
@@ -795,8 +809,12 @@ let preview_file_graph (first : Ui_services.file) files =
     ignore
       ((let* () = Js.Promise.resolve () in
         let* config, entries, ignored = prepare_file_graph_import ~config_error files in
+        let field initial = Signal.state (Signal.signal_owner (Dialogs_state.signal ())) initial in
+        let form = { Dialogs_state.extract_code = field false; all_tags = field false;
+                     tags = field ""; remove_tags = field true; properties = field ""; parents = field "" } in
+        let scanned_options = file_graph_options form in
         let* report =
-          Runtime.invoke "thread-api/scan-file-graph" [config; entries; Wire.Map []]
+          Runtime.invoke "thread-api/scan-file-graph" [config; entries; scanned_options]
         in
         Outliner_ops.check_loader_result report;
         if Wire.map_get_int report "page-count" = None then
@@ -818,14 +836,20 @@ let preview_file_graph (first : Ui_services.file) files =
         let scan_cache = Wire.get report "scan-cache" in
         if stop_scanning () then begin
           let preview = { Dialogs_state.heading = T.t "import/scan-title"; summary; details;
-                          logo = None; change_file = None } in
+                          logo = None; change_file = None; file_graph = Some form } in
           ask_name_and_run ~restored:true ?default_value ~preview
             ~on_dismiss:(fun () ->
               clear_import_file_handles ();
               ignore (discard_file_graph_scan scan_cache))
             (fun repo ->
               with_file_graph_import repo (fun () ->
-                  run_file_graph_import ?scan_cache repo config entries))
+                  let options = file_graph_options form in
+                  (* The scan caches converted transactions, not just file metadata. *)
+                  if options = scanned_options then
+                    run_file_graph_import ?scan_cache ~options repo config entries
+                  else
+                    let* _ = discard_file_graph_scan scan_cache in
+                    run_file_graph_import ~options repo config entries))
         end else begin
           clear_import_file_handles ();
           ignore (discard_file_graph_scan scan_cache)
@@ -903,7 +927,7 @@ let import_notion repo (file : Ui_services.file) =
       in
       match entries with
       | None -> Js.Promise.resolve false
-      | Some files -> run_file_graph_import repo Wire.Nil files)
+      | Some files -> run_file_graph_import ~options:(Wire.Map []) repo Wire.Nil files)
 
 let import_roam repo (file : Ui_services.file) =
   let* text = promise_of (file.file_text ()) in
@@ -983,7 +1007,7 @@ let run_files kind files =
     let preview =
       { Dialogs_state.heading = T.t1 "import/from-source" source.label
       ; logo = (match source.symbol with Logo url -> Some url | Glyph _ -> None)
-      ; summary = file.file_name; details = ""; change_file = Some change_file }
+      ; summary = file.file_name; details = ""; change_file = Some change_file; file_graph = None }
     in
     ask_name_and_run ~restored ?default_value ~preview (fun repo -> run repo file)
   in
