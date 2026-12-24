@@ -496,13 +496,16 @@ let test_workspace_tab_active_style () =
     Runtime.signal_set st.layout layout;
     flush ();
     (* Before measurement only the current tab is mounted. *)
+    let accent mode = List.assoc "--lx-active-tab-border" (Ui_theme.base_snapshot mode).vars in
+    check "Light tabs use black and dark tabs keep their primary accent"
+      (accent Ui_theme.Light = "#000000" && accent Ui_theme.Dark = "hsl(var(--primary))");
     let check_accent id =
       match find_attr "data-workspace-id" (string_of_int id) with
       | active :: _ ->
           check "active workspace tab has a persistent accent border"
-            (M.string_prop active "border-color" = Some "hsl(var(--primary))");
+            (M.string_prop active "border-color" = Some "var(--lx-active-tab-border)");
           check "active workspace tab has a persistent accent fill"
-            (M.string_prop active "background" = Some "var(--lx-accent-03, var(--ls-tertiary-background-color))")
+            (M.string_prop active "background" = Some "var(--lx-active-tab-bg)")
       | [] -> check "active tab renders" false
     in
     check_accent first_id;
