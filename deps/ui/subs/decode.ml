@@ -358,14 +358,12 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
     | tag -> Wire.map_get_int tag "db/id"
   in
   (* Keep every class for structural checks, including those without chips. *)
-  let chips = List.filter (fun tag -> not (tag_hidden tag)) tag_entries in
-  let tag_titles =
-    List.filter_map
-      (function
-        | Wire.Map _ as tag -> Wire.map_get_string tag "block/title"
-        | Wire.Keyword s -> Some s
-        | _ -> None)
-      chips
+  let chips, tag_titles =
+    tag_entries
+    |> List.filter_map (fun tag ->
+        if tag_hidden tag then None
+        else Option.map (fun title -> tag, title) (Wire.map_get_string tag "block/title"))
+    |> List.split
   in
   let num_prop k =
     match Wire.get w k with

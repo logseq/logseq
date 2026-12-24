@@ -2192,14 +2192,15 @@ let test_outliner_ops5 () =
     && not (Decode.tag_hidden (wmap [])));
   let mixed = Decode.block_of_wire (wmap [
     "block/tags", Wire.Array [
+      Wire.Keyword "logseq.class/Asset";
       wmap ["db/id", Wire.Int 1; "db/ident", Wire.kw "logseq.class/Math-block";
             "block/title", Wire.String "Math"; "logseq.property.class/hide-from-node", Wire.Bool true];
       wmap ["db/id", Wire.Int 2; "db/ident", Wire.kw "user.class/Topic";
-            "block/title", Wire.String "Topic"; "block/uuid", Wire.Uuid "topic";
+            "block/title", Wire.String "Topic name"; "block/uuid", Wire.Uuid "topic";
             "logseq.property.class/hide-from-node", Wire.Bool false]]]) in
-  check "Hidden tags keep their class without displacing visible chip identities"
+  check "Only titled, visible tags contribute chip labels and identities"
     (mixed.block_tag_idents = ["logseq.class/Math-block"; "user.class/Topic"]
-     && mixed.block_tags = ["Topic"] && mixed.block_chip_idents = ["user.class/Topic"]
+     && mixed.block_tags = ["Topic name"] && mixed.block_chip_idents = ["user.class/Topic"]
      && mixed.block_tag_uuids = ["topic"] && mixed.block_tag_db_ids = [2]);
   let tagged =
     { (block ~children:[ { (block "k" "c") with Model.block_tag_ids = [ 3 ] } ]

@@ -137,8 +137,16 @@ let display_property_map ~cache db (property_id : string) : Wire.t option =
 
 (* Only text blocks owned by this property form an editable outline.
    Following the children of a node reference could pull in an entire page. *)
-let text_outline db (property : entity) value =
+let text_outline ~cache db (property : entity) value =
   let rec descend (block : entity) summary =
+    let summary =
+      match Ldb.ref_ids block "block/tags" with
+      | [] -> summary
+      | ids ->
+          let tags = List.map (fun id ->
+              Render_snapshot.property_value_to_plain ~cache db "block/tags" (Ref id)) ids in
+          Wire.Map (Plain_value.assoc "block/tags" (Wire.Array tags) (Wire.as_map summary))
+    in
     let children = Ldb.get_children block |> List.filter_map (fun child ->
       if Ldb.truthy (Ldb.value child "logseq.property/deleted-at") then None
       else Some (descend child (Plain_value.ref_value_summary db child.id))) in
@@ -179,7 +187,7 @@ let display_property_row ~cache db (property_id : string) (value : Wire.t) :
         | Some definition when value <> Wire.Nil
             && Ldb.value definition "logseq.property/type" = Some (Keyword "default")
             && property_id <> "logseq.property/default-value" ->
-            text_outline db definition value
+            text_outline ~cache db definition value
         | _ -> value in
       Some
         (Wire.Map
