@@ -73,7 +73,7 @@ pin_datascript datascript-ocaml-melange.dev
 pin_datascript datascript-ocaml-native.dev
 # Native DataScript uses strong references for restored index nodes.
 # Pin the bounded LRU implementation so a graph scan cannot retain every node.
-pin_git persistent_sorted_set_ocaml git+https://github.com/logseq/persistent-sorted-set-ocaml.git#22c94d410ab97a5ca04fa67d7857d3d07ab02f1f
+pin_git persistent_sorted_set_ocaml git+https://github.com/logseq/persistent-sorted-set-ocaml.git#dd0b28e2180bba5f482b71d2522ca5aff63cab75
 # Pin the revision whose opam metadata no longer conflicts with dune 3.25;
 # the 0.2.0 release is unbuildable in a fresh current switch.
 pin_git melange-fest git+https://github.com/ahrefs/melange-fest.git#d12e265cd22e9b2d6c3f56e118853239b226a3bb
