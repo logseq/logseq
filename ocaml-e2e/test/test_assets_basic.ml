@@ -263,6 +263,10 @@ let () =
     let container =
       Playwright.locator_first (Pw.q env "#main-content-container .asset-container")
     in
+    let* (asset_uuid : string) =
+      Pw.eval_js env
+        "document.querySelector('#main-content-container .asset-container button[id^=asset-menu-btn-]')?.id.replace('asset-menu-btn-', '')"
+    in
     let* () = Playwright.hover container in
     let* () =
       Pw.click_l
@@ -283,4 +287,39 @@ let () =
       Pw.click_l (Playwright.locator_first (Util.get_by_text env "Delete image" true))
     in
     let* () = E2e_assert.have_count env img_q 0 in
+    let* () = Block.undo env in
+    let* () = E2e_assert.have_count env img_q 1 in
+    let* _ =
+      Playwright.wait_for_function page
+        "document.querySelector('#main-content-container .asset-container img')?.naturalWidth > 0"
+    in
+    let* () = Block.redo env in
+    let* () = E2e_assert.have_count env img_q 0 in
+    let* () = Block.undo env in
+    let* () = E2e_assert.have_count env img_q 1 in
+    let* _ =
+      Playwright.wait_for_function page
+        "document.querySelector('#main-content-container .asset-container img')?.naturalWidth > 0"
+    in
+    let* (asset_file_exists : bool) =
+      Pw.eval_js_arg env
+        {|async uuid => {
+          const repo = (await logseq.api.get_current_graph()).url;
+          const graph = repo.replace(/^logseq_db_/, '');
+          try {
+            const stat = await pfs.stat('/' + graph + '/assets/' + uuid + '.png');
+            return stat.type === 'file';
+          } catch (_) {
+            return false;
+          }
+        }|}
+        asset_uuid
+    in
+    Fest.equal asset_file_exists true Fest.expect;
+    let* () = Pw.refresh env in
+    let* () = E2e_assert.have_count env img_q 1 in
+    let* _ =
+      Playwright.wait_for_function page
+        "document.querySelector('#main-content-container .asset-container img')?.naturalWidth > 0"
+    in
     Fixtures.validate_graph env)

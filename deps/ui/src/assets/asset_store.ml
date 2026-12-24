@@ -265,8 +265,8 @@ let backup_entries ~repo =
         in
         collect ""
 
-(* (repo,name) -> object URL, cached so re-renders reuse it; revoked in
-   delete_asset *)
+(* (repo,name) -> object URL, cached so re-renders reuse it; revoked when
+   the rendered asset is invalidated or its file is deleted. *)
 
 external make_url : Webapi.Blob.t -> string = "createObjectURL"
   [@@mel.scope "URL"]
