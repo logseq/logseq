@@ -5661,6 +5661,27 @@ let test_scoped_keyboard_selection () =
       press ~shift:true "main" "endpoint-tail" None;
       check "A row with an explicit embed host anchors the range on that host"
         (not (S.is_selected "endpoint-between") && placements () = ["endpoint-host"; "endpoint-tail"]);
+      let endpoint_scope = Outliner_projection.embedded_scope ~scope:"main" endpoint_host in
+      S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      press ~shift:true endpoint_scope "endpoint-source" (Some "endpoint-host");
+      press ~shift:true "main" "endpoint-tail" None;
+      check "A first Shift-click on an embed starts the next range at the embed"
+        (not (S.is_selected "endpoint-between") && placements () = ["endpoint-host"; "endpoint-tail"]);
+      A.clear_selection ();
+      press ~meta:true "main" "endpoint-between" None;
+      press ~meta:true endpoint_scope "endpoint-source" (Some "endpoint-host");
+      check "Adding an embed keeps the toolbar in the surrounding outline"
+        (S.selection_scope () = "main" && S.is_selected "endpoint-between"
+         && S.is_selected "endpoint-source");
+      let list_scope = "result-list" in
+      let projected = S.rendered_block ~scope:list_scope endpoint_host in
+      S.extra_sources := [S.make_block_source ~scope:list_scope ~kind:S.Outliner
+        (fun () -> [projected; endpoint_between; endpoint_source; block "endpoint-tail" "Tail"])];
+      A.clear_selection ();
+      press ~meta:true list_scope "endpoint-source" None;
+      press ~shift:true list_scope "endpoint-tail" None;
+      check "A projected embed above the clicked source cannot capture the range"
+        (not (S.is_selected "endpoint-between") && placements () = ["endpoint-source"; "endpoint-tail"]);
       let duplicate_source = block "duplicate-source" "Duplicate source" in
       let duplicate_host = {(block "duplicate-host" "") with Model.block_link = Some 60;
         block_embed_children = [duplicate_source]} in

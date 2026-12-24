@@ -65,6 +65,7 @@ type selection_snapshot = {
   snapshot_scope : string;
   snapshot_footer : string option;
   snapshot_anchor : string option;
+  snapshot_anchor_owner : (string * string) option;
   snapshot_action_bar : bool;
 }
 type draft_selection_return = {
@@ -101,6 +102,7 @@ type t = {
   selection_scope : string;
   selected_footer : string option;
   anchor : string option;
+  anchor_owner : (string * string) option;
   action_bar : bool;
   collapsed : String_set.t;
   expanded : String_set.t;
@@ -118,6 +120,8 @@ val state : unit -> t Signal.state
 val value : unit -> t
 val signal : unit -> t Signal.signal
 val set : (t -> t) -> unit
+val set_with_anchor_owner : (string * string) option -> (t -> t) -> unit
+val range_anchor_owner : scope:string -> string -> string * string
 type focus_request = {
   focus_uuid : string;
   mutable focus_caret : int;

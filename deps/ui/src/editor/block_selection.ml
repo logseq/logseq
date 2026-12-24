@@ -109,10 +109,10 @@ let consume_suppress () =
   suppress_click := false;
   v
 
-let set_anchor uuid =
+let set_anchor owner uuid =
   (* Signal.update stages the value until flush; a deferred anchor read in
      the IO callback must see it, so take the flushing path *)
-  S.set (fun st -> { st with S.anchor = Some uuid })
+  S.set_with_anchor_owner owner (fun st -> { st with S.anchor = Some uuid })
 
 (* cljs block-content mousedown modifiers run block-selection ops
    instead of arming the range drag or starting an edit; returns true
@@ -124,7 +124,7 @@ let shift_range_anchor uuid head_owner =
   let distinct_occurrence anchor =
     match head_owner with
     | Some owner ->
-        owner <> S.original_owner_in_scope ~scope:(S.selection_scope ()) anchor
+        owner <> S.range_anchor_owner ~scope:(S.selection_scope ()) anchor
     | None -> false
   in
   match S.anchor () with
@@ -144,7 +144,7 @@ let select_range ~append range (st : S.t) =
   let selected, selected_hosts = List.fold_left S.add_selection_row (selected, selected_hosts) range in
   let selected_hosts = match st.anchor with
     | Some anchor when S.String_set.mem anchor selected ->
-        let host, scope = S.original_owner_in_scope ~scope:st.selection_scope anchor in
+        let host, scope = S.range_anchor_owner ~scope:st.selection_scope anchor in
         if host = anchor then selected_hosts else S.Hosts.add anchor (host, scope) selected_hosts
     | _ -> selected_hosts in
   {st with selected; selected_hosts}
@@ -163,18 +163,24 @@ let modifier_select ?head_scope ?head_owner ev uuid =
          | Some anchor -> Editor_actions.selection_range ?head_scope ?head_owner anchor uuid
          | None -> [] in
        if range <> [] then
-         S.set (fun st ->
+         let origin = Option.map (S.range_anchor_owner ~scope:(S.selection_scope ()))
+             (if meta then S.anchor () else shift_anchor) in
+         S.set_with_anchor_owner origin (fun st ->
            { (select_range ~append:meta range st) with selected_footer = None;
              anchor = (if meta then st.anchor else shift_anchor); action_bar = true })
        else (
          S.set (fun st -> { st with S.selected_footer = None });
-         if not meta then set_anchor uuid)
+         if not meta then set_anchor head_owner uuid)
      else
-       S.set (fun st ->
+       S.set_with_anchor_owner head_owner (fun st ->
          let selected =
            if S.String_set.mem uuid st.S.selected then S.String_set.remove uuid st.selected
            else S.String_set.add uuid st.selected in
-         {st with S.selected; selected_footer = None;
+         let selection_scope =
+           if S.String_set.is_empty st.selected then Option.value head_scope ~default:st.selection_scope
+           else if S.String_set.cardinal selected > 1 then S.selection_owner_scope st.selection_scope
+           else st.selection_scope in
+         {st with S.selected; selection_scope; selected_footer = None;
            anchor = (if S.String_set.is_empty selected then None else Some uuid);
            action_bar = not (S.String_set.is_empty selected)}));
     (* cljs block-content-on-pointer-down saves the other editing block,
@@ -214,11 +220,11 @@ let arm ev origin (block_el : Ui_services.el) =
       (* The row attribute names the clicked embed host. A UUID-only model
          lookup can resolve another occurrence first, so only the containing
          owner scope comes from that lookup. *)
-      let owner = lazy (match block_el.attr "data-originalblockid" with
+      let owner = match block_el.attr "data-originalblockid" with
         | Some host ->
             let _, owner_scope = S.original_owner_in_scope ~scope uuid in
             host, owner_scope
-        | None -> uuid, scope) in
+        | None -> uuid, scope in
       S.set (fun st ->
           if st.S.selection_scope = scope
              || ((ev.Ui_services.shift || ev.Ui_services.meta || ev.Ui_services.ctrl)
@@ -236,8 +242,7 @@ let arm ev origin (block_el : Ui_services.el) =
          own shift-click behaviors — the selection modifiers only
          apply to the content area *)
       let previous = S.read () in
-      let head_owner = if ev.shift then Some (Lazy.force owner) else None in
-      if modifier_select ~head_scope:scope ?head_owner ev uuid then (
+      if modifier_select ~head_scope:scope ~head_owner:owner ev uuid then (
         (* Several selected embeds can share an outline, but each structural
            operation must act on the host that was actually clicked. *)
         S.set (fun st ->
@@ -249,24 +254,17 @@ let arm ev origin (block_el : Ui_services.el) =
             | _ -> st.selected_hosts in
           let hosts =
             if not (S.String_set.mem uuid st.selected) || (ev.shift && S.Hosts.mem uuid hosts) then hosts
-            else S.Hosts.add uuid (Lazy.force owner) hosts in
-          let selection_scope =
-            if ev.shift || st.anchor <> Some uuid then st.selection_scope
-            else
-              let host, owner_scope = Lazy.force owner in
-              if host = uuid || scope <> owner_scope then scope
-              else Option.value ~default:scope
-                (S.embedded_occurrence_scope ~owner:owner_scope ~host uuid) in
-          {st with S.selected_hosts = hosts; selection_scope});
+            else S.Hosts.add uuid owner hosts in
+          {st with S.selected_hosts = hosts});
         (* Preventing the press leaves focus on the control that revealed the rows. *)
         if S.selection_active ()
            && closest ".block-control,.block-refs-count" (Ui_services.dom_active_element ()) <> None
         then Ui_services.dom_focus_body ())
       else (
         if origin <> Row && S.selection_active () then Editor_actions.clear_selection ();
-        S.set (fun st ->
+        S.set_with_anchor_owner (Some owner) (fun st ->
           let selected_hosts =
-            if S.String_set.mem uuid st.selected then S.Hosts.add uuid (Lazy.force owner) st.selected_hosts
+            if S.String_set.mem uuid st.selected then S.Hosts.add uuid owner st.selected_hosts
             else st.selected_hosts in
           {st with anchor = Some uuid; selected_hosts});
         gesture_context :=
