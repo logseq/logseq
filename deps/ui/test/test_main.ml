@@ -5355,7 +5355,7 @@ let test_user_token_lifecycle ~finish =
              calls := !calls @ [ name ];
              Wire.Nil));
       let* () = Rtc_flows.sign_out () in
-      xfail "Logout asks the worker to clear the persisted E2EE password"
+      check "Logout asks the worker to clear the persisted E2EE password"
         (List.mem "thread-api/clear-e2ee-password" !calls);
       check "Logout clears all stored auth tokens"
         (Ui_services.storage_get "id-token" = None
