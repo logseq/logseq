@@ -5847,6 +5847,15 @@ let test_scoped_keyboard_selection () =
       check "A selected child in a nested reference embed resolves for deletion"
         (delete_roots () = ["child"]);
       A.clear_selection ();
+      let count = Web_dom.create_element "button" in
+      Web_dom.el_set_class count "block-refs-count";
+      Web_dom.el_focus count;
+      toggle nested_scope "linked" (Some "linking");
+      check "A selected reference receives Delete after opening the reference count"
+        (Option.bind (Ui_services.dom_active_element ())
+           (fun el -> el.Ui_services.closest ".block-refs-count") = None
+         && delete_root_hosts () = ["linking"]);
+      A.clear_selection ();
       toggle "reference" "row" None;
       press ~shift:true nested_scope "child" None;
       check "Shift-click reaches a nested reference child in its own scope"
