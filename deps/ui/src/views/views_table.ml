@@ -2775,12 +2775,19 @@ let group_title s gv =
 let table_group_heading inst s gv : t =
  Lui_elements.custom (fun ctx parent ->
   let title = group_title s gv in
-  match Wr.group_value_uuid gv with
-  | Some uuid when Hashtbl.mem s.V.blocks uuid || Hashtbl.mem s.V.ref_titles uuid ->
-      Lui_elements.mount ctx ?parent (Render_inline.page_link ~tag:false ~label:(Render_inline.Ref_label_plain title)
-        ~preview:(inst.V.kind = V.KLinkedRefs && V.effective_group_by s = Some "block/page")
-        ~uuid_sig:(Signal.constant ctx.Lui_ui.ui_scheduler uuid) title)
-  | _ -> Lui_elements.mount ctx ?parent (text ~value:title []))
+  let heading = match Wr.group_value_uuid gv with
+    | Some uuid when V.effective_group_by s = Some "block/page"
+                     && (Hashtbl.mem s.V.blocks uuid || Hashtbl.mem s.V.ref_titles uuid) ->
+        Render_inline.page_link ~tag:false ~label:(Render_inline.Ref_label_plain title)
+          ~preview:(inst.V.kind = V.KLinkedRefs)
+          ~uuid_sig:(Signal.constant ctx.Lui_ui.ui_scheduler uuid) title
+    | Some uuid ->
+        (match Option.bind (Hashtbl.find_opt s.V.blocks uuid) Node_icon.own with
+         | Some icon -> row ~cross:`center ~gap:4 ~min_width:0
+             [ Node_icon_view.el ~size:18. icon; text ~value:title ~min_width:0 [] ]
+         | None -> text ~value:title [])
+    | None -> text ~value:title [] in
+  Lui_elements.mount ctx ?parent heading)
 
 (* ---------- body dispatch ---------- *)
 
@@ -3013,7 +3020,7 @@ let ref_grouped_lines inst (s : V.vstate) (gs : Wr.vrow_group list) : t list =
          let key = "g" ^ string_of_int i in
          let header =
            ref_header inst ~key ~first:(i = 0)
-             ~title:(text ~value:(group_title s g.Wr.gv) [])
+             ~title:(table_group_heading inst s g.Wr.gv)
          in
          header :: ref_group_body inst key s (fun () -> List.map (block_line inst s) g.Wr.grows))
        gs)
@@ -3089,7 +3096,7 @@ let render_list ?list_row_prefix inst s : t =
         (List.mapi
            (fun i g ->
              foldable inst ~key:("g" ^ string_of_int i)
-               ~title:(text ~value:(group_title s g.Wr.gv) [])
+               ~title:(table_group_heading inst s g.Wr.gv)
                ~body:
                  (box ~margin_left:(-8)
                     [ list_stream ?list_row_prefix ~paginate:(more && i = last) inst g.Wr.grows ]))

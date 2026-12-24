@@ -948,6 +948,40 @@ let test_migrate_65_34_advances_repaired_page_order_allocator () =
 let test_default_migrate_repairs_page_order () =
   migrate_65_34_advances_repaired_page_order_allocator ()
 
+(* (deftest migrate-journal-title-format-name-swap-test) — under the
+   custom "yyyy/dd/MM" format the two journals' correct titles are each
+   other's stored titles; the repair must swap them without colliding. *)
+let test_migrate_journal_title_format_name_swap () =
+  let conn = Db_test_util.create_conn_bare () in
+  ignore
+    (Datascript.transact_conn conn
+       (Sqlite_create_graph.initial_tx_data ~db:(Datascript.db conn)
+          ~config_content:"" ()));
+  ignore
+    (Datascript.transact_conn_string conn
+       "[[:db/add \"v\" :db/ident :logseq.kv/schema-version]
+         [:db/add \"v\" :kv/value {:major 65 :minor 35}]
+         [:db/add :logseq.class/Journal :logseq.property.journal/title-format \"yyyy/dd/MM\"]
+         {:block/title \"2024/01/02\" :block/name \"2024/01/02\"
+          :block/journal-day 20240102 :block/tags :logseq.class/Journal}
+         {:block/title \"2024/02/01\" :block/name \"2024/02/01\"
+          :block/journal-day 20240201 :block/tags :logseq.class/Journal}]");
+  ignore (Db_migrate.migrate conn);
+  let db = db_of conn in
+  List.iter
+    (fun (day, title) ->
+      match Ldb.get_journal_page_by_day db day with
+      | Some journal ->
+          check
+            (Printf.sprintf "name-swap: day %d title" day)
+            (Ldb.string_value journal "block/title" = Some title);
+          check
+            (Printf.sprintf "name-swap: day %d name" day)
+            (Ldb.string_value journal "block/name" = Some title)
+      | None ->
+          check (Printf.sprintf "name-swap: journal %d exists" day) false)
+    [ 20240102, "2024/02/01"; 20240201, "2024/01/02" ]
+
 let migrate_cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "default-migrate-repairs-page-order" `Quick
       test_default_migrate_repairs_page_order
@@ -991,7 +1025,9 @@ let migrate_cases : unit Alcotest.test_case list =
       `Quick test_migrate_65_33_adds_gallery_view_properties
   ; Alcotest.test_case
       "migrate-65-34-advances-repaired-page-order-allocator" `Quick
-      test_migrate_65_34_advances_repaired_page_order_allocator ]
+      test_migrate_65_34_advances_repaired_page_order_allocator
+  ; Alcotest.test_case "migrate-journal-title-format-name-swap-test"
+      `Quick test_migrate_journal_title_format_name_swap ]
 
 (* ---------- plain_value_test.cljs ---------- *)
 
@@ -1300,6 +1336,76 @@ let test_explicit_ref_fields_once () =
   check "repeated expansion is stable"
     (Plain_value.with_explicit_ref_fields_recursive enriched = enriched)
 
+(* cljs tag-with-alias-db: bare conn + build-db-initial-data
+   (= Sqlite_export.create_conn), a class aliased to a page-typed alias
+   and an ordinary page aliased to another page-typed alias. Returns
+   (conn, class-uuid, alias-uuid, page-alias-uuid). *)
+let tag_with_alias_conn () : conn * string * string * string =
+  let conn = Sqlite_export.create_conn () in
+  let class_uuid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+  and alias_uuid = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+  and page_alias_uuid = "cccccccc-cccc-cccc-cccc-cccccccccccc" in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:db/id -1
+            :db/ident :user.class/ExampleTag
+            :block/title \"Example Tag\"
+            :block/name \"example tag\"
+            :block/uuid #uuid \"%s\"
+            :block/tags :logseq.class/Tag
+            :block/alias [-2]}
+           {:db/id -2
+            :block/title \"ET\"
+            :block/name \"et\"
+            :block/uuid #uuid \"%s\"
+            :block/tags :logseq.class/Page}
+           {:db/id -3
+            :block/title \"Source Page\"
+            :block/name \"source page\"
+            :block/uuid #uuid \"dddddddd-dddd-dddd-dddd-dddddddddddd\"
+            :block/tags :logseq.class/Page
+            :block/alias [-4]}
+           {:db/id -4
+            :block/title \"SP\"
+            :block/name \"sp\"
+            :block/uuid #uuid \"%s\"
+            :block/tags :logseq.class/Page}]"
+          class_uuid alias_uuid page_alias_uuid));
+  (conn, class_uuid, alias_uuid, page_alias_uuid)
+
+(* master: entity-forward-map-marks-class-alias-pages *)
+let test_entity_forward_map_marks_class_alias_pages () =
+  let conn, class_uuid, alias_uuid, page_alias_uuid = tag_with_alias_conn () in
+  let db = db_of conn in
+  let fm uuid =
+    Plain_value.entity_forward_map db (Option.get (e_at_uuid db uuid))
+  in
+  let class_alias = fm alias_uuid in
+  let page_alias = fm page_alias_uuid in
+  let class_map = fm class_uuid in
+  let get key w = wire_get key (Wire.as_map w) in
+  check "class alias source is a class"
+    (get "block/alias-source-page-class?" class_alias = Some (Wire.Bool true));
+  (match get "block/alias-source-page-id" class_alias with
+   | Some (Wire.Int id) -> (
+       match Ldb.ent_of_id db id with
+       | Some source ->
+           check "class alias source resolves to the aliased class"
+             (Ldb.string_value source "block/title" = Some "Example Tag")
+       | None -> check "class alias source entity exists" false)
+   | _ -> check "class alias source id present" false);
+  (* cljs (true? (entity/class? class-map)) — serialized class pages must
+     stay recognizable as classes: the forward map keeps the class ident *)
+  check "class page keeps its ident"
+    (get "db/ident" class_map = Some (Wire.Keyword "user.class/ExampleTag"));
+  check "page alias source is not a class"
+    (get "block/alias-source-page-class?" page_alias = Some (Wire.Bool false));
+  check "page alias source id present"
+    (match get "block/alias-source-page-id" page_alias with
+     | Some (Wire.Int _) -> true
+     | _ -> false)
+
 let plain_value_cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "explicit-ref-fields-once" `Quick test_explicit_ref_fields_once
   ; Alcotest.test_case
@@ -1326,7 +1432,9 @@ let plain_value_cases : unit Alcotest.test_case list =
       `Quick test_entity_forward_map_includes_own_property_keys
   ; Alcotest.test_case
       "get-block-display-properties-use-resolved-node-values" `Quick
-      test_get_block_display_properties_use_resolved_node_values ]
+      test_get_block_display_properties_use_resolved_node_values
+  ; Alcotest.test_case "entity-forward-map-marks-class-alias-pages"
+      `Quick test_entity_forward_map_marks_class_alias_pages ]
 
 (* ---------- commands_test.cljs ---------- *)
 
@@ -2014,6 +2122,95 @@ let test_repeated_task_reschedules_numeric_scheduled_value () =
      | Some (Int64 _) | Some (Float _) -> true
      | _ -> false)
 
+(* (deftest repeated-task-with-a-cleared-date-test)
+   cljs complete-with-cleared: completes an hourly repeating task with
+   Deadline and Scheduled at 9:00, whose repeat is on `repeat_on` and
+   whose `cleared` date was cleared with the date picker's trash button;
+   returns the block and the commands' tx. The 2030 fixture is in the
+   future relative to any real clock, so the ++ step lands one hour
+   after the original (10:00) regardless of the unpinned now — same
+   clock-independence as
+   repeated-task-with-deadline-and-missing-temporal-property-test. *)
+let complete_with_cleared (repeat_on : attr) (cleared : attr)
+    : entity * tx_op list =
+  let conn = Sqlite_export.create_conn () in
+  let nine = civil_ms 2030 1 10 9 0 in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid \"ffff0000-0000-4000-8000-000000000001\"
+             :block/title \"Regression Sandbox\"
+             :block/name \"regression sandbox\"}
+            {:block/uuid #uuid \"ffff0000-0000-4000-8000-000000000002\"
+             :block/title \"cleared date task\"
+             :block/parent [:block/uuid #uuid \"ffff0000-0000-4000-8000-000000000001\"]
+             :block/page [:block/uuid #uuid \"ffff0000-0000-4000-8000-000000000001\"]
+             :logseq.property.repeat/repeated? true
+             :logseq.property.repeat/recur-frequency 1
+             :logseq.property.repeat/recur-unit :logseq.property.repeat/recur-unit.hour
+             :logseq.property/deadline %Ld
+             :logseq.property/scheduled %Ld
+             :logseq.property/status :logseq.property/status.todo}]"
+          nine nine));
+  let db = db_of conn in
+  let block =
+    Option.get (Db_test_util.find_block_by_content db "cleared date task")
+  in
+  (* what clear-date-property-value! transacts for the trash button *)
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[[:db/add %d :%s :logseq.property/empty-placeholder]
+            [:db/add %d :logseq.property.repeat/temporal-property :%s]
+            [:db/add %d :logseq.property.repeat/repeat-type :logseq.property.repeat/repeat-type.double-plus]]"
+          block.id cleared block.id repeat_on block.id));
+  let report =
+    Datascript.transact_conn_string conn
+      (Printf.sprintf
+         "[[:db/add %d :logseq.property/status :logseq.property/status.done]]"
+         block.id)
+  in
+  (block, Commands.run_commands report.db_after report.tx_data)
+
+let test_repeated_task_with_a_cleared_date () =
+  let ten = civil_ms 2030 1 10 10 0 in
+  let deadline = "logseq.property/deadline"
+  and scheduled = "logseq.property/scheduled" in
+  let value_is_ten txs block a =
+    tx_add_value txs block.id a = Some (Int64 ten)
+  in
+  let status_todo txs block =
+    match tx_add_value txs block.id "logseq.property/status" with
+    | Some (Keyword "logseq.property/status.todo") -> true
+    | _ -> false
+  in
+  (* "Deadline repeats, Scheduled cleared: Deadline moves, Scheduled
+     stays cleared" *)
+  let block, tx = complete_with_cleared deadline scheduled in
+  check "cleared-date: deadline repeats, deadline moves"
+    (value_is_ten tx block deadline);
+  check "cleared-date: deadline repeats, scheduled stays cleared"
+    (tx_add_value tx block.id scheduled = None);
+  check "cleared-date: deadline repeats, status todo"
+    (status_todo tx block);
+  (* "Scheduled repeats, Deadline cleared" *)
+  let block, tx = complete_with_cleared scheduled deadline in
+  check "cleared-date: scheduled repeats, scheduled moves"
+    (value_is_ten tx block scheduled);
+  check "cleared-date: scheduled repeats, deadline stays cleared"
+    (tx_add_value tx block.id deadline = None);
+  check "cleared-date: scheduled repeats, status todo"
+    (status_todo tx block);
+  (* "the repeating date itself cleared: the other date moves, the task
+     is Todo again" *)
+  let block, tx = complete_with_cleared deadline deadline in
+  check "cleared-date: repeating date cleared, no deadline tx"
+    (tx_add_value tx block.id deadline = None);
+  check "cleared-date: repeating date cleared, scheduled moves"
+    (value_is_ten tx block scheduled);
+  check "cleared-date: repeating date cleared, status todo"
+    (status_todo tx block)
+
 (* cljs reschedule-date-property — completes a weekly repeating task whose
    temporal property is the user :date property due, set to journal day
    20260910, and returns the commands' tx. The cljs with-redefs t/now is
@@ -2244,6 +2441,8 @@ let commands_cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "repeated-task-reschedules-numeric-scheduled-value-test" `Quick
       test_repeated_task_reschedules_numeric_scheduled_value
+  ; Alcotest.test_case "repeated-task-with-a-cleared-date-test" `Quick
+      test_repeated_task_with_a_cleared_date
   ; Alcotest.test_case "repeated-date-property-keeps-its-weekday-test"
       `Quick test_repeated_date_property_keeps_its_weekday
   ; Alcotest.test_case "resolve-recur-frequency-test" `Quick

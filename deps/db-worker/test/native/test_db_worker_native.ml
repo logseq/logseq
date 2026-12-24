@@ -804,6 +804,57 @@ let test_import_finalize_cleans_temp_state () =
       check "rows file removed"
         (not (Sys.file_exists (Sync_download.import_rows_path repo))))
 
+(* (deftest cancelled-import-closes-a-pool-that-is-still-opening ...)
+   cljs rebinds <create-temp-sqlite-db! to a deferred pool opening and
+   platform/remove-storage-pool! to record [:closed :removed]; on native
+   the rows "pool" is a plain file, so the port drives the same race
+   through rows_opening directly: close-import-state-for-repo! must wait
+   for the still-opening rows db, then close it and remove its file, and
+   the in-flight chunk import must turn stale. *)
+let test_cancelled_import_closes_rows_db_still_opening () =
+  with_repo_env (fun () ->
+      let repo = "test-db-worker-repo" in
+      let graph_id = "graph" in
+      let import_id = "import" in
+      ignore
+        (File_sys.mkdir_p (Sync_download.import_temp_dir repo) |> await);
+      let opening, finish_opening = Db_worker_effect.wait () in
+      Sync_download.import_state :=
+        Some
+          { Sync_download.aes_key = Wire.Nil
+          ; conn = Db_test_util.create_conn_bare ()
+          ; graph_e2ee = false
+          ; graph_id
+          ; import_id
+          ; rows_db = None
+          ; rows_opening = Some opening
+          ; repo
+          ; total_datoms = None };
+      let closing = Sync_download.close_import_state_for_repo repo in
+      check "import state cleared before the open settles"
+        (!Sync_download.import_state = None);
+      check "close waits for the still-opening rows db"
+        (Db_worker_effect.is_pending closing);
+      let rows_db =
+        Sqlite.open_db ~path:(Sync_download.import_rows_path repo)
+      in
+      Db_worker_effect.wakeup finish_opening rows_db;
+      await closing;
+      check "rows db closed after the open settles" (closed rows_db);
+      check "rows file removed"
+        (not (Sys.file_exists (Sync_download.import_rows_path repo)));
+      let stale =
+        try
+          ignore (Sync_download.import_rows_chunk [] graph_id import_id);
+          None
+        with e -> Some e
+      in
+      match stale with
+      | Some e ->
+          check "import rows chunk is stale after close"
+            (Sync_download.is_stale_import e)
+      | None -> check "import rows chunk is stale after close" false)
+
 (* (deftest db-sync-download-graph-by-id-cleans-temp-pool-on-failure-test ...)
    cljs mocks js/fetch + stream; the port drives Sync_deps.fetch_json /
    Sync_deps.http_send_stream: one framed row batch then a stream error. *)
@@ -2176,6 +2227,9 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "db-sync-import-finalize-cleans-temp-pool-on-success-test"
       `Quick test_import_finalize_cleans_temp_state
+  ; Alcotest.test_case
+      "cancelled-import-closes-a-pool-that-is-still-opening"
+      `Quick test_cancelled_import_closes_rows_db_still_opening
   ; Alcotest.test_case
       "db-sync-download-graph-by-id-cleans-temp-pool-on-failure-test"
       `Quick test_download_graph_by_id_cleans_on_failure

@@ -26,12 +26,22 @@
      native Db_worker_effect sleep blocks, so the 10-worker interleave
      is not observable natively)
 
-   src/test/frontend/worker/sync/restart_test.cljs is NOT ported: it
-   monkey-patches js/setInterval, js/setTimeout and the platform
-   websocket constructor, none of which exist behind the spec/platform
-   boundary. The OCaml Web_socket/Timers spec modules have no injectable
-   driver, so the reconnect/stale-ws branches they exercise are
-   unverifiable natively without changing production code for tests. *)
+   - src/test/frontend/worker/sync/restart_test.cljs — partially ported
+     (see the restart section at the bottom): the native port has the
+     Sync_state.fake_ws endpoint driver, rebindable
+     Sync_client.websocket_connect_fn and injectable timers through
+     Native_test_hooks.install_timers, so the stale-loop/close/start
+     state-machine branches ARE represented. Exact leftovers:
+     * large-title-authorization-backoff-test — the 60s auth cooldown
+       runs on Time.monotonic_now, which has no test seam; only the
+       credential-renewal branch is covered (auth-cooldown tests below).
+     * the full-socket branches of start-reconnects-closed-ws (onopen /
+       onclose over a completed handshake and the asset-queue scan
+       assertions) — a websocket_connect_fn stub cannot complete a fake
+       handshake because Web_socket.t is abstract behind the spec
+       boundary; only the reconnect/backoff/refresh branches are ported.
+     * remote-asset-downloads-bound-concurrency-test (assets_test.cljs)
+       stays dropped for the reason above. *)
 
 open Datascript
 open Db_worker_effect.Infix
@@ -2143,6 +2153,670 @@ let () =
       ~graph_id:(fresh_uuid ()) ~is_current:(fun () -> true) download (List.init 11 succ)) in
   check "a missing title is reported after later batches load"
     (error == missing && List.length !loaded = 10 && List.mem 11 !loaded)
+
+(* ---- util_test.cljs: fetch-json error preservation ---- *)
+
+(* cljs fetch-json-preserves-errors-without-a-cause-test — adapted: the
+   native runtime has no JS error-cause chain. TLS/network exceptions
+   raised by the OCaml transport already carry their own diagnostic
+   message, so fetch-json must propagate the original exception
+   unchanged rather than wrapping (and losing) it. *)
+let () =
+  let network_error = Failure "Failed to fetch" in
+  Native_test_hooks.install_http
+    ~send:(fun _ -> Db_worker_effect.error network_error)
+    ~send_binary:(fun _ -> Db_worker_effect.error network_error);
+  Fun.protect
+    (fun () ->
+       set_auth_token ();
+       clear_sync_hooks ();
+       check "fetch-json propagates a network failure unchanged"
+         (await_error
+            (Sync_util.fetch_json "https://example.com/e2ee/user-keys" ())
+          == network_error))
+    ~finally:(fun () ->
+      Native_test_hooks.restore_http ();
+      clear_sync_hooks ())
+
+(* cljs fetch-json-preserves-network-cause-in-diagnostics-test — adapted:
+   in cljs js/fetch rejects with TypeError("fetch failed") whose .cause
+   carries the TLS code/message, and fetch-json rethrows an ex-info whose
+   message and :code preserve that cause. Native transports raise the
+   TLS failure directly, so the cause detail is already the exception
+   message; the port asserts the diagnostic pipeline keeps it intact. *)
+let () =
+  let tls_error =
+    Failure
+      "UNABLE_TO_GET_ISSUER_CERT_LOCALLY: unable to get local issuer certificate"
+  in
+  Native_test_hooks.install_http
+    ~send:(fun _ -> Db_worker_effect.error tls_error)
+    ~send_binary:(fun _ -> Db_worker_effect.error tls_error);
+  Fun.protect
+    (fun () ->
+       set_auth_token ();
+       clear_sync_hooks ();
+       let result =
+         await_error
+           (Sync_util.fetch_json "https://example.com/e2ee/user-keys" ())
+       in
+       let diagnostic = Sync_util.error_to_diagnostic result in
+       check "fetch-json network diagnostics preserve the transport failure"
+         (result == tls_error
+          && wire_get "message" diagnostic
+             = Some (Wire.String (Sync_util.ex_message tls_error))
+          && wire_get "code" diagnostic <> None))
+    ~finally:(fun () ->
+      Native_test_hooks.restore_http ();
+      clear_sync_hooks ())
+
+(* ---- upload_test.cljs: graph-id->uuid validation ---- *)
+
+(* cljs graph-id->uuid-rejects-an-id-that-is-not-a-uuid-test *)
+let () =
+  check "graph-id->uuid accepts a uuid"
+    (Sync_upload.graph_id_uuid "repo" "6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+     = "6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d");
+  (match
+     try
+       ignore (Sync_upload.graph_id_uuid "repo" "not-a-uuid");
+       `No_error
+     with
+     | Dispatcher.Exn_info (msg, kvs) -> `Exn_info (msg, kvs)
+     | _ -> `Other
+   with
+   | `Exn_info (_msg, kvs) ->
+       check "graph-id->uuid rejects an id that is not a uuid"
+         (Wire.get "field" (Wire.Map kvs) = Some (Wire.Keyword "graph-id")
+          && Wire.get "value" (Wire.Map kvs) = Some (Wire.String "not-a-uuid"))
+   | _ -> check "graph-id->uuid rejects an id that is not a uuid" false)
+
+(* ---- client_op_test.cljs: gc metadata preservation ---- *)
+
+(* cljs gc-on-client-ops-db-preserves-sync-metadata-test — adapted. cljs
+   documents that gc-kvs-table! crashes on the client-ops db (its kvs
+   table is empty, so transit sees undefined), which is why gc-sqlite-dbs!
+   must never include it. The native Graph_gc has no transit decoding on
+   the gc path — an empty kvs table is simply a no-op — so the meaningful
+   native invariant is the observable one: running gc + VACUUM on a
+   client-ops db leaves the sync metadata (local-tx) intact. *)
+let () =
+  let repo = "repo-gc-test" in
+  with_client_ops_db repo (fun db ->
+      Graph_store.create_kvs_table db;
+      Sync_client_op.update_local_tx repo 42;
+      check "local-tx is 42 before gc"
+        (Sync_client_op.get_local_tx repo = Some 42);
+      Graph_gc.gc_kvs_table ~full_gc:true db;
+      check "gc on the empty client-ops kvs table preserves local-tx"
+        (Sync_client_op.get_local_tx repo = Some 42);
+      Sqlite.exec db ~sql:"VACUUM" ~bind:[||];
+      check "vacuum preserves local-tx"
+        (Sync_client_op.get_local_tx repo = Some 42))
+
+(* ---- assets_test.cljs: rejected signed url requests a fresh plan ---- *)
+
+(* cljs rejected-signed-url-can-request-a-fresh-upload-plan — a 403 from
+   the signed upload URL must not be cached: the next upload re-requests
+   a fresh prepare plan instead of reusing the rejected URL. The direct
+   PUT carries no Logseq credential, so it must not trigger the asset
+   auth cooldown either (the second POST happens immediately). *)
+let () =
+  let base_ref = ref "" in
+  let methods = ref [] in
+  let server =
+    Http_server.create (fun req res ->
+        let path = Http_server.req_url req in
+        let method_ = Http_server.req_method req in
+        methods := method_ :: !methods;
+        ignore (await (Http_server.read_body_buffer req));
+        let status, body =
+          match method_, path with
+          | "POST", _ ->
+              200, Printf.sprintf {|{"mode":"direct","url":"%s/signed-upload","headers":{}}|}
+                     !base_ref
+          | "PUT", "/signed-upload" -> 403, "denied"
+          | _ -> 404, "missing"
+        in
+        Http_server.write_head res ~status
+          ~headers:[ "Content-Length", string_of_int (String.length body) ];
+        Http_server.write res body;
+        Http_server.res_end res)
+  in
+  let port = await (Http_server.listen server ~port:0 ~host:"127.0.0.1") in
+  Fun.protect
+    (fun () ->
+       let base = Printf.sprintf "http://127.0.0.1:%d" port in
+       base_ref := base;
+       let repo = "native-asset-signed-url-replan" in
+       let graph_id = fresh_uuid () in
+       let asset_id = fresh_uuid () in
+       let payload = "bytes for a signed upload" in
+       let checksum = await (Crypto.sha256_hex payload) in
+       let conn = asset_conn ~checksum asset_id in
+       Sync_download.set_graph_sync_metadata conn graph_id false;
+       Worker_state.set_datascript_conn repo conn;
+       let previous_config = Worker_state.db_sync_config () in
+       set_sync_config base;
+       set_auth_token ();
+       Fun.protect
+         ~finally:(fun () ->
+           Worker_state.drop_datascript_conn repo;
+           Worker_state.set_db_sync_config previous_config)
+         (fun () ->
+            await (Asset_store.write_bytes ~repo ~name:(asset_id ^ ".png") payload);
+            let attempt () =
+              try
+                await_network
+                  (Sync_assets.upload_remote_asset repo (Some graph_id) asset_id
+                     (Some "png") (Some checksum));
+                None
+              with error -> Some error
+            in
+            let denied = attempt () in
+            check "a rejected signed url fails the upload with its status"
+              (match denied with
+               | Some (Dispatcher.Exn_info (_, kvs)) ->
+                   (match Wire.get "data" (Wire.Map kvs) with
+                    | Some data -> Wire.get "status" data = Some (Wire.Int 403)
+                    | None -> false)
+               | _ -> false);
+            ignore (attempt ());
+            check "a rejected signed url can request a fresh upload plan"
+              (List.rev !methods = [ "POST"; "PUT"; "POST"; "PUT" ])))
+    ~finally:(fun () -> ignore (await (Http_server.close server)))
+
+(* ---- assets_test.cljs: download progress events ---- *)
+
+(* cljs download-remote-asset-clears-progress-when-content-length-is-
+   compressed-size-test / -keeps-compressed-download-active-until-body-
+   arrives-test / -clears-progress-for-uncompressed-and-missing-content-
+   length-test / -clears-progress-when-write-fails-test — adapted to the
+   native progress protocol. The native download reports an unknown total
+   as -1 (an encoded content-length is the compressed size, never the
+   decoded total) and clears progress with a final 0/0 broadcast in a
+   finally — the same "transfer no longer active" signal the cljs tests
+   assert as loaded=total. The write-failure case is driven by a checksum
+   mismatch: Asset_store writes are real on native and have no failure
+   seam, but both failure kinds exit through the same finally. *)
+let capture_asset_progress f =
+  let events = ref [] in
+  Broadcast.set_post_fn (fun ~kind ~payload ->
+      if kind = "rtc-asset-upload-download-progress" then
+        match Transit_codec.of_string payload with
+        | Wire.Array [ _; m ] | Wire.List [ _; m ] ->
+            (match Wire.get "progress" m with
+             | Some p -> events := (wire_get "loaded" p, wire_get "total" p) :: !events
+             | _ -> ())
+        | _ -> ());
+  Fun.protect
+    (fun () -> f (fun () -> List.rev !events))
+    ~finally:(fun () -> Broadcast.set_post_fn (fun ~kind:_ ~payload:_ -> ()))
+
+let () =
+  let body = String.init 3240 (fun i -> Char.chr (i mod 251)) in
+  let gzipped = await (Compression.gzip_encode body) in
+  (* label, extra headers, wire body, checksum matches, send content-length *)
+  let cases =
+    [ "gzip", [ "content-encoding", "gzip" ], gzipped, true, true
+    ; "identity", [], body, true, true
+    ; "no-length", [], body, true, false
+    ; "wrong-checksum", [], body, false, true ]
+  in
+  List.iter
+    (fun (label, extra_headers, wire_body, checksum_matches, send_length) ->
+       let server =
+         Http_server.create (fun req res ->
+             ignore (Http_server.req_method req);
+             let headers =
+               if send_length then
+                 ("content-length", string_of_int (String.length wire_body))
+                 :: extra_headers
+               else extra_headers
+             in
+             Http_server.write_head res ~status:200 ~headers;
+             Http_server.write res wire_body;
+             Http_server.res_end res)
+       in
+       let port = await (Http_server.listen server ~port:0 ~host:"127.0.0.1") in
+       Fun.protect
+         (fun () ->
+            let base = Printf.sprintf "http://127.0.0.1:%d" port in
+            let repo = "native-asset-progress-" ^ label in
+            let graph_id = fresh_uuid () in
+            let asset_id = fresh_uuid () in
+            let checksum =
+              if checksum_matches then await (Crypto.sha256_hex body)
+              else "0000000000000000000000000000000000000000000000000000000000000000"
+            in
+            let conn = asset_conn ~checksum asset_id in
+            Sync_download.set_graph_sync_metadata conn graph_id false;
+            Worker_state.set_datascript_conn repo conn;
+            let previous_config = Worker_state.db_sync_config () in
+            set_sync_config base;
+            set_auth_token ();
+            Fun.protect
+              ~finally:(fun () ->
+                Worker_state.drop_datascript_conn repo;
+                Worker_state.set_db_sync_config previous_config)
+              (fun () ->
+                 capture_asset_progress (fun events ->
+                     let result =
+                       try
+                         await_network
+                           (Sync_assets.download_remote_asset_impl repo (Some graph_id)
+                              asset_id (Some "png"));
+                         true
+                       with _ -> false
+                     in
+                     let name = asset_id ^ ".png" in
+                     if checksum_matches then begin
+                       check (label ^ " download writes the decoded body")
+                         (result && await (Asset_store.read_bytes ~repo ~name) = body);
+                       let first, last =
+                         match events () with
+                         | first :: _ ->
+                             (match List.rev (events ()) with
+                              | last :: _ -> first, last
+                              | [] -> first, first)
+                         | [] -> (None, None), (None, None)
+                       in
+                       let expected_initial_total =
+                         if label = "identity" then Wire.Int 3240 else Wire.Int (-1)
+                       in
+                       check (label ^ " download starts with an active transfer")
+                         (first = (Some (Wire.Int 0), Some expected_initial_total));
+                       check (label ^ " download clears progress when complete")
+                         (last = (Some (Wire.Int 0), Some (Wire.Int 0)))
+                     end else begin
+                       check "a failed download is rejected" (not result);
+                       check "progress clears when the download write fails"
+                         (match events () with
+                          | [] -> false
+                          | xs ->
+                              (match List.rev xs with
+                               | last :: _ -> last = (Some (Wire.Int 0), Some (Wire.Int 0))
+                               | [] -> false))
+                     end)))
+         ~finally:(fun () -> ignore (await (Http_server.close server))))
+    cases
+
+(* ---- restart_test.cljs ---- *)
+
+let with_captured_timers f =
+  let timeouts = ref [] in
+  let intervals = ref [] in
+  Native_test_hooks.install_timers
+    ~set_timeout:(fun ms fn ->
+      let handle = { Native_test_hooks.cancelled = false } in
+      timeouts := (ms, fn, handle) :: !timeouts;
+      handle)
+    ~set_interval:(fun ms fn ->
+      let handle = { Native_test_hooks.cancelled = false } in
+      intervals := (ms, fn, handle) :: !intervals;
+      handle);
+  Fun.protect
+    (fun () -> f timeouts intervals)
+    ~finally:Native_test_hooks.restore_timers
+
+let capture_broadcasts f =
+  let captured = ref [] in
+  Broadcast.set_post_fn (fun ~kind ~payload ->
+      captured := (kind, payload) :: !captured);
+  Fun.protect
+    (fun () -> f captured)
+    ~finally:(fun () -> Broadcast.set_post_fn (fun ~kind:_ ~payload:_ -> ()))
+
+let set_ws_sync_config () =
+  Worker_state.set_db_sync_config
+    (Wire.Map [ kw "ws-url", Wire.String "wss://sync.example.test/sync/%s" ])
+
+(* cljs stale-loop-marks-non-open-ws-closed-test — the stale loop finds a
+   CLOSED socket behind an :open client state: it must tear the connection
+   down (inflight cleared, ws-state closed, interval cancelled, state
+   broadcast) so the reconnect backoff takes over. *)
+let () =
+  with_captured_timers (fun _timeouts intervals ->
+      capture_broadcasts (fun broadcasts ->
+          let repo = "stale-loop-closed-repo" in
+          let close_calls = ref 0 in
+          let ws =
+            Sync_state.fake_ws ~ready_state:3 ~on_send:ignore
+              ~on_close:(fun () -> incr close_calls) ()
+          in
+          let client = Sync_state.new_client repo in
+          client.graph_id <- Some "graph-1";
+          client.ws <- Some ws;
+          client.ws_state := Sync_state.Ws_open;
+          client.online_users := [ Wire.String "user" ];
+          client.upload_request :=
+            Some
+              { Sync_state.entries = [ fresh_uuid (), fresh_uuid () ]
+              ; outliner_ops = []
+              ; t_before = Some 0
+              ; sent_at = Time.monotonic_now ()
+              ; response = Sync_state.Awaiting_response None };
+          Fun.protect
+            (fun () ->
+               Sync_state.db_sync_client := Some client;
+               Sync_client.close_stale_ws_loop client ws
+                 "wss://sync.example.test/sync/graph-1";
+               (match !intervals with
+                | [ (_ms, tick, handle) ] ->
+                    tick ();
+                    check "stale loop marks a non-open ws closed"
+                      (!(client.ws_state) = Sync_state.Ws_closed);
+                    check "stale loop clears inflight uploads"
+                      (!(client.upload_request) = None);
+                    check "stale loop clears online users"
+                      (!(client.online_users) = []);
+                    check "stale loop cancels its own interval"
+                      handle.Native_test_hooks.cancelled;
+                    check "stale loop does not close an already-closed ws again"
+                      (!close_calls = 0);
+                    check "stale loop broadcasts the sync state"
+                      (List.exists (fun (kind, _) -> kind = "rtc-sync-state") !broadcasts)
+                | _ -> check "stale loop installs one interval" false))
+            ~finally:(fun () ->
+              Sync_state.db_sync_client := None;
+              ignore (await (Sync_client.stop ())))))
+
+(* cljs stale-loop-closes-ws-stuck-connecting-test — partially adapted.
+   A freshly connecting socket must be left alone: fully portable. The
+   60s connect-timeout branch reads Time.monotonic_now, and monotonic_ms
+   is abstract behind the spec boundary with no constructor for a
+   backdated reading and no test seam — so the timeout branch itself is
+   driven through its closest sibling instead: a pending hello journal
+   request on the still-connecting socket with response_timeout_ms = 0
+   (the one timeout close_stale_ws_loop does take as a parameter). The
+   pure connect-timeout branch is a leftover — it needs a monotonic
+   clock injection hook that does not exist natively. *)
+let () =
+  with_captured_timers (fun _timeouts intervals ->
+      capture_broadcasts (fun _broadcasts ->
+          let repo = "stale-loop-connecting-repo" in
+          let close_calls = ref 0 in
+          let ws =
+            Sync_state.fake_ws ~ready_state:0 ~on_send:ignore
+              ~on_close:(fun () -> incr close_calls) ()
+          in
+          let client = Sync_state.new_client repo in
+          client.graph_id <- Some "graph-1";
+          client.ws <- Some ws;
+          client.ws_state := Sync_state.Ws_connecting;
+          client.last_ws_message_ts := Time.monotonic_now ();
+          Fun.protect
+            (fun () ->
+               Sync_state.db_sync_client := Some client;
+               Sync_client.close_stale_ws_loop ~response_timeout_ms:0 client ws
+                 "wss://sync.example.test/sync/graph-1";
+               match !intervals with
+               | [ (_ms, tick, _handle) ] ->
+                   tick ();
+                   check "a socket that started connecting recently is left alone"
+                     (!close_calls = 0);
+                   Sync_state.note_journal_request client Hello;
+                   tick ();
+                   (* the close goes through Db_worker_effect.async — a pure
+                      effect resolves inline, so the fake close has already run *)
+                   check "a socket stuck connecting past the response timeout is closed"
+                     (!close_calls = 1)
+               | _ -> check "stale loop installs one interval" false)
+            ~finally:(fun () ->
+              Sync_state.db_sync_client := None;
+              ignore (await (Sync_client.stop ())))))
+
+(* cljs ws-close-clears-inflight-before-reconnect-test — adapted: the
+   cljs test drives attach-ws-handlers! + onclose; in the port the Close
+   event branch inside connect calls connection_closed directly, so the
+   test drives that function — the same code the event handler runs. *)
+let () =
+  with_captured_timers (fun timeouts _intervals ->
+      capture_broadcasts (fun broadcasts ->
+          let repo = "ws-close-inflight-repo" in
+          let ws = Sync_state.fake_ws ~ready_state:1 ~on_send:ignore ~on_close:ignore () in
+          let client = Sync_state.new_client repo in
+          client.graph_id <- Some "graph-1";
+          client.ws <- Some ws;
+          client.ws_state := Sync_state.Ws_open;
+          client.online_users := [ Wire.String "user" ];
+          client.upload_request :=
+            Some
+              { Sync_state.entries =
+                  (let id = fresh_uuid () in [ id, id ])
+              ; outliner_ops = []
+              ; t_before = Some 0
+              ; sent_at = Time.monotonic_now ()
+              ; response = Sync_state.Awaiting_response None };
+          Fun.protect
+            (fun () ->
+               Sync_state.db_sync_client := Some client;
+               Sync_client.connection_closed client
+                 "wss://sync.example.test/sync/graph-1" "close";
+               check "ws close marks the client closed"
+                 (!(client.ws_state) = Sync_state.Ws_closed);
+               check "ws close clears inflight before reconnect"
+                 (!(client.upload_request) = None);
+               check "ws close clears online users"
+                 (!(client.online_users) = []);
+               check "ws close detaches the socket"
+                 (client.ws = None);
+               check "ws close schedules the reconnect backoff"
+                 (!timeouts <> [] && (!(client.reconnect)).timer <> None);
+               check "ws close broadcasts the sync state"
+                 (List.exists (fun (kind, _) -> kind = "rtc-sync-state") !broadcasts))
+            ~finally:(fun () ->
+              Sync_state.db_sync_client := None;
+              ignore (await (Sync_client.stop ())))))
+
+(* cljs start-skips-when-client-op-local-tx-is-missing-test — start! must
+   wait for valid client-op local-tx instead of syncing from 0. *)
+let () =
+  let repo = "missing-local-tx-repo" in
+  let connect_calls = ref 0 in
+  let original_connect = !Sync_client.websocket_connect_fn in
+  let original_expired = !Sync_auth.id_token_expired_fn in
+  Fun.protect
+    (fun () ->
+       with_client_ops_db repo (fun _db ->
+          Sync_client_op.update_graph_uuid repo (Some "graph-1");
+          set_ws_sync_config ();
+          set_auth_token ();
+          Sync_auth.id_token_expired_fn := (fun _ -> false);
+          Sync_client.websocket_connect_fn :=
+            (fun ~url:_ ~on_event:_ ->
+               incr connect_calls;
+               Db_worker_effect.error (Failure "must not connect"));
+          await (Sync_client.start repo);
+          check "start skips when client-op local-tx is missing"
+            (!connect_calls = 0);
+          check "start does not initialize a missing local-tx to 0"
+            (Sync_client_op.get_local_tx repo = None)))
+    ~finally:(fun () ->
+      Sync_client.websocket_connect_fn := original_connect;
+      Sync_auth.id_token_expired_fn := original_expired;
+      Worker_state.set_db_sync_config Wire.Nil;
+      ignore (await (Sync_client.stop ())))
+
+(* cljs start-reconnects-closed-ws-with-stale-open-state-test — adapted.
+   The stale client believes its socket is :open while the socket itself
+   is already CLOSED: start! must not treat it as active and reconnects.
+   The repeated-start backoff and fresh-credential branches drive the
+   same sync/start! path; the onopen/onclose full-handshake branches are
+   not representable because a websocket_connect_fn stub cannot complete
+   a fake handshake (Web_socket.t is abstract) — see the file header. *)
+let () =
+  with_captured_timers (fun _timeouts _intervals ->
+      capture_broadcasts (fun _broadcasts ->
+          let repo = "stale-open-repo" in
+          let connect_calls = ref 0 in
+          let original_connect = !Sync_client.websocket_connect_fn in
+          let original_expired = !Sync_auth.id_token_expired_fn in
+          Fun.protect
+            (fun () ->
+               with_client_ops_db repo (fun _db ->
+                  Sync_client_op.update_graph_uuid repo (Some "graph-1");
+                  Sync_client_op.update_local_tx repo 0;
+                  set_ws_sync_config ();
+                  set_auth_token ~token:"first" ();
+                  Sync_auth.id_token_expired_fn := (fun _ -> false);
+                  Sync_client.websocket_connect_fn :=
+                    (fun ~url:_ ~on_event:_ ->
+                       incr connect_calls;
+                       Db_worker_effect.error (Failure "handshake rejected"));
+                  let stale_ws =
+                    Sync_state.fake_ws ~ready_state:3 ~on_send:ignore ~on_close:ignore ()
+                  in
+                  let stale_client = Sync_state.new_client repo in
+                  stale_client.graph_id <- Some "graph-1";
+                  stale_client.ws <- Some stale_ws;
+                  stale_client.ws_state := Sync_state.Ws_open;
+                  Sync_state.db_sync_client := Some stale_client;
+                  await (Sync_client.start repo);
+                  check "a stale socket with no retry scheduled reconnects"
+                    (!connect_calls = 1);
+                  await (Sync_client.start repo);
+                  check "repeated start respects the scheduled backoff"
+                    (!connect_calls = 1);
+                  set_auth_token ~token:"renewed" ();
+                  await (Sync_client.start repo);
+                  check "fresh credentials allow an immediate reconnect"
+                    (!connect_calls = 2);
+                  await (Sync_client.stop ())))
+            ~finally:(fun () ->
+              Sync_client.websocket_connect_fn := original_connect;
+              Sync_auth.id_token_expired_fn := original_expired;
+              Sync_state.db_sync_client := None;
+              Worker_state.set_db_sync_config Wire.Nil;
+              ignore (await (Sync_client.stop ())))))
+
+(* ---- restart_test.cljs: large-title rehydration ---- *)
+
+let rehydrate_fixture n =
+  let conn = Datascript.create_conn ~schema:(Datascript.schema_of_edn_string "{}") () in
+  let items =
+    List.init n (fun i ->
+        let eid = i + 1 in
+        let obj_wire = Sync_large_title.large_title_object_wire (string_of_int eid) "txt" in
+        ignore
+          (Datascript.transact_conn conn
+             [ Add (Entity_id eid, Sync_large_title.large_title_object_attr,
+                    Ds_wire.value_of_transit obj_wire) ]);
+        Wire.Array
+          [ kw "db/add"; Wire.Int eid
+          ; kw Sync_large_title.large_title_object_attr; obj_wire ])
+  in
+  conn, items
+
+let title_of db eid =
+  match Db_sync_checksum.first_datom_v db eid "block/title" with
+  | Some (String s) -> Some s
+  | _ -> None
+
+(* cljs denied-large-title-batch-stops-before-requesting-every-file *)
+let () =
+  let repo = "denied-titles-repo" in
+  let graph_id = fresh_uuid () in
+  let conn, items = rehydrate_fixture 80 in
+  let requests = ref 0 in
+  set_auth_token ();
+  let download_fn ~repo:_ ~graph_id:_ ~obj:_ ~aes_key:_ =
+    incr requests;
+    Sync_auth.note_asset_status graph_id (Sync_util.auth_token ()) 403;
+    Db_worker_effect.error
+      (Sync_util.ex_info "Access denied" [ kw "status", Wire.Int 403 ])
+  in
+  let error =
+    await_error
+      (Sync_large_title.rehydrate_large_titles repo
+         ~graph_id:(Some graph_id) ~tx_data:(Some items) ~download_fn
+         ~graph_e2ee:(fun () -> false)
+         ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
+         ~conn:(Some conn))
+  in
+  check "denied large title batch fails with the denial status"
+    (match error with
+     | Dispatcher.Exn_info (_, kvs) ->
+         Wire.get "status" (Wire.Map kvs) = Some (Wire.Int 403)
+     | _ -> false);
+  check "denied large title batch stops before requesting every file"
+    (!requests >= 1 && !requests <= 10)
+
+(* cljs missing-large-title-does-not-block-later-batches — extended to
+   the rehydrate level (the existing batch-level test above only counts
+   download calls; this one asserts the titles land on the entities). *)
+let () =
+  let repo = "missing-title-repo" in
+  let graph_id = fresh_uuid () in
+  let conn, items = rehydrate_fixture 11 in
+  let download_fn ~repo:_ ~graph_id:_ ~obj ~aes_key:_ =
+    match Wire.get "asset-uuid" obj with
+    | Some (Wire.String "1") ->
+        Db_worker_effect.error
+          (Sync_util.ex_info "Missing title" [ kw "status", Wire.Int 404 ])
+    | _ -> Db_worker_effect.pure "title"
+  in
+  let error =
+    await_error
+      (Sync_large_title.rehydrate_large_titles repo
+         ~graph_id:(Some graph_id) ~tx_data:(Some items) ~download_fn
+         ~graph_e2ee:(fun () -> false)
+         ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
+         ~conn:(Some conn))
+  in
+  check "a missing large title is reported after the batches"
+    (match error with
+     | Dispatcher.Exn_info (_, kvs) ->
+         Wire.get "status" (Wire.Map kvs) = Some (Wire.Int 404)
+     | _ -> false);
+  let db = Datascript.db conn in
+  check "a missing large title does not block later batches"
+    (title_of db 1 = None
+     && List.for_all (fun eid -> title_of db eid = Some "title")
+          (List.init 10 (fun i -> i + 2)))
+
+(* cljs rehydration-preserves-local-edits-and-replaced-references *)
+let () =
+  let repo = "rehydrate-edits-repo" in
+  let graph_id = fresh_uuid () in
+  let conn, items = rehydrate_fixture 4 in
+  ignore
+    (Datascript.transact_conn conn
+       [ Add (Entity_id 1, "block/title", String "already restored") ]);
+  let calls = ref [] in
+  let download_fn ~repo:_ ~graph_id:_ ~obj ~aes_key:_ =
+    (match Wire.get "asset-uuid" obj with
+     | Some (Wire.String uuid) ->
+         calls := uuid :: !calls;
+         (match uuid with
+          | "2" ->
+              ignore
+                (Datascript.transact_conn conn
+                   [ Add (Entity_id 2, "block/title", String "edited") ])
+          | "3" ->
+              ignore
+                (Datascript.transact_conn conn
+                   [ Add (Entity_id 3, Sync_large_title.large_title_object_attr,
+                          Ds_wire.value_of_transit
+                            (Sync_large_title.large_title_object_wire "new" "txt")) ])
+          | _ -> ())
+     | _ -> ());
+    Db_worker_effect.pure "downloaded"
+  in
+  await
+    (Sync_large_title.rehydrate_large_titles repo
+       ~graph_id:(Some graph_id) ~tx_data:(Some items) ~download_fn
+       ~graph_e2ee:(fun () -> false)
+       ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
+       ~conn:(Some conn));
+  let db = Datascript.db conn in
+  check "rehydration skips already-restored titles"
+    (List.rev !calls = [ "2"; "3"; "4" ]);
+  check "rehydration preserves local edits and replaced references"
+    (title_of db 1 = Some "already restored"
+     && title_of db 2 = Some "edited"
+     && title_of db 3 = None
+     && title_of db 4 = Some "downloaded")
 
 (* ---- summary ---- *)
 

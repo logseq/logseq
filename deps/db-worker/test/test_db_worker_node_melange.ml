@@ -2710,3 +2710,183 @@ let () =
        |> Js.Promise.then_ (fun () ->
               reset_daemon_state ();
               Js.Promise.resolve ()))
+  ;
+
+  (* ---- close-bound-repo-awaits-snapshot-cleanup-before-closing ----
+     master db_worker_node_test.cljs: the cljs close-bound-repo awaited
+     sync-download/close-import-state-for-repo! between db-sync-stop and
+     close-db. In LUI the in-flight snapshot writes are flushed by the
+     platform drain_writes step of close-after!, so the port asserts
+     close-db is not invoked until the drain resolves. *)
+  Fest.Promise.test "close-bound-repo-awaits-snapshot-cleanup-before-closing"
+    (fun () ->
+       reset_daemon_state ();
+       let calls = ref [] in
+       let drain_task, finish_drain = Db_worker_effect.wait () in
+       let proxy =
+         { Db_worker_node.remote_invoke =
+             (fun method_str _args_transit ->
+                calls := !calls @ [ method_str ];
+                Db_worker_effect.pure (Transit_codec.to_string Wire.Nil))
+         ; remote_invoke_binary =
+             (fun _ _ _ -> Db_worker_effect.pure Wire.Nil) }
+       in
+       let previous_platform = !Db_worker_node.platform_ref in
+       Db_worker_node.platform_ref :=
+         Some
+           { Db_worker_node.root_dir = "/tmp"
+           ; storage =
+               { Graph_lifecycle.root = "/tmp"
+               ; graphs_dir = "/tmp"
+               ; lifecycle_dir = "/tmp" }
+           ; drain_writes = (fun () -> drain_task)
+           ; owner_source = "cli"
+           ; embedding_config_fingerprint = "" };
+       let closing = promise_of_task (Db_worker_node.close_bound_repo proxy "demo") in
+       let* () = delay_ms 20 in
+       Fest.expect
+       |> Fest.equal (!calls = [ "thread-api/db-sync-stop" ]) true;
+       Db_worker_effect.wakeup finish_drain ();
+       let* _ = closing in
+       Fest.expect
+       |> Fest.equal
+            (!calls = [ "thread-api/db-sync-stop"; "thread-api/close-db" ])
+            true;
+       Db_worker_node.platform_ref := previous_platform;
+       reset_daemon_state ();
+       Js.Promise.resolve ());
+
+  (* ---- logseq.db-worker.server-list-test ----
+     server_list.ml matches ENOENT through the js error message, so these
+     run on the node runtime the daemon actually uses. *)
+
+  Fest.test "server-list-path-derives-from-root-dir" (fun () ->
+      Fest.expect
+      |> Fest.equal (Server_list.path "/tmp/logseq-root")
+           "/tmp/logseq-root/server-list");
+
+  (* cljs passes nil; the OCaml string api rejects the empty root. *)
+  Fest.test "server-list-path-rejects-missing-root-dir" (fun () ->
+      Fest.expect
+      |> Fest.equal
+           (try
+              ignore (Server_list.path "");
+              false
+            with Failure msg -> msg = "root-dir is required" | _ -> false)
+           true);
+
+  Fest.test "server-list-lock-path-derives-sibling-lock-file" (fun () ->
+      Fest.expect
+      |> Fest.equal (Server_list.lock_path "/tmp/logseq-root/server-list")
+           "/tmp/logseq-root/server-list.lock");
+
+  Fest.Promise.test "server-list-read-entries-ignores-lock" (fun () ->
+      let root_dir = create_tmp_dir "server-list-read-lock-free" in
+      let file_path = Server_list.path root_dir in
+      let lock_file = Server_list.lock_path file_path in
+      write_file_sync file_path "123 456\n";
+      write_file_sync lock_file "locked";
+      let* entries = promise_of_task (Server_list.read_entries file_path) in
+      Fest.expect
+      |> Fest.equal
+           (List.map (fun (e : Server_list.entry) -> e.pid, e.port) entries
+            = [ 123, 456 ])
+           true;
+      Fest.expect |> Fest.equal (exists_sync lock_file) true;
+      Fest.expect |> Fest.equal (read_file_utf8 lock_file) "locked";
+      Js.Promise.resolve ());
+
+  Fest.Promise.test "server-list-append-entry-deduplicates-valid-entry-under-update"
+    (fun () ->
+       let root_dir = create_tmp_dir "server-list-append-dedupe" in
+       let file_path = Server_list.path root_dir in
+       let* () =
+         promise_of_task (Server_list.append_entry file_path ~pid:123 ~port:456)
+       in
+       let* () =
+         promise_of_task (Server_list.append_entry file_path ~pid:123 ~port:456)
+       in
+       Fest.expect
+       |> Fest.equal (read_file_utf8 file_path) "123 456\n";
+       let* entries = promise_of_task (Server_list.read_entries file_path) in
+       Fest.expect
+       |> Fest.equal
+            (List.map (fun (e : Server_list.entry) -> e.pid, e.port) entries
+             = [ 123, 456 ])
+            true;
+       Js.Promise.resolve ());
+
+  Fest.Promise.test "server-list-remove-entry-preserves-unrelated-current-entry"
+    (fun () ->
+       let root_dir = create_tmp_dir "server-list-remove-preserve" in
+       let file_path = Server_list.path root_dir in
+       let* () =
+         promise_of_task
+           (Server_list.rewrite_entries file_path
+              [ { Server_list.pid = 111; port = 222 }
+              ; { Server_list.pid = 333; port = 444 } ])
+       in
+       let* () =
+         promise_of_task (Server_list.remove_entry file_path ~pid:111 ~port:222)
+       in
+       Fest.expect |> Fest.equal (read_file_utf8 file_path) "333 444\n";
+       let* entries = promise_of_task (Server_list.read_entries file_path) in
+       Fest.expect
+       |> Fest.equal
+            (List.map (fun (e : Server_list.entry) -> e.pid, e.port) entries
+             = [ 333, 444 ])
+            true;
+       Js.Promise.resolve ());
+
+  Fest.Promise.test "server-list-append-entry-repairs-stale-lock" (fun () ->
+      let root_dir = create_tmp_dir "server-list-stale-lock" in
+      let file_path = Server_list.path root_dir in
+      let lock_file = Server_list.lock_path file_path in
+      write_file_sync lock_file {|{"pid":999999,"lock-id":"stale-lock"}|};
+      let* () =
+        promise_of_task (Server_list.append_entry file_path ~pid:123 ~port:456)
+      in
+      let* entries = promise_of_task (Server_list.read_entries file_path) in
+      Fest.expect
+      |> Fest.equal
+           (List.map (fun (e : Server_list.entry) -> e.pid, e.port) entries
+            = [ 123, 456 ])
+           true;
+      Fest.expect |> Fest.equal (exists_sync lock_file) false;
+      Js.Promise.resolve ());
+
+  (* the lock spin is wall-clock (write_lock_timeout_ms), so this test
+     takes ~2s like the cljs original. *)
+  Fest.Promise.test "server-list-append-entry-times-out-on-malformed-lock"
+    (fun () ->
+       let root_dir = create_tmp_dir "server-list-malformed-lock" in
+       let file_path = Server_list.path root_dir in
+       let lock_file = Server_list.lock_path file_path in
+       write_file_sync lock_file "not-json";
+       promise_of_task (Server_list.append_entry file_path ~pid:123 ~port:456)
+       |> Js.Promise.then_ (fun () ->
+              Fest.expect |> Fest.ok false;
+              Js.Promise.resolve ())
+       |> Js.Promise.catch (fun e ->
+              (match exn_of_rejection e with
+               | Dispatcher.Exn_info (_, kvs) ->
+                   let wire = Wire.Map kvs in
+                   Fest.expect
+                   |> Fest.equal
+                        (Wire.get "code" wire
+                         = Some (Wire.Keyword "server-list-lock-timeout"))
+                        true;
+                   Fest.expect
+                   |> Fest.equal
+                        (Wire.get "file-path" wire
+                         = Some (Wire.String file_path))
+                        true;
+                   Fest.expect
+                   |> Fest.equal
+                        (Wire.get "lock-path" wire
+                         = Some (Wire.String lock_file))
+                        true
+               | _ -> Fest.expect |> Fest.ok false);
+              Fest.expect
+              |> Fest.equal (read_file_utf8 lock_file) "not-json";
+              Js.Promise.resolve ()))

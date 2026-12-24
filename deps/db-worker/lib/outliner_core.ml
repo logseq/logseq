@@ -583,7 +583,21 @@ let fix_tag_ids (m : Block_map.t) (db : db) : Block_map.t =
     | Some (Vector vs) | Some (List vs) | Some (Set vs) -> vs
     | _ -> []
   in
-  let ref_names = List.filter_map (tag_name db) refs_v in
+  (* cljs reads :block/name directly from the resolved ref maps here.
+     Identity-only journal refs intentionally have no title/name; resolving
+     their db/id back to the entity would make a same-name class tag steal
+     the journal uuid. *)
+  let direct_name v =
+    match map_key_of v "block/name" with
+    | Some (String s) -> Some s
+    | _ -> None
+  in
+  let direct_title v =
+    match map_key_of v "block/title" with
+    | Some (String s) -> Some s
+    | _ -> None
+  in
+  let ref_names = List.filter_map direct_name refs_v in
   let tags_v =
     match mget m "block/tags" with
     | Some (Vector vs) | Some (List vs) | Some (Set vs) -> vs
@@ -602,7 +616,7 @@ let fix_tag_ids (m : Block_map.t) (db : db) : Block_map.t =
           | Some n when List.mem n ref_names ->
               let matched =
                 matching_ref_for_tag ~source:Fun.id tag
-                  (List.filter (fun r -> tag_name db r = Some n) refs_v)
+                  (List.filter (fun r -> direct_name r = Some n) refs_v)
               in
               let tag =
                 match matched with
@@ -621,7 +635,7 @@ let fix_tag_ids (m : Block_map.t) (db : db) : Block_map.t =
           | _ -> tag)
         tags
     in
-    let ref_titles = List.filter_map (tag_title db) refs_v in
+    let ref_titles = List.filter_map direct_title refs_v in
     let lc_ref_titles = List.map Unicode.lowercase ref_titles in
     let tags =
       List.filter
@@ -704,6 +718,71 @@ let entity_select_map (e : entity) : value =
           | Some i -> Some (Keyword "db/ident", Keyword i)
           | None -> None) ])
 
+let existing_ref_entity (db : db) (v : value) : entity option =
+  match map_key_of v "db/id" with
+  | Some x -> Option.bind (id_of_value x) (Ldb.ent_of_id db)
+  | None ->
+      (match uuid_of_value v with
+       | Some u -> entity db (Lookup_ref ("block/uuid", Uuid u))
+       | None ->
+           (match map_key_of v "db/ident" with
+            | Some (Keyword ident) | Some (String ident) -> entity db (Ident ident)
+            | _ -> None))
+
+let live_journal (e : entity) : bool =
+  Ldb.is_journal e && not (Ldb.recycled e)
+
+let journal_day_of_ref (v : value) : int option =
+  match map_key_of v "block/journal-day" with
+  | Some (Int64 day) -> Datascript.Util.int64_to_int day
+  | _ -> None
+
+let existing_journal_page (db : db) (v : value) (existing : entity option)
+    : entity option =
+  match existing with
+  | Some e -> if live_journal e then Some e else None
+  | None ->
+      let by_day =
+        match journal_day_of_ref v with
+        | Some day -> (
+            match Ldb.get_journal_page_by_day db day with
+            | Some page when live_journal page -> Some page
+            | _ -> None)
+        | None -> None
+      in
+      (match by_day with
+       | Some _ as page -> page
+       | None ->
+           (match map_key_of v "block/name" with
+            | Some (String name) -> (
+                match Ldb.get_page db (String name) with
+                | Some page when live_journal page -> Some page
+                | _ -> None)
+            | _ -> None))
+
+let journal_identity_map (page : entity option) (fallback_uuid : string option)
+    (ref : value) : (value * value) list =
+  let identity =
+    match page with
+    | Some e ->
+        List.filter_map
+          (fun x -> x)
+          [ Some (Keyword "db/id", Ref e.id)
+          ; (match Ldb.uuid_value e "block/uuid" with
+             | Some u -> Some (Keyword "block/uuid", Uuid u)
+             | None -> None)
+          ; (match Ldb.ident_of e with
+             | Some ident -> Some (Keyword "db/ident", Keyword ident)
+             | None -> None) ]
+    | None ->
+        (match fallback_uuid with
+         | Some u -> [ Keyword "block/uuid", Uuid u ]
+         | None -> [])
+  in
+  match map_key_of ref "block.temp/original-page-name" with
+  | Some x -> identity @ [ Keyword "block.temp/original-page-name", x ]
+  | None -> identity
+
 (* -> (resolved ref map, page creation tx) *)
 let resolve_page_ref (db : db) ~creation_db ?(base_db : db option) (v : value)
     (tag_names : string list) : value * tx_op list =
@@ -737,92 +816,138 @@ let resolve_page_ref (db : db) ~creation_db ?(base_db : db option) (v : value)
       | Some (String s) -> s
       | _ -> ""
     in
-    let class_ = List.mem name tag_names in
+    let existing_page = existing_ref_entity db v in
+    let existing_is_journal =
+      match existing_page with
+      | Some e -> Ldb.is_journal e
+      | None -> false
+    in
+    let class_ =
+      (not existing_is_journal)
+      && ((match existing_page with
+           | Some e -> Ldb.is_class e
+           | None -> false)
+          || List.mem name tag_names)
+    in
     (* Qualified links can reuse a pending parent. Bare names still
        resolve in the original graph so A/B cannot capture B. *)
     let lookup_db =
       if String.contains name '/' then Lazy.force creation_db else db
     in
-    match (if class_ then None else Ldb.get_page lookup_db (String name)) with
-    | Some page ->
-        let m =
-          match entity_select_map page with
-          | Map kvs -> kvs
-          | _ -> []
-        in
-        (* cljs datascript allocates eids in op order, so a page minted by an
-           earlier page-tx in this insert resolves to the same :db/id the
-           d/with snapshot reported; datascript-ocaml pre-allocates tempid
-           eids, so that :db/id would pin a different entity. block/uuid
-           upsert resolves the same page — drop the stale pin. *)
-        let m =
-          let base = Option.value base_db ~default:db in
-          if lookup_db != base && Ldb.ent_of_id base page.id = None then
-            List.filter (fun (k, _) -> k <> Keyword "db/id") m
-          else m
-        in
-        let m =
-          match map_key_of v "block.temp/original-page-name" with
-          | Some x -> m @ [ (Keyword "block.temp/original-page-name", x) ]
-          | None -> m
-        in
-        (Map m, [])
-    | None ->
-        let title =
-          match map_key_of v "block/title" with
-          | Some (String s) -> s
-          | _ -> name
-        in
-        let uuid_ =
-          match uuid_of_value v with Some u -> Some u | None -> None
-        in
-        let journal_ =
-          (match map_key_of v "block/type" with
-           | Some (String "journal") | Some (Keyword "journal") -> true
-           | _ -> false)
-          || List.mem "logseq.class/Journal" (ref_tag_idents v)
-        in
-        let snapshot = Lazy.force creation_db in
-        let res =
-          Outliner_page.create snapshot title ?uuid:uuid_ ~class_
-            ~journal:journal_ ~split_namespace:true ()
-        in
-        (match res.page_uuid with
-         | Some page_uuid ->
-             let page =
-               match
-                 List.find_opt
-                   (fun w ->
-                     Cljs_map.get w "block/uuid" = Some (Wire.Uuid page_uuid)
-                     && Cljs_map.get w "block/title" <> None)
-                   res.tx_data
-               with
-               | Some w -> Ds_wire.value_of_transit w
-               | None ->
-                   (match entity snapshot (Lookup_ref ("block/uuid", Uuid page_uuid)) with
-                    | Some e -> entity_select_map e
-                    | None -> invalid_arg "resolve-page-ref: resolved page is missing")
-             in
-             let page_fields =
-               List.filter_map
-                 (fun k -> Option.map (fun v -> Keyword k, v) (map_key_of page k))
-                 (if class_ then [ "block/title"; "block/name"; "db/ident" ]
-                  else [ "block/title"; "block/name" ])
-             in
-             let m =
-               match map_key_of v "block.temp/original-page-name" with
-               | Some x ->
-                   page_fields @ [ (Keyword "block.temp/original-page-name", x) ]
-               | None -> page_fields
-             in
-             let m = m @ [ (Keyword "block/uuid", Uuid page_uuid) ] in
-             let tx_data =
-               List.filter_map
-                 (fun w -> tx_op_of_value snapshot (Ds_wire.value_of_transit w))
-                 res.tx_data
-             in
-             (Map m, tx_data)
-         | None -> (v, []))
+    (match
+       if class_ then None else existing_journal_page db v existing_page
+     with
+     | Some journal ->
+         (Map
+            (journal_identity_map (Some journal) (uuid_of_value v) v), [])
+     | None ->
+         (match
+            if class_ then None
+            else
+              (match Ldb.get_page lookup_db (String name) with
+               | Some page when not (Ldb.is_journal page) -> Some page
+               | _ -> None)
+          with
+          | Some page ->
+              let m =
+                match entity_select_map page with
+                | Map kvs -> kvs
+                | _ -> []
+              in
+              (* cljs datascript allocates eids in op order, so a page minted by an
+                 earlier page-tx in this insert resolves to the same :db/id the
+                 d/with snapshot reported; datascript-ocaml pre-allocates tempid
+                 eids, so that :db/id would pin a different entity. block/uuid
+                 upsert resolves the same page — drop the stale pin. *)
+              let m =
+                let base = Option.value base_db ~default:db in
+                if lookup_db != base && Ldb.ent_of_id base page.id = None then
+                  List.filter (fun (k, _) -> k <> Keyword "db/id") m
+                else m
+              in
+              let m =
+                match map_key_of v "block.temp/original-page-name" with
+                | Some x -> m @ [ (Keyword "block.temp/original-page-name", x) ]
+                | None -> m
+              in
+              (Map m, [])
+          | None ->
+              let title =
+                match map_key_of v "block/title" with
+                | Some (String s) -> s
+                | _ -> name
+              in
+              let uuid_ =
+                match uuid_of_value v with Some u -> Some u | None -> None
+              in
+              let journal_ =
+                (match map_key_of v "block/type" with
+                 | Some (String "journal") | Some (Keyword "journal") -> true
+                 | _ -> false)
+                || List.mem "logseq.class/Journal" (ref_tag_idents v)
+              in
+              let snapshot = Lazy.force creation_db in
+              let res =
+                Outliner_page.create snapshot title ?uuid:uuid_ ~class_
+                  ~journal:journal_ ~split_namespace:true ()
+              in
+              (match res.page_uuid with
+               | Some page_uuid ->
+                   let created_entity =
+                     entity snapshot (Lookup_ref ("block/uuid", Uuid page_uuid))
+                   in
+                   let creates_journal =
+                     List.exists
+                       (fun w ->
+                         Cljs_map.get w "block/uuid" = Some (Wire.Uuid page_uuid)
+                         && Cljs_map.get w "block/journal-day" <> None)
+                       res.tx_data
+                   in
+                   let resolved_is_journal =
+                     creates_journal
+                     || (match created_entity with
+                         | Some e -> Ldb.is_journal e
+                         | None -> false)
+                   in
+                   let m =
+                     if resolved_is_journal then
+                       journal_identity_map created_entity (Some page_uuid) v
+                     else
+                       let page =
+                         match
+                           List.find_opt
+                             (fun w ->
+                               Cljs_map.get w "block/uuid" = Some (Wire.Uuid page_uuid)
+                               && Cljs_map.get w "block/title" <> None)
+                             res.tx_data
+                         with
+                         | Some w -> Ds_wire.value_of_transit w
+                         | None ->
+                             (match created_entity with
+                              | Some e -> entity_select_map e
+                              | None -> invalid_arg "resolve-page-ref: resolved page is missing")
+                       in
+                       let page_fields =
+                         List.filter_map
+                           (fun k -> Option.map (fun v -> Keyword k, v) (map_key_of page k))
+                           (if class_ then [ "block/title"; "block/name"; "db/ident" ]
+                            else [ "block/title"; "block/name" ])
+                       in
+                       let fields =
+                         match map_key_of v "block.temp/original-page-name" with
+                         | Some x ->
+                             page_fields @ [ (Keyword "block.temp/original-page-name", x) ]
+                         | None -> page_fields
+                       in
+                       fields @ [ (Keyword "block/uuid", Uuid page_uuid) ]
+                   in
+                   let tx_data =
+                     List.filter_map
+                       (fun w -> tx_op_of_value snapshot (Ds_wire.value_of_transit w))
+                       res.tx_data
+                   in
+                   (Map m, tx_data)
+               | None -> (v, []))))
 
 (* cljs (select-keys m ks) over a Map value *)
 let select_map_keys (v : value) (ks : string list) : (value * value) list =

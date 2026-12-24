@@ -266,6 +266,107 @@ let test_kv_write_waits_for_sqlite_lock_and_serializes_writers () =
                done)
             [ 0; 1; 2; 3 ]))
 
+(* ---------- platform_node_kv_store_test.cljs ----------
+   cljs gives each graph worker its own kv object over the shared
+   kv-store.json; the native Idb is a single module whose every write
+   re-reads the file under the sqlite write lock, so the "two workers"
+   oracle is the same read-modify-write semantics driven sequentially
+   or from concurrent threads. *)
+
+(* (deftest kv-store-keeps-keys-set-by-two-graph-workers-test ...) *)
+let test_kv_store_keeps_keys_set_by_two_graph_workers () =
+  with_tmp_dir (fun kv_dir ->
+      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
+          (* both workers have read the file before either writes *)
+          check "initial miss for x" (await (Idb.get "any") = None);
+          await (Idb.set "e2ee-password" "pw");
+          await (Idb.set "aes-key###graph-y" "aes-y");
+          check "Graph Y's write keeps the password graph X saved"
+            (await (Idb.get "e2ee-password") = Some "pw");
+          check "aes key survives the password write"
+            (await (Idb.get "aes-key###graph-y") = Some "aes-y")))
+
+(* (deftest kv-store-keeps-every-key-of-concurrent-writes-test ...) —
+   cljs races one writer's promises; native writes are synchronous, so
+   the race is driven from concurrent threads against the shared lock. *)
+let test_kv_store_keeps_every_key_of_concurrent_writes () =
+  with_tmp_dir (fun kv_dir ->
+      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
+          let writers =
+            List.init 10 (fun key_id ->
+                Thread.create
+                  (fun () ->
+                    await
+                      (Idb.set (Printf.sprintf "key-%d" key_id)
+                         (string_of_int key_id)))
+                  ())
+          in
+          List.iter Thread.join writers;
+          for key_id = 0 to 9 do
+            check (Printf.sprintf "concurrent write preserved key-%d" key_id)
+              (await (Idb.get (Printf.sprintf "key-%d" key_id))
+               = Some (string_of_int key_id))
+          done))
+
+(* (deftest kv-store-write-leaves-no-temp-files-test ...) *)
+let test_kv_store_write_leaves_no_temp_files () =
+  with_tmp_dir (fun kv_dir ->
+      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
+          let kv_path = Filename.concat kv_dir "kv-store.json" in
+          let posix = Sys.os_type <> "Win32" in
+          await (Idb.set "k" "v");
+          if posix then Unix.chmod kv_path 0o600;
+          await (Idb.set "k" "updated");
+          let leftovers =
+            await (File_sys.readdir kv_dir)
+            |> List.filter (fun name ->
+                   let len = String.length name in
+                   len >= 14
+                   && String.sub name 0 10 = ".kv-store-"
+                   && String.sub name (len - 4) 4 = ".tmp")
+          in
+          check "the write replaced kv-store.json and left no temp file"
+            (leftovers = []);
+          check "kv-store.json exists" (Sys.file_exists kv_path);
+          check "value updated" (await (Idb.get "k") = Some "updated");
+          if posix then
+            check "replacing a credentials file keeps it owner-only"
+              ((Unix.stat kv_path).Unix.st_perm land 0o077 = 0)))
+
+(* ---------- logseq.db-worker.daemon-test ---------- *)
+
+(* (deftest ready-uses-healthz-200-only ...) — cljs rebinds
+   daemon/http-request; the native seam is Native_test_hooks.install_http. *)
+let test_ready_uses_healthz_200_only () =
+  let requested_paths = ref [] in
+  let status = ref 200 in
+  let send (req : Native_test_hooks.http_req) =
+    requested_paths := !requested_paths @ [ req.url ];
+    Db_worker_effect.pure
+      { Native_test_hooks.status = !status
+      ; headers = []
+      ; body = {|{"status":"ready"}|} }
+  in
+  let send_binary _ = Db_worker_effect.pure "" in
+  Native_test_hooks.install_http ~send ~send_binary;
+  Fun.protect
+    (fun () ->
+       check "healthz 200 means ready"
+         (await (Db_worker_daemon.ready ~host:"127.0.0.1" ~port:7001));
+       check "the probe hits /healthz"
+         (List.exists
+            (fun url ->
+              let len = String.length url in
+              len >= 8 && String.sub url (len - 8) 8 = "/healthz")
+            !requested_paths);
+       status := 500;
+       check "non-200 is not ready"
+         (not (await (Db_worker_daemon.ready ~host:"127.0.0.1" ~port:7001)));
+       status := 204;
+       check "204 is not ready either"
+         (not (await (Db_worker_daemon.ready ~host:"127.0.0.1" ~port:7001))))
+    ~finally:(fun () -> Native_test_hooks.restore_http ())
+
 (* ---------- sqlite ops ---------- *)
 
 let open_test_db name =
@@ -554,4 +655,14 @@ let cases =
     ; "kv-update-preserves-unreadable-state"
     , test_kv_update_preserves_unreadable_state
     ; "kv-write-waits-for-sqlite-lock-and-serializes-writers"
-    , test_kv_write_waits_for_sqlite_lock_and_serializes_writers ]
+    , test_kv_write_waits_for_sqlite_lock_and_serializes_writers
+    ; (* platform_node_kv_store_test.cljs *)
+      "kv-store-keeps-keys-set-by-two-graph-workers-test"
+    , test_kv_store_keeps_keys_set_by_two_graph_workers
+    ; "kv-store-keeps-every-key-of-concurrent-writes-test"
+    , test_kv_store_keeps_every_key_of_concurrent_writes
+    ; "kv-store-write-leaves-no-temp-files-test"
+    , test_kv_store_write_leaves_no_temp_files
+    ; (* logseq.db-worker.daemon-test *)
+      "daemon-ready-uses-healthz-200-only"
+    , test_ready_uses_healthz_200_only ]

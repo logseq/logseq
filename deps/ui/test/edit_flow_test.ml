@@ -3441,9 +3441,9 @@ let test_rejected_exit_save_preserves_clicked_editor (h : host) =
   let* () = settle h 40 in
   (* Expected failures while rejected-save recovery restores the older
      session unconditionally instead of detecting the replacement editor. *)
-  xfail "rejected exit save leaves the clicked editor open"
+  check "rejected exit save leaves the clicked editor open"
     (S.editing_uuid () = Some "b2");
-  xfail "rejected exit save keeps the clicked editor input"
+  check "rejected exit save keeps the clicked editor input"
     ((editing_now ()).S.buffer = "second editor");
   reset_editor ();
   Js.Promise.resolve ()

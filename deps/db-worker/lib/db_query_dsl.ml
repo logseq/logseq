@@ -1754,7 +1754,7 @@ type exec_opts =
 let () = Random.self_init ()
 
 (* query-dsl/execute-query *)
-let execute_query (db : db) (query_string : string) (opts : exec_opts) : query_result list list option =
+let execute_query_impl (db : db) (query_string : string) (opts : exec_opts) : query_result list list option =
   if String.length query_string > 0 && query_string <> "\"\"" then
     match
       parse_query db query_string
@@ -1789,6 +1789,18 @@ let execute_query (db : db) (query_string : string) (opts : exec_opts) : query_r
         Some (sample_results (query_result_tuples rows) psample)
     | _ -> None
   else None
+
+(* Test instrumentation: cljs render-resource tests use with-redefs on
+   query-dsl/execute-query to control row order and capture the serialized
+   execution context. Production callers leave the override unset. *)
+let execute_query_override :
+    (db -> string -> exec_opts -> query_result list list option) option ref =
+  ref None
+
+let execute_query (db : db) (query_string : string) (opts : exec_opts) : query_result list list option =
+  match !execute_query_override with
+  | Some f -> f db query_string opts
+  | None -> execute_query_impl db query_string opts
 
 (* query-dsl/execute-custom-query — :query is a DSL form (list), not a
    string. cljs does (resolve-dynamic-template (pr-str (:query m)) {}). *)

@@ -427,6 +427,13 @@ let tmp_sqlite_path dir =
     ^ string_of_int !tmp_sqlite_counter
     ^ ".tmp.sqlite")
 
+(* Backup names are direct child directory names. Generated names already
+   sanitize separators, but user-supplied restore/remove names must not be
+   able to escape the backup root. *)
+let valid_backup_name name =
+  name <> "" && name <> "." && name <> ".."
+  && not (String.contains name '/' || String.contains name '\\')
+
 let validate_graph_name graph =
   let graph_name = graph |> Cli_primitive.string_of_graph |> String.trim in
   if graph_name = "" || graph_name = "." || graph_name = ".." then
@@ -516,6 +523,10 @@ let build ?registry:_ config globals parsed =
                         Error
                           (Error.make Error.Missing_dst
                              "destination graph name is required")
+                      else if not (valid_backup_name src) then
+                        Error
+                          (Error.invalid_options
+                             "backup restore --src must be a backup directory name, not a path")
                       else
                         let dst_graph = Cli_primitive.create_graph dst in
                         let dst_repo = Cli_config.graph_to_repo dst_graph in
@@ -536,9 +547,13 @@ let build ?registry:_ config globals parsed =
               | Parsed_backup_remove opts -> (
                   match (selected_graph, selected_repo) with
                   | Some graph, Some repo ->
-                      Ok
-                        (Graph_backup_remove
-                           { graph; repo; src = String.trim opts.src })
+                      let src = String.trim opts.src in
+                      if not (valid_backup_name src) then
+                        Error
+                          (Error.invalid_options
+                             "backup remove --src must be a backup directory name, not a path")
+                      else
+                        Ok (Graph_backup_remove { graph; repo; src })
                   | _ ->
                       Error
                         (Error.missing_repo "repo is required for backup remove")
@@ -630,6 +645,8 @@ let backup_root_path config graph =
   Filename.concat (graph_path config graph) "backup"
 
 let backup_dir_path config graph name =
+  if not (valid_backup_name name) then
+    invalid_arg ("invalid backup directory name: " ^ name);
   Filename.concat (backup_root_path config graph) name
 
 let backup_db_path backup_dir = Filename.concat backup_dir "db.sqlite"

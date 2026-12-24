@@ -74,13 +74,100 @@ let validate_deleted_block_uuids (deleted : Wire.t) : unit =
       fail "Invalid deleted block UUID set"
         (Wire.Map [ Wire.keyword "deleted-block-uuids", deleted ])
 
-(* structural-entity-ids *)
-let structural_entity_ids (tx_data : datom list) : entity_id list =
-  tx_data
-  |> List.filter_map (fun (d : datom) ->
-         if List.mem d.a membership_affecting_attrs then Some d.e
-         else None)
-  |> Sync_state.distinct_by Fun.id
+(* eavt-scalar — one bounded datom seek in the current db snapshot. *)
+let eavt_scalar (db : db) (entity_id : entity_id) (attr : attr) : value option =
+  match Seq.uncons (datoms db Eavt ~e:entity_id ~a:attr ()) with
+  | Some (d, _) -> Some d.v
+  | None -> None
+
+(* recycled-chain-predicate — an entity is membership-hidden when it or
+   any ancestor is recycled. The cache is owned by one delta build/db
+   snapshot, so each ancestor chain is resolved once and parent cycles
+   cannot loop. *)
+let recycled_chain_predicate (db : db) : entity_id -> bool =
+  let cache = Hashtbl.create 16 in
+  let rec resolve entity_id path seen =
+    let terminal =
+      match Hashtbl.find_opt cache entity_id with
+      | Some recycled -> Some recycled
+      | None ->
+          if List.mem entity_id seen then Some false
+          else if eavt_scalar db entity_id "logseq.property/deleted-at" <> None
+          then Some true
+          else None
+    in
+    match terminal with
+    | Some recycled ->
+        List.iter
+          (fun id -> Hashtbl.replace cache id recycled)
+          (entity_id :: path);
+        recycled
+    | None ->
+        (match eavt_scalar db entity_id "block/parent" with
+         | Some (Ref parent) ->
+             resolve parent (entity_id :: path) (entity_id :: seen)
+         | _ ->
+             List.iter
+               (fun id -> Hashtbl.replace cache id false)
+               (entity_id :: path);
+             false)
+  in
+  fun entity_id -> resolve entity_id [] []
+
+(* descendant-entity-ids — visits each entity at most once across all
+   roots, including the roots. The Avet query is constrained by both attr
+   and parent value, so cost is proportional to the descendant subtree. *)
+let descendant_entity_ids (db : db) (root_ids : entity_id list) : entity_id list =
+  let pending = Queue.create () in
+  let seen = Hashtbl.create 16 in
+  let result = ref [] in
+  List.iter (fun id -> Queue.add id pending) root_ids;
+  while not (Queue.is_empty pending) do
+    let id = Queue.pop pending in
+    if not (Hashtbl.mem seen id) then begin
+      Hashtbl.replace seen id ();
+      result := id :: !result;
+      Seq.iter
+        (fun (d : datom) -> Queue.add d.e pending)
+        (datoms db Avet ~a:"block/parent" ~v:(Ref id) ())
+    end
+  done;
+  List.rev !result
+
+(* structural-entity-ids — direct membership-affecting tx entities plus
+   descendants when a changed entity's inherited recycle visibility
+   flips. Both snapshots share traversal roots to avoid overlapping
+   walks. *)
+let structural_entity_ids (tx_report : tx_report)
+    (recycled_before : entity_id -> bool) (recycled_after : entity_id -> bool)
+    : entity_id list =
+  let direct =
+    tx_report.tx_data
+    |> List.filter_map (fun (d : datom) ->
+           if List.mem d.a membership_affecting_attrs then Some d.e
+           else None)
+    |> Sync_state.distinct_by Fun.id
+  in
+  let roots =
+    List.filter
+      (fun id -> recycled_before id <> recycled_after id)
+      direct
+  in
+  let seen = Hashtbl.create 16 in
+  List.iter (fun id -> Hashtbl.replace seen id ()) direct;
+  let extra = ref [] in
+  let add_descendants ids =
+    List.iter
+      (fun id ->
+         if not (Hashtbl.mem seen id) then begin
+           Hashtbl.replace seen id ();
+           extra := id :: !extra
+         end)
+      ids
+  in
+  add_descendants (descendant_entity_ids tx_report.db_before roots);
+  add_descendants (descendant_entity_ids tx_report.db_after roots);
+  direct @ List.rev !extra
 
 type membership =
   { block_uuid : string
@@ -89,15 +176,18 @@ type membership =
 
 let value_wire (v : value) : Wire.t = Ds_wire.transit_of_value v
 
-(* membership-at — nil when the entity is absent or membership-hidden *)
-let membership_at (db : db) (entity_id : entity_id) : membership option =
+(* membership-at — nil when the entity is absent or membership-hidden.
+   Recycle visibility is inherited through the parent chain; the other two
+   hiding properties remain entity-local, matching cljs. *)
+let membership_at (db : db) (recycled : entity_id -> bool)
+    (entity_id : entity_id) : membership option =
   match entity db (Entity_id entity_id) with
   | None -> None
   | Some e ->
       if
         Ldb.value e "block/closed-value-property" <> None
         || Ldb.value e "logseq.property/created-from-property" <> None
-        || Ldb.value e "logseq.property/deleted-at" <> None
+        || recycled entity_id
       then None
       else
         (match Ldb.ref_ent e "block/parent" with
@@ -152,10 +242,12 @@ let membership_operations (tx_report : tx_report)
     if is_removal then Hashtbl.replace groups uuid (pair :: rm, up)
     else Hashtbl.replace groups uuid (rm, pair :: up)
   in
+  let recycled_before = recycled_chain_predicate db_before in
+  let recycled_after = recycled_chain_predicate db_after in
   List.iter
     (fun entity_id ->
-       let before = membership_at db_before entity_id in
-       let after = membership_at db_after entity_id in
+       let before = membership_at db_before recycled_before entity_id in
+       let after = membership_at db_after recycled_after entity_id in
        if membership_eq before after then ()
        else begin
          (match before with
@@ -165,7 +257,8 @@ let membership_operations (tx_report : tx_report)
          | Some m -> put m.parent_uuid false (m.block_uuid, m.order)
          | None -> ()
        end)
-    (List.rev (structural_entity_ids tx_report.tx_data));
+    (List.rev
+       (structural_entity_ids tx_report recycled_before recycled_after));
   let emitted = Hashtbl.create (Hashtbl.length groups) in
   List.filter_map
     (fun uuid ->

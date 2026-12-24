@@ -334,6 +334,42 @@ let first_page_by_title db page_name : entity_id option =
   |> select_page_name_candidate page_name
   |> Option.map (fun p -> p.id)
 
+let journal_title_format db : string =
+  match counted_entity db (Ident "logseq.class/Journal") with
+  | Some j ->
+      (match value j "logseq.property.journal/title-format" with
+       | Some (String s) -> s
+       | _ -> "MMM do, yyyy")
+  | None -> "MMM do, yyyy"
+
+(* common-initial-data/get-first-page-by-name also resolves an exact
+   current- or default-format journal title to the page carrying that
+   journal day. The exact round-trip check avoids accepting punctuation-
+   or case-insensitive partial parses. *)
+let journal_page_id_by_title db page_name : entity_id option =
+  let normalized = page_name_sanity_lc page_name in
+  let configured = journal_title_format db in
+  let default = Date_time_util.default_journal_title_formatter in
+  let formats = if configured = default then [ default ] else [ configured; default ] in
+  List.find_map
+    (fun format ->
+      match
+        Date_time_util.journal_title_to_int ~formatters:[ format ] page_name
+      with
+      | Some day
+        when normalized
+             = page_name_sanity_lc
+                 (Date_time_util.int_to_journal_title day format) ->
+          (match
+             Seq.uncons
+               (datoms db Avet ~a:"block/journal-day"
+                  ~v:(Int64 (Int64.of_int day)) ())
+           with
+           | Some (d, _) -> Some d.e
+           | None -> None)
+      | _ -> None)
+    formats
+
 let first_page_by_name db page_name : entity_id option =
   let pages =
     pages_by_name db page_name
@@ -342,15 +378,13 @@ let first_page_by_name db page_name : entity_id option =
            | Some page when not (expired_recycled_page page) -> Some page
            | _ -> None)
   in
-  Option.map (fun p -> p.id) (select_page_name_candidate page_name pages)
-
-let journal_title_format db : string =
-  match counted_entity db (Ident "logseq.class/Journal") with
-  | Some j ->
-      (match value j "logseq.property.journal/title-format" with
-       | Some (String s) -> s
-       | _ -> "MMM do, yyyy")
-  | None -> "MMM do, yyyy"
+  match select_page_name_candidate page_name pages with
+  | Some page when not (is_journal page) -> Some page.id
+  | Some page ->
+      (match journal_page_id_by_title db page_name with
+       | Some id -> Some id
+       | None -> Some page.id)
+  | None -> journal_page_id_by_title db page_name
 
 let journal_title_updates db ids =
   let formatter = journal_title_format db in

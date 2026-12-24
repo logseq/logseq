@@ -121,6 +121,66 @@ let copy_url ?(block = false) uuid =
       | None -> Toast.warning (I18n.t (if block then "block/copy-url-unavailable-warning"
                                       else "page/copy-url-unavailable-warning"))
 
+let trim_edge_slashes s =
+  let n = String.length s in
+  let first = ref 0 and last = ref n in
+  while !first < n && s.[!first] = '/' do incr first done;
+  while !last > !first && s.[!last - 1] = '/' do decr last done;
+  String.sub s !first (!last - !first)
+
+let page_name_key s = String.lowercase_ascii (trim_edge_slashes (String.trim s))
+
+let configured_home_page () =
+  match Wire.get (Runtime.model ()).Model.graph_config "default-home" with
+  | Some home -> Wire.map_get_string home "page"
+  | None -> None
+
+let is_configured_home title =
+  match configured_home_page () with
+  | Some home -> page_name_key home = page_name_key title
+  | None -> false
+
+let update_default_home_config update cfg =
+  match cfg with
+  | Wire.Map entries ->
+      Wire.Map
+        (List.map
+           (fun ((key, value) as entry) ->
+             if key = Wire.kw "default-home" then
+               match value with
+               | Wire.Map home -> key, Wire.Map (update home)
+               | _ -> entry
+             else entry)
+           entries)
+  | _ -> cfg
+
+let replace_home_page home new_title =
+  List.map
+    (fun ((key, value) as entry) ->
+      if key = Wire.kw "page" then key, Wire.String new_title
+      else if key = Wire.kw "sidebar" then key, value
+      else entry)
+    home
+
+let remove_home_page home =
+  List.filter (fun (key, _) -> key <> Wire.kw "page") home
+
+let mutate_default_home repo title update =
+  if not (is_configured_home title) then Js.Promise.resolve ()
+  else
+    Sdk_config.mutate_config repo (update_default_home_config update)
+    |> Js.Promise.catch (fun error ->
+           Ui_services.log_error ("Failed to update default home page", error);
+           Js.Promise.resolve ())
+
+let pull_page_title graph uuid =
+  let* page =
+    Runtime.invoke3 "thread-api/pull" (Wire.String graph)
+      (Wire.String "[:block/uuid :block/title]")
+      (Wire.Array [ Wire.kw "block/uuid"; Wire.Uuid uuid ])
+  in
+  Js.Promise.resolve (Wire.map_get_string page "block/title")
+
 let set_public uuid value =
   let graph = repo () in
   let* _ = Properties_data.set_block_property ~block_uuid:uuid
@@ -144,11 +204,18 @@ let rename uuid new_title =
       repo () = graph && Runtime.route () = route
       && (live_hash = hash || live_hash = renamed_hash)
     in
+    let* old_title = pull_page_title graph uuid in
     let* _ =
       Sdk_util.apply_ops_for_repo ~origin:User_edit ~refresh:false graph
         [ Wire.Array [ Wire.Keyword "rename-page"
                      ; Wire.Array [ Wire.Uuid uuid; Wire.String new_title ] ] ]
         (Wire.Map [])
+    in
+    let* () =
+      match old_title with
+      | Some old_title ->
+          mutate_default_home graph old_title (fun home -> replace_home_page home new_title)
+      | None -> Js.Promise.resolve ()
     in
     if not (current ()) then Js.Promise.resolve ()
     else begin
@@ -173,6 +240,16 @@ let restore_recycled uuid title =
 
 let delete uuid =
   let context = Runtime.model () in
+  let graph = repo () in
+  let* title = pull_page_title graph uuid in
+  let* () =
+    match title with
+    | Some title when is_configured_home title ->
+        let* () = mutate_default_home graph title remove_home_page in
+        Toast.success (I18n.t "settings.features/home-default-page-update-success");
+        Js.Promise.resolve ()
+    | _ -> Js.Promise.resolve ()
+  in
   let* response = Outliner_ops.apply_result
       [ Outliner_ops.op "delete-page" [Wire.Uuid uuid; Wire.Map []] ] in
   (match Option.bind response (fun r -> Wire.get r "result") with
