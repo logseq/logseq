@@ -1,0 +1,30 @@
+(lang dune 3.23)
+
+(using melange 1.0)
+
+(name logseq-db-sync-server)
+
+(generate_opam_files true)
+
+(source
+ (github logseq/logseq))
+
+(license MIT)
+
+(package
+ (name logseq-db-sync-server)
+ (synopsis "Melange implementation of the Logseq DB sync server")
+ (depends
+  (ocaml (>= 5.5.0))
+  dune
+  melange
+  melange-transit-core
+  melange-transit-melange
+  melange-edn-core
+  melange-edn-melange
+  persistent_sorted_set_ocaml
+  datascript_ocaml
+  datascript-ocaml-melange
+  stm_spec
+  stm_spec_melange
+  qcheck-core))
