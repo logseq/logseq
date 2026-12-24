@@ -2519,7 +2519,7 @@ let list_row_el inst ~row_uuid ~blk : t =
     | V.KLinkedRefs | V.KUnlinkedRefs -> false
     | _ -> true
   in
-  let b = if not persist_collapse && b.Model.block_is_page then
+  let b = if not persist_collapse && b.Model.block_is_page && b.Model.block_original = None then
       { b with Model.block_children = [] } else b in
   let b = if persist_collapse then b else
     let limit = match Settings_state.config_get "ref/default-open-blocks-level" with
