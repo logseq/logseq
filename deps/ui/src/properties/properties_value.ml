@@ -984,7 +984,13 @@ let text_edit_cell ?(register_control = true) ?(compact = false) ctx row : t =
   let activate () =
     match uuid with
     | Some uuid ->
-        Editor_actions.enter_edit ~scope ~submit_on_enter:true uuid (-1)
+        let self_alone = match Runtime.route () with
+          | Model.Block_zoom zoomed -> zoomed = uuid
+          | Model.Page page_uuid -> page_uuid = uuid
+          | _ -> false
+        in
+        Editor_actions.enter_edit ~scope
+          ~submit_on_enter:(not (D.row_many row) || self_alone) uuid (-1)
     | None when not !creating ->
         creating := true;
         let uuid = Ui_services.env_random_uuid () in
