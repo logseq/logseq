@@ -2742,10 +2742,11 @@ let test_import_missing_local_pdf_asset_link_is_ignored_quietly () =
      asset entry + clean validation) is asserted. *)
   check_valid "Imported graph validates" db
 
-let check_opening_asset ?literal content =
+let check_opening_asset ?literal ?(embed = false) content =
   let graph_dir =
     write_temp_file_graph
       [ ("logseq/config.edn", "{:file/name-format :triple-lowbar}")
+      ; ("pages/Agenda.md", "- Discuss\n")
       ; ("pages/opening-asset.md", content)
       ; ("assets/opening.png", "png") ]
   in
@@ -2766,7 +2767,20 @@ let check_opening_asset ?literal content =
       (str_contains (Option.get (Ldb.string_value block "block/title")) code) "") literal;
   check "opening paragraph refs include the imported asset entity"
     (List.exists (fun e -> e.id = asset.id) (ref_ents' block "block/refs"))
-    ""
+    "";
+  if embed then
+    let agenda = find_page_exn db "Agenda" in
+    check "the embed points to Agenda"
+      (List.exists (fun child ->
+        List.exists (fun target -> target.id = agenda.id) (ref_ents' child "block/link"))
+        (ordered_children block)) ""
+
+let test_opening_attachment_rule () =
+  check_opening_asset "Opening paragraph `code` [x](../assets/opening.png)\n\n---\n\nAfter\n"
+
+let test_opening_attachment_embed () =
+  check_opening_asset ~embed:true
+    "> Opening paragraph [x](../assets/opening.png) {{embed [[Agenda]]}}\n"
 
 let test_import_pre_block_asset_link_rebuilds_block_refs () =
   check_opening_asset "Opening paragraph [x](../assets/opening.png) before any outline.\n\n- first bullet\n"
@@ -2957,6 +2971,23 @@ let test_opening_drawer () =
     [ "Meeting notes"; "Follow up" ] (child_titles closed);
   check "tag belongs to page" (List.mem "Work" (ref_titles closed "block/tags")) ""
 
+let test_org_metadata_only () =
+  let page = import_opening "Demo.org"
+    "#+title: Demo\n\n:PROPERTIES:\n:ID: c537c812-1ec9-4f13-adaf-1a39fd7da967\n:END:\n" in
+  Alcotest.(check (list string)) "title and drawer are metadata" [] (child_titles page)
+
+let check_opening_query content =
+  let page = import_opening "single.md" content in
+  check "a standalone query is converted"
+    (List.exists (fun b -> Option.is_some (prop_get b "logseq.property/query"))
+       (ordered_children page)) ""
+
+let test_query_hard_break () = check_opening_query "{{query [[A]]}}  \n"
+
+let test_query_blank_paragraph () =
+  check_opening_query
+    "\n#+BEGIN_QUERY\n{:title \"Open\" :query [:find ?b :where [?b :block/title]]}\n#+END_QUERY\n"
+
 let test_opening_quotes () =
   let page = import_opening "quotes.md" "> First\n\n> Second\n" in
   Alcotest.(check (list string)) "opening quotes retain source order"
@@ -2970,10 +3001,7 @@ let test_opening_outline () =
     [ "Child" ] (List.map String.trim (child_titles (List.nth (ordered_children page) 1)))
 
 let test_opening_queries () =
-  let single = import_opening "single.md" "{{query [[A]]}}\n" in
-  check "a standalone query is converted"
-    (List.exists (fun b -> Option.is_some (prop_get b "logseq.property/query"))
-       (ordered_children single)) "";
+  check_opening_query "{{query [[A]]}}\n";
   let page = import_opening "queries.md"
     "Before {{query [[A]]}} keep this {{query [[B]]}} After\n" in
   check "surrounding text survives multiple queries"
@@ -6286,4 +6314,9 @@ let cases : unit Alcotest.test_case list =
     tc "opening-queries" test_opening_queries;
     tc "opening-quote-asset" test_opening_quote_asset;
     tc "opening-advanced-query" test_opening_advanced_query;
-    tc "opening-literal-asset" test_opening_literal_asset ]
+    tc "opening-literal-asset" test_opening_literal_asset;
+    tc "org-metadata-only" test_org_metadata_only;
+    tc "opening-attachment-rule" test_opening_attachment_rule;
+    tc "opening-attachment-embed" test_opening_attachment_embed;
+    tc "query-hard-break" test_query_hard_break;
+    tc "query-blank-paragraph" test_query_blank_paragraph ]

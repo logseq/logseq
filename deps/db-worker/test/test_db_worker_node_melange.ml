@@ -2014,7 +2014,11 @@ let () =
           ; kvs
               [ "path", str "pages/pictures.org"
               ; ( "file/content"
-                , str "* Image test\n[[../assets/image.png]]\n" ) ] ]
+                , str "* Image test\n[[../assets/image.png]]\n" ) ]
+          ; kvs
+              [ "path", str "pages/notes.md"
+              ; ( "file/content"
+                , str "Example `code` [x](../assets/image.png)\n\n---\n\nAfter the rule\n" ) ] ]
       in
       (let* d = start_daemon ~root_dir:data_dir ~repo () in
        daemon := Some d;
@@ -2051,10 +2055,10 @@ let () =
        let broken =
          List.exists (fun s -> str_contains s "[[../assets/image.png]]") titles
        in
-       let has_embed =
+       let has_embed marker =
          List.exists
            (fun s ->
-             str_contains s "[[" && not (str_contains s "assets/image.png"))
+             str_contains s marker && str_contains s "[[" && not (str_contains s "assets/image.png"))
            titles
        in
        Fest.expect |> Fest.equal (is_map result) true;
@@ -2063,7 +2067,8 @@ let () =
             (Wire.get "persisted?" result = Some (Wire.Bool true))
             true;
        Fest.expect |> Fest.equal broken false;
-       Fest.expect |> Fest.equal has_embed true;
+       Fest.expect |> Fest.equal (has_embed "Image test") true;
+       Fest.expect |> Fest.equal (has_embed "After the rule") true;
        stop_daemon_opt daemon)
       |> Js.Promise.catch (fun e ->
              Fest.expect |> Fest.equal (err_str e) "<no error>";

@@ -1369,14 +1369,14 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
   }
   await test('Regression: multiline heading separates the body and preserves Markdown on copy', async () => {
     const link = '[site](https://example.org)';
-    const {blocks} = await fixture(['# Roses\n' + link]);
+    const {blocks} = await fixture(['# Roses\n' + link + '\nNotes']);
     key('Escape');
     const block = document.querySelector('#block-content-' + blocks[0].uuid);
     await wait(() => block.querySelector('.block-body a'));
     const heading = block.querySelector('.block-title-wrap');
     const body = block.querySelector('.block-body');
     const anchor = body.querySelector('a');
-    assert(heading.textContent === 'Roses' && body.textContent === 'site', {html: block.innerHTML});
+    assert(heading.textContent === 'Roses' && body.textContent.includes('Notes'), {html: block.innerHTML});
     const selection = window.getSelection();
     const copy = (start, end, expected) => {
       selection.setBaseAndExtent(start, 0, end, end.childNodes.length);
@@ -1385,6 +1385,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       selection.removeAllRanges();
       assert(copied.getData('text/plain') === expected, {expected, copied: copied.getData('text/plain')});
     };
+    copy(body, body, link + '\nNotes');
     copy(anchor, anchor, link);
     copy(heading, heading, 'Roses');
     copy(heading, anchor, 'Roses\n' + link);
