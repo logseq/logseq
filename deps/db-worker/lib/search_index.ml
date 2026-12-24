@@ -128,7 +128,7 @@ let blocks_fts_triggers ~(trigger_prefix : string) ~(fts_table : string) :
          END;"
       trigger_prefix fts_table
   ; Printf.sprintf
-      "CREATE TRIGGER IF NOT EXISTS %s_au AFTER UPDATE ON blocks
+      "CREATE TRIGGER IF NOT EXISTS %s_au AFTER UPDATE OF id, title, page ON blocks
          BEGIN
              DELETE FROM %s WHERE rowid = old.rowid;
              INSERT INTO %s (rowid, id, title, page)
@@ -205,7 +205,17 @@ let start_fts_rowid_migration (db : Sqlite.db) : unit =
       List.iter
         (fun sql -> Sqlite.exec db ~sql ~bind:[||])
         (blocks_fts_triggers ~trigger_prefix:"blocks_fts_next"
-           ~fts_table:"blocks_fts_next"))
+           ~fts_table:"blocks_fts_next");
+      (* The legacy update trigger fires for the fuzzy-title backfill too.
+         Restrict it to the columns stored in FTS; an unqualified UPDATE
+         trigger makes every backfilled row scan the whole old FTS table. *)
+      Sqlite.exec db
+        ~sql:"DROP TRIGGER IF EXISTS blocks_au;
+        CREATE TRIGGER blocks_au AFTER UPDATE OF id, title, page ON blocks BEGIN
+          DELETE from blocks_fts where id = old.id;
+          INSERT INTO blocks_fts (id, title, page) VALUES (new.id, new.title, new.page);
+        END;"
+        ~bind:[||])
 
 let batch_last_rowid db ~after ~limit =
   match
