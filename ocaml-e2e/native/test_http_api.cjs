@@ -458,7 +458,8 @@ test('exitEditingMode preserves unsaved edits to an existing comment', () => wit
 test('macOS logseq links capture text and open graph destinations', { skip: process.platform !== 'darwin' }, () =>
   withApi(async ({ fixture, api, state }) => {
     // Address only the disposable host, even if another app owns logseq://.
-    const open = url => execFileSync('swift', ['-e', `
+    const sender = join(dirname(fixture.socketPath), 'open-link');
+    execFileSync('swiftc', ['-o', sender, '-'], { input: `
       import Carbon
       import Foundation
       let target = NSAppleEventDescriptor(processIdentifier: Int32(CommandLine.arguments[1])!)
@@ -467,7 +468,8 @@ test('macOS logseq links capture text and open graph destinations', { skip: proc
         returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
       event.setParam(NSAppleEventDescriptor(string: CommandLine.arguments[2]), forKeyword: keyDirectObject)
       try event.sendEvent(options: .waitForReply, timeout: 5)
-    `, String(fixture.hostPid), url]);
+    ` });
+    const open = url => execFileSync(sender, [String(fixture.hostPid), url]);
     const capture = args => open('logseq://x-callback-url/quickCapture?' + new URLSearchParams(args));
     const today = await api('Editor.getTodayPage');
     const blocks = page => api('Editor.getPageBlocksTree', page.uuid);
@@ -510,7 +512,11 @@ test('macOS logseq links capture text and open graph destinations', { skip: proc
     await waitFor('blank row reuse', 5000, async () =>
       (await api('Editor.getBlock', empty.uuid)).title === 'reuse blank');
     assert.equal((await blocks(page)).length, 3);
-    await waitFor('editing the capture', 5000, async () => (await state()).editing?.uuid === empty.uuid);
+    await waitFor('caret at the end of the reused capture', 5000, async () => {
+      const { editing } = await state();
+      return editing?.uuid === empty.uuid && editing.text === 'reuse blank' &&
+        editing.caret === editing.text.length && (editing.anchor === null || editing.anchor === editing.caret);
+    });
     capture({ content: 'at', title: 'cursor', page: 'TODAY' });
     await waitFor('cursor precedes page without append', 5000, async () =>
       (await state()).editing?.text === 'reuse blank\nat cursor');

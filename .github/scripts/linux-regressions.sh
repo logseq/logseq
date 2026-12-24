@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Share the slow restart and import/export cases with the shorter browser
+# suite. Complementary filters keep new shared editor scenarios covered.
+page_tests='^shared-.*(survives-restart|page-edn)$'
+tests=_build/default/test/test_node/test
+
 browser() {
   cd ocaml-e2e
-  tests=_build/default/test/test_node/test
   timeout 5m node --test "$tests/test_undo_redo.js"
   node --test --test-name-pattern fast-enter-creates-and-continues-numbered-lists "$tests/test_editor_basic.js"
+  node --test --test-name-pattern="$page_tests" "$tests/test_shared_editor_basic.js"
 }
 
 shared_editor() {
   cd ocaml-e2e
-  node --test _build/default/test/test_node/test/test_shared_editor_basic.js
+  node --test --test-skip-pattern="$page_tests" "$tests/test_shared_editor_basic.js"
 }
 
 native() {
