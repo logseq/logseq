@@ -252,7 +252,10 @@ let init () =
                    | _ -> Outliner_ops.fetch_page_blocks repo p
                  in
                  let* p' =
-                   Outliner_ops.resolve_page_tags repo
+                   let refresh_title = match !Runtime.current_route with
+                     | Some (Model.Block_zoom _) -> false
+                     | _ -> true in
+                   Outliner_ops.resolve_page_tags ~refresh_title repo
                      { p with
                        Model.page_blocks =
                          Model.merge_blocks p.Model.page_blocks blocks

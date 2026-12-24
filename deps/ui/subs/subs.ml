@@ -231,7 +231,8 @@ and apply_pending () : unit Ui_task.t =
                delta so the refetch/reload fallback still runs *)
             Ui_task.resolve Page_delta.Failed)
       in
-      finish ~resync:(not all_dup) ();
+      (* Failed batches resync only after publishing the refetched page. *)
+      finish ~resync:(not all_dup && merged <> Page_delta.Failed) ();
       (match merged with
       | Page_delta.Applied _ ->
           (* the spliced rows are authoritative for the uuids these txs
@@ -258,14 +259,9 @@ and apply_pending () : unit Ui_task.t =
                      route's store with the old page *)
                   (match !Subs_state.current_page with
                    | Some c when c == p ->
-                       h.publish_page p';
+                       Page_delta.publish_refetch deltas (fun () -> h.publish_page p');
                        h.refresh_page_side p';
                        if not all_dup then prune ();
-                       (* the refetched tree already contains these
-                          deltas' effects — mark their revs so the next
-                          broadcast splices instead of refetching *)
-                       List.iter Page_delta.note_applied_of_delta
-                         deltas;
                        (* Resync the editor now that the refetched tree
                           has replaced the pre-refetch model. *)
                        h.resync_editing ()
@@ -360,10 +356,7 @@ and apply_pending () : unit Ui_task.t =
              match js' with
              | Some js'
                when !Subs_state.current_journals == start_js ->
-                 h.publish_journals js';
-                 (* refetched days already contain the deltas' effects
-                    — mark so the next broadcast splices *)
-                 List.iter Page_delta.note_applied_of_delta deltas;
+                 Page_delta.publish_refetch deltas (fun () -> h.publish_journals js');
                  finish ~resync:(not all_dup) ();
                  if not all_dup then begin
                    h.prune_overrides

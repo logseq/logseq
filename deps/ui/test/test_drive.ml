@@ -2973,7 +2973,7 @@ let when_done (t : unit Ui_task.t option) (f : unit -> unit) : unit =
   | Some t -> ignore (Ui_task.bind t (fun () -> f (); Ui_task.resolve ()))
   | None -> f ()
 
-let install_subs_stubs () =
+let install_subs_stubs ?(publish = fun _ -> ()) () =
   let parked_t, parked_res, _ = Ui_task.pending () in
   subs_parked := Some parked_t;
   subs_parked_resolve := parked_res;
@@ -3002,7 +3002,7 @@ let install_subs_stubs () =
     ; (* the debounce timer is wall-clock — the test invokes
          apply_pending directly, so the armed fire_reload is dropped *)
       schedule = (fun _ -> ())
-    ; publish_page = (fun p -> subs_publishes := !subs_publishes @ [ p ])
+    ; publish_page = (fun p -> publish p; subs_publishes := !subs_publishes @ [ p ])
     ; publish_journals = (fun _ -> incr subs_journal_publishes)
     ; refetch_page = (fun _ -> Ui_task.resolve !subs_refetch)
     ; resync_editing = (fun () -> incr subs_editor_resyncs) }
@@ -3098,10 +3098,37 @@ let test_subs_pipeline_setup () =
       Subs_state.current_page := Some route_page;
       check "a local journal echo refreshes only independent mounted views"
         (!observed = [key] && !subs_journal_publishes = 0 && !subs_editor_resyncs = 0);
+      (* Simulate a full page load, then a local capture into a blank row.
+         Two older broadcasts arrive in separate batches before its echo. *)
+      let fresh = page [block "d1" "first"; block "d2" "concurrent"] in
+      subs_refetch := Some fresh;
+      install_subs_stubs ~publish:(fun p ->
+        Page_delta.reset ();
+        Subs_state.current_page := Some p) ();
+      let saved = subs_delta 12 [subs_canon "d1" "first"] in
+      Page_delta.note_applied_of_delta saved;
+      let broadcast delta = Subs.on_db_changes (W.Map [W.Keyword "delta", delta]) in
+      broadcast (subs_delta 10 [subs_canon "d2" "concurrent"]);
+      let ( let* ) = Ui_task.bind in
+      let* () = Subs.apply_pending () in
+      check "refetch preserves the revision of a newer local capture"
+        (Page_delta.delta_already_applied saved);
+      broadcast (subs_delta 11 [subs_canon "d1" ""]);
+      broadcast saved;
+      let* () = Subs.apply_pending () in
+      check "a late blank row cannot rewind a filled value or discard another update"
+        (match !subs_publishes with
+         | [p; q] -> titles p = ["first"; "concurrent"] && titles q = titles p
+         | _ -> false);
+      eqi "the editor resyncs only with the refreshed pages" 2 !subs_editor_resyncs;
+      Page_delta.reset ();
+      install_subs_stubs ();
+      Subs_state.current_page := Some route_page;
+      subs_refetch := None;
+      subs_publishes := [];
+      subs_editor_resyncs := 0;
       (* A remote canonical change still updates the current route. *)
-      Subs.on_db_changes
-        (W.Map
-           [ W.Keyword "delta", subs_delta 2 [ subs_canon "d1" "first EDITED" ] ]);
+      broadcast (subs_delta 2 [subs_canon "d1" "first EDITED"]);
       Subs.apply_pending ())))
 
 let subs_stage_a () =
