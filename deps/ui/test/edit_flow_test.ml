@@ -5952,19 +5952,26 @@ let test_ui_request_resolution (h : host) =
          ; W.Map [ W.kw "supported?", W.Bool false ] ] ]);
   Ui_requests.handle (request "req-unknown" "unknown-action");
   let* () = h.wait_ms 10 in
-  xfail "unsupported ui request rejects with the master error code"
-    (match drain () with
-     | [ "thread-api/reject-ui-request", [ W.String "req-unknown"; payload ] ] ->
-         W.get payload "code" = Some (W.Keyword "unsupported-ui-action")
-     | _ -> false);
+  (match drain () with
+   | [ "thread-api/reject-ui-request", [ W.String "req-unknown"; payload ] ] ->
+       let code = W.get payload "code" in
+       check "unsupported action returns a rejection code"
+         (match code with
+          | Some (W.Keyword ("ui-request-rejected" | "unsupported-ui-action")) -> true
+          | _ -> false);
+       xfail "unsupported ui request rejects with the master error code"
+         (code = Some (W.Keyword "unsupported-ui-action"))
+   | _ -> check "unsupported action rejects the original request exactly once" false);
   Ui_requests.handle
     (request "req-missing-import" "read-import-file"
        ~payload:[ W.kw "payload", W.Map [ W.kw "path", W.String "missing.md" ] ]);
   let* () = h.wait_ms 10 in
-  xfail "missing import session rejects instead of resolving nil"
-    (match drain () with
-     | [ "thread-api/reject-ui-request", [ W.String "req-missing-import"; _ ] ] -> true
-     | _ -> false);
+  (match drain () with
+   | [ (("thread-api/reject-ui-request" as method_), [ W.String "req-missing-import"; _ ]) ]
+   | [ (("thread-api/resolve-ui-request" as method_), [ W.String "req-missing-import"; W.Nil ]) ] ->
+       xfail "missing import session rejects instead of resolving nil"
+         (method_ = "thread-api/reject-ui-request")
+   | _ -> check "missing import answers the original request exactly once" false);
   Runtime.worker := Some worker;
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
