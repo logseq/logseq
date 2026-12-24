@@ -3267,6 +3267,41 @@ let test_existing_inline_class_uses_its_canonical_uuid () =
   check "tag uuid is the canonical class uuid"
     (first_ref_uuid block "block/tags" = Some class_uuid)
 
+let test_save_block_collapses_stale_cached_ref_maps () =
+  let conn =
+    Db_test_util.create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "target" };
+            blocks = [ { default_block with b_title = Some "anchor" } ] } ]
+      ()
+  in
+  let anchor = Option.get (find_block_by_content (db_of conn) "anchor") in
+  let target_uuid = gen_uuid () in
+  ignore (create_page conn "Cached Ref" ~uuid:target_uuid ());
+  let old_target = entity_by_uuid_exn conn target_uuid in
+  ignore
+    (Datascript.transact_conn conn
+       [ RetractEntity (Entity_id old_target.id) ]);
+  ignore (create_page conn "Cached Ref" ~uuid:target_uuid ());
+  let new_target = entity_by_uuid_exn conn target_uuid in
+  check "fixture rebinds the same uuid to a new entity id"
+    (new_target.id <> old_target.id);
+  let cached_ref =
+    Datascript.Map
+      [ Datascript.String "db/id", Int64 (Int64.of_int old_target.id)
+      ; Datascript.String "block/uuid", Uuid target_uuid
+      ; Datascript.String "block/title", String "Cached Ref"
+      ; Datascript.String "block/name", String "cached ref" ]
+  in
+  save_block_bang conn
+    [ "block/uuid", Uuid (uuid_of anchor)
+    ; "block/title", String ("[[" ^ target_uuid ^ "]]")
+    ; "block/refs", Datascript.List [ cached_ref ] ]
+    ();
+  let saved = entity_by_uuid_exn conn (uuid_of anchor) in
+  check "save-block keeps the rebound reference without an upsert conflict"
+    (List.map uuid_of (Ldb.ref_ents saved "block/refs") = [ target_uuid ])
+
 (* (deftest insert-blocks-reuses-page-created-after-reference-parsing ...)
    cljs gp-block/page-name->map -> Outliner_page.page_name_to_map. *)
 let test_insert_blocks_reuses_page_created_after_reference_parsing () =
@@ -4739,6 +4774,7 @@ let core_cases : unit Alcotest.test_case list =
     Alcotest.test_case "insert-blocks-reuses-page-when-ref-tags-are-a-scalar-keyword" `Quick test_insert_blocks_reuses_page_when_ref_tags_are_a_scalar_keyword;
     Alcotest.test_case "insert-blocks-resolves-journal-class-tagged-refs" `Quick test_insert_blocks_resolves_journal_class_tagged_refs;
     Alcotest.test_case "insert-same-block-repeated-page-refs-creates-one-page" `Quick test_insert_same_block_repeated_page_refs_creates_one_page;
+    Alcotest.test_case "save-block-collapses-stale-cached-ref-maps" `Quick test_save_block_collapses_stale_cached_ref_maps;
     Alcotest.test_case "save-block-resolves-namespaced-page-refs" `Quick test_save_block_resolves_namespaced_page_refs;
     Alcotest.test_case "paste-overlapping-namespace-refs" `Quick test_paste_overlapping_namespace_refs;
     Alcotest.test_case "save-block-namespace-uuid-leaf" `Quick test_save_block_namespace_uuid_leaf;
