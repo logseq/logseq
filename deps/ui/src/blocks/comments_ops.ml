@@ -60,7 +60,38 @@ let request_reveal uuid =
 let reveal_if_requested uuid =
   if !reply_focus_request = Some (Runtime.repo (), uuid) then reveal uuid
 
+(* cljs ensure-comments-area-for-selected-blocks!: reduce the incoming
+   refs to top-level comment targets before touching the worker. Selection
+   membership can outlive a virtualized row; unresolved rows are preserved
+   rather than dropped because the loaded model cannot prove them nested or
+   ineligible. *)
+let eligible_target_uuids uuids =
+  let selected = Editor_state.String_set.of_list uuids in
+  let parent_of (b : Model.block) =
+    Option.bind b.Model.block_uuid (fun uuid ->
+        Option.bind (Editor_state.find_parent uuid) fst)
+  in
+  let rec selected_ancestor uuid =
+    match Editor_state.find_parent uuid with
+    | Some (Some parent, _) -> (
+        match parent.Model.block_uuid with
+        | Some parent_uuid ->
+            Editor_state.String_set.mem parent_uuid selected
+            || selected_ancestor parent_uuid
+        | None -> false)
+    | _ -> false
+  in
+  List.filter
+    (fun uuid ->
+      match Editor_state.find uuid with
+      | None -> true
+      | Some block ->
+          (not (selected_ancestor uuid))
+          && comment_target_block_p ~parent:(parent_of block) block)
+    uuids
+
 let ensure_for ~on_ready uuids =
+  let uuids = eligible_target_uuids uuids in
   match (Runtime.model ()).Model.repo, uuids with
   | None, _ | _, [] -> ()
   | Some repo, _ ->

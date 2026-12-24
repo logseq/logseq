@@ -2553,7 +2553,7 @@ let test_comment_selection_targets (h : host) =
           refs
     | _ -> []
   in
-  xfail "comment creation uses eligible top-level selection roots"
+  check "comment creation uses eligible top-level selection roots"
     (targets = [ "first"; "parent"; "second" ]);
   A.clear_selection ();
   install_worker ~repo:h.repo h;
