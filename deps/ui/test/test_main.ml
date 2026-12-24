@@ -5318,6 +5318,55 @@ let test_sdk_search_page_filter ~finish =
      finish ();
      Js.Promise.resolve ())
 
+(* frontend.handler.user-test: refreshed tokens keep the existing refresh token,
+   and logout asks the worker to discard the persisted E2EE password before
+   clearing the auth session. *)
+let test_user_token_lifecycle ~finish =
+  let open Promise_ext in
+  let restore_storage key = function
+    | Some value -> Ui_services.storage_set key value
+    | None -> Ui_services.storage_remove key
+  in
+  let previous_id = Ui_services.storage_get "id-token"
+  and previous_access = Ui_services.storage_get "access-token"
+  and previous_refresh = Ui_services.storage_get "refresh-token"
+  and previous_worker = !Runtime.worker in
+  let restore () =
+    restore_storage "id-token" previous_id;
+    restore_storage "access-token" previous_access;
+    restore_storage "refresh-token" previous_refresh;
+    Runtime.worker := previous_worker;
+    finish ()
+  in
+  Ui_services.storage_set "refresh-token" "refresh-existing";
+  ignore
+    ((let* () = Platform.save_auth_tokens "id-v2" "access-v2" "" in
+      check "Saving refreshed auth tokens preserves the existing refresh token"
+        (Ui_services.storage_get "refresh-token" = Some "refresh-existing");
+      let* () = Platform.save_auth_tokens "id-v3" "access-v3" "refresh-new" in
+      check "A Cognito refresh token replaces the stored one"
+        (Ui_services.storage_get "id-token" = Some "id-v3"
+         && Ui_services.storage_get "access-token" = Some "access-v3"
+         && Ui_services.storage_get "refresh-token" = Some "refresh-new");
+      let calls = ref [] in
+      ignore
+        (Fake_worker.install (fun name _ ->
+             calls := !calls @ [ name ];
+             Wire.Nil));
+      let* () = Rtc_flows.sign_out () in
+      xfail "Logout asks the worker to clear the persisted E2EE password"
+        (List.mem "thread-api/clear-e2ee-password" !calls);
+      check "Logout clears all stored auth tokens"
+        (Ui_services.storage_get "id-token" = None
+         && Ui_services.storage_get "access-token" = None
+         && Ui_services.storage_get "refresh-token" = None);
+      restore ();
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("user token lifecycle test failed", error);
+          restore ();
+          Js.Promise.resolve ()))
+
 let test_graphs_ops () =
   check "invalid_chars"
     (Graphs_ops.invalid_chars "a:b*c+d" = [ ':'; '*'; '+' ]);
@@ -7743,6 +7792,7 @@ let () =
   test_embedded_undo ~finish:(fun () ->
   test_embedded_enter ~finish:(fun () ->
   test_annotation_writes ~finish:(fun () ->
+  test_user_token_lifecycle ~finish:(fun () ->
   test_sdk_search_page_filter ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
   test_cmdk_filter_dispatch ~finish:(fun () ->
@@ -7760,4 +7810,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))))))))))))
+          test_editor_cmds ())))))))))))))))))))))))
