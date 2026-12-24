@@ -2430,6 +2430,7 @@ let test_add_comment_ctrl_space () =
           Js.Promise.resolve (W.Array [])
       | _ -> (Option.get previous_worker).Worker_client.invoke_fn name args) };
   stage_main_session [ block "b1" "comment host" ];
+  Outliner_ops.invalidate_autosave "b1";
   set_editing "b1" "comment host" ~caret:12;
   let prevented = ref false in
   Editor_keys.on_global_key

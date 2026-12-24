@@ -2640,7 +2640,7 @@ let test_comment_current_context (h : host) =
   in
   check "comment creation prefers the editing block over stale selection"
     (targets = [ "editing" ]);
-  xfail "comment creation saves the editing block before opening the thread"
+  check "comment creation saves the editing block before opening the thread"
     (!events = [ "save"; "ensure" ]
      && List.exists
           (fun op ->
@@ -2649,7 +2649,7 @@ let test_comment_current_context (h : host) =
             | W.List (W.Keyword "save-block" :: _) -> true
             | _ -> false)
           !ops);
-  xfail "comment creation leaves the original block editor"
+  check "comment creation leaves the original block editor"
     (S.editing () = None);
   reset_editor ();
   stage_page h [ Test_check.block "blank" "" ];
