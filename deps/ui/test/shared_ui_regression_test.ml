@@ -7660,6 +7660,8 @@ let run_views ~registry ~profile ~finish =
         columns=[(Views_table.updated_column ()); (Views_table.created_column ())];
         sorting=[{Views_state.s_id="block/updated-at"; s_asc=false};
                  {Views_state.s_id="block/created-at"; s_asc=true}] } in
+      Hashtbl.replace initial.Views_state.blocks "width-a"
+        (Wire.Map [Wire.kw "block/created-at", Wire.Int64 1775300400000L]);
       let inst = {created with Views_state.st=Signal.state sched initial} in
       sorting_inst := Some inst;
       Views_state.install_ops
@@ -7753,6 +7755,12 @@ let run_views ~registry ~profile ~finish =
   let width_cell row column =
     let id = Views_table.cell_id inst ~group_key:None row column in
     List.find (fun n -> M.string_prop n "accessibility-identifier" = Some id) (nodes sorting) in
+  check "A timestamp cell links its local date to the journal"
+    (List.exists (fun node -> node.M.kind = "link" &&
+      Option.exists (String.starts_with ~prefix:"2026-04-") (M.string_prop node "text")) (nodes sorting));
+  check "A table row spans the minimum width of both timestamp cells"
+    (List.exists (fun node -> M.string_prop node "accessibility-identifier" = Some "ls-block-width-a"
+       && Hashtbl.find_opt node.M.props "min-width" = Some (P.IntValue 320)) (nodes sorting));
   let created_cells = List.map (fun row -> row, width_cell row "block/created-at") ["width-a"; "width-b"] in
   let has_width node width =
     List.for_all (fun key -> Hashtbl.find_opt node.M.props key = Some (P.IntValue width))

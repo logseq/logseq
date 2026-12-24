@@ -206,6 +206,7 @@ let ymd_of_ms ms =
   f.year, f.month, f.day
 
 let ms_of_value = function
+  | W.Date_ms i -> Some (Int64.to_float i)
   | W.Float f -> Some f
   | W.Int64 i -> Some (Int64.to_float i)
   | W.Int i -> Some (float_of_int i)
@@ -1648,7 +1649,13 @@ let many_dates_view ~register_control ~hover ctx row : t =
       (if index = 0 then [] else [text ~value:"," ~foreground:"var(--lx-gray-09)" []])
       @ [match D.ref_uuid value with
          | Some uuid -> link ~url:("#/page/" ^ uuid) ~target:`self_ ~text:label []
-         | None -> text ~value:label []])
+         | None -> (match ymd_of_datetime_value value with
+             | None -> text ~value:label []
+             | Some (y, m, d) ->
+                 let url = "#/page/" ^ Ui_services.uri_encode_component
+                   (Dates.journal_title_ymd ~y ~m ~d) in
+                 link ~url ~target:`self_ ~style_class:"page-ref" ~text:label
+                   ~on_press:(fun _ -> Runtime.mark_nav (); Ui_services.nav_set_hash (Runtime.nav_hash url)) [])])
       (List.mapi (fun index value -> index, value) values)
       @ [date_view ~register_control ~hover ctx (D.row_with_value row W.Nil)])
 
@@ -2020,8 +2027,13 @@ let closed_value_view ~panel ?(register_control = true) ?(icon_size = 18.) ~posi
        | None, _ -> []
        | Some id, Some (`Single _) ->
            [icon ~name:(Icons.app_ref_of_id id) ~point_size:(int_of_float icon_size) []]
+       | Some id, _ when table_view ->
+           [box ~shrink:0. [Icons.icon ~size:icon_size id]]
        | Some id, _ -> [Icons.icon ~size:icon_size id])
     @ if title = "" || (positioned && Option.is_some icon_id) then []
+      else if table_view then
+        [Ui_components.with_props [Ui_components.Prop.overflow `hidden] (box ~min_width:0
+           [text ~value:title ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis []])]
       else [text ~value:title []] in
   let height = if bottom_pill then 20 else 24 in
   let activate () =
@@ -2122,7 +2134,8 @@ let closed_value_view ~panel ?(register_control = true) ?(icon_size = 18.) ~posi
             ~padding_horizontal:0 ~padding_vertical:0 ~main:(if Option.is_some icons then `center else `start)
             ~cross:`center ~style_class:"pv-closed-value" ~data_attrs:["data-table-edit", "true"]
          ~on_press:(fun _ -> activate ())
-         [ Lui_elements.row ~gap:4 ~cross:`center ~min_width:0 ~flex_wrap:`wrap
+         [ Lui_elements.row ~gap:4 ~cross:`center ~min_width:0
+             ~flex_wrap:(if table_view then `nowrap else `wrap)
              (List.concat (List.mapi render_item items)) ])
      ])))
 
