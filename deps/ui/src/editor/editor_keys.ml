@@ -558,7 +558,15 @@ let link_at_caret buf pos =
         else None)
   in
   match between "[[" "]]" with
-  | Some t when t <> "" -> Some (`Page t)
+  | Some t when t <> "" ->
+      (match String.index_opt t ']' with
+       | Some close when close + 1 < String.length t && t.[close + 1] = '[' ->
+           let target = String.sub t 0 close in
+           if Str_util.starts_with_ci target "http://"
+              || Str_util.starts_with_ci target "https://"
+           then Some (`Url target)
+           else Some (`Page t)
+       | _ -> Some (`Page t))
   | _ -> (
       let md =
         match rindex "[" pos with
@@ -589,6 +597,11 @@ let link_at_caret buf pos =
             && (String.sub tok 0 7 = "http://"
                || String.sub tok 0 8 = "https://")
           then Some (`Url tok)
+          else if String.length tok > 1 && tok.[0] = '#' then
+            let tag = String.sub tok 1 (String.length tok - 1) in
+            if Str_util.starts_with_ci tag "[[" && Str_util.ends_with tag "]]"
+            then Some (`Page (String.sub tag 2 (String.length tag - 4)))
+            else Some (`Page tag)
           else None))
 
 let follow_link (m : Edit_model.t) ~sidebar =
