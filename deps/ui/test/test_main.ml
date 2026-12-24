@@ -2021,6 +2021,27 @@ let test_outliner_ops3 () =
          Option.is_some (Wire.get m "parent-original")
      | _ -> false)
 
+let test_clipboard_excludes_asset_remote_metadata () =
+  let uuid = "81ddcc75-063a-4faa-8385-4052a285eadd" in
+  let block =
+    Wire.Map
+      [ Wire.kw "block/uuid", Wire.Uuid uuid
+      ; Wire.kw "block/title", Wire.String "asset"
+      ; Wire.kw "logseq.property.asset/type", Wire.String "png"
+      ; Wire.kw "logseq.property.asset/checksum", Wire.String "abc"
+      ; Wire.kw "logseq.property.asset/remote-metadata"
+      , Wire.Map
+          [ Wire.kw "checksum", Wire.String "abc"
+          ; Wire.kw "type", Wire.String "png" ] ]
+  in
+  let data = Editor_actions.encode_block_clipboard ~repo:"graph" ~cut:false [ block ] in
+  match Editor_actions.decode_block_clipboard ~repo:"graph" data with
+  | Some (Editor_actions.Clipboard_blocks (_, [ copied ])) ->
+      check "clipboard drops asset publication state"
+        (Wire.get copied "logseq.property.asset/remote-metadata" = None
+         && Wire.get copied "logseq.property.asset/checksum" = Some (Wire.String "abc"))
+  | _ -> failwith "Missing copied asset block"
+
 let test_outliner_ops4 () =
   check "collapse_expand op"
     (match op_name_args (Outliner_ops.collapse_expand [ "u", true ]) with
@@ -7243,6 +7264,7 @@ let () =
   test_outliner_ops ();
   test_outliner_ops2 ();
   test_outliner_ops3 ();
+  test_clipboard_excludes_asset_remote_metadata ();
   test_outliner_ops4 ();
   test_asset_alignment_menu ();
   test_asset_resize_width ();
