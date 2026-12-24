@@ -90,6 +90,7 @@ val library_context : scope:string -> unit -> bool
 val with_escape_edit_exit : (unit -> 'a) -> 'a
 val escape_edit_exit_in_progress : unit -> bool
 val exit_edit : select:bool -> unit
+val exit_editing_session : Editor_state.editing -> (unit -> unit) -> unit
 val blur_commit : unit -> unit
 val flush_edit : unit -> unit
 val after_pending_input :
