@@ -1403,6 +1403,17 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     copyHeading(heading, body, '**Meeting\nnotes**');
   });
 
+  await test('Regression: multiline heading dollar prices do not swallow the body break', async () => {
+    const {blocks} = await fixture(['# Costs $10\nThen $20']);
+    key('Escape');
+    const block = document.querySelector('#block-content-' + blocks[0].uuid);
+    await wait(() => block.querySelector('.block-body'));
+    const heading = block.querySelector('.block-title-wrap');
+    const body = block.querySelector('.block-body');
+    assert(heading.textContent === 'Costs $10' && body.textContent === 'Then $20',
+      {heading: heading.textContent, body: body.textContent, html: block.innerHTML});
+  });
+
   await test('Review follow-up: heading autosave retains trailing whitespace', async () => {
     const {blocks} = await fixture(['base']);
     key('a', {metaKey: true}); insert('## heading  '); await pause(650);

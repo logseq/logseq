@@ -3097,7 +3097,8 @@ and try_paired_style ~in_label ~refs ~self ~table ~query_function delim tag cls 
     | _ -> None
   else None
 
-(* $$..$$ / $..$ *)
+(* $$..$$ / $..$ — inline math is line-local like mldoc; displayed math
+   may span lines. *)
 and try_math s i =
   if Str_util.starts_at s i "$$" then
     match find_sub s (i + 2) "$$" with
@@ -3109,9 +3110,11 @@ and try_math s i =
     match find_sub s (i + 1) "$" with
     | j when j > i + 1 ->
         let tex = sub s (i + 1) (j - i - 1) in
-        Some
-          (Inline (katex_el ~source_formula:true ~block:false ~display:false tex), j + 1 - i,
-           Rs_atomic (tex, "ed-latex"))
+        if String.exists (fun c -> c = '\n' || c = '\r') tex then None
+        else
+          Some
+            (Inline (katex_el ~source_formula:true ~block:false ~display:false tex), j + 1 - i,
+             Rs_atomic (tex, "ed-latex"))
     | _ -> None
 
 (* {{macro ...}} *)

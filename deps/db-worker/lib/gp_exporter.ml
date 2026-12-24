@@ -1012,6 +1012,22 @@ let replace_namespaced_tags_with_id_refs (content : string) (tags : value list)
     content sorted
   |> Unicode.trim
 
+let imported_original_tags tags =
+  List.filter
+    (fun t ->
+      let tm = bm_of_value (Some t) in
+      not (getv tm "block.temp/new-class" <> None || logseq_class_ident t))
+    tags
+
+let convertible_inline_tag_names original_tags user_options =
+  List.filter_map
+    (fun t ->
+      match ref_bm_name t with
+      | Some n when convert_tag n user_options ->
+        get_string (bm_of_value (Some t)) "block/title"
+      | _ -> None)
+    original_tags
+
 (* update-block-tags *)
 let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
     (per_file_state : per_file_state) (all_idents : (string, string) Hashtbl.t)
@@ -1019,13 +1035,7 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
   match collv (getv block "block/tags") with
   | [] -> block
   | tags ->
-    let original_tags =
-      List.filter
-        (fun t ->
-          let tm = bm_of_value (Some t) in
-          not (getv tm "block.temp/new-class" <> None || logseq_class_ident t))
-        tags
-    in
+    let original_tags = imported_original_tags tags in
     let is_convertible t =
       match ref_bm_name t with
       | Some n -> convert_tag n user_options
@@ -1033,14 +1043,7 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
     in
     let block =
       if user_options.remove_inline_tags then
-        let tag_names =
-          List.filter_map
-            (fun t ->
-              if is_convertible t then
-                get_string (bm_of_value (Some t)) "block/title"
-              else None)
-            original_tags
-        in
+        let tag_names = convertible_inline_tag_names original_tags user_options in
         (match get_string block "block/title" with
          | Some title ->
            BM.put block "block/title"
@@ -3218,6 +3221,41 @@ let handle_block_properties (block : BM.t) (db : db)
   in
   (block''', properties_tx @ pvalues_tx)
 
+(* Apply a title rewrite outside inline code and literal blocks. *)
+let map_outside_code format title transform =
+  let fields = Gp_mldoc.default_config_map format in
+  let config =
+    Json.stringify (Gp_mldoc.wire_obj (("inline_type_with_pos", Wire.Bool true) :: fields))
+  in
+  let source = Gp_utf8.encode title in
+  let output = Buffer.create (String.length title) in
+  let cursor = ref 0 in
+  let preserve start stop =
+    Buffer.add_string output (transform (Gp_utf8.slice source !cursor ~end_:start ()));
+    Buffer.add_string output (Gp_utf8.slice source start ~end_:stop ());
+    cursor := stop
+  in
+  let iter_nodes raw f =
+    Common_util.json_clj_of_wire (Json.parse raw) |> coll_items
+    |> List.iter (fun pair ->
+      match coll_items pair with
+      | [ ((Vector _ | List _) as node); (Map _ as pos) ] ->
+        f (coll_items node) (Option.get (Clj_value.map_get_int pos "start_pos"))
+          (Option.get (Clj_value.map_get_int pos "end_pos"))
+      | _ -> ())
+  in
+  iter_nodes (Gp_mldoc.parse_json ~content:title ~config) (fun node start stop ->
+    match node with
+    | String ("Src" | "Example") :: _ -> preserve start stop
+    | _ ->
+      let text = Gp_utf8.slice source start ~end_:stop () in
+      iter_nodes (Gp_mldoc.inline_parse_json ~text ~config) (fun inline lo hi ->
+        match inline with
+        | String ("Code" | "Verbatim") :: _ -> preserve (start + lo) (start + hi)
+        | _ -> ()));
+  Buffer.add_string output (transform (Gp_utf8.slice source !cursor ()));
+  Buffer.contents output
+
 (* ---------- block refs (cljs ~1465-1516) ---------- *)
 
 let block_ref_re_unanchored =
@@ -3277,11 +3315,18 @@ let update_block_refs (block : BM.t)
              | _ -> Some r)
            refs
        in
-       BM.put block "block/title"
-         (String
-            (convert_block_refs_to_page_refs
-               (Db_content.title_ref_to_id_ref ~replace_tag:false title
-                  title_refs)))
+       let rewrite text =
+         convert_block_refs_to_page_refs
+           (Db_content.title_ref_to_id_ref ~replace_tag:false text title_refs)
+       in
+       let title =
+         if String.contains title '`' || Common_util.str_includes title "~~~" then
+           map_outside_code
+             (Option.value ~default:"markdown" (get_string block "block/format"))
+             title rewrite
+         else rewrite title
+       in
+       BM.put block "block/title" (String title)
      | _ -> block)
 
 (* fix-pre-block-references *)
@@ -3354,40 +3399,6 @@ let link_full_text (asset_link : value) : string option =
   match nth1 asset_link with
   | Some ((Map _) as m) -> get_string (bm_of_value (Some m)) "full_text"
   | _ -> None
-
-let map_outside_code format title transform =
-  let fields = Gp_mldoc.default_config_map format in
-  let config =
-    Json.stringify (Gp_mldoc.wire_obj (("inline_type_with_pos", Wire.Bool true) :: fields))
-  in
-  let source = Gp_utf8.encode title in
-  let output = Buffer.create (String.length title) in
-  let cursor = ref 0 in
-  let preserve start stop =
-    Buffer.add_string output (transform (Gp_utf8.slice source !cursor ~end_:start ()));
-    Buffer.add_string output (Gp_utf8.slice source start ~end_:stop ());
-    cursor := stop
-  in
-  let iter_nodes raw f =
-    Common_util.json_clj_of_wire (Json.parse raw) |> coll_items
-    |> List.iter (fun pair ->
-      match coll_items pair with
-      | [ ((Vector _ | List _) as node); (Map _ as pos) ] ->
-        f (coll_items node) (Option.get (Clj_value.map_get_int pos "start_pos"))
-          (Option.get (Clj_value.map_get_int pos "end_pos"))
-      | _ -> ())
-  in
-  iter_nodes (Gp_mldoc.parse_json ~content:title ~config) (fun node start stop ->
-    match node with
-    | String ("Src" | "Example") :: _ -> preserve start stop
-    | _ ->
-      let text = Gp_utf8.slice source start ~end_:stop () in
-      iter_nodes (Gp_mldoc.inline_parse_json ~text ~config) (fun inline lo hi ->
-        match inline with
-        | String ("Code" | "Verbatim") :: _ -> preserve (start + lo) (start + hi)
-        | _ -> ()));
-  Buffer.add_string output (transform (Gp_utf8.slice source !cursor ()));
-  Buffer.contents output
 
 (* update-asset-links-in-block-title — replace only the exact attachment
    link text. Bare autolinks are not rewritten because their full_text can
@@ -4429,7 +4440,15 @@ let handle_embeds (block : BM.t)
         | Some marker when Common_util.str_starts_with body marker ->
             Unicode.trim (String.sub body (String.length marker) (String.length body - String.length marker))
         | _ -> body in
-      if body = "" && List.length spans = 1 then
+      let body_without_removable_tags =
+        if options.user_options.remove_inline_tags then
+          content_without_tags_ignore_case body
+            (convertible_inline_tag_names
+               (imported_original_tags (collv (getv block "block/tags")))
+               options.user_options)
+        else body
+      in
+      if body_without_removable_tags = "" && List.length spans = 1 then
         BM.merge block ["block/title", strv ""; "block/link", snd (List.hd spans)]
       else BM.merge block ["block/title", strv (if body = "" then "" else text);
                             "block.temp/embed-links", Vector (List.map snd spans)]

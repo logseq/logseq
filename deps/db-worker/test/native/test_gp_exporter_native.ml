@@ -6141,6 +6141,59 @@ let test_page_alias_sanitise_for_import_cross_file () =
          | _ -> false)
        !(import_state.Gp.ignored_properties)) ""
 
+let test_import_quote_preserves_page_ref_inside_inline_code () =
+  let file =
+    write_temp_graph_file "pages/quote-code.md"
+      "- > Link [[Plain Target]] and `[[Plain Target]]`\n"
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore (import_files_to_db [ file ] conn (default_import_opts ()));
+  let db = Datascript.db conn in
+  let target_uuid =
+    match getv' (find_page_exn db "Plain Target") "block/uuid" with
+    | Some (Uuid u) | Some (String u) -> u
+    | _ -> failwith "Plain Target uuid not found"
+  in
+  let block = find_block_re_exn db "^Link " in
+  let actual = Option.value ~default:"" (get_string' block "block/title") in
+  check "quoted inline code keeps the original page-ref syntax"
+    (actual = "Link [[" ^ target_uuid ^ "]] and `[[Plain Target]]`")
+    (Printf.sprintf "title=%S" actual)
+
+let test_import_removable_tag_embed_stays_on_parent () =
+  let graph_dir =
+    write_temp_file_graph
+      [ "logseq/config.edn", "{}"
+      ; "pages/embed-source.md", "- #convertible {{embed [[Embed Target]]}}\n"
+      ; "pages/Embed Target.md", "- target body\n" ]
+  in
+  let conn = create_conn () in
+  Outliner_db_pipeline.add_listener conn;
+  ignore
+    (import_file_graph_to_db graph_dir conn
+       { (default_import_opts ()) with convert_all_tags = true });
+  let db = Datascript.db conn in
+  let page = find_page_exn db "embed-source" in
+  let top_blocks =
+    Ldb.sort_by_order
+      (q_entities_in db
+         "[:find [?b ...] :in $ ?page :where [?b :block/page ?page] [?b :block/parent ?page]]"
+         [ Int64 (Int64.of_int page.id) ])
+  in
+  match top_blocks with
+  | [ block ] ->
+      let child_count = List.length (ordered_children block) in
+      let has_link = getv' block "block/link" <> None in
+      check "removable tag does not force the embed into a child"
+        (has_link && child_count = 0)
+        (Printf.sprintf "title=%S children=%d link=%b"
+           (Option.value ~default:"" (get_string' block "block/title"))
+           child_count has_link)
+  | _ ->
+      check "embed source imports as one top-level block" false
+        (Printf.sprintf "top-blocks=%d" (List.length top_blocks))
+
 (* =====================================================================
    cases — registered in test_db_native.ml as the "gp-exporter" suite
    ===================================================================== *)
@@ -6349,4 +6402,8 @@ let cases : unit Alcotest.test_case list =
     tc "query-hard-break" test_query_hard_break;
     tc "query-blank-paragraph" test_query_blank_paragraph;
     tc "quoted-attachment-backlink" test_quoted_attachment_backlink;
-    tc "tagged-attachment" test_tagged_attachment ]
+    tc "tagged-attachment" test_tagged_attachment;
+    tc "import-quote-preserves-page-ref-inside-inline-code"
+      test_import_quote_preserves_page_ref_inside_inline_code;
+    tc "import-removable-tag-embed-stays-on-parent"
+      test_import_removable_tag_embed_stays_on_parent ]
