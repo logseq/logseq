@@ -357,6 +357,10 @@
 (rule
  (copy ../src/graphs/recycle.mli recycle.mli))
 (rule
+ (copy ../src/graphs/auth_token.ml auth_token.ml))
+(rule
+ (copy ../src/graphs/auth_token.mli auth_token.mli))
+(rule
  (copy ../src/graphs/rtc_error.ml rtc_error.ml))
 (rule
  (copy ../src/graphs/rtc_error.mli rtc_error.mli))

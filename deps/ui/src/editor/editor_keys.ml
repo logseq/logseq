@@ -500,6 +500,9 @@ let nav r =
     | Model.Bug_report -> "#/bug-report"
     | Model.Bug_report_clipboard -> "#/bug-report-tool/clipboard-data-inspector"
     | Model.Page t -> "#/page/" ^ encode_uri_component t
+    | Model.Page_block (page, block_route_name) ->
+        "#/page/" ^ encode_uri_component page
+        ^ "/block/" ^ encode_uri_component block_route_name
     | Model.Block_zoom u -> "#/page/" ^ u
     | Model.File p -> "#/file/" ^ encode_uri_component p
     | Model.Plugin_page id -> "#/plugin/" ^ encode_uri_component id
@@ -2191,6 +2194,16 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
             let insert_end = fst (A.sel_span_of m0) + String.length text in
             Edit_model.normalize_fullwidth_ref ~insert_end m'
         | _ -> m' in
+      let typed_code_fence =
+        not (S.is_draft e)
+        && (match ev with
+            | Edit_input.Insert _ | Edit_input.Composition (Comp_end, _) -> true
+            | _ -> false)
+        && (m'.Edit_model.source = "```" || m'.Edit_model.source = "``````")
+      in
+      let m' =
+        if typed_code_fence then Edit_model.set_source m' "" else m'
+      in
       (match !vertical_outcome, vertical_retry, !pending_vertical with
        | Vertical_noop, true, Some p when p.vr_active ->
            p.vr_phase <- Vnoop
@@ -2227,6 +2240,10 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
          model — republishing m' here would push the stale buffer back
          over the committed merge *)
       A.update_model uuid (fun m_cur -> if m_cur == e.S.model then m' else m_cur);
+      (match S.editing () with
+       | Some live when typed_code_fence && live.S.epoch == e.S.epoch && live.S.model == m' ->
+           Editor_commands.upsert_type_block ~exit:true ~caret:0 uuid "code"
+       | _ -> ());
       Option.iter (fun (_, _, kind) ->
         (* Queue focus first so subsequent input uses the new block type. *)
         enqueue ~real:true (fun live -> A.request_focus live.S.uuid live.S.model.caret);
@@ -2935,7 +2952,8 @@ let on_click ev =
            Their backing block has no editable row title, so generic row clicks
            must never turn it into an edit session. *)
         match S.find uuid with
-        | Some block when Comments_ops.is_comments_area block -> ()
+        | Some block when Comments_ops.is_comments_area block
+                          || S.title_too_long uuid block -> ()
         | _ -> A.enter_edit ~scope uuid caret
       in
       match closest ".block-add-button" target with

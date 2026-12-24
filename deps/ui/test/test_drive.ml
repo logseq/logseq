@@ -235,6 +235,11 @@ let test_shell () =
   has "prop:background=\"var(--lx-gray-01, var(--ls-primary-background-color, hsl(var(--background))))\"";
   has "prop:accessibility-identifier=\"head\"";
   has "prop:accessibility-identifier=\"search-button\"";
+  (match first "prop:accessibility-identifier=\"search-button\"" with
+   | Some search_button ->
+       check "search trigger preserves logical block selection"
+         (attr_val search_button "data-keep-selection" = Some "true")
+   | None -> check "search trigger node" false);
   has "prop:accessibility-identifier=\"left-menu\"";
   has "prop:accessibility-identifier=\"left-sidebar\"";
   has "prop:accessibility-identifier=\"right-sidebar\"";
@@ -482,6 +487,19 @@ let test_cmdk () =
   send (Action.Navigate_to (Model.Page "cmdk-edit-check"));
   send (Action.Page_loaded (page [ block "cmdk-edit-block" "Search edit context" ]));
   drive_model := Lui_app.model (s ()).S.app;
+  Editor_actions.select_single_in ~scope:"main" "cmdk-edit-block";
+  Cmdk_state.open_palette search;
+  flush ();
+  let restore = Option.get (Cmdk_state.get search).Cmdk_state.restore_selection_at_open in
+  Cmdk_state.close search;
+  Editor_actions.clear_selection ();
+  restore ();
+  check "Cancelling search restores the selection and its anchor"
+    (Editor_actions.selected_uuids () = ["cmdk-edit-block"]
+     && Editor_state.selection_scope () = "main"
+     && Editor_state.anchor () = Some "cmdk-edit-block");
+  Editor_actions.clear_selection ();
+  flush ();
   let title = Editor_actions.model_title "cmdk-edit-block" in
   let editing = Editor_state.mk_editing ~uuid:"cmdk-edit-block" ~scope:"main"
       ~buffer:title ~base:title () in
@@ -589,6 +607,21 @@ let test_selection_bar_arrows () =
         find_where (fun n -> n.M.kind = "popover" && has_tok n "selection-action-bar")
       in
       check "selection action bar is mounted after the first arrow" (toolbars () <> []);
+      let pointer_fields =
+        ["shiftKey", Js.Json.boolean false;
+         "metaKey", Js.Json.boolean false;
+         "ctrlKey", Js.Json.boolean false]
+      in
+      let outside_input = Web_dom.create_element "input" in
+      Stub_dom.fire_on outside_input "pointerdown" ~fields:pointer_fields;
+      check "ordinary outside input presses hide the selection action bar"
+        (not (E.read ()).E.action_bar);
+      Editor_actions.show_action_bar ();
+      let keep_trigger = Web_dom.create_element "button" in
+      Web_dom.el_set_attr keep_trigger "data-keep-selection" "true";
+      Stub_dom.fire_on keep_trigger "pointerdown" ~fields:pointer_fields;
+      check "selection-preserving triggers keep the action bar armed"
+        (E.read ()).E.action_bar;
       let original_bar = List.map (fun n -> n.M.id) (toolbars ()) in
       let refresh_page () =
         Option.iter (fun page -> send (Action.Page_loaded page)) (Runtime.model ()).Model.route_page
@@ -3435,8 +3468,12 @@ let test_directory_import_preview (host : Edit_flow_test.host) =
         let dialogs = Dialogs_state.value () in
         check "Directory import scans a plain folder before creating a graph"
           (match !requests with
-           | [[Wire.Nil; Wire.Array [entry]; Wire.Map []]] ->
-             Wire.map_get_string entry "fs-path" = Some "/picked-root/notes.md"
+           | [[Wire.Nil; Wire.Array [entry]; options]] ->
+             let user = Option.get (Wire.get options "user-options") in
+             Wire.get user "convert-all-tags?" = Some (Wire.Bool false)
+             && Wire.get user "remove-inline-tags?" = Some (Wire.Bool true)
+             && Wire.get user "extract-code-snippets" = Some (Wire.Bool false)
+             && Wire.map_get_string entry "fs-path" = Some "/picked-root/notes.md"
              && dialogs.confirm = None
            | _ -> false);
         check "Import preview shows ignored paths"

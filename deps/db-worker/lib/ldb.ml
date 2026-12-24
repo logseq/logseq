@@ -246,17 +246,6 @@ let page_name_matches db segment =
   else
     fun page -> string_value page "block/name" = Some name
 
-(* initial-data/get-first-page-by-title — oldest page? id for :block/title. *)
-let first_page_by_title db page_name : entity_id option =
-  datoms db Avet ~a:"block/title" ~v:(String page_name) ()
-  |> List.of_seq
-  |> List.filter_map (fun d ->
-         match ent_of_id db d.e with
-         | Some e when is_page e && not (is_journal e) && not (expired_recycled_page e) -> Some d.e
-         | _ -> None)
-  |> List.sort compare
-  |> fun l -> List.nth_opt l 0
-
 (* cljs parse-uuid accepts the canonical 8-4-4-4-12 hex form. *)
 let is_uuid_string s =
   let hex c =
@@ -282,42 +271,78 @@ let journal_title_of_day (day : int) (fmt : string) : string =
   Date_time_util.formatter_of_date fmt
     (day / 10000, day / 100 mod 100, day mod 100)
 
-(* A custom journal title can collide with an ordinary page name. Keep the
-   ordinary name addressable, while journals still resolve by day or UUID. *)
+(* common-config/library-page-name / quick-add-page-name *)
+let library_page_name = "Library"
+let quick_add_page_name = "Quick add"
+
+(* sqlite-create-graph/built-in-pages-names *)
+let built_in_pages_names = [ library_page_name; quick_add_page_name; "Contents" ]
+
+(* db-db/library? — built-in page titled "Library" *)
+let is_library (e : entity) : bool =
+  built_in e && string_value e "block/title" = Some library_page_name
+
+let is_namespace_root (page : entity) =
+  match ref_ent page "block/parent" with
+  | None -> true
+  | Some parent -> is_library parent
+
+(* A custom journal title can collide with an ordinary page name.
+   Journals remain addressable by day or UUID. *)
+let select_page_name_candidate page_name (pages : entity list) =
+  let candidates =
+    match pages with
+    | [] | [ _ ] -> pages
+    | _ ->
+        (* A bare name still finds a unique nested leaf. When a root page
+           shares that name, it owns the unqualified link. *)
+        if List.exists (fun p -> internal_page p && is_namespace_root p) pages
+        then List.filter (fun p -> not (internal_page p) || is_namespace_root p) pages
+        else pages
+  in
+  match List.sort (fun a b -> compare a.id b.id) candidates with
+  | [] -> None
+  | [ page ] -> Some page
+  | page :: others ->
+      let custom_journal =
+        is_journal page &&
+        match int_value page "block/journal-day" with
+        | None -> false
+        | Some day ->
+            let default_name =
+              journal_title_of_day day Date_time_util.default_journal_title_formatter
+              |> page_name_sanity_lc
+            in
+            page_name_sanity_lc page_name <> default_name
+      in
+      if custom_journal then
+        match List.find_opt (fun other -> not (is_journal other)) others with
+        | Some _ as ordinary -> ordinary
+        | None -> Some page
+      else Some page
+
+let pages_by_exact_title db page_name =
+  datoms db Avet ~a:"block/title" ~v:(String page_name) ()
+  |> Seq.filter_map (fun d ->
+         match ent_of_id db d.e with
+         | Some e when is_page e && not (is_journal e) && not (expired_recycled_page e) -> Some e
+         | _ -> None)
+  |> List.of_seq
+
+let first_page_by_title db page_name : entity_id option =
+  pages_by_exact_title db page_name
+  |> select_page_name_candidate page_name
+  |> Option.map (fun p -> p.id)
+
 let first_page_by_name db page_name : entity_id option =
-  let ids =
+  let pages =
     pages_by_name db page_name
     |> List.filter_map (fun d ->
            match ent_of_id db d.e with
-           | Some page when not (expired_recycled_page page) -> Some d.e
+           | Some page when not (expired_recycled_page page) -> Some page
            | _ -> None)
-    |> List.sort compare
   in
-  match ids with
-  | [] -> None
-  | [ id ] -> Some id
-  | id :: others ->
-      let is_custom_journal =
-        match ent_of_id db id with
-        | Some page when is_journal page ->
-            (match int_value page "block/journal-day" with
-             | Some day ->
-                 let default_name =
-                   journal_title_of_day day Date_time_util.default_journal_title_formatter
-                   |> page_name_sanity_lc
-                 in
-                 page_name_sanity_lc page_name <> default_name
-             | None -> false)
-        | _ -> false
-      in
-      if is_custom_journal then
-        let ordinary_id =
-          List.find_opt
-            (fun id -> Option.exists (fun page -> not (is_journal page)) (ent_of_id db id))
-            others
-        in
-        Some (Option.value ordinary_id ~default:id)
-      else Some id
+  Option.map (fun p -> p.id) (select_page_name_candidate page_name pages)
 
 let journal_title_format db : string =
   match counted_entity db (Ident "logseq.class/Journal") with
@@ -374,7 +399,7 @@ let get_page_by_ns_path db (s : string) : entity option =
       (* rest is already nearest-first (the split was reversed) *)
       let parents = List.map (page_name_matches db) rest in
       let rec chain_matches (e : entity) = function
-        | [] -> true
+        | [] -> is_namespace_root e
         | matches :: names ->
             (match ref_ent e "block/parent" with
              | Some p when matches p
@@ -1203,25 +1228,12 @@ let uuid_value (e : entity) (a : attr) : string option =
 (* entity-util/object? — has any :block/tags *)
 let is_object (e : entity) : bool = values e "block/tags" <> []
 
-(* common-config/library-page-name / quick-add-page-name *)
-let library_page_name = "Library"
-let quick_add_page_name = "Quick add"
-
-(* sqlite-create-graph/built-in-pages-names *)
-let built_in_pages_names = [ library_page_name; quick_add_page_name; "Contents" ]
-
-(* db-db/library? — built-in page titled "Library" *)
-let is_library (e : entity) : bool =
-  built_in e && string_value e "block/title" = Some library_page_name
-
 (* A normal create can reuse journals or ordinary pages at the top level,
    including direct Library children, but never namespace/class/property pages. *)
 let reusable_for_create (page : entity) : bool =
   is_journal page
   || (internal_page page && not (is_class page) && not (is_property page)
-      && (Option.is_none (value page "block/parent")
-          || Option.fold ~none:false ~some:is_library
-               (ref_ent page "block/parent")))
+      && is_namespace_root page)
 
 (* db-db/inline-tag? — "#[[uuid]]" occurs in the raw title *)
 let inline_tag (raw_title : string) (tag_uuid : string) : bool =

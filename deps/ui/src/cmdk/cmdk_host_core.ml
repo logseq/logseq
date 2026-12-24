@@ -51,6 +51,15 @@ let editing_target_of (e : Editor_state.editing) : Svs.editor_target =
   ; target_reopen = e.Editor_state.reopen
   }
 
+let selection_target_of (snapshot : Editor_state.selection_snapshot) =
+  let repo = Runtime.repo () and route = Runtime.route () in
+  fun () ->
+    let superseded =
+      Editor_state.selection_active ()
+      && Editor_state.selection_scope () = snapshot.snapshot_scope in
+    if Runtime.repo () = repo && Runtime.route () = route && not superseded then
+      Editor_actions.restore_selection_snapshot snapshot
+
 let icon_choice = function
   | Icon_picker.Remove -> Svs.Icon_remove
   | Icon_picker.Emoji id -> Svs.Icon_emoji id
@@ -245,6 +254,8 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
               ~scope:target.Svs.target_scope
               target.Svs.target_uuid target.Svs.target_caret)
   ; editing = (fun () -> Editor_state.editing () <> None)
+  ; selection_target =
+      (fun () -> Option.map selection_target_of (Editor_state.selection_snapshot ()))
   ; selected_uuids = Editor_actions.selected_uuids
   ; selected_set =
       (fun () -> Editor_state.String_set.elements (Editor_state.selected ()))

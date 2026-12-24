@@ -30,6 +30,9 @@ type t = {
   mutable repo : string option;
   mutable last_synced_route : Model.route option;
   mutable restore_pending : bool;
+  (* Last layout read or written by this tab. A live leaf may already
+     contain an offset captured while the debounced save is pending. *)
+  mutable persisted_layout : L.t;
 }
 
 let st_ref : t option ref = ref None
@@ -37,11 +40,15 @@ let model_signal : Model.t Signal.signal option ref = ref None
 
 (* ---------- persistence ---------- *)
 
+let structural_fingerprint layout =
+  L.serialize (L.without_scrolls layout)
+
 let persist_now st =
   match st.repo with
   | Some repo when st.restore_pending = false ->
-      Ui_services.storage_set (storage_key repo)
-        (L.serialize (Runtime.signal_get st.layout))
+      let layout = Runtime.signal_get st.layout in
+      Ui_services.storage_set (storage_key repo) (L.serialize layout);
+      st.persisted_layout <- layout
   | _ -> ()
 
 (* mutations can arrive per-pointer-move (floating drags, divider
@@ -89,20 +96,74 @@ let scroller_dom_id layout leaf_id =
   if leaf_id = main_leaf_id layout then "main-content-container"
   else Printf.sprintf "pscroll-%d" leaf_id
 
-let capture_scrolls st =
-  let layout = Runtime.signal_get st.layout in
-  let read l leaf_id =
-    match Ui_services.dom_by_id (scroller_dom_id l leaf_id) with
-    | Some el when el.Ui_services.connected () ->
+let capture_scroll_values layout =
+  let read home acc leaf_id =
+    match L.find_leaf_in layout leaf_id, Ui_services.dom_by_id (scroller_dom_id layout leaf_id) with
+    | Some leaf, Some el when el.Ui_services.connected () ->
         let px = el.Ui_services.scroll_top () in
-        L.set_scroll l leaf_id px
-    | _ -> l
+        { L.su_home = home; su_leaf = leaf; su_offset = px } :: acc
+    | _ -> acc
   in
   let w = L.active layout in
-  let l1 = List.fold_left read layout (List.map (fun (lf : L.leaf) -> lf.L.leaf_id) (L.all_leaves layout)) in
-  let l2 = List.fold_left read l1 (List.map (fun (lf : L.leaf) -> lf.L.leaf_id) layout.strip) in
-  let l3 = List.fold_left read l2 (List.map (fun (f : L.floating) -> f.flo_leaf.L.leaf_id) w.L.floating) in
-  if l3 != layout then Runtime.signal_set st.layout l3
+  let workspace = Some w.L.ws_id in
+  let l1 = List.fold_left (read workspace) [] (List.map (fun (lf : L.leaf) -> lf.L.leaf_id) (L.all_leaves layout)) in
+  let l2 = List.fold_left (read None) l1 (List.map (fun (lf : L.leaf) -> lf.L.leaf_id) layout.strip) in
+  List.fold_left (read workspace) l2 (List.map (fun (f : L.floating) -> f.flo_leaf.L.leaf_id) w.L.floating)
+
+let capture_scrolls_layout layout =
+  List.fold_left
+    (fun l u -> L.set_scroll l u.L.su_leaf.L.leaf_id u.L.su_offset)
+    layout (capture_scroll_values layout)
+
+let capture_scrolls st =
+  let layout = Runtime.signal_get st.layout in
+  let captured = capture_scrolls_layout layout in
+  if captured != layout then Runtime.signal_set st.layout captured
+
+(* Reload/unload is the one place where there is no later structural
+   mutation to capture the wheel position. Read the live scrollers and write
+   localStorage synchronously without scheduling a render. *)
+let capture_and_flush_scrolls st =
+  let layout = Runtime.signal_get st.layout in
+  let values = capture_scroll_values layout in
+  let captured =
+    List.fold_left
+      (fun l u -> L.set_scroll l u.L.su_leaf.L.leaf_id u.L.su_offset)
+      layout values
+  in
+  if captured != layout then Signal.set st.layout captured;
+  match st.repo with
+  | Some repo when st.restore_pending = false ->
+      let key = storage_key repo in
+      let write_current () = flush_persist st in
+      (match Ui_services.storage_get key with
+       | Some text -> (
+           match L.deserialize text with
+           | Some latest ->
+               let previous = st.persisted_layout in
+               let baseline = structural_fingerprint previous in
+               let external_structural_edit =
+                 structural_fingerprint latest <> baseline
+               in
+               let current_structural_edit =
+                 structural_fingerprint captured <> baseline
+               in
+               if external_structural_edit || not current_structural_edit then begin
+                 (* Another browser tab owns the newest structure, or this tab
+                    only scrolled. In either case an unload write must not
+                    replace workspace membership or navigation history with
+                    this tab's older tree. Copy only scroll offsets whose
+                    workspace, leaf and visit still match. *)
+                 let merged = L.merge_scroll_values ~previous values latest in
+                 let merged_text = L.serialize merged in
+                 if merged_text <> text then Ui_services.storage_set key merged_text
+               end else
+                 (* This tab alone diverged structurally, so its complete
+                    tree is still the only representation of that edit. *)
+                 write_current ()
+           | None -> write_current ())
+       | None -> write_current ())
+  | _ -> flush_persist st
 
 let apply ?(save = persist) st (f : L.t -> L.t) =
   capture_scrolls st;
@@ -137,6 +198,7 @@ let restore st repo =
   in
   Runtime.signal_set st.layout layout;
   st.restore_pending <- false;
+  st.persisted_layout <- layout;
   persist st
 
 let payload_of_route (r : Model.route) =
@@ -147,6 +209,7 @@ let payload_of_route (r : Model.route) =
       (match Ui_services.nav_hash_query_param "anchor" with
        | Some anchor -> Some (L.Anchored_page (name, anchor))
        | None -> Some (L.Page name))
+  | Model.Page_block (name, _) -> Some (L.Page name)
   | Model.Block_zoom name -> Some (L.Page name)
   | Model.Home | Model.Journals -> Some L.Home
   | Model.Plugin_page id -> Some (L.Plugin (id, None))
@@ -170,9 +233,14 @@ let current_payload st =
 (* When the tab already points at the requested destination the router
    is displaying an existing visit, e.g. after a tab switch or Back. *)
 let shows st route =
-  match payload_of_route route with
-  | Some payload -> current_payload st = Some payload
-  | None -> false
+  match route with
+  (* The parent's page payload does not represent a heading deep link:
+     the link resolves into a distinct block zoom. *)
+  | Model.Page_block _ -> false
+  | _ -> (
+      match payload_of_route route with
+      | Some payload -> current_payload st = Some payload
+      | None -> false)
 
 let pane_scope id = Printf.sprintf "pane-%d" id
 let editing_scope id = "sidebar-" ^ pane_scope id
@@ -255,29 +323,81 @@ let leaf_of_focus st = (L.active (Runtime.signal_get st.layout)).L.focus
    content has had a chance to render — at navigate time the scroller is
    still empty, so retry on deferred beats until the offset sticks *)
 let anchor_scroll st leaf_id px =
-  let repo = st.repo in
-  if px > 0.5 then
-    let rec attempt n =
-      if n > 0 then
-        ignore
-          (Ui_services.timers_timeout
-             (fun () ->
+  (* A later navigation may reuse the same scroller. Stop retrying when
+     the graph, workspace, leaf history or saved position changes. *)
+  let visit () =
+    let layout = Runtime.signal_get st.layout in
+    st.repo, layout.L.active_ws, L.find_leaf_in layout leaf_id
+  in
+  let owner = visit () in
+  let rec attempt n =
+    if n > 0 then
+      ignore
+        (Ui_services.timers_timeout
+           (fun () ->
+             if visit () = owner then begin
                let layout = Runtime.signal_get st.layout in
-               if st.repo = repo && Option.exists (fun (leaf : L.leaf) -> leaf.scroll = px)
-                    (L.find_leaf_in layout leaf_id) then
                match Ui_services.dom_by_id (scroller_dom_id layout leaf_id) with
                | Some el when el.Ui_services.connected () ->
                    el.Ui_services.set_scroll_top px;
                    if Float.abs (el.Ui_services.scroll_top () -. px) > 4. then attempt (n - 1)
-               | _ -> attempt (n - 1))
-             60)
-    in
-    attempt 12
+               | _ -> attempt (n - 1)
+             end)
+           60)
+  in
+  (* Route data and virtualized rows can still be arriving when the route
+     commits. Keep retrying long enough for the initial reload render. *)
+  attempt 40
+
+type scroll_restore_context =
+  | Fresh_route_commit
+  | Stored_position
+
+(* A stored visit owns even a zero offset: it can mean that the user
+   deliberately returned to the top. Only a fresh route commit treats zero
+   as ambiguous, because an anchored navigation starts at zero before its
+   block reveal runs. *)
+let restores_scroll context payload px =
+  match context, payload with
+  | Fresh_route_commit, L.Anchored_page _ -> px > 0.5
+  | _ -> true
 
 let anchor_leaf st leaf_id =
   match L.find_leaf_in (Runtime.signal_get st.layout) leaf_id with
-  | Some leaf -> anchor_scroll st leaf_id leaf.L.scroll
-  | None -> ()
+  | Some leaf
+    when restores_scroll Stored_position leaf.L.payload leaf.L.scroll ->
+      anchor_scroll st leaf_id leaf.L.scroll
+  | _ -> ()
+
+let anchor_workspace st =
+  let layout = Runtime.signal_get st.layout in
+  let w = L.active layout in
+  List.iter (fun (leaf : L.leaf) -> anchor_leaf st leaf.L.leaf_id) (L.leaves w.L.root);
+  List.iter (fun (f : L.floating) -> anchor_leaf st f.flo_leaf.L.leaf_id) w.L.floating
+
+(* The router commits after the route data has been published. That is the
+   earliest point at which a reloaded route owns enough content for its
+   saved scroll offset to stick; retrying in anchor_scroll covers the rest
+   of the virtualized render. *)
+let route_committed st route =
+  match payload_of_route route with
+  (* Every pane of a split has its own scroller, which moving focus keeps. *)
+  | Some _ when Option.is_some (focused_split route) -> ()
+  | Some payload when current_payload st = Some payload ->
+      let layout = Runtime.signal_get st.layout in
+      let leaf_id = main_leaf_id layout in
+      let restore =
+        match L.find_leaf_in layout leaf_id with
+        | Some leaf -> restores_scroll Fresh_route_commit payload leaf.L.scroll
+        | None -> false
+      in
+      (* An anchored visit names an explicit block target. Navigation_reveal
+         starts before the route commit and can scroll the virtualized outline
+         during the restoration retry window; restoring a new visit's zero
+         offset must not pull that target back offscreen. A nonzero offset is
+         user-owned scroll state and still restores normally. *)
+      if restore then anchor_leaf st leaf_id
+  | _ -> ()
 
 (* Workspace history is persisted before the router sees the new hash.
    Check the outgoing draft before changing the active tab or leaf. *)
@@ -310,12 +430,6 @@ let go_fwd st leaf_id = before_leaf_navigation st leaf_id (fun () ->
   let layout = Runtime.signal_get st.layout in
   if leaf_id = main_leaf_id layout then follow_main_leaf st)
 
-(* Capture the outgoing scroll positions before changing which leaf
-   owns the router. Never persist an intermediate collapse ratio. *)
-let restore_scrolls st =
-  let layout = Runtime.signal_get st.layout in
-  List.iter (fun (leaf : L.leaf) -> anchor_leaf st leaf.leaf_id) (L.all_leaves layout)
-
 let focus_control selector =
   ignore (Ui_services.timers_timeout (fun () ->
     Option.iter (fun (el : Ui_services.el) -> el.focus ()) (Ui_services.dom_query selector)) 0)
@@ -333,7 +447,7 @@ let commit ?focus st change =
   carry_folds layout (change layout);
   apply ~save:flush_persist st change;
   follow_main_leaf st;
-  restore_scrolls st;
+  anchor_workspace st;
   Option.iter focus_control focus
 
 let change_panes ?focus st change = before_navigation st (fun () -> commit ?focus st change)
@@ -627,15 +741,17 @@ let init (ms : Model.t Signal.signal) : t =
   | Some st when (match !model_signal with Some prev -> prev == ms | None -> false) -> st
   | _ ->
       let owner = Signal.signal_owner ms in
+      let initial = L.empty () in
       let st =
         {
-          layout = Signal.state owner (L.empty ());
+          layout = Signal.state owner initial;
           preview = Signal.state owner None;
           canvas_width = Signal.state owner (int_of_float (Ui_services.dom_viewport_width ()));
           gen = Signal.state owner 0;
           repo = None;
           last_synced_route = None;
           restore_pending = false;
+          persisted_layout = initial;
         }
       in
       st_ref := Some st;
@@ -651,6 +767,11 @@ let init (ms : Model.t Signal.signal) : t =
       Cmdk_state.pane_split_hook := (fun () -> pick_split st);
       Cmdk_state.pane_focus_hook := (fun offset -> focus_pane_offset st offset);
       Cmdk_state.workspace_index_hook := (fun i -> select_workspace_index st i);
+      (* wheel scrolling itself is not a layout mutation, so reload would
+         otherwise persist the stale offset from the most recent structural
+         mutation. Capture the live scrollers synchronously while unloading. *)
+      Ui_services.dom_on_window_event "pagehide" (fun _ -> capture_and_flush_scrolls st);
+      Ui_services.dom_on_window_event "beforeunload" (fun _ -> capture_and_flush_scrolls st);
       (* follow graph switches: restore the per-graph layout document *)
       ignore
         (Signal.subscribe ~emit_initial:true ms (fun (m : Model.t) ->
@@ -659,6 +780,7 @@ let init (ms : Model.t Signal.signal) : t =
                  (* Graph readiness precedes the first route commit. The
                     model can still show the outgoing graph's last page. *)
                  restore st repo;
+                 anchor_workspace st;
                  st.last_synced_route <- Some m.Model.route
              | Some _ when st.last_synced_route <> Some m.route ->
                  sync_pane_from_route st m.route;

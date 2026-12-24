@@ -8,6 +8,7 @@ type t = {
   mutable repo : string option;
   mutable last_synced_route : Model.route option;
   mutable restore_pending : bool;
+  mutable persisted_layout : L.t;
 }
 val st_ref : t option ref
 val pane_scope : int -> string
@@ -21,6 +22,9 @@ val layout_uuids : L.t -> string list
 val entity_key_hit : string list -> Wire.t -> bool
 val shows : t -> Model.route -> bool
 val sync_pane_from_route : t -> Model.route -> unit
+val route_committed : t -> Model.route -> unit
+type scroll_restore_context = Fresh_route_commit | Stored_position
+val restores_scroll : scroll_restore_context -> L.payload -> float -> bool
 val current_hash : ?initial:bool -> t -> string option
 val canonicalize_page : t -> string -> unit
 val discard_current : t -> string option
@@ -28,7 +32,6 @@ val flush_persist : t -> unit
 val scroller_dom_id : L.t -> L.id -> string
 val leaf_of_focus : t -> L.id
 val capture_scrolls : t -> unit
-val restore_scrolls : t -> unit
 val anchor_leaf : t -> L.id -> unit
 val go_back : t -> L.id -> unit
 val go_fwd : t -> L.id -> unit

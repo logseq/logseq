@@ -3777,6 +3777,257 @@ let run_views ~registry ~profile ~finish =
       ignore (Lui_app.dispose selector.S.app);Runtime.worker:=previous_worker;
       Runtime.read_model:=previous_model;done_ ())
   in
+  let linked_embed_hydration_check done_ =
+    let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
+    and previous_flush = !Runtime.app_flush in
+    let previous_collapsed=(Editor_state.read()).Editor_state.collapsed in
+    Editor_state.set (fun st ->
+      {st with Editor_state.collapsed=
+        Editor_state.String_set.add "cycle-target" previous_collapsed});
+    Runtime.read_model:=(fun () -> {Model.initial with repo=Some "linked-embed-fixture"});
+    let tree_requests=ref [] in
+    let nested_target=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "nested-target"
+      ; Wire.kw "db/id",Wire.Int 60
+      ; Wire.kw "block/title",Wire.String "Nested target"
+      ; Wire.kw "block/children",Wire.Array [] ] in
+    let embedded_page_child=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "embedded-page-child"
+      ; Wire.kw "db/id",Wire.Int 81
+      ; Wire.kw "block/title",Wire.String "Embedded page child"
+      ; Wire.kw "block/children",Wire.Array [] ] in
+    let embedded_page=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "embedded-page"
+      ; Wire.kw "db/id",Wire.Int 80
+      ; Wire.kw "block/name",Wire.String "embedded-page" ] in
+    let plain_page_child=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "plain-page-child"
+      ; Wire.kw "db/id",Wire.Int 91
+      ; Wire.kw "block/title",Wire.String "Plain page child"
+      ; Wire.kw "block/parent-uuid",Wire.Uuid "plain-page-row"
+      ; Wire.kw "block/children",Wire.Array [] ] in
+    let nested_host=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "nested-host"
+      ; Wire.kw "db/id",Wire.Int 43
+      ; Wire.kw "block/title",Wire.String ""
+      ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 60]
+      ; Wire.kw "block/children",Wire.Array [] ] in
+    let fallback_target=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "embed-target"
+      ; Wire.kw "db/id",Wire.Int 42
+      ; Wire.kw "block/title",Wire.String "Linked source"
+      ; Wire.kw "block/collapsed?",Wire.Bool true ] in
+    let cycle_inner=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "cycle-inner"
+      ; Wire.kw "db/id",Wire.Int 72
+      ; Wire.kw "block/title",Wire.String ""
+      ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 70]
+      ; Wire.kw "block/children",Wire.Array [] ] in
+    let cycle_target=Wire.Map
+      [ Wire.kw "block/uuid",Wire.Uuid "cycle-target"
+      ; Wire.kw "db/id",Wire.Int 70
+      ; Wire.kw "block/title",Wire.String "Cycle target"
+      ; Wire.kw "block/children",Wire.Array [cycle_inner] ] in
+    let restore () =
+      Runtime.worker:=previous_worker;
+      Runtime.read_model:=previous_model;
+      Runtime.app_flush := previous_flush;
+      Editor_state.set (fun st -> {st with Editor_state.collapsed=previous_collapsed})
+    in
+    let snapshot_response resources =
+      let value_for key =
+        match key with
+        | Wire.Array [Wire.Keyword "block-ref-counts"; Wire.Array uuids] ->
+            Wire.Map (List.map (fun uuid ->
+              uuid, Wire.Int (if uuid=Wire.Uuid "embed-target" then 7 else 0)) uuids)
+        | _ -> Wire.Map [] in
+      Wire.Map
+        [ Wire.kw "slots", Wire.Map (List.map (fun key ->
+            Wire.Array [Wire.Keyword "resource";key],
+            Wire.Map [Wire.kw "value",value_for key]) resources) ] in
+    Runtime.worker:=Some {Worker_client.invoke_fn=(fun method_ args ->
+      let response=
+        if method_="thread-api/get-page-blocks-tree" then
+          match args with
+          | [_;Wire.Int 42;_] -> tree_requests:= !tree_requests @ [42]; Wire.Array [nested_host]
+          | [_;Wire.Int 60;_] -> tree_requests:= !tree_requests @ [60]; Wire.Array [nested_target]
+          | [_;Wire.Int 70;_] -> tree_requests:= !tree_requests @ [70]; Wire.Array [cycle_target]
+          | [_;Wire.Int 80;_] -> tree_requests:= !tree_requests @ [80]; Wire.Array [embedded_page_child]
+          | _ -> Wire.Nil
+        else if method_="thread-api/get-blocks" then
+          match args with
+          | [_;Wire.Array requests] ->
+              Wire.List (List.map (fun request ->
+                match Wire.get request "id" with
+                | Some (Wire.Int 42) ->
+                    Wire.Map [Wire.kw "id",Wire.Int 42;Wire.kw "block",fallback_target]
+                | Some (Wire.Int 80) ->
+                    Wire.Map [Wire.kw "id",Wire.Int 80;Wire.kw "block",embedded_page]
+                | Some id -> (
+                    let uuid=Option.get (Wire.as_uuid id) in
+                    let block=
+                      if uuid="embed-host" then Wire.Map
+                        [ Wire.kw "block/uuid",Wire.Uuid uuid
+                        ; Wire.kw "db/id",Wire.Int 20
+                        ; Wire.kw "block/title",Wire.String ""
+                        ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 42] ]
+                      else if uuid="page-embed-host" then Wire.Map
+                        [ Wire.kw "block/uuid",Wire.Uuid uuid
+                        ; Wire.kw "db/id",Wire.Int 22
+                        ; Wire.kw "block/title",Wire.String ""
+                        ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 80] ]
+                      else if uuid="plain-page-row" then Wire.Map
+                        [ Wire.kw "block/uuid",Wire.Uuid uuid
+                        ; Wire.kw "db/id",Wire.Int 90
+                        ; Wire.kw "block/name",Wire.String "plain-page" ]
+                      else Wire.Map
+                        [ Wire.kw "block/uuid",Wire.Uuid uuid
+                        ; Wire.kw "db/id",Wire.Int 30
+                        ; Wire.kw "block/title",Wire.String "Normal reference" ] in
+                    let children=
+                      if uuid="plain-page-row" then Wire.Array [plain_page_child]
+                      else if uuid="normal-row" then Wire.Array
+                        [ Wire.Map
+                            [ Wire.kw "block/uuid",Wire.Uuid "cycle-host"
+                            ; Wire.kw "block/parent-uuid",Wire.Uuid uuid
+                            ; Wire.kw "db/id",Wire.Int 21
+                            ; Wire.kw "block/title",Wire.String ""
+                            ; Wire.kw "block/link",Wire.Map [Wire.kw "db/id",Wire.Int 70] ] ]
+                      else Wire.Array [] in
+                    Wire.Map [Wire.kw "id",Wire.Uuid uuid;Wire.kw "block",block;
+                      Wire.kw "children",children])
+                | None -> invalid_arg "Unexpected get-blocks id") requests)
+          | _ -> Wire.List []
+        else if method_="thread-api/get-render-snapshots" then
+          match args with
+          | [_;Wire.Map fields] -> (
+              match Wire.get (Wire.Map fields) "resources" with
+              | Some resources -> snapshot_response (Wire.elems resources)
+              | None -> Wire.Map [])
+          | _ -> Wire.Map []
+        else Wire.Nil in
+      Js.Promise.resolve response);on_message=(fun _ _ -> ());
+      dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    let instance=ref None in
+    let mounted=mount (fun _ -> Lui_elements.scoped (fun context ->
+      let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
+        ~kind:Views_state.KLinkedRefs ~feature:"linked-references" ~owner:Wire.Nil in
+      instance:=Some inst;Logseq_el.nothing)) in
+    let inst=Option.get !instance in
+    Views_state.update inst (fun state -> {state with Views_state.display_type="list"});
+    let row_uuids=["embed-host";"normal-row";"page-embed-host";"plain-page-row"] in
+    let load = Views_view.load_blocks ~metadata:false inst ~list_row_uuids:row_uuids row_uuids in
+    load (fun () ->
+        let state=Views_state.get inst in
+        let host_model=Hashtbl.find state.Views_state.list_models "embed-host"
+        and normal_model=Hashtbl.find state.Views_state.list_models "normal-row"
+        and page_embed_model=Hashtbl.find state.Views_state.list_models "page-embed-host"
+        and plain_page_model=Hashtbl.find state.Views_state.list_models "plain-page-row" in
+        let source = Model.empty_block ~uuid:"repeated" ~title:"Repeated" ~is_page:false in
+        let embed uuid = {host_model with Model.block_uuid=Some uuid;
+          block_embed_children=[source]} in
+        let parent = {normal_model with Model.block_children=
+          [source; embed "first-host"; embed "last-host"]} in
+        let row = mount (fun _ ->
+          !Render_state.block_row_static ~collapse_scope:"linked-references-test:normal-row"
+            ~persist_collapse:false
+            (Editor_state.rendered_block_tree ~scope:"linked-references-test:normal-row" parent)) in
+        let owners = nodes row |> List.filter_map (fun node ->
+          if M.string_prop node "accessibility-identifier" <> Some "ls-block-repeated"
+          then None else
+          let attrs = P.data_attrs_decode (Option.get (M.string_prop node "data-attrs")) in
+          let scope = List.assoc "data-cid" attrs in
+          check "nested embeds share the row selection with ordinary siblings"
+            (Editor_state.selection_owner_scope scope = "linked-references-test:normal-row");
+          Some (Editor_state.original_uuid_in_scope ~scope "repeated")) in
+        check "repeated source and nested embeds have distinct structural owners"
+          (List.sort String.compare owners = ["first-host"; "last-host"; "repeated"]);
+        ignore (Lui_app.dispose row.S.app);
+        let count id=List.length (List.filter (fun x -> x=id) !tree_requests) in
+        check "list hydration fetches each independent embed target once" (count 42=1 && count 70=1);
+        check "list hydration follows a nested embed target" (count 60=1);
+        let rendered=Editor_state.rendered_block_tree ~scope:"linked-references-test" host_model in
+        check "hydrated linked-reference embed uses the fallback entity root"
+          (rendered.Model.block_title="Linked source");
+        check "hydrated linked-reference embed resolves target reference counts"
+          (rendered.Model.block_ref_count=7);
+        check "hydrated linked-reference embed projects nested linked content"
+          ((List.hd rendered.Model.block_children).Model.block_title="Nested target");
+        let cycle_model = List.hd normal_model.Model.block_children in
+        let rendered_cycle=Editor_state.rendered_block_tree ~scope:"linked-references-test" cycle_model in
+        check "cyclic embed hydration terminates at the guarded child"
+          (rendered_cycle.Model.block_title="Cycle target"
+           && (List.hd rendered_cycle.Model.block_children).Model.block_title="");
+        check "normal references keep their own row content"
+          (normal_model.Model.block_title="Normal reference");
+        let rendered_page_embed=Editor_state.rendered_block_tree ~scope:"linked-references-test" page_embed_model in
+        check "hydrated linked-reference page embeds project the page outline"
+          (rendered_page_embed.Model.block_is_page
+           && rendered_page_embed.Model.block_original<>None
+           && (List.hd rendered_page_embed.Model.block_children).Model.block_uuid=Some "embedded-page-child");
+        check "ordinary page references hydrate their complete row tree"
+          (plain_page_model.Model.block_is_page
+           && plain_page_model.Model.block_original=None
+           && (List.hd plain_page_model.Model.block_children).Model.block_uuid=Some "plain-page-child");
+        let row_element uuid =
+          mount (fun _ -> Views_table.list_row_el inst ~row_uuid:uuid
+            ~blk:(Hashtbl.find state.Views_state.blocks uuid)) in
+        let page_embed_row=row_element "page-embed-host"
+        and plain_page_reference=row_element "plain-page-row" in
+        let has_block session uuid=
+          List.exists (fun node ->
+            Drive.Model.string_prop node "accessibility-identifier"=Some ("ls-block-" ^ uuid))
+            (nodes session) in
+        let row_data_attr session uuid key=
+          match List.find_opt (fun node ->
+            Drive.Model.string_prop node "accessibility-identifier"=Some ("ls-block-" ^ uuid))
+            (nodes session) with
+          | Some node ->
+              List.assoc_opt key (P.data_attrs_decode
+                (Option.value (Drive.Model.string_prop node "data-attrs") ~default:""))
+          | None -> None in
+        check "linked-reference page embed rows mount the embedded page root"
+          (has_block page_embed_row "embedded-page");
+        check "linked-reference page embed rows retain the embedded page outline"
+          (row_data_attr page_embed_row "embedded-page" "data-haschild"=Some "true");
+        check "embedded pages show their outline by default"
+          (has_block page_embed_row "embedded-page-child");
+        check "ordinary linked-reference page rows mount their page root"
+          (has_block plain_page_reference "plain-page-row");
+        check "ordinary linked-reference page rows still strip page children"
+          (row_data_attr plain_page_reference "plain-page-row" "data-haschild"=Some "false");
+        ignore (Lui_app.dispose page_embed_row.S.app);
+        ignore (Lui_app.dispose plain_page_reference.S.app);
+        check "embedded target collapse state is collected"
+          (Editor_state.is_collapsed_in ~scope:"linked-references-test" "embed-target");
+        check "uncollapsed embedded targets clear stale collapse state"
+          (not (Editor_state.is_collapsed_in ~scope:"linked-references-test" "cycle-target"));
+        check "hydrated embed targets and descendants are watched"
+          (List.for_all (Hashtbl.mem inst.Views_state.watch_entities)
+            ["embed-target";"nested-host";"nested-target";"cycle-target";"cycle-inner"]);
+        let keys = [Wire.Array [Wire.Keyword "entity";Wire.Uuid "other"]] in
+        Views_state.set_catalog_watch inst keys false;
+        Views_state.set_resource_watch inst keys false;
+        check "unrelated child changes leave the hydrated list alone"
+          (not (Views_state.resource_watch_hit inst
+            [Wire.Array [Wire.Keyword "children";Wire.Uuid "other"]]));
+        check "hydrated embed parents invalidate on structural child changes"
+          (Views_state.resource_watch_hit inst
+            [Wire.Array [Wire.Keyword "children";Wire.Uuid "embed-target"]]);
+        let row_scope="linked-references-test:embed-host" in
+        let rendered_row=Editor_state.rendered_block_tree ~scope:row_scope host_model in
+        let remove_source=Editor_state.register_block_source ~scope:row_scope
+          ~kind:Editor_state.Outliner (fun () -> [rendered_row]) in
+        check "self-owned static embed scope resolves without recursion"
+          (Editor_state.selection_owner_scope row_scope=row_scope);
+        Editor_state.clear_collapse_scope ~descendants:true
+          ~scope:"linked-references-test" ();
+        remove_source ();
+        load (fun () ->
+          check "identical hydration preserves list model identity"
+            ((Views_state.get inst).Views_state.list_models == state.Views_state.list_models);
+          ignore (Lui_app.dispose mounted.S.app);restore ();done_ ()))
+  in
   let filter_edit_check done_ =
     let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
     and previous_stack= !Views_popup.stack_cells in
@@ -8091,6 +8342,7 @@ let run_views ~registry ~profile ~finish =
   let highlight_toggles = ref 0 in
   let routed_commands = ref [] and legacy_selection = ref 0 in
   let restored_edits = ref [] in
+  let restored_selections = ref 0 in
   let services =
     { (Cmdk_host.services ()) with
       repo = (fun () -> None)
@@ -8385,6 +8637,29 @@ let run_views ~registry ~profile ~finish =
       check "Canceling a split picker focuses the tab even with an editor at open"
         (not (Cmdk_state.get search_st).open_ && !restored_edits = []
          && Stub_dom.get_field document "activeElement" == tab));
+    let selection () = incr restored_selections in
+    restored_selections := 0;
+    open_search pages;
+    Cmdk_state.set search_st {(Cmdk_state.get search_st) with
+      restore_selection_at_open = Some selection};
+    escape (); drain ();
+    check "Palette Escape restores the logical selection captured when it opened"
+      (!restored_selections = 1
+       && not (Cmdk_state.get search_st).open_
+       && Stub_dom.get_field document "activeElement" == body);
+    restored_selections := 0;
+    open_search pages;
+    Cmdk_state.set search_st {(Cmdk_state.get search_st) with
+      restore_selection_at_open = Some selection};
+    let outside_click () = Cmdk_view.handle_click search_st
+      {search_button=false; inside_modal=false; mod_key=false; item_key=None; shift=false} in
+    outside_click ();
+    outside_click ();
+    drain ();
+    check "Palette outside dismissal restores its captured selection once"
+      (!restored_selections = 1
+       && not (Cmdk_state.get search_st).open_
+       && Stub_dom.get_field document "activeElement" == body);
     Cmdk_state.set search_st Cmdk_state.initial_view;
     open_search pages; escape ();
     run_timer (); run_timer ();
@@ -8797,7 +9072,7 @@ let run_views ~registry ~profile ~finish =
       Graphs_ops.on_repos_changed := repos_changed_before;
       builder_property_values_check (fun () ->
       async_selection_check (fun () -> reference_facet_check (fun () -> filter_value_check (fun () ->
-        filter_reference_titles_check (fun () -> filter_edit_check (fun () -> filter_operator_check (fun () -> page_name_filter_check (fun () -> filter_input_check ();filter_scope_check ();config_boot_check (fun () -> config_save_check (fun () -> custom_date_check (fun () -> property_date_check (fun () -> type_choice_check (fun () -> Runtime.app_flush := previous_flush;finish ())))))))))))));
+        linked_embed_hydration_check (fun () -> filter_reference_titles_check (fun () -> filter_edit_check (fun () -> filter_operator_check (fun () -> page_name_filter_check (fun () -> filter_input_check ();filter_scope_check ();config_boot_check (fun () -> config_save_check (fun () -> custom_date_check (fun () -> property_date_check (fun () -> type_choice_check (fun () -> Runtime.app_flush := previous_flush;finish ()))))))))))))));
       Js.Promise.resolve ()) (Js.Promise.resolve ()))))
 
 let popup_press (ev : Ui_services.ev) =

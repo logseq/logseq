@@ -137,8 +137,16 @@ let display_property_map ~cache db (property_id : string) : Wire.t option =
 
 (* Only text blocks owned by this property form an editable outline.
    Following the children of a node reference could pull in an entire page. *)
-let text_outline db (property : entity) value =
+let text_outline ~cache db (property : entity) value =
   let rec descend (block : entity) summary =
+    let summary =
+      match Ldb.ref_ids block "block/tags" with
+      | [] -> summary
+      | ids ->
+          let tags = List.map (fun id ->
+              Render_snapshot.property_value_to_plain ~cache db "block/tags" (Ref id)) ids in
+          Wire.Map (Plain_value.assoc "block/tags" (Wire.Array tags) (Wire.as_map summary))
+    in
     let children = Ldb.get_children block |> List.filter_map (fun child ->
       if Ldb.truthy (Ldb.value child "logseq.property/deleted-at") then None
       else Some (descend child (Plain_value.ref_value_summary db child.id))) in
@@ -179,7 +187,7 @@ let display_property_row ~cache db (property_id : string) (value : Wire.t) :
         | Some definition when value <> Wire.Nil
             && Ldb.value definition "logseq.property/type" = Some (Keyword "default")
             && property_id <> "logseq.property/default-value" ->
-            text_outline db definition value
+            text_outline ~cache db definition value
         | _ -> value in
       Some
         (Wire.Map
@@ -313,29 +321,13 @@ let display_properties ?(cache = Render_snapshot.new_batch_cache ()) db
   (* Upstream hide-empty checks use nil? on the value in the properties
      map. Existing blank values and empty placeholders are non-nil there,
      so only a missing value counts as empty. *)
-  let empty_property_value (v : Wire.t) : bool = v = Wire.Nil in
-  let hide_with_property_id property_id =
-    match property_policy ~cache db property_id with
-    | None -> false
-    | Some policy ->
-        if show_empty_and_hidden_properties then false
-        else if policy.hidden then true
-        else if state_hide_empty_properties then
-          empty_property_value (get_prop property_id)
-        else if policy.hide_empty then empty_property_value (get_prop property_id)
-        else false
-  in
-  let property_hide_f ((property_id, property_value) : string * Wire.t) =
-    if publishing then
-      match property_value with
-      | Wire.Nil -> true
-      | _ -> hide_with_property_id property_id
-    else if state_hide_empty_properties then (
-      match property_policy ~cache db property_id with
-      | Some policy when policy.hidden ->
-          hide_with_property_id property_id
-      | _ -> empty_property_value property_value)
-    else hide_with_property_id property_id
+  let property_hide_f ((property_id, value) : string * Wire.t) =
+    (publishing && value = Wire.Nil)
+    || (not show_empty_and_hidden_properties
+        && match property_policy ~cache db property_id with
+           | Some policy ->
+               policy.hidden || ((state_hide_empty_properties || policy.hide_empty) && value = Wire.Nil)
+           | None -> state_hide_empty_properties && value = Wire.Nil)
   in
   let block_hidden_properties, block_own_properties' =
     List.partition property_hide_f

@@ -4944,6 +4944,12 @@ let () =
            keep vertical movement on the native focus machine so closed-menu
            focus acquisition is unchanged. *)
         block_context_menu_key_target () || property_submenu_key_target ()
+      | Input.Arrow_up | Input.Arrow_down
+        when Ui.open_menu ui = 0 && Editor_state.selection_active ()
+             && (Ui.overlay_top ui = 0 || selection_bar_chrome_active ()) ->
+        (* Fold controls are list items. Let the outliner consume the arrow
+           before native list navigation scrolls to an unrelated control. *)
+        true
       | Input.Arrow_up
       | Input.Arrow_down | Input.Home | Input.End | Input.Return
       | Input.Space | Input.Escape ->
@@ -8728,7 +8734,7 @@ let () =
           let idle_delay =
             if not editing && heap_words >= idle_heap_pressure then 5.
             else if first_compaction then 15. else 20. in
-          if use_cocoa && !last_idle_heap_check <> idle_state && idle_for >= idle_delay then begin
+          if !last_idle_heap_check <> idle_state && idle_for >= idle_delay then begin
             last_idle_heap_check := idle_state;
             if (first_compaction || heap_words - !last_compacted_heap_words >= heap_growth_limit)
                && Native_embed.with_entry_lock (fun () ->

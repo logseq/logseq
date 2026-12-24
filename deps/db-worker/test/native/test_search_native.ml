@@ -680,7 +680,7 @@ let test_search_blocks_aux_bind_count () =
          (Array.length bind = sql_placeholder_count sql);
        let res =
          Search_index.search_blocks_aux ~use_namespace_last_part:ns sdb ~sql ~q
-           ~input ~page ~limit
+           ~input:(if ns then `Match else `Like input) ~page ~limit
        in
        check (Printf.sprintf "aux returns rows [%d]" i) (res = []))
     cases
@@ -713,6 +713,73 @@ let test_search_blocks_dangling_boolean () =
        check_eq (Printf.sprintf "dangling boolean [%d]" i) expected
          (Search_index.get_match_input q))
     cases
+
+let test_search_blocks_malformed_fts_falls_back_to_literal () =
+  let sdb = open_search_db () in
+  let page = test_uuid_string 99 and id = test_uuid_string 42 in
+  let q = "café and $Δ$" and special = "*foo and bar" in
+  let task_id = test_uuid_string 43 and special_id = test_uuid_string 44 in
+  let braced_id = test_uuid_string 45 and braced_q = "task {client} and urgent" in
+  Search_index.upsert_blocks sdb
+    [ Search_index.mk_index_item ~id ~page
+        ~title:("alpha " ^ Search_index.sanitize q ^ " omega") ()
+    ; Search_index.mk_index_item ~id:task_id ~page ~title:"Task status:open and urgent today" ()
+    ; Search_index.mk_index_item ~id:special_id ~page ~title:("query " ^ special) ()
+    ; Search_index.mk_index_item ~id:braced_id ~page ~title:("Task " ^ braced_q ^ " today") () ];
+  let ids rows = List.map (fun (r : Search_index.result) -> r.id) rows in
+  let search q =
+    Search_index.search_blocks_aux sdb
+      ~sql:"select id, page, title, rank from blocks_fts where title match ? limit ?"
+      ~q ~input:`Match ~page:None ~limit:10 |> ids
+  in
+  let scoped q =
+    Search_index.search_blocks_aux ~use_namespace_last_part:true sdb
+      ~sql:"select id, page, title, rank from blocks_fts where page = ? and (title match ? or title match ?) limit ?"
+      ~q ~input:`Match ~page:(Some page) ~limit:10 |> ids
+  in
+  check "malformed boolean-like input still searches literally" (search q = [ id ]);
+  check "unknown special queries match literally" (search special = [ special_id ]);
+  check "malformed namespace tail retries within its page" (scoped ("folder/" ^ q) = [ id ]);
+  check "unknown column selectors in namespace tails match literally"
+    (scoped "projects/status:open and urgent" = [ task_id ]);
+  check "braced unknown column input without a colon matches literally"
+    (search braced_q = [ braced_id ]);
+  Sqlite.close sdb
+
+
+let test_code_only_literal_hit_does_not_skip_fuzzy () =
+  let conn = T.create_conn () in
+  let q = "task {client} and urgent" in
+  let page = test_uuid_string 990 in
+  let normal_id = test_uuid_string 991 and code_id = test_uuid_string 992 in
+  let code_title = "task x{client} and urgent" in
+  ignore
+    (transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid \"%s\" :block/title \"%s\"}
+            {:block/uuid #uuid \"%s\" :block/title \"%s\" :logseq.property.node/display-type :code}]"
+          normal_id q code_id code_title));
+  let sdb = open_search_db () in
+  Search_index.upsert_blocks sdb
+    [ Search_index.mk_index_item ~id:normal_id ~page ~title:q ()
+    ; Search_index.mk_index_item ~id:code_id ~page ~title:code_title () ];
+  let rows =
+    run_search conn sdb q ~opts:(opts ~code_only:true ~enable_snippet:false ()) ()
+    |> outcome_rows |> result_titles
+  in
+  check "code-only search keeps fuzzy code hits behind literal non-code hits"
+    (rows = [ code_title ]);
+  Sqlite.close sdb
+
+let test_search_blocks_does_not_retry_unrelated_sql_errors () =
+  let sdb = open_search_db () in
+  let rows =
+    Search_index.search_blocks_aux sdb
+      ~sql:"select 'id', 'page', 'title' where case when ? = '%ab%' then abs(-9223372036854775808) else 1 end limit ?"
+      ~q:"ab" ~input:(`Like "%ab%") ~page:None ~limit:10
+  in
+  check "SQL errors do not replace a LIKE pattern with a literal FTS phrase" (rows = []);
+  Sqlite.close sdb
 
 (* cljs search-blocks-large-graph-benchmark-regression: the cljs spy asserts
    the generated SQL never orders by rank; on native the query SQL is a
@@ -857,6 +924,28 @@ let test_node_picker_ranks_multiword () =
         ~opts:{ (opts ~limit:20 ~enable_snippet:false ()) with opt_node_picker = true } ()) in
       check_eq ("multiword rank " ^ q) expected (List.hd (result_titles rows)))
       ["blue sky", "Blue sky"; "project plan", "Project plan overview"])
+
+let test_highlight_unicode_case_expansion_offsets () =
+  let terms = [ "i"; "\u{0307}" ] in
+  check "both terms contribute to vector ranking on a single scalar"
+    (Search_index.matched_term_set (Some "\u{0130}") terms = terms);
+  let hit = "ab\u{0130}foo" in
+  let title = String.make 300 'z' ^ " " ^ hit in
+  let snippet = Search_index.ensure_highlighted_snippet None (Some title) "abi \u{0307}foo" in
+  check "window keeps both terms sharing an expanded scalar"
+    (String.ends_with ~suffix:(mk_open ^ hit ^ mk_close) (Option.get snippet));
+  let title = "\u{0130}\u{0130}x" in
+  let query = "x" in
+  let result = Search_index.ensure_highlighted_snippet None (Some title) query in
+  check_eq "unicode case expansion highlights original-coordinate match"
+    ("\u{0130}\u{0130}" ^ mk_open ^ "x" ^ mk_close)
+    (Option.value result ~default:"<nil>");
+  let overlap_result =
+    Search_index.ensure_highlighted_snippet None (Some "\u{0130}") "i \u{0307}"
+  in
+  check_eq "case expansion matches overlapping one scalar merge cleanly"
+    (mk_open ^ "\u{0130}" ^ mk_close)
+    (Option.value overlap_result ~default:"<nil>")
 
 let test_search_blocks_preserves_mixed_chinese_preview () =
   let title = "Repro · 列边界拖拽热区过窄，难以命中，光标反馈弱" in
@@ -1065,14 +1154,18 @@ let test_search_blocks_skips_direct_page_scan_after_exact_title () =
   check "exact title hit returns Tag"
     (result_titles (outcome_rows res) = [ "Tag" ])
 
-let test_palette_alias_opens_canonical_page () =
-  let conn, sdb = graph_with_blocks [] in
+let add_project_alias conn =
   let canonical = test_uuid_string 1502 and alias = test_uuid_string 1503 in
   ignore (transact_conn_string conn (Printf.sprintf
     "[{:block/uuid #uuid \"%s\" :block/title \"项目\" :block/name \"项目\" :block/tags [:logseq.class/Page]}
       {:block/uuid #uuid \"%s\" :block/title \"Project notes\" :block/name \"project notes\"
        :block/alias [[:block/uuid #uuid \"%s\"]] :block/tags [:logseq.class/Page]}]"
     alias canonical alias));
+  canonical, alias
+
+let test_palette_alias_opens_canonical_page () =
+  let conn, sdb = graph_with_blocks [] in
+  let canonical, alias = add_project_alias conn in
   ignore (index_conn_blocks conn sdb);
   let opts = { (opts ~limit:1 ()) with opt_exact_built_in_properties = true } in
   let rows = run_search conn sdb "项目" ~opts () |> outcome_rows in
@@ -2289,6 +2382,86 @@ let test_search_result_resolves_node_ref_uuids () =
              "see [[Target block]]"
              (Option.value (br_string br "block/title") ~default:""))
 
+(* frontend.handler.block-test block-unique-title cases: truncation is
+   optional, visible tags survive truncation, and conflicting class titles
+   are disambiguated through their parent class after resolving plain
+   pulled maps. *)
+let test_block_unique_title_frontend_cases () =
+  let long_title = repeat_str 300 "a" in
+  let tag_base = repeat_str 252 "a" in
+  let conn =
+    T.create_conn_with_blocks
+      ~classes:[ "example", T.{ default_class with c_title = Some "example" } ]
+      ~pages_and_blocks:
+        [ { T.page = { T.default_page with pg_title = Some "Title fixtures" }
+          ; blocks =
+              [ T.{ default_block with b_title = Some long_title }
+              ; T.{ default_block with b_title = Some tag_base; b_tags = [ "example" ] } ] } ]
+      ()
+  in
+  let db = Datascript.db conn in
+  let block_by_title title = Option.get (T.find_block_by_content db title) in
+  check_eq "block-unique-title-no-truncate-when-disabled" long_title
+    (Option.get
+       (Db_block_title.block_unique_title ~truncate:false (Some db)
+          (Ev.of_entity (block_by_title long_title))));
+  let tagged =
+    Option.get
+      (Db_block_title.block_unique_title (Some db)
+         (Ev.of_entity (block_by_title tag_base)))
+  in
+  check "block-unique-title-keeps-full-tag-label"
+    (starts_with tagged tag_base && ends_with tagged "#example"
+     && String.length tagged > 256);
+  let unique_conn =
+    T.create_conn_with_blocks
+      ~classes:
+        [ "Project", T.{ default_class with c_title = Some "Project" }
+        ; ( "Milestone"
+          , T.{ default_class with c_title = Some "Milestone"; c_extends = [ "Project" ] } ) ]
+      ()
+  in
+  let unique_db = Datascript.db unique_conn in
+  let unique_milestone =
+    Option.get (Datascript.entity unique_db (Ident "user.class/Milestone"))
+  in
+  check_eq "block-unique-title-hides-class-parent-when-title-is-unique" "Milestone"
+    (Option.get
+       (Db_block_title.block_unique_title (Some unique_db) (Ev.of_entity unique_milestone)));
+  let conflict_conn =
+    T.create_conn_with_blocks
+      ~classes:
+        [ "Project", T.{ default_class with c_title = Some "Project" }
+        ; "Area", T.{ default_class with c_title = Some "Area" }
+        ; ( "user.class/Milestone"
+          , T.{ default_class with c_title = Some "Milestone"; c_extends = [ "Project" ] } )
+        ; ( "other.class/Milestone"
+          , T.{ default_class with c_title = Some "Milestone"; c_extends = [ "Area" ] } ) ]
+      ()
+  in
+  let conflict_db = Datascript.db conflict_conn in
+  let class_at ident = Option.get (Datascript.entity conflict_db (Ident ident)) in
+  let project_milestone = class_at "user.class/Milestone" in
+  let area_milestone = class_at "other.class/Milestone" in
+  let unique_title entity =
+    Option.get
+      (Db_block_title.block_unique_title (Some conflict_db) (Ev.of_entity entity))
+  in
+  check_eq "block-unique-title-shows-project-parent-when-title-conflicts"
+    "Project/Milestone" (unique_title project_milestone);
+  check_eq "block-unique-title-shows-area-parent-when-title-conflicts"
+    "Area/Milestone" (unique_title area_milestone);
+  let tag_class = class_at "logseq.class/Tag" in
+  let plain =
+    pulled_node project_milestone.id
+      [ pscalar "block/title" (String "Milestone")
+      ; ( Keyword "block/tags"
+        , Pulled_many [ Pulled_scalar (Int64 (Int64.of_int tag_class.id)) ] ) ]
+  in
+  check_eq "block-unique-title-resolves-plain-class-map-before-title-formatting"
+    "Project/Milestone"
+    (Option.get (Db_block_title.block_unique_title (Some conflict_db) plain))
+
 let test_search_result_includes_block_unique_title () =
   let conn =
     T.create_conn_with_blocks
@@ -2382,7 +2555,7 @@ let search_ids sdb q : string list =
        (fun (r : Search_index.result) -> r.Search_index.id)
        (Search_index.search_blocks_aux sdb
           ~sql:"select id, page, title, rank from blocks_fts where title match ? limit ?"
-          ~q ~input:(Search_index.get_match_input q) ~page:None ~limit:10))
+          ~q ~input:`Match ~page:None ~limit:10))
 
 (* cljs fts-rows-out-of-step: ids of blocks rows whose FTS row, looked
    up by the blocks rowid, is missing or holds other values. *)
@@ -2397,6 +2570,80 @@ let index_items page id_titles : Search_index.index_item list =
   List.map
     (fun (id, title) -> Search_index.mk_index_item ~id ~page ~title ())
     id_titles
+
+let test_fuzzy_title_backfill () =
+  let conn = T.create_conn () in
+  let id, _ = add_project_alias conn in
+  let path = Filename.temp_file "search-v7-" ".sqlite" in
+  let sdb = Sqlite.open_db ~path in
+  let exec sql = Sqlite.exec sdb ~sql ~bind:[||] in
+  let query sql = Sqlite.query sdb ~sql ~bind:[||] in
+  exec "PRAGMA user_version = 7;
+    CREATE TABLE blocks (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, page TEXT);
+    CREATE VIRTUAL TABLE blocks_fts USING fts5(id, title, page, tokenize='trigram');
+    CREATE TABLE navigation (name TEXT NOT NULL, kind INTEGER NOT NULL, id TEXT NOT NULL,
+      PRIMARY KEY(name, kind, id)) WITHOUT ROWID;
+    CREATE TRIGGER navigation_update AFTER UPDATE ON blocks WHEN old.id = old.page
+      BEGIN DELETE FROM navigation WHERE id = old.id; END;
+    CREATE TRIGGER blocks_au AFTER UPDATE ON blocks BEGIN
+      DELETE FROM blocks_fts WHERE rowid = old.rowid;
+      INSERT INTO blocks_fts (rowid, id, title, page)
+        VALUES (new.rowid, new.id, new.title, new.page);
+    END;";
+  Sqlite.exec sdb ~sql:"INSERT INTO blocks VALUES (?1, 'Project notes 项目', ?1)"
+    ~bind:[| Sqlite.Text id |];
+  exec "INSERT INTO blocks_fts (rowid, id, title, page) SELECT rowid, id, title, page FROM blocks";
+  Search_index.insert_names sdb id ["Project notes"; "项目"];
+  exec "PRAGMA query_only = ON";
+  check "a failed v7 schema upgrade aborts initialization"
+    (match Search_index.create_tables_and_triggers sdb with
+     | () -> false
+     | exception Sqlite.Sqlite_error _ -> true);
+  exec "PRAGMA query_only = OFF";
+  Search_index.create_tables_and_triggers sdb;
+  let lookup db q =
+    Search_index.search_navigation ~conn db ~q ~opts:(opts ())
+    |> List.filter_map (fun row -> br_uuid row "block/uuid")
+  in
+  check_list "alias before backfill" [id] (lookup sdb "项目") Fun.id;
+  check_list "search before backfill" [id] (search_ids sdb "project") Fun.id;
+  let changes () =
+    match query "SELECT total_changes()" with
+    | [[| Sqlite.Integer n |]] -> n
+    | _ -> assert false
+  in
+  let before = changes () in
+  Search_index.backfill_fuzzy_titles sdb ~after:0L ~last:Int64.max_int;
+  check "backfill writes only the cached title" (changes () = Int64.succ before);
+  check "backfills normalized fuzzy title"
+    (query "SELECT fuzzy_title FROM blocks" = [[| Sqlite.Text "projectnotes项目" |]]);
+  Sqlite.close sdb;
+  let reopened = Sqlite.open_db ~path in
+  Search_index.create_tables_and_triggers reopened;
+  check_list "page survives interrupted upgrade" [id] (lookup reopened "Project notes") Fun.id;
+  check_list "alias survives interrupted upgrade" [id] (lookup reopened "项目") Fun.id;
+  Search_index.upsert_blocks reopened
+    [Search_index.mk_index_item ~id ~page:id ~title:"Renamed" ~names:["Renamed"] ()];
+  check_list "rename removes the old alias" [] (lookup reopened "项目") Fun.id;
+  check_list "rename updates full-text search" [id] (search_ids reopened "renamed") Fun.id;
+  Sqlite.close reopened;
+  Sys.remove path
+
+let test_large_fts_result () =
+  let sdb = open_search_db () in
+  let limit = 32767 in
+  Sqlite.exec sdb ~sql:"WITH RECURSIVE ids(i) AS
+    (VALUES(1) UNION ALL SELECT i + 1 FROM ids WHERE i < ?)
+    INSERT INTO blocks (id, page, title, fuzzy_title)
+    SELECT printf('00000000-0000-0000-0000-%012x',i), 'p', 'sample title', 'sampletitle' FROM ids"
+    ~bind:[| Sqlite.Integer (Int64.of_int limit) |];
+  let graph = Datascript.db (T.create_conn ()) in
+  let hits =
+    Search_index.keyword_candidates graph sdb "sample title" false limit limit
+      (opts ~limit ()) false
+  in
+  check "FTS returns more hits than SQLite's default bind limit" (List.length hits = limit);
+  Sqlite.close sdb
 
 let test_fts_rows_keep_blocks_rowids () =
   let sdb = Sqlite.open_db ~path:":memory:" in
@@ -2474,11 +2721,13 @@ let test_fts_rowid_migration_keeps_search_right () =
            ids (search_ids sdb q) Fun.id)
       expected
   in
-  Search_index.upsert_blocks sdb
-    (index_items page
-       [ (a, "alpha apple"); (b, "bravo banana"); (c, "charlie cherry")
-       ; (d, "delta date"); (e, "echo elder"); (f, "foxtrot fig") ]);
-  Search_index.upsert_blocks sdb (index_items page [ (a, "alpha apricot") ]);
+  List.iter (fun (id, title) ->
+      Sqlite.exec sdb ~sql:"INSERT INTO blocks (id, title, page) VALUES (?, ?, ?)"
+        ~bind:[| Sqlite.Text id; Sqlite.Text title; Sqlite.Text page |])
+    [ (a, "alpha apple"); (b, "bravo banana"); (c, "charlie cherry")
+    ; (d, "delta date"); (e, "echo elder"); (f, "foxtrot fig") ];
+  Sqlite.exec sdb ~sql:"UPDATE blocks SET title = 'alpha apricot' WHERE id = ?"
+    ~bind:[| Sqlite.Text a |];
   (* the graph open path, which leaves an existing index as it is *)
   Search_index.create_tables_and_triggers sdb;
   check_list "version 4 moved the updated row to a new FTS rowid" [ a ]
@@ -2799,6 +3048,7 @@ let () =
   test_node_picker_scope_and_reference ();
   test_node_picker_large_scope ();
   test_node_picker_ranks_multiword ();
+  test_highlight_unicode_case_expansion_offsets ();
   test_search_blocks_preserves_mixed_chinese_preview ();
   test_ensure_highlighted_snippet_adds_marker ();
   test_ensure_highlighted_snippet_keeps_existing ();
@@ -2815,6 +3065,9 @@ let () =
   test_search_blocks_aux_bind_count ();
   test_search_blocks_escapes_quotes_for_fts ();
   test_search_blocks_dangling_boolean ();
+  test_search_blocks_malformed_fts_falls_back_to_literal ();
+  test_code_only_literal_hit_does_not_skip_fuzzy ();
+  test_search_blocks_does_not_retry_unrelated_sql_errors ();
   test_search_blocks_large_graph_no_rank_scan ();
   test_short_block_search ();
   test_search_blocks_fuzzy_matches_from_search_db ();
@@ -2864,9 +3117,12 @@ let () =
   test_search_result_resolves_node_ref_uuids ();
   test_search_result_snippet_uses_canonical_page_title ();
   test_search_result_keeps_valid_page_snippet ();
+  test_block_unique_title_frontend_cases ();
   test_search_result_includes_block_unique_title ();
   test_upsert_blocks_batched_single_statement ();
   test_upsert_blocks_throws_on_invalid_input ();
+  test_fuzzy_title_backfill ();
+  test_large_fts_result ();
   test_fts_rows_keep_blocks_rowids ();
   test_fts_rowid_migration_keeps_search_right ();
   test_fuzzy_search_umlauts ();

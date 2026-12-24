@@ -37,7 +37,7 @@ let ghost_btn_cls ?(mid = "") ?(tail = "") () =
 (* cljs icon-btn: data-tooltip/data-tooltip-keys feed the tooltip
    reader (popups/tooltip.ml el_closest [data-tooltip],[aria-label]);
    ~label lands as aria-label *and* the tooltip text *)
-let icon_btn ~tip ?shortcut_id ?tip_side ~key ~id ~cls ~icon ~on_click () =
+let icon_btn ~tip ?shortcut_id ?tip_side ?(keep_selection = false) ~key ~id ~cls ~icon ~on_click () =
   (* chrome 32px icon button: 8px pad, 20px glyph, radius, opacity
      states — what the deleted .cp__header/.left-sidebar-top icon-btn
      rules styled *)
@@ -48,6 +48,7 @@ let icon_btn ~tip ?shortcut_id ?tip_side ~key ~id ~cls ~icon ~on_click () =
        ~label:tip ~style_class:cls ~icon:(Icons.name_ref icon)
     ~data_attrs:(
       ["data-tooltip", tip]
+      @ (if keep_selection then ["data-keep-selection", "true"] else [])
       @ (match shortcut_id with Some id -> Keymap_data.tooltip_attrs id | None -> [])
       @ (match tip_side with Some side -> ["data-tooltip-side", side] | None -> []))
        ~on_press:(fun _ -> on_click None) [])
@@ -56,6 +57,7 @@ let icon_btn ~tip ?shortcut_id ?tip_side ~key ~id ~cls ~icon ~on_click () =
 (* The shared leading toolbar mounts this control in its active owner. *)
 let search_button ?(key = "search-btn") () =
   icon_btn ~key ~id:"search-button" ~cls:(ghost_btn_cls ()) ~shortcut_id:"go/search"
+    ~keep_selection:true
     ~icon:"search" ~tip:(I18n.t "nav/search") ~tip_side:"right"
     ~on_click:(fun _ -> Cmdk_state.open_latest ()) ()
 

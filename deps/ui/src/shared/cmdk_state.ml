@@ -182,6 +182,7 @@ type view =
   ; move_mode : bool
   ; editing_at_open : string option
   ; restore_edit_at_open : Svs.editor_target option
+  ; restore_selection_at_open : Svs.selection_target option
   ; groups : group list
   ; expanded : group_id list (* groups showing their full result set *)
   ; locked : bool
@@ -223,6 +224,7 @@ let initial_view =
   { open_ = false; input = ""; results_query = ""; move_mode = false; groups = []
   ; editing_at_open = None
   ; restore_edit_at_open = None
+  ; restore_selection_at_open = None
   ; filter_results = None
   ; expanded = []; locked = false; hl = -1; mouse = false; filter = None
   ; recents = []; files = []; edited = false; tip = 0; sidebar = false }
@@ -1355,12 +1357,18 @@ let open_palette ?(move = false) st =
      UUID alone remains the move-blocks fallback. *)
   let restore_edit_at_open =
     if svs.Svs.editor_ready () then svs.Svs.editing_target () else None in
+  (* Selection has no focused host element, so capture the same logical
+     snapshot the dialog focus-return stack uses before modal focus or the
+     opening pointer can displace it. *)
+  let restore_selection_at_open =
+    if svs.Svs.editor_ready () then svs.Svs.selection_target () else None in
   let editing_at_open =
     Option.map (fun target -> target.Svs.target_uuid) restore_edit_at_open in
   set_in st (fun v ->
           { v with groups = []; hl = -1; recents = []; files = []
           ; editing_at_open
           ; restore_edit_at_open
+          ; restore_selection_at_open
           ; input = (if move then "" else v.input)
           ; move_mode = move
           ; mouse = false
@@ -1388,6 +1396,7 @@ let close st =
       { v with open_ = v.sidebar
       ; editing_at_open = None
       ; restore_edit_at_open = None
+      ; restore_selection_at_open = None
       ; input = (if v.sidebar then v.input else "")
       ; filter = (if v.sidebar then v.filter else None) })
 

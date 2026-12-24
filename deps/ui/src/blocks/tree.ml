@@ -857,6 +857,8 @@ let query_owner (b : Model.block) =
   if Render.is_query_block b || Render.is_cards_block b then b.block_uuid else None
 
 let content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~editable uuid (b : Model.block) : t =
+  let oversized = S.title_too_long uuid b in
+  let editable = editable && not oversized in
   let b = match live with
     | `Rich title -> { b with Model.block_title = title }
     | `Plain | `Stored -> b
@@ -881,7 +883,11 @@ let content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~edit
        match b.Model.block_hl_color with
        | Some c -> [ ("data-hl-color", c) ]
        | None -> [])
-    (match live, b.Model.block_asset_type with
+    ((if oversized then
+        [text ~font_size:"0.875rem" ~foreground:"var(--lx-warning-color)"
+           ~value:(I18n.t "block/large-block-warning") []]
+      else []) @
+     match live, b.Model.block_asset_type with
      | `Plain, _ ->
          [ text ~key:"btw-t-span" ~style_class:"block-title-wrap"
              ~value:(reactive (Option.value ~default:b.block_title) mirror) [] ]
@@ -963,9 +969,18 @@ let content_wrapper ?page_title ?query_function ?highlight ~mirror ~scope ~edita
   let target =
     Lui_elements.scoped (fun ctx ->
       let shape = Logseq_el.own ctx (Signal.map layout mirror) in
-      reactive ~equal:(=) (fun live ->
-        content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~editable uuid b)
-        shape)
+      let render live =
+        content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~editable uuid b in
+      if S.can_fold_title b then
+        let collapsed = Logseq_el.own ctx (collapsed_sig ~scope b) in
+        reactive (fun live folded ->
+          if folded then
+            let title = match live with
+              | `Rich title -> title
+              | _ -> S.title_for uuid b.block_title in
+            render (`Rich (Render_inline.first_line title))
+          else render live) shape collapsed
+      else reactive render shape)
   in
   if Ui_services.env_paints_caret () then target
   else
@@ -1039,7 +1054,8 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
               Render_inline.remember_asset b;
               Asset_dom.preview_dimensions b
             end else None in
-          let native_image = Ui_services.env_native_block_controls () && Asset_dom.is_image ext in
+          let native_image = Ui_services.env_native_block_controls () && Asset_dom.is_image ext
+                             && not (S.title_too_long uuid b) in
           Ui_components.with_props [Ui_components.Prop.position `relative] @@
           column ~key:("ae-" ^ uuid) ~grow:1.
             [ (if native_image && not editable then Asset_dom.content_view uuid b
@@ -1555,11 +1571,11 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
        ~transition:(if flat && Ui_services.env_native_block_controls () then
          "transform 0.3s ease" else Ui_components.block_transition)
        ~corner_radius:4
-       ~data_attrs:(reactive (fun (b : Model.block) collapse depth ->
+       ~data_attrs:(reactive (fun (b : Model.block) collapse depth _settings ->
            let attrs = row_attrs_of ~scope ~depth ~editable
              (Option.value b.block_uuid ~default:"") b collapse in
            if flat then ("data-cid", scope) :: attrs else attrs)
-         bs (S.collapse_sig ()) depth_signal)
+         bs (S.collapse_sig ()) depth_signal (S.title_settings_sig ()))
     (let render_inputs = Logseq_el.own ctx
        (Signal.map2 (fun b (_tick : int) ->
          let g, i = Render_inline.invalidation () in
@@ -1575,12 +1591,12 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
              route_inputs wide) in
     [ reactive
         ~equal:
-          (fun ((a : Model.block), ga, ia, qa, wa) ((b : Model.block), gb, ib, qb, wb) ->
-          a == b && ga = gb && qa = qb && wa = wb && not (gen_bumped a ia ib))
-        (fun ((b : Model.block), _g, _i, inherited_query, wide_order_gutter) ->
+          (fun (((a : Model.block), ga, ia, qa, wa), sa) (((b : Model.block), gb, ib, qb, wb), sb) ->
+          a == b && ga = gb && qa = qb && wa = wb && sa = sb && not (gen_bumped a ia ib))
+        (fun ((b : Model.block), _g, _i, inherited_query, wide_order_gutter) _settings ->
           row_main ~row_hover ?page_title ?extras ?inherited_query ~wide_order_gutter
             ~flat ~depth ~editable ~library ?threading ?active_chain scope b)
-        row_inputs
+        row_inputs (S.title_settings_sig ())
     ; if_
         ~test:(reactive
           (fun (b : Model.block) (collapse : Editor_state.collapse_view) ->
@@ -1764,9 +1780,13 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = [])
      refresh mounts ref rows before any editable row) — the state must
      exist before the per-row signals below *)
   S.ensure ctx;
+  (* Nested embeds can repeat a target within one result. Register each
+     host separately so structural actions resolve the selected occurrence. *)
+  let collapse_scope = S.static_row_scope ~scope:collapse_scope ~nested:(depth > 0) b in
   let render = block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
     ?highlight ~collapse_scope ~persist_collapse in
-  if depth <> 0 || Ui_services.env_publishing () || b.block_uuid = None then render b
+  if (depth <> 0 && b.block_original = None) || Ui_services.env_publishing ()
+     || b.block_uuid = None then render b
   else
     let blocks = Signal.state ctx.Lui_ui.ui_scheduler [b] in
     let remove = S.register_block_source ~scope:collapse_scope ~kind:S.Outliner
@@ -1787,6 +1807,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
     Editor_actions.toggle_collapse_block ~scope:collapse_scope
       ~persist:persist_collapse b
   in
+  let row_key = match b.block_original with Some (host, _) -> host | None -> block_key b in
   let key = block_key b in
   let has_children = b.block_children <> [] in
   let line_height, line_offset = positioned_properties_line b in
@@ -1808,7 +1829,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
     (with_editor_font
     (Ui_parts.string_prop Lui_protocol.StyleClass
       ~value:(reactive (row_class_str ~scope:collapse_scope b uuid) (S.selection_sig ()) (S.drag_sig ()))
-    (column ~key:("rfs-" ^ key)
+    (column ~key:("rfs-" ^ row_key)
        ~accessibility_identifier:("ls-block-" ^ key)
        ~padding_vertical:2
        ~transition:Ui_components.block_transition

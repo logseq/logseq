@@ -421,22 +421,52 @@ let resolved_tag_ident db (tag : Wire.t) : string option =
 let resolve_create_page_tags db (tags : Wire.t list) : Wire.t list =
   List.map (resolve_create_page_tag db) tags
 
-(* outliner-page/get-page-by-parent-name *)
-let get_page_by_parent_name db (parent_title : string) (child_title : string)
-    (class_ : bool) : entity option =
+let namespace_segments db name class_ =
+  if class_ then
+    datoms db Avet ~a:"block/title" ~v:(String name) ()
+    |> Seq.filter (fun d ->
+         not (Seq.is_empty (datoms db Eavt ~e:d.e ~a:"block/tags" ())))
+  else List.to_seq (Ldb.pages_by_name db name)
+
+let get_page_by_parent db (parent : entity) child_title class_ =
   let attr =
     if class_ then "logseq.property.class/extends" else "block/parent"
   in
-  let matches_parent = Ldb.page_name_matches db parent_title in
-  Ldb.pages_by_name db child_title
-  |> List.find_map (fun d ->
+  namespace_segments db child_title class_
+  |> Seq.find_map (fun d ->
        match Ldb.ent_of_id db d.e with
-       | Some page when List.exists matches_parent (Ldb.ref_ents page attr)
+       | Some page
+         when List.mem parent.id (Ldb.ref_ids page attr)
            && (class_ || (not (Ldb.expired_recycled_page page)
-               && Option.is_none (Ldb.some_parent page (fun parent ->
-                    if Ldb.expired_recycled_page parent then Some () else None)))) ->
+               && Option.is_none (Ldb.some_parent page (fun ancestor ->
+                    if Ldb.expired_recycled_page ancestor then Some () else None)))) ->
            Some page
        | _ -> None)
+
+let get_root_page db name class_ =
+  let candidates =
+    namespace_segments db name class_
+    |> Seq.filter_map (fun d -> Ldb.ent_of_id db d.e)
+    |> Seq.filter (fun page ->
+         Ldb.is_page page && not (Ldb.expired_recycled_page page)
+         && Ldb.is_namespace_root page
+         && (not class_ ||
+             List.for_all
+               (fun parent -> Ldb.ident_of parent = Some "logseq.class/Root")
+               (Ldb.ref_ents page "logseq.property.class/extends")))
+    |> List.of_seq
+  in
+  let matches = List.filter (if class_ then Ldb.is_class else Ldb.internal_page) candidates in
+  (* A tag can share a title with an ordinary page. Keep other collisions
+     visible to parent validation. *)
+  let roots =
+    match matches with
+    | _ :: _ -> matches
+    | [] when class_ ->
+        List.filter (fun p -> not (Ldb.internal_page p) || Ldb.is_property p) candidates
+    | [] -> candidates
+  in
+  Ldb.select_page_name_candidate name roots
 
 (* outliner-page/page-with-parent-and-order *)
 let page_with_parent_and_order db (page : Wire.t) ~(parent : Wire.t) : Wire.t =
@@ -492,25 +522,31 @@ let split_namespace_pages db (page : Wire.t) (date_formatter : string option)
       |> List.map Unicode.trim
       |> List.filter (fun p -> p <> "")
     in
-    let n = List.length parts in
     let pages =
-      List.mapi
-        (fun idx part ->
-           let last_part = idx = n - 1 in
-           let existing =
-             if idx = 0 then Ldb.get_page db (String part)
-             else
-               get_page_by_parent_name db (List.nth parts (idx - 1)) part
-                 create_class
-           in
-           match existing with
-           | Some e -> Existing e
-           | None ->
-               Built
-                 (page_name_to_map part db true date_formatter
-                    ?page_uuid:(if last_part then block_uuid else None)
-                    ~class_:create_class ~skip_existing_page_check:true ()))
-        parts
+      let rec build acc parts =
+        match parts with
+        | [] -> List.rev acc
+        | part :: rest ->
+            let last_part = rest = [] in
+            let existing =
+              match acc with
+              | [] -> get_root_page db part create_class
+              | Existing parent :: _ ->
+                  get_page_by_parent db parent part create_class
+              | Built _ :: _ -> None
+            in
+            let item =
+              match existing with
+              | Some e -> Existing e
+              | None ->
+                  Built
+                    (page_name_to_map part db true date_formatter
+                       ?page_uuid:(if last_part then block_uuid else None)
+                       ~class_:create_class ~skip_existing_page_check:true ())
+            in
+            build (item :: acc) rest
+      in
+      build [] parts
     in
     let all_internal_pages =
       List.for_all
@@ -566,19 +602,7 @@ let split_namespace_pages db (page : Wire.t) (date_formatter : string option)
            else Wire.Nil
          in
          match item with
-         | Existing e ->
-             if create_class then
-               if Ldb.is_class e then
-                 if parent_eid = Wire.Nil then Existing e
-                 else
-                   Built
-                     (Cljs_map.assoc
-                        (Ds_wire.entity_map_wire e)
-                        "logseq.property.class/extends" parent_eid)
-               else
-                 (* page exists but isn't a class — cljs returns nil *)
-                 Built Wire.Nil
-             else Existing e
+         | Existing _ -> item
          | Built m ->
              if m = Wire.Nil then Built Wire.Nil
              else if create_class then
@@ -952,6 +976,13 @@ let create db (title_star : string)
     | Some u -> Ldb.ent_of_ref db (Lookup_ref ("block/uuid", Uuid u))
     | None -> None
   in
+  let reusable page =
+    Ldb.recycled page
+    || (if class_ || resolved_tags <> [] then
+          Option.is_some (Ldb.value page "block/journal-day")
+          || Option.is_none (Ldb.value page "block/parent")
+        else Ldb.reusable_for_create page)
+  in
   let existing_page =
     let matches_namespace page =
       match Ldb.ident_of page, class_ident_namespace with
@@ -967,24 +998,20 @@ let create db (title_star : string)
     match List.find_map
             (fun id ->
                match Ldb.ent_of_id db id with
-               | Some page when matches_name page -> Some page
+               | Some page when matches_name page && reusable page -> Some page
                | _ -> None)
             existing_names_page with
     | Some _ as page -> page
-    | None -> existing_page_by_journal_uuid
+    | None -> (match existing_page_by_journal_uuid with
+               | Some page when reusable page -> Some page
+               | _ -> None)
   in
   let mk_meta outliner_op =
     [ ("persist-op?", Wire.Bool persist_op)
     ; ("outliner-op", Wire.Keyword outliner_op) ]
   in
   match existing_page with
-  | Some epage
-    when (if class_ || resolved_tags <> [] then
-            (* Explicit class/tag creation retains its existing lookup rules. *)
-            Option.is_some (Ldb.value epage "block/journal-day")
-            || Option.is_none (Ldb.value epage "block/parent")
-          else Ldb.reusable_for_create epage)
-         || Ldb.recycled epage ->
+  | Some epage ->
       if
         class_ && (not (Ldb.is_class epage))
         && Ldb.internal_page epage
@@ -1106,8 +1133,13 @@ let create db (title_star : string)
         in
         let page_map = Cljs_map.assoc page_map "block/uuid" (Wire.Uuid page_uuid) in
         let page_txs =
-          build_page_tx db properties page_map ~class_ ~tags:resolved_tags
-            ~class_ident_namespace
+          (* A matched path already has the requested parents. Replaying its
+             entity map could pin an ID allocated only in a pending transaction. *)
+          match page with
+          | Existing _ when properties = [] && resolved_tags = [] -> []
+          | _ ->
+              build_page_tx db properties page_map ~class_ ~tags:resolved_tags
+                ~class_ident_namespace
         in
         let parent_txs =
           List.filter_map

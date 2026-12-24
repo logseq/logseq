@@ -92,6 +92,8 @@ type vstate =
   ; table_offset : int option
   ; view_error : string option
   ; blocks : (string, W.t) Hashtbl.t (* uuid -> block map *)
+  ; list_models : (string, Model.block) Hashtbl.t
+    (* visible list row uuid -> decoded row with embed targets hydrated *)
   ; loading : bool
   ; collapsed_groups : Sset.t
   ; query_rows : string list (* query-result feature input *)
@@ -208,6 +210,7 @@ let empty_vstate () : vstate =
   ; table_offset = None
   ; view_error = None
   ; blocks = Hashtbl.create 64
+  ; list_models = Hashtbl.create 16
   ; loading = true
   ; collapsed_groups = Sset.empty
   ; query_rows = []
@@ -328,7 +331,8 @@ let watch_entity inst uuid = Hashtbl.replace inst.watch_entities uuid ()
 let watch_entities_hit inst affected =
   List.exists
     (function
-      | W.Array [ W.Keyword "entity"; W.Uuid uuid ] ->
+      | W.Array [ W.Keyword tag; W.Uuid uuid ]
+        when tag = "entity" || tag = "children" ->
           Hashtbl.mem inst.watch_entities uuid
       | _ -> false)
     affected

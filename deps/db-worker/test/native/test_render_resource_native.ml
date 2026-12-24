@@ -1623,14 +1623,16 @@ let test_block_reactions_resource_returns_final_render_summary () =
 let test_display_text_outline () =
   let conn, u = render_resource_fixture () in
   let value = next_uuid () and first = next_uuid () and last = next_uuid () in
+  let tag = next_uuid () in
   tx conn (Printf.sprintf
     "[{:db/id -100 :db/ident :user.property/details :block/uuid %s :block/title \"Details\" :block/tags :logseq.class/Property :db/valueType :db.type/ref :db/cardinality :db.cardinality/many :logseq.property/type :default}
+      {:db/id -106 :db/ident :user.class/issue :block/uuid %s :block/title \"Bug report\" :block/tags :logseq.class/Tag}
       {:db/id -101 :block/uuid %s :block/title \"Root\" :block/order \"b0\" :logseq.property/created-from-property -100}
       {:db/id -102 :block/uuid %s :block/title \"Last\" :block/parent -101 :block/order \"z0\"}
-      {:db/id -103 :block/uuid %s :block/title \"First\" :block/parent -101 :block/order \"a0\"}
+      {:db/id -103 :block/uuid %s :block/title \"First\" :block/parent -101 :block/order \"a0\" :block/tags -106}
       {:db/id -104 :block/uuid %s :block/title \"Private\" :block/parent -101 :logseq.property/created-from-property -100}
       {:db/id -105 :block/uuid %s :block/title \"Deleted\" :block/parent -101 :logseq.property/deleted-at 2000}]"
-    (quid (next_uuid ())) (quid value) (quid last) (quid first)
+    (quid (next_uuid ())) (quid tag) (quid value) (quid last) (quid first)
     (quid (next_uuid ())) (quid (next_uuid ())));
   let db = db_of conn in
   let cache = Render_snapshot.new_batch_cache () in
@@ -1647,6 +1649,15 @@ let test_display_text_outline () =
   Alcotest.(check bool) "children follow outline order without hidden or deleted blocks" true
     (match slot_get (kw "block/children") details with
      | Some (Wire.Array rows) -> List.map Plain_value.ref_uuid rows = [Some (wu first); Some (wu last)]
+     | _ -> false);
+  Alcotest.(check bool) "child tags carry their display title and link target" true
+    (match slot_get (kw "block/children") details with
+     | Some (Wire.Array (child :: _)) ->
+         (match slot_get (kw "block/tags") child with
+          | Some (Wire.Array [chip]) ->
+              slot_get (kw "block/title") chip = Some (Wire.String "Bug report")
+              && Plain_value.ref_uuid chip = Some (wu tag)
+          | _ -> false)
      | _ -> false);
   List.iter (fun (ident, uuid) ->
     Alcotest.(check bool) "references do not expand other outlines" true
@@ -1810,6 +1821,22 @@ let test_block_ref_counts_batches_counts_by_uuid () =
     [ wkey [ kw "refs"; wu referenced_uuid ]
     ; wkey [ kw "refs"; wu zero_uuid ] ]
     (Wire.Map [ wu referenced_uuid, Wire.Int 1; wu zero_uuid, Wire.Int 0 ])
+    (call_resource db resource_key)
+
+let test_block_ref_counts_tolerates_missing_entities () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let referenced_uuid = u "resource-block" in
+  let missing_uuid = "00000000-0000-0000-0000-000000000999" in
+  let resource_key =
+    wkey
+      [ kw "block-ref-counts"
+      ; Wire.Array [ wu referenced_uuid; wu missing_uuid ] ]
+  in
+  assert_resource_envelope db resource_key
+    [ wkey [ kw "refs"; wu referenced_uuid ]
+    ; wkey [ kw "entity"; wu missing_uuid ] ]
+    (Wire.Map [ wu referenced_uuid, Wire.Int 1; wu missing_uuid, Wire.Int 0 ])
     (call_resource db resource_key)
 
 (* block-ref-count-resource-counts-class-page-link-refs-test: a tag page
@@ -4190,6 +4217,8 @@ let cases : unit Alcotest.test_case list =
       test_block_ref_count_authoritative_zero
   ; Alcotest.test_case "block-ref-counts-resource-batches-counts-by-uuid-test" `Quick
       test_block_ref_counts_batches_counts_by_uuid
+  ; Alcotest.test_case "block-ref-counts-resource-tolerates-missing-entities-test" `Quick
+      test_block_ref_counts_tolerates_missing_entities
   ; Alcotest.test_case "block-ref-count-resource-counts-class-page-link-refs-test" `Quick
       test_block_ref_count_counts_class_page_link_refs
   ; Alcotest.test_case "block-ref-count-resource-skips-class-incoming-refs-test" `Quick

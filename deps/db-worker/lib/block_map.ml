@@ -61,6 +61,9 @@ let id_ref_of (n : entity_id) : entity_ref =
   if n < 0 then Temp_id (string_of_int n) else Entity_id n
 
 let rec entity_ref_of_value (v : value) : entity_ref option =
+  let find_key attr kvs =
+    List.find_opt (fun (k, _) -> k = Keyword attr || k = String attr) kvs
+  in
   match v with
   | Ref n -> Some (id_ref_of n)
   | Int64 n -> Option.map id_ref_of (Datascript.Util.int64_to_int n)
@@ -70,17 +73,17 @@ let rec entity_ref_of_value (v : value) : entity_ref option =
   | Vector [ Keyword a; v' ] | List [ Keyword a; v' ] ->
     Some (Lookup_ref (a, v'))
   | Map kvs ->
-    (match List.find_opt (fun (k, _) -> k = Keyword "db/id") kvs with
+    (match find_key "db/id" kvs with
      | Some (_, v) ->
          (match entity_ref_of_value v with
           | Some r -> Some r
           | None ->
-            (match List.find_opt (fun (k, _) -> k = Keyword "block/uuid") kvs with
+            (match find_key "block/uuid" kvs with
              | Some (_, Uuid u) -> Some (Lookup_ref ("block/uuid", Uuid u))
              | Some (_, String u) -> Some (Lookup_ref ("block/uuid", Uuid u))
              | _ -> None))
      | None ->
-       (match List.find_opt (fun (k, _) -> k = Keyword "block/uuid") kvs with
+       (match find_key "block/uuid" kvs with
         | Some (_, Uuid u) -> Some (Lookup_ref ("block/uuid", Uuid u))
         | Some (_, String u) -> Some (Lookup_ref ("block/uuid", Uuid u))
         | _ -> None))

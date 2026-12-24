@@ -16,6 +16,57 @@ let utf16_units s =
     let bytes = Buffer.contents buffer in
     Array.init (String.length bytes / 2) (fun i -> String.get_uint16_le bytes (2 * i))
 
+let is_js_whitespace cp =
+  match cp with
+  | 0x09 | 0x0A | 0x0B | 0x0C | 0x0D | 0x20 | 0xA0 | 0x1680
+  | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF -> true
+  | cp -> cp >= 0x2000 && cp <= 0x200A
+
+let code_point_at s pos =
+  if melange then Char.code s.[pos], 1
+  else
+    let decoded = String.get_utf_8_uchar s pos in
+    Uchar.to_int (Uchar.utf_decode_uchar decoded), Uchar.utf_decode_length decoded
+
+let trim_left_js_whitespace s =
+  let len = String.length s in
+  let rec loop pos =
+    if pos >= len then len
+    else
+      let cp, width = code_point_at s pos in
+      if is_js_whitespace cp then loop (pos + width)
+      else pos
+  in
+  let pos = loop 0 in
+  String.sub s pos (len - pos)
+
+let drop_js_whitespace s =
+  if String.length s = 0 then s
+  else
+    let cp, width = code_point_at s 0 in
+    if is_js_whitespace cp then
+      String.sub s width (String.length s - width)
+    else s
+
+(* JavaScript truncates by UTF-16 unit. Native UTF-8 cannot represent a
+   surrogate half, so stop before a scalar that would cross the budget. *)
+let truncate_utf16 s max_units =
+  if max_units < 0 then invalid_arg "Ui_unicode.truncate_utf16";
+  if melange then
+    if String.length s > max_units then String.sub s 0 max_units else s
+  else
+    let len = String.length s in
+    let rec loop pos units =
+      if pos >= len then s
+      else
+        let decoded = String.get_utf_8_uchar s pos in
+        let scalar = Uchar.utf_decode_uchar decoded in
+        let width = if Uchar.to_int scalar <= 0xFFFF then 1 else 2 in
+        if units + width > max_units then String.sub s 0 pos
+        else loop (pos + Uchar.utf_decode_length decoded) (units + width)
+    in
+    loop 0 0
+
 let add_scalar buffer codepoint =
   match Sys.backend_type with
   | Native | Bytecode -> Buffer.add_utf_8_uchar buffer (Uchar.of_int codepoint)

@@ -88,14 +88,14 @@ let content_id_ref_to_page (content : string) (refs : entity list) : string =
 
 (* id-ref->title-ref — [[uuid]] -> [[title]] (and #[[uuid]] -> #title
    for single-word titles). Only page refs participate. *)
-let id_ref_to_title_ref ?(preserve_bracketed_tags = false)
+let id_ref_to_title_ref ?(preserve_bracketed_tags = false) ?(page_title = title_of)
     (content : string) (refs : entity list) : string =
   if not (Regexp.test id_ref_re content) then content
   else
     let page_refs = List.filter Ldb.is_page refs in
     List.fold_left
       (fun c (r : entity) ->
-        match title_of r, uuid_of r with
+        match page_title r, uuid_of r with
         | Some title, Some u ->
             let keep_tag =
               preserve_bracketed_tags
@@ -113,6 +113,14 @@ let id_ref_to_title_ref ?(preserve_bracketed_tags = false)
         | _ -> c)
       content
       (sort_refs (List.filter (fun e -> Option.is_some (title_of e)) page_refs))
+
+let renderer_title_refs content refs =
+  let page_title page =
+    if Ldb.internal_page page && not (Ldb.is_namespace_root page) then
+      Entity_view.get_title_with_parents (Entity_view.of_entity page)
+    else title_of page
+  in
+  id_ref_to_title_ref ~preserve_bracketed_tags:true ~page_title content refs
 
 (* heading-content->route-name — first line of a heading title after
    leading '#'s and whitespace, lowercased. *)
@@ -458,6 +466,22 @@ let title_ref_to_id_ref ?(replace_tag = true) (title : string) (refs : value lis
     title
     refs'
 
+(* Selected and unselected tags are rewritten separately. A shorter tag
+   must never consume the beginning of a longer one in either pass. *)
+let replace_inline_tag content name replacement =
+  let bracketed = "#" ^ page_ref name in
+  let plain = "#" ^ name in
+  let pattern = Common_util.escape_regex_chars bracketed ^ "|"
+                ^ Common_util.escape_regex_chars plain in
+  Regexp.replace_all (Regexp.compile ~caseless:true pattern)
+    ~f:(fun ~match_ ~groups:_ ~offset ~input ->
+      let stop = offset + String.length match_ in
+      if String.starts_with ~prefix:"#[[" match_ || tag_ends_at input stop
+         || (input.[stop] = '.' && tag_ends_at input (stop + 1))
+      then replacement
+      else match_)
+    content
+
 (* db-content/replace-tags-with-id-refs *)
 let replace_tags_with_id_refs (content : string) (tags : (attr * value) list list)
     : string =
@@ -466,9 +490,7 @@ let replace_tags_with_id_refs (content : string) (tags : (attr * value) list lis
        (fun content tag ->
          match ref_map_uuid tag, ref_map_string tag "block/title" with
          | Some u, Some t ->
-             let id_ref = page_ref u in
-             Common_util.replace_ignore_case content ("#" ^ page_ref t) id_ref
-             |> fun c -> Common_util.replace_ignore_case c ("#" ^ t) id_ref
+             replace_inline_tag content t (page_ref u)
          | _ -> content)
        content
        (sort_ref_maps tags))

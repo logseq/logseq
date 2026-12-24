@@ -530,15 +530,15 @@ let test_no_publish_skip_validation () =
         check "no broadcast for skip-validate-db?"
           (sync_db_broadcasts captured = [])))
 
-(* (deftest db-listener-skips-search-sync-for-imported-data-test)
-   cljs spies search/sync-search-indice and asserts it is never invoked
-   for imported-data?/from-disk? tx-meta. The OCaml equivalent observes
-   the same effect: sync-search-indice is the only path into the FTS
-   index, so an empty blocks table proves the listener skipped it. A
-   control tx without a flag proves the index is writable through this
-   machinery (keeps the skip assertion honest — an unregistered handler
-   would also leave the index empty). *)
-let test_db_listener_skips_search_sync_for_imported_data () =
+(* Search listener import coverage. The original imported-data test
+   asserted that every importer flag skipped search
+   synchronization. sqlite.build EDN imports are user-visible content
+   transactions, however, so they must populate the same transaction-scoped
+   FTS rows as ordinary edits. Graph-parser file imports and from-disk
+   transactions still skip this listener because their loader owns a
+   separate full-index build. The row count is the observable effect of
+   sync-search-indice, the only path into the FTS index. *)
+let test_db_listener_search_sync_for_imported_data () =
   Worker_core.init ();
   check "search deferred handler registered"
     (Hashtbl.mem Db_listener.deferred_handlers "search");
@@ -577,9 +577,9 @@ let test_db_listener_skips_search_sync_for_imported_data () =
     (fun flag ->
       check (Printf.sprintf "no search sync for %s" flag)
         (run (Some flag) = 0))
-    [ "logseq.graph-parser.exporter/imported-data?"
-    ; "logseq.db.sqlite.export/imported-data?"
-    ; "from-disk?" ];
+    [ "logseq.graph-parser.exporter/imported-data?"; "from-disk?" ];
+  check "sqlite.build EDN import indexes the block"
+    (run (Some "logseq.db.sqlite.export/imported-data?") = 1);
   check "control: unflagged tx indexes the block" (run None = 1)
 
 (* (deftest db-listener-reports-post-commit-failures-without-blocking-ui-sync-test) *)
@@ -695,8 +695,8 @@ let cases =
       "db-listener-does-not-publish-skip-validation-render-deltas-test"
       `Quick test_no_publish_skip_validation
   ; Alcotest.test_case
-      "db-listener-skips-search-sync-for-imported-data-test" `Quick
-      test_db_listener_skips_search_sync_for_imported_data
+      "db-listener-search-sync-for-imported-data-test" `Quick
+      test_db_listener_search_sync_for_imported_data
   ; Alcotest.test_case
       "db-listener-reports-post-commit-failures-without-blocking-ui-sync-test"
       `Quick test_post_commit_failures_dont_block

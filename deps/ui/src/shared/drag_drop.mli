@@ -51,6 +51,7 @@ module Pointer :
       mutable cancel : unit -> unit;
       mutable dragged : bool;
       mutable serial : int;
+      mutable release_click : (unit -> unit) option;
     }
     val create : unit -> session
     val cancel : session -> unit

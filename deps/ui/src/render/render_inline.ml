@@ -2705,10 +2705,18 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
                    | Some (Ref_label_rich content) -> [content]
                    | None when is_page -> [ text ~value:title [] ]
                    | None ->
-                       [ row ~display:`contents
-                           (if is_math then [ katex_el ~block:false ~display:false (first_line title) ]
+                       let content value =
+                         row ~display:`contents
+                           (if is_math then [ katex_el ~block:false ~display:false value ]
                             else inline_content ~in_label:true ~refs:child_refs ~self:uuid ~table
-                              ~query_function:None (first_line title)) ]))
+                              ~query_function:None value) in
+                       if not (String.contains title '\n') then [content title]
+                       else
+                         let full model =
+                           Wire.get model.Model.graph_config "ui/show-full-blocks?" = Some (Wire.Bool true) in
+                         [ reactive ~equal:(fun a b -> full a = full b)
+                             (fun model -> content (if full model then title else first_line title))
+                             model_source ]))
         in
         let left, right = reference_brackets context ~table in
         let children =
@@ -3097,7 +3105,8 @@ and try_paired_style ~in_label ~refs ~self ~table ~query_function delim tag cls 
     | _ -> None
   else None
 
-(* $$..$$ / $..$ *)
+(* $$..$$ / $..$ — inline math is line-local like mldoc; displayed math
+   may span lines. *)
 and try_math s i =
   if Str_util.starts_at s i "$$" then
     match find_sub s (i + 2) "$$" with
@@ -3109,9 +3118,11 @@ and try_math s i =
     match find_sub s (i + 1) "$" with
     | j when j > i + 1 ->
         let tex = sub s (i + 1) (j - i - 1) in
-        Some
-          (Inline (katex_el ~source_formula:true ~block:false ~display:false tex), j + 1 - i,
-           Rs_atomic (tex, "ed-latex"))
+        if String.exists (fun c -> c = '\n' || c = '\r') tex then None
+        else
+          Some
+            (Inline (katex_el ~source_formula:true ~block:false ~display:false tex), j + 1 - i,
+             Rs_atomic (tex, "ed-latex"))
     | _ -> None
 
 (* {{macro ...}} *)
@@ -3279,18 +3290,20 @@ and try_url s i =
 
 (* Parse before separating heading and body. Newlines inside atomic
    constructs (such as math) belong to the construct. *)
-let native_heading_lines ~self ?query_function ?highlight s =
+let heading_lines ~self ?query_function ?highlight s =
   let pieces = parse_phrasing ~refs:[] ~self ~table:false ~query_function ?highlight s
     |> List.concat_map (lift_flow_boundaries ~hard_breaks:true) in
-  let render_heading = List.map (render_phrasing ~display_math_row:true) in
+  let render = List.map (render_phrasing ~display_math_row:Platform.desktop) in
   let rec split head = function
-    | [] -> render_heading (List.rev head), None
+    | [] -> render (List.rev head), None
     | Hard_break _ :: body ->
         let body =
-          render_native_flow ~display_math_row:`Text_width ~hard_breaks:true
-            ~source_end:(String.length s) body
+          if Platform.desktop then
+            render_native_flow ~display_math_row:`Text_width ~hard_breaks:true
+              ~source_end:(String.length s) body
+          else render body
         in
-        render_heading (List.rev head), Some body
+        render (List.rev head), Some body
     | piece :: rest -> split (piece :: head) rest
   in
   split [] pieces

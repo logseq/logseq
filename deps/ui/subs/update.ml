@@ -4,6 +4,34 @@
 
 open Model
 
+(* cljs graph-parser.text/remove-level-spaces for markdown block titles:
+   trim leading space, then remove a leading run of '-' plus at most one
+   whitespace character. A horizontal-rule-like "---" title is left as is. *)
+let remove_level_spaces s =
+  if String.length s >= 3 && String.sub s 0 3 = "---" then s
+  else
+    let s = Ui_unicode.trim_left_js_whitespace s in
+    let n = String.length s in
+    let rec hyphens i =
+      if i < n && s.[i] = '-' then hyphens (i + 1) else i
+    in
+    let i = hyphens 0 in
+    if i = 0 then s
+    else Ui_unicode.drop_js_whitespace (String.sub s i (n - i))
+
+(* cljs route.cljs format-page-route-title: block titles are plain block
+   content truncated at 48 JavaScript string units. Melange strings use
+   the same UTF-16 indexing as JavaScript. *)
+let format_block_route_title title =
+  let content = remove_level_spaces title in
+  let truncated = Ui_unicode.truncate_utf16 content 48 in
+  if truncated = content then content else truncated ^ "..."
+
+let page_document_title (page : Model.page) =
+  match !Subs_state.current_route with
+  | Some (Model.Block_zoom _) -> format_block_route_title page.Model.page_title
+  | _ -> page.Model.page_title
+
 (* side effects of actions — run inside the dispatch (Update.apply) on
    the pre-update action, before the state transition *)
 let effects (action : Action.t) : unit =
@@ -39,7 +67,7 @@ let effects (action : Action.t) : unit =
       Subs_state.push_page_items page;
       (* cljs route.cljs update-page-title!: document.title follows the
          loaded page's title *)
-      Ui_services.doc_set_title page.Model.page_title;
+      Ui_services.doc_set_title (page_document_title page);
       Subs_state.sync_hash_graph_id ();
       (match !Subs_state.after_page_load, page.Model.page_uuid with
        | Some (want, f), Some u when u = want ->
@@ -98,7 +126,7 @@ let effects (action : Action.t) : unit =
        | Model.Library | Model.Not_found _
        | Model.File _ ->
            Ui_services.doc_set_title "Logseq"
-       | Model.Page _ | Model.Block_zoom _ -> ())
+       | Model.Page _ | Model.Page_block _ | Model.Block_zoom _ -> ())
   | _ -> ()
 
 let next_context_revision (model : t) =

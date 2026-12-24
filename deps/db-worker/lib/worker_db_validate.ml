@@ -223,6 +223,10 @@ let fix_invalid_blocks (conn : conn)
                        (Ref
                           (Option.get (Ldb.ref_ent e "block/page")).id) ]
                  else if
+                   Ldb.value e "file/path" <> None
+                   && Ldb.value e "logseq.property/created-by-ref" <> None
+                 then [ retract id "logseq.property/created-by-ref" ]
+                 else if
                    (match Ldb.value e "logseq.property/created-by-ref" with
                     | Some (Ref _) -> false
                     | Some _ -> true

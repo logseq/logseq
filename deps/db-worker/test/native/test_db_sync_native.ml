@@ -5014,6 +5014,96 @@ let test_process_asset_ops_retries_missing_file_without_blocking_later_ops
               | None -> false);
            check "broadcasts" (!broadcast_count = 3)))
 
+let test_process_asset_op_recovers_missing_file_from_remote scenario () =
+  preserve_state (fun () ->
+      let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
+      let repo = test_repo ^ "-asset-remote-recovery" in
+      Worker_state.set_db_sync_config
+        (wire_map [ "http-base", Wire.String "https://sync.test" ]);
+      let asset_uuid = fresh_uuid () in
+      let payload = "recovered bytes" in
+      let checksum =
+        "6074758e3e57ecfc47a245b29715b34905145e2a8d4f9c3381b7e04596f0ea02"
+      in
+      let asset_path = Asset_store.path ~repo ~name:(asset_uuid ^ ".pdf") in
+      if Sys.file_exists asset_path then Unix.unlink asset_path;
+      ignore
+        (Datascript.transact_conn conn
+           [ Datascript.Entity
+               { db_id = None
+               ; attrs =
+                   [ "block/uuid", One_value (Uuid asset_uuid)
+                   ; "block/title", One_value (String "missing.pdf")
+                   ; "logseq.property.asset/type", One_value (String "pdf")
+                   ; "logseq.property.asset/checksum", One_value (String checksum)
+                   ; "logseq.property.asset/remote-metadata"
+                   , One_value
+                       (Datascript.Map
+                          [ Datascript.Keyword "checksum", Datascript.String checksum
+                          ; Datascript.Keyword "type", Datascript.String "pdf" ])
+                   ; "block/tags"
+                   , One_value (Ref_to (Ident "logseq.class/Asset")) ] } ]);
+      Worker_state.set_datascript_conn repo conn;
+      Hashtbl.replace Sync_state.client_ops_conns repo ops;
+      Fun.protect
+        ~finally:(fun () ->
+            if Sys.file_exists asset_path then Unix.unlink asset_path;
+            Worker_state.drop_datascript_conn repo;
+            Hashtbl.remove Sync_state.client_ops_conns repo)
+        (fun () ->
+           let client = Sync_state.new_client repo in
+           client.Sync_state.graph_id <- Some "graph-id";
+           let asset_ref = Lookup_ref ("block/uuid", Uuid asset_uuid) in
+           let file = asset_uuid ^ ".pdf" in
+           let set_checksum value =
+             ignore (Datascript.transact_conn conn
+                       [ Add (asset_ref, "logseq.property.asset/checksum", String value) ])
+           in
+           let downloads = ref 0 in
+           Sync_assets.download_remote_asset_fn :=
+             (fun _ _ _ _ ->
+                incr downloads;
+                match scenario with
+                | `Changed -> set_checksum "new-revision"; Db_worker_effect.pure ()
+                | `Rejected -> Db_worker_effect.error (Failure "download rejected")
+                | _ -> Asset_store.write_bytes ~repo ~name:file payload);
+           (match scenario with
+            | `Present ->
+                await_unit (Asset_store.write_bytes ~repo ~name:file "local revision");
+                Sync_assets.upload_remote_asset_fn := (fun _ _ _ _ _ ->
+                  Db_worker_effect.error (Sync_util.ex_info "read failed"
+                    [ Wire.Keyword "type", kw "rtc.exception/read-asset-failed" ]))
+            | `Stale -> set_checksum "unpublished"
+            | _ -> ());
+           Sync_client_op.add_asset_ops repo
+             [ Wire.Array
+                 [ kw "update-asset"; Wire.Int 10
+                 ; wire_map [ "block-uuid", Wire.Uuid asset_uuid ] ] ];
+           let process () =
+             await_unit (Sync_assets.process_asset_ops repo client
+               ~current_client:(fun _ -> Some client) ~broadcast_rtc_state:ignore)
+           in
+           process ();
+           let pending () = Sync_client_op.get_unpushed_asset_ops_count repo in
+           let read () = await_task (Asset_store.read_bytes ~repo ~name:file) in
+           match scenario with
+           | `Missing ->
+               check "missing file recovered once" (!downloads = 1 && read () = payload);
+               check "verified operation completed" (pending () = 0)
+           | `Present ->
+               check "a failed local read cannot replace an existing file"
+                 (!downloads = 0 && read () = "local revision" && pending () = 1)
+           | `Changed ->
+               check "a rebase during recovery keeps the operation pending"
+                 (!downloads = 1 && pending () = 1)
+           | `Stale ->
+               process ();
+               check "stale metadata does not trigger repeated downloads"
+                 (!downloads = 0 && pending () = 1)
+           | `Rejected ->
+               check "a rejected download stays queued"
+                 (!downloads = 1 && not (Sys.file_exists asset_path) && pending () = 1)))
+
 let test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph () =
   preserve_state (fun () ->
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
@@ -9222,6 +9312,46 @@ let test_partial_entry_waits_for_fresh_request () =
           check "the deferred edit ships whole"
             (List.length (uploaded_tx_of second) = 2)))
 
+let test_refs_correction_for_created_owner_uploads () =
+  with_remote_upload (fun _display _confirmed server client sent parent _owner target _ ->
+      let parent_uuid = ent_block_uuid parent
+      and target_uuid = ent_block_uuid target in
+      let new_uuid = fresh_uuid () in
+      let temp = Wire.String new_uuid in
+      let owner_ref = block_uuid_lookup (Wire.Uuid new_uuid) in
+      let parent_ref = block_uuid_lookup (Wire.Uuid parent_uuid) in
+      let target_ref = block_uuid_lookup (Wire.Uuid target_uuid) in
+      let tx_id = fresh_uuid () in
+      seed_client_op_txs test_repo
+        [ seed_tx ~created_at:1 ~outliner_op:"insert-blocks"
+            ~tx_data_v:(Wire.Array
+              [ db_add temp "block/uuid" (Wire.Uuid new_uuid)
+              ; db_add temp "block/page" parent_ref
+              ; db_add temp "block/parent" parent_ref
+              ; db_add temp "block/order" (Wire.String "a0")
+              ; db_add temp "block/created-at" (Wire.Int 1)
+              ; db_add temp "block/updated-at" (Wire.Int 1)
+              ; db_add temp "block/title" (Wire.String "created without link")
+              ; db_add temp "block/refs" target_ref ])
+            tx_id ];
+      await_unit (Sync_apply.flush_pending test_repo client);
+      check "the created-owner refs correction does not block the upload"
+        (List.length !sent = 1);
+      let entry = payload_tx_entry (List.hd !sent) in
+      let items = uploaded_tx_of entry in
+      check "the correction retracts the stale reference through the stable lookup ref"
+        (List.exists
+           (fun item ->
+              match Wire.as_seq item with
+              | op :: e :: a :: v :: _ ->
+                  op = kw "db/retract" && e = owner_ref
+                  && a = kw "block/refs" && v = target_ref
+              | _ -> false)
+           items);
+      ack_journal client 0 1 [ journal_uploaded_entry server 1 entry ];
+      check "the created-owner upload settles"
+        (Sync_apply.pending_tx_rows test_repo () = []))
+
 let test_fragmented_refs_reconciliation_keeps_correction () =
   with_remote_upload (fun display confirmed server client sent _p owner target _ ->
       let owner_uuid = ent_block_uuid owner
@@ -13120,7 +13250,19 @@ let test_first_collaboration_attribution_requires_ref () =
       let block = Option.get (ent_by_block_uuid db block_uuid) in
       check "new block links to the new user page"
         (Option.map ent_block_uuid (Ldb.ref_ent block "logseq.property/created-by-ref")
-         = Some user_uuid))
+         = Some user_uuid);
+      let file_uuid = fresh_uuid () in
+      let db =
+        attribute db
+          [ Add (Temp_id "config-file", "block/uuid", Uuid file_uuid)
+          ; Add (Temp_id "config-file", "file/path", String "logseq/config.edn")
+          ; Add (Temp_id "config-file", "file/content", String "{}")
+          ; Add (Temp_id "config-file", "file/created-at", Instant 1L)
+          ; Add (Temp_id "config-file", "file/last-modified-at", Instant 1L) ]
+      in
+      let file = Option.get (ent_by_block_uuid db file_uuid) in
+      check "file entities are not attribution nodes"
+        (Ldb.ref_ent file "logseq.property/created-by-ref" = None))
 
 let test_local_fallback_delete_preserves_moved_subtree () =
   let conn, _, parent, moved, left_behind, _ = setup_parent_child () in
@@ -20624,6 +20766,8 @@ let () =
             test_large_title_placeholder_defers_refs_reconciliation
         ; Alcotest.test_case "partial-entry-waits-for-fresh-request" `Quick
             test_partial_entry_waits_for_fresh_request
+        ; Alcotest.test_case "refs-correction-for-created-owner-uploads" `Quick
+            test_refs_correction_for_created_owner_uploads
         ; Alcotest.test_case "fragmented-refs-reconciliation-keeps-correction" `Quick
             test_fragmented_refs_reconciliation_keeps_correction
         ; Alcotest.test_case "stale-upload-retries-after-pull" `Quick
@@ -21015,6 +21159,18 @@ let () =
             "process-asset-ops-retries-missing-file-without-blocking-later-ops"
             `Quick
             test_process_asset_ops_retries_missing_file_without_blocking_later_ops
+        ; Alcotest.test_case
+            "process-asset-op-recovers-missing-file-from-remote"
+            `Quick
+            (test_process_asset_op_recovers_missing_file_from_remote `Missing)
+        ; Alcotest.test_case "asset-recovery-preserves-existing-file" `Quick
+            (test_process_asset_op_recovers_missing_file_from_remote `Present)
+        ; Alcotest.test_case "asset-recovery-keeps-rebased-revision" `Quick
+            (test_process_asset_op_recovers_missing_file_from_remote `Changed)
+        ; Alcotest.test_case "asset-recovery-skips-stale-metadata" `Quick
+            (test_process_asset_op_recovers_missing_file_from_remote `Stale)
+        ; Alcotest.test_case "asset-recovery-retries-rejected-download" `Quick
+            (test_process_asset_op_recovers_missing_file_from_remote `Rejected)
         ; Alcotest.test_case "asset-upload-keeps-newer-operation" `Quick
             (test_asset_upload_does_not_acknowledge_newer_operation ~replace_graph:false)
         ; Alcotest.test_case "asset-upload-keeps-replacement-graph-operation" `Quick

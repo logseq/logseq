@@ -130,11 +130,12 @@ type selected_snapshot = {
   roots : Model.block list;
   unresolved : S.String_set.t;
 }
-val selected_snapshot : unit -> selected_snapshot
+val selected_snapshot : ?for_delete:bool -> unit -> selected_snapshot
 val selected_uuids : unit -> string list
 val open_selected_block : at_end:bool -> unit -> unit
 val index_of : 'a list -> 'a -> int
 val anchor_is_page_title : string -> bool
+val selection_range : ?head_scope:string -> ?head_owner:(string * string) -> string -> string -> (string * (string * string)) list
 val range_between : string -> string -> string list
 val extend_selection : bool -> unit
 val select_single_in : scope:string -> S.String_set.elt -> unit
@@ -220,7 +221,9 @@ module History_ui :
     val paused : bool ref
     val restore_task : unit Js.Promise.t ref
     val restore_epoch : int ref
+    val route_for_snapshot : (unit -> Model.route) ref
     val snapshot : Model.route -> Wire.t
+    val current_snapshot : unit -> Wire.t
     val href : Wire.t -> string option
     val restoring : string option ref
     val record_states : Wire.t -> Wire.t -> unit

@@ -1794,8 +1794,15 @@ let stop_under_lease (ctx : ctx) (current : Yojson.Safe.t) ~(deleting : bool)
   write_json ctx.state_file (set_workers current []);
   retired <> [] || targets <> []
 
+let validate_graph_storage_name repo =
+  match Graph_dir.repo_to_encoded_graph_dir_name repo with
+  | Some encoded when String.length encoded > 255 ->
+      failwith "Graph name is too long for graph storage"
+  | Some _ | None -> ()
+
 let create_graph ~storage ~repo : unit E.t =
   try
+    validate_graph_storage_name repo;
     let ctx = context ~storage ~repo in
     with_lease ctx "create" (fun () ->
         let current = state ctx in

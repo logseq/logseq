@@ -26,6 +26,26 @@ external set_browser_self : 'a -> 'b Js.Undefined.t -> unit = "self" [@@mel.set]
 external browser_location : 'a Js.Undefined.t = "location" [@@mel.scope "globalThis"]
 external set_browser_location : 'a -> 'b Js.Undefined.t -> unit = "location" [@@mel.set]
 
+external buffer_utf8_length : string -> int = "byteLength" [@@mel.scope "Buffer"]
+
+let repeat_text n s = String.concat "" (List.init n (fun _ -> s))
+
+let archive_digest title =
+  Db_sync_checksum.checksum_of_state
+    (Db_sync_checksum.digest_string
+       (Db_sync_checksum.fnv_offset, Db_sync_checksum.djb_offset)
+       title)
+
+let archive_digest_suffix path =
+  let len = String.length path in
+  if len >= 22 && String.sub path (len - 22) 3 = "%2D" then
+    String.sub path (len - 19) 16
+  else ""
+
+let archive_page_component path =
+  let prefix = "pages/" in
+  String.sub path (String.length prefix) (String.length path - String.length prefix)
+
 let () =
   Fest.test "Transit text and packed snapshot bytes retain the same characters" (fun () ->
     let text = {js|Â£中😀|js} in
@@ -60,6 +80,108 @@ let () =
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1366 {js|界|js})) true Fest.expect;
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1024 {js|🙂|js})) false Fest.expect;
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1025 {js|🙂|js})) true Fest.expect);
+  Fest.Promise.test "Markdown archive page filenames obey the ZIP UTF-8 byte budget" (fun () ->
+    Worker_core.init ();
+    let exact_title = repeat_text 84 {js|日|js} in
+    let bmp_title = repeat_text 85 {js|日|js} in
+    let percent_title = repeat_text 100 "%" in
+    let astral_title = repeat_text 130 {js|😀|js} in
+    let combining_title = repeat_text 120 ({js|e|js} ^ {js|\u0301|js}) in
+    let titles =
+      [ exact_title; bmp_title; percent_title; astral_title; combining_title ]
+    in
+    let conn =
+      Datascript.conn_from_db
+        (Datascript.empty_db ~schema:(Db_schema.schema ()) ())
+    in
+    let scalar a v = a, Datascript.One_value v in
+    ignore
+      (Datascript.transact_conn conn
+         (List.mapi
+            (fun index title ->
+               let id = index + 1 in
+               Datascript.Entity
+                 { db_id = Some (Datascript.Entity_id id)
+                 ; attrs =
+                     [ scalar "block/uuid"
+                         (Datascript.Uuid
+                            (Printf.sprintf "00000000-0000-4000-8000-%012d" id))
+                     ; scalar "block/name" (Datascript.String title)
+                     ; scalar "block/title" (Datascript.String title) ]
+                 })
+            titles));
+    let repo = "test/melange-markdown-archive-filenames" in
+    Worker_state.set_datascript_conn repo conn;
+    let carried_title content =
+      if String.length content >= 8 && String.sub content 0 8 = "title:: " then
+        match String.index_opt content '\n' with
+        | Some newline when newline >= 8 ->
+            Some (String.sub content 8 (newline - 8))
+        | _ -> None
+      else None
+    in
+    let check exported =
+      let files =
+        match exported with
+        | Wire.Array items ->
+            List.filter_map
+              (function
+                | Wire.Array [ Wire.String path; Wire.String content ] ->
+                    Some (path, content)
+                | _ -> None)
+              items
+        | _ -> []
+      in
+      Fest.expect |> Fest.equal (List.length files) (List.length titles);
+      List.iter
+        (fun (path, _) ->
+           Fest.expect
+           |> Fest.equal (buffer_utf8_length (archive_page_component path) <= 255)
+                true)
+        files;
+      let find_carried title =
+        List.find_opt
+          (fun (_, content) -> carried_title content = Some title)
+          files
+      in
+      List.iter
+        (fun title ->
+           match find_carried title with
+           | Some (path, _) ->
+               let units = Unicode.utf16_units path in
+               let rec no_lone_surrogates i =
+                 if i >= Array.length units then true
+                 else
+                   let u = units.(i) in
+                   if u >= 0xD800 && u <= 0xDBFF then
+                     i + 1 < Array.length units
+                     && units.(i + 1) >= 0xDC00
+                     && units.(i + 1) <= 0xDFFF
+                     && no_lone_surrogates (i + 2)
+                   else if u >= 0xDC00 && u <= 0xDFFF then false
+                   else no_lone_surrogates (i + 1)
+               in
+               Fest.expect |> Fest.equal (no_lone_surrogates 0) true;
+               Fest.expect
+               |> Fest.equal (archive_digest_suffix path) (archive_digest title)
+           | None ->
+               Fest.expect |> Fest.equal true false)
+        [ bmp_title; percent_title; astral_title; combining_title ];
+      Fest.expect
+      |> Fest.equal
+           (List.exists
+              (fun (path, content) ->
+                path = {js|pages/|js} ^ exact_title ^ {js|.md|js}
+                && content = "")
+              files)
+           true
+    in
+    promise_finally
+      (promise_of_task
+         (Db_worker_effect.map check
+            (Dispatcher.invoke "thread-api/export-get-all-markdown-files"
+               [ Wire.String repo; Wire.Map [] ])))
+      (fun [@u] () -> Worker_state.drop_datascript_conn repo));
   Fest.test "Unicode snapshot and journal checksums match the CLJS server" (fun () ->
     let open Datascript in
     let schema = schema_of_edn_string "{:block/uuid {:db/unique :db.unique/identity}}" in
@@ -81,6 +203,14 @@ let () =
       (Db_sync_checksum.update_checksum before ~db_before:db
          ~db_after:tx.db_after ~tx_data:tx.tx_data)
       after Fest.expect);
+  Fest.test "OPFS directory limits count the leading dot and UTF-8 bytes" (fun () ->
+    let repeat n text = String.concat "" (List.init n (fun _ -> text)) in
+    List.iter (fun name ->
+      let repo = "logseq_db_" ^ name in
+      let bytes = buffer_utf8_length ("." ^ Graph_dir.pool_name repo) in
+      Fest.equal (Endpoint_lifecycle.pool_dir_too_long repo) (bytes > 255) Fest.expect)
+      [String.make 242 'a'; String.make 243 'a'; repeat 80 {js|中|js} ^ "ab";
+       repeat 81 {js|中|js}; repeat 60 {js|😀|js} ^ "ab"; repeat 61 {js|😀|js}]);
   Fest.test "browser runtime reads worker URL flags" (fun () ->
     let previous_process = browser_process in
     let previous_location = browser_location in

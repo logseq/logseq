@@ -287,6 +287,20 @@ let hl_of_wire (v : Wire.t option) : Model.hl option =
        | None -> None)
   | _ -> None
 
+(* The graph hl-color property is authoritative. hl-value also carries a
+   denormalized color for the PDF viewer payload, so annotations recolored
+   before the two values were written together can disagree. *)
+let annotation_hl w color =
+  Option.map
+    (fun (hl : Model.hl) ->
+      match color with
+      | Some _ -> { hl with hl_color = color }
+      | None -> hl)
+    (hl_of_wire (Wire.get w "logseq.property.pdf/hl-value"))
+
+let annotation_hl_of_wire w =
+  annotation_hl w (prop_label w "logseq.property.pdf/hl-color")
+
 let tag_hidden tag =
   match Wire.get tag "logseq.property.class/hide-from-node" with
   | Some (Wire.Bool hidden) -> hidden
@@ -344,14 +358,12 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
     | tag -> Wire.map_get_int tag "db/id"
   in
   (* Keep every class for structural checks, including those without chips. *)
-  let chips = List.filter (fun tag -> not (tag_hidden tag)) tag_entries in
-  let tag_titles =
-    List.filter_map
-      (function
-        | Wire.Map _ as tag -> Wire.map_get_string tag "block/title"
-        | Wire.Keyword s -> Some s
-        | _ -> None)
-      chips
+  let chips, tag_titles =
+    tag_entries
+    |> List.filter_map (fun tag ->
+        if tag_hidden tag then None
+        else Option.map (fun title -> tag, title) (Wire.map_get_string tag "block/title"))
+    |> List.split
   in
   let num_prop k =
     match Wire.get w k with
@@ -370,7 +382,7 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
         | _ -> None)
     | _ -> None
   in
-  let hl = hl_of_wire (Wire.get w "logseq.property.pdf/hl-value") in
+  let hl_color = prop_label w "logseq.property.pdf/hl-color" in
   { block_uuid = uuid
   ; block_db_id = db_id
   ; block_title = title
@@ -471,9 +483,9 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
   ; block_ls_type = prop_label w "logseq.property/ls-type"
   ; block_hl_type = prop_label w "logseq.property.pdf/hl-type"
   ; block_hl_page = num_prop "logseq.property.pdf/hl-page"
-  ; block_hl_color = prop_label w "logseq.property.pdf/hl-color"
+  ; block_hl_color = hl_color
   ; block_bg_color = prop_label w "logseq.property/background-color"
-  ; block_hl = hl
+  ; block_hl = annotation_hl w hl_color
   ; block_asset_ref =
       (match Wire.get w "logseq.property/asset" with
        | Some m -> Wire.map_get_int m "db/id"

@@ -1538,9 +1538,10 @@ let unlinked_refs_eq (a : Model.t) (b : Model.t) =
   && linked_refs_eq a b
 
 let linked_refs_el (m : Model.t) : t =
-  match m.route_page with
-  | None -> Logseq_el.nothing
-  | Some page -> (
+  match m.route, m.route_page with
+  (* The zoom root owns this view and its reference count toggles it. *)
+  | Model.Block_zoom _, _ | _, None -> Logseq_el.nothing
+  | _, Some page -> (
       match page.Model.page_uuid with
       | None -> Logseq_el.nothing
       | Some uuid ->

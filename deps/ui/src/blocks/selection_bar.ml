@@ -217,8 +217,13 @@ let install_listeners () =
                       && (not e.Ui_services.ctrl)
                       && Editor_state.editing_uuid () = None
                     then Editor_actions.clear_selection ()
-                    else if Editor_actions.selected_uuids () <> [] then
-                      Editor_actions.hide_action_bar ())
+                    (* Transient selection-preserving surfaces already hide
+                       the bar reactively while open. Keeping the logical
+                       action_bar flag lets cancellation rearm the same bar. *)
+                    else if
+                      Editor_actions.selected_uuids () <> []
+                      && not (inside "[data-keep-selection]")
+                    then Editor_actions.hide_action_bar ())
             | None -> ());
       Ui_services.dom_on_document_event ~capture:true "pointerup" (fun e ->
           (* cljs show-selection-action-bar-for-pointer!: only a primary-

@@ -82,6 +82,7 @@ val clipboard_write_blocks :
 val clipboard_read_blocks : unit -> string option Js.Promise.t
 val copy_to_clipboard : string -> unit
 external decode_uri : string -> string = "decodeURIComponent"
+val graph_name_too_long : string -> bool
 val discoverable_graph_name : 'a -> bool
 val decode_graph_dir_name : string -> string option
 external encode_uri_component : string -> string = "encodeURIComponent"

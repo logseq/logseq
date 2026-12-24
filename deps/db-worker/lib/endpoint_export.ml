@@ -191,7 +191,18 @@ let export_client_ops_db_binary args =
         match Sync_state.client_ops_conn_opt repo with
         | Some db ->
             let f = Sqlite.filename db in
-            if Sqlite.pooled_runtime () then f else Filename.basename f
+            if Sqlite.pooled_runtime () || Filename.is_relative f then f
+            else begin
+              let prefix =
+                if String.length dir > 0 && dir.[String.length dir - 1] = '/'
+                then dir
+                else dir ^ "/"
+              in
+              let prefix_len = String.length prefix in
+              if String.length f > prefix_len && String.sub f 0 prefix_len = prefix
+              then String.sub f prefix_len (String.length f - prefix_len)
+              else ""
+            end
         | None -> ""
       in
       let candidates =
@@ -229,37 +240,35 @@ let importing_pools = Hashtbl.create 4
 
 let import_into_fresh_pool ~repo ~name import =
   let open Db_worker_effect.Infix in
+  (* Reject impossible storage names before prepare_pool creates the
+     browser OPFS directory that import rollback cannot remove. *)
+  Endpoint_lifecycle.validate_graph_storage_name repo >>= fun () ->
   let busy () = Db_worker_effect.error (Failure "Import target is already in use") in
-  let occupied () =
-    if Sqlite.pooled_runtime () then Sqlite.db_exists ~repo
+  (* Only the target directory is known to be empty. Sibling search files
+     may predate the import, even when the target graph does not exist. *)
+  let existing_search_files () =
+    if Sqlite.pooled_runtime () then Db_worker_effect.pure []
     else
-      (* The worker may already be writing its own log before the first request. *)
-      let dir = Endpoint_lifecycle.db_dir repo in
-      File_sys.exists dir >>= function
-      | false -> Db_worker_effect.pure false
-      | true -> File_sys.readdir dir >>= fun files -> Db_worker_effect.pure (List.exists ((<>) "log") files)
-  in
-  let rollback () =
-    if Sqlite.pooled_runtime () then Sqlite.remove_vfs ~repo
-    else
-      let dir = Endpoint_lifecycle.db_dir repo in
-      File_sys.readdir dir >>= fun entries ->
-      let generated = ["db.sqlite"; "db.sqlite-wal"; "db.sqlite-shm"; "db.sqlite-journal"; "client-ops-"] in
-      List.filter (fun file -> List.mem file generated) entries
-      |> List.map (fun file -> File_sys.remove (Filename.concat dir file))
-      |> Db_worker_effect.all |> Db_worker_effect.map (fun _ -> ())
+      Endpoint_lifecycle.search_db_files repo
+      |> List.map (fun path ->
+          File_sys.exists path >>= fun exists ->
+          Db_worker_effect.pure (if exists then Some path else None))
+      |> Db_worker_effect.all
+      |> Db_worker_effect.map (List.filter_map Fun.id)
   in
   if Hashtbl.mem importing_pools name then busy ()
   else begin
     Hashtbl.add importing_pools name ();
     Db_worker_effect.finally
-      (occupied () >>= fun exists ->
+      (Endpoint_lifecycle.graph_storage_occupied repo >>= fun exists ->
        if exists then busy ()
        else
+         existing_search_files () >>= fun preserve ->
          Sqlite.prepare_pool ~name >>= fun () ->
          Db_worker_effect.catch (import ()) (fun exn ->
              Endpoint_lifecycle.close_db_aux repo;
-             rollback () >>= fun () -> Db_worker_effect.error exn))
+             Endpoint_lifecycle.remove_created_graph_storage ~preserve repo
+             >>= fun () -> Db_worker_effect.error exn))
       (fun () ->
          Hashtbl.remove importing_pools name;
          Db_worker_effect.pure ())
@@ -387,7 +396,10 @@ let import_db_binary args =
   if Unicode.trim repo = "" then Db_worker_effect.pure Wire.Nil
   (* In the browser, keep the current graph editable until navigation. *)
   else if fresh then import_into_fresh_pool ~repo ~name import
-  else Sqlite.prepare_pool ~name >>= fun () -> import_existing_sqlite_db ~repo ~name data
+  else begin
+    Endpoint_lifecycle.validate_graph_storage_name repo >>= fun () ->
+    Sqlite.prepare_pool ~name >>= fun () -> import_existing_sqlite_db ~repo ~name data
+  end
 
 (* cljs :export/error-unexpected notification posted via
    platform/post-message!; OCaml posts to all clients like the other

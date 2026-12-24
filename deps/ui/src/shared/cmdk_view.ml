@@ -799,7 +799,7 @@ let cancel_target st =
   | None, Some target -> `Editor target
   | None, None -> `Body
 
-let restore_focus_after_close st target =
+let restore_focus_after_close st target selection =
   (* The host dialog restore pass focuses the search trigger after close.
      Wait out that pass before restoring the originating control. *)
   ignore (Ui_services.timers_timeout (fun () ->
@@ -810,12 +810,17 @@ let restore_focus_after_close st target =
             Option.iter (fun (el : Ui_services.el) -> el.focus ())
               (Ui_services.dom_query selector)
         | `Editor target -> st.S.svs.Svs.restore_editing target
-        | `Body -> Ui_services.dom_focus_body ()) 0)) 0)
+        | `Body ->
+            Option.iter (fun restore -> restore ()) selection;
+            Ui_services.dom_focus_body ()) 0)) 0)
 
 let close_as_cancel st =
-  let target = cancel_target st in
-  S.close st;
-  restore_focus_after_close st target
+  if (S.get st).S.open_ then begin
+    let target = cancel_target st in
+    let selection = (S.get st).S.restore_selection_at_open in
+    S.close st;
+    restore_focus_after_close st target selection
+  end
 
 let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
   let v = S.get st in
@@ -844,8 +849,9 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
     match key with
     | "Escape" ->
         let target = cancel_target st in
+        let selection = v.S.restore_selection_at_open in
         if S.clear_or_close st then (
-          if not (S.get st).S.open_ then restore_focus_after_close st target;
+          if not (S.get st).S.open_ then restore_focus_after_close st target selection;
           { Svs.prevent = true; stop = true })
         else no
     | "Tab" when not v.S.sidebar
@@ -963,7 +969,7 @@ let handle_click st (ev : Svs.click_ev) =
   else (
     (* outside click closes: the (unstyled) LUI backdrop does not
        cover the page, so dismiss here too *)
-    if (S.get st).S.open_ && not ev.Svs.inside_modal then S.close st;
+    if (S.get st).S.open_ && not ev.Svs.inside_modal then close_as_cancel st;
     match ev.Svs.item_key with
     | Some key ->
         let v = S.get st in

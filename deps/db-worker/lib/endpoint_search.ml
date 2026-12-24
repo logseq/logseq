@@ -25,8 +25,7 @@ module E = Db_worker_effect
 
 (* ---- constants (cljs defs at top of handler/search.cljs) ---- *)
 
-let search_db_version = 7
-let pre_navigation_version = 6
+let search_db_version = 8
 
 (* fts-id-keyed-search-db-version — the last version whose blocks_fts
    rows have rowids unrelated to their blocks rows. Such an index moves
@@ -218,7 +217,16 @@ let sanitize_repo_name repo =
 
 let search_db_path repo =
   let base = Root_dir.worker_db_dir () in
-  Filename.concat base (sanitize_repo_name repo ^ "-search.sqlite")
+  let sibling = sanitize_repo_name repo ^ "-search.sqlite" in
+  (* SQLite may append -wal, -shm or -journal to the filename. *)
+  if Common_sqlite.fits_storage_component (sibling ^ "-journal") then Filename.concat base sibling
+  else
+    (* Long legal graph names cannot use the historical sibling filename.
+       Keep their derived search database inside the already bounded graph
+       directory instead of rejecting the graph itself. *)
+    match Graph_dir.repo_to_encoded_graph_dir_name repo with
+    | Some dir -> Filename.concat (Filename.concat base dir) "search.sqlite"
+    | None -> Filename.concat base sibling
 
 (* cljs get-dbs/resolve-db-path: the search sqlite lives inside the
    graph's OPFS pool as "search/db.sqlite" (browser path is the identity
@@ -275,10 +283,7 @@ let get_search_db repo : Sqlite.db option =
           let db = open_search_db repo in
           Some db)
 
-let search_index_version (db : Sqlite.db) : int =
-  match Sqlite.query db ~sql:"PRAGMA user_version" ~bind:[||] with
-  | [| Sqlite.Integer v |] :: _ -> Int64.to_int v
-  | _ -> 0
+let search_index_version = Search_index.search_index_version
 
 (* ---- expected vector-index metadata / persist ---- *)
 
@@ -621,7 +626,9 @@ let lt_migrate_fts_to_rowid repo search_db build_id : unit E.t =
       ensure_active_search_index_build repo build_id;
       let version = search_index_version search_db in
       let migrate_fts = version = fts_id_keyed_search_db_version in
-      if migrate_fts || version = pre_navigation_version then begin
+      if migrate_fts || version = Search_index.pre_navigation_version
+         || version = Search_index.pre_fuzzy_search_db_version
+      then begin
         if migrate_fts then Search_index.start_fts_rowid_migration search_db;
         let conn = Endpoint_db.require_conn repo in
         let rec loop (after : int64) (pause_ms : float) : unit E.t =
@@ -638,8 +645,10 @@ let lt_migrate_fts_to_rowid repo search_db build_id : unit E.t =
                         ~limit:search_index_build_batch_size
                     with
                     | Some after' ->
-                        Search_index.backfill_navigation search_db (Datascript.db conn)
-                          ~after ~last:after';
+                        Search_index.backfill_fuzzy_titles search_db ~after ~last:after';
+                        if version <> Search_index.pre_fuzzy_search_db_version then
+                          Search_index.backfill_navigation search_db (Datascript.db conn)
+                            ~after ~last:after';
                         loop after'
                           (fts_rowid_migration_pause_ratio
                           *. (Time.epoch_ms_to_float (Time.now ())
@@ -1036,7 +1045,8 @@ let search_build_blocks_indice_in_worker args : Wire.t E.t =
             let version = search_index_version search_db in
             if version = search_db_version && not force then
               E.pure (Wire.Int version)
-            else if (version = fts_id_keyed_search_db_version || version = pre_navigation_version)
+            else if (version = fts_id_keyed_search_db_version || version = Search_index.pre_navigation_version
+                     || version = Search_index.pre_fuzzy_search_db_version)
                     && not force then begin
               (* The index is complete, so search keeps working while it moves *)
               schedule_fts_rowid_migration repo search_db;
@@ -1151,7 +1161,10 @@ let invalidate_search_db args : Wire.t E.t =
 
    cljs db-listener :search (handler/search.cljs): on each committed tx,
    sync-search-indice then call the delete/upsert thread-api fns. Skipped
-   for tx-meta :from-disk? and the importer flags. *)
+   for tx-meta :from-disk? and graph-parser file imports, whose loader
+   performs a separate full index build. sqlite.build EDN imports commit a
+   normal user-visible transaction, so they use this transaction-scoped
+   listener like ordinary edits. *)
 
 let search_listener repo (r : tx_report) : unit =
   (* cljs wraps the whole handler in p/do! — the index update is deferred
@@ -1168,7 +1181,6 @@ let search_listener repo (r : tx_report) : unit =
         in
         if meta "from-disk?"
            || meta "logseq.graph-parser.exporter/imported-data?"
-           || meta "logseq.db.sqlite.export/imported-data?"
         then Db_worker_effect.pure ()
         else
           let include_vector_title =

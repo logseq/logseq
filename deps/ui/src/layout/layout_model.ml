@@ -53,6 +53,12 @@ type leaf = {
   fwd : hist list;
 }
 
+type scroll_update = {
+  su_home : id option; (* [None] is the graph-wide strip *)
+  su_leaf : leaf;
+  su_offset : float;
+}
+
 type direction = H | V
 
 type node =
@@ -240,6 +246,69 @@ let update_leaf st leaf_id f =
 
 let set_scroll st leaf_id px =
   update_leaf st leaf_id (fun l -> { l with scroll = px })
+
+let map_leaf_locations f st =
+  let rec map_node home = function
+    | Leaf l -> Leaf (f home l)
+    | Split s -> Split { s with a = map_node home s.a; b = map_node home s.b }
+  in
+  { st with
+    workspaces =
+      List.map
+        (fun w ->
+          let home = Some w.ws_id in
+          { w with
+            root = map_node home w.root
+          ; floating =
+              List.map (fun flo -> { flo with flo_leaf = f home flo.flo_leaf }) w.floating
+          })
+        st.workspaces
+  ; strip = List.map (f None) st.strip
+  }
+
+let map_every_leaf f st = map_leaf_locations (fun _ leaf -> f leaf) st
+
+(* Scroll offsets are per-viewport state layered over the structural
+   document. Normalizing them lets the persistence layer distinguish a
+   structural edit from a scroll-only write. *)
+let without_scrolls st =
+  let clear_hist h = { h with h_scroll = 0. } in
+  map_every_leaf
+    (fun l ->
+      { l with
+        scroll = 0.
+      ; back = List.map clear_hist l.back
+      ; fwd = List.map clear_hist l.fwd
+      })
+    st
+
+(* Copy only the live scroll offsets owned by one browser tab into the
+   newest persisted structural document. The workspace, leaf id and complete
+   visit identity (payload plus the payload shapes of both navigation stacks)
+   must all match. An untouched tab must not overwrite another tab's
+   newer offset on unload. *)
+let merge_scroll_values ~previous updates st =
+  let payloads hists = List.map (fun h -> h.h_payload) hists in
+  let same_visit a b =
+    a.leaf_id = b.leaf_id && a.payload = b.payload
+    && payloads a.back = payloads b.back && payloads a.fwd = payloads b.fwd
+  in
+  let changed u =
+    match find_leaf_in previous u.su_leaf.leaf_id with
+    | Some saved when same_visit saved u.su_leaf -> saved.scroll <> u.su_offset
+    | _ -> true
+  in
+  let updates = List.filter changed updates in
+  map_leaf_locations
+    (fun home l ->
+      match
+        List.find_opt
+          (fun u -> u.su_home = home && same_visit u.su_leaf l)
+          updates
+      with
+      | Some u -> { l with scroll = u.su_offset }
+      | None -> l)
+    st
 
 (* ---------- navigation (Obsidian-aligned) ---------- *)
 

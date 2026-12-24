@@ -516,6 +516,7 @@ let open_url (u : string) = Host.open_url u
 
 let decode_uri = Uri.pct_decode
 let decode_graph_dir_name = Graph_dir.decode_graph_dir_name
+let graph_name_too_long name = String.length (Graph_dir.encode_graph_dir_name name) > 255
 let discoverable_graph_name name =
   Option.is_some (Daemon_client.listed_graph_name (Graph_dir.encode_graph_dir_name name))
 
