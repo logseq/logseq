@@ -7651,9 +7651,9 @@ let () =
         modified_keycode = Scancode.get_key_from scancode keymod false } in
     let input_reply = `Assoc ["frame", `Int !frame] in
     function
-    | Tree (target, visible) ->
+    | Tree (target, visible, max_string_bytes, include_data_attrs) ->
         Some (tree store ~visible_rect:visible_rect_in_viewport
-          ~focused:(Ui.focused ui) ~frame:!frame target visible)
+          ~focused:(Ui.focused ui) ~frame:!frame target visible max_string_bytes include_data_attrs)
     | State ->
         Native_embed.with_entry_lock (fun () ->
           let app = Option.get !Native_embed.current_app in

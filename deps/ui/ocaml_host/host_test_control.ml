@@ -5,7 +5,7 @@ type selector = Id of int | Kind of string | Identifier of string
               | Cmdk_item_key of string
 
 type command =
-  | Tree of selector list * bool
+  | Tree of selector list * bool * int option * bool
   | State
   | Click of selector list * int * string list
   | Type of string
@@ -128,7 +128,14 @@ let parse line =
         | None | Some (`Bool false) -> false
         | Some (`Bool true) -> true
         | Some _ -> invalid "Expected a boolean visible field" in
-      Tree (target, visible)
+      let max_string_bytes = match field "maxStringBytes" with
+        | None -> None
+        | Some value -> Some (nonnegative value) in
+      let include_data_attrs = match field "includeDataAttrs" with
+        | None | Some (`Bool true) -> true
+        | Some (`Bool false) -> false
+        | Some _ -> invalid "Expected a boolean includeDataAttrs field" in
+      Tree (target, visible, max_string_bytes, include_data_attrs)
   | "state" -> State
   | "click" | "activate" ->
       let target = selectors (required "target") in
@@ -245,8 +252,10 @@ let close server client =
 let write_idle_timeout = 10.
 
 let reply client now fields =
-  let json = Yojson.Safe.to_string (`Assoc (("v", `Int 1) :: fields)) in
-  client.stage <- Writing (json ^ "\n", 0);
+  let buffer = Buffer.create 4096 in
+  Yojson.Safe.to_buffer buffer (`Assoc (("v", `Int 1) :: fields));
+  Buffer.add_char buffer '\n';
+  client.stage <- Writing (Buffer.contents buffer, 0);
   client.deadline <- now +. write_idle_timeout
 
 let error client now code message =
@@ -349,12 +358,30 @@ let matches store target id =
     | Parent_block_uuid value -> List.assoc_opt "data-parentblockid" (data_attrs store id) = Some value
     | Cmdk_item_key value -> cmdk_item_key (data_attrs store id) = Some value) target
 
-let tree store ~visible_rect ~focused ~frame target visible =
+let utf8_prefix max_bytes value =
+  if String.length value <= max_bytes then value
+  else begin
+    let stop = ref max_bytes in
+    while !stop > 0 && (Char.code value.[!stop] land 0xc0) = 0x80 do
+      decr stop
+    done;
+    String.sub value 0 !stop
+  end
+
+let tree store ~visible_rect ~focused ~frame target visible max_string_bytes include_data_attrs =
   let nodes = Lui_store.preorder store |> List.filter_map (fun id ->
     if not (matches store target id) then None else
     let rect = visible_rect id in
     if visible && Option.is_none rect then None else
-    let prop name = json_option json_string (Lui_store.string_prop store id name) in
+    let prop name =
+      json_option json_string
+        (Option.map
+           (fun value ->
+              match max_string_bytes with
+              | None -> value
+              | Some limit -> utf8_prefix limit value)
+           (Lui_store.string_prop store id name))
+    in
     let attrs = data_attrs store id in
     Some (`Assoc [
       "id", `Int id;
@@ -366,7 +393,7 @@ let tree store ~visible_rect ~focused ~frame target visible =
       "parentBlockUuid", json_option json_string (List.assoc_opt "data-parentblockid" attrs);
       "cmdkItemKey", json_option json_string (cmdk_item_key attrs);
       "key", prop "key";
-      "dataAttrs", prop "data-attrs";
+      "dataAttrs", (if include_data_attrs then prop "data-attrs" else `Null);
       "focused", `Bool (focused = id);
       "rect", json_option (fun (r : Lui_scene.rect) ->
         `Assoc ["x", `Float r.x; "y", `Float r.y; "width", `Float r.w; "height", `Float r.h])
