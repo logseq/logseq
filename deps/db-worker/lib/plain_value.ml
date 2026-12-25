@@ -371,6 +371,10 @@ let entity_forward_map ?(properties : attr list option)
       |> List.sort (fun (_, (_, a_index)) (_, (_, b_index)) ->
              compare !a_index !b_index)
     in
+    let base =
+      if Hashtbl.mem groups "db/id" then []
+      else [ field "db/id" (Wire.Int e.id) ]
+    in
     List.fold_left
       (fun acc (a, (values_rev, _)) ->
         let value =
@@ -382,7 +386,7 @@ let entity_forward_map ?(properties : attr list option)
             | [] -> Wire.Nil
         in
         field a value :: acc)
-      [ field "db/id" (Wire.Int e.id) ]
+      base
       ordered_groups
   in
   let m =
