@@ -19,6 +19,65 @@
                  result
                  best))))))
 
+(def ^:private all-pages-fast-path-fns
+  [:build-fast-degree-map :all-pages-fast-layout-nodes :decorate-large-page-node])
+
+(def ^:private slow-layout-path-fns
+  [:build-degree-map :decorate-node :simulation-node])
+
+(defn- layout-with-path-spies
+  "Calls `layout!` with spies on the layout-nodes strategies and returns
+  `{:layouted result :calls {spied-fn call-count}}`.
+
+  The all-pages fast path builds `build-fast-degree-map`, then
+  `all-pages-fast-layout-nodes` places each node once with
+  `decorate-large-page-node`. Every other strategy builds `build-degree-map`
+  and places nodes with `decorate-node`, and the d3-force one also makes a
+  `simulation-node` per node. The slow-path spies throw on their first call,
+  so a regression fails at once instead of running a slow layout on
+  thousands of nodes."
+  [layout!]
+  (let [calls (atom {})
+        count! (fn [k] (swap! calls update k (fnil inc 0)))
+        spy (fn [k f]
+              (fn [& args]
+                (count! k)
+                (apply f args)))
+        trap (fn [k]
+               (fn [& _]
+                 (count! k)
+                 (throw (ex-info (str "Slow layout path ran: " (name k))
+                                 {::slow-layout-path k}))))
+        build-fast-degree-map @#'logic/build-fast-degree-map
+        all-pages-fast-layout-nodes @#'logic/all-pages-fast-layout-nodes
+        decorate-large-page-node @#'logic/decorate-large-page-node
+        layouted (with-redefs [logic/build-fast-degree-map
+                               (spy :build-fast-degree-map build-fast-degree-map)
+                               logic/all-pages-fast-layout-nodes
+                               (spy :all-pages-fast-layout-nodes all-pages-fast-layout-nodes)
+                               logic/decorate-large-page-node
+                               (spy :decorate-large-page-node decorate-large-page-node)
+                               logic/build-degree-map (trap :build-degree-map)
+                               logic/decorate-node (trap :decorate-node)
+                               logic/simulation-node (trap :simulation-node)]
+                   (try
+                     (layout!)
+                     (catch :default e
+                       (when-not (::slow-layout-path (ex-data e))
+                         (throw e)))))]
+    {:layouted layouted
+     :calls @calls}))
+
+(defn- assert-all-pages-fast-path
+  [node-count calls]
+  (is (= {} (select-keys calls slow-layout-path-fns))
+      "layout-nodes must not take a slow layout path")
+  (is (= {:build-fast-degree-map 1
+          :all-pages-fast-layout-nodes 1
+          :decorate-large-page-node node-count}
+         (select-keys calls all-pages-fast-path-fns))
+      "layout-nodes must take the all-pages fast path once, one decoration per node"))
+
 (deftest visibility-state-keeps-details-visible-and-uses-label-hysteresis
   (let [thresholds {:show-detail-scale 1.0
                     :hide-detail-scale 0.8
@@ -669,18 +728,17 @@
                       {:source idx
                        :target (mod (inc idx) 50000)})
                     (range 50000))
-        {:keys [elapsed layouted]} (fastest-layout
-                                    3
-                                    #(logic/layout-nodes nodes links :all-pages false))
+        {:keys [calls layouted]} (layout-with-path-spies
+                                  #(logic/layout-nodes nodes links :all-pages false))
         sample (take 100 layouted)]
+    (assert-all-pages-fast-path 50000 calls)
     (is (= 50000 (count layouted)))
     (is (every? #(and (number? (:x %))
                       (number? (:y %))
                       (number? (:degree %))
                       (number? (:radius %))
                       (number? (:color-int %)))
-                sample))
-    (is (< elapsed 1000))))
+                sample))))
 
 (deftest layout-nodes-4k-all-pages-uses-fast-path
   (let [nodes (mapv (fn [idx]
@@ -692,11 +750,10 @@
                       {:source idx
                        :target (mod (inc idx) 4000)})
                     (range 4000))
-        start (.now js/performance)
-        layouted (logic/layout-nodes nodes links :all-pages false)
-        elapsed (- (.now js/performance) start)]
-    (is (= 4000 (count layouted)))
-    (is (< elapsed 250))))
+        {:keys [calls layouted]} (layout-with-path-spies
+                                  #(logic/layout-nodes nodes links :all-pages false))]
+    (assert-all-pages-fast-path 4000 calls)
+    (is (= 4000 (count layouted)))))
 
 (deftest layout-nodes-medium-tags-and-objects-uses-bounded-d3-force
   (let [tag-count 12
