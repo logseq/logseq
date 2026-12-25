@@ -562,14 +562,21 @@ let lowercase_ascii_preserving (s : string) =
   if needs_case 0 then String.lowercase_ascii s else s
 
 (* Normalization is pure and search repeatedly revisits the same page/block
-   spellings while a user types. Bound each flag-specific cache and bypass
-   unusually long input so one-off hostile titles cannot pin large strings. *)
-let search_normalize_cache_size = 1024
-let search_normalize_cache_input_limit = 1024
-let cache_lower_remove = Hashtbl.create 256
-let cache_lower_keep = Hashtbl.create 256
-let cache_case_remove = Hashtbl.create 256
-let cache_case_keep = Hashtbl.create 256
+   spellings while a user types. Bound each flag-specific cache by the bytes
+   it pins rather than by title length: hostile long titles are exactly the
+   inputs whose repeated normalization is expensive. *)
+type search_normalize_cache =
+  { table : (string, string) Hashtbl.t
+  ; mutable bytes : int
+  }
+
+let search_normalize_cache_budget = 4 * 1024 * 1024
+let search_normalize_entry_overhead = 64
+let new_search_normalize_cache () = { table = Hashtbl.create 256; bytes = 0 }
+let cache_lower_remove = new_search_normalize_cache ()
+let cache_lower_keep = new_search_normalize_cache ()
+let cache_case_remove = new_search_normalize_cache ()
+let cache_case_keep = new_search_normalize_cache ()
 let search_normalize_cache_mu = Mutex.create ()
 
 let search_normalize_cache lower_case remove_accents_flag =
@@ -578,6 +585,10 @@ let search_normalize_cache lower_case remove_accents_flag =
   | true, false -> cache_lower_keep
   | false, true -> cache_case_remove
   | false, false -> cache_case_keep
+
+let search_normalize_entry_bytes input normalized =
+  String.length input + search_normalize_entry_overhead
+  + if input == normalized then 0 else String.length normalized
 
 let compute_search_normalize ~lower_case remove_accents_flag (s : string) =
   let len = String.length s in
@@ -594,21 +605,23 @@ let compute_search_normalize ~lower_case remove_accents_flag (s : string) =
 
 (* cljs search-fuzzy/search-normalize *)
 let search_normalize ?(lower_case = true) remove_accents_flag (s : string) : string =
-  if String.length s > search_normalize_cache_input_limit then
-    compute_search_normalize ~lower_case remove_accents_flag s
-  else begin
-    let cache = search_normalize_cache lower_case remove_accents_flag in
-    match
-      Mutex.protect search_normalize_cache_mu (fun () -> Hashtbl.find_opt cache s)
-    with
-    | Some normalized -> normalized
-    | None ->
-        let normalized = compute_search_normalize ~lower_case remove_accents_flag s in
+  let cache = search_normalize_cache lower_case remove_accents_flag in
+  match
+    Mutex.protect search_normalize_cache_mu (fun () -> Hashtbl.find_opt cache.table s)
+  with
+  | Some normalized -> normalized
+  | None ->
+      let normalized = compute_search_normalize ~lower_case remove_accents_flag s in
+      let entry_bytes = search_normalize_entry_bytes s normalized in
+      if entry_bytes <= search_normalize_cache_budget then
         Mutex.protect search_normalize_cache_mu (fun () ->
-            if Hashtbl.length cache >= search_normalize_cache_size then Hashtbl.clear cache;
-            Hashtbl.replace cache s normalized);
-        normalized
-  end
+            if cache.bytes + entry_bytes > search_normalize_cache_budget then begin
+              Hashtbl.clear cache.table;
+              cache.bytes <- 0
+            end;
+            Hashtbl.replace cache.table s normalized;
+            cache.bytes <- cache.bytes + entry_bytes);
+      normalized
 
 let normalize_for_score s = search_normalize true (clean_str s)
 
