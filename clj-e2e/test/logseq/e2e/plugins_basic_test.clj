@@ -307,7 +307,32 @@
       (is (nil? (get restored "deletedAt")))
       (is (nil? (get restored ":logseq.property/deleted-at")))
       (is (= "x" (-> (ls-api-call! :editor.getBlock (get-in page [(->plugin-ident "px-restored") "id"]))
-                     (get "title")))))))
+                     (get "title"))))))
+
+  (testing "create tag from an existing ordinary page name does not overwrite the page"
+    (let [created (ls-api-call! :editor.createPage "CreatePage Tag Source" {:px-status 1} {:redirect false})
+          tag (ls-api-call! :editor.createPage "CreatePage Tag Source" {:px-status 2} {:class true :redirect false})
+          page (ls-api-call! :editor.getBlock (get created "uuid"))
+          tag-block (ls-api-call! :editor.getBlock (get tag "uuid"))]
+      (is (not= (get created "uuid") (get tag "uuid")))
+      (is (= ":logseq.class/Page"
+             (-> (ls-api-call! :editor.getBlock (first (get created "tags")))
+                 (get "ident"))))
+      (is (= ":logseq.class/Tag"
+             (-> (ls-api-call! :editor.getBlock (first (get tag "tags")))
+                 (get "ident"))))
+      (is (= 1 (-> (ls-api-call! :editor.getBlock (get-in page [(->plugin-ident "px-status") "id"]))
+                   (get ":logseq.property/value"))))
+      (is (= 2 (-> (ls-api-call! :editor.getBlock (get-in tag-block [(->plugin-ident "px-status") "id"]))
+                   (get ":logseq.property/value"))))))
+
+  (testing "create page with a matching schema updates existing property values"
+    (let [opts {:schema {:px-src {:type "page"}} :redirect false}
+          _ (ls-api-call! :editor.createPage "Schema Repeat" {:px-src "Page 1"} opts)
+          _ (ls-api-call! :editor.createPage "Schema Repeat" {:px-src "Page 2"} opts)
+          page (ls-api-call! :editor.getBlock "Schema Repeat")]
+      (is (= "page 2" (-> (ls-api-call! :editor.getBlock (get-in page [(->plugin-ident "px-src") "id"]))
+                          (get "name")))))))
 
 (deftest get-all-tags-test
   (testing "get_all_tags"

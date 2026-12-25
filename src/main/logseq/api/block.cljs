@@ -130,6 +130,33 @@
     (map? value) :json
     :else :default))
 
+(defn- normalize-plugin-property-schema
+  [schema]
+  (cond
+    (string? schema) {:type schema}
+    (keyword? schema) {:type (name schema)}
+    (map? schema) schema
+    :else nil))
+
+(defn- requested-schema-matches-property?
+  "True when schema only restates the existing property definition."
+  [property schema]
+  (let [schema (normalize-plugin-property-schema schema)
+        requested-type (some-> (:type schema) keyword)
+        requested-cardinality (let [c (:cardinality schema)]
+                                (cond
+                                  (contains? #{:many "many" :db.cardinality/many "db.cardinality/many"} c)
+                                  :db.cardinality/many
+                                  (contains? #{:one "one" :db.cardinality/one "db.cardinality/one"} c)
+                                  :db.cardinality/one
+                                  :else nil))
+        existing-type (:logseq.property/type property)
+        existing-cardinality (or (:db/cardinality property) :db.cardinality/one)]
+    (and (or (nil? requested-type)
+             (= requested-type existing-type))
+         (or (nil? requested-cardinality)
+             (= requested-cardinality existing-cardinality)))))
+
 (defn- set-block-properties!
   [plugin block-id properties {:keys [page-id reset-property-values entity-id?]}]
   (ui-outliner-tx/transact!
@@ -163,7 +190,8 @@
                     (when value [value])
                     value)]
 
-       (when (and property schema)
+       (when (and property schema
+                  (not (requested-schema-matches-property? property schema)))
          (throw (ex-info "Use `upsert_property` to modify existing property's schema"
                          error-data)))
 

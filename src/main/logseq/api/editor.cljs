@@ -143,7 +143,9 @@
    (let [properties (bean/->clj properties)
          {:keys [redirect format journal schema class customUUID]} (bean/->clj opts)]
      (p/let [page (<get-block name {:children? false})
-             existing-page (when (and page (not (ldb/recycled? page)))
+             ;; Name-only lookup cannot tell a tag from an ordinary page. Tag
+             ;; creates go through <create!, which matches by kind.
+             existing-page (when (and page (not class) (not (ldb/recycled? page)))
                              page)
              new-page (when-not existing-page
                         (page-handler/<create!

@@ -650,6 +650,70 @@
                    (is false (str error))))
         (p/finally done))))
 
+(defn- entity-by-api-uuid
+  [m]
+  (d/entity (conn/get-db (state/get-current-repo))
+            [:block/uuid (uuid (:uuid m))]))
+
+(deftest create-page-class-does-not-overwrite-ordinary-page
+  (async done
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [created (api-editor/create_page "CreatePage Tag Source" #js {:tagstatus 1}
+                                                    #js {:redirect false})
+                    created-map (api-test/js->clj-kw created)
+                    tag (api-editor/create_page "CreatePage Tag Source" #js {:tagstatus 2}
+                                                #js {:redirect false :class true})
+                    tag-map (api-test/js->clj-kw tag)
+                    page-entity (entity-by-api-uuid created-map)
+                    tag-entity (entity-by-api-uuid tag-map)
+                    page-status (api-editor/get_block_property (:uuid created-map) "tagstatus")
+                    tag-status (api-editor/get_block_property (:uuid tag-map) "tagstatus")]
+              (is (some? page-entity))
+              (is (some? tag-entity))
+              (is (not= (:uuid created-map) (:uuid tag-map)))
+              (is (not (ldb/class? page-entity)))
+              (is (ldb/class? tag-entity))
+              (is (= 1 (property-written-value page-status)))
+              (is (= 2 (property-written-value tag-status))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest create-page-repeat-with-matching-schema-updates-value
+  (async done
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [opts #js {:redirect false :schema #js {:score #js {:type "number"}}}
+                    created (api-editor/create_page "Schema Repeat" #js {:score 1} opts)
+                    again (api-editor/create_page "Schema Repeat" #js {:score 9} opts)
+                    created-map (api-test/js->clj-kw created)
+                    again-map (api-test/js->clj-kw again)
+                    score (api-editor/get_block_property (:uuid again-map) "score")]
+              (is (= (:uuid created-map) (:uuid again-map)))
+              (is (= 9 (property-written-value score))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest create-page-repeat-with-conflicting-schema-throws
+  (async done
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [_ (api-editor/create_page "Schema Clash" #js {:score 1}
+                                              #js {:redirect false
+                                                   :schema #js {:score #js {:type "number"}}})]
+              (-> (api-editor/create_page "Schema Clash" #js {:score true}
+                                          #js {:redirect false
+                                               :schema #js {:score #js {:type "checkbox"}}})
+                  (p/then (fn [_]
+                            (is false "a conflicting schema should throw")))
+                  (p/catch (fn [error]
+                             (is (re-find #"upsert_property" (str error)))))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
 (deftest create-journal-page-rejects-invalid-date
   (is (nil? (api-editor/create_journal_page (js/Date. "not-a-date")))))
 
