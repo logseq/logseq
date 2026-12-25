@@ -322,39 +322,44 @@ let utf8_bytes_of_string (s : string) : string =
   in
   loop 0
 
-let utf8_decode_strict (bytes : string) : int list option =
+type utf8_scan =
+  | Utf8_invalid
+  | Utf8_valid
+  | Utf8_valid_with_surrogate
+
+let scan_utf8 (bytes : string) : utf8_scan =
   let len = String.length bytes in
   let byte i = Char.code (String.get bytes i) in
-  let rec loop i acc =
-    if i >= len then Some (List.rev acc)
+  let rec loop i surrogate =
+    if i >= len then if surrogate then Utf8_valid_with_surrogate else Utf8_valid
     else
       let b0 = byte i in
-      if b0 < 0x80 then loop (i + 1) (b0 :: acc)
-      else if b0 < 0xC2 then None
+      if b0 < 0x80 then loop (i + 1) surrogate
+      else if b0 < 0xC2 then Utf8_invalid
       else if b0 < 0xE0 then
-        if i + 1 >= len then None
+        if i + 1 >= len then Utf8_invalid
         else
           let b1 = byte (i + 1) in
-          if b1 land 0xC0 <> 0x80 then None
-          else loop (i + 2) ((((b0 land 0x1F) lsl 6) lor (b1 land 0x3F)) :: acc)
+          if b1 land 0xC0 <> 0x80 then Utf8_invalid
+          else loop (i + 2) surrogate
       else if b0 < 0xF0 then
-        if i + 2 >= len then None
+        if i + 2 >= len then Utf8_invalid
         else
           let b1 = byte (i + 1) and b2 = byte (i + 2) in
-          if b1 land 0xC0 <> 0x80 || b2 land 0xC0 <> 0x80 then None
+          if b1 land 0xC0 <> 0x80 || b2 land 0xC0 <> 0x80 then Utf8_invalid
           else
             let cp =
               ((b0 land 0x0F) lsl 12) lor ((b1 land 0x3F) lsl 6) lor (b2 land 0x3F)
             in
-            if cp < 0x800 then None
-            else loop (i + 3) (cp :: acc)
+            if cp < 0x800 then Utf8_invalid
+            else loop (i + 3) (surrogate || (cp >= 0xD800 && cp <= 0xDFFF))
       else if b0 < 0xF5 then
-        if i + 3 >= len then None
+        if i + 3 >= len then Utf8_invalid
         else
           let b1 = byte (i + 1) and b2 = byte (i + 2) and b3 = byte (i + 3) in
           if
             b1 land 0xC0 <> 0x80 || b2 land 0xC0 <> 0x80 || b3 land 0xC0 <> 0x80
-          then None
+          then Utf8_invalid
           else
             let cp =
               ((b0 land 0x07) lsl 18)
@@ -362,30 +367,49 @@ let utf8_decode_strict (bytes : string) : int list option =
               lor ((b2 land 0x3F) lsl 6)
               lor (b3 land 0x3F)
             in
-            if cp < 0x10000 || cp > 0x10FFFF then None
-            else loop (i + 4) (cp :: acc)
-      else None
+            if cp < 0x10000 || cp > 0x10FFFF then Utf8_invalid
+            else loop (i + 4) surrogate
+      else Utf8_invalid
   in
-  loop 0 []
+  loop 0 false
+
+let replace_surrogate_utf8 (bytes : string) : string =
+  let len = String.length bytes in
+  let byte i = Char.code (String.get bytes i) in
+  let buf = Buffer.create len in
+  let rec loop i segment_start =
+    if i >= len then begin
+      Buffer.add_substring buf bytes segment_start (len - segment_start);
+      Buffer.contents buf
+    end else
+      let b0 = byte i in
+      let width =
+        if b0 < 0x80 then 1 else if b0 < 0xE0 then 2 else if b0 < 0xF0 then 3 else 4
+      in
+      if width = 3 then begin
+        let cp =
+          ((b0 land 0x0F) lsl 12)
+          lor ((byte (i + 1) land 0x3F) lsl 6)
+          lor (byte (i + 2) land 0x3F)
+        in
+        if cp >= 0xD800 && cp <= 0xDFFF then begin
+          Buffer.add_substring buf bytes segment_start (i - segment_start);
+          Buffer.add_string buf "\xEF\xBF\xBD";
+          loop (i + width) (i + width)
+        end else loop (i + width) segment_start
+      end else loop (i + width) segment_start
+  in
+  loop 0 0
 
 let string_of_utf8_bytes (bytes : string) : string =
-  match utf8_decode_strict bytes with
-  | None ->
+  match scan_utf8 bytes with
+  | Utf8_invalid | Utf8_valid ->
       (* Legacy Melange ciphertexts truncated BMP chars into single latin1
          bytes (e.g. café). Keep those as-is so ASCII-compatible legacy
-         packages still decrypt. *)
+         packages still decrypt. Valid UTF-8 already survives the legacy
+         UTF-16 round trip byte-for-byte, so return it without copying. *)
       bytes
-  | Some cps ->
-      let units =
-        cps
-        |> List.concat_map (fun cp ->
-               if cp <= 0xFFFF then [ cp ]
-               else
-                 let cp = cp - 0x10000 in
-                 [ 0xD800 lor (cp lsr 10); 0xDC00 lor (cp land 0x3FF) ])
-        |> Array.of_list
-      in
-      Unicode.of_utf16_units units
+  | Utf8_valid_with_surrogate -> replace_surrogate_utf8 bytes
 
 let encrypt_text_impl (aes_key : Wire.t) (text : string) : Wire.t t =
   run (fun () ->
