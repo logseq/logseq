@@ -26,22 +26,32 @@
              %)
           (:links result))))
 
-(defn- fastest-build
-  [attempts f]
-  (loop [remaining attempts
-         best nil]
-    (if (zero? remaining)
-      best
-      (let [start (.now js/performance)
-            result (f)
-            elapsed (- (.now js/performance) start)
-            sample {:elapsed elapsed
-                    :result result}]
-        (recur (dec remaining)
-               (if (or (nil? best)
-                       (< elapsed (:elapsed best)))
-                 sample
-                 best))))))
+(defn- tags-and-objects-graph-work
+  "Builds `db`'s tags-and-objects graph and counts the work it took: entity
+  loads, datom index reads by kind (a full :avet scan of an attribute, an
+  :avet value lookup, an :eavt lookup), pulls, and the per-node steps."
+  [db]
+  (let [calls (atom {})
+        spy (fn [f k-fn]
+              (fn [& args]
+                (swap! calls update (k-fn args) (fnil inc 0))
+                (apply f args)))
+        datoms-kind (fn [[_db index & components]]
+                      (case [index (count components)]
+                        [:avet 1] :avet-scan
+                        [:avet 2] :avet-lookup
+                        [:eavt 2] :eavt-lookup
+                        [index (count components)]))
+        result (with-redefs [d/entity (spy d/entity (constantly :entity))
+                             d/datoms (spy d/datoms datoms-kind)
+                             d/pull-many (spy d/pull-many (constantly :pull-many))
+                             graph-view/scalar-node (spy @#'graph-view/scalar-node (constantly :scalar-node))
+                             graph-view/build-node-context (spy @#'graph-view/build-node-context
+                                                                (constantly :build-node-context))]
+                 (graph-view/build-graph db {:type :global
+                                             :view-mode :tags-and-objects}))]
+    {:result result
+     :calls @calls}))
 
 (deftest global-graph-defaults-to-tags-and-objects
   (let [conn (db-test/create-conn-with-blocks
@@ -364,32 +374,59 @@
     (is (contains? (set (:links result))
                    {:source hub-id :target page-id}))))
 
+(defn- untagged-pages-conn
+  [page-count]
+  (db-test/create-conn-with-blocks
+   {:pages-and-blocks
+    (mapv (fn [idx]
+            {:page {:block/title (str "Page " idx)}})
+          (range page-count))}))
+
+;; These prove which work the tags-and-objects graph does and how it grows,
+;; not how fast: speed is frontend.common.graph-view-bench's (`bb dev:benchmark`),
+;; not a wall-clock unit assert.
 (deftest tags-and-objects-graph-skips-large-unrelated-page-set-quickly
-  (let [conn (db-test/create-conn-with-blocks
-              {:pages-and-blocks
-               (mapv (fn [idx]
-                       {:page {:block/title (str "Page " idx)}})
-                     (range 12000))})
-        {:keys [elapsed result]} (fastest-build
-                                  3
-                                  #(graph-view/build-graph @conn {:type :global
-                                                                  :view-mode :tags-and-objects}))]
+  (let [page-count 12000
+        few (quot page-count 100)
+        {:keys [result calls]} (tags-and-objects-graph-work @(untagged-pages-conn page-count))
+        few-pages (tags-and-objects-graph-work @(untagged-pages-conn few))]
     (is (empty? (:nodes result)))
-    (is (< elapsed 1000))))
+    (is (= {} (select-keys calls [:scalar-node :build-node-context :pull-many]))
+        (str "no node is built for untagged pages, calls: " (pr-str calls)))
+    (is (= (:calls few-pages) calls)
+        (str "the same entity loads and index reads for " page-count " untagged pages as for "
+             few ": " (pr-str (:calls few-pages)) " -> " (pr-str calls)))))
+
+(defn- tagged-movies-conn
+  [movie-count]
+  (db-test/create-conn-with-blocks
+   {:pages-and-blocks
+    [{:page {:block/title "Movies"}
+      :blocks (mapv (fn [idx]
+                      {:block/title (str "Movie " idx)
+                       :build/tags [:Movie]})
+                    (range movie-count))}]
+    :classes {:Movie {}}}))
 
 (deftest tags-and-objects-graph-builds-large-tagged-set-quickly
-  (let [conn (db-test/create-conn-with-blocks
-              {:pages-and-blocks
-               [{:page {:block/title "Movies"}
-                 :blocks (mapv (fn [idx]
-                                  {:block/title (str "Movie " idx)
-                                   :build/tags [:Movie]})
-                                (range 3885))}]
-               :classes {:Movie {}}})
-        {:keys [elapsed result]} (fastest-build
-                                  3
-                                  #(graph-view/build-graph @conn {:type :global
-                                                                  :view-mode :tags-and-objects}))]
-    (is (= 3886 (count (:nodes result))))
+  (let [movie-count 3885
+        few (quot movie-count 10)
+        {:keys [result calls]} (tags-and-objects-graph-work @(tagged-movies-conn movie-count))
+        few-movies (tags-and-objects-graph-work @(tagged-movies-conn few))
+        node-count (count (:nodes result))
+        few-node-count (count (:nodes (:result few-movies)))
+        per-node-keys [:scalar-node :eavt-lookup]]
+    (is (= 3886 node-count))
     (is (= 3885 (count (:links result))))
-    (is (< elapsed 1000))))
+    (is (= node-count (:scalar-node calls))
+        (str "one scalar-node per node, calls: " (pr-str calls)))
+    (is (= (apply dissoc (:calls few-movies) per-node-keys)
+           (apply dissoc calls per-node-keys))
+        (str "the same entity loads, pulls and full index scans for " movie-count " movies as for "
+             few ": " (pr-str (:calls few-movies)) " -> " (pr-str calls)))
+    ;; build-node-context reads each node's :block/uuid and :db/ident by id
+    ;; (entity-value-map-by-id): two :eavt lookups per node, no more.
+    (is (= 2 (/ (- (:eavt-lookup calls) (:eavt-lookup (:calls few-movies)))
+                (- node-count few-node-count)))
+        (str "two :eavt lookups per added node: " (:eavt-lookup (:calls few-movies)) " for "
+             few-node-count " nodes -> " (:eavt-lookup calls) " for " node-count))))
