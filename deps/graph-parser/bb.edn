@@ -12,6 +12,10 @@
  {test:load-all-namespaces-with-nbb
   logseq.bb-tasks.nbb.test/load-all-namespaces
 
+  benchmark
+  {:doc "Run the speed benchmarks (`-bench` namespaces under bench/) and print their timings. `pnpm test` never runs them: its runner only takes `-test` namespaces under test/."
+   :task (shell "pnpm exec nbb-logseq -cp test:bench -m nextjournal.test-runner -d bench -r .*-bench$")}
+
   lint:large-vars
   logseq.bb-tasks.lint.large-vars/-main
 
