@@ -105,6 +105,12 @@
   []
   (edit-adjacent-block k/arrow-up "ArrowUp"))
 
+(defn edit-next-block
+  "ArrowDown at the editor's last line, as `edit-prev-block` for the block
+  below."
+  []
+  (edit-adjacent-block k/arrow-down "ArrowDown"))
+
 (def ^:private selected-blocks-js
   "The distinct ids of the selected blocks, not counting those inside another
   selected block, and whether a block shows before the first of them; null
@@ -197,6 +203,39 @@
 
 (def copy #(k/press "ControlOrMeta+c" {:delay 100}))
 (def paste #(k/press "ControlOrMeta+v" {:delay 100}))
+
+(def ^:private clipboard-holds-js
+  "True once the system clipboard reads `want`. A read is async, so each
+  check starts one and looks at what the last one found."
+  "(want) => {
+     navigator.clipboard.readText().then(t => { window.__e2eClipboard = t; }, () => {});
+     return window.__e2eClipboard === want;
+   }")
+
+(defn copy-block-ref
+  "Copy with no text selected in the editor: the app saves the block, then
+  writes a ref to it to the clipboard, after the save. Waits for the
+  clipboard to hold that ref, as a paste reads the clipboard as it is then.
+  Returns the ref."
+  []
+  (let [id (editing-block-id)
+        ref (str "[[" id "]]")]
+    (util/page-value "copy: forget the clipboard read before" "() => { window.__e2eClipboard = undefined; }" nil)
+    (copy)
+    (util/wait-for-page-fn! (format "copy: the clipboard holds %s, the ref to the editing block" ref)
+                            clipboard-holds-js ref)
+    ref))
+
+(defn paste-ref
+  "Paste `ref`, as `copy-block-ref` returns it, in the editor. The app reads
+  the clipboard async, then inserts it into the block being edited: waits
+  for the editor to hold the ref, as Esc or a move before that loses it."
+  [ref]
+  (paste)
+  (util/wait-for-page-fn!
+   (format "paste: the editor holds %s" ref)
+   "(ref) => { const e = document.querySelector('.editor-wrapper textarea'); return !!e && e.value.includes(ref); }"
+   ref))
 
 (def undo #(k/press "ControlOrMeta+z" {:delay 100}))
 (def redo #(k/press "ControlOrMeta+y" {:delay 100}))
