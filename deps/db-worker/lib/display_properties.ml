@@ -20,13 +20,7 @@ let entity_tagged_with ?cache (e : entity) (tag_ident : string) : bool =
     | None -> entity e.db (Ident tag_ident)
   in
   match tag with
-  | Some tag ->
-      let tags =
-        match cache with
-        | Some cache -> Render_snapshot.ref_ents ~cache e "block/tags"
-        | None -> Ldb.ref_ents e "block/tags"
-      in
-      List.exists (fun t -> t.id = tag.id) tags
+  | Some tag -> List.exists (fun id -> id = tag.id) (Ldb.ref_ids e "block/tags")
   | None -> false
 
 (* display-property-value — worker-plain/attribute-value->plain *)
@@ -39,18 +33,28 @@ let display_properties_for_block ?cache db (block : entity) : (Wire.t * Wire.t) 
   let display_property_value = match cache with
     | None -> display_property_value db
     | Some cache -> Render_snapshot.property_value_to_plain ~cache db in
+  let many_attr = match cache with
+    | None -> Ldb.many_attr db
+    | Some cache -> Render_snapshot.many_attr ~cache db in
   let props =
     Seq.fold_left
          (fun acc (d : datom) ->
            if Plain_value.db_property_pred d.a then
              let v = display_property_value d.a d.v in
-             if Ldb.many_attr db d.a then
+             if many_attr d.a then
                match Plain_value.map_get d.a acc with
-               | Some (Wire.Set vs) -> Plain_value.assoc d.a (Wire.Set (vs @ [ v ])) acc
+               | Some (Wire.Set vs) -> Plain_value.assoc d.a (Wire.Set (v :: vs)) acc
                | _ -> Plain_value.assoc d.a (Wire.Set [ v ]) acc
              else Plain_value.assoc d.a v acc
            else acc)
          [] (datoms db Eavt ~e:block.id ())
+  in
+  let props =
+    List.map
+      (function
+        | (Wire.Keyword _ as key, Wire.Set vs) -> (key, Wire.Set (List.rev vs))
+        | pair -> pair)
+      props
   in
   if
     entity_tagged_with ?cache block "logseq.class/Tag" && not (Ldb.built_in block)
@@ -73,12 +77,12 @@ let entity_ref_value (v : Wire.t) : bool =
         kvs
   | _ -> false
 
-let entity_of_ref_wire db (v : Wire.t) : entity option =
+let entity_of_ref_wire ~cache db (v : Wire.t) : entity option =
   match v with
   | Wire.Map kvs -> (
       let get k = List.assoc_opt (Wire.keyword k) kvs in
       match get "db/id" with
-      | Some (Wire.Int id) -> Ldb.ent_of_id db id
+      | Some (Wire.Int id) -> Render_snapshot.ent_of_id ~cache db id
       | _ -> (
           match get "block/uuid" with
           | Some (Wire.Uuid u) -> entity db (Lookup_ref ("block/uuid", Uuid u))
@@ -86,34 +90,34 @@ let entity_of_ref_wire db (v : Wire.t) : entity option =
   | _ -> None
 
 (* contains-recycled-entity-value? *)
-let rec contains_recycled_entity_value db (v : Wire.t) : bool =
+let rec contains_recycled_entity_value ~cache db (v : Wire.t) : bool =
   if entity_ref_value v then
-    match entity_of_ref_wire db v with
-    | Some e -> Ldb.recycled e
+    match entity_of_ref_wire ~cache db v with
+    | Some e -> Render_snapshot.recycled ~cache e
     | None -> false
   else
     match v with
     | Wire.Set xs | Wire.Array xs | Wire.List xs ->
         List.exists
           (fun item ->
-            entity_ref_value item && contains_recycled_entity_value db item)
+            entity_ref_value item && contains_recycled_entity_value ~cache db item)
           xs
     | _ -> false
 
 (* filter-recycled-entity-values — nil when the value itself is recycled;
    coll members that resolve to recycled entities are dropped *)
-let filter_recycled_entity_values db (v : Wire.t) : Wire.t option =
+let filter_recycled_entity_values ~cache db (v : Wire.t) : Wire.t option =
   let active item =
     (not (entity_ref_value item))
     ||
-    match entity_of_ref_wire db item with
-    | Some e -> not (Ldb.recycled e)
+    match entity_of_ref_wire ~cache db item with
+    | Some e -> not (Render_snapshot.recycled ~cache e)
     | _ -> true
   in
   match v with
   | _ when entity_ref_value v -> (
-      match entity_of_ref_wire db v with
-      | Some e when Ldb.recycled e -> None
+      match entity_of_ref_wire ~cache db v with
+      | Some e when Render_snapshot.recycled ~cache e -> None
       | _ -> Some v)
   | Wire.Set xs -> (
       let kept = List.filter active xs in
@@ -128,18 +132,21 @@ let filter_recycled_entity_values db (v : Wire.t) : Wire.t option =
 
 (* sanitize-property-values-for-display — (filtered props, idents whose
    values were recycled-only) *)
-let sanitize_property_values_for_display db
+let sanitize_property_values_for_display ~cache db
     (properties : (Wire.t * Wire.t) list) : (Wire.t * Wire.t) list * string list =
-  List.fold_left
-    (fun (props, recycled_only) (k, property_value) ->
-      let ident = match k with Wire.Keyword s -> s | _ -> "" in
-      match filter_recycled_entity_values db property_value with
-      | Some v -> (Plain_value.assoc ident v props, recycled_only)
-      | None ->
-          if contains_recycled_entity_value db property_value then
-            (Plain_value.assoc ident Wire.Nil props, recycled_only @ [ ident ])
-          else (props, recycled_only))
-    ([], []) properties
+  let properties, recycled_only_rev =
+    List.fold_left
+      (fun (props, recycled_only) (k, property_value) ->
+        let ident = match k with Wire.Keyword s -> s | _ -> "" in
+        match filter_recycled_entity_values ~cache db property_value with
+        | Some v -> (Plain_value.assoc ident v props, recycled_only)
+        | None ->
+            if contains_recycled_entity_value ~cache db property_value then
+              (Plain_value.assoc ident Wire.Nil props, ident :: recycled_only)
+            else (props, recycled_only))
+      ([], []) properties
+  in
+  (properties, List.rev recycled_only_rev)
 
 let display_property_map ~cache db (property_id : string) : Wire.t option =
   Option.map (Render_snapshot.display_property_map_of ~cache db)
@@ -293,7 +300,7 @@ let display_properties ?(cache = Render_snapshot.new_batch_cache ()) db
   in
   let properties_kvs = display_properties_for_block ~cache db block in
   let properties, recycled_only_property_ids =
-    sanitize_property_values_for_display db properties_kvs
+    sanitize_property_values_for_display ~cache db properties_kvs
   in
   let get_prop ident =
     match Plain_value.map_get ident properties with

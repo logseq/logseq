@@ -294,7 +294,7 @@ let with_property_cache db render =
         | None -> Render_snapshot.new_batch_cache () in
       window.properties <- None;
       let result = render cache in
-      Hashtbl.reset cache.plain_property_refs;
+      Plain_value.reset_plain_ref_values cache.plain_property_refs;
       let entries = Hashtbl.length cache.ident_entity
         + Hashtbl.length cache.classes_props
         + Hashtbl.length cache.tag_ident_value

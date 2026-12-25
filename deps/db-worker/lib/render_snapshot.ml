@@ -50,6 +50,8 @@ type batch_cache =
   ; entity_ident : (entity_id, string option) Hashtbl.t
   ; entity_by_id : (entity_id, entity option) Hashtbl.t
   ; sort_keys : (entity_id, value option * string) Hashtbl.t
+  ; many_attrs : (attr, bool) Hashtbl.t
+  ; recycled_status : (entity_id, bool) Hashtbl.t
   ; mutable hidden_eid_pred : (entity_id option -> bool) option
   }
 
@@ -67,6 +69,8 @@ let new_batch_cache () : batch_cache =
   ; entity_ident = Hashtbl.create 63
   ; entity_by_id = Hashtbl.create 127
   ; sort_keys = Hashtbl.create 63
+  ; many_attrs = Hashtbl.create 63
+  ; recycled_status = Hashtbl.create 127
   ; hidden_eid_pred = None }
 
 let ent_of_id ~(cache : batch_cache) (db : db) (id : entity_id) : entity option =
@@ -79,6 +83,43 @@ let ent_of_id ~(cache : batch_cache) (db : db) (id : entity_id) : entity option 
 
 let ref_ents ~(cache : batch_cache) (e : entity) (a : attr) : entity list =
   List.filter_map (ent_of_id ~cache e.db) (Ldb.ref_ids e a)
+
+let many_attr ~(cache : batch_cache) (db : db) (a : attr) : bool =
+  match Hashtbl.find_opt cache.many_attrs a with
+  | Some result -> result
+  | None ->
+      let result = Ldb.many_attr db a in
+      Hashtbl.replace cache.many_attrs a result;
+      result
+
+(* Recycled status is pure for one immutable render batch. Memoizing the
+   recursive parent-chain predicate prevents every repeated property ref
+   from reseeking the same ancestors. *)
+let rec recycled_loop ~(cache : batch_cache) (seen : Db_reference.IdSet.t)
+    (e : entity) : bool =
+  if Db_reference.IdSet.mem e.id seen then false
+  else
+    match Hashtbl.find_opt cache.recycled_status e.id with
+    | Some result -> result
+    | None ->
+        let parent =
+          match Ldb.ref_ids e "block/parent" with
+          | id :: _ -> ent_of_id ~cache e.db id
+          | [] -> None
+        in
+        let result =
+          Ldb.truthy (Ldb.value e "logseq.property/deleted-at")
+          ||
+          (match parent with
+           | Some parent ->
+               recycled_loop ~cache (Db_reference.IdSet.add e.id seen) parent
+           | None -> false)
+        in
+        Hashtbl.replace cache.recycled_status e.id result;
+        result
+
+let recycled ~(cache : batch_cache) (e : entity) : bool =
+  recycled_loop ~cache Db_reference.IdSet.empty e
 
 let entity_ident_of ~(cache : batch_cache) (e : entity) : string option =
   match Hashtbl.find_opt cache.entity_ident e.id with
