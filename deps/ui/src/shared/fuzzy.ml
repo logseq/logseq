@@ -160,16 +160,30 @@ let str_len_distance s1 s2 =
 
 let starts_with s prefix =
   let n = String.length prefix in
-  String.length s >= n && String.sub s 0 n = prefix
+  if String.length s < n then false
+  else
+    let rec loop i =
+      i = n || (String.unsafe_get s i = String.unsafe_get prefix i && loop (i + 1))
+    in
+    loop 0
 
 let index_of s sub =
   let n = String.length s and m = String.length sub in
-  let rec scan i =
-    if i + m > n then None
-    else if String.sub s i m = sub then Some i
-    else scan (i + 1)
-  in
-  if m = 0 then Some 0 else scan 0
+  if m = 0 then Some 0
+  else
+    let first = String.unsafe_get sub 0 in
+    let rec match_rest i j =
+      j = m
+      || (String.unsafe_get s (i + j) = String.unsafe_get sub j
+          && match_rest i (j + 1))
+    in
+    let rec scan i =
+      if i + m > n then None
+      else if String.unsafe_get s i <> first then scan (i + 1)
+      else if match_rest i 1 then Some i
+      else scan (i + 1)
+    in
+    scan 0
 
 let prepare text = search_normalize (clean_str (utf8_bytes text))
 
