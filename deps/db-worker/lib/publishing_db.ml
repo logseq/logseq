@@ -1,8 +1,10 @@
 (* Faithful port of deps/publishing/src/logseq/publishing/db.cljs —
    the db filtering fns behind build-publishing-html.
 
-   Queries keep the same EDN text and rule inputs as cljs
-   (rules/extract-rules over :property, rules/rules :alias).
+   Queries keep the same semantics as cljs (rules/extract-rules over
+   :property, rules/rules :alias). Fixed property joins use indexed scans
+   instead of the generic relation engine because publishing repeats them
+   over every public node.
 
    init() wiring: none — called by Publishing_html. *)
 
@@ -199,32 +201,72 @@ let clean_export (db : db) : db * string list =
   in
   (add_missing_built_in_block_timestamps db', assets)
 
+let ident_attr = function
+  | Keyword attr | String attr | Symbol attr -> Some attr
+  | _ -> None
+
+let entities_with_attr (db : db) (attr : string) : IntSet.t =
+  datoms db Avet ~a:attr ()
+  |> Seq.fold_left (fun ids (d : datom) -> IntSet.add d.e ids) IntSet.empty
+
+let non_built_in_ident_owners (db : db) : (string, entity_id list) Hashtbl.t =
+  let built_in = entities_with_attr db "logseq.property/built-in?" in
+  let owners = Hashtbl.create 128 in
+  datoms db Avet ~a:"db/ident" ()
+  |> Seq.iter (fun (d : datom) ->
+       if not (IntSet.mem d.e built_in) then
+         match ident_attr d.v with
+         | None -> ()
+         | Some attr ->
+           let existing =
+             try Hashtbl.find owners attr with Not_found -> []
+           in
+           if not (List.mem d.e existing) then
+             Hashtbl.replace owners attr (d.e :: existing));
+  owners
+
+let scan_node_property_attrs (db : db) (nodes : IntSet.t)
+    (owners : (string, entity_id list) Hashtbl.t)
+    (accept : entity_id list -> datom -> IntSet.t -> IntSet.t) : IntSet.t =
+  IntSet.fold
+    (fun node acc ->
+       datoms db Eavt ~e:node ()
+       |> Seq.fold_left
+            (fun acc (d : datom) ->
+               match Hashtbl.find_opt owners d.a with
+               | Some property_ids -> accept property_ids d acc
+               | None -> acc)
+            acc)
+    nodes IntSet.empty
+
 let get_properties_on_nodes (db : db) (nodes : IntSet.t) : IntSet.t =
-  Ds_timed.q_string ~caller:__FUNCTION__ db
-    ~inputs:
-      [ Arg_collection
-          (List.map (fun i -> Result_entity i) (IntSet.elements nodes)) ]
-    "[:find [?p ...]
-      :in $ [?node ...]
-      :where
-      [?p :db/ident ?a]
-      [?node ?a ?v]
-      [(missing? $ ?a :logseq.property/built-in?)]]"
-  |> result_eids |> IntSet.of_list
+  scan_node_property_attrs db nodes (non_built_in_ident_owners db)
+    (fun property_ids _ acc ->
+       List.fold_left (fun acc p -> IntSet.add p acc) acc property_ids)
 
 let get_property_values_on_nodes (db : db) (nodes : IntSet.t) : IntSet.t =
-  Ds_timed.q_string ~caller:__FUNCTION__ db
-    ~inputs:
-      [ Arg_collection
-          (List.map (fun i -> Result_entity i) (IntSet.elements nodes)) ]
-    "[:find [?pv ...]
-      :in $ [?node ...]
-      :where
-      [?p :db/ident ?a]
-      [?p :db/valueType :db.type/ref]
-      [?node ?a ?pv]
-      [(missing? $ ?p :logseq.property/built-in?)]]"
-  |> result_eids |> IntSet.of_list
+  let owners = non_built_in_ident_owners db in
+  let ref_properties =
+    Hashtbl.fold
+      (fun _ property_ids acc ->
+         List.fold_left
+           (fun acc p ->
+              if IntSet.mem p acc then acc
+              else
+                let is_ref =
+                  datoms db Eavt ~e:p ~a:"db/valueType" ()
+                  |> Seq.exists (fun (d : datom) -> d.v = Keyword "db.type/ref")
+                in
+                if is_ref then IntSet.add p acc else acc)
+           acc property_ids)
+      owners IntSet.empty
+  in
+  scan_node_property_attrs db nodes owners
+    (fun property_ids (d : datom) acc ->
+       match d.v with
+       | Ref v when List.exists (fun p -> IntSet.mem p ref_properties) property_ids ->
+           IntSet.add v acc
+       | _ -> acc)
 
 let get_db_public_ents (db : db) (public_pages : IntSet.t) : IntSet.t =
   let page_blocks =
