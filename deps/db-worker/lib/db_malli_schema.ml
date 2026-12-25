@@ -443,6 +443,29 @@ let attr_value_final = function
 
 exception Unordered_datoms
 
+(* EAVT orders attrs through datascript's namespace-aware comparator.  Its
+   normalized byte key is the attr with the last '/' treated as NUL, so this
+   direct scan is equivalent without allocating a key for every adjacent
+   attr comparison. *)
+let compare_indexed_attr_order left right =
+  if left == right || String.equal left right then 0
+  else begin
+    let left_len = String.length left and right_len = String.length right in
+    let shared_len = min left_len right_len in
+    let byte_at text index =
+      let c = text.[index] in
+      if c = '/' then 0 else Char.code c
+    in
+    let rec loop index =
+      if index = shared_len then compare left_len right_len
+      else begin
+        let cmp = compare (byte_at left index) (byte_at right index) in
+        if cmp <> 0 then cmp else loop (index + 1)
+      end
+    in
+    loop 0
+  end
+
 let entity_maps_in_order (datoms : datom list) : (entity_id * ent_map) list option =
   try
     let entities_rev = ref [] in
@@ -478,7 +501,7 @@ let entity_maps_in_order (datoms : datom list) : (entity_id * ent_map) list opti
          | Some _ -> ());
         (match !current_attr with
          | Some a when a = d.a -> ()
-         | Some a when String.compare a d.a > 0 -> raise Unordered_datoms
+         | Some a when compare_indexed_attr_order a d.a > 0 -> raise Unordered_datoms
          | _ ->
              flush_attr ();
              current_attr := Some d.a;
