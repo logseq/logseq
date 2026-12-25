@@ -199,6 +199,7 @@ type fake_daemon =
   ; fake_base : string
   ; fake_repo : string
   ; fake_generation : string
+  ; fake_health_chunked : bool
   ; fake_mutex : Mutex.t
   ; mutable fake_stopped : bool
   ; mutable fake_listener_open : bool
@@ -268,6 +269,12 @@ let send_chunked_json fd status body =
        "HTTP/1.1 %d status\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n%X\r\n%s\r\n0\r\n\r\n"
        status (String.length body) body)
 
+let send_fixed_json fd status body =
+  write_all fd
+    (Printf.sprintf
+       "HTTP/1.1 %d status\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+       status (String.length body) body)
+
 let fake_health_json d =
   let fingerprint = sha256_hex "0:0:" in
   let root = Unix.realpath daemon_test_root in
@@ -322,7 +329,10 @@ let rec serve_fake_connection d fd =
                 d.fake_health_requests <- d.fake_health_requests + 1;
                 d.fake_unavailable)
           in
-          send_chunked_json fd (if unavailable then 503 else 200) (fake_health_json d);
+          let status = if unavailable then 503 else 200 in
+          let body = fake_health_json d in
+          if d.fake_health_chunked then send_chunked_json fd status body
+          else send_fixed_json fd status body;
           loop ()
         end
         else if method_ = "GET" && String.starts_with ~prefix:"/v1/events" path then begin
@@ -356,7 +366,8 @@ let rec serve_fake_connection d fd =
       if not (List.exists ((=) fd) d.fake_sse_fds) then
         (try Unix.close fd with Unix.Unix_error _ -> ()))
 
-let start_fake_daemon ?(generation = fake_default_generation) repo =
+let start_fake_daemon ?(generation = fake_default_generation)
+    ?(health_chunked = true) repo =
   write_fake_lifecycle_state ~generation repo;
   let listener = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.setsockopt listener Unix.SO_REUSEADDR true;
@@ -373,6 +384,7 @@ let start_fake_daemon ?(generation = fake_default_generation) repo =
     ; fake_base = "http://127.0.0.1:" ^ string_of_int port
     ; fake_repo = repo
     ; fake_generation = generation
+    ; fake_health_chunked = health_chunked
     ; fake_mutex = Mutex.create ()
     ; fake_stopped = false
     ; fake_listener_open = true
@@ -514,7 +526,7 @@ let assert_no_shutdowns daemons =
    pipe is what allows the app-owned worker to exit without process exit. *)
 let check_owned_runtime_attach_is_idempotent_and_duplicate_release_is_noop () =
   let repo = "logseq_db_daemon_client_owned_idempotent" in
-  let daemon = start_fake_daemon repo in
+  let daemon = start_fake_daemon ~health_chunked:false repo in
   with_lifecycle_test [ daemon ] (fun () ->
       let reader = install_owned_attachment daemon repo in
       Fun.protect ~finally:(fun () -> Unix.close reader) (fun () ->
