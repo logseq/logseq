@@ -288,6 +288,65 @@ let graph_store_durability_tests () =
   check "delete failure fences cached reads" (fenced (fun () -> ignore (storage.storage_restore "1")));
   check "delete failure preserves durable row" (Graph_store.restore sql "1" <> None);
   Sqlite.close sql;
+  Sys.remove path;
+  (* Immutable index nodes must remain readable while a later commit is
+     flushing. Search rebuilds read an older snapshot concurrently with
+     foreground writes; only the mutable root and tail need the commit fence. *)
+  let path = Filename.temp_file "graph_store_commit_read" ".sqlite" in
+  let sql = Sqlite.open_db ~path in
+  Graph_store.create_kvs_table sql;
+  let storage = Graph_store.storage sql in
+  let node = Storage_node (Persistent_sorted_set.Leaf [||]) in
+  storage.storage_store [ "7654321", node; "1", Storage_tail [] ];
+  exec sql
+    "create trigger slow_node_commit after insert on kvs \
+     when (new.addr - 8000000) % 300 = 0 begin \
+       with recursive cnt(x) as (select 1 union all select x + 1 from cnt where x < 100000) \
+       select sum(x) from cnt; end";
+  let writer_error = ref None in
+  let writer_done = ref false in
+  let writer =
+    Thread.create
+      (fun () ->
+         (try
+            let nodes =
+              List.init 3000 (fun i -> string_of_int (8000000 + i), node)
+            in
+            storage.storage_store (nodes @ [ "1", Storage_tail [] ])
+          with e -> writer_error := Some (Printexc.to_string e));
+         writer_done := true)
+      ()
+  in
+  let commit_in_progress () =
+    try
+      ignore (storage.storage_restore "0");
+      false
+    with e ->
+      string_contains (Printexc.to_string e) "commit in progress"
+  in
+  let deadline = Unix.gettimeofday () +. 4. in
+  let rec readable_during_commit () =
+    if !writer_done || Unix.gettimeofday () > deadline then false
+    else if not (commit_in_progress ()) then begin
+      Thread.yield ();
+      readable_during_commit ()
+    end
+    else
+      match storage.storage_restore "7654321" with
+      | Some _ -> commit_in_progress ()
+      | None -> false
+      | exception e ->
+          if string_contains (Printexc.to_string e) "commit in progress" then begin
+            Thread.yield ();
+            readable_during_commit ()
+          end
+          else false
+  in
+  let observed = readable_during_commit () in
+  Thread.join writer;
+  check "commit writer succeeds" (!writer_error = None);
+  check "immutable node readable during graph commit" observed;
+  Sqlite.close sql;
   Sys.remove path
 
 let graph_store_batch_listener_tests () =

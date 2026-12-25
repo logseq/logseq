@@ -134,10 +134,13 @@ let storage db =
   let pending_cache : (string, storage_payload) Hashtbl.t = Hashtbl.create 1024 in
   let failed = ref false in
   let committing = ref false in
-  let check_available () =
+  let check_not_failed () =
     if !failed then
       failwith "Graph storage persistence failed; close and reopen the graph"
-    else if !committing then
+  in
+  let check_available () =
+    check_not_failed ();
+    if !committing then
       failwith "Graph storage commit in progress"
   in
   (* PSS owns the weak index-node cache. A second strong payload cache here
@@ -194,7 +197,16 @@ let storage db =
         then flush ());
     storage_restore =
       (fun addr ->
-        check_available ();
+        (* Root and tail are mutable slots, so reading them while their
+           transaction is open can observe a version that later rolls back.
+           Index-node writes are append-only: a new version receives a fresh
+           address, so an old snapshot cannot name a node written by the
+           in-flight commit, and a committed node cannot change under it.
+           Keep those immutable reads available so background readers such as
+           search rebuilds can traverse older snapshots concurrently. *)
+        if addr = Storage.root_address || addr = Storage.tail_address then
+          check_available ()
+        else check_not_failed ();
         match Hashtbl.find_opt pending_cache addr with
         | Some payload -> Some payload
         | None ->
