@@ -705,32 +705,6 @@ let cli_search db scope query include_hidden =
     | "page" -> outline_items "block/name"
     | _ -> invalid_arg "invalid search scope")
 
-let live_page_by_ns_path db (s : string) : entity option =
-  match List.rev (String.split_on_char '/' (Ldb.page_name_sanity s)) with
-  | [] | [ _ ] -> None
-  | leaf :: rest ->
-      let parents = List.map (Ldb.page_name_matches db) rest in
-      let rec chain_matches (e : entity) = function
-        | [] -> Ldb.is_namespace_root e
-        | matches :: names -> (
-            match Ldb.ref_ent e "block/parent" with
-            | Some p when matches p && not (Ldb.recycled p) ->
-                chain_matches p names
-            | _ -> false)
-      in
-      Ldb.pages_by_name db leaf
-      |> List.filter_map (fun (d : datom) ->
-          match Ldb.ent_of_id db d.e with
-          | Some e
-            when Ldb.is_page e && not (Ldb.recycled e)
-                 && chain_matches e parents ->
-              Some e
-          | _ -> None)
-      |> List.sort (fun (a : entity) (b : entity) -> compare a.id b.id)
-      |> function
-      | e :: _ -> Some e
-      | [] -> None
-
 let resolve_live_page_by_name db name : entity option =
   let live_pages =
     Ldb.pages_by_name db name
@@ -753,7 +727,7 @@ let resolve_live_page_by_name db name : entity option =
   | None -> (
       match live_journal () with
       | Some _ as j -> j
-      | None -> live_page_by_ns_path db name)
+      | None -> Ldb.get_page_by_ns_path ~exclude_recycled:true db name)
 
 let lookup_named db kind name selector =
   let ids =

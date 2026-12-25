@@ -503,65 +503,6 @@ let resolve_property_keys invoke_config repo keys =
   in
   loop Vec.empty keys
 
-let resolve_property_ident_and_type invoke_config repo ~need_type = function
-  | Property.Key_ident ident ->
-      if not need_type then Cli_effect.pure (Ok (ident, None))
-      else
-        let open Cli_effect in
-        bind
-          (pull invoke_config repo property_selector
-             (vector_vec (Vec.of_array [| kw "db/ident"; Edn_util.any ident |])))
-          (fun result ->
-            let property_type =
-              Option.bind (first_entity result) (fun entity ->
-                  Edn_util.get_string entity "logseq.property/type")
-            in
-            pure (Ok (ident, property_type)))
-  | Key_id id ->
-      let open Cli_effect in
-      bind
-        (pull invoke_config repo property_selector (Edn_util.int64 id))
-        (fun result ->
-          match ident_of_entity result with
-          | Some ident ->
-              pure (Ok (ident, Edn_util.get_string result "logseq.property/type"))
-          | None ->
-              pure
-                (Error
-                   (Error.make Error.Property_not_found "property not found")))
-  | Key_name name ->
-      let open Cli_effect in
-      bind (pull_property_by_name invoke_config repo name) (fun result ->
-          match first_entity result with
-          | Some entity -> (
-              match ident_of_entity entity with
-              | Some ident ->
-                  pure
-                    (Ok
-                       (ident, Edn_util.get_string entity "logseq.property/type"))
-              | None ->
-                  pure
-                    (Error
-                       (Error.make Error.Property_not_found
-                          "property not found")))
-          | None ->
-              let ident = Edn_util.keyword_t name in
-              bind
-                (pull invoke_config repo property_selector
-                   (vector_vec
-                      (Vec.of_array [| kw "db/ident"; Edn_util.any ident |])))
-                (fun result ->
-                  if Option.is_some (id_of_entity result) then
-                    pure
-                      (Ok
-                         ( ident,
-                           Edn_util.get_string result "logseq.property/type" ))
-                  else
-                    pure
-                      (Error
-                         (Error.make Error.Property_not_found
-                            "property not found"))))
-
 let resolve_property_assignments invoke_config repo assignments =
   let open Cli_effect in
   let rec loop acc remaining =
@@ -570,8 +511,8 @@ let resolve_property_assignments invoke_config repo assignments =
     | Some (assignment, rest) ->
         let need_type = Add.value_contains_string assignment.Property.value in
         bind
-          (resolve_property_ident_and_type invoke_config repo ~need_type
-             assignment.Property.key)
+          (Add.resolve_property_ident_and_type ~selector:property_selector
+             invoke_config repo ~need_type assignment.Property.key)
           (function
           | Error err -> pure (Error err)
           | Ok (ident, property_type) ->

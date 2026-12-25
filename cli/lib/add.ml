@@ -616,6 +616,71 @@ let lookup_property_entity invoke_config repo = function
                 (vector_vec
                    (Vec.of_array [| kw "db/ident"; Edn_util.any ident |])))
 
+let resolve_property_ident_and_type
+    ?(resolve_unqualified_ident = false)
+    ?(selector = property_entity_selector)
+    ?(not_found =
+      fun _ -> Error.make Error.Property_not_found "property not found")
+    invoke_config repo ~need_type key =
+  let open Cli_effect in
+  let ident_label ident =
+    let raw = Edn_util.keyword_to_string ident in
+    if String.length raw > 0 && raw.[0] = ':' then
+      String.sub raw 1 (String.length raw - 1)
+    else raw
+  in
+  let is_qualified_ident ident = String.contains (ident_label ident) '/' in
+  let ident_lookup ident =
+    vector_vec (Vec.of_array [| kw "db/ident"; Edn_util.any ident |])
+  in
+  let pull_by_ident ident =
+    pull_entity invoke_config repo selector (ident_lookup ident)
+  in
+  let type_of entity = Edn_util.get_string entity "logseq.property/type" in
+  let ident_and_type_of_entity entity =
+    match (id_of_entity entity, ident_of_entity entity) with
+    | Some _, Some ident -> Some (ident, type_of entity)
+    | _ -> None
+  in
+  match key with
+  | Property.Key_ident ident
+    when (not resolve_unqualified_ident) || is_qualified_ident ident ->
+      if not need_type then pure (Ok (ident, None))
+      else
+        bind (pull_by_ident ident) (fun result ->
+            let property_type = Option.bind (first_entity result) type_of in
+            pure (Ok (ident, property_type)))
+  | Property.Key_ident ident ->
+      bind (pull_by_ident ident) (fun result ->
+          match ident_and_type_of_entity result with
+          | Some resolved -> pure (Ok resolved)
+          | None ->
+              bind
+                (pull_property_by_name invoke_config repo (ident_label ident)
+                   selector)
+                (fun result ->
+                  match
+                    Option.bind (first_entity result) ident_and_type_of_entity
+                  with
+                  | Some resolved -> pure (Ok resolved)
+                  | None -> pure (Error (not_found key))))
+  | Key_id id ->
+      bind (pull_entity invoke_config repo selector (Edn_util.int64 id))
+        (fun result ->
+          match ident_of_entity result with
+          | Some ident -> pure (Ok (ident, type_of result))
+          | None -> pure (Error (not_found key)))
+  | Key_name name ->
+      bind (pull_property_by_name invoke_config repo name selector) (fun result ->
+          match Option.bind (first_entity result) ident_and_type_of_entity with
+          | Some resolved -> pure (Ok resolved)
+          | None ->
+              let ident = Edn_util.keyword_t name in
+              bind (pull_by_ident ident) (fun result ->
+                  if Option.is_some (id_of_entity result) then
+                    pure (Ok (ident, type_of result))
+                  else pure (Error (not_found key))))
+
 let strip_page_ref_syntax text =
   let text = String.trim text in
   let length = String.length text in
