@@ -498,7 +498,7 @@ let remove_accents (s : string) : string =
   let rec scan i =
     if i < len then begin
       let candidates =
-        Option.value (Hashtbl.find_opt accent_candidates s.[i]) ~default:[]
+        try Hashtbl.find accent_candidates s.[i] with Not_found -> []
       in
       match accent_at s i candidates with
       | Some (klen, rep) ->
