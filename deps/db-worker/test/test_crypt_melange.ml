@@ -1098,6 +1098,37 @@ let () =
              reset_hooks ();
              Js.Promise.resolve ()));
 
+  Fest.Promise.test "preflight-upload-treats-unreadable-rsa-cache-as-miss-test"
+    (fun () ->
+      let fetch_pair_calls = ref 0 in
+      stub_state ~refresh_token:(Some "current-refresh-token") ~id_token:None
+        ~access_token:None ();
+      e2ee_base_fn := (fun () -> Some "https://sync.example.test");
+      resolve_user_uuid_fn := (fun () -> pure (Some "user-1"));
+      platform_env_fn := (fun () -> env "node" "electron");
+      kv_get_fn := (fun _platform' _key -> pure (Wire.String "corrupt-cache"));
+      transit_read_fn :=
+        (fun value ->
+          if value = "corrupt-cache" then raise Invalid_transit
+          else Wire.String value);
+      fetch_user_rsa_key_pair_raw_fn :=
+        (fun _base ->
+          incr fetch_pair_calls;
+          pure
+            (kwm
+               [ ("public-key", Wire.String "public-key");
+                 ("encrypted-private-key", Wire.String "encrypted-private-key") ]));
+      import_public_key_fn := (fun _public_key -> pure (Wire.Keyword "public-key"));
+      read_e2ee_password_text_fn := (fun _refresh_token -> pure (Some "payload"));
+      decrypt_e2ee_password_text_fn := (fun _refresh_token _payload -> pure "password");
+      decrypt_private_key_crypt_fn :=
+        (fun _password _encrypted_private_key -> pure (Wire.Keyword "private-key"));
+      promise_of_task (!preflight_upload_e2ee_fn "logseq_db_demo" true)
+      |> Js.Promise.then_ (fun () ->
+             eq !fetch_pair_calls 1;
+             reset_hooks ();
+             Js.Promise.resolve ()));
+
   Fest.Promise.test "fetch-graph-aes-key-for-download-rethrows-without-user-id-test"
     (fun () ->
       let clear_user_rsa_cache_calls = ref 0 in

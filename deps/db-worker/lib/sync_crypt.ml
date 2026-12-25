@@ -658,8 +658,13 @@ let get_user_rsa_key_pair_from_idb_impl base user_id =
   match base, user_id with
   | Some b, Some u ->
       bind (get_item (user_rsa_key_pair_idb_key b u)) (fun pair_w ->
-          let pair = transit_read_value pair_w in
-          pure (if user_rsa_key_pair_valid pair then Some pair else None))
+          (* Cached key material is external persisted state. An unreadable
+             entry is a cache miss; the server fetch below overwrites it. *)
+          let pair = try Some (transit_read_value pair_w) with _ -> None in
+          pure
+            (match pair with
+             | Some pair when user_rsa_key_pair_valid pair -> Some pair
+             | _ -> None))
   | _ -> pure None
 
 let get_user_rsa_key_pair_from_idb_fn :
