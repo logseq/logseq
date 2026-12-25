@@ -1,5 +1,21 @@
 (executable
+ (name build_metadata_gen)
+ (modules build_metadata_gen)
+ (modes native)
+ (libraries unix))
+
+(rule
+ (target build_metadata.ml)
+ (deps (universe))
+ (action
+  (run
+   sh
+   -c
+   "%{exe:build_metadata_gen.exe} \"$DUNE_SOURCEROOT/../..\" %{target}")))
+
+(executable
  (name main)
  (public_name db-worker-node)
+ (modules main build_metadata)
  (modes native)
  (libraries logseq_db_worker logseq_db_worker_platform_native))
