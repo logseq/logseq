@@ -549,42 +549,139 @@ let search_normalize ?(lower_case = true) remove_accents_flag (s : string) : str
 
 let normalize_for_score s = search_normalize true (clean_str s)
 
-(* cljs search-fuzzy/score — loops over UTF-16 units like cljs seq. *)
-let score_normalized (query : string) (original_s : string) : float =
-  let qu = utf16_units query and su = utf16_units original_s in
-  let qlen = Array.length qu and slen = Array.length su in
-  (* .indexOf original_s query at unit level *)
+type unit_cursor = {
+  text : string;
+  units : int array option;
+  mutable pos : int;
+  mutable pending_low : int;
+  mutable units_read : int;
+}
+
+(* Native strings are UTF-8 bytes, while Melange strings already index
+   UTF-16 units. Build the probe through the platform Unicode abstraction so
+   this detects the representation without depending on literal encoding. *)
+let native_utf8_strings =
+  let probe = Unicode.of_utf16_units [| 0x4E2D |] in
+  String.length probe <> Unicode.js_length probe
+
+let make_unit_cursor text =
+  {
+    text;
+    units = (if native_utf8_strings then None else Some (utf16_units text));
+    pos = 0;
+    pending_low = -1;
+    units_read = 0;
+  }
+
+(* Return -1 at end. UTF-16 units are non-negative, so the sentinel avoids
+   one option allocation per scanned character. *)
+let next_unit cursor =
+  match cursor.units with
+  | Some units ->
+      if cursor.pos >= Array.length units then -1
+      else begin
+        let unit = units.(cursor.pos) in
+        cursor.pos <- cursor.pos + 1;
+        cursor.units_read <- cursor.units_read + 1;
+        unit
+      end
+  | None ->
+      if cursor.pending_low >= 0 then begin
+        let unit = cursor.pending_low in
+        cursor.pending_low <- -1;
+        cursor.units_read <- cursor.units_read + 1;
+        unit
+      end
+      else if cursor.pos >= String.length cursor.text then -1
+      else begin
+        let decoded = String.get_utf_8_uchar cursor.text cursor.pos in
+        let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+        cursor.pos <- cursor.pos + Uchar.utf_decode_length decoded;
+        cursor.units_read <- cursor.units_read + 1;
+        if cp <= 0xFFFF then cp
+        else begin
+          let cp' = cp - 0x10000 in
+          cursor.pending_low <- 0xDC00 lor (cp' land 0x3FF);
+          0xD800 lor (cp' lsr 10)
+        end
+      end
+
+let str_len_distance_units len1 len2 =
+  let maxed = max len1 len2 and mined = min len1 len2 in
+  if maxed = 0 then 1.0
+  else 1.0 -. (Float.of_int (maxed - mined) /. Float.of_int maxed)
+
+(* cljs search-fuzzy/score — loops over UTF-16 units like cljs seq. Native
+   decodes those units on demand so a long candidate does not allocate a
+   second array as large as its title. Melange keeps its array-backed text
+   representation behind the same cursor contract. *)
+let score_normalized_units (qu : int array) (original_s : string) : float =
+  let qlen = Array.length qu and slen = utf16_length original_s in
+  (* .indexOf original_s query at unit level. KMP preserves the first-match
+     result while streaming the target units instead of copying them. *)
   let index_of () =
     if qlen = 0 then 0
     else if qlen > slen then -1
     else
-      let rec find i =
-        if i + qlen > slen then -1
-        else
-          let rec eq j = j = qlen || (qu.(j) = su.(i + j) && eq (j + 1)) in
-          if eq 0 then i else find (i + 1)
+      let prefix = Array.make qlen 0 in
+      let rec build matched i =
+        if i < qlen then begin
+          if qu.(i) = qu.(matched) then begin
+            prefix.(i) <- matched + 1;
+            build (matched + 1) (i + 1)
+          end
+          else if matched > 0 then build prefix.(matched - 1) i
+          else begin
+            prefix.(i) <- 0;
+            build 0 (i + 1)
+          end
+        end
       in
-      find 0
+      build 0 1;
+      let cursor = make_unit_cursor original_s in
+      let rec consume pos qi =
+        let unit = next_unit cursor in
+        if unit < 0 then -1 else compare unit pos qi
+      and compare unit pos qi =
+        if unit = qu.(qi) then
+          if qi + 1 = qlen then pos - qi else consume (pos + 1) (qi + 1)
+        else if qi > 0 then compare unit pos prefix.(qi - 1)
+        else consume (pos + 1) 0
+      in
+      consume 0 0
   in
   let starts_with () =
-    qlen <= slen
-    && (let rec eq j = j = qlen || (qu.(j) = su.(j) && eq (j + 1)) in
-        eq 0)
+    if qlen > slen then false
+    else
+      let cursor = make_unit_cursor original_s in
+      let rec loop qi =
+        if qi = qlen then true
+        else
+          let unit = next_unit cursor in
+          unit >= 0 && unit = qu.(qi) && loop (qi + 1)
+      in
+      loop 0
   in
-  let rec loop qi si mult idx score' =
+  let cursor = make_unit_cursor original_s in
+  let rec loop qi mult idx score' =
     if qi >= qlen then
       score'
-      +. str_len_distance query original_s
+      +. str_len_distance_units qlen slen
       +. (if starts_with () then max_string_length +. 10.0
           else if index_of () >= 0 then max_string_length
           else 0.0)
-      +. (if si >= slen then 1.0 else 0.0)
-    else if si >= slen then 0.0
-    else if qu.(qi) = su.(si) then
-      loop (qi + 1) (si + 1) (mult +. 1.0) (idx -. 1.0) (mult +. score')
-    else loop qi (si + 1) 1.0 (idx -. 1.0) (score' -. 0.1)
+      +. (if cursor.units_read >= slen then 1.0 else 0.0)
+    else
+      let unit = next_unit cursor in
+      if unit < 0 then 0.0
+      else if qu.(qi) = unit then
+        loop (qi + 1) (mult +. 1.0) (idx -. 1.0) (mult +. score')
+      else loop qi 1.0 (idx -. 1.0) (score' -. 0.1)
   in
-  loop 0 0 1.0 max_string_length 0.0
+  loop 0 1.0 max_string_length 0.0
+
+let score_normalized (query : string) (original_s : string) : float =
+  score_normalized_units (utf16_units query) original_s
 
 let score (oquery : string) (ostr : string) : float =
   score_normalized (normalize_for_score oquery) (normalize_for_score ostr)

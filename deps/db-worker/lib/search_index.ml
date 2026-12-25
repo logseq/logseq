@@ -889,14 +889,14 @@ let build_search_bind ?(match_input = get_match_input) q input page limit
   | true, None, Some lp -> [| t input; t lp; Sqlite.Integer (Int64.of_int limit) |]
   | _ -> [| t input; Sqlite.Integer (Int64.of_int limit) |]
 
-let score_index_row normalized_q row title =
+let score_index_row normalized_qu row title =
   let normalized_title =
     match row with
     | [| _; _; _; Sqlite.Text cached |]
     | [| _; _; _; _; Sqlite.Text cached |] -> cached
     | _ -> Fz.normalize_for_score title
   in
-  Fz.score_normalized normalized_q normalized_title
+  Fz.score_normalized_units normalized_qu normalized_title
 
 let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~q
     ~input ~page ~limit : result list =
@@ -907,14 +907,14 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
     Sqlite.query db ~sql ~bind
   in
   let results_of rows =
-    let normalized_q = Fz.normalize_for_score q in
+    let normalized_qu = Fz.utf16_units (Fz.normalize_for_score q) in
     List.filter_map
       (fun row ->
          if Array.length row >= 3 then
            let id = row.(0) and page = row.(1) and title = row.(2) in
            match bind_text_opt title with
            | Some t ->
-               let score = score_index_row normalized_q row t in
+               let score = score_index_row normalized_qu row t in
                Some
                  (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
                     ~title:t ~keyword_score:score ())
@@ -975,7 +975,7 @@ let fuzzy_like_pattern q = like_escape ~fuzzy:true q
 let exec_rows (db : Sqlite.db) ~sql ~bind = Sqlite.query db ~sql ~bind
 
 let fuzzy_block_rows_to_results (q : string) (rows : Sqlite.row list) : result list =
-  let normalized_q = Fz.normalize_for_score q in
+  let normalized_qu = Fz.utf16_units (Fz.normalize_for_score q) in
   let scored =
     List.filter_map
       (fun row ->
@@ -983,7 +983,7 @@ let fuzzy_block_rows_to_results (q : string) (rows : Sqlite.row list) : result l
            let id = row.(0) and page = row.(1) and title = row.(2) in
            match bind_text_opt title with
            | Some t ->
-               let score = score_index_row normalized_q row t in
+               let score = score_index_row normalized_qu row t in
                if score > 0. then
                  Some
                    (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
