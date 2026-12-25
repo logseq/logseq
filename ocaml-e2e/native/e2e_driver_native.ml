@@ -592,6 +592,8 @@ let of_fixture fixture =
   ; new_blocks
   ; input_text
   ; press_key
+  ; indent = (fun () -> press_key "Tab")
+  ; outdent = (fun () -> press_key "Shift+Tab")
   ; exit_edit
   ; editing_text = (fun () ->
       let* snapshot = state () in
