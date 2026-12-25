@@ -630,6 +630,30 @@ let () =
                 kwm [ ("reason", Wire.Keyword "decrypt-user-rsa-private-key") ] ) ];
           reset_hooks ()));
 
+  Fest.Promise.test "preflight-upload-does-not-clear-rsa-cache-for-key-pair-connect-error-test"
+    (fun () ->
+      let get_pair_calls = ref 0 in
+      let clear_cache_calls = ref 0 in
+      stub_state ~refresh_token:(Some "current-refresh-token") ~id_token:None
+        ~access_token:None ();
+      e2ee_base_fn := (fun () -> Some "https://sync.example.test");
+      resolve_user_uuid_fn := (fun () -> pure (Some "user-1"));
+      get_user_rsa_key_pair_raw_fn :=
+        (fun _base ->
+          incr get_pair_calls;
+          error
+            (ex_info "connect"
+               [ (Wire.Keyword "code", Wire.String "sync-connect/no-reachable-address") ]));
+      clear_user_rsa_key_pair_cache_fn :=
+        (fun _base _user_id ->
+          incr clear_cache_calls;
+          pure ());
+      expect_rejection (!preflight_upload_e2ee_fn "logseq_db_demo" true) (fun e ->
+          eq (exn_code e) (Some "sync-connect/no-reachable-address");
+          eq !get_pair_calls 1;
+          eq !clear_cache_calls 0;
+          reset_hooks ()));
+
   Fest.Promise.test "preflight-upload-reuses-invalid-ui-password-after-cache-refresh-test"
     (fun () ->
       let get_pair_calls = ref 0 in
