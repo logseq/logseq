@@ -1,6 +1,7 @@
 (ns logseq.e2e.playwright-page
   "operations on playwright pages."
-  (:require [logseq.e2e.assert :as assert]
+  (:require [clojure.string :as string]
+            [logseq.e2e.assert :as assert]
             [logseq.e2e.config :as config]
             [wally.main :as w])
   (:import [com.microsoft.playwright Page Page$NavigateOptions Page$ReloadOptions
@@ -60,6 +61,13 @@
   [start-ns]
   (quot (- (System/nanoTime) start-ns) 1000000))
 
+(defn- playwright-message
+  "The one-line message of a Playwright error, without its stack."
+  [^Throwable e]
+  (let [m (str (.getMessage e))]
+    (or (second (re-find #"message='([^\n]*)" m))
+        (first (string/split-lines m)))))
+
 (defn- app-ready-state
   "Last observed readiness, for the failure message. Best effort: the page
    may be unusable by then."
@@ -67,7 +75,7 @@
   (try
     (into (sorted-map) (.evaluate page app-ready-state-js))
     (catch Throwable e
-      {:unavailable (.getMessage e)})))
+      {:unavailable (playwright-message e)})))
 
 (defn- fail-load!
   "Throws without chaining Playwright's error: the CLI prints the root
@@ -82,7 +90,7 @@
     (println (format "%s: FAILED after %d ms (%s; signal: %s)" log-prefix ms label app-ready-signal))
     (flush)
     (throw (ex-info msg {:label label :elapsed-ms ms :bound-ms bound
-                         :playwright-error (.getMessage cause)}))))
+                         :playwright-error (playwright-message cause)}))))
 
 (defn- load-and-wait-app-ready!
   "Runs `load!` (given the page and a timeout in ms), then blocks until the
@@ -100,7 +108,7 @@
       (catch TimeoutError e
         (fail-load! page opts start e "the page did not reach the load event"))
       (catch PlaywrightException e
-        (fail-load! page opts start e (str "loading the page failed: " (.getMessage e)))))
+        (fail-load! page opts start e (str "loading the page failed: " (playwright-message e)))))
     (try
       (.waitForFunction page app-ready-predicate-js nil
                         (-> (Page$WaitForFunctionOptions.)
@@ -109,7 +117,7 @@
       (catch TimeoutError e
         (fail-load! page opts start e "the app never reported ready"))
       (catch PlaywrightException e
-        (fail-load! page opts start e (str "waiting for the app failed: " (.getMessage e)))))
+        (fail-load! page opts start e (str "waiting for the app failed: " (playwright-message e)))))
     (let [ms (elapsed-ms start)]
       (println (format "%s: %d ms (%s; signal: %s)" log-prefix ms label app-ready-signal))
       (flush)
