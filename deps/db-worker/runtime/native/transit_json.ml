@@ -180,16 +180,16 @@ let int64_is_safe_integer value =
   Int64.compare value min_safe_integer >= 0
   && Int64.compare value max_safe_integer <= 0
 
-let json_int64 value =
-  if
-    Int64.compare value min_ocaml_int >= 0
-    && Int64.compare value max_ocaml_int <= 0
-  then `Int (Int64.to_int value)
-  else `Intlit (Int64.to_string value)
+let write_json_string buffer text = Yojson.Safe.write_string buffer text
 
-let int64_json value =
-  if int64_is_safe_integer value then json_int64 value
-  else `String ("~i" ^ Int64.to_string value)
+let write_int64_json buffer value =
+  if int64_is_safe_integer value then
+    if
+      Int64.compare value min_ocaml_int >= 0
+      && Int64.compare value max_ocaml_int <= 0
+    then Yojson.Safe.write_int buffer (Int64.to_int value)
+    else Buffer.add_string buffer (Int64.to_string value)
+  else write_json_string buffer ("~i" ^ Int64.to_string value)
 
 let number_value value =
   match classify_float value with
@@ -248,97 +248,140 @@ let stringable_key = function
   | Symbol _ | Big_decimal _ | Big_int _ | Date _ | Uuid _ | Uri _ ->
       true
 
-let rec yojson_of_value context = function
-  | Null -> `Null
-  | Bool value -> `Bool value
-  | String text -> `String (escaped_string text)
-  | Int value -> `Int value
-  | Int64 value -> int64_json value
-  | Float value -> `Float value
-  | Binary text -> `String ("~b" ^ base64_encode text)
-  | Keyword text -> `String (write_cache_token context ("~:" ^ text))
-  | Symbol text -> `String (write_cache_token context ("~$" ^ text))
-  | Big_decimal text -> `String ("~f" ^ text)
-  | Big_int text -> `String ("~n" ^ text)
-  | Date milliseconds ->
-      `String
-        (match context.mode with
-        | Normal -> "~m" ^ Int64.to_string milliseconds
-        | Verbose -> "~t" ^ iso_of_milliseconds milliseconds)
-  | Uuid text -> `String ("~u" ^ text)
-  | Uri text -> `String ("~r" ^ text)
-  | Array values -> `List (List.map (yojson_of_value context) values)
-  | Map entries -> yojson_of_map context entries
-  | Set values ->
-      let tag = write_cache_any context "~#set" in
-      let values = `List (List.map (yojson_of_value context) values) in
-      if context.mode = Verbose then `Assoc [ ("~#set", values) ]
-      else `List [ `String tag; values ]
-  | List values ->
-      let tag = write_cache_any context "~#list" in
-      let values = `List (List.map (yojson_of_value context) values) in
-      if context.mode = Verbose then `Assoc [ ("~#list", values) ]
-      else `List [ `String tag; values ]
-  | Tagged (tag, value) ->
-      let tag = "~#" ^ tag in
-      let cached_tag = write_cache_any context tag in
-      if context.mode = Verbose then `Assoc [ (tag, yojson_of_value context value) ]
-      else `List [ `String cached_tag; yojson_of_value context value ]
-
-and yojson_of_map context entries =
-  let entries = dedupe_entries entries in
-  if not (List.for_all (fun (key, _) -> stringable_key key) entries) then
-    let tag = write_cache_any context "~#cmap" in
-      `List
-        [
-          `String tag;
-          `List
-            (List.concat_map
-               (fun (key, value) ->
-                 let key = yojson_of_value context key in
-                 let value = yojson_of_value context value in
-                 [ key; value ])
-               entries);
-        ]
-  else
-    if context.mode = Verbose then
-      `Assoc
-        (List.map
-           (fun (key, value) ->
-             match key_string context key with
-             | Some key -> (key, yojson_of_value context value)
-             | None -> assert false)
-           entries)
-    else
-      let rec fields = function
-        | [] -> []
-        | (key, value) :: rest -> (
-            match key_string context key with
-            | Some key ->
-                let value = yojson_of_value context value in
-                let rest = fields rest in
-                `String key :: value :: rest
-            | None -> assert false)
-      in
-        `List
-          (`String "^ " :: fields entries)
-
 let is_ground = function
   | Null | Bool _ | String _ | Int _ | Int64 _ | Float _ | Binary _ | Keyword _
   | Symbol _ | Big_decimal _ | Big_int _ | Date _ | Uuid _ | Uri _ ->
       true
   | Array _ | Map _ | Set _ | List _ | Tagged _ -> false
 
-let yojson_root ?(mode = Normal) value =
-  let context = make_write_context mode in
-  if is_ground value then
-    let value = yojson_of_value context value in
-    match mode with
-    | Normal -> `List [ `String "~#'"; value ]
-    | Verbose -> `Assoc [ ("~#'", value) ]
-  else yojson_of_value context value
+let write_elements buffer values write_element =
+  List.iteri
+    (fun index value ->
+      if index > 0 then Buffer.add_char buffer ',';
+      write_element value)
+    values
 
-let to_string ?mode value = value |> yojson_root ?mode |> Yojson.Safe.to_string
+(* Write the JSON representation directly. The previous implementation first
+   materialized a full Yojson tree, which duplicated every large response. *)
+let rec write_value context buffer = function
+  | Null -> Buffer.add_string buffer "null"
+  | Bool value -> Yojson.Safe.write_bool buffer value
+  | String text -> write_json_string buffer (escaped_string text)
+  | Int value -> Yojson.Safe.write_int buffer value
+  | Int64 value -> write_int64_json buffer value
+  | Float value -> Yojson.Safe.write_float buffer value
+  | Binary text -> write_json_string buffer ("~b" ^ base64_encode text)
+  | Keyword text ->
+      write_json_string buffer (write_cache_token context ("~:" ^ text))
+  | Symbol text ->
+      write_json_string buffer (write_cache_token context ("~$" ^ text))
+  | Big_decimal text -> write_json_string buffer ("~f" ^ text)
+  | Big_int text -> write_json_string buffer ("~n" ^ text)
+  | Date milliseconds ->
+      write_json_string buffer
+        (match context.mode with
+         | Normal -> "~m" ^ Int64.to_string milliseconds
+         | Verbose -> "~t" ^ iso_of_milliseconds milliseconds)
+  | Uuid text -> write_json_string buffer ("~u" ^ text)
+  | Uri text -> write_json_string buffer ("~r" ^ text)
+  | Array values ->
+      Buffer.add_char buffer '[';
+      write_elements buffer values (write_value context buffer);
+      Buffer.add_char buffer ']'
+  | Map entries -> write_map_value context buffer entries
+  | Set values ->
+      write_tagged_array context buffer "~#set" (Array values)
+  | List values ->
+      write_tagged_array context buffer "~#list" (Array values)
+  | Tagged (tag, value) ->
+      write_tagged_array context buffer ("~#" ^ tag) value
+
+and write_tagged_array context buffer tag value =
+  let cached_tag = write_cache_any context tag in
+  if context.mode = Verbose then begin
+    Buffer.add_char buffer '{';
+    write_json_string buffer tag;
+    Buffer.add_char buffer ':';
+    write_value context buffer value;
+    Buffer.add_char buffer '}'
+  end
+  else begin
+    Buffer.add_char buffer '[';
+    write_json_string buffer cached_tag;
+    Buffer.add_char buffer ',';
+    write_value context buffer value;
+    Buffer.add_char buffer ']'
+  end
+
+and write_map_key context buffer key =
+  match key_string context key with
+  | Some key -> write_json_string buffer key
+  | None ->
+      invalid_arg
+        "normal-mode Transit map keys must be stringable; use cmap for compound keys"
+
+and write_map_value context buffer entries =
+  let entries = dedupe_entries entries in
+  if not (List.for_all (fun (key, _) -> stringable_key key) entries) then begin
+    let tag = write_cache_any context "~#cmap" in
+    Buffer.add_char buffer '[';
+    write_json_string buffer tag;
+    Buffer.add_string buffer ",[";
+    List.iteri
+      (fun index (key, value) ->
+        if index > 0 then Buffer.add_char buffer ',';
+        write_value context buffer key;
+        Buffer.add_char buffer ',';
+        write_value context buffer value)
+      entries;
+    Buffer.add_string buffer "]]"
+  end
+  else if context.mode = Verbose then begin
+    Buffer.add_char buffer '{';
+    List.iteri
+      (fun index (key, value) ->
+        if index > 0 then Buffer.add_char buffer ',';
+        write_map_key context buffer key;
+        Buffer.add_char buffer ':';
+        write_value context buffer value)
+      entries;
+    Buffer.add_char buffer '}'
+  end
+  else begin
+    Buffer.add_string buffer "[\"^ \"";
+    List.iter
+      (fun (key, value) ->
+        Buffer.add_char buffer ',';
+        write_map_key context buffer key;
+        Buffer.add_char buffer ',';
+        write_value context buffer value)
+      entries;
+    Buffer.add_char buffer ']'
+  end
+
+let write_root ?mode buffer value =
+  let context = make_write_context (Option.value mode ~default:Normal) in
+  if is_ground value then begin
+    match context.mode with
+    | Normal ->
+        Buffer.add_char buffer '[';
+        write_json_string buffer "~#'";
+        Buffer.add_char buffer ',';
+        write_value context buffer value;
+        Buffer.add_char buffer ']'
+    | Verbose ->
+        Buffer.add_char buffer '{';
+        write_json_string buffer "~#'";
+        Buffer.add_char buffer ':';
+        write_value context buffer value;
+        Buffer.add_char buffer '}'
+  end
+  else write_value context buffer value
+
+let to_string ?mode value =
+  let buffer = Buffer.create 4096 in
+  write_root ?mode buffer value;
+  Buffer.contents buffer
 
 let decode_cache_ref context text =
   let index_text = String.sub text 1 (String.length text - 1) in
