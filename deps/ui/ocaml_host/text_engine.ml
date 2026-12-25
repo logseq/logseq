@@ -1417,21 +1417,43 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
         Hashtbl.replace foreground_memo node result;
         result
     in
+    let pieces = body.flow_pieces in
+    let piece_count = Array.length pieces in
+    let last_piece_index = ref (-1) in
+    let last_piece_color = ref None in
+    let piece_index cluster =
+      let last = !last_piece_index in
+      if last >= 0 && last < piece_count
+         && cluster >= pieces.(last).piece_lo
+         && cluster < pieces.(last).piece_hi
+      then last
+      else begin
+        let lo = ref 0 and hi = ref (piece_count - 1) and found = ref (-1) in
+        while !lo <= !hi && !found < 0 do
+          let mid = !lo + ((!hi - !lo) / 2) in
+          let piece = pieces.(mid) in
+          if cluster < piece.piece_lo then hi := mid - 1
+          else if cluster >= piece.piece_hi then lo := mid + 1
+          else found := mid
+        done;
+        !found
+      end
+    in
     let piece_color cluster =
-      let pieces=body.flow_pieces in
-      let rec find lo hi =
-        if lo>hi then None else
-        let mid=lo+(hi-lo)/2 in
-        let piece=pieces.(mid) in
-        if cluster<piece.piece_lo then find lo (mid-1)
-        else if cluster>=piece.piece_hi then find (mid+1) hi
-        else Some piece in
-      match find 0 (Array.length pieces-1) with
-      | None -> None
-      | Some piece ->
-        Some (match flow_foreground piece.piece_node with
-          | Some color -> color
-          | None -> fallback_fg) in
+      let index = piece_index cluster in
+      if index < 0 then None
+      else if index = !last_piece_index then !last_piece_color
+      else begin
+        let piece = pieces.(index) in
+        let color =
+          Some (match flow_foreground piece.piece_node with
+            | Some color -> color
+            | None -> fallback_fg)
+        in
+        last_piece_index := index;
+        last_piece_color := color;
+        color
+      end in
     let backgrounds=List.concat_map (fun range ->
       if not range.range_visible || range.range_object<>None
          || range.range_projection.flow_lo=range.range_projection.flow_hi then [] else
