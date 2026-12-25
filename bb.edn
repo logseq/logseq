@@ -166,6 +166,9 @@
   dev:test-no-worker
   logseq.tasks.dev/test-no-worker
 
+  dev:benchmark
+  logseq.tasks.dev/benchmark
+
   dev:lint-and-test
   logseq.tasks.dev/lint-and-test
 

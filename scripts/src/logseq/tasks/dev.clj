@@ -24,6 +24,22 @@
   (shell {:shutdown nil} "pnpm cljs:test")
   (apply shell {:shutdown nil} "pnpm cljs:run-test" args))
 
+(def ^:private benchmark-deps
+  "Puts src/bench on the classpath for the :benchmark build only. deps.edn
+  stays as it is: no alias of it (:test, :bench) has src/bench."
+  "{:aliases {:benchmark-paths {:extra-paths [\"src/bench\"]}}}")
+
+(defn benchmark
+  "Compile the speed benchmarks (`*-bench` namespaces in src/bench, the
+  :benchmark build) and run them; each prints its timing. Pass args through
+  to static/benchmarks.js, e.g. `-v frontend.worker.search-bench/...`."
+  [& args]
+  (shell {:shutdown nil} "clojure" "-Sdeps" benchmark-deps "-M:test:benchmark-paths"
+         "compile" "benchmark")
+  (apply shell {:shutdown nil
+                :extra-env {"LOGSEQ_STABLE_IDENTS" "1"}}
+         "node" "static/benchmarks.js" args))
+
 (defn test-no-worker
   "Run tests without compiling worker namespaces. Pass args through to cmd 'pnpm cljs:run-test-no-worker'"
   [& args]

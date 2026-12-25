@@ -194,6 +194,22 @@
                    :compiler-options {:static-fns false}
                    :main frontend.test.frontend-node-test-runner/main}
 
+  ;; Speed benchmarks (`*-bench` namespaces under src/bench), on demand only:
+  ;; `bb dev:benchmark`. src/bench isn't on the :test alias's classpath, so
+  ;; the :test build (unit check, `pnpm test`) never compiles them.
+  :benchmark {:target :node-test
+              :output-to "static/benchmarks.js"
+              :ns-regexp "-bench$"
+              :build-hooks [(shadow.hooks/build-metadata-hook
+                             {:build-time "test-build-time"
+                              :revision "test-revision"})]
+              :closure-defines {frontend.util/NODETEST true
+                                frontend.worker-common.util/NODETEST true
+                                logseq.shui.util/NODETEST true}
+              :devtools {:enabled false}
+              :compiler-options {:static-fns false}
+              :main frontend.test.frontend-node-test-runner/main}
+
   :gen-malli-kondo-config {:target :node-script
                            :build-hooks [(shadow.hooks/build-metadata-hook "--long --always --dirty")]
                            :closure-defines {frontend.util/NODETEST true}
