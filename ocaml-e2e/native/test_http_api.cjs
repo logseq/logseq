@@ -334,6 +334,43 @@ test('native HTTP API uses a real graph', () => withApi(async ({ fixture, api, s
   assert.equal(called.size, 98);
 }));
 
+test('Flashcards only shows review intervals when the pane is alone', () => withApi(async ({ api, fixture }) => {
+  const page = await api('Editor.createPage', 'Recall practice', {}, { redirect: false });
+  const [tag] = await api('Editor.getTagsByName', 'Card');
+  const { blocks: [card] } = await api('cli.insertBlockTree', {
+    targetId: page.uuid, blocks: [{ title: 'Question', children: [{ title: 'Answer' }] }],
+  });
+  await api('Editor.addBlockTag', card.uuid, tag.uuid);
+  const send = (op, fields) => request(fixture, op, fields);
+  const visible = async () => (await send('tree', { visible: true })).nodes;
+  const click = async identifier => {
+    await waitFor(identifier, 5000, async () => (await visible()).some(n => n.identifier === identifier));
+    await send('click', { target: { identifier } });
+  };
+  await click('split-add');
+  await waitFor('split search', 5000, async () =>
+    (await visible()).some(n => n.identifier?.startsWith('split-search-') && n.focused));
+  await send('type', { text: 'Flashcards' });
+  await waitFor('Flashcards result', 5000, async () =>
+    (await visible()).some(n => n.identifier?.startsWith('split-result-') && n.text === 'Flashcards'));
+  await send('key', { key: 'Return' });
+  await click('card-answers');
+  const ratings = async single => {
+    const rows = await waitFor('revealed card in ' + (single ? 'single pane' : 'split'), 5000, async () => {
+      const tree = await visible();
+      return tree.some(n => n.identifier === 'single-pane') === single &&
+        tree.some(n => n.identifier === 'card-good') && tree;
+    });
+    return rows.filter(n => /^\d+ (minute|day)s?$/.test(n.text)).length;
+  };
+  await click('pane-2-minimize');
+  assert.equal(await ratings(true), 4);
+  await click('pane-thumb-2');
+  assert.equal(await ratings(false), 0);
+  await click('pane-2-close');
+  assert.equal(await ratings(true), 4);
+}));
+
 test('Editor.createPage redirect controls navigation', () => withApi(async ({ api, state }) => {
   const initial = (await state()).route;
   const uuid = randomUUID();

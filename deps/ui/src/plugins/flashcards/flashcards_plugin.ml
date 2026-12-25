@@ -56,6 +56,9 @@ let header st =
 let pane leaf_id =
   Lui_elements.scoped (fun ctx ->
     let st = Cards_state.create ctx.Lui_ui.ui_scheduler in
+    let layout = Signal.value (Layout_state.get ()).layout in
+    let single = Logseq_el.own ctx (Signal.map Layout_state.single_pane layout) in
+    let show_due = Logseq_el.own ctx (Signal.cutoff Bool.equal single) in
     let scope_name = "cards-pane-" ^ string_of_int leaf_id in
     Cards_state.start_all_cards st;
     let repo = ref (Runtime.repo ()) in
@@ -81,7 +84,7 @@ let pane leaf_id =
       ~data_attrs:[ "data-flashcards-pane", string_of_int leaf_id ]
       (List.map (function
         | "progress" -> header st
-        | "review" -> Cards_view.cards_body ~scope:scope_name ~min_height:0
+        | "review" -> Cards_view.cards_body ~scope:scope_name ~min_height:0 ~show_due
             ~retry:(fun st -> Cards_state.start_all_cards st) st
         | slot -> invalid_arg ("Unknown Flashcards slot: " ^ slot))
         (Cards_state.descriptor ()).slots))

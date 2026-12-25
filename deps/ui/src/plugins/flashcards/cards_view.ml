@@ -102,19 +102,22 @@ let action_button ~key ~id ~label ~shortcut ~tone ?disabled_signal on_press =
                   ~min_slot:16 ~value:shortcut)
            ] ])
 
-let rating_btn st i (rating, label_key, shortcut, tone) =
+let rating_btn ~show_due st i (rating, label_key, shortcut, tone) =
   let id = "card-" ^ rating in
-  row ~key:id ~cross:`center ~gap:8
-    [ action_button ~key:"rate" ~id ~label:(t_ label_key) ~shortcut ~tone
-        ~disabled_signal:(Signal.value st.Cards_state.grading)
-        (fun _ -> Cards_state.rate st rating)
-    ; text ~foreground:Ui_components.control_secondary ~key:"due" ~style_class:"ls-desc" ~font_size:"0.875rem"
-           ~value:(reactive
-                     (fun (ls : string list) ->
-                       Option.value (List.nth_opt ls i) ~default:"")
-                     (Signal.value st.Cards_state.due_labels))
-           []
-    ]
+  let button =
+    action_button ~key:id ~id ~label:(t_ label_key) ~shortcut ~tone
+      ~disabled_signal:(Signal.value st.Cards_state.grading)
+      (fun _ -> Cards_state.rate st rating)
+  in
+  if not show_due then button
+  else
+    row ~key:id ~cross:`center ~gap:8
+      [ button
+      ; text ~foreground:Ui_components.control_secondary ~key:"due" ~style_class:"ls-desc"
+          ~font_size:"0.875rem"
+          ~value:(reactive (fun labels -> Option.value (List.nth_opt labels i) ~default:"")
+                    (Signal.value st.Cards_state.due_labels)) []
+      ]
 
 (* the ⓘ descriptions popup — cljs rating-desc popup *)
 let info_btn st =
@@ -144,17 +147,17 @@ let info_btn st =
          (Signal.value st.Cards_state.info_open)
      ]))
 
-let rating_buttons st actions =
+let rating_buttons st actions show_due =
   row ~key:"ratings" ~style_class:"ls-ratings" ~grow:1. ~min_width:0
-    ~main:`center ~cross:`center ~gap:32 ~flex_wrap:`wrap
+    ~main:`center ~cross:`center ~gap:(if show_due then 32 else 14) ~flex_wrap:`wrap
     (List.mapi (fun i id ->
        let action = List.find (fun (name, _, _, _) -> name = id) (Cards_state.ratings ()) in
-       rating_btn st i action) actions @ [ info_btn st ])
+       rating_btn ~show_due st i action) actions @ [ info_btn st ])
 
 (* cljs phase-locked option map: :init/:show-cloze hide children,
    :show-answer shows them (plus ignore-block-collapsed? — Decode drops
    collapsed flags so LUI children are already expanded) *)
-let rec card_view ~scope st b phase =
+let rec card_view ~scope ~show_due st b phase =
   let cloze = Cards_state.has_cloze b.Model.block_title in
   let view = Cards_state.review_view cloze phase in
   let b' =
@@ -197,7 +200,11 @@ let rec card_view ~scope st b phase =
                let label = t_ prompt in
                action_button ~key:"answers" ~id:"card-answers" ~label ~shortcut:"S"
                  ~tone:Plugin_ui.Accent (fun _ -> Cards_state.advance_phase st)
-             | None -> rating_buttons st view.actions ])
+             | None ->
+               let ratings = rating_buttons st view.actions in
+               match show_due with
+               | None -> ratings true
+               | Some visible -> reactive ratings visible ])
     ]
 
 (* the card subtree keyed on (eid, phase) — a fresh mount re-reads
@@ -253,7 +260,7 @@ let failed_body min_height ~retry st =
             ~text:(t_ "ui/retry")
             ~on_press:(fun _ -> retry st) [] ] ]
 
-let cards_body ?(scope = "cards") ?min_height ?(retry = Cards_state.reload) st =
+let cards_body ?(scope = "cards") ?min_height ?show_due ?(retry = Cards_state.reload) st =
   reactive
     (fun cards pos phase cur has_cards status ->
       let min_height = Option.value min_height ~default:(default_min_height ()) in
@@ -264,7 +271,7 @@ let cards_body ?(scope = "cards") ?min_height ?(retry = Cards_state.reload) st =
       match Cards_state.card_at cards pos, cur with
       | Some _, Some b ->
           column ~key:"cards" ~style_class:"ls-cards-col" ~grow:1. ~min_height:0
-            [ card_view ~scope st b phase ]
+            [ card_view ~scope ~show_due st b phase ]
       | Some _, None -> spacer ~key:"loading" []
       | None, _ ->
           (* cljs: (empty? block-ids) -> no-due (or create-a-card when the
