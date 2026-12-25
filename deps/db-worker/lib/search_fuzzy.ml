@@ -551,19 +551,64 @@ let str_len_distance s1 s2 =
   if maxed = 0 then 1.0
   else 1.0 -. (Float.of_int (maxed - mined) /. Float.of_int maxed)
 
-(* cljs search-fuzzy/search-normalize *)
-let search_normalize ?(lower_case = true) remove_accents_flag (s : string) : string =
+let lowercase_ascii_preserving (s : string) =
+  let len = String.length s in
+  let rec needs_case i =
+    if i = len then false
+    else
+      let c = Char.code s.[i] in
+      (c >= Char.code 'A' && c <= Char.code 'Z') || needs_case (i + 1)
+  in
+  if needs_case 0 then String.lowercase_ascii s else s
+
+(* Normalization is pure and search repeatedly revisits the same page/block
+   spellings while a user types. Bound each flag-specific cache and bypass
+   unusually long input so one-off hostile titles cannot pin large strings. *)
+let search_normalize_cache_size = 1024
+let search_normalize_cache_input_limit = 1024
+let cache_lower_remove = Hashtbl.create 256
+let cache_lower_keep = Hashtbl.create 256
+let cache_case_remove = Hashtbl.create 256
+let cache_case_keep = Hashtbl.create 256
+let search_normalize_cache_mu = Mutex.create ()
+
+let search_normalize_cache lower_case remove_accents_flag =
+  match lower_case, remove_accents_flag with
+  | true, true -> cache_lower_remove
+  | true, false -> cache_lower_keep
+  | false, true -> cache_case_remove
+  | false, false -> cache_case_keep
+
+let compute_search_normalize ~lower_case remove_accents_flag (s : string) =
   let len = String.length s in
   let rec ascii_only i = i = len || (Char.code s.[i] < 0x80 && ascii_only (i + 1)) in
   if ascii_only 0 then
     (* ASCII has no NFKC compatibility decomposition and no accents to
-       strip.  Most search candidates take this path, so avoid decoding and
+       strip. Most search candidates take this path, so avoid decoding and
        rebuilding them through the full Unicode normalizer. *)
-    if lower_case then String.lowercase_ascii s else s
+    if lower_case then lowercase_ascii_preserving s else s
   else
     let s' = if lower_case then Unicode.lowercase s else s in
     let normalized = Unicode.nfkc s' in
     if remove_accents_flag then remove_accents normalized else normalized
+
+(* cljs search-fuzzy/search-normalize *)
+let search_normalize ?(lower_case = true) remove_accents_flag (s : string) : string =
+  if String.length s > search_normalize_cache_input_limit then
+    compute_search_normalize ~lower_case remove_accents_flag s
+  else begin
+    let cache = search_normalize_cache lower_case remove_accents_flag in
+    match
+      Mutex.protect search_normalize_cache_mu (fun () -> Hashtbl.find_opt cache s)
+    with
+    | Some normalized -> normalized
+    | None ->
+        let normalized = compute_search_normalize ~lower_case remove_accents_flag s in
+        Mutex.protect search_normalize_cache_mu (fun () ->
+            if Hashtbl.length cache >= search_normalize_cache_size then Hashtbl.clear cache;
+            Hashtbl.replace cache s normalized);
+        normalized
+  end
 
 let normalize_for_score s = search_normalize true (clean_str s)
 
