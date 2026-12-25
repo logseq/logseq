@@ -2,23 +2,6 @@
   (:require [cljs.test :refer [deftest is testing]]
             [frontend.extensions.graph.pixi.logic :as logic]))
 
-(defn- fastest-layout
-  [attempts f]
-  (loop [remaining attempts
-         best nil]
-    (if (zero? remaining)
-      best
-      (let [start (.now js/performance)
-            layouted (f)
-            elapsed (- (.now js/performance) start)
-            result {:elapsed elapsed
-                    :layouted layouted}]
-        (recur (dec remaining)
-               (if (or (nil? best)
-                       (< elapsed (:elapsed best)))
-                 result
-                 best))))))
-
 (def ^:private all-pages-fast-path-fns
   [:build-fast-degree-map :all-pages-fast-layout-nodes :decorate-large-page-node])
 
@@ -77,6 +60,60 @@
           :decorate-large-page-node node-count}
          (select-keys calls all-pages-fast-path-fns))
       "layout-nodes must take the all-pages fast path once, one decoration per node"))
+
+(def ^:private fast-layout-path-fns
+  (conj all-pages-fast-path-fns :fast-layout-nodes))
+
+(defn- layout-with-force-spies
+  "Calls `layout!` with spies on the d3-force path of layout-nodes and returns
+  `{:layouted result :calls {spied-fn call-count} :simulations [{:nodes n :ticks t}]}`.
+
+  Each simulation `force-simulation` creates records its node count, and its
+  `.tick` is wrapped to count every step it runs (d3's `(.tick sim n)` runs n
+  steps). The all-pages fast path fns and the `:fast` mode
+  `fast-layout-nodes` throw on their first call, so a regression fails at once."
+  [layout!]
+  (let [calls (atom {})
+        simulations (atom [])
+        count! (fn [k] (swap! calls update k (fnil inc 0)))
+        trap (fn [k]
+               (fn [& _]
+                 (count! k)
+                 (throw (ex-info (str "Fast layout path ran: " (name k))
+                                 {::fast-layout-path k}))))
+        force-simulation @#'logic/force-simulation
+        simulation-node @#'logic/simulation-node
+        spy-force-simulation
+        (fn [simulation-nodes]
+          (count! :force-simulation)
+          (let [^js simulation (force-simulation simulation-nodes)
+                tick (.-tick simulation)
+                idx (count @simulations)]
+            (swap! simulations conj {:nodes (alength simulation-nodes)
+                                     :ticks 0})
+            (set! (.-tick simulation)
+                  (fn [iterations]
+                    (swap! simulations update-in [idx :ticks]
+                           + (if (undefined? iterations) 1 iterations))
+                    (.call tick simulation iterations)))
+            simulation))
+        layouted (with-redefs [logic/force-simulation spy-force-simulation
+                               logic/simulation-node
+                               (fn [& args]
+                                 (count! :simulation-node)
+                                 (apply simulation-node args))
+                               logic/build-fast-degree-map (trap :build-fast-degree-map)
+                               logic/all-pages-fast-layout-nodes (trap :all-pages-fast-layout-nodes)
+                               logic/decorate-large-page-node (trap :decorate-large-page-node)
+                               logic/fast-layout-nodes (trap :fast-layout-nodes)]
+                   (try
+                     (layout!)
+                     (catch :default e
+                       (when-not (::fast-layout-path (ex-data e))
+                         (throw e)))))]
+    {:layouted layouted
+     :calls @calls
+     :simulations @simulations}))
 
 (deftest visibility-state-keeps-details-visible-and-uses-label-hysteresis
   (let [thresholds {:show-detail-scale 1.0
@@ -718,6 +755,8 @@
     (is (< (:radius (get by-id 1))
            (:radius (get by-id 0))))))
 
+;; Proves which layout path ran and its work count (one decoration per node).
+;; Speed is not covered here: it belongs in a benchmark, not a wall-clock assert on shared CPUs.
 (deftest layout-nodes-large-graph-uses-fast-path
   (let [nodes (mapv (fn [idx]
                       {:id idx
@@ -740,6 +779,8 @@
                       (number? (:color-int %)))
                 sample))))
 
+;; Proves which layout path ran and its work count (one decoration per node).
+;; Speed is not covered here: it belongs in a benchmark, not a wall-clock assert on shared CPUs.
 (deftest layout-nodes-4k-all-pages-uses-fast-path
   (let [nodes (mapv (fn [idx]
                       {:id idx
@@ -755,6 +796,8 @@
     (assert-all-pages-fast-path 4000 calls)
     (is (= 4000 (count layouted)))))
 
+;; Proves which layout path ran and its work count (simulated nodes and ticks).
+;; Speed is not covered here: it belongs in a benchmark, not a wall-clock assert on shared CPUs.
 (deftest layout-nodes-medium-tags-and-objects-uses-bounded-d3-force
   (let [tag-count 12
         object-count 3875
@@ -773,10 +816,29 @@
                       {:source (str "obj-" idx)
                        :target (str "tag-" (mod idx tag-count))})
                     (range object-count))
-        {:keys [elapsed layouted]} (fastest-layout
-                                    3
-                                    #(logic/layout-nodes nodes links :tags-and-objects false))
+        tag-force-node-limit @#'logic/tag-force-node-limit
+        tick-bound (logic/layout-tick-count (count nodes) :tags-and-objects)
+        {:keys [calls simulations layouted]} (layout-with-force-spies
+                                              #(logic/layout-nodes nodes links :tags-and-objects false))
+        [{simulated-nodes :nodes ticks :ticks
+          :or {simulated-nodes 0 ticks 0}}] simulations
         by-id (into {} (map (juxt :id identity) layouted))]
+    (testing "takes the d3-force path"
+      (is (= {} (select-keys calls fast-layout-path-fns))
+          "layout-nodes must not take a fast layout path")
+      (is (= 1 (count simulations))
+          "layout-nodes must run exactly one d3-force simulation"))
+    (testing "bounds the simulation's nodes and ticks"
+      (is (pos? simulated-nodes) "the simulation must hold nodes")
+      (is (<= simulated-nodes tag-force-node-limit)
+          "the simulation must hold at most tag-force-node-limit nodes")
+      (is (= simulated-nodes (:simulation-node calls))
+          "layout-nodes must build one simulation-node per simulated node")
+      (is (pos? ticks) "the simulation must tick")
+      (is (<= ticks tick-bound)
+          "the simulation must run at most layout-tick-count ticks for this graph")
+      (is (< tick-bound (logic/layout-tick-count tag-force-node-limit :tags-and-objects))
+          "this graph must get fewer ticks than a graph small enough to simulate whole"))
     (is (= (+ tag-count object-count) (count layouted)))
     (is (every? #(and (number? (:x %))
                       (number? (:y %))
@@ -784,7 +846,6 @@
                       (number? (:radius %))
                       (number? (:color-int %)))
                 (take 200 layouted)))
-    (is (< elapsed 1000))
     (is (< (js/Math.abs (:x (get by-id "tag-0"))) 900))
     (is (< (js/Math.abs (:y (get by-id "tag-0"))) 900))))
 
