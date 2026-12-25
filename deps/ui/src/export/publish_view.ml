@@ -240,8 +240,8 @@ let upload_custom_assets ~repo ~base ~token ~graph_uuid ~is_cancelled =
                    ; "checksum", W.String checksum; "title", W.String name ] in
         if is_cancelled () then Js.Promise.resolve None
         else
-          let* _ = upload_asset ~base ~token ~content_type ~meta (Fetch.BodyInit.make content) in
-          Js.Promise.resolve (Some (key, W.String checksum))
+          let* ok = upload_asset ~base ~token ~content_type ~meta (Fetch.BodyInit.make content) in
+          Js.Promise.resolve (if ok then Some (key, W.String checksum) else None)
     | _ -> Js.Promise.resolve None
   in
   let* results = Js.Promise.all (Array.map upload
