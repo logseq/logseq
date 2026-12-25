@@ -1015,6 +1015,8 @@ let fallback_property_title key =
   | Some value when value <> "" -> value
   | _ -> key
 
+let format_float value = Js.Float.toString value
+
 let property_value_text_from_entity value =
   match Edn_util.get value "logseq.property/value" with
   | None -> None
@@ -1029,7 +1031,7 @@ let property_value_text_from_entity value =
           with
           | Some b, _, _ -> Some (string_of_bool b)
           | _, Some i, _ -> Some (Int64.to_string i)
-          | _, _, Some f -> Some (string_of_float f)
+          | _, _, Some f -> Some (format_float f)
           | _ -> None))
 
 let entity_label_from_value value =
@@ -1212,7 +1214,7 @@ let scalar_property_value_text value =
   | Some text, _, _, _ -> Some (strip_keyword_prefix text)
   | _, Some bool, _, _ -> Some (string_of_bool bool)
   | _, _, Some int, _ -> Some (Int64.to_string int)
-  | _, _, _, Some float -> Some (string_of_float float)
+  | _, _, _, Some float -> Some (format_float float)
   | _ -> None
 
 let rec property_value_items metadata value =
