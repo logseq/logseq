@@ -142,6 +142,7 @@ let exec t ~sql ~bind =
   end else begin
     let stmt, stmt_ref = cached_statement t sql in
     (try
+       check (Sqlite3.clear_bindings stmt) sql;
        Array.iteri (fun i b -> check (Sqlite3.bind stmt (i + 1) (data_of_bind b)) sql) bind;
        let rec loop () =
          match Sqlite3.step stmt with
@@ -185,6 +186,7 @@ let query t ~sql ~bind =
     let stmt, stmt_ref = cached_statement t sql in
     let rows = ref [] in
     (try
+       check (Sqlite3.clear_bindings stmt) sql;
        Array.iteri (fun i b -> check (Sqlite3.bind stmt (i + 1) (data_of_bind b)) sql) bind;
        let ncols = Sqlite3.column_count stmt in
        let rec loop () =
