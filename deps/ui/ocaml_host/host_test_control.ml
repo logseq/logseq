@@ -242,10 +242,12 @@ let close server client =
   server.client <- None;
   Unix.close client.fd
 
+let write_idle_timeout = 10.
+
 let reply client now fields =
   let json = Yojson.Safe.to_string (`Assoc (("v", `Int 1) :: fields)) in
   client.stage <- Writing (json ^ "\n", 0);
-  client.deadline <- now +. 2.
+  client.deadline <- now +. write_idle_timeout
 
 let error client now code message =
   reply client now [
@@ -307,10 +309,10 @@ let tick server ~now ~run =
           if now >= client.deadline then close server client
           else begin
             let sent = Unix.single_write_substring client.fd data offset (String.length data - offset) in
-            (* PDF replies can carry several hundred KiB of base64. The
-               fixed command deadline must not expire mid-reply while the
-               nonblocking socket is still making progress. *)
-            client.deadline <- now +. 2.;
+            (* Large invoke replies can exceed the socket buffer many times
+               over. Refresh the idle deadline only after bytes make progress;
+               an EAGAIN write must not keep a stuck reader alive forever. *)
+            if sent > 0 then client.deadline <- now +. write_idle_timeout;
             if offset + sent = String.length data then close server client
             else client.stage <- Writing (data, offset + sent)
           end in
