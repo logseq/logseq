@@ -69,12 +69,6 @@ let is_js_whitespace cp =
   | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF -> true
   | _ -> cp >= 0x2000 && cp <= 0x200A
 
-let utf8_decode_at s i =
-  let decoded = String.get_utf_8_uchar s i in
-  ( Uchar.utf_decode_is_valid decoded
-  , Uchar.to_int (Uchar.utf_decode_uchar decoded)
-  , Uchar.utf_decode_length decoded )
-
 (* Invalid byte input is outside the normal text contract, but keep the
    decoder/re-encoder behavior here so existing malformed imported bytes are
    still normalized to U+FFFD instead of leaking back out unchanged. *)
@@ -103,7 +97,10 @@ let trim (s : string) : string =
   let pos = ref 0 in
   let invalid = ref false in
   while !pos < len do
-    let valid, cp, width = utf8_decode_at s !pos in
+    let decoded = String.get_utf_8_uchar s !pos in
+    let valid = Uchar.utf_decode_is_valid decoded in
+    let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+    let width = Uchar.utf_decode_length decoded in
     if not valid then invalid := true;
     if not (is_js_whitespace cp) then begin
       if Option.is_none !first_non_ws then first_non_ws := Some !pos;
@@ -124,7 +121,10 @@ let triml (s : string) : string =
   let pos = ref 0 in
   let invalid = ref false in
   while !pos < len do
-    let valid, cp, width = utf8_decode_at s !pos in
+    let decoded = String.get_utf_8_uchar s !pos in
+    let valid = Uchar.utf_decode_is_valid decoded in
+    let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+    let width = Uchar.utf_decode_length decoded in
     if not valid then invalid := true;
     if Option.is_none !first_non_ws && not (is_js_whitespace cp) then
       first_non_ws := Some !pos;
@@ -142,7 +142,10 @@ let trimr (s : string) : string =
   let pos = ref 0 in
   let invalid = ref false in
   while !pos < len do
-    let valid, cp, width = utf8_decode_at s !pos in
+    let decoded = String.get_utf_8_uchar s !pos in
+    let valid = Uchar.utf_decode_is_valid decoded in
+    let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+    let width = Uchar.utf_decode_length decoded in
     if not valid then invalid := true;
     if not (is_js_whitespace cp) then end_after_non_ws := !pos + width;
     pos := !pos + width
