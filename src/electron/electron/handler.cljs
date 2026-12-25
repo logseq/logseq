@@ -394,7 +394,7 @@
     {:isFullScreen (.isFullScreen win)
      :isMaximized (.isMaximized win)
      :isFocused (.isFocused win)
-     :isCsdTransparent (boolean (aget win "__lsCsdTransparent"))
+     :csdRoundingMode (or (aget win "__lsCsdRoundingMode") "none")
      :platform (.-platform js/process)
      :arch (.-arch js/process)
      :shouldUseDarkColors (.-shouldUseDarkColors nativeTheme)

@@ -12,16 +12,21 @@
 (def ^:private default-gnome-layout
   {:left [] :right ["close"]})
 
+(defn- adwaita-style?
+  [platform-style]
+  (= "adwaita" platform-style))
+
 (defn resolve-button-layout
   "Returns `{:left [...] :right [...]}` window control buttons for the active
   platform style."
-  [{:keys [adwaita? desktop-env]}]
-  (if-not adwaita?
+  [{:keys [platform-style desktop-env]}]
+  (if-not (some? platform-style)
     default-classic-layout
     (let [{:keys [left right]} (:button-layout desktop-env)]
       (if (or (seq left) (seq right))
         {:left (vec left) :right (vec right)}
-        (if (:gnome? desktop-env)
+        (if (or (= :gnome (:desktop-family desktop-env))
+                (:gnome? desktop-env))
           default-gnome-layout
           default-classic-layout)))))
 
@@ -29,7 +34,7 @@
   "Computes horizontal space (px) reserved for a single side of CSD controls.
   Adwaita matches libadwaita's 34px button hit-box (24px disc + 5px padding),
   3px border-spacing, and 7px outer padding (12px from window edge to disc)."
-  [{:keys [adwaita? fullscreen? buttons]}]
+  [{:keys [platform-style fullscreen? buttons]}]
   (cond
     fullscreen?
     48
@@ -37,7 +42,7 @@
     (empty? buttons)
     0
 
-    adwaita?
+    (adwaita-style? platform-style)
     (+ (* (count buttons) 34)
        (* (dec (count buttons)) 3)
        14)
@@ -47,18 +52,18 @@
 
 (defn controls-widths
   "Computes `{:left px :right px}` reserved header widths for CSD window controls."
-  [{:keys [window-controls? adwaita? fullscreen? button-layout]}]
+  [{:keys [window-controls? platform-style fullscreen? button-layout]}]
   (if-not window-controls?
     {:left 0 :right 0}
     (let [{:keys [left right]} button-layout]
       (if fullscreen?
         (if (and (seq left) (empty? right))
-          {:left (controls-side-width {:adwaita? adwaita? :fullscreen? true})
+          {:left (controls-side-width {:platform-style platform-style :fullscreen? true})
            :right 0}
           {:left 0
-           :right (controls-side-width {:adwaita? adwaita? :fullscreen? true})})
-        {:left (controls-side-width {:adwaita? adwaita? :fullscreen? false :buttons left})
-         :right (controls-side-width {:adwaita? adwaita? :fullscreen? false :buttons right})}))))
+           :right (controls-side-width {:platform-style platform-style :fullscreen? true})})
+        {:left (controls-side-width {:platform-style platform-style :fullscreen? false :buttons left})
+         :right (controls-side-width {:platform-style platform-style :fullscreen? false :buttons right})}))))
 
 (defn- render-adwaita-icon
   [icon-key window-control-icons fallback-svg]
@@ -130,8 +135,9 @@
 
 (hsx/defc container
   ([] (container {}))
-  ([{:keys [adwaita? button-layout window-control-icons]}]
-   (let [maximized?  (rfx/use-sub [:electron/window-maximized?])
+  ([{:keys [platform-style button-layout window-control-icons]}]
+   (let [adwaita?    (adwaita-style? platform-style)
+         maximized?  (rfx/use-sub [:electron/window-maximized?])
          fullscreen? (rfx/use-sub [:electron/window-fullscreen?])
          {:keys [left right]} (or button-layout default-classic-layout)
          fullscreen-left? (and fullscreen? (seq left) (empty? right))

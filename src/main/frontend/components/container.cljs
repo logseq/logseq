@@ -485,16 +485,17 @@
         home? (= :home route-name)
         user-cfgs (rfx/use-sub [:electron/user-cfgs])
         desktop-env (rfx/use-sub [:electron/desktop-env])
+        csd-rounding-mode (rfx/use-sub [:electron/csd-rounding-mode])
         native-titlebar? (:window/native-titlebar? user-cfgs)
-        adwaita? (and (util/electron?) (state/adwaita-style-enabled? user-cfgs desktop-env))
+        platform-style (when (util/electron?) (state/platform-style user-cfgs desktop-env))
         fullscreen? (rfx/use-sub [:electron/window-fullscreen?])
         window-controls? (and (util/electron?) (not util/mac?) (not native-titlebar?))
         button-layout (window-controls/resolve-button-layout
-                       {:adwaita? adwaita?
+                       {:platform-style platform-style
                         :desktop-env desktop-env})
         control-widths (window-controls/controls-widths
                         {:window-controls? window-controls?
-                         :adwaita? adwaita?
+                         :platform-style platform-style
                          :fullscreen? fullscreen?
                          :button-layout button-layout})
         edit? (state/editing?)
@@ -561,8 +562,9 @@
       :sidebar-blocks-len (count right-sidebar-blocks)
       :system-theme? system-theme?
       :preferred-language preferred-language
-      :adwaita? adwaita?
+      :platform-style platform-style
       :native-titlebar? native-titlebar?
+      :csd-rounding-mode csd-rounding-mode
       :desktop-env desktop-env
       :on-click (fn [e]
                   (editor-format/unhighlight-blocks!)
@@ -622,7 +624,7 @@
 
        (when window-controls?
          (window-controls/container
-          {:adwaita? adwaita?
+          {:platform-style platform-style
            :button-layout button-layout
            :window-control-icons (:window-control-icons desktop-env)}))
 

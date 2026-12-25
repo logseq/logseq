@@ -37,16 +37,21 @@
   ([url {:keys [graph] :as opts}]
    (let [win-state (windowStateKeeper (clj->js {:defaultWidth 980 :defaultHeight 700}))
          native-titlebar? (cfgs/get-item :window/native-titlebar?)
-         adwaita? (desktop-env/effective-adwaita-style?
-                   {:platform (.-platform js/process)
-                    :gnome? (desktop-env/gnome-env?)
-                    :configured (cfgs/get-item :window/adwaita-style?)})
+         desktop-family (desktop-env/desktop-family)
+         sess-type (desktop-env/session-type)
+         platform-style (desktop-env/effective-platform-style
+                         {:platform (.-platform js/process)
+                          :desktop-family desktop-family
+                          :configured (cfgs/get-item :window/adwaita-style?)})
          native-csd-rounded-shadow? (desktop-env/native-linux-csd-rounded-shadow?)
-         transparent? (desktop-env/csd-transparent-window?
-                       {:linux? linux?
-                        :adwaita? adwaita?
-                        :native-titlebar? native-titlebar?
-                        :native-csd-rounded-shadow? native-csd-rounded-shadow?})
+         rounding-mode (desktop-env/csd-rounding-mode
+                        {:linux? linux?
+                         :platform-style platform-style
+                         :native-titlebar? native-titlebar?
+                         :native-csd-rounded-shadow? native-csd-rounded-shadow?
+                         :session-type sess-type
+                         :desktop-family desktop-family})
+         transparent? (= :css-transparent rounding-mode)
          bg-color (desktop-env/initial-window-background-color
                    {:dark? (.-shouldUseDarkColors nativeTheme)
                     :transparent? transparent?})
@@ -84,11 +89,11 @@
                      linux?
                      (assoc :icon (node-path/join js/__dirname "icons/logseq.png"))
 
-                     (and linux? (not native-titlebar?) native-csd-rounded-shadow?)
+                     (= :native rounding-mode)
                      (assoc :hasShadow true
                             :roundedCorners true))
          win       (BrowserWindow. (clj->js win-opts))]
-     (aset win "__lsCsdTransparent" transparent?)
+     (aset win "__lsCsdRoundingMode" (name rounding-mode))
      (spell-check/apply-window-spellcheck! win initial-spell-check-enabled?)
      (.onBeforeSendHeaders (.. session -defaultSession -webRequest)
                            (clj->js {:urls (array "*://*.youtube.com/*")})

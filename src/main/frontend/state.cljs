@@ -249,6 +249,7 @@
       :electron/window-fullscreen?           false
       :electron/window-focused?              true
       :electron/desktop-env                  nil
+      :electron/csd-rounding-mode            :none
 
       ;; assets
       :assets/alias-enabled?                 (or (storage/get :assets/alias-enabled?) false)
@@ -1348,15 +1349,18 @@ should be done through this fn in order to get global config and config defaults
     (set-edit-content! edit-input-id content true new-pos)
     (set-editor-last-pos! new-pos)))
 
-(defn adwaita-style-enabled?
-  "Returns true when GNOME / Adwaita style should be active.
-  Explicit `:window/adwaita-style?` overrides auto-detection; when nil,
-  auto-enables on Linux GNOME sessions."
+(defn platform-style
+  "Returns the active Linux platform style id (e.g. \"adwaita\") or nil.
+  Explicit `:window/adwaita-style?` overrides profile auto-detection."
   [user-cfgs desktop-env]
-  (let [configured (:window/adwaita-style? user-cfgs)]
-    (if (some? configured)
-      (boolean configured)
-      (boolean (and util/linux? (:gnome? desktop-env))))))
+  (let [configured (:window/adwaita-style? user-cfgs)
+        profile-style (:style-id desktop-env)]
+    (cond
+      (not util/linux?) nil
+      (false? configured) nil
+      (true? configured) (or profile-style "adwaita")
+      (and (nil? configured) (:auto-enable? desktop-env)) profile-style
+      :else nil)))
 
 (defn- apply-effective-theme!
   [mode system-theme?]

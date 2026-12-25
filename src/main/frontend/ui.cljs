@@ -387,11 +387,11 @@
    "--adw-system-accent-ring"])
 
 (defn system-accent-css-vars
-  "Returns CSS custom property overrides for GNOME system accent color only when
-  Adwaita style is active and the user has not explicitly selected another Radix
-  accent color."
-  [{:keys [adwaita? desktop-env theme accent-color]}]
-  (when (and adwaita?
+  "Returns CSS custom property overrides for desktop system accent color only
+  when a platform style is active and the user has not explicitly selected
+  another Radix accent color."
+  [{:keys [platform-style desktop-env theme accent-color]}]
+  (when (and (some? platform-style)
              (or (nil? accent-color) (= accent-color "logseq")))
     (when-let [{:keys [bg bg-hsl primary-fg] :as palette} (:accent-color desktop-env)]
       (when-let [{:keys [fg hover soft ring]} (get palette (if (= theme "dark") :dark :light))]
@@ -404,17 +404,18 @@
          "--adw-system-accent-ring" ring}))))
 
 (defn apply-platform-style!
-  [{:keys [adwaita? native-titlebar? desktop-env theme accent-color]}]
+  [{:keys [platform-style native-titlebar? csd-rounding-mode desktop-env theme accent-color]}]
   (let [^js doc js/document.documentElement
         ^js cl (.-classList doc)
         ^js style (.-style doc)
-        gnome? (boolean (:gnome? desktop-env))
+        gnome? (boolean (or (= :gnome (:desktop-family desktop-env))
+                            (:gnome? desktop-env)))
         wayland? (= "wayland" (:session-type desktop-env))
-        css-rounded? (boolean (and adwaita?
+        css-rounded? (boolean (and (some? platform-style)
                                    (not native-titlebar?)
-                                   (not (:native-csd-rounded-shadow? desktop-env))))
-        reduced-motion? (boolean (and adwaita? (:reduced-motion? desktop-env)))
-        accent-vars (system-accent-css-vars {:adwaita? adwaita?
+                                   (= :css-transparent csd-rounding-mode)))
+        reduced-motion? (boolean (and (some? platform-style) (:reduced-motion? desktop-env)))
+        accent-vars (system-accent-css-vars {:platform-style platform-style
                                              :desktop-env desktop-env
                                              :theme theme
                                              :accent-color accent-color})]
@@ -424,8 +425,8 @@
     (js-invoke cl (if css-rounded? "add" "remove") "is-adwaita-css-rounded")
     (js-invoke cl (if reduced-motion? "add" "remove") "is-reduced-motion")
     (js-invoke cl (if (seq accent-vars) "add" "remove") "has-system-accent")
-    (if adwaita?
-      (.setAttribute doc "data-platform-style" "adwaita")
+    (if (some? platform-style)
+      (.setAttribute doc "data-platform-style" platform-style)
       (.removeAttribute doc "data-platform-style"))
     (doseq [prop adwaita-accent-css-props]
       (if-let [v (get accent-vars prop)]
@@ -466,15 +467,17 @@
         (.on js/window.apis event function))
 
       (p/then (ipc/ipc :getAppBaseInfo)
-              #(let [{:keys [isFullScreen isMaximized isFocused isCsdTransparent shouldUseDarkColors desktopEnv]}
-                     (js->clj % :keywordize-keys true)]
+              #(let [{:keys [isFullScreen isMaximized isFocused csdRoundingMode shouldUseDarkColors desktopEnv]}
+                     (js->clj % :keywordize-keys true)
+                     rounding-mode (keyword (or csdRoundingMode "none"))]
                  (when isFullScreen
                    (.add cl "is-fullscreen")
                    (state/set-state! :electron/window-fullscreen? true))
                  (when isMaximized
                    (.add cl "is-maximized")
                    (state/set-state! :electron/window-maximized? true))
-                 (when isCsdTransparent
+                 (state/set-state! :electron/csd-rounding-mode rounding-mode)
+                 (when (= :css-transparent rounding-mode)
                    (.add cl "is-csd-transparent"))
                  (when (false? isFocused)
                    (.add cl "is-window-unfocused")

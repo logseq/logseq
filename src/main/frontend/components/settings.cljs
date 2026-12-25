@@ -887,9 +887,15 @@
   [t]
   (let [user-cfgs (rfx/use-sub [:electron/user-cfgs])
         desktop-env (rfx/use-sub [:electron/desktop-env])
+        csd-rounding-mode (rfx/use-sub [:electron/csd-rounding-mode])
         native-titlebar? (:window/native-titlebar? user-cfgs)
-        native-csd-rounded-shadow? (boolean (:native-csd-rounded-shadow? desktop-env))
-        enabled? (state/adwaita-style-enabled? user-cfgs desktop-env)]
+        needs-relaunch? (and (not native-titlebar?)
+                             (not (:native-csd-rounded-shadow? desktop-env))
+                             (or (= :css-transparent csd-rounding-mode)
+                                 (= "wayland" (:session-type desktop-env))
+                                 (= :gnome (:desktop-family desktop-env))
+                                 (:gnome? desktop-env)))
+        enabled? (some? (state/platform-style user-cfgs desktop-env))]
     (toggle
      "adwaita-style"
      (t :settings.general/adwaita-style)
@@ -898,7 +904,7 @@
             apply! (fn []
                      (state/set-state! [:electron/user-cfgs :window/adwaita-style?] next-enabled?)
                      (ipc/ipc :userAppCfgs :window/adwaita-style? next-enabled?))]
-        (if (or native-titlebar? native-csd-rounded-shadow?)
+        (if-not needs-relaunch?
           (apply!)
           (when (js/confirm (t :ui/relaunch-confirm))
             (apply!)

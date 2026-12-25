@@ -4,6 +4,32 @@
             [electron.desktop-env :as desktop-env]
             [promesa.core :as p]))
 
+(deftest desktop-family-and-profile-test
+  (testing "classifies common Linux desktop families across XDG_CURRENT_DESKTOP and XDG_SESSION_DESKTOP"
+    (is (= :gnome (desktop-env/desktop-family "linux" {:xdg-current-desktop "GNOME"})))
+    (is (= :gnome (desktop-env/desktop-family "linux" {:xdg-current-desktop "ubuntu:GNOME"})))
+    (is (= :gnome (desktop-env/desktop-family "linux" {:xdg-current-desktop "pop:GNOME"})))
+    (is (= :gnome (desktop-env/desktop-family "linux" {:xdg-current-desktop "GNOME-Classic:GNOME"})))
+    (is (= :gnome (desktop-env/desktop-family "linux" {:xdg-session-desktop "gnome"})))
+    (is (= :kde (desktop-env/desktop-family "linux" {:xdg-current-desktop "KDE"})))
+    (is (= :kde (desktop-env/desktop-family "linux" {:xdg-session-desktop "plasma"})))
+    (is (= :cosmic (desktop-env/desktop-family "linux" {:xdg-current-desktop "COSMIC"})))
+    (is (= :xfce (desktop-env/desktop-family "linux" {:xdg-current-desktop "XFCE"})))
+    (is (= :xfce (desktop-env/desktop-family "linux" {:xdg-session-desktop "xfce4"})))
+    (is (= :other (desktop-env/desktop-family "linux" {:xdg-current-desktop "Hyprland"})))
+    (is (= :other (desktop-env/desktop-family "linux" {})))
+    (is (nil? (desktop-env/desktop-family "darwin" {:xdg-current-desktop "GNOME"})))
+    (is (nil? (desktop-env/desktop-family "win32" {:xdg-current-desktop "GNOME"}))))
+
+  (testing "resolves registered desktop profiles and returns nil safely for unregistered desktops"
+    (is (= "adwaita" (:style-id (desktop-env/desktop-profile :gnome))))
+    (is (true? (:auto-enable? (desktop-env/desktop-profile :gnome))))
+    (is (nil? (desktop-env/desktop-profile :kde)))
+    (is (nil? (desktop-env/desktop-profile :cosmic)))
+    (is (nil? (desktop-env/desktop-profile :xfce)))
+    (is (nil? (desktop-env/desktop-profile :other)))
+    (is (nil? (desktop-env/desktop-profile nil)))))
+
 (deftest gnome-env?-test
   (testing "detects GNOME across common XDG_CURRENT_DESKTOP and XDG_SESSION_DESKTOP formats"
     (is (true? (desktop-env/gnome-env? "linux" {:xdg-current-desktop "GNOME"})))
@@ -203,13 +229,14 @@
                  "Monitoring signals on object /org/freedesktop/portal/desktop")))
     (is (false? (desktop-env/portal-setting-changed-line? nil)))))
 
-(deftest effective-adwaita-style?-test
-  (testing "auto-enables on GNOME Linux and honors explicit user overrides"
-    (is (true? (desktop-env/effective-adwaita-style? {:platform "linux" :gnome? true :configured nil})))
-    (is (false? (desktop-env/effective-adwaita-style? {:platform "linux" :gnome? true :configured false})))
-    (is (false? (desktop-env/effective-adwaita-style? {:platform "linux" :gnome? false :configured nil})))
-    (is (true? (desktop-env/effective-adwaita-style? {:platform "linux" :gnome? false :configured true})))
-    (is (false? (desktop-env/effective-adwaita-style? {:platform "darwin" :gnome? false :configured nil})))))
+(deftest effective-platform-style-test
+  (testing "auto-enables registered auto-enable profiles on Linux and honors explicit overrides"
+    (is (= "adwaita" (desktop-env/effective-platform-style {:platform "linux" :desktop-family :gnome :configured nil})))
+    (is (nil? (desktop-env/effective-platform-style {:platform "linux" :desktop-family :gnome :configured false})))
+    (is (nil? (desktop-env/effective-platform-style {:platform "linux" :desktop-family :kde :configured nil})))
+    (is (= "adwaita" (desktop-env/effective-platform-style {:platform "linux" :desktop-family :kde :configured true})))
+    (is (nil? (desktop-env/effective-platform-style {:platform "darwin" :desktop-family nil :configured nil})))
+    (is (nil? (desktop-env/effective-platform-style {:platform "win32" :desktop-family nil :configured true})))))
 
 (deftest electron-major-version-and-native-csd-test
   (testing "parses Electron major version from semver and prerelease strings"
@@ -229,14 +256,50 @@
     (is (true? (desktop-env/native-linux-csd-rounded-shadow? 44)))
     (is (true? (desktop-env/native-linux-csd-rounded-shadow? 45)))))
 
-(deftest csd-transparent-window?-test
-  (testing "uses transparent CSD fallback on Electron < 43 and opaque native CSD on Electron 43+"
-    (is (true? (desktop-env/csd-transparent-window? {:linux? true :adwaita? true :native-titlebar? false :native-csd-rounded-shadow? false})))
-    (is (true? (desktop-env/csd-transparent-window? {:linux? true :adwaita? true :native-titlebar? nil})))
-    (is (false? (desktop-env/csd-transparent-window? {:linux? true :adwaita? true :native-titlebar? false :native-csd-rounded-shadow? true})))
-    (is (false? (desktop-env/csd-transparent-window? {:linux? true :adwaita? true :native-titlebar? true :native-csd-rounded-shadow? false})))
-    (is (false? (desktop-env/csd-transparent-window? {:linux? true :adwaita? false :native-titlebar? false :native-csd-rounded-shadow? false})))
-    (is (false? (desktop-env/csd-transparent-window? {:linux? false :adwaita? true :native-titlebar? false :native-csd-rounded-shadow? false})))))
+(deftest csd-rounding-mode-test
+  (testing "returns :native on Electron 43+ when Linux CSD style is active without native titlebar"
+    (is (= :native (desktop-env/csd-rounding-mode
+                    {:linux? true :platform-style "adwaita" :native-titlebar? false
+                     :native-csd-rounded-shadow? true :session-type "wayland" :desktop-family :gnome})))
+    (is (= :native (desktop-env/csd-rounding-mode
+                    {:linux? true :platform-style "adwaita" :native-titlebar? false
+                     :native-csd-rounded-shadow? true :session-type "x11" :desktop-family :xfce}))))
+
+  (testing "returns :css-transparent on Electron < 43 under Wayland or GNOME (Mutter compositor)"
+    (is (= :css-transparent (desktop-env/csd-rounding-mode
+                             {:linux? true :platform-style "adwaita" :native-titlebar? false
+                              :native-csd-rounded-shadow? false :session-type "wayland" :desktop-family :gnome})))
+    (is (= :css-transparent (desktop-env/csd-rounding-mode
+                             {:linux? true :platform-style "adwaita" :native-titlebar? false
+                              :native-csd-rounded-shadow? false :session-type "wayland" :desktop-family :kde})))
+    (is (= :css-transparent (desktop-env/csd-rounding-mode
+                             {:linux? true :platform-style "adwaita" :native-titlebar? false
+                              :native-csd-rounded-shadow? false :session-type "x11" :desktop-family :gnome}))))
+
+  (testing "returns :none on Electron < 43 under non-GNOME X11 (avoids uncomposited black corners)"
+    (is (= :none (desktop-env/csd-rounding-mode
+                  {:linux? true :platform-style "adwaita" :native-titlebar? false
+                   :native-csd-rounded-shadow? false :session-type "x11" :desktop-family :xfce})))
+    (is (= :none (desktop-env/csd-rounding-mode
+                  {:linux? true :platform-style "adwaita" :native-titlebar? false
+                   :native-csd-rounded-shadow? false :session-type "x11" :desktop-family :kde})))
+    (is (= :none (desktop-env/csd-rounding-mode
+                  {:linux? true :platform-style "adwaita" :native-titlebar? false
+                   :native-csd-rounded-shadow? false :session-type "x11" :desktop-family :other})))
+    (is (= :none (desktop-env/csd-rounding-mode
+                  {:linux? true :platform-style "adwaita" :native-titlebar? false
+                   :native-csd-rounded-shadow? false :session-type nil :desktop-family :other}))))
+
+  (testing "returns :none when native titlebar is on, platform style is nil, or non-Linux"
+    (is (= :none (desktop-env/csd-rounding-mode
+                  {:linux? true :platform-style "adwaita" :native-titlebar? true
+                   :native-csd-rounded-shadow? false :session-type "wayland" :desktop-family :gnome})))
+    (is (= :none (desktop-env/csd-rounding-mode
+                  {:linux? true :platform-style nil :native-titlebar? false
+                   :native-csd-rounded-shadow? false :session-type "wayland" :desktop-family :gnome})))
+    (is (= :none (desktop-env/csd-rounding-mode
+                  {:linux? false :platform-style "adwaita" :native-titlebar? false
+                   :native-csd-rounded-shadow? false :session-type "wayland" :desktop-family :gnome})))))
 
 (deftest initial-window-background-color-test
   (testing "returns transparent ARGB for CSD transparent windows and official Logseq surfaces otherwise"
@@ -309,7 +372,10 @@
                                          (fn [] (p/resolved nil))
                                          (fn [_] {})
                                          "42.11.16")]
-            (is (= {:gnome? true
+            (is (= {:desktop-family :gnome
+                    :gnome? true
+                    :style-id "adwaita"
+                    :auto-enable? true
                     :session-type "wayland"
                     :native-csd-rounded-shadow? true
                     :button-layout {:left [] :right ["minimize" "close"]}
@@ -321,7 +387,10 @@
                     :high-contrast? true
                     :reduced-motion? true}
                    gnome-info))
-            (is (= {:gnome? true
+            (is (= {:desktop-family :gnome
+                    :gnome? true
+                    :style-id "adwaita"
+                    :auto-enable? true
                     :session-type "x11"
                     :native-csd-rounded-shadow? false
                     :button-layout {:left [] :right ["close"]}
@@ -333,7 +402,10 @@
                     :high-contrast? false
                     :reduced-motion? false}
                    fallback-info))
-            (is (= {:gnome? false
+            (is (= {:desktop-family :kde
+                    :gnome? false
+                    :style-id nil
+                    :auto-enable? false
                     :session-type "x11"
                     :native-csd-rounded-shadow? true
                     :button-layout nil

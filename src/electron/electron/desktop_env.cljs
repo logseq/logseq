@@ -43,6 +43,26 @@
 (def default-gnome-button-layout
   {:left [] :right ["close"]})
 
+;; Layer 2: Data-driven Linux desktop profile registry.
+;; Adding another desktop environment (e.g. :kde with "breeze" or :cosmic) only
+;; requires registering a profile entry here and its corresponding CSS sheet.
+(def desktop-profiles
+  {:gnome {:id :gnome
+           :style-id "adwaita"
+           :auto-enable? true
+           :portal-namespaces ["org.freedesktop.appearance"
+                               "org.gnome.desktop.wm.preferences"
+                               "org.gnome.desktop.interface"]
+           :watch-portal-namespaces #{"org.freedesktop.appearance"
+                                      "org.gnome.desktop.interface"
+                                      "org.gnome.desktop.wm.preferences"}
+           :default-button-layout default-gnome-button-layout}})
+
+(defn desktop-profile
+  "Returns the registered profile map for `family`, or nil when none exists."
+  [family]
+  (get desktop-profiles family))
+
 ;; Curated libadwaita 1.6+ (GNOME 47/48) Light & Dark contrast-compliant
 ;; palettes for the 9 official GNOME accent colors.
 (def gnome-accent-palettes
@@ -133,16 +153,46 @@
       (string/starts-with? token "gnome-")
       (string/starts-with? token "gnome_")))
 
+(defn- kde-desktop-token?
+  [token]
+  (or (= token "kde")
+      (= token "plasma")
+      (string/starts-with? token "kde-")
+      (string/starts-with? token "plasma-")))
+
+(defn- cosmic-desktop-token?
+  [token]
+  (or (= token "cosmic")
+      (string/starts-with? token "cosmic-")))
+
+(defn- xfce-desktop-token?
+  [token]
+  (or (= token "xfce")
+      (= token "xfce4")
+      (string/starts-with? token "xfce-")))
+
+(defn desktop-family
+  "Identifies the Linux desktop environment family (`:gnome`, `:kde`,
+  `:cosmic`, `:xfce`, `:other`), or nil on non-Linux platforms."
+  ([]
+   (desktop-family (.-platform js/process) (current-env-map)))
+  ([platform {:keys [xdg-current-desktop xdg-session-desktop]}]
+   (when (= platform "linux")
+     (let [tokens (concat (split-desktop-tokens xdg-current-desktop)
+                          (split-desktop-tokens xdg-session-desktop))]
+       (cond
+         (some gnome-desktop-token? tokens) :gnome
+         (some kde-desktop-token? tokens) :kde
+         (some cosmic-desktop-token? tokens) :cosmic
+         (some xfce-desktop-token? tokens) :xfce
+         :else :other)))))
+
 (defn gnome-env?
   "Returns true when running on Linux under a GNOME desktop session."
   ([]
    (gnome-env? (.-platform js/process) (current-env-map)))
-  ([platform {:keys [xdg-current-desktop xdg-session-desktop]}]
-   (boolean
-    (and (= platform "linux")
-         (some gnome-desktop-token?
-               (concat (split-desktop-tokens xdg-current-desktop)
-                       (split-desktop-tokens xdg-session-desktop)))))))
+  ([platform env-map]
+   (= :gnome (desktop-family platform env-map))))
 
 (defn session-type
   "Returns normalized Linux display session type (\"wayland\", \"x11\", or nil)."
@@ -572,24 +622,36 @@
    (boolean (and (number? major-version)
                  (>= major-version min-native-csd-rounded-electron-major)))))
 
-(defn effective-adwaita-style?
-  "Determines whether GNOME / Adwaita style should be enabled.
-  `configured` nil defaults to auto-enabling on GNOME Linux; explicit boolean
-  overrides auto-detection."
-  [{:keys [platform gnome? configured]}]
-  (if (some? configured)
-    (boolean configured)
-    (boolean (and (= platform "linux") gnome?))))
+(defn effective-platform-style
+  "Resolves the active Linux platform style id (e.g. \"adwaita\") or nil.
+  `configured` nil auto-enables when the detected desktop profile sets
+  `:auto-enable? true`; explicit true/false overrides auto-detection."
+  [{:keys [platform configured] family :desktop-family}]
+  (when (= platform "linux")
+    (let [profile (desktop-profile family)]
+      (cond
+        (false? configured) nil
+        (true? configured) (or (:style-id profile) "adwaita")
+        (and (nil? configured) (:auto-enable? profile)) (:style-id profile)
+        :else nil))))
 
-(defn csd-transparent-window?
-  "Returns true when the Linux CSD window should be created transparent so CSS
-  can render rounded corners (Electron < 43 fallback). On Electron 43+, opaque
-  frameless windows get native rounded corners and Wayland CSD drop shadows."
-  [{:keys [linux? adwaita? native-titlebar? native-csd-rounded-shadow?]}]
-  (boolean (and linux?
-                adwaita?
-                (not native-titlebar?)
-                (not native-csd-rounded-shadow?))))
+(defn csd-rounding-mode
+  "Determines the Linux CSD rounded-corner rendering strategy:
+  - `:none` when Linux/CSD style is disabled, native titlebar is enabled, or
+    Electron < 43 is running on a non-GNOME X11 session (avoiding black
+    transparent-window artifacts when no compositor is present).
+  - `:native` on Electron 43+ where ElectronFrameViewLinux natively renders
+    four-corner rounding and Wayland CSD drop shadows on opaque windows.
+  - `:css-transparent` on Electron < 43 under Wayland or GNOME (Mutter
+    compositor) where transparent CSS rounded corners are safe."
+  [{:keys [linux? platform-style native-titlebar? native-csd-rounded-shadow?]
+    sess-type :session-type
+    family :desktop-family}]
+  (cond
+    (or (not linux?) (not platform-style) native-titlebar?) :none
+    native-csd-rounded-shadow? :native
+    (or (= sess-type "wayland") (= family :gnome)) :css-transparent
+    :else :none))
 
 (defn initial-window-background-color
   "Returns the initial BrowserWindow background color. Uses fully transparent
@@ -636,15 +698,19 @@
   (<exec-stdout (resolve-system-cmd "gsettings") ["get" schema key]))
 
 (defn <portal-read-appearance
-  "Asynchronously reads GNOME appearance and window-manager settings via XDG
+  "Asynchronously reads desktop appearance and window-manager settings via XDG
   Desktop Portal. Resolves to raw GVariant stdout or nil on failure/timeout."
-  []
-  (<exec-stdout (resolve-system-cmd "gdbus")
-                ["call" "--session"
-                 "--dest" "org.freedesktop.portal.Desktop"
-                 "--object-path" "/org/freedesktop/portal/desktop"
-                 "--method" "org.freedesktop.portal.Settings.ReadAll"
-                 "['org.freedesktop.appearance', 'org.gnome.desktop.wm.preferences', 'org.gnome.desktop.interface']"]))
+  ([]
+   (<portal-read-appearance (get-in desktop-profiles [:gnome :portal-namespaces])))
+  ([namespaces]
+   (let [ns-list (or (seq namespaces) ["org.freedesktop.appearance"])
+         gvariant-arg (str "[" (string/join ", " (map #(str "'" % "'") ns-list)) "]")]
+     (<exec-stdout (resolve-system-cmd "gdbus")
+                   ["call" "--session"
+                    "--dest" "org.freedesktop.portal.Desktop"
+                    "--object-path" "/org/freedesktop/portal/desktop"
+                    "--method" "org.freedesktop.portal.Settings.ReadAll"
+                    gvariant-arg]))))
 
 (defn <detect-desktop-env!
   "Detects Linux desktop environment details asynchronously without native addons.
@@ -664,13 +730,18 @@
   ([platform env-map gsettings-get-fn portal-read-fn load-icons-fn]
    (<detect-desktop-env! platform env-map gsettings-get-fn portal-read-fn load-icons-fn (some-> js/process .-versions .-electron)))
   ([platform env-map gsettings-get-fn portal-read-fn load-icons-fn electron-version]
-   (let [gnome? (gnome-env? platform env-map)
+   (let [family (desktop-family platform env-map)
+         profile (desktop-profile family)
+         gnome? (= :gnome family)
          sess-type (session-type platform env-map)
          native-csd-rounded? (and (= platform "linux")
                                   (native-linux-csd-rounded-shadow?
                                    (electron-major-version electron-version)))]
-     (if-not gnome?
-       (p/resolved {:gnome? false
+     (if-not profile
+       (p/resolved {:desktop-family family
+                    :gnome? false
+                    :style-id nil
+                    :auto-enable? false
                     :session-type sess-type
                     :native-csd-rounded-shadow? native-csd-rounded?
                     :button-layout nil
@@ -718,7 +789,10 @@
                                  (some? (:reduced-motion portal)) (= 1 (:reduced-motion portal))
                                  (boolean? enable-animations) (false? enable-animations)
                                  :else false)]
-         {:gnome? true
+         {:desktop-family family
+          :gnome? gnome?
+          :style-id (:style-id profile)
+          :auto-enable? (boolean (:auto-enable? profile))
           :session-type sess-type
           :native-csd-rounded-shadow? native-csd-rounded?
           :button-layout (parse-button-layout layout-fallback)
@@ -733,12 +807,14 @@
 (defn portal-setting-changed-line?
   "Returns true when a `gdbus monitor` stdout chunk reports a Portal
   SettingChanged signal relevant to desktop appearance or window layout."
-  [chunk]
-  (and (string? chunk)
-       (string/includes? chunk "SettingChanged")
-       (or (string/includes? chunk "org.freedesktop.appearance")
-           (string/includes? chunk "org.gnome.desktop.interface")
-           (string/includes? chunk "org.gnome.desktop.wm.preferences"))))
+  ([chunk]
+   (portal-setting-changed-line?
+    chunk
+    (get-in desktop-profiles [:gnome :watch-portal-namespaces])))
+  ([chunk watch-namespaces]
+   (and (string? chunk)
+        (string/includes? chunk "SettingChanged")
+        (boolean (some #(string/includes? chunk %) watch-namespaces)))))
 
 (defonce ^:private *watcher-state (atom nil))
 
@@ -758,45 +834,47 @@
   nil)
 
 (defn start-appearance-watcher!
-  "Starts a supervised `gdbus monitor` process on GNOME Linux sessions to
-  trigger `on-change-fn` (debounced) whenever Portal appearance settings change.
-  Returns a teardown function."
+  "Starts a supervised `gdbus monitor` process on Linux sessions with a
+  registered desktop profile to trigger `on-change-fn` (debounced) whenever
+  Portal appearance settings change. Returns a teardown function."
   ([on-change-fn]
    (start-appearance-watcher! (.-platform js/process) (current-env-map) on-change-fn))
   ([platform env-map on-change-fn]
    (stop-appearance-watcher!)
-   (if-not (and (fn? on-change-fn) (gnome-env? platform env-map))
-     (fn [] nil)
-     (let [timer (atom nil)
-           schedule-change! (fn []
-                              (when @timer
-                                (js/clearTimeout @timer))
-                              (reset! timer
-                                      (js/setTimeout
-                                       (fn []
-                                         (reset! timer nil)
-                                         (on-change-fn))
-                                       watcher-debounce-ms)))
-           proc (try
-                  (.spawn child-process
-                          (resolve-system-cmd "gdbus")
-                          #js ["monitor" "--session"
-                               "--dest" "org.freedesktop.portal.Desktop"
-                               "--object-path" "/org/freedesktop/portal/desktop"]
-                          #js {:stdio #js ["ignore" "pipe" "ignore"]
-                               :windowsHide true})
-                  (catch :default _ nil))]
-       (if-not proc
-         (fn [] nil)
-         (do
-           (reset! *watcher-state {:proc proc :timer timer})
-           (when-let [^js stdout (.-stdout ^js proc)]
-             (.on stdout "data"
-                  (fn [chunk]
-                    (when (portal-setting-changed-line? (str chunk))
-                      (schedule-change!)))))
-           (.on ^js proc "error" (fn [_] (stop-appearance-watcher!)))
-           (.on ^js proc "exit" (fn [_ _]
-                                  (when (= proc (:proc @*watcher-state))
-                                    (reset! *watcher-state nil))))
-           stop-appearance-watcher!))))))
+   (let [profile (desktop-profile (desktop-family platform env-map))
+         watch-namespaces (:watch-portal-namespaces profile)]
+     (if-not (and (fn? on-change-fn) (seq watch-namespaces))
+       (fn [] nil)
+       (let [timer (atom nil)
+             schedule-change! (fn []
+                                (when @timer
+                                  (js/clearTimeout @timer))
+                                (reset! timer
+                                        (js/setTimeout
+                                         (fn []
+                                           (reset! timer nil)
+                                           (on-change-fn))
+                                         watcher-debounce-ms)))
+             proc (try
+                    (.spawn child-process
+                            (resolve-system-cmd "gdbus")
+                            #js ["monitor" "--session"
+                                 "--dest" "org.freedesktop.portal.Desktop"
+                                 "--object-path" "/org/freedesktop/portal/desktop"]
+                            #js {:stdio #js ["ignore" "pipe" "ignore"]
+                                 :windowsHide true})
+                    (catch :default _ nil))]
+         (if-not proc
+           (fn [] nil)
+           (do
+             (reset! *watcher-state {:proc proc :timer timer})
+             (when-let [^js stdout (.-stdout ^js proc)]
+               (.on stdout "data"
+                    (fn [chunk]
+                      (when (portal-setting-changed-line? (str chunk) watch-namespaces)
+                        (schedule-change!)))))
+             (.on ^js proc "error" (fn [_] (stop-appearance-watcher!)))
+             (.on ^js proc "exit" (fn [_ _]
+                                    (when (= proc (:proc @*watcher-state))
+                                      (reset! *watcher-state nil))))
+             stop-appearance-watcher!)))))))
