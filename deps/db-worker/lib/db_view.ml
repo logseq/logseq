@@ -22,16 +22,7 @@ let rec list_take_while p l =
 module Int_set = Db_reference.IdSet
 
 (* clojure.string/includes? equivalent *)
-let contains_substring haystack needle =
-  let lh = String.length haystack and ln = String.length needle in
-  if ln = 0 then true
-  else if ln > lh then false
-  else begin
-    let rec go i =
-      i + ln <= lh && (String.sub haystack i ln = needle || go (i + 1))
-    in
-    go 0
-  end
+let contains_substring haystack needle = String_scan.contains haystack needle
 
 (* cljs distinct — first occurrence kept, order preserved *)
 let dedupe_ids (ids : entity_id list) : entity_id list =

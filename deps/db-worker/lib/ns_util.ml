@@ -4,18 +4,10 @@ let parent_char = "/"
 let namespace_char = "/"
 
 let str_starts_with (s : string) (prefix : string) : bool =
-  let n = String.length prefix in
-  String.length s >= n && String.sub s 0 n = prefix
+  String_scan.starts_with s prefix
 
 let str_contains (s : string) (sub : string) : bool =
-  let n = String.length sub and slen = String.length s in
-  let rec go i =
-    if i + n > slen then false
-    else
-      let rec eq j = j >= n || (s.[i + j] = sub.[j] && eq (j + 1)) in
-      if eq 0 then true else go (i + 1)
-  in
-  n = 0 || go 0
+  String_scan.contains s sub
 
 (* `new URL(s)` parseability — approximates the WHATWG basic URL parser:
    leading/trailing C0-control-or-space are trimmed and tab/LF/CR removed

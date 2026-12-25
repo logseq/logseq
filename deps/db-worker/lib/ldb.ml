@@ -1004,12 +1004,7 @@ let get_pages db : value list =
 
 (* db-property/user-property-namespace? *)
 let user_property_namespace (ns : string) : bool =
-  let sub = ".property" in
-  let n = String.length ns and m = String.length sub in
-  let rec found i =
-    i + m <= n && (String.sub ns i m = sub || found (i + 1))
-  in
-  n >= m && found 0
+  String_scan.contains ns ".property"
 
 (* db-property/plugin-property? *)
 let plugin_property (a : attr) : bool =

@@ -373,9 +373,7 @@ let fix_page_tags (report : tx_report) : tx_op list =
 (* ---------- fix-inline-built-in-page-classes ---------- *)
 
 let contains_sub (s : string) (sub : string) : bool =
-  let n = String.length s and m = String.length sub in
-  let rec go i = i + m <= n && (String.sub s i m = sub || go (i + 1)) in
-  go 0
+  String_scan.contains s sub
 
 let replace_sub_all (s : string) (sub : string) : string =
   let n = String.length s and m = String.length sub in

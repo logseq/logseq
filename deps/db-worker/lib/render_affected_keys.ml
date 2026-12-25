@@ -110,14 +110,7 @@ let qualified_kw (a : attr) : bool = kw_namespace a <> None
 
 let kw_ns_includes (a : attr) (sub : string) : bool =
   match kw_namespace a with
-  | Some ns -> (
-      let ln = String.length ns and ls = String.length sub in
-      let rec go i =
-        if i + ls > ln then false
-        else if String.sub ns i ls = sub then true
-        else go (i + 1)
-      in
-      go 0)
+  | Some ns -> String_scan.contains ns sub
   | None -> false
 
 let class_entity (e : entity) : bool =
