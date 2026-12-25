@@ -88,14 +88,27 @@ let run_invoke t name args =
         p
   end
 
-let pending_calls : (int, Wire.t Js.Promise.t) Hashtbl.t = Hashtbl.create 16
+let pending_calls : (int, string * (unit, exn) result Js.Promise.t) Hashtbl.t =
+  Hashtbl.create 16
 let next_call = ref 0
+
+(* Window-close preparation must not fail because an unrelated read timed
+   out or was rejected. Local data writes still report failure so close does
+   not silently discard input that never reached the worker. *)
+let close_critical_write name =
+  match method_name name with
+  | "apply-outliner-ops" | "transact" -> true
+  | _ -> false
 
 let invoke t name args =
   let id = !next_call in
   incr next_call;
   let p = run_invoke t name args in
-  Hashtbl.add pending_calls id p;
+  let settled =
+    Js.Promise.then_ (fun _ -> Js.Promise.resolve (Ok ())) p
+    |> Js.Promise.catch (fun error -> Js.Promise.resolve (Error error))
+  in
+  Hashtbl.add pending_calls id (name, settled);
   ignore
     (Js.Promise.then_
        (fun _ -> Hashtbl.remove pending_calls id; Js.Promise.resolve ()) p
@@ -105,12 +118,26 @@ let invoke t name args =
   p
 
 let rec await_idle () =
-  let pending = Hashtbl.fold (fun _ p ps -> p :: ps) pending_calls [] in
+  let pending = Hashtbl.fold (fun _ item ps -> item :: ps) pending_calls [] in
   match pending with
   | [] -> Js.Promise.resolve ()
   | _ ->
-      let* _ = Js.Promise.all (Array.of_list pending) in
-      await_idle ()
+      let pending_array = Array.of_list pending in
+      let* results =
+        Js.Promise.all (Array.map (fun (_, settled) -> settled) pending_array)
+      in
+      let write_failure = ref None in
+      Array.iteri
+        (fun i result ->
+          let name, _ = pending_array.(i) in
+          match result, !write_failure with
+          | Error error, None when close_critical_write name ->
+              write_failure := Some error
+          | _ -> ())
+        results;
+      (match !write_failure with
+       | Some error -> Js.Promise.reject error
+       | None -> await_idle ())
 
 let invoke1 t name a = invoke t name [ a ]
 let invoke2 t name a b = invoke t name [ a; b ]
