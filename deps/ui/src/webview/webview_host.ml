@@ -440,10 +440,8 @@ let install_host_info () =
 (* ---------- plugin navigation ---------- *)
 
 (* main-pane navigation matches the native hook: uuids route through the
-   page router, journals by materialized title. Sidebar intents open in
-   the main pane in v1 — the web sidebar item api is host-routed rather
-   than plugin-routed; recorded as a gap in the ADR. *)
-let navigation_hook (target : Plugin_protocol.navigation_target) ~in_sidebar:_ =
+   page router, journals by materialized title. *)
+let navigation_hook (target : Plugin_protocol.navigation_target) =
   match target with
   | Navigate_journal date ->
       (* same shape as the native hook: journal routes materialize the

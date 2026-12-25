@@ -529,13 +529,7 @@ let () =
       Native_embed.platform_event
         (Printf.sprintf "window-size\n{\"width\":%g,\"height\":%g}" width height) in
     let pump () = ignore (Native_embed.pump ()) in
-    List.iter (fun right_open ->
-      let app = Option.get !mounted in
-      Native_embed.with_entry_lock (fun () ->
-        if (Lui_app.model app).Model.right_sidebar_open <> right_open then
-          ignore (Lui_app.send app Action.Toggle_right_sidebar);
-        Runtime.signal_set st.right_fraction 0.3;
-        Runtime.signal_set st.left_width 288.);
+    Native_embed.with_entry_lock (fun () -> Runtime.signal_set st.left_width 288.);
       let initial = Signal.get (Signal.value st.left_width) in
       List.iter (fun (width,height) ->
         let count = List.length !observed in
@@ -549,8 +543,7 @@ let () =
           (Signal.get (Signal.value st.viewport_w) = width);
         expect "Native window resizing changed the left sidebar pixel width"
           (abs_float (Signal.get (Signal.value st.left_width) -. initial) < 0.0001))
-        [1000.,700.; 1600.,1000.; 1600.,800.; 1600.,800.; 1440.,900.])
-      [false;true];
+        [1000.,700.; 1600.,1000.; 1600.,800.; 1600.,800.; 1440.,900.];
     observed := [];
     List.iter (fun (w,h) -> resize w h) [1200.,800.; 1000.,700.; 1440.,900.];
     pump ();

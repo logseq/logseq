@@ -588,7 +588,7 @@ jobs:
           # content view"). The lane must exercise the bundled runtime.
           unset SDL3_LIBRARY
           LUI_GPU=metal node --test \
-            --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start|search-opens-created-page|saved-page-survives-restart|page-reference-appears-in-linked-references)|native-(block-selection-scroll|code-block-opens-editor|search-result-keys|search-enter-after-restoring-split))$' \
+            --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start|search-opens-created-page|saved-page-survives-restart|page-reference-appears-in-linked-references)|native-(block-selection-scroll|code-block-opens-editor|search-result-keys|search-enter-after-restoring-split|split-editor-focus-and-inserts|split-divider-resizes-and-puts-a-pane-away|split-panes-move-by-their-handle|split-caret-is-painted|split-minimize-keeps-the-other-pane|split-keeps-folded-blocks|split-selects-in-any-pane|split-same-page-twice|page-first-input|escape-clears-the-block-selection|split-nested-widths|split-repeat-right|journal-first-input))$' \
             ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js \
             ocaml-e2e/native/test_cmdk.cjs
 

@@ -19,9 +19,6 @@ let install () =
   in
   Platform.add_event_listener "nav-back" (fun _ -> pane_nav true);
   Platform.add_event_listener "nav-forward" (fun _ -> pane_nav false);
-  Platform.add_event_listener "menu-toggle-right-sidebar" (fun _ ->
-      Runtime.send Action.Toggle_right_sidebar;
-      Option.iter Sidebar_state.ensure_contents !Sidebar_state.st_ref);
   Platform.add_event_listener "menu-reload" (fun _ -> Router.reload ());
   Platform.add_event_listener "menu-close-tab" (fun _ ->
       Cmdk_state.dispatch_id "tabs/close");

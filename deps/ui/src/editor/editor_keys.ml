@@ -604,17 +604,10 @@ let link_at_caret buf pos =
             else Some (`Page tag)
           else None))
 
-let follow_link (m : Edit_model.t) ~sidebar =
+let follow_link (m : Edit_model.t) =
   match link_at_caret m.Edit_model.source m.Edit_model.caret with
   | Some (`Page t) ->
-      (* cljs open-link-in-sidebar! resolves [[title]] / [[uuid]] via
-         thread-api/pull then sidebar-add-block!; open_ref covers both
-         page-name and uuid page refs. *)
-      if sidebar then (
-        match !Sidebar_state.st_ref with
-        | Some sst -> Sidebar_state.open_ref sst t
-        | None -> ())
-      else ignore (nav (Model.Page t))
+      ignore (nav (Model.Page t))
   | Some (`Url u) -> Ui_services.env_open_url u
   | None -> ()
 
@@ -944,8 +937,8 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
         | "a" when meta ->
             A.select_parent ();
             m
-        | "o" when primary ->
-            follow_link m ~sidebar:shift;
+        | "o" when primary && not shift ->
+            follow_link m;
             m
         | "l" when meta && not shift ->
             insert_link_model m
@@ -966,7 +959,7 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
    the bound command id. Commands fall into cljs categories:
 
    - editor-global / global-prevent-default: fire in editing AND
-     non-editing contexts (search, undo, sidebar/clear, ...)
+     non-editing contexts (search, undo, ...)
    - global-non-editing-only: fire only when the target is not an
      editable element (the g/t/p/c letter chords live here)
 
@@ -1514,14 +1507,6 @@ let on_normal_key ev =
   | "Enter" when mods ev ->
       ev.Ui_services.prevent_default ();
       Editor_cmds.cycle_todos (A.selected_uuids ())
-  | "Enter" when shift && selected () ->
-      (* cljs shift+enter = open-selected-blocks-in-sidebar *)
-      ev.Ui_services.prevent_default ();
-      List.iter
-        (fun u ->
-          Ui_services.dom_dispatch_json "ls:open-right-sidebar"
-            (Json.Object [ "uuid", Json.String u ]))
-        (A.selected_uuids ())
   | "Enter" when not shift -> (
       match closest ".block-add-button" (ev.Ui_services.target) with
       | Some _ -> ()
@@ -1530,11 +1515,10 @@ let on_normal_key ev =
               ev.Ui_services.prevent_default ();
               A.open_selected_block ~at_end:true ())))
   | "Escape" when not (mods ev) && not alt && not shift ->
-      (* cljs: first Escape closes the action-bar popover, the next one
-         clears the selection. Modified Escape is a distinct chord (or a
-         corrupted host report for one), not the unmodified binding. *)
-      if S.ready () && (S.value ()).S.action_bar then A.hide_action_bar ()
-      else A.clear_selection ()
+      (* One Escape clears the selection together with its action bar.
+         Modified Escape is a distinct chord (or a corrupted host report
+         for one), not the unmodified binding. *)
+      A.clear_selection ()
   | "?" | "/" when shift ->
       (* cljs shift+/ (:ui/toggle-help, global-non-editing-only) toggles
          the help menu popup. Native hosts keep `key` unshifted and
@@ -2426,8 +2410,8 @@ let dispatch_command cid =
       apply_input ?frame:!S.active_frame editing.S.uuid
         (Edit_input.Key (Edit_model.key_ev key, false))
   | Some _, "editor/insert-link" -> update insert_link_model
-  | Some editing, ("editor/follow-link" | "editor/open-link-in-sidebar") ->
-      follow_link editing.S.model ~sidebar:(cid = "editor/open-link-in-sidebar")
+  | Some editing, "editor/follow-link" ->
+      follow_link editing.S.model
   | Some editing, "editor/zoom-in" -> A.zoom_to editing.S.uuid
   | _, "editor/zoom-out" ->
       if not (Settings_state.consume_menu_open_shortcut ()) then A.zoom_out ()
@@ -3009,11 +2993,7 @@ let on_click ev =
                         ev.Ui_services.prevent_default ();
                         if Sidebar_state.tab_modifier ~ctrl:ev.ctrl ~meta:ev.meta then
                           Sidebar_state.open_ref_in_tab u
-                        else if ev.Ui_services.shift then
-                          (* cljs bullet-on-click shiftKey: opens the
-                             block in the right sidebar *)
-                          Ui_services.dom_dispatch_json "ls:open-right-sidebar"
-                            (Json.Object [ "uuid", Json.String u ])
+                        else if ev.Ui_services.shift then Layout_state.open_beside u
                         else A.zoom_to u
                     | None -> ())
                 | None -> (

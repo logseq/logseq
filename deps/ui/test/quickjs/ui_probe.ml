@@ -589,7 +589,7 @@ let run path =
     (List.map
        (fun surface -> Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor)
        surfaces
-     = [ "main"; "growth"; "churn"; "late-panel" ]);
+     = [ "main"; "growth"; "churn"; "late-popup" ]);
   (* the growth panel re-rendered 40 structurally different trees; hoarding the
      path-keyed callback slots would be ~6500 live entries against a bounded
      table, so the runtime would already have retired with Resource_limit *)
@@ -721,22 +721,19 @@ let run path =
         [ "graph", Json.Object ["name", Json.String "testgraph"]
         ; "preferences", Json.Object ["dateFormat", Json.String "yyyy-MM-dd"] ]);
   Plugin_broker.navigation_hook :=
-    Some (fun target ~in_sidebar -> navigated := (target, in_sidebar) :: !navigated);
+    Some (fun target -> navigated := target :: !navigated);
   fire nav_slot Json.Null;
   check "host info projection round-trips"
     (text_is "count:11 text:g:testgraph enabled:false label:set" (tree_of ()));
-  let late_surface = surface_of "late-panel" in
-  check "registerPanel accepts the panel descriptor vocabulary"
-    (Plugin_protocol.surface_kind_of late_surface.Plugin_host.surface_descriptor = Plugin_protocol.Panel
-     && Plugin_protocol.surface_chrome_of late_surface.Plugin_host.surface_descriptor
+  let late_surface = surface_of "late-popup" in
+  check "a popup keeps its chrome and size"
+    (Plugin_protocol.surface_chrome_of late_surface.Plugin_host.surface_descriptor
         = Plugin_protocol.Frameless
      && Plugin_protocol.surface_width_of late_surface.Plugin_host.surface_descriptor = Some 0.5
      && Plugin_protocol.surface_height_of late_surface.Plugin_host.surface_descriptor = Some 0.5);
-  check "registerPanel binds its view" (surface_text late_surface = Some "first");
+  check "a popup binds its view" (surface_text late_surface = Some "first");
   check "journal navigation recorded"
-    (List.mem (Plugin_protocol.Navigate_journal "2026-12-03", false) !navigated);
-  check "sidebar page navigation recorded"
-    (List.mem (Plugin_protocol.Navigate_page (Plugin_protocol.Page_name "contents"), true) !navigated);
+    (!navigated = [Plugin_protocol.Navigate_journal "2026-12-03"]);
 
 
   (* pen overlay regression (mark-map device failure): strokes committed
@@ -914,9 +911,9 @@ let run path =
   spin (fun () -> text_is "count:20 text:shortcut enabled:false label:host" (tree_of ()));
   check "ctrl+alt+a plugin shortcut invokes contribution"
     (text_is "count:20 text:shortcut enabled:false label:host" (tree_of ()));
-  spin (fun () -> surface_text (surface_of "late-panel") = Some "second");
-  check "registerPanel view re-renders on state write"
-    (surface_text (surface_of "late-panel") = Some "second");
+  spin (fun () -> surface_text (surface_of "late-popup") = Some "second");
+  check "a popup re-renders on state write"
+    (surface_text (surface_of "late-popup") = Some "second");
   spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
 
 

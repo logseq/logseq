@@ -206,34 +206,21 @@ let plugins_menu st =
            ]))
     ]
 
-(* cljs left_sidebar.cljs x-menu-content: dropdown at the pointer with
-   "Unfavorite" (favorites only) + "Open in sidebar", icons and keycap
-   shortcuts; content-props class w-60 *)
-let lp_menu_items st ~close ~target ~recent =
-  let item key label icon_name caps on_click =
-    Menu_item.dropdown_el ~key:("lp-" ^ key) ~label ~height:33
-      ~icon:(Icons.name_ref icon_name)
-      ~after:(match caps with [] -> [] | _ -> [ menu_sc caps ])
-      ~on_click:(fun () -> close (); on_click ()) ()
-  in
-  (if recent then []
-   else
-     [ item "unfavorite" (t "page/unfavorite") "star-off"
-         (Keymap_record.keycaps "mod+shift+f")
-         (fun () ->
-           if Wire.is_uuid_string target then Sidebar_state.unfavorite st target)
-     ])
-  @ [ item "open-sidebar" (t "sidebar.right/open") "layout-sidebar-right"
-        [ {js|⇧|js}; "Click" ]
-        (fun () -> Sidebar_state.open_ref st target) ]
-;;
+(* A favorite has one action, in its dots menu and at the pointer. *)
+let favorite_menu_items st ~close ~target =
+  [ Menu_item.dropdown_el ~key:"lp-unfavorite" ~label:(t "page/unfavorite") ~height:33
+      ~icon:(Icons.name_ref "star-off")
+      ~after:[ menu_sc (Keymap_record.keycaps "mod+shift+f") ]
+      ~on_click:(fun () ->
+        close ();
+        if Wire.is_uuid_string target then Sidebar_state.unfavorite st target) () ]
 
 let lp_menu st =
   match !Sidebar_state.lp_ctx with
   | None -> spacer ~key:"lp-none" []
-  | Some (target, recent, ax, atop, abot) ->
+  | Some (target, ax, atop, abot) ->
       let items =
-        lp_menu_items st ~target ~recent
+        favorite_menu_items st ~target
           ~close:(fun () -> Sidebar_state.close_menu st)
       in
       (* cljs popup-show! anchors the dropdown to the event target:
@@ -431,7 +418,7 @@ let sidebar_foreground = "hsl(var(--foreground))"
 
 (* cljs sidebar-item: wrapper div gets the nav class (+ `active`), the
    inner `a.item` also gets `active` when the route matches *)
-let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?href ?link_id
+let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?href ?link_id
     ?(opens_dialog = false) ~on_click
     ?(more = Logseq_el.nothing) () =
  Lui_elements.scoped (fun context ->
@@ -478,17 +465,10 @@ let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?h
        closest/query, which native snapshot hosts cannot run — there the
        row must stay out of the tab order rather than focusable-but-inert *)
     (not (Ui_services.env_native_block_controls ()))
-    && (match href, on_shift_click with
-        | Some _, _ -> false
-        | None, None when opens_dialog -> false
-        | _ -> true)
+    && Option.is_none href && not opens_dialog
   in
   if needs_kb then
-    Sidebar_state.register_kb_action key (fun shift ->
-      (* mirror arm_press: shift activates the sidebar-open action *)
-      match shift, on_shift_click with
-      | true, Some shift_click -> shift_click ()
-      | _ -> on_click ());
+    Sidebar_state.register_kb_action key on_click;
   (* Links and buttons own their hints. Pressable rows use the wrapper
      on both hosts, with keyboard dispatch attributes only on the web. *)
   let wrapper_attrs rev =
@@ -498,8 +478,8 @@ let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?h
     else [] in
   (box ~key ~style_class:(class_ ^ act)
     ~data_attrs:(reactive wrapper_attrs revision)
-    [ (match href, on_shift_click with
-       | Some url, _ -> (fun content ->
+    [ (match href with
+       | Some url -> (fun content ->
            (* cljs sidebar-item always navigates via the SPA path; web
               Link alone can paint :active without calling on_click.
               On the retained host, only the press may start navigation:
@@ -509,11 +489,8 @@ let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?h
            sidebar_focus (link ?url ?accessibility_identifier:link_id ~target:`self_ ~data_attrs:(reactive attributes revision)
              ~container_relative_frame:`horizontal
              ~on_press:(fun _ -> on_click ()) [content]))
-       | None, None when opens_dialog -> sidebar_focus
-       | None, None -> Ui_parts.pressable ~on_press:(fun _ -> on_click ())
-       | None, Some shift_click -> arm_press ~on_press_detail:(function
-           | d ->
-               if d.modifiers land 2 <> 0 then shift_click () else on_click ()))
+       | None when opens_dialog -> sidebar_focus
+       | None -> Ui_parts.pressable ~on_press:(fun _ -> on_click ()))
         (Ui_components.with_props
            (Ui_components.Prop.padding_left sidebar_padding
             :: Ui_components.Prop.padding_right sidebar_padding
@@ -648,9 +625,6 @@ let nav_group ms st =
                        ~active:(route = Model.Journals || route = Model.Home)
                        ~title:(t "nav/journals") ~icon_name:"calendar"
                        ~shortcut:"go/journals"
-                       ~on_shift_click:(fun () ->
-                         Page_ops.cancel_title_navigation ();
-                         Sidebar_state.open_today_journal st)
                        ~on_click:(fun () ->
                          Page_ops.after_title_edit (fun () ->
                            ignore
@@ -680,10 +654,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
   let go_page modifiers =
     if Sidebar_state.tab_modifier ~ctrl:(modifiers land 1 <> 0) ~meta:(modifiers land 4 <> 0) then
       Sidebar_state.open_ref_in_tab lp_ref
-    else if modifiers land 2 <> 0 then
-      match p.Model.page_uuid with
-      | Some u -> Sidebar_state.open_uuid st u
-      | None -> ()
+    else if modifiers land 2 <> 0 then Layout_state.open_beside lp_ref
     else
       (* cljs page-name -> redirect-to-page! prefers :block/uuid so the
          hash is #/page/<uuid>, matching master's recent/favorite clicks. *)
@@ -720,7 +691,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
   in
   (* The row remains passive; the dots menu owns its own trigger and popup. *)
   let page_menu_items =
-    lp_menu_items st ~target:lp_ref ~recent ~close:(fun () -> ())
+    favorite_menu_items st ~target:lp_ref ~close:(fun () -> ())
   in
   let css_transform = Ui_services.env_css_transform_icons () in
   (* The web anchor already includes the trigger scale. *)
@@ -798,15 +769,13 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                go_page d.Lui_protocol.modifiers))
           (box ~style_class:"sidebar-page-navigation"
             ~data_attrs:
-              [ ("data-lp-ref", lp_ref)
-              ; ("data-lp-recent", if recent then "1" else "0") ]
+              [ ("data-lp-ref", lp_ref) ]
             ~on_pointer_down:(in_pointer_order drag_down)
             [ row ~cross:`center ~main:`space_between
            ~style_class:"link-item group"
            ~height:sidebar_row_height ~padding_horizontal:sidebar_padding ~corner_radius:6
            ~data_attrs:
-             [ ("data-lp-ref", lp_ref)
-             ; ("data-lp-recent", if recent then "1" else "0") ]
+             [ ("data-lp-ref", lp_ref) ]
            [ row ~cross:`center ~style_class:"page-icon" ~margin_right:sidebar_icon_gap ~shrink:0.
                [ Icon_picker.page_icon_el ~size:(float sidebar_icon_size) p ]
            ; Ui_components.with_props
@@ -817,9 +786,10 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                   (* Only clipped titles get a tooltip on hover or focus. *)
                   ~data_attrs:[("data-full-title", Model.navigation_title p)]
                   []) ]
-            ; mask ])
+            ; (if recent then Logseq_el.nothing else mask) ])
+        ] @ (if recent then [] else
         (* The menu button is outside the navigation target. *)
-        ; Ui_components.with_props
+        [ Ui_components.with_props
             [ Ui_components.Prop.position `absolute
             ; Ui_components.Prop.inset_top 0.
             ; Ui_components.Prop.inset_right 4. ]
@@ -832,7 +802,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                          "hsl(var(--secondary-foreground))" ]
                    else [])
                   (box ~width:sidebar_row_height ~height:sidebar_row_height [page_action (Signal.value hovered)]) ])
-        ] @ (if recent then [] else
+        ] @
           Drag_drop.marker ~source:(Signal.value st.Sidebar_state.favorite_drop) (function
             | Some drop when p.Model.page_uuid = Some drop.Sidebar_state.drop_target ->
                 Some drop.Sidebar_state.drop_placement

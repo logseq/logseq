@@ -55,9 +55,9 @@ let run ~finish =
   Logseq_el.register registry;Logseq_editor.register registry;Logseq_codemirror.register registry;
   Logseq_emoji.register registry;Logseq_katex.register registry;Logseq_virt.register registry;
   let app=S.mount ~registry ~profile:Logseq_el.web_profile
-    ~initial:{Model.initial with phase=Model.Ready;repo=Some "logseq_db_handbook";route=Model.Journals;right_sidebar_open=false}
+    ~initial:{Model.initial with phase=Model.Ready;repo=Some "logseq_db_handbook";route=Model.Journals}
     ~reducer:Update.update ~view:(fun _ ms _ -> Ui_components.overlay_typography
-      (Lui_elements.column [Chrome.help_area ms;Right_sidebar_view.render ms])) () in
+      (Lui_elements.column [Chrome.help_area ms])) () in
   Runtime.read_model:=(fun () -> Lui_app.model app.S.app);
   Runtime.app_flush:=(fun () -> S.flush app);
   Runtime.app_send:=(fun action -> let changed=Lui_app.send app.S.app action in S.flush app;changed);
@@ -174,7 +174,7 @@ let run ~finish =
                     let _,load=List.nth !requests 3 in
                     load (response true 200 Handbook_scenarios.fixture);later (fun () ->
                       press "handbook-shortcuts";
-                      check "Handbook shortcut action opens the actual sidebar and closes its panel"
-                        ((Lui_app.model app.S.app).Model.right_sidebar_open && not (has "handbook-panel") &&
-                         List.exists (fun node -> M.string_prop node "style-class"=Some "cp__shortcut-page") (nodes ()));
+                      check "Handbook shortcut action opens the shortcuts dialog and closes its panel"
+                        (Dialogs_state.is_open "shortcuts" && not (has "handbook-panel"));
+                      Dialogs_state.close_named "shortcuts";
                       cleanup ())))))))))

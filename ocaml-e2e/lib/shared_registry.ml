@@ -35,7 +35,6 @@ let all =
       Shared_editor.copy_paste_preserves_structure
   ; scenario "shared-undo-redo-restores-structure" Shared_editor.undo_redo_restores_structure
   ; scenario "shared-search-opens-created-page" Shared_editor.search_opens_created_page
-  ; scenario "shared-right-sidebar-toggles-open-state" Shared_editor.right_sidebar_toggles_open_state
   ; scenario "shared-block-description-survives-navigation"
       Shared_properties.block_description_survives_navigation
   ; scenario "shared-tagged-block-appears-in-tag-objects"
@@ -46,8 +45,6 @@ let all =
   ; scenario "shared-link-form-saves-label-and-url" Shared_commands.link_form_saves_label_and_url
   ; scenario "shared-block-reference-updates-after-source-edit"
       Shared_navigation.block_reference_updates_after_source_edit
-  ; scenario "shared-right-sidebar-page-updates-after-edit"
-      Shared_navigation.right_sidebar_page_updates_after_edit
   ]
 
 let supported supported_capabilities =

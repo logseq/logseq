@@ -957,7 +957,7 @@ let render_page_membership db key _runtime =
 (* ==================== property.cljs ==================== *)
 
 let display_context_keys =
-  [ "gallery-view?"; "page-title?"; "sidebar-properties?"; "tag-dialog?"
+  [ "gallery-view?"; "page-title?"; "tag-dialog?"
   ; "publishing?"; "state-hide-empty-properties?"; "show-empty-and-hidden-properties?" ]
 
 let require_display_context (context : Wire.t) : (string * bool) list =
@@ -1095,7 +1095,6 @@ let render_block_display_properties db key _runtime =
     Display_properties.display_properties db block
       ~gallery_view:(cget "gallery-view?")
       ~page_title:(cget "page-title?")
-      ~sidebar_properties:(cget "sidebar-properties?")
       ~tag_dialog:(cget "tag-dialog?")
       ~publishing:(cget "publishing?")
       ~state_hide_empty_properties:(cget "state-hide-empty-properties?")

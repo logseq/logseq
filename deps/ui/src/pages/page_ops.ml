@@ -156,9 +156,8 @@ let update_default_home_config update cfg =
 
 let replace_home_page home new_title =
   List.map
-    (fun ((key, value) as entry) ->
+    (fun ((key, _) as entry) ->
       if key = Wire.kw "page" then key, Wire.String new_title
-      else if key = Wire.kw "sidebar" then key, value
       else entry)
     home
 

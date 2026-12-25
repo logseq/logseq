@@ -63,7 +63,6 @@ type mutation =
 type log_level = Log_debug | Log_info | Log_warn | Log_error
 type settings_type = Settings_boolean | Settings_number | Settings_string | Settings_enum of string list
 type settings_entry
-type surface_kind = Panel | Popup
 type surface_chrome = Framed | Frameless
 type surface_descriptor
 type network_capability =
@@ -138,7 +137,6 @@ type request =
   | Get_settings
   | Update_setting of string * Json.t
   | Navigate of navigation_target
-  | Open_sidebar of navigation_target
   | Navigate_backward
   | Navigate_forward
   | Get_host_info
@@ -267,7 +265,6 @@ val valid_asset_dir : string -> bool
 val max_asset_bytes : int
 val surface_descriptor : Json.t -> (surface_descriptor, error) result
 val surface_key : surface_descriptor -> string
-val surface_kind_of : surface_descriptor -> surface_kind
 val surface_chrome_of : surface_descriptor -> surface_chrome
 val surface_width_of : surface_descriptor -> float option
 val surface_height_of : surface_descriptor -> float option

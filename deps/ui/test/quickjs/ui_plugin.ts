@@ -5,7 +5,7 @@ void logseq.ready(async () => {
     { key: 'enabled', type: 'boolean', title: 'Enabled', default: true },
     { key: 'label', type: 'string', title: 'Label', default: 'def' },
   ])
-  const latePanel = logseq.state('first')
+  const latePopup = logseq.state('first')
   await logseq.App.registerToolbarItem(
     { key: 'probe-toolbar', label: 'Probe toolbar', icon: 'calendar' },
     () => {
@@ -34,7 +34,7 @@ void logseq.ready(async () => {
     { key: 'probe-shortcut', label: 'Probe shortcut', binding: 'ctrl+alt+a' },
     () => {
       text.value = 'shortcut'
-      latePanel.value = 'second'
+      latePopup.value = 'second'
     }
   )
   const events = logseq.state('none')
@@ -162,7 +162,7 @@ void logseq.ready(async () => {
     }
   })
 
-  await logseq.UI.panel({ key: 'main', title: 'UI probe' }, async () => {
+  await logseq.UI.popup({ key: 'main', title: 'UI probe' }, async () => {
     const settings = await logseq.Settings.all()
     return ui.column({ gap: 8 }, [
       ui.text(
@@ -207,7 +207,6 @@ void logseq.ready(async () => {
         children: [ui.text({ content: 'nav', align: 'center' })],
         onPress: async () => {
           await logseq.App.navigate({ kind: 'journal', date: '2026-12-03' })
-          await logseq.App.openInSidebar({ kind: 'page', title: 'contents' })
           const info = await logseq.App.getHostInfo()
           const graph = info.graph as { name?: unknown } | null
           text.value = 'g:' + String(graph && graph.name)
@@ -234,7 +233,7 @@ void logseq.ready(async () => {
      without that the second growth would need 79 live entries instead of 40.
      Row counts stay well under the per-invocation host-call budget. */
   const rows = logseq.state(40)
-  await logseq.UI.panel({ key: 'growth', title: 'Growth probe' }, () =>
+  await logseq.UI.popup({ key: 'growth', title: 'Growth probe' }, () =>
     ui.column(
       Array.from({ length: rows.value }, (_, index) =>
         ui.button({ label: 'row ' + String(index), onPress: () => {} })
@@ -260,7 +259,7 @@ void logseq.ready(async () => {
     Array.from({ length: 128 }, (_, index) =>
       ui.button({ label: 'nested ' + String(index), onPress: () => {} })
     )
-  await logseq.UI.panel({ key: 'churn', title: 'Churn probe' }, () => {
+  await logseq.UI.popup({ key: 'churn', title: 'Churn probe' }, () => {
     const body =
       layout.value === 'flat'
         ? flat()
@@ -283,10 +282,8 @@ void logseq.ready(async () => {
     ]) as never
   })
 
-  /* registerPanel shares panel's descriptor vocabulary and publishes its view
-     through the same reactive bindings instead of requiring manual setTree. */
-  await logseq.UI.registerPanel(
-    { key: 'late-panel', title: 'Late panel', width: 0.5, height: 0.5, chrome: 'frameless' },
-    () => logseq.ui.text(latePanel.value)
+  await logseq.UI.popup(
+    { key: 'late-popup', title: 'Late popup', width: 0.5, height: 0.5, chrome: 'frameless' },
+    () => logseq.ui.text(latePopup.value)
   )
 })

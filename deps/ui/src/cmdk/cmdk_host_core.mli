@@ -1,6 +1,5 @@
 module Svs = Cmdk_services
 type env = {
-  random : unit -> float;
   normalize : string -> string;
   first_url : string -> string option;
   publishing : unit -> bool;
@@ -15,7 +14,6 @@ type env = {
   install_keydown : Signal.scope -> (Svs.key_ev -> Svs.key_answer) -> unit;
   editor_command : string -> unit;
   cycle_todo : string list -> unit;
-  sidebar_scroller_selector : string;
 }
 val route_page : unit -> string option
 val editing_target_of : Editor_state.editing -> Svs.editor_target

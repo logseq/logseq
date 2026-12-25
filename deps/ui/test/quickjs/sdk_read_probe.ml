@@ -64,7 +64,7 @@ let check_shortcuts invoke =
   let reload () =
     ignore (promise (Sdk_config.read_config repo));
     Keymap_data.reload_shortcuts () in
-  let left = "ui/toggle-left-sidebar" and right = "ui/toggle-right-sidebar" in
+  let left = "ui/toggle-left-sidebar" and right = "ui/toggle-wide-mode" in
   let shortcut = "ctrl+shift+f10" and local = "ctrl+shift+f11" in
   let global_before = {|{:shortcuts {:ui/toggle-left-sidebar "ctrl+shift+f10"}}|} in
   let graph_before = {|{:shortcuts {:ui/toggle-left-sidebar "ctrl+shift+f11"}}|} in
@@ -147,7 +147,7 @@ let check_shortcuts invoke =
   reject_write (fun () -> ());
   check "a rejected graph transaction restores the original global file"
     (source global = empty && !completed = 2 && graph_text () = graph_saved);
-  let concurrent = {|{:shortcuts {:ui/toggle-right-sidebar "ctrl+shift+f5"}}|} in
+  let concurrent = {|{:shortcuts {:ui/toggle-wide-mode "ctrl+shift+f5"}}|} in
   reject_write (fun () -> write global concurrent);
   check "rollback preserves a newer global shortcut from another window"
     (source global = concurrent && !completed = 2 && graph_text () = graph_saved);

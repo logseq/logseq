@@ -59,6 +59,7 @@ val prepare_views :
    Model.route -> Model.page list -> (unit -> unit) Js.Promise.t)
   ref
 type journal_request = { origin : Runtime.reload_origin; generation : int; }
+val pane_journals : source_repo:string -> current:(unit -> bool) -> unit Js.Promise.t
 val journal_summaries : Wire.t -> Model.page list
 val load_journal_outline : Model.page -> unit Js.Promise.t
 val go_to_journals_target : unit -> string Js.Promise.t

@@ -77,12 +77,10 @@ type settings_entry = {
   settings_title : string;
   settings_default : Json.t option;
 }
-type surface_kind = Panel | Popup
 type surface_chrome = Framed | Frameless
 type surface_descriptor = {
   surface_key : string;
   surface_title : string;
-  surface_kind : surface_kind;
   surface_chrome : surface_chrome;
   (* optional popup size as a fraction of the host viewport, in (0, 1].
      Absent means the host default: small anchored popovers for toolbar
@@ -168,7 +166,6 @@ type request =
   | Get_settings
   | Update_setting of string * Json.t
   | Navigate of navigation_target
-  | Open_sidebar of navigation_target
   | Navigate_backward
   | Navigate_forward
   | Get_host_info
@@ -310,7 +307,6 @@ let host_methods = [
   host_method "getSettings" 39 0;
   host_method "updateSetting" 40 2;
   host_method "navigate" 41 1;
-  host_method "openInSidebar" 42 1;
   host_method "getHostInfo" 43 0;
   host_method ~callback_argument:1 "registerChrome" 44 2;
   host_method ~callback_argument:1 "subscribeEvent" 45 2;
@@ -890,7 +886,7 @@ let surface_descriptor value =
       | Some (Json.String key), Some (Json.String title)
         when valid_surface_key key && String.length title >= 1 && String.length title <= 128 -> (
           match Json.get "kind" value with
-          | None | Some (Json.String "panel") | Some (Json.String "popup") as kind -> (
+          | Some (Json.String "popup") -> (
               let fraction name =
                 match Json.get name value with
                 | None -> Ok None
@@ -905,12 +901,7 @@ let surface_descriptor value =
               in
               match fraction "width", fraction "height", chrome with
               | Ok width, Ok height, Ok chrome ->
-                  let kind =
-                    match kind with
-                    | Some (Json.String "popup") -> Popup
-                    | _ -> Panel
-                  in
-                  Ok { surface_key = key; surface_title = title; surface_kind = kind;
+                  Ok { surface_key = key; surface_title = title;
                        surface_chrome = chrome; surface_width = width; surface_height = height }
               | Error error, _, _ | _, Error error, _ | _, _, Error error -> Error error)
           | _ -> Error Invalid_request)
@@ -936,7 +927,6 @@ let valid_asset_path path =
 
 (* the empty path lists the assets root — valid only for List_assets *)
 let valid_asset_dir path = path = "" || valid_asset_path path
-let surface_kind_of descriptor = descriptor.surface_kind
 let surface_chrome_of descriptor = descriptor.surface_chrome
 let surface_width_of descriptor = descriptor.surface_width
 let surface_height_of descriptor = descriptor.surface_height
@@ -1694,12 +1684,12 @@ let decode_request ~operation value =
   | 43, Json.Array [||] -> Ok Get_host_info
   | 48, Json.Array [||] -> Ok Navigate_backward
   | 49, Json.Array [||] -> Ok Navigate_forward
-  | (41 | 42) as operation, Json.Array [|target|] ->
+  | 41, Json.Array [|target|] ->
       let* target = navigation_target target in
-      Ok (if operation = 41 then Navigate target else Open_sidebar target)
+      Ok (Navigate target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function

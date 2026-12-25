@@ -5,7 +5,6 @@
 
 module Svs = Cmdk_services
 
-let js_random () = Random.float 1.
 
 (* native str_normalize is documented as identity (no ICU) *)
 let str_normalize (s : string) = s
@@ -77,8 +76,7 @@ let install_keydown scope key_handler =
       if a.Svs.stop then ev.Ui_services.stop_propagation ())
 
 let env : Cmdk_host_core.env =
-  { random = js_random
-  ; normalize = str_normalize
+  { normalize = str_normalize
   ; first_url
   ; publishing = Platform.publishing
   ; is_mac = Platform.is_mac
@@ -95,7 +93,6 @@ let env : Cmdk_host_core.env =
         | "window/close" -> Host.request_window_close ()
         | command -> Editor_keys.dispatch_command command)
   ; cycle_todo = List.iter Editor_commands.cycle_todo
-  ; sidebar_scroller_selector = ".cp__right-sidebar-scrollable"
   }
 
 let services = Cmdk_host_core.services_with_env env

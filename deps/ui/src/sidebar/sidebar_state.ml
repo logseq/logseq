@@ -1,5 +1,4 @@
-(* Sidebar state — favorites, recents, sticky-nav prefs and right-sidebar
-   items. Area signals live on the app scheduler (Signal.signal_owner (ms)); async
+(* Sidebar state — favorites, recents, and sticky-nav prefs. Area signals live on the app scheduler (Signal.signal_owner (ms)); async
    loads publish via Runtime.signal_set so the DOM updates outside the LUI
    event loop.
 
@@ -9,10 +8,6 @@
      "export-graph", "login", "delete-page", "plugins".
    - dispatches `ls:open-cards` (no detail) for the flashcards modal —
      cljs `[:modal/show-cards]` is its own event, not a named dialog.
-   - listens for `ls:open-right-sidebar` {detail: {uuid}} (sdk
-     `open_in_right_sidebar`, cmdk shift+enter) and document shift+click
-     on page references and page titles to add right-sidebar
-     items.
    - refresh: subscribes to the "sync-db-changes" broadcast via
      Runtime.on_sync and re-fetches sidebar data + the current route. *)
 
@@ -20,33 +15,6 @@ open Promise_ext
 let t = I18n.t
 
 let default_navs = [ "flashcards"; "all-pages" ]
-
-(* A rendered right-sidebar entry. kind maps to .item-type-<kind>. *)
-type item =
-  { key : string
-  ; kind : string
-  ; uuid : string option
-  ; title : string
-  ; icon : Node_icon.t option
-  ; breadcrumb : string list
-  ; breadcrumb_watch : Wire.t list * bool
-  ; blocks : Model.block list
-  ; linked_refs : Model.block list
-  ; page_ref : string option
-  ; page : Model.page option (* source page for page/contents items *)
-  ; props_collapsed : bool (* cljs: collapsed? = (not (entity/class? page)) *)
-  ; collapsed : bool (* cljs :ui/sidebar-collapsed-blocks — panel body *)
-  }
-
-(* A panel owns a projection, while UUIDs and DB ordering remain shared. *)
-let item_scope (item : item) = "sidebar-" ^ item.key
-
-type item_source =
-  { repo : string
-  ; blocks : Model.block list ref
-  ; refresh : Ui_effect.request
-  ; unregister : unit -> unit
-  }
 
 type favorite_drop =
   { drop_source : string
@@ -62,171 +30,13 @@ type t =
   ; recents : Model.page list Signal.state
   ; nav_checked : string list Signal.state
   ; nav_tag_uuids : (string * string) list Signal.state
-  ; items : item list Signal.state
-  ; block_sources : (string, item_source) Hashtbl.t
   ; open_menu : string Signal.state
   ; groups_collapsed : string list Signal.state
   ; left_width : float Signal.state
-  ; right_fraction : float Signal.state
   ; viewport_w : float Signal.state
-  ; restored_repo : string option ref
-  ; restoring : bool ref
-  ; history_repo : string option ref
-  ; history_state : (string * Wire.t) list option ref
   }
 
 let st_ref : t option ref = ref None
-
-let right_sidebar_storage_key repo = "ls-right-sidebar-state:" ^ repo
-
-let saved_right_sidebar repo =
-  match Ui_services.storage_get (right_sidebar_storage_key repo) with
-  | None -> Wire.Nil
-  | Some text ->
-      (try Edn.parse text with Edn.Parse_error message ->
-        Ui_services.log_error ("Invalid saved right sidebar", message);
-        Wire.Nil)
-
-let core_sidebar_kind = function
-  | "page" | "block" | "block-ref" | "contents" | "search" -> true
-  | _ -> false
-
-let restorable_sidebar_item wire =
-  match Wire.map_get_string wire "kind", Wire.map_get_string wire "key",
-        Wire.map_get_string wire "title" with
-  | Some kind, Some _, Some _ -> core_sidebar_kind kind
-  | _ -> false
-
-let saved_sidebar_items saved =
-  match Wire.get saved "items" with
-  | Some (Wire.Array items | Wire.List items) ->
-      (* Overlay/sidebar entries owned by plugins are runtime surfaces, not
-         restorable document chrome. Dropping them here prevents a crashed
-         session's persisted snapshot from resurrecting an orphaned plugin
-         surface before (or without) its plugin activation. *)
-      List.filter restorable_sidebar_item items
-  | _ -> []
-
-let right_sidebar_snapshot ?(save_item_order = false) ~previous ~repo ~open_ (items : item list) =
-  let serialize (item : item) = Wire.Map
-    [ Wire.Keyword "key", Wire.String item.key
-    ; Wire.Keyword "kind", Wire.String item.kind
-    ; Wire.Keyword "title", Wire.String item.title
-    ; Wire.Keyword "uuid", (match item.uuid with Some uuid -> Wire.String uuid | None -> Wire.Nil)
-    ; Wire.Keyword "ref", (match item.page_ref with Some value -> Wire.String value | None -> Wire.Nil)
-    ] in
-  let saved = saved_sidebar_items previous in
-  let items =
-    if not save_item_order && Wire.map_get_string previous "repo" = Some repo
-       && List.length saved = List.length items then
-      List.map (fun entry ->
-        if Wire.map_get_string entry "kind" <> Some "search" then entry
-        else
-          match List.find_opt (fun (item : item) ->
-            item.kind = "search" && Some item.key = Wire.map_get_string entry "key") items with
-          | Some item -> serialize item
-          | None -> entry) saved
-    else List.map serialize (List.filter (fun (item : item) -> core_sidebar_kind item.kind) items)
-  in
-  Wire.Map [ Wire.Keyword "repo", Wire.String repo
-           ; Wire.Keyword "open?", Wire.Bool open_
-           ; Wire.Keyword "items", Wire.Array items ]
-
-let history_snapshot st =
-  let items = Runtime.signal_get st.items in
-  [ "ui/sidebar-open?", Wire.Bool (Runtime.model ()).Model.right_sidebar_open
-  ; "sidebar/blocks", Wire.Array (List.map (fun (item : item) -> Wire.Map
-      [ Wire.kw "key", Wire.String item.key
-      ; Wire.kw "kind", Wire.String item.kind
-      ; Wire.kw "title", Wire.String (if item.uuid = None then item.title else "")
-      ; Wire.kw "uuid", (match item.uuid with Some uuid -> Wire.Uuid uuid | None -> Wire.Nil)
-      ; Wire.kw "ref", (match item.uuid, item.page_ref with
-          | None, Some value -> Wire.String value | _ -> Wire.Nil)
-      ]) items)
-  ; "ui/sidebar-collapsed-blocks", Wire.Map (List.filter_map (fun (item : item) ->
-      if item.collapsed then Some (Wire.String item.key, Wire.Bool true) else None) items)
-  ]
-
-let persist_right_sidebar ?save_item_order st =
-  let repo = Runtime.repo () in
-  if repo <> "" then begin
-    let after = history_snapshot st in
-    if !(st.history_repo) = Some repo && not !(st.restoring) then
-      Option.iter (fun before -> Editor_actions.History_ui.record_sidebar ~before ~after)
-        !(st.history_state);
-    st.history_repo := Some repo;
-    st.history_state := Some after
-  end;
-  if not !(st.restoring) && repo <> "" then begin
-    let open_ = (Runtime.model ()).Model.right_sidebar_open in
-    let previous = saved_right_sidebar repo in
-    let saved = right_sidebar_snapshot ?save_item_order ~previous ~repo
-        ~open_ (Runtime.signal_get st.items) in
-    if saved <> previous then
-      Ui_services.storage_set (right_sidebar_storage_key repo) (Edn.to_string saved)
-  end
-
-let retire_missing_sources st =
-  let live = List.fold_left (fun scopes item ->
-    Editor_state.String_set.add (item_scope item) scopes)
-      Editor_state.String_set.empty (Runtime.signal_get st.items) in
-  let editing = if Editor_state.ready () then Editor_state.editing () else None in
-  let retired = Hashtbl.fold (fun scope source retired ->
-    if Editor_state.String_set.mem scope live
-       || (match editing with Some editing -> editing.Editor_state.scope = scope | None -> false)
-    then retired else (scope, source) :: retired) st.block_sources [] in
-  List.iter (fun (scope, source) ->
-    source.unregister ();
-    Hashtbl.remove st.block_sources scope;
-    if Editor_state.ready () && Editor_state.selection_scope () = scope then
-      Editor_actions.clear_selection
-        ~scope:(match Runtime.route () with Model.Block_zoom uuid -> "zoom-" ^ uuid | _ -> "main") ()) retired
-
-let bind_editor_sources st (ctx : Lui_ui.ui_context) =
-  Editor_state.ensure ctx;
-  let subscription = Signal.subscribe ~emit_initial:false (Editor_state.editing_target_sig ())
-      (fun _ -> retire_missing_sources st) in
-  Signal.on_dispose ctx.ui_scope (fun () -> Signal.dispose_subscription subscription)
-
-let set_items ?save_item_order st items =
-  let repo = Runtime.repo () in
-  List.iter (fun item ->
-    let scope = item_scope item in
-    let existing = Hashtbl.find_opt st.block_sources scope in
-    match existing with
-    | Some source when source.repo = repo -> source.blocks := item.blocks
-    | _ ->
-        Option.iter (fun source -> source.unregister ()) existing;
-        let blocks = ref item.blocks in
-        let focused_root = match item.kind with
-          | "block" | "block-ref" -> item.uuid
-          | _ -> None in
-        let refresh = Ui_effect.request () in
-        let page_is_library = Option.exists (fun p -> p.Model.page_is_library) item.page in
-        let publish_blocks next =
-          let next =
-            if page_is_library then Decode.pages_only next else next
-          in
-          ignore (Ui_effect.issue refresh);
-          blocks := next;
-          Signal.update st.items (List.map (fun (current : item) ->
-            if current.key <> item.key then current
-            else { current with blocks = next; page = Option.map
-                     (fun page -> { page with Model.page_blocks = next }) current.page })) in
-        let unregister = Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
-          ?focused_root ~publish_blocks ~page_is_library ~sync_committed_titles:true
-          (fun () -> if Runtime.repo () = repo then !blocks else []) in
-        Hashtbl.replace st.block_sources scope {repo; blocks; refresh; unregister}) items;
-  Runtime.signal_set st.items items;
-  retire_missing_sources st;
-  (* Keep a closing editor's source until the ordinary save/exit completes. *)
-  (if Editor_state.ready () then
-    match Editor_state.editing () with
-    | Some editing when Hashtbl.mem st.block_sources editing.Editor_state.scope
-        && not (List.exists (fun item -> item_scope item = editing.Editor_state.scope) items) ->
-        Editor_actions.exit_edit ~select:false
-    | _ -> ());
-  persist_right_sidebar ?save_item_order st
 
 (* the live model signal — stored at init so document-event handlers
    read current model state without a shadow ref of their own *)
@@ -249,7 +59,7 @@ let prevent_default (ev : Ui_services.ev) = ev.Ui_services.prevent_default ()
 (* open state for the left-sidebar link-item menu: (page ref, is-recent,
    anchor cx, anchor top, anchor bottom). open_menu carries "lp-<ref>"
    while this holds the rest of the menu context *)
-let lp_ctx : (string * bool * float * float * float) option ref =
+let lp_ctx : (string * float * float * float) option ref =
   ref None
 
 (* cljs popup-show!: pointer-opened dropdowns re-anchor to the event
@@ -273,8 +83,8 @@ let toggle_menu st name =
   Runtime.signal_set st.open_menu
     (if Runtime.signal_get st.open_menu = name then "" else name)
 
-let open_lp_menu st ~target ~recent ~ax ~atop ~abot =
-  lp_ctx := Some (target, recent, ax, atop, abot);
+let open_lp_menu st ~target ~ax ~atop ~abot =
+  lp_ctx := Some (target, ax, atop, abot);
   Runtime.signal_set st.open_menu ("lp-" ^ target)
 
 let click_target sel (ev : Ui_services.ev) =
@@ -282,11 +92,8 @@ let click_target sel (ev : Ui_services.ev) =
   | Some tgt -> tgt.Ui_services.closest sel
   | None -> None
 
-let detail_string name (ev : Ui_services.ev) = ev.Ui_services.detail name
-
 (* ---------- docked-split geometry ----------
-   Keep the reference units: left pixels, right viewport ratio. Only
-   the right split boundary converts its ratio to a divider-free fraction. *)
+   The width is stored in pixels. *)
 
 let class_add (el : Ui_services.el) c = el.Ui_services.add_class c
 let class_rm (el : Ui_services.el) c = el.Ui_services.remove_class c
@@ -297,58 +104,15 @@ let left_width_min = 240
 let left_width_max = 460
 let left_width_default = 246.
 let left_width_key = "ls-left-sidebar-width-px"
-let right_fraction_min = 0.1
-let right_fraction_max = 0.7
-let right_fraction_default = 0.3
-let right_width_default_max = 420.
-let default_right_fraction viewport =
-  if viewport <= 0. then right_fraction_default
-  else Float.min right_fraction_default (right_width_default_max /. viewport)
-
-let fraction_of_storage ~key ~default =
-  match Ui_services.storage_get key with
-  | Some s -> (
-      let s = Ui_services.storage_unquote s |> String.trim in
-      match Float.of_string_opt s with
-      | Some f when f > 0. && f < 1. -> f
-      | _ ->
-          Toast.warning_when_ready (I18n.tf "settings.preference/invalid-ignored" [ key ]);
-          default)
-  | None -> default
-
-let store_fraction key f =
-  Ui_services.storage_set key (Printf.sprintf "%.4g" f)
-
 let on_left_split_resize st v =
   let width = clampf (float left_width_min) (float left_width_max) v in
   Runtime.signal_set st.left_width width;
   Ui_services.storage_set left_width_key (Printf.sprintf "%.8g" width)
 
-(* the right dock is the split's SECOND pane — its fraction is 1 - v *)
-let on_right_split_resize ?viewport st v =
-  let viewport =
-    match viewport with
-    | Some width -> width
-    | None -> Runtime.signal_get st.viewport_w
-  in
-  let minimum = Float.max right_fraction_min (320. /. viewport) in
-  let f = clampf minimum right_fraction_max
-    (1. -. v) in
-  Runtime.signal_set st.right_fraction f;
-  store_fraction "ls-right-sidebar-width" f
-
 (* below 640px the left pane leaves grid flow (position:fixed overlay),
    so the docked split fraction must collapse or the empty track would
    still hold space *)
 let left_docked (open_ : bool) (vw : float) = open_ && vw >= 640.
-
-(* Visual cap used when both docks compete for space. The stored preferences
-   remain independent; this only describes the width currently allocated to
-   the right dock. *)
-let effective_right_fraction ~left_open ~left_width ~viewport fraction =
-  let left = if left_docked left_open viewport then left_width else 0. in
-  Float.min fraction
-    (Float.max 0. ((viewport -. left -. 180.) /. viewport))
 
 (* Small-viewport side panels overlay their content instead of docking.
    Keep a visible strip of the primary surface beside the panel. *)
@@ -694,18 +458,6 @@ let navigate_to_page ?open_known target =
             go target;
             Js.Promise.resolve ()))
 
-(* sidebar items only need decoded + tag-resolved blocks — ~plain skips
-   the collapse/embed shaping that would touch editor state. Library
-   remains a view projection though: it never renders ordinary blocks. *)
-let fetch_blocks (p : Model.page) =
-  let* blocks = Outliner_ops.fetch_page_blocks ~plain:true (Runtime.repo ()) p in
-  let blocks =
-    if p.Model.page_is_library then Decode.pages_only blocks else blocks
-  in
-  Js.Promise.resolve
-    { p with
-      Model.page_blocks = Model.merge_blocks p.Model.page_blocks blocks
-    }
 let open_dialog name = Ui_services.dom_open_dialog name
 
 let open_cards () =
@@ -713,462 +465,6 @@ let open_cards () =
     Ui_services.dom_dispatch "ls:open-cards"
 
 let toggle_cards () = Ui_services.dom_dispatch "ls:toggle-cards"
-
-let ensure_right_open () =
-  if not (model ()).Model.right_sidebar_open then
-    Runtime.send Action.Toggle_right_sidebar
-
-(* ---------- right-sidebar items ---------- *)
-
-let item_of_page (p : Model.page) =
-  { key = "page-" ^ Option.value p.Model.page_uuid ~default:p.page_title
-  ; kind = "page"
-  ; uuid = p.Model.page_uuid
-  ; title = p.Model.page_title
-  ; icon = p.Model.page_icon
-  ; breadcrumb = []; breadcrumb_watch = ([], false)
-  ; blocks = p.Model.page_blocks
-  ; linked_refs = p.Model.page_linked_refs
-  ; page = Some p
-  ; props_collapsed = not p.Model.page_is_tag
-  ; collapsed = false
-  ; page_ref =
-      Some
-        (match p.Model.page_title with
-         | "" -> (
-             match p.Model.page_uuid with
-             | Some u -> u
-             | None -> "")
-         | t -> t)
-  }
-
-let page_item_of_ref repo (target : string) : item option Js.Promise.t =
-  let* info =
-    Runtime.invoke2 "thread-api/get-page-route-info" (Wire.String repo)
-      (Wire.page_ref target)
-  in
-  match Decode.page_of_summary info with
-  | None -> Js.Promise.resolve None
-  | Some p ->
-      let* p' = fetch_blocks p in
-      let* refs = Router.fetch_refs_blocks p' in
-      Js.Promise.resolve
-        (Some
-           (item_of_page
-              { p' with
-                Model.page_linked_refs = refs }))
-
-(* pull of the entity; a "page" is tagged logseq.class/* — blocks have a
-   :block/page ref back to their page. *)
-let pull_entity repo uuid : Wire.t Js.Promise.t =
-  Runtime.invoke3 "thread-api/pull" (Wire.String repo)
-    (Wire.String
-       "[:block/uuid :block/title :block/name :db/id :block/page {:block/tags [:db/ident]}]")
-    (Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ])
-
-let is_page_entity w =
-  let class_tagged =
-    match Wire.get w "block/tags" with
-    | Some tags ->
-        List.exists
-          (fun tg ->
-            match Wire.map_get_string tg "db/ident" with
-            | Some id ->
-                String.length id > 13
-                && String.sub id 0 13 = "logseq.class/"
-            | None -> false)
-          (Wire.elems tags)
-    | None -> false
-  in
-  class_tagged
-  || (Wire.get w "block/page" = None
-      && Wire.map_get_string w "block/name" <> None)
-
-let block_of_pair pair =
-  match Wire.block_of_pair pair with Some b -> b | None -> Wire.Nil
-
-let breadcrumb_titles resource =
-  match Wire.get resource "ancestors" with
-  | Some ancestors -> Title_refs.breadcrumb_titles ~refs:(Wire.get resource "ref-titles") ancestors
-  | None -> failwith "Missing breadcrumb ancestors"
-
-let block_item_of_uuid repo uuid : item option Js.Promise.t =
-  let* w =
-    Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
-      (Wire.Array
-         [ Wire.Map
-             [ (Wire.String "id", Wire.Uuid uuid)
-             ; ( Wire.String "opts"
-               , Wire.Map
-                   [ (Wire.Keyword "children?", Wire.Bool true)
-                   ; (* a container's root always renders its children,
-                        even when collapsed in the page — fetch them *)
-                     ( Wire.Keyword "include-collapsed-children?"
-                     , Wire.Bool true )
-                   ] )
-             ]
-         ])
-  in
-  match Wire.elems w with
-  | [ pair ] -> (
-      match block_of_pair pair with
-      | Wire.Map _ as blk ->
-          let b =
-            (* the pair's flat `children` carry the full maps;
-               splice them into block/children before decoding *)
-            match Decode.nest_get_blocks pair with
-            | Some w -> Decode.block_of_wire w
-            | None -> Decode.block_of_wire blk
-          in
-          let key = Wire.Array [Wire.kw "block-breadcrumb"; Wire.Uuid uuid; Wire.Int 8] in
-          let* snapshot = Runtime.invoke2 "thread-api/get-render-snapshots" (Wire.String repo)
-              (Wire.Map [Wire.kw "blocks", Wire.Array []; Wire.kw "children", Wire.Array [];
-                         Wire.kw "resources", Wire.Array [key]]) in
-          Outliner_ops.check_loader_result snapshot;
-          let crumbs = match Views_db.snapshot_value snapshot key with
-            | Some resource -> breadcrumb_titles resource
-            | None -> failwith "Missing block breadcrumb" in
-          Js.Promise.resolve
-            (Some
-               { key = "block-" ^ uuid
-               ; kind = "block"
-               ; uuid = Some uuid
-               ; title = b.Model.block_title
-               ; icon = None
-               ; breadcrumb = crumbs
-               ; breadcrumb_watch = Views_wire.snapshot_slot_watch snapshot key
-               ; blocks = [ b ]
-               ; linked_refs = []
-               ; page = None
-               ; props_collapsed = true
-               ; collapsed = false
-               ; page_ref = List.nth_opt crumbs 0
-               })
-      | _ -> Js.Promise.resolve None)
-  | _ -> Js.Promise.resolve None
-
-(* cljs :contents item renders the built-in "Contents" page's own blocks
-   (<build-sidebar-item> pulls the entity named "Contents"), and
-   sidebar-action-block-lookup resolves :contents -> "Contents" so
-   "Open as page" navigates to that page. *)
-let contents_item repo : item option Js.Promise.t =
-  let* v = page_item_of_ref repo "Contents" in
-  match v with Some it ->
-    Js.Promise.resolve
-      (Some { it with key = "contents"; kind = "contents" })
-| None -> Js.Promise.resolve None
-
-let static_item key kind title =
-  Some
-    { key
-    ; kind
-    ; uuid = None
-    ; title = t title
-    ; icon = None
-    ; breadcrumb = []; breadcrumb_watch = ([], false)
-    ; blocks = []
-    ; linked_refs = []
-    ; page = None
-    ; props_collapsed = true
-    ; collapsed = false
-    ; page_ref = None
-    }
-
-let has_item st key =
-  List.exists (fun (i : item) -> i.key = key) (Runtime.signal_get st.items)
-
-let push_item st it =
-  let items = Runtime.signal_get st.items in
-  match List.find_opt (fun (current : item) -> current.key = it.key) items with
-  | Some current ->
-      set_items st
-        ({ current with collapsed = false } ::
-         List.filter (fun (other : item) -> other.key <> it.key) items)
-  | None -> begin
-    (* a sidebar block is its container's root — cljs mounts it with
-       set-collapsed-block! false so its children show regardless of the
-       db collapsed datom. Once per mount: refresh_items re-adds via
-       signal_set and must not undo a user's collapse in this pane *)
-    (match it.kind, it.uuid with
-     | "block", Some u ->
-         Editor_state.expand_root ~scope:(item_scope it) u
-     | _ -> ());
-    (* cljs sidebar-add-block! conses the entry — newest pane is on
-       TOP of the sidebar item list, not appended at the bottom *)
-    set_items st (it :: items)
-  end
-
-(* cljs sidebar-add-block! :search — a cmdk-block pane pinned to the
-   right sidebar, one per query *)
-let add_search_item st q =
-  let items = Runtime.signal_get st.items in
-  let matches, others =
-    List.partition (fun (item : item) -> item.kind = "search" && item.title = q) items
-  in
-  ensure_right_open ();
-  match matches with
-  | item :: _ ->
-      set_items ~save_item_order:true st ({ item with collapsed = false } :: others)
-  | [] ->
-      push_item st
-        { key = "search-" ^ Ui_services.env_random_uuid ()
-        ; kind = "search"
-        ; uuid = None
-        ; title = q
-        ; icon = Some (Node_icon.tabler ~color:"gray" "search")
-        ; breadcrumb = []; breadcrumb_watch = ([], false)
-        ; blocks = []
-        ; linked_refs = []
-        ; page = None
-        ; props_collapsed = true
-        ; collapsed = false
-        ; page_ref = None
-        }
-
-let update_search_query st key query =
-  let items = Runtime.signal_get st.items in
-  let updated = List.map (fun (item : item) ->
-    if item.key = key && item.kind = "search" then { item with title = query }
-    else item) items in
-  if updated <> items then set_items st updated
-
-let remove_item st key =
-  let rest =
-    List.filter (fun (i : item) -> i.key <> key)
-      (Runtime.signal_get st.items)
-  in
-  set_items st rest;
-  (* cljs: once the last item is closed the right dock closes itself —
-     same rule clear_items applies *)
-  if rest = [] && (model ()).Model.right_sidebar_open then
-    Runtime.send Action.Toggle_right_sidebar
-
-let toggle_props st key =
-  set_items st
-    (List.map
-       (fun (i : item) ->
-         if i.key = key then { i with props_collapsed = not i.props_collapsed }
-         else i)
-       (Runtime.signal_get st.items))
-
-let move_item st key destination =
-  let items = Runtime.signal_get st.items in
-  match List.find_opt (fun (it : item) -> it.key = key) items with
-  | None -> ()
-  | Some item ->
-      let rest = List.filter (fun (it : item) -> it.key <> key) items in
-      let destination = max 0 (min (List.length rest) destination) in
-      let rec insert index = function
-        | items when index = 0 -> item :: items
-        | [] -> [ item ]
-        | first :: tail -> first :: insert (index - 1) tail
-      in
-      set_items ~save_item_order:true st (insert destination rest)
-
-let toggle_collapsed st key =
-  set_items st
-    (List.map
-       (fun (i : item) ->
-         if i.key = key then { i with collapsed = not i.collapsed }
-         else i)
-       (Runtime.signal_get st.items))
-
-let set_collapsed st key v =
-  set_items st
-    (List.map
-       (fun (i : item) ->
-         if i.key = key then { i with collapsed = v } else i)
-       (Runtime.signal_get st.items))
-
-let collapse_others st key v =
-  set_items st
-    (List.map
-       (fun (i : item) ->
-         if i.key = key then i else { i with collapsed = v })
-       (Runtime.signal_get st.items))
-
-let collapse_all st v =
-  set_items st
-    (List.map
-       (fun (i : item) -> { i with collapsed = v })
-       (Runtime.signal_get st.items))
-
-let remove_rest st key =
-  set_items st
-    (List.filter (fun (i : item) -> i.key = key)
-       (Runtime.signal_get st.items))
-
-let clear_items st =
-  set_items st [];
-  if (model ()).Model.right_sidebar_open then
-    Runtime.send Action.Toggle_right_sidebar
-;;
-
-let add_promise st p =
-  ignore
-    (let* v = p in
-    match v with Some it ->
-      push_item st it;
-      Js.Promise.resolve ()
-  | None -> Js.Promise.resolve ())
-
-let open_ref st target =
-  let repo = Runtime.repo () in
-  if repo = "" then ()
-  else
-    let p =
-      (let* v = page_item_of_ref repo target in
-      match v with Some it -> Js.Promise.resolve (Some it)
-    | None ->
-        if Wire.is_uuid_string target then
-          block_item_of_uuid repo target
-        else Js.Promise.resolve None)
-    in
-    ensure_right_open ();
-    add_promise st p
-
-let open_uuid ?(edit = false) st uuid =
-  let context = Runtime.repo (), Runtime.route () in
-  let repo = Runtime.repo () in
-  if repo = "" then ()
-  else
-    let p =
-      (let* ent = pull_entity repo uuid in
-      match ent with
-      | Wire.Map _ ->
-          if is_page_entity ent then
-            page_item_of_ref repo uuid
-          else block_item_of_uuid repo uuid
-      | _ ->
-          if Wire.is_uuid_string uuid then
-            block_item_of_uuid repo uuid
-          else Js.Promise.resolve None)
-    in
-    ensure_right_open ();
-    ignore (let* item = p in
-      (match item with
-       | Some item ->
-           push_item st item;
-           if edit && context = (Runtime.repo (), Runtime.route ()) then
-             Editor_actions.enter_edit ~scope:(item_scope item) uuid 0
-       | None -> ());
-      Js.Promise.resolve ())
-
-let open_block_references st uuid =
-  let repo = Runtime.repo () in
-  ignore ((let* item = block_item_of_uuid repo uuid in
-    (match item with
-     | Some item when Runtime.repo () = repo ->
-         ensure_right_open ();
-         push_item st {item with key = "block-ref-" ^ uuid; kind = "block-ref"}
-     | _ -> ());
-    Js.Promise.resolve ())
-    |> Js.Promise.catch (fun error ->
-      Ui_services.log_error ("Opening block references failed",error);
-      Js.Promise.resolve ()))
-
-let open_today_journal st =
-  let repo = Runtime.repo () in
-  if repo <> "" then
-    then_keep
-      (Runtime.invoke2 "thread-api/get-journal-page-by-day" (Wire.String repo)
-         (Wire.Int (Dates.today_journal_day ())))
-      (fun page ->
-        if Runtime.repo () = repo then
-          match Wire.map_get_uuid page "block/uuid" with
-          | Some uuid -> open_uuid st uuid
-          | None -> ())
-
-let open_sticky_item st kind =
-  let repo = Runtime.repo () in
-  if repo = "" then ()
-  else begin
-    (match List.find_opt (fun (it : item) -> it.key=kind) (Runtime.signal_get st.items) with
-    | Some it -> push_item st it
-    | None -> match kind with
-    | "contents" ->
-        add_promise st (contents_item repo)
-    | "help" ->
-        (match static_item "help" "help" (t "nav/help") with
-         | Some it -> push_item st it
-         | None -> ())
-    | "shortcut-settings" ->
-        (match
-           static_item "shortcut-settings" "shortcut-settings"
-             (t "help.shortcuts/label")
-         with
-         | Some it -> push_item st it
-         | None -> ())
-    | _ -> invalid_arg ("Unknown sidebar item: " ^ kind));
-    ensure_right_open ()
-  end
-
-let open_shortcuts () =
-  open_sticky_item (Option.get !st_ref) "shortcut-settings"
-
-let ensure_contents st =
-  let repo = Runtime.repo () in
-  if repo <> "" && Runtime.signal_get st.items = [] then
-    add_promise st (contents_item repo)
-
-let refresh_item repo (it : item) : item Js.Promise.t =
-  let fallback = Js.Promise.resolve it in
-  match it.kind with
-  | "contents" -> (let* v = contents_item repo in
-                  match v with Some it' -> Js.Promise.resolve it'
-                | None -> fallback)
-  | "page" -> (
-      match (match it.uuid with Some _ as uuid -> uuid | None -> it.page_ref) with
-      | Some r ->
-          (let* v = page_item_of_ref repo r in
-          match v with Some it' -> Js.Promise.resolve it'
-        | None -> fallback)
-      | None -> fallback)
-  | "block" | "block-ref" -> (
-      match it.uuid with
-      | Some u ->
-          (let* v = block_item_of_uuid repo u in
-          match v with Some it' -> Js.Promise.resolve
-            { it' with key = it.key; kind = it.kind }
-        | None -> fallback)
-      | None -> fallback)
-  | _ -> fallback
-
-let refresh_items ?(matches = fun _ -> true) repo st =
-  (* A delayed response can only replace the panel that requested it.
-     Independent changes in two panels may finish in either order. *)
-  let requests = Runtime.signal_get st.items |> List.filter_map (fun item ->
-    match item.kind with
-    | ("contents" | "page" | "block" | "block-ref") when matches item ->
-        let scope = item_scope item in
-        let source = Hashtbl.find st.block_sources scope in
-        let token = Ui_effect.issue source.refresh in
-        Some (let* fresh = refresh_item repo item in
-          Js.Promise.resolve (scope, source, token, {fresh with key = item.key}))
-    | _ -> None) in
-  if requests <> [] then
-    ignore
-      ((let* arr = Js.Promise.all (Array.of_list requests) in
-        let refreshed = Hashtbl.create (Array.length arr) in
-        Array.iter (fun (scope, source, token, fresh) ->
-          if Ui_effect.is_current source.refresh token &&
-             Option.exists ((==) source) (Hashtbl.find_opt st.block_sources scope)
-          then Hashtbl.replace refreshed fresh.key fresh) arr;
-        if Runtime.repo () = repo && Hashtbl.length refreshed > 0 then
-          set_items st (List.map (fun current ->
-            match Hashtbl.find_opt refreshed current.key with
-            | None -> current
-            | Some fresh ->
-                let blocks = Model.merge_blocks current.blocks fresh.blocks in
-                { fresh with collapsed = current.collapsed; blocks
-                ; page = Option.map (fun page ->
-                    { page with Model.page_blocks = blocks }) fresh.page
-                ; props_collapsed = current.props_collapsed })
-            (Runtime.signal_get st.items));
-        Js.Promise.resolve ())
-       |> Js.Promise.catch (fun _ ->
-              Ui_services.log_error "sidebar refresh failed";
-              Js.Promise.resolve ()))
 
 (* ---------- favorites ---------- *)
 
@@ -1276,28 +572,14 @@ let unfavorite st uuid =
 (* ---------- model / worker wiring ---------- *)
 
 (* affected-keys gating: page-set tags (membership/lookup/rename/
-   journal/recycle/class changes) refresh the lists; a right-sidebar
-   item refreshes when its root or an outliner descendant changes. *)
+   journal/recycle/class changes) refresh the lists. *)
 let page_set_tags =
   [ "page-membership"; "page-lookup"; "route-page"; "journals"
   ; "recycle-roots"; "class-tree" ]
 
-let item_hits affected =
-  let changed = Hashtbl.create (List.length affected) in
-  List.iter (function
-      | Wire.Array [ Wire.Keyword ("entity" | "children"); Wire.Uuid uuid ] ->
-          Hashtbl.replace changed uuid ()
-      | _ -> ())
-    affected;
-  let hit uuid = Hashtbl.mem changed uuid in
-  let rec block_hits (b : Model.block) =
-    Option.exists hit b.block_uuid || List.exists block_hits b.block_children
-  in
-  fun (item : item) ->
-    let keys, all = item.breadcrumb_watch in
-    all || List.exists (fun key -> List.mem key affected) keys ||
-    (Hashtbl.length changed > 0 &&
-     (Option.exists hit item.uuid || List.exists block_hits item.blocks))
+let page_set_hits affected =
+  affected = [] || List.exists (fun key ->
+    Option.exists (fun tag -> List.mem tag page_set_tags) (Subs_state.key_tag key)) affected
 
 let navigation_hits affected pages =
   let hit uuid = List.mem (Subs_state.watch_key_uuid "entity" uuid) affected in
@@ -1310,24 +592,14 @@ let on_sync st affected =
       (* the route reload comes from Worker_events.dispatch's debounced
          Router.reload — refetching it here too doubled the work per
          broadcast *)
-      let sets_hit =
-        affected = []
-        || List.exists
-             (fun k ->
-               match Subs_state.key_tag k with
-               | Some t -> List.mem t page_set_tags
-               | None -> false)
-             affected
-      in
+      let sets_hit = page_set_hits affected in
       if sets_hit || navigation_hits affected (Runtime.signal_get st.favorites) then
         load_favorites repo st;
       if sets_hit || navigation_hits affected (Runtime.signal_get st.recents) then
         load_recents repo st;
       if sets_hit || navigation_hits affected
           (Option.to_list (Runtime.signal_get st.home_page)) then
-        load_home_page repo st;
-      if sets_hit then refresh_items repo st
-      else refresh_items ~matches:(item_hits affected) repo st
+        load_home_page repo st
   | None -> ()
 
 let install_worker_hook st =
@@ -1368,89 +640,7 @@ let publish_navigation_page st (page : Model.page) =
   publish st.favorites;
   publish st.recents
 
-let history_request = Ui_effect.request ()
-
-let restore_history_state st state =
-  let repo = Runtime.repo () in
-  let generation = Ui_effect.issue history_request in
-  let before = history_snapshot st in
-  let open_ = match Wire.get state "ui/sidebar-open?" with
-    | Some (Wire.Bool value) -> value
-    | _ -> invalid_arg "Sidebar history must contain its open state" in
-  let collapsed = Option.get (Wire.get state "ui/sidebar-collapsed-blocks") in
-  let originals = match Wire.get state "sidebar/blocks" with
-    | Some (Wire.List items | Wire.Array items) -> List.map (fun wire ->
-        let key = Option.get (Wire.map_get_string wire "key") in
-        let kind = Option.get (Wire.map_get_string wire "kind") in
-        let title = Option.get (Wire.map_get_string wire "title") in
-        let item = Option.get (static_item key kind title) in
-        { item with uuid = Wire.map_get_uuid wire "uuid";
-                    page_ref = Wire.map_get_string wire "ref";
-                    collapsed = Wire.map_get collapsed key = Some (Wire.Bool true) }) items
-    | _ -> invalid_arg "Sidebar history must contain its items" in
-  let originals = Array.of_list originals in
-  let* items = Js.Promise.all (Array.map (refresh_item repo) originals) in
-  if Runtime.repo () = repo && Ui_effect.is_current history_request generation
-     && history_snapshot st = before then begin
-    let restoring = !(st.restoring) in
-    st.restoring := true;
-    set_items st (Array.to_list (Array.mapi (fun index item ->
-      let original = originals.(index) in
-      { item with key = original.key; kind = original.kind; collapsed = original.collapsed }) items));
-    if (Runtime.model ()).Model.right_sidebar_open <> open_ then
-      Runtime.send Action.Toggle_right_sidebar;
-    st.restoring := restoring;
-    persist_right_sidebar ~save_item_order:true st
-  end;
-  Js.Promise.resolve ()
-
-let bind_history st =
-  Editor_actions.History_ui.sidebar_snapshot := (fun () -> history_snapshot st);
-  Editor_actions.History_ui.restore_sidebar := restore_history_state st
-
-let restore_right_sidebar st (m : Model.t) =
-  match m.repo with
-  | Some repo when m.phase = Model.Ready && !(st.restored_repo) <> Some repo ->
-      let switching_graphs = Option.is_some !(st.restored_repo) in
-      st.restored_repo := Some repo;
-      st.restoring := true;
-      let saved = saved_right_sidebar repo in
-      let should_open = Wire.map_get_string saved "repo" = Some repo
-                        && Wire.get saved "open?" = Some (Wire.Bool true) in
-      if switching_graphs then set_items st [];
-      if (should_open && not m.right_sidebar_open)
-         || (switching_graphs && not should_open && m.right_sidebar_open) then
-        Runtime.send Action.Toggle_right_sidebar;
-      let originals =
-        if not should_open then []
-        else List.map (fun wire ->
-          let key = Option.get (Wire.map_get_string wire "key")
-          and kind = Option.get (Wire.map_get_string wire "kind")
-          and title = Option.get (Wire.map_get_string wire "title") in
-          let item = Option.get (static_item key kind title) in
-          { item with uuid = Wire.map_get_uuid wire "uuid";
-                      page_ref = Wire.map_get_string wire "ref" }) (saved_sidebar_items saved)
-      in
-      let hydrated = Js.Promise.all (Array.of_list (List.map (refresh_item repo) originals))
-          |> Js.Promise.catch (fun _ ->
-              Ui_services.log_error "Right sidebar restore failed";
-              Js.Promise.resolve (Array.of_list originals)) in
-      ignore (let* items = hydrated in
-        if !(st.restored_repo) = Some repo && Runtime.repo () = repo then begin
-          let current = Runtime.signal_get st.items in
-          let restored = Array.to_list items |> List.filter (fun (item : item) ->
-            not (List.exists (fun (live : item) -> live.key = item.key) current)) in
-          set_items st (current @ restored);
-          st.restoring := false;
-          persist_right_sidebar st
-        end;
-        Js.Promise.resolve ())
-  | _ -> ()
-
 let on_model st (m : Model.t) =
-  if !(st.history_repo) <> m.repo then ignore (Ui_effect.issue history_request);
-  restore_right_sidebar st m;
-  persist_right_sidebar st;
   (match m.repo with
    | Some repo when !home_context <> Some (repo, configured_home m) ->
        Runtime.signal_set st.favorite_drop None;
@@ -1485,67 +675,26 @@ let on_model st (m : Model.t) =
          | _ -> ())
    | _ -> ());
   let menu = Runtime.signal_get st.open_menu in
-  let owner_open =
-    if String.starts_with ~prefix:"item-" menu then m.right_sidebar_open
-    else m.left_sidebar_open in
-  if menu <> "" && not owner_open then Runtime.signal_set st.open_menu ""
+  if menu <> "" && not m.left_sidebar_open then Runtime.signal_set st.open_menu ""
 
 let close_menu st = Runtime.signal_set st.open_menu ""
 
 (* anchor for the graphs-selector dropdown — the trigger row's
    bottom-left corner (cljs popup-show! align :start) *)
-(* anchor for the right-sidebar item actions menu — (cx, top, bottom)
-   of the event target, matching cljs popup-show! *)
-type item_menu_anchor = Item_trigger | Item_rect of (float * float * float * float)
-let im_anchor = ref Item_trigger
-
-let open_item_menu st key ~ax ~atop ~abot =
-  im_anchor := Item_rect (ax, atop, 0., abot -. atop);
-  Runtime.signal_set st.open_menu ("item-" ^ key)
-
-(* same toggle contract as toggle_menu, for the item-actions dots
-   button; contextmenu callers keep open_item_menu since a right-click
-   is a move/re-open gesture, not a toggle *)
-let toggle_item_menu st key =
-  im_anchor := Item_trigger;
-  toggle_menu st ("item-" ^ key)
-
 (* cljs left_sidebar.cljs x-menu-content: right-click or the dots
-   button on a favorites/recent row opens the unfavorite/open-in-sidebar
-   dropdown at the pointer; right-click on a right-sidebar item header
-   opens its actions menu *)
+   button on a favorites/recent row opens the unfavorite
+   dropdown at the pointer *)
 let on_doc_contextmenu st ev =
-  match click_target "#left-sidebar [data-lp-ref]" ev with
+  match click_target "#left-sidebar .favorite-item [data-lp-ref]" ev with
   | Some el -> (
       prevent_default ev;
       match el.Ui_services.attr "data-lp-ref" with
       | Some target ->
           let ax, atop, abot = anchor_of_raw_target ev in
           open_lp_menu st ~target
-            ~recent:(el.Ui_services.attr "data-lp-recent" = Some "1")
             ~ax ~atop ~abot
       | None -> ())
-  | None -> (
-      match
-        click_target "#right-sidebar .sidebar-item-header" ev
-      with
-      | Some hdr -> (
-          (* sidebar items carry their key on accessibility_identifier
-             (element id "sbi-<key>") since the component migration *)
-          match closest hdr ".sidebar-item" with
-          | Some it -> (
-              prevent_default ev;
-              match it.Ui_services.attr "id" with
-              | Some id
-                when String.length id > 4
-                     && String.sub id 0 4 = "sbi-" ->
-                  let ax, atop, abot = anchor_of_raw_target ev in
-                  open_item_menu st
-                    (String.sub id 4 (String.length id - 4))
-                    ~ax ~atop ~abot
-              | _ -> ())
-          | None -> ())
-      | None -> ())
+  | None -> ()
 ;;
 
 let page_ref_target ev = click_target "a.page-ref, a.tag" ev
@@ -1582,35 +731,27 @@ let on_doc_auxclick (ev : Ui_services.ev) =
 
 (* workspace tab gesture vocabulary — aligned with browsers/Obsidian:
    plain click navigates in place, mod+click opens a new tab, shift+click
-   opens the right sidebar (long-standing Logseq vocabulary) *)
+   opens a split *)
 let tab_modifier ~ctrl ~meta =
   Option.is_some !Layout_state.st_ref && (if Ui_services.env_is_mac () then meta else ctrl)
 
-let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt:_ ref_ =
+let activate_page_ref_gesture ~ctrl ~shift ~meta ref_ =
   if shift && tab_modifier ~ctrl ~meta then Page_ops.open_ref_in_new_window ref_
   else if tab_modifier ~ctrl ~meta then open_ref_in_tab ref_
   else if shift then begin
     Page_ops.cancel_title_navigation ();
-    open_ref st ref_
+    Layout_state.open_beside ref_
   end else
     Page_ops.after_title_edit (fun () -> navigate_to_page ref_)
 
-let activate_page_ref st ev ref_ =
-  (* cljs open-page-ref: Shift opens in the sidebar. *)
-  activate_page_ref_gesture st ~ctrl:ev.Ui_services.ctrl
-    ~shift:ev.Ui_services.shift ~meta:ev.Ui_services.meta
-    ~alt:ev.Ui_services.alt ref_
+let activate_page_ref (ev : Ui_services.ev) ref_ =
+  activate_page_ref_gesture ~ctrl:ev.ctrl ~shift:ev.shift ~meta:ev.meta ref_
 
 (* native element presses reach the dispatcher through the render_inline
-   hook; the latest sidebar state is resolved at press time *)
-let () =
-  Render_inline.page_ref_gesture_press :=
-    fun ~ctrl ~shift ~meta ~alt target ->
-      (match !st_ref with
-       | Some st -> activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt target
-       | None -> ())
+   hook *)
+let () = Render_inline.page_ref_gesture_press := activate_page_ref_gesture
 
-let on_doc_click st ev =
+let on_doc_click ev =
   (* in-app anchors all render href="#" (page-ref, tag, link-item,
      timestamps) and navigate through their own handlers — without
      preventDefault the browser's "#" default stomps the programmatic
@@ -1629,7 +770,7 @@ let on_doc_click st ev =
         | Some _ when (ev.ctrl || (Ui_services.env_is_mac () && ev.meta))
                       && el.Ui_services.attr "data-pdf-annotation" = Some "true" ->
             Page_ops.open_ref_in_new_window target
-        | _ -> activate_page_ref st ev target) (page_ref_destination el)
+        | _ -> activate_page_ref ev target) (page_ref_destination el)
   | None ->
       (* cljs left_sidebar.cljs: below the sm breakpoint a tap on a
          navigation target inside the open sidebar closes it *)
@@ -1639,21 +780,20 @@ let on_doc_click st ev =
                #left-sidebar .favorites .bd, \
                #left-sidebar .recent .bd, #left-sidebar .nav-header" ev <> None
       then Runtime.send Action.Toggle_left_sidebar
-      else Option.iter (open_uuid st) (Block_selection.shift_page_title_uuid ev)
+      else Option.iter Layout_state.open_beside (Block_selection.shift_page_title_uuid ev)
 
 (* Keyboard activations registered by rows whose press logic is a
    view-local closure (nav items navigate through hash side effects
    rather than a page ref). The row carries data-kb-action="<key>" and
    the handler invokes the same closure its press would — one code
    path, no duplicated navigation logic. *)
-let kb_actions : (string, bool -> unit) Hashtbl.t = Hashtbl.create 8
+let kb_actions : (string, unit -> unit) Hashtbl.t = Hashtbl.create 8
 
 let register_kb_action key f = Hashtbl.replace kb_actions key f
 
 (* Keyboard activation for sidebar rows. Real buttons/links activate
    themselves through the browser; the retained rows are plain divs, so
-   Enter/Space on a focused row must run the same navigation as its press.
-   Shift mirrors the click behavior: open in the right sidebar. *)
+   Enter/Space on a focused row must run the same navigation as its press. *)
 let sidebar_kb_target (ev : Ui_services.ev) =
   match ev.Ui_services.target with
   | Some el -> (
@@ -1684,7 +824,7 @@ let sidebar_kb_target (ev : Ui_services.ev) =
               | None -> None))
   | None -> None
 
-let on_doc_keydown st (ev : Ui_services.ev) =
+let on_doc_keydown (ev : Ui_services.ev) =
   match ev.Ui_services.key with
   | Some k -> (
       match k with
@@ -1694,21 +834,21 @@ let on_doc_keydown st (ev : Ui_services.ev) =
           (* The SDL host delivers keydown without the browser's anchor click. *)
           Option.iter (fun ref_ ->
             prevent_default ev;
-            if not ev.repeat then activate_page_ref st ev ref_)
+            if not ev.repeat then activate_page_ref ev ref_)
             (Option.bind (page_ref_target ev) page_ref_destination)
       | "Enter" | " "
         when not (ev.composing || ev.default_prevented || ev.repeat || ev.ctrl || ev.meta || ev.alt) -> (
           match sidebar_kb_target ev with
           | Some (`Page ref_) ->
               prevent_default ev;
-              activate_page_ref st ev ref_;
+              activate_page_ref ev ref_;
               (* mirror the click path: below the sm breakpoint the open
                  sidebar is an overlay that must not cover the destination *)
               if sm_breakpoint () && (model ()).Model.left_sidebar_open then
                 Runtime.send Action.Toggle_left_sidebar
           | Some (`Action f) ->
               prevent_default ev;
-              f ev.Ui_services.shift;
+              f ();
               if sm_breakpoint () && (model ()).Model.left_sidebar_open then
                 Runtime.send Action.Toggle_left_sidebar
           | None -> ())
@@ -1748,8 +888,6 @@ let init (ms : Model.t Signal.signal) : t =
         ; recents = Signal.state owner []
         ; nav_checked = Signal.state owner (nav_checked_of_storage ())
         ; nav_tag_uuids = Signal.state owner []
-        ; items = Signal.state owner []
-        ; block_sources = Hashtbl.create 8
         ; open_menu = Signal.state owner ""
         ; groups_collapsed = Signal.state owner []
         ; left_width =
@@ -1767,31 +905,16 @@ let init (ms : Model.t Signal.signal) : t =
                          (I18n.tf "settings.preference/invalid-ignored"
                             [ left_width_key ]);
                        left_width_default))
-        ; right_fraction =
-            Signal.state owner
-              (fraction_of_storage ~key:"ls-right-sidebar-width"
-                 ~default:
-                   (default_right_fraction
-                      (Ui_services.dom_viewport_width ())))
         ; viewport_w = Signal.state owner (Ui_services.dom_viewport_width ())
-        ; restored_repo = ref None
-        ; restoring = ref true
-        ; history_repo = ref None
-        ; history_state = ref None
         }
       in
       st_ref := Some st;
       model_signal := Some ms;
-      bind_history st;
       ignore (Signal.subscribe ~emit_initial:false ms (on_model st));
-      Ui_services.dom_on_document_event "ls:open-right-sidebar" (fun ev ->
-          match detail_string "uuid" ev with
-          | Some u -> open_uuid st u
-          | None -> ());
-      Ui_services.dom_on_document_event "click" (on_doc_click st);
+      Ui_services.dom_on_document_event "click" on_doc_click;
       Ui_services.dom_on_document_event "auxclick" on_doc_auxclick;
       Ui_services.dom_on_document_event ~capture:true "contextmenu" (on_doc_contextmenu st);
-      Ui_services.dom_on_document_event "keydown" (on_doc_keydown st);
+      Ui_services.dom_on_document_event "keydown" on_doc_keydown;
       Ui_services.dom_on_document_event ~capture:true "mousemove" on_measure_mousemove;
       Ui_services.dom_on_document_event ~capture:true "focusin" on_measure_focus;
       Ui_services.dom_on_document_event "touchstart" on_doc_touchstart;
@@ -1825,10 +948,3 @@ let toggle_nav st nav checked =
   in
   Runtime.signal_set st.nav_checked next;
   persist_nav_checked next
-
-let open_as_page st (it : item) =
-  match it.page_ref with
-  | Some r ->
-      navigate_to_page r;
-      close_menu st
-  | None -> ()

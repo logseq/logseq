@@ -768,10 +768,10 @@ let run_structure ?recover ?current_guard ~restore p finish =
   (Option.get !completion) complete
 
 (* Arm the optimistic editor now and again after canonical rows land. *)
-let with_focus_after ~restore uuid caret p =
+let with_focus_after ?recover ~restore uuid caret p =
   S.click_point := None;
   request_focus uuid caret;
-  run_structure ~restore p (fun () ->
+  run_structure ?recover ~restore p (fun () ->
     match S.editing () with
     | Some e when e.S.uuid = uuid -> request_focus uuid e.S.model.Edit_model.caret
     | _ -> ())
@@ -837,9 +837,15 @@ let scope_of_el el =
   | None -> "main"
 
 let scope_of_uuid uuid =
-  match Ui_services.dom_by_id ("ls-block-" ^ uuid) with
-  | Some el -> scope_of_el el
-  | None -> "main"
+  let shows scope = S.is_pane_scope scope
+    && Option.is_some (Ui_services.dom_by_id (S.row_id ~scope uuid)) in
+  match List.find_opt shows
+      (Option.to_list (!S.focused_pane_scope ()) @ [S.interaction_scope ()]) with
+  | Some scope -> scope
+  | None ->
+      match Ui_services.dom_by_id ("ls-block-" ^ uuid) with
+      | Some el -> scope_of_el el
+      | None -> "main"
 
 (* Text may be waiting on asynchronous caret geometry. Replay it while
    the editor that accepted it still owns the buffer. *)
@@ -1251,7 +1257,7 @@ let flush_edit () =
 let () = S.close_block_editor := blur_commit
 
 (* Run the context commit in the same turn that observes a clean editor. *)
-let after_pending_input ?(dismiss_drafts = true) commit =
+let after_pending_input ?(dismiss_drafts = true) ?(keep_editor = fun () -> false) commit =
   let context = Runtime.repo (), Runtime.route () in
   let editing = S.editing () in
   let rec drain () =
@@ -1291,6 +1297,7 @@ let after_pending_input ?(dismiss_drafts = true) commit =
            || S.structure_pending () || not (Queue.is_empty S.pending_edit_actions)
            || !S.pending_focus_actions <> [] then drain () else
         match S.editing () with
+        | Some _ when keep_editor () -> commit ()
         | Some e when S.is_draft e ->
             clear_pending_blur ();
             if dismiss_drafts then dismiss_draft e;
@@ -1414,28 +1421,26 @@ let drop_own_order_list uuid block buffer parent =
    these placeholders when it lands *)
 let optimistic_edit ?owner ?(before_publish = fun () -> ())
     (f : Model.page -> Model.page option) =
+  let rec splice_journals acc = function
+    | [] -> ()
+    | (p : Model.page) :: rest -> (
+        match f p with
+        | Some p' ->
+            before_publish ();
+            Ops.send_refresh ?owner
+              (Action.Journals_spliced (List.rev_append acc (p' :: rest)))
+        | None -> splice_journals (p :: acc) rest)
+  in
   match !Runtime.current_page with
-  | Some page -> (
-      match f page with
-      | Some page' ->
-          before_publish ();
-          Page_delta.mark_own_commit page';
-          (let _ = Ui_services.perf_mark "optimistic:page-loaded" in
-           Ops.send_refresh ?owner (Action.Page_loaded page'))
-      | None -> ())
-  | None -> (
-      let rec loop acc = function
-        | [] -> ()
-        | (p : Model.page) :: rest -> (
-            match f p with
-            | Some p' ->
-                before_publish ();
-                Ops.send_refresh ?owner
-                  (Action.Journals_spliced
-                     (List.rev_append acc (p' :: rest)))
-            | None -> loop (p :: acc) rest)
-      in
-      loop [] !Runtime.current_journals)
+  | None -> splice_journals [] !Runtime.current_journals
+  | Some page ->
+      Option.iter (fun page' ->
+        before_publish ();
+        Page_delta.mark_own_commit page';
+        (let _ = Ui_services.perf_mark "optimistic:page-loaded" in
+         Ops.send_refresh ?owner (Action.Page_loaded page'))) (f page);
+      (* A pane can show the journals before the route follows its focus. *)
+      if S.shows_journals () then splice_journals [] (Runtime.model ()).Model.journals
 
 (* Apply the same splice to each mounted copy, staging the new editor
    exactly once before the first changed outline is published. *)
@@ -4348,11 +4353,6 @@ let toggle_open_blocks () =
 module History_ui = struct
   let map fields = Wire.Map (List.map (fun (key, value) -> Wire.kw key, value) fields)
 
-  let sidebar_snapshot = ref (fun () -> [])
-  let restore_sidebar = ref (fun (_ : Wire.t) -> Js.Promise.resolve ())
-  let paused = ref false
-  let restore_task = ref (Js.Promise.resolve ())
-  let restore_epoch = ref 0
 
   (* The router installs the hash route that produced the currently
      displayed route. Heading deep links commit as block zooms, but history
@@ -4379,8 +4379,8 @@ module History_ui = struct
       | Model.File path -> "file", ["path", Wire.String path]
       | Model.Plugin_page id -> "plugin", ["id", Wire.String id]
       | Model.Not_found path -> "not-found", ["path", Wire.String path] in
-    map (("route-data", map ["to", Wire.Keyword destination;
-      "path-params", map parameters; "query-params", Wire.Nil]) :: !sidebar_snapshot ())
+    map ["route-data", map ["to", Wire.Keyword destination;
+      "path-params", map parameters; "query-params", Wire.Nil]]
 
   let current_snapshot () = snapshot (!route_for_snapshot ())
 
@@ -4414,7 +4414,7 @@ module History_ui = struct
       (Runtime.signal_get st.layout).Layout_model.active_ws) !Layout_state.st_ref
 
   let record_states old_state new_state =
-    if not (Ui_services.env_publishing ()) && not !paused && old_state <> new_state then
+    if not (Ui_services.env_publishing ()) && old_state <> new_state then
       match (Runtime.model ()).Model.repo with
       | None -> ()
       | Some repo ->
@@ -4442,11 +4442,6 @@ module History_ui = struct
     restoring := None;
     if not restoring_route then record_states old_state new_state
 
-  let record_sidebar ~before ~after =
-    let route = Option.get (Wire.get (current_snapshot ()) "route-data") in
-    let state sidebar = map (("route-data", route) :: sidebar) in
-    record_states (state before) (state after)
-
   let restore result =
     match Wire.get result "ui-state-str" with
     | None | Some Wire.Nil -> false
@@ -4466,15 +4461,6 @@ module History_ui = struct
              navigation_target := Some target;
              Ui_services.nav_set_hash (Runtime.nav_hash target)
          | _ -> ());
-        paused := true;
-        incr restore_epoch;
-        let epoch = !restore_epoch in
-        let finish () = if epoch = !restore_epoch then paused := false in
-        let task = Js.Promise.resolve ()
-          |> Js.Promise.then_ (fun () -> !restore_sidebar state)
-          |> Js.Promise.then_ (fun () -> finish (); Js.Promise.resolve ()) in
-        ignore (task |> Js.Promise.catch (fun _ -> finish (); Js.Promise.resolve ()));
-        restore_task := task;
         true
     | Some _ -> invalid_arg "Navigation history must contain a Transit string"
 end
@@ -4605,14 +4591,13 @@ let restore_editor_history result =
 let restore_history result =
   let has_editor_cursor = Option.is_some (Ops.history_cursor result) in
   let ui_restored = History_ui.restore result in
-  if ui_restored && not has_editor_cursor then !(History_ui.restore_task) else
+  if ui_restored && not has_editor_cursor then Js.Promise.resolve () else
   if ui_restored && !(History_ui.navigation_started) then begin
     (* Route loading must not be tied to this structure operation: navigation
        itself waits for pending editor input to finish. Complete undo now,
        then restore the editor cursor once the restored route is mounted. *)
     let restore_after_navigation =
       let* () = wait_restored_navigation () in
-      let* () = !(History_ui.restore_task) in
       let expected = !(History_ui.navigation_target) in
       History_ui.navigation_target := None;
       let current = History_ui.href (History_ui.current_snapshot ()) in
@@ -4622,9 +4607,8 @@ let restore_history result =
       |> Js.Promise.catch (fun error ->
         Ui_services.log_error ("history cursor restoration failed", error);
         Js.Promise.resolve ()));
-    !(History_ui.restore_task)
+    Js.Promise.resolve ()
   end else
-  let* () = if ui_restored then !(History_ui.restore_task) else Js.Promise.resolve () in
   restore_editor_history result
 
 let () = S.restore_history := restore_history
@@ -4907,6 +4891,53 @@ let arrow_nav ?model uuid up =
 let arrow_edge uuid up =
   ignore (move_boundary ~horizontal:true ~up ~caret:0 (`Block (S.interaction_scope (), uuid)))
 
+(* A page owns its top-level rows. A zoomed block is the only top-level row
+   and owns its children. A link shows rows that belong to its target. *)
+let owned_rows owner blocks =
+  match blocks with
+  | [ ({ Model.block_uuid = Some uuid; _ } as root) ] when uuid = owner ->
+      if root.block_link <> None then None
+      else Some (root.block_children, fun rows -> [ { root with block_children = rows } ])
+  | _ -> Some (blocks, Fun.id)
+
+(* Publish to the same outline as the pressed footer. Navigation may still
+   be loading the route for a pane that just gained focus. *)
+let append_outline scope owner =
+  let outline read publish =
+    Option.map (fun (rows, _) ->
+      rows, fun transform ->
+        Option.iter (fun (rows, rebuild) ->
+          Option.iter (fun rows -> publish (rebuild rows)) (transform rows))
+          (Option.bind (read ()) (owned_rows owner)))
+      (Option.bind (read ()) (owned_rows owner)) in
+  match S.block_source scope with
+  | Some ({source_kind = Outliner; publish_blocks = Some publish; _} as source) ->
+      outline (fun () ->
+        if Option.exists ((==) source) (S.block_source scope) then Some (source.source_blocks ())
+        else None) publish
+  | Some {source_kind = Journal_list; _} | None ->
+      (* The main route is built in. Only panes register a source. *)
+      let owns page = page.Model.page_uuid = Some owner in
+      (match S.journals_in_scope scope with
+       | Some _ ->
+           let journals () = Option.value (S.journals_in_scope scope) ~default:[] in
+           outline (fun () ->
+             Option.map (fun page -> page.Model.page_blocks) (List.find_opt owns (journals ())))
+             (fun blocks ->
+               Runtime.send (Action.Journals_spliced (List.map (fun page ->
+                 if owns page then { page with Model.page_blocks = blocks } else page)
+                 (journals ()))))
+       | None when S.is_page_scope scope ->
+           let page () = Option.bind (Runtime.model ()).Model.route_page (fun page ->
+             if owns page then Some page else None) in
+           outline (fun () -> Option.map (fun page -> page.Model.page_blocks) (page ()))
+             (fun blocks -> Option.iter (fun page ->
+               let page = { page with Model.page_blocks = blocks } in
+               Page_delta.mark_own_commit page;
+               Runtime.send (Action.Page_loaded page)) (page ()))
+       | None -> None)
+  | _ -> None
+
 (* The add-button's owner can be a page or a zoomed block in any scope. *)
 let append_block ?for_page ?(scope = "main") ?(library = false) () =
   let owner =
@@ -4920,35 +4951,54 @@ let append_block ?for_page ?(scope = "main") ?(library = false) () =
   match owner with
   | None -> ()
   | Some (puuid, library) ->
-      let new_uuid = Ui_services.env_random_uuid () in
-      let stage st =
-        S.add_block_entry_in_flight := false;
-        { st with
-          S.editing =
-            Some (S.mk_editing ~uuid:new_uuid ~buffer:"" ~scope ~base:"" ())
-        ; selection_scope = scope
-        ; selected = S.String_set.empty
-        ; selected_footer = None
-        ; anchor = None
-        ; action_bar = false
-        }
-      in
-      (* Empty pages initialize editor state when their first row mounts. *)
-      let restore = S.editing () in
-      S.add_block_entry_in_flight := true;
-      (try
-         flush_edit ();
-         if S.ready () then S.set stage
-         else S.defer_init stage
-       with error ->
-         S.add_block_entry_in_flight := false;
-         raise error);
-      with_focus_after ~restore new_uuid 0
-        (Ops.apply_and_refresh
-           [ Ops.insert_blocks ~bottom:true
-               [ Ops.block_map ~title:"" ~page:library new_uuid ]
-               puuid ~sibling:false
-           ])
+      let outline = append_outline scope puuid in
+      match outline, S.editing () with
+      | Some (blocks, _), Some e when e.scope = scope && live_buffer e.uuid = ""
+          && (match List.rev blocks with
+              | last :: _ -> Model.block_has_uuid e.uuid last
+              | [] -> false) ->
+          request_focus e.uuid 0
+      | _ ->
+          let new_uuid = Ui_services.env_random_uuid () in
+          let stage st =
+            S.add_block_entry_in_flight := false;
+            { st with
+              S.editing =
+                Some (S.mk_editing ~uuid:new_uuid ~buffer:"" ~scope ~base:"" ())
+            ; selection_scope = scope
+            ; selected = S.String_set.empty
+            ; selected_footer = None
+            ; anchor = None
+            ; action_bar = false
+            }
+          in
+          (* Empty pages initialize editor state when their first row mounts. *)
+          let restore = S.editing () in
+          S.add_block_entry_in_flight := true;
+          let recover =
+            try
+              flush_edit ();
+              match outline with
+              | Some (_, update) ->
+                  let row = Model.empty_block ~uuid:new_uuid ~title:"" ~is_page:library in
+                  Runtime.publish_together (fun () ->
+                    S.set_silent stage;
+                    update (fun blocks -> Some (blocks @ [row])));
+                  Some (fun _current ->
+                    update (fun blocks -> Model.delete_in_blocks blocks new_uuid);
+                    restore)
+              | None ->
+                  if S.ready () then S.set stage else S.defer_init stage;
+                  None
+            with error ->
+              S.add_block_entry_in_flight := false;
+              raise error in
+          with_focus_after ?recover ~restore new_uuid 0
+            (Ops.apply_and_refresh
+               [ Ops.insert_blocks ~bottom:true
+                   [ Ops.block_map ~title:"" ~page:library new_uuid ]
+                   puuid ~sibling:false
+               ])
 
 let open_selected_block ~at_end () =
   let uuids = selected_uuids () in

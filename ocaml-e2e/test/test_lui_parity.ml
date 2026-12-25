@@ -262,26 +262,28 @@ let () =
       let* () = E2e_assert.is_visible_l toggle in
       let* () = Pw.click_l toggle in
       let* () = E2e_assert.is_visible_l row in
-      let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.str (uuid page) |] in
-      let* () = Pw.click env ".cp__right-sidebar button:has-text('Open properties')" in
-      let* () = Pw.click env ".cp__right-sidebar .hidden-properties-toggle-key:has-text('Show hidden properties')" in
-      let* () = E2e_assert.have_count_l row 2 in
-      let* () = Pw.click env ".cp__right-sidebar .hidden-properties-toggle-key" in
-      let* () = E2e_assert.have_count_l row 1 in
-      E2e_assert.have_count_l (Ls_locator.filter env ".cp__right-sidebar .property-pair" ~has_text:property_name) 0);
+      let* { Panes.main; side } = Panes.open_beside env (uuid page) in
+      let toggle_in pane = Pw.click env (pane ^ ".hidden-properties-toggle-key") in
+      let shown pane count = E2e_assert.have_count_l
+          (Ls_locator.filter env (pane ^ ".property-pair") ~has_text:property_name) count in
+      let* () = toggle_in side in
+      let* () = shown side 1 in
+      let* () = shown main 0 in
+      let* () = toggle_in main in
+      shown main 1);
 
-  t "property-interaction-sidebar-table-target" (fun env ->
+  t "property-interaction-pane-table-target" (fun env ->
       let create_tag name = Api.ls_api_call env "editor.createTag" [| Api.str name |] in
       let* main = create_tag "Roadmap" in
-      let* sidebar = create_tag "Release" in
+      let* release = create_tag "Release" in
       let* _ = Api.ls_api_call env "editor.upsertProperty"
           [| Api.str "Estimate"; Api.obj ["type", Api.str "number"] |] in
       let* () = visit env main in
-      let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.str (uuid sidebar) |] in
-      let* () = Pw.click env ".cp__right-sidebar button:has-text('New property')" in
+      let* { Panes.side; main = _ } = Panes.open_beside env (uuid release) in
+      let* () = Pw.click env (side ^ "button:has-text('New property')") in
       let* () = Pw.fill env ".ls-property-dialog input" "Estimate" in
       let* () = Pw.click env ".ls-property-dialog button:has-text('Estimate')" in
-      let* _ = E2e_assert.is_visible env ".cp__right-sidebar .ls-table-header-cell:has-text('Estimate')" in
+      let* _ = E2e_assert.is_visible env (side ^ ".ls-table-header-cell:has-text('Estimate')") in
       E2e_assert.have_count env ".ls-table-header-cell:has-text('Estimate')" 1);
 
   t "property-interaction-unset-only-removes-present-properties" (fun env ->
@@ -480,8 +482,8 @@ let () =
       let* () = Pw.press env "Enter" in
       Pw.wait_for env ".bottom-property-pill input:focus");
 
-  t "property-interaction-sidebar-pills" (fun env ->
-      let* page = create_page env "sidebar-pills" in
+  t "property-interaction-pane-pills" (fun env ->
+      let* page = create_page env "pane-pills" in
       let* block = append env page "Review onboarding" in
       let set name ty value =
         let* _ = Api.ls_api_call env "editor.upsertProperty"
@@ -491,16 +493,15 @@ let () =
       let* _ = set "Estimate" "number" (Api.num 3.) in
       let* _ = set "Brief" "string" (Api.str "First run") in
       let* _ = set "Approved" "checkbox" (Api.bool false) in
-      let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.str (uuid page) |] in
-      let sidebar = ".cp__right-sidebar " in
-      let* () = Pw.click env (sidebar ^ "#block-content-" ^ uuid block) in
-      let* () = Pw.wait_for env (sidebar ^ ".ed-input:focus") in
+      let* { Panes.side; main = _ } = Panes.open_beside env (uuid page) in
+      let* () = Pw.click env (side ^ "#block-content-" ^ uuid block) in
+      let* () = Pw.wait_for env (side ^ ".ed-input:focus") in
       let* () = Pw.press_all env ["End"; "ArrowDown"] in
-      let* () = Pw.wait_for env (sidebar ^ ".bottom-property-pill:focus:has-text('Estimate')") in
+      let* () = Pw.wait_for env (side ^ ".bottom-property-pill:focus:has-text('Estimate')") in
       let* () = Pw.press env "ArrowRight" in
-      let* () = Pw.wait_for env (sidebar ^ ".bottom-property-pill:focus:has-text('Brief')") in
+      let* () = Pw.wait_for env (side ^ ".bottom-property-pill:focus:has-text('Brief')") in
       let* () = Pw.press env "Enter" in
-      let* () = Pw.wait_for env (sidebar ^ ".bottom-property-pill input:focus") in
+      let* () = Pw.wait_for env (side ^ ".bottom-property-pill input:focus") in
       wait env "document.activeElement.value === 'First run'");
 
   t "property-interaction-reopen-deadline" (fun env ->

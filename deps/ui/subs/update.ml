@@ -37,7 +37,7 @@ let page_document_title (page : Model.page) =
 let effects (action : Action.t) : unit =
   match action with
   | Action.Boot_graph_ready (repo, _) ->
-      !(Subs_state.on_navigate) ();
+      !(Subs_state.on_navigate) None;
       Subs_state.current_repo := Some repo;
       Subs_state.current_graph_uuid := None;
       Subs_state.app_hooks.on_graph_opened repo;
@@ -46,7 +46,7 @@ let effects (action : Action.t) : unit =
       Subs_state.app_hooks.plugin_event "current-graph-changed"
         (Json.Object [])
   | Action.Graph_closed ->
-      !(Subs_state.on_navigate) ();
+      !(Subs_state.on_navigate) None;
       Subs_state.current_repo := None;
       Subs_state.current_graph_uuid := None;
       Subs_state.current_page := None;
@@ -54,7 +54,7 @@ let effects (action : Action.t) : unit =
         (Json.Object []);
       Subs_state.current_route := None
   | Action.Boot_failed _ ->
-      !(Subs_state.on_navigate) ()
+      !(Subs_state.on_navigate) None
   | Action.Page_loaded page ->
       Subs_state.app_hooks.nav_load_done ();
       (* a fresh full-fetch replaces the tree at an unknown rev — the
@@ -94,7 +94,7 @@ let effects (action : Action.t) : unit =
       Page_delta.reset ();
       Subs_state.clear_page_items ();
       Subs_state.clear_journal_items ();
-      !(Subs_state.on_navigate) ();
+      !(Subs_state.on_navigate) (Some r);
       Subs_state.current_page := None;
       Subs_state.current_route := Some r;
       (* in-graph routes always carry ?graph-id — navigation call sites
@@ -141,7 +141,7 @@ let update (model : t) (action : Action.t) : t =
          so the header indicator only shows the new graph once its conn
          reports — a stale "on.idle" would let e2e switch-graph proceed
          while the navigation is still in flight *)
-      { model with phase = Ready; repo = Some repo; graph_config=config; rtc = None
+      { model with phase = Ready; repo = Some repo; graph_config=config; rtc = None; journals = []
       ; journals_status = Journal_pending
       ; context_revision = next_context_revision model }
   | Boot_failed message ->
@@ -248,11 +248,6 @@ let update (model : t) (action : Action.t) : t =
       Subs_state.app_hooks.plugin_event "sidebar-visible-changed"
         (Json.Object [ ("visible", Json.Bool open_) ]);
       { model with left_sidebar_open = open_ }
-  | Toggle_right_sidebar ->
-      let open_ = not model.right_sidebar_open in
-      Subs_state.app_hooks.plugin_event "sidebar-visible-changed"
-        (Json.Object [ ("visible", Json.Bool open_) ]);
-      { model with right_sidebar_open = open_ }
   | Toast_push t ->
       { model with
         toasts = { t with toast_id = model.toast_next } :: model.toasts

@@ -2015,7 +2015,7 @@ let () =
                     let caret =
                       match !editor_ime with
                       | Some (_, ime) -> Host_requests.editor_overlay_ops ~ime ~color
-                      | None when !caret_blink_on ->
+                      | None when !caret_blink_on && not (Pane_driver_host.moving ()) ->
                           Host_requests.editor_overlay_ops ~ime:Lui_ime.initial ~color
                       | None -> []
                     in
@@ -2068,7 +2068,9 @@ let () =
                          cached_overlay := Some
                            (retained_ops, retained_glyphs, key, s.Lui_scene.ops,
                             s.Lui_scene.glyphs, s.Lui_scene.width)))
-                  (fun () -> (!renderer_cell).Lui_host.render s))) }
+                  (fun () ->
+                    Pane_driver_host.decorate ~now:(perf_s ()) s;
+                    (!renderer_cell).Lui_host.render s))) }
   in
   let host_cell = ref None in
   let host_req_repaint = ref false in
@@ -3694,8 +3696,8 @@ let () =
       | Input.Key_down (key, mods, false) when selection_bar_owns_escape key mods ->
           (* The selection action bar is app-controlled chrome, not a modal
              overlay: unmodified Escape belongs to the outliner document
-             handler so the first press hides the bar and the next clears
-             the selection. Reserve repeats with that same physical press. *)
+             handler, which clears the selection and hides the bar. Reserve
+             repeats with that same physical press. *)
           Hashtbl.replace overlay_key_releases key ();
           []
       | Input.Key_down _ when Keyboard_capture.active () -> []
@@ -5495,6 +5497,15 @@ let () =
   (* Keep disclosures immediate on hosts without a motion preference. *)
   if Host_platform.is_macos || Sys.win32 then
     Platform_native.reduced_motion := Native_window.reduced_motion;
+    if not (Settings_window.is_child || capture_window) then
+      Pane_driver_host.install
+        { store = store_of; scene = (fun () -> Lui_host.scene (Option.get !host_cell));
+          rect_of = shifted_layout_rect; scale = (fun () -> !scale_cell);
+          color = (fun _ -> Option.value ~default:(Lui_scene.color 255 255 255 255)
+            (Theme_vars.color_of "var(--ls-primary-background-color, background)"));
+          request_frame = (fun () -> host_req_repaint := true); now = perf_s;
+          snap_layout = (fun () ->
+            Option.iter (fun host -> Lui_host.set_reduced_motion host true) !host_cell) };
   Platform_native.document_restart := Some restart_renderer;
 
   let new_window () = Native_embed.platform_event "menu-new-window\n{}" in
@@ -5531,15 +5542,14 @@ let () =
       always_on_top := not !always_on_top;
       always_on_top_dirty := true
     | 21 -> Native_embed.platform_event "menu-open-settings\n{}"
-    | 22 -> Native_embed.platform_event "menu-toggle-right-sidebar\n{}"
-    | 23 -> Native_embed.platform_event "menu-toggle-wide-mode\n{}"
-    | 24 ->
+    | 22 -> Native_embed.platform_event "menu-toggle-wide-mode\n{}"
+    | 23 ->
       Native_embed.platform_event "menu-open-settings\n{\"tab\":\"keymap\"}"
-    | 25 -> apply_content_zoom `In
-    | 26 -> apply_content_zoom `Out
-    | 27 -> apply_content_zoom `Reset
-    | 28 -> Native_embed.platform_event "menu-close-tab\n{}"
-    | 29 -> native_app_op 6 (* Close Window *)
+    | 24 -> apply_content_zoom `In
+    | 25 -> apply_content_zoom `Out
+    | 26 -> apply_content_zoom `Reset
+    | 27 -> Native_embed.platform_event "menu-close-tab\n{}"
+    | 28 -> native_app_op 6 (* Close Window *)
     | _ -> ()
   in
   Callback.register "ocaml_host_menu_command" menu_command;
@@ -8076,7 +8086,7 @@ let () =
   let repaint_exposed () =
     let started = perf_s () in
     Host_interaction.advance_frame ui host ~now:started
-      ~reduced_motion:(Native_window.reduced_motion ());
+      ~reduced_motion:(Native_window.reduced_motion () || Pane_driver_host.changing_layout ());
     let w,h = Sdl.get_window_size !win in
     let resized = (w, h) <> !window_size || (use_cocoa && drawable () <> !window_pixels) in
     if resized then apply_actions (handle_input (Input.Resize (w, h)));
@@ -8253,7 +8263,7 @@ let () =
       Daemon_client.boot_mark "raise end"
     end;
     Host_interaction.advance_frame ui host ~now:(perf_s ())
-      ~reduced_motion:(Native_window.reduced_motion ());
+      ~reduced_motion:(Native_window.reduced_motion () || Pane_driver_host.changing_layout ());
     let events_before = metrics.event_count in
     let keys_before = metrics.key_downs in
     let events_started = perf_s () in
@@ -8614,6 +8624,7 @@ let () =
     let render_at = perf_s () in
     let frame_due = Renderer_metrics.frame_due ~vsync:frame_vsync
       ~deadline:!frame_deadline ~now:render_at in
+    let pane_motion = can_present && Pane_driver_host.active () in
     let present_interaction = Option.is_some metal && can_present
       && render_at -. !last_presentation_input < 0.75 in
     let input_frame_due = dirty && (frame_due || Option.is_some metrics.input_at) in
@@ -8642,7 +8653,7 @@ let () =
     else if not dirty && (frame_due || retry_input)
         && Host_interaction.can_render ~replay:replay_mode ~visible:can_present
           ~backing:use_cocoa
-        && ((present_interaction && render_at -. !last_render >= !replay_interval) || retry
+        && (pane_motion || (present_interaction && render_at -. !last_render >= !replay_interval) || retry
             || Renderer_metrics.panel_due metrics ~now:(perf_s ()) ~last_render:!last_render)
         && (match metal with Some m -> Lui_metal.ready m | None -> true) then begin
       (* Reuse the retained scene between input updates. A fresh scene
@@ -8749,7 +8760,7 @@ let () =
          if busy then test_last_activity := (!frame, now);
          let idle = !frame > 0 && not busy && now -. last_activity >= 0.05 in
          Host_test_control.tick control ~now ~run:(run_test_command ~idle));
-    match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction) ~now ~last_busy:!last_busy with
+    match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction || pane_motion) ~now ~last_busy:!last_busy with
     | Some timeout ->
         (* Trimming shrinks the drawable to 1x1. Keep it full size while
            visible so an idle accessibility action can present its update. *)

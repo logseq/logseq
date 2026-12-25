@@ -394,7 +394,7 @@ let keymap_escape st =
   if String.trim current.km_query = "" then Ui_services.dom_focus_body ()
   else Runtime.signal_set st { current with km_query = "" }
 
-let keymap_controls ?(sidebar = false) ?editing ~identifier ?on_appear ?search_identifier st =
+let keymap_controls ?(reference = false) ?editing ~identifier ?on_appear ?search_identifier st =
   let categories =
     List.filter_map
       (function Keymap_data.Category title -> Some title | _ -> None)
@@ -404,13 +404,13 @@ let keymap_controls ?(sidebar = false) ?editing ~identifier ?on_appear ?search_i
     [ Ui_components.Prop.position `sticky
     ; Ui_components.Prop.inset_top 0.
     ; Ui_components.Prop.z_index 10
-    ; Ui_components.Prop.padding_top (if sidebar then 6 else 20)
+    ; Ui_components.Prop.padding_top (if reference then 6 else 20)
     ; Ui_components.Prop.padding_bottom 5
     ]
   (column ~key:"km-ctl" ~style_class:"cp__shortcut-page-x-pane-controls" ~gap:8
     ~accessibility_identifier:identifier ?on_appear
-    ~padding_horizontal:(if sidebar then 4 else 16)
-    ~background:(if sidebar then Ui_components.sidebar_panel_background else "hsl(var(--background))")
+    ~padding_horizontal:(if reference then 4 else 16)
+    ~background:"hsl(var(--background))"
     [
       row ~key:"km-tb" ~style_class:"shortcut-toolbar-row" ~cross:`center
         ~main:`space_between ~flex_wrap:`wrap ~gap:12
@@ -418,7 +418,7 @@ let keymap_controls ?(sidebar = false) ?editing ~identifier ?on_appear ?search_i
           box ~key:"km-sw-w" ~grow:1. ~min_width:0
             [
               Ui_components.search_row ~key:"km-sw" ~height:30 ~radius:15
-                ~font_size:"0.875rem" ~pad_left:28 ~pad_right:28 ~autofocus:(not sidebar)
+                ~font_size:"0.875rem" ~pad_left:28 ~pad_right:28 ~autofocus:(not reference)
                 ~placeholder:(T.t "keymap/search-placeholder")
                 ~text_signal:(reactive (fun s -> s.km_query) (Signal.value st))
                 ~clear_label:(I18n.t "keymap/clear-search")
@@ -756,8 +756,8 @@ let keymap_row st editing ~key ~anchor (r : Keymap_data.row) =
     ]
 
 let keymap_pane ?state ?(placement = `Standalone) () : t =
- let sidebar = placement = `Sidebar in
- let embedded = sidebar || placement = `Settings in
+ let reference = placement = `Reference in
+ let embedded = reference || placement = `Settings in
  Lui_elements.scoped (fun context ->
   S.ensure context;
   let viewport = Ui_services.viewport_height_signal
@@ -841,7 +841,7 @@ let keymap_pane ?state ?(placement = `Standalone) () : t =
     else
       Ui_components.with_props [Ui_components.Prop.overflow `visible]
         (column ~key:"km-ul" ~style_class:"ls-plain-list"
-          ~gap:16 ~padding_horizontal:(if sidebar then 0 else 16) ~padding_vertical:8 (sections "" [] [] items))
+          ~gap:16 ~padding_horizontal:(if reference then 0 else 16) ~padding_vertical:8 (sections "" [] [] items))
   in
   let results_container children =
     Ui_components.with_props [Ui_components.Prop.padding_bottom 16]
@@ -858,9 +858,9 @@ let keymap_pane ?state ?(placement = `Standalone) () : t =
      (column ~key:"pane-keymap" ~style_class:"cp__shortcut-page-x" ~grow:(if embedded then 0. else 1.)
         ~min_height:0
         [
-          keymap_controls ~sidebar ~editing ~identifier ~search_identifier
+          keymap_controls ~reference ~editing ~identifier ~search_identifier
             ~on_appear:(fun _ -> measure_header ()) st;
-          Ui_components.with_props [Ui_components.Prop.padding_horizontal (if sidebar then 8 else 24); Ui_components.Prop.padding_top 4]
+          Ui_components.with_props [Ui_components.Prop.padding_horizontal (if reference then 8 else 24); Ui_components.Prop.padding_top 4]
             (Ui_components.form_desc ~key:"shortcut-help" ~value:(T.t "keymap/filter-help"));
           results_container
             [

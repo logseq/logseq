@@ -573,9 +573,17 @@
 (rule
  (copy ../src/sidebar/left_sidebar_view.mli left_sidebar_view.mli))
 (rule
- (copy ../src/sidebar/right_sidebar_view.ml right_sidebar_view.ml))
+ (copy ../src/pages/help_view.ml help_view.ml))
 (rule
- (copy ../src/sidebar/right_sidebar_view.mli right_sidebar_view.mli))
+ (copy ../src/pages/help_view.mli help_view.mli))
+(rule
+ (copy ../src/sdk/plugin_popup_view.ml plugin_popup_view.ml))
+(rule
+ (copy ../src/sdk/plugin_popup_view.mli plugin_popup_view.mli))
+(rule
+ (copy ../src/layout/pane_document.ml pane_document.ml))
+(rule
+ (copy ../src/layout/pane_document.mli pane_document.mli))
 (rule
  (copy ../src/sidebar/sidebar_state.ml sidebar_state.ml))
 (rule
@@ -595,6 +603,12 @@
 (rule
  (copy ../src/layout/layout_state.mli layout_state.mli))
 
+(rule
+ (copy ../src/layout/pane_motion.ml pane_motion.ml))
+(rule
+ (copy ../src/layout/pane_driver.ml pane_driver.ml))
+(rule
+ (copy ../src/layout/pane_drag.ml pane_drag.ml))
 (rule
  (copy ../src/layout/pane_items.ml pane_items.ml))
 (rule

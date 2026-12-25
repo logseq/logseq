@@ -510,26 +510,29 @@ let apply_template template_uuid target_uuid =
 
 (* mirror :block/collapsed? from the raw wire into editor state — the
    decoded Model.block drops it *)
-let rec collect_collapsed set (w : Wire.t) =
+let rec collect_blocks ~collapsed set (w : Wire.t) =
   match w with
   | Wire.Array xs | Wire.List xs ->
-      List.fold_left collect_collapsed set xs
+      List.fold_left (collect_blocks ~collapsed) set xs
   | _ -> (
       let set =
-        match
-          (Wire.map_get_uuid w "block/uuid", Wire.get w "block/collapsed?")
-        with
-        | Some u, Some (Wire.Bool true) -> S.String_set.add u set
+        match Wire.map_get_uuid w "block/uuid" with
+        | Some u when (Wire.get w "block/collapsed?" = Some (Wire.Bool true)) = collapsed ->
+            S.String_set.add u set
         | _ -> set
       in
       match Wire.get w "block/children" with
-      | Some children -> collect_collapsed set children
+      | Some children -> collect_blocks ~collapsed set children
       | None -> set)
 
+let collect_collapsed = collect_blocks ~collapsed:true
+
+(* Several pages can be on screen. Loading one of them must not unfold the
+   blocks of the others, so what was known about other blocks stays. *)
 let set_collapsed ?current set =
   let apply st =
     if Option.fold ~none:true ~some:(fun f -> f ()) current then
-      { st with S.collapsed = set }
+      { st with S.collapsed = S.String_set.union set st.S.collapsed }
     else st
   in
   (* on an empty page the first op's refresh runs before any block_row has
@@ -1010,32 +1013,30 @@ let prefetch_anchor_refs repo blocks =
   prefetch_anchor_refs_for ~current:(fun () -> context_current context) repo blocks
 
 (* shared page-blocks pipeline: collapse-state collection → embed-children
-   fill → collapse application → library view filter → tag-title resolution.
-   ~plain skips the collapse/embed/view shaping — sidebar items only need
-   decoded + tag-resolved blocks and must not touch editor collapse state. *)
-let blocks_of_tree_wire_for ~current ?(plain = false) ?(prefetch_refs = true)
+   fill → collapse application → library view filter → tag-title resolution. *)
+let blocks_of_tree_wire_for ~current ?(prefetch_refs = true)
     ?(publish_collapsed = fun ~current collapsed -> set_collapsed ~current collapsed)
     repo (p : Model.page) blocks_w =
   check_loader_result blocks_w;
   let load_titles = tag_titles_from_tree blocks_w in
-  if plain then resolve_block_tags_for ~load_titles (Some repo) (Decode.blocks_of_wire blocks_w)
-  else
-    let collapsed = ref S.String_set.empty in
-    collapsed := collect_collapsed !collapsed blocks_w;
-    let decoded = Decode.blocks_of_wire blocks_w in
-    let refs = if prefetch_refs then prefetch_anchor_refs_for ~current repo decoded
-      else Js.Promise.resolve () in
-    let* blocks = fill_embed_children ~current repo (ancestors_of p) collapsed decoded in
-    let* () = refs in
-    if not (current ()) then Js.Promise.resolve blocks else begin
-      publish_collapsed ~current !collapsed;
-      resolve_block_tags_for ~load_titles (Some repo)
-        (Decode.view_blocks ~library:p.Model.page_is_library blocks)
-    end
+  let folded = collect_collapsed S.String_set.empty blocks_w in
+  let unfolded = collect_blocks ~collapsed:false S.String_set.empty blocks_w in
+  let collapsed = ref folded in
+  merge_collapsed ~current S.String_set.empty unfolded;
+  let decoded = Decode.blocks_of_wire blocks_w in
+  let refs = if prefetch_refs then prefetch_anchor_refs_for ~current repo decoded
+    else Js.Promise.resolve () in
+  let* blocks = fill_embed_children ~current repo (ancestors_of p) collapsed decoded in
+  let* () = refs in
+  if not (current ()) then Js.Promise.resolve blocks else begin
+    publish_collapsed ~current !collapsed;
+    resolve_block_tags_for ~load_titles (Some repo)
+      (Decode.view_blocks ~library:p.Model.page_is_library blocks)
+  end
 
-let blocks_of_tree_wire ?plain repo p blocks_w =
+let blocks_of_tree_wire repo p blocks_w =
   let context = Runtime.model () in
-  blocks_of_tree_wire_for ~current:(fun () -> context_current context) ?plain repo p blocks_w
+  blocks_of_tree_wire_for ~current:(fun () -> context_current context) repo p blocks_w
 
 (* query priming is registered by the views layer (which depends on
    this module — a direct call would close a dependency cycle). The
@@ -1043,7 +1044,7 @@ let blocks_of_tree_wire ?plain repo p blocks_w =
 let prime_queries_hook : (?visible_rows:int -> string list -> unit Js.Promise.t) ref =
   ref (fun ?visible_rows:_ _ -> Js.Promise.resolve ())
 
-let fetch_page_tree_for ~current ~plain ~prefetch_refs ?publish_collapsed repo (p : Model.page) =
+let fetch_page_tree_for ~current ~prefetch_refs ?publish_collapsed repo (p : Model.page) =
   let* v =
     Runtime.invoke3 "thread-api/get-page-blocks-tree" (Wire.String repo)
       (Wire.page_ref
@@ -1051,7 +1052,7 @@ let fetch_page_tree_for ~current ~plain ~prefetch_refs ?publish_collapsed repo (
       Wire.Nil
   in
   if not (current ()) then Js.Promise.resolve [] else
-  let* blocks = blocks_of_tree_wire_for ~current ~plain ~prefetch_refs ?publish_collapsed repo p v in
+  let* blocks = blocks_of_tree_wire_for ~current ~prefetch_refs ?publish_collapsed repo p v in
   if not (current ()) then Js.Promise.resolve [] else
   Js.Promise.resolve (Model.page_outliner_blocks p blocks)
 
@@ -1086,7 +1087,7 @@ let prime_rows ~current ?collapsed ?task ?visible_query_rows ?(prime_queries = t
   if prime_queries then prime_query_rows ~current ?collapsed ?visible_query_rows rows
   else Js.Promise.resolve ()
 
-let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
+let fetch_page_blocks_for ~current ?(initial_viewport = false)
     ?(prime_queries = true) ?publish_collapsed repo (p : Model.page) =
   let fetched_collapsed = ref S.String_set.empty in
   let capture_collapsed ~current flags =
@@ -1096,7 +1097,7 @@ let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
     | None -> set_collapsed ~current flags
   in
   let* blocks =
-    fetch_page_tree_for ~current ~plain ~prefetch_refs:true
+    fetch_page_tree_for ~current ~prefetch_refs:true
       ~publish_collapsed:capture_collapsed repo p
   in
   if not (current ()) then Js.Promise.resolve [] else
@@ -1112,14 +1113,14 @@ let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
       fst (Outliner_projection.initial_page_window ~collapsed ~height {p with Model.page_blocks = blocks}),
       Some (int_of_float (ceil (2. *. height /. 33.)))
     else List.rev all, None in
-  let task = if not plain && List.mem "logseq.class/Task" p.page_tag_idents
+  let task = if List.mem "logseq.class/Task" p.page_tag_idents
     then p.page_uuid else None in
   let* () = prime_rows ~current ~collapsed ?task ?visible_query_rows ~prime_queries rows in
   Js.Promise.resolve blocks
 
-let fetch_page_blocks ?plain repo p =
+let fetch_page_blocks repo p =
   let context = Runtime.model () in
-  fetch_page_blocks_for ~current:(fun () -> context_current context) ?plain repo p
+  fetch_page_blocks_for ~current:(fun () -> context_current context) repo p
 
 (* cljs :block-unlinked-ref-exists resource — a cheap search-based check
    that gates whether the collapsed .unlinked-references section renders

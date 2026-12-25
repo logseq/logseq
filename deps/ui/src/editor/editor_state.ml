@@ -593,13 +593,11 @@ let add_selection_row (ids, hosts) (uuid, owner) =
     | _ -> Hosts.add uuid owner hosts in
   String_set.add uuid ids, hosts
 
-let is_selected_in_view ~scope:_ uuid (_, selected) =
-  String_set.mem uuid selected
 let collapsed () = (read ()).collapsed
 let is_collapsed uuid = String_set.mem uuid (collapsed ())
 let is_expanded uuid = String_set.mem uuid (read ()).expanded
 
-type block_source_kind = Outliner | Field_editor
+type block_source_kind = Outliner | Journal_list | Field_editor
 
 type block_source =
   { source_scope : string
@@ -638,6 +636,30 @@ let rec selection_owner_scope scope =
           if owner = scope then scope else selection_owner_scope owner
       | _ -> scope)
   | None -> scope
+
+(* The panes of a split. Each one is a separate place to work, even when
+   two of them show the same blocks. *)
+let pane_scope_prefix = "pane-"
+let is_pane_scope scope = String.starts_with ~prefix:pane_scope_prefix scope
+
+(* The scope of the pane with focus, installed by the layout. *)
+let focused_pane_scope : (unit -> string option) ref = ref (fun () -> None)
+
+(* Embeds of a block follow its selection. Another pane does not. *)
+let is_selected_in_view ~scope uuid (selection, selected) =
+  String_set.mem uuid selected
+  && (scope = selection
+      ||
+      let view = selection_owner_scope scope and owner = selection_owner_scope selection in
+      let surface scope = scope = "main" || is_pane_scope scope
+        || String.starts_with ~prefix:"zoom-" scope in
+      view = owner || not (surface view && surface owner)
+      || not (is_pane_scope view || is_pane_scope owner))
+
+(* The first line of a block. Rows of two panes can share an id, so rows in
+   a pane carry a second one. *)
+let row_id ~scope uuid =
+  if is_pane_scope scope then scope ^ "-ls-block-" ^ uuid else "ls-block-" ^ uuid
 
 (* per-scope collapse: cljs scopes UI collapse overrides by container
    (the same block can render collapsed in the page but expanded as a
@@ -690,6 +712,25 @@ let expand_occurrence_transform ~scope uuid (st : t) =
 let set_collapsed ?(scope = "main") uuid v =
   if ready () then set (collapsed_ui_transform ~scope uuid v)
   else defer_init (collapsed_ui_transform ~scope uuid v)
+
+(* A page that becomes a pane mounts again. For that moment its content may
+   continue from what was on screen. *)
+let became_pane = ref neg_infinity
+let becoming_pane () = Ui_services.time_now () -. !became_pane < 1000.
+
+let copy_collapse ~from ~into =
+  became_pane := Ui_services.time_now ();
+  let translate = List.map (fun key -> key from "", key into "")
+      [ collapse_key; occurrence_collapse_key ] in
+  let copy keys = String_set.fold (fun key keys ->
+    List.fold_left (fun keys (prefix, target) ->
+      if String.starts_with ~prefix key then
+        String_set.add (target ^ String.sub key (String.length prefix)
+          (String.length key - String.length prefix)) keys
+      else keys) keys translate) keys keys in
+  if ready () then
+    set_silent (fun st -> { st with collapsed_ui = copy st.collapsed_ui;
+                                    expanded_ui = copy st.expanded_ui })
 
 let clear_collapse_scope ?(descendants=false) ~scope () =
   let prefixes = collapse_key scope "" :: occurrence_collapse_keys scope ""
@@ -890,8 +931,9 @@ let rendered_block ~scope (b : Model.block) =
    nested embeds recursively before handing a snapshot tree to them. *)
 let rec rendered_block_tree ~scope (b : Model.block) =
   let b = rendered_block ~scope b in
-  { b with Model.block_children =
-      List.map (rendered_block_tree ~scope) b.block_children }
+  let children = List.map (rendered_block_tree ~scope) b.Model.block_children in
+  if List.for_all2 ( == ) children b.block_children then b
+  else { b with block_children = children }
 
 let static_row_scope ~scope ~nested (b : Model.block) =
   match b.block_original with
@@ -943,7 +985,9 @@ let is_page_scope scope =
   scope = "main" || scope = page_scope
 
 let journals_in_scope scope =
-  if is_page_scope scope then
+  if Option.exists (fun source -> source.source_kind = Journal_list) (block_source scope)
+  then Some (Runtime.model ()).Model.journals
+  else if is_page_scope scope then
     let model = Runtime.model () in
     match model.Model.route_page with
     | Some _ -> None
@@ -955,6 +999,9 @@ let builtin_blocks_in_scope scope =
   else match scope with
     | "quick-add" -> Some (Quick_add_state.value ()).Quick_add_state.blocks
     | _ -> None
+
+let shows_journals () =
+  List.exists (fun source -> source.source_kind = Journal_list) !extra_sources
 
 let blocks_in_scope scope =
   match builtin_blocks_in_scope scope with
@@ -969,7 +1016,7 @@ let outliner_blocks_in_scope scope =
   | Some _ as blocks -> blocks
   | None ->
       match block_source scope with
-      | Some { source_kind = Outliner; source_blocks; _ } -> Some (source_blocks ())
+      | Some { source_kind = (Outliner | Journal_list); source_blocks; _ } -> Some (source_blocks ())
       | Some { source_kind = Field_editor; _ } | None -> None
 
 (* A focused view owns just its root. A sibling inserted from another

@@ -596,9 +596,8 @@ let flashcards_config ~registry ~profile =
         let state value=Signal.state ctx.Lui_ui.ui_scheduler value in
         let sidebar : Sidebar_state.t =
           {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state ["flashcards";"all-pages"];
-           nav_tag_uuids=state [];block_sources = Hashtbl.create 8; items = state [];open_menu=state "";groups_collapsed=state [];
-           left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1280.;
-           restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
+           nav_tag_uuids=state [];open_menu=state "";groups_collapsed=state [];
+           left_width=state 246.;viewport_w=state 1280.} in
         popup:=Some (Popups_state.make ctx.Lui_ui.ui_scheduler);
         Left_sidebar_view.nav_group ms sidebar) () in
     Runtime.app_flush:=(fun () -> S.flush session);
@@ -1233,7 +1232,6 @@ let preview_reference_disclosure ~registry ~profile =
   let previous_flush = !Runtime.app_flush and previous_worker = !Runtime.worker in
   let previous_settings = !Settings_state.st in
   let previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt in
-  let opened = ref [] in
   let root_id = "preview-reference-root" and child_id = "preview-reference-child" in
   let root = Test_check.block root_id "Preview root"
     ~children:[Test_check.block child_id "Preview child"] in
@@ -1249,7 +1247,6 @@ let preview_reference_disclosure ~registry ~profile =
       ~reducer:(fun model () -> model)
       ~view:(fun _ _ _ -> Lui_elements.scoped (fun context ->
         let extras = Popups_view.preview_row_extras context [root_id,0;child_id,1]
-          ~open_in_sidebar:(fun uuid -> opened := uuid :: !opened)
           ~render_references:(fun uuid -> Lui_elements.text
             ~value:("references for " ^ uuid) []) in
         (Tree.block_row ~scope:"preview-reference-count-test" ~editable:false ~extras root))) () in
@@ -1267,26 +1264,11 @@ let preview_reference_disclosure ~registry ~profile =
       check "Preview reference counts expose the action's accessible label"
         (M.string_prop child_counter "accessibility-label" =
            Some (I18n.t "block/open-block-references"));
-      let click modifiers =
-        S.dispatch session (P.PressDetail (child_counter.M.id,
-          {x=0.;y=0.;modifiers;button=0;target_class=""}));
-        S.press session child_counter.M.id;
-        S.flush session in
       List.iter (fun expected ->
-        click 0;
+        S.press session child_counter.M.id;
+        S.flush session;
         check "Preview count presses expand and re-collapse the referenced block's inline references"
-          (references_visible ()=expected && !opened=[])) [true;false];
-      click 2;
-      check "Shift-clicking a preview count opens that block's sidebar references without expanding inline"
-        (!opened=[child_id] && not (references_visible ()));
-      opened := [];
-      List.iter (fun modifiers ->
-        click modifiers;
-        check "Unshifted modifier presses toggle inline references without opening the sidebar"
-          (!opened=[] && references_visible ()=(modifiers=0))) [0;1];
-      click 2;
-      check "Shift-modified preview activation opens sidebar references without expanding inline"
-        (!opened=[child_id] && not (references_visible ()))))
+          (references_visible () = expected)) [true; false]))
 
 let keymap_recording_workflow ~registry ~profile ~finish =
   let previous_flush = !Runtime.app_flush in
@@ -1360,178 +1342,6 @@ let keymap_recording_workflow ~registry ~profile ~finish =
         Runtime.app_send := previous_send;
         Runtime.app_flush := previous_flush;
         finish ())))
-
-let sidebar_history ~registry ~profile ~finish =
-  let open Promise_ext in
-  let previous_model = !Runtime.read_model and previous_send = !Runtime.app_send
-  and previous_flush = !Runtime.app_flush and previous_worker = !Runtime.worker
-  and previous_sidebar_model = !Sidebar_state.model_signal
-  and previous_snapshot = !Editor_actions.History_ui.sidebar_snapshot
-  and previous_restore = !Editor_actions.History_ui.restore_sidebar
-  and previous_paused = !Editor_actions.History_ui.paused
-  and previous_restoring = !Editor_actions.History_ui.restoring in
-  let previous_storage = Ui_services.storage_get (Sidebar_state.right_sidebar_storage_key "sidebar-history-fixture") in
-  let sidebar = ref None in
-  let session = S.mount ~registry ~profile
-    ~initial:{Model.initial with repo=Some "sidebar-history-fixture";
-      route=Model.Page "Current"; phase=Model.Ready}
-    ~reducer:Update.update ~view:(fun ctx ms _ ->
-      let state value = Signal.state ctx.Lui_ui.ui_scheduler value in
-      let st : Sidebar_state.t =
-        { favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];
-          nav_checked=state [];nav_tag_uuids=state [];items=state [];
-          block_sources=Hashtbl.create 4;open_menu=state "";groups_collapsed=state [];
-          left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1440.;
-          restored_repo=ref (Some "sidebar-history-fixture");restoring=ref false;
-          history_repo=ref None;history_state=ref None } in
-      sidebar:=Some st;
-      Sidebar_state.model_signal:=Some ms;
-      Sidebar_state.bind_history st;
-      let subscription = Signal.subscribe ~emit_initial:false ms
-        (fun _ -> Sidebar_state.persist_right_sidebar st) in
-      Signal.on_dispose ctx.ui_scope (fun () -> Signal.dispose_subscription subscription);
-      Lui_elements.if_
-        ~test:(Logseq_el.own ctx (Signal.map
-          (List.exists (fun (it : Sidebar_state.item) -> it.kind = "search"))
-          (Signal.value st.items)))
-        (Right_sidebar_view.inner st ms ~cap_dock_width:false)) () in
-  let st = Option.get !sidebar in
-  Runtime.read_model := (fun () -> Lui_app.model session.S.app);
-  Runtime.app_flush := (fun () -> S.flush session);
-  Runtime.app_send := (fun action ->
-    let changed = Lui_app.send session.S.app action in S.flush session; changed);
-  Editor_actions.History_ui.paused:=false;
-  Editor_actions.History_ui.restoring:=None;
-  let payloads = ref [] and reject_page = ref false in
-  Runtime.worker := Some {Worker_client.invoke_fn=(fun name args ->
-    match name,args with
-    | "thread-api/undo-redo-record-ui-state",[Wire.String "sidebar-history-fixture";Wire.String payload] ->
-        payloads:= !payloads @ [payload];Js.Promise.resolve Wire.Nil
-    | "thread-api/get-page-route-info",_ when !reject_page ->
-        Js.Promise.then_ (fun () -> failwith "sidebar history fixture rejection") (Js.Promise.resolve ())
-    | _ -> Js.Promise.resolve Wire.Nil);
-    on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
-  let rec settle n = if n=0 then Js.Promise.resolve () else
-    Js.Promise.then_ (fun () -> settle (n-1)) (Js.Promise.resolve ()) in
-  let restore undo payload = Editor_actions.restore_history
-    (Wire.Map [Wire.kw "undo?",Wire.Bool undo;Wire.kw "ui-state-str",Wire.String payload]) in
-  let items () = Runtime.signal_get st.items in
-  let cleanup () =
-    st.restoring:=true;Sidebar_state.set_items st [];
-    ignore (Lui_app.dispose session.S.app);
-    Runtime.read_model:=previous_model;Runtime.app_send:=previous_send;
-    Runtime.app_flush:=previous_flush;Runtime.worker:=previous_worker;
-    Sidebar_state.model_signal:=previous_sidebar_model;
-    Editor_actions.History_ui.sidebar_snapshot:=previous_snapshot;
-    Editor_actions.History_ui.restore_sidebar:=previous_restore;
-    Editor_actions.History_ui.paused:=previous_paused;
-    Editor_actions.History_ui.restoring:=previous_restoring;
-    (match previous_storage with
-     | Some value -> Ui_services.storage_set (Sidebar_state.right_sidebar_storage_key "sidebar-history-fixture") value
-     | None -> Ui_services.storage_remove (Sidebar_state.right_sidebar_storage_key "sidebar-history-fixture"));
-    finish () in
-  ignore ((let* () = settle 8 in
-    Sidebar_state.persist_right_sidebar st;
-    Sidebar_state.open_sticky_item st "help";
-    let* () = settle 8 in
-    check "Sidebar membership and open state enter UI undo history" (!payloads<>[]);
-    Sidebar_state.open_sticky_item st "shortcut-settings";
-    Sidebar_state.toggle_collapsed st "help";
-    let* () = settle 8 in
-    let collapsed_payload = List.hd (List.rev !payloads) in
-    let count = List.length !payloads in
-    let* () = restore true collapsed_payload in
-    check "Sidebar undo preserves order and expands the previously open item"
-      (List.map (fun (it : Sidebar_state.item) -> it.key,it.collapsed) (items ()) =
-       ["shortcut-settings",false;"help",false]
-       && (Runtime.model ()).right_sidebar_open);
-    let* () = restore false collapsed_payload in
-    check "Sidebar redo restores the recorded collapse without recording itself"
-      (List.map (fun (it : Sidebar_state.item) -> it.key,it.collapsed) (items ()) =
-       ["shortcut-settings",false;"help",true] && List.length !payloads=count);
-    Sidebar_state.clear_items st;
-    let* () = settle 8 in
-    check "Closing every sidebar item records an empty closed sidebar"
-      (items ()=[] && not (Runtime.model ()).right_sidebar_open);
-    let closed_payload = List.hd (List.rev !payloads) in
-    let* () = restore true closed_payload in
-    check "Undo of sidebar close restores its open state"
-      ((Runtime.model ()).right_sidebar_open);
-    let* () = restore false closed_payload in
-    check "Redo of sidebar close restores an empty closed sidebar"
-      (items ()=[] && not (Runtime.model ()).right_sidebar_open);
-    Sidebar_state.add_search_item st "Pinned original";
-    let search_key = (List.hd (items ())).Sidebar_state.key in
-    let input () = List.find (fun n -> class_has n "cp__cmdk-search-input") (nodes session) in
-    let change_query query =
-      let id = (input ()).M.id in
-      S.dispatch session (P.TextChanged (id, query));
-      S.dispatch session (P.Submit id)
-    in
-    let* () = settle 8 in
-    change_query "Pinned edited";
-    let* () = settle 8 in
-    let query_payload = List.hd (List.rev !payloads) in
-    let* () = restore true query_payload in
-    check "Undo restores the mounted sidebar search's input and title"
-      ((List.hd (items ())).Sidebar_state.title = "Pinned original"
-       && M.string_prop (input ()) (Lui_wire_schema.property_name P.TextValue)
-          = Some "Pinned original"
-       && List.exists (fun n -> M.string_prop n "text" = Some "Pinned original") (nodes session));
-    Sidebar_state.refresh_items (Runtime.repo ()) st;
-    change_query "Pinned during refresh";
-    let* () = settle 8 in
-    check "An in-flight sidebar refresh preserves a saved search"
-      (List.exists (fun item ->
-        Wire.map_get_string item "key" = Some search_key
-        && Wire.map_get_string item "title" = Some "Pinned during refresh")
-        (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar "sidebar-history-fixture")));
-    Sidebar_state.add_search_item st "Second pinned query";
-    Sidebar_state.toggle_collapsed st search_key;
-    Runtime.send Action.Toggle_right_sidebar;
-    Sidebar_state.add_search_item st "Pinned during refresh";
-    check "Re-pinning a saved search reopens, expands and moves its existing pane first"
-      ((Runtime.model ()).right_sidebar_open
-       && List.map (fun (item : Sidebar_state.item) -> item.title, item.collapsed) (items ())
-          = ["Pinned during refresh", false; "Second pinned query", false]
-       && (List.hd (items ())).Sidebar_state.key = search_key);
-    let saved_titles () =
-      List.map (fun item -> Wire.map_get_string item "title")
-        (Sidebar_state.saved_sidebar_items (Sidebar_state.saved_right_sidebar "sidebar-history-fixture")) in
-    let promoted = [Some "Pinned during refresh"; Some "Second pinned query"] in
-    let saved_after_pin = saved_titles () in
-    let* () = settle 8 in
-    let repin_payload = List.hd (List.rev !payloads) in
-    let* () = restore true repin_payload in
-    let saved_after_undo = saved_titles () in
-    let* () = restore false repin_payload in
-    check "The saved pane order follows re-pinning, Undo and Redo"
-      (saved_after_pin = promoted && saved_after_undo = List.rev promoted
-       && saved_titles () = promoted);
-    Sidebar_state.clear_items st;
-    let page = Option.get (Sidebar_state.static_item "page-missing" "page" "Missing") in
-    let page = {page with Sidebar_state.uuid=Some "missing"} in
-    let old_state = Editor_actions.History_ui.snapshot (Runtime.route ()) in
-    st.restoring:=true;Sidebar_state.set_items st [page];st.restoring:=false;
-    let new_state = Editor_actions.History_ui.snapshot (Runtime.route ()) in
-    st.restoring:=true;Sidebar_state.set_items st [];st.restoring:=false;
-    Sidebar_state.persist_right_sidebar st;
-    let failing = Transit.to_string (Editor_actions.History_ui.map
-      ["old-state",old_state;"new-state",new_state]) in
-    reject_page:=true;
-    let rejected=ref false in
-    let* () = restore false failing |> Js.Promise.catch (fun _ ->
-      rejected:=true;Js.Promise.resolve ()) in
-    check "Failed sidebar hydration leaves membership intact and releases history pause"
-      (!rejected && items ()=[] && not !Editor_actions.History_ui.paused);
-    let count=List.length !payloads in
-    Sidebar_state.open_sticky_item st "help";
-    let* () = settle 8 in
-    check "Sidebar actions can be recorded after a failed history restoration"
-      (List.length !payloads>count);
-    cleanup ();Js.Promise.resolve ())
-    |> Js.Promise.catch (fun _ -> check "Sidebar history workflow completes" false;
-      cleanup ();Js.Promise.resolve ()))
 
 let preview_sections ~registry ~profile ~rows =
   let uuid = "preview-containing-page" in
@@ -2110,7 +1920,7 @@ let mounted_property_value_refresh ~profile =
           Js.Promise.resolve ())
       in
       states := List.map subscribe [Properties_area.block_key owner; Properties_area.page_key owner;
-        "sb:sidebar-page-x:" ^ owner];
+        "tag-dialog:x:" ^ owner];
       Lui_elements.column []) () in
   let titles () =
     List.map (fun state ->
@@ -2547,9 +2357,8 @@ let run_views ~registry ~profile ~finish =
   let finish () = task_history_refetch_on_enable ~registry ~profile ~finish:(fun () ->
     cross_window_routing_config_refresh ~finish:(fun () ->
     preview_block_editing ~registry ~profile ~finish:(fun () ->
-    sidebar_history ~registry ~profile ~finish:(fun () ->
     keymap_recording_workflow ~registry ~profile
-      ~finish:(fun () -> configured_continuations finish))))) in
+      ~finish:(fun () -> configured_continuations finish)))) in
   configured_popup_ownership ();
   table_resize_transaction ();
   table_range_selection ();
@@ -3057,11 +2866,10 @@ let run_views ~registry ~profile ~finish =
         previews=Hashtbl.create 0; qprops=[] } } in
     let table = {created with Views_state.st=Signal.state sched selected} in
     (Lui_elements.column
-      [Right_sidebar_view.topbar_btn "contents" (I18n.t "page/contents") (fun () -> ());
-       Settings_shortcuts.keymap_controls ~identifier:"test-keymap-controls" keymap;
+      [Settings_shortcuts.keymap_controls ~identifier:"test-keymap-controls" keymap;
        Views_table.action_bar table]))) in
   let neutral_buttons = List.filter (fun n -> n.M.kind="button") (nodes neutral_controls) in
-  check "neutral control fixture renders sidebar, keymap and selection actions"
+  check "neutral control fixture renders keymap and selection actions"
     (List.length neutral_buttons>=9);
   List.iter (fun n ->
     let label = Option.value (M.string_prop n "accessibility-label")
@@ -4409,7 +4217,7 @@ let run_views ~registry ~profile ~finish =
       previous_send action);
     let configs =
       [ "malformed-config-fixture", "[:invalid-config]"
-      ; "invalid-schema-config-fixture", "{:start-of-week 99 :ui/show-brackets? \"false\" :ui/enable-tooltip? false :commands [[\"good\" \"echo\"] [1 \"bad\"]] :macros {cm-symbol \"x\"} :query/result-transforms {:plain sort-by} :default-queries {:journals [\"bad\"]} :default-home {:page \"Home\" :sidebar [\"Valid\" 42]}}"
+      ; "invalid-schema-config-fixture", "{:start-of-week 99 :ui/show-brackets? \"false\" :ui/enable-tooltip? false :commands [[\"good\" \"echo\"] [1 \"bad\"]] :macros {cm-symbol \"x\"} :query/result-transforms {:plain sort-by} :default-queries {:journals [\"bad\"]} :default-home {:page \"Home\"}}"
       ; "calendar-config-fixture", "{:start-of-week 0}" ]
     in
     Sdk_config.published_config:=None;
@@ -4433,7 +4241,6 @@ let run_views ~registry ~profile ~finish =
           (match Wire.get sanitized "default-home" with
            | Some home ->
                Wire.get home "page"=Some (Wire.String "Home")
-               && Wire.get home "sidebar"=Some (Wire.Array [Wire.String "Valid"])
            | None -> false)
           && Wire.get sanitized "commands"
              =Some (Wire.Array [Wire.Array [Wire.String "good";Wire.String "echo"]])
@@ -6675,37 +6482,12 @@ let run_views ~registry ~profile ~finish =
       let state value = Signal.state ctx.Lui_ui.ui_scheduler value in
       let st : Sidebar_state.t =
         {favorites=state [target];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];
-         nav_tag_uuids=state [];block_sources = Hashtbl.create 8; items = state [];
+         nav_tag_uuids=state [];
          open_menu=state "";groups_collapsed=state [];
-         left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1440.;
-         restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
+         left_width=state 246.;viewport_w=state 1440.} in
       sidebar:=Some st;Sidebar_state.st_ref:=Some st;Sidebar_state.model_signal:=Some ms;
       Lui_elements.column (Page_menu.page_items target @ [Left_sidebar_view.nav_edit_menu st])) () in
   let st = Option.get !sidebar in
-  let reference_item = { (Option.get (Sidebar_state.static_item "block-ref-context" "block-ref" "Target")) with
-    Sidebar_state.uuid = Some "sidebar-reference-target";
-    breadcrumb = ["Source parent"; "Source child"];
-    blocks = [Test_check.block "sidebar-reference-target" "Target"] } in
-  let panel_editor = !Editor_state.st and panel_fields = !Editor_state.field_sigs_opt
-  and panel_settings = !Settings_state.st in
-  Editor_state.st := None; Editor_state.field_sigs_opt := None; Settings_state.st := None;
-  let reference_panel = mount (fun ms -> Lui_elements.column
-    [Right_sidebar_view.item_title reference_item;
-     Right_sidebar_view.item_body ~blocks:(Signal.constant (Signal.signal_owner ms) reference_item.blocks) st 0 reference_item]) in
-  check "Block-reference sidebar panels use Master's Block references heading"
-    (List.exists (fun node -> M.string_prop node "text" = Some (I18n.t "reference/blocks"))
-      (nodes reference_panel));
-  check "Block-reference sidebar bodies retain the target's breadcrumb context"
-    (List.exists (fun node ->
-      class_has node "breadcrumb-item"
-      && M.string_prop node "text" = Some "Source parent / Source child")
-      (nodes reference_panel));
-  check "Block-reference sidebar bodies show the target rather than only a page reference list"
-    (List.exists (fun node -> M.string_prop node "accessibility-identifier"
-      = Some "ls-block-sidebar-reference-target") (nodes reference_panel));
-  ignore (Lui_app.dispose reference_panel.S.app);
-  Editor_state.st := panel_editor; Editor_state.field_sigs_opt := panel_fields;
-  Settings_state.st := panel_settings;
   let item = nodes menu |> List.filter (fun n -> n.M.kind="menu-item")
     |> List.sort (fun a b -> Int.compare a.M.id b.M.id) |> List.hd in
   let label () = M.string_prop (List.find (fun n -> n.M.id=item.M.id) (nodes menu)) "text" in
@@ -7268,7 +7050,7 @@ let run_views ~registry ~profile ~finish =
   check "The retired property shortcut has no catalog entry or default binding"
     (not (List.mem "editor/jump" catalog_ids)
      && not (Keymap_data.Command_map.mem "editor/jump" Keymap_data.default_shortcuts));
-  eqi "Keymap All filter matches the catalog count" 117
+  eqi "Keymap All filter matches the catalog count" 113
     (Keymap_data.count Keymap_data.All);
   let chord_binding id =
     match Keymap_data.default_shortcut id with
@@ -7279,12 +7061,6 @@ let run_views ~registry ~profile ~finish =
   check "search/re-index default is one mod+c mod+s chord, not alternatives"
     (let b = chord_binding "search/re-index" in
      b.Keymap_data.kind = "chord" && b.data = "ctrl+c ctrl+s");
-  check "sidebar/clear default is one mod+c mod+c chord, not alternatives"
-    (let b = chord_binding "sidebar/clear" in
-     b.Keymap_data.kind = "chord" && b.data = "ctrl+c ctrl+c");
-  check "toggle-contents stays on global-prevent-default like master"
-    (Keymap_data.command_handler "ui/toggle-contents"
-     = Some "global-prevent-default");
   check "unlisted master handlers stay in chord dispatch"
     (Keymap_data.command_handler "ui/toggle-document-mode"
      = Some "global-non-editing-only"
@@ -7301,7 +7077,7 @@ let run_views ~registry ~profile ~finish =
     ignore (Lui_app.dispose header.S.app);keys in
   check "search tooltip emits decoded shortcut glyphs"
     (header_keys ()=Some {js|⌘ K|js});
-  let help = mount (fun _ -> Right_sidebar_view.shortcut_help ()) in
+  let help = mount (fun _ -> Help_view.shortcut_help ()) in
   let help_has_f8 () =
     S.flush help;
     let rec contains_f8 node =
@@ -8517,8 +8293,8 @@ let run_views ~registry ~profile ~finish =
     ; create_page_op = (fun title -> record_effect ("page:" ^ title); Wire.Nil)
     ; create_class_op = (fun title -> record_effect ("tag:" ^ title); Wire.Nil)
     ; nav_hash = (fun hash -> record_effect hash; hash)
-    ; sidebar_open_uuid = (fun uuid -> record_effect ("sidebar:" ^ uuid))
     ; layout_open_tab_uuid = (fun uuid -> record_effect ("tab:" ^ uuid))
+    ; layout_open_beside = (fun uuid -> record_effect ("split:" ^ uuid))
     ; toggle_left_sidebar = (fun () -> record_effect "toggle-sidebar")
     ; editor_ready = (fun () -> true)
     ; selected_uuids = (fun () -> ["moving-block"])
@@ -8592,80 +8368,6 @@ let run_views ~registry ~profile ~finish =
     ((Cmdk_state.get footer_st).filter = Some G_commands
      && (Cmdk_state.get footer_st).open_);
   let pages = [item 0 (Open_page "first-page"); item 1 (Open_page "second-page")] in
-  let () =
-    let instance = ref None and sidebar_handlers = ref None in
-    let committed_query = ref None in
-    let sidebar_services _ =
-      { footer_services with install_listeners = (fun _ h -> sidebar_handlers := Some h) }
-    in
-    let pane = mount (fun _ -> Lui_elements.scoped (fun ctx ->
-      let query = Signal.state ctx.Lui_ui.ui_scheduler "page" in
-      let search = Cmdk_view.make_sidebar ~services:sidebar_services
-        ~query:(Signal.value query) ~is_collapsed:(fun () -> false) ctx in
-      instance := Some search;
-      Cmdk_view.sidebar ~commit_query:(fun query -> committed_query := Some query) search)) in
-    let search = Option.get !instance in
-    let root = "[data-cmdk-owner=\"" ^ search.owner ^ "\"]" in
-    let document = !Stub_dom.document_ref in
-    let previous_active : Js.Json.t = Stub_dom.get_field document "activeElement" in
-    let previous_modal = Cmdk_state.get search_st in
-    Fun.protect ~finally:(fun () ->
-      Stub_dom.set_field document "activeElement" previous_active;
-      Cmdk_state.set search_st previous_modal;
-      ignore (Lui_app.dispose pane.S.app)) (fun () ->
-      let input = Stub_dom.make_element "input" in
-      Stub_dom.set_field input "closest" (fun selector ->
-        if selector = root then input else Js.Json.null);
-      Stub_dom.set_field document "activeElement" input;
-      Cmdk_state.set search_st { previous_modal with open_ = false };
-      let st = search.state in
-      let input_node = List.find (fun node ->
-        M.string_prop node "style-class" = Some "cp__cmdk-search-input") (nodes pane) in
-      S.dispatch pane (P.TextChanged (input_node.M.id, "second"));
-      check "Sidebar search edits its title before committing the query"
-        (Signal.get (Cmdk_view.sidebar_title_query search) = "second"
-         && !committed_query = None);
-      Cmdk_state.clear_or_close st |> ignore;
-      S.flush pane;
-      check "Clearing sidebar search leaves its title until blur"
-        ((Cmdk_state.get st).input = ""
-         && Signal.get (Cmdk_view.sidebar_title_query search) = "second");
-      S.dispatch pane (P.Submit input_node.M.id);
-      check "Sidebar search commits the cleared query on blur"
-        (Hashtbl.find_opt input_node.M.props "submit-on-blur" = Some (P.BoolValue true)
-         && !committed_query = Some ""
-         && Signal.get (Cmdk_view.sidebar_title_query search) = "");
-      Cmdk_state.set st { (Cmdk_state.get st) with hl = 0;
-        groups = [{ gid = G_nodes; gtitle = "Results"; gitems = pages;
-          gtotal = 2; glimit = 10; gexpanded = false; gfilter_active = false }] };
-      footer_effects := [];
-      let send ?(primary=false) ?(query_text_selected=false) key =
-        let mac = sidebar_services root |> fun svs -> svs.Cmdk_services.is_mac () in
-        (Option.get !sidebar_handlers).Cmdk_services.key
-          { key; meta=primary && mac; ctrl=primary && not mac;
-            shift=false; alt=false; composing=false; query_text_selected } in
-      let copy = send ~primary:true ~query_text_selected:true "c" in
-      check "Copy in sidebar search preserves the query text selection"
-        (not copy.prevent && (Cmdk_state.get st).open_);
-      let down = send "ArrowDown" in
-      let enter = send "Enter" in
-      check "Sidebar search opens the result selected with ArrowDown and Enter"
-        (down.prevent && enter.prevent
-         && List.mem "#/page/second-page" !footer_effects
-         && (Cmdk_state.get st).open_);
-      Cmdk_state.set st { (Cmdk_state.get st) with filter = Some G_nodes };
-      let close_button = Stub_dom.make_element "button" in
-      Stub_dom.set_field close_button "closest" (fun selector ->
-        if selector = root || selector = ".cp__cmdk-search-only-clear"
-        then close_button else Js.Json.null);
-      Stub_dom.set_field document "activeElement" close_button;
-      footer_effects := [];
-      let enter = send "Enter" in
-      check "Return on sidebar filter Close opens the highlighted result and allows the Close default"
-        (not enter.prevent && enter.stop
-         && List.mem "#/page/second-page" !footer_effects
-         && (Cmdk_state.get st).open_))
-  in
   let previous_active : Js.Json.t = Stub_dom.get_field document "activeElement" in
   let previous_query : string -> Js.Json.t = Stub_dom.get_field document "querySelector" in
   let search_input = Stub_dom.make_element "input"
@@ -8762,6 +8464,24 @@ let run_views ~registry ~profile ~finish =
     check "Palette Escape restores the edit session captured when it opened"
       (!restored_edits = [target]
        && not (Cmdk_state.get search_st).open_);
+    let tab = Stub_dom.make_element "button" in
+    ignore (Stub_dom.append_child body tab);
+    Fun.protect ~finally:(fun () ->
+      Stub_dom.set_field document "querySelector" previous_query;
+      Stub_dom.detach tab) (fun () ->
+      Stub_dom.set_field document "querySelector" (fun selector ->
+        if selector = "[data-workspace-id][aria-current=page]" then tab
+        else previous_query selector);
+      open_search pages;
+      search_st.split_picker <- Some { trigger = "[data-workspace-id][aria-current=page]";
+                                       finish = (fun ?anchor:_ _ -> failwith "Canceled split opened") };
+      Cmdk_state.set search_st {(Cmdk_state.get search_st) with
+        input="Task"; restore_edit_at_open=Some target};
+      restored_edits := [];
+      escape (); drain ();
+      check "Canceling a split picker focuses the tab even with an editor at open"
+        (not (Cmdk_state.get search_st).open_ && !restored_edits = []
+         && Stub_dom.get_field document "activeElement" == tab));
     let selection () = incr restored_selections in
     restored_selections := 0;
     open_search pages;
@@ -8801,26 +8521,25 @@ let run_views ~registry ~profile ~finish =
       (!footer_effects = [expected] && not (Cmdk_state.get footer_st).open_))
     [Open_page "first-page", true, false, "tab:first-page";
      Open_block "first-block", true, false, "tab:first-block";
-     Open_page "first-page", false, true, "sidebar:first-page";
-     Open_block "first-block", false, true, "sidebar:first-block";
+     Open_page "first-page", false, true, "split:first-page";
+     Open_block "first-block", false, true, "split:first-block";
      Open_page "first-page", false, false, "#/page/first-page"];
-  List.iter (fun (meta, alt, expected) ->
+  List.iter (fun (meta, expected) ->
     select pages 1;
     let answer = Cmdk_view.handle_keydown footer_st
-      {key="Enter"; meta; ctrl=false; shift=false; alt; composing=false; query_text_selected=false} in
+      {key="Enter"; meta; ctrl=false; shift=false; alt=false; composing=false; query_text_selected=false} in
     check "Enter uses the requested destination for the highlighted search result"
       (answer.prevent && answer.stop && !footer_effects=[expected]
        && not (Cmdk_state.get footer_st).open_))
-    [true, false, "tab:second-page"; false, true, "sidebar:second-page";
-     false, false, "#/page/second-page"];
+    [true, "tab:second-page"; false, "#/page/second-page"];
   select [] (-1);
   Cmdk_view.handle_click footer_st
-    {search_button=false; inside_modal=true; mod_key=false; item_key=Some "0"; shift=true};
+    {search_button=false; inside_modal=true; mod_key=false; item_key=Some "0"; shift=false};
   check "An empty palette cannot dispatch a stale pointer result"
     (!footer_effects=[] && (Cmdk_state.get footer_st).open_);
   select pages 0;
   Cmdk_view.handle_click footer_st
-    {search_button=false; inside_modal=true; mod_key=false; item_key=Some "absent"; shift=true};
+    {search_button=false; inside_modal=true; mod_key=false; item_key=Some "absent"; shift=false};
   check "Unknown document result keys do not navigate"
     (!footer_effects=[] && (Cmdk_state.get footer_st).open_);
   List.iter (fun (action, modifiers, expected) ->
@@ -8840,18 +8559,10 @@ let run_views ~registry ~profile ~finish =
     S.press pointer target.M.id;
     check "the following plain press cannot replay a closed cmdk result"
       (!footer_effects = effects);
-    select [item 0 action] 0;
-    Cmdk_state.set footer_st { (Cmdk_state.get footer_st) with sidebar=true; input="pinned"; results_query="pinned" };
-    S.dispatch pointer (P.PressDetail (target.M.id,
-      {x=0.;y=0.;modifiers;button=0;target_class=""}));
-    S.press pointer target.M.id;
-    check "pinned search dispatches one destination and keeps its query"
-      (!footer_effects = [expected] && (Cmdk_state.get footer_st).open_
-       && (Cmdk_state.get footer_st).input = "pinned");
     ignore (Lui_app.dispose pointer.S.app))
     [Open_page "first-page", 4, "tab:first-page";
      Open_block "first-block", 4, "tab:first-block";
-     Open_page "first-page", 2, "sidebar:first-page";
+     Open_page "first-page", 2, "split:first-page";
      Open_page "first-page", 0, "#/page/first-page";
      Run "ui/toggle-left-sidebar", 2, "toggle-sidebar"];
   List.iter (fun (action, expected) ->
@@ -8860,7 +8571,7 @@ let run_views ~registry ~profile ~finish =
       (not (List.exists (fun n ->
         List.exists (fun key -> M.string_prop n "accessibility-label" = Some (I18n.t key))
           ["cmdk.action/open";"cmdk.action/open-in-new-tab";
-           "cmdk.action/open-in-sidebar";"cmdk.action/copy-ref"]) (nodes footer)));
+           "cmdk.action/copy-ref"]) (nodes footer)));
     press_footer "cmdk.action/create";
     check "Create dispatches only the highlighted creation action"
       (List.filter ((=) expected) !footer_effects = [expected]
@@ -8885,13 +8596,8 @@ let run_views ~registry ~profile ~finish =
     select [item 0 action] 0;
     press_footer "cmdk.action/open-in-new-tab";
     check "footer opens the selected page or block in a new tab once"
-      (!footer_effects = ["tab:sidebar-target"] && not (Cmdk_state.get footer_st).open_);
-    select [item 0 action] 0;
-    press_footer "cmdk.action/open-in-sidebar";
-    check "footer sidebar action opens the selected page or block once"
-      (!footer_effects = ["sidebar:sidebar-target"]
-       && not (Cmdk_state.get footer_st).open_))
-    [Open_page "sidebar-target"; Open_block "sidebar-target"];
+      (!footer_effects = ["tab:page-target"] && not (Cmdk_state.get footer_st).open_))
+    [Open_page "page-target"; Open_block "page-target"];
   select [item 0 (Open_block "block-target")] 0;
   press_footer "cmdk.action/open";
   check "footer Open starts block reveal with a fresh block read"
@@ -9035,20 +8741,20 @@ let run_views ~registry ~profile ~finish =
      |> Keymap_data.unique_rows
      |> List.exists (fun row -> Keymap_data.command_id row.Keymap_data.title = "search/re-index"));
   Ui_services.storage_set "ls-shortcuts"
-    "{:ui/toggle-right-sidebar [\"ctrl+shift+f10\"] :ui/toggle-help [\"f8\"]}";
+    "{:ui/toggle-wide-mode [\"ctrl+shift+f10\"] :ui/toggle-help [\"f8\"]}";
   ignore (Keymap_data.reassign_binding "ui/toggle-left-sidebar" "ctrl+shift+f10");
   check "a stale shortcut editor preserves other edits and sees the latest conflicting owner"
     (Keymap_data.bindings "ui/toggle-help" = ["f8"]
-     && Keymap_data.bindings "ui/toggle-right-sidebar" = []
+     && Keymap_data.bindings "ui/toggle-wide-mode" = []
      && List.mem "ctrl+shift+f10" (Keymap_data.bindings "ui/toggle-left-sidebar"));
   restore_storage "ls-shortcuts" before_reassign;
   Keymap_data.reload_shortcuts ();
   Keymap_data.save_shortcuts
-    [ "ui/toggle-right-sidebar", Some (Keymap_data.Binds ["ctrl+shift+f10"; "t r"])
+    [ "ui/toggle-wide-mode", Some (Keymap_data.Binds ["ctrl+shift+f10"; "t w"])
     ; "ui/toggle-help", Some (Keymap_data.Binds ["ctrl+shift+f10 x"])
     ; "auto-complete/complete", Some (Keymap_data.Binds ["ctrl+shift+f10"]) ];
   let owned_before = List.map (fun id -> id, Keymap_data.effective_shortcut id)
-    ["ui/toggle-left-sidebar"; "ui/toggle-right-sidebar"; "ui/toggle-help";
+    ["ui/toggle-left-sidebar"; "ui/toggle-wide-mode"; "ui/toggle-help";
      "auto-complete/complete"] in
   let snapshot = ref None in
   Keymap_data.reassign_binding ~on_saved:(fun saved -> snapshot := Some saved)
@@ -9057,7 +8763,7 @@ let run_views ~registry ~profile ~finish =
     check ("reassign preserves legal bindings for " ^ id)
       (Keymap_data.effective_shortcut id = Keymap_data.Binds expected))
     [ "ui/toggle-left-sidebar", ["t l"; "shift+ctrl+f10"]
-    ; "ui/toggle-right-sidebar", ["t r"]
+    ; "ui/toggle-wide-mode", ["t w"]
     ; "ui/toggle-help", ["ctrl+shift+f10 x"]
     ; "auto-complete/complete", ["ctrl+shift+f10"] ];
   Keymap_data.reload_shortcuts ();

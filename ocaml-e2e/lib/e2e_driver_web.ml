@@ -163,13 +163,6 @@ let insert_block_reference env ~block_text =
   Pw.click_l (Playwright.locator_get_by_text ~exact:true
     (Pw.q env ".ui__popover-content a.menu-link") block_text)
 
-let search_open_in_right_sidebar env title =
-  let* () = Util.search env title in
-  let title = Js.Json.stringify (Js.Json.string title) in
-  let result = Pw.q env
-    (".cp__cmdk [data-cmdk-item][data-highlighted='true'] [data-testid=" ^ title ^ "]:visible") in
-  Pw.click_l ~modifiers:[| "Shift" |] result
-
 let set_text_property env ~name ~value =
   let* () = run_slash_command ~prefix:" " env "Add property" in
   let picker = Pw.q env ".ls-property-dialog" in
@@ -360,15 +353,6 @@ let of_env env =
   ; undo = (fun () -> Block.undo env)
   ; redo = (fun () -> Block.redo env)
   ; search_open = (fun text -> Ls_page.goto_page env text)
-  ; search_open_in_right_sidebar = search_open_in_right_sidebar env
-  ; wait_for_right_sidebar_block = (fun ~block_text ->
-      Pw.wait_for_l (Playwright.locator_get_by_text ~exact:true
-        (Pw.q env ".cp__right-sidebar .sidebar-panel-content .block-content") block_text))
-  ; toggle_right_sidebar = (fun () -> Pw.click env ".toggle-right-sidebar")
-  ; right_sidebar_open =
-      (fun () ->
-        Pw.eval_js env
-          "(() => { const el = document.querySelector('.cp__right-sidebar'); return !!el && el.classList.contains('open'); })()")
   ; clipboard_write = (fun text -> Util.clipboard_write env text)
   ; clipboard_write_png = clipboard_write_png env
   ; wait_for_image_asset = (fun () -> wait_for_image_asset env)

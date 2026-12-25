@@ -100,12 +100,11 @@
         "plain-multiline-and-html-paste-test",
         "text-format-shortcuts-and-source-roundtrip-test",
         "selection-direction-and-hierarchical-select-all-test",
-        "shift-click-page-title-opens-in-sidebar",
         "external-property-update-preserves-edit-buffer-test",
         "shift-arrow-up-selects-inside-a-block-test",
         "click-rendered-block-focuses-editor"
       ],
-      "namePattern": "^(restore-page-from-recycled-route-test|recycle-restore-removes-row-immediately-test|virtualized-late-editor-and-code-editor-test|page-icon-in-library|favorite-menu-and-sidebar-follow-page-updates-test|plain-multiline-and-html-paste-test|text-format-shortcuts-and-source-roundtrip-test|selection-direction-and-hierarchical-select-all-test|shift-click-page-title-opens-in-sidebar|external-property-update-preserves-edit-buffer-test|shift-arrow-up-selects-inside-a-block-test|click-rendered-block-focuses-editor)$",
+      "namePattern": "^(restore-page-from-recycled-route-test|recycle-restore-removes-row-immediately-test|virtualized-late-editor-and-code-editor-test|page-icon-in-library|favorite-menu-and-sidebar-follow-page-updates-test|plain-multiline-and-html-paste-test|text-format-shortcuts-and-source-roundtrip-test|selection-direction-and-hierarchical-select-all-test|external-property-update-preserves-edit-buffer-test|shift-arrow-up-selects-inside-a-block-test|click-rendered-block-focuses-editor)$",
       "slow": false,
       "estSecs": 44.07810647300002
     },
@@ -117,7 +116,7 @@
         "page-ref-navigate-persists-unsaved-edit-buffer-test",
         "editor-exit-and-unicode-persistence-test",
         "move-blocks-mod+shift+m",
-        "shift-open-page-in-sidebar",
+        "shift-click-page-reference-opens-beside",
         "multi-selection-indent-roundtrip-test",
         "first-comment-actions-stay-inside-scroll-container",
         "toggle-between-page-and-block",
@@ -125,7 +124,7 @@
         "slash-menu-filter-scroll-and-cleanup-test",
         "drag-and-drop-asset-does-not-create-blank-asset"
       ],
-      "namePattern": "^(page-alias-can-be-added-and-removed-from-the-property-picker-test|page-ref-navigate-persists-unsaved-edit-buffer-test|editor-exit-and-unicode-persistence-test|move-blocks-mod\\+shift\\+m|shift-open-page-in-sidebar|multi-selection-indent-roundtrip-test|first-comment-actions-stay-inside-scroll-container|toggle-between-page-and-block|enter-splits-block-at-cursor-test|slash-menu-filter-scroll-and-cleanup-test|drag-and-drop-asset-does-not-create-blank-asset)$",
+      "namePattern": "^(page-alias-can-be-added-and-removed-from-the-property-picker-test|page-ref-navigate-persists-unsaved-edit-buffer-test|editor-exit-and-unicode-persistence-test|move-blocks-mod\\+shift\\+m|shift-click-page-reference-opens-beside|multi-selection-indent-roundtrip-test|first-comment-actions-stay-inside-scroll-container|toggle-between-page-and-block|enter-splits-block-at-cursor-test|slash-menu-filter-scroll-and-cleanup-test|drag-and-drop-asset-does-not-create-blank-asset)$",
       "slow": false,
       "estSecs": 44.02171527700001
     },
@@ -583,7 +582,7 @@
       "estSecs": 13.383719050000002
     },
     {
-      "file": "test_right_sidebar.js",
+      "file": "test_split_panes.js",
       "slow": false,
       "estSecs": 10.856416891
     },

@@ -115,7 +115,7 @@ Endorsement: reuse existing `Graph.ml`/`Boot.ml` patterns.
 
 - `Page.page_view_of_model` — main content area (owns page render).
 - `Left_sidebar_view.render` — inside `#left-container`.
-- `Right_sidebar_view.render` — inside `.cp__right-sidebar`.
+- `Layout_view.render` — the panes of the current tab.
 - `.cp__overlays` — `Cmdk_view`, `Popups_view`, `Dialogs_view`,
   `Toasts_view` render stubs (overlays/popups/portals go there).
 - `Tree.block_row` — per-block row skeleton (`.ls-block` + `blockid` +

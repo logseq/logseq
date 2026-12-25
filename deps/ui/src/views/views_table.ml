@@ -495,10 +495,6 @@ let select_cell ?hovered ?rows inst ~row_uuid ~blk : t =
  Lui_elements.scoped (fun ctx ->
   (select_row_control ?hovered ?rows inst (Signal.constant ctx.ui_scheduler (row_uuid, blk))))
 
-let open_row_sidebar row_uuid =
-  Ui_services.dom_dispatch_json "ls:open-right-sidebar"
-    (Json.Object [ ("uuid", Json.String row_uuid) ])
-
 let page_title_cell anchor =
   Ui_components.with_props
     [ Ui_components.Prop.white_space `nowrap
@@ -571,8 +567,8 @@ let block_title_cell inst item (c : V.column) : t =
                     Runtime.mark_nav ();
                     Platform.set_location_hash
                       ("#/page/" ^ Ui_services.uri_encode_component (uuid ())))
-                ; ghost "layout-sidebar-right" (I.t "sidebar.right/open")
-                    (fun () -> open_row_sidebar (uuid ())) ]))
+                ; ghost "layout-columns" (I.t "ui/open-as-split")
+                    (fun () -> Layout_state.open_beside (uuid ())) ]))
        ]))
 
 let title_cell inst ~row_uuid ~blk (c : V.column) : t =
@@ -747,7 +743,7 @@ let table_cell_navigation ?activate ?edit inst ~group_key ~row_uuid ~rows ~colum
       (match edit with
        | Some start -> start ()
        | None ->
-           open_row_sidebar row_uuid;
+           Layout_state.open_beside row_uuid;
            V.update inst V.table_clear_selection)
   | "Escape" ->
       V.update inst (fun s -> { s with V.table_cell_focus = None });
@@ -1678,7 +1674,7 @@ let dnd_live n : t =
 
 (* class-objects tables show the add-property column in their header.
    Keep the owning tag uuid: the current route page is not the owner when
-   the table is mounted in the sidebar. *)
+   the table is mounted in a pane. *)
 let show_add_property inst =
   match inst.V.kind with
   | V.KTagPage uuid -> Some uuid
@@ -1706,7 +1702,7 @@ let table_row_navigation inst ~group_key ~row_uuid ~columns = function
   | {key; _} ->
     (match key with
     | "Enter" ->
-        open_row_sidebar row_uuid;
+        Layout_state.open_beside row_uuid;
         V.update inst V.table_clear_selection
     | "ArrowLeft" | "ArrowRight" as arrow ->
         let cells = List.filter (fun c -> c.V.c_id <> "select") columns in
@@ -2585,19 +2581,16 @@ let breadcrumb_blocks ~refs ancestors =
     let block = Decode.block_of_wire ancestor in
     { block with Model.block_title = display block.Model.block_title }) ancestors
 
-let result_breadcrumb_row ?shift_activate blocks : t =
+let result_breadcrumb_row ?(static = false) blocks : t =
   let crumb ~label uuid children =
-    match shift_activate with
-    | None ->
+    if not static then
         link ~url:("#/page/" ^ uuid) ~target:`self_
           ~foreground:"var(--ls-primary-text-color)" ?text:label children
-    | Some activate ->
-        (* A configured query keeps the main journal in place. *)
-        box ~on_pointer_up:(fun detail ->
-          if detail.Lui_protocol.modifiers land 2 <> 0 then activate uuid)
-          (match label with
-           | Some title -> [text ~value:title []]
-           | None -> children)
+    else
+      (* A configured query keeps the main journal in place. *)
+      box (match label with
+        | Some title -> [text ~value:title []]
+        | None -> children)
   in
   let segment_icon name =
     Ui_components.with_props [Ui_components.Prop.opacity 0.7]

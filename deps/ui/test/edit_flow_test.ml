@@ -1065,16 +1065,16 @@ let test_reference_preview (h : host) =
   check "Named page previews retain their own root without looking up a block parent"
     (page.pc_root_uuid=Some parent && page.pc_title="Containing Page"
      && !parent_lookups=lookups);
-  let saved_item = { (Option.get (Sidebar_state.static_item
-    ("block-ref-" ^ target) "block-ref" "Old title")) with Sidebar_state.uuid=Some target } in
-  let* restored = Sidebar_state.refresh_item h.repo saved_item in
-  check "Restored block-reference panes retain their kind and their visible target block"
-    (restored.kind="block-ref" && restored.title="Target block"
-     && restored.breadcrumb=["Containing Page"] && restored.key=saved_item.key
-     && List.map (fun block -> block.Model.block_uuid) restored.blocks=[Some target]);
-  check "pinned breadcrumbs refresh for watched ancestors only"
-    (Sidebar_state.item_hits [Subs_state.watch_key_uuid "entity" parent] restored &&
-     not (Sidebar_state.item_hits [Subs_state.watch_key_uuid "entity" "other"] restored));
+  let* document = Pane_document.load h.repo target in
+  let document = Option.get document in
+  check "A block pane shows its own block"
+    (document.kind = Block && document.title = "Target block"
+     && List.map (fun block -> block.Model.block_uuid) document.blocks = [Some target]);
+  let leaf = List.hd (Layout_model.all_leaves (Layout_model.of_page (Layout_model.Block target))) in
+  let pane document = Some (Pane_items.Pane (leaf, Some document)) in
+  check "Outline updates keep the pane mounted while title changes refresh it"
+    (Pane_items.same_document (pane document) (pane { document with blocks = [] })
+     && not (Pane_items.same_document (pane document) (pane { document with title = "Renamed" })));
   empty := true;
   let batches = List.length !requested_counts in
   let* blank = Popups_state.fetch_preview h.repo "Containing Page" in
@@ -6718,12 +6718,9 @@ let test_favorite_toggle_uses_persisted_state (h : host) =
     ({ favorites = state []; home_page = state None
      ; favorite_drop = state None; recents = state []
      ; nav_checked = state []; nav_tag_uuids = state []
-     ; block_sources = Hashtbl.create 4; items = state []
      ; open_menu = state ""; groups_collapsed = state []
-     ; left_width = state 246.; right_fraction = state 0.3
-     ; viewport_w = state 1280.
-     ; restored_repo = ref None; restoring = ref true
-     ; history_repo = ref None; history_state = ref None } : Sidebar_state.t)
+     ; left_width = state 246.
+     ; viewport_w = state 1280. } : Sidebar_state.t)
   in
   let run initial =
     let* () = settle h 40 in

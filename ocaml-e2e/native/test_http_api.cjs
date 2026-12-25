@@ -285,15 +285,6 @@ async function appUi(api, state, fixture, page) {
     await api('App.setLeftSidebarVisible', open);
     await waitFor('left sidebar', 5000, async () => (await state()).leftSidebarOpen === open);
   }
-  await api('App.setRightSidebarVisible', true);
-  await waitFor('right sidebar', 5000, async () => (await state()).rightSidebarOpen);
-  await api('App.clearRightSidebarBlocks', { close: true });
-  await waitFor('closed sidebar', 5000, async () => !(await state()).rightSidebarOpen);
-  await api('Editor.openInRightSidebar', page.uuid);
-  await waitFor('sidebar page', 5000, async () =>
-    (await state()).rightSidebarOpen && await visible({ text: page.title }));
-  await api('App.clearRightSidebarBlocks', { close: true });
-
   const text = 'Native HTTP notification';
   assert.equal(await api('App.showMsg', text, 'success', { key: 'saved' }), 'saved');
   await waitFor('notification', 5000, () => visible({ text }));
@@ -337,10 +328,10 @@ test('native HTTP API uses a real graph', () => withApi(async ({ fixture, api, s
   await recycle(api);
   await transfers(api, dirname(fixture.socketPath));
   await appUi(api, state, fixture, page);
-  // getInfo and closeMsg extend the 101 methods shared with the original SDK.
+  // getInfo and closeMsg extend the 98 methods shared with the original SDK.
   called.delete('App.getInfo');
   called.delete('UI.closeMsg');
-  assert.equal(called.size, 101);
+  assert.equal(called.size, 98);
 }));
 
 test('Editor.createPage redirect controls navigation', () => withApi(async ({ api, state }) => {

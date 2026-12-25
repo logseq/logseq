@@ -8,8 +8,6 @@
      back/forward navigation history (Obsidian-aligned: plain clicks
      navigate inside the pane and push history)
    - vertical splits stack within a column; horizontal splits fork columns
-   - the right strip is a dock-owned vertical scroll of content-sized
-     cards, outside the split tree and shared across workspaces
    - each workspace owns a full layout (tree + floating layer); the
      header tabs switch workspaces
    - a floating layer sits orthogonal to the tree, per workspace
@@ -30,14 +28,10 @@ type payload =
   | Plugin of string * string option (* plugin id, opaque plugin state *)
   | Browser of string (* url — native desktop only *)
   | Terminal of string (* session id — native desktop only *)
-  | Contents
-  | Help
   | Home
   | Screen of screen
   | Pdf of string
   | File of string
-  | Search of string
-  | Sidebar_item of string (* legacy item key — passthrough kinds like shortcut-settings *)
 
 (* one navigation-history entry: the payload plus the scroll offset the
    user had reached — going back restores both *)
@@ -55,7 +49,7 @@ type leaf = {
 }
 
 type scroll_update = {
-  su_home : id option; (* [None] is the graph-wide strip *)
+  su_home : id;
   su_leaf : leaf;
   su_offset : float;
 }
@@ -84,22 +78,23 @@ type floating = {
   z : int;
 }
 
+(* A pane that waits in the header, with the place and width to return to. *)
+type minimized = { column : int; share : float; pane : leaf }
+
 (* a workspace is one header tab: a full independent tiling layout *)
 type workspace = {
   ws_id : id;
   opener : id option;
   root : node;
   focus : id; (* leaf_id of the focused leaf *)
-  zoomed : id; (* leaf_id of the zoomed leaf; 0 = unzoomed *)
+  minimized : minimized list; (* oldest first *)
   floating : floating list;
+  tiled : bool; (* a lone pane that was split before, see [tiled] *)
 }
 
 type t = {
   workspaces : workspace list; (* never empty — the last one cannot close *)
   active_ws : id;
-  strip : leaf list; (* the right strip column — global, shared across
-                         workspaces: it is the right-sidebar content and
-                         users expect it stable when switching tabs *)
   next_id : id;
   next_z : int;
 }
@@ -113,15 +108,15 @@ let mk_leaf leaf_id payload =
 
 let empty () =
   let ws =
-    { ws_id = 1; opener = None; root = Leaf (mk_leaf 2 Home); focus = 2; zoomed = 0; floating = [] }
+    { ws_id = 1; opener = None; root = Leaf (mk_leaf 2 Home); focus = 2; minimized = []; floating = []; tiled = false }
   in
-  { workspaces = [ ws ]; active_ws = 1; strip = []; next_id = 3; next_z = 1 }
+  { workspaces = [ ws ]; active_ws = 1; next_id = 3; next_z = 1 }
 
 let of_page payload =
   let ws =
-    { ws_id = 1; opener = None; root = Leaf (mk_leaf 2 payload); focus = 2; zoomed = 0; floating = [] }
+    { ws_id = 1; opener = None; root = Leaf (mk_leaf 2 payload); focus = 2; minimized = []; floating = []; tiled = false }
   in
-  { workspaces = [ ws ]; active_ws = 1; strip = []; next_id = 3; next_z = 1 }
+  { workspaces = [ ws ]; active_ws = 1; next_id = 3; next_z = 1 }
 
 (* ---------- workspace access ---------- *)
 
@@ -141,6 +136,16 @@ let map_active st f =
 
 (* ---------- queries ---------- *)
 
+(* The panes of a tiled workspace stay mounted when only one is left. The
+   last pane returns to the plain page view at its next navigation, when its
+   content changes anyway. *)
+let tiled w = w.tiled || w.minimized <> [] || (match w.root with Split _ -> true | Leaf _ -> false)
+
+let visit st =
+  map_active st (fun w -> match w.root, w.minimized with
+    | Leaf _, [] -> { w with tiled = false }
+    | _ -> w)
+
 let rec find_leaf leaf_id node =
   match node with
   | Leaf l when l.leaf_id = leaf_id -> Some l
@@ -154,13 +159,13 @@ let find_leaf_in st leaf_id =
   let w = active st in
   match find_leaf leaf_id w.root with
   | Some _ as r -> r
+  | None ->
+  match List.find_opt (fun m -> m.pane.leaf_id = leaf_id) w.minimized with
+  | Some m -> Some m.pane
   | None -> (
       match List.find_opt (fun f -> f.flo_leaf.leaf_id = leaf_id) w.floating with
       | Some f -> Some f.flo_leaf
-      | None -> (
-          match List.find_opt (fun l -> l.leaf_id = leaf_id) st.strip with
-          | Some _ as r -> r
-          | None -> None))
+      | None -> None)
 
 let rec leaves node =
   match node with
@@ -170,6 +175,9 @@ let rec leaves node =
 let all_leaves st = leaves (active st).root
 
 let leaf_count st = List.length (all_leaves st)
+
+(* Every document a header tab stands for, visible panes first. *)
+let workspace_leaves w = leaves w.root @ List.map (fun m -> m.pane) w.minimized
 
 (* Column projection: the leftmost leaf chain walks [a] of H splits and
    both sides of V splits. A column is identified by the leaf_id of its
@@ -208,8 +216,7 @@ let rec map_leaf leaf_id f node =
 
 let update_leaf st leaf_id f =
   map_active st (fun w ->
-      (* leaves can live in the tree, in the floating layer or in the
-         strip — hit all three homes *)
+      (* leaves can live in the tree, in the header or in the floating layer *)
       let root = map_leaf leaf_id f w.root in
       let floating =
         List.map
@@ -218,11 +225,9 @@ let update_leaf st leaf_id f =
             else flo)
           w.floating
       in
-      let w = { w with root; floating } in
-      w)
-  |> fun st ->
-  { st with
-    strip = List.map (fun l -> if l.leaf_id = leaf_id then f l else l) st.strip }
+      let minimized = List.map (fun m ->
+        if m.pane.leaf_id = leaf_id then { m with pane = f m.pane } else m) w.minimized in
+      { w with root; floating; minimized })
 
 let set_scroll st leaf_id px =
   update_leaf st leaf_id (fun l -> { l with scroll = px })
@@ -236,14 +241,13 @@ let map_leaf_locations f st =
     workspaces =
       List.map
         (fun w ->
-          let home = Some w.ws_id in
+          let home = w.ws_id in
           { w with
             root = map_node home w.root
           ; floating =
               List.map (fun flo -> { flo with flo_leaf = f home flo.flo_leaf }) w.floating
           })
         st.workspaces
-  ; strip = List.map (f None) st.strip
   }
 
 let map_every_leaf f st = map_leaf_locations (fun _ leaf -> f leaf) st
@@ -295,7 +299,7 @@ let merge_scroll_values ~previous updates st =
 (* plain-click navigation: replace the leaf's payload, pushing the
    current position onto the back stack and clearing forward *)
 let navigate st leaf_id payload =
-  update_leaf st leaf_id (fun l ->
+  update_leaf (visit st) leaf_id (fun l ->
       if l.payload = payload then l
       else
         { l with
@@ -310,13 +314,13 @@ let replace_payload st leaf_id payload =
 (* Deleting a page removes the visit itself. It must not become a
    Forward destination or create a new navigation undo step. *)
 let discard_current st leaf_id =
-  update_leaf st leaf_id (fun l ->
+  update_leaf (visit st) leaf_id (fun l ->
     match l.back with
     | [] -> { l with payload = Home; scroll = 0. }
     | h :: back -> { l with payload = h.h_payload; scroll = h.h_scroll; back })
 
 let go_back st leaf_id =
-  update_leaf st leaf_id (fun l ->
+  update_leaf (visit st) leaf_id (fun l ->
       match l.back with
       | [] -> l
       | h :: rest ->
@@ -327,7 +331,7 @@ let go_back st leaf_id =
           ; scroll = h.h_scroll })
 
 let go_fwd st leaf_id =
-  update_leaf st leaf_id (fun l ->
+  update_leaf (visit st) leaf_id (fun l ->
       match l.fwd with
       | [] -> l
       | h :: rest ->
@@ -351,26 +355,36 @@ let can_fwd st leaf_id =
 
 (* Split a leaf: the existing leaf keeps position, the new leaf carries
    [payload]. [dir] decides column forking (H = new column, V = stacked). *)
-let split_leaf ?initial_ratio st leaf_id dir payload =
-  let leaf_id2 = st.next_id in
-  let split_id = st.next_id + 1 in
-  let st = { st with next_id = st.next_id + 2 } in
-  let leaf2 = mk_leaf leaf_id2 payload in
-  let ratio = match initial_ratio with Some r -> r | None -> 0.5 in
-  let rec go node =
-    match node with
-    | Leaf l when l.leaf_id = leaf_id ->
-        Split { split_id; dir; ratio; a = Leaf l; b = Leaf leaf2 }
-    | Leaf _ as n -> n
-    | Split s -> Split { s with a = go s.a; b = go s.b }
-  in
-  map_active st (fun w -> { w with root = go w.root; focus = leaf_id2 })
-
 (* column count of a subtree inside a horizontal split chain *)
 let rec h_cols node =
   match node with
   | Split s when s.dir = H -> h_cols s.a + h_cols s.b
   | _ -> 1
+
+let balanced_split s a b =
+  let ca = h_cols a and cb = h_cols b in
+  Split { s with a; b; ratio = float ca /. float (ca + cb) }
+
+let insert_leaf st leaf_id dir ratio right =
+  let split_id, st = fresh st in
+  let rec insert = function
+    | Leaf l as a when l.leaf_id = leaf_id ->
+        Split { split_id; dir; ratio; a; b = Leaf right }
+    | Leaf _ as node -> node
+    | Split s as node ->
+        let a = insert s.a and b = insert s.b in
+        if a == s.a && b == s.b then node
+        else if s.dir = H && dir = H then balanced_split s a b
+        else Split { s with a; b }
+  in
+  map_active st (fun w -> { w with root = insert w.root; focus = right.leaf_id })
+
+let split_leaf ?(initial_ratio = 0.5) st leaf_id dir payload =
+  match find_leaf leaf_id (active st).root with
+  | None -> st
+  | Some _ ->
+      let id, st = fresh st in
+      insert_leaf st leaf_id dir initial_ratio (mk_leaf id payload)
 
 (* Balanced ratio targets for every horizontal split on the path from
    the root to [leaf_id], outermost first: each split's ratio becomes
@@ -403,24 +417,32 @@ let rec remove_leaf leaf_id node =
       | `dead, `dead -> `dead
       | `dead, `node nb -> `node nb
       | `node na, `dead -> `node na
-      | `node na, `node nb -> `node (Split { s with a = na; b = nb }))
+      | `node a, `node b ->
+          if a == s.a && b == s.b then `node node
+          else if s.dir = H && h_cols a + h_cols b <> h_cols node then
+            `node (balanced_split s a b)
+          else `node (Split { s with a; b }))
 
 let close_leaf st leaf_id =
   map_active st (fun w ->
       match remove_leaf leaf_id w.root with
       | `dead ->
-          (* last pane closed: keep an empty-search leaf rather than
+          (* last pane closed: keep a journal rather than
              destroying the tree — closing everything is a valid state *)
-          let leaf = mk_leaf 0 (Search "") in
+          let leaf = mk_leaf 0 Home in
           { w with root = Leaf leaf; focus = 0 }
       | `node root ->
           let focus =
             if w.focus = leaf_id then
-              match leaves root with l :: _ -> l.leaf_id | [] -> w.focus
+              let rec neighbor previous = function
+                | [] -> w.focus
+                | l :: rest when l.leaf_id = leaf_id ->
+                    (match rest with next :: _ -> next.leaf_id | [] -> previous)
+                | l :: rest -> neighbor l.leaf_id rest in
+              neighbor w.focus (leaves w.root)
             else w.focus
           in
-          let zoomed = if w.zoomed = leaf_id then 0 else w.zoomed in
-          { w with root; focus; zoomed })
+          { w with root; focus; tiled = true })
 
 (* special leaf id 0 is reserved for the ephemeral empty state — it is
    never serialized because the tree is always restored as a whole *)
@@ -428,12 +450,19 @@ let close_leaf_real st leaf_id =
   (* same as close_leaf but allocates a real id for the replacement
      leaf so keys stay unique *)
   let w = active st in
-  match remove_leaf leaf_id w.root with
-  | `dead -> (
-      let leaf = mk_leaf st.next_id (Search "") in
+  if List.exists (fun m -> m.pane.leaf_id = leaf_id) w.minimized then
+    map_active st (fun w -> { w with tiled = true; minimized =
+      List.filter (fun m -> m.pane.leaf_id <> leaf_id) w.minimized })
+  else
+  match remove_leaf leaf_id w.root, w.minimized with
+  | `dead, { pane = leaf; _ } :: minimized ->
+      map_active st (fun w ->
+        { w with root = Leaf leaf; focus = leaf.leaf_id; minimized; tiled = true })
+  | `dead, [] -> (
+      let leaf = mk_leaf st.next_id Home in
       let st = { st with next_id = st.next_id + 1 } in
-      map_active st (fun w -> { w with root = Leaf leaf; focus = leaf.leaf_id; zoomed = 0 }))
-  | `node _ -> close_leaf st leaf_id
+      map_active st (fun w -> { w with root = Leaf leaf; focus = leaf.leaf_id }))
+  | `node _, _ -> close_leaf st leaf_id
 
 let focus_leaf st leaf_id =
   map_active st (fun w ->
@@ -441,9 +470,104 @@ let focus_leaf st leaf_id =
       | Some _ -> { w with focus = leaf_id }
       | None -> w)
 
-let toggle_zoom st leaf_id =
+(* ---------- columns ----------
+
+   The workspace shows one row of panes. Widths come from the tree's
+   ratios, so a document saved with nested splits still opens. *)
+
+let rec fractions = function
+  | Leaf l -> [ l, 1. ]
+  | Split s ->
+      let part share node = List.map (fun (l, f) -> l, f *. share) (fractions node) in
+      part s.ratio s.a @ part (1. -. s.ratio) s.b
+
+let with_columns st columns =
+  let total = List.fold_left (fun sum (_, f) -> sum +. f) 0. in
+  let rec build st = function
+    | [] -> invalid_arg "A workspace needs a pane"
+    | [ leaf, _ ] -> st, Leaf leaf
+    | ((leaf, share) :: rest) as all ->
+        let split_id, st = fresh st in
+        let st, b = build st rest in
+        st, Split { split_id; dir = H; ratio = share /. total all; a = Leaf leaf; b }
+  in
+  let st, root = build st columns in
   map_active st (fun w ->
-      { w with zoomed = (if w.zoomed = leaf_id then 0 else leaf_id) })
+    let focus = if Option.is_some (find_leaf w.focus root) then w.focus
+      else (List.hd (leaves root)).leaf_id in
+    { w with root; focus; tiled = tiled w || List.length columns > 1 })
+
+let insert_nth index item list =
+  let index = max 0 (min index (List.length list)) in
+  List.take index list @ (item :: List.drop index list)
+
+(* A new column takes an even share. The others keep their proportions. *)
+let insert_columns ?share st index inserted =
+  let current = fractions (active st).root in
+  let share = match share with
+    | Some share -> share
+    | None -> 1. /. float (List.length current + List.length inserted) in
+  let rest = 1. -. share *. float (List.length inserted) in
+  let current = List.map (fun (l, f) -> l, f *. rest) current in
+  let index = max 0 (min index (List.length current)) in
+  with_columns st (List.take index current
+    @ List.map (fun l -> l, share) inserted @ List.drop index current)
+
+let column_index st leaf_id =
+  List.find_index (fun l -> l.leaf_id = leaf_id) (all_leaves st)
+
+let move_leaf st leaf_id index =
+  let columns = fractions (active st).root in
+  match List.partition (fun (l, _) -> l.leaf_id = leaf_id) columns with
+  | [ item ], (_ :: _ as others) when column_index st leaf_id <> Some index ->
+      with_columns st (insert_nth index item others)
+  | _ -> st
+
+let equalize st =
+  match (active st).root with
+  | Leaf _ -> st
+  | Split _ as root -> with_columns st (List.map (fun (l, _) -> l, 1.) (fractions root))
+
+let even columns =
+  let share = 1. /. float (List.length columns) in
+  List.for_all (fun (_, f) -> Float.abs (f -. share) < 0.01) columns
+
+(* Even columns stay even. Otherwise the next one takes the width. *)
+let take_column st leaf_id =
+  let columns = fractions (active st).root in
+  match List.find_index (fun (l, _) -> l.leaf_id = leaf_id) columns with
+  | Some index when List.length columns > 1 ->
+      let leaf, share = List.nth columns index in
+      let rest = List.filteri (fun i _ -> i <> index) columns in
+      let heir = min index (List.length rest - 1) in
+      let focused = (active st).focus = leaf_id in
+      let st = with_columns st (List.mapi (fun i (l, f) ->
+        l, if even columns then 1. else if i = heir then f +. share else f) rest) in
+      let st = if not focused then st else
+        focus_leaf st (fst (List.nth rest heir)).leaf_id in
+      Some ({ column = index; share; pane = leaf }, st)
+  | _ -> None
+
+let minimize_leaf st leaf_id =
+  match take_column st leaf_id with
+  | None -> st
+  | Some (item, st) ->
+      map_active st (fun w -> { w with minimized = w.minimized @ [ item ] })
+
+let restore_leaf st leaf_id =
+  match List.partition (fun m -> m.pane.leaf_id = leaf_id) (active st).minimized with
+  | [ m ], minimized ->
+      let st = insert_columns ~share:m.share st m.column [ m.pane ] in
+      map_active st (fun w -> { w with minimized; focus = leaf_id })
+  | _ -> st
+
+let focus_offset st offset =
+  match column_index st (active st).focus with
+  | None -> st
+  | Some index ->
+      let panes = all_leaves st in
+      let n = List.length panes in
+      focus_leaf st (List.nth panes ((index + offset + n) mod n)).leaf_id
 
 let set_ratio st split_id ratio =
   let ratio = Float.max 0.1 (Float.min 0.9 ratio) in
@@ -486,23 +610,6 @@ let parent_split_of_leaf st leaf_id =
   in
   go (active st).root
 
-(* ---------- strip (global) ---------- *)
-
-let open_in_strip st payload =
-  (* opening an already-open payload promotes its card to the front
-     instead of duplicating it — the legacy sidebar's re-pin semantics *)
-  match List.find_opt (fun (l : leaf) -> l.payload = payload) st.strip with
-  | Some existing ->
-      { st with
-        strip = existing :: List.filter (fun l -> l.leaf_id <> existing.leaf_id) st.strip
-      }
-  | None ->
-      let leaf = mk_leaf st.next_id payload in
-      { st with strip = leaf :: st.strip; next_id = st.next_id + 1 }
-
-let close_strip_leaf st leaf_id =
-  { st with strip = List.filter (fun l -> l.leaf_id <> leaf_id) st.strip }
-
 (* ---------- floating layer (per workspace) ---------- *)
 
 let open_floating st payload ~x ~y ~w ~h =
@@ -544,7 +651,7 @@ let open_workspace st payload =
   let ws_id = st.next_id and leaf_id = st.next_id + 1 in
   let opener = Some st.active_ws in
   let ws = { ws_id; opener; root = Leaf (mk_leaf leaf_id payload);
-             focus = leaf_id; zoomed = 0; floating = [] } in
+             focus = leaf_id; minimized = []; floating = []; tiled = false } in
   (* A child can itself open a tab between two earlier siblings. *)
   let after = List.fold_left (fun last w ->
     if w.ws_id = st.active_ws || w.opener = opener then w.ws_id else last)
@@ -556,43 +663,15 @@ let open_workspace st payload =
   in
   { st with workspaces = insert st.workspaces; active_ws = ws_id; next_id = leaf_id + 1 }
 
-(* The new-tab command keeps the visible layout. Give each pane a
-   distinct identity and start its history at the current destination. *)
+(* The new-tab command starts from the focused document. The other panes
+   stay with the tab they were arranged in. *)
 let new_workspace st =
-  let ws_id = st.next_id in
-  let next_id = ref (st.next_id + 1) in
   let cur = active st in
-  let focus_map = ref [] in
-  let rec collect = function
-    | Leaf leaf -> collect_leaf leaf
-    | Split sp -> collect sp.a; collect sp.b
-  and collect_leaf leaf =
-    let leaf_id = !next_id in
-    next_id := leaf_id + 1;
-    focus_map := (leaf.leaf_id, leaf_id) :: !focus_map
-  in
-  let rec remap = function
-    | Leaf leaf ->
-        let leaf_id = List.assoc leaf.leaf_id !focus_map in
-        Leaf { leaf with leaf_id; back = []; fwd = [] }
-    | Split sp -> Split { sp with a = remap sp.a; b = remap sp.b }
-  in
-  collect cur.root;
-  let root = remap cur.root in
-  let remap_id id = match List.assoc_opt id !focus_map with
-    | Some n -> n | None -> id in
-  let floating =
-    List.map (fun f ->
-      let leaf_id = !next_id in
-      next_id := leaf_id + 1;
-      { f with flo_leaf = { f.flo_leaf with leaf_id; back = []; fwd = [] } }) cur.floating
-  in
-  let ws =
-    { ws_id; opener = None; root; floating;
-      focus = remap_id cur.focus; zoomed = remap_id cur.zoomed }
-  in
-  let st = { st with next_id = !next_id } in
-  { st with workspaces = st.workspaces @ [ ws ]; active_ws = ws_id }
+  let source = Option.value (find_leaf cur.focus cur.root) ~default:(List.hd (leaves cur.root)) in
+  let ws_id = st.next_id and leaf_id = st.next_id + 1 in
+  let ws = { ws_id; opener = None; focus = leaf_id; minimized = []; floating = []; tiled = false;
+             root = Leaf { source with leaf_id; back = []; fwd = [] } } in
+  { st with workspaces = st.workspaces @ [ ws ]; active_ws = ws_id; next_id = leaf_id + 1 }
 
 let switch_workspace st ws_id =
   if List.exists (fun w -> w.ws_id = ws_id) st.workspaces then { st with active_ws = ws_id }
@@ -643,6 +722,78 @@ let close_workspace st ws_id =
       in
       { st with workspaces; active_ws }
 
+(* Move every pane of another tab into the active one. *)
+let join_workspace ?index st ws_id =
+  if ws_id = st.active_ws then st
+  else
+    match List.find_opt (fun w -> w.ws_id = ws_id) st.workspaces with
+    | Some source when source.floating = [] ->
+        let index = match index with
+          | Some index -> index
+          | None -> Option.fold ~none:0 ~some:succ (column_index st (active st).focus) in
+        let joined = insert_columns st index (leaves source.root) in
+        let joined = map_active joined (fun w ->
+          { w with focus = source.focus; minimized = w.minimized @ source.minimized }) in
+        close_workspace joined ws_id
+    | _ -> st
+
+(* Give one pane its own tab before [before] in the strip; -1 appends. *)
+let extract_leaf ?before st leaf_id =
+  let source = active st in
+  let leaf, rest = match List.partition (fun m -> m.pane.leaf_id = leaf_id) source.minimized with
+    | [ m ], minimized -> Some m.pane, map_active st (fun w -> { w with minimized; tiled = true })
+    | _ -> match take_column st leaf_id with
+      | Some (item, st) -> Some item.pane, st
+      | None -> None, st in
+  match leaf with
+  | None -> st
+  | Some leaf ->
+      let ws_id, rest = fresh rest in
+      let ws = { ws_id; opener = None; root = Leaf leaf; focus = leaf_id;
+                 minimized = []; floating = []; tiled = true } in
+      let after_source = List.concat_map (fun w ->
+        if w.ws_id = source.ws_id then [ w; ws ] else [ w ]) rest.workspaces in
+      let rest = { rest with workspaces = after_source; active_ws = ws_id } in
+      Option.fold ~none:rest ~some:(reorder_workspace rest ws_id) before
+
+let separate_workspace st ws_id =
+  match List.find_opt (fun w -> w.ws_id = ws_id) st.workspaces with
+  | None -> st
+  | Some source -> (
+      match workspace_leaves source with
+      | [] | [ _ ] -> st
+      | split_leaves ->
+          let parts =
+            List.mapi
+              (fun i leaf ->
+                { ws_id = (if i = 0 then source.ws_id else st.next_id + i - 1)
+                ; opener = (if i = 0 then source.opener else None)
+                ; root = Leaf leaf
+                ; focus = leaf.leaf_id
+                ; minimized = []
+                ; floating = (if i = 0 then source.floating else [])
+                ; tiled = true
+                })
+              split_leaves
+          in
+          let workspaces =
+            List.concat_map
+              (fun w -> if w.ws_id = ws_id then parts else [ w ])
+              st.workspaces
+          in
+          let active_ws =
+            if st.active_ws <> ws_id then st.active_ws
+            else
+              match List.find_opt (fun w -> w.focus = source.focus) parts with
+              | Some w -> w.ws_id
+              | None -> source.ws_id
+          in
+          { st with
+            workspaces
+          ; active_ws
+          ; next_id = st.next_id + List.length split_leaves - 1
+          })
+
 (* ---------- serialization (versioned JSON, hand-rolled) ---------- *)
 
 (* OCaml's %S escaping is NOT json string escaping — use a minimal
@@ -684,14 +835,10 @@ let payload_to_json p =
       | None -> Printf.sprintf {|["plugin",%s]|} (js_str id))
   | Browser u -> Printf.sprintf {|["browser",%s]|} (js_str u)
   | Terminal s -> Printf.sprintf {|["terminal",%s]|} (js_str s)
-  | Contents -> {|["contents"]|}
-  | Help -> {|["help"]|}
   | Home -> {|["home"]|}
   | Pdf uuid -> Printf.sprintf {|["pdf",%s]|} (js_str uuid)
   | File path -> Printf.sprintf {|["file",%s]|} (js_str path)
   | Screen screen -> Printf.sprintf {|["screen",%s]|} (js_str (screen_path screen))
-  | Search q -> Printf.sprintf {|["search",%s]|} (js_str q)
-  | Sidebar_item k -> Printf.sprintf {|["sidebar-item",%s]|} (js_str k)
 
 let payload_of_json arr =
   let strs =
@@ -705,16 +852,12 @@ let payload_of_json arr =
   | [ "plugin"; id; st ] -> Some (Plugin (id, Some st))
   | [ "browser"; u ] -> Some (Browser u)
   | [ "terminal"; s ] -> Some (Terminal s)
-  | [ "contents" ] -> Some Contents
-  | [ "help" ] -> Some Help
   | [ "home" ] -> Some Home
   | [ "pdf"; uuid ] when Wire.is_canonical_uuid_string uuid -> Some (Pdf uuid)
   | [ "file"; path ] -> Some (File path)
   | [ "screen"; path ] ->
       List.find_map (fun (screen, p) -> if p = path then Some (Screen screen) else None)
         screen_paths
-  | [ "search"; q ] -> Some (Search q)
-  | [ "sidebar-item"; k ] -> Some (Sidebar_item k)
   | _ -> None
 
 let version = 2
@@ -738,8 +881,8 @@ let serialize st =
   List.iteri
     (fun i (w : workspace) ->
       if i > 0 then add ",";
-      add (Printf.sprintf {|{"ws_id":%d,"focus":%d,"zoomed":%d,"root":|}
-        w.ws_id w.focus w.zoomed);
+      add (Printf.sprintf {|{"ws_id":%d,"focus":%d,"root":|}
+        w.ws_id w.focus);
       let rec ser_node node =
         match node with
         | Leaf l ->
@@ -758,6 +901,15 @@ let serialize st =
       in
       ser_node w.root;
       Option.iter (fun id -> add (Printf.sprintf {|,"opener":%d|} id)) w.opener;
+      if w.minimized <> [] then begin
+        add {|,"minimized":[|};
+        List.iteri (fun i m ->
+          if i > 0 then add ",";
+          add (Printf.sprintf {|{"column":%d,"share":%g,"leaf":|} m.column m.share);
+          leaf_to_json add m.pane;
+          add "}") w.minimized;
+        add "]"
+      end;
       add {|,"floating":[|};
       List.iteri
         (fun j (f : floating) ->
@@ -770,12 +922,6 @@ let serialize st =
         w.floating;
       add "]}")
     st.workspaces;
-  add {|],"strip":[|};
-  List.iteri
-    (fun i (l : leaf) ->
-      if i > 0 then add ",";
-      leaf_to_json add l)
-    st.strip;
   add "]}";
   Buffer.contents buf
 
@@ -923,11 +1069,18 @@ let deserialize text =
                           Option.value
                             (as_int (Option.value (get "focus" j) ~default:`Null))
                             ~default:0
-                      ; zoomed =
-                          Option.value
-                            (as_int (Option.value (get "zoomed" j) ~default:`Null))
-                            ~default:0
+                      ; minimized =
+                          Option.bind (get "minimized" j) as_list
+                          |> Option.value ~default:[]
+                          |> List.filter_map (fun m ->
+                              match Option.bind (get "column" m) as_int,
+                                    Option.bind (get "share" m) as_float,
+                                    Option.bind (get "leaf" m) read_leaf with
+                              | Some column, Some share, Some pane when share > 0. && share < 1. ->
+                                  Some { column; share; pane }
+                              | _ -> None)
                       ; floating
+                      ; tiled = false
                       })
             | _ -> None
           in
@@ -937,11 +1090,6 @@ let deserialize text =
               match workspaces with
               | [] -> None
               | _ ->
-                  let strip =
-                    match as_list (Option.value (get "strip" v) ~default:`Null) with
-                    | Some ljs -> List.filter_map read_leaf ljs
-                    | None -> []
-                  in
                   let active_ws =
                     Option.value
                       (as_int (Option.value (get "active_ws" v) ~default:`Null))
@@ -951,7 +1099,7 @@ let deserialize text =
                     if List.exists (fun w -> w.ws_id = active_ws) workspaces then active_ws
                     else match workspaces with w :: _ -> w.ws_id | [] -> 0
                   in
-                  (* sanitize per-workspace focus/zoomed against the tree *)
+                  (* sanitize per-workspace focus against the tree *)
                   let workspaces =
                     List.map
                       (fun w ->
@@ -960,8 +1108,7 @@ let deserialize text =
                           if List.mem w.focus ids then w.focus
                           else match ids with x :: _ -> x | [] -> 0
                         in
-                        let zoomed = if List.mem w.zoomed ids then w.zoomed else 0 in
-                        { w with focus; zoomed })
+                        { w with focus })
                       workspaces
                   in
                   let next_id =
@@ -974,5 +1121,5 @@ let deserialize text =
                       (Option.value (as_int (Option.value (get "next_z" v) ~default:`Null)) ~default:1)
                       1
                   in
-                  Some { workspaces; active_ws; strip; next_id; next_z })
+                  Some { workspaces; active_ws; next_id; next_z })
           | None -> None))

@@ -1,5 +1,5 @@
 (* Pure-model tests for the workspace tiling layout: split-tree surgery,
-   per-pane navigation history, column projection, strip membership,
+   per-pane navigation history, column projection,
    workspace switching, serialization roundtrip. *)
 
 open Test_check
@@ -8,6 +8,11 @@ module L = Layout_model
 let pg s = L.Page s
 
 let focus_of st = (L.active st).L.focus
+
+let single_leaf (w : L.workspace) =
+  match w.L.root with
+  | L.Leaf leaf -> leaf
+  | L.Split _ -> invalid_arg "expected a single-leaf workspace"
 
 let () =
   let st = L.of_page (pg "p1") in
@@ -77,19 +82,6 @@ let () =
      | [ _; _ ] -> true
      | _ -> false);
 
-  (* strip panes live outside the split tree, newest first *)
-  let st = L.open_in_strip st (pg "s1") in
-  let st = L.open_in_strip st (pg "s2") in
-  check "strip panes register newest first"
-    (match st.L.strip with
-     | [ a; b ] -> a.L.payload = pg "s2" && b.L.payload = pg "s1"
-     | _ -> false);
-  check "strip panes are not in the tree" (L.leaf_count st = 3);
-  let strip_leaf_id = (match st.strip with x :: _ -> x.leaf_id | [] -> 0) in
-  let st = L.close_strip_leaf st strip_leaf_id in
-  check "closing a strip leaf removes it"
-    (List.length st.L.strip = 1);
-
   (* leaf close collapses the split tree *)
   let before = L.leaf_count st in
   let st = L.close_leaf_real st right_id in
@@ -97,12 +89,14 @@ let () =
 
   (* workspaces: clone, switch, close *)
   let ws0 = st.L.active_ws in
+  let before_tab = st in
   let st = L.new_workspace st in
   check "new workspace becomes active" (st.L.active_ws <> ws0);
-  check "new workspace clones the layout"
-    (L.leaf_count st = L.leaf_count { st with active_ws = ws0 });
-  check "cloned split panes have no inherited navigation"
-    (List.for_all (fun (l : L.leaf) -> l.back = [] && l.fwd = []) (L.all_leaves st));
+  check "a new tab opens the focused document alone, without its history"
+    (match L.all_leaves st, L.find_leaf (L.active before_tab).focus (L.active before_tab).root with
+     | [ l ], Some source -> l.payload = source.payload && l.back = [] && l.fwd = []
+                             && l.leaf_id <> source.leaf_id
+     | _ -> false);
   let ws1 = st.L.active_ws in
   let st = L.switch_workspace st ws0 in
   check "switch_workspace returns" (st.L.active_ws = ws0);
@@ -118,12 +112,8 @@ let () =
   check "floating panes register in the active workspace"
     (List.length (L.active st).L.floating = 1);
   let flo_id = (match (L.active st).floating with f :: _ -> f.flo_id | [] -> 0) in
-  let float_leaf = (List.hd (L.active st).floating).flo_leaf.leaf_id in
-  let visited = L.navigate st float_leaf (pg "f2") in
-  let copied = L.new_workspace (L.go_back visited float_leaf) in
-  let fresh = (List.hd (L.active copied).floating).flo_leaf in
-  check "cloned floats keep their destination without Forward"
-    (fresh.payload = pg "f1" && fresh.fwd = [] && fresh.leaf_id <> float_leaf);
+  check "floating panes stay with their tab"
+    ((L.active (L.new_workspace st)).floating = []);
   let st = L.close_floating st flo_id in
   check "closing a floating pane removes it"
     ((L.active st).L.floating = []);
@@ -194,11 +184,210 @@ let () =
     ((L.close_workspace moved b.active_ws).active_ws = source.active_ws)
 
 let () =
+  let base = L.of_page (pg "join-left") in
+  let active_ws = base.L.active_ws in
+  let left_id = focus_of base in
+  let base = L.navigate base left_id (pg "join-left-current") in
+  let base = L.set_scroll base left_id 18. in
+  let opened = L.open_workspace base (pg "join-right") in
+  let source_ws = opened.L.active_ws in
+  let right_id = focus_of opened in
+  let opened = L.navigate opened right_id (pg "join-right-current") in
+  let opened = L.set_scroll opened right_id 42. in
+  let with_child = L.open_workspace opened (pg "join-child") in
+  let child_ws = with_child.L.active_ws in
+  let st = L.switch_workspace with_child active_ws in
+  let left = single_leaf (L.active base) and right = single_leaf (L.active opened) in
+  let join source = L.join_workspace (L.switch_workspace source active_ws) source_ws in
+  check "join requires a distinct existing single tab"
+    (L.join_workspace st active_ws = st && L.join_workspace st 999999 = st);
+  let floating = L.open_floating opened (pg "float") ~x:0. ~y:0. ~w:10. ~h:10. in
+  check "joining cannot discard a floating pane"
+    (join floating = L.switch_workspace floating active_ws);
+  let split = L.split_leaf opened right_id L.H (pg "extra") in
+  let ids st = List.map (fun (l : L.leaf) -> l.leaf_id) (L.all_leaves st) in
+  let shares st = List.map snd (L.fractions (L.active st).root) in
+  let near a b = List.for_all2 (fun a b -> Float.abs (a -. b) < 0.001) a b in
+  let extra = focus_of split in
+  let triple = L.join_workspace split active_ws in
+  check "join inserts an existing tab to the right of the focused pane"
+    (L.all_leaves triple = L.all_leaves split @ [left] && focus_of triple = left_id);
+  check "join moves every pane of a split tab"
+    (let st = join split in ids st = [left_id; right_id; extra] && focus_of st = extra);
+  check "a tab dropped on a slot opens in that slot"
+    (ids (L.join_workspace ~index:0 split active_ws) = [left_id; right_id; extra]);
+  let four = L.split_leaf triple right_id L.H (pg "middle") in
+  check "split inserts next to the chosen pane while keeping other histories"
+    (match L.all_leaves four with
+     | [a; b; c; d] -> a = right && b.payload = pg "middle" && focus_of four = b.leaf_id
+                        && c.payload = pg "extra" && d = left
+     | _ -> false);
+  let closed = L.close_leaf_real four (focus_of four) in
+  check "closing a middle pane focuses its right neighbor"
+    (L.all_leaves closed = L.all_leaves triple && focus_of closed = focus_of split);
+  check "closing the last pane focuses its left neighbor"
+    (focus_of (L.close_leaf_real triple left_id) = focus_of split);
+  check "a stale split target cannot steal focus"
+    (L.split_leaf four 999999 L.H (pg "missing") = four);
+  let joined = join st in
+  let pair = L.active joined in
+  check "joining moves the complete right leaf into an even horizontal split"
+    (pair.ws_id = active_ws && pair.focus = right_id && L.leaves pair.root = [left; right]
+     && near (shares joined) [0.5; 0.5]);
+  check "join removes only the source tab and clears its opener references"
+    (match joined.workspaces with
+     | [_; child] -> child.ws_id = child_ws && child.opener = None
+     | _ -> false);
+  let resize shares st = L.with_columns st
+      (List.map2 (fun l share -> l, share) (L.all_leaves st) shares) in
+  let resized = resize [0.35; 0.65] joined in
+  let moved = L.move_leaf resized right_id 0 in
+  check "moving a pane carries its width, history and focus"
+    (L.all_leaves moved = [right; left] && near (shares moved) [0.65; 0.35]
+     && focus_of moved = right_id);
+  check "moving a pane to its own place or a stale pane changes nothing"
+    (L.move_leaf resized right_id 1 = resized && L.move_leaf resized 999999 0 = resized);
+  let last = L.move_leaf four right_id 3 in
+  check "a pane moves across several columns" (ids last = List.tl (ids four) @ [right_id]);
+  check "balancing gives every column the same width"
+    (near (shares (L.equalize (resize [0.1; 0.2; 0.3; 0.4] four))) [0.25; 0.25; 0.25; 0.25]);
+  let minimized = L.minimize_leaf resized right_id in
+  check "minimizing leaves its neighbor focused and remembers the pane"
+    (ids minimized = [left_id] && focus_of minimized = left_id
+     && L.workspace_leaves (L.active minimized) = [left; right]);
+  check "the last visible pane cannot be minimized"
+    (L.minimize_leaf minimized left_id = minimized);
+  check "the last pane stays mounted until it shows another page"
+    (let alone = L.close_leaf_real resized right_id in
+     L.tiled (L.active minimized) && L.tiled (L.active alone)
+     && not (L.tiled (L.active (L.navigate alone left_id (pg "elsewhere"))))
+     && L.tiled (L.active (L.navigate minimized left_id (pg "elsewhere"))));
+  let restored = L.restore_leaf minimized right_id in
+  check "a restored pane returns to its place with focus"
+    (L.all_leaves restored = [left; right] && focus_of restored = right_id
+     && near (shares restored) [0.35; 0.65]
+     && (L.active restored).minimized = []);
+  let two_down = L.minimize_leaf (L.minimize_leaf four (List.nth (ids four) 1)) right_id in
+  check "several panes can be minimized, and even columns stay even"
+    (L.leaf_count two_down = 2 && List.length (L.active two_down).minimized = 2
+     && near (shares two_down) [0.5; 0.5]);
+  check "minimizing the last column focuses the one beside it"
+    (focus_of (L.minimize_leaf (L.focus_leaf triple left_id) left_id) = extra);
+  let uneven = L.minimize_leaf (resize [0.2; 0.3; 0.5] triple) extra in
+  check "uneven columns pass the width to the next one" (near (shares uneven) [0.2; 0.8]);
+  check "a minimized pane can be closed without a visible change"
+    (let st = L.close_leaf_real minimized right_id in
+     (L.active st).minimized = [] && L.all_leaves st = L.all_leaves minimized);
+  check "closing the last visible pane brings back a minimized one"
+    (let st = L.close_leaf_real minimized left_id in
+     L.all_leaves st = [right] && focus_of st = right_id && (L.active st).minimized = []);
+  check "navigation reaches a minimized pane"
+    ((Option.get (L.find_leaf_in (L.navigate minimized right_id (pg "later")) right_id)).payload
+     = pg "later");
+  let pulled = L.extract_leaf joined right_id in
+  check "a pane becomes the tab after its workspace"
+    (List.map (fun (w : L.workspace) -> w.focus) pulled.workspaces
+       = [left_id; right_id; (List.nth pulled.workspaces 2).focus]
+     && single_leaf (L.active pulled) = right);
+  check "a pane becomes a tab where it is dropped"
+    ((List.hd (L.extract_leaf ~before:active_ws joined right_id).workspaces).focus = right_id);
+  check "a lone pane is already a tab" (L.extract_leaf base left_id = base);
+  check "pane focus wraps around"
+    (focus_of (L.focus_offset triple 1) = right_id && focus_of (L.focus_offset triple (-1)) = extra);
+  let separate layout = L.separate_workspace layout active_ws in
+  let separated = separate resized in
+  check "separate preserves both complete leaves in adjacent tabs and follows focus"
+    (match separated.workspaces with
+     | [a; b; c] ->
+         a.ws_id = active_ws && b.ws_id = separated.active_ws && c.ws_id = child_ws
+         && single_leaf a = left && single_leaf b = right
+     | _ -> false);
+  check "separate includes minimized panes"
+    (List.length (separate minimized).workspaces = List.length separated.workspaces);
+  check "separating an inactive split keeps the active tab"
+    ((separate (L.switch_workspace minimized child_ws)).active_ws = child_ws);
+  check "separate ignores single tabs and stale workspace ids"
+    (separate separated = separated && L.separate_workspace resized 999999 = resized);
+  let same a b = L.all_leaves a = L.all_leaves b && near (shares a) (shares b)
+    && focus_of a = focus_of b
+    && List.for_all2 (fun (a : L.minimized) (b : L.minimized) ->
+      a.column = b.column && a.pane = b.pane && near [a.share] [b.share])
+      (L.active a).minimized (L.active b).minimized in
+  List.iter (fun layout ->
+    check "split state survives reload"
+      (same (Option.get (L.deserialize (L.serialize layout))) layout))
+    [joined; minimized; two_down; moved; separated]
+
+(* Expected positions of the motion curves,
+   in points against seconds. *)
+let () =
+  let module M = Pane_motion in
+  (* A pane covers 7 points in a millisecond. Allow for the capture clock. *)
+  let trace label ?(tolerance = 12.) curve ~x ~target ~start samples =
+    List.iter (fun (at, seen) ->
+      let v, _ = M.follow curve ~x ~v:0. ~target (at -. start) in
+      check (Printf.sprintf "%s at %.0f ms" label ((at -. start) *. 1000.))
+        (Float.abs (v -. seen) < tolerance)) samples in
+  trace "a neighbor fills a minimized pane" M.arrange ~x:1050. ~target:1915. ~start:1.279
+    [1.2867, 1066.; 1.325, 1339.; 1.365, 1607.; 1.405, 1766.; 1.445, 1849.; 1.485, 1886.; 1.525, 1903.];
+  trace "a dropped pane flies home" M.carry ~x:1595. ~target:1343. ~start:2.291
+    [2.31, 1581.; 2.36, 1496.; 2.41, 1425.; 2.46, 1383.; 2.51, 1362.; 2.56, 1351.];
+  trace "panes make room for a tab" M.make_room ~x:1055. ~target:190. ~start:1.7317
+    [1.7717, 785.; 1.8117, 560.; 1.8517, 372.; 1.8917, 244.; 1.9317, 190.];
+  let r x y w h : M.rect = { x; y; w; h } in
+  let pane = r 1055. 40. 860. 961. and thumb = r 1762. 12. 62. 28. in
+  List.iter (fun (at, v, left) ->
+    let _, x, _ = M.genie ~pane ~thumb (M.genie_progress at) v in
+    check (Printf.sprintf "genie outline at %.0f ms, row %.2f" (at *. 1000.) v)
+      (Float.abs (x -. left) < 28.))
+    [0.046, 0.25, 1390.; 0.046, 0.5, 1296.; 0.046, 0.75, 1236.;
+     0.099, 0.25, 1718.; 0.099, 0.5, 1622.; 0.099, 0.75, 1538.;
+     0.129, 0.5, 1712.; 0.129, 0.75, 1644.; 0.169, 0.5, 1756.; 0.169, 0.75, 1726.];
+  check "a thumbnail appears once"
+    (let steps = List.init 60 (fun i -> M.genie_progress (float i /. 120.)) in
+     List.for_all2 (fun a b -> a <= b) steps (List.tl steps @ [1.]));
+  check "text starts where it was and ends where it is laid out"
+    (let final = r 0. 0. 1440. 800. in
+     let at (frame : M.rect) = M.content_x ~column:M.reading_column ~frame ~final in
+     at (r 6. 0. 700. 800.) = 6. -. (1440. -. 48. -. 960.) /. 2. && at final = 0.
+     && M.content_x ~column:infinity ~frame:(r 6. 0. 700. 800.) ~final = 6.);
+  check "the page ends inside its thumbnail"
+    (let y, left, right = M.genie ~pane ~thumb 1. 0.5 in y = 26. && left = 1762. && right = 1824.);
+  let track = M.track ~now:0. M.arrange (r 0. 0. 100. 10.) (r 200. 0. 100. 10.) in
+  M.advance ~now:0.06 track;
+  let mid = M.rect_of track in
+  M.retarget ~now:0.06 track M.arrange (r 0. 0. 100. 10.);
+  M.advance ~now:0.06 track;
+  check "an interrupted motion turns around without a jump" (M.rect_of track = mid);
+  M.advance ~now:0.07 track;
+  check "an interrupted motion keeps its momentum" ((M.rect_of track).x > mid.x);
+  M.advance ~now:1. track;
+  check "an interrupted motion settles" (M.settled track);
+  let tilt = M.tilt 0. in
+  for i = 1 to 12 do M.swing tilt ~dt:(1. /. 60.) (float i *. 30.) done;
+  check "a card leans while it moves" (tilt.angle > 1. && tilt.angle < 7.);
+  for _ = 1 to 120 do M.swing tilt ~dt:(1. /. 60.) 360. done;
+  check "a card hangs still when the pointer stops" (M.at_rest tilt);
+  let sum = List.fold_left ( +. ) 0. in
+  let sizes = M.widths ~width:1210. [0.5; 0.25; 0.25] in
+  check "narrow columns keep a usable width"
+    (List.for_all (fun w -> w >= M.min_pane -. 0.01) sizes && Float.abs (sum sizes -. 1200.) < 0.01);
+  check "a narrow window scrolls instead of squeezing panes"
+    (M.widths ~width:500. [0.5; 0.5] = [M.min_pane; M.min_pane]);
+  check "a divider moves only its neighbors"
+    (M.resize [400.; 400.; 400.] 0 50. = M.Sizes [450.; 350.; 400.]);
+  check "a divider stops at the minimum, then puts the pane away"
+    (M.resize [400.; 400.] 0 (-200.) = M.Sizes [M.min_pane; 800. -. M.min_pane]
+     && M.resize [400.; 400.] 0 (-300.) = M.Collapse 0 && M.resize [400.; 400.] 0 300. = M.Collapse 1);
+  check "a drop goes to the slot under the pointer"
+    (List.map (M.slot ~width:900. ~count:3) [-5.; 10.; 450.; 899.; 1200.] = [0; 0; 1; 2; 2])
+
+let () =
   let base = L.of_page (pg "p1") in
   let leaf_id = focus_of base in
   let newer = L.open_workspace base (pg "new-tab") in
   let update =
-    { L.su_home = Some base.active_ws
+    { L.su_home = base.active_ws
     ; su_leaf = Option.get (L.find_leaf_in base leaf_id)
     ; su_offset = 400.
     }
@@ -210,7 +399,7 @@ let () =
     (match L.find_leaf_in (L.switch_workspace merged base.active_ws) leaf_id with
      | Some leaf -> leaf.scroll = 400.
      | None -> false);
-  let wrong_workspace = L.merge_scroll_values ~previous:base [ { update with L.su_home = Some 999 } ] newer in
+  let wrong_workspace = L.merge_scroll_values ~previous:base [ { update with L.su_home = 999 } ] newer in
   check "unload scroll merge requires the workspace to match"
     (match L.find_leaf_in (L.switch_workspace wrong_workspace base.active_ws) leaf_id with
      | Some leaf -> leaf.scroll = 0.
@@ -270,7 +459,7 @@ let force = ()
 
 (* workspace tab rename tracking: the strip recomputes titles only when a
    broadcast touches an entity a leaf points at, so the key matching must
-   cover tree, floating and strip leaves and ignore unrelated entities *)
+   cover every leaf and ignore unrelated entities *)
 let () =
   let uuid_a = "11111111-1111-4111-8111-111111111111" in
   let uuid_b = "22222222-2222-4222-8222-222222222222" in
@@ -283,21 +472,20 @@ let () =
     (Layout_state.payload_uuid (L.Anchored_page (uuid_a, "h")) = Some uuid_a
      && Layout_state.payload_uuid (L.Block uuid_b) = Some uuid_b);
   check "payload_uuid ignores fixed payloads"
-    (Layout_state.payload_uuid L.Contents = None
-     && Layout_state.payload_uuid L.Home = None);
+    (Layout_state.payload_uuid L.Home = None);
   let st = L.of_page (pg uuid_a) in
   let leaf_id = (L.active st).focus in
-  let st = L.open_in_strip st (pg uuid_b) in
+  let st = L.split_leaf st leaf_id L.H (pg uuid_b) in
   let st = L.navigate st leaf_id (pg uuid_a) in
   let uuids = Layout_state.layout_uuids st in
-  check "layout_uuids covers tree and strip leaves"
+  check "layout_uuids covers every pane"
     (List.mem uuid_a uuids && List.mem uuid_b uuids);
   check "layout_uuids skips non-uuid payloads"
     (not (List.mem "some-page" uuids));
   let hit key = Layout_state.entity_key_hit uuids key in
   check "entity key for a leaf uuid hits"
     (hit (Wire.Array [ Wire.Keyword "entity"; Wire.Uuid uuid_a ]));
-  check "entity key for a strip uuid hits"
+  check "entity key for the other pane hits"
     (hit (Wire.Array [ Wire.Keyword "entity"; Wire.Uuid uuid_b ]));
   check "entity key for an unrelated uuid misses"
     (not (hit (Wire.Array [ Wire.Keyword "entity"; Wire.Uuid uuid_c ])));

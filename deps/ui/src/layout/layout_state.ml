@@ -5,7 +5,7 @@
    localStorage. Effects never live in the model.
 
    Pane content reuse: a leaf payload resolves to a Sidebar_state.item
-   through the same loaders the right sidebar uses, and editing scopes
+   through the pane loaders, and editing scopes
    register per pane — every pane is independently editable through the
    existing block-source machinery. *)
 
@@ -13,8 +13,17 @@ module L = Layout_model
 
 let storage_key repo = "ls-layout-state-v2-" ^ repo
 
+(* Where the panes would go if the current drag ended now. *)
+type preview = {
+  carried : L.id option; (* a pane of this workspace, [None] for a tab *)
+  index : int;
+}
+
 type t = {
   layout : L.t Signal.state;
+  preview : preview option Signal.state;
+  (* Survives a remount, so a tab switch has its geometry on the first frame. *)
+  canvas_width : int Signal.state;
   (* content generation: bumped when async item loads land, so views
      re-render even though the tree itself did not change *)
   gen : int Signal.state;
@@ -74,18 +83,15 @@ let flush_persist st =
   persist_dirty := false;
   persist_now st
 
-(* read each live pane scroller's offset into the model, so structural
-   mutations and the persist that follows keep per-pane scroll *)
-(* the main leaf is the first leaf of column 0 — its content is the
-   route-driven view, and its payload mirrors navigation *)
+(* Only one pane owns the route, editor viewport and main scroller.
+   A floating pane can have focus outside the document tree. *)
 let main_leaf_id layout =
-  match L.columns layout with
-  | (l :: _) :: _ -> l.L.leaf_id
-  | _ -> -1
+  let w = L.active layout in
+  let id = w.focus in
+  let leaves = L.leaves w.root in
+  if List.exists (fun (leaf : L.leaf) -> leaf.leaf_id = id) leaves
+  then id else (List.hd leaves).leaf_id
 
-(* the main leaf embeds the legacy route view, which brings its own
-   main-content-container scroller — no pscroll element exists for it.
-   every other pane scrolls in the pscroll-<id> element from pane_body *)
 let scroller_dom_id layout leaf_id =
   if leaf_id = main_leaf_id layout then "main-content-container"
   else Printf.sprintf "pscroll-%d" leaf_id
@@ -99,10 +105,9 @@ let capture_scroll_values layout =
     | _ -> acc
   in
   let w = L.active layout in
-  let workspace = Some w.L.ws_id in
+  let workspace = w.L.ws_id in
   let l1 = List.fold_left (read workspace) [] (List.map (fun (lf : L.leaf) -> lf.L.leaf_id) (L.all_leaves layout)) in
-  let l2 = List.fold_left (read None) l1 (List.map (fun (lf : L.leaf) -> lf.L.leaf_id) layout.strip) in
-  List.fold_left (read workspace) l2 (List.map (fun (f : L.floating) -> f.flo_leaf.L.leaf_id) w.L.floating)
+  List.fold_left (read workspace) l1 (List.map (fun (f : L.floating) -> f.flo_leaf.L.leaf_id) w.L.floating)
 
 let capture_scrolls_layout layout =
   List.fold_left
@@ -161,23 +166,8 @@ let capture_and_flush_scrolls st =
 
 let apply ?(save = persist) st (f : L.t -> L.t) =
   capture_scrolls st;
-  let before = (L.active (Runtime.signal_get st.layout)).L.focus in
   Runtime.signal_set st.layout (f (Runtime.signal_get st.layout));
-  save st;
-  (* focus-follow: a newly focused strip card scrolls itself into view *)
-  let layout = Runtime.signal_get st.layout in
-  let now = (L.active layout).L.focus in
-  if now <> before then
-    match List.find_opt (fun (l : L.leaf) -> l.leaf_id = now) layout.strip with
-    | Some leaf ->
-        ignore
-          (Ui_services.timers_timeout
-             (fun () ->
-               match Ui_services.dom_by_id (Printf.sprintf "strip-pane-%d" leaf.leaf_id) with
-               | Some el when el.Ui_services.connected () -> el.Ui_services.scroll_into_view_nearest ()
-               | _ -> ())
-             80)
-    | None -> ()
+  save st
 
 let restore st repo =
   st.repo <- Some repo;
@@ -236,6 +226,42 @@ let shows st route =
       | Some payload -> current_payload st = Some payload
       | None -> false)
 
+let editing_scope id = Editor_state.pane_scope_prefix ^ string_of_int id
+
+let focused_split route =
+  Option.bind !st_ref (fun st ->
+    let layout = Runtime.signal_get st.layout in
+    if L.tiled (L.active layout) && shows st route then L.find_leaf_in layout (main_leaf_id layout)
+    else None)
+
+let owns_editor route =
+  match focused_split route, Editor_state.editing () with
+  | Some leaf, Some e when e.scope = editing_scope leaf.leaf_id ->
+      Option.is_some (Editor_state.find_in (Editor_state.blocks_in_scope e.scope) e.uuid)
+  | _ -> false
+
+(* The pane that renders blocks under [scope]. *)
+let pane_of_scope scope =
+  let prefix = Editor_state.pane_scope_prefix in
+  if Editor_state.is_pane_scope scope then
+    int_of_string_opt (String.sub scope (String.length prefix)
+      (String.length scope - String.length prefix))
+  else None
+
+(* A press in another pane selects there and moves the route with it. *)
+let owns_selection route =
+  match focused_split route with
+  | Some leaf when Editor_state.ready () ->
+      let scope = Editor_state.selection_scope () in
+      let blocks = Editor_state.blocks_in_scope scope in
+      scope = editing_scope leaf.leaf_id
+      && List.exists (fun uuid -> Option.is_some (Editor_state.find_in blocks uuid))
+           (Option.to_list (Editor_state.anchor ())
+            @ Editor_state.String_set.elements (Editor_state.selected ()))
+  | _ -> false
+
+let single_pane layout = L.leaf_count layout = 1
+
 let sync_pane_from_route st route =
   st.last_synced_route <- Some route;
   match payload_of_route route with
@@ -245,7 +271,7 @@ let sync_pane_from_route st route =
 
 let nav_hash_of_payload payload =
   match payload with
-  | L.Page name -> Some ("#/page/" ^ Ui_services.uri_encode_component name)
+  | L.Page name | L.Block name -> Some ("#/page/" ^ Ui_services.uri_encode_component name)
   | L.Anchored_page (name, anchor) ->
       Some ("#/page/" ^ Ui_services.uri_encode_component name ^
             "?anchor=" ^ Ui_services.uri_encode_component anchor)
@@ -334,21 +360,22 @@ let anchor_leaf ?(committed = false) st leaf_id =
       anchor_scroll ~committed st leaf_id leaf
   | _ -> ()
 
+(* The route restores the scroller of a lone page when it commits. Every
+   other pane restores its own. *)
+let restores_itself layout leaf_id =
+  leaf_id <> main_leaf_id layout || L.tiled (L.active layout)
+
 let pane_loaded st leaf_id =
-  (* The main view owns its scroll position through route_committed.
-     Loading the pane cache must not start another restoration for it. *)
   let layout = Runtime.signal_get st.layout in
-  if leaf_id <> main_leaf_id layout then
+  if restores_itself layout leaf_id then
     match L.find_leaf_in layout leaf_id with
     | Some leaf when leaf.L.scroll > 0.5 -> anchor_leaf ~committed:true st leaf_id
     | _ -> ()
 
-let anchor_workspace ?(include_main = true) st =
+let anchor_workspace ?(only = Fun.const true) st =
   let layout = Runtime.signal_get st.layout in
   let w = L.active layout in
-  let main = main_leaf_id layout in
-  List.iter (fun (leaf : L.leaf) ->
-    if include_main || leaf.leaf_id <> main then anchor_leaf st leaf.leaf_id)
+  List.iter (fun (leaf : L.leaf) -> if only leaf.leaf_id then anchor_leaf st leaf.leaf_id)
     (L.leaves w.L.root);
   List.iter (fun (f : L.floating) -> anchor_leaf st f.flo_leaf.L.leaf_id) w.L.floating
 
@@ -358,6 +385,8 @@ let anchor_workspace ?(include_main = true) st =
    of the virtualized render. *)
 let route_committed ?(context = Fresh_route_commit) st route =
   match payload_of_route route with
+  (* Every pane of a split has its own scroller, which moving focus keeps. *)
+  | Some _ when Option.is_some (focused_split route) -> ()
   | Some payload when current_payload st = Some payload ->
       let layout = Runtime.signal_get st.layout in
       let leaf_id = main_leaf_id layout in
@@ -395,8 +424,10 @@ let before_leaf_navigation st leaf_id change =
 
 let restore_visit st leaf_id =
   let layout = Runtime.signal_get st.layout in
-  if leaf_id <> main_leaf_id layout then anchor_leaf st leaf_id
-  else match current_payload st, current_hash st, Runtime.route () with
+  if restores_itself layout leaf_id then begin
+    anchor_leaf st leaf_id;
+    if leaf_id = main_leaf_id layout then follow_main_leaf st
+  end else match current_payload st, current_hash st, Runtime.route () with
     | Some (L.Page name | L.Anchored_page (name, _)), Some hash, Model.Page displayed
       when name = displayed ->
         (* A different anchor on the same page may skip route commit.
@@ -410,8 +441,10 @@ let restore_visit st leaf_id =
     | _ -> anchor_leaf st leaf_id
 
 let reveal_workspace st =
-  anchor_workspace ~include_main:false st;
-  restore_visit st (main_leaf_id (Runtime.signal_get st.layout))
+  let layout = Runtime.signal_get st.layout in
+  let main = main_leaf_id layout in
+  anchor_workspace ~only:(( <> ) main) st;
+  restore_visit st main
 
 let visit_history move st leaf_id = before_leaf_navigation st leaf_id (fun () ->
   apply ~save:flush_persist st (fun l -> move l leaf_id);
@@ -420,80 +453,183 @@ let visit_history move st leaf_id = before_leaf_navigation st leaf_id (fun () ->
 let go_back = visit_history L.go_back
 let go_fwd = visit_history L.go_fwd
 
-(* split-open spring: insert an H split at the near-full ratio so the
-   new leaf mounts at ~zero width, then settle to a half share in a
-   separate batch — the native host interpolates the ratio change with
-   spring physics. V splits render as plain flex columns and snap. *)
-let open_split st leaf_id dir payload =
-  apply st (fun l -> L.split_leaf l leaf_id dir payload);
-  if dir = L.H then begin
-    (* write every horizontal ancestor's balanced ratio in the same
-       commit as the split itself — a single static write per split *)
-    let layout = Runtime.signal_get st.layout in
-    let w = L.active layout in
-    List.iter
-      (fun (split_id, target) ->
-        apply st (fun l -> L.set_ratio_anim l split_id target))
-      (L.h_path_targets w.L.focus w.L.root)
+let focus_control selector =
+  ignore (Ui_services.timers_timeout (fun () ->
+    Option.iter (fun (el : Ui_services.el) -> el.focus ()) (Ui_services.dom_query selector)) 0)
+
+(* A page keeps its folded blocks when it becomes a pane. *)
+let carry_folds before after =
+  let was = L.active before and now = L.active after in
+  if L.tiled now && not (L.tiled was) then
+    List.iter (fun (leaf : L.leaf) ->
+      Editor_state.copy_collapse ~from:"main" ~into:(editing_scope leaf.leaf_id))
+      (L.leaves was.root)
+
+let commit ?focus st change =
+  let layout = Runtime.signal_get st.layout in
+  carry_folds layout (change layout);
+  apply ~save:flush_persist st change;
+  follow_main_leaf st;
+  anchor_workspace st;
+  Option.iter focus_control focus
+
+let change_panes ?focus st change = before_navigation st (fun () -> commit ?focus st change)
+
+(* Installed by Pane_items: resolve the documents a layout is about to show,
+   so panes arrive with their content instead of a spinner. *)
+let prepare : (L.t -> (unit -> unit) -> unit) ref = ref (fun _ ready -> ready ())
+
+let arrange ?(move = Pane_driver.Arrange) ?focus st change =
+  before_navigation st (fun () ->
+    let origin = Runtime.signal_get st.layout in
+    let repo = st.repo in
+    !prepare (change origin) (fun () ->
+      let current = Runtime.signal_get st.layout in
+      if st.repo = repo && current.active_ws = origin.active_ws then
+        (Pane_driver.current ()).transition move (fun () -> commit ?focus st change)))
+
+let main_focus = "#main-content-container"
+
+let splittable (leaf : L.leaf) =
+  match leaf.payload with
+  | Page _ | Anchored_page _ | Home | Block _ -> true
+  | _ -> false
+
+let can_split (w : L.workspace) =
+  Option.exists splittable (L.find_leaf w.focus w.root)
+
+let is_split (w : L.workspace) =
+  match w.root with L.Split _ -> true | L.Leaf _ -> w.minimized <> []
+
+let split_trigger = "#split-add"
+
+let open_split st payload =
+  let w = L.active (Runtime.signal_get st.layout) in
+  if can_split w then arrange st (fun l -> L.split_leaf l w.focus L.H payload)
+
+(* A new row to edit once its pane shows it. *)
+let edit_when_shown : string option ref = ref None
+
+(* Tables open their rows beside themselves. A screen that cannot split
+   shows the row in its place. *)
+let open_beside ?(edit = false) uuid =
+  Option.iter (fun st ->
+    if can_split (L.active (Runtime.signal_get st.layout)) then begin
+      if edit then edit_when_shown := Some uuid;
+      open_split st (L.Page uuid)
+    end else begin
+      Runtime.mark_nav ();
+      Ui_services.nav_set_hash
+        (Runtime.nav_hash ("#/page/" ^ Ui_services.uri_encode_component uuid))
+    end) !st_ref
+
+let pick_split st =
+  let w = L.active (Runtime.signal_get st.layout) in
+  if can_split w then begin
+    let repo = st.repo in
+    Cmdk_state.pick_split ~trigger:split_trigger (fun ?anchor uuid ->
+      let current = L.active (Runtime.signal_get st.layout) in
+      if repo = st.repo && current.ws_id = w.ws_id && current.focus = w.focus then begin
+        open_split st (match anchor with
+          | Some anchor -> L.Anchored_page (uuid, anchor)
+          | None -> L.Page uuid);
+        true
+      end else false)
   end
 
-(* settle delay for split-close spring — matches the response-0.28
-   damping-0.8 spring's effective squash time; the collapse hand-off
-   happens just before the spring fully settles *)
-let close_anim_ms = 300
+let joinable layout id =
+  can_split (L.active layout) && id <> layout.L.active_ws &&
+  List.exists (fun (w : L.workspace) -> w.ws_id = id && can_split w && w.floating = [])
+    layout.workspaces
 
-let close_leaf st leaf_id = before_leaf_navigation st leaf_id (fun () ->
-  let pre = Runtime.signal_get st.layout in
-  let close () =
-    let main = main_leaf_id (Runtime.signal_get st.layout) in
-    apply st (fun l -> L.close_leaf_real l leaf_id);
-    if main = leaf_id then follow_main_leaf st
-  in
-  let collapse_target =
-    match L.parent_split_of_leaf pre leaf_id with
-    | Some (s, side) when s.L.dir = L.H -> Some (s.L.split_id, side)
-    | _ -> None
-  in
-  (match collapse_target with
-   | Some (split_id, side) ->
-       (* two-phase close: squash the dying leaf toward its edge with
-          the spring, then collapse the tree once the motion lands *)
-       let target = match side with `A -> 0.02 | `B -> 0.98 in
-       apply st (fun l -> L.set_ratio_anim l split_id target);
-       ignore
-         (Ui_services.timers_timeout
-            (fun () ->
-              close ();
-              (* survivors spring back to equal column widths *)
-              let layout = Runtime.signal_get st.layout in
-              let w = L.active layout in
-              List.iter
-                (fun (split_id, target) ->
-                  apply st (fun l -> L.set_ratio_anim l split_id target))
-                (L.h_path_targets w.L.focus w.L.root))
-            close_anim_ms)
-   | None -> close ()))
+let join_workspace ?move ?index st id =
+  if joinable (Runtime.signal_get st.layout) id then
+    arrange ?move st (fun l -> L.join_workspace ?index l id)
 
-(* ⇧click target: the right strip — a dock-owned column of content-sized
-   panes outside the split tree *)
-let open_in_strip st payload =
-  apply st (fun l -> L.open_in_strip l payload)
+let separate_workspace st id =
+  if (Runtime.signal_get st.layout).active_ws = id then
+    change_panes st (fun l -> L.separate_workspace l id)
+  else apply ~save:flush_persist st (fun l -> L.separate_workspace l id)
 
-let close_strip_leaf st leaf_id =
-  apply st (fun l -> L.close_strip_leaf l leaf_id);
-  (* cljs rule: the right dock closes itself once its last item goes away —
-     the strip is the dock's content model in the tiling layout *)
+let extract_leaf ?before st id =
+  change_panes ~focus:main_focus st (fun l -> L.extract_leaf ?before l id)
+
+let minimize_leaf st id =
+  if L.leaf_count (Runtime.signal_get st.layout) > 1 then
+    arrange ~move:(Pane_driver.Minimize id) ~focus:main_focus st (fun l -> L.minimize_leaf l id)
+
+let restore_leaf st id =
+  arrange ~move:(Pane_driver.Restore id) ~focus:main_focus st (fun l -> L.restore_leaf l id)
+
+let equalize st = arrange st L.equalize
+
+let move_leaf st id index = arrange st (fun l -> L.move_leaf l id index)
+
+let shift_leaf st id offset =
   let layout = Runtime.signal_get st.layout in
-  if layout.L.strip = [] && (Runtime.model ()).Model.right_sidebar_open then
-    Runtime.send Action.Toggle_right_sidebar
+  Option.iter (fun index ->
+    let target = index + offset in
+    if target >= 0 && target < L.leaf_count layout then move_leaf st id target)
+    (L.column_index layout id)
 
-let strip_has_panes st =
+let close_leaf st leaf_id =
   let layout = Runtime.signal_get st.layout in
-  layout.L.strip <> []
+  if List.length (L.workspace_leaves (L.active layout)) > 1 then
+    arrange ~focus:main_focus st (fun l -> L.close_leaf_real l leaf_id)
 
-let focus st leaf_id = apply st (fun l -> L.focus_leaf l leaf_id)
+let reveal_pane id =
+  Option.iter (fun (el : Ui_services.el) -> el.scroll_into_view_nearest ())
+    (Ui_services.dom_by_id (Printf.sprintf "leaf-%d" id))
 
-let set_ratio st split_id ratio = apply st (fun l -> L.set_ratio l split_id ratio)
+let focus st leaf_id =
+  let layout = Runtime.signal_get st.layout in
+  if main_leaf_id layout <> leaf_id then begin
+    change_panes st (fun l -> L.focus_leaf l leaf_id);
+    if L.leaf_count layout > 2 then reveal_pane leaf_id
+  end
+
+let focus_pane_offset st offset =
+  let layout = Runtime.signal_get st.layout in
+  if L.leaf_count layout > 1 then begin
+    change_panes ~focus:main_focus st (fun l -> L.focus_offset l offset);
+    reveal_pane (main_leaf_id (Runtime.signal_get st.layout))
+  end
+
+(* Direct manipulation follows the pointer without motion. *)
+let set_widths st sizes =
+  let layout = Runtime.signal_get st.layout in
+  let panes = L.all_leaves layout in
+  if List.compare_lengths panes sizes = 0 then begin
+    let total = List.fold_left ( +. ) 0. sizes in
+    Runtime.signal_set st.layout
+      (L.with_columns layout (List.map2 (fun leaf w -> leaf, w /. total) panes sizes));
+    persist st
+  end
+
+(* The columns on screen, with a stand-in for a tab that hovers over them. *)
+let incoming = -1
+
+let columns (layout : L.t) preview =
+  let columns = List.map (fun ((l : L.leaf), share) -> l.leaf_id, share)
+      (L.fractions (L.active layout).root) in
+  let insert index item list = List.take index list @ (item :: List.drop index list) in
+  match preview with
+  | None -> columns
+  | Some { carried = Some id; index } ->
+      (match List.partition (fun (other, _) -> other = id) columns with
+       | [ item ], others -> insert index item others
+       | _ -> columns)
+  | Some { carried = None; index } ->
+      let share = 1. /. float (List.length columns + 1) in
+      insert index (incoming, share)
+        (List.map (fun (id, f) -> id, f *. (1. -. share)) columns)
+
+let show_preview st preview =
+  if Runtime.signal_get st.preview <> preview then
+    let move = match preview, Runtime.signal_get st.preview with
+      | Some { carried = Some _; _ }, _ | None, Some { carried = Some _; _ } -> Pane_driver.Carry
+      | _ -> Make_room in
+    (Pane_driver.current ()).transition move (fun () -> Runtime.signal_set st.preview preview)
 
 let set_scroll st leaf_id px =
   (* scroll position writes must not re-render: mutate the signal value
@@ -509,10 +645,7 @@ let close_floating st flo_id = apply st (fun l -> L.close_floating l flo_id)
 
 let raise_floating st flo_id = apply st (fun l -> L.raise_floating l flo_id)
 
-let toggle_zoom st leaf_id = apply st (fun l -> L.toggle_zoom l leaf_id)
-
-(* A restored split may still focus a hidden leaf. The header controls
-   always navigate the visible main pane of the active workspace. *)
+(* Header history follows the pane that owns the route. *)
 let can_back layout = L.can_back layout (main_leaf_id layout)
 let can_fwd layout = L.can_fwd layout (main_leaf_id layout)
 
@@ -581,6 +714,8 @@ let select_workspace_index st i =
 
 let close_active_workspace st =
   let layout = Runtime.signal_get st.layout in
+  let w = L.active layout in
+  if L.leaf_count layout > 1 then close_leaf st w.focus else
   match layout.L.workspaces with
   | [_] when Platform.desktop -> Cmdk_state.dispatch_id "window/close"
   | _ -> close_workspace st layout.L.active_ws
@@ -611,10 +746,9 @@ let layout_uuids (layout : L.t) =
   in
   List.iter
     (fun (w : L.workspace) ->
-      List.iter collect (L.leaves w.L.root);
+      List.iter collect (L.workspace_leaves w);
       List.iter (fun (f : L.floating) -> collect f.L.flo_leaf) w.L.floating)
     layout.L.workspaces;
-  List.iter collect layout.L.strip;
   !acc
 
 let entity_key_hit uuids key =
@@ -637,6 +771,8 @@ let init (ms : Model.t Signal.signal) : t =
       let st =
         {
           layout = Signal.state owner initial;
+          preview = Signal.state owner None;
+          canvas_width = Signal.state owner (int_of_float (Ui_services.dom_viewport_width ()));
           gen = Signal.state owner 0;
           repo = None;
           last_synced_route = None;
@@ -652,6 +788,11 @@ let init (ms : Model.t Signal.signal) : t =
       Cmdk_state.workspace_new_hook := (fun () -> new_workspace st);
       Cmdk_state.workspace_close_hook := (fun () -> close_active_workspace st);
       Cmdk_state.workspace_cycle_hook := (fun dir -> cycle_workspace st dir);
+      Editor_state.focused_pane_scope := (fun () ->
+        let layout = Runtime.signal_get st.layout in
+        if L.tiled (L.active layout) then Some (editing_scope (main_leaf_id layout)) else None);
+      Cmdk_state.pane_split_hook := (fun () -> pick_split st);
+      Cmdk_state.pane_focus_hook := (fun offset -> focus_pane_offset st offset);
       Cmdk_state.workspace_index_hook := (fun i -> select_workspace_index st i);
       (* wheel scrolling itself is not a layout mutation, so reload would
          otherwise persist the stale offset from the most recent structural
@@ -669,7 +810,10 @@ let init (ms : Model.t Signal.signal) : t =
                  anchor_workspace st;
                  st.last_synced_route <- Some m.Model.route
              | Some _ when st.last_synced_route <> Some m.route ->
-                 sync_pane_from_route st m.route
+                 sync_pane_from_route st m.route;
+                 (* The incoming document has now replaced the boot screen. *)
+                 let layout = Runtime.signal_get st.layout in
+                 if is_split (L.active layout) then anchor_leaf st (main_leaf_id layout)
              | _ -> ()));
       (* rename broadcasts carry no layout mutation — recompute titles
          when a touched entity is one a leaf points at. [] means the
@@ -695,3 +839,10 @@ let get () =
   match !st_ref with
   | Some st -> st
   | None -> failwith "layout_state used before init"
+
+let persist_when_hidden ~scope st =
+  Ui_services.dom_subscribe_document_event ~scope "visibilitychange" (fun _ ->
+    if not (Ui_services.dom_document_visible ()) then begin
+      capture_scrolls st;
+      flush_persist st
+    end)

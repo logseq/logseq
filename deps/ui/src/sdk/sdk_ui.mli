@@ -1,7 +1,5 @@
 val push_state : Js.Json.t -> Js.Json.t -> 'a -> 'b -> Js.Json.t Js.Promise.t
 val exit_editing_mode : 'a -> 'b -> 'c -> 'd -> Js.Json.t Js.Promise.t
-val open_in_right_sidebar :
-  Js.Json.t -> 'a -> 'b -> 'c -> Js.Json.t Js.Promise.t
 val show_msg :
   Js.Json.t -> Js.Json.t -> Js.Json.t -> 'a -> Js.Json.t Js.Promise.t
 val close_msg : Js.Json.t -> 'a -> 'b -> 'c -> Js.Json.t Js.Promise.t
@@ -37,10 +35,6 @@ val set_block_collapsed :
 val save_focused_code_editor_content :
   'a -> 'b -> 'c -> 'd -> Js.Json.t Js.Promise.t
 val set_left_sidebar_visible :
-  Js.Json.t -> 'a -> 'b -> 'c -> Js.Json.t Js.Promise.t
-val set_right_sidebar_visible :
-  Js.Json.t -> 'a -> 'b -> 'c -> Js.Json.t Js.Promise.t
-val clear_right_sidebar_blocks :
   Js.Json.t -> 'a -> 'b -> 'c -> Js.Json.t Js.Promise.t
 val open_external_link :
   Js.Json.t -> 'a -> 'b -> 'c -> Js.Json.t Js.Promise.t

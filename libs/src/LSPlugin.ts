@@ -220,16 +220,12 @@ export type ExternalCommandType =
   | 'logseq.go/backward'
   | 'logseq.go/forward'
   | 'logseq.search/re-index'
-  | 'logseq.sidebar/clear'
-  | 'logseq.sidebar/open-today-page'
   | 'logseq.ui/goto-plugins'
   | 'logseq.ui/select-theme-color'
   | 'logseq.ui/toggle-brackets'
-  | 'logseq.ui/toggle-contents'
   | 'logseq.ui/toggle-document-mode'
   | 'logseq.ui/toggle-help'
   | 'logseq.ui/toggle-left-sidebar'
-  | 'logseq.ui/toggle-right-sidebar'
   | 'logseq.ui/toggle-settings'
   | 'logseq.ui/toggle-theme'
   | 'logseq.ui/toggle-wide-mode'
@@ -388,8 +384,6 @@ export interface IAppProxy {
   setZoomFactor: (factor: number) => void
   setFullScreen: (flag: boolean | 'toggle') => void
   setLeftSidebarVisible: (flag: boolean | 'toggle') => void
-  setRightSidebarVisible: (flag: boolean | 'toggle') => void
-  clearRightSidebarBlocks: (opts?: { close: boolean }) => void
 
   registerUIItem: (
     type: 'toolbar' | 'pagebar',
@@ -782,7 +776,6 @@ export interface IEditorProxy extends Record<string, any> {
     opts?: { replaceState: boolean }
   ) => void
 
-  openInRightSidebar: (idOrKey: BlockUUID | EntityID | RendererKey) => void
   openPDFViewer: (assetBlockIdOrFileUrl: string | EntityID) => Promise<void>
 
   /**

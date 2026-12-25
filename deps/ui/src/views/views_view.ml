@@ -1085,6 +1085,10 @@ let query_caret_ops progress =
                 line 2.07 (-0.44); curve 2.32 (-0.2) 2.32 0.2 2.07 0.44;
                 line (-1.93) 4.44; curve (-2.33) 4.84 (-3.) 4.56 (-3.) 4.; Close]]
 
+(* The last answer of each journal query. A page that becomes a pane starts
+   with it instead of a gap. *)
+let answers : (string * string * string, V.vstate * bool) Hashtbl.t = Hashtbl.create 8
+
 let configured_query ~(page : Model.page) query : t =
  Lui_elements.scoped (fun ctx ->
   let uuid = match page.Model.page_uuid with Some uuid -> uuid | None -> Ui_services.env_random_uuid () in
@@ -1092,7 +1096,11 @@ let configured_query ~(page : Model.page) query : t =
     ~kind:(V.KQuery {block_uuid=uuid}) ~feature:"query-result" ~owner:(W.Uuid uuid) in
   let inst = {inst with V.virtualize=false} in
   let show_breadcrumbs = W.get query "breadcrumb-show?" <> Some (W.Bool false) in
-  let start_collapsed = W.get query "collapsed?" <> Some (W.Bool false) in
+  let answer_key = Runtime.repo (), uuid, Edn.to_string query in
+  let answer = if Editor_state.becoming_pane () then Hashtbl.find_opt answers answer_key else None in
+  let start_collapsed = match answer with
+    | Some (_, collapsed) -> collapsed
+    | None -> W.get query "collapsed?" <> Some (W.Bool false) in
   let collapsed = Signal.state ctx.Lui_ui.ui_scheduler start_collapsed in
   let refresh_ref = ref (fun () -> ()) in
   let render_content = Signal.state ctx.Lui_ui.ui_scheduler (not start_collapsed) in
@@ -1170,13 +1178,10 @@ let configured_query ~(page : Model.page) query : t =
   let list_row_prefix =
     if show_breadcrumbs then
       Some (fun uuid ->
-        let shift_activate uuid =
-          Option.iter (fun state -> Sidebar_state.open_block_references state uuid)
-            (Sidebar_state.current ()) in
         let ancestors parents = V.Smap.find_opt uuid parents in
         reactive ~equal:(fun a b -> ancestors a = ancestors b)
           (fun parents ->
-            Views_table.result_breadcrumb_row ~shift_activate
+            Views_table.result_breadcrumb_row ~static:true
               (Option.value (ancestors parents) ~default:[]))
           (Signal.value breadcrumbs))
     else None in
@@ -1252,6 +1257,16 @@ let configured_query ~(page : Model.page) query : t =
     group_by=None});
   (* Configured journal queries supply the header count even while
      collapsed. Outliner query blocks have a separate folding lifecycle. *)
+  Option.iter (fun (state, _) -> V.update inst (fun _ -> V.table_clear_selection state)) answer;
+  let remember state collapsed =
+    if not state.V.loading then begin
+      if Hashtbl.length answers > 32 then Hashtbl.reset answers;
+      Hashtbl.replace answers answer_key (state, collapsed)
+    end in
+  ignore (Signal.own ctx.ui_scope (Signal.subscribe ~emit_initial:false (sig_of inst)
+    (fun state -> remember state (Runtime.signal_get collapsed))));
+  ignore (Signal.own ctx.ui_scope (Signal.subscribe ~emit_initial:false (Signal.value collapsed)
+    (fun collapsed -> remember (V.get inst) collapsed)));
   let refresh ~resume () =
     if Ui_effect.alive ctx.Lui_ui.ui_scope then begin
       Ui_services.perf_mark "query:configured-journal";
@@ -1838,7 +1853,7 @@ let add_new_object ?title inst =
           match title with
           | None ->
               (* Open the editor even when refreshing the table fails. *)
-              Sidebar_state.open_uuid ~edit:true (Option.get (Sidebar_state.current ())) uuid;
+              Layout_state.open_beside ~edit:true uuid;
               (try refresh inst with _ -> ())
           | Some _ ->
               load_view_data inst ~after:(fun () ->
@@ -1850,7 +1865,7 @@ let add_new_object ?title inst =
                   Toast.success (if V.more_object_rows inst s.V.data
                     then I.t "view.table/row-added"
                     else I.t "view.table/row-outside-results");
-                  Sidebar_state.open_uuid (Option.get (Sidebar_state.current ())) uuid
+                  Layout_state.open_beside uuid
                 end))
   in
   match inst.V.kind with

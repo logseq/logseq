@@ -4792,7 +4792,7 @@ let () = with_test_entry (fun () ->
   Logseq_el.register_all registry;Logseq_katex.register registry;
   Logseq_codemirror.register registry;
   Logseq_editor.register registry;
-  let initial = {Model.initial with left_sidebar_open=true; right_sidebar_open=false} in
+  let initial = {Model.initial with left_sidebar_open=true} in
   let page = {initial with route=Model.Page "tab-position"} in
   Host.set_titlebar_left 80.;
   let app = Lui_app.create_with_extensions backend registry page
@@ -4818,9 +4818,9 @@ let () = with_test_entry (fun () ->
     Lui_store.string_prop store id "accessibility-identifier" = Some name)
     (Lui_store.preorder store) in
   let left_menu = toggle "left-menu" in
-  check "Native sidebar toggles use mirrored panel icons"
+  check "The sidebar and split buttons use panel icons of one size"
     (Lui_store.string_prop store left_menu "icon" = Some "app:layout-sidebar"
-     && Lui_store.string_prop store (toggle "rs-toggle") "icon" = Some "app:layout-sidebar-right");
+     && Lui_store.string_prop store (toggle "split-add") "icon" = Some "app:layout-columns");
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
   let menu_rect = Option.get (Lui_layout.rect layout left_menu) in
   let sidebar_rect = Option.get (Lui_layout.rect layout sidebar) in
@@ -4896,19 +4896,7 @@ let () = with_test_entry (fun () ->
     (contracted >= expanded -. 2.);
   Lui_store.apply_op store (SetProp (left_split,FirstPaneWidth,FloatValue expanded_value));
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
-  let right_sidebar = List.find (fun id ->
-    Lui_store.string_prop store id "accessibility-identifier" = Some "right-sidebar")
-    (Lui_store.preorder store) in
-  let right_split = List.find (fun id -> Lui_store.parent store right_sidebar=Some id) splits in
-  ignore (Lui_app.send app {initial with right_sidebar_open=true});
-  ignore (Lui_app.flush app);
-  Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
-  let main_edge=Option.get (Lui_layout.rect layout left_split)
-  and right_edge=Option.get (Lui_layout.rect layout right_sidebar) in
-  check "The right dock resize handle must not reserve content width"
-    (abs_float (right_edge.x-.main_edge.x-.main_edge.w)<0.01);
-  let expanded_value=Option.get (Lui_store.float_prop store left_split "first-pane-width")
-  and right_value=Option.get (Lui_store.float_prop store right_split "value") in
+  let expanded_value=Option.get (Lui_store.float_prop store left_split "first-pane-width") in
   List.iter (fun (split,pane,endpoint) ->
     Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
     let rects = Lui_window.Rects.create () in
@@ -4916,7 +4904,7 @@ let () = with_test_entry (fun () ->
       (Lui_layout.rect layout id)) (Lui_store.preorder store);
     let first = List.hd (Lui_store.child_ids store split) in
     let first_rect = Lui_window.Rects.get rects first in
-    let x = (first_rect.x +. first_rect.w) /. 2. +. (if split=left_split then 0.5 else 2.5) in
+    let x = (first_rect.x +. first_rect.w) /. 2. +. 0.5 in
     let ui = Lui_window.Ui.create () in
     Lui_window.Ui.set_scale ui 2.;
     ignore (Lui_window.Ui.handle ui store rects
@@ -4926,11 +4914,10 @@ let () = with_test_entry (fun () ->
     Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
     check (Printf.sprintf "Dragging native sidebar %d leaves %.1f points (split %d, value %.4f)"
       pane ((Option.get (Lui_layout.rect layout pane)).Lui_scene.w /. 2.) split
-      (Option.get (Lui_store.float_prop store split (if split=left_split then "first-pane-width" else "value"))))
+      (Option.get (Lui_store.float_prop store split "first-pane-width")))
       ((Option.get (Lui_layout.rect layout pane)).Lui_scene.w >= 479.);
-    Lui_store.apply_op store (SetProp (left_split,FirstPaneWidth,FloatValue expanded_value));
-    Lui_store.apply_op store (SetProp (right_split,ProgressValue,FloatValue right_value)))
-    [left_split,sidebar,-2000.;right_split,right_sidebar,3000.];
+    Lui_store.apply_op store (SetProp (left_split,FirstPaneWidth,FloatValue expanded_value)))
+    [left_split,sidebar,-2000.];
   ignore (Lui_app.send app initial);
   ignore (Lui_app.flush app);
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
@@ -4964,7 +4951,7 @@ let () = with_test_entry (fun () ->
         (Option.is_some toolbar_ink && ink = toolbar_ink
          && Lui_store.float_prop store id "opacity" = Some 0.7
          && Lui_store.float_prop store id "hover-opacity" = Some 1.))
-      ["left-menu"; "search-button"; "nav-back"; "nav-fwd"; "toolbar-dots-btn"; "rs-toggle"];
+      ["left-menu"; "search-button"; "nav-back"; "nav-fwd"; "toolbar-dots-btn"; "split-add"];
     let region = Option.get (Lui_layout.rect layout inner) in
     check "Native sidebar must paint the same semantic surface as the Web theme"
       (List.exists (function
@@ -5053,6 +5040,8 @@ let () = with_test_entry (fun () ->
       Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()));
     on_message=(fun _ _ -> ());
     dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+  let tabs = Layout_state.get () in
+  let original = Runtime.signal_get tabs.layout in
   let graph_model={initial with Model.repo=Some "logseq_db_Demo";
     repos=["logseq_db_Demo";"logseq_db_Other"]} in
   ignore (Lui_app.send app graph_model);
@@ -5150,6 +5139,22 @@ let () = with_test_entry (fun () ->
        && !Graphs_ops.nav_req = nav_req));
   ignore (Lui_app.send app initial);
   ignore (Lui_app.flush app);
+  let split = Layout_model.split_leaf (Layout_model.empty ()) 2 H Home in
+  let frame value =
+    Runtime.signal_set tabs.layout value;
+    ignore (Lui_app.flush app);
+    Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store in
+  frame split;
+  let left = bounds "leaf-2" and right = bounds "leaf-3" in
+  check "Native split panes share the document area and put the route on the right"
+    (left.w > 0. && abs_float (left.w -. right.w) <= 2. (* one point at this scale *)
+     && left.x +. left.w < right.x && (bounds "main-content-container").x >= right.x);
+  frame (Layout_model.minimize_leaf split 3);
+  check "Minimizing the right pane fills the workspace and leaves a thumbnail"
+    ((bounds "single-pane").w > left.w +. right.w && (bounds "pane-thumb-3").w > 0.);
+  frame original;
+  (* Leaving the split mounts a new document subtree. *)
+  let restored_main = find_class "cp__sidebar-main-content" in
   Runtime.worker := saved_worker;
   let snapshot = Ui_theme.snapshot Ui_theme.Light in
   Theme_vars.install_snapshot (Yojson.Safe.to_string (`Assoc
@@ -5216,11 +5221,11 @@ let () = with_test_entry (fun () ->
   ignore (Lui_app.flush app);
   List.iter (Lui_store.apply_op store)
     [CreateNode (100000, Box); SetProp (100000, HeightValue, IntValue 4000);
-     InsertChild (main, 100000, 0)];
+     InsertChild (restored_main, 100000, 0)];
   List.iter (fun (width,height) ->
     Lui_layout.sync ~scale:2. ~width ~height layout store;
     let root_rect = Option.get (Lui_layout.rect layout root) in
-    let scroll_rect = Option.get (Lui_layout.rect layout scroll) in
+    let scroll_rect = bounds "main-content-container" in
     check (Printf.sprintf "Resized shell escaped its %.0fx%.0f viewport" width height)
       (root_rect.w <= width && root_rect.h <= height);
     check "Scroll viewport consumed the header or document extent"
@@ -5258,56 +5263,6 @@ let () = with_test_entry (fun () ->
        (overlay_forward.x +. overlay_forward.w <= 1000.
         && overlay_forward.x = (bounds "search-button").x
         && (bounds "left-menu").x = menu_rect.x);
-     let sidebar_state = Option.get !Sidebar_state.st_ref in
-     Signal.set sidebar_state.Sidebar_state.right_fraction 0.3;
-     ignore (Lui_app.send app {initial with right_sidebar_open=false});
-     set_width 990.;
-     let previous_read = !Runtime.read_model and previous_send = !Runtime.app_send in
-     Fun.protect
-       ~finally:(fun () ->
-         Runtime.read_model := previous_read;
-         Runtime.app_send := previous_send)
-       (fun () ->
-         Runtime.read_model := (fun () -> {initial with repo=Some "logseq_db_Demo"; right_sidebar_open=false});
-         Runtime.app_send := (fun action ->
-           match action with
-           | Action.Toggle_right_sidebar ->
-               Lui_app.send app {initial with repo=Some "logseq_db_Demo"; right_sidebar_open=true}
-           | _ -> false);
-         Sidebar_state.open_shortcuts ());
-     set_width 990.;
-     let narrow_pdf = bounds "app-single-container" in
-     let narrow_right = bounds "right-sidebar-container" in
-     let shortcut_panel = bounds "sbi-shortcut-settings" in
-     let narrow_content = bounds "main-content-container" in
-     check "A command-opened sidebar overlays a narrow PDF workspace"
-       (narrow_right.w >= 640.
-        && narrow_right.x >= narrow_pdf.x +. narrow_pdf.w -. 1.
-        && narrow_right.x +. narrow_right.w <= 1980.5
-        && shortcut_panel.w > 0.
-        && shortcut_panel.x >= narrow_right.x
-        && shortcut_panel.x +. shortcut_panel.w <= narrow_right.x +. narrow_right.w +. 1.);
-     check "The overlaid right dock leaves readable journal width beside a narrow PDF"
-       (narrow_content.w >= 600.);
-     let scroller = toggle "rs-scroll" in
-     let ui = Lui_window.Ui.create () in
-     Lui_window.Ui.set_scroll_cap ui scroller 1200.;
-     ignore (Lui_window.Ui.scroll_to ui store scroller 480.);
-     let check_scroll message =
-       check message (Lui_window.Ui.scroll_offset ui (toggle "rs-scroll") = 480.) in
-     Pdf_assets.publish_current_asset None;
-     set_width 990.;
-     check_scroll "Closing an inline PDF keeps the scrolled sidebar at fixed window width";
-     Pdf_assets.publish_current_asset
-       (Some (Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path:"notes.pdf"));
-     set_width 990.;
-     check_scroll "Opening an inline PDF keeps the scrolled sidebar at fixed window width";
-     List.iter (fun scale ->
-       Signal.set viewport (2300. /. scale);
-       ignore (Lui_app.flush app);
-       Lui_layout.sync ~scale ~width:2300. ~height:1400. layout store;
-       check "Zoom keeps the existing scroller for native DPI restoration"
-         (toggle "rs-scroll" = scroller)) [2.; 2.2; 2.];
      ignore (Lui_app.send app initial);
      set_width previous_width);
   show_pdf None;
@@ -5455,17 +5410,14 @@ let () = with_test_entry (fun () ->
         data=Views_wire.VFlat {rows=["neutral-row"];count=1;previews=Hashtbl.create 0;qprops=[]} } in
       let table={created with Views_state.st=Signal.state sched state} in
       Lui_elements.column ~foreground:"foreground"
-        [Right_sidebar_view.topbar_btn "contents" (I18n.t "page/contents") ignore;
-         Settings_shortcuts.keymap_controls ~identifier:"test-keymap-controls" keymap;
+        [Settings_shortcuts.keymap_controls ~identifier:"test-keymap-controls" keymap;
          Views_table.action_bar table]) in
   ignore (Lui_app.start app);ignore (Lui_app.flush app);ignore (Lui_host.repaint host);
   let store=Lui_host.store host in
   let buttons=List.filter (fun id -> Lui_store.kind store id="button") (Lui_store.preorder store) in
   let labelled=List.filter (fun id -> Option.value (Lui_store.string_prop store id "text") ~default:""<>"") buttons in
-  let contents_button = List.find (fun id ->
-    Lui_store.string_prop store id "text" = Some (I18n.t "page/contents")) labelled in
-  check "Native neutral fixture includes sidebar and table labels and a named key search button"
-    (List.length labelled>=4 && List.exists (fun id ->
+  check "Native neutral fixture includes table labels and a named key search button"
+    (List.length labelled>=3 && List.exists (fun id ->
        Lui_store.string_prop store id "accessibility-label" = Some (I18n.t "keymap/search-by-keys")) buttons);
   List.iter (fun (mode,override) ->
     let snapshot=Ui_theme.snapshot mode in
@@ -5479,8 +5431,7 @@ let () = with_test_entry (fun () ->
       let scene=Lui_host.scene host in
       let expected id =
         let token =
-          if id = contents_button then "foreground"
-          else if Lui_store.string_prop store id "variant" = Some "outline" then
+          if Lui_store.string_prop store id "variant" = Some "outline" then
             if hovered then "hsl(var(--foreground))" else "hsl(var(--foreground) / 0.82)"
           else if hovered then "hsl(var(--secondary-foreground))" else "foreground" in
         Option.get (Theme_vars.color_of token) in
@@ -5537,7 +5488,7 @@ let () = with_test_entry (fun () ->
   and previous_fields = !Editor_state.field_sigs_opt
   and previous_sources = !Editor_state.extra_sources
   and previous_width = Host.inner_width () and previous_height = Host.inner_height () in
-  let keys = ["ls-left-sidebar-width";"ls-left-sidebar-width-px";"ls-right-sidebar-width"] in
+  let keys = ["ls-left-sidebar-width";"ls-left-sidebar-width-px"] in
   let saved_storage = List.map (fun key -> key,Ui_services.storage_get key) keys in
   let listeners = Hashtbl.copy Platform.window_listeners
   and captures = Hashtbl.copy Platform.capture_listeners in
@@ -5574,7 +5525,7 @@ let () = with_test_entry (fun () ->
         Lui_host.set_reduced_motion (A.host surface) true;
         let registry = Lui_extension.registry () in
         Logseq_el.register_all registry;Logseq_katex.register registry;Logseq_codemirror.register registry;Logseq_editor.register registry;
-        let initial = {Model.initial with left_sidebar_open=true;right_sidebar_open=false} in
+        let initial = {Model.initial with left_sidebar_open=true} in
         let app = Lui_app.create_with_extensions (A.backend surface (profile MacOS GenericHost))
           registry initial (fun _ next -> next) (fun _ ms _ -> Chrome.shell ms) in
         Runtime.read_model:=(fun () -> Lui_app.model app);
@@ -5592,7 +5543,7 @@ let () = with_test_entry (fun () ->
         let store = A.store surface in
         let find name = List.find (fun id ->
           Lui_store.string_prop store id "accessibility-identifier"=Some name) (Lui_store.preorder store) in
-        let left = find "left-sidebar" and right = find "right-sidebar" in
+        let left = find "left-sidebar" in
         let rect id = W.Rects.get (A.rects surface) id in
         let assert_width id expected label =
           let actual=(rect id).w/.scale in
@@ -5609,7 +5560,7 @@ let () = with_test_entry (fun () ->
         let apply actions = List.iter (function W.Dispatch ev -> ignore (Lui_app.dispatch_event app ev) | _ -> ()) actions;refresh () in
         let drag first target =
           let r=rect first in
-          let x=(r.x+.r.w)/.scale+.(if first=left then 0.5 else 2.5) in
+          let x=(r.x+.r.w)/.scale+.0.5 in
           apply (A.handle surface (W.Input.Button_down (x,180.,W.Input.Left,1,W.Input.mods_none)));
           apply (A.handle surface (W.Input.Move (target,180.)));
           apply (A.handle surface (W.Input.Button_up (target,180.,W.Input.Left,W.Input.mods_none))) in
@@ -5702,10 +5653,7 @@ let () = with_test_entry (fun () ->
          | _ -> ());
         Lui_host.set_reduced_motion (A.host surface) false;
         Lui_host.tick (A.host surface) ~now:0.;
-        set_model (fun m -> {m with right_sidebar_open=true});
-        List.iter (fun now -> Lui_host.tick (A.host surface) ~now;refresh ();
-          assert_width left 246. "Right dock animation moves the left dock")
-          [0.05;0.1;0.15;0.2;0.25;0.35];
+        Lui_host.tick (A.host surface) ~now:0.35;
         let history_x () =
           let presented name =
             (Option.get (Lui_host.presented_frame (A.host surface) (find name))).f_rect in
@@ -5739,19 +5687,10 @@ let () = with_test_entry (fun () ->
         toggle_left true;
         expect "Reduced motion restores history above Search immediately"
           (history_x () = expanded);
-        assert_width left 246. "Opening the right dock moves the left dock";
-        assert_width right (Float.min (width*.0.3) 420.) "Default right dock";
-        let left_split = Option.get (Lui_store.parent store left) in
-        drag left_split (width*.0.45+.2.5);
-        assert_width right (width*.0.55) "Resized right dock";
-        assert_width left 246. "Resizing the right dock moves the left dock";
-        List.iter (fun next -> resize next;assert_width left 246. "Window resize drifts the left dock";
-          assert_width right (next*.0.55) "Window resize changes the right ratio")
+        List.iter (fun next -> resize next;assert_width left 246. "Window resize drifts the left dock")
           [1000.;1600.;width];
         drag left 300.5;assert_width left 300. "Resized left dock";
         check_navigation ();
-        List.iter (fun open_ -> set_model (fun m -> {m with right_sidebar_open=open_});
-          assert_width left 300. "Toggling the right dock changes the resized left width") [false;true;false];
         List.iter (fun target -> drag left target;assert_width left 460. "Left maximum drag bound")
           [width-.10.;width-.5.];
         drag left 10.;assert_width left 240. "Left minimum drag bound";
@@ -5896,10 +5835,9 @@ let () = with_test_entry (fun () ->
         let state value = Signal.state context.Lui_ui.ui_scheduler value in
         let st : Sidebar_state.t =
           {favorites=state [];home_page=state None;favorite_drop=state None; recents=state []; nav_checked=state [];
-           nav_tag_uuids=state []; items=state []; block_sources=Hashtbl.create 8;
+           nav_tag_uuids=state [];
            open_menu=state ""; groups_collapsed=state [];
-           left_width=state 246.; right_fraction=state 0.3; viewport_w=state 1440.;
-           restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
+           left_width=state 246.; viewport_w=state 1440.} in
         Left_sidebar_view.content_group st ~key:"native-recent" ~class_:"recent"
           ~label:"Recent" ~empty_label:"No recent pages yet"
           ~items_sig:(Signal.value st.recents)
@@ -5961,13 +5899,13 @@ let () = with_test_entry (fun () ->
   let store = Lui_store.create () in
   let backend = {backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
-  let nav title shortcut ?on_shift_click () =
+  let nav title shortcut =
     Left_sidebar_view.nav_link ~key:title ~class_:"test-nav" ~active:true
-      ~title ~icon_name:"home" ~shortcut ?on_shift_click ~on_click:ignore () in
+      ~title ~icon_name:"home" ~shortcut ~on_click:ignore () in
   let app = Lui_app.create backend Model.initial (fun model _ -> model)
       (fun _ _ _ -> Lui_elements.column
-        [ nav "Journals" "go/journals" ~on_shift_click:ignore ()
-        ; nav "Home" "go/home" ()
+        [ nav "Journals" "go/journals"
+        ; nav "Home" "go/home"
         ; Left_sidebar_view.nav_route ~class_:"all-pages-nav" ~active:false
             ~title:"Pages" ~icon_name:"files" ~shortcut:"go/all-pages" "#/all-pages" ]) in
   let saved = Ui_services.storage_get "ls-shortcuts" in
@@ -9774,7 +9712,7 @@ let () =
               key "c" true;
               expect
                 "Native recorded prefixes must include multi-stroke command bindings"
-                (count_class "shortcut-row" = 3);
+                (count_class "shortcut-row" = 2);
               let timer_ids_before =
                 Hashtbl.fold (fun id _ ids -> id :: ids) Host.timers []
               in
@@ -10283,7 +10221,7 @@ let () = with_test_entry (fun () ->
   let module W = Lui_window in
   let failures = ref [] in
   let expect message condition = if not condition then failures := message :: !failures in
-  List.iter (fun recent ->
+  begin
     let store = Lui_store.create () in
     let backend = {backend_profile=profile MacOS GenericHost;
       apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
@@ -10295,15 +10233,14 @@ let () = with_test_entry (fun () ->
         let state value = Signal.state context.Lui_ui.ui_scheduler value in
         let st : Sidebar_state.t =
           {favorites=state [];home_page=state None;favorite_drop=state None; recents=state []; nav_checked=state [];
-           nav_tag_uuids=state []; items=state []; block_sources=Hashtbl.create 8;
+           nav_tag_uuids=state [];
            open_menu=state ""; groups_collapsed=state [];
-           left_width=state 246.; right_fraction=state 0.3; viewport_w=state 240.;
-           restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
+           left_width=state 246.; viewport_w=state 240.} in
         (* Leave room for a real outside-click target below the anchored menu. *)
         Lui_elements.column ~width:240 ~height:640
           [Left_sidebar_view.page_item_el st page
-             ~li_class:(if recent then "recent-item" else "favorite-item")
-             ~recent ~key:"menu-page-row"]) in
+             ~li_class:"favorite-item"
+             ~recent:false ~key:"menu-page-row"]) in
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
     let layout = Lui_layout.create () in
     let rects = W.Rects.create () in
@@ -10362,7 +10299,7 @@ let () = with_test_entry (fun () ->
         W.Ui.open_menu ui = menu
         && List.exists (fun id ->
           Lui_store.kind store id = "menu-item"
-          && Lui_store.string_prop store id "text" = Some (I18n.t "sidebar.right/open")) ids in
+          && Lui_store.string_prop store id "text" = Some (I18n.t "page/unfavorite")) ids in
     let reaches_page_navigation acts = List.exists (function
       | W.Dispatch (Press id) when id = entry -> true
       | W.Dispatch (PressDetail (id, _)) when id = entry -> true
@@ -10429,7 +10366,8 @@ let () = with_test_entry (fun () ->
       expect "Sidebar title and file icon must retain their Shift page-navigation target"
         (List.exists (fun (id,d) -> id=entry && d.modifiers land 2 <> 0) ds))
       [find "page-title"; find "page-icon"];
-    ignore (Lui_app.dispose app)) [false;true];
+    ignore (Lui_app.dispose app)
+  end;
   List.iter prerr_endline (List.rev !failures);
   check "Native sidebar page and menu input ownership" (!failures = []);
   print_endline "native sidebar page and menu input ownership: OK")
@@ -10457,10 +10395,9 @@ let () = with_test_entry (fun () ->
       let state value = Signal.state ctx.Lui_ui.ui_scheduler value in
       let st : Sidebar_state.t =
         {favorites=state [target];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];
-         nav_tag_uuids=state [];items=state [];block_sources=Hashtbl.create 8;
+         nav_tag_uuids=state [];
          open_menu=state "";groups_collapsed=state [];
-         left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1440.;
-         restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
+         left_width=state 246.;viewport_w=state 1440.} in
       sidebar:=Some st;Sidebar_state.st_ref:=Some st;Sidebar_state.model_signal:=Some ms;
       Lui_elements.column (Page_menu.page_items target @ [Left_sidebar_view.nav_edit_menu st])) in
   Fun.protect ~finally:(fun () ->
@@ -10858,7 +10795,7 @@ let () = with_test_entry (fun () ->
         registry model (fun value () -> value) (fun _ _ _ ->
           Lui_elements.column ~gap:32 ~padding_horizontal:40
             ([Page.page_title_el model page] @ if icon then
-              (Page.page_tabs_el model :: Right_sidebar_view.object_tabs_host (Sidebar_state.item_of_page page))
+              [Page.page_tabs_el model; Page.object_tabs_el ~key_prefix:"tabs-pane" page]
               else [])) in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
         ignore (Lui_app.start app);ignore (Lui_app.flush app);ignore (Lui_host.repaint host);
@@ -10881,7 +10818,7 @@ let () = with_test_entry (fun () ->
            && abs_float (row.x+.row.w-.title.x-.title.w)<0.1);
         if icon then begin
           let panels=List.filter (fun id -> has_class id "ui__tabs-content") ids in
-          expect "Main and sidebar object views both mount their content panel" (List.length panels=2);
+          expect "Page and pane object views both mount their content panel" (List.length panels=2);
           List.iter (fun id ->
             let rec panel_host node=if has_class node "page-tabs" then node
               else panel_host (Option.get (Lui_store.parent store node)) in
@@ -10982,8 +10919,9 @@ let () = with_test_entry (fun () ->
   and previous_sidebar= !Sidebar_state.st_ref and previous_ms= !Sidebar_state.model_signal
   and previous_editor= !Editor_state.st and previous_fields= !Editor_state.field_sigs_opt
   and previous_sources= !Editor_state.extra_sources and previous_ops= !Views_state.ops_ref
-  and previous_page= !Runtime.current_page in
+  and previous_page= !Runtime.current_page and previous_layout= !Layout_state.st_ref in
   Fun.protect ~finally:(fun () ->
+    Layout_state.st_ref:=previous_layout;
     Runtime.worker:=previous_worker;Runtime.read_model:=previous_read;
     Runtime.app_flush:=previous_flush;Runtime.app_send:=previous_send;
     Sidebar_state.st_ref:=previous_sidebar;Sidebar_state.model_signal:=previous_ms;
@@ -11036,18 +10974,21 @@ let () = with_test_entry (fun () ->
       let registry=Lui_extension.registry () in
       Logseq_el.register_all registry;Logseq_katex.register registry;Logseq_codemirror.register registry;
       Views_view.install_ops ();
-      let sidebar=ref None and model=ref {Model.initial with repo=Some "new-object-fixture";
-        route=Model.Page "new-property-owner";right_sidebar_open=false} in
+      Ui_services.storage_remove "ls-layout-state-v2-new-object-fixture";
+      let layout_state=ref None and model=ref {Model.initial with repo=Some "new-object-fixture";
+        route=Model.Page "new-property-owner"} in
       let app=Lui_app.create_with_extensions (Lui_host.backend host (profile MacOS GenericHost))
         registry !model (fun value () -> value) (fun context ms _ ->
           Editor_state.ensure context;
           let state value=Signal.state context.Lui_ui.ui_scheduler value in
           let st:Sidebar_state.t={favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];
-            nav_tag_uuids=state [];items=state [];block_sources=Hashtbl.create 8;open_menu=state "";groups_collapsed=state [];
-            left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1000.;
-            restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
-          sidebar:=Some st;Sidebar_state.st_ref:=Some st;Sidebar_state.model_signal:=Some ms;
-          Sidebar_state.bind_editor_sources st context;
+            nav_tag_uuids=state []; open_menu=state "";groups_collapsed=state [];
+            left_width=state 246.;viewport_w=state 1000.} in
+          Sidebar_state.st_ref:=Some st;Sidebar_state.model_signal:=Some ms;
+          Layout_state.st_ref:=None;
+          let layout=Layout_state.ensure ms in
+          Pane_items.init layout;
+          layout_state:=Some layout;
           let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
             ~kind:(if property_type="tag" then Views_state.KTagPage "new-property-owner"
               else Views_state.KPropertyPage "new-property-owner") ~feature:"property-objects"
@@ -11058,13 +10999,6 @@ let () = with_test_entry (fun () ->
       Fun.protect ~finally:(fun () -> Editor_actions.cancel_pending_focus ();ignore (Lui_app.dispose app)) (fun () ->
         ignore (Lui_app.start app);ignore (Lui_app.flush app);
         Runtime.read_model:=(fun () -> !model);Runtime.app_flush:=(fun () -> ignore (Lui_app.flush app));
-        let opens=ref 0 in
-        Runtime.app_send:=(function
-          | Action.Toggle_right_sidebar ->
-              incr opens;
-              model := { !model with right_sidebar_open = not (!model).right_sidebar_open };
-              true
-          | _ -> false);
         let store=Lui_host.store host in
         let ids=Lui_store.preorder store in
         let control=if header then List.find (fun id -> Lui_store.string_prop store id
@@ -11084,28 +11018,33 @@ let () = with_test_entry (fun () ->
                 [Wire.kw "block/uuid";Wire.Uuid "new-property-owner"]]) else None) | _ -> false);
         expect "Table New resolves an empty placeholder only for non-checkbox properties"
           (!placeholder_reads=(if property_type="checkbox" || property_type="tag" then 0 else 1));
-        expect "Table New opens its sidebar once" (!opens=1);
-        expect "Table New waits for loaded sidebar blocks before editing"
-          (Editor_state.editing ()=None && Runtime.signal_get (Option.get !sidebar).items=[]);
-        if leave_page then model:={!model with route=Model.Journals};
+        expect "Table New waits for the loaded row before editing" (Editor_state.editing ()=None);
         (!complete) ();
+        let layout=Option.get !layout_state in
+        let pane ()=Layout_model.active (Runtime.signal_get layout.Layout_state.layout) in
+        let rec until n done_ = if n>0 && not (done_ ()) then begin
+          ignore (Unix.select [] [] [] 0.02);Host.drain ();ignore (Lui_app.flush app);until (n-1) done_ end in
+        until 50 (fun () -> Layout_model.tiled (pane ()));
+        if leave_page then Layout_state.focus layout
+          (List.hd (Layout_model.leaves (pane ()).root)).Layout_model.leaf_id;
         for _=1 to 20 do Host.drain ();ignore (Lui_app.flush app) done;
-        expect "Table New loads its actual block into the sidebar"
-          (match Runtime.signal_get (Option.get !sidebar).items,!inserted with
-           | [item],Some uuid -> item.Sidebar_state.uuid=Some uuid
-             && List.exists (fun block -> block.Model.block_uuid=Some uuid) item.blocks
-           | _ -> false);
-        expect "Table New edits the loaded sidebar block without stealing focus after navigation"
-          (match Editor_state.editing (),!inserted with
-           | None,_ -> leave_page
-           | Some editing,Some uuid -> not leave_page && editing.Editor_state.uuid=uuid
-               && editing.scope=Sidebar_state.item_scope (List.hd (Runtime.signal_get (Option.get !sidebar).items))
+        let leaves=Layout_model.leaves (pane ()).root in
+        let leaf=List.nth_opt leaves 1 in
+        expect "Table New opens its row in one pane"
+          (List.length leaves=2
+           && Option.map (fun leaf -> leaf.Layout_model.payload) leaf
+              = Option.map (fun uuid -> Layout_model.Page uuid) !inserted);
+        expect "Table New edits the loaded row without taking focus back after moving away"
+          (match Editor_state.editing (),!inserted,leaf with
+           | None,_,_ -> leave_page
+           | Some editing,Some uuid,Some leaf -> not leave_page && editing.Editor_state.uuid=uuid
+               && editing.scope=Layout_state.editing_scope leaf.leaf_id
                && editing.model.Edit_model.source=""
            | _ -> false))) ["number",false,false;"checkbox",true,false;"string",true,true;
       "tag",false,false;"tag",true,false]);
   List.iter prerr_endline (List.rev !failures);
-  check "Table New creates and edits objects through the sidebar lifecycle" (!failures=[]);
-  print_endline "table New creates and edits objects through the sidebar lifecycle: OK")
+  check "Table New creates and edits objects beside their table" (!failures=[]);
+  print_endline "table New creates and edits objects beside their table: OK")
 
 let () = with_test_entry (fun () ->
   let module A = Lui_window.Assembly in
@@ -11135,14 +11074,12 @@ let () = with_test_entry (fun () ->
       Logseq_el.register_all registry;Logseq_katex.register registry;Logseq_codemirror.register registry;
       let inst_cell = ref None in
       let app = Lui_app.create_with_extensions (A.backend surface (profile MacOS GenericHost))
-        registry {Model.initial with left_sidebar_open=true;right_sidebar_open=false}
+        registry {Model.initial with left_sidebar_open=true}
         (fun model () -> model) (fun context model _ ->
           let state value = Signal.state context.Lui_ui.ui_scheduler value in
           let sidebar : Sidebar_state.t =
-            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_uuids=state [];
-             items=state [];block_sources=Hashtbl.create 8;open_menu=state "";groups_collapsed=state [];
-             left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1140.;
-             restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
+            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_uuids=state []; open_menu=state "";groups_collapsed=state [];
+             left_width=state 246.;viewport_w=state 1140.} in
           Sidebar_state.st_ref:=Some sidebar;Sidebar_state.model_signal:=Some model;
           let inst = Views_state.make ~sched:context.Lui_ui.ui_scheduler
             ~kind:Views_state.KAllPages ~feature:"all-pages" ~owner:Wire.Nil in
@@ -15060,11 +14997,11 @@ let () = with_test_entry (fun () ->
   let backend={backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
   let initial={Model.initial with phase=Model.Ready;repo=Some "shortcut-help-test";
-    help_open=true;right_sidebar_open=false} in
+    help_open=true} in
   let app=Lui_app.create_with_extensions backend registry initial Update.apply
     (fun _ ms _ -> Ui_components.overlay_typography
       (Lui_elements.column ~foreground:"foreground"
-        [Right_sidebar_view.render ms;Chrome.help_area ms])) in
+        [Help_view.shortcut_help ();Chrome.help_area ms])) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);Sidebar_state.st_ref:=previous_sidebar;
     Sidebar_state.model_signal:=previous_ms;Editor_state.extra_sources:=previous_sources;
@@ -15079,6 +15016,7 @@ let () = with_test_entry (fun () ->
     Runtime.app_send:=(fun action -> let changed=Lui_app.send app action in ignore (Lui_app.flush app);changed);
     Runtime.app_flush:=(fun () -> ignore (Lui_app.flush app));
     ignore (Lui_app.start app);ignore (Lui_app.flush app);
+    Fun.protect ~finally:(fun () -> Dialogs_state.close_named "shortcuts") (fun () ->
     let rec has_label id=Lui_store.string_prop store id "text"=Some (I18n.t "help.shortcuts/label")
       || List.exists has_label (Lui_store.child_ids store id) in
     let shortcut_entry ()=List.find (fun id -> Lui_store.bool_prop store id "press-enabled" && has_label id) (Lui_store.preorder store) in
@@ -15091,18 +15029,16 @@ let () = with_test_entry (fun () ->
     check "Native Help menu must anchor to its live retained trigger"
       (Lui_store.string_prop store popup "anchor-target"=Some "help-menu-trigger");
     send (Press (shortcut_entry ()));
-    check "Native Help shortcut action must open the dock and close its popup"
-      ((Lui_app.model app).right_sidebar_open && not (Lui_app.model app).help_open);
+    check "Native Help shortcut action must open the dialog and close its popup"
+      (Dialogs_state.is_open "shortcuts" && not (Lui_app.model app).help_open);
     let ids=Lui_store.preorder store in
     check "Native shortcut help must include both real tables"
       (List.length (List.filter (fun id -> Lui_store.kind store id="table") ids)=2);
-    check "Native shortcut help must include five triggers and ten syntax examples"
-      (List.length (List.filter (fun id -> Lui_store.kind store id="table-row") ids)=17);
+    check "Native shortcut help must include four triggers and ten syntax examples"
+      (List.length (List.filter (fun id -> Lui_store.kind store id="table-row") ids)=16);
     let search=List.find (fun id -> Lui_store.string_prop store id "placeholder"=Some (I18n.t "keymap/search-placeholder")) ids in
-    let scrolls=List.filter (fun id -> Lui_store.kind store id="scroll") ids in
-    check "The sidebar must own scrolling for its embedded keymap" (List.length scrolls=1);
-    let sidebar_state = Option.get (Sidebar_state.current ()) in
-    Runtime.signal_set sidebar_state.right_fraction 1.;
+    check "The dialog must own scrolling for its embedded keymap"
+      (not (List.exists (fun id -> Lui_store.kind store id="scroll") ids));
     let layout=Lui_layout.create () in
     List.iter (fun scale ->
       let scene=Lui_scene.create ~mask_atlas:(Lui_scene.Atlas.create ~bpp:1 ~w:1 ~h:1)
@@ -15112,17 +15048,15 @@ let () = with_test_entry (fun () ->
         ~measure:(fun id value width _ -> Some (Text_engine.measure_text
           ~width:(Host_interaction.measure_width width) engine id value)) layout store;
       List.iter (fun width ->
-        Runtime.signal_set sidebar_state.viewport_w width;
-        ignore (Lui_app.flush app);
         Lui_layout.sync ~scale ~width:(width*.scale) ~height:(720.*.scale)
           ~measure:(fun id value offered _ -> Some (Text_engine.measure_text
             ~width:(Host_interaction.measure_width offered) engine id value)) layout store;
         List.iter (fun table ->
           let table_rect=Option.get (Lui_layout.rect layout table) in
           check (Printf.sprintf
-            "Native reference tables must follow the resized sidebar content width (width=%.1f, scale=%.0f, actual=%.1f, expected=%.1f)"
-            width scale table_rect.w ((width-.40.)*.scale))
-            (abs_float (table_rect.w-.(width-.40.)*.scale)<0.1);
+            "Native reference tables must follow the resized content width (width=%.1f, scale=%.0f, actual=%.1f, expected=%.1f)"
+            width scale table_rect.w ((width-.20.)*.scale))
+            (abs_float (table_rect.w-.(width-.20.)*.scale)<0.1);
           let rows=Lui_store.child_ids store table in
           let header=List.hd rows in
           let columns=List.map (fun cell -> Option.get (Lui_layout.rect layout cell))
@@ -15141,20 +15075,7 @@ let () = with_test_entry (fun () ->
       check "Embedded keymap search must retain a usable width" (search_rect.w>100.*.scale)) [1.;2.];
     send (TextChanged (search,"Undo"));
     check "Filtering embedded keymap must retain the search control" (Lui_store.mem store search);
-    let st=Option.get (Sidebar_state.current ()) in
-    Runtime.signal_set st.items (List.map (fun (it : Sidebar_state.item) -> {it with collapsed=true}) (Runtime.signal_get st.items));
-    ignore (Lui_app.flush app);
-    Lui_layout.sync ~scale:1. ~width:512. ~height:720. layout store;
-    let panel=Option.get (Lui_store.find_identifier store "sbi-shortcut-settings") in
-    check "A collapsed native sidebar panel must occupy only its header"
-      (abs_float ((Option.get (Lui_layout.rect layout panel)).h-.32.)<0.1);
-    ignore (Lui_app.send app Action.Toggle_right_sidebar);ignore (Lui_app.send app Action.Help_toggle);
-    ignore (Lui_app.flush app);send (Press (shortcut_entry ()));
-    check "Native repeated shortcut entry must reopen and expand one item"
-      ((Lui_app.model app).right_sidebar_open &&
-       match Runtime.signal_get st.items with
-       | [{Sidebar_state.kind="shortcut-settings";collapsed=false;_}] -> true | _ -> false);
-    print_endline "native complete shortcut Help entry, flow and filtering: OK"))
+    print_endline "native complete shortcut Help entry, flow and filtering: OK")))
 
 
 let () = with_test_entry (fun () ->
@@ -15591,7 +15512,7 @@ let () = with_test_entry (fun () ->
           Lui_elements.stack ~width:1440 ~height:900
             [Ui_components.with_props [Ui_components.Prop.padding_right 48]
                (Ui_parts.int_prop Lui_protocol.WidthValue
-                  ~value:(reactive (fun model -> if model.Model.right_sidebar_open then 900 else 1440) ms)
+                  ~value:(reactive (fun model -> if model.Model.left_sidebar_open then 1440 else 900) ms)
                   (Lui_elements.row ~height:48 ~main:`end_ ~cross:`center [Chrome.dots_btn]));
              reactive ~equal:(fun a b -> a.Model.page_menu=b.Model.page_menu)
                (fun model -> Page_menu.dialog_view model) ms]) in
@@ -15657,13 +15578,13 @@ let () = with_test_entry (fun () ->
                 gaps rest
             | _ -> () in
           gaps rows) menu;
-        Runtime.send Action.Toggle_right_sidebar;refresh ();
+        Runtime.send Action.Toggle_left_sidebar;refresh ();
         expect "Header width changes must preserve the mounted More menu" (popup ()=menu);
         Option.iter (fun id ->
           let r=W.Rects.get rects id and trigger_rect=W.Rects.get rects trigger in
           expect "Native More menu must follow its trigger when the sidebar changes header width"
             (abs_float (r.x+.r.w-.trigger_rect.x-.trigger_rect.w-.33.*.scale)<0.6*.scale)) (popup ());
-        Runtime.send Action.Toggle_right_sidebar;refresh ();
+        Runtime.send Action.Toggle_left_sidebar;refresh ();
         escape ();
         expect "Native Escape must close the owning menu exactly once" (not (open_ ()) && !closes=1);
         expect "Native Escape must dispose the menu rather than retain an inert surface"
@@ -15739,22 +15660,17 @@ let () = with_test_entry (fun () ->
   let previous_flush = !Runtime.app_flush and previous_hash = !Platform.hash_ref
   and previous_back = !Platform.back_stack and previous_forward = !Platform.fwd_stack
   and previous_hash_listeners = !Platform.hash_change_fns in
-  let event_name = "ls:open-right-sidebar" in
-  let previous_listeners = Hashtbl.find_opt Platform.window_listeners event_name in
+  let previous_layout = !Layout_state.st_ref in
   let failures = ref [] in
   let expect message condition = if not condition then failures:=message::!failures in
   Fun.protect ~finally:(fun () ->
     Runtime.app_flush:=previous_flush;Platform.hash_ref:=previous_hash;
     Platform.back_stack:=previous_back;Platform.fwd_stack:=previous_forward;
     Platform.hash_change_fns:=previous_hash_listeners;
-    match previous_listeners with
-    | Some listeners -> Hashtbl.replace Platform.window_listeners event_name listeners
-    | None -> Hashtbl.remove Platform.window_listeners event_name) (fun () ->
+    Layout_state.st_ref:=previous_layout) (fun () ->
     Platform.hash_change_fns:=[];
     List.iter (fun scale -> List.iter (fun width ->
-      let opened = ref [] in
-      Hashtbl.replace Platform.window_listeners event_name [fun payload ->
-        opened:=payload::!opened];
+      let layout = ref None in
       let host = Lui_host.create ~hooks:Lui_paint.default_hooks ~layout:(module Lui_layout)
         ~measure:(fun _ text _ _ -> Some (float_of_int (String.length text)*.7.*.scale,20.*.scale))
         ~renderer:{Lui_host.name="table-title-actions-test";render=(fun _ -> Bytes.empty)}
@@ -15762,7 +15678,10 @@ let () = with_test_entry (fun () ->
       let registry = Lui_extension.registry () in
       Logseq_el.register_all registry;Logseq_katex.register registry;Logseq_codemirror.register registry;
       let app = Lui_app.create_with_extensions (Lui_host.backend host (profile MacOS GenericHost))
-        registry () (fun () () -> ()) (fun context _ _ ->
+        registry {Model.initial with repo=Some "title-actions";route=Model.Page "Task"}
+        (fun model () -> model) (fun context ms _ ->
+          Ui_services.storage_remove "ls-layout-state-v2-title-actions";
+          Layout_state.st_ref:=None;layout:=Some (Layout_state.ensure ms);
           let inst = Views_state.make ~sched:context.Lui_ui.ui_scheduler
             ~kind:(Views_state.KTagPage "Task") ~feature:"title-actions" ~owner:Wire.Nil in
           let cell uuid title = Views_table.title_cell inst ~row_uuid:uuid
@@ -15827,8 +15746,10 @@ let () = with_test_entry (fun () ->
         let buttons = Lui_store.child_ids store first_ghost in
         let arrow = List.find (fun id -> Lui_store.string_prop store id "accessibility-label"=
           Some (I18n.t "ui/open")) buttons in
-        let sidebar = List.find (fun id -> Lui_store.string_prop store id "accessibility-label"=
-          Some (I18n.t "sidebar.right/open")) buttons in
+        let split = List.find (fun id -> Lui_store.string_prop store id "accessibility-label"=
+          Some (I18n.t "ui/open-as-split")) buttons in
+        let payloads () = List.map (fun leaf -> leaf.Layout_model.payload)
+          (Layout_model.all_leaves (Runtime.signal_get (Option.get !layout).Layout_state.layout)) in
         let click id = let b=W.Rects.get rects id in
           let x=(b.x+.b.w/.2.)/.scale and y=(b.y+.b.h/.2.)/.scale in
           input (W.Input.Move (x,y));
@@ -15837,14 +15758,15 @@ let () = with_test_entry (fun () ->
           expect "Moving into a title action must not hide its owning row" (opacity first_ghost=1.);
           input (W.Input.Button_down (x,y,W.Input.Left,1,W.Input.mods_none));
           input (W.Input.Button_up (x,y,W.Input.Left,W.Input.mods_none)) in
-        Platform.hash_ref:="#/page/Task";opened:=[];
+        Platform.hash_ref:="#/page/Task";
         click arrow;
-        expect "Open must navigate to the row without opening a sidebar"
-          (Platform.location_hash ()="#/page/title-actions-first" && !opened=[]);
-        Platform.hash_ref:="#/page/Task";opened:=[];
-        click sidebar;
-        expect "Open in sidebar must dispatch once without changing the main route"
-          (Platform.location_hash ()="#/page/Task" && List.length !opened=1);
+        expect "Open must navigate to the row without splitting"
+          (Platform.location_hash ()="#/page/title-actions-first" && List.length (payloads ())=1);
+        Platform.hash_ref:="#/page/Task";
+        click split;
+        expect "Open as split must add one pane beside the table"
+          (match payloads () with
+           | [_;Layout_model.Page "title-actions-first"] -> true | _ -> false);
         input (W.Input.Move (10.,90.));
         expect "Leaving a title must hide its retained actions without remounting"
           (opacity first_ghost=0. && List.for_all (Lui_store.mem store) buttons))) [160.;400.]) [1.;2.]);
@@ -15945,9 +15867,8 @@ let () = with_test_entry (fun () ->
         for _=1 to 16 do Host.drain ();ignore (Lui_app.flush app) done;
         expect "Normal table title click must open the shared inline rich-text editor"
           (Option.is_some (sink ()));
-        expect "Inline title editing must keep its owning page and avoid a sidebar"
-          ((Lui_app.model app).Model.route=Model.Page "Task"
-           && not (Lui_app.model app).Model.right_sidebar_open);
+        expect "Inline title editing must keep its owning page"
+          ((Lui_app.model app).Model.route=Model.Page "Task");
         match sink () with
         | None -> ()
         | Some sink_id ->
@@ -16823,7 +16744,7 @@ let verify_reverse_links key view =
   let previous = !Render_inline.page_ref_gesture_press and opened = ref [] in
   Fun.protect ~finally:(fun () -> Render_inline.page_ref_gesture_press := previous;
     ignore (Lui_app.dispose app)) (fun () ->
-    Render_inline.page_ref_gesture_press := (fun ~ctrl:_ ~shift:_ ~meta:_ ~alt:_ uuid ->
+    Render_inline.page_ref_gesture_press := (fun ~ctrl:_ ~shift:_ ~meta:_ uuid ->
       opened := uuid :: !opened);
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
     let find key = List.find_opt (fun id -> Lui_store.string_prop store id
@@ -16848,8 +16769,6 @@ let verify_reverse_links key view =
 
 let () = with_test_entry (fun () ->
   verify_reverse_links (Properties_state.page_area_key "inverse-target") Properties_area.bidi_area;
-  verify_reverse_links "sb:test:inverse-target" (fun page -> Properties_area.sidebar_area ~scope:"test"
-    ~uuid:"inverse-target" ~db_id:(Some 7) ~title:page.page_title ~is_tag:false);
   print_endline "native bidirectional property links: OK")
 
 let () = with_test_entry (fun () ->
@@ -16935,9 +16854,9 @@ let () = with_test_entry (fun () ->
       expect "The actual class outliner must not mount its table-only object"
         (not (List.exists (fun id -> Lui_store.string_prop store id "accessibility-identifier"=
           Some "block-content-class-member") (Lui_store.preorder store)));
-      let sidebar = result (Sidebar_state.fetch_blocks page) in
-      expect "Sidebar class pages must use the same direct-child membership"
-        (titles sidebar.page_blocks=visible);
+      let pane = result (Pane_document.fetch_blocks page) in
+      expect "Class page panes must use the same direct-child membership"
+        (titles pane.page_blocks=visible);
       let normal = result (Outliner_ops.fetch_page_blocks "class-fixture" {page with page_is_tag=false}) in
       expect "Normal page loading must preserve identically tagged children"
         (titles normal=["Ordinary class note";"Table-only object";"Unrelated tag note"]);
@@ -17036,26 +16955,22 @@ let () = with_test_entry (fun () ->
           Sidebar_state.model_signal:=Some model_signal;
           let state value = Signal.state ctx.Lui_ui.ui_scheduler value in
           let st : Sidebar_state.t =
-            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_uuids=state [];
-             items=state [];block_sources=Hashtbl.create 8;open_menu=state "";groups_collapsed=state [];
-             left_width=state 246.;right_fraction=state 0.3;viewport_w=state 800.;
-             restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
+            {favorites=state [];home_page=state None;favorite_drop=state None;recents=state [];nav_checked=state [];nav_tag_uuids=state []; open_menu=state "";groups_collapsed=state [];
+             left_width=state 246.;viewport_w=state 800.} in
           sidebar:=Some st;
           let items = Signal.value (if recent then st.recents else st.favorites) in
           Lui_elements.column ~width:240
             [Left_sidebar_view.content_group st ~key:"node-icons" ~class_:"favorites"
                ~label:"sidebar/favorites" ~empty_label:"No favorites yet"
                ~items_sig:items ~li_class:"favorite-item"
-               ~ul_class:"" ~recent;
-             reactive (fun pages -> Lui_elements.column (List.map (fun page ->
-               Right_sidebar_view.item_title (Sidebar_state.item_of_page page)) pages)) items]) in
+               ~ul_class:"" ~recent]) in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
         ignore (Lui_app.start app);ignore (Lui_app.flush app);
         Runtime.read_model:=(fun () -> Lui_app.model app);
         let st = Option.get !sidebar in
-        let both_icons name =
+        let one_icon name =
           List.length (List.filter (fun id -> Lui_store.string_prop store id "name"=Some name)
-            (Lui_store.preorder store))=2 in
+            (Lui_store.preorder store))=1 in
         List.iter (fun (name,value,expected) ->
           payload:=Wire.Array [value];
           (if recent then Sidebar_state.load_recents else Sidebar_state.load_favorites) "icon-fixture" st;
@@ -17067,10 +16982,10 @@ let () = with_test_entry (fun () ->
               Option.map (fun glyph -> "emoji:"^glyph) (Lui_store.string_prop store id "text") else None) nodes in
           let target=if expected="emoji:smile" then "emoji:😄" else expected in
           let count=List.length (List.filter ((=) target) glyphs) in
-          if count<>2 then Printf.eprintf "icon case %s: pages=%d glyphs=%s\n%!" name
+          if count<>1 then Printf.eprintf "icon case %s: pages=%d glyphs=%s\n%!" name
             (List.length (Runtime.signal_get (if recent then st.recents else st.favorites))) (String.concat "," glyphs);
-          expect (Printf.sprintf "%s icons must agree across both sidebars (scale %.0f, recent %b): expected %s twice"
-            name scale recent expected) (count=2);
+          expect (Printf.sprintf "%s shows its icon (scale %.0f, recent %b): expected %s once"
+            name scale recent expected) (count=1);
           let layout=Lui_layout.create () in
           Lui_layout.sync ~scale ~width:800. ~height:600. layout store;
           let icon_nodes=List.filter (fun id -> Lui_store.string_prop store id "name"=Some target) nodes in
@@ -17087,7 +17002,7 @@ let () = with_test_entry (fun () ->
         for _=1 to 8 do Host.drain ();ignore (Lui_app.flush app) done;
         let pages=Runtime.signal_get (if recent then st.recents else st.favorites) in
         expect "Entity icon writes must refresh visible navigation summaries"
-          (match pages with [page] -> Model.page_node_icon page=Some (Node_icon.tabler "Moon") && both_icons "app:moon" | _ -> false);
+          (match pages with [page] -> Model.page_node_icon page=Some (Node_icon.tabler "Moon") && one_icon "app:moon" | _ -> false);
         let updated=Option.get (Decode.page_of_summary
           (entity ~icon:(icon "tabler-icon" "Sun") "sync-page")) in
         let model={Model.initial with repo=Some "icon-fixture";phase=Model.Ready;route_page=Some updated} in
@@ -17096,7 +17011,7 @@ let () = with_test_entry (fun () ->
         for _=1 to 8 do Host.drain ();ignore (Lui_app.flush app) done;
         let pages=Runtime.signal_get (if recent then st.recents else st.favorites) in
         expect "Own page writes must publish navigation icons without a remote echo"
-          (match pages with [page] -> Model.page_node_icon page=Some (Node_icon.tabler "Sun") && both_icons "app:sun" | _ -> false);
+          (match pages with [page] -> Model.page_node_icon page=Some (Node_icon.tabler "Sun") && one_icon "app:sun" | _ -> false);
         let inherited icon_name = Wire.Array [entity "inherited-sync"
           ~tags:[tag 20 "user.class/Label" ~icon:(icon "tabler-icon" icon_name)]] in
         payload:=inherited "Star";
@@ -17107,7 +17022,7 @@ let () = with_test_entry (fun () ->
         for _=1 to 8 do Host.drain ();ignore (Lui_app.flush app) done;
         let pages=Runtime.signal_get (if recent then st.recents else st.favorites) in
         expect "Tag icon writes must refresh navigation pages inheriting that icon"
-          (match pages with [page] -> Model.page_node_icon page=Some (Node_icon.tabler "Moon") && both_icons "app:moon" | _ -> false)))
+          (match pages with [page] -> Model.page_node_icon page=Some (Node_icon.tabler "Moon") && one_icon "app:moon" | _ -> false)))
       [false;true]) [1.;2.]);
   List.iter prerr_endline (List.rev !failures);
   check "Native page icons through sidebar loaders" (!failures=[]);
@@ -17218,7 +17133,7 @@ let () = with_test_entry (fun () ->
       (click glyph false=0);
     expect "Title content owns exactly one edit request"
       (click title false=1);
-    expect "Shift-click title content preserves sidebar navigation ownership"
+    expect "Shift-click title content leaves the click to navigation"
       (click title true=0);
     let hit = List.find (fun id ->
       Lui_store.string_prop store id "style-class" = Some "block-title-wrap") nodes in
@@ -17231,12 +17146,6 @@ let () = with_test_entry (fun () ->
       let content = List.find (fun id -> Lui_store.string_prop store id "accessibility-identifier"
         = Some ("block-content-" ^ uuid)) nodes in
       let target = Native_embed.ext_snapshot (Lui_app.runtime app) content in
-      let prior = Editor_state.editing () in
-      Editor_keys.on_click (Ui_dom_native.ev_of (Js.Json.JObject
-        ["target",target; "shiftKey",Js.Json.JBoolean true]));
-      settle ();
-      expect "Shift-clicking property text must leave editing to the sidebar gesture"
-        (Editor_state.editing () == prior);
       Editor_keys.on_click (Ui_dom_native.ev_of (Js.Json.JObject ["target",target]));
       settle ();
       expect ("Page Text property must edit inline: " ^ uuid) (editing uuid title)) values;
@@ -17315,7 +17224,7 @@ let () = with_test_entry (fun () ->
       let services={ (Cmdk_host.services ()) with
         repo=(fun () -> Some "search-icon-fixture");route_is_page=(fun () -> false);
         commands=(fun () -> []);plugin_commands=(fun () -> []);
-        sidebar_recent_ids=(fun _ -> [70]);sidebar_open_uuid=(fun uuid -> opened:=uuid::!opened);
+        sidebar_recent_ids=(fun _ -> [70]);layout_open_tab_uuid=(fun uuid -> opened:=uuid::!opened);
         console_error=(fun label error -> raise (Failure (label^": "^Printexc.to_string error)));
         invoke=(fun name _ -> match name with
           | "thread-api/search-blocks" -> Ui_task.resolve (map
@@ -17433,7 +17342,7 @@ let () = with_test_entry (fun () ->
           let group : Cmdk_state.group={gid=G_nodes;gtitle="Results";gitems=[item];gtotal=1;
             glimit=10;gexpanded=false;gfilter_active=false} in
           Cmdk_state.set st {Cmdk_state.initial_view with open_=true;hl=0;groups=[group]};
-          opened:=[];Cmdk_state.run_highlighted ~destination:`Sidebar st;
+          opened:=[];Cmdk_state.run_highlighted ~destination:`Tab st;
           expect (label^" keyboard sidebar action retains entity identity") (!opened=["search-icon-owner"])) cases))
       [1.;2.]);
   node_icon_regression_failures := List.rev_append !failures !node_icon_regression_failures;
@@ -17715,7 +17624,7 @@ let () = with_test_entry (fun () ->
             {gid=G_nodes;gtitle="Nodes";gitems=[selected];gtotal=1;glimit=10;
              gexpanded=false;gfilter_active=false} in
           Signal.set state.Cmdk_state.vs
-            {Cmdk_state.initial_view with open_=true;groups=[group];hl=0;tip=1};
+            {Cmdk_state.initial_view with open_=true;groups=[group];hl=0};
           Lui_elements.column [Cmdk_view.hints services state]) in
       Runtime.app_flush:=(fun () -> ignore (Lui_app.flush app));
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
@@ -17776,7 +17685,7 @@ let () = with_test_entry (fun () ->
   let old_read= !Runtime.read_model and old_send= !Runtime.app_send and old_flush= !Runtime.app_flush
   and old_sidebar= !Sidebar_state.st_ref and old_signal= !Sidebar_state.model_signal
   and old_width=Host.inner_width () and old_height=Host.inner_height () in
-  let keys=["ls-left-sidebar-width-px";"ls-left-sidebar-width";"ls-right-sidebar-width"] in
+  let keys=["ls-left-sidebar-width-px";"ls-left-sidebar-width"] in
   let storage=List.map (fun key -> key,Ui_services.storage_get key) keys in
   let listeners=Hashtbl.copy Platform.window_listeners and captures=Hashtbl.copy Platform.capture_listeners
   and old_performance=(Option.get (Ui_services.native_performance ())).current () in
@@ -17833,9 +17742,9 @@ let () = with_test_entry (fun () ->
         refresh ();
         let find name=List.find (fun id -> Lui_store.string_prop store id "accessibility-identifier"=Some name)
           (Lui_store.preorder store) in
-        let left=find "left-sidebar" and detail=find "left-container" and right=find "right-sidebar"
+        let left=find "left-sidebar" and detail=find "left-container"
         and fps=find "native-performance-fps" and toggle=find "native-performance-toggle"
-        and more=find "toolbar-dots-btn" and right_toggle=find "rs-toggle" in
+        and more=find "toolbar-dots-btn" and split=find "split-add" in
         Lui_store.apply_op store (SetProp(detail,BackgroundValue,StringValue "#123456"));
         let rect id=W.Rects.get (A.rects surface) id in
         let bounded width r=r.Lui_scene.x>= -.0.1 && r.x+.r.w<=width*.scale+.0.1
@@ -17844,14 +17753,14 @@ let () = with_test_entry (fun () ->
         List.iter (fun width ->
           Host.set_window_size width 720.;Platform.emit_event "resize" (Js.Json.JObject []);
           Lui_host.resize (A.host surface) ~width:(int_of_float (width*.scale)) ~height:(int_of_float (720.*.scale)) ~scale;
-          List.iter (fun (left_open,right_open) ->
-            set_model (fun model -> {model with left_sidebar_open=left_open;right_sidebar_open=right_open});
-            let tag=Printf.sprintf "width=%.0f scale=%.0f left=%b right=%b" width scale left_open right_open in
+          List.iter (fun left_open ->
+            set_model (fun model -> {model with left_sidebar_open=left_open});
+            let tag=Printf.sprintf "width=%.0f scale=%.0f left=%b" width scale left_open in
             expect ("Diagnostics are clipped: "^tag) (bounded width (rect fps) && bounded width (rect toggle));
             expect ("More control is clipped: "^tag) (bounded width (rect more));
-            (* Master keeps rs-toggle visible from ~500px (was LUI 640). *)
-            expect ("Right-toggle visibility differs across hosts: "^tag)
-              (((rect right_toggle).w>0.)=(width>=500.));
+            expect ("The split button is not the last header control: "^tag)
+              (let button=rect split and more=rect more in
+               bounded width button && button.x>=more.x+.more.w-.0.1);
             expect "Metrics controls remount during shell resize" (find "native-performance-toggle"=toggle);
             let status=List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"
               =Some "native-performance-bar") (Lui_store.preorder store) in
@@ -17863,13 +17772,6 @@ let () = with_test_entry (fun () ->
             if width<640. then begin
               expect ("Small left dock still consumes the detail frame: "^tag)
                 (abs_float (rect detail).x<0.1 && abs_float ((rect detail).w-.width*.scale)<0.1);
-              if right_open then begin
-                let panel = rect (find "right-sidebar-container") in
-                expect ("Right overlay must cover the trailing 74 percent: "^tag)
-                  (abs_float (panel.w /. scale -. width *. 0.74) <= 1.
-                   && abs_float (panel.x +. panel.w -. width *. scale) <= 1.)
-              end else
-                expect ("Closed right sidebar still consumes space: "^tag) ((rect right).w<0.1);
               if left_open then begin
                 let inner=List.find (fun id -> Lui_store.string_prop store id "style-class"
                   =Some "left-sidebar-inner as-container") (Lui_store.preorder store) in
@@ -17891,13 +17793,12 @@ let () = with_test_entry (fun () ->
                     && x>=f.frect.x && x<f.frect.x+.f.frect.w
                     && y>=f.frect.y && y<f.frect.y+.f.frect.h -> Some f.fcolor
                   | _ -> result) None ops in
-                (* An open small-right overlay intentionally dims every surface below it. *)
                 expect ("Detail paints over the overlay sidebar: "^tag)
-                  (right_open || final=Theme_vars.color_of "var(--left-sidebar-bg-color)")
+                  (final=Theme_vars.color_of "var(--left-sidebar-bg-color)")
               end
-            end) [true,false;false,false;true,true;false,true])
+            end) [true;false])
           [1280.;360.;600.;639.;640.;800.;360.;1280.];
-        set_model (fun model -> {model with left_sidebar_open=true;right_sidebar_open=false});
+        set_model (fun model -> {model with left_sidebar_open=true});
         Host.set_window_size 360. 720.;Platform.emit_event "resize" (Js.Json.JObject []);
         Lui_host.resize (A.host surface) ~width:(int_of_float (360.*.scale)) ~height:(int_of_float (720.*.scale)) ~scale;refresh ();
         let click x y =
@@ -17907,9 +17808,6 @@ let () = with_test_entry (fun () ->
           refresh () in
         click 340. 160.;
         expect "Pressing the overlay shade must close the left sidebar" (not (Lui_app.model app).left_sidebar_open);
-        set_model (fun model -> {model with right_sidebar_open=true});
-        click 20. 160.;
-        expect "Pressing the overlay shade must close the right sidebar" (not (Lui_app.model app).right_sidebar_open);
         let old_request= !Platform.host_request and requests=ref [] in
         Fun.protect ~finally:(fun () -> Platform.host_request:=old_request) (fun () ->
           Platform.host_request:=(fun request -> requests:=request::!requests);

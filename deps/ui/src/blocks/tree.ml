@@ -32,7 +32,7 @@ type row_extras =
 type row_setup =
   Lui_ui.ui_context -> Model.block Signal.signal -> Model.block Signal.signal * row_extras
 
-let reference_button ?accessibility_identifier ~uuid ~count ~expanded ~open_in_sidebar () =
+let reference_button ?accessibility_identifier ~uuid ~count ~expanded () =
   let label = I18n.t "block/open-block-references" in
   Ui_components.with_props
     [Ui_components.Prop.opacity 0.7; Ui_components.Prop.hover_opacity 1.]
@@ -40,9 +40,7 @@ let reference_button ?accessibility_identifier ~uuid ~count ~expanded ~open_in_s
        ?accessibility_identifier ~style_class:"block-refs-count" ~label ~tooltip:label
        ~main:`center ~cross:`center ~min_width:20 ~height:20
        ~padding_horizontal:4 ~padding_vertical:0
-       ~on_press_detail:(fun detail ->
-         if detail.Lui_protocol.modifiers land 2 <> 0 then open_in_sidebar uuid
-         else (Signal.update expanded not; Runtime.flush ()))
+       ~on_press:(fun _ -> Signal.update expanded not; Runtime.flush ())
        [text ~font_size:"14px" ~value:(string_of_int count) []])
 
 let reference_panel ~uuid ~expanded content =
@@ -99,6 +97,9 @@ let drag_target_zone ~scope uuid = function
   | Some { S.target = Some (target, zone); _ }
     when target.S.scope = scope && target.S.uuid = uuid -> Some zone
   | _ -> None
+
+let pane_row_id ~scope uuid =
+  if S.is_pane_scope scope && uuid <> "" then Some (S.row_id ~scope uuid) else None
 
 let row_class_str ~scope (b : Model.block) uuid selection
     (drag : S.drag_preview option) =
@@ -1292,6 +1293,7 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
               if flat then ("data-cid", scope) :: attrs else attrs)
             bs (S.collapse_sig ()) depth_signal)
           [ row ~style_class:"block-main-container" ~gap:4 ~min_height:24
+              ?accessibility_identifier:(pane_row_id ~scope uuid)
               ?on_pointer_enter:(Option.map (fun hover -> fun _ ->
                 Signal.set hover true;
                 Runtime.flush ()) row_hover)
@@ -1451,6 +1453,7 @@ and row_main ~row_hover ?page_title ?extras ?inherited_query ?(wide_order_gutter
   (* data-has-heading feeds block.css selectors — rides ~data_attrs *)
   (row ~key:("main-" ^ key)
       ~style_class:"block-main-container" ~gap:4 ~min_height:24
+              ?accessibility_identifier:(pane_row_id ~scope uuid)
         ?on_pointer_enter:(Option.map (fun hover -> fun _ ->
           Signal.set hover true;
           Runtime.flush ()) row_hover)

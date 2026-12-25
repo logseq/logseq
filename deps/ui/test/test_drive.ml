@@ -242,7 +242,6 @@ let test_shell () =
    | None -> check "search trigger node" false);
   has "prop:accessibility-identifier=\"left-menu\"";
   has "prop:accessibility-identifier=\"left-sidebar\"";
-  has "prop:accessibility-identifier=\"right-sidebar\"";
   has "prop:accessibility-identifier=\"main-container\"";
   has "prop:accessibility-identifier=\"main-content-container\"";
   (match first "prop:accessibility-identifier=\"left-sidebar\"" with
@@ -296,8 +295,7 @@ let test_leading_toolbar_ownership () =
             let split = List.find (fun n -> has_tok n cls) (M.all_nodes (tree ())) in
             check (cls ^ " keeps its resize handle outside layout flow")
               (Hashtbl.find_opt split.M.props "gap" = Some (Wv.IntValue expected)))
-            ["cp__left-split", 0;
-             "cp__right-split", 0];
+            ["cp__left-split", 0];
           List.iter (fun id ->
             let found = controls id in
             eqi (id ^ " has one mounted interactive occurrence") 1 (List.length found);
@@ -432,12 +430,9 @@ let test_link_new_window_gesture () =
     { favorites = state []; home_page = state None
     ; favorite_drop = state None; recents = state []
     ; nav_checked = state []; nav_tag_uuids = state []
-    ; block_sources = Hashtbl.create 4; items = state []
     ; open_menu = state ""; groups_collapsed = state []
-    ; left_width = state 246.; right_fraction = state 0.3
-    ; viewport_w = state 1280.
-    ; restored_repo = ref None; restoring = ref true
-    ; history_repo = ref None; history_state = ref None }
+    ; left_width = state 246.
+    ; viewport_w = state 1280. }
   in
   Sidebar_state.st_ref := Some sidebar;
   let opened = ref [] in
@@ -453,16 +448,25 @@ let test_link_new_window_gesture () =
       if Ui_services.env_is_mac () then false, true else true, false
     in
     let target = "New Window Target" in
-    !Render_inline.page_ref_gesture_press ~ctrl ~shift:true ~meta ~alt:false target;
+    !Render_inline.page_ref_gesture_press ~ctrl ~shift:true ~meta target;
     check "mod+shift click on a page reference opens the page in a new browser window"
       (!opened = [ Runtime.nav_hash "#/page/New%20Window%20Target" ]);
     check "mod+shift click does not consume the new-workspace gesture"
       (List.length (Runtime.signal_get st.layout).L.workspaces = 1);
     opened := [];
-    !Render_inline.page_ref_gesture_press ~ctrl ~shift:false ~meta ~alt:false target;
+    !Render_inline.page_ref_gesture_press ~ctrl ~shift:false ~meta target;
     check "mod click still opens the reference in a workspace tab"
       (!opened = []
-       && List.length (Runtime.signal_get st.layout).L.workspaces = 2))
+       && List.length (Runtime.signal_get st.layout).L.workspaces = 2);
+    Runtime.signal_set st.layout (L.of_page (L.Page "gesture-source"));
+    let prepare = !Layout_state.prepare in
+    Layout_state.prepare := (fun _ ready -> ready ());
+    Fun.protect ~finally:(fun () -> Layout_state.prepare := prepare) (fun () ->
+      !Render_inline.page_ref_gesture_press ~ctrl:false ~shift:true ~meta:false target);
+    check "shift click opens the reference beside the current page"
+      (List.map (fun leaf -> leaf.L.payload)
+         (L.all_leaves (Runtime.signal_get st.layout))
+       = [ L.Page "gesture-source"; L.Page target ]))
 
 let test_link_context_menu () =
   let st = Option.get !Popups_state.active in
@@ -557,12 +561,19 @@ let test_cmdk_restored_split search =
     Cmdk_state.dispatch_id "go/forward";
     eqs "Forward follows the visible tab history" (Runtime.nav_hash "#/page/start")
       (Platform.location_hash ());
-    (* A saved split can retain focus outside the only pane the tab renders. *)
-    let split = L.split_leaf tab main L.H (L.Page "hidden") in
-    let restored = L.navigate split (L.active split).focus (L.Page "other") in
+    let split = L.split_leaf tab main L.H (L.Page "right") in
+    let right = (L.active split).focus in
+    let both = L.navigate split right (L.Page "other") in
+    Runtime.signal_set layout both;
+    Cmdk_state.dispatch_id "go/backward";
+    check "Back follows the focused right pane and preserves the left visit"
+      (Runtime.signal_get layout = L.go_back both right
+       && Platform.location_hash () = Runtime.nav_hash "#/page/right");
+    (* Minimizing the focused pane hands Back to the visible one. *)
+    let restored = L.minimize_leaf both right in
     Runtime.signal_set layout restored;
     Cmdk_state.dispatch_id "go/backward";
-    check "Back traverses only the visible main pane of a restored split"
+    check "Back traverses only the visible pane beside a minimized one"
       (Runtime.signal_get layout = L.go_back restored main);
     Cmdk_state.dispatch_id "go/backward";
     check "Back stops at the start of the visible pane"
@@ -821,21 +832,6 @@ let sidebar_st () = Sidebar_state.ensure (Option.get !ms_ref)
 let sidebar_page ?(uuid = "uuid-x") title : Model.page =
   { (page []) with Model.page_title = title; page_uuid = Some uuid }
 
-let sidebar_item key kind title : Sidebar_state.item =
-  { Sidebar_state.key
-  ; kind
-  ; uuid = None
-  ; title
-  ; icon = None
-  ; breadcrumb = []; breadcrumb_watch = ([], false)
-  ; blocks = []
-  ; linked_refs = []
-  ; page_ref = Some title
-  ; page = None
-  ; props_collapsed = true
-  ; collapsed = false
-  }
-
 let test_left_sidebar () =
   let st = sidebar_st () in
   Runtime.signal_set st.Sidebar_state.favorites
@@ -920,43 +916,6 @@ let test_left_sidebar () =
   at_least "text:\"Issue [[Renamed]]\"" 2;
   Runtime.signal_set st.favorites favorites;
   Runtime.signal_set st.recents recents
-
-(* ---------------- right sidebar ---------------- *)
-
-let test_right_sidebar () =
-  let st = sidebar_st () in
-  Sidebar_state.push_item st
-    { (sidebar_item "pg-x" "page" "Right Page") with uuid = Some "uuid-x" };
-  send Action.Toggle_right_sidebar;
-  let items =
-    find_where (fun n ->
-        has_tok n "sidebar-item" && has_tok n "item-type-page")
-  in
-  check "right sidebar page item" (items <> []);
-  (match items with
-   | n :: _ ->
-       check "sidebar item header"
-         (subtree_contains n (fun c -> has_tok c "sidebar-item-header"));
-       check "sidebar item title text"
-         (subtree_contains n (fun c ->
-              match M.string_prop c "text" with
-              | Some t -> t = "Right Page"
-              | None -> false))
-   | [] -> check "right sidebar item" false);
-  let original = List.find (fun (item : Sidebar_state.item) -> item.key = "pg-x")
-      (Runtime.signal_get st.items) in
-  Sidebar_state.toggle_collapsed st original.key;
-  Sidebar_state.push_item st (sidebar_item "pg-after" "page" "Other Page");
-  Sidebar_state.push_item st { original with title = "Replacement" };
-  check "reopening a sidebar UUID promotes and expands its retained pane without duplicates"
-    (match Runtime.signal_get st.items with
-     | reopened :: next :: rest ->
-         reopened.key = original.key && not reopened.collapsed
-         && { reopened with collapsed = original.collapsed } = original
-         && next.key = "pg-after"
-         && not (List.exists (fun (item : Sidebar_state.item) -> item.key = original.key) rest)
-     | _ -> false);
-  Sidebar_state.remove_item st "pg-after"
 
 (* ---------------- context menu (popups layer) ---------------- *)
 
@@ -1110,19 +1069,13 @@ let test_toasts () =
 
 let test_help () =
   let ms=Option.get !ms_ref in
-  let st=Sidebar_state.ensure ms in
-  let saved=Runtime.signal_get st.Sidebar_state.items in
-  let was_open=(Signal.get ms).Model.right_sidebar_open in
   let previous_read= !Runtime.read_model in
   Runtime.read_model:=(fun () -> Signal.get ms);
   Fun.protect ~finally:(fun () ->
     Runtime.read_model:=previous_read;
-    Sidebar_state.set_items st saved;
+    Dialogs_state.close_named "shortcuts";
     if (Signal.get ms).Model.help_open then send Action.Help_toggle;
-    if (Signal.get ms).Model.right_sidebar_open<>was_open then send Action.Toggle_right_sidebar;
     Runtime.flush ()) (fun () ->
-    Sidebar_state.set_items st [];
-    if (Signal.get ms).Model.right_sidebar_open then send Action.Toggle_right_sidebar;
     let trigger=List.find (fun n -> M.string_prop n "accessibility-identifier"=Some "help-menu-trigger")
       (M.all_nodes (tree ())) in
     check "Floating Help is a labelled standard button"
@@ -1141,11 +1094,8 @@ let test_help () =
         (M.all_nodes (tree ())) in
       click_node target; Runtime.flush () in
     open_shortcuts ();
-    check "Help shortcut action opens the right dock" (Signal.get ms).Model.right_sidebar_open;
+    check "Help shortcut action opens the shortcuts dialog" (Dialogs_state.is_open "shortcuts");
     check "Help shortcut action closes its popup" (not (Signal.get ms).Model.help_open);
-    let items=Runtime.signal_get st.items in
-    check "Help shortcut action creates one real shortcut panel"
-      (List.exists (fun (it : Sidebar_state.item) -> it.kind="shortcut-settings") items);
     check "Shortcut help contains the trigger and Markdown tables"
       (List.length (find_where (fun n -> n.M.kind="table"))=2);
     has "text:\"Triggers\"";
@@ -1153,14 +1103,7 @@ let test_help () =
     check "Shortcut help uses a portable Unicode arrow"
       (find_where (fun n -> M.string_prop n "text"=Some (I18n.t "help/learn-more" ^ {js| →|js}))<>[]);
     check "Shortcut help includes the existing keymap search"
-      (find_where (fun n -> M.string_prop n "placeholder"=Some (I18n.t "keymap/search-placeholder"))<>[]);
-    Sidebar_state.set_items st (List.map (fun (it : Sidebar_state.item) -> {it with collapsed=true}) items);
-    if (Signal.get ms).Model.right_sidebar_open then send Action.Toggle_right_sidebar;
-    open_shortcuts ();
-    check "Reopening shortcut help expands the retained item without duplicates"
-      (match Runtime.signal_get st.items with
-       | [{Sidebar_state.kind="shortcut-settings";collapsed=false;_}] -> true | _ -> false);
-    check "Reopening shortcut help opens a closed dock" (Signal.get ms).Model.right_sidebar_open)
+      (find_where (fun n -> M.string_prop n "placeholder"=Some (I18n.t "keymap/search-placeholder"))<>[]))
 
 let test_appearance () =
   let previous_accent = Ui_services.storage_get "radix-color" in
@@ -1936,9 +1879,6 @@ let async_checks () =
   check "worker fav item rendered"
     (find_where (fun n -> has_tok n "favorite-item") <> []);
   at_least "text:\"Fav Page\"" 1;
-  let st = sidebar_st () in
-  let items = Signal.get_state st.Sidebar_state.items in
-  check "right sidebar items non-empty" (items <> []);
   (* views table: snapshots -> view ents -> view-data -> rows/props
      -> render *)
   (match !views_session with
@@ -2827,27 +2767,6 @@ let test_sdk_api () =
   sdk_expect "sdk set_left_sidebar_visible resolves"
     (Sdk_ui.set_left_sidebar_visible (Js.Json.boolean false) null null null)
     (fun _ -> true);
-  sdk_expect "sdk set_right_sidebar_visible resolves"
-    (Sdk_ui.set_right_sidebar_visible (Js.Json.boolean false) null null null)
-    (fun _ -> true);
-  (* restore sidebar items so async_checks still finds them *)
-  let saved_items =
-    match Sidebar_state.current () with
-    | Some st -> Signal.get_state st.Sidebar_state.items
-    | None -> []
-  in
-  sdk_expect "sdk clear_right_sidebar_blocks clears items"
-    (Sdk_ui.clear_right_sidebar_blocks (jobj []) null null null)
-    (fun _ ->
-      let cleared =
-        match Sidebar_state.current () with
-        | Some st -> Signal.get_state st.Sidebar_state.items = []
-        | None -> true
-      in
-      (match Sidebar_state.current () with
-       | Some st -> Sidebar_state.set_items st saved_items
-       | None -> ());
-      cleared);
   sdk_expect "sdk get_current_page_blocks_tree null without page"
     (Sdk_read.get_current_page_blocks_tree null null null null)
     (fun j -> j == Js.Json.null);
@@ -3480,6 +3399,42 @@ let test_title_refs_class_identity () =
 
 external test_published_globals : string Js.Nullable.t Js.Dict.t = "globalThis"
 
+let test_split_draft_focus (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let module L = Layout_model in
+  let st = Layout_state.get () and model = Runtime.model () in
+  let saved = Runtime.signal_get st.layout and hash = Ui_services.nav_hash () in
+  let reader = !Runtime.read_model and commit = !Editor_state.commit_route_draft in
+  let config = Sdk_config.config_path in
+  let tab = L.of_page (L.Page "Contents") in
+  let split = L.split_leaf tab (L.active tab).focus L.H (L.File config) in
+  let main = Web_dom.create_element "div" and editor = Web_dom.create_element "textarea" in
+  Web_dom.el_set_attr main "id" "main-content-container";
+  Web_dom.el_append_child Web_dom.document_body main;
+  Web_dom.el_append_child main editor;
+  Web_dom.el_focus editor;
+  Runtime.read_model := (fun () -> { model with route = Model.File config });
+  Runtime.signal_set st.layout split;
+  Editor_state.commit_route_draft := (fun () ->
+    let* _ = host.reject_promise "Invalid configuration" in Js.Promise.resolve ());
+  Layout_state.close_leaf st (L.active split).focus;
+  let* () = host.wait_ms 0 in
+  check "A rejected config save keeps the split and editor focus"
+    (Runtime.signal_get st.layout = split && Option.get (Web_dom.active_element ()) == editor);
+  Editor_state.commit_route_draft := (fun () -> Js.Promise.resolve ());
+  Layout_state.close_leaf st (L.active split).focus;
+  let* () = host.wait_ms 0 in
+  let* () = host.wait_ms 0 in
+  check "Closing the saved config pane focuses the surviving page"
+    (L.leaf_count (Runtime.signal_get st.layout) = 1 && Option.get (Web_dom.active_element ()) == main);
+  Web_dom.el_blur main;
+  Web_dom.el_remove main;
+  Editor_state.commit_route_draft := commit;
+  Runtime.read_model := reader;
+  Runtime.signal_set st.layout saved;
+  Ui_services.nav_replace_hash hash;
+  Js.Promise.resolve ()
+
 let test_empty_published_home (host : Edit_flow_test.host) =
   let original = host.snapshot () in
   let original_worker = !Runtime.worker in
@@ -3892,7 +3847,6 @@ let run ~finish =
   test_initial_arrow_selection_after_navigation ();
   test_selection_bar_arrows ();
   test_left_sidebar ();
-  test_right_sidebar ();
   test_context_menu ();
   test_dialogs ();
   test_property_dialog_target ();
@@ -3951,6 +3905,7 @@ let run ~finish =
                       Runtime.read_model := (fun () -> Lui_app.model (s ()).S.app);
                       let operation =
                         try Edit_flow_test.async_stage host
+                            |> Js.Promise.then_ (fun () -> test_split_draft_focus host)
                             |> Js.Promise.then_ (fun () -> test_empty_published_home host)
                             |> Js.Promise.then_ (fun () -> test_upload_encryption_choice host)
                             |> Js.Promise.then_ test_zip_size

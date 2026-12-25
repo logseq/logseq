@@ -19,5 +19,5 @@ val menus : Model.t Signal.signal -> Lui_elements.t
 val repos_menu : Sidebar_state.t -> Model.t Signal.signal -> Lui_elements.t
 val all_pages_nav_id : string
 val content_group : Sidebar_state.t -> key:string -> class_:string -> label:string -> empty_label:string -> items_sig:Model.page list Signal.signal -> li_class:string -> ul_class:string -> recent:bool -> Lui_elements.t
-val nav_link : key:string -> class_:string -> active:bool -> title:string -> icon_name:string -> ?shortcut:string -> ?on_shift_click:(unit -> unit) -> ?href:string -> ?link_id:string -> ?opens_dialog:bool -> on_click:(unit -> unit) -> ?more:Lui_elements.t -> unit -> Lui_elements.t
+val nav_link : key:string -> class_:string -> active:bool -> title:string -> icon_name:string -> ?shortcut:string -> ?href:string -> ?link_id:string -> ?opens_dialog:bool -> on_click:(unit -> unit) -> ?more:Lui_elements.t -> unit -> Lui_elements.t
 val page_item_el : Sidebar_state.t -> Model.page -> li_class:string -> recent:bool -> key:string -> Lui_elements.t

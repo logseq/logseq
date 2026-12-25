@@ -361,6 +361,7 @@ let tree store ~visible_rect ~focused ~frame target visible =
       "identifier", prop "accessibility-identifier";
       "label", prop "accessibility-label";
       "text", prop "text";
+      "transition", prop "transition";
       "parentBlockUuid", json_option json_string (List.assoc_opt "data-parentblockid" attrs);
       "cmdkItemKey", json_option json_string (cmdk_item_key attrs);
       "key", prop "key";
@@ -407,7 +408,6 @@ let state (model : Model.t) ~route ~frame ~selected_text =
     "journals", `List (List.map page model.journals);
     "journalsStatus", `String journals_status;
     "leftSidebarOpen", `Bool model.left_sidebar_open;
-    "rightSidebarOpen", `Bool model.right_sidebar_open;
     "selectedText", json_option json_string selected_text;
     "selected", `List (List.map json_string (Editor_state.String_set.elements (Editor_state.selected ())));
     "editing", editing]
