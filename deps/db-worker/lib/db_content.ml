@@ -63,28 +63,28 @@ let replace_all ?(skip_tagged = false) ?(require_tag_end = false) s ~pattern ~re
       (not require_tag_end || tag_ends_at s (start + m))
       && not (skip_tagged && start > 0 && s.[start - 1] = '#')
     in
-    let rec scan pos matched =
-      if pos < n then begin
-        let rec fallback len =
-          if len > 0 && pattern.[len] <> s.[pos] then fallback failure.(len - 1)
-          else len
-        in
-        let matched = fallback matched in
-        let matched = if pattern.[matched] = s.[pos] then matched + 1 else matched in
-        if matched = m then begin
-          let start = pos + 1 - m in
-          if accepted start then begin
-            Buffer.add_substring b s !copied_from (start - !copied_from);
-            Buffer.add_string b replacement;
-            copied_from := start + m;
-            scan (start + m) 0
-          end
-          else scan (pos + 1) failure.(m - 1)
+    let pos = ref 0 and matched = ref 0 in
+    while !pos < n do
+      while !matched > 0 && pattern.[!matched] <> s.[!pos] do
+        matched := failure.(!matched - 1)
+      done;
+      if pattern.[!matched] = s.[!pos] then incr matched;
+      if !matched = m then begin
+        let start = !pos + 1 - m in
+        if accepted start then begin
+          Buffer.add_substring b s !copied_from (start - !copied_from);
+          Buffer.add_string b replacement;
+          copied_from := start + m;
+          pos := start + m;
+          matched := 0
         end
-        else scan (pos + 1) matched
+        else begin
+          matched := failure.(m - 1);
+          incr pos
+        end
       end
-    in
-    scan 0 0;
+      else incr pos
+    done;
     Buffer.add_substring b s !copied_from (n - !copied_from);
     Buffer.contents b
 
