@@ -1587,123 +1587,25 @@ let resolve_schema_property_keys invoke_config repo keys =
   in
   loop Vec.empty keys
 
-let block_uuid_lookup_ref value =
-  match (Edn_util.as_vector value, Edn_util.as_list value) with
-  | Some values, _ when Vec.length values = 2 -> (
-      match
-        ( Edn_util.as_string_like (Vec.nth values 0),
-          Edn_util.as_string_like (Vec.nth values 1) )
-      with
-      | Some "block/uuid", Some uuid -> Some uuid
-      | _ -> None)
-  | _, Some values when Vec.length values = 2 -> (
-      match
-        ( Edn_util.as_string_like (Vec.nth values 0),
-          Edn_util.as_string_like (Vec.nth values 1) )
-      with
-      | Some "block/uuid", Some uuid -> Some uuid
-      | _ -> None)
-  | _ -> None
-
-let resolve_block_uuid_ref invoke_config repo uuid =
-  let open Cli_effect in
-  bind
-    (pull_entity_by_lookup invoke_config repo
-       (vector_vec (Vec.of_array [| kw "db/id"; kw "block/uuid" |]))
-       (vector_vec (Vec.of_array [| kw "block/uuid"; Edn_util.uuid uuid |])))
-    (fun entity ->
-      match id_of_entity entity with
-      | Some id -> pure (Ok (Edn_util.int64 id))
-      | None ->
-          pure
-            (Error
-               (Error.make Error.Block_not_found ("block not found: " ^ uuid))))
-
-let block_name_lookup_ref value =
-  match (Edn_util.as_vector value, Edn_util.as_list value) with
-  | Some values, _ when Vec.length values = 2 -> (
-      match
-        ( Edn_util.as_string_like (Vec.nth values 0),
-          Edn_util.as_string_like (Vec.nth values 1) )
-      with
-      | Some "block/name", Some name -> Some name
-      | _ -> None)
-  | _, Some values when Vec.length values = 2 -> (
-      match
-        ( Edn_util.as_string_like (Vec.nth values 0),
-          Edn_util.as_string_like (Vec.nth values 1) )
-      with
-      | Some "block/name", Some name -> Some name
-      | _ -> None)
-  | _ -> None
-
-(* A `[:block/name]` property value (date refs coerced from markdown
-   `key::`) keeps its lookup vec in the planned ops —
-   the worker resolves it (creating the page when missing)
-   right before apply, once all read-only validation has succeeded, and
-   --dry-run surfaces it via would-create-pages. *)
-let rec resolve_property_value_refs invoke_config repo value =
-  let open Cli_effect in
-  match block_uuid_lookup_ref value with
-  | Some uuid -> resolve_block_uuid_ref invoke_config repo uuid
-  | None -> (
-      match block_name_lookup_ref value with
-      | Some _name -> pure (Ok value)
-      | None -> (
-          let resolve_values wrap values =
-            let rec loop acc remaining =
-              match Vec.pop_front remaining with
-              | None -> pure (Ok (wrap acc))
-              | Some (value, rest) ->
-                  bind
-                    (resolve_property_value_refs invoke_config repo
-                       value)
-                    (function
-                    | Error err -> pure (Error err)
-                    | Ok value -> loop (Vec.push_back acc value) rest)
-            in
-            loop Vec.empty values
-          in
-          match value with
-          | Melange_edn_melange.Any (Melange_edn_melange.Vector values) ->
-              resolve_values Edn_util.vector_vec
-                (Edn_util.vec_of_array values)
-          | Any (List values) ->
-              resolve_values Edn_util.list_vec (Edn_util.vec_of_array values)
-          | Any (Set values) ->
-              resolve_values Edn_util.set_vec (Edn_util.vec_of_array values)
-          | Any (Map fields) ->
-              let rec loop acc remaining =
-                match Vec.pop_front remaining with
-                | None -> pure (Ok (Edn_util.map_vec acc))
-                | Some ((key, value), rest) ->
-                    bind
-                      (resolve_property_value_refs invoke_config
-                         repo value)
-                      (function
-                      | Error err -> pure (Error err)
-                      | Ok value ->
-                          loop (Vec.push_back acc (key, value)) rest)
-              in
-              loop Vec.empty (Edn_util.vec_of_array fields)
-          | _ -> pure (Ok value)))
-
 let resolve_property_assignments invoke_config repo assignments =
   let open Cli_effect in
   Add.all_results
     (Vec.map
        (fun assignment ->
+         let need_type = Add.value_contains_string assignment.Property.value in
          bind
-           (resolve_property_ident invoke_config repo assignment.Property.key)
+           (Add.resolve_property_ident_and_type ~resolve_unqualified_ident:true
+              ~selector:property_selector ~not_found:property_not_found_error
+              invoke_config repo ~need_type assignment.Property.key)
            (function
            | Error err -> pure (Error err)
-           | Ok ident ->
+           | Ok (ident, property_type) ->
                map
                  (function
                    | Error err -> Error err
                    | Ok value -> Ok (ident, value))
-                 (resolve_property_value_refs invoke_config repo
-                    assignment.value)))
+                 (Add.resolve_property_value_refs ~property_type invoke_config
+                    repo assignment.value)))
        assignments)
 
 let option_resolution_error option err =
@@ -1748,14 +1650,7 @@ let resolve_property_entity invoke_config repo key =
                 (fun result ->
                   pure (resolved_property_ident_and_entity key result)))
 
-let strip_page_ref_syntax text =
-  let length = String.length text in
-  if
-    length >= 4
-    && String.sub text 0 2 = "[["
-    && String.sub text (length - 2) 2 = "]]"
-  then String.sub text 2 (length - 4)
-  else text
+let strip_page_ref_syntax = Add.strip_page_ref_syntax
 
 (* Coerces a markdown key:: value (always a string) to the property's schema
    type; name-typed ref values become [:block/name] lookups that
@@ -2045,12 +1940,15 @@ let resolve_block_property_assignments ~entity_memo ~closed_memo
                      (function
                      | Error err -> pure (Error err)
                      | Ok value ->
+                         let property_type =
+                           Edn_util.get_string entity "logseq.property/type"
+                         in
                          map
                            (function
                              | Error err -> Error err
                              | Ok value -> Ok (ident, value))
-                           (resolve_property_value_refs invoke_config repo
-                              value)))))
+                           (Add.resolve_property_value_refs ~property_type
+                              invoke_config repo value)))))
        assignments)
 
 let rec resolve_block_inline_properties ~dry_run ~entity_memo ~closed_memo

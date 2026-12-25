@@ -426,7 +426,12 @@ let raw_title db (e : entity) : value option =
    :block/name and the hierarchy in :block/parent, so "a/b/c" resolves
    by finding a leaf-named page whose parent chain matches the prefix
    segments. *)
-let get_page_by_ns_path db (s : string) : entity option =
+let get_page_by_ns_path ?(exclude_recycled = false) db (s : string) :
+    entity option =
+  let s = if exclude_recycled then page_name_sanity s else s in
+  let excluded e =
+    if exclude_recycled then recycled e else expired_recycled_page e
+  in
   match List.rev (String.split_on_char '/' s) with
   | [] | [ _ ] -> None
   | leaf :: rest ->
@@ -436,19 +441,26 @@ let get_page_by_ns_path db (s : string) : entity option =
         | [] -> is_namespace_root e
         | matches :: names ->
             (match ref_ent e "block/parent" with
-             | Some p when matches p
-                           && not (expired_recycled_page p) ->
+             | Some p when matches p && not (excluded p) ->
                  chain_matches p names
              | _ -> false)
       in
-      List.find_map
-        (fun (d : datom) ->
-          match ent_of_id db d.e with
-          | Some e when is_page e && not (expired_recycled_page e)
-                        && chain_matches e parents ->
-              Some e
-          | _ -> None)
-        (pages_by_name db leaf)
+      let matches_candidate (d : datom) =
+        match ent_of_id db d.e with
+        | Some e when is_page e && not (excluded e) && chain_matches e parents ->
+            Some e
+        | _ -> None
+      in
+      let candidates = pages_by_name db leaf in
+      if exclude_recycled then
+        candidates
+        |> List.filter_map matches_candidate
+        |> List.sort (fun (a : entity) (b : entity) -> compare a.id b.id)
+        |> function
+        | e :: _ -> Some e
+        | [] -> None
+      else
+        List.find_map matches_candidate candidates
 
 (* ldb/get-page — eid | uuid | page name (case-insensitive). Lookup
    refs like [:block/uuid u] come in as vectors from transit. *)
