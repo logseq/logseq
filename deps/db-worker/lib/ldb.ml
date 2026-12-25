@@ -1351,7 +1351,13 @@ let get_orphaned_pages db
                      List.length (ref_ids page "block/_page") = 1
                      &&
                      (match string_value first_child "block/title" with
-                      | Some t -> List.mem (Unicode.trim t) [ ""; "-"; "*" ]
+                      | Some t ->
+                          List.mem (Unicode.trim t) [ ""; "-"; "*" ]
+                          (* A blank title is padding only when the child has no
+                             independent references or metadata. Otherwise the
+                             page still contains user data and is not orphaned. *)
+                          && ref_ids first_child "block/_refs" = []
+                          && not (page_has_metadata first_child)
                       | None -> false)
                  | None -> false))
             && not (List.mem name' built_in_lower)

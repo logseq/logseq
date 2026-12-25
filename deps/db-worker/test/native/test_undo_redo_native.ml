@@ -2169,6 +2169,47 @@ let test_save_block_orphan_page_deletes_placeholder_child () =
       check "placeholder child retracted with page"
         (ent_at_uuid (db_of conn) placeholder_uuid = None))
 
+(* A blank-looking block can still carry user data or be linked directly.
+   Such content is not page padding: orphan cleanup must leave the page in
+   place rather than erase the meaningful child with it. *)
+let test_save_block_orphan_page_keeps_meaningful_placeholder_child () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _page_uuid, _parent_uuid, source_uuid = seed_page_parent_child () in
+      let target_uuid = Uuid_gen.uuid () in
+      let placeholder_uuid = Uuid_gen.uuid () in
+      let holder_page_uuid = Uuid_gen.uuid () in
+      let holder_block_uuid = Uuid_gen.uuid () in
+      let now = Time.epoch_ms_to_int64 (Time.now ()) in
+      ignore
+        (transact_conn_string conn
+           (Printf.sprintf
+              "[{:block/uuid %s :block/title %s :block/name %s :block/tags [:logseq.class/Page] :block/created-at %Ld :block/updated-at %Ld}                {:block/uuid %s :block/title %s :block/page [:block/uuid %s] :block/parent [:block/uuid %s] :block/order %s :logseq.property/priority :logseq.property/priority.high :block/created-at %Ld :block/updated-at %Ld}                {:block/uuid %s :block/title %s :block/name %s :block/tags [:logseq.class/Page] :block/created-at %Ld :block/updated-at %Ld}                {:block/uuid %s :block/title %s :block/page [:block/uuid %s] :block/parent [:block/uuid %s] :block/order %s :block/refs [:block/uuid %s] :block/created-at %Ld :block/updated-at %Ld}]"
+              (uuid_lit target_uuid) (qstr "Meaningful Orphan")
+              (qstr "meaningful orphan") now now (uuid_lit placeholder_uuid)
+              (qstr "") (uuid_lit target_uuid) (uuid_lit target_uuid)
+              (qstr "a0") now now (uuid_lit holder_page_uuid)
+              (qstr "Reference Holder") (qstr "reference holder") now now
+              (uuid_lit holder_block_uuid) (qstr "holder")
+              (uuid_lit holder_page_uuid) (uuid_lit holder_page_uuid)
+              (qstr "a0") (uuid_lit placeholder_uuid) now now));
+      ignore
+        (apply_ops_edn conn
+           (Printf.sprintf
+              "[[:save-block [{:block/uuid %s :block/title %s} {}]]]"
+              (uuid_lit source_uuid) (qstr "[[Meaningful Orphan]]")));
+      check "meaningful target page exists while referenced"
+        (ent_at_uuid (db_of conn) target_uuid <> None);
+      ignore
+        (apply_ops_edn conn
+           (Printf.sprintf
+              "[[:save-block [{:block/uuid %s :block/title %s} {}]]]"
+              (uuid_lit source_uuid) (qstr "plain text")));
+      check "page with meaningful placeholder kept"
+        (ent_at_uuid (db_of conn) target_uuid <> None);
+      check "meaningful placeholder child kept"
+        (ent_at_uuid (db_of conn) placeholder_uuid <> None))
+
 let test_repeated_save_block_op_content_undo_redo () =
   with_worker_conns (fun () ->
       Undo_redo.clear_history test_repo;
@@ -4377,6 +4418,9 @@ let cases =
   ; Alcotest.test_case
       "save-block-orphan-page-deletes-placeholder-child-test" `Quick
       test_save_block_orphan_page_deletes_placeholder_child
+  ; Alcotest.test_case
+      "save-block-orphan-page-keeps-meaningful-placeholder-child-test" `Quick
+      test_save_block_orphan_page_keeps_meaningful_placeholder_child
   ; Alcotest.test_case "repeated-save-block-op-content-undo-redo-test" `Quick
       test_repeated_save_block_op_content_undo_redo
   ; Alcotest.test_case
