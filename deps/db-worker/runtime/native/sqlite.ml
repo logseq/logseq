@@ -5,6 +5,7 @@ type db =
   ; mutable tx_depth : int
   ; mutable savepoint_seq : int
   ; mu : Mutex.t
+  ; stmt_cache : (string, Sqlite3.stmt option ref) Hashtbl.t
   }
 
 (* conn-level mutex: worker invokes serialize on the global invoke mutex,
@@ -51,7 +52,7 @@ let check rc context =
 let open_db ~path =
   let handle = Sqlite3.db_open path in
   { handle; filename = path; tx_depth = 0; savepoint_seq = 0
-  ; mu = Mutex.create () }
+  ; mu = Mutex.create (); stmt_cache = Hashtbl.create 64 }
 
 let prepare_pool ~name:_ = Db_worker_effect.pure ()
 
@@ -77,7 +78,52 @@ let open_db_pool ~name ~path =
       Hashtbl.replace by_path path db;
       db
 
+
+let max_cached_statements = 256
+
+let finalize_cached_statements t =
+  Hashtbl.iter
+    (fun _ stmt_ref ->
+       match !stmt_ref with
+       | Some stmt -> ignore (Sqlite3.finalize stmt)
+       | None -> ())
+    t.stmt_cache;
+  Hashtbl.clear t.stmt_cache
+
+let invalidate_cached_statement t sql stmt_ref =
+  (match !stmt_ref with
+   | Some stmt -> ignore (Sqlite3.finalize stmt)
+   | None -> ());
+  Hashtbl.remove t.stmt_cache sql
+
+let cached_statement t sql =
+  let stmt_ref =
+    match Hashtbl.find_opt t.stmt_cache sql with
+    | Some stmt_ref -> stmt_ref
+    | None ->
+        (* Statement text is almost always one of a bounded set of templates;
+           clear the cache wholesale if dynamic batch shapes exceed the bound
+           rather than retaining unbounded SQLite memory. *)
+        if Hashtbl.length t.stmt_cache >= max_cached_statements then
+          finalize_cached_statements t;
+        let stmt_ref = ref None in
+        Hashtbl.add t.stmt_cache sql stmt_ref;
+        stmt_ref
+  in
+  try (Sqlite3.prepare_or_reset t.handle stmt_ref sql, stmt_ref)
+  with exn ->
+    invalidate_cached_statement t sql stmt_ref;
+    raise exn
+
+let release_cached_statement stmt =
+  (* sqlite3_reset reports the prior step error as well as resetting the
+     statement, so do not turn cleanup into a new failure.  Clearing bindings
+     also avoids retaining graph payload strings inside idle cached statements. *)
+  ignore (Sqlite3.reset stmt);
+  ignore (Sqlite3.clear_bindings stmt)
+
 let close t =
+  finalize_cached_statements t;
   ignore (Sqlite3.db_close t.handle);
   let empty_names = ref [] in
   Hashtbl.iter
@@ -94,7 +140,7 @@ let exec t ~sql ~bind =
   if Array.length bind = 0 then begin
     check (Sqlite3.exec t.handle sql) sql
   end else begin
-    let stmt = Sqlite3.prepare t.handle sql in
+    let stmt, stmt_ref = cached_statement t sql in
     (try
        Array.iteri (fun i b -> check (Sqlite3.bind stmt (i + 1) (data_of_bind b)) sql) bind;
        let rec loop () =
@@ -105,34 +151,59 @@ let exec t ~sql ~bind =
        in
        loop ()
      with exn ->
-       ignore (Sqlite3.finalize stmt);
+       invalidate_cached_statement t sql stmt_ref;
        raise exn);
-    ignore (Sqlite3.finalize stmt)
+    release_cached_statement stmt
   end)
 
 let query t ~sql ~bind =
   with_lock t (fun () ->
-  let stmt = Sqlite3.prepare t.handle sql in
-  let rows = ref [] in
-  (try
-     Array.iteri (fun i b -> check (Sqlite3.bind stmt (i + 1) (data_of_bind b)) sql) bind;
-     let ncols = Sqlite3.column_count stmt in
-     let rec loop () =
-       match Sqlite3.step stmt with
-       | Sqlite3.Rc.DONE -> ()
-       | Sqlite3.Rc.ROW ->
-           let row = Array.init ncols (fun i -> bind_of_data (Sqlite3.column stmt i)) in
-           rows := row :: !rows;
-           loop ()
-       | Sqlite3.Rc.ERROR -> raise (Sqlite_error (Sqlite3.errmsg t.handle))
-       | rc -> raise (Sqlite_error (sql ^ ": " ^ Sqlite3.Rc.to_string rc))
-     in
-     loop ()
-   with exn ->
-     ignore (Sqlite3.finalize stmt);
-     raise exn);
-  ignore (Sqlite3.finalize stmt);
-  List.rev !rows)
+  if Array.length bind = 0 then begin
+    (* CLI/debug callers can send arbitrary SQL text.  Only parameterized
+       statements are cached so one-off SQL cannot grow the cache. *)
+    let stmt = Sqlite3.prepare t.handle sql in
+    let rows = ref [] in
+    (try
+       let ncols = Sqlite3.column_count stmt in
+       let rec loop () =
+         match Sqlite3.step stmt with
+         | Sqlite3.Rc.DONE -> ()
+         | Sqlite3.Rc.ROW ->
+             let row = Array.init ncols (fun i -> bind_of_data (Sqlite3.column stmt i)) in
+             rows := row :: !rows;
+             loop ()
+         | Sqlite3.Rc.ERROR -> raise (Sqlite_error (Sqlite3.errmsg t.handle))
+         | rc -> raise (Sqlite_error (sql ^ ": " ^ Sqlite3.Rc.to_string rc))
+       in
+       loop ()
+     with exn ->
+       ignore (Sqlite3.finalize stmt);
+       raise exn);
+    ignore (Sqlite3.finalize stmt);
+    List.rev !rows
+  end else begin
+    let stmt, stmt_ref = cached_statement t sql in
+    let rows = ref [] in
+    (try
+       Array.iteri (fun i b -> check (Sqlite3.bind stmt (i + 1) (data_of_bind b)) sql) bind;
+       let ncols = Sqlite3.column_count stmt in
+       let rec loop () =
+         match Sqlite3.step stmt with
+         | Sqlite3.Rc.DONE -> ()
+         | Sqlite3.Rc.ROW ->
+             let row = Array.init ncols (fun i -> bind_of_data (Sqlite3.column stmt i)) in
+             rows := row :: !rows;
+             loop ()
+         | Sqlite3.Rc.ERROR -> raise (Sqlite_error (Sqlite3.errmsg t.handle))
+         | rc -> raise (Sqlite_error (sql ^ ": " ^ Sqlite3.Rc.to_string rc))
+       in
+       loop ()
+     with exn ->
+       invalidate_cached_statement t sql stmt_ref;
+       raise exn);
+    release_cached_statement stmt;
+    List.rev !rows
+  end)
 
 (* cljs platform/node.cljs with-transaction: BEGIN at depth 0,
    SAVEPOINT __logseq_tx_N when nested. Whole-transaction atomicity still
