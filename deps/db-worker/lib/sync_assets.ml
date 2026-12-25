@@ -739,11 +739,19 @@ and start_download_retry_batch repo graph_id =
 
 and download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
   let key = repo, graph_id, asset_uuid, asset_type in
-  match download_retry_remaining key with
-  | Some _ ->
+  let current_task =
+    Sync_state.with_graph_access (fun () ->
+        let source = Worker_state.datascript_conn repo in
+        match Hashtbl.find_opt pending_downloads key with
+        | Some (existing, task) when Option.equal ( == ) source existing -> Some task
+        | _ -> None)
+  in
+  match current_task, download_retry_remaining key with
+  | Some task, _ -> task
+  | None, Some _ ->
       ensure_download_retry_batch repo graph_id;
       Db_worker_effect.error (download_retry_cooldown_error ())
-  | None ->
+  | None, None ->
   let source, task, start =
     Sync_state.with_graph_access (fun () ->
         let source = Worker_state.datascript_conn repo in
