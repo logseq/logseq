@@ -746,6 +746,8 @@ and download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
         | Some (existing, task) when Option.equal ( == ) source existing -> Some task
         | _ -> None)
   in
+  (* Retry state belongs to a failed download generation. A live reservation
+     is newer work and must win over that stale cooldown. *)
   match current_task, download_retry_remaining key with
   | Some task, _ -> task
   | None, Some _ ->
