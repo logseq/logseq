@@ -52,6 +52,74 @@ let upload_response_timeout_ms = 120_000
    (with-redefs) the way the cljs suite does *)
 let max_upload_request_datoms = ref 5000
 
+exception Missing_pending_refs of string list * string
+
+let raise_missing_pending_refs ?(kind = "ref") refs =
+  raise
+    (Missing_pending_refs
+       ( refs
+       , Printf.sprintf "pending tx references missing %s %s" kind
+           (String.concat "," refs) ))
+
+(* Strict missing-ref failures usually mean that an earlier create must be
+   confirmed before this edit can be rebased. Repeating the whole sanitize /
+   rebase cycle on every flush only amplifies logs and worker CPU. Retry an
+   unchanged failure when its exact missing UUIDs become available, otherwise
+   with a bounded backoff. Successful or dropped rows clear this small
+   in-memory state below. *)
+type upload_prepare_failure =
+  { upf_input_hash : string
+  ; upf_missing_refs : string list
+  ; upf_failures : int
+  ; upf_last_failure : Time.monotonic_ms
+  }
+
+type upload_prepare_entry_result =
+  | Upload_entry_ready of Wire.t list
+  | Upload_entry_failed
+  | Upload_entry_backoff_deferred
+
+let upload_prepare_failures :
+    ((string option * string), upload_prepare_failure) Hashtbl.t =
+  Hashtbl.create 31
+
+let upload_prepare_input_hash ~created_delta items =
+  let input =
+    String.concat "\n" created_delta ^ "\n"
+    ^ String.concat "\n" (List.map Transit_codec.to_string items)
+  in
+  Digest.to_hex (Digest.string input)
+
+let upload_prepare_retry_delay_ms failures =
+  let shift = min 5 (failures - 1) in
+  min 30_000. (250. *. float_of_int (1 lsl shift))
+
+let upload_prepare_backoff_active key ~input_hash ~refs_available =
+  match Hashtbl.find_opt upload_prepare_failures key with
+  | Some state when state.upf_input_hash = input_hash ->
+      if state.upf_missing_refs <> []
+         && List.for_all refs_available state.upf_missing_refs
+      then false
+      else
+        Time.diff_monotonic_ms state.upf_last_failure (Time.monotonic_now ())
+        < upload_prepare_retry_delay_ms state.upf_failures
+  | _ -> false
+
+let record_upload_prepare_failure key ~input_hash ~missing_refs =
+  let previous_failures =
+    match Hashtbl.find_opt upload_prepare_failures key with
+    | Some state when state.upf_input_hash = input_hash ->
+        state.upf_failures
+    | _ -> 0
+  in
+  let failures = previous_failures + 1 in
+  Hashtbl.replace upload_prepare_failures key
+    { upf_input_hash = input_hash
+    ; upf_missing_refs = missing_refs
+    ; upf_failures = failures
+    ; upf_last_failure = Time.monotonic_now ()
+    }
+
 let set_upload_stopped repo stopped =
   Hashtbl.replace repo_upload_stopped repo stopped;
   stopped
@@ -1604,7 +1672,7 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
                else
                  match missing_uuid_of e with
                  | Some u ->
-                     failwith ("pending tx references missing block " ^ u)
+                     raise_missing_pending_refs ~kind:"block" [ u ]
                  | None ->
                      if List.length l < 4 then Some item
                      else
@@ -1654,27 +1722,26 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
                      in
                      if extras_missing then
                        if strict_refs then
-                         failwith
-                           ("pending tx references missing ref "
-                           ^ String.concat ","
-                               (List.concat_map missing_lookup_refs
-                                  (List.filteri (fun i _ -> i >= 4) l)))
+                         let refs =
+                           List.concat_map missing_lookup_refs
+                             (List.filteri (fun i _ -> i >= 4) l)
+                         in
+                         raise_missing_pending_refs refs
                        else None
                      else if
                        strict_refs && value_ref_missing v
                      then
-                       failwith
-                         ("pending tx references missing ref "
-                         ^ String.concat ","
-                             (missing_lookup_refs v @ missing_refs_deep v))
+                       let refs =
+                         missing_lookup_refs v @ missing_refs_deep v
+                       in
+                       raise_missing_pending_refs refs
                      else (
                        match a with
                        | Wire.Keyword "block/parent"
                          when missing_refs_deep v <> [] ->
                            if strict_refs then
-                             failwith
-                               ("pending tx references missing ref "
-                               ^ String.concat "," (missing_refs_deep v))
+                             let refs = missing_refs_deep v in
+                             raise_missing_pending_refs refs
                            else (
                            match op with
                            | Wire.Keyword "db/retract" ->
@@ -1697,9 +1764,8 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
                        | Wire.Keyword a' when ref_live a' -> (
                            if missing_refs_deep v = [] then Some item
                            else if strict_refs then
-                             failwith
-                               ("pending tx references missing ref "
-                               ^ String.concat "," (missing_refs_deep v))
+                             let refs = missing_refs_deep v in
+                             raise_missing_pending_refs refs
                            else
                              match filter_missing_deep v with
                              | Some v' -> rewrite_v_at3 item v'
@@ -1742,21 +1808,21 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
                             | _ -> false)
                          kvs)
              then
-               failwith
-                 ("pending tx references missing ref "
-                 ^ String.concat ","
-                     (List.concat_map
-                        (fun (k, v) ->
-                           match k with
-                           | Wire.Keyword "db/id" | Wire.String "db/id" -> (
-                               match missing_uuid_of v with
-                               | Some u -> [ u ]
-                               | None -> [])
-                           | Wire.Keyword a' | Wire.String a'
-                             when ref_live a' ->
-                               missing_refs_deep v
-                           | _ -> [])
-                        kvs))
+               let refs =
+                 List.concat_map
+                   (fun (k, v) ->
+                      match k with
+                      | Wire.Keyword "db/id" | Wire.String "db/id" -> (
+                          match missing_uuid_of v with
+                          | Some u -> [ u ]
+                          | None -> [])
+                      | Wire.Keyword a' | Wire.String a'
+                        when ref_live a' ->
+                          missing_refs_deep v
+                      | _ -> [])
+                   kvs
+               in
+               raise_missing_pending_refs refs
              else if id_missing then None
              else if kept = kvs then Some item
              else if kept = [] then None
@@ -2127,6 +2193,7 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
      UUID additions and parent edges from the current payloads. *)
   let run_pass
       ~(strict : bool)
+      ~(deduplicate_failures : bool)
       (pending : Sync_client_op.pending_tx_row list) =
     created_delta := SSet.empty;
     Hashtbl.reset cycle_kept;
@@ -2144,16 +2211,39 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                |> skip_existing_journal_template_defaults db
            | None -> original
          in
-         let tx_data =
+         let input_hash =
+           let cached = ref None in
+           fun () ->
+             match !cached with
+             | Some hash -> hash
+             | None ->
+                 let hash =
+                   upload_prepare_input_hash
+                     ~created_delta:(SSet.elements !created_delta) original
+                 in
+                 cached := Some hash;
+                 hash
+         in
+         let uuid_exists =
            match conn with
            | Some c -> (
-               let uuid_exists =
-                 match srv_db with
-                 | Some _ -> uuid_available
-                 | None ->
-                     (fun u ->
-                        Outliner_op.entity_of_uuid (Conn.db c) u <> None)
-               in
+               match srv_db with
+               | Some _ -> uuid_available
+               | None ->
+                   (fun u ->
+                      Outliner_op.entity_of_uuid (Conn.db c) u <> None))
+           | None -> fun _ -> false
+         in
+         let backoff_key = (repo, e.tx_id) in
+         let tx_data =
+           if deduplicate_failures
+              && Hashtbl.mem upload_prepare_failures backoff_key
+              && upload_prepare_backoff_active backoff_key
+                   ~input_hash:(input_hash ()) ~refs_available:uuid_exists
+           then `Backoff_deferred
+           else
+           match conn with
+           | Some c -> (
                try
                  let db = Conn.db c in
                  let generated = server_managed_entity_items db uuid_available original in
@@ -2175,22 +2265,30 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                             items
                     | None -> Fun.id
                  in
-                 Some (generated, items)
+                 `Ready (generated, items)
                with ex ->
+                 let missing_refs, error =
+                   match ex with
+                   | Missing_pending_refs (refs, message) -> refs, message
+                   | _ -> [], Printexc.to_string ex
+                 in
                  let items_str =
                    String.concat ","
                      (List.map Transit_codec.to_string original)
                  in
+                 if deduplicate_failures then
+                   record_upload_prepare_failure backoff_key
+                     ~input_hash:(input_hash ()) ~missing_refs;
                  Worker_log.warn "db-sync/upload-sanitize-failed"
                    [ ( "repo", Option.value repo ~default:"-" )
                    ; "tx-id", e.tx_id
-                   ; "error", Printexc.to_string ex
+                   ; "error", error
                    ; "tx-items", String.sub items_str 0 (min 4096 (String.length items_str)) ];
-                 None)
-           | None -> Some ([], original)
+                 `Failed)
+           | None -> `Ready ([], original)
          in
          match tx_data with
-         | Some (generated, items) ->
+         | `Ready (generated, items) ->
              (* per-item drops are intentional (missing refs, parent
                 cycles) but were invisible — surface them so a vanished
                 op is diagnosable against its tx-id *)
@@ -2235,14 +2333,16 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                         |> String.concat " | " ) ]);
              (* Prerequisites missing from the current server base are
                 required even if they were uploaded before. *)
-             Some (unacknowledged ~required:generated items)
-         | None -> None
+             Hashtbl.remove upload_prepare_failures backoff_key;
+             Upload_entry_ready (unacknowledged ~required:generated items)
+         | `Failed -> Upload_entry_failed
+         | `Backoff_deferred -> Upload_entry_backoff_deferred
     in
     let rec prepare_prefix prepared = function
       | [] -> List.rev prepared
       | entry :: rest -> (
           match prepare_entry entry with
-          | None ->
+          | Upload_entry_failed ->
               (* A prepared create can give this edit a usable rebase
                  target once its journal receipt has been applied. *)
               if not (SSet.is_empty !created_delta)
@@ -2255,7 +2355,15 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                 missing_entity_tx_ids := entry.tx_id :: !missing_entity_tx_ids;
                 prepare_prefix prepared rest
               end
-          | Some items ->
+          | Upload_entry_backoff_deferred ->
+              if not (SSet.is_empty !created_delta)
+                 && List.exists
+                      (fun item -> List.exists (fun uuid -> SSet.mem uuid !created_delta)
+                          (tx_item_ref_block_uuids item))
+                      (tx_items_of entry.tx)
+              then List.rev prepared
+              else prepare_prefix prepared rest
+          | Upload_entry_ready items ->
               let wire =
                 Wire.Map
                   [ Wire.keyword "tx-id", Wire.String entry.tx_id
@@ -2280,7 +2388,7 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
      item-dropped; entries whose rebase then fails fall back to the
      non-strict partial upload on pass 2 — the salvageable datoms are
      exactly what the local display still shows *)
-  let entries = run_pass ~strict:true pending in
+  let entries = run_pass ~strict:true ~deduplicate_failures:true pending in
   (* upload-time rebase: a dropped entry that still carries its
      outliner ops gets one semantic re-derive against the freshest
      base (the pre-rebind display db carries the ancestors a remotely
@@ -2309,7 +2417,7 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
       (* with a server-backed oracle a strict entry that failed rebase
          stays failed — its missing refs are genuinely gone on the
          server; only the local-only fallback degrades to item-drop *)
-      run_pass ~strict:(srv_db <> None)
+      run_pass ~strict:(srv_db <> None) ~deduplicate_failures:false
         (match repo with
          | Some r ->
              Sync_client_op.get_pending_tx_rows_in r
@@ -2395,6 +2503,10 @@ let mark_failed_txs ?(rebuild = true) repo (tx_ids : string list) : int =
   match tx_ids with
   | [] -> 0
   | _ ->
+      List.iter
+        (fun tx_id ->
+           Hashtbl.remove upload_prepare_failures (Some repo, tx_id))
+        tx_ids;
       let removed = Sync_client_op.mark_failed_txs repo tx_ids in
       if removed > 0 then begin
         Sync_client_op.adjust_pending_local_tx_count repo (-removed);
@@ -2414,6 +2526,10 @@ let mark_pending_txs_false ?(rebuild = true) repo (tx_ids : string list)
   match tx_ids with
   | [] -> 0
   | _ ->
+      List.iter
+        (fun tx_id ->
+           Hashtbl.remove upload_prepare_failures (Some repo, tx_id))
+        tx_ids;
       let removed = Sync_client_op.mark_pending_txs_false repo tx_ids in
       if removed > 0 then begin
         Sync_client_op.adjust_pending_local_tx_count repo (-removed);

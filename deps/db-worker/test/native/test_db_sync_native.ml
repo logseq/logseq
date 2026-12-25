@@ -3229,6 +3229,78 @@ let test_prepare_upload_drops_deep_missing_refs () =
               | _ -> Alcotest.fail "entry has no tx-data")
           | _ -> Alcotest.fail "expected one tx entry"))
 
+(* A strict missing-ref failure is a dependency wait, not a payload that
+   benefits from immediate re-sanitization. Retry it when the exact missing
+   dependency appears; unchanged input otherwise backs off. *)
+let test_prepare_upload_deduplicates_unchanged_missing_ref_failures () =
+  preserve_state (fun () ->
+      let conn, ops, _p, child1, _c2, _c3 = setup_parent_child () in
+      let server_conn = Datascript.conn_from_db (Datascript.db conn) in
+      let db = Datascript.db conn in
+      let page =
+        match Ldb.value child1 "block/page" with
+        | Some (Ref id) -> Option.get (Ldb.ent_of_id db id)
+        | _ -> failwith "child has no block/page"
+      in
+      let page_ref = block_uuid_lookup (entity_block_uuid page) in
+      let missing_uuid = fresh_uuid () in
+      let missing_ref = block_uuid_lookup (Wire.Uuid missing_uuid) in
+      let title = Printf.sprintf "kept [[%s]]" missing_uuid in
+      let tx_id = fresh_uuid () in
+      with_datascript_conns conn (Some ops) (fun () ->
+          seed_client_op_txs test_repo
+            [ seed_tx ~created_at:1 ~outliner_op:"save-block" tx_id
+                ~forward_ops:
+                  [ Wire.Array
+                      [ kw "save-block"
+                      ; Wire.Array
+                          [ wire_map
+                              [ "block/uuid", Wire.Uuid missing_uuid
+                              ; "block/title", Wire.String title ]
+                          ; Wire.Nil ] ] ]
+                ~tx_data_v:
+                  (tx_data
+                     [ db_add missing_ref "block/title" (Wire.String title)
+                     ; db_add missing_ref "block/refs" missing_ref ]) ];
+          let prepare () =
+            Sync_apply.prepare_upload_tx_entries ~repo:test_repo
+              ~server_db:(Datascript.db server_conn) (Some conn)
+              (Sync_apply.pending_tx_rows test_repo ())
+          in
+          let _, first_drop_ids, _ = prepare () in
+          check "first failure is reported" (List.mem tx_id first_drop_ids);
+          let _, second_drop_ids, _ = prepare () in
+          check "unchanged failure is not retried"
+            (not (List.mem tx_id second_drop_ids));
+          ignore
+            (Db_transact.transact server_conn
+               [ db_add (block_uuid_lookup (entity_block_uuid child1))
+                   "block/title" (Wire.String "unrelated server edit") ]
+               [ "outliner-op", Keyword "transact" ]);
+          let _, unrelated_drop_ids, _ = prepare () in
+          check "unrelated server advancement remains backed off"
+            (not (List.mem tx_id unrelated_drop_ids));
+          ignore
+            (Db_transact.transact server_conn
+               [ db_add (Wire.String "created-block") "block/uuid"
+                   (Wire.Uuid missing_uuid)
+               ; db_add (Wire.String "created-block") "block/title"
+                   (Wire.String "created dependency")
+               ; db_add (Wire.String "created-block") "block/page" page_ref
+               ; db_add (Wire.String "created-block") "block/parent" page_ref
+               ; db_add (Wire.String "created-block") "block/order"
+                   (Wire.String "a0")
+               ; db_add (Wire.String "created-block") "block/created-at"
+                   (Wire.Int 1)
+               ; db_add (Wire.String "created-block") "block/updated-at"
+                   (Wire.Int 1) ]
+               [ "outliner-op", Keyword "transact" ]);
+          let advanced_entries, _, _ = prepare () in
+          check "dependency creation retries the failure"
+            (List.exists
+               (fun entry -> wire_get_str "tx-id" entry = Some tx_id)
+               advanced_entries)))
+
 (* b96e0400c1: retractEntity on a property entity derives per-value
    db/retract ops for every datom carrying its ident — otherwise the
    property's values outlive it on every replica *)
@@ -22904,6 +22976,10 @@ let () =
             test_upload_rebase_missing_property_ref_keeps_content_and_tail
         ; Alcotest.test_case "prepare-upload-drops-deep-missing-refs-test"
             `Quick test_prepare_upload_drops_deep_missing_refs
+        ; Alcotest.test_case
+            "prepare-upload-deduplicates-unchanged-missing-ref-failures-test"
+            `Quick
+            test_prepare_upload_deduplicates_unchanged_missing_ref_failures
         ; Alcotest.test_case
             "sanitize-tx-derives-property-value-retracts-test" `Quick
             test_sanitize_tx_derives_property_value_retracts
