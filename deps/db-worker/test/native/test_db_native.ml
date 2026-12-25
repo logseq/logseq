@@ -1887,6 +1887,53 @@ let test_upsert_property_rejects_many_to_one_with_existing_data () =
          (Wire.Map [ kw "db/cardinality", kw "one" ])
          ~property_name:None ~properties:[])
 
+let test_upsert_property_updates_and_clears_classes () =
+  let conn = Db_test_util.create_conn () in
+  Db_test_util.transact_maps conn
+    [ [ "db/ident", Db_test_util.Kw "user.class/person"
+      ; "block/name", Db_test_util.Str "person"
+      ; "block/title", Db_test_util.Str "Person"
+      ; "block/tags", Db_test_util.Kw "logseq.class/Tag" ]
+    ; [ "db/ident", Db_test_util.Kw "user.class/team"
+      ; "block/name", Db_test_util.Str "team"
+      ; "block/title", Db_test_util.Str "Team"
+      ; "block/tags", Db_test_util.Kw "logseq.class/Tag" ] ];
+  let db = db_of conn in
+  let person_id = (Option.get (ent_ident db "user.class/person")).id in
+  let team_id = (Option.get (ent_ident db "user.class/team")).id in
+  let stored_class_ids () =
+    let prop = Option.get (ent_ident (db_of conn) "user.property/owner") in
+    Ldb.values prop "logseq.property/classes"
+    |> List.filter_map (function Ref id -> Some id | _ -> None)
+    |> List.sort Int.compare
+  in
+  ignore
+    (Outliner_property.upsert_property conn (Some "user.property/owner")
+       (Wire.Map
+          [ kw "logseq.property/type", kw "node"
+          ; kw "logseq.property/classes",
+            Wire.Set [ Wire.Int person_id; Wire.Int team_id ] ])
+       ~property_name:(Some "owner") ~properties:[]);
+  check "initial classes stored"
+    (stored_class_ids () = List.sort Int.compare [ person_id; team_id ]);
+  ignore
+    (Outliner_property.upsert_property conn (Some "user.property/owner")
+       (Wire.Map
+          [ kw "logseq.property/classes", Wire.Set [ Wire.Int team_id ] ])
+       ~property_name:None ~properties:[]);
+  check "replacement retracts omitted class" (stored_class_ids () = [ team_id ]);
+  ignore
+    (Outliner_property.upsert_property conn (Some "user.property/owner")
+       (Wire.Map [ kw "logseq.property/hide?", Wire.Bool true ])
+       ~property_name:None ~properties:[]);
+  check "omitting classes leaves existing classes untouched"
+    (stored_class_ids () = [ team_id ]);
+  ignore
+    (Outliner_property.upsert_property conn (Some "user.property/owner")
+       (Wire.Map [ kw "logseq.property/classes", Wire.Set [] ])
+       ~property_name:None ~properties:[]);
+  check "empty classes set clears all classes" (stored_class_ids () = [])
+
 (* (deftest convert-property-input-string ...)
    cljs calls the private fn with a bare property map; the OCaml fn takes an
    entity — seed ident entities carrying just :logseq.property/type. *)
@@ -4311,6 +4358,7 @@ let endpoint_cases : unit Alcotest.test_case list =
     Alcotest.test_case "upsert-property-schema-restore-skips-many-to-one-when-other-fields-present" `Quick test_upsert_property_schema_restore_skips_many_to_one;
     Alcotest.test_case "upsert-property-omitted-cardinality-keeps-many-with-closed-values" `Quick test_upsert_property_omitted_cardinality_keeps_many_with_closed_values;
     Alcotest.test_case "upsert-property-rejects-many-to-one-with-existing-data" `Quick test_upsert_property_rejects_many_to_one_with_existing_data;
+    Alcotest.test_case "upsert-property-updates-and-clears-classes" `Quick test_upsert_property_updates_and_clears_classes;
     Alcotest.test_case "convert-property-input-string" `Quick test_convert_property_input_string;
     Alcotest.test_case "create-property-text-block" `Quick test_create_property_text_block;
     Alcotest.test_case "create-property-text-block-2" `Quick test_create_property_text_block_2;

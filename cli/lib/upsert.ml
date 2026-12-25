@@ -1269,7 +1269,8 @@ let lookup_of_tag = function
   | Selector.Tag_id id -> Edn_util.int64 id
   | Tag_name name -> Edn_util.string (normalized_lookup_name name)
   | Tag_ident ident -> Edn_util.any ident
-  | Tag_uuid uuid -> Edn_util.uuid uuid
+  | Tag_uuid uuid ->
+      vector_vec (Vec.of_array [| kw "block/uuid"; Edn_util.uuid uuid |])
 
 let apply_outliner_ops config repo ops =
   Transport.thread_api_apply_outliner_ops config ~repo
@@ -1317,9 +1318,6 @@ let rename_page_op uuid name =
          vector_vec
            (Vec.of_array [| Edn_util.uuid uuid; Edn_util.string name |]);
        |])
-
-let rename_page config repo uuid name =
-  apply_outliner_ops config repo (Vec.singleton (rename_page_op uuid name))
 
 let value_of_kind kind = Edn_util.keyword (Property.string_of_kind kind)
 
@@ -1454,20 +1452,24 @@ let recycled_page_error () = Error.make Error.Recycled_page "page is recycled"
 let resolve_tag_id invoke_config repo tag =
   let open Cli_effect in
   match tag with
-  | Selector.Tag_id id -> pure (Ok id)
-  | Tag_name name ->
+  | Selector.Tag_name name ->
       bind (Add.find_tag_by_name invoke_config repo name) (fun result ->
           match Option.bind result id_of_entity with
           | Some id -> pure (Ok id)
           | None ->
               pure (Error (Error.make Error.Tag_not_found "tag not found")))
-  | Tag_ident _ | Tag_uuid _ ->
+  | Tag_id _ | Tag_ident _ | Tag_uuid _ ->
       bind
         (pull_entity_by_lookup invoke_config repo tag_selector
            (lookup_of_tag tag))
         (fun result ->
-          match id_of_entity result with
-          | Some id -> pure (Ok id)
+          match first_entity result with
+          | Some entity -> (
+              match id_of_entity entity with
+              | Some id when tag_entity entity -> pure (Ok id)
+              | Some id -> pure (Error (upsert_id_type_mismatch "Tag" id))
+              | None ->
+                  pure (Error (Error.make Error.Tag_not_found "tag not found")))
           | None ->
               pure (Error (Error.make Error.Tag_not_found "tag not found")))
 
@@ -2236,7 +2238,7 @@ let tag_schema_property_ops tag_uuid ~add_properties ~remove_properties
   Vec.append remove_extends_ops
     (Vec.append extends_ops (Vec.append add_ops remove_ops))
 
-let execute_tag_schema_properties invoke_config repo tag_uuid ~add_properties
+let resolve_tag_schema_plan invoke_config repo ~add_properties
     ~remove_properties ~extends ~remove_extends =
   let open Cli_effect in
   bind (resolve_schema_property_keys invoke_config repo add_properties)
@@ -2259,25 +2261,32 @@ let execute_tag_schema_properties invoke_config repo tag_uuid ~add_properties
                             (Error
                                (option_resolution_error "--remove-extends" err))
                       | Ok remove_extends_ids ->
-                          let ops =
-                            tag_schema_property_ops tag_uuid ~add_properties
-                              ~remove_properties ~extends_ids
-                              ~remove_extends_ids
-                          in
-                          if Vec.is_empty ops then pure (Ok Edn_util.nil)
-                          else
-                            bind (apply_outliner_ops invoke_config repo ops)
-                              (fun result -> pure (Ok result))))))
+                          pure
+                            (Ok
+                               ( add_properties,
+                                 remove_properties,
+                                 extends_ids,
+                                 remove_extends_ids ))))))
 
-let tag_result_with_schema_properties mode invoke_config repo entity
-    ~add_properties ~remove_properties ~extends ~remove_extends =
+let tag_schema_plan_ops tag_uuid
+    (add_properties, remove_properties, extends_ids, remove_extends_ids) =
+  tag_schema_property_ops tag_uuid ~add_properties ~remove_properties
+    ~extends_ids ~remove_extends_ids
+
+let apply_tag_schema_plan invoke_config repo tag_uuid plan =
+  let open Cli_effect in
+  let ops = tag_schema_plan_ops tag_uuid plan in
+  if Vec.is_empty ops then pure (Ok Edn_util.nil)
+  else
+    bind (apply_outliner_ops invoke_config repo ops) (fun result ->
+        pure (Ok result))
+
+let apply_tag_result_with_schema_plan mode invoke_config repo entity plan =
   let open Cli_effect in
   match (id_of_entity entity, uuid_of_entity entity) with
   | Some id, Some uuid ->
       if tag_entity entity then
-        bind
-          (execute_tag_schema_properties invoke_config repo uuid ~add_properties
-             ~remove_properties ~extends ~remove_extends) (function
+        bind (apply_tag_schema_plan invoke_config repo uuid plan) (function
           | Error err ->
               pure (Cli_result.error ~command:Command_id.Upsert_tag mode err)
           | Ok _ -> pure (ok_tag_ids mode (Vec.singleton id)))
@@ -2286,6 +2295,30 @@ let tag_result_with_schema_properties mode invoke_config repo entity
           (Cli_result.error ~command:Command_id.Upsert_tag mode
              (Error.make Error.Tag_create_not_tag
                 "created entity is not tagged as :logseq.class/Tag"))
+  | Some _, None ->
+      pure
+        (Cli_result.error ~command:Command_id.Upsert_tag mode
+           (Error.make Error.Upsert_id_not_found "tag uuid not found"))
+  | None, _ -> pure (tag_not_found mode)
+
+let tag_result_with_schema_properties mode invoke_config repo entity
+    ~add_properties ~remove_properties ~extends ~remove_extends =
+  let open Cli_effect in
+  match (id_of_entity entity, uuid_of_entity entity) with
+  | Some _, Some _ when tag_entity entity ->
+      bind
+        (resolve_tag_schema_plan invoke_config repo ~add_properties
+           ~remove_properties ~extends ~remove_extends) (function
+        | Error err ->
+            pure (Cli_result.error ~command:Command_id.Upsert_tag mode err)
+        | Ok plan ->
+            apply_tag_result_with_schema_plan mode invoke_config repo entity
+              plan)
+  | Some _, Some _ ->
+      pure
+        (Cli_result.error ~command:Command_id.Upsert_tag mode
+           (Error.make Error.Tag_create_not_tag
+              "created entity is not tagged as :logseq.class/Tag"))
   | Some _, None ->
       pure
         (Cli_result.error ~command:Command_id.Upsert_tag mode
@@ -2301,15 +2334,21 @@ let execute_create_tag mode invoke_config repo name ~add_properties
           tag_result_with_schema_properties mode invoke_config repo entity
             ~add_properties ~remove_properties ~extends ~remove_extends
       | None ->
-          bind (create_tag_page invoke_config repo name) (fun _ ->
-              bind (Add.pull_tag_by_name invoke_config repo name tag_selector)
-                (fun page ->
-                  match first_entity page with
-                  | Some entity ->
-                      tag_result_with_schema_properties mode invoke_config repo
-                        entity ~add_properties ~remove_properties ~extends
-                        ~remove_extends
-                  | None -> pure (tag_not_found mode))))
+          bind
+            (resolve_tag_schema_plan invoke_config repo ~add_properties
+               ~remove_properties ~extends ~remove_extends) (function
+            | Error err ->
+                pure (Cli_result.error ~command:Command_id.Upsert_tag mode err)
+            | Ok plan ->
+                bind (create_tag_page invoke_config repo name) (fun _ ->
+                    bind
+                      (Add.pull_tag_by_name invoke_config repo name tag_selector)
+                      (fun page ->
+                        match first_entity page with
+                        | Some entity ->
+                            apply_tag_result_with_schema_plan mode
+                              invoke_config repo entity plan
+                        | None -> pure (tag_not_found mode)))))
 
 let execute_update_tag mode invoke_config repo id name ~add_properties
     ~remove_properties ~extends ~remove_extends =
@@ -2324,7 +2363,7 @@ let execute_update_tag mode invoke_config repo id name ~add_properties
           pure
             (Cli_result.error ~command:Command_id.Upsert_tag mode
                (upsert_id_type_mismatch "Tag" id))
-      | Some _ -> (
+      | Some id -> (
           match name with
           | None ->
               tag_result_with_schema_properties mode invoke_config repo entity
@@ -2352,11 +2391,23 @@ let execute_update_tag mode invoke_config repo id name ~add_properties
                                (Error.make Error.Upsert_id_not_found
                                   "tag uuid not found"))
                       | Some uuid ->
-                          bind (rename_page invoke_config repo uuid target_name)
-                            (fun _ ->
-                              tag_result_with_schema_properties mode
-                                invoke_config repo entity ~add_properties
-                                ~remove_properties ~extends ~remove_extends)))))
+                          bind
+                            (resolve_tag_schema_plan invoke_config repo
+                               ~add_properties ~remove_properties ~extends
+                               ~remove_extends) (function
+                            | Error err ->
+                                pure
+                                  (Cli_result.error ~command:Command_id.Upsert_tag
+                                     mode err)
+                            | Ok plan ->
+                                let ops =
+                                  Vec.push_front
+                                    (tag_schema_plan_ops uuid plan)
+                                    (rename_page_op uuid target_name)
+                                in
+                                bind (apply_outliner_ops invoke_config repo ops)
+                                  (fun _ ->
+                                    pure (ok_tag_ids mode (Vec.singleton id))))))))
 
 let resolve_property_classes invoke_config repo = function
   | None -> Cli_effect.pure (Ok None)
