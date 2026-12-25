@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import hashlib
-import importlib.util
 import platform
 import plistlib
 import shutil
@@ -412,15 +411,9 @@ def restore_windows_symlink_placeholders(originals):
 
 
 def generate_build_metadata(environment):
-    path = ROOT / "deps/db-worker/scripts/build_metadata.py"
-    spec = importlib.util.spec_from_file_location("logseq_build_metadata", path)
-    metadata = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(metadata)
-    revision, build_time, _ = metadata.write_metadata(
-        ROOT, ROOT / "deps/db-worker/bin/build_metadata.ml", env=environment)
-    environment["LOGSEQ_BUILD_REVISION"] = revision
-    environment["LOGSEQ_BUILD_TIME"] = build_time
-    return revision, build_time
+    run(sys.executable, ROOT / "deps/db-worker/scripts/build_metadata.py",
+        "--repo-root", ROOT, ROOT / "deps/db-worker/bin/build_metadata.ml",
+        env=environment)
 
 
 def build(output, lui_source=None, build_root=None, identity=None):
