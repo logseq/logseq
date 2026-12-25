@@ -2935,6 +2935,10 @@ module Cmdk = struct
     in
     let cleaned = Fz.clean_str query in
     let initials = U16.of_string cleaned in
+    (* Scoring every candidate with [Fz.score] would normalize and decode the
+       same query once per candidate. Hoist that pure input; candidate text
+       remains normalized per candidate below. *)
+    let score_query_units = Fz.utf16_units (Fz.normalize_for_score query) in
     let short = if List.length terms < 2 then [] else List.filter (fun t -> not (has_trigram t)) terms in
     let indexed_short = List.map sanitize short in
     let possible row =
@@ -2948,7 +2952,13 @@ module Cmdk = struct
         let units = Lazy.force units_lazy in
         let hit = make_hit row Fuzzy source units in
         if transposed units needle then Some (hit [0, Array.length units] 0.)
-        else Option.map (fun spans -> hit spans (Fz.score query text)) (fuzzy_spans units initials)
+        else
+          Option.map
+            (fun spans ->
+               hit spans
+                 (Fz.score_normalized_units score_query_units
+                    (Fz.normalize_for_score text)))
+            (fuzzy_spans units initials)
     in
     let fuzzy_hits =
       if is_blank cleaned || has_like_metacharacter query || Array.length initials < 2 then []
