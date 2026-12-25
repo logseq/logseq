@@ -6,7 +6,7 @@ type selector = Id of int | Kind of string | Identifier of string
 
 type command =
   | Tree of selector list * bool * int option * bool
-  | State
+  | State of bool
   | Click of selector list * int * string list
   | Type of string
   | Keypress of string * string list
@@ -136,7 +136,12 @@ let parse line =
         | Some (`Bool false) -> false
         | Some _ -> invalid "Expected a boolean includeDataAttrs field" in
       Tree (target, visible, max_string_bytes, include_data_attrs)
-  | "state" -> State
+  | "state" ->
+      let include_blocks = match field "includeBlocks" with
+        | None | Some (`Bool true) -> true
+        | Some (`Bool false) -> false
+        | Some _ -> invalid "Expected a boolean includeBlocks field" in
+      State include_blocks
   | "click" | "activate" ->
       let target = selectors (required "target") in
       if target = [] then invalid "A click requires a selector";
@@ -406,13 +411,13 @@ let rec block (item : Model.block) : Yojson.Safe.t =
     "title", `String item.block_title;
     "children", `List (List.map block item.block_children)]
 
-let page (page : Model.page) =
-  `Assoc [
-    "uuid", json_option json_string page.page_uuid;
-    "title", `String page.page_title;
-    "blocks", `List (List.map block page.page_blocks)]
+let page ~include_blocks (page : Model.page) =
+  `Assoc
+    ([ "uuid", json_option json_string page.page_uuid
+     ; "title", `String page.page_title ]
+     @ if include_blocks then [ "blocks", `List (List.map block page.page_blocks) ] else [])
 
-let state (model : Model.t) ~route ~frame ~selected_text =
+let state (model : Model.t) ~include_blocks ~route ~frame ~selected_text =
   let editing = json_option (fun (e : Editor_state.editing) -> `Assoc [
     "uuid", `String e.uuid; "scope", `String e.scope;
     "text", `String e.buffer; "caret", `Int e.model.caret;
@@ -432,8 +437,8 @@ let state (model : Model.t) ~route ~frame ~selected_text =
     "frame", `Int frame; "phase", `String phase;
     "repo", json_option json_string model.repo; "route", `String route;
     "rtc", rtc;
-    "page", json_option page model.route_page;
-    "journals", `List (List.map page model.journals);
+    "page", json_option (page ~include_blocks) model.route_page;
+    "journals", `List (List.map (page ~include_blocks) model.journals);
     "journalsStatus", `String journals_status;
     "leftSidebarOpen", `Bool model.left_sidebar_open;
     "rightSidebarOpen", `Bool model.right_sidebar_open;
