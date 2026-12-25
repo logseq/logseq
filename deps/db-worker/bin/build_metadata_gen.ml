@@ -52,9 +52,21 @@ let resolve_build_time () =
   | Some value -> value
   | None -> iso8601_utc ()
 
+let default_repo_root () =
+  let src_root =
+    match non_empty_env "DUNE_SOURCEROOT" with
+    | Some value -> value
+    | None -> "."
+  in
+  Filename.concat (Filename.concat src_root "..") ".."
+
 let () =
-  let root = Sys.argv.(1) in
-  let target = Sys.argv.(2) in
+  let root, target =
+    match Sys.argv with
+    | [| _; target |] -> (default_repo_root (), target)
+    | [| _; root; target |] -> (root, target)
+    | _ -> invalid_arg "usage: build_metadata_gen [repo-root] <target>"
+  in
   let out = open_out target in
   Fun.protect ~finally:(fun () -> close_out out) (fun () ->
       Printf.fprintf out "let build_time = %S\nlet revision = %S\n"

@@ -437,10 +437,10 @@ def build(output, lui_source=None, build_root=None, identity=None):
         build_environment["OCAMLPATH"] = str(libraries) + (
             os.pathsep + build_environment["OCAMLPATH"] if build_environment.get("OCAMLPATH") else "")
     run("opam", "exec", "--", "ocamlfind", "query", "lui.host", env=build_environment)
+    worker_build = dune_build(ROOT / "deps/db-worker", "bin/main.exe", build_environment,
+                              build_root / "db" if build_root is not None else None)
     symlink_originals = materialize_windows_symlink_placeholders()
     try:
-        worker_build = dune_build(ROOT / "deps/db-worker", "bin/main.exe", build_environment,
-                                  build_root / "db" if build_root is not None else None)
         host_build = dune_build(HERE.parent, "ocaml_host/logseq_native.exe", build_environment,
                                 build_root / "ui" if build_root is not None else None)
     finally:

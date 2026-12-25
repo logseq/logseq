@@ -8,10 +8,7 @@
  (target build_metadata.ml)
  (deps (universe))
  (action
-  (run
-   sh
-   -c
-   "%{exe:build_metadata_gen.exe} \"$DUNE_SOURCEROOT/../..\" %{target}")))
+  (run %{exe:build_metadata_gen.exe} %{target})))
 
 (executable
  (name main)
