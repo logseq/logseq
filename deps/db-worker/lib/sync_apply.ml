@@ -637,13 +637,13 @@ let tx_item_entity_block_uuid ?(temp_id_uuid = Hashtbl.create 0)
   match item with
   | Wire.Array _ | Wire.List _ -> (
       let e = item_nth item 1 in
-      match Hashtbl.find_opt temp_id_uuid (Transit_codec.to_string e) with
+      match Hashtbl.find_opt temp_id_uuid e with
       | Some u -> Some u
       | None -> tx_item_block_uuid db e)
   | _ -> None
 
 let tx_item_created_block_uuid_entry (item : Wire.t)
-    : (string * string) option =
+    : (Wire.t * string) option =
   match item with
   | Wire.Array l | Wire.List l when List.length l >= 4 -> (
       let e = List.nth l 1 and a = List.nth l 2 and v = List.nth l 3 in
@@ -652,7 +652,7 @@ let tx_item_created_block_uuid_entry (item : Wire.t)
       | true, Wire.Keyword "block/uuid", (Wire.Uuid u) -> (
           match e with
           | Wire.Int _ | Wire.String _ ->
-              Some (Transit_codec.to_string e, u)
+              Some (e, u)
           | _ -> None)
       | _ -> None)
   | _ -> None
@@ -678,7 +678,7 @@ let skip_existing_journal_template_defaults db items =
           attr = Wire.Keyword "block/uuid" || not (Hashtbl.mem existing e)
       | _ -> true) items
 
-let tx_temp_id_uuid (tx_data : Wire.t list) : (string, string) Hashtbl.t =
+let tx_temp_id_uuid (tx_data : Wire.t list) : (Wire.t, string) Hashtbl.t =
   let tbl = Hashtbl.create 17 in
   List.iter
     (fun item ->
