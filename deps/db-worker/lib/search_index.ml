@@ -73,40 +73,42 @@ module U16 = struct
     j = m || (ring.((start + j) mod m) = sub.(j) && ring_eq_at ring sub start m (j + 1))
 
   let index_of_utf8 (text : string) (sub : t) (from : int) : int option =
-    let m = Array.length sub in
-    if m = 0 then Some (min (max 0 from) (Unicode.js_length text))
+    if not Fz.native_utf8_strings then index_of (of_string text) sub from
     else
-      let ring = Array.make m 0 in
-      let matches ending =
-        let start = ending - m + 1 in
-        start >= from && ring_eq_at ring sub start m 0
-      in
-      let feed u unit_pos =
-        ring.(unit_pos mod m) <- u;
-        if unit_pos + 1 >= m && matches unit_pos then Some (unit_pos - m + 1)
-        else None
-      in
-      let len = String.length text in
-      let rec scan byte_pos unit_pos =
-        if byte_pos >= len then None
-        else
-          let decoded = String.get_utf_8_uchar text byte_pos in
-          let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-          let byte_next = byte_pos + Uchar.utf_decode_length decoded in
-          if cp <= 0xFFFF then
-            match feed cp unit_pos with
-            | Some _ as hit -> hit
-            | None -> scan byte_next (unit_pos + 1)
+      let m = Array.length sub in
+      if m = 0 then Some (min (max 0 from) (Unicode.js_length text))
+      else
+        let ring = Array.make m 0 in
+        let matches ending =
+          let start = ending - m + 1 in
+          start >= from && ring_eq_at ring sub start m 0
+        in
+        let feed u unit_pos =
+          ring.(unit_pos mod m) <- u;
+          if unit_pos + 1 >= m && matches unit_pos then Some (unit_pos - m + 1)
+          else None
+        in
+        let len = String.length text in
+        let rec scan byte_pos unit_pos =
+          if byte_pos >= len then None
           else
-            let cp' = cp - 0x10000 in
-            match feed (0xD800 lor (cp' lsr 10)) unit_pos with
-            | Some _ as hit -> hit
-            | None ->
-                (match feed (0xDC00 lor (cp' land 0x3FF)) (unit_pos + 1) with
-                 | Some _ as hit -> hit
-                 | None -> scan byte_next (unit_pos + 2))
-      in
-      scan 0 0
+            let decoded = String.get_utf_8_uchar text byte_pos in
+            let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+            let byte_next = byte_pos + Uchar.utf_decode_length decoded in
+            if cp <= 0xFFFF then
+              match feed cp unit_pos with
+              | Some _ as hit -> hit
+              | None -> scan byte_next (unit_pos + 1)
+            else
+              let cp' = cp - 0x10000 in
+              match feed (0xD800 lor (cp' lsr 10)) unit_pos with
+              | Some _ as hit -> hit
+              | None ->
+                  (match feed (0xDC00 lor (cp' land 0x3FF)) (unit_pos + 1) with
+                   | Some _ as hit -> hit
+                   | None -> scan byte_next (unit_pos + 2))
+        in
+        scan 0 0
 
   let char_at (u : t) i = u.(i)
 end
