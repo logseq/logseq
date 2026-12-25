@@ -3,9 +3,9 @@
             [clojure.string :as string]
             [frontend.db :as db]
             [frontend.db.query-dsl :as query-dsl]
+            [frontend.db.query-react :as query-react]
             [frontend.db.react :as react]
-            [frontend.test.helper :as test-helper :include-macros true :refer [load-test-files]]
-            [frontend.util :as util]))
+            [frontend.test.helper :as test-helper :include-macros true :refer [load-test-files]]))
 
 ;; TODO: quickcheck
 ;; 1. generate query filters
@@ -17,19 +17,6 @@
 
 ;; Test helpers
 ;; ============
-
-(defn- fastest
-  [attempts f]
-  (loop [remaining attempts
-         best nil]
-    (if (zero? remaining)
-      best
-      (let [{:keys [time] :as sample} (util/with-time (f))]
-        (recur (dec remaining)
-               (if (or (nil? best)
-                       (< time (:time best)))
-                 sample
-                 best))))))
 
 (def db-block-attrs
   ;; '*' needed as we need to pull user properties and don't know their names in advance
@@ -308,11 +295,26 @@
                                              :build/properties {:tagz (set (map #(vector :build/page {:block/title %}) tags))}}]}))
                    vec)
         _ (load-test-files pages)
-        {:keys [result time]}
-        (fastest 3 #(dsl-query "(and (property tagz tag1) (property tagz tag2))"))]
-    ;; Specific number isn't as important as ensuring query doesn't take orders
-    ;; of magnitude longer
-    (is (> 40.0 time) "multi property query perf is reasonable")
+        queries (atom [])
+        react-query query-react/react-query
+        result (with-redefs [query-react/react-query (fn [repo query' query-opts]
+                                                       (swap! queries conj query')
+                                                       (react-query repo query' query-opts))]
+                 (doall (dsl-query "(and (property tagz tag1) (property tagz tag2))")))
+        [{:keys [query rules]} :as queries'] @queries]
+    ;; What keeps this query fast is its plan: one datalog query that joins
+    ;; both property clauses on ?b, each with the property's ident and value
+    ;; bound, through the ref-property rule (build-property-two-arg picks it
+    ;; for a ref property without a default). Speed itself is
+    ;; frontend.db.query-dsl-bench's (`bb dev:benchmark`), not a wall-clock
+    ;; unit assert.
+    (is (= 1 (count queries')) (str "one datalog query for the whole and, got " (count queries')))
+    (is (= '[(ref-property ?b :user.property/tagz "tag1")
+             (ref-property ?b :user.property/tagz "tag2")]
+           (vec (rest (drop-while #(not= :where %) query))))
+        (str "both clauses join on ?b with the property and value bound, query: " (pr-str query)))
+    (is (= '#{ref-property ref-property-value ref->val} (set (map ffirst rules)))
+        (str "only the ref-property rules, got: " (pr-str (map first rules))))
     (is (= 10 (count result)))))
 
 (defn- page-property-queries-test

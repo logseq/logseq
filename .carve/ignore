@@ -42,6 +42,8 @@ frontend.components.external/import-cp
 frontend.components.repo/add-repo
 ;; For debugging
 frontend.util/trace!
+;; For debugging, and timing frontend.db.query-dsl-bench (src/bench isn't carved)
+frontend.util/with-time
 ;; Repl fn
 frontend.util.pool/terminate-pool!
 ;; Test runners used by shadow
