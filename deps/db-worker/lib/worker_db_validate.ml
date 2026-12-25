@@ -637,6 +637,43 @@ let prop_value_titles (db : db) (entity : value) : string =
            pairs)
   | _ -> ""
 
+let log_text_max_bytes = 256
+
+let truncate_native_utf8 max_bytes payload =
+  if String.length payload <= max_bytes then payload
+  else begin
+    let stop = ref max_bytes in
+    while !stop > 0 && (Char.code payload.[!stop] land 0xc0) = 0x80 do
+      decr stop
+    done;
+    String.sub payload 0 !stop
+  end
+
+let truncate_log_text payload =
+  if Sys.backend_type = Other "Melange" then
+    Worker_text.truncate_utf8 ~max_bytes:log_text_max_bytes payload
+  else truncate_native_utf8 log_text_max_bytes payload
+
+(* Validation entities can contain hostile multi-megabyte titles. Preserve the
+   diagnostic shape, but bound every string before EDN serialization so one
+   invalid entity cannot amplify the worker log or allocation profile. *)
+let rec bounded_log_value (value : value) : value =
+  match value with
+  | String payload -> String (truncate_log_text payload)
+  | Symbol payload -> Symbol (truncate_log_text payload)
+  | Regex payload -> Regex (truncate_log_text payload)
+  | List values -> List (List.map bounded_log_value values)
+  | Vector values -> Vector (List.map bounded_log_value values)
+  | Set values -> Set (List.map bounded_log_value values)
+  | Tuple values -> Tuple (List.map (Option.map bounded_log_value) values)
+  | Map entries ->
+      Map
+        (List.map
+           (fun (key, item) -> bounded_log_value key, bounded_log_value item)
+           entries)
+  | Nil | Int64 _ | Float _ | Bool _ | Keyword _ | Uuid _ | Instant _
+  | Ref _ | TxRef | Ref_to _ -> value
+
 let log_validation_errors (db : db) (errors : Db_validate.grouped_error list)
     : unit =
   List.iter
@@ -652,7 +689,7 @@ let log_validation_errors (db : db) (errors : Db_validate.grouped_error list)
              | _ -> "?")
         ; "dispatch-key", ge.ge_dispatch_key
         ; "entity"
-        , Ds_wire.edn_of_transit (Ds_wire.transit_of_value ge.ge_entity)
+        , Ds_wire.edn_of_transit (Ds_wire.transit_of_value (bounded_log_value ge.ge_entity))
         ; "prop-value-titles", prop_value_titles db ge.ge_entity
         ; "errors"
         , Ds_wire.edn_of_transit
