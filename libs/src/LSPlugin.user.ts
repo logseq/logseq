@@ -620,7 +620,7 @@ const editor: Partial<IEditorProxy> = {
     this: LSPluginUser,
     label: string,
     action: SimpleCommandCallback,
-    opts?: { clearSelection: boolean }
+    opts?: { clearSelection?: boolean; includeImageHighlights?: boolean }
   ) {
     if (typeof action !== 'function') {
       return false

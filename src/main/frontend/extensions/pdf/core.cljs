@@ -150,8 +150,7 @@
         new-&-highlight-mode? (and @*highlight-mode? new?)
         show-ctx-menu? (and (not new-&-highlight-mode?)
                             (or (not selection) (and selection (or auto-open-ctx-menu? key-alt?))))
-        content (:content highlight)
-        area? (not (string/blank? (:image content)))
+         area? (pdf-assets/area-highlight? highlight)
         action-fn! (fn [action clear?]
                      (when-let [action (and action (name action))]
                        (let [highlight (if (fn? highlight) (highlight) highlight)
@@ -235,14 +234,23 @@
 
      (and id [:li.item {:data-action "del"} (t :ui/delete)])
 
-     (when (and config/lsp-enabled? (not area?))
-       (for [[_ {:keys [key label extras] :as _cmd} action pid]
-             (state/get-plugins-commands-with-type :highlight-context-menu-item)]
+      (when config/lsp-enabled?
+        (for [[_ {:keys [key label extras]} action pid]
+              (state/get-plugins-commands-with-type :highlight-context-menu-item)
+              :when (or (not area?) (true? (get extras (keyword "includeImageHighlights"))))]
          [:li.item {:key         key
                     :data-action "hook"
-                    :on-click    #(let [highlight (if (fn? highlight) (highlight) highlight)]
+                    :on-click    #(let [{:keys [page] annotation-id :id highlight-content :content}
+                                        (if (fn? highlight) (highlight) highlight)
+                                        pdf-uuid (.-$pdfUuid viewer)
+                                        pdf-url (.-$pdfUrl viewer)]
                                     (commands/exec-plugin-simple-command!
-                                     pid {:key key :content (:content highlight) :point point} action)
+                                     pid (cond-> {:key key :content highlight-content :point point}
+                                           page (assoc "pageNumber" page)
+                                           pdf-uuid (assoc "pdfUuid" pdf-uuid)
+                                           pdf-url (assoc "pdfUrl" pdf-url)
+                                           annotation-id (assoc "highlightBlockUuid" annotation-id))
+                                     action)
 
                                     (when (true? (:clearSelection extras))
                                       (pdf-utils/clear-all-selection)))}
@@ -789,7 +797,7 @@
        :add-hl! add-hl!})]))
 
 (hsx/defc ^:large-vars/data-var pdf-viewer
-  [_url ^js pdf-document {:keys [identity filename pdf-current initial-hls initial-page initial-scale initial-error]} ops]
+  [url ^js pdf-document {:keys [identity filename pdf-current initial-hls initial-page initial-scale initial-error]} ops]
   (let [*el-ref (hooks/create-ref)
         [state, set-state!] (hooks/use-state {:viewer nil :bus nil :link nil :el nil})
         [ano-state, set-ano-state!] (hooks/use-state {:loaded-pages []})
@@ -814,6 +822,9 @@
              in-system-win?   (boolean (.closest el ".is-system-window"))]
 
          (set! (.-$groupIdentity viewer) identity)
+         (set! (.-$pdfUuid viewer) (get-in pdf-current [:block :block/uuid]))
+         (when (and (string? url) (re-find #"(?i)^https?://" url))
+           (set! (.-$pdfUrl viewer) url))
          (set! (.-$inSystemWindow viewer) in-system-win?)
          (. link-service setDocument pdf-document)
          (. link-service setViewer viewer)
