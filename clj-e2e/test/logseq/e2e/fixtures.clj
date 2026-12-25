@@ -20,6 +20,8 @@
     (w/make-page {:headless (or headless @config/*headless)
                   :persistent false
                   :slow-mo @config/*slow-mo})
+    ;; before the app loads: its documents get the engine as they load
+    (util/install-run-engine! (w/get-page))
     (w/grant-permissions :clipboard-write :clipboard-read)
     (binding [custom-report/*pw-contexts* #{(.context (w/get-page))}
               custom-report/*pw-page->console-logs* (atom {})]
@@ -43,6 +45,7 @@
                    :slow-mo @config/*slow-mo}
         p1 (w/make-page page-opts)
         p2 (w/make-page page-opts)]
+    (run! #(util/install-run-engine! @%) [p1 p2])
     (run! #(settings/install-init-script! (.context @%)) [p1 p2])
     (reset! *page1 p1)
     (reset! *page2 p2)
@@ -79,6 +82,8 @@
                    :persistent false
                    :slow-mo @config/*slow-mo}
         p @(w/make-page page-opts)
+        ;; the new context gets the engine from p's Playwright instance
+        _ (util/install-run-engine! p)
         ctx (.newContext (.browser (.context p)))]
     ;; context for p is no longer needed
     (.close (.context p))

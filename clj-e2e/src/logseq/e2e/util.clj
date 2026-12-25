@@ -2,6 +2,7 @@
   (:refer-clojure :exclude [type])
   (:require [clojure.string :as string]
             [clojure.test :refer [is]]
+            [jsonista.core :as json]
             [logseq.e2e.assert :as assert]
             [logseq.e2e.keyboard :as k]
             [logseq.e2e.locator :as loc]
@@ -12,10 +13,216 @@
             Locator$FilterOptions
             Locator$ClickOptions
             Locator$FocusOptions
+            ConsoleMessage
             Page$GetByTextOptions
+            Page$TextContentOptions
+            Page$WaitForConditionOptions
+            Playwright
+            PlaywrightException
             TimeoutError]
            [com.microsoft.playwright.options
-            MouseButton]))
+            MouseButton]
+           [java.nio.charset StandardCharsets]
+           [java.util Base64 Collections WeakHashMap]
+           [java.util.function BooleanSupplier Consumer]))
+
+(def ui-settle-timeout-ms
+  "Safety net for a wait on the app's own sign that an action took effect: a
+  transaction rendered, a dialog closed, a graph became current. Such a wait
+  returns as soon as the sign shows; this only bounds one that never does."
+  30000)
+
+(defn- elapsed-ms
+  [start-ns]
+  (quot (- (System/nanoTime) start-ns) 1000000))
+
+(defn- print-wait-timeout!
+  [what start-ns timeout-ms]
+  (println (format "E2E-WAIT-TIMEOUT: %s, not seen after %d ms (bound %d ms)"
+                   what (elapsed-ms start-ns) timeout-ms))
+  (flush))
+
+(def ^:private run-engine
+  "Name of the selector engine `run-in-page` runs page functions with."
+  "e2e-run")
+
+(def ^:private run-engine-js
+  "That selector engine. Its selector body is the base64 of the JSON of
+  `{js, arg}` (UTF-8): it runs the page function `js` once for `arg` and
+  returns a new element, outside the document, whose text is the JSON of
+  `[value]`."
+  "(() => {
+     const run = (body) => {
+       const bytes = Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
+       const { js, arg } = JSON.parse(new TextDecoder().decode(bytes));
+       const value = (0, eval)('(' + js + ')')(arg);
+       const out = document.createElement('e2e-run-value');
+       out.textContent = JSON.stringify([value === undefined ? null : value]);
+       return out;
+     };
+     return { query: (root, body) => run(body), queryAll: (root, body) => [run(body)] };
+   })()")
+
+(defonce ^:private playwrights-with-run-engine
+  (Collections/synchronizedMap (WeakHashMap.)))
+
+(defn install-run-engine!
+  "Registers `run-in-page`'s selector engine with the Playwright instance
+  wally made `page` with, once per instance. A document gets the engines
+  registered when it loads, so this goes before the page, or a context made
+  from its browser, loads the app."
+  [page]
+  (let [pw (get @@#'wally.main/page->playwright page)]
+    (when-not pw
+      (throw (ex-info "install-run-engine!: not a page wally made" {})))
+    (when-not (.containsKey playwrights-with-run-engine pw)
+      (.register (.selectors ^Playwright pw) run-engine run-engine-js)
+      (.put playwrights-with-run-engine pw true))))
+
+(defn- run-in-page
+  "Runs the page function `js` once with `arg` (as JSON), for its value as
+  JSON data: `[:ok value]`, or `[:timeout]` at `timeout-ms`. Should `js`
+  throw, throws saying what it ran. Not an evaluate, which has no time
+  limit, nor `waitForFunction`, which takes two calls to the page and, at
+  its bound, cleans up by asking the page with no limit, so a renderer that
+  freezes between those calls holds it. Instead it reads the text of the
+  element that `install-run-engine!`'s selector engine makes by running
+  `js`: one call to the page, which Playwright's driver gives up on at the
+  bound, so a frozen renderer fails it at `timeout-ms`."
+  [what js arg timeout-ms]
+  (let [body (.encodeToString (Base64/getEncoder)
+                              (.getBytes ^String (json/write-value-as-string {"js" js "arg" arg})
+                                         StandardCharsets/UTF_8))]
+    (try
+      [:ok (first (json/read-value (.textContent (w/get-page) (str run-engine "=" body)
+                                                 (doto (Page$TextContentOptions.)
+                                                   (.setTimeout (double timeout-ms))))))]
+      (catch TimeoutError _e
+        [:timeout])
+      (catch PlaywrightException e
+        (throw (ex-info (format "E2E page function threw: %s (%s)"
+                                what (first (string/split-lines (str (.getMessage e)))))
+                        {:what what} e))))))
+
+(def ^:private wait-report-prefix
+  "Console prefix of the page side of `wait-for-page-fn`."
+  "E2E-WAIT-REPORT ")
+
+(defonce ^:private wait-count (atom 0))
+
+(defn- start-wait-js
+  "Page function, with `[token arg stopMs pollMs]`: checks the page function
+  `js` for `arg`, and returns whether it holds. When it doesn't yet, checks
+  it again every `pollMs`, for `stopMs` at most, and reports on the console,
+  with the token, once it holds or should it throw."
+  [js]
+  (str "([token, arg, stopMs, pollMs]) => {
+     const check = (" js ");
+     if (check(arg)) return true;
+     const report = (what) => console.debug('" wait-report-prefix "' + token + ' ' + what);
+     const stop = performance.now() + stopMs;
+     const tick = () => {
+       let holds;
+       try { holds = check(arg); } catch (e) { report('threw ' + e); return; }
+       if (holds) report('ok');
+       else if (performance.now() < stop) setTimeout(tick, pollMs);
+     };
+     setTimeout(tick, pollMs);
+     return false;
+   }"))
+
+(defn wait-for-page-fn
+  "Waits until the page function `js` returns truthy for `arg`, checked in
+  the page every `poll-ms` (100), for at most `timeout-ms`
+  (`ui-settle-timeout-ms`). Returns true once it does. At the bound, prints
+  one greppable `E2E-WAIT-TIMEOUT` line saying what it waited for and how
+  long, and returns false, so the caller's assertion fails on the state it
+  finds. Should `js` itself throw, throws saying what it waited for.
+
+  No part of the wait has its deadline in the page, so a frozen renderer
+  fails it at the bound: one call (`run-in-page`, bounded by Playwright's
+  driver) checks `js` and, when it doesn't hold yet, leaves the page
+  checking it and reporting on the console once it does, and Playwright's
+  `waitForCondition` waits here for that report, against a deadline in this
+  process. Not `waitForFunction`: at its bound the driver cleans up by
+  asking the page, with no limit, so a renderer that froze during the wait
+  holds it. Should a new document load meanwhile, the checks start again
+  there."
+  [what js arg & {:keys [timeout-ms poll-ms] :or {timeout-ms ui-settle-timeout-ms poll-ms 100}}]
+  (let [page (w/get-page)
+        start (System/nanoTime)
+        remaining #(max 1 (- timeout-ms (elapsed-ms start)))
+        token (str (System/nanoTime) "-" (swap! wait-count inc))
+        prefix (str wait-report-prefix token " ")
+        *report (atom nil)
+        *new-document (atom false)
+        on-console (reify Consumer
+                     (accept [_ msg]
+                       (let [text (.text ^ConsoleMessage msg)]
+                         (when (string/starts-with? text prefix)
+                           (reset! *report (subs text (count prefix)))))))
+        on-document (reify Consumer
+                      (accept [_ _page] (reset! *new-document true)))
+        timed-out! #(do (print-wait-timeout! what start timeout-ms) false)]
+    (.onConsoleMessage page on-console)
+    (.onDOMContentLoaded page on-document)
+    (try
+      (loop []
+        (reset! *new-document false)
+        ;; the page stops checking a little after this wait's bound
+        (let [[status holds?] (run-in-page what (start-wait-js js)
+                                           [token arg (int (+ (remaining) 5000)) (int poll-ms)]
+                                           (remaining))]
+          (cond
+            (= :timeout status) (timed-out!)
+            holds? true
+            :else
+            (let [seen? (try
+                          (.waitForCondition page
+                                             (reify BooleanSupplier
+                                               (getAsBoolean [_] (or (some? @*report) @*new-document)))
+                                             (doto (Page$WaitForConditionOptions.)
+                                               (.setTimeout (double (remaining)))))
+                          true
+                          (catch TimeoutError _e
+                            false))
+                  report @*report]
+              (cond
+                (not seen?) (timed-out!)
+                (= "ok" report) true
+                (some? report) (throw (ex-info (format "E2E page function threw: %s (%s)" what report)
+                                               {:what what}))
+                :else (recur))))))
+      (finally
+        (.offConsoleMessage page on-console)
+        (.offDOMContentLoaded page on-document)))))
+
+(defn wait-for-page-fn!
+  "As `wait-for-page-fn`, but throws at the bound, saying what it waited for
+  and how long: for a wait the next steps can't go on without."
+  [what js arg & {:keys [timeout-ms poll-ms] :or {timeout-ms ui-settle-timeout-ms poll-ms 100}}]
+  (let [start (System/nanoTime)]
+    (when-not (wait-for-page-fn what js arg :timeout-ms timeout-ms :poll-ms poll-ms)
+      (throw (ex-info (format "E2E wait failed after %d ms (bound %d ms): %s"
+                              (elapsed-ms start) timeout-ms what)
+                      {:what what :bound-ms timeout-ms})))))
+
+(defn page-value
+  "The value of the page function `js` for `arg`, as JSON data (maps keyed by
+  strings), for a read the page answers at once, or a step that changes it.
+  Unlike `w/eval-js`, an evaluate with no time limit, this is bounded
+  (`run-in-page`): a page that doesn't answer, as a frozen renderer, fails
+  it at `timeout-ms` (`ui-settle-timeout-ms`), with the `E2E-WAIT-TIMEOUT`
+  line, and it throws, saying what it read and how long it waited."
+  [what js arg & {:keys [timeout-ms] :or {timeout-ms ui-settle-timeout-ms}}]
+  (let [start (System/nanoTime)
+        [status value] (run-in-page what js arg timeout-ms)]
+    (when (= :timeout status)
+      (print-wait-timeout! what start timeout-ms)
+      (throw (ex-info (format "E2E page read failed after %d ms (bound %d ms): %s"
+                              (elapsed-ms start) timeout-ms what)
+                      {:what what :bound-ms timeout-ms})))
+    value))
 
 (defn repeat-until-visible
   [n q repeat-fn]
