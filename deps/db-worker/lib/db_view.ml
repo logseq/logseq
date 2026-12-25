@@ -635,24 +635,34 @@ let unlinked_reference_query db (id : entity_id) =
     | Some _ -> true
     | None -> false
   in
-  let linked_or_paged_ids =
-    Int_set.fold
-      (fun page_id ids ->
-         let add_reverse attr ids =
-           Seq.fold_left (fun ids (d : datom) -> Int_set.add d.e ids) ids
-             (datoms db Avet ~a:attr ~v:(Ref page_id) ())
-         in
-         add_reverse "block/page" (add_reverse "block/refs" ids))
-      page_ids Int_set.empty
+  let linked_or_paged_ids_cache = ref None in
+  let linked_or_paged_ids () =
+    match !linked_or_paged_ids_cache with
+    | Some ids -> ids
+    | None ->
+        let ids =
+          Int_set.fold
+            (fun page_id ids ->
+               let add_reverse attr ids =
+                 Seq.fold_left (fun ids (d : datom) -> Int_set.add d.e ids) ids
+                   (datoms db Avet ~a:attr ~v:(Ref page_id) ())
+               in
+               add_reverse "block/page" (add_reverse "block/refs" ids))
+            page_ids Int_set.empty
+        in
+        linked_or_paged_ids_cache := Some ids;
+        ids
   in
   (* Search candidates can number in the hundreds or thousands. Keep the
      eligibility filter at datom level: materializing every candidate entity
      is a storage seek per candidate even when an explicit reference makes
-     the answer false. Reverse-link membership is shared across candidates. *)
+     the answer false. Reverse-link membership is shared across candidates
+     and built lazily so pages with many inbound links do not pay for it when
+     exact search has no matching candidate. *)
   let eligible eid =
     not (has_truthy_attr eid "logseq.property/built-in?")
     && not (has_any_attr eid "block/link")
-    && not (Int_set.mem eid linked_or_paged_ids)
+    && not (Int_set.mem eid (linked_or_paged_ids ()))
   in
   let matches eid title = not (Int_set.mem eid page_ids) && mentions_outside_refs title in
   titles, matches, eligible
