@@ -639,16 +639,22 @@ let score_normalized_units (qu : int array) (original_s : string) : float =
       in
       build 0 1;
       let cursor = make_unit_cursor original_s in
-      let rec consume pos qi =
+      let qi = ref 0 and pos = ref 0 and result = ref (-1) in
+      let exhausted = ref false in
+      while !result < 0 && not !exhausted do
         let unit = next_unit cursor in
-        if unit < 0 then -1 else compare unit pos qi
-      and compare unit pos qi =
-        if unit = qu.(qi) then
-          if qi + 1 = qlen then pos - qi else consume (pos + 1) (qi + 1)
-        else if qi > 0 then compare unit pos prefix.(qi - 1)
-        else consume (pos + 1) 0
-      in
-      consume 0 0
+        if unit < 0 then exhausted := true
+        else begin
+          while !qi > 0 && unit <> qu.(!qi) do
+            qi := prefix.(!qi - 1)
+          done;
+          if unit = qu.(!qi) then
+            if !qi + 1 = qlen then result := !pos - !qi
+            else incr qi;
+          incr pos
+        end
+      done;
+      !result
   in
   let starts_with () =
     if qlen > slen then false
