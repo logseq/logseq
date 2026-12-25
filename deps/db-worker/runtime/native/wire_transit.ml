@@ -59,41 +59,69 @@ let is_stringable_key = function
 
 let is_ground = is_stringable_key
 
+let rec small_entries_have_duplicate_key = function
+  | [] -> false
+  | (key, _) :: rest ->
+      List.exists (fun (other, _) -> other = key) rest
+      || small_entries_have_duplicate_key rest
+
+let large_entries_have_duplicate_key entries =
+  let seen = Hashtbl.create 16 in
+  let rec loop = function
+    | [] -> false
+    | (key, _) :: rest ->
+        if Hashtbl.mem seen key then true
+        else begin
+          Hashtbl.add seen key ();
+          loop rest
+        end
+  in
+  loop entries
+
+let entries_have_duplicate_key entries =
+  if List.length entries <= 8 then small_entries_have_duplicate_key entries
+  else large_entries_have_duplicate_key entries
+
 (* Duplicate keys keep their first key representation and position but use
-   their last value. Hash buckets only narrow the equality search; key matching
-   still uses structural equality, preserving float edge-case semantics. *)
+   their last value. Most response maps have no duplicates; keep those on the
+   original entries without per-key refs. Hash buckets only narrow the equality
+   search in the rare duplicate path; key matching still uses structural
+   equality, preserving float edge-case semantics. *)
 let iter_deduped_entries entries f =
-  let buckets = Hashtbl.create 16 in
-  let selected_rev = ref [] in
-  List.iter
-    (fun (key, value) ->
-      let hash = Hashtbl.hash key in
-      let bucket =
-        match Hashtbl.find_opt buckets hash with
-        | Some bucket -> bucket
-        | None ->
-            let bucket = ref [] in
-            Hashtbl.add buckets hash bucket;
-            bucket
-      in
-      let rec update = function
-        | [] -> false
-        | (existing_key, value_ref) :: rest ->
-            if existing_key = key then begin
-              value_ref := value;
-              true
-            end
-            else update rest
-      in
-      if not (update !bucket) then begin
-        let value_ref = ref value in
-        bucket := (key, value_ref) :: !bucket;
-        selected_rev := (key, value_ref) :: !selected_rev
-      end)
-    entries;
-  List.iter
-    (fun (key, value_ref) -> f (key, !value_ref))
-    (List.rev !selected_rev)
+  if not (entries_have_duplicate_key entries) then List.iter f entries
+  else begin
+    let buckets = Hashtbl.create 16 in
+    let selected_rev = ref [] in
+    List.iter
+      (fun (key, value) ->
+        let hash = Hashtbl.hash key in
+        let bucket =
+          match Hashtbl.find_opt buckets hash with
+          | Some bucket -> bucket
+          | None ->
+              let bucket = ref [] in
+              Hashtbl.add buckets hash bucket;
+              bucket
+        in
+        let rec update = function
+          | [] -> false
+          | (existing_key, value_ref) :: rest ->
+              if existing_key = key then begin
+                value_ref := value;
+                true
+              end
+              else update rest
+        in
+        if not (update !bucket) then begin
+          let value_ref = ref value in
+          bucket := (key, value_ref) :: !bucket;
+          selected_rev := (key, value_ref) :: !selected_rev
+        end)
+      entries;
+    List.iter
+      (fun (key, value_ref) -> f (key, !value_ref))
+      (List.rev !selected_rev)
+  end
 
 let write_json_string buffer text = Yojson.Safe.write_string buffer text
 
@@ -198,7 +226,35 @@ let write_to_buffer ?(mode = Wire.Normal) buffer wire =
   let writer = Json.make_writer ~mode:(if verbose then T.Verbose else T.Normal) () in
   write_root ~verbose writer buffer wire
 
+let buffer_size_hint wire =
+  let cap = 16 * 1024 * 1024 in
+  let add left right =
+    if left >= cap || right >= cap then cap else min cap (left + right)
+  in
+  let text_size text = add (String.length text) 16 in
+  let rec size wire =
+    match wire with
+    | Wire.Nil | Wire.Bool _ -> 8
+    | Wire.String text | Wire.Keyword text | Wire.Symbol text
+    | Wire.Big_decimal text | Wire.Big_int text | Wire.Uuid text
+    | Wire.Uri text ->
+        text_size text
+    | Wire.Binary payload ->
+        add (((String.length payload + 2) / 3 * 4)) 16
+    | Wire.Int _ | Wire.Int64 _ | Wire.Float _ | Wire.Date_ms _ -> 24
+    | Wire.Array values | Wire.List values | Wire.Set values ->
+        List.fold_left (fun total value -> add total (add (size value) 1)) 2 values
+    | Wire.Map entries ->
+        List.fold_left
+          (fun total (key, value) ->
+            add total (add (size key) (add (size value) 4)))
+          8 entries
+    | Wire.Tagged (tag, value) ->
+        add (text_size tag) (add (size value) 8)
+  in
+  max 4096 (add (size wire) 64)
+
 let to_string ?(mode = Wire.Normal) wire =
-  let buffer = Buffer.create 4096 in
+  let buffer = Buffer.create (buffer_size_hint wire) in
   write_to_buffer ~mode buffer wire;
   Buffer.contents buffer
