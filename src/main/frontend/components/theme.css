@@ -205,8 +205,10 @@ main.ls-fold-button-on-right {
       }
     }
 
+    /* Direct children only. A descendant selector also unhides fold arrows of
+       collapsible blocks inside this one (query List rows, nested properties). */
     &[haschild="true"] {
-      .control-hide {
+      > .block-main-container > .block-control-wrap .control-hide {
         display: block !important;
       }
     }
