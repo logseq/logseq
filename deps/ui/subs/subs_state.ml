@@ -262,7 +262,7 @@ let take_nav_mark () =
 
 (* Worker_events clears its stashed broadcast deltas on every route
    change (avoids a Runtime -> Worker_events cycle) *)
-let on_navigate : (unit -> unit) ref = ref (fun () -> ())
+let on_navigate : (Model.route option -> unit) ref = ref (fun _ -> ())
 
 (* the rest of the cycle-breaking callbacks, one documented record —
    each field is registered once by its owning module *)

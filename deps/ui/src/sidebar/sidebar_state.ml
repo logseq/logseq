@@ -698,7 +698,11 @@ let navigate_to_page ?open_known target =
    the collapse/embed shaping that would touch editor state. Library
    remains a view projection though: it never renders ordinary blocks. *)
 let fetch_blocks (p : Model.page) =
-  let* blocks = Outliner_ops.fetch_page_blocks ~plain:true (Runtime.repo ()) p in
+  let repo = Runtime.repo () in
+  (* These documents do not follow the route. Opening one often changes it,
+     and that must not discard the blocks as stale. *)
+  let current () = Runtime.repo () = repo in
+  let* blocks = Outliner_ops.fetch_page_blocks_for ~current ~plain:true repo p in
   let blocks =
     if p.Model.page_is_library then Decode.pages_only blocks else blocks
   in
@@ -1282,7 +1286,20 @@ let page_set_tags =
   [ "page-membership"; "page-lookup"; "route-page"; "journals"
   ; "recycle-roots"; "class-tree" ]
 
+(* Keyed outline rows receive their block list independently of the header. *)
+let same_panel_content a b =
+  let chrome item =
+    { item with blocks = []
+    ; page = Option.map (fun page -> { page with Model.page_blocks = [] }) item.page }
+  in
+  a == b || chrome a = chrome b
+
+let page_set_hits affected =
+  affected = [] || List.exists (fun key ->
+    Option.exists (fun tag -> List.mem tag page_set_tags) (Subs_state.key_tag key)) affected
+
 let item_hits affected =
+  if page_set_hits affected then Fun.const true else
   let changed = Hashtbl.create (List.length affected) in
   List.iter (function
       | Wire.Array [ Wire.Keyword ("entity" | "children"); Wire.Uuid uuid ] ->
@@ -1310,15 +1327,7 @@ let on_sync st affected =
       (* the route reload comes from Worker_events.dispatch's debounced
          Router.reload — refetching it here too doubled the work per
          broadcast *)
-      let sets_hit =
-        affected = []
-        || List.exists
-             (fun k ->
-               match Subs_state.key_tag k with
-               | Some t -> List.mem t page_set_tags
-               | None -> false)
-             affected
-      in
+      let sets_hit = page_set_hits affected in
       if sets_hit || navigation_hits affected (Runtime.signal_get st.favorites) then
         load_favorites repo st;
       if sets_hit || navigation_hits affected (Runtime.signal_get st.recents) then
@@ -1586,9 +1595,14 @@ let on_doc_auxclick (ev : Ui_services.ev) =
 let tab_modifier ~ctrl ~meta =
   Option.is_some !Layout_state.st_ref && (if Ui_services.env_is_mac () then meta else ctrl)
 
-let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt:_ ref_ =
+let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt ref_ =
   if shift && tab_modifier ~ctrl ~meta then Page_ops.open_ref_in_new_window ref_
   else if tab_modifier ~ctrl ~meta then open_ref_in_tab ref_
+  else if alt then begin
+    Page_ops.cancel_title_navigation ();
+    Option.iter (fun layout -> Layout_state.open_split layout (Layout_model.Page ref_))
+      !Layout_state.st_ref
+  end
   else if shift then begin
     Page_ops.cancel_title_navigation ();
     open_ref st ref_

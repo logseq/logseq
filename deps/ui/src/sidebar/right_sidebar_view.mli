@@ -12,6 +12,7 @@ val help_menu :
 val shortcut_help : unit -> Lui_elements.general Lui_elements.el
 val item_body :
   ?search:Cmdk_view.sidebar_instance ->
+  ?heading:Lui_elements.t ->
   blocks:Model.block list Signal.signal ->
   Sidebar_state.t -> int -> Sidebar_state.item -> Lui_elements.t
 val plugin_popup_overlay :

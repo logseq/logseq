@@ -288,7 +288,9 @@ let view_tab inst gestures (v_sig : Wr.view_ent Signal.signal) : t =
               []) ])))
   in
   Ui_components.with_props [ Ui_components.Prop.position `relative ] button
-  |> Tab_reorder.motion ~animate_idle_layout:true index_sig gestures.preview)
+  (* Inserting a block moves the entire reference section. The title must
+     move with its rows, even while the tab strip is idle. *)
+  |> Tab_reorder.motion ~animate_idle_layout:(not (Views_table.ref_view inst)) index_sig gestures.preview)
 
 (* .views > tabs + .ls-add-view — the button rides the same
    head-hover/popup-open opacity signal as .view-actions (G7 pattern:

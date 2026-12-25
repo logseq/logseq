@@ -18,7 +18,12 @@
 open Lui_elements
 
 let header_height = Ui_components.window_header_height
-let leading_controls_width = 3 * 32
+(* One page shows its history here. Each pane of a split has its own. *)
+let leading_controls_width single = if single then 3 * 32 else 32
+let single_pane context ms =
+  let own signal = Logseq_el.own context signal in
+  own (Signal.cutoff Bool.equal (own (Signal.map Layout_state.single_pane
+    (Signal.value (Layout_state.ensure ms).Layout_state.layout))))
 let pdf_controls_width = 2 * 32
 
 (* the web twin mounts #skip-to-main (a11y skip link, CSS-hidden until
@@ -173,14 +178,14 @@ let graph_transfer ~download (ms : Model.t Signal.signal) : t =
 let leading_spacer (ms : Model.t Signal.signal) inset : t =
  Lui_elements.scoped (fun context ->
   let st = Sidebar_state.ensure ms in
-  let reserved (m : Model.t) left width viewport =
-    let controls = left + leading_controls_width in
+  let reserved (m : Model.t) left width viewport single =
+    let controls = left + leading_controls_width single in
     if Sidebar_state.left_docked m.left_sidebar_open viewport then
       max controls (Float.to_int (Float.round width))
     else controls in
   Ui_parts.int_prop Lui_protocol.MinWidth
     ~value:(reactive reserved ms inset (Signal.value st.Sidebar_state.left_width)
-      (Signal.value st.Sidebar_state.viewport_w))
+      (Signal.value st.Sidebar_state.viewport_w) (single_pane context ms))
     (box ~key:"head-leading" ~shrink:0. ~height:header_height ~min_height:header_height []))
 
 let leading_overlay action =
@@ -198,7 +203,9 @@ let workspace_controls ms (st : Sidebar_state.t) ~window_inset ~workspace_inset 
   let floating = Logseq_el.own context (Signal.map2 (fun (m : Model.t) width ->
     m.left_sidebar_open && not (Sidebar_state.left_docked true width)) ms viewport) in
   let offset fixed window workspace = if fixed then window else workspace in
-  let width (m : Model.t) fixed window workspace sidebar viewport =
+  let single = single_pane context ms in
+  let width (m : Model.t) fixed window workspace sidebar viewport single =
+    let leading_controls_width = leading_controls_width single in
     if m.left_sidebar_open then
       let left = offset fixed window workspace in
       max leading_controls_width (Sidebar_state.left_inner_width sidebar viewport - left - 12)
@@ -209,8 +216,8 @@ let workspace_controls ms (st : Sidebar_state.t) ~window_inset ~workspace_inset 
        ~value:(reactive offset floating window_inset workspace_inset)
        (Ui_parts.int_prop Lui_protocol.WidthValue
           ~value:(reactive width ms floating window_inset workspace_inset
-            (Signal.value st.left_width) viewport)
-          (leading_overlay (back_and_forward ms)))))
+            (Signal.value st.left_width) viewport single)
+          (leading_overlay (if_ ~test:single (back_and_forward ms))))))
 
 let local_graph_upload_action repo cloud_graphs : t =
   Lui_elements.scoped (fun ctx ->
@@ -285,6 +292,7 @@ let topbar ~inset (ms : Model.t Signal.signal) : t =
             ; graph_transfer ~download:false ms
             ; rtc_item ms
             ; local_graph_sync_button ms
+            ; Layout_view.split_controls ms
             ; Index_progress.view ms
             ; home_item ms
             ; Settings_server_view.server_indicator ()
@@ -573,7 +581,9 @@ let detail_column ~pdf_tab (ms : Model.t Signal.signal) : t =
             document events through this extension node *)
          Logseq_el.carrier
        ; hidden_chrome ms
-       ; box ~key:"head-space" ~height:header_height ~min_height:header_height []
+       ; box ~key:"head-space" ~height:header_height ~min_height:header_height
+           ~background_signal:(Layout_view.header_background ms)
+           ~transition:"background-color 200ms ease" []
        ; reactive ~equal:(fun a b -> uploading a = uploading b)
            (fun transfer ->
              if uploading transfer then
@@ -583,7 +593,7 @@ let detail_column ~pdf_tab (ms : Model.t Signal.signal) : t =
                      ; text ~value:(I18n.t "sync/creating-remote-graph") [] ] ]
              else reactive (function
                | Some uuid -> Pdf.tab_view uuid
-               | None -> main_scroll ms) pdf_tab)
+               | None -> Layout_view.render ms ~main_content:(main_scroll ms)) pdf_tab)
            transfer ])))
 
 (* Overlay layer — cmdk palette, popups (autocomplete/slash/context

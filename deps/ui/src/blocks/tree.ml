@@ -100,6 +100,9 @@ let drag_target_zone ~scope uuid = function
     when target.S.scope = scope && target.S.uuid = uuid -> Some zone
   | _ -> None
 
+let pane_row_id ~scope uuid =
+  if S.is_pane_scope scope && uuid <> "" then Some (S.row_id ~scope uuid) else None
+
 let row_class_str ~scope (b : Model.block) uuid selection
     (drag : S.drag_preview option) =
   let order_list = b.Model.block_order_list = Some "number" in
@@ -1292,6 +1295,7 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
               if flat then ("data-cid", scope) :: attrs else attrs)
             bs (S.collapse_sig ()) depth_signal)
           [ row ~style_class:"block-main-container" ~gap:4 ~min_height:24
+              ?accessibility_identifier:(pane_row_id ~scope uuid)
               ?on_pointer_enter:(Option.map (fun hover -> fun _ ->
                 Signal.set hover true;
                 Runtime.flush ()) row_hover)
@@ -1451,6 +1455,7 @@ and row_main ~row_hover ?page_title ?extras ?inherited_query ?(wide_order_gutter
   (* data-has-heading feeds block.css selectors — rides ~data_attrs *)
   (row ~key:("main-" ^ key)
       ~style_class:"block-main-container" ~gap:4 ~min_height:24
+              ?accessibility_identifier:(pane_row_id ~scope uuid)
         ?on_pointer_enter:(Option.map (fun hover -> fun _ ->
           Signal.set hover true;
           Runtime.flush ()) row_hover)

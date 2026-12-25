@@ -557,12 +557,19 @@ let test_cmdk_restored_split search =
     Cmdk_state.dispatch_id "go/forward";
     eqs "Forward follows the visible tab history" (Runtime.nav_hash "#/page/start")
       (Platform.location_hash ());
-    (* A saved split can retain focus outside the only pane the tab renders. *)
-    let split = L.split_leaf tab main L.H (L.Page "hidden") in
-    let restored = L.navigate split (L.active split).focus (L.Page "other") in
+    let split = L.split_leaf tab main L.H (L.Page "right") in
+    let right = (L.active split).focus in
+    let both = L.navigate split right (L.Page "other") in
+    Runtime.signal_set layout both;
+    Cmdk_state.dispatch_id "go/backward";
+    check "Back follows the focused right pane and preserves the left visit"
+      (Runtime.signal_get layout = L.go_back both right
+       && Platform.location_hash () = Runtime.nav_hash "#/page/right");
+    (* Minimizing the focused pane hands Back to the visible one. *)
+    let restored = L.minimize_leaf both right in
     Runtime.signal_set layout restored;
     Cmdk_state.dispatch_id "go/backward";
-    check "Back traverses only the visible main pane of a restored split"
+    check "Back traverses only the visible pane beside a minimized one"
       (Runtime.signal_get layout = L.go_back restored main);
     Cmdk_state.dispatch_id "go/backward";
     check "Back stops at the start of the visible pane"
@@ -3480,6 +3487,42 @@ let test_title_refs_class_identity () =
 
 external test_published_globals : string Js.Nullable.t Js.Dict.t = "globalThis"
 
+let test_split_draft_focus (host : Edit_flow_test.host) =
+  let open Promise_ext in
+  let module L = Layout_model in
+  let st = Layout_state.get () and model = Runtime.model () in
+  let saved = Runtime.signal_get st.layout and hash = Ui_services.nav_hash () in
+  let reader = !Runtime.read_model and commit = !Editor_state.commit_route_draft in
+  let config = Sdk_config.config_path in
+  let tab = L.of_page (L.Page "Contents") in
+  let split = L.split_leaf tab (L.active tab).focus L.H (L.File config) in
+  let main = Web_dom.create_element "div" and editor = Web_dom.create_element "textarea" in
+  Web_dom.el_set_attr main "id" "main-content-container";
+  Web_dom.el_append_child Web_dom.document_body main;
+  Web_dom.el_append_child main editor;
+  Web_dom.el_focus editor;
+  Runtime.read_model := (fun () -> { model with route = Model.File config });
+  Runtime.signal_set st.layout split;
+  Editor_state.commit_route_draft := (fun () ->
+    let* _ = host.reject_promise "Invalid configuration" in Js.Promise.resolve ());
+  Layout_state.close_leaf st (L.active split).focus;
+  let* () = host.wait_ms 0 in
+  check "A rejected config save keeps the split and editor focus"
+    (Runtime.signal_get st.layout = split && Option.get (Web_dom.active_element ()) == editor);
+  Editor_state.commit_route_draft := (fun () -> Js.Promise.resolve ());
+  Layout_state.close_leaf st (L.active split).focus;
+  let* () = host.wait_ms 0 in
+  let* () = host.wait_ms 0 in
+  check "Closing the saved config pane focuses the surviving page"
+    (L.leaf_count (Runtime.signal_get st.layout) = 1 && Option.get (Web_dom.active_element ()) == main);
+  Web_dom.el_blur main;
+  Web_dom.el_remove main;
+  Editor_state.commit_route_draft := commit;
+  Runtime.read_model := reader;
+  Runtime.signal_set st.layout saved;
+  Ui_services.nav_replace_hash hash;
+  Js.Promise.resolve ()
+
 let test_empty_published_home (host : Edit_flow_test.host) =
   let original = host.snapshot () in
   let original_worker = !Runtime.worker in
@@ -3951,6 +3994,7 @@ let run ~finish =
                       Runtime.read_model := (fun () -> Lui_app.model (s ()).S.app);
                       let operation =
                         try Edit_flow_test.async_stage host
+                            |> Js.Promise.then_ (fun () -> test_split_draft_focus host)
                             |> Js.Promise.then_ (fun () -> test_empty_published_home host)
                             |> Js.Promise.then_ (fun () -> test_upload_encryption_choice host)
                             |> Js.Promise.then_ test_zip_size

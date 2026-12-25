@@ -5053,6 +5053,8 @@ let () = with_test_entry (fun () ->
       Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()));
     on_message=(fun _ _ -> ());
     dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+  let tabs = Layout_state.get () in
+  let original = Runtime.signal_get tabs.layout in
   let graph_model={initial with Model.repo=Some "logseq_db_Demo";
     repos=["logseq_db_Demo";"logseq_db_Other"]} in
   ignore (Lui_app.send app graph_model);
@@ -5150,6 +5152,22 @@ let () = with_test_entry (fun () ->
        && !Graphs_ops.nav_req = nav_req));
   ignore (Lui_app.send app initial);
   ignore (Lui_app.flush app);
+  let split = Layout_model.split_leaf (Layout_model.empty ()) 2 H Home in
+  let frame value =
+    Runtime.signal_set tabs.layout value;
+    ignore (Lui_app.flush app);
+    Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store in
+  frame split;
+  let left = bounds "leaf-2" and right = bounds "leaf-3" in
+  check "Native split panes share the document area and put the route on the right"
+    (left.w > 0. && abs_float (left.w -. right.w) <= 2. (* one point at this scale *)
+     && left.x +. left.w < right.x && (bounds "main-content-container").x >= right.x);
+  frame (Layout_model.minimize_leaf split 3);
+  check "Minimizing the right pane fills the workspace and leaves a thumbnail"
+    ((bounds "single-pane").w > left.w +. right.w && (bounds "pane-thumb-3").w > 0.);
+  frame original;
+  (* Leaving the split mounts a new document subtree. *)
+  let restored_main = find_class "cp__sidebar-main-content" in
   Runtime.worker := saved_worker;
   let snapshot = Ui_theme.snapshot Ui_theme.Light in
   Theme_vars.install_snapshot (Yojson.Safe.to_string (`Assoc
@@ -5216,11 +5234,11 @@ let () = with_test_entry (fun () ->
   ignore (Lui_app.flush app);
   List.iter (Lui_store.apply_op store)
     [CreateNode (100000, Box); SetProp (100000, HeightValue, IntValue 4000);
-     InsertChild (main, 100000, 0)];
+     InsertChild (restored_main, 100000, 0)];
   List.iter (fun (width,height) ->
     Lui_layout.sync ~scale:2. ~width ~height layout store;
     let root_rect = Option.get (Lui_layout.rect layout root) in
-    let scroll_rect = Option.get (Lui_layout.rect layout scroll) in
+    let scroll_rect = bounds "main-content-container" in
     check (Printf.sprintf "Resized shell escaped its %.0fx%.0f viewport" width height)
       (root_rect.w <= width && root_rect.h <= height);
     check "Scroll viewport consumed the header or document extent"

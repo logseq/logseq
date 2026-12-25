@@ -48,6 +48,7 @@ type t = {
 val fresh_presentation_id : unit -> int
 val scope_of_route : Model.route -> string
 val sections : Model.t -> Outliner_projection.section list
+val journal_pane : Lui_ui.ui_context -> Model.t Signal.signal -> string -> t
 val create : Lui_ui.ui_context -> Model.t Signal.signal -> t
 val owner : t -> Lui_virtual.owner option
 val applications : (Lui_runtime.application * t) list ref

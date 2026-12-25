@@ -344,7 +344,7 @@ carries `"v":1` and `"op"`. Replies are
 
 | Operation | Request fields | Result |
 | --- | --- | --- |
-| `tree` | Optional `target` and `visible` boolean | `frame` and `nodes` in retained preorder. Nodes report `id`, `parent`, `kind`, `identifier`, `label`, `text`, `parentBlockUuid`, `cmdkItemKey`, `focused`, and `rect`. |
+| `tree` | Optional `target` and `visible` boolean | `frame` and `nodes` in retained preorder. Nodes report `id`, `parent`, `kind`, `identifier`, `label`, `text`, `transition`, `parentBlockUuid`, `cmdkItemKey`, `focused`, and `rect`. |
 | `state` | None | `frame`, `phase`, `repo`, `route` path, current `page`, loaded `journals`, `rightSidebarOpen`, selected block UUIDs in `selected`, `editing`, and RTC sync state when the worker has broadcast it. Pages carry `uuid`, `title` and recursive `blocks`. Blocks carry `uuid`, `title` and `children`. RTC state carries `localTx`, `remoteTx`, `pendingLocal`, `pendingServer`, and `pendingAsset`. |
 | `navigate` | `path` such as `#/graphs` | `frame` at enqueue. This test-only navigation shortcut updates the same in-memory hash route used by product navigation. |
 | `click`, `activate` | `target` | `frame` at enqueue. Both send a primary click at the visible center of a unique node in the current hit path. |

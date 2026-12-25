@@ -648,6 +648,8 @@ let input_row ?(on_input_change = fun _ -> ()) ?on_blur svs st : t =
              (fun (v : S.view) ->
                if v.S.move_mode then
                  svs.Svs.i18n "cmdk.input/move-blocks-placeholder"
+               else if Option.is_some st.S.split_picker then
+                 svs.Svs.i18n "cmdk.input/split-right-placeholder"
                else svs.Svs.i18n "cmdk.input/default-placeholder")
              view_sig)
         ~on_text:(fun q ->
@@ -713,7 +715,8 @@ let action_hints svs st action =
     | Some action -> (
         match action with
         | `open_, has_ref ->
-            [ primary "cmdk.action/open" ]
+            [ primary (if has_ref && Option.is_some st.S.split_picker
+                       then "cmdk.action/open-on-right" else "cmdk.action/open") ]
             @ (if has_ref then
                  [ hint_button svs (svs.Svs.i18n "cmdk.action/open-in-new-tab")
                      [ "mod"; "return" ]
@@ -790,21 +793,30 @@ let sidebar ~commit_query instance : t =
 
 (* -- delegated event handlers -------------------------------------------- *)
 
+let cancel_target st =
+  match st.S.split_picker, (S.get st).S.restore_edit_at_open with
+  | Some picker, _ -> `Trigger picker.trigger
+  | None, Some target -> `Editor target
+  | None, None -> `Body
+
 let restore_focus_after_close st target selection =
   (* The host dialog restore pass focuses the search trigger after close.
-     Wait out that pass before reclaiming focus for the logical editor. *)
+     Wait out that pass before restoring the originating control. *)
   ignore (Ui_services.timers_timeout (fun () ->
     ignore (Ui_services.timers_timeout (fun () ->
       if not (S.get st).S.open_ then
         match target with
-        | Some target -> st.S.svs.Svs.restore_editing target
-        | None ->
+        | `Trigger selector ->
+            Option.iter (fun (el : Ui_services.el) -> el.focus ())
+              (Ui_services.dom_query selector)
+        | `Editor target -> st.S.svs.Svs.restore_editing target
+        | `Body ->
             Option.iter (fun restore -> restore ()) selection;
             Ui_services.dom_focus_body ()) 0)) 0)
 
 let close_as_cancel st =
   if (S.get st).S.open_ then begin
-    let target = (S.get st).S.restore_edit_at_open in
+    let target = cancel_target st in
     let selection = (S.get st).S.restore_selection_at_open in
     S.close st;
     restore_focus_after_close st target selection
@@ -836,7 +848,7 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
     in
     match key with
     | "Escape" ->
-        let target = v.S.restore_edit_at_open in
+        let target = cancel_target st in
         let selection = v.S.restore_selection_at_open in
         if S.clear_or_close st then (
           if not (S.get st).S.open_ then restore_focus_after_close st target selection;

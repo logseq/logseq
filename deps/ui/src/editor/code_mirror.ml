@@ -641,7 +641,8 @@ let open_lang_picker uuid =
   ignore
     (let* () = ensure_core () in
      (match
-        Ui_services.dom_query ("#ls-block-" ^ uuid ^ " .select-language")
+        Ui_services.dom_query ("#" ^ Editor_state.row_id
+          ~scope:(Option.value (!Editor_state.focused_pane_scope ()) ~default:"main") uuid ^ " .select-language")
       with
       | Some button ->
           Views_popup.show_code_language_picker ~anchor:button

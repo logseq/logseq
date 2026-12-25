@@ -79,15 +79,15 @@ let reset_gesture () =
   drag_head := None;
   gesture_context := None
 
+(* Panes stay mounted across navigation. Pressing one also moves the route
+   to it, which must not end the gesture. *)
+let context scope anchor =
+  Runtime.repo (), (if S.is_pane_scope scope then None else Some (Runtime.route ())), scope, anchor
+
 let is_down () =
   if
     Option.is_some !gesture_context
-    && !gesture_context
-       <> Some
-            ( Runtime.repo (),
-              Runtime.route (),
-              S.selection_scope (),
-              S.anchor () )
+    && !gesture_context <> Some (context (S.selection_scope ()) (S.anchor ()))
   then reset_gesture ();
   Option.is_some !gesture_context
 
@@ -193,14 +193,16 @@ let modifier_select ?head_scope ?head_owner ev uuid =
     ev.Ui_services.prevent_default ();
     true)
 
+let page_area = "#main-content-container,.ls-pane-scroll"
+
 (* Use the same hit test as the outliner at this height. The horizontal
    center is inside the centered column even with either sidebar open. *)
 let margin_row ev =
-  match closest "#main-content-container" ev.Ui_services.target with
+  match closest page_area ev.Ui_services.target with
   | None -> None
   | Some scroll ->
       let hit = Ui_services.dom_element_at (Ui_services.dom_center_x scroll) ev.y in
-      if closest "#main-content-container" hit = None
+      if closest page_area hit = None
          || closest ".ls-page-title" hit <> None then None
       else closest ".ls-block" hit
 
@@ -210,7 +212,7 @@ let page_edge_width = 16.
 
 let on_page_edge ev =
   let outside x =
-    closest "#main-content-container" (Ui_services.dom_element_at x ev.Ui_services.y) = None in
+    closest page_area (Ui_services.dom_element_at x ev.Ui_services.y) = None in
   outside (ev.x -. page_edge_width) || outside (ev.x +. page_edge_width)
 
 let arm ev origin (block_el : Ui_services.el) =
@@ -267,8 +269,7 @@ let arm ev origin (block_el : Ui_services.el) =
             if S.String_set.mem uuid st.selected then S.Hosts.add uuid owner st.selected_hosts
             else st.selected_hosts in
           {st with anchor = Some uuid; selected_hosts});
-        gesture_context :=
-          Some (Runtime.repo (), Runtime.route (), scope, Some uuid))
+        gesture_context := Some (context scope (Some uuid)))
   | None -> ()
 
 let pointerdown ev =
@@ -295,7 +296,7 @@ let pointerdown ev =
         press := Some (origin, ev.x, ev.y);
         arm ev origin block
     | None when not (ev.shift || ev.meta || ev.ctrl || ev.alt)
-                && closest "#main-content-container" ev.target <> None
+                && closest page_area ev.target <> None
                 && not (on_page_edge ev) ->
         press := Some (Margin, ev.x, ev.y);
         Option.iter (arm ev Margin) (margin_row ev)

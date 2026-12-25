@@ -966,11 +966,11 @@ let page_key = S.page_area_key
    native backends, where no stylesheet can fade the row in. The row
    listens for its own pointer events too: rendered absolutely above
    the wrapper, hovering it can leave the wrapper's bounds. *)
-let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
+let title_actions ?pane_scope ~(hover : bool Signal.state) ?(slots : t list = [])
     (p : Model.page) : t =
  Lui_elements.scoped (fun _ ->
   let uuid = Option.value ~default:"" p.Model.page_uuid in
-  let anchor_id = "pta-" ^ uuid in
+  let anchor_id = "pta-" ^ Option.fold ~none:"" ~some:(fun scope -> scope ^ "-") pane_scope ^ uuid in
   (* cljs shui/button sm + "px-2 py-0 h-6 text-xs text-muted-foreground":
      a 24px ghost text button, 12px text, 8px horizontal padding *)
   let add_btn ?a11y text on_press =
@@ -1142,7 +1142,7 @@ let page_state context (page : Model.page) =
 
 let page_ctx ~scope (p : Model.page) key uuid : V.ctx =
   (* Share the page data, but not picker anchors or editor identities. *)
-  { owner_key = (if scope = "preview" then scope ^ ":" ^ key else key)
+  { owner_key = (if scope = "main" then key else scope ^ ":" ^ key)
   ; navigation_owner = Property_navigation.owner ~scope ~container:uuid
   ; block_uuid = uuid
   ; block_id = p.Model.page_db_id

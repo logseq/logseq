@@ -1530,11 +1530,10 @@ let on_normal_key ev =
               ev.Ui_services.prevent_default ();
               A.open_selected_block ~at_end:true ())))
   | "Escape" when not (mods ev) && not alt && not shift ->
-      (* cljs: first Escape closes the action-bar popover, the next one
-         clears the selection. Modified Escape is a distinct chord (or a
-         corrupted host report for one), not the unmodified binding. *)
-      if S.ready () && (S.value ()).S.action_bar then A.hide_action_bar ()
-      else A.clear_selection ()
+      (* One Escape clears the selection together with its action bar.
+         Modified Escape is a distinct chord (or a corrupted host report
+         for one), not the unmodified binding. *)
+      A.clear_selection ()
   | "?" | "/" when shift ->
       (* cljs shift+/ (:ui/toggle-help, global-non-editing-only) toggles
          the help menu popup. Native hosts keep `key` unshifted and

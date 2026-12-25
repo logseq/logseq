@@ -260,7 +260,8 @@ let header (ms : Model.t Signal.signal) =
   (* resolved: cljs's inline fontSize:50 on .cp__header is dropped —
      no typed-prop equivalent and the icon kind sizes itself *)
   row ~key:"head" ~accessibility_identifier:"head"
-    ~style_class:"cp__header"
+    ~style_class:"cp__header" ~background_signal:(Layout_view.header_background ms)
+    ~transition:"background-color 200ms ease"
     ~main:`space_between ~cross:`center
     ~height:48 ~min_height:48
     ~data_attrs:[ ("style", "line-height:1;white-space:nowrap") ]
@@ -294,6 +295,7 @@ let header (ms : Model.t Signal.signal) =
             ; transfer_detail_widget ~downloading:false ms
             ; local_graph_sync_button ms
             ; Index_progress.view ms
+            ; Layout_view.split_controls ms
             ; home_button ms
             ; (* cljs header.cljs hook-ui-items :toolbar renders
                  .ui-items-container only when a plugin actually
@@ -443,13 +445,11 @@ let main_content (ms : Model.t Signal.signal) : t =
               ~accessibility_identifier:"main-content-container"
               ~orientation:`vertical ~grow:1.
               ~style_class:"scrollbar-spacing"
-              ~data_attrs:
-                [ ("style", "position:relative")
-                ; (* cljs margin-less was the :graph route only, which
-                     this app does not have *)
-                  ("data-is-margin-less-pages", "false") ]
-              ~data_attrs_signal:(Signal.map (fun all_pages ->
-                [ "data-all-pages", string_of_bool all_pages ]) all_pages)
+              ~data_attrs:(reactive (fun all_pages ->
+                [ "style", "position:relative"
+                ; "tabindex", "-1"
+                ; "data-is-margin-less-pages", "false"
+                ; "data-all-pages", string_of_bool all_pages ]) all_pages)
               [ (* cljs container.cljs: #main-content-container centers
                    the max-width column via flex justify-center — for
                    the grid-backed scroll kind the column's
@@ -682,7 +682,9 @@ let shell (ms : Model.t Signal.signal) : t =
                      (column ~key:"left-container"
                         ~accessibility_identifier:"left-container"
                         ~grow:1.
-                        [ header ms; main_content ms ]))))
+                        [ header ms
+                        ; (if Ui_services.env_publishing () then main_content ms
+                           else Layout_view.render ms ~main_content:(main_content ms)) ]))))
             (right_sidebar ms)
         ; box ~key:"asc" ~accessibility_identifier:"app-single-container"
             []

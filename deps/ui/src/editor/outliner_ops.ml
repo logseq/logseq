@@ -510,26 +510,29 @@ let apply_template template_uuid target_uuid =
 
 (* mirror :block/collapsed? from the raw wire into editor state — the
    decoded Model.block drops it *)
-let rec collect_collapsed set (w : Wire.t) =
+let rec collect_blocks ~collapsed set (w : Wire.t) =
   match w with
   | Wire.Array xs | Wire.List xs ->
-      List.fold_left collect_collapsed set xs
+      List.fold_left (collect_blocks ~collapsed) set xs
   | _ -> (
       let set =
-        match
-          (Wire.map_get_uuid w "block/uuid", Wire.get w "block/collapsed?")
-        with
-        | Some u, Some (Wire.Bool true) -> S.String_set.add u set
+        match Wire.map_get_uuid w "block/uuid" with
+        | Some u when (Wire.get w "block/collapsed?" = Some (Wire.Bool true)) = collapsed ->
+            S.String_set.add u set
         | _ -> set
       in
       match Wire.get w "block/children" with
-      | Some children -> collect_collapsed set children
+      | Some children -> collect_blocks ~collapsed set children
       | None -> set)
 
+let collect_collapsed = collect_blocks ~collapsed:true
+
+(* Several pages can be on screen. Loading one of them must not unfold the
+   blocks of the others, so what was known about other blocks stays. *)
 let set_collapsed ?current set =
   let apply st =
     if Option.fold ~none:true ~some:(fun f -> f ()) current then
-      { st with S.collapsed = set }
+      { st with S.collapsed = S.String_set.union set st.S.collapsed }
     else st
   in
   (* on an empty page the first op's refresh runs before any block_row has
@@ -1011,17 +1014,21 @@ let prefetch_anchor_refs repo blocks =
 
 (* shared page-blocks pipeline: collapse-state collection → embed-children
    fill → collapse application → library view filter → tag-title resolution.
-   ~plain skips the collapse/embed/view shaping — sidebar items only need
-   decoded + tag-resolved blocks and must not touch editor collapse state. *)
+   ~plain skips the embed/view shaping — sidebar items and panes only need
+   decoded + tag-resolved blocks. *)
 let blocks_of_tree_wire_for ~current ?(plain = false) ?(prefetch_refs = true)
     ?(publish_collapsed = fun ~current collapsed -> set_collapsed ~current collapsed)
     repo (p : Model.page) blocks_w =
   check_loader_result blocks_w;
   let load_titles = tag_titles_from_tree blocks_w in
-  if plain then resolve_block_tags_for ~load_titles (Some repo) (Decode.blocks_of_wire blocks_w)
-  else
-    let collapsed = ref S.String_set.empty in
-    collapsed := collect_collapsed !collapsed blocks_w;
+  let folded = collect_collapsed S.String_set.empty blocks_w in
+  let unfolded = collect_blocks ~collapsed:false S.String_set.empty blocks_w in
+  if plain then begin
+    merge_collapsed ~current folded unfolded;
+    resolve_block_tags_for ~load_titles (Some repo) (Decode.blocks_of_wire blocks_w)
+  end else
+    let collapsed = ref folded in
+    merge_collapsed ~current S.String_set.empty unfolded;
     let decoded = Decode.blocks_of_wire blocks_w in
     let refs = if prefetch_refs then prefetch_anchor_refs_for ~current repo decoded
       else Js.Promise.resolve () in

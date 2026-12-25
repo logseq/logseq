@@ -215,7 +215,7 @@ blockquote {
   overflow-y: auto;
 }
 
-#main-content-container {
+#main-content-container:not(.ls-pane-scroll) {
   container-type: inline-size;
   /* cljs container.css @apply sm:py-8 py-2 sm:pl-8 sm:pr-4 — flush
      horizontal padding below sm so full-bleed pages reach the edges */
@@ -664,6 +664,141 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
 .cp__left-split:not(.is-collapsed) > .lui-split-divider,
 .cp__right-split:not(.is-collapsed) > .lui-split-divider {
   cursor: col-resize;
+}
+
+.ls-pane[data-active='true'] {
+  --ls-pane-border: hsl(var(--foreground) / 0.19);
+}
+
+/* Panes in motion must not add scrollable width. */
+#pane-canvas {
+  overflow: clip;
+  isolation: isolate;
+}
+
+.ls-pane-plates {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.ls-pane-actors {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.ls-pane-actors > * {
+  background: var(--ls-primary-background-color, hsl(var(--background)));
+}
+
+.ls-pane-plate {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  border: 1px solid hsl(var(--border));
+  border-radius: 10px;
+  background: var(--ls-primary-background-color, hsl(var(--background)));
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.06);
+  will-change: transform, width;
+}
+
+.ls-pane-grip {
+  cursor: grab;
+  touch-action: none;
+}
+
+.ls-pane-grip:active {
+  cursor: grabbing;
+}
+
+.ls-pane-divider {
+  cursor: col-resize;
+  touch-action: none;
+}
+
+/* Copies of panes that hang from the pointer or shrink into the header. */
+.ls-pane-motion {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ls-pane-sheet,
+.ls-pane-card,
+.ls-pane-card-tab {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  background: var(--ls-primary-background-color, hsl(var(--background)));
+  will-change: transform, opacity;
+}
+
+/* The outline is a clip, so its edge and shadow come from the parent. */
+.ls-pane-sheet-edge {
+  position: absolute;
+  inset: 0;
+  filter: drop-shadow(0 0 0.5px rgb(0 0 0 / 0.35)) drop-shadow(0 3px 8px rgb(0 0 0 / 0.14));
+}
+
+.ls-pane-card {
+  overflow: hidden;
+  border-radius: 14px;
+  box-shadow:
+    0 0 0 1px hsl(var(--foreground) / 0.08),
+    0 12px 36px rgb(0 0 0 / 0.2);
+}
+
+.ls-pane-card .ls-pane,
+.ls-pane-sheet .ls-pane {
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+.ls-pane-card-header {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 36px;
+  padding: 0 60px 0 90px;
+  overflow: hidden;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 36px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ls-primary-text-color);
+}
+
+.ls-pane-card-tab {
+  box-sizing: border-box;
+  max-width: 180px;
+  height: 26px;
+  padding: 0 12px;
+  overflow: hidden;
+  font-size: 0.75rem;
+  line-height: 24px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ls-primary-text-color);
+  border: 1px solid hsl(var(--foreground) / 0.09);
+  border-radius: 13px;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.14);
+}
+
+/* Focus lands here after a pane command. It is not a control. */
+#main-content-container,
+.ls-pane-scroll {
+  outline: none;
+}
+
+.ls-pane-scroll {
+  overflow-anchor: none;
+  overscroll-behavior: contain;
 }
 
 /* the kit divider is a 1px ::after line inside the independent resize hit area —

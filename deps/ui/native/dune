@@ -596,6 +596,12 @@
  (copy ../src/layout/layout_state.mli layout_state.mli))
 
 (rule
+ (copy ../src/layout/pane_motion.ml pane_motion.ml))
+(rule
+ (copy ../src/layout/pane_driver.ml pane_driver.ml))
+(rule
+ (copy ../src/layout/pane_drag.ml pane_drag.ml))
+(rule
  (copy ../src/layout/pane_items.ml pane_items.ml))
 (rule
  (copy ../src/layout/pane_items.mli pane_items.mli))

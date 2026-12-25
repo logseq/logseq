@@ -1309,7 +1309,7 @@ let open_for_block_with_property ?context_revision ?scope ?view_parent ?on_close
             (".ls-block[data-blockid='" ^ uuid ^ "']")
         with
         | Some _ ->
-            measure_anchor ("ls-block-" ^ uuid)
+            measure_anchor (Editor_state.row_id ~scope:(Editor_actions.scope_of_uuid uuid) uuid)
               ~ok:(fun (rx, ry, _rw, rh) ->
                 if valid () then open_now (Point (rx +. 24., ry +. rh +. 4.)))
               ~fallback:(fun () -> if valid () then open_now Centered)
@@ -1345,7 +1345,8 @@ let open_picker (target : target) =
   let still_editing () = match session, Editor_state.editing () with
     | Some epoch, Some e -> e.epoch == epoch
     | _ -> false in
-  let id = (if Option.is_some session then "editor-edit-block-" else "ls-block-") ^ target.uuid in
+  let id = if Option.is_some session then "editor-edit-block-" ^ target.uuid
+    else Editor_state.row_id ~scope:(Editor_actions.scope_of_uuid target.uuid) target.uuid in
   match Ui_services.dom_by_id id with
   | None -> open_dialog target
   | Some _ ->

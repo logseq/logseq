@@ -7268,7 +7268,7 @@ let run_views ~registry ~profile ~finish =
   check "The retired property shortcut has no catalog entry or default binding"
     (not (List.mem "editor/jump" catalog_ids)
      && not (Keymap_data.Command_map.mem "editor/jump" Keymap_data.default_shortcuts));
-  eqi "Keymap All filter matches the catalog count" 117
+  eqi "Keymap All filter matches the catalog count" 120
     (Keymap_data.count Keymap_data.All);
   let chord_binding id =
     match Keymap_data.default_shortcut id with
@@ -8762,6 +8762,24 @@ let run_views ~registry ~profile ~finish =
     check "Palette Escape restores the edit session captured when it opened"
       (!restored_edits = [target]
        && not (Cmdk_state.get search_st).open_);
+    let tab = Stub_dom.make_element "button" in
+    ignore (Stub_dom.append_child body tab);
+    Fun.protect ~finally:(fun () ->
+      Stub_dom.set_field document "querySelector" previous_query;
+      Stub_dom.detach tab) (fun () ->
+      Stub_dom.set_field document "querySelector" (fun selector ->
+        if selector = "[data-workspace-id][aria-current=page]" then tab
+        else previous_query selector);
+      open_search pages;
+      search_st.split_picker <- Some { trigger = "[data-workspace-id][aria-current=page]";
+                                       finish = (fun ?anchor:_ _ -> failwith "Canceled split opened") };
+      Cmdk_state.set search_st {(Cmdk_state.get search_st) with
+        input="Task"; restore_edit_at_open=Some target};
+      restored_edits := [];
+      escape (); drain ();
+      check "Canceling a split picker focuses the tab even with an editor at open"
+        (not (Cmdk_state.get search_st).open_ && !restored_edits = []
+         && Stub_dom.get_field document "activeElement" == tab));
     let selection () = incr restored_selections in
     restored_selections := 0;
     open_search pages;

@@ -686,11 +686,21 @@ let attach_table_header ctx list_el scroll_el =
 
 (* Attach after the host commits the list element, before the browser paints
    the first window. The list scope owns cleanup. *)
+(* Resolve the scroll owner from the mounted list. The active pane's ID
+   moves on focus, but an existing virtualizer stays with its own pane. *)
+let list_with_scroll list_id parent_id =
+  Option.bind (get_by_id list_id) (fun list ->
+    let local =
+      if parent_id = "main-content-container" then D.el_closest list ".ls-pane-scroll"
+      else None in
+    let parent = match local with Some _ -> local | None -> get_by_id parent_id in
+    Option.map (fun scroll -> list, scroll) parent)
+
 let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
     data versions key_of overscan estimate_size pin_key pin_sig data_sig
     ?can_preview ?on_projection_measure ?on_projection_width same_item on_end =
-  match get_by_id list_id, get_by_id scroll_parent_id with
-  | Some list_el, Some scroll_el ->
+  match list_with_scroll list_id scroll_parent_id with
+  | Some (list_el, scroll_el) ->
       (* The sidebar's inner list owns vertical scrolling. Measure rows,
          position the header and reveal keyboard focus in the same pane. *)
       let scroll_el =
@@ -1056,8 +1066,8 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
 (* Only publish a physical scroll position after its rows are mounted.
    The thumb tracks the requested position while the worker loads it. *)
 let attach_window ctx ~list_id ~label ~entry_href ~row_height ~request ~on_viewport =
-  match get_by_id list_id, get_by_id "main-content-container" with
-  | Some list_el, Some scroll_el ->
+  match list_with_scroll list_id "main-content-container" with
+  | Some (list_el, scroll_el) ->
       attach_table_header ctx list_el scroll_el;
       let marker = "data-windowed-scroll" in
       D.el_set_attr scroll_el marker "";

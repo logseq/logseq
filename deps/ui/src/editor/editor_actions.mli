@@ -65,6 +65,7 @@ val run_structure :
   ?current_guard:structure_guard ->
   restore:S.editing option -> unit Js.Promise.t -> (unit -> unit) -> unit
 val with_focus_after :
+  ?recover:(bool -> S.editing option) ->
   restore:S.editing option -> string -> int -> unit Js.Promise.t -> unit
 val model_title : String.t -> string
 val display_title : String.t -> string
@@ -75,6 +76,7 @@ val save_if_dirty : String.t -> unit
 val pending_blur_uuid : string option ref
 val clear_pending_blur : unit -> unit
 val scope_of_el : Ui_services.el -> string
+val scope_of_uuid : string -> string
 val drain_navigation_input : (unit -> unit) ref
 val enter_edit :
   ?scope:string ->
@@ -94,7 +96,7 @@ val exit_editing_session : Editor_state.editing -> (unit -> unit) -> unit
 val blur_commit : unit -> unit
 val flush_edit : unit -> unit
 val after_pending_input :
-  ?dismiss_drafts:bool -> (unit -> 'a Js.Promise.t) -> 'a Js.Promise.t
+  ?dismiss_drafts:bool -> ?keep_editor:(unit -> bool) -> (unit -> 'a Js.Promise.t) -> 'a Js.Promise.t
 val enter_draft :
   uuid:string -> scope:string -> buffer:string -> owner:S.draft_owner -> unit
 val schedule_blur_commit : ?keep:(unit -> bool) -> unit -> unit

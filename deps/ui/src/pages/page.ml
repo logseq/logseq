@@ -226,7 +226,7 @@ let page_icon_picker (page : Model.page) (anchor : string) =
 let scope_of_route (r : Model.route) =
   match r with Model.Block_zoom u -> "zoom-" ^ u | _ -> "main"
 
-let title_editor (page : Model.page) : t =
+let title_editor ~page_scope (page : Model.page) : t =
  Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
   let uuid = Option.value page.page_uuid ~default:"" in
@@ -349,7 +349,7 @@ let title_editor (page : Model.page) : t =
     end;
     refresh_frame ()
   in
-  let owner = Property_navigation.owner ~scope:(scope_of_route (Runtime.route ())) ~container:uuid in
+  let owner = Property_navigation.owner ~scope:page_scope ~container:uuid in
   let leaves_title key =
     let m = read_model () in
     not (Edit_model.composing m || Edit_model.has_selection m)
@@ -590,12 +590,14 @@ let page_plugin_slots ctx (page : Model.page) : t list =
 let title_tags (p : Model.page) =
   p.page_tags, p.page_tag_idents, p.page_tag_uuids, p.page_tag_db_ids, p.page_hidden_tag_ids
 
-let page_title_el (m : Model.t) (page : Model.page) : t =
+let page_title_el ?pane_scope (m : Model.t) (page : Model.page) : t =
+ let scope = Option.value pane_scope ~default:(scope_of_route m.route) in
+ let scoped_id id = match pane_scope with None -> id | Some name -> name ^ "-" ^ id in
  Lui_elements.custom (fun ctx parent ->
   if Ui_services.env_publishing () then
     Lui_elements.mount ctx ?parent (column ~style_class:"ls-page-title title"
       [ heading ~level:`h1 ~value:page.page_title []
-      ; Properties_area.page_area ~scope:(scope_of_route m.route) page ])
+      ; Properties_area.page_area ~scope page ])
   else
   (* title rows also render in the journals list before any block row
      mounts the editor state — the .ls-block class signal needs it *)
@@ -711,7 +713,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
               else "ls-block")
             (column ~key:"pt-block" ~padding_vertical:2 ~corner_radius:4
                ~transition:Ui_components.block_transition
-               ~accessibility_identifier:("ls-block-" ^ uuid)
+               ~accessibility_identifier:(scoped_id ("ls-block-" ^ uuid))
                ~data_attrs:
               [ ("data-blockid", uuid); ("data-containerid", uuid)
               ; ("data-block-title", page.page_title)
@@ -760,7 +762,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                 (fun hover -> if hover && collapsable then "pointer" else "default")
                                 (Signal.value caret_hover))
                               (box ~key:"pt-ca" ~style_class:"block-control"
-                                ~accessibility_identifier:("control-" ^ uuid)
+                                ~accessibility_identifier:(scoped_id ("control-" ^ uuid))
                                 ~min_width:22 ~min_height:22 ~padding:2 ~margin_top:1
                                 ~opacity:0.4 ~foreground:"var(--ls-primary-text-color)"
                                 [ Ui_parts.string_prop Lui_protocol.StyleClass
@@ -807,7 +809,9 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                           ~foreground:"hsl(var(--muted-foreground))"
                                           ~on_press:(fun _ ->
                                             page_icon_picker page
-                                              ".ls-page-title .ls-page-icon")
+                                              (match pane_scope with
+                                               | None -> ".ls-page-title .ls-page-icon"
+                                               | Some _ -> "#" ^ scoped_id ("ls-block-" ^ uuid) ^ " .ls-page-icon"))
                                           [ row ~key:"pt-cw" ~cross:`center
                                               ~style_class:"ls-icon-color-wrap"
                                               [ if emoji_page_icon then
@@ -835,7 +839,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                     [ with_tags (fun page ->
                                        if List.mem "logseq.class/Task" page.page_tag_idents then
                                          Properties_area.block_left_chips
-                                           ~page_title:true ~first_line:None ~scope:(scope_of_route m.route) ~uuid
+                                           ~page_title:true ~first_line:None ~scope ~uuid
                                        else Logseq_el.nothing)
                                     ; box ~key:"pt-inner2" ~grow:1.
                                         ~style_class:"block-content-or-editor-inner"
@@ -868,13 +872,13 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                                          there they stay
                                                          out of the wrapper
                                                          column's gap *)
-                                                      Properties_area.title_actions
+                                                      Properties_area.title_actions ?pane_scope
                                                         ~hover:actions_hover
                                                         ~slots:(page_plugin_slots
                                                                   ctx page)
                                                         page ])
                                                 @ [ (if m.editing_title then
-                                                       title_editor page
+                                                       title_editor ~page_scope:scope page
                                                      else
                                                        title_content page)
                                                   ]))
@@ -890,7 +894,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
             ]
         ; (* cljs db-properties-cp: the page properties area sits
              inside the title's .ls-block, after .block-main-container *)
-          Properties_area.page_area ~scope:(scope_of_route m.route) page
+          Properties_area.page_area ~scope page
         ])
       ])
     ; (* cljs plugin slot extension point after the title block *)
@@ -1250,9 +1254,11 @@ let journal_row ?spacing ?body_spacing ms ~footer ~source =
         Flat_outliner.journal_preview ~library:false (Outliner_projection.Footer section)
           (Outline_motion.journal_footer_height section))) source
 
-let journals_view_ms (ms : Model.t Signal.signal) : t =
+let journals_view_ms ?outline (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
-  let outline = Outline_viewport_state.ensure ctx ms in
+  let outline = match outline with
+    | Some state -> state
+    | None -> Outline_viewport_state.ensure ctx ms in
   (column ~key:"journals" ~accessibility_identifier:"journals"
     ~grow:1. ~min_width:0 ~style_class:"content"
     [ if_ ~test:(reactive (fun count model ->

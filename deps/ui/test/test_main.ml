@@ -38,6 +38,8 @@ let test_layout_scroll_restore_retry () =
   let scheduler = Signal.scheduler () in
   let st =
     { Layout_state.layout = Signal.state scheduler layout
+    ; preview = Signal.state scheduler None
+    ; canvas_width = Signal.state scheduler 0
     ; gen = Signal.state scheduler 0
     ; repo = None
     ; last_synced_route = None
@@ -171,6 +173,11 @@ let () =
     {js|Review 路线图😀 · #路线图😀 · 路线图😀|js}
     (Layout_view.display_title lookup
       ("((" ^ block ^ "))" ^ {js| · #[[|js} ^ page ^ {js|]] · |js} ^ page));
+  eqs "block labels use readable reference names and preserve literal code"
+    {js|See 中😀x and `[[literal]]` [[unfinished|js}
+    (Layout_view.block_label {js|See [[中😀x]] and `[[literal]]` [[unfinished|js});
+  eqs "block labels still resolve stored IDs" {js|See 路线图😀|js}
+    (Layout_view.display_title lookup (Layout_view.block_label ("See [[" ^ page ^ "]]")));
   eqs "unresolved references never expose raw IDs" {js|See …|js}
     (Layout_view.display_title (fun _ -> None) ("See [[" ^ page ^ "]]"));
   eqs "cyclic references terminate" {js|…|js}
@@ -2813,9 +2820,27 @@ let test_cmdk_block_reveal ~finish =
         let sidebar = origin_shape = `Sidebar in
         let filter = if sidebar then Some C.G_nodes else None in
         C.set st {C.initial_view with open_ = true; sidebar; filter};
-        C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block");
+        let splits = ref 0 in
+        let reveal () = C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block") in
+        if origin_shape = `None then begin
+          let pick () = st.split_picker <- Some {trigger="#ws-1"; finish=(fun ?anchor uuid ->
+            incr splits;
+            Ui_services.nav_set_hash ("#/page/" ^ uuid ^ "?graph-id=graph-g"
+              ^ Option.fold ~none:"" ~some:(fun anchor -> "&anchor=" ^ anchor) anchor);
+            true)} in
+          pick ();
+          reveal ();
+          ignore (C.clear_or_close st);
+          check "Cancelling a pending block reveal leaves the workspace intact" (!splits = 0);
+          C.set st {C.initial_view with open_ = true};
+          pick ();
+          reveal ()
+        end;
+        reveal ();
         if sidebar then C.clear_filter st;
         ignore (Ui_services.timers_timeout (fun () ->
+          if origin_shape = `None then
+            check "Only the latest successful block reveal splits the workspace" (!splits = 1);
           check label (Ui_services.nav_hash () = expected
                        && (not sidebar || ((C.get st).open_ && (C.get st).filter = None)));
           run rest) 0)
@@ -7418,6 +7443,10 @@ let test_scoped_keyboard_selection () =
         (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.selected ()));
       check "Empty selection does not highlight an embedded occurrence"
         (not (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.String_set.empty)));
+      let selected = S.String_set.singleton "shared" in
+      let shows scope = S.is_selected_in_view ~scope "shared" ("sidebar-pane-2", selected) in
+      check "a selection stays in the pane where it was made"
+        (shows "sidebar-pane-2" && not (shows "sidebar-pane-3") && not (shows "main"));
       let embedded scope owner = S.make_block_source ~scope ~kind:S.Outliner
         (fun () -> [{linked with Model.block_original = Some ("link", owner)}]) in
       S.extra_sources := [embedded "first-embed" "main"; embedded "second-embed" "main";

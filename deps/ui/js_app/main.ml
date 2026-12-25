@@ -97,6 +97,7 @@ let install_sidebar_cursor () =
 let main root =
   Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files;
   Keyboard_capture.install ();
+  Pane_driver_web.install ();
   install_sidebar_cursor ();
   install_error_reporting ();
   let registry = Lui_extension.registry () in
