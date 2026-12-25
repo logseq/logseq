@@ -5,19 +5,6 @@
 
 open Datascript
 
-(* cljs escape-html — copied from hiccup but tweaked for publish usage.
-   The logseq____ prefix is intentional: the client unescapes it. *)
-let escape_html (text : string) : string =
-  let b = Buffer.create (String.length text) in
-  String.iter (fun c -> match c with
-    | '&' -> Buffer.add_string b "logseq____&amp;"
-    | '<' -> Buffer.add_string b "logseq____&lt;"
-    | '>' -> Buffer.add_string b "logseq____&gt;"
-    | '"' -> Buffer.add_string b "logseq____&quot;"
-    | '\'' -> Buffer.add_string b "logseq____&apos;"
-    | c -> Buffer.add_char b c) text;
-  Buffer.contents b
-
 (* cljs html — vectors are [tag attrs? & elts], maps are attr maps
    (nil values skipped), seqs join with " ", anything else is str. *)
 type html_node =
@@ -25,49 +12,85 @@ type html_node =
   | Hmap of (string * string option) list
   | Hseq of html_node list
   | Hstr of string
+  | Hwrite of (Buffer.t -> unit)
 
-let rec html (v : html_node) : string =
+let rec write_html (b : Buffer.t) (v : html_node) : unit =
   match v with
-  | Hvec (tag :: rest) -> (
+  | Hvec (tag :: rest) ->
       let tag_name = match tag with Hstr s -> s | _ -> "" in
       let attrs, elts =
         match rest with
         | Hmap kvs :: rest' -> (Hmap kvs, rest')
         | _ -> (Hmap [], rest)
       in
-      Printf.sprintf "<%s%s>%s</%s>\n" tag_name (html attrs)
-        (html (Hseq elts)) tag_name)
-  | Hvec [] -> ""
+      Buffer.add_char b '<';
+      Buffer.add_string b tag_name;
+      write_html b attrs;
+      Buffer.add_char b '>';
+      write_html b (Hseq elts);
+      Buffer.add_string b "</";
+      Buffer.add_string b tag_name;
+      Buffer.add_string b ">\n"
+  | Hvec [] -> ()
   | Hmap kvs ->
-      String.concat ""
-        (List.filter_map
-           (fun (k, v) ->
-             match v with
-             | Some s -> Some (Printf.sprintf " %s=\"%s\"" k s)
-             | None -> None)
-           kvs)
-  | Hseq xs -> String.concat " " (List.map html xs)
-  | Hstr s -> s
+      List.iter
+        (fun (k, v) ->
+          match v with
+          | Some s ->
+              Buffer.add_char b ' ';
+              Buffer.add_string b k;
+              Buffer.add_string b "=\"";
+              Buffer.add_string b s;
+              Buffer.add_char b '"'
+          | None -> ())
+        kvs
+  | Hseq xs ->
+      let rec loop = function
+        | [] -> ()
+        | [ x ] -> write_html b x
+        | x :: rest ->
+            write_html b x;
+            Buffer.add_char b ' ';
+            loop rest
+      in
+      loop xs
+  | Hstr s -> Buffer.add_string b s
+  | Hwrite f -> f b
 
-let json_string_of (s : string) : string =
-  let b = Buffer.create (String.length s + 2) in
+let write_json_char (b : Buffer.t) c =
+  match c with
+  | '"' -> Buffer.add_string b "\\\""
+  | '\\' -> Buffer.add_string b "\\\\"
+  | '\n' -> Buffer.add_string b "\\n"
+  | '\r' -> Buffer.add_string b "\\r"
+  | '\t' -> Buffer.add_string b "\\t"
+  | '\b' -> Buffer.add_string b "\\b"
+  | '\012' -> Buffer.add_string b "\\f"
+  | c when Char.code c < 0x20 ->
+      Buffer.add_string b (Printf.sprintf "\\u%04x" (Char.code c))
+  | c -> Buffer.add_char b c
+
+let write_json_string (b : Buffer.t) (s : string) : unit =
+  Buffer.add_char b '"';
+  String.iter (write_json_char b) s;
+  Buffer.add_char b '"'
+
+(* Compose escape-html with JSON string escaping in one pass. The publish
+   database payload can be hundreds of MiB on hostile graphs; materializing
+   each transformation separately multiplies transient memory. *)
+let write_json_html_escaped (b : Buffer.t) (s : string) : unit =
   Buffer.add_char b '"';
   String.iter
     (fun c ->
       match c with
-      | '"' -> Buffer.add_string b "\\\""
-      | '\\' -> Buffer.add_string b "\\\\"
-      | '\n' -> Buffer.add_string b "\\n"
-      | '\r' -> Buffer.add_string b "\\r"
-      | '\t' -> Buffer.add_string b "\\t"
-      | '\b' -> Buffer.add_string b "\\b"
-      | '\012' -> Buffer.add_string b "\\f"
-      | c when Char.code c < 0x20 ->
-          Buffer.add_string b (Printf.sprintf "\\u%04x" (Char.code c))
-      | c -> Buffer.add_char b c)
+      | '&' -> Buffer.add_string b "logseq____&amp;"
+      | '<' -> Buffer.add_string b "logseq____&lt;"
+      | '>' -> Buffer.add_string b "logseq____&gt;"
+      | '"' -> Buffer.add_string b "logseq____&quot;"
+      | '\'' -> Buffer.add_string b "logseq____&apos;"
+      | c -> write_json_char b c)
     s;
-  Buffer.add_char b '"';
-  Buffer.contents b
+  Buffer.add_char b '"'
 
 let opt_str (m : Sqlite_build.BM.t) (k : string) : string option =
   match Sqlite_build.bm_get_opt m k with
@@ -173,12 +196,16 @@ let publishing_html (transit_db : string) (app_state : value)
       ; Hvec [ Hstr "div"; Hmap [ "id", Some "root" ] ]
       ; Hvec
           [ Hstr "script"
-          ; Hstr
-              ("window.logseq_db="
-               ^ json_string_of (escape_html transit_db)) ]
+          ; Hwrite
+              (fun b ->
+                Buffer.add_string b "window.logseq_db=";
+                write_json_html_escaped b transit_db) ]
       ; Hvec
           [ Hstr "script"
-          ; Hstr ("window.logseq_state=" ^ json_string_of app_state_str) ]
+          ; Hwrite
+              (fun b ->
+                Buffer.add_string b "window.logseq_state=";
+                write_json_string b app_state_str) ]
       ; Hvec
           [ Hstr "script"; Hmap [ "type", Some "text/javascript" ]
           ; Hstr
@@ -211,7 +238,10 @@ let publishing_html (transit_db : string) (app_state : value)
           [ Hstr "script"
           ; Hmap [ "defer", Some "true"; "src", Some "static/js/custom.js" ] ] ]
   in
-  "<!DOCTYPE html>\n" ^ html (Hseq [ head; body ])
+  let b = Buffer.create (String.length transit_db + 4096) in
+  Buffer.add_string b "<!DOCTYPE html>\n";
+  write_html b (Hseq [ head; body ]);
+  Buffer.contents b
 
 (* cljs build-html *)
 let build_html (db : db) (options : value) : value =
