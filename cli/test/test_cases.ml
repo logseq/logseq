@@ -3644,6 +3644,90 @@ let () =
               (expect_named_not_contains "db id leak" output.stdout ":db/id");
             Js.Promise.resolve pass)));
 
+  test_promise
+    "show human properties renders number, boolean, and alias properties"
+    (fun () ->
+      let index = ref 0 in
+      let static_transits =
+        [|
+          "[\"^ \",\"~:db/id\",1,\"~:block/title\",\"Page A\",\"~:block/name\",\"page a\",\
+           \"~:block/alias\",[[\"~:db/id\",20],[\"~:db/id\",21]],\
+           \"~:user.property/qty\",[\"~:db/id\",22],\
+           \"~:user.property/weight\",[\"~:db/id\",23],\
+           \"~:user.property/active\",[\"~:db/id\",24]]";
+          "[\"^ \",\"~:block/children\",[]]";
+          "[\"^ \",\"~:db/id\",10,\"~:db/ident\",\"~:block/alias\",\"~:block/title\",\"Alias\",\"~:logseq.property/type\",\"~:page\"]";
+          "[\"^ \",\"~:db/id\",11,\"~:db/ident\",\"~:user.property/qty\",\"~:block/title\",\"qty\",\"~:logseq.property/type\",\"~:number\"]";
+          "[\"^ \",\"~:db/id\",12,\"~:db/ident\",\"~:user.property/weight\",\"~:block/title\",\"weight\",\"~:logseq.property/type\",\"~:number\"]";
+          "[\"^ \",\"~:db/id\",13,\"~:db/ident\",\"~:user.property/active\",\"~:block/title\",\"active\",\"~:logseq.property/type\",\"~:checkbox\"]";
+          "[\"^ \",\"~:db/id\",20,\"~:block/title\",\"Home Alias\"]";
+          "[\"^ \",\"~:db/id\",21,\"~:block/title\",\"Start Page\"]";
+          "[\"^ \",\"~:db/id\",22,\"~:logseq.property/value\",5]";
+          "[\"^ \",\"~:db/id\",23,\"~:logseq.property/value\",3.5]";
+          "[\"^ \",\"~:db/id\",24,\"~:logseq.property/value\",true]";
+        |]
+      in
+      let expected_methods =
+        [|
+          "thread-api/pull";
+          "thread-api/get-page-blocks-tree";
+          "thread-api/pull";
+          "thread-api/pull";
+          "thread-api/pull";
+          "thread-api/pull";
+          "thread-api/pull";
+          "thread-api/pull";
+          "thread-api/pull";
+          "thread-api/pull";
+          "thread-api/pull";
+        |]
+      in
+      let server =
+        invoke_server (fun actual_method body ->
+            if !index >= Array.length expected_methods then
+              fail_test ("unexpected extra request: " ^ body);
+            let expected_method = expected_methods.(!index) in
+            if actual_method <> expected_method then
+              fail_test
+                (Printf.sprintf "expected %s, got %s" expected_method
+                   actual_method);
+            let current = !index in
+            incr index;
+            static_transits.(current))
+      in
+      with_server server (fun base_url ->
+          let* output =
+            run_cli_p
+              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [|
+                "--graph";
+                "alpha";
+                "show";
+                "--page";
+                "page a";
+                "--linked-references=false";
+              |]
+          in
+          ignore (expect_cli_exit_zero "show number boolean alias" output);
+          if !index <> Array.length expected_methods then
+            fail_promise
+              (Printf.sprintf "handled %d requests, expected %d" !index
+                 (Array.length expected_methods))
+          else (
+            ignore
+              (expect_named_contains "alias property" output.stdout
+                 "  Alias:\n    - Home Alias\n    - Start Page");
+            ignore
+              (expect_named_contains "int number property" output.stdout
+                 "  qty: 5");
+            ignore
+              (expect_named_contains "float number property" output.stdout
+                 "  weight: 3.5");
+            ignore
+              (expect_named_contains "boolean property" output.stdout
+                 "  active: true");
+            Js.Promise.resolve pass)));
+
   let sync_graph_id = "11111111-1111-1111-1111-111111111111" in
   Array.iter
     (fun (label, response, options, exit_code, expected) ->
