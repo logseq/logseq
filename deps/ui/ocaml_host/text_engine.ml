@@ -930,40 +930,79 @@ let flow_node_rect t layout range scale =
       let covered=ref false in
       let left=ref infinity and right=ref neg_infinity in
       let lines=layout.Lui_text.lay_lines in
-      for line_index=0 to Array.length lines-1 do
-        let line=lines.(line_index) in
-        covered:=false;
-        left:=infinity;
-        right:=neg_infinity;
+      let line_count=Array.length lines in
+      let line_coverage_end (line:Lui_text.line_layout) =
         let units=line.ll_units in
-        for unit_index=0 to Array.length units-1 do
-          let u=units.(unit_index) in
-          if u.Lui_text.cs < hi && u.ce > lo then begin
-            covered:=true;
-            left:=min !left u.cx0;
-            (* Object width is nonnegative, so max(cx0 + width) is
-               max(cx0) + width. Deferring the addition keeps one float
-               box per covered line instead of one per overlapped unit. *)
-            let edge_base=match range.range_object with
-              | Some _ -> u.cx0
-              | None -> u.cx1 in
-            right:=max !right edge_base
-          end
+        let count=Array.length units in
+        if count=0 then line.ll_line.stop else units.(count-1).ce
+      in
+      (* Caret-unit byte ranges tile each line in sorted order. Binary
+         search the first line and unit whose coverage ends after [lo],
+         then stop at the first line starting at or after [hi]; large
+         titles otherwise rescan every unit for every inline range. *)
+      let first_line =
+        let left_line=ref 0 and right_line=ref line_count in
+        while !left_line < !right_line do
+          let mid=(!left_line + !right_line)/2 in
+          if line_coverage_end lines.(mid) <= lo then left_line:=mid+1
+          else right_line:=mid
         done;
-        if !covered then begin
-          let y,height=match range.range_object with
-            | Some (_,height,ascent) -> line.ll_baseline-.ascent,height
-            | None ->
-              line.ll_baseline-.metrics.ascent-.padding.tp_pad_top,
-              metrics.ascent+.metrics.descent+.padding.tp_pad_top+.padding.tp_pad_bottom
+        !left_line
+      in
+      let line_index=ref first_line and scanning=ref true in
+      while !scanning && !line_index < line_count do
+        let line=lines.(!line_index) in
+        let units=line.ll_units in
+        let unit_count=Array.length units in
+        let coverage_start=
+          if unit_count=0 then line.ll_line.start else units.(0).cs
+        in
+        if coverage_start >= hi then scanning:=false
+        else begin
+          covered:=false;
+          left:=infinity;
+          right:=neg_infinity;
+          let first_unit=
+            let left_unit=ref 0 and right_unit=ref unit_count in
+            while !left_unit < !right_unit do
+              let mid=(!left_unit + !right_unit)/2 in
+              if units.(mid).ce <= lo then left_unit:=mid+1
+              else right_unit:=mid
+            done;
+            !left_unit
           in
-          let right=match range.range_object with
-            | Some (width,_,_) -> !right+.width
-            | None -> !right in
-          x0:=min !x0 !left;
-          x1:=max !x1 right;
-          y0:=min !y0 y;
-          y1:=max !y1 (y+.height)
+          let unit_index=ref first_unit in
+          while !unit_index < unit_count && units.(!unit_index).cs < hi do
+            let u=units.(!unit_index) in
+            if u.Lui_text.cs < hi && u.ce > lo then begin
+              covered:=true;
+              left:=min !left u.cx0;
+              (* Object width is nonnegative, so max(cx0 + width) is
+                 max(cx0) + width. Deferring the addition keeps one float
+                 box per covered line instead of one per overlapped unit. *)
+              let edge_base=match range.range_object with
+                | Some _ -> u.cx0
+                | None -> u.cx1 in
+              right:=max !right edge_base
+            end;
+            incr unit_index
+          done;
+          if !covered then begin
+            let y,height=match range.range_object with
+              | Some (_,height,ascent) -> line.ll_baseline-.ascent,height
+              | None ->
+                line.ll_baseline-.metrics.ascent-.padding.tp_pad_top,
+                metrics.ascent+.metrics.descent+.padding.tp_pad_top+.padding.tp_pad_bottom
+            in
+            let right=match range.range_object with
+              | Some (width,_,_) -> !right+.width
+              | None -> !right in
+            x0:=min !x0 !left;
+            x1:=max !x1 right;
+            y0:=min !y0 y;
+            y1:=max !y1 (y+.height)
+          end;
+          incr line_index
         end
       done;
       if !x0=infinity then None
