@@ -25,7 +25,7 @@
               custom-report/*pw-page->console-logs* (atom {})]
       (settings/install-init-script! (.context (w/get-page)))
       (w/grant-permissions :clipboard-write :clipboard-read)
-      (w/navigate (pw-page/get-test-url port))
+      (pw-page/goto-and-wait-app-ready! (pw-page/get-test-url port) "open-page")
       (settings/developer-mode)
       (settings/refresh-test-env!)
       (let [p (w/get-page)]
@@ -52,7 +52,8 @@
       (run!
        #(w/with-page %
           (w/grant-permissions :clipboard-write :clipboard-read)
-          (w/navigate (pw-page/get-test-url (or port @config/*port)))
+          (pw-page/goto-and-wait-app-ready! (pw-page/get-test-url (or port @config/*port))
+                                            "open-2-pages")
           (settings/developer-mode)
           (settings/refresh-test-env!)
           (let [p (w/get-page)]
