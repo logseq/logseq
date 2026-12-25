@@ -252,6 +252,7 @@ let () =
   (* Bursty graph reads allocate temporary index and wire data. Keep the
      major heap closer to its live size while the worker is busy. *)
   Gc.set { (Gc.get ()) with space_overhead = 20 };
+  Native_serializable_writer.install ();
   Sync_state.graph_access := { run = with_graph_access };
   (* parse_argv expects JS argv ([runtime, script, ...args]); native
      argv only has the executable name, so pad one slot. *)

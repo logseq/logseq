@@ -236,10 +236,7 @@ let build_html (db : db) (options : value) : value =
       (List.length (List.of_seq (datoms db' Eavt ())))
       (List.length (List.of_seq (datoms db Eavt ())))
       (List.length asset_filenames);
-  let db_str =
-    Transit_codec.to_string
-      (Ds_wire.transit_of_serializable_db (Datascript.serializable db'))
-  in
+  let db_str = Ds_wire.write_serializable_db (Datascript.serializable db') in
   (* cljs (assoc app-state :git/current-repo repo :config {repo repo-config}) *)
   let state =
     let m' = Sqlite_build.bm_of_value app_state in
