@@ -613,6 +613,166 @@ let lookup_property_entity invoke_config repo = function
                 (vector_vec
                    (Vec.of_array [| kw "db/ident"; Edn_util.any ident |])))
 
+let strip_page_ref_syntax text =
+  let text = String.trim text in
+  let length = String.length text in
+  if
+    length >= 4
+    && String.sub text 0 2 = "[["
+    && String.sub text (length - 2) 2 = "]]"
+  then String.trim (String.sub text 2 (length - 4))
+  else text
+
+let block_uuid_lookup_ref value =
+  match (Edn_util.as_vector value, Edn_util.as_list value) with
+  | Some values, _ when Vec.length values = 2 -> (
+      match
+        ( Edn_util.as_string_like (Vec.nth values 0),
+          Edn_util.as_string_like (Vec.nth values 1) )
+      with
+      | Some "block/uuid", Some uuid -> Some uuid
+      | _ -> None)
+  | _, Some values when Vec.length values = 2 -> (
+      match
+        ( Edn_util.as_string_like (Vec.nth values 0),
+          Edn_util.as_string_like (Vec.nth values 1) )
+      with
+      | Some "block/uuid", Some uuid -> Some uuid
+      | _ -> None)
+  | _ -> None
+
+let block_name_lookup_ref value =
+  match (Edn_util.as_vector value, Edn_util.as_list value) with
+  | Some values, _ when Vec.length values = 2 -> (
+      match
+        ( Edn_util.as_string_like (Vec.nth values 0),
+          Edn_util.as_string_like (Vec.nth values 1) )
+      with
+      | Some "block/name", Some name -> Some name
+      | _ -> None)
+  | _, Some values when Vec.length values = 2 -> (
+      match
+        ( Edn_util.as_string_like (Vec.nth values 0),
+          Edn_util.as_string_like (Vec.nth values 1) )
+      with
+      | Some "block/name", Some name -> Some name
+      | _ -> None)
+  | _ -> None
+
+let rec value_contains_string value =
+  if
+    Option.is_some (block_uuid_lookup_ref value)
+    || Option.is_some (block_name_lookup_ref value)
+  then false
+  else
+    match value with
+    | Melange_edn_melange.Any (Melange_edn_melange.String _) -> true
+    | Any (Vector values) | Any (List values) | Any (Set values) ->
+        Vec.exists value_contains_string (Edn_util.vec_of_array values)
+    | _ -> false
+
+let resolve_block_uuid_ref invoke_config repo uuid =
+  let open Cli_effect in
+  bind
+    (pull_entity invoke_config repo
+       (vector_vec (Vec.of_array [| kw "db/id"; kw "block/uuid" |]))
+       (vector_vec (Vec.of_array [| kw "block/uuid"; Edn_util.uuid uuid |])))
+    (fun entity ->
+      match id_of_entity entity with
+      | Some id -> pure (Ok (Edn_util.int64 id))
+      | None ->
+          pure
+            (Error
+               (Error.make Error.Block_not_found ("block not found: " ^ uuid))))
+
+let resolve_node_page_ref invoke_config repo text =
+  let open Cli_effect in
+  let bare = strip_page_ref_syntax text in
+  if bare = "" then pure (Error (page_not_found ()))
+  else if Cli_primitive.is_uuid_string bare then
+    resolve_block_uuid_ref invoke_config repo bare
+  else
+    bind (pull_pages_by_name invoke_config repo bare page_selector)
+      (fun result ->
+        match live_or_all_recycled result with
+        | `Live entity -> (
+            match id_of_entity entity with
+            | Some id -> pure (Ok (Edn_util.int64 id))
+            | None ->
+                pure
+                  (Error
+                     (Error.make Error.Page_not_found
+                        ("page not found: " ^ bare))))
+        | `All_recycled | `Missing ->
+            pure
+              (Error
+                 (Error.make Error.Page_not_found ("page not found: " ^ bare))))
+
+(* A `[:block/name]` property value (date/page refs coerced from markdown
+   `key::`) keeps its lookup vec in the planned ops —
+   the worker resolves it (creating the page when missing)
+   right before apply, once all read-only validation has succeeded, and
+   --dry-run surfaces it via would-create-pages.
+   For `:node` properties, raw string values (including `[[Page]]` syntax)
+   must resolve to an existing non-recycled page's db/id (or UUID ref)
+   so the worker does not silently create a hidden text block.
+   For `:page` properties, optional `[[...]]` brackets are stripped. *)
+let rec resolve_property_value_refs ?(property_type = None) invoke_config repo
+    value =
+  let open Cli_effect in
+  match block_uuid_lookup_ref value with
+  | Some uuid -> resolve_block_uuid_ref invoke_config repo uuid
+  | None -> (
+      match block_name_lookup_ref value with
+      | Some _name -> pure (Ok value)
+      | None -> (
+          let resolve_values wrap values =
+            let rec loop acc remaining =
+              match Vec.pop_front remaining with
+              | None -> pure (Ok (wrap acc))
+              | Some (value, rest) ->
+                  bind
+                    (resolve_property_value_refs ~property_type invoke_config
+                       repo value)
+                    (function
+                    | Error err -> pure (Error err)
+                    | Ok value -> loop (Vec.push_back acc value) rest)
+            in
+            loop Vec.empty values
+          in
+          match value with
+          | Melange_edn_melange.Any (Melange_edn_melange.String text) -> (
+              match property_type with
+              | Some "node" -> resolve_node_page_ref invoke_config repo text
+              | Some "page" ->
+                  let bare = strip_page_ref_syntax text in
+                  if Cli_primitive.is_uuid_string bare then
+                    resolve_block_uuid_ref invoke_config repo bare
+                  else pure (Ok (Edn_util.string bare))
+              | _ -> pure (Ok value))
+          | Any (Vector values) ->
+              resolve_values Edn_util.vector_vec
+                (Edn_util.vec_of_array values)
+          | Any (List values) ->
+              resolve_values Edn_util.list_vec (Edn_util.vec_of_array values)
+          | Any (Set values) ->
+              resolve_values Edn_util.set_vec (Edn_util.vec_of_array values)
+          | Any (Map fields) ->
+              let rec loop acc remaining =
+                match Vec.pop_front remaining with
+                | None -> pure (Ok (Edn_util.map_vec acc))
+                | Some ((key, value), rest) ->
+                    bind
+                      (resolve_property_value_refs ~property_type invoke_config
+                         repo value)
+                      (function
+                      | Error err -> pure (Error err)
+                      | Ok value ->
+                          loop (Vec.push_back acc (key, value)) rest)
+              in
+              loop Vec.empty (Edn_util.vec_of_array fields)
+          | _ -> pure (Ok value)))
+
 let resolve_property_assignment invoke_config repo assignment =
   let open Cli_effect in
   bind (lookup_property_entity invoke_config repo assignment.Property.key)
@@ -620,11 +780,16 @@ let resolve_property_assignment invoke_config repo assignment =
       match
         ( id_of_entity entity,
           ident_of_entity entity,
-          Edn_util.get entity "logseq.property/type" )
+          Edn_util.get_string entity "logseq.property/type" )
       with
-      | Some _, Some ident, Some _ ->
-          pure
-            (Ok { assignment with Property.key = Property.Key_ident ident })
+      | Some _, Some ident, (Some _ as property_type) ->
+          map
+            (function
+              | Error err -> Error err
+              | Ok value ->
+                  Ok { Property.key = Property.Key_ident ident; value })
+            (resolve_property_value_refs ~property_type invoke_config repo
+               assignment.value)
       | _ ->
           pure
             (Error
