@@ -661,6 +661,12 @@
   #js {:source source
        :target target})
 
+(defn- force-simulation
+  "Creates the d3-force simulation for `layout-nodes`. Its own fn so tests can
+  count the nodes and ticks it runs; d3-force's ESM exports can't be redefined."
+  [simulation-nodes]
+  (d3-force/forceSimulation simulation-nodes))
+
 (def large-graph-fast-layout-threshold 10000)
 
 (def all-pages-fast-layout-threshold 2500)
@@ -1428,7 +1434,7 @@
                                        (.iterations 2))
                      y-force (d3-force/forceY 0)
                      _ (.strength y-force (y-strength view-mode))
-                     simulation (cond-> (-> (d3-force/forceSimulation simulation-nodes)
+                     simulation (cond-> (-> (force-simulation simulation-nodes)
                                             (.force "link" link-force)
                                             (.force "charge" (-> (d3-force/forceManyBody)
                                                                  (.strength (charge-strength view-mode))
