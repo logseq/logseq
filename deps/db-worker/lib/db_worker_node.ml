@@ -90,14 +90,19 @@ let send_no_content (res : Http_server.res) : unit =
   Http_server.res_end res
 
 let send_json (res : Http_server.res) (status : int) (payload : Wire.t) : unit =
+  let body = Json.stringify payload in
   Http_server.write_head res ~status
-    ~headers:(response_headers [ "Content-Type", "application/json" ]);
-  Http_server.write res (Json.stringify payload);
+    ~headers:(response_headers
+      [ "Content-Type", "application/json"
+      ; "Content-Length", string_of_int (String.length body) ]);
+  Http_server.write res body;
   Http_server.res_end res
 
 let send_text (res : Http_server.res) (status : int) (text : string) : unit =
   Http_server.write_head res ~status
-    ~headers:(response_headers [ "Content-Type", "text/plain" ]);
+    ~headers:(response_headers
+      [ "Content-Type", "text/plain"
+      ; "Content-Length", string_of_int (String.length text) ]);
   Http_server.write res text;
   Http_server.res_end res
 
@@ -109,7 +114,9 @@ let send_text (res : Http_server.res) (status : int) (text : string) : unit =
 let send_transit (res : Http_server.res) (status : int) (payload : string) :
     unit =
   Http_server.write_head res ~status
-    ~headers:(response_headers [ "Content-Type", "application/transit+json" ]);
+    ~headers:(response_headers
+      [ "Content-Type", "application/transit+json"
+      ; "Content-Length", string_of_int (String.length payload) ]);
   Http_server.write res payload;
   Http_server.res_end res
 
