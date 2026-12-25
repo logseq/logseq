@@ -118,18 +118,23 @@ let invoke t name args =
   p
 
 let rec await_idle () =
-  let pending = Hashtbl.fold (fun _ item ps -> item :: ps) pending_calls [] in
+  let pending = Hashtbl.fold (fun id item ps -> (id, item) :: ps) pending_calls [] in
   match pending with
   | [] -> Js.Promise.resolve ()
   | _ ->
       let pending_array = Array.of_list pending in
       let* results =
-        Js.Promise.all (Array.map (fun (_, settled) -> settled) pending_array)
+        Js.Promise.all
+          (Array.map (fun (_, (_, settled)) -> settled) pending_array)
       in
+      (* Native promise continuations run synchronously. Remove the settled
+         snapshot before recursing; otherwise this continuation can resample
+         the same entries ahead of their ordinary cleanup and recurse forever. *)
+      Array.iter (fun (id, _) -> Hashtbl.remove pending_calls id) pending_array;
       let write_failure = ref None in
       Array.iteri
         (fun i result ->
-          let name, _ = pending_array.(i) in
+          let _, (name, _) = pending_array.(i) in
           match result, !write_failure with
           | Error error, None when close_critical_write name ->
               write_failure := Some error
