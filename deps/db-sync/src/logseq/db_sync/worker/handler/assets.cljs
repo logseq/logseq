@@ -9,9 +9,7 @@
 
 (def max-asset-size common-config/max-asset-size)
 
-(defn- encrypted-asset-size [size]
-  ;; Transit framing and the base64-encoded ciphertext with its AES-GCM tag.
-  (+ 27 (* 4 (js/Math.ceil (/ (+ size 16) 3)))))
+(def encrypted-asset-size common-config/encrypted-asset-size)
 
 (defn- asset-put-options [content-type checksum asset-type]
   #js {:httpMetadata #js {:contentType (or content-type "application/octet-stream")}
@@ -361,6 +359,13 @@
          (exists? js/FixedLengthStream)
          (fn? (some-> body .-pipeTo)))
     (p/resolved (response-fixed-length-body body size))
+
+    ;; Node HTTP writes Content-Length itself; buffering here would undo streamed GET.
+    (and (number? size)
+         (exists? js/process)
+         (some? (some-> js/process .-versions .-node))
+         (fn? (some-> body .-pipeTo)))
+    (p/resolved body)
 
     ;; Some runtimes drop content-length for streamed bodies without a fixed-length wrapper.
     ;; Buffer as a fallback so clients still receive the header.
