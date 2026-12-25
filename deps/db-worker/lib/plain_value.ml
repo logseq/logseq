@@ -347,25 +347,36 @@ let entity_forward_map ?(properties : attr list option)
     | Some t -> Some t
     | None -> Ldb.value e "block/name"
   in
-  let all_datoms = List.of_seq (datoms db Eavt ~e:e.id ()) in
-  let datoms = List.filter (fun (d : datom) -> keep d.a) all_datoms in
   let value_to_plain = Option.value value_to_plain ~default:(attribute_value_to_plain db) in
+  (* Stream the bounded entity slice once. Materializing it first costs one
+     list node per datom and forces three additional passes over wide hostile
+     entities; the output contract only needs grouped values, distinct attrs
+     for derived keys, and the first stored title. *)
+  let groups = Hashtbl.create 16 in
+  let own_attrs = Hashtbl.create 16 in
+  let stored_title = ref None in
+  let filtered_index = ref 0 in
+  Seq.iter
+    (fun (d : datom) ->
+      if d.a = "block/title" && !stored_title = None then stored_title := Some d.v;
+      if not (Hashtbl.mem own_attrs d.a) then Hashtbl.add own_attrs d.a ();
+      if keep d.a then begin
+        let index = !filtered_index in
+        incr filtered_index;
+        let v' = value_to_plain d.a d.v in
+        match Hashtbl.find_opt groups d.a with
+        | Some (values_rev, last_index) ->
+            values_rev := v' :: !values_rev;
+            last_index := index
+        | None -> Hashtbl.add groups d.a (ref [ v' ], ref index)
+      end)
+    (datoms db Eavt ~e:e.id ());
   let m =
     (* Group each entity's datoms by attribute in one pass. The previous
        assoc/append representation did O(n^2) list work for wide entities and
        repeated cardinality-many values. Keep the same output ordering as the
        assoc implementation: attributes are ordered by their last datom, with
        the most recently touched attribute first and db/id last. *)
-    let groups = Hashtbl.create 16 in
-    List.iteri
-      (fun index (d : datom) ->
-        let v' = value_to_plain d.a d.v in
-        match Hashtbl.find_opt groups d.a with
-        | Some (values_rev, last_index) ->
-            values_rev := v' :: !values_rev;
-            last_index := index
-        | None -> Hashtbl.add groups d.a (ref [ v' ], ref index))
-      datoms;
     let ordered_groups =
       Hashtbl.fold (fun a group acc -> (a, group) :: acc) groups []
       |> List.sort (fun (_, (_, a_index)) (_, (_, b_index)) ->
@@ -394,9 +405,8 @@ let entity_forward_map ?(properties : attr list option)
       (* cljs computes own-property-keys over all of the entity's datoms,
          not the properties/exclude-attrs filtered `datoms` binding. *)
       let own_property_keys =
-        all_datoms
-        |> List.map (fun (d : datom) -> d.a)
-        |> List.sort_uniq compare
+        Hashtbl.fold (fun a () acc -> a :: acc) own_attrs []
+        |> List.sort compare
         |> List.filter db_property_pred
         |> List.map Wire.keyword
       in
@@ -407,8 +417,7 @@ let entity_forward_map ?(properties : attr list option)
   let m =
     match raw_title with
     | Some v ->
-        let stored = List.find_map (fun (d : datom) ->
-          if d.a = "block/title" then Some d.v else None) all_datoms in
+        let stored = !stored_title in
         let display_title = display_title db e ~stored v in
         let m =
           match display_title with
