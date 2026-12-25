@@ -40,11 +40,11 @@ let prefix_equals_slice (s : string) (len : int) (prefix : string) : bool =
 
 let contains_within (s : string) (sub : string) (len : int) : bool =
   let n = String.length sub in
+  let rec eq i j = j >= n || (s.[i + j] = sub.[j] && eq i (j + 1)) in
   let rec go i =
     if i + n > len then false
-    else
-      let rec eq j = j >= n || (s.[i + j] = sub.[j] && eq (j + 1)) in
-      if eq 0 then true else go (i + 1)
+    else if eq i 0 then true
+    else go (i + 1)
   in
   n = 0 || go 0
 
