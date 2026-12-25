@@ -329,6 +329,7 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
                let child_map_base =
                  Plain_value.entity_forward_map db child
                    ~include_derived:(not opts.gb_include_property_block)
+                   ~value_to_plain:(Render_snapshot.property_value_to_plain ~cache db)
                in
                let child_map =
                  match opts.gb_render_data with
