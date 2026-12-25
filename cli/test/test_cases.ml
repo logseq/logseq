@@ -2099,6 +2099,202 @@ let () =
             fail_promise
               (Printf.sprintf "expected six invoke requests, got %d" !step)));
 
+  test_promise "upsert tag resolves extends and remove-extends by tag name"
+    (fun () ->
+      let step = ref 0 in
+      let tag_uuid = "33333333-3333-4333-8333-333333333333" in
+      let server =
+        invoke_server (fun method_ body ->
+            incr step;
+            match !step with
+            | 1
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"project"
+                        (String.lowercase_ascii body) ->
+                "[[\"^ \
+                 \",\"~:db/id\",42,\"~:block/uuid\",\"~u33333333-3333-4333-8333-333333333333\",\"~:block/name\",\"project\",\"~:block/tags\",[[\"^ \
+                 \",\"~:db/ident\",\"~:logseq.class/Tag\"]]]]"
+            | 2
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"parent"
+                        (String.lowercase_ascii body) ->
+                "[[\"^ \
+                 \",\"~:db/id\",81,\"~:block/name\",\"parent\",\"~:block/tags\",[[\"^ \
+                 \",\"~:db/ident\",\"~:logseq.class/Tag\"]]]]"
+            | 3
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"legacy"
+                        (String.lowercase_ascii body) ->
+                "[[\"^ \
+                 \",\"~:db/id\",82,\"~:block/name\",\"legacy\",\"~:block/tags\",[[\"^ \
+                 \",\"~:db/ident\",\"~:logseq.class/Tag\"]]]]"
+            | 4 when method_ = "thread-api/apply-outliner-ops" ->
+                if not (Js.String.includes ~search:"batch-set-property" body)
+                then fail_test ("missing batch-set-property op: " ^ body);
+                if
+                  not
+                    (Js.String.includes ~search:"batch-delete-property-value"
+                       body)
+                then
+                  fail_test
+                    ("missing batch-delete-property-value op: " ^ body);
+                if
+                  not
+                    (Js.String.includes
+                       ~search:"logseq.property.class/extends" body)
+                then fail_test ("missing class/extends attr: " ^ body);
+                if not (Js.String.includes ~search:tag_uuid body) then
+                  fail_test ("missing tag uuid: " ^ body);
+                if not (Js.String.includes ~search:"81" body) then
+                  fail_test ("missing resolved parent id 81: " ^ body);
+                if not (Js.String.includes ~search:"82" body) then
+                  fail_test ("missing resolved removed parent id 82: " ^ body);
+                "[]"
+            | _ ->
+                fail_test
+                  (Printf.sprintf "unexpected request at step %d: %s" !step body);
+                "")
+      in
+      with_server server (fun base_url ->
+          let* output =
+            run_cli_p
+              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [|
+                "--graph";
+                "alpha";
+                "--output";
+                "json";
+                "upsert";
+                "tag";
+                "--name";
+                "Project";
+                "--extends";
+                "[\"Parent\"]";
+                "--remove-extends";
+                "[\"Legacy\"]";
+              |]
+          in
+          ignore (expect_cli_exit_zero "upsert tag extends" output);
+          if !step = 4 then Js.Promise.resolve pass
+          else
+            fail_promise
+              (Printf.sprintf "expected four invoke requests, got %d" !step)));
+
+  test_promise "upsert tag reports missing extends tag name" (fun () ->
+      let step = ref 0 in
+      let server =
+        invoke_server (fun method_ body ->
+            incr step;
+            match !step with
+            | 1
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"project"
+                        (String.lowercase_ascii body) ->
+                "[[\"^ \
+                 \",\"~:db/id\",42,\"~:block/uuid\",\"~u33333333-3333-4333-8333-333333333333\",\"~:block/name\",\"project\",\"~:block/tags\",[[\"^ \
+                 \",\"~:db/ident\",\"~:logseq.class/Tag\"]]]]"
+            | 2
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"missing-parent"
+                        (String.lowercase_ascii body) ->
+                "[]"
+            | _ ->
+                fail_test
+                  (Printf.sprintf "unexpected request at step %d: %s" !step body);
+                "")
+      in
+      with_server server (fun base_url ->
+          let* output =
+            run_cli_p
+              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [|
+                "--graph";
+                "alpha";
+                "--output";
+                "json";
+                "upsert";
+                "tag";
+                "--name";
+                "Project";
+                "--extends";
+                "[\"missing-parent\"]";
+              |]
+          in
+          if output.code = 0 then
+            fail_promise
+              ("expected missing extends tag to fail\n" ^ output.stdout)
+          else if not (Js.String.includes ~search:"tag-not-found" output.stdout)
+          then fail_promise ("missing tag-not-found code\n" ^ output.stdout)
+          else if
+            not
+              (Js.String.includes ~search:"\"option\":\"--extends\""
+                 output.stdout)
+          then
+            fail_promise ("missing --extends context\n" ^ output.stdout)
+          else if !step = 2 then Js.Promise.resolve pass
+          else
+            fail_promise
+              (Printf.sprintf "expected two invoke requests, got %d" !step)));
+
+  test_promise "upsert property resolves classes by tag name" (fun () ->
+      let step = ref 0 in
+      let server =
+        invoke_server (fun method_ body ->
+            incr step;
+            match !step with
+            | 1
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"person"
+                        (String.lowercase_ascii body) ->
+                "[[\"^ \
+                 \",\"~:db/id\",91,\"~:block/name\",\"person\",\"~:block/tags\",[[\"^ \
+                 \",\"~:db/ident\",\"~:logseq.class/Tag\"]]]]"
+            | 2
+              when method_ = "thread-api/lookup-named"
+                   && Js.String.includes ~search:"owner"
+                        (String.lowercase_ascii body) ->
+                "[]"
+            | 3 when method_ = "thread-api/apply-outliner-ops" ->
+                if not (Js.String.includes ~search:"upsert-property" body) then
+                  fail_test ("missing upsert-property op: " ^ body);
+                if
+                  not (Js.String.includes ~search:"logseq.property/classes" body)
+                then fail_test ("missing property/classes attr: " ^ body);
+                if not (Js.String.includes ~search:"\"~:node\"" body) then
+                  fail_test ("missing node property type: " ^ body);
+                if not (Js.String.includes ~search:"91" body) then
+                  fail_test ("missing resolved class id 91: " ^ body);
+                "[\"^ \",\"~:result\",[\"^ \",\"~:db/id\",99]]"
+            | _ ->
+                fail_test
+                  (Printf.sprintf "unexpected request at step %d: %s" !step body);
+                "")
+      in
+      with_server server (fun base_url ->
+          let* output =
+            run_cli_p
+              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [|
+                "--graph";
+                "alpha";
+                "--output";
+                "json";
+                "upsert";
+                "property";
+                "--name";
+                "owner";
+                "--type";
+                "node";
+                "--classes";
+                "[\"Person\"]";
+              |]
+          in
+          ignore (expect_cli_exit_zero "upsert property classes" output);
+          if !step = 3 then Js.Promise.resolve pass
+          else
+            fail_promise
+              (Printf.sprintf "expected three invoke requests, got %d" !step)));
+
   test_promise "upsert tag reports missing schema property name" (fun () ->
       let step = ref 0 in
       let server =

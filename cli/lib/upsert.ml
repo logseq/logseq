@@ -63,6 +63,8 @@ type tag_opts = {
   name : string option;
   add_properties_edn : string option;
   remove_properties_edn : string option;
+  extends_edn : string option;
+  remove_extends_edn : string option;
 }
 
 type property_opts = {
@@ -70,6 +72,7 @@ type property_opts = {
   name : string option;
   kind : Property.kind option;
   cardinality : Property.cardinality option;
+  classes_edn : string option;
   hide : bool option;
   public : bool option;
 }
@@ -166,6 +169,8 @@ type action =
       name : string option;
       add_properties : Property.key Rrbvec.t;
       remove_properties : Property.key Rrbvec.t;
+      extends : Selector.tag Rrbvec.t;
+      remove_extends : Selector.tag Rrbvec.t;
     }
   | Upsert_property of {
       repo : Cli_primitive.repo;
@@ -174,6 +179,7 @@ type action =
       id : Cli_primitive.db_id option;
       name : string option;
       schema : Property.schema;
+      classes : Selector.tag Rrbvec.t option;
     }
 
 let update_mode (opts : block_opts) =
@@ -633,14 +639,19 @@ let parse_tag_schema_properties opts =
   Error.bind
     (parse_property_keys_edn ~label:"add-properties" opts.add_properties_edn)
     (fun add_properties ->
-      Error.map
-        (fun remove_properties -> (add_properties, remove_properties))
+      Error.bind
         (parse_property_keys_edn ~label:"remove-properties"
-           opts.remove_properties_edn))
+           opts.remove_properties_edn) (fun remove_properties ->
+          Error.bind (parse_tags_edn ~label:"extends" opts.extends_edn)
+            (fun extends ->
+              Error.map
+                (fun remove_extends ->
+                  (add_properties, remove_properties, extends, remove_extends))
+                (parse_tags_edn ~label:"remove-extends" opts.remove_extends_edn))))
 
 let build_tag repo graph (opts : tag_opts) =
   Error.bind (parse_tag_schema_properties opts)
-    (fun (add_properties, remove_properties) ->
+    (fun (add_properties, remove_properties, extends, remove_extends) ->
       match (opts.id, Option.bind opts.name normalize_tag_name) with
       | Some id, name ->
           Ok
@@ -653,6 +664,8 @@ let build_tag repo graph (opts : tag_opts) =
                  name;
                  add_properties;
                  remove_properties;
+                 extends;
+                 remove_extends;
                })
       | None, Some name ->
           Ok
@@ -665,6 +678,8 @@ let build_tag repo graph (opts : tag_opts) =
                  name = Some name;
                  add_properties;
                  remove_properties;
+                 extends;
+                 remove_extends;
                })
       | None, None ->
           Error (Error.make Error.Missing_tag_name "tag name is required"))
@@ -753,19 +768,34 @@ let normalize_property_name value =
   let value = String.trim value in
   if value = "" then None else Some value
 
+let parse_property_classes_edn = function
+  | None -> Ok None
+  | Some _ as value ->
+      Error.map (fun tags -> Some tags) (parse_tags_edn ~label:"classes" value)
+
 let build_property repo graph (opts : property_opts) =
   let schema = schema_of_property_opts opts in
-  match (opts.id, Option.bind opts.name normalize_property_name) with
-  | Some id, name ->
-      Ok
-        (Upsert_property
-           { repo; graph; mode = Update; id = Some id; name; schema })
-  | None, Some name ->
-      Ok
-        (Upsert_property
-           { repo; graph; mode = Create; id = None; name = Some name; schema })
-  | None, None ->
-      Error (Error.make Error.Missing_property_name "property name is required")
+  Error.bind (parse_property_classes_edn opts.classes_edn) (fun classes ->
+      match (opts.id, Option.bind opts.name normalize_property_name) with
+      | Some id, name ->
+          Ok
+            (Upsert_property
+               { repo; graph; mode = Update; id = Some id; name; schema; classes })
+      | None, Some name ->
+          Ok
+            (Upsert_property
+               {
+                 repo;
+                 graph;
+                 mode = Create;
+                 id = None;
+                 name = Some name;
+                 schema;
+                 classes;
+               })
+      | None, None ->
+          Error
+            (Error.make Error.Missing_property_name "property name is required"))
 
 let normalize_content value =
   let value = String.trim value in
@@ -1297,7 +1327,7 @@ let value_of_cardinality = function
   | Property.One -> Edn_util.keyword "db.cardinality/one"
   | Many -> Edn_util.keyword "db.cardinality/many"
 
-let value_of_schema (schema : Property.schema) =
+let value_of_schema ?class_ids (schema : Property.schema) =
   let fields = Vec.empty in
   let fields =
     match schema.kind with
@@ -1324,13 +1354,22 @@ let value_of_schema (schema : Property.schema) =
         Vec.push_back fields (kw "logseq.property/public?", Edn_util.bool public)
     | None -> fields
   in
+  let fields =
+    match class_ids with
+    | Some ids ->
+        Vec.push_back fields
+          ( kw "logseq.property/classes",
+            Edn_util.set_vec (Vec.map Edn_util.int64 ids) )
+    | None -> fields
+  in
   Edn_util.map_vec fields
 
 let schema_empty (schema : Property.schema) =
   schema.kind = None && schema.cardinality = None && schema.hidden = None
   && schema.public = None
 
-let upsert_property_op ?(opts = Edn_util.map_vec Vec.empty) ident schema =
+let upsert_property_op ?(opts = Edn_util.map_vec Vec.empty) ?class_ids ident
+    schema =
   let ident =
     match ident with Some ident -> Edn_util.any ident | None -> Edn_util.nil
   in
@@ -1339,12 +1378,13 @@ let upsert_property_op ?(opts = Edn_util.map_vec Vec.empty) ident schema =
        [|
          kw "upsert-property";
          Edn_util.vector_vec
-           (Vec.of_array [| ident; value_of_schema schema; opts |]);
+           (Vec.of_array
+              [| ident; value_of_schema ?class_ids schema; opts |]);
        |])
 
-let upsert_property config repo ?opts ident schema =
+let upsert_property config repo ?opts ?class_ids ident schema =
   apply_outliner_ops config repo
-    (Vec.singleton (upsert_property_op ?opts ident schema))
+    (Vec.singleton (upsert_property_op ?opts ?class_ids ident schema))
 
 let ok_tag_ids mode ids =
   Cli_result.ok ~command:Command_id.Upsert_tag mode (Raw (result_ids ids))
@@ -2129,7 +2169,46 @@ let pull_created_page invoke_config repo name create_result =
                   kw "block/name"; Edn_util.string (normalized_lookup_name name);
                 |]))
 
-let tag_schema_property_ops tag_uuid ~add_properties ~remove_properties =
+let tag_schema_property_ops tag_uuid ~add_properties ~remove_properties
+    ~extends_ids ~remove_extends_ids =
+  let uuid_values =
+    Edn_util.vector_vec (Vec.of_array [| Edn_util.uuid tag_uuid |])
+  in
+  let remove_extends_ops =
+    Vec.map
+      (fun parent_id ->
+        Edn_util.vector_vec
+          (Vec.of_array
+             [|
+               kw "batch-delete-property-value";
+               Edn_util.vector_vec
+                 (Vec.of_array
+                    [|
+                      uuid_values;
+                      kw "logseq.property.class/extends";
+                      Edn_util.int64 parent_id;
+                    |]);
+             |]))
+      remove_extends_ids
+  in
+  let extends_ops =
+    Vec.map
+      (fun parent_id ->
+        Edn_util.vector_vec
+          (Vec.of_array
+             [|
+               kw "batch-set-property";
+               Edn_util.vector_vec
+                 (Vec.of_array
+                    [|
+                      uuid_values;
+                      kw "logseq.property.class/extends";
+                      Edn_util.int64 parent_id;
+                      Edn_util.map_vec Vec.empty;
+                    |]);
+             |]))
+      extends_ids
+  in
   let add_ops =
     Vec.map
       (fun ident ->
@@ -2154,10 +2233,11 @@ let tag_schema_property_ops tag_uuid ~add_properties ~remove_properties =
              |]))
       remove_properties
   in
-  Vec.append add_ops remove_ops
+  Vec.append remove_extends_ops
+    (Vec.append extends_ops (Vec.append add_ops remove_ops))
 
 let execute_tag_schema_properties invoke_config repo tag_uuid ~add_properties
-    ~remove_properties =
+    ~remove_properties ~extends ~remove_extends =
   let open Cli_effect in
   bind (resolve_schema_property_keys invoke_config repo add_properties)
     (function
@@ -2168,24 +2248,36 @@ let execute_tag_schema_properties invoke_config repo tag_uuid ~add_properties
           | Error err ->
               pure (Error (option_resolution_error "--remove-properties" err))
           | Ok remove_properties ->
-              let ops =
-                tag_schema_property_ops tag_uuid ~add_properties
-                  ~remove_properties
-              in
-              if Vec.is_empty ops then pure (Ok Edn_util.nil)
-              else
-                bind (apply_outliner_ops invoke_config repo ops) (fun result ->
-                    pure (Ok result))))
+              bind (resolve_tag_ids invoke_config repo extends) (function
+                | Error err ->
+                    pure (Error (option_resolution_error "--extends" err))
+                | Ok extends_ids ->
+                    bind (resolve_tag_ids invoke_config repo remove_extends)
+                      (function
+                      | Error err ->
+                          pure
+                            (Error
+                               (option_resolution_error "--remove-extends" err))
+                      | Ok remove_extends_ids ->
+                          let ops =
+                            tag_schema_property_ops tag_uuid ~add_properties
+                              ~remove_properties ~extends_ids
+                              ~remove_extends_ids
+                          in
+                          if Vec.is_empty ops then pure (Ok Edn_util.nil)
+                          else
+                            bind (apply_outliner_ops invoke_config repo ops)
+                              (fun result -> pure (Ok result))))))
 
 let tag_result_with_schema_properties mode invoke_config repo entity
-    ~add_properties ~remove_properties =
+    ~add_properties ~remove_properties ~extends ~remove_extends =
   let open Cli_effect in
   match (id_of_entity entity, uuid_of_entity entity) with
   | Some id, Some uuid ->
       if tag_entity entity then
         bind
           (execute_tag_schema_properties invoke_config repo uuid ~add_properties
-             ~remove_properties) (function
+             ~remove_properties ~extends ~remove_extends) (function
           | Error err ->
               pure (Cli_result.error ~command:Command_id.Upsert_tag mode err)
           | Ok _ -> pure (ok_tag_ids mode (Vec.singleton id)))
@@ -2201,13 +2293,13 @@ let tag_result_with_schema_properties mode invoke_config repo entity
   | None, _ -> pure (tag_not_found mode)
 
 let execute_create_tag mode invoke_config repo name ~add_properties
-    ~remove_properties =
+    ~remove_properties ~extends ~remove_extends =
   let open Cli_effect in
   bind (Add.pull_tag_by_name invoke_config repo name tag_selector) (fun existing ->
       match first_entity existing with
       | Some entity ->
           tag_result_with_schema_properties mode invoke_config repo entity
-            ~add_properties ~remove_properties
+            ~add_properties ~remove_properties ~extends ~remove_extends
       | None ->
           bind (create_tag_page invoke_config repo name) (fun _ ->
               bind (Add.pull_tag_by_name invoke_config repo name tag_selector)
@@ -2215,11 +2307,12 @@ let execute_create_tag mode invoke_config repo name ~add_properties
                   match first_entity page with
                   | Some entity ->
                       tag_result_with_schema_properties mode invoke_config repo
-                        entity ~add_properties ~remove_properties
+                        entity ~add_properties ~remove_properties ~extends
+                        ~remove_extends
                   | None -> pure (tag_not_found mode))))
 
 let execute_update_tag mode invoke_config repo id name ~add_properties
-    ~remove_properties =
+    ~remove_properties ~extends ~remove_extends =
   let open Cli_effect in
   bind (pull_entity_by_id invoke_config repo tag_selector id) (fun entity ->
       match id_of_entity entity with
@@ -2235,10 +2328,10 @@ let execute_update_tag mode invoke_config repo id name ~add_properties
           match name with
           | None ->
               tag_result_with_schema_properties mode invoke_config repo entity
-                ~add_properties ~remove_properties
+                ~add_properties ~remove_properties ~extends ~remove_extends
           | Some target_name when same_tag_name entity target_name ->
               tag_result_with_schema_properties mode invoke_config repo entity
-                ~add_properties ~remove_properties
+                ~add_properties ~remove_properties ~extends ~remove_extends
           | Some target_name ->
               bind
                 (Add.pull_tag_by_name invoke_config repo target_name tag_selector)
@@ -2263,30 +2356,48 @@ let execute_update_tag mode invoke_config repo id name ~add_properties
                             (fun _ ->
                               tag_result_with_schema_properties mode
                                 invoke_config repo entity ~add_properties
-                                ~remove_properties)))))
+                                ~remove_properties ~extends ~remove_extends)))))
 
-let execute_create_property mode invoke_config repo name schema =
+let resolve_property_classes invoke_config repo = function
+  | None -> Cli_effect.pure (Ok None)
+  | Some tags ->
+      Cli_effect.map
+        (function
+          | Ok ids -> Ok (Some ids)
+          | Error err -> Error (option_resolution_error "--classes" err))
+        (resolve_tag_ids invoke_config repo tags)
+
+let execute_create_property mode invoke_config repo name schema classes =
   let open Cli_effect in
-  bind (Add.pull_property_by_name invoke_config repo name property_selector)
-    (fun existing ->
-      let ident = Option.bind (first_entity existing) ident_of_entity in
-      let opts =
-        match ident with
-        | Some _ -> Edn_util.map_vec Vec.empty
-        | None ->
-            Edn_util.map_vec
-              (Vec.of_array [| (kw "property-name", Edn_util.string name) |])
-      in
-      bind (upsert_property invoke_config repo ~opts ident schema) (fun response ->
-          match Option.bind (Edn_util.get response "result") id_of_entity with
-          | Some id -> pure (ok_property_ids mode (Vec.singleton id))
-          | None ->
-              pure
-                (Cli_result.error ~command:Command_id.Upsert_property mode
-                   (Error.make Error.Property_not_found
-                      "property not found after upsert"))))
+  bind (resolve_property_classes invoke_config repo classes) (function
+    | Error err ->
+        pure (Cli_result.error ~command:Command_id.Upsert_property mode err)
+    | Ok class_ids ->
+        bind (Add.pull_property_by_name invoke_config repo name property_selector)
+          (fun existing ->
+            let ident = Option.bind (first_entity existing) ident_of_entity in
+            let opts =
+              match ident with
+              | Some _ -> Edn_util.map_vec Vec.empty
+              | None ->
+                  Edn_util.map_vec
+                    (Vec.of_array
+                       [| (kw "property-name", Edn_util.string name) |])
+            in
+            bind
+              (upsert_property invoke_config repo ~opts ?class_ids ident schema)
+              (fun response ->
+                match
+                  Option.bind (Edn_util.get response "result") id_of_entity
+                with
+                | Some id -> pure (ok_property_ids mode (Vec.singleton id))
+                | None ->
+                    pure
+                      (Cli_result.error ~command:Command_id.Upsert_property mode
+                         (Error.make Error.Property_not_found
+                            "property not found after upsert")))))
 
-let execute_update_property mode invoke_config repo id schema =
+let execute_update_property mode invoke_config repo id schema classes =
   let open Cli_effect in
   bind (pull_entity_by_id invoke_config repo property_selector id)
     (fun entity ->
@@ -2300,12 +2411,19 @@ let execute_update_property mode invoke_config repo id schema =
             (Cli_result.error ~command:Command_id.Upsert_property mode
                (upsert_id_type_mismatch "Property" id))
       | Some id ->
-          if schema_empty schema then
+          if schema_empty schema && Option.is_none classes then
             pure (ok_property_ids mode (Vec.singleton id))
           else
-            let ident = ident_of_entity entity in
-            bind (upsert_property invoke_config repo ident schema) (fun _ ->
-                pure (ok_property_ids mode (Vec.singleton id))))
+            bind (resolve_property_classes invoke_config repo classes) (function
+              | Error err ->
+                  pure
+                    (Cli_result.error ~command:Command_id.Upsert_property mode
+                       err)
+              | Ok class_ids ->
+                  let ident = ident_of_entity entity in
+                  bind
+                    (upsert_property invoke_config repo ?class_ids ident schema)
+                    (fun _ -> pure (ok_property_ids mode (Vec.singleton id)))))
 
 let save_block_title invoke_config repo uuid content =
   let block =
@@ -2980,6 +3098,8 @@ let execute_with_mode action config mode =
         name = Some name;
         add_properties;
         remove_properties;
+        extends;
+        remove_extends;
         _;
       } ->
       bind (Server_runtime.ensure_server config repo ~create_empty_db:false)
@@ -2988,7 +3108,7 @@ let execute_with_mode action config mode =
             pure (Cli_result.error ~command:Command_id.Upsert_tag mode err)
         | Ok invoke_config ->
             execute_create_tag mode invoke_config repo name ~add_properties
-              ~remove_properties)
+              ~remove_properties ~extends ~remove_extends)
   | Upsert_tag
       {
         repo;
@@ -2997,6 +3117,8 @@ let execute_with_mode action config mode =
         name;
         add_properties;
         remove_properties;
+        extends;
+        remove_extends;
         _;
       } ->
       bind (Server_runtime.ensure_server config repo ~create_empty_db:false)
@@ -3005,7 +3127,7 @@ let execute_with_mode action config mode =
             pure (Cli_result.error ~command:Command_id.Upsert_tag mode err)
         | Ok invoke_config ->
             execute_update_tag mode invoke_config repo id name ~add_properties
-              ~remove_properties)
+              ~remove_properties ~extends ~remove_extends)
   | Upsert_tag _ ->
       pure
         (Cli_result.error ~command:Command_id.Upsert_tag mode
@@ -3027,20 +3149,21 @@ let execute_with_mode action config mode =
                 execute_rename_page_by_name mode invoke_config repo page rename
                   restore plan
             | _ -> invalid_arg "invalid upsert page action"))
-  | Upsert_property { repo; mode = Create; name = Some name; schema; _ } ->
+  | Upsert_property
+      { repo; mode = Create; name = Some name; schema; classes; _ } ->
       bind (Server_runtime.ensure_server config repo ~create_empty_db:false)
         (function
         | Error err ->
             pure (Cli_result.error ~command:Command_id.Upsert_property mode err)
         | Ok invoke_config ->
-            execute_create_property mode invoke_config repo name schema)
-  | Upsert_property { repo; mode = Update; id = Some id; schema; _ } ->
+            execute_create_property mode invoke_config repo name schema classes)
+  | Upsert_property { repo; mode = Update; id = Some id; schema; classes; _ } ->
       bind (Server_runtime.ensure_server config repo ~create_empty_db:false)
         (function
         | Error err ->
             pure (Cli_result.error ~command:Command_id.Upsert_property mode err)
         | Ok invoke_config ->
-            execute_update_property mode invoke_config repo id schema)
+            execute_update_property mode invoke_config repo id schema classes)
   | Upsert_property _ ->
       pure
         (Cli_result.error ~command:Command_id.Upsert_property mode

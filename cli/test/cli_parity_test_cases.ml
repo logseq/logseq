@@ -3394,9 +3394,10 @@ let () =
                (Vec.peek_front update.update_properties).Property.key)
       | _ -> fail_test "expected Upsert_block update action");
 
-  test "CLI parity upsert tag parses schema property vectors" (fun () ->
+  test "CLI parity upsert tag parses schema property and extends vectors"
+    (fun () ->
       let action =
-        expect_ok "valid tag schema properties"
+        expect_ok "valid tag schema properties and extends"
           (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
              (Upsert.Parsed_tag
                 {
@@ -3404,16 +3405,31 @@ let () =
                   name = Some "Project";
                   add_properties_edn = Some "[\"status\" :user.property/owner]";
                   remove_properties_edn = Some "[123]";
+                  extends_edn = Some "[\"Work\" :user.class/base]";
+                  remove_extends_edn = Some "[\"Legacy\"]";
                 }))
       in
       (match action with
       | Upsert.Upsert_tag
-          { mode = Upsert.Create; add_properties; remove_properties; _ } ->
+          {
+            mode = Upsert.Create;
+            add_properties;
+            remove_properties;
+            extends;
+            remove_extends;
+            _;
+          } ->
           expect_int "add property count" 2 (Vec.length add_properties);
           expect_equal "add property by name" "status"
             (property_key_text (Vec.peek_front add_properties));
           expect_equal "remove property by id" "123"
-            (property_key_text (Vec.peek_front remove_properties))
+            (property_key_text (Vec.peek_front remove_properties));
+          expect_int "extends count" 2 (Vec.length extends);
+          expect_bool "extends by name" true
+            (Vec.peek_front extends = Selector.Tag_name "Work");
+          expect_int "remove extends count" 1 (Vec.length remove_extends);
+          expect_bool "remove extends by name" true
+            (Vec.peek_front remove_extends = Selector.Tag_name "Legacy")
       | _ -> fail_test "expected Upsert_tag create action");
       expect_error_code "add-properties map" "invalid-options"
         (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
@@ -3423,6 +3439,52 @@ let () =
                 name = Some "Project";
                 add_properties_edn = Some "{\"status\" true}";
                 remove_properties_edn = None;
+                extends_edn = None;
+                remove_extends_edn = None;
+              }));
+      expect_error_code "extends map" "invalid-options"
+        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+           (Upsert.Parsed_tag
+              {
+                id = None;
+                name = Some "Project";
+                add_properties_edn = None;
+                remove_properties_edn = None;
+                extends_edn = Some "{\"parent\" true}";
+                remove_extends_edn = None;
+              }));
+      let property_action =
+        expect_ok "valid property classes"
+          (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+             (Upsert.Parsed_property
+                {
+                  id = None;
+                  name = Some "owner";
+                  kind = Some Property.Node;
+                  cardinality = Some Property.Many;
+                  classes_edn = Some "[\"Person\" :user.class/team]";
+                  hide = None;
+                  public = None;
+                }))
+      in
+      (match property_action with
+      | Upsert.Upsert_property { mode = Upsert.Create; classes = Some classes; _ }
+        ->
+          expect_int "classes count" 2 (Vec.length classes);
+          expect_bool "classes by name" true
+            (Vec.peek_front classes = Selector.Tag_name "Person")
+      | _ -> fail_test "expected Upsert_property create action with classes");
+      expect_error_code "classes map" "invalid-options"
+        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+           (Upsert.Parsed_property
+              {
+                id = None;
+                name = Some "owner";
+                kind = Some Property.Node;
+                cardinality = None;
+                classes_edn = Some "{\"Person\" true}";
+                hide = None;
+                public = None;
               })));
 
   test
@@ -7061,9 +7123,30 @@ let () =
         (Vec.exists
            (fun (option : Command_registry.option_meta) ->
              Vec.to_array option.names = [| "--type" |]
-             && Vec.mem "default" option.choices
-             && Vec.mem "checkbox" option.choices)
+             && Vec.to_array option.choices
+                = [|
+                    "default";
+                    "number";
+                    "date";
+                    "datetime";
+                    "checkbox";
+                    "url";
+                    "node";
+                    "asset";
+                  |])
            property.options);
+      expect_bool "property classes option" true
+        (Option.is_some (option_by_name "--classes" property.options));
+      let tag =
+        expect_some "upsert tag"
+          (Command_registry.find_by_path
+             (Vec.of_array [| "upsert"; "tag" |])
+             registry)
+      in
+      expect_bool "tag extends option" true
+        (Option.is_some (option_by_name "--extends" tag.options));
+      expect_bool "tag remove-extends option" true
+        (Option.is_some (option_by_name "--remove-extends" tag.options));
       let query =
         expect_some "query command"
           (Command_registry.find_by_path (Vec.singleton "query") registry)
@@ -7359,9 +7442,11 @@ let () =
             "--name";
             "status";
             "--type";
-            "default";
+            "node";
             "--cardinality";
             "many";
+            "--classes";
+            "[\"Person\"]";
             "--hide";
             "false";
             "--public";
@@ -7371,9 +7456,11 @@ let () =
       (match property.command with
       | Cli_request.Upsert (Upsert.Parsed_property opts) ->
           expect_equal "property name" "status" (expect_some "name" opts.name);
-          expect_bool "property kind" true (opts.kind = Some Property.Default);
+          expect_bool "property kind" true (opts.kind = Some Property.Node);
           expect_bool "property cardinality" true
             (opts.cardinality = Some Property.Many);
+          expect_equal "property classes" "[\"Person\"]"
+            (expect_some "classes" opts.classes_edn);
           expect_bool "hide false" false (expect_some "hide" opts.hide);
           expect_bool "public true" true (expect_some "public" opts.public)
       | _ -> fail_test "expected upsert property");
@@ -7388,6 +7475,10 @@ let () =
             "[\"status\"]";
             "--remove-properties";
             "[:user.property/owner]";
+            "--extends";
+            "[\"Parent\"]";
+            "--remove-extends";
+            "[\"OldParent\"]";
           |]
       in
       (match tag.command with
@@ -7396,7 +7487,11 @@ let () =
           expect_equal "add properties" "[\"status\"]"
             (expect_some "add-properties" opts.add_properties_edn);
           expect_equal "remove properties" "[:user.property/owner]"
-            (expect_some "remove-properties" opts.remove_properties_edn)
+            (expect_some "remove-properties" opts.remove_properties_edn);
+          expect_equal "extends" "[\"Parent\"]"
+            (expect_some "extends" opts.extends_edn);
+          expect_equal "remove extends" "[\"OldParent\"]"
+            (expect_some "remove-extends" opts.remove_extends_edn)
       | _ -> fail_test "expected upsert tag");
       let sync_download =
         expect_parse_ok "sync download"
