@@ -1932,7 +1932,17 @@ let test_upsert_property_updates_and_clears_classes () =
     (Outliner_property.upsert_property conn (Some "user.property/owner")
        (Wire.Map [ kw "logseq.property/classes", Wire.Set [] ])
        ~property_name:None ~properties:[]);
-  check "empty classes set clears all classes" (stored_class_ids () = [])
+  check "empty classes set clears all classes" (stored_class_ids () = []);
+  ignore
+    (Outliner_property.upsert_property conn (Some "user.property/open-rel")
+       (Wire.Map
+          [ kw "logseq.property/type", kw "node"
+          ; kw "logseq.property/classes", Wire.Set [] ])
+       ~property_name:(Some "open-rel") ~properties:[]);
+  let open_rel = Option.get (ent_ident (db_of conn) "user.property/open-rel") in
+  check "create with empty classes set stores node property without classes"
+    (Ldb.value open_rel "logseq.property/type" = Some (Keyword "node")
+     && Ldb.values open_rel "logseq.property/classes" = [])
 
 (* (deftest convert-property-input-string ...)
    cljs calls the private fn with a bare property map; the OCaml fn takes an

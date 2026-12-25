@@ -264,6 +264,12 @@ let update_opts_of_block_opts (opts : block_opts) : Update.opts =
     blocks_file = opts.blocks_file;
   }
 
+let classes_only_valid_for_node_message =
+  "--classes is only valid for node properties"
+
+let is_node_kind kind =
+  strip_keyword_prefix (Property.string_of_kind kind) = "node"
+
 let invalid_options = function
   | Parsed_block opts when update_mode opts ->
       if opts.dry_run then Some "--dry-run is only for create mode"
@@ -299,6 +305,9 @@ let invalid_options = function
       Some "only one of --id or --name is allowed"
   | Parsed_property { name = Some name; _ } when String.trim name = "" ->
       Some "name must be non-empty"
+  | Parsed_property { classes_edn = Some _; kind = Some kind; _ }
+    when not (is_node_kind kind) ->
+      Some classes_only_valid_for_node_message
   | Parsed_asset opts ->
       let path = nonempty_trimmed opts.path in
       let target_page = nonempty_trimmed opts.target_page in
@@ -2418,35 +2427,72 @@ let resolve_property_classes invoke_config repo = function
           | Error err -> Error (option_resolution_error "--classes" err))
         (resolve_tag_ids invoke_config repo tags)
 
+let entity_property_type entity =
+  Option.map strip_keyword_prefix
+    (Edn_util.get_string entity "logseq.property/type")
+
+let is_node_property_entity entity = entity_property_type entity = Some "node"
+
+let validate_existing_property_classes entity (schema : Property.schema) classes
+    =
+  match (classes, schema.kind) with
+  | Some _, Some kind when not (is_node_kind kind) ->
+      Error (Error.invalid_options classes_only_valid_for_node_message)
+  | Some _, None when not (is_node_property_entity entity) ->
+      Error (Error.invalid_options classes_only_valid_for_node_message)
+  | _ -> Ok ()
+
 let execute_create_property mode invoke_config repo name schema classes =
   let open Cli_effect in
-  bind (resolve_property_classes invoke_config repo classes) (function
-    | Error err ->
-        pure (Cli_result.error ~command:Command_id.Upsert_property mode err)
-    | Ok class_ids ->
-        bind (Add.pull_property_by_name invoke_config repo name property_selector)
-          (fun existing ->
-            let ident = Option.bind (first_entity existing) ident_of_entity in
-            let opts =
-              match ident with
-              | Some _ -> Edn_util.map_vec Vec.empty
-              | None ->
-                  Edn_util.map_vec
-                    (Vec.of_array
-                       [| (kw "property-name", Edn_util.string name) |])
-            in
-            bind
-              (upsert_property invoke_config repo ~opts ?class_ids ident schema)
-              (fun response ->
-                match
-                  Option.bind (Edn_util.get response "result") id_of_entity
-                with
-                | Some id -> pure (ok_property_ids mode (Vec.singleton id))
-                | None ->
-                    pure
-                      (Cli_result.error ~command:Command_id.Upsert_property mode
-                         (Error.make Error.Property_not_found
-                            "property not found after upsert")))))
+  bind (Add.pull_property_by_name invoke_config repo name property_selector)
+    (fun existing ->
+      let existing_entity = first_entity existing in
+      let validated_schema =
+        match existing_entity with
+        | Some entity ->
+            Error.map
+              (fun () -> schema)
+              (validate_existing_property_classes entity schema classes)
+        | None -> (
+            match (classes, schema.kind) with
+            | Some _, Some kind when not (is_node_kind kind) ->
+                Error
+                  (Error.invalid_options classes_only_valid_for_node_message)
+            | Some _, None ->
+                Ok { schema with Property.kind = Some Property.Node }
+            | _ -> Ok schema)
+      in
+      match validated_schema with
+      | Error err ->
+          pure (Cli_result.error ~command:Command_id.Upsert_property mode err)
+      | Ok schema ->
+          bind (resolve_property_classes invoke_config repo classes) (function
+            | Error err ->
+                pure
+                  (Cli_result.error ~command:Command_id.Upsert_property mode err)
+            | Ok class_ids ->
+                let ident = Option.bind existing_entity ident_of_entity in
+                let opts =
+                  match ident with
+                  | Some _ -> Edn_util.map_vec Vec.empty
+                  | None ->
+                      Edn_util.map_vec
+                        (Vec.of_array
+                           [| (kw "property-name", Edn_util.string name) |])
+                in
+                bind
+                  (upsert_property invoke_config repo ~opts ?class_ids ident
+                     schema) (fun response ->
+                    match
+                      Option.bind (Edn_util.get response "result") id_of_entity
+                    with
+                    | Some id -> pure (ok_property_ids mode (Vec.singleton id))
+                    | None ->
+                        pure
+                          (Cli_result.error ~command:Command_id.Upsert_property
+                             mode
+                             (Error.make Error.Property_not_found
+                                "property not found after upsert")))))
 
 let execute_update_property mode invoke_config repo id schema classes =
   let open Cli_effect in
@@ -2461,20 +2507,27 @@ let execute_update_property mode invoke_config repo id schema classes =
           pure
             (Cli_result.error ~command:Command_id.Upsert_property mode
                (upsert_id_type_mismatch "Property" id))
-      | Some id ->
-          if schema_empty schema && Option.is_none classes then
-            pure (ok_property_ids mode (Vec.singleton id))
-          else
-            bind (resolve_property_classes invoke_config repo classes) (function
-              | Error err ->
-                  pure
-                    (Cli_result.error ~command:Command_id.Upsert_property mode
-                       err)
-              | Ok class_ids ->
-                  let ident = ident_of_entity entity in
-                  bind
-                    (upsert_property invoke_config repo ?class_ids ident schema)
-                    (fun _ -> pure (ok_property_ids mode (Vec.singleton id)))))
+      | Some id -> (
+          match validate_existing_property_classes entity schema classes with
+          | Error err ->
+              pure
+                (Cli_result.error ~command:Command_id.Upsert_property mode err)
+          | Ok () ->
+              if schema_empty schema && Option.is_none classes then
+                pure (ok_property_ids mode (Vec.singleton id))
+              else
+                bind (resolve_property_classes invoke_config repo classes)
+                  (function
+                  | Error err ->
+                      pure
+                        (Cli_result.error ~command:Command_id.Upsert_property
+                           mode err)
+                  | Ok class_ids ->
+                      let ident = ident_of_entity entity in
+                      bind
+                        (upsert_property invoke_config repo ?class_ids ident
+                           schema) (fun _ ->
+                          pure (ok_property_ids mode (Vec.singleton id))))))
 
 let save_block_title invoke_config repo uuid content =
   let block =

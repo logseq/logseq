@@ -3485,7 +3485,95 @@ let () =
                 classes_edn = Some "{\"Person\" true}";
                 hide = None;
                 public = None;
-              })));
+              }));
+      let implicit_node_property =
+        expect_ok "property classes without explicit type"
+          (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+             (Upsert.Parsed_property
+                {
+                  id = None;
+                  name = Some "rel";
+                  kind = None;
+                  cardinality = None;
+                  classes_edn = Some "[\"Person\"]";
+                  hide = None;
+                  public = None;
+                }))
+      in
+      (match implicit_node_property with
+      | Upsert.Upsert_property
+          { mode = Upsert.Create; schema = { kind = None; _ }; classes = Some _; _ }
+        ->
+          ()
+      | _ -> fail_test "expected Upsert_property create action with implicit type");
+      expect_error_code "classes with explicit number type" "invalid-options"
+        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+           (Upsert.Parsed_property
+              {
+                id = None;
+                name = Some "rel";
+                kind = Some Property.Number;
+                cardinality = None;
+                classes_edn = Some "[\"Person\"]";
+                hide = None;
+                public = None;
+              }));
+      expect_error_code "classes with explicit default type" "invalid-options"
+        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+           (Upsert.Parsed_property
+              {
+                id = None;
+                name = Some "rel";
+                kind = Some Property.Default;
+                cardinality = None;
+                classes_edn = Some "[]";
+                hide = None;
+                public = None;
+              }));
+      expect_error_code "classes with explicit datetime type" "invalid-options"
+        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+           (Upsert.Parsed_property
+              {
+                id = None;
+                name = Some "rel";
+                kind = Some (Property.Other (Edn_util.keyword_t "datetime"));
+                cardinality = None;
+                classes_edn = Some "[\"Person\"]";
+                hide = None;
+                public = None;
+              }));
+      expect_error_code "update by id classes with explicit non-node type"
+        "invalid-options"
+        (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+           (Upsert.Parsed_property
+              {
+                id = Some 42L;
+                name = None;
+                kind = Some Property.Number;
+                cardinality = None;
+                classes_edn = Some "[\"Person\"]";
+                hide = None;
+                public = None;
+              }));
+      let update_classes_action =
+        expect_ok "update by id classes without type"
+          (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+             (Upsert.Parsed_property
+                {
+                  id = Some 42L;
+                  name = None;
+                  kind = None;
+                  cardinality = None;
+                  classes_edn = Some "[\"Person\"]";
+                  hide = None;
+                  public = None;
+                }))
+      in
+      match update_classes_action with
+      | Upsert.Upsert_property
+          { mode = Upsert.Update; id = Some 42L; classes = Some _; _ } ->
+          ()
+      | _ -> fail_test "expected Upsert_property update action with classes");
 
   test
     "CLI parity upsert task build preserves create update and clear semantics"
