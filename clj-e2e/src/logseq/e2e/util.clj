@@ -6,6 +6,7 @@
             [logseq.e2e.assert :as assert]
             [logseq.e2e.keyboard :as k]
             [logseq.e2e.locator :as loc]
+            [logseq.e2e.playwright-page :as pw-page]
             [wally.main :as w]
             [wally.repl :as repl])
   (:import [com.microsoft.playwright
@@ -387,8 +388,10 @@
   (search-and-click "Go to journals"))
 
 (defn refresh-until-graph-loaded
+  "Reload, waiting for the app's ready signal as the first load does, not a
+  page title the old document can show too."
   []
-  (w/refresh)
+  (pw-page/reload-and-wait-app-ready! "refresh-until-graph-loaded")
   (assert/assert-graph-loaded?))
 
 (defn move-cursor-to-end

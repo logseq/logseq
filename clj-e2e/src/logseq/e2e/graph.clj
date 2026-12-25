@@ -2,6 +2,7 @@
   (:require [logseq.e2e.assert :as assert]
             [logseq.e2e.keyboard :as k]
             [logseq.e2e.locator :as loc]
+            [logseq.e2e.playwright-page :as pw-page]
             [logseq.e2e.util :as util]
             [wally.main :as w]))
 
@@ -66,6 +67,22 @@
                  (+ cloud-ready-ms e2ee-password-poll-ms)
                  0))))))
 
+(def ^:private graph-current-js
+  "Whether the graph `repo` is the app's current graph and it is ready, as
+  the first load waits for it (`pw-page/app-ready-state-js`), with no new
+  graph dialog left open."
+  (str "(repo) => { const s = (" pw-page/app-ready-state-js ")();"
+       " return s.ready && s.currentGraph === repo && !document.querySelector('.new-graph'); }"))
+
+(defn- wait-graph-current!
+  "Waits until the graph `graph-name` is the app's current graph and ready:
+  creating or switching to it ends there."
+  [graph-name what]
+  (util/wait-for-page-fn!
+   (format "%s: graph %s current and ready, its dialog closed (%s)" what graph-name pw-page/app-ready-signal)
+   graph-current-js
+   (str "logseq_db_" graph-name)))
+
 (defn- new-graph-helper
   [graph-name enable-sync? graph-e2ee?]
   (util/search-and-click "Add a DB graph")
@@ -85,9 +102,10 @@
     (maybe-input-e2ee-password)
     (w/wait-for cloud-ready-indicator {:timeout 20000}))
 
-  ;; new graph can blocks the ui because the db need to be created and restored,
-  ;; I have no idea why `search-and-click` failed to auto-wait sometimes.
-  (util/wait-timeout 1000))
+  ;; The app creates and restores the db, makes it current and only then
+  ;; closes the dialog: wait for that, not a fixed time, or the next step
+  ;; (another new graph) opens a second dialog over this one.
+  (wait-graph-current! graph-name "new-graph"))
 
 (defn new-graph
   ([graph-name enable-sync?]
@@ -127,6 +145,9 @@
   (when wait-sync?
     (when need-input-password? (maybe-input-e2ee-password))
     (w/wait-for cloud-ready-indicator {:timeout 20000}))
+  ;; The page title of the graph switched from is visible too: wait for the
+  ;; app to have made this one current
+  (wait-graph-current! to-graph-name "switch-graph")
   (assert/assert-graph-loaded?))
 
 (defn validate-graph

@@ -19,7 +19,7 @@
    for, as printed in their log lines and failure messages."
   "app not restoring (logseq.api db/restoring? not true) + current graph + #search-button visible & enabled + page title visible")
 
-(def ^:private app-ready-state-js
+(def app-ready-state-js
   "The app's own loaded state plus the UI the tests start from. The app sets
    `:db/restoring?` true at start and while a graph restores, and false once
    the graph is restored or created (`frontend.handler/start!` does it in the
