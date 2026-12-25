@@ -841,15 +841,22 @@ let read_response_head ic =
   let length, chunked = headers None false in
   status, line, length, chunked
 
+let consume_valid_trailers line =
+  let rec loop () =
+    match line () with
+    | "" -> ()
+    | trailer ->
+        ignore (String.index trailer ':');
+        loop ()
+  in
+  loop ()
+
 let response_body_refill ic line length chunked =
   if chunked then begin
     let state = ref `Need_size in
     let parse_size () =
       let size = List.hd (String.split_on_char ';' (line ())) in
       int_of_string ("0x" ^ size)
-    in
-    let rec consume_trailers () =
-      if line () <> "" then consume_trailers ()
     in
     let rec refill dst len =
       if len = 0 then 0
@@ -859,7 +866,7 @@ let response_body_refill ic line length chunked =
         | `Need_size ->
             let size = parse_size () in
             if size = 0 then begin
-              consume_trailers ();
+              consume_valid_trailers line;
               state := `Done;
               0
             end else begin
@@ -903,10 +910,7 @@ let read_post_response ic =
         let size = List.hd (String.split_on_char ';' (line ())) in
         match int_of_string ("0x" ^ size) with
         | 0 ->
-            let rec trailers () =
-              if line () <> "" then trailers ()
-            in
-            trailers ();
+            consume_valid_trailers line;
             Buffer.contents buf
         | n ->
             Buffer.add_channel buf ic n;
