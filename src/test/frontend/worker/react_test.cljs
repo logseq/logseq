@@ -61,8 +61,10 @@
       (is (some #{[:frontend.worker.react/block (:db/id block-2)]} affected))
       (is (some #{[:frontend.worker.react/block (:db/id block-3)]} affected)))))
 
+;; This proves how often the siblings are looked up, not how fast: speed is
+;; frontend.worker.react-bench's (`bb dev:benchmark`), not a wall-clock unit assert.
 (deftest affected-keys-bulk-insert-does-not-recompute-right-siblings-per-block
-  (testing "bulk inserts keep affected query invalidation under the performance budget"
+  (testing "bulk inserts look up the siblings once per sibling group, not once per block"
     (let [block-count 300
           conn (db-test/create-conn-with-blocks
                 [{:page {:block/title "Bulk insert"}}])
@@ -77,15 +79,24 @@
                                           :block/created-at 1
                                           :block/updated-at 1})
                                        (range block-count)))
-          started-at (system-time)
-          affected (worker-react/get-affected-queries-keys tx-report)
-          elapsed-ms (- (system-time) started-at)]
-      (println "affected-keys-bulk-insert elapsed:" elapsed-ms "ms")
+          sibling-lookups (atom 0)
+          sibling-entities @#'worker-react/sibling-entities
+          affected (with-redefs [worker-react/sibling-entities (fn [block]
+                                                                 (swap! sibling-lookups inc)
+                                                                 (sibling-entities block))]
+                     (doall (worker-react/get-affected-queries-keys tx-report)))
+          ;; affected-right-order-list-sibling-keys-for groups the touched
+          ;; blocks by parent (sibling-group-key) and loads each group's
+          ;; siblings once: here all of them share the page as parent.
+          sibling-groups (count (distinct (keep #(when (= :block/parent (:a %)) (:v %))
+                                                (:tx-data tx-report))))]
       (is (<= block-count
               (count (filter (fn [[k]]
                                (= :frontend.worker.react/block k))
                              affected))))
-      (is (< elapsed-ms 1000)))))
+      (is (= sibling-groups @sibling-lookups)
+          (str "siblings looked up once per sibling group, not per inserted block: "
+               @sibling-lookups " lookups for " block-count " blocks")))))
 
 (deftest affected-keys-order-list-descendants
   (testing "changing ordered-list parent type affects nested ordered-list descendants"
