@@ -73,15 +73,6 @@
       (finally
         (set! (.-write js/process.stderr) orig-write)))))
 
-(defn- <wait-for-progress!
-  [progress-calls pred max-tries]
-  (p/loop [remaining max-tries]
-    (if (or (pred @progress-calls)
-            (zero? remaining))
-      nil
-      (p/let [_ (p/delay 5)]
-        (p/recur (dec remaining))))))
-
 (def ^:private hang-guard-ms
   "How long `<settled-or-hang` lets a promise stay pending before calling it a
   hang. Only a hang gets near it: it is no speed limit."
@@ -96,6 +87,14 @@
                  (p/create (fn [resolve _reject]
                              (reset! timer (js/setTimeout #(resolve ::hang) hang-guard-ms))))])
         (p/finally #(js/clearTimeout @timer)))))
+
+(defn- record-progress-report!
+  "Appends a progress report to `progress-calls`, and resolves `idle-reported`
+  with it when it is the :idle report, the last one a search index build sends."
+  [progress-calls idle-reported call]
+  (swap! progress-calls conj call)
+  (when (= :idle (get-in call [:payload :status]))
+    (p/resolve! idle-reported call)))
 
 (defn- build-test-platform
   ([]
@@ -451,6 +450,7 @@
               conn (d/create-conn db-schema/schema)
               search-db (fake-db)
               progress-calls (atom [])
+              idle-reported (p/deferred)
               idle-status-atom (:thread-atom/search-input-idle-status @worker-state/*state)]
           (d/transact! conn [{:block/uuid (random-uuid)}])
           (reset! worker-state/*sqlite-conns {test-repo {:search search-db}})
@@ -461,9 +461,10 @@
                   (fn [qkw & args]
                     (when (= qkw :thread-api/search-index-build-progress)
                       (let [[repo payload] args]
-                        (swap! progress-calls conj {:qkw qkw
-                                                    :repo repo
-                                                    :payload payload})))
+                        (record-progress-report! progress-calls idle-reported
+                                                 {:qkw qkw
+                                                  :repo repo
+                                                  :payload payload})))
                     (p/resolved nil)))
           (with-redefs [search/truncate-table! (fn [_db] nil)
                         search/upsert-blocks! (fn [_db _blocks] nil)
@@ -472,15 +473,17 @@
                                               {:id "block-1"
                                                :page "page-1"
                                                :title "Hello"})]
+            ;; The thread api returns once the build has started; wait for
+            ;; the build's last report (:idle), not for a wall-clock poll.
             (-> (p/let [_ (build-index! test-repo true)
-                        _ (<wait-for-progress! progress-calls
-                                               (fn [calls]
-                                                 (= :idle (get-in (last calls) [:payload :status])))
-                                               50)]
+                        idle (<settled-or-hang idle-reported)]
                   (let [statuses (map (comp :status :payload) @progress-calls)
                         completed (some #(when (= :completed (get-in % [:payload :status]))
                                            %)
                                         @progress-calls)]
+                    (is (not= ::hang idle)
+                        (str "no :idle progress report after " hang-guard-ms
+                             " ms; reports so far: " (pr-str (map :payload @progress-calls))))
                     (is (= test-repo (:repo (first @progress-calls))))
                     (is (= :running (first statuses)))
                     (is (some #{:completed} statuses))
@@ -614,6 +617,7 @@
               conn (d/create-conn db-schema/schema)
               search-db (fake-db)
               progress-calls (atom [])
+              idle-reported (p/deferred)
               idle-status-atom (:thread-atom/search-input-idle-status @worker-state/*state)]
           (d/transact! conn [{:block/uuid (random-uuid)}])
           (platform/set-platform! (build-test-platform
@@ -621,8 +625,9 @@
                                     :post-message! (fn [type payload]
                                                      (when (= type :thread-api/search-index-build-progress)
                                                        (let [[repo payload'] payload]
-                                                         (swap! progress-calls conj {:repo repo
-                                                                                     :payload payload'}))))
+                                                         (record-progress-report! progress-calls idle-reported
+                                                                                  {:repo repo
+                                                                                   :payload payload'}))))
                                     :embed-texts (fn [_texts]
                                                    (p/resolved [[0.1 0.2 0.3]]))}))
           (reset! worker-state/*sqlite-conns {test-repo {:search search-db}})
@@ -635,8 +640,9 @@
                   (fn [qkw & args]
                     (when (= qkw :thread-api/search-index-build-progress)
                       (let [[repo payload] args]
-                        (swap! progress-calls conj {:repo repo
-                                                    :payload payload})))
+                        (record-progress-report! progress-calls idle-reported
+                                                 {:repo repo
+                                                  :payload payload})))
                     (p/resolved nil)))
           (with-redefs [search/truncate-table! (fn [_db] nil)
                         search/upsert-blocks! (fn [_db _blocks] nil)
@@ -645,15 +651,17 @@
                                               {:id "block-1"
                                                :page "page-1"
                                                :title "Hello"})]
+            ;; The thread api returns once the build has started; wait for
+            ;; the build's last report (:idle), not for a wall-clock poll.
             (p/let [_ (build-index! test-repo true)
-                    _ (<wait-for-progress! progress-calls
-                                           (fn [calls]
-                                             (= :idle (get-in (last calls) [:payload :status])))
-                                           50)]
+                    idle (<settled-or-hang idle-reported)]
               (let [stages (keep #(get-in % [:payload :stage]) @progress-calls)
                     terminal-progress (some #(when (= 100 (get-in % [:payload :progress]))
                                                %)
                                             @progress-calls)]
+                (is (not= ::hang idle)
+                    (str "no :idle progress report after " hang-guard-ms
+                         " ms; reports so far: " (pr-str (map :payload @progress-calls))))
                 (is (not-any? #{:vector-index :keyword-index} stages))
                 (is (some #{:search-index} stages))
                 (is (= test-repo (:repo terminal-progress)))
