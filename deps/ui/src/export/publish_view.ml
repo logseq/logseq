@@ -255,7 +255,22 @@ let post_payload ~base ~token ~owner_sub ~owner_username ~password
   let payload = if password = "" then payload
     else (W.kw "page-password", W.String password) :: payload in
   let body = Transit.to_string (W.Map payload) in
-  let* content_hash = Asset_store.sha256_hex (Asset_store.utf8_bytes body) in
+  let custom_asset_digest =
+    custom_assets
+    |> List.filter_map (fun (key, value) ->
+         match W.as_string value with
+         | Some digest -> Some (key ^ ":" ^ digest)
+         | None -> None)
+    |> String.concat "\n"
+  in
+  (* Custom publish assets change the rendered page even when the page datoms
+     are unchanged. Include their successful upload digests in the content
+     hash so republishing invalidates the immutable publish object and ETag. *)
+  let content_hash_input =
+    if custom_asset_digest = "" then body
+    else body ^ "\nlogseq/custom-publish-assets\n" ^ custom_asset_digest
+  in
+  let* content_hash = Asset_store.sha256_hex (Asset_store.utf8_bytes content_hash_input) in
   let page = W.Map payload in
   let meta =
     [ "graph", W.String graph_uuid
