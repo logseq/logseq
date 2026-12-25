@@ -560,21 +560,71 @@
   `scroll-making-room!` eases on, so neither the frames' rate nor Playwright's
   round trips skew it. Read in a ResizeObserver callback, which runs after
   the frame's animation frame callbacks (the ease's step among them) and its
-  layout, before paint: its scrollTop, and whether the ease is still under
-  way (`making-room?`: its step that frame fell short of its end, which a
-  scrollTop on whole pixels can reach a frame or more before). And, on the
-  same clock, when each ease is triggered
-  (`window.__apEaseStarts`): `scroll-making-room!` is wrapped, test-only, to
-  stamp the time it is called at, before it takes its own start time.
-  Starting it again starts over; `stop-eases-js` stops it and unwraps it."
+  layout, before paint: its scrollTop, and which eases are still under way
+  (`easing`, their ids): their step that frame fell short of its end, which
+  a scrollTop on whole pixels can reach a frame or more before. And, on the
+  same clock, when each ease is triggered (`window.__apEaseStarts`, by id).
+
+  Read from the page's own web APIs, so a release build (advanced
+  compilation, no app namespaces on `window`) is timed as a dev build is:
+  `requestAnimationFrame`, `cancelAnimationFrame` and `Element.scrollTo` are
+  wrapped, test-only, to watch the callbacks frames are asked for, and
+  nothing else about them changes. An ease (`scroll-making-room!`) asks for
+  a frame as it is triggered, just after it takes its start time, and in
+  each frame its callback steps the body (`scrollTo`, `behavior: instant`)
+  and asks for the next frame as long as it falls short of its end. So a
+  callback that steps the body is an ease's: it was triggered when that
+  callback was first asked for, and it is under way while that callback
+  waits for a frame (asked for, neither run nor cancelled since). Starting
+  it again starts over; `stop-eases-js` stops it and unwraps them."
   (str "() => {
           if (window.__apEaseStop) window.__apEaseStop();
-          const shuiPopup = logseq.shui.popup.core;
-          const scrollMakingRoom = shuiPopup.scroll_making_room_BANG_;
+          const body = () => document.querySelector(\"" dialog " [data-popup-boundary]\");
+          const raf = window.requestAnimationFrame;
+          const caf = window.cancelAnimationFrame;
+          const scrollTo = Element.prototype.scrollTo;
+          // Each callback a frame is asked for: when it first was, and how
+          // many frames it waits for.
+          const callbacks = new WeakMap();
+          const waiting = new Map();
+          const eases = [];
           const starts = window.__apEaseStarts = [];
-          shuiPopup.scroll_making_room_BANG_ = function (...args) {
-            starts.push(performance.now());
-            return scrollMakingRoom.apply(this, args);
+          let running = null;
+          window.requestAnimationFrame = function (cb) {
+            if (typeof cb !== 'function') return raf.call(window, cb);
+            let c = callbacks.get(cb);
+            if (!c) callbacks.set(cb, c = {at: performance.now(), waits: 0, ease: null});
+            const id = raf.call(window, function (ts) {
+              waiting.delete(id);
+              c.waits--;
+              const outer = running;
+              running = {stepped: false};
+              try {
+                return cb.call(this, ts);
+              } finally {
+                if (running.stepped && c.ease == null) {
+                  c.ease = starts.length;
+                  starts.push(c.at);
+                  eases.push(c);
+                }
+                running = outer;
+              }
+            });
+            c.waits++;
+            waiting.set(id, c);
+            return id;
+          };
+          window.cancelAnimationFrame = function (id) {
+            const c = waiting.get(id);
+            if (c) {
+              waiting.delete(id);
+              c.waits--;
+            }
+            return caf.call(window, id);
+          };
+          Element.prototype.scrollTo = function (...args) {
+            if (running && args[0] && args[0].behavior === 'instant' && this === body()) running.stepped = true;
+            return scrollTo.apply(this, args);
           };
           const probe = document.createElement('div');
           probe.style.cssText = 'position:fixed;left:-40px;top:0;width:1px;height:1px;pointer-events:none';
@@ -582,27 +632,31 @@
           const samples = window.__apEase = [];
           let frameTs = null, n = 0, stopped = false;
           const observer = new ResizeObserver(() => {
-            const body = document.querySelector(\"" dialog " [data-popup-boundary]\");
-            if (body && frameTs != null && samples.length < 5000
+            const b = body();
+            if (b && frameTs != null && samples.length < 5000
                 && (!samples.length || samples[samples.length - 1].ts !== frameTs)) {
-              samples.push({ts: frameTs, scroll: body.scrollTop, easing: shuiPopup.making_room_QMARK_(body)});
+              samples.push({ts: frameTs, scroll: b.scrollTop,
+                            easing: eases.filter(c => c.waits > 0).map(c => c.ease)});
             }
           });
           observer.observe(probe);
+          // On the unwrapped requestAnimationFrame: not a callback to watch
           const tick = ts => {
             if (stopped) return;
             frameTs = ts;
             probe.style.width = (++n % 2 + 1) + 'px';
-            requestAnimationFrame(tick);
+            raf.call(window, tick);
           };
           window.__apEaseStop = () => {
             stopped = true;
             observer.disconnect();
             probe.remove();
-            shuiPopup.scroll_making_room_BANG_ = scrollMakingRoom;
+            window.requestAnimationFrame = raf;
+            window.cancelAnimationFrame = caf;
+            Element.prototype.scrollTo = scrollTo;
             window.__apEaseStop = null;
           };
-          requestAnimationFrame(tick);
+          raf.call(window, tick);
         }"))
 
 (def ^:private stop-eases-js
@@ -614,7 +668,8 @@
   (vec (w/eval-js "() => window.__apEase || []")))
 
 (defn- ease-starts
-  "When the eases `record-eases-js` saw were triggered, on the frames' clock."
+  "When the eases `record-eases-js` saw were triggered, on the frames' clock,
+  by id."
   []
   (vec (w/eval-js "() => window.__apEaseStarts || []")))
 
@@ -665,15 +720,25 @@
               settled (ts (last moved))
               at-most (- settled (ts (first moved)))
               painted (inc (- (last moved) (first moved)))
-              ;; Its trigger: the last before the first frame it moved in.
-              started (last (filter #(< % (ts (first moved))) (ease-starts)))
+              ;; Its trigger: the last before the first frame it moved in,
+              ;; and its id.
+              [ease started] (->> (ease-starts)
+                                  (map-indexed vector)
+                                  (filter #(< (second %) (ts (first moved))))
+                                  (sort-by second)
+                                  last)
+              ;; Whether it was still under way in the painted frame `i`
+              ;; (with no trigger seen, whether any ease was).
+              easing? (fn [i]
+                        (let [ids (get (fs i) "easing")]
+                          (if ease (some #(== ease %) ids) (seq ids))))
               ;; The last painted frame, from the first it moved in, it was
               ;; still under way in.
-              still-moving (last (take-while #(get (fs %) "easing") (range (first moved) (count fs))))
+              still-moving (last (take-while easing? (range (first moved) (count fs))))
               at-least (when (and started still-moving) (- (ts still-moving) started))
               ;; The first painted frame, from the first it moved in, it was
               ;; over by: it took no longer than to then.
-              over (first (remove #(get (fs %) "easing") (range (first moved) (count fs))))
+              over (first (remove easing? (range (first moved) (count fs))))
               at-most-eased (when (and started over) (- (ts over) started))
               timing (str "it moved over the frames at ms "
                           (pr-str (map #(Math/round (double (- (ts %) (ts (dec (first moved))))))
@@ -899,27 +964,46 @@
     person))
 
 (def ^:private hold-creation-js
-  "Holds a new property's creation (`upsert-property!` with no property yet)
-  for `ms`, as a slow save would; `window.__e2eCreated` counts the ones
-  done. `release-creation-js` puts it back."
+  "Holds a new property's creation (an `:upsert-property` outliner op with no
+  property yet) for `ms`, as a slow save would; `window.__e2eCreated` counts
+  the ones done. Held on its way to the DB worker, from the page's own web
+  API, so a release build (no app namespaces on `window`) is held as a dev
+  build is: `Worker.postMessage` is wrapped, test-only, to send the request
+  that applies it (Comlink's, `thread-api/apply-outliner-ops`, its ops in
+  transit) `ms` late, and to count the worker's answer to it. Every other
+  message goes as it came. `release-creation-js` puts it back."
   "(ms) => {
-     const h = frontend.handler.db_based.property;
-     const orig = window.__e2eUpsertProperty || h.upsert_property_BANG_;
-     window.__e2eUpsertProperty = orig;
+     const post = window.__e2ePostMessage || Worker.prototype.postMessage;
+     window.__e2ePostMessage = post;
      window.__e2eCreated = 0;
-     h.upsert_property_BANG_ = function (id, schema, opts) {
-       if (id != null) return orig.call(this, id, schema, opts);
-       return new Promise(r => setTimeout(r, ms))
-         .then(() => orig.call(this, id, schema, opts))
-         .then(res => { window.__e2eCreated++; return res; });
+     // [':upsert-property', [null, ...]] anywhere in the ops
+     const creates = x => Array.isArray(x)
+       && ((x[0] === '~:upsert-property' && Array.isArray(x[1]) && x[1][0] === null) || x.some(creates));
+     const creation = m => {
+       const [method, args] = (m && m.type === 'APPLY' && Array.isArray(m.argumentList) ? m.argumentList : [])
+         .map(a => a && a.value);
+       if (method !== 'thread-api/apply-outliner-ops' || typeof args !== 'string') return false;
+       try { return creates(JSON.parse(args)); } catch (e) { return false; }
+     };
+     Worker.prototype.postMessage = function (message, ...rest) {
+       if (!creation(message)) return post.call(this, message, ...rest);
+       const worker = this;
+       const answered = e => {
+         if (!e.data || e.data.id !== message.id) return;
+         worker.removeEventListener('message', answered);
+         // Comlink's answer: RAW for a value, HANDLER for a throw
+         if (e.data.type === 'RAW') window.__e2eCreated++;
+       };
+       worker.addEventListener('message', answered);
+       setTimeout(() => post.call(worker, message, ...rest), ms);
      };
    }")
 
 (def ^:private release-creation-js
   "() => {
-     if (window.__e2eUpsertProperty) {
-       frontend.handler.db_based.property.upsert_property_BANG_ = window.__e2eUpsertProperty;
-       delete window.__e2eUpsertProperty;
+     if (window.__e2ePostMessage) {
+       Worker.prototype.postMessage = window.__e2ePostMessage;
+       delete window.__e2ePostMessage;
      }
    }")
 
