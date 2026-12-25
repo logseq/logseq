@@ -1089,6 +1089,15 @@ ALTER TABLE blocks_fts_next RENAME TO blocks_fts;"))
          (take (if small? (count ids) batch-size))
          (fuzzy-block-rows->results q))))
 
+(defn- sort-by-keyword-score
+  "Orders results of different keyword searches by score, with the page boost of
+  `combine-results`. Hybrid ranking only looks at list positions, so loose fuzzy
+  matches must not precede literal ones."
+  [results]
+  (sort-by (fn [{:keys [id page keyword-score]}]
+             (- (+ (or keyword-score 0) (if (= id page) 2 0))))
+           results))
+
 (defn- keyword-candidates
   [db search-db q tag-title? limit limit-p {:keys [page page-only? code-only?] :as option}]
   (let [match-input (get-match-input q)
@@ -1130,7 +1139,8 @@ ALTER TABLE blocks_fts_next RENAME TO blocks_fts;"))
                              (seq matched-result)))
         fuzzy-result (when-not skip-fuzzy?
                        (search-blocks-fuzzy-aux search-db q page limit))]
-    (concat page-prefix-result exact-title-result fuzzy-result matched-result non-match-result)))
+    (concat page-prefix-result exact-title-result
+            (sort-by-keyword-score (concat fuzzy-result matched-result non-match-result)))))
 
 (defn search-blocks
   "Options:
