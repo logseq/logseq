@@ -543,9 +543,17 @@ let str_len_distance s1 s2 =
 
 (* cljs search-fuzzy/search-normalize *)
 let search_normalize ?(lower_case = true) remove_accents_flag (s : string) : string =
-  let s' = if lower_case then Unicode.lowercase s else s in
-  let normalized = Unicode.nfkc s' in
-  if remove_accents_flag then remove_accents normalized else normalized
+  let len = String.length s in
+  let rec ascii_only i = i = len || (Char.code s.[i] < 0x80 && ascii_only (i + 1)) in
+  if ascii_only 0 then
+    (* ASCII has no NFKC compatibility decomposition and no accents to
+       strip.  Most search candidates take this path, so avoid decoding and
+       rebuilding them through the full Unicode normalizer. *)
+    if lower_case then String.lowercase_ascii s else s
+  else
+    let s' = if lower_case then Unicode.lowercase s else s in
+    let normalized = Unicode.nfkc s' in
+    if remove_accents_flag then remove_accents normalized else normalized
 
 let normalize_for_score s = search_normalize true (clean_str s)
 

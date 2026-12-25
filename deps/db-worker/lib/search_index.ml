@@ -64,6 +64,50 @@ module U16 = struct
     let n = Array.length text and m = Array.length suffix in
     m <= n && eq_at text suffix (n - m) m 0
 
+  (* Search verification rejects most candidates.  Scanning UTF-8 directly
+     avoids materializing every candidate as a UTF-16 array just to discover
+     that the needle is absent.  The ring keeps the last [m] UTF-16 units and
+     follows [String.get_utf_8_uchar] malformed-input semantics, matching
+     [utf16_units]. *)
+  let rec ring_eq_at ring (sub : t) start m j =
+    j = m || (ring.((start + j) mod m) = sub.(j) && ring_eq_at ring sub start m (j + 1))
+
+  let index_of_utf8 (text : string) (sub : t) (from : int) : int option =
+    let m = Array.length sub in
+    if m = 0 then Some (min (max 0 from) (Unicode.js_length text))
+    else
+      let ring = Array.make m 0 in
+      let matches ending =
+        let start = ending - m + 1 in
+        start >= from && ring_eq_at ring sub start m 0
+      in
+      let feed u unit_pos =
+        ring.(unit_pos mod m) <- u;
+        if unit_pos + 1 >= m && matches unit_pos then Some (unit_pos - m + 1)
+        else None
+      in
+      let len = String.length text in
+      let rec scan byte_pos unit_pos =
+        if byte_pos >= len then None
+        else
+          let decoded = String.get_utf_8_uchar text byte_pos in
+          let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+          let byte_next = byte_pos + Uchar.utf_decode_length decoded in
+          if cp <= 0xFFFF then
+            match feed cp unit_pos with
+            | Some _ as hit -> hit
+            | None -> scan byte_next (unit_pos + 1)
+          else
+            let cp' = cp - 0x10000 in
+            match feed (0xD800 lor (cp' lsr 10)) unit_pos with
+            | Some _ as hit -> hit
+            | None ->
+                (match feed (0xDC00 lor (cp' land 0x3FF)) (unit_pos + 1) with
+                 | Some _ as hit -> hit
+                 | None -> scan byte_next (unit_pos + 2))
+      in
+      scan 0 0
+
   let char_at (u : t) i = u.(i)
 end
 
@@ -2651,6 +2695,9 @@ module Cmdk = struct
   let locate text term =
     Option.map (fun i -> i, i + Array.length term) (U16.index_of text term 0)
 
+  let locate_text text term =
+    Option.map (fun i -> i, i + Array.length term) (U16.index_of_utf8 text term 0)
+
   (* Keep surrogate pairs together when matching initials. *)
   let fuzzy_spans text query =
     let rec loop only_initials start i acc =
@@ -2809,7 +2856,7 @@ module Cmdk = struct
           let result = result_of_row ~id ~block ~page:(bind_text row.(1)) () in
           let field source text =
             let text = normalize text in
-            classify result source text (U16.of_string text)
+            classify result source text (lazy (U16.of_string text))
           in
           (* Never use the concatenated search document as evidence. *)
           match Option.bind (block_result_title block) (field (if page then Page_name else Body)) with
@@ -2832,13 +2879,14 @@ module Cmdk = struct
       List.iter remember hits;
       hits
     in
-    let literal row source text units =
-      match locate units needle with
+    let literal row source text units_lazy =
+      match locate_text text needle with
       | None -> None
       | Some (0, _) when opts.opt_page = None && (source = Page_name || source = Alias_name) && text <> query ->
           (* Prefix hits have their own budget, not a second one in FTS. *)
           None
       | Some span ->
+          let units = Lazy.force units_lazy in
           let tier = if text <> query then Phrase else match source with
             | Body -> Exact_block | Alias_name -> Alias | Page_name -> Canonical | Context -> Phrase in
           Some (make_hit row tier source units [span] 0.)
@@ -2847,11 +2895,11 @@ module Cmdk = struct
     let phrases = matching (Unicode.trim q) 100 |> pool 100 literal in
     let anchor, fuzzy_anchor =
       if List.length terms > 1 then anchors db (List.map sanitize terms) else None, None in
-    let all_terms row source _ units =
-      if source <> Body || locate units needle <> None then None else
-        let spans = List.filter_map (locate units) term_units in
+    let all_terms row source text units_lazy =
+      if source <> Body || locate_text text needle <> None then None else
+        let spans = List.filter_map (locate_text text) term_units in
         if List.length spans <> List.length terms then None
-        else Some (make_hit row All_terms source units spans 0.)
+        else Some (make_hit row All_terms source (Lazy.force units_lazy) spans 0.)
     in
     let apart =
       match terms with
@@ -2877,9 +2925,9 @@ module Cmdk = struct
       if part = query || not (has_trigram part) then []
       else
         let component = U16.of_string part in
-        let classify row source _ units =
-          Option.map (fun span -> make_hit row Component source units [span] 0.)
-            (locate units component)
+        let classify row source text units_lazy =
+          Option.map (fun span -> make_hit row Component source (Lazy.force units_lazy) [span] 0.)
+            (locate_text text component)
         in
         matching part 100 |> pool (100 - List.length phrases) classify
     in
@@ -2891,10 +2939,11 @@ module Cmdk = struct
       let title = Unicode.lowercase (bind_text row.(2)) in
       List.for_all (Ns_util.str_contains title) indexed_short
     in
-    let fuzzy row source text units =
-      if source = Context || locate units needle <> None
+    let fuzzy row source text units_lazy =
+      if source = Context || locate_text text needle <> None
          || List.exists (fun term -> not (Ns_util.str_contains text term)) short
       then None else
+        let units = Lazy.force units_lazy in
         let hit = make_hit row Fuzzy source units in
         if transposed units needle then Some (hit [0, Array.length units] 0.)
         else Option.map (fun spans -> hit spans (Fz.score query text)) (fuzzy_spans units initials)
