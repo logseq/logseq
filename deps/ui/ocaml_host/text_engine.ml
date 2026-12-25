@@ -113,7 +113,7 @@ type t = {
   editing_layouts : (int, int * Lui_text.Cache.t) Hashtbl.t;
   static_layouts : (int, Lui_text.Cache.t) Hashtbl.t;
   mutable layout_revision : int;
-  flow_bodies : (int, int * int * flow_body option) Hashtbl.t;
+  flow_bodies : (int, int * int * int * flow_body option) Hashtbl.t;
   flow_placements : (int, Lui_paint.text_placement) Hashtbl.t;
   mutable flow_placement_stamp : (Lui_store.t * int) option;
   mutable flow_revision : int;
@@ -694,6 +694,104 @@ let cached_flow_placement t store id =
       Hashtbl.add t.flow_placements id placement;
       placement
 
+let option_equal eq left right =
+  match left, right with
+  | None, None -> true
+  | Some left, Some right -> eq left right
+  | None, Some _ | Some _, None -> false
+
+let inline_object_equal (left : Lui_text.inline_object) (right : Lui_text.inline_object) =
+  left.object_width = right.object_width
+  && left.object_ascent = right.object_ascent
+  && left.object_descent = right.object_descent
+
+let span_style_equal (left : Lui_text.span_style) (right : Lui_text.span_style) =
+  option_equal (fun left right -> left == right) left.sfont right.sfont
+  && left.scolor = right.scolor
+  && left.skern = right.skern
+  && left.sunder = right.sunder
+  && option_equal inline_object_equal left.sobject right.sobject
+
+let span_input_equal (left : Lui_text.span) (right : Lui_text.span) =
+  left.range = right.range
+  && span_style_equal left.style right.style
+
+let projection_equal left right =
+  left.flow_lo = right.flow_lo
+  && left.flow_hi = right.flow_hi
+  && left.content_lo = right.content_lo
+  && left.content_hi = right.content_hi
+
+let flow_range_equal left right =
+  left.range_node = right.range_node
+  && projection_equal left.range_projection right.range_projection
+  && left.range_visible = right.range_visible
+  && left.range_object = right.range_object
+
+let piece_equal left right =
+  left.piece_node = right.piece_node
+  && left.piece_lo = right.piece_lo
+  && left.piece_hi = right.piece_hi
+
+let list_equal equal left right =
+  let rec loop left right =
+    match left, right with
+    | [], [] -> true
+    | left :: left_rest, right :: right_rest ->
+        equal left right && loop left_rest right_rest
+    | [], _ :: _ | _ :: _, [] -> false
+  in
+  loop left right
+
+let array_equal equal left right =
+  Array.length left = Array.length right
+  && (let same = ref true in
+      for index = 0 to Array.length left - 1 do
+        same := !same && equal left.(index) right.(index)
+      done;
+      !same)
+
+(* A store revision rebuilds every flow body even when the edited nodes are
+   unrelated. Geometry depends only on the flattened text/range/span input
+   below, so an unchanged input can carry the small text-flow result cache
+   across that rebuild without reusing stale geometry. *)
+let flow_input_equal left right =
+  (match left.flow_spans, right.flow_spans with
+   | [], [] -> true
+   | left_span :: _, right_span :: _ -> left_span.text = right_span.text
+   | [], _ :: _ | _ :: _, [] -> false)
+  && list_equal span_input_equal left.flow_spans right.flow_spans
+  && list_equal flow_range_equal left.flow_ranges right.flow_ranges
+  && array_equal piece_equal left.flow_pieces right.flow_pieces
+  && list_equal flow_range_equal left.flow_objects right.flow_objects
+
+(* A node's revision marks every write to that node, including visibility
+   and other paint-state writes that can affect flattened flow content. Walk
+   only the root's ancestors and descendants: writes elsewhere cannot change
+   its flattened flow input, while walking the whole patch journal once per
+   root is itself quadratic on large documents. *)
+let flow_cache_invalidated store root since_revision =
+  let rec ancestor_invalid node fuel =
+    if node = 0 || fuel <= 0 then false
+    else match Lui_store.find_opt store node with
+      | None -> true
+      | Some store_node ->
+        Lui_store.node_revision store_node > since_revision
+        || ancestor_invalid (Option.value (Lui_store.node_parent store_node) ~default:0) (fuel - 1)
+  in
+  let rec descendant_invalid node =
+    match Lui_store.find_opt store node with
+    | None -> true
+    | Some store_node ->
+      Lui_store.node_revision store_node > since_revision
+      || children_invalid (Lui_store.child_ids store node)
+  and children_invalid children =
+    match children with
+    | [] -> false
+    | child :: rest -> descendant_invalid child || children_invalid rest
+  in
+  ancestor_invalid root (Lui_store.node_count store + 1) || descendant_invalid root
+
 let flow_body t id =
   let store = t.store () in
   let revision = Lui_store.layout_rev store in
@@ -705,8 +803,22 @@ let flow_body t id =
   end;
   if not (is_flow_root store id) then None
   else match Hashtbl.find_opt t.flow_bodies id with
-  | Some (previous,theme,body) when previous=revision && theme= !Theme_vars.generation -> body
+  | Some (previous, _, theme, body) when previous=revision && theme= !Theme_vars.generation -> body
   | previous ->
+    let store_revision = Lui_store.revision store in
+    let reusable =
+      match previous with
+      | Some (_, previous_store_revision, theme, cached_body)
+        when theme = !Theme_vars.generation
+          && not (flow_cache_invalidated store id previous_store_revision) ->
+        Some cached_body
+      | _ -> None
+    in
+    match reusable with
+    | Some body ->
+      Hashtbl.replace t.flow_bodies id (revision, store_revision, !Theme_vars.generation, body);
+      body
+    | None ->
     let buffer = Buffer.create 128 and spans = ref [] and ranges = ref [] and pieces = ref [] and objects = ref [] in
     let supported = ref true in
     let add_text node text =
@@ -829,11 +941,19 @@ let flow_body t id =
       Some {flow_spans=List.rev_map (fun (range,style) -> {Lui_text.text;range;style}) !spans;
         flow_ranges=ranges;flow_range_table=range_table;
         flow_pieces;flow_objects=List.rev !objects;title_layout=None;flow_results=[]} in
-    (match previous,body with
-     | Some (_,_,Some old),Some body when old.flow_spans<>body.flow_spans ->
+    let body =
+      match body, previous with
+      | Some body, Some (_, _, _, Some old_body) when flow_input_equal old_body body ->
+        body.title_layout <- old_body.title_layout;
+        body.flow_results <- old_body.flow_results;
+        Some body
+      | _ -> body
+    in
+    (match previous, body with
+     | Some (_, _, _, Some old_body), Some body when not (flow_input_equal old_body body) ->
        Lui_text.Cache.clear (layout_cache t id)
      | _ -> ());
-    Hashtbl.replace t.flow_bodies id (revision, !Theme_vars.generation,body);
+    Hashtbl.replace t.flow_bodies id (revision, store_revision, !Theme_vars.generation, body);
     body
 
 (* Layout snaps both edges independently, so the paint rectangle can be
