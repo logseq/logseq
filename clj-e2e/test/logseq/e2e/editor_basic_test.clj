@@ -9,6 +9,7 @@
    [logseq.e2e.fixtures :as fixtures]
    [logseq.e2e.keyboard :as k]
    [logseq.e2e.page :as p]
+   [logseq.e2e.playwright-page :as pw-page]
    [logseq.e2e.util :as util]
    [wally.main :as w]))
 
@@ -108,12 +109,15 @@
     block-count)))
 
 (defn- enable-virtualized-rendering!
+  "Drops ?rtc-test=true from the URL and reloads, so the app renders long
+  lists virtualized. Waits for the app's ready signal after the reload, as
+  the first load does, not a page title within 5 s."
   []
   (w/eval-js
    "() => {
       history.replaceState(null, '', location.pathname + location.hash);
     }")
-  (w/refresh)
+  (pw-page/reload-and-wait-app-ready! "enable-virtualized-rendering")
   (assert/assert-graph-loaded?))
 
 (defn- js-json
