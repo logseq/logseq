@@ -44,6 +44,39 @@ external present_accessory : int -> unit = "logseq_native_present_accessory"
 external style_quick_capture : int -> unit = "logseq_native_style_quick_capture"
 external prepare_capture_pipe : Unix.file_descr -> unit = "logseq_native_prepare_capture_pipe"
 
+let usage () =
+  let prog =
+    if Array.length Sys.argv > 0 then Filename.basename Sys.argv.(0)
+    else "LogseqNative"
+  in
+  let lines =
+    [ Printf.sprintf "Usage: %s [OPTIONS]" prog
+    ; ""
+    ; "Logseq Native desktop application (experimental)."
+    ; ""
+    ; "Options:"
+    ; "  -h, --help                 Show this help message and exit"
+    ; "  --quick-capture [GRAPH]    Open Quick Capture for GRAPH (macOS/Linux)"
+    ; "  --initial-hash HASH        Navigate to HASH on startup"
+    ; "  --settings-window GRAPH    Open the settings window for GRAPH" ]
+  in
+  print_endline (String.concat "\n" lines);
+  flush stdout
+
+let () =
+  let rec has_help i =
+    if i >= Array.length Sys.argv then false
+    else
+      match Sys.argv.(i) with
+      | "--" -> false
+      | "-h" | "--help" -> true
+      | _ -> has_help (i + 1)
+  in
+  if has_help 1 then begin
+    usage ();
+    exit 0
+  end
+
 let quick_capture_window =
   if Host_platform.is_macos && Array.mem "--quick-capture" Sys.argv then Capture_service.launch_editor ();
   let rec find i =
