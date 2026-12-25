@@ -113,7 +113,17 @@ let restore_sized db addr =
                  Storage_root { root with storage_ref_type = Persistent_sorted_set.Weak }
              | payload -> payload
            in
-           Some (payload, String.length content))
+           let address_units =
+             match row_text row 1 with
+             | Some json -> Unicode.js_length json
+             | None -> 0
+           in
+           (* A UTF-8 code point uses at most three bytes per UTF-16 unit
+              (astral pairs use only two per unit). Use that upper bound so
+              the cache stays within its byte budget on both native UTF-8
+              strings and browser/Node UTF-16 strings, and include the
+              separate child-address column in the stored payload weight. *)
+           Some (payload, 3 * (Unicode.js_length content + address_units)))
 
 let restore db addr = Option.map fst (restore_sized db addr)
 
