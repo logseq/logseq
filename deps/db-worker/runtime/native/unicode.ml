@@ -156,18 +156,24 @@ let utf16_units s =
 
 let of_utf16_units units =
   let n = Array.length units in
-  let rec decode i acc =
-    if i >= n then encode_utf8 (List.rev acc)
-    else
+  let buf = Buffer.create n in
+  let add cp = Buffer.add_utf_8_uchar buf (Uchar.of_int cp) in
+  let rec decode i =
+    if i < n then begin
       let u = units.(i) in
       if u >= 0xD800 && u <= 0xDBFF && i + 1 < n
-         && units.(i + 1) >= 0xDC00 && units.(i + 1) <= 0xDFFF then
-        let cp = 0x10000 + ((u - 0xD800) lsl 10) + (units.(i + 1) - 0xDC00) in
-        decode (i + 2) (cp :: acc)
-      else
-        decode (i + 1) ((if u >= 0xD800 && u <= 0xDFFF then 0xFFFD else u) :: acc)
+         && units.(i + 1) >= 0xDC00 && units.(i + 1) <= 0xDFFF then begin
+        add (0x10000 + ((u - 0xD800) lsl 10) + (units.(i + 1) - 0xDC00));
+        decode (i + 2)
+      end
+      else begin
+        add (if u >= 0xD800 && u <= 0xDFFF then 0xFFFD else u);
+        decode (i + 1)
+      end
+    end
   in
-  decode 0 []
+  decode 0;
+  Buffer.contents buf
 
 (* subs on UTF-16 units — a boundary inside an astral char keeps/drops
    the whole char (a lone surrogate is not encodable). *)
