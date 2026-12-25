@@ -1411,6 +1411,9 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
      entity loses its pre-tx parent and validate-tx-report rejects the
      parentless block, failing the whole entry *)
   let parent_edge_dropped : (string, unit) Hashtbl.t = Hashtbl.create 4 in
+  (* block/page is required too: when a replacement page ref is dropped as
+     unresolvable, the paired old-page retraction must not survive either. *)
+  let page_edge_dropped : (string, unit) Hashtbl.t = Hashtbl.create 4 in
   (* the pass reruns to a fixpoint: created-uuids count only what the
      surviving items create, so a ref kept by a creator that a later
      filter drops turns missing on the next pass. Drops are monotonic
@@ -1703,7 +1706,11 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
                            else
                              match filter_missing_deep v with
                              | Some v' -> rewrite_v_at3 item v'
-                             | None -> None)
+                             | None ->
+                                 if a' = "block/page" && op = Wire.keyword "db/add" then
+                                   Hashtbl.replace page_edge_dropped
+                                     (Transit_codec.to_string e) ();
+                                 None)
                        | _ ->
                            if drop_e_lookup && missing_lookup_refs v <> []
                            then None
@@ -1773,15 +1780,19 @@ let sanitize_pending_tx_refs ?uuid_exists ?(attr_live = fun _ -> true)
       items
   in
   let rewritten =
-    if Hashtbl.length parent_edge_dropped = 0 then rewritten
+    if Hashtbl.length parent_edge_dropped = 0
+       && Hashtbl.length page_edge_dropped = 0
+    then rewritten
     else
       List.filter_map
         (fun item ->
            match item with
            | Wire.Array (op :: e :: a :: _) | Wire.List (op :: e :: a :: _)
              when op = Wire.keyword "db/retract"
-                  && a = Wire.keyword "block/parent"
-                  && Hashtbl.mem parent_edge_dropped (Transit_codec.to_string e) ->
+                  && ((a = Wire.keyword "block/parent"
+                       && Hashtbl.mem parent_edge_dropped (Transit_codec.to_string e))
+                      || (a = Wire.keyword "block/page"
+                          && Hashtbl.mem page_edge_dropped (Transit_codec.to_string e))) ->
                dropped := item :: !dropped;
                None
            | _ -> Some item)
