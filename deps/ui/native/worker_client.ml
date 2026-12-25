@@ -97,7 +97,8 @@ let next_call = ref 0
    not silently discard input that never reached the worker. *)
 let close_critical_write name =
   match method_name name with
-  | "apply-outliner-ops" | "transact" -> true
+  | "apply-outliner-ops" | "transact" | "delete-comment"
+  | "undo-redo-undo" | "undo-redo-redo" -> true
   | _ -> false
 
 let invoke t name args =
