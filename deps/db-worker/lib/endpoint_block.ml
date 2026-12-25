@@ -117,7 +117,7 @@ let plain_render_block ~cache db (block : entity) : bool =
 
 let block_positioned_properties_map ~cache db (block : entity) : Wire.t =
   let own_property_ids, direct_value =
-    Render_snapshot.direct_block_property_lookup db block.id
+    Render_snapshot.direct_block_property_lookup ~cache db block.id
   in
   Wire.Map
     (List.map

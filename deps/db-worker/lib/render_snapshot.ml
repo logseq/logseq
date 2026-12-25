@@ -33,6 +33,11 @@ type display_property_policy =
   ; hide_empty : bool
   }
 
+type direct_property_scan =
+  { db_property_datoms : datom list
+  ; plain_property_datoms : datom list
+  }
+
 type batch_cache =
   { ref_cache : Block_breadcrumb.cache
   ; attr_schema : (attr, value_type option * cardinality option) Hashtbl.t
@@ -52,6 +57,7 @@ type batch_cache =
   ; sort_keys : (entity_id, value option * string) Hashtbl.t
   ; many_attrs : (attr, bool) Hashtbl.t
   ; recycled_status : (entity_id, bool) Hashtbl.t
+  ; direct_property_scans : (entity_id, direct_property_scan) Hashtbl.t
   ; mutable hidden_eid_pred : (entity_id option -> bool) option
   }
 
@@ -71,6 +77,7 @@ let new_batch_cache () : batch_cache =
   ; sort_keys = Hashtbl.create 63
   ; many_attrs = Hashtbl.create 63
   ; recycled_status = Hashtbl.create 127
+  ; direct_property_scans = Hashtbl.create 127
   ; hidden_eid_pred = None }
 
 let ent_of_id ~(cache : batch_cache) (db : db) (id : entity_id) : entity option =
@@ -405,17 +412,63 @@ let direct_block_property_ids (db : db) (block_id : entity_id) : string list =
   |> List.of_seq
   |> List.sort_uniq String.compare
 
+(* Property rendering has two historically different property predicates:
+   positioned properties use db-property/property?, while display rows use
+   worker-plain's db-property-pred. Keep both filtered views but produce them
+   in one bounded entity scan; render batches repeatedly read the same block
+   through all three property paths. *)
+let scan_direct_block_properties (db : db) (block_id : entity_id)
+    : direct_property_scan =
+  let db_rev, plain_rev =
+    datoms db Eavt ~e:block_id ()
+    |> Seq.fold_left
+         (fun (db_rev, plain_rev) (d : datom) ->
+           let db_rev =
+             if Db_property.property d.a then d :: db_rev else db_rev
+           in
+           let plain_rev =
+             if Plain_value.db_property_pred d.a then d :: plain_rev else plain_rev
+           in
+           db_rev, plain_rev)
+         ([], [])
+  in
+  { db_property_datoms = List.rev db_rev
+  ; plain_property_datoms = List.rev plain_rev
+  }
+
+let cached_direct_block_properties ~(cache : batch_cache) (db : db)
+    (block_id : entity_id) : direct_property_scan =
+  match Hashtbl.find_opt cache.direct_property_scans block_id with
+  | Some scan -> scan
+  | None ->
+      let scan = scan_direct_block_properties db block_id in
+      Hashtbl.replace cache.direct_property_scans block_id scan;
+      scan
+
+let direct_plain_property_datoms ?cache (db : db) (block_id : entity_id)
+    : datom list =
+  match cache with
+  | Some cache ->
+      (cached_direct_block_properties ~cache db block_id).plain_property_datoms
+  | None ->
+      (scan_direct_block_properties db block_id).plain_property_datoms
+
 (* Positioned-property rendering needs both the direct property id set and
-   the first direct value for each of those properties.  Collect both in the
-   same bounded entity scan instead of re-seeking the entity once per
+   the first direct value for each of those properties.  Collect both from
+   the shared bounded entity scan instead of re-seeking the entity once per
    property. *)
-let direct_block_property_lookup (db : db) (block_id : entity_id)
+let direct_block_property_lookup ?cache (db : db) (block_id : entity_id)
     : string list * (attr -> value option) =
+  let scan =
+    match cache with
+    | Some cache -> cached_direct_block_properties ~cache db block_id
+    | None -> scan_direct_block_properties db block_id
+  in
   let values = Hashtbl.create 8 in
-  datoms db Eavt ~e:block_id ()
-  |> Seq.iter (fun (d : datom) ->
-       if Db_property.property d.a && not (Hashtbl.mem values d.a) then
-         Hashtbl.add values d.a d.v);
+  List.iter
+    (fun (d : datom) ->
+      if not (Hashtbl.mem values d.a) then Hashtbl.add values d.a d.v)
+    scan.db_property_datoms;
   let ids =
     Hashtbl.fold (fun a _ acc -> a :: acc) values []
     |> List.sort_uniq String.compare

@@ -37,17 +37,16 @@ let display_properties_for_block ?cache db (block : entity) : (Wire.t * Wire.t) 
     | None -> Ldb.many_attr db
     | Some cache -> Render_snapshot.many_attr ~cache db in
   let props =
-    Seq.fold_left
+    List.fold_left
          (fun acc (d : datom) ->
-           if Plain_value.db_property_pred d.a then
-             let v = display_property_value d.a d.v in
-             if many_attr d.a then
-               match Plain_value.map_get d.a acc with
-               | Some (Wire.Set vs) -> Plain_value.assoc d.a (Wire.Set (v :: vs)) acc
-               | _ -> Plain_value.assoc d.a (Wire.Set [ v ]) acc
-             else Plain_value.assoc d.a v acc
-           else acc)
-         [] (datoms db Eavt ~e:block.id ())
+           let v = display_property_value d.a d.v in
+           if many_attr d.a then
+             match Plain_value.map_get d.a acc with
+             | Some (Wire.Set vs) -> Plain_value.assoc d.a (Wire.Set (v :: vs)) acc
+             | _ -> Plain_value.assoc d.a (Wire.Set [ v ]) acc
+           else Plain_value.assoc d.a v acc)
+         []
+         (Render_snapshot.direct_plain_property_datoms ?cache db block.id)
   in
   let props =
     List.map
@@ -241,9 +240,8 @@ let block_class_properties ?cache db (block : entity) :
    idents, in encounter order *)
 let block_property_keys ?cache db (block : entity) : attr list =
   let own_keys =
-    List.of_seq (datoms db Eavt ~e:block.id ())
-    |> List.filter_map (fun (d : datom) ->
-           if Plain_value.db_property_pred d.a then Some d.a else None)
+    Render_snapshot.direct_plain_property_datoms ?cache db block.id
+    |> List.map (fun (d : datom) -> d.a)
     |> List.sort_uniq String.compare
   in
   let class_keys =

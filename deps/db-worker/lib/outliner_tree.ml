@@ -308,6 +308,12 @@ let with_property_cache db render =
         + Hashtbl.length cache.entity_by_id
         + Hashtbl.length cache.recycled_status
         + Hashtbl.length cache.many_attrs
+        + Hashtbl.fold
+            (fun _ scan acc ->
+              acc
+              + List.length scan.Render_snapshot.db_property_datoms
+              + List.length scan.Render_snapshot.plain_property_datoms)
+            cache.direct_property_scans 0
         + Hashtbl.length (cache.plain_property_refs.Plain_value.ref_attrs) in
       if entries <= 512 then
         window.properties <- Some cache;
