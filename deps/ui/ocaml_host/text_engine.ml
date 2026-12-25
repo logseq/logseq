@@ -71,6 +71,9 @@ type flow_body = {
   flow_pieces : flow_piece array;
   flow_objects : flow_range list;
   mutable title_layout : (Lui_text.layout * float * Lui_text.layout) option;
+  mutable flow_results :
+    (float * float * Lui_text.font * float option * int option
+     * Lui_paint.text_flow_layout) list;
 }
 
 type flow_surface = {
@@ -825,7 +828,7 @@ let flow_body t id =
       in
       Some {flow_spans=List.rev_map (fun (range,style) -> {Lui_text.text;range;style}) !spans;
         flow_ranges=ranges;flow_range_table=range_table;
-        flow_pieces;flow_objects=List.rev !objects;title_layout=None} in
+        flow_pieces;flow_objects=List.rev !objects;title_layout=None;flow_results=[]} in
     (match previous,body with
      | Some (_,_,Some old),Some body when old.flow_spans<>body.flow_spans ->
        Lui_text.Cache.clear (layout_cache t id)
@@ -838,7 +841,7 @@ let flow_body t id =
 let text_fit_width width =
   if width > 0. then width +. 1. else width
 
-let shaped_flow t id offered =
+let shaped_flow_detail t id offered =
   match flow_body t id with
   | None -> None
   | Some body ->
@@ -870,7 +873,11 @@ let shaped_flow t id offered =
           adjusted
       | _ -> layout
     in
-    Some (body,layout)
+    let max_lines = Option.map int_of_float (num_prop store id "line-clamp") in
+    Some (body,layout,width,font,line_height,max_lines)
+
+let shaped_flow t id offered =
+  Option.map (fun (body,layout,_,_,_,_) -> body,layout) (shaped_flow_detail t id offered)
 
 let flow_span_rects layout first last =
   if first=last then [Lui_text.caret_rect layout first]
@@ -958,19 +965,43 @@ let flow_node_bounds t layout range =
       if !x0=infinity then None else Some (!x0,!y0,!x1,!y1)
 
 let text_flow t id offered =
-  match shaped_flow t id offered with
+  match shaped_flow_detail t id offered with
   | None -> None
-  | Some (body,layout) ->
+  | Some (body,layout,width,font,line_height,max_lines) ->
     let scale=t.scale () in
-    let rects=List.filter_map (fun range ->
-      if not range.range_visible then None else
-      match flow_node_bounds t layout range with
-      | None -> None
-      | Some (x,y,right,bottom) ->
-        Some (range.range_node,
-          {Lui_scene.x=x*.scale;y=y*.scale;w=(right-.x)*.scale;h=(bottom-.y)*.scale})) body.flow_ranges in
-    Some {Lui_paint.flow_width=layout.lay_width*.scale;flow_height=layout.lay_height*.scale;
-      flow_rects=rects}
+    let cached =
+      List.find_opt (fun (cached_width,cached_scale,cached_font,cached_line_height,cached_max_lines,_) ->
+        cached_width = width && cached_scale = scale && cached_font == font
+        && cached_line_height = line_height && cached_max_lines = max_lines)
+        body.flow_results
+    in
+    (match cached with
+     | Some (_,_,_,_,_,flow) -> Some flow
+     | None ->
+       let rects=List.filter_map (fun range ->
+         if not range.range_visible then None else
+         match flow_node_bounds t layout range with
+         | None -> None
+         | Some (x,y,right,bottom) ->
+           Some (range.range_node,
+             {Lui_scene.x=x*.scale;y=y*.scale;w=(right-.x)*.scale;h=(bottom-.y)*.scale})) body.flow_ranges in
+       let flow =
+         {Lui_paint.flow_width=layout.lay_width*.scale;flow_height=layout.lay_height*.scale;
+          flow_rects=rects}
+       in
+       (* Flow nodes are measured and then collected again in the same layout
+          pass. Keep a tiny per-body result cache keyed by the normalized
+          shaping inputs; otherwise every pass rebuilds one rect list per
+          inline range, which dominates allocation on reference-dense titles. *)
+       let rec keep count = function
+         | [] -> []
+         | _ when count = 0 -> []
+         | entry :: rest -> entry :: keep (count - 1) rest
+       in
+       body.flow_results <-
+         (width,scale,font,line_height,max_lines,flow)
+         :: keep 3 body.flow_results;
+       Some flow)
 
 let shaped_flow_in_rect t id rect =
   Option.bind (flow_body t id) (fun _ ->
@@ -979,7 +1010,7 @@ let shaped_flow_in_rect t id rect =
     let width =
       if num_prop store id "line-clamp" = Some 1. then text_fit_width rect.w
       else rect.w in
-    Option.map (fun (body,layout) -> body,layout,rect) (shaped_flow t id width))
+    Option.map (fun (body,layout,_,_,_,_) -> body,layout,rect) (shaped_flow_detail t id width))
 
 let flow_surface t id rect =
   Option.map (fun (body,layout,(rect:Lui_scene.rect)) ->
