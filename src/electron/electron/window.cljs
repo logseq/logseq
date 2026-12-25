@@ -236,8 +236,15 @@
 
           native-theme-handler
           (fn []
-            (when-not (.isDestroyed win)
+            (when (and (not (.isDestroyed win))
+                       (= "system" (.-themeSource nativeTheme)))
               (.send web-contents "native-theme-updated" (.-shouldUseDarkColors nativeTheme))))
+
+          native-theme-unsubscribed? (atom false)
+          unsubscribe-native-theme!
+          (fn []
+            (when (compare-and-set! native-theme-unsubscribed? false true)
+              (.off nativeTheme "updated" native-theme-handler)))
 
           window-open-handler
           (fn [^js details]
@@ -280,7 +287,8 @@
         (.on "maximize" #(.send web-contents "maximize" true))
         (.on "unmaximize" #(.send web-contents "maximize" false))
         (.on "focus" focus-handler)
-        (.on "blur" blur-handler))
+        (.on "blur" blur-handler)
+        (.once "closed" unsubscribe-native-theme!))
 
       (.on nativeTheme "updated" native-theme-handler)
 
@@ -290,11 +298,12 @@
           (.off "context-menu" context-menu-handler)
           (.off "will-navigate" will-navigate-handler))
 
-        (.off nativeTheme "updated" native-theme-handler)
+        (unsubscribe-native-theme!)
 
         (doto win
           (.off "enter-full-screen")
           (.off "leave-full-screen")
           (.off "focus" focus-handler)
-          (.off "blur" blur-handler))))
+          (.off "blur" blur-handler)
+          (.off "closed" unsubscribe-native-theme!))))
     #()))

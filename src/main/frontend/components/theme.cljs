@@ -142,11 +142,6 @@
      [system-theme?])
 
     (hooks/use-effect!
-     #(when (util/electron?)
-        (ipc/ipc :setNativeThemeSource (if system-theme? "system" theme)))
-     [theme system-theme?])
-
-    (hooks/use-effect!
      #(ui/apply-platform-style! {:adwaita? adwaita?
                                  :native-titlebar? native-titlebar?
                                  :desktop-env desktop-env

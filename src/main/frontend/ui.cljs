@@ -459,6 +459,8 @@
                ["window-focus" #(do (js-invoke cl (if % "remove" "add") "is-window-unfocused")
                                     (state/set-state! :electron/window-focused? (boolean %)))]
                ["native-theme-updated" #(state/sync-system-theme! (boolean %))]
+               ["theme-mode-updated" #(when-let [payload (js->clj % :keywordize-keys true)]
+                                        (state/apply-external-theme-mode! payload))]
                ["desktop-env-updated" #(when-let [env (js->clj % :keywordize-keys true)]
                                          (state/set-state! :electron/desktop-env env))]]]
         (.on js/window.apis event function))
@@ -479,8 +481,12 @@
                    (state/set-state! :electron/window-focused? false))
                  (when desktopEnv
                    (state/set-state! :electron/desktop-env desktopEnv))
-                 (when (boolean? shouldUseDarkColors)
-                   (state/sync-system-theme! shouldUseDarkColors)))))))
+                 (let [snapshot (rfx/snapshot)]
+                   (if (:ui/system-theme? snapshot)
+                     (when (boolean? shouldUseDarkColors)
+                       (state/sync-system-theme! shouldUseDarkColors))
+                     (when-let [theme (:ui/theme snapshot)]
+                       (ipc/ipc :setNativeThemeSource theme)))))))))
 
 (defn inject-dynamic-style-node!
   []

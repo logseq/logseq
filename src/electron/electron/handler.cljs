@@ -400,9 +400,16 @@
      :shouldUseDarkColors (.-shouldUseDarkColors nativeTheme)
      :desktopEnv desktop-env}))
 
-(defmethod handle :setNativeThemeSource [_win [_ source]]
+(defmethod handle :setNativeThemeSource [sender-win [_ source]]
   (when (contains? #{"system" "light" "dark"} source)
-    (set! (.-themeSource nativeTheme) source))
+    (set! (.-themeSource nativeTheme) source)
+    (let [payload #js {:source source
+                       :shouldUseDarkColors (.-shouldUseDarkColors nativeTheme)}]
+      (doseq [^js w (win/get-all-windows)]
+        (when (and w
+                   (not= w sender-win)
+                   (not (.isDestroyed w)))
+          (.send (.-webContents w) "theme-mode-updated" payload)))))
   nil)
 
 (defmethod handle :getAssetsFiles [^js win [_ {:keys [exts]}]]

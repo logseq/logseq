@@ -86,11 +86,12 @@
       (is (= 0 (:contrast (desktop-env/parse-portal-appearance unset-sample))))
       (is (nil? (:accent-rgb (desktop-env/parse-portal-appearance over-sample))))))
 
-  (testing "parses Portal button-layout, icon-theme, accent-color name, and fonts from ReadAll output"
-    (let [sample "({'org.gnome.desktop.interface': {'icon-theme': <'Adwaita'>, 'accent-color': <'teal'>, 'font-name': <'Adwaita Sans 11'>, 'monospace-font-name': <'Adwaita Mono 11'>}, 'org.freedesktop.appearance': {'contrast': <uint32 0>, 'reduced-motion': <uint32 1>}, 'org.gnome.desktop.wm.preferences': {'button-layout': <'appmenu:minimize,close'>}},)"
+  (testing "parses Portal button-layout, icon-theme, accent-color name, enable-animations, and fonts from ReadAll output"
+    (let [sample "({'org.gnome.desktop.interface': {'icon-theme': <'Adwaita'>, 'accent-color': <'teal'>, 'enable-animations': <false>, 'font-name': <'Adwaita Sans 11'>, 'monospace-font-name': <'Adwaita Mono 11'>}, 'org.freedesktop.appearance': {'contrast': <uint32 0>, 'reduced-motion': <uint32 1>}, 'org.gnome.desktop.wm.preferences': {'button-layout': <'appmenu:minimize,close'>}},)"
           parsed (desktop-env/parse-portal-appearance sample)]
       (is (= "Adwaita" (:icon-theme-raw parsed)))
       (is (= "teal" (:accent-name parsed)))
+      (is (false? (:enable-animations parsed)))
       (is (= "appmenu:minimize,close" (:button-layout-raw parsed)))
       (is (= "Adwaita Sans 11" (:ui-font-raw parsed)))
       (is (= "Adwaita Mono 11" (:mono-font-raw parsed)))
@@ -104,6 +105,7 @@
                           :icon-theme-raw nil
                           :ui-font-raw nil
                           :mono-font-raw nil
+                          :enable-animations nil
                           :contrast nil
                           :reduced-motion nil
                           :color-scheme nil}]
@@ -285,7 +287,28 @@
                             stub-gsettings
                             stub-portal
                             (fn [_] stub-icons)
-                            "43.10.1")]
+                            "43.10.1")
+                  gnome48-portal-off (desktop-env/<detect-desktop-env!
+                                      "linux"
+                                      {:xdg-current-desktop "GNOME"
+                                       :xdg-session-type "wayland"}
+                                      (fn [_ _] (p/resolved nil))
+                                      (fn []
+                                        (p/resolved
+                                         "({'org.gnome.desktop.interface': {'enable-animations': <false>}, 'org.freedesktop.appearance': {'contrast': <uint32 0>}},)"))
+                                      (fn [_] {})
+                                      "42.11.16")
+                  gnome48-gsettings-off (desktop-env/<detect-desktop-env!
+                                         "linux"
+                                         {:xdg-current-desktop "GNOME"
+                                          :xdg-session-type "wayland"}
+                                         (fn [schema key]
+                                           (if (= [schema key] ["org.gnome.desktop.interface" "enable-animations"])
+                                             (p/resolved "false\n")
+                                             (p/resolved nil)))
+                                         (fn [] (p/resolved nil))
+                                         (fn [_] {})
+                                         "42.11.16")]
             (is (= {:gnome? true
                     :session-type "wayland"
                     :native-csd-rounded-shadow? true
@@ -321,5 +344,7 @@
                     :accent-color nil
                     :high-contrast? false
                     :reduced-motion? false}
-                   kde-info)))
+                   kde-info))
+            (is (true? (:reduced-motion? gnome48-portal-off)))
+            (is (true? (:reduced-motion? gnome48-gsettings-off))))
           (p/finally done)))))

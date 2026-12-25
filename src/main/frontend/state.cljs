@@ -151,7 +151,7 @@
       :ui/sidebar-width                      "40%"
       :ui/left-sidebar-open?                 (boolean (storage/get :ls-left-sidebar-open?))
       :ui/theme                              (or (storage/get :ui/theme) "light")
-      :ui/system-theme?                      ((fnil identity (or util/mac? util/win32? util/linux? false)) (storage/get :ui/system-theme?))
+      :ui/system-theme?                      ((fnil identity (or util/mac? util/win32? (and util/linux? (util/electron?)) false)) (storage/get :ui/system-theme?))
       :ui/custom-theme                       (or (storage/get :ui/custom-theme) {:light {:mode "light"} :dark {:mode "dark"}})
       :ui/wide-mode?                         (storage/get :ui/wide-mode)
       :ui/radix-color                        (storage/get :ui/radix-color)
@@ -1358,19 +1358,22 @@ should be done through this fn in order to get global config and config defaults
       (boolean configured)
       (boolean (and util/linux? (:gnome? desktop-env))))))
 
+(defn- apply-effective-theme!
+  [mode system-theme?]
+  (when (mobile-util/native-platform?)
+    (if (= mode "light")
+      (util/set-theme-light)
+      (util/set-theme-dark))
+    (mobile-util/set-native-interface-style! mode system-theme?))
+  (set-state! :ui/theme mode))
+
 (defn set-theme-mode!
   ([mode] (set-theme-mode! mode (:ui/system-theme? (rfx/snapshot))))
   ([mode system-theme?]
-   (when (mobile-util/native-platform?)
-     (if (= mode "light")
-       (util/set-theme-light)
-       (util/set-theme-dark)))
-   (when (mobile-util/native-platform?)
-     (mobile-util/set-native-interface-style! mode system-theme?))
+   (apply-effective-theme! mode system-theme?)
+   (storage/set :ui/theme mode)
    (when (util/electron?)
-     (ipc/ipc :setNativeThemeSource (if system-theme? "system" mode)))
-   (set-state! :ui/theme mode)
-   (storage/set :ui/theme mode)))
+     (ipc/ipc :setNativeThemeSource (if system-theme? "system" mode)))))
 
 (defn sync-system-theme!
   ([] (sync-system-theme! nil))
@@ -1379,9 +1382,23 @@ should be done through this fn in order to get global config and config defaults
      (let [system-dark? (if (boolean? dark-override?)
                           dark-override?
                           (.-matches (js/window.matchMedia "(prefers-color-scheme: dark)")))]
-       (set-theme-mode! (if system-dark? "dark" "light") true)
-       (set-state! :ui/system-theme? true)
-       (storage/set :ui/system-theme? true)))))
+       (apply-effective-theme! (if system-dark? "dark" "light") true)))))
+
+(defn apply-external-theme-mode!
+  "Applies a theme-mode change broadcast from another Electron window without
+  re-writing storage or calling :setNativeThemeSource again."
+  [{:keys [source shouldUseDarkColors]}]
+  (when (contains? #{"system" "light" "dark"} source)
+    (let [system-theme? (= source "system")
+          effective-mode (if system-theme?
+                           (if (boolean? shouldUseDarkColors)
+                             (if shouldUseDarkColors "dark" "light")
+                             (if (.-matches (js/window.matchMedia "(prefers-color-scheme: dark)"))
+                               "dark"
+                               "light"))
+                           source)]
+      (set-state! :ui/system-theme? system-theme?)
+      (apply-effective-theme! effective-mode system-theme?))))
 
 (defn use-theme-mode!
   [theme-mode]
@@ -1389,6 +1406,8 @@ should be done through this fn in order to get global config and config defaults
     (do
       (set-state! :ui/system-theme? true)
       (storage/set :ui/system-theme? true)
+      (when (util/electron?)
+        (ipc/ipc :setNativeThemeSource "system"))
       (sync-system-theme!))
     (do
       (set-state! :ui/system-theme? false)

@@ -255,6 +255,22 @@
       (when-let [m (.match raw pattern)]
         (aget m 1)))))
 
+(defn- parse-portal-bool
+  [raw key-name]
+  (when (string? raw)
+    (let [pattern (js/RegExp. (str "'" key-name "'\\s*:\\s*<(true|false)>"))]
+      (when-let [m (.match raw pattern)]
+        (= "true" (aget m 1))))))
+
+(defn parse-gsettings-bool
+  "Parses a gsettings boolean output (`true` / `false`) into a boolean or nil."
+  [raw]
+  (when-let [cleaned (some-> raw strip-gsettings-quotes string/lower-case not-empty)]
+    (case cleaned
+      "true" true
+      "false" false
+      nil)))
+
 (defn parse-portal-appearance
   "Parses `gdbus call ... org.freedesktop.portal.Settings.ReadAll` GVariant
   output covering `org.freedesktop.appearance`,
@@ -267,6 +283,7 @@
      :icon-theme-raw nil
      :ui-font-raw nil
      :mono-font-raw nil
+     :enable-animations nil
      :contrast nil
      :reduced-motion nil
      :color-scheme nil}
@@ -276,6 +293,7 @@
      :icon-theme-raw (not-empty (parse-portal-string raw "icon-theme"))
      :ui-font-raw (not-empty (parse-portal-string raw "font-name"))
      :mono-font-raw (not-empty (parse-portal-string raw "monospace-font-name"))
+     :enable-animations (parse-portal-bool raw "enable-animations")
      :contrast (parse-portal-uint32 raw "contrast")
      :reduced-motion (parse-portal-uint32 raw "reduced-motion")
      :color-scheme (parse-portal-uint32 raw "color-scheme")}))
@@ -665,7 +683,7 @@
                     :reduced-motion? false})
        (p/let [portal-raw (portal-read-fn)
                portal (parse-portal-appearance portal-raw)
-               [layout-fallback icon-theme-fallback ui-font-fallback mono-font-fallback accent-fallback]
+               [layout-fallback icon-theme-fallback ui-font-fallback mono-font-fallback accent-fallback enable-animations-fallback]
                (p/all [(if (:button-layout-raw portal)
                          (p/resolved (:button-layout-raw portal))
                          (gsettings-get-fn "org.gnome.desktop.wm.preferences" "button-layout"))
@@ -680,7 +698,11 @@
                          (gsettings-get-fn "org.gnome.desktop.interface" "monospace-font-name"))
                        (if (:accent-name portal)
                          (p/resolved (:accent-name portal))
-                         (gsettings-get-fn "org.gnome.desktop.interface" "accent-color"))])
+                         (gsettings-get-fn "org.gnome.desktop.interface" "accent-color"))
+                       (if (or (some? (:reduced-motion portal))
+                               (boolean? (:enable-animations portal)))
+                         (p/resolved nil)
+                         (gsettings-get-fn "org.gnome.desktop.interface" "enable-animations"))])
                icon-theme (sanitize-icon-theme-name icon-theme-fallback)
                icons (when (fn? load-icons-fn)
                        (not-empty (load-icons-fn icon-theme)))
@@ -688,7 +710,14 @@
                                (parse-gsettings-accent-color accent-fallback))
                accent-palette (resolve-accent-palette
                                {:accent-name accent-name
-                                :accent-rgb (:accent-rgb portal)})]
+                                :accent-rgb (:accent-rgb portal)})
+               enable-animations (if (boolean? (:enable-animations portal))
+                                   (:enable-animations portal)
+                                   (parse-gsettings-bool enable-animations-fallback))
+               reduced-motion? (cond
+                                 (some? (:reduced-motion portal)) (= 1 (:reduced-motion portal))
+                                 (boolean? enable-animations) (false? enable-animations)
+                                 :else false)]
          {:gnome? true
           :session-type sess-type
           :native-csd-rounded-shadow? native-csd-rounded?
@@ -699,7 +728,7 @@
           :mono-font (parse-gsettings-font mono-font-fallback)
           :accent-color accent-palette
           :high-contrast? (= 1 (:contrast portal))
-          :reduced-motion? (= 1 (:reduced-motion portal))})))))
+          :reduced-motion? reduced-motion?})))))
 
 (defn portal-setting-changed-line?
   "Returns true when a `gdbus monitor` stdout chunk reports a Portal
