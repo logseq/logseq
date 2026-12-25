@@ -1,5 +1,5 @@
 (ns frontend.extensions.graph-pixi-logic-test
-  (:require [cljs.test :refer [async deftest is testing]]
+  (:require [cljs.test :refer [async deftest do-report is testing]]
             [frontend.extensions.graph.pixi.logic :as logic]))
 
 (def ^:private all-pages-fast-path-fns
@@ -64,6 +64,14 @@
 (def ^:private fast-layout-path-fns
   (conj all-pages-fast-path-fns :fast-layout-nodes))
 
+(defn- stop-simulation-timers!
+  "Stops the d3 timer of each simulation `layout-with-force-spies` captured,
+  without recording a `.stop` call, so no simulation keeps ticking into later
+  tests."
+  [simulations]
+  (doseq [{:keys [stop-timer!]} simulations]
+    (stop-timer!)))
+
 (defn- layout-with-force-spies
   "Calls `layout!` with spies on the d3-force path of layout-nodes and returns
   `{:layouted result :calls {spied-fn call-count} :simulations [simulation-info]}`.
@@ -75,7 +83,8 @@
   `:running?`, and `:timer-ticks` is an atom counting the timer's \"tick\"
   events, which `.tick` never fires. The all-pages fast path fns and the
   `:fast` mode `fast-layout-nodes` throw on their first call, so a regression
-  fails at once."
+  fails at once. If `layout!` throws, every captured simulation's timer is
+  stopped before the error propagates."
   [layout!]
   (let [calls (atom {})
         simulations (atom [])
@@ -101,7 +110,8 @@
                                      :ticks 0
                                      :running? true
                                      :restarts 0
-                                     :timer-ticks timer-ticks})
+                                     :timer-ticks timer-ticks
+                                     :stop-timer! #(.call stop simulation)})
             (set! (.-tick simulation)
                   (fn [iterations]
                     (swap! simulations update-in [idx :ticks]
@@ -130,6 +140,7 @@
                    (try
                      (layout!)
                      (catch :default e
+                       (stop-simulation-timers! @simulations)
                        (when-not (::fast-layout-path (ex-data e))
                          (throw e)))))]
     {:layouted layouted
@@ -845,48 +856,58 @@
           running? :running? restarts :restarts timer-ticks :timer-ticks
           :or {simulated-nodes 0 ticks 0 running? false restarts 0 timer-ticks (atom 0)}}] simulations
         by-id (into {} (map (juxt :id identity) layouted))]
-    (testing "takes the d3-force path"
-      (is (= {} (select-keys calls fast-layout-path-fns))
-          "layout-nodes must not take a fast layout path")
-      (is (= 1 (count simulations))
-          "layout-nodes must run exactly one d3-force simulation"))
-    (testing "bounds the simulation's nodes and ticks"
-      (is (pos? simulated-nodes) "the simulation must hold nodes")
-      (is (<= simulated-nodes tag-force-node-limit)
-          "the simulation must hold at most tag-force-node-limit nodes")
-      (is (= simulated-nodes (:simulation-node calls))
-          "layout-nodes must build one simulation-node per simulated node")
-      (is (pos? ticks) "the simulation must tick")
-      (is (<= ticks tick-bound)
-          "the simulation must run at most layout-tick-count ticks for this graph")
-      (is (< tick-bound (logic/layout-tick-count tag-force-node-limit :tags-and-objects))
-          "this graph must get fewer ticks than a graph small enough to simulate whole"))
-    (testing "stops the simulation's d3 timer before returning"
-      (is (false? running?)
-          "layout-nodes must stop the simulation before it returns: d3 starts its timer on creation")
-      (is (zero? restarts) "layout-nodes must not restart the simulation"))
-    (is (= (+ tag-count object-count) (count layouted)))
-    (is (every? #(and (number? (:x %))
-                      (number? (:y %))
-                      (number? (:degree %))
-                      (number? (:radius %))
-                      (number? (:color-int %)))
-                (take 200 layouted)))
-    (is (< (js/Math.abs (:x (get by-id "tag-0"))) 900))
-    (is (< (js/Math.abs (:y (get by-id "tag-0"))) 900))
+    (try
+      (testing "takes the d3-force path"
+        (is (= {} (select-keys calls fast-layout-path-fns))
+            "layout-nodes must not take a fast layout path")
+        (is (= 1 (count simulations))
+            "layout-nodes must run exactly one d3-force simulation"))
+      (testing "bounds the simulation's nodes and ticks"
+        (is (pos? simulated-nodes) "the simulation must hold nodes")
+        (is (<= simulated-nodes tag-force-node-limit)
+            "the simulation must hold at most tag-force-node-limit nodes")
+        (is (= simulated-nodes (:simulation-node calls))
+            "layout-nodes must build one simulation-node per simulated node")
+        (is (pos? ticks) "the simulation must tick")
+        (is (<= ticks tick-bound)
+            "the simulation must run at most layout-tick-count ticks for this graph")
+        (is (< tick-bound (logic/layout-tick-count tag-force-node-limit :tags-and-objects))
+            "this graph must get fewer ticks than a graph small enough to simulate whole"))
+      (testing "stops the simulation's d3 timer before returning"
+        (is (false? running?)
+            "layout-nodes must stop the simulation before it returns: d3 starts its timer on creation")
+        (is (zero? restarts) "layout-nodes must not restart the simulation"))
+      (is (= (+ tag-count object-count) (count layouted)))
+      (is (every? #(and (number? (:x %))
+                        (number? (:y %))
+                        (number? (:degree %))
+                        (number? (:radius %))
+                        (number? (:color-int %)))
+                  (take 200 layouted)))
+      (is (< (js/Math.abs (:x (get by-id "tag-0"))) 900))
+      (is (< (js/Math.abs (:y (get by-id "tag-0"))) 900))
+      (catch :default e
+        (stop-simulation-timers! simulations)
+        (throw e)))
     (let [alpha (when simulation (.alpha ^js simulation))]
       (async done
         ;; About 6 d3 timer frames: a simulation left running ticks here.
         (js/setTimeout
          (fn []
-           (testing "runs no timer ticks after layout-nodes returns"
-             (is (zero? @timer-ticks)
-                 "the simulation's d3 timer must not tick after layout-nodes returns")
-             (is (= alpha (when simulation (.alpha ^js simulation)))
-                 "the simulation's alpha must not change after layout-nodes returns"))
-           (doseq [{:keys [simulation]} simulations]
-             (.stop ^js simulation))
-           (done))
+           (try
+             (testing "runs no timer ticks after layout-nodes returns"
+               (is (zero? @timer-ticks)
+                   "the simulation's d3 timer must not tick after layout-nodes returns")
+               (is (= alpha (when simulation (.alpha ^js simulation)))
+                   "the simulation's alpha must not change after layout-nodes returns"))
+             (catch :default e
+               (do-report {:type :error
+                           :message "the timer check threw"
+                           :expected nil
+                           :actual e}))
+             (finally
+               (stop-simulation-timers! simulations)
+               (done))))
          100)))))
 
 (deftest layout-nodes-non-grid-tags-keeps-force-layout-controls
