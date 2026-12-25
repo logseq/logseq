@@ -38,7 +38,7 @@
   (testing "indent a block with its children"
     (b/new-block "b3")
     (b/indent)
-    (k/arrow-up)
+    (b/edit-prev-block)
     (b/indent)
     (util/exit-edit)
     (let [[x1 x2 x3] (map block-text-position ["b1" "b2" "b3"])]
@@ -48,7 +48,7 @@
     (b/open-last-block)
     (b/new-blocks ["b4" "b5"])
     (b/indent)
-    (k/arrow-up)
+    (b/edit-prev-block)
     (b/outdent)
     (util/exit-edit)
     (let [[x2 x3 x4 x5] (map block-text-position ["b2" "b3" "b4" "b5"])]
@@ -64,6 +64,11 @@
   (w/wait-for "#ac-0.menu-link:has-text('Page embed')")
   (k/press "Enter" {:delay 60})
   (util/exit-edit)
+  ;; the embed renders its page's blocks once its block is left, and the next
+  ;; step clicks the last block, b2 in the embed: wait for b2 to show here
+  (util/wait-for-page-fn! "embed: Page embed's b2 rendered in Page testing"
+                          "() => [...document.querySelectorAll('.ls-page-blocks .ls-block .block-content')].some(e => e.textContent.trim() === 'b2')"
+                          nil)
   (b/new-blocks ["b4"])
   (b/outdent)
   (b/indent)
@@ -74,13 +79,13 @@
 
 (defn move-up-down []
   (b/new-blocks ["b1" "b2" "b3" "b4"])
-  (util/repeat-keyboard 2 "Shift+ArrowUp")
+  (b/select-blocks 2)
   (let [contents (util/get-page-blocks-contents)]
     (is (= contents ["b1" "b2" "b3" "b4"])))
-  (util/repeat-keyboard 2 (str (if util/mac? "Meta" "Alt") "+Shift+ArrowUp"))
+  (dotimes [_ 2] (b/move-selected-blocks true))
   (let [contents (util/get-page-blocks-contents)]
     (is (= contents ["b3" "b4" "b1" "b2"])))
-  (util/repeat-keyboard 2 (str (if util/mac? "Meta" "Alt") "+Shift+ArrowDown"))
+  (dotimes [_ 2] (b/move-selected-blocks false))
   (let [contents (util/get-page-blocks-contents)]
     (is (= contents ["b1" "b2" "b3" "b4"]))))
 
@@ -100,15 +105,16 @@
 (deftest focused-root-block-cannot-indent-or-move-test
   (testing "Focused root block ignores indent/outdent/move-up/move-down commands"
     (b/new-blocks ["focused-root" "focused-child"])
-    (k/arrow-up)
+    ;; the editor is on the root block before the zoom key, which zooms into
+    ;; the block it's on
+    (b/edit-prev-block)
     (let [root-id (current-editing-block-id)]
       (is (string? root-id))
       (zoom-in-shortcut)
-      (util/wait-timeout 400)
-      ;; Retry once in case the first key event gets swallowed by the editor.
-      (when-not (string/includes? (or (current-location-hash) "") root-id)
-        (zoom-in-shortcut)
-        (util/wait-timeout 400))
+      ;; zooming in is a route change: wait for the location to name the block
+      (util/wait-for-page-fn (str "zoom in: the location names block " root-id)
+                             "(id) => window.location.hash.includes(id)"
+                             root-id)
       (is (string/includes? (or (current-location-hash) "") root-id))
       (util/wait-editor-visible)
       (is (= "focused-root" (util/get-edit-content)))
@@ -130,7 +136,7 @@
   (testing "Delete blocks case 1"
     (b/new-blocks ["b1" "b2" "b3" "b4"])
     (b/delete-blocks)                        ; delete b4
-    (util/repeat-keyboard 2 "Shift+ArrowUp") ; select b3 and b2
+    (b/select-blocks 2)                      ; select b3 and b2
     (b/delete-blocks)
     (is (= "b1" (util/get-edit-content)))
     (is (= 1 (util/page-blocks-count)))))
@@ -138,8 +144,8 @@
 (defn delete-end []
   (testing "Delete at end"
     (b/new-blocks ["b1" "b2" "b3"])
-    (k/arrow-up)
-    (k/delete)
+    (b/edit-prev-block)
+    (b/delete-at-end)
     (is (= "b2b3" (util/get-edit-content)))
     (is (= 2 (util/page-blocks-count)))))
 
@@ -147,9 +153,9 @@
   (testing "Delete block with its children"
     (b/new-blocks ["b1" "b2" "b3" "b4"])
     (b/indent)
-    (k/arrow-up)
+    (b/edit-prev-block)
     (b/indent)
-    (k/arrow-up)
+    (b/edit-prev-block)
     (b/delete-blocks)
     (util/wait-editor-visible)
     (is (= "b1" (util/get-edit-content)))
@@ -180,8 +186,8 @@
   (testing "Delete concat with empty block"
     (b/new-blocks ["" "b2"])
     (b/indent)
-    (k/arrow-up)
-    (k/delete)
+    (b/edit-prev-block)
+    (b/delete-at-end)
     (util/wait-editor-visible)
     (is (= "b2" (util/get-edit-content)))
     (util/exit-edit)
@@ -191,9 +197,9 @@
   (testing "Delete concat with empty block"
     (b/new-blocks ["" "b2" "b3"])
     (b/indent)
-    (k/arrow-up)
-    (k/arrow-up)
-    (k/delete)
+    (b/edit-prev-block)
+    (b/edit-prev-block)
+    (b/delete-at-end)
     (util/wait-editor-visible)
     (is (= "b2" (util/get-edit-content)))
     (util/exit-edit)
@@ -203,9 +209,10 @@
   (testing "Delete concat with children blocks"
     (b/new-blocks ["" "b2" "b3"])
     (b/indent)
-    (k/arrow-up)
+    (b/edit-prev-block)
     (b/indent)
-    (k/arrow-up)
+    (b/edit-prev-block)
+    ;; a block with children isn't joined: nothing changes to wait for
     (k/delete)
     (util/wait-editor-visible)
     (is (= "" (util/get-edit-content)))
@@ -216,8 +223,8 @@
     (b/new-blocks ["" "b2"])
     (b/indent)
     (util/set-tag "tag1")
-    (k/arrow-up)
-    (k/delete)
+    (b/edit-prev-block)
+    (b/delete-at-end)
     (util/wait-editor-visible)
     (is (= "b2" (util/get-edit-content)))
     (util/exit-edit)
@@ -238,10 +245,18 @@
                                      {:content "child3"}]}])
           block-visible? #(pos? (util/count-elements (str "#ls-block-" %)))]
       (w/click (str "#ls-block-" (get first-child "uuid") " .block-content"))
-      (util/wait-editor-visible)
+      ;; new-page left an editor open on the page's first block, and the click
+      ;; moves it only after a db worker round trip: wait for the editor on
+      ;; the clicked block, or Backspace goes to the other one
+      (util/wait-for-page-fn! (str "click: the editor on block " (get first-child "uuid"))
+                              "(id) => !!document.getElementById('edit-block-' + id)"
+                              (get first-child "uuid"))
       (is (= "" (util/get-edit-content)))
       (k/backspace)
-      (util/wait-timeout 100)
+      ;; deleting is an outliner transaction the app renders later
+      (util/wait-for-page-fn (str "Backspace: block " (get first-child "uuid") " gone from the page")
+                             "(id) => !document.getElementById('ls-block-' + id)"
+                             (get first-child "uuid"))
       (is (not (block-visible? (get first-child "uuid"))))
       (is (block-visible? (get parent "uuid")))
       (is (block-visible? (get child2 "uuid")))
