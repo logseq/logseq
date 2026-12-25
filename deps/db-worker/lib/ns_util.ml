@@ -17,6 +17,37 @@ let str_contains (s : string) (sub : string) : bool =
   in
   n = 0 || go 0
 
+let first_index_char (s : string) (c : char) : int =
+  let len = String.length s in
+  let rec go i =
+    if i >= len then -1 else if s.[i] = c then i else go (i + 1)
+  in
+  go 0
+
+let last_index_char (s : string) (c : char) : int =
+  let rec go i =
+    if i < 0 then -1 else if s.[i] = c then i else go (i - 1)
+  in
+  go (String.length s - 1)
+
+let prefix_equals_slice (s : string) (len : int) (prefix : string) : bool =
+  len = String.length prefix
+  &&
+  let rec eq i =
+    i >= len || (s.[i] = prefix.[i] && eq (i + 1))
+  in
+  eq 0
+
+let contains_within (s : string) (sub : string) (len : int) : bool =
+  let n = String.length sub in
+  let rec go i =
+    if i + n > len then false
+    else
+      let rec eq j = j >= n || (s.[i + j] = sub.[j] && eq (j + 1)) in
+      if eq 0 then true else go (i + 1)
+  in
+  n = 0 || go 0
+
 (* `new URL(s)` parseability — approximates the WHATWG basic URL parser:
    leading/trailing C0-control-or-space are trimmed and tab/LF/CR removed
    before parsing; then a `scheme:` prefix is required; special schemes

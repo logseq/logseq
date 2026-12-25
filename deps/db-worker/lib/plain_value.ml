@@ -348,12 +348,17 @@ let ns_of a =
 let includes s sub = Common_util.str_includes s sub
 
 let db_property_pred (a : attr) : bool =
-  match ns_of a with
-  | Some ns ->
-      List.mem ns logseq_property_namespaces
-      || includes ns ".property"
-      || List.mem a public_db_attribute_properties
-  | None -> List.mem a public_db_attribute_properties
+  let slash = Ns_util.last_index_char a '/' in
+  (slash >= 0
+   &&
+   let rec mem_last_namespace = function
+     | [] -> false
+     | ns :: rest ->
+         Ns_util.prefix_equals_slice a slash ns || mem_last_namespace rest
+   in
+   mem_last_namespace logseq_property_namespaces
+   || Ns_util.contains_within a ".property" slash)
+  || List.mem a public_db_attribute_properties
 
 (* entity-forward-map *)
 let entity_forward_map ?(properties : attr list option)
