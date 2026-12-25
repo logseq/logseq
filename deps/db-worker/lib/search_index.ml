@@ -503,7 +503,6 @@ let lowercase_boundary_maps (text : string) (lower_len : int)
            && original.(original_pos + 1) <= 0xDFFF
         then 2 else 1
       in
-      let scalar = U16.sub_string original original_pos scalar_len in
       let cp =
         if scalar_len = 2 then
           0x10000 + ((original.(original_pos) - 0xD800) lsl 10)
@@ -516,6 +515,7 @@ let lowercase_boundary_maps (text : string) (lower_len : int)
           match Hashtbl.find_opt lowercase_len_cache cp with
           | Some n -> n
           | None ->
+              let scalar = U16.sub_string original original_pos scalar_len in
               let n = Unicode.js_length (Unicode.lowercase scalar) in
               Hashtbl.add lowercase_len_cache cp n;
               n
