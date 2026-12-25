@@ -599,44 +599,6 @@ let validate_db_result (db : db) : db_result =
   ; dr_property_pair_count = r.sv_property_pair_count
   ; dr_invalid_entity_ids = ids }
 
-let prop_value_titles (db : db) (entity : value) : string =
-  match Malli.map_get "block/properties" entity with
-  | Some (Vector pairs) ->
-      String.concat ","
-        (List.filter_map
-           (fun p ->
-             match p with
-             | Vector [ prop ; v ] -> (
-                 let id_opt =
-                   match v with
-                   | Ref id -> Some id
-                   | Int64 i -> Datascript.Util.int64_to_int i
-                   | _ -> None
-                 in
-                 let prop_ident =
-                   match prop with
-                   | Map _ -> (
-                       match Malli.map_get "db/ident" prop with
-                       | Some (Keyword k) -> k
-                       | Some (String k) -> k
-                       | _ -> "?")
-                   | Keyword k -> k
-                   | _ -> "?"
-                 in
-                 match id_opt with
-                 | Some id -> (
-                     match Ldb.ent_of_id db id with
-                      | Some e ->
-                          Some
-                            (match Ldb.string_value e "block/title" with
-                             | Some t -> Printf.sprintf "%s:%d=%S" prop_ident id t
-                             | None -> Printf.sprintf "%s:%d=<no-title>" prop_ident id)
-                      | None -> Some (Printf.sprintf "%s:%d=<missing>" prop_ident id))
-                 | None -> Some (Printf.sprintf "%s:<%s>" prop_ident "non-ref"))
-             | _ -> None)
-           pairs)
-  | _ -> ""
-
 let log_text_max_bytes = 256
 
 let truncate_native_utf8 max_bytes payload =
@@ -674,6 +636,45 @@ let rec bounded_log_value (value : value) : value =
   | Nil | Int64 _ | Float _ | Bool _ | Keyword _ | Uuid _ | Instant _
   | Ref _ | TxRef | Ref_to _ -> value
 
+let prop_value_titles (db : db) (entity : value) : string =
+  match Malli.map_get "block/properties" entity with
+  | Some (Vector pairs) ->
+      String.concat ","
+        (List.filter_map
+           (fun p ->
+             match p with
+             | Vector [ prop ; v ] -> (
+                 let id_opt =
+                   match v with
+                   | Ref id -> Some id
+                   | Int64 i -> Datascript.Util.int64_to_int i
+                   | _ -> None
+                 in
+                 let prop_ident =
+                   match prop with
+                   | Map _ -> (
+                       match Malli.map_get "db/ident" prop with
+                       | Some (Keyword k) -> k
+                       | Some (String k) -> k
+                       | _ -> "?")
+                   | Keyword k -> k
+                   | _ -> "?"
+                 in
+                 match id_opt with
+                 | Some id -> (
+                     match Ldb.ent_of_id db id with
+                      | Some e ->
+                          Some
+                            (match Ldb.string_value e "block/title" with
+                             | Some t -> Printf.sprintf "%s:%d=%S"
+                               (truncate_log_text prop_ident) id (truncate_log_text t)
+                             | None -> Printf.sprintf "%s:%d=<no-title>" (truncate_log_text prop_ident) id)
+                      | None -> Some (Printf.sprintf "%s:%d=<missing>" (truncate_log_text prop_ident) id))
+                 | None -> Some (Printf.sprintf "%s:<%s>" (truncate_log_text prop_ident) "non-ref"))
+             | _ -> None)
+           pairs)
+  | _ -> ""
+
 let log_validation_errors (db : db) (errors : Db_validate.grouped_error list)
     : unit =
   List.iter
@@ -693,7 +694,7 @@ let log_validation_errors (db : db) (errors : Db_validate.grouped_error list)
         ; "prop-value-titles", prop_value_titles db ge.ge_entity
         ; "errors"
         , Ds_wire.edn_of_transit
-            (Ds_wire.transit_of_value (Malli.humanize ge.ge_errors)) ])
+            (Ds_wire.transit_of_value (bounded_log_value (Malli.humanize ge.ge_errors))) ])
     errors
 
 let humanize_grouped (ge : Db_validate.grouped_error) : Wire.t =
