@@ -32,21 +32,45 @@ let lowercase s =
           followed_by_cased (i + Uchar.utf_decode_length decoded)
         else Uucp.Case.is_cased u
     in
-    let buf = Buffer.create len in
-    let add = Buffer.add_utf_8_uchar buf in
+    let buf = ref None in
+    let buffer_at i =
+      match !buf with
+      | Some output -> output
+      | None ->
+          let output = Buffer.create len in
+          (* Every scalar before the first change is valid and case-maps to
+             itself, so its source bytes are already the lowercase output. *)
+          Buffer.add_substring output s 0 i;
+          buf := Some output;
+          output
+    in
     let rec loop i preceding =
-      if i >= len then Buffer.contents buf
+      if i >= len then
+        match !buf with
+        | Some output -> Buffer.contents output
+        | None -> s
       else begin
         let decoded = String.get_utf_8_uchar s i in
+        let width = Uchar.utf_decode_length decoded in
         let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
         let u = Uchar.utf_decode_uchar decoded in
-        if cp = 0x03A3 && preceding
-           && not (followed_by_cased (i + Uchar.utf_decode_length decoded))
-        then add (Uchar.of_int 0x03C2)
-        else (match Uucp.Case.Map.to_lower u with
-          | `Self -> add u
-          | `Uchars mapped -> List.iter add mapped);
-        loop (i + Uchar.utf_decode_length decoded)
+        let final_sigma =
+          cp = 0x03A3 && preceding && not (followed_by_cased (i + width))
+        in
+        let mapped = Uucp.Case.Map.to_lower u in
+        let changed =
+          final_sigma || not (Uchar.utf_decode_is_valid decoded)
+          || (match mapped with `Self -> false | `Uchars _ -> true)
+        in
+        (match !buf, changed with
+         | None, false -> ()
+         | _ ->
+             let output = buffer_at i in
+             if final_sigma then Buffer.add_utf_8_uchar output (Uchar.of_int 0x03C2)
+             else (match mapped with
+               | `Self -> Buffer.add_utf_8_uchar output u
+               | `Uchars mapped -> List.iter (Buffer.add_utf_8_uchar output) mapped));
+        loop (i + width)
           (if Uucp.Case.is_case_ignorable u then preceding else Uucp.Case.is_cased u)
       end
     in
