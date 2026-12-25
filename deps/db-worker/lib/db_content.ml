@@ -57,7 +57,7 @@ let replace_all ?(skip_tagged = false) ?(require_tag_end = false) s ~pattern ~re
         else build i failure.(len - 1)
     in
     build 1 0;
-    let b = Buffer.create n in
+    let output = ref None in
     let copied_from = ref 0 in
     let accepted start =
       (not require_tag_end || tag_ends_at s (start + m))
@@ -72,6 +72,14 @@ let replace_all ?(skip_tagged = false) ?(require_tag_end = false) s ~pattern ~re
       if !matched = m then begin
         let start = !pos + 1 - m in
         if accepted start then begin
+          let b =
+            match !output with
+            | Some b -> b
+            | None ->
+                let b = Buffer.create n in
+                output := Some b;
+                b
+          in
           Buffer.add_substring b s !copied_from (start - !copied_from);
           Buffer.add_string b replacement;
           copied_from := start + m;
@@ -85,8 +93,11 @@ let replace_all ?(skip_tagged = false) ?(require_tag_end = false) s ~pattern ~re
       end
       else incr pos
     done;
-    Buffer.add_substring b s !copied_from (n - !copied_from);
-    Buffer.contents b
+    match !output with
+    | None -> s
+    | Some b ->
+        Buffer.add_substring b s !copied_from (n - !copied_from);
+        Buffer.contents b
 
 (* sort-refs — "nested pages first": descending by
    [(title-contains-page-ref?), title]. *)
