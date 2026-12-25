@@ -3,17 +3,20 @@
 let parent_char = "/"
 let namespace_char = "/"
 
+let rec string_eq_at (s : string) (sub : string) i n j =
+  j >= n || (String.unsafe_get s (i + j) = String.unsafe_get sub j
+             && string_eq_at s sub i n (j + 1))
+
 let str_starts_with (s : string) (prefix : string) : bool =
   let n = String.length prefix in
-  String.length s >= n && String.sub s 0 n = prefix
+  if String.length s < n then false else string_eq_at s prefix 0 n 0
 
 let str_contains (s : string) (sub : string) : bool =
   let n = String.length sub and slen = String.length s in
   let rec go i =
     if i + n > slen then false
-    else
-      let rec eq j = j >= n || (s.[i + j] = sub.[j] && eq (j + 1)) in
-      if eq 0 then true else go (i + 1)
+    else if string_eq_at s sub i n 0 then true
+    else go (i + 1)
   in
   n = 0 || go 0
 

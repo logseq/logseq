@@ -28,16 +28,17 @@ module U16 = struct
 
   let sub_string (u : t) start len = to_string (sub_u u start len)
 
+  let rec eq_at (text : t) (sub : t) i m j =
+    j >= m || (text.(i + j) = sub.(j) && eq_at text sub i m (j + 1))
+
   let index_of (text : t) (sub : t) (from : int) : int option =
     let n = Array.length text and m = Array.length sub in
     if m = 0 then Some (min (max 0 from) n)
     else begin
       let rec go i =
         if i + m > n then None
-        else begin
-          let rec eq j = j >= m || (text.(i + j) = sub.(j) && eq (j + 1)) in
-          if eq 0 then Some i else go (i + 1)
-        end
+        else if eq_at text sub i m 0 then Some i
+        else go (i + 1)
       in
       if from >= n then None else go (max 0 from)
     end
@@ -49,25 +50,19 @@ module U16 = struct
     else begin
       let rec go i =
         if i < 0 then None
-        else begin
-          let rec eq j = j >= m || (text.(i + j) = sub.(j) && eq (j + 1)) in
-          if eq 0 then Some i else go (i - 1)
-        end
+        else if eq_at text sub i m 0 then Some i
+        else go (i - 1)
       in
       go (n - m)
     end
 
   let starts_with (text : t) (prefix : t) : bool =
     let n = Array.length text and m = Array.length prefix in
-    m <= n
-    && (let rec eq i = i >= m || (text.(i) = prefix.(i) && eq (i + 1)) in
-        eq 0)
+    m <= n && eq_at text prefix 0 m 0
 
   let ends_with (text : t) (suffix : t) : bool =
     let n = Array.length text and m = Array.length suffix in
-    m <= n
-    && (let rec eq i = i >= m || (text.(n - m + i) = suffix.(i) && eq (i + 1)) in
-        eq 0)
+    m <= n && eq_at text suffix (n - m) m 0
 
   let char_at (u : t) i = u.(i)
 end
