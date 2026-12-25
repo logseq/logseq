@@ -220,6 +220,27 @@ type orphan_cleanup =
   | Immediate
   | Deferred of (orphan_candidate -> unit)
 
+(* get_orphaned_pages treats a lone empty, "-", or "*" block as page padding.
+   When such a page is collected, that padding must go with it: retracting
+   only the page strips the child's required parent/page edges and validation
+   rejects the user's save. Keep the child predicate narrow so inconsistent
+   non-placeholder content is never deleted as a side effect. *)
+let orphan_placeholder_child_retractions (db : db) (page : entity) : tx_op list =
+  datoms db Avet ~a:"block/parent" ~v:(Ref page.id) ()
+  |> Seq.fold_left
+       (fun acc (d : datom) ->
+          match Ldb.ent_of_id db d.e with
+          | Some child
+            when (match Ldb.string_value child "block/title" with
+                  | Some title -> List.mem (Unicode.trim title) [ ""; "-"; "*" ]
+                  | None -> false)
+                 && Seq.is_empty
+                      (datoms db Avet ~a:"block/parent" ~v:(Ref child.id) ()) ->
+              RetractEntity (Entity_id child.id) :: acc
+          | _ -> acc)
+       []
+  |> List.rev
+
 let remove_orphaned_page_refs ?(orphan_cleanup = Immediate)
     (db : db) (db_id : entity_id) (txs_state : txs_state)
     (old_refs : entity list) (new_refs : value list) : unit =
@@ -271,12 +292,13 @@ let remove_orphaned_page_refs ?(orphan_cleanup = Immediate)
             ~built_in_pages_names:Ldb.built_in_pages_names
         in
         txs_push txs_state
-          (List.map (fun (p : entity) -> RetractEntity (Entity_id p.id)) orphaned)
+          (List.concat_map (orphan_placeholder_child_retractions db) orphaned
+           @ List.map (fun (p : entity) -> RetractEntity (Entity_id p.id)) orphaned)
       end
 
 let deferred_orphan_txs (db : db) (candidates : orphan_candidate list)
     : tx_op list =
-  List.filter_map
+  List.concat_map
     (fun candidate ->
       match Ldb.ent_of_id db candidate.orphan_id with
       | Some page
@@ -292,10 +314,12 @@ let deferred_orphan_txs (db : db) (candidates : orphan_candidate list)
                      && not (Ldb.is_property page))
                    ~built_in_pages_names:Ldb.built_in_pages_names
                in
-               if orphaned = [] then None
-               else Some (RetractEntity (Entity_id candidate.orphan_id))
-           | None -> None)
-      | _ -> None)
+               if orphaned = [] then []
+               else
+                 orphan_placeholder_child_retractions db page
+                 @ [ RetractEntity (Entity_id candidate.orphan_id) ]
+           | None -> [])
+      | _ -> [])
     candidates
 
 (* cljs page-updated-at-tx — stamp :block/updated-at on a page eid,
