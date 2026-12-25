@@ -59,11 +59,14 @@ let is_stringable_key = function
 
 let is_ground = is_stringable_key
 
+let rec small_key_exists key = function
+  | [] -> false
+  | (other, _) :: rest -> other = key || small_key_exists key rest
+
 let rec small_entries_have_duplicate_key = function
   | [] -> false
   | (key, _) :: rest ->
-      List.exists (fun (other, _) -> other = key) rest
-      || small_entries_have_duplicate_key rest
+      small_key_exists key rest || small_entries_have_duplicate_key rest
 
 let large_entries_have_duplicate_key entries =
   let seen = Hashtbl.create 16 in
