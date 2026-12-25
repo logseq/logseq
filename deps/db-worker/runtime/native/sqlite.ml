@@ -123,8 +123,9 @@ let release_cached_statement stmt =
   ignore (Sqlite3.clear_bindings stmt)
 
 let close t =
-  finalize_cached_statements t;
-  ignore (Sqlite3.db_close t.handle);
+  with_lock t (fun () ->
+      finalize_cached_statements t;
+      ignore (Sqlite3.db_close t.handle));
   let empty_names = ref [] in
   Hashtbl.iter
     (fun name by_path ->
