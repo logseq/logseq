@@ -274,7 +274,7 @@ let error client now code message =
 
 let would_block = function Unix.EAGAIN | Unix.EWOULDBLOCK | Unix.EINTR -> true | _ -> false
 
-let tick server ~now ~run =
+let tick server ~now ~run ~expire =
   (match server.client with
    | Some _ -> ()
    | None ->
@@ -321,6 +321,7 @@ let tick server ~now ~run =
                let message = match cmd with
                  | Wait (_, Some _, _) -> "Command palette results did not settle for the requested query"
                  | _ -> "Host did not become idle" in
+               expire cmd;
                error client now "timeout" message; advance ()
            | None -> ())
       | Writing (data, offset) ->

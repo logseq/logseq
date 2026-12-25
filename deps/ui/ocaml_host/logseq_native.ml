@@ -8748,7 +8748,10 @@ let () =
             triggered by an expose callback between loop iterations. *)
          if busy then test_last_activity := (!frame, now);
          let idle = !frame > 0 && not busy && now -. last_activity >= 0.05 in
-         Host_test_control.tick control ~now ~run:(run_test_command ~idle));
+         Host_test_control.tick control ~now ~run:(run_test_command ~idle)
+           ~expire:(function
+             | Host_test_control.Invoke _ -> test_invoke := None
+             | _ -> ()));
     match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction) ~now ~last_busy:!last_busy with
     | Some timeout ->
         (* Trimming shrinks the drawable to 1x1. Keep it full size while
