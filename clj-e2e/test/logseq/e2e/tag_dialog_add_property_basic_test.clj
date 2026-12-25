@@ -760,17 +760,17 @@
 (defn- open-list!
   "Does `act!`, which opens a list from the new property's toolbar, waits
   for `selector` and for the body to make room, and checks it did so by
-  the rule, eased, the host CPU steal read around it. Returns
-  `{:before :after}`."
+  the rule, eased, the host CPU steal read around it: from before `act!`
+  to after the frames checked are read. Returns `{:before :after}`."
   [what instant? selector act!]
   (let [before (flow)
         n (count (eases))
-        [after steal] (steal-during #(do (act!)
-                                         (w/wait-for selector)
-                                         (util/wait-timeout 800)
-                                         (flow)))]
+        [[after fs] steal] (steal-during #(do (act!)
+                                              (w/wait-for selector)
+                                              (util/wait-timeout 800)
+                                              [(flow) (drop (max 0 (dec n)) (eases))]))]
     (assert-room-rule what before after)
-    (assert-eased-scroll what instant? steal (drop (max 0 (dec n)) (eases)))
+    (assert-eased-scroll what instant? steal fs)
     {:before before :after after}))
 
 (defn- choose-new-property-name!
@@ -840,17 +840,19 @@
   property, and `(pick-type!)` goes on from its type list. Checks at each
   list that the body made room by the rule (`check-room?` false: not for an
   ordinary combobox), eased or at once (`instant?`), the host CPU steal read
-  around each ease (`steal-during`), and that the property
+  around each ease (`steal-during`, from before its trigger to after the
+  frames checked are read), and that the property
   lands in place. Returns `{:open :type ...}`, where things were before and
   after each list opened, merged with what `pick-type!` returns."
   [property pick-type! {:keys [instant? check-room?] :or {check-room? true}}]
   (bring-add-button-into-view!)
   (w/eval-js record-frames-js)
   (w/eval-js record-eases-js)
-  (let [[opened steal] (steal-during open-add-property!)]
+  (let [[[opened fs] steal] (steal-during #(let [opened (open-add-property!)]
+                                             [opened (when check-room? (eases))]))]
     (when check-room?
       (assert-room-rule property (:before opened) (:after opened))
-      (assert-eased-scroll property instant? steal (eases)))
+      (assert-eased-scroll property instant? steal fs))
     (let [typed (choose-new-property-name! property instant?)
           _ (assert-toolbar-on-its-row property)
           more (pick-type! instant?)]
