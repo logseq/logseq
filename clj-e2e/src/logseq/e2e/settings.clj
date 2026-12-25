@@ -1,5 +1,6 @@
 (ns logseq.e2e.settings
   (:require [logseq.e2e.assert :as assert]
+            [logseq.e2e.playwright-page :as pw-page]
             [logseq.e2e.util :as util]
             [wally.main :as w]))
 
@@ -37,7 +38,7 @@
 (defn refresh-test-env!
   []
   (loop [attempt 0]
-    (w/refresh)
+    (pw-page/reload-and-wait-app-ready! "refresh-test-env")
     (assert/assert-graph-loaded?)
     (if (test-env-ready?)
       true

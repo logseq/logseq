@@ -3,16 +3,16 @@
   (:require [logseq.e2e.assert :as assert]
             [logseq.e2e.config :as config]
             [wally.main :as w])
-  (:import [com.microsoft.playwright Page Page$NavigateOptions Page$WaitForFunctionOptions
-            PlaywrightException TimeoutError]))
+  (:import [com.microsoft.playwright Page Page$NavigateOptions Page$ReloadOptions
+            Page$WaitForFunctionOptions PlaywrightException TimeoutError]))
 
 (defn get-test-url
   [port]
   (str "http://localhost:" (or port @config/*port) "?rtc-test=true"))
 
 (def app-ready-signal
-  "What `goto-and-wait-app-ready!` waits for, as printed in its log line and
-   failure message."
+  "What `goto-and-wait-app-ready!` and `reload-and-wait-app-ready!` wait
+   for, as printed in their log lines and failure messages."
   "app not restoring (logseq.api db/restoring? not true) + current graph + #search-button visible & enabled + page title visible")
 
 (def ^:private app-ready-state-js
@@ -124,6 +124,15 @@
    {:log-prefix "E2E-FIRST-LOAD" :load-name "first load" :label label}
    (fn [^Page page timeout]
      (.navigate page url (-> (Page$NavigateOptions.) (.setTimeout timeout))))))
+
+(defn reload-and-wait-app-ready!
+  "Reload the current page and wait for the app's ready signal instead of a
+   fixed timeout. Logs `E2E-RELOAD: <n> ms (<label>; ...)`."
+  [label]
+  (load-and-wait-app-ready!
+   {:log-prefix "E2E-RELOAD" :load-name "reload" :label label}
+   (fn [^Page page timeout]
+     (.reload page (-> (Page$ReloadOptions.) (.setTimeout timeout))))))
 
 (defn get-pages
   [pw-ctx]
