@@ -658,33 +658,49 @@ let score_normalized_units (qu : int array) (original_s : string) : float =
   in
   let starts_with () =
     if qlen > slen then false
-    else
+    else begin
       let cursor = make_unit_cursor original_s in
-      let rec loop qi =
-        if qi = qlen then true
-        else
-          let unit = next_unit cursor in
-          unit >= 0 && unit = qu.(qi) && loop (qi + 1)
-      in
-      loop 0
+      let qi = ref 0 and matches = ref true and exhausted = ref false in
+      while !matches && not !exhausted && !qi < qlen do
+        let unit = next_unit cursor in
+        if unit < 0 then exhausted := true
+        else if unit <> qu.(!qi) then matches := false
+        else incr qi
+      done;
+      !matches && not !exhausted
+    end
   in
   let cursor = make_unit_cursor original_s in
-  let rec loop qi mult idx score' =
-    if qi >= qlen then
-      score'
-      +. str_len_distance_units qlen slen
+  (* Keep the mutable multiplier/score in a flat float array.  Storing them in
+     refs or passing them through the recursive loop boxes a fresh float for
+     every scanned UTF-16 unit, which dominates allocation on long titles. *)
+  let state = Array.make 2 0.0 in
+  state.(0) <- 1.0;
+  let qi = ref 0 and exhausted = ref false in
+  while not !exhausted && !qi < qlen do
+    let unit = next_unit cursor in
+    if unit < 0 then exhausted := true
+    else if qu.(!qi) = unit then begin
+      state.(1) <- state.(0) +. state.(1);
+      incr qi;
+      state.(0) <- state.(0) +. 1.0
+    end
+    else begin
+      state.(0) <- 1.0;
+      state.(1) <- state.(1) -. 0.1
+    end
+  done;
+  if !exhausted then 0.0
+  else begin
+    let result = state.(1) +. str_len_distance_units qlen slen in
+    let result =
+      result
       +. (if starts_with () then max_string_length +. 10.0
           else if index_of () >= 0 then max_string_length
           else 0.0)
-      +. (if cursor.units_read >= slen then 1.0 else 0.0)
-    else
-      let unit = next_unit cursor in
-      if unit < 0 then 0.0
-      else if qu.(qi) = unit then
-        loop (qi + 1) (mult +. 1.0) (idx -. 1.0) (mult +. score')
-      else loop qi 1.0 (idx -. 1.0) (score' -. 0.1)
-  in
-  loop 0 1.0 max_string_length 0.0
+    in
+    result +. (if cursor.units_read >= slen then 1.0 else 0.0)
+  end
 
 let score_normalized (query : string) (original_s : string) : float =
   score_normalized_units (utf16_units query) original_s
