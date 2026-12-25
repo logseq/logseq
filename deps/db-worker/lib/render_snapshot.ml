@@ -364,6 +364,23 @@ let direct_block_property_ids (db : db) (block_id : entity_id) : string list =
   |> List.of_seq
   |> List.sort_uniq String.compare
 
+(* Positioned-property rendering needs both the direct property id set and
+   the first direct value for each of those properties.  Collect both in the
+   same bounded entity scan instead of re-seeking the entity once per
+   property. *)
+let direct_block_property_lookup (db : db) (block_id : entity_id)
+    : string list * (attr -> value option) =
+  let values = Hashtbl.create 8 in
+  datoms db Eavt ~e:block_id ()
+  |> Seq.iter (fun (d : datom) ->
+       if Db_property.property d.a && not (Hashtbl.mem values d.a) then
+         Hashtbl.add values d.a d.v);
+  let ids =
+    Hashtbl.fold (fun a _ acc -> a :: acc) values []
+    |> List.sort_uniq String.compare
+  in
+  ids, (fun a -> Hashtbl.find_opt values a)
+
 let property_has_closed_values ~(cache : batch_cache) (property : entity) : bool =
   ref_ents ~cache property "block/_closed-value-property"
   |> List.exists (fun e -> not (Ldb.recycled e))
