@@ -82,6 +82,21 @@
       (p/let [_ (p/delay 5)]
         (p/recur (dec remaining))))))
 
+(def ^:private hang-guard-ms
+  "How long `<settled-or-hang` lets a promise stay pending before calling it a
+  hang. Only a hang gets near it: it is no speed limit."
+  5000)
+
+(defn- <settled-or-hang
+  "Resolves with `{:value v}` once `x` (a promise or a value) settles, or with
+  ::hang if it is still pending after `hang-guard-ms`."
+  [x]
+  (let [timer (atom nil)]
+    (-> (p/race [(p/then (p/promise x) (fn [v] {:value v}))
+                 (p/create (fn [resolve _reject]
+                             (reset! timer (js/setTimeout #(resolve ::hang) hang-guard-ms))))])
+        (p/finally #(js/clearTimeout @timer)))))
+
 (defn- build-test-platform
   ([]
    (build-test-platform {}))
@@ -536,6 +551,7 @@
         (let [upsert-blocks! (get @thread-api/*thread-apis :thread-api/search-upsert-blocks)
               sqlite-upserts (atom 0)
               vector-upserts (atom [])
+              embedding-started (p/deferred)
               block-id (str (random-uuid))
               page-id (str (random-uuid))
               search-db #js {:transaction (fn [f]
@@ -543,17 +559,25 @@
                                             (f #js {:exec (fn [_opts] nil)}))}]
           (platform/set-platform! (build-test-platform
                                    {:runtime :node
+                                    ;; The embedding starts and never settles
                                     :embed-texts (fn [_texts]
+                                                   (p/resolve! embedding-started true)
                                                    (js/Promise. (fn [_resolve _reject])))}))
           (reset! worker-state/*sqlite-conns {test-repo {:search search-db}})
           (reset! worker-state/*vector-indexes {test-repo {:upsert! (fn [docs]
                                                                        (swap! vector-upserts conj docs))}})
-          (p/let [result (js/Promise.race
-                          #js [(upsert-blocks! test-repo [{:id block-id
-                                                           :page page-id
-                                                           :title "which team is Manu in?"}])
-                               (p/delay 20 ::timeout)])]
-            (is (nil? result))
+          ;; Order, not time: upsert-blocks! settles, with the block in
+          ;; SQLite, while the embedding it started is still pending.
+          (p/let [upserted (<settled-or-hang
+                            (upsert-blocks! test-repo [{:id block-id
+                                                        :page page-id
+                                                        :title "which team is Manu in?"}]))
+                  started (<settled-or-hang embedding-started)]
+            (is (not= ::hang upserted)
+                (str "upsert-blocks! is still pending after " hang-guard-ms
+                     " ms: it waits for the vector embedding, which never settles"))
+            (is (nil? (:value upserted)))
+            (is (= {:value true} started) "the vector embedding was started")
             (is (= 1 @sqlite-upserts))
             (is (empty? @vector-upserts))))))
      (p/catch (fn [error]
@@ -653,7 +677,7 @@
               search-db (fake-db {:sql-calls sql-calls})
               progress-calls (atom [])
               vector-upserts (atom [])
-              embedding-started? (atom false)
+              embedding-started (p/deferred)
               vector-index {:upsert! (fn [docs]
                                         (swap! vector-upserts conj docs))
                             :truncate! (fn [] nil)
@@ -673,8 +697,9 @@
                                                        (let [[repo payload'] payload]
                                                          (swap! progress-calls conj {:repo repo
                                                                                      :payload payload'}))))
+                                    ;; The embedding starts and never settles
                                     :embed-texts (fn [_texts]
-                                                   (reset! embedding-started? true)
+                                                   (p/resolve! embedding-started true)
                                                    (js/Promise. (fn [_resolve _reject])))}))
           (reset! worker-state/*sqlite-conns {test-repo {:search search-db}})
           (reset! worker-state/*datascript-conns {test-repo conn})
@@ -685,19 +710,19 @@
           (with-redefs [worker-state/get-vector-index (fn [repo]
                                                         (when (= repo test-repo)
                                                           vector-index))]
-            (-> (p/let [result (js/Promise.race
-                                 #js [(build-index! test-repo search-db conn build-id)
-                                      (p/delay 50 ::timeout)])
-                        _ (<wait-for-progress! progress-calls
-                                               (fn [calls]
-                                                 (some #(= :completed (get-in % [:payload :status])) calls))
-                                               50)
-                        _ (p/delay 10)]
+            ;; Order, not time: the build settles, having reported :completed
+            ;; (report-search-index-progress! posts at once on node), while
+            ;; the embedding it started is still pending.
+            (-> (p/let [built (<settled-or-hang (build-index! test-repo search-db conn build-id))
+                        started (<settled-or-hang embedding-started)]
                   (let [completed-progress (some #(when (= :completed (get-in % [:payload :status]))
                                                     %)
                                                  @progress-calls)]
-                    (is (nil? result))
-                    (is @embedding-started?)
+                    (is (not= ::hang built)
+                        (str "the search index build is still pending after " hang-guard-ms
+                             " ms: it waits for the vector embedding, which never settles"))
+                    (is (nil? (:value built)))
+                    (is (= {:value true} started) "the vector embedding was started")
                     (is (some #(= (str "PRAGMA user_version = " db-core/search-db-version) %)
                               @sql-calls))
                     (is (= {:repo test-repo
