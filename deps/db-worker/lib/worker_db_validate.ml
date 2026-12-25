@@ -633,7 +633,8 @@ let rec bounded_log_value (value : value) : value =
         (List.map
            (fun (key, item) -> bounded_log_value key, bounded_log_value item)
            entries)
-  | Nil | Int64 _ | Float _ | Bool _ | Keyword _ | Uuid _ | Instant _
+  | Keyword payload -> Keyword (truncate_log_text payload)
+  | Nil | Int64 _ | Float _ | Bool _ | Uuid _ | Instant _
   | Ref _ | TxRef | Ref_to _ -> value
 
 let prop_value_titles (db : db) (entity : value) : string =
