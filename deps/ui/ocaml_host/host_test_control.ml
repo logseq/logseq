@@ -16,7 +16,7 @@ type command =
   | Drop_files of string list
   | Rtc of bool
   | Export_pdf of string list * string option
-  | Invoke of string * Wire.t list
+  | Invoke of string * Wire.t list * float
   | Wait of int option * string option * float
 
 exception Request_error of string * string
@@ -194,7 +194,11 @@ let parse line =
         | None -> []
         | Some (`List values) -> List.map wire_of_json values
         | Some _ -> invalid "Expected an array of invoke args" in
-      Invoke (string (required "name"), args)
+      let timeout_ms = match field "timeoutMs" with
+        | None -> 10000
+        | Some value -> nonnegative value in
+      if timeout_ms < 1 || timeout_ms > 120000 then invalid "timeoutMs must be 1 through 120000";
+      Invoke (string (required "name"), args, float timeout_ms /. 1000.)
   | "wait" ->
       let timeout = Option.fold ~none:5000 ~some:nonnegative (field "timeoutMs") in
       if timeout < 1 || timeout > 10000 then invalid "timeoutMs must be 1 through 10000";
@@ -299,7 +303,7 @@ let tick server ~now ~run =
                 let cmd = parse (Buffer.contents buffer) in
                 let timeout = match cmd with
                   | Wait (_, _, timeout) -> timeout
-                  | Invoke _ -> 10.
+                  | Invoke (_, _, timeout) -> timeout
                   | Drag (_, _, _, _, steps, hold_ms) ->
                       (* press hold + one move per frame at the fastest paint
                          cadence, plus slack for a busy host *)

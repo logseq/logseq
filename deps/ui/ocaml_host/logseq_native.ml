@@ -7753,7 +7753,7 @@ let () =
                "bytes", `Int (String.length bytes);
                "data-b64", `String (Platform_native.base64_encode bytes) ])
          | None -> fail "export_failed" "PDF export produced no document")
-    | Invoke (name, args) ->
+    | Invoke (name, args, _) ->
         (match !test_invoke with
          | None ->
              let promise =
