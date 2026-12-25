@@ -30,6 +30,18 @@
   (run node --test %{test_js} %{test_query_js} %{test_crypt_js}
     %{test_node_js} %{test_time_js})))
 
+(rule
+ (alias build-metadata-test)
+ (deps
+  ../scripts/build_metadata.py
+  ../scripts/test_build_metadata.py)
+ (action (run python3 %{dep:../scripts/test_build_metadata.py})))
+
+(rule
+ (alias runtest)
+ (deps (alias build-metadata-test))
+ (action (progn)))
+
 (executable
  (name test_platform_native)
  (modes native)

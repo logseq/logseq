@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import hashlib
+import importlib.util
 import platform
 import plistlib
 import shutil
@@ -410,6 +411,18 @@ def restore_windows_symlink_placeholders(originals):
         path.write_bytes(content)
 
 
+def generate_build_metadata(environment):
+    path = ROOT / "deps/db-worker/scripts/build_metadata.py"
+    spec = importlib.util.spec_from_file_location("logseq_build_metadata", path)
+    metadata = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(metadata)
+    revision, build_time, _ = metadata.write_metadata(
+        ROOT, ROOT / "deps/db-worker/bin/build_metadata.ml", env=environment)
+    environment["LOGSEQ_BUILD_REVISION"] = revision
+    environment["LOGSEQ_BUILD_TIME"] = build_time
+    return revision, build_time
+
+
 def build(output, lui_source=None, build_root=None, identity=None):
     if sys.platform not in {"darwin", "linux", "win32"}:
         raise ValueError("The experimental application host supports macOS, Linux and Windows")
@@ -429,6 +442,7 @@ def build(output, lui_source=None, build_root=None, identity=None):
         if build_environment.get("PKG_CONFIG_PATH"):
             pkg_paths.append(build_environment["PKG_CONFIG_PATH"])
         build_environment["PKG_CONFIG_PATH"] = os.pathsep.join(pkg_paths)
+    generate_build_metadata(build_environment)
     if lui_source is not None:
         lui_source = lui_source.resolve()
         lui_build = dune_build(lui_source, "lui.install", build_environment,
