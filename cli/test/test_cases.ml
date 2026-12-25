@@ -2556,6 +2556,119 @@ let () =
               expect_named_not_contains "brackets leaked" body "[[B]]";
               Js.Promise.resolve pass));
 
+  test_promise
+    "upsert block preserves literal two-string vectors on text properties"
+    (fun () ->
+      let run_case first_item =
+        let apply_body = ref None in
+        let server =
+          invoke_server (fun method_ body ->
+              if
+                method_ = "thread-api/pull"
+                && Js.String.includes ~search:"user.property/labels" body
+              then
+                "[\"^ \
+                 \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/labels\",\"~:logseq.property/type\",\"~:default\"]"
+              else if
+                method_ = "thread-api/pull"
+                && Js.String.includes ~search:"42" body
+              then
+                "[\"^ \
+                 \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/title\",\"Item\"]"
+              else if method_ = "thread-api/apply-outliner-ops" then (
+                apply_body := Some body;
+                "[]")
+              else (
+                fail_test ("unexpected request: " ^ method_ ^ " " ^ body);
+                ""))
+        in
+        with_server server (fun base_url ->
+            let* output =
+              run_cli_p
+                ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+                [|
+                  "--graph";
+                  "alpha";
+                  "--output";
+                  "json";
+                  "upsert";
+                  "block";
+                  "--id";
+                  "42";
+                  "--update-properties";
+                  Printf.sprintf "{:user.property/labels [%S \"Example\"]}"
+                    first_item;
+                |]
+            in
+            ignore
+              (expect_cli_exit_zero ("literal vector " ^ first_item) output);
+            match !apply_body with
+            | None -> fail_promise "missing apply-outliner-ops call"
+            | Some body ->
+                expect_named_contains "first literal string" body
+                  (Printf.sprintf "%S" first_item);
+                expect_named_contains "second literal string" body "\"Example\"";
+                Js.Promise.resolve pass)
+      in
+      let* _ = run_case "block/uuid" in
+      run_case "block/name");
+
+  test_promise
+    "upsert page resolves namespace node property via live-page lookup"
+    (fun () ->
+      let apply_body = ref None in
+      let server =
+        invoke_server (fun method_ body ->
+            if
+              method_ = "thread-api/pull"
+              && Js.String.includes ~search:"user.property/owner" body
+            then
+              "[\"^ \
+               \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/owner\",\"~:logseq.property/type\",\"~:node\"]"
+            else if method_ = "thread-api/pull" then
+              "[\"^ \
+               \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"a\"]"
+            else if
+              method_ = "thread-api/lookup-named"
+              && Js.String.includes ~search:"\"live-page\"" body
+              && Js.String.includes ~search:"\"Projects/Alpha\"" body
+            then
+              "[[\"^ \
+               \",\"~:db/id\",193,\"~:block/uuid\",\"22222222-2222-4222-8222-222222222222\",\"~:block/name\",\"alpha\",\"~:block/title\",\"Alpha\"]]"
+            else if method_ = "thread-api/apply-outliner-ops" then (
+              apply_body := Some body;
+              "[]")
+            else (
+              fail_test ("unexpected request: " ^ method_ ^ " " ^ body);
+              ""))
+      in
+      with_server server (fun base_url ->
+          let* output =
+            run_cli_p
+              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [|
+                "--graph";
+                "alpha";
+                "--output";
+                "json";
+                "upsert";
+                "page";
+                "--id";
+                "42";
+                "--update-properties";
+                "{:user.property/owner \"[[Projects/Alpha]]\"}";
+              |]
+          in
+          ignore (expect_cli_exit_zero "namespace node property" output);
+          match !apply_body with
+          | None -> fail_promise "missing apply-outliner-ops call"
+          | Some body ->
+              expect_named_contains "owner ident" body "user.property/owner";
+              expect_named_contains "resolved namespace page id" body "193";
+              expect_named_not_contains "raw namespace path leaked" body
+                "Projects/Alpha";
+              Js.Promise.resolve pass));
+
   test_promise "upsert block create resolves inline property names per block"
     (fun () ->
       let step = ref 0 in

@@ -408,6 +408,9 @@ let create_page config repo name uuid =
 let pull_pages_by_name config repo =
   Transport.thread_api_lookup_named config ~repo ~kind:"page"
 
+let pull_live_page_by_name config repo =
+  Transport.thread_api_lookup_named config ~repo ~kind:"live-page"
+
 let pull_tag_by_name config repo =
   Transport.thread_api_lookup_named config ~repo ~kind:"tag"
 
@@ -623,41 +626,25 @@ let strip_page_ref_syntax text =
   then String.trim (String.sub text 2 (length - 4))
   else text
 
-let block_uuid_lookup_ref value =
-  match (Edn_util.as_vector value, Edn_util.as_list value) with
-  | Some values, _ when Vec.length values = 2 -> (
+let lookup_ref_value attr value =
+  let values =
+    match Edn_util.as_vector value with
+    | Some _ as values -> values
+    | None -> Edn_util.as_list value
+  in
+  match values with
+  | Some values when Vec.length values = 2 -> (
       match
-        ( Edn_util.as_string_like (Vec.nth values 0),
+        ( Edn_util.as_keyword (Vec.nth values 0),
           Edn_util.as_string_like (Vec.nth values 1) )
       with
-      | Some "block/uuid", Some uuid -> Some uuid
-      | _ -> None)
-  | _, Some values when Vec.length values = 2 -> (
-      match
-        ( Edn_util.as_string_like (Vec.nth values 0),
-          Edn_util.as_string_like (Vec.nth values 1) )
-      with
-      | Some "block/uuid", Some uuid -> Some uuid
+      | Some key, Some target when key = attr -> Some target
       | _ -> None)
   | _ -> None
 
-let block_name_lookup_ref value =
-  match (Edn_util.as_vector value, Edn_util.as_list value) with
-  | Some values, _ when Vec.length values = 2 -> (
-      match
-        ( Edn_util.as_string_like (Vec.nth values 0),
-          Edn_util.as_string_like (Vec.nth values 1) )
-      with
-      | Some "block/name", Some name -> Some name
-      | _ -> None)
-  | _, Some values when Vec.length values = 2 -> (
-      match
-        ( Edn_util.as_string_like (Vec.nth values 0),
-          Edn_util.as_string_like (Vec.nth values 1) )
-      with
-      | Some "block/name", Some name -> Some name
-      | _ -> None)
-  | _ -> None
+let block_uuid_lookup_ref value = lookup_ref_value "block/uuid" value
+
+let block_name_lookup_ref value = lookup_ref_value "block/name" value
 
 let rec value_contains_string value =
   if
@@ -692,7 +679,7 @@ let resolve_node_page_ref invoke_config repo text =
   else if Cli_primitive.is_uuid_string bare then
     resolve_block_uuid_ref invoke_config repo bare
   else
-    bind (pull_pages_by_name invoke_config repo bare page_selector)
+    bind (pull_live_page_by_name invoke_config repo bare page_selector)
       (fun result ->
         match live_or_all_recycled result with
         | `Live entity -> (

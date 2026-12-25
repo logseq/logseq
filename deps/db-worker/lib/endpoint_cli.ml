@@ -705,28 +705,85 @@ let cli_search db scope query include_hidden =
     | "page" -> outline_items "block/name"
     | _ -> invalid_arg "invalid search scope")
 
-let lookup_named db kind name selector =
-  let accepts =
-    match kind with
-    | "page" -> (fun _ -> true)
-    | "tag" -> Ldb.is_class
-    | "property" -> Ldb.is_property
-    | _ -> invalid_arg "invalid lookup kind"
-  in
-  let ids =
+let live_page_by_ns_path db (s : string) : entity option =
+  match List.rev (String.split_on_char '/' (Ldb.page_name_sanity s)) with
+  | [] | [ _ ] -> None
+  | leaf :: rest ->
+      let parents = List.map (Ldb.page_name_matches db) rest in
+      let rec chain_matches (e : entity) = function
+        | [] -> Ldb.is_namespace_root e
+        | matches :: names -> (
+            match Ldb.ref_ent e "block/parent" with
+            | Some p when matches p && not (Ldb.recycled p) ->
+                chain_matches p names
+            | _ -> false)
+      in
+      Ldb.pages_by_name db leaf
+      |> List.filter_map (fun (d : datom) ->
+          match Ldb.ent_of_id db d.e with
+          | Some e
+            when Ldb.is_page e && not (Ldb.recycled e)
+                 && chain_matches e parents ->
+              Some e
+          | _ -> None)
+      |> List.sort (fun (a : entity) (b : entity) -> compare a.id b.id)
+      |> function
+      | e :: _ -> Some e
+      | [] -> None
+
+let resolve_live_page_by_name db name : entity option =
+  let live_pages =
     Ldb.pages_by_name db name
     |> List.filter_map (fun (d : datom) ->
-        if kind = "page" || Option.fold ~none:false ~some:accepts (Ldb.ent_of_id db d.e)
-        then Some (Entity_id d.e) else None)
+        match Ldb.ent_of_id db d.e with
+        | Some page when not (Ldb.recycled page) -> Some page
+        | _ -> None)
   in
+  let live_journal () =
+    match
+      Option.bind (Ldb.journal_page_id_by_title db name) (Ldb.ent_of_id db)
+    with
+    | Some j when not (Ldb.recycled j) -> Some j
+    | _ -> None
+  in
+  match Ldb.select_page_name_candidate name live_pages with
+  | Some page when not (Ldb.is_journal page) -> Some page
+  | Some page -> (
+      match live_journal () with Some _ as j -> j | None -> Some page)
+  | None -> (
+      match live_journal () with
+      | Some _ as j -> j
+      | None -> live_page_by_ns_path db name)
+
+let lookup_named db kind name selector =
   let ids =
-    match kind, ids with
-    | "tag", [] ->
-        let normalized = Unicode.lowercase (Unicode.trim name) in
-        matching_titles db "logseq.class/Tag"
-          (fun title -> Unicode.lowercase (Unicode.trim title) = normalized)
-        |> Seq.map (fun id -> Entity_id id) |> List.of_seq
-    | _ -> ids
+    match kind with
+    | "live-page" -> (
+        match resolve_live_page_by_name db name with
+        | Some page -> [ Entity_id page.id ]
+        | None -> [])
+    | "page" | "tag" | "property" ->
+        let accepts =
+          match kind with
+          | "page" -> (fun _ -> true)
+          | "tag" -> Ldb.is_class
+          | "property" -> Ldb.is_property
+          | _ -> invalid_arg "invalid lookup kind"
+        in
+        let ids =
+          Ldb.pages_by_name db name
+          |> List.filter_map (fun (d : datom) ->
+              if kind = "page" || Option.fold ~none:false ~some:accepts (Ldb.ent_of_id db d.e)
+              then Some (Entity_id d.e) else None)
+        in
+        (match kind, ids with
+         | "tag", [] ->
+             let normalized = Unicode.lowercase (Unicode.trim name) in
+             matching_titles db "logseq.class/Tag"
+               (fun title -> Unicode.lowercase (Unicode.trim title) = normalized)
+             |> Seq.map (fun id -> Entity_id id) |> List.of_seq
+         | _ -> ids)
+    | _ -> invalid_arg "invalid lookup kind"
   in
   Ds_timed.pull_many_string ~caller:__FUNCTION__ db (Ds_wire.edn_text_of_arg selector) ids
   |> List.filter_map (Option.map Ds_wire.transit_of_pulled)
