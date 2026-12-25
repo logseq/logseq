@@ -903,11 +903,15 @@ let flow_node_rects t layout range =
 (* Measurement only needs the union of a range's visual fragments. Scanning
    caret units directly avoids materializing highlight rectangles that paint
    needs for exact backgrounds and decorations. *)
-let flow_node_bounds t layout range =
+let flow_node_rect t layout range scale =
   let projection=range.range_projection in
   if projection.flow_lo=projection.flow_hi then
     let rect=Lui_text.caret_rect layout projection.flow_lo in
-    Some (rect.Lui_text.rx,rect.ry,rect.rx+.rect.rw,rect.ry+.rect.rh)
+    Some
+      { Lui_scene.x = rect.Lui_text.rx *. scale
+      ; y = rect.ry *. scale
+      ; w = rect.rw *. scale
+      ; h = rect.rh *. scale }
   else
     let len=String.length layout.Lui_text.lay_text in
     let a=projection.flow_lo and b=projection.flow_hi in
@@ -962,7 +966,13 @@ let flow_node_bounds t layout range =
           y1:=max !y1 (y+.height)
         end
       done;
-      if !x0=infinity then None else Some (!x0,!y0,!x1,!y1)
+      if !x0=infinity then None
+      else
+        Some
+          { Lui_scene.x = !x0 *. scale
+          ; y = !y0 *. scale
+          ; w = (!x1 -. !x0) *. scale
+          ; h = (!y1 -. !y0) *. scale }
 
 let text_flow t id offered =
   match shaped_flow_detail t id offered with
@@ -978,13 +988,19 @@ let text_flow t id offered =
     (match cached with
      | Some (_,_,_,_,_,flow) -> Some flow
      | None ->
-       let rects=List.filter_map (fun range ->
-         if not range.range_visible then None else
-         match flow_node_bounds t layout range with
-         | None -> None
-         | Some (x,y,right,bottom) ->
-           Some (range.range_node,
-             {Lui_scene.x=x*.scale;y=y*.scale;w=(right-.x)*.scale;h=(bottom-.y)*.scale})) body.flow_ranges in
+       let rec collect_rects acc = function
+         | [] -> List.rev acc
+         | range :: rest ->
+             let acc =
+               if not range.range_visible then acc
+               else
+                 match flow_node_rect t layout range scale with
+                 | None -> acc
+                 | Some rect -> (range.range_node, rect) :: acc
+             in
+             collect_rects acc rest
+       in
+       let rects=collect_rects [] body.flow_ranges in
        let flow =
          {Lui_paint.flow_width=layout.lay_width*.scale;flow_height=layout.lay_height*.scale;
           flow_rects=rects}
