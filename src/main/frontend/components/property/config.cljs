@@ -708,9 +708,28 @@
      (when-not disabled?
        (add-choice-menuitem property-with-choices owner-block))]))
 
+(defn checkbox-mapping-choice-protected?
+  "Built-in closed values (Status Todo/Done, Priority Low, ...) reject mapping writes."
+  [choice]
+  (or (ldb/built-in? choice)
+      (when-let [ident-ns (some-> (:db/ident choice) namespace)]
+        (or (= "logseq.property" ident-ns)
+            (string/starts-with? ident-ns "logseq.")
+            (= "block" ident-ns)))))
+
+(defn checkbox-state-mapping-locked?
+  "True when a mapping change would write to a built-in private choice, or there
+  is no user-writable choice to map."
+  [values]
+  (let [mapped (filter #(boolean? (:logseq.property/choice-checkbox-state %)) values)
+        writable (remove checkbox-mapping-choice-protected? values)]
+    (or (some checkbox-mapping-choice-protected? mapped)
+        (empty? writable))))
+
 (hsx/defc checkbox-state-mapping
   [choices]
-  (let [select-cp (fn [opts]
+  (let [choices (remove checkbox-mapping-choice-protected? choices)
+        select-cp (fn [opts]
                     (shui/select
                      opts
                      (shui/select-trigger
@@ -722,7 +741,7 @@
                                                 :value (:db/id choice)} (:block/title choice))) choices))))
         checked-choice (some (fn [choice] (when (true? (:logseq.property/choice-checkbox-state choice)) choice)) choices)
         unchecked-choice (some (fn [choice] (when (false? (:logseq.property/choice-checkbox-state choice)) choice)) choices)]
-    [:div.flex.flex-col.gap-4.text-sm.p-2
+    [:div.ls-property-checkbox-state-mapping.flex.flex-col.gap-4.text-sm.p-2
      [:div.flex.flex-col.gap-2
       [:div (t :property/map-unchecked-to)]
       (select-cp
@@ -747,6 +766,19 @@
               (db-property-handler/remove-block-property! (:db/id checked-choice) :logseq.property/choice-checkbox-state))))}
          checked-choice
          (assoc :default-value (:db/id checked-choice))))]]))
+
+(defn checkbox-state-mapping-menuitem-props
+  "Menu item for mapping closed values onto checkbox checked/unchecked.
+  Locked when a change would write to a built-in private choice, or when there
+  is no user-writable choice. Publishing is always locked."
+  [_property values]
+  {:icon :checkbox
+   :title (t :property/checkbox-state-mapping)
+   :disabled? (or config/publishing?
+                  (checkbox-state-mapping-locked? values))
+   :item-props {:class "ls-checkbox-state-mapping"}
+   :submenu-content (fn []
+                      (checkbox-state-mapping values))})
 
 (defn position-labels
   []
@@ -927,11 +959,7 @@
         (let [values (:property/closed-values property)]
           (when (>= (count values) 2)
             (dropdown-editor-menuitem
-             {:icon :checkbox
-              :title (t :property/checkbox-state-mapping)
-              :disabled? config/publishing?
-              :submenu-content (fn []
-                                 (checkbox-state-mapping values))}))))
+             (checkbox-state-mapping-menuitem-props property values)))))
 
       (when (and (contains? db-property-type/cardinality-property-types property-type) (not disabled?))
         (let [many? (db-property/many? property)]
