@@ -7,6 +7,11 @@ open Datascript
 
 let field k v = (Wire.keyword k, v)
 
+let rec datom_attr_value attr = function
+  | [] -> None
+  | (d : datom) :: rest ->
+      if String.equal attr d.a then Some d.v else datom_attr_value attr rest
+
 let map_get (k : string) (pairs : (Wire.t * Wire.t) list) : Wire.t option =
   List.find_map (function
     | Wire.Keyword key, v when String.equal key k -> Some v
@@ -69,8 +74,7 @@ let ref_value_summary db (eid : entity_id) : Wire.t =
           | _ -> acc) [] db Eavt ~e:e.id ()
         |> List.rev
       in
-      let get attr = List.find_map (fun (d : datom) ->
-        if String.equal attr d.a then Some d.v else None) fields in
+      let get attr = datom_attr_value attr fields in
       let tag_idents =
         List.filter_map
           (fun id ->
