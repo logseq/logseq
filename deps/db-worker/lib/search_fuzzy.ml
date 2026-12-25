@@ -494,23 +494,33 @@ let rec accent_at s offset = function
 
 let remove_accents (s : string) : string =
   let len = String.length s in
-  let buf = Buffer.create len in
-  let rec scan i =
+  let candidates_at i =
+    try Hashtbl.find accent_candidates s.[i] with Not_found -> []
+  in
+  let rec scan_output buf i =
     if i < len then begin
-      let candidates =
-        try Hashtbl.find accent_candidates s.[i] with Not_found -> []
-      in
-      match accent_at s i candidates with
+      match accent_at s i (candidates_at i) with
       | Some (klen, rep) ->
           Buffer.add_string buf rep;
-          scan (i + klen)
+          scan_output buf (i + klen)
       | None ->
           Buffer.add_char buf s.[i];
-          scan (i + 1)
+          scan_output buf (i + 1)
     end
   in
-  scan 0;
-  Buffer.contents buf
+  let rec scan_input i =
+    if i >= len then s
+    else
+      match accent_at s i (candidates_at i) with
+      | Some (klen, rep) ->
+          let buf = Buffer.create len in
+          Buffer.add_substring buf s 0 i;
+          Buffer.add_string buf rep;
+          scan_output buf (i + klen);
+          Buffer.contents buf
+      | None -> scan_input (i + 1)
+  in
+  scan_input 0
 
 (* UTF-16 code units — cljs iterates strings by JS UTF-16 units
    ((seq s), .-length, .indexOf), so score/length math must count
