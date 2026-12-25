@@ -604,6 +604,52 @@
                    (is false (str error))))
         (p/finally done))))
 
+(defn- page-ids-named
+  [title]
+  (d/q '[:find [?e ...]
+         :in $ ?name
+         :where [?e :block/name ?name]]
+       (conn/get-db (state/get-current-repo))
+       (string/lower-case title)))
+
+(deftest create-page-applies-properties-when-page-exists
+  (async done
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [created (api-editor/create_page "Existing Prop Page" nil #js {:redirect false})
+                    again (api-editor/create_page "Existing Prop Page" #js {:score 5} #js {:redirect false})
+                    created-map (api-test/js->clj-kw created)
+                    again-map (api-test/js->clj-kw again)
+                    score (api-editor/get_block_property (:uuid again-map) "score")]
+              (is (= (:uuid created-map) (:uuid again-map)))
+              (is (= 5 (property-written-value score))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest create-page-restores-recycled-page-and-applies-properties
+  (async done
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [created (api-editor/create_page "Recycled Repro" nil #js {:redirect false})
+                    created-map (api-test/js->clj-kw created)
+                    _ (api-editor/delete_page "Recycled Repro")
+                    recycled (test-helper/find-page-by-title "Recycled Repro")
+                    _ (is (true? (ldb/recycled? recycled)))
+                    again (api-editor/create_page "Recycled Repro" #js {:score 7} #js {:redirect false})
+                    again-map (api-test/js->clj-kw again)
+                    restored (test-helper/find-page-by-title "Recycled Repro")
+                    score (api-editor/get_block_property (:uuid again-map) "score")]
+              (is (some? restored))
+              (is (false? (ldb/recycled? restored)))
+              (is (= (:uuid created-map) (:uuid again-map))
+                  "createPage restores the recycled page instead of minting a colliding name")
+              (is (= 1 (count (page-ids-named "Recycled Repro"))))
+              (is (= 7 (property-written-value score))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
 (deftest create-journal-page-rejects-invalid-date
   (is (nil? (api-editor/create_journal_page (js/Date. "not-a-date")))))
 

@@ -280,7 +280,34 @@
        (=
         ":logseq.class/Tag"
         (-> (ls-api-call! :editor.getBlock (first (get result "tags")))
-            (get "ident")))))))
+            (get "ident"))))))
+
+  (testing "create page applies properties when the page already exists"
+    (let [_ (ls-api-call! :editor.createPage "Existing Prop Page" {} {:redirect false})
+          _ (ls-api-call! :editor.createPage "Existing Prop Page"
+                          {:px-existing 4}
+                          {:redirect false})
+          page (ls-api-call! :editor.getBlock "Existing Prop Page")]
+      (is (= 4 (-> (ls-api-call! :editor.getBlock (get-in page [(->plugin-ident "px-existing") "id"]))
+                   (get ":logseq.property/value"))))))
+
+  (testing "create page restores a recycled page and applies properties"
+    (let [created (ls-api-call! :editor.createPage "Recycled Repro" {} {:redirect false})
+          _ (ls-api-call! :editor.deletePage "Recycled Repro")
+          deleted (ls-api-call! :editor.getPage (get created "uuid"))
+          restored (ls-api-call! :editor.createPage "Recycled Repro"
+                                 {:px-restored "x"}
+                                 {:redirect false})
+          page (ls-api-call! :editor.getBlock "Recycled Repro")]
+      (is (or (true? (get deleted "recycled"))
+              (some? (get deleted ":logseq.property/deleted-at"))
+              (some? (get deleted "deletedAt"))))
+      (is (= (get created "uuid") (get restored "uuid")))
+      (is (not (true? (get restored "recycled"))))
+      (is (nil? (get restored "deletedAt")))
+      (is (nil? (get restored ":logseq.property/deleted-at")))
+      (is (= "x" (-> (ls-api-call! :editor.getBlock (get-in page [(->plugin-ident "px-restored") "id"]))
+                     (get "title")))))))
 
 (deftest get-all-tags-test
   (testing "get_all_tags"
