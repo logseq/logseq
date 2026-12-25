@@ -9,10 +9,12 @@ open Datascript
 
 (* char-wise compare — melange String.sub materializes the whole source
    per call, so substring-equality scans go quadratic on long strings *)
+let rec str_match_at_loop (s : string) (i : int) (pattern : string) (m : int)
+    (j : int) : bool =
+  j >= m || (s.[i + j] = pattern.[j] && str_match_at_loop s i pattern m (j + 1))
+
 let str_match_at (s : string) (i : int) (pattern : string) : bool =
-  let m = String.length pattern in
-  let rec k j = j >= m || (s.[i + j] = pattern.[j] && k (j + 1)) in
-  k 0
+  str_match_at_loop s i pattern (String.length pattern) 0
 
 let str_index_of (s : string) (pattern : string) : int option =
   let n = String.length s and m = String.length pattern in
