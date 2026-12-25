@@ -48,6 +48,7 @@ type batch_cache =
   ; display_property_policies : (attr, display_property_policy option) Hashtbl.t
   ; tag_class_page : (entity_id list, bool) Hashtbl.t
   ; entity_ident : (entity_id, string option) Hashtbl.t
+  ; entity_by_id : (entity_id, entity option) Hashtbl.t
   ; sort_keys : (entity_id, value option * string) Hashtbl.t
   ; mutable hidden_eid_pred : (entity_id option -> bool) option
   }
@@ -64,8 +65,20 @@ let new_batch_cache () : batch_cache =
   ; display_property_policies = Hashtbl.create 31
   ; tag_class_page = Hashtbl.create 31
   ; entity_ident = Hashtbl.create 63
+  ; entity_by_id = Hashtbl.create 127
   ; sort_keys = Hashtbl.create 63
   ; hidden_eid_pred = None }
+
+let ent_of_id ~(cache : batch_cache) (db : db) (id : entity_id) : entity option =
+  match Hashtbl.find_opt cache.entity_by_id id with
+  | Some e -> e
+  | None ->
+      let e = Ldb.ent_of_id db id in
+      Hashtbl.replace cache.entity_by_id id e;
+      e
+
+let ref_ents ~(cache : batch_cache) (e : entity) (a : attr) : entity list =
+  List.filter_map (ent_of_id ~cache e.db) (Ldb.ref_ids e a)
 
 let entity_ident_of ~(cache : batch_cache) (e : entity) : string option =
   match Hashtbl.find_opt cache.entity_ident e.id with
@@ -260,7 +273,7 @@ let render_attr_schema ~(cache : batch_cache) (db : db) (a : attr)
 
 (* renderer titles — only resolve through the entity when the stored
    title contains the "[[" id-ref marker *)
-let renderer_display_title (db : db) (title_v : value option)
+let renderer_display_title ?cache (db : db) (title_v : value option)
     (eid : entity_id) : string option =
   match title_v with
   | Some (String s) ->
@@ -278,7 +291,9 @@ let renderer_display_title (db : db) (title_v : value option)
              else
                Some
                  (Db_content.renderer_title_refs s
-                    (Ldb.ref_ents e "block/refs"))
+                    (match cache with
+                     | Some cache -> ref_ents ~cache e "block/refs"
+                     | None -> Ldb.ref_ents e "block/refs"))
          | None -> None)
       else Some s
   | _ -> None
@@ -349,11 +364,11 @@ let direct_block_property_ids (db : db) (block_id : entity_id) : string list =
   |> List.of_seq
   |> List.sort_uniq String.compare
 
-let property_has_closed_values (property : entity) : bool =
-  Ldb.ref_ents property "block/_closed-value-property"
+let property_has_closed_values ~(cache : batch_cache) (property : entity) : bool =
+  ref_ents ~cache property "block/_closed-value-property"
   |> List.exists (fun e -> not (Ldb.recycled e))
 
-let render_bottom_position_property (property : entity) : bool =
+let render_bottom_position_property ~(cache : batch_cache) (property : entity) : bool =
   let property_type =
     match Ldb.value property "logseq.property/type" with
     | Some (Keyword k) | Some (String k) -> k
@@ -370,17 +385,17 @@ let render_bottom_position_property (property : entity) : bool =
   in
   property_type <> "url" && property_type <> "asset"
   && (node_many || property_type <> "default"
-      || property_has_closed_values property)
+      || property_has_closed_values ~cache property)
   && not (render_schema_or_tag_related_property ident)
 
-let render_property_position (property : entity) : string =
+let render_property_position ~(cache : batch_cache) (property : entity) : string =
   match
     Ldb.value property "logseq.property/ui-position"
   with
   | Some (Keyword k | String k)
     when List.mem k ("properties" :: render_property_positions) -> k
   | _ ->
-      if render_bottom_position_property property then "block-below"
+      if render_bottom_position_property ~cache property then "block-below"
       else "properties"
 
 let positioned_property_meta ~(cache : batch_cache) (db : db)
@@ -395,7 +410,7 @@ let positioned_property_meta ~(cache : batch_cache) (db : db)
         | Some property ->
             Some
               ( property
-              , render_property_position property
+              , render_property_position ~cache property
               , Ldb.value property "logseq.property/public?" <> Some (Bool false)
               , Ldb.value property "logseq.property/hide?" = Some (Bool true)
               , Ldb.value property "logseq.property/hide-empty-value"
@@ -668,7 +683,7 @@ let canonical_block ~(cache : batch_cache) (db : db)
   if replace_id_refs then
     List.iter emit_attr (List.rev !pending_refs);
   let raw_title = renderer_raw_title db stored_title entity_id in
-  let display_title = renderer_display_title db stored_title entity_id in
+  let display_title = renderer_display_title ~cache db stored_title entity_id in
   let order_list_type =
     match !order_list_v with
     | Some v -> order_list_type_of_value db v

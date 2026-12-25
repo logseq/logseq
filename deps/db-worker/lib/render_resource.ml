@@ -2674,7 +2674,7 @@ let all_pages_table_rows db rows =
           | "block/updated-at", v -> updated := Ds_wire.transit_of_value v
           | _ -> ()) () db Eavt ~e:id ();
         let title =
-          match Render_snapshot.renderer_display_title db !title id with
+          match Render_snapshot.renderer_display_title ~cache db !title id with
           | Some text -> Wire.String text
           | None -> Wire.Nil
         in

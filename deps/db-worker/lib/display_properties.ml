@@ -13,9 +13,20 @@ let field k v = (Wire.keyword k, v)
 
 (* entity-tagged-with? — match cljs by-ident lookup, not deep
    class-instance resolution *)
-let entity_tagged_with (e : entity) (tag_ident : string) : bool =
-  match entity e.db (Ident tag_ident) with
-  | Some tag -> List.exists (fun t -> t.id = tag.id) (Ldb.ref_ents e "block/tags")
+let entity_tagged_with ?cache (e : entity) (tag_ident : string) : bool =
+  let tag =
+    match cache with
+    | Some cache -> Render_snapshot.ident_entity ~cache e.db tag_ident
+    | None -> entity e.db (Ident tag_ident)
+  in
+  match tag with
+  | Some tag ->
+      let tags =
+        match cache with
+        | Some cache -> Render_snapshot.ref_ents ~cache e "block/tags"
+        | None -> Ldb.ref_ents e "block/tags"
+      in
+      List.exists (fun t -> t.id = tag.id) tags
   | None -> false
 
 (* display-property-value — worker-plain/attribute-value->plain *)
@@ -29,8 +40,7 @@ let display_properties_for_block ?cache db (block : entity) : (Wire.t * Wire.t) 
     | None -> display_property_value db
     | Some cache -> Render_snapshot.property_value_to_plain ~cache db in
   let props =
-    List.of_seq (datoms db Eavt ~e:block.id ())
-    |> List.fold_left
+    Seq.fold_left
          (fun acc (d : datom) ->
            if Plain_value.db_property_pred d.a then
              let v = display_property_value d.a d.v in
@@ -40,10 +50,10 @@ let display_properties_for_block ?cache db (block : entity) : (Wire.t * Wire.t) 
                | _ -> Plain_value.assoc d.a (Wire.Set [ v ]) acc
              else Plain_value.assoc d.a v acc
            else acc)
-         []
+         [] (datoms db Eavt ~e:block.id ())
   in
   if
-    entity_tagged_with block "logseq.class/Tag" && not (Ldb.built_in block)
+    entity_tagged_with ?cache block "logseq.class/Tag" && not (Ldb.built_in block)
   then
     match Plain_value.map_get "logseq.property.class/enable-bidirectional?" props with
     | None ->
@@ -243,8 +253,13 @@ let block_property_keys ?cache db (block : entity) : attr list =
       end)
     (own_keys @ class_keys)
 
-let property_with_other_position (_block : entity) (property : entity) : bool =
-  Render_snapshot.render_property_position property <> "properties"
+let property_with_other_position ?cache (_block : entity) (property : entity) : bool =
+  let cache =
+    match cache with
+    | Some cache -> cache
+    | None -> Render_snapshot.new_batch_cache ()
+  in
+  Render_snapshot.render_property_position ~cache property <> "properties"
 
 let property_policy ~(cache : Render_snapshot.batch_cache) db ident =
   match Hashtbl.find_opt cache.display_property_policies ident with
@@ -255,7 +270,7 @@ let property_policy ~(cache : Render_snapshot.batch_cache) db ident =
         |> Option.map (fun property ->
           { Render_snapshot.private_builtin =
               not (Ldb.public_built_in_property property) && Ldb.built_in property
-          ; in_panel = not (property_with_other_position property property)
+          ; in_panel = not (property_with_other_position ~cache property property)
           ; hidden = Ldb.truthy (Ldb.value property "logseq.property/hide?")
           ; hide_empty = Ldb.truthy (Ldb.value property "logseq.property/hide-empty-value") })
       in
@@ -338,7 +353,7 @@ let display_properties ?(cache = Render_snapshot.new_batch_cache ()) db
     List.fold_left
       (fun (result, existing) (class_ : entity) ->
         let cur =
-          Ldb.ref_ents class_ "logseq.property.class/properties"
+          Render_snapshot.ref_ents ~cache class_ "logseq.property.class/properties"
           |> Render_snapshot.sort_properties_of ~cache
           |> List.filter_map (Render_snapshot.entity_ident_of ~cache)
           |> List.filter (fun id -> not (List.mem id existing))
