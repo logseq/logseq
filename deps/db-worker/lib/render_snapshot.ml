@@ -44,7 +44,7 @@ type batch_cache =
       (entity_id list, Outliner_property.block_classes_properties)
       Hashtbl.t
   ; display_property_maps : (entity_id, Wire.t) Hashtbl.t
-  ; plain_property_refs : (attr * value, Wire.t) Hashtbl.t
+  ; plain_property_refs : Plain_value.plain_ref_cache
   ; display_property_policies : (attr, display_property_policy option) Hashtbl.t
   ; tag_class_page : (entity_id list, bool) Hashtbl.t
   ; entity_ident : (entity_id, string option) Hashtbl.t
@@ -60,7 +60,7 @@ let new_batch_cache () : batch_cache =
   ; positioned_meta = Hashtbl.create 31
   ; classes_props = Hashtbl.create 31
   ; display_property_maps = Hashtbl.create 31
-  ; plain_property_refs = Hashtbl.create 63
+  ; plain_property_refs = Plain_value.new_plain_ref_cache ()
   ; display_property_policies = Hashtbl.create 31
   ; tag_class_page = Hashtbl.create 31
   ; entity_ident = Hashtbl.create 63
@@ -131,16 +131,9 @@ let ident_entity ~cache (db : db) (a : attr) : entity option =
       Hashtbl.replace cache.ident_entity a e;
       e
 
-let property_value_to_plain ~cache db attr = function
-  | (Ref _ | Int64 _ | Float _) as value when Ldb.ref_attr db attr ->
-      let key = attr, value in
-      (match Hashtbl.find_opt cache.plain_property_refs key with
-       | Some plain -> plain
-       | None ->
-           let plain = Plain_value.attribute_value_to_plain db attr value in
-           Hashtbl.add cache.plain_property_refs key plain;
-           plain)
-  | value -> Plain_value.attribute_value_to_plain db attr value
+let property_value_to_plain ~cache db attr value =
+  Plain_value.attribute_value_to_plain_cached ~cache:cache.plain_property_refs
+    db attr value
 
 (* cljs block-revision — missing tx-id reads as 0; non-integer values
    pass through so valid-revision? rejects them downstream *)

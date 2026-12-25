@@ -175,6 +175,26 @@ let attribute_value_to_plain db (a : attr) (v : value) : Wire.t =
       ref_value_summary db ref_id
   | _ -> Ds_wire.transit_of_value v
 
+(* Memoize reference summaries for one immutable read/render batch. The key
+   includes the attribute because node-property targets can resolve through
+   the property that created the value block. *)
+type plain_ref_cache = (attr * value, Wire.t) Hashtbl.t
+
+let new_plain_ref_cache () : plain_ref_cache = Hashtbl.create 63
+
+let attribute_value_to_plain_cached ~(cache : plain_ref_cache) db attr value =
+  match value with
+  | Ref _ | Int64 _ | Float _ ->
+      let key = attr, value in
+      (match Hashtbl.find_opt cache key with
+       | Some plain -> plain
+       | None when Ldb.ref_attr db attr ->
+           let plain = attribute_value_to_plain db attr value in
+           Hashtbl.add cache key plain;
+           plain
+       | None -> attribute_value_to_plain db attr value)
+  | _ -> attribute_value_to_plain db attr value
+
 (* number->letters / number->roman *)
 let number_to_letters n =
   if n <= 0 then None
