@@ -42,6 +42,7 @@ let contains_substring haystack needle =
     go 0
   end
   else begin
+    (* failure.(i) is the fallback prefix length for the match ending at i. *)
     let failure = Array.make ln 0 in
     let rec build i len =
       if i < ln then
