@@ -1474,7 +1474,7 @@
                   state/clear-editor-action! (constantly nil)
                   util/get-selected-text (constantly "")
                   cursor/pos (constantly pos)
-                  cursor/get-caret-pos (fn [_] {:pos @cursor-pos'})
+                  cursor/get-caret-pos (fn [_] {:pos (or @cursor-pos' pos)})
                   cursor/move-cursor-to (fn [_ pos' & _]
                                           (reset! cursor-pos' pos'))
                   commands/handle-step (fn [step]
@@ -1520,6 +1520,102 @@
          (default-keyup-result {:value "【【】】"
                                 :cursor-pos 2
                                 :key "a"}))))
+
+(deftest inline-code-at-caret-test
+  (doseq [[marked expected]
+          [["`|`" true]
+           ["`|` and `name`" true]
+           ["``|``" true]
+           ["`` [[|]] or `name`" false]
+           ["`` [[|]] or `name` ``" true]
+           ["`[[|]]`" true]
+           ["`[[Page|" true]
+           ["`one` `two [[|" true]
+           ["``literal ` [[|]]``" true]
+           ["`literal \\` [[|]]" false]
+           ["\\` literal [[|]]" false]
+           ["\\\\`[[|]]`" true]
+           ["`one` [[|]] `two`" false]
+           ["``literal ` text`` [[|]]" false]
+           ["Use `` or `name` and [[|]]" false]
+           ["Use `` or `name [[|]]" true]
+           ["Use `` or `name [[|]]`" true]
+           ["Use `` or `name` and `[[|]]" true]
+           ["Use `` or `name` and [[|]]``" true]
+           ["Use `` or `name` and [[|]]`` [[Page]]" true]
+           ["Use `` or `name` and `` [[|]]" false]
+           ["Use `` or `name` and [[|]]\\``" true]
+           ["Use `` or \\`name` and [[|]]" true]
+           ["Use `` or `name` and [[|]]\n``" false]
+           ["Use `` or `name` and [[|]] and `later`" false]
+           ["Use `` or `name` and [[|]] and `later" false]
+           ["Use `` or `name` and `later [[|]]" true]
+           ["`unfinished\n[[|]]" false]
+           ["[[|]]" false]]]
+    (let [pos (.indexOf marked "|")
+          value (str (subs marked 0 pos) (subs marked (inc pos)))]
+      (is (= expected (editor-autopair/inside-inline-code? value pos)) marked))))
+
+(deftest default-keyup-handler-keeps-bracket-completion-inside-inline-code
+  (doseq [[marked k processed? expected-content expected-pos steps]
+          [["`[[|`" "[" false "`[[]]`" 3 []]
+           ["`[[|" "[" false "`[[]]" 3 []]
+           ["`【【|】】`" "Process" true "`[[]]`" 3 []]
+           ["`one` [[|" "[" false "`one` [[]]" 8 [[:editor/search-page]]]
+           ["`` or `x` [[|" "[" false "`` or `x` [[]]" 12 [[:editor/search-page]]]
+           ["`` or `x` [[|``" "[" false "`` or `x` [[]]``" 12 []]
+           ["`` or `x` 【【|】】" "Process" true "`` or `x` [[]]" 12 [[:editor/search-page]]]
+           ["`` or `x` 【【|】】``" "Process" true "`` or `x` [[]]``" 12 []]
+           ["`one` 【【|】】" "Process" true "`one` [[]]" 8 [[:editor/search-page]]]]]
+    (let [pos (.indexOf marked "|")
+          value (str (subs marked 0 pos) (subs marked (inc pos)))]
+      (is (= {:content expected-content :cursor-pos expected-pos :steps steps}
+             (default-keyup-result {:value value :cursor-pos pos :key k :is-processed? processed?}))
+          marked))))
+
+(deftest default-keyup-handler-does-not-reopen-page-search-in-inline-code
+  (doseq [[marked steps]
+          [["`[[P|]]`" []]
+           ["`[[P|]]" []]
+           ["`one` [[P|]]" [[:editor/search-page]]]
+           ["`` or `x` [[P|]]" [[:editor/search-page]]]
+           ["`` or `x` [[P|]]``" []]
+           ["`` or `x` and `[[P|]]" []]
+           ["[[P|]]" [[:editor/search-page]]]]]
+    (let [pos (.indexOf marked "|")
+          value (str (subs marked 0 pos) (subs marked (inc pos)))]
+      (is (= steps (:steps (default-keyup-result {:value value :cursor-pos pos :key "P"})))
+          marked))))
+
+(deftest autopair-page-reference-search-respects-inline-code
+  (doseq [[marked expected-content expected-pos steps]
+          [["`[|]`" "`[[]]`" 3 []]
+           ["`[|]" "`[[]]" 3 []]
+           ["`one` [|]" "`one` [[]]" 8 [[:editor/search-page]]]
+           ["`` or `x` [|]" "`` or `x` [[]]" 12 [[:editor/search-page]]]
+           ["`` or `x` [|]``" "`` or `x` [[]]``" 12 []]
+           ["[|]" "[[]]" 2 [[:editor/search-page]]]]]
+    (let [pos (.indexOf marked "|")
+          value (str (subs marked 0 pos) (subs marked (inc pos)))
+          input #js {:id "edit-block-test" :value value :selectionStart pos}
+          steps' (atom [])
+          action-data (atom [])]
+      (with-redefs [gdom/getElement (constantly input)
+                    util/get-selected-text (constantly "")
+                    state/set-block-content-and-last-pos! (fn [_ content pos']
+                                                            (set! (.-value input) content)
+                                                            (set! (.-selectionStart input) pos'))
+                    cursor/move-cursor-to (fn [_ pos' & _]
+                                            (set! (.-selectionStart input) pos'))
+                    cursor/get-caret-pos (fn [_] {:pos (.-selectionStart input)})
+                    commands/handle-step (fn [step] (swap! steps' conj step))
+                    state/set-editor-action-data! (fn [data] (swap! action-data conj data))]
+        (editor-autopair/autopair "edit-block-test" "[" :markdown nil)
+        (is (= expected-content (.-value input)) marked)
+        (is (= expected-pos (.-selectionStart input)) marked)
+        (is (= steps @steps') marked)
+        (is (= (if (seq steps) [{:pos {:pos expected-pos} :selected ""}] [])
+               @action-data) marked)))))
 
 (deftest keydown-not-matched-handler-wraps-selected-text-with-single-dollar
   (let [content (atom nil)
