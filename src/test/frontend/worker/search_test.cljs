@@ -406,34 +406,31 @@
           (is (not-any? #(string/includes? % "title match ?") @calls))
           (is (not-any? #(string/includes? % "lower(title) like ?") @calls)))))))
 
-(defn- cpu-time-us
-  "The CPU time (µs) used so far: this thread's, where Node has a clock for
-   it (23.9 on; CI runs 24), so V8's helper threads (concurrent GC over a
-   big heap) don't count; else the process's."
-  []
-  (let [^js used (if (.-threadCpuUsage js/process)
-                   (js/process.threadCpuUsage)
-                   (js/process.cpuUsage))]
-    (+ (.-user used) (.-system used))))
+(deftype ^:private LookupCountingResult [m lookups]
+  ;; A search result (map `m`) that counts each key lookup on it in the atom
+  ;; `lookups`. Assoc gives back a plain map: combine-results' own result.
+  ILookup
+  (-lookup [_ k]
+    (swap! lookups inc)
+    (-lookup m k))
+  (-lookup [_ k not-found]
+    (swap! lookups inc)
+    (-lookup m k not-found))
+  IAssociative
+  (-contains-key? [_ k]
+    (swap! lookups inc)
+    (-contains-key? m k))
+  (-assoc [_ k v]
+    (-assoc m k v)))
 
-(defn- median-cpu-ms
-  "The median CPU time (ms) spent in `n` calls of `f`, after `warm-up`
-   calls. One cold wall-clock call times the JIT's warm-up and the GC as
-   much as `f`, and on a busy machine the time it waited for a CPU too; the
-   median of warm calls' CPU time measures `f`."
-  [f & {:keys [warm-up n] :or {warm-up 3 n 11}}]
-  (dotimes [_ warm-up] (f))
-  (let [cpu-ms (fn []
-                 (let [start (cpu-time-us)]
-                   (f)
-                   (/ (- (cpu-time-us) start) 1000)))
-        times (sort (repeatedly n cpu-ms))]
-    (nth times (quot n 2))))
-
+;; This proves combine-results' work per result stays the same as results
+;; grow, not how fast it runs: speed is frontend.worker.search-bench's
+;; (`bb dev:benchmark`), not a wall-clock unit assert.
 (deftest combine-results-large-result-benchmark
   (testing "large search result sets combine without quadratic scans and keep page boost ranking"
     (let [ids (mapv test-uuid-string (range 1 2501))
           page-id (ids 42)
+          small-count (quot (count ids) 10)
           keyword-results (map-indexed
                            (fn [idx id]
                              {:id id
@@ -447,30 +444,40 @@
                                :block/uuid (uuid id)
                                :block/title (str "Result " idx)
                                :page? (= id page-id)}])
-                        ids))]
+                        ids))
+          calls (atom nil)]
       (with-redefs [d/entity (fn [_db [_attr id]]
+                               (swap! calls update :entity (fnil inc 0))
                                (get blocks (str id)))
                     d/pull-many (fn [_db _selector lookup-refs]
+                                  (swap! calls update :pull-many (fnil conj []) (count lookup-refs))
                                   (mapv (fn [[_attr id]]
                                           (get blocks (str id)))
                                         lookup-refs))
                     ldb/hidden? (constantly false)
                     ldb/page? :page?]
-        (let [combine (fn [results] #(doall (search/combine-results :db results)))
-              result ((combine keyword-results))
-              ;; Ten times the results: linear work takes about ten times
-              ;; as long (the sort a little more), a scan per result about
-              ;; a hundred times. Timed together, in this process, so how
-              ;; loaded the machine is and how big the test run's heap has
-              ;; grown move both alike, not their ratio (one absolute time
-              ;; did: ~60 ms quiet and alone, ~93-110 ms late in the full
-              ;; unit run).
-              small-ms (median-cpu-ms (combine (take 250 keyword-results)))
-              large-ms (median-cpu-ms (combine keyword-results))
-              growth (/ large-ms small-ms)]
-          (is (< growth 25)
-              (str "combine-results should grow linearly: 10x the results took " growth
-                   "x as long (" small-ms " ms -> " large-ms " ms, median CPU time)"))
+        (let [combine (fn [results]
+                        (reset! calls {})
+                        (let [lookups (atom 0)
+                              result (doall (search/combine-results
+                                             :db
+                                             (map #(LookupCountingResult. % lookups) results)))]
+                          {:result result
+                           :lookups @lookups
+                           :calls @calls}))
+              ;; Ten times the results: work that is linear looks up the
+              ;; same keys per result, a scan per result (as each result
+              ;; once filtered all of them for its own) ten times as many.
+              small (combine (take small-count keyword-results))
+              {:keys [result] :as large} (combine keyword-results)
+              per-result (fn [{:keys [lookups]} n] (/ lookups n))]
+          (is (= (per-result small small-count) (per-result large (count ids)))
+              (str "combine-results should look up the same keys per result at "
+                   small-count " and " (count ids) " results: "
+                   (:lookups small) " and " (:lookups large) " lookups"))
+          (is (= {:pull-many [(count ids)]} (:calls large))
+              (str "one d/pull-many for all the results and no d/entity per result, calls: "
+                   (pr-str (:calls large))))
           (is (= (count ids) (count result)))
           (is (= page-id (:id (first result)))
               "page boost should still rank matching pages ahead of equally relevant blocks"))))))
@@ -760,9 +767,10 @@
     (is (not (contains? spurs-index :vector-title)))))
 
 (def ^:private sync-search-indice-performance-block-count 300)
-(def ^:private sync-search-indice-performance-max-ms 1000)
 
 (defn- run-sync-search-indice-new-blocks-case
+  "Indexes a transaction of 300 new blocks on one page. Returns the blocks to
+   add and how often each step that walks blocks ran (`:calls`)."
   [include-vector-title?]
   (let [conn (db-test/create-conn-with-blocks
               {:pages-and-blocks [{:page {:block/title "Bulk Insert"}}]})
@@ -778,28 +786,45 @@
                                         :block/created-at now
                                         :block/updated-at now})
                                      (range sync-search-indice-performance-block-count)))
-        started (.now js/performance)
-        blocks-to-add (:blocks-to-add
-                       (search/sync-search-indice
-                        tx-report
-                        {:include-vector-title? include-vector-title?}))
-        elapsed-ms (- (.now js/performance) started)]
+        calls (atom {})
+        spy (fn [k f]
+              (fn [& args]
+                (swap! calls update k (fnil inc 0))
+                (apply f args)))
+        blocks-to-add (with-redefs [search/block->index (spy :block->index search/block->index)
+                                    search/page-descendants (spy :page-descendants @#'search/page-descendants)
+                                    search/entity-tree (spy :entity-tree @#'search/entity-tree)
+                                    ldb/sort-by-order (spy :sort-by-order ldb/sort-by-order)]
+                        (vec (:blocks-to-add
+                              (search/sync-search-indice
+                               tx-report
+                               {:include-vector-title? include-vector-title?}))))]
     {:blocks-to-add blocks-to-add
-     :elapsed-ms elapsed-ms}))
+     :calls @calls}))
 
+(defn- assert-indexes-each-new-block-once
+  "New blocks are indexed one `block->index` each, and none of the walks over
+   a page or a block tree, or a sort of siblings, runs: nothing was deleted,
+   hidden or moved between pages (`get-blocks-from-datoms-impl`)."
+  [calls]
+  (is (= sync-search-indice-performance-block-count (:block->index calls))
+      (str "one block->index per new block, calls: " (pr-str calls)))
+  (is (= {} (select-keys calls [:page-descendants :entity-tree :sort-by-order]))
+      (str "no page or block tree walk, nor sibling sort, for new blocks, calls: " (pr-str calls))))
+
+;; These prove how much work indexing new blocks does, not how fast: speed is
+;; frontend.worker.search-bench's (`bb dev:benchmark`), not a wall-clock unit assert.
 (deftest sync-search-indice-300-new-blocks-performance-when-semantic-search-enabled
-  (let [{:keys [blocks-to-add elapsed-ms]} (run-sync-search-indice-new-blocks-case true)]
-    (println (str "sync-search-indice 300 new blocks with semantic search enabled took " elapsed-ms "ms"))
+  (let [{:keys [blocks-to-add calls]} (run-sync-search-indice-new-blocks-case true)]
     (is (= sync-search-indice-performance-block-count (count blocks-to-add)))
-    (is (< elapsed-ms sync-search-indice-performance-max-ms))
+    (assert-indexes-each-new-block-once calls)
     (is (every? :vector-title blocks-to-add))
     (is (every? #(= (:title %) (:vector-title %)) blocks-to-add))))
 
 (deftest sync-search-indice-300-new-blocks-performance-when-semantic-search-disabled
-  (let [{:keys [blocks-to-add elapsed-ms]} (run-sync-search-indice-new-blocks-case false)]
-    (println (str "sync-search-indice 300 new blocks with semantic search disabled took " elapsed-ms "ms"))
+  (let [{:keys [blocks-to-add calls]} (run-sync-search-indice-new-blocks-case false)]
     (is (= sync-search-indice-performance-block-count (count blocks-to-add)))
-    (is (< elapsed-ms sync-search-indice-performance-max-ms))
+    (assert-indexes-each-new-block-once calls)
     (is (not-any? #(contains? % :vector-title) blocks-to-add))))
 
 (deftest sync-search-indice-300-new-blocks-does-not-check-page-descendants
