@@ -5,7 +5,7 @@
             ["@logseq/graph-lifecycle" :as lifecycle]
             ["abort-controller" :as AbortController]
             ["buffer" :as buffer]
-            ["electron" :refer [app dialog ipcMain shell]]
+            ["electron" :refer [app dialog ipcMain nativeTheme shell]]
             ["electron-updater" :refer [autoUpdater]]
             ["electron-window-state" :as windowStateKeeper]
             ["fs" :as fs]
@@ -18,6 +18,7 @@
             [electron.configs :as cfgs]
             [electron.db :as db]
             [electron.db-worker :as db-worker]
+            [electron.desktop-env :as desktop-env]
             [electron.embedding-server :as embedding-server]
             [electron.find-in-page :as find]
             [electron.graph-switch-flow :as graph-switch-flow]
@@ -388,10 +389,21 @@
       config)))
 
 (defmethod handle :getAppBaseInfo [^js win [_ _opts]]
-  {:isFullScreen (.isFullScreen win)
-   :isMaximized (.isMaximized win)
-   :platform (.-platform js/process)
-   :arch (.-arch js/process)})
+  (p/let [desktop-env (desktop-env/<detect-desktop-env!)]
+    (win/note-desktop-env! desktop-env)
+    {:isFullScreen (.isFullScreen win)
+     :isMaximized (.isMaximized win)
+     :isFocused (.isFocused win)
+     :isCsdTransparent (boolean (aget win "__lsCsdTransparent"))
+     :platform (.-platform js/process)
+     :arch (.-arch js/process)
+     :shouldUseDarkColors (.-shouldUseDarkColors nativeTheme)
+     :desktopEnv desktop-env}))
+
+(defmethod handle :setNativeThemeSource [_win [_ source]]
+  (when (contains? #{"system" "light" "dark"} source)
+    (set! (.-themeSource nativeTheme) source))
+  nil)
 
 (defmethod handle :getAssetsFiles [^js win [_ {:keys [exts]}]]
   (when-let [graph-path (state/get-window-graph-path win)]

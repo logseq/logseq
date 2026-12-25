@@ -1803,6 +1803,8 @@
  :settings.general/accent-color-alert "选择高亮色可能会影响你选择的自定义主题。"
  :settings.general/accent-color-logseq "Logseq 经典配色"
  :settings.general/accent-color-none-desc "取消强调色。该功能目前仍处于测试阶段，主要用于兼容自定义主题。"
+ :settings.general/adwaita-style "GNOME / Adwaita 风格"
+ :settings.general/adwaita-style-desc "在 Linux 上启用 GNOME / Adwaita 圆形窗口控件、CSD 窗口圆角与系统外观联动。"
  :settings.general/changelog "更新内容"
  :settings.general/check-for-updates "检查更新"
  :settings.general/current-revision-label "当前修订："

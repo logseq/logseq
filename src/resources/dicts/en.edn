@@ -1803,6 +1803,8 @@
  :settings.general/accent-color-alert "Choosing an accent color may override any theme you have selected."
  :settings.general/accent-color-logseq "Logseq classic color"
  :settings.general/accent-color-none-desc "Cancel accent color. This is currently in beta stage and mainly used for compatibility with custom themes."
+ :settings.general/adwaita-style "GNOME / Adwaita style"
+ :settings.general/adwaita-style-desc "Use GNOME / Adwaita window controls, rounded CSD window corners, and system appearance integration on Linux."
  :settings.general/changelog "What's new?"
  :settings.general/check-for-updates "Check for updates"
  :settings.general/current-revision-label "Current Revision: "

@@ -1,0 +1,203 @@
+/*
+ * GNOME / Adwaita CSD window corners, circular window controls, and
+ * non-intrusive system appearance integration for Logseq Desktop on Linux.
+ *
+ * Scoped strictly to html[data-platform-style="adwaita"] while preserving
+ * Logseq's official interior theme, surfaces, and dividers.
+ */
+
+/* ==========================================================================
+   1. Adwaita CSD Control & Frame Tokens (Light / Dark / Backdrop)
+   ========================================================================== */
+
+html[data-platform-style="adwaita"] {
+  --adw-csd-radius: 12px;
+  --adw-csd-border: rgba(0, 0, 6, 0.14);
+  --adw-csd-border-backdrop: rgba(0, 0, 6, 0.08);
+  --adw-winbtn-fg: var(--ls-primary-text-color, rgba(0, 0, 6, 0.8));
+}
+
+html[data-platform-style="adwaita"][data-theme="dark"] {
+  --adw-csd-border: rgba(255, 255, 255, 0.14);
+  --adw-csd-border-backdrop: rgba(255, 255, 255, 0.08);
+  --adw-winbtn-fg: var(--ls-primary-text-color, rgba(255, 255, 255, 0.9));
+}
+
+/* ==========================================================================
+   2. True CSD Rounded Window Corners & Subtle 1px Frame Border (Electron < 43)
+   Only active when the Electron BrowserWindow uses the transparent fallback
+   (is-csd-transparent + is-adwaita-css-rounded) and is neither maximized,
+   fullscreen, nor using a native title bar. On Electron 43+, native
+   ElectronFrameViewLinux draws four-corner rounding and Wayland CSD shadows.
+   ========================================================================== */
+
+html[data-platform-style="adwaita"].is-electron.is-csd-transparent.is-adwaita-css-rounded:not(.is-maximized):not(.is-fullscreen):not(.is-native-titlebar) {
+  background-color: transparent !important;
+}
+
+html[data-platform-style="adwaita"].is-electron.is-csd-transparent.is-adwaita-css-rounded:not(.is-maximized):not(.is-fullscreen):not(.is-native-titlebar) body {
+  width: 100vw;
+  height: 100vh;
+  margin: 0;
+  overflow: hidden;
+  background-color: transparent !important;
+  clip-path: inset(0 round var(--adw-csd-radius));
+}
+
+html[data-platform-style="adwaita"].is-electron.is-csd-transparent.is-adwaita-css-rounded:not(.is-maximized):not(.is-fullscreen):not(.is-native-titlebar) #root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: var(--adw-csd-radius);
+  background-color: var(--lx-gray-01, var(--ls-primary-background-color, hsl(var(--background))));
+}
+
+html[data-platform-style="adwaita"].is-electron.is-csd-transparent.is-adwaita-css-rounded:not(.is-maximized):not(.is-fullscreen):not(.is-native-titlebar) body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  border-radius: var(--adw-csd-radius);
+  pointer-events: none;
+  z-index: 99999;
+  box-shadow: inset 0 0 0 1px var(--adw-csd-border);
+  transition: box-shadow 160ms ease;
+}
+
+html[data-platform-style="adwaita"].is-electron.is-csd-transparent.is-adwaita-css-rounded.is-window-unfocused:not(.is-maximized):not(.is-fullscreen):not(.is-native-titlebar) body::after {
+  box-shadow: inset 0 0 0 1px var(--adw-csd-border-backdrop);
+}
+
+/* ==========================================================================
+   3. GNOME / libadwaita 24px Circular CSD Window Control Buttons
+   Aligned with libadwaita windowcontrols metrics:
+   - button hit-box: 34px x 34px (padding: 5px around 24px disc), gap: 3px
+   - outer container padding: 7px (12px edge-to-disc, concentric with 12px corner)
+   - disc: 24px x 24px, 16px x 16px masked system symbolic SVG
+   - fill: color-mix(in sRGB, currentColor 10% / 15% hover / 30% active)
+   ========================================================================== */
+
+html[data-platform-style="adwaita"] .window-controls.is-adwaita {
+  height: var(--ls-headbar-height, 48px);
+  align-items: center;
+  gap: 3px;
+  padding: 0 7px;
+  -webkit-app-region: drag;
+}
+
+html[data-platform-style="adwaita"] .window-controls.is-adwaita .button {
+  -webkit-app-region: no-drag;
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 5px;
+  margin: 0;
+  border-radius: 9999px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--adw-winbtn-fg);
+  opacity: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+html[data-platform-style="adwaita"] .window-controls.is-adwaita .button:hover,
+html[data-platform-style="adwaita"] .window-controls.is-adwaita .button:active {
+  background: transparent;
+  box-shadow: none;
+}
+
+html[data-platform-style="adwaita"] .window-controls.is-adwaita .window-control-disc {
+  width: 24px;
+  height: 24px;
+  border-radius: 100%;
+  background-color: color-mix(in sRGB, currentColor 10%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), box-shadow 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), opacity 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+html[data-platform-style="adwaita"] .window-controls.is-adwaita .button:hover .window-control-disc {
+  background-color: color-mix(in sRGB, currentColor 15%, transparent);
+}
+
+html[data-platform-style="adwaita"] .window-controls.is-adwaita .button:active .window-control-disc {
+  background-color: color-mix(in sRGB, currentColor 30%, transparent);
+}
+
+html[data-platform-style="adwaita"] .window-controls.is-adwaita .window-control-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: 16px 16px;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: 16px 16px;
+  transition: opacity 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+html[data-platform-style="adwaita"] .window-controls.is-adwaita .window-control-disc svg {
+  width: 16px;
+  height: 16px;
+}
+
+html[data-platform-style="adwaita"].is-window-unfocused .window-controls.is-adwaita .window-control-disc {
+  background-color: color-mix(in sRGB, currentColor 5%, transparent);
+}
+
+html[data-platform-style="adwaita"].is-window-unfocused .window-controls.is-adwaita .window-control-icon,
+html[data-platform-style="adwaita"].is-window-unfocused .window-controls.is-adwaita .window-control-disc svg {
+  opacity: 0.5;
+}
+
+html[data-platform-style="adwaita"].is-window-unfocused .window-controls.is-adwaita .button:hover .window-control-disc {
+  background-color: color-mix(in sRGB, currentColor 10%, transparent);
+}
+
+html[data-platform-style="adwaita"].is-window-unfocused .window-controls.is-adwaita .button:hover .window-control-icon,
+html[data-platform-style="adwaita"].is-window-unfocused .window-controls.is-adwaita .button:hover .window-control-disc svg {
+  opacity: 0.85;
+}
+
+/* ==========================================================================
+   4. Gentle GNOME System Accent Color (Default Logseq Accent Only)
+   Leaves Logseq's official surfaces, backgrounds, and dividers untouched.
+   ========================================================================== */
+
+html[data-platform-style="adwaita"][data-color="logseq"].has-system-accent {
+  --primary: var(--adw-system-accent-hsl);
+  --primary-foreground: var(--adw-system-accent-primary-fg);
+  --accent: var(--adw-system-accent-hsl);
+  --accent-foreground: var(--adw-system-accent-primary-fg);
+  --ring: var(--adw-system-accent-hsl);
+  --ls-active-primary-color: var(--adw-system-accent-fg);
+  --ls-active-secondary-color: var(--adw-system-accent-hover);
+  --ls-link-text-color: var(--adw-system-accent-fg);
+  --ls-link-text-hover-color: var(--adw-system-accent-hover);
+  --ls-link-ref-text-color: var(--adw-system-accent-fg);
+  --ls-link-ref-text-hover-color: var(--adw-system-accent-hover);
+  --ls-tag-text-color: var(--adw-system-accent-fg);
+  --ls-tag-text-hover-color: var(--adw-system-accent-hover);
+  --ls-focus-ring-color: var(--adw-system-accent-ring);
+  --ls-button-background-hsl: var(--adw-system-accent-hsl);
+  --ls-button-background: var(--adw-system-accent-bg);
+}
+
+/* ==========================================================================
+   5. GNOME Reduced Motion Preference (Portal reduced-motion = 1)
+   ========================================================================== */
+
+html[data-platform-style="adwaita"].is-reduced-motion,
+html[data-platform-style="adwaita"].is-reduced-motion *,
+html[data-platform-style="adwaita"].is-reduced-motion *::before,
+html[data-platform-style="adwaita"].is-reduced-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}

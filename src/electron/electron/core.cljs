@@ -14,6 +14,7 @@
             [electron.db :as db]
             [electron.db-worker :as db-worker]
             [electron.deeplink :as deeplink]
+            [electron.desktop-env :as desktop-env]
             [electron.embedding-server :as embedding-server]
             [electron.exceptions :as exceptions]
             [electron.handler :as handler]
@@ -444,13 +445,15 @@
                                    t4 (server/setup! win)
                                    t5 (when (cfgs/semantic-search-enabled?)
                                         (embedding-server/setup! app'))
+                                   t6 (desktop-env/start-appearance-watcher!
+                                       win/broadcast-desktop-env-update!)
                                    tt (exceptions/setup-exception-listeners!)]
 
                                (vreset! *teardown-fn
                                         #(-> (handler/stop-all-db-workers!)
                                              (p/finally
                                                (fn []
-                                                 (doseq [f [t0 t1 t2 t3 t4 t5 tt]]
+                                                 (doseq [f [t0 t1 t2 t3 t4 t5 t6 tt]]
                                                    (and f (f))))))))))
 
                   ;; setup effects
@@ -481,6 +484,7 @@
                                            nil)))))
                   (.on app' "before-quit" (fn [_e]
                                             (reset! win/*quitting? true)
+                                            (desktop-env/stop-appearance-watcher!)
                                             (-> (handler/stop-all-db-workers!)
                                                 (p/finally
                                                   (fn []
@@ -526,6 +530,7 @@
 
       (.on app "window-all-closed" (fn []
                                      (logger/debug "window-all-closed" "Quitting...")
+                                     (desktop-env/stop-appearance-watcher!)
                                      (-> (handler/stop-all-db-workers!)
                                          (p/finally
                                            (fn []

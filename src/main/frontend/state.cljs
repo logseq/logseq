@@ -151,7 +151,7 @@
       :ui/sidebar-width                      "40%"
       :ui/left-sidebar-open?                 (boolean (storage/get :ls-left-sidebar-open?))
       :ui/theme                              (or (storage/get :ui/theme) "light")
-      :ui/system-theme?                      ((fnil identity (or util/mac? util/win32? false)) (storage/get :ui/system-theme?))
+      :ui/system-theme?                      ((fnil identity (or util/mac? util/win32? util/linux? false)) (storage/get :ui/system-theme?))
       :ui/custom-theme                       (or (storage/get :ui/custom-theme) {:light {:mode "light"} :dark {:mode "dark"}})
       :ui/wide-mode?                         (storage/get :ui/wide-mode)
       :ui/radix-color                        (storage/get :ui/radix-color)
@@ -247,6 +247,8 @@
       :electron/server                       nil
       :electron/window-maximized?            false
       :electron/window-fullscreen?           false
+      :electron/window-focused?              true
+      :electron/desktop-env                  nil
 
       ;; assets
       :assets/alias-enabled?                 (or (storage/get :assets/alias-enabled?) false)
@@ -1346,6 +1348,16 @@ should be done through this fn in order to get global config and config defaults
     (set-edit-content! edit-input-id content true new-pos)
     (set-editor-last-pos! new-pos)))
 
+(defn adwaita-style-enabled?
+  "Returns true when GNOME / Adwaita style should be active.
+  Explicit `:window/adwaita-style?` overrides auto-detection; when nil,
+  auto-enables on Linux GNOME sessions."
+  [user-cfgs desktop-env]
+  (let [configured (:window/adwaita-style? user-cfgs)]
+    (if (some? configured)
+      (boolean configured)
+      (boolean (and util/linux? (:gnome? desktop-env))))))
+
 (defn set-theme-mode!
   ([mode] (set-theme-mode! mode (:ui/system-theme? (rfx/snapshot))))
   ([mode system-theme?]
@@ -1355,16 +1367,21 @@ should be done through this fn in order to get global config and config defaults
        (util/set-theme-dark)))
    (when (mobile-util/native-platform?)
      (mobile-util/set-native-interface-style! mode system-theme?))
+   (when (util/electron?)
+     (ipc/ipc :setNativeThemeSource (if system-theme? "system" mode)))
    (set-state! :ui/theme mode)
    (storage/set :ui/theme mode)))
 
 (defn sync-system-theme!
-  []
-  (when (:ui/system-theme? (rfx/snapshot))
-    (let [system-dark? (.-matches (js/window.matchMedia "(prefers-color-scheme: dark)"))]
-      (set-theme-mode! (if system-dark? "dark" "light") true)
-      (set-state! :ui/system-theme? true)
-      (storage/set :ui/system-theme? true))))
+  ([] (sync-system-theme! nil))
+  ([dark-override?]
+   (when (:ui/system-theme? (rfx/snapshot))
+     (let [system-dark? (if (boolean? dark-override?)
+                          dark-override?
+                          (.-matches (js/window.matchMedia "(prefers-color-scheme: dark)")))]
+       (set-theme-mode! (if system-dark? "dark" "light") true)
+       (set-state! :ui/system-theme? true)
+       (storage/set :ui/system-theme? true)))))
 
 (defn use-theme-mode!
   [theme-mode]

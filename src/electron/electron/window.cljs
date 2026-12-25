@@ -1,5 +1,5 @@
 (ns electron.window
-  (:require ["electron" :refer [BrowserWindow app session shell dialog] :as electron]
+  (:require ["electron" :refer [BrowserWindow app session shell dialog nativeTheme] :as electron]
             ["electron-window-state" :as windowStateKeeper]
             ["path" :as node-path]
             ["url" :as URL]
@@ -8,14 +8,18 @@
             [electron.configs :as cfgs]
             [electron.context-menu :as context-menu]
             [electron.db-worker :as db-worker]
+            [electron.desktop-env :as desktop-env]
             [electron.i18n :refer [t]]
             [electron.logger :as logger]
             [electron.spell-check :as spell-check]
             [electron.state :as state]
             [electron.window-show :as window-show]
-            [electron.utils :refer [mac? win32? linux? dev? open] :as utils]))
+            [electron.utils :refer [mac? win32? linux? dev? open] :as utils]
+            [promesa.core :as p]))
 
 (defonce *quitting? (atom false))
+(defonce ^:private *last-desktop-env (atom nil))
+(defonce ^:private *desktop-env-refresh-timer (atom nil))
 
 (def MAIN_WINDOW_ENTRY (if dev?
                          ;; Use index.html to test plugins on development mode
@@ -33,13 +37,27 @@
   ([url {:keys [graph] :as opts}]
    (let [win-state (windowStateKeeper (clj->js {:defaultWidth 980 :defaultHeight 700}))
          native-titlebar? (cfgs/get-item :window/native-titlebar?)
+         adwaita? (desktop-env/effective-adwaita-style?
+                   {:platform (.-platform js/process)
+                    :gnome? (desktop-env/gnome-env?)
+                    :configured (cfgs/get-item :window/adwaita-style?)})
+         native-csd-rounded-shadow? (desktop-env/native-linux-csd-rounded-shadow?)
+         transparent? (desktop-env/csd-transparent-window?
+                       {:linux? linux?
+                        :adwaita? adwaita?
+                        :native-titlebar? native-titlebar?
+                        :native-csd-rounded-shadow? native-csd-rounded-shadow?})
+         bg-color (desktop-env/initial-window-background-color
+                   {:dark? (.-shouldUseDarkColors nativeTheme)
+                    :transparent? transparent?})
          url (if graph (str url "#/?graph=" (js/encodeURIComponent graph)) url)
          spell-check-cfg (cfgs/get-item :spell-check)
          spell-check-enabled? (spell-check/session-spellcheck-enabled? spell-check-cfg)
          [initial-spell-check-enabled? ready-spell-check-enabled?]
          (spell-check/startup-spellcheck-states linux? spell-check-enabled?)
          win-opts  (cond->
-                    {:backgroundColor      "#fff" ; SEE https://www.electronjs.org/docs/latest/faq#the-font-looks-blurry-what-is-this-and-what-can-i-do
+                    {:backgroundColor      bg-color ; SEE https://www.electronjs.org/docs/latest/faq#the-font-looks-blurry-what-is-this-and-what-can-i-do
+                     :transparent          transparent?
                      :width                (.-width win-state)
                      :height               (.-height win-state)
                      :frame                (or mac? native-titlebar?)
@@ -64,8 +82,13 @@
                      (merge opts)
 
                      linux?
-                     (assoc :icon (node-path/join js/__dirname "icons/logseq.png")))
+                     (assoc :icon (node-path/join js/__dirname "icons/logseq.png"))
+
+                     (and linux? (not native-titlebar?) native-csd-rounded-shadow?)
+                     (assoc :hasShadow true
+                            :roundedCorners true))
          win       (BrowserWindow. (clj->js win-opts))]
+     (aset win "__lsCsdTransparent" transparent?)
      (spell-check/apply-window-spellcheck! win initial-spell-check-enabled?)
      (.onBeforeSendHeaders (.. session -defaultSession -webRequest)
                            (clj->js {:urls (array "*://*.youtube.com/*")})
@@ -89,6 +112,35 @@
 (defn get-all-windows
   []
   (.getAllWindows BrowserWindow))
+
+(defn note-desktop-env!
+  [env]
+  (reset! *last-desktop-env env)
+  env)
+
+(defn broadcast-desktop-env-update!
+  []
+  (when linux?
+    (-> (p/let [env (desktop-env/<detect-desktop-env!)]
+          (when (not= env @*last-desktop-env)
+            (reset! *last-desktop-env env)
+            (let [payload (clj->js env)]
+              (doseq [^js w (get-all-windows)]
+                (when (and w (not (.isDestroyed w)))
+                  (.send (.-webContents w) "desktop-env-updated" payload))))))
+        (p/catch (fn [_] nil)))))
+
+(defn schedule-desktop-env-refresh!
+  []
+  (when linux?
+    (when-let [t @*desktop-env-refresh-timer]
+      (js/clearTimeout t))
+    (reset! *desktop-env-refresh-timer
+            (js/setTimeout
+             (fn []
+               (reset! *desktop-env-refresh-timer nil)
+               (broadcast-desktop-env-update!))
+             250))))
 
 (defn destroy-window!
   [^js win]
@@ -171,6 +223,22 @@
           context-menu-handler
           (context-menu/setup-context-menu! win)
 
+          focus-handler
+          (fn []
+            (when-not (.isDestroyed win)
+              (.send web-contents "window-focus" true)
+              (schedule-desktop-env-refresh!)))
+
+          blur-handler
+          (fn []
+            (when-not (.isDestroyed win)
+              (.send web-contents "window-focus" false)))
+
+          native-theme-handler
+          (fn []
+            (when-not (.isDestroyed win)
+              (.send web-contents "native-theme-updated" (.-shouldUseDarkColors nativeTheme))))
+
           window-open-handler
           (fn [^js details]
             (let [url         (.-url details)
@@ -210,7 +278,11 @@
         (.on "enter-full-screen" #(.send web-contents "full-screen" "enter"))
         (.on "leave-full-screen" #(.send web-contents "full-screen" "leave"))
         (.on "maximize" #(.send web-contents "maximize" true))
-        (.on "unmaximize" #(.send web-contents "maximize" false)))
+        (.on "unmaximize" #(.send web-contents "maximize" false))
+        (.on "focus" focus-handler)
+        (.on "blur" blur-handler))
+
+      (.on nativeTheme "updated" native-theme-handler)
 
       ;; clear
       (fn []
@@ -218,6 +290,11 @@
           (.off "context-menu" context-menu-handler)
           (.off "will-navigate" will-navigate-handler))
 
-        (.off win "enter-full-screen")
-        (.off win "leave-full-screen")))
+        (.off nativeTheme "updated" native-theme-handler)
+
+        (doto win
+          (.off "enter-full-screen")
+          (.off "leave-full-screen")
+          (.off "focus" focus-handler)
+          (.off "blur" blur-handler))))
     #()))
