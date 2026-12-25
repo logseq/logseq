@@ -589,9 +589,9 @@ let slot_of t run_font gid sub shade scale scene =
 
 (* Emit one positioned glyph; appends to [scene.glyphs] and returns
    whether one was added. *)
-let emit_glyph t scene ~scale ~pen ~baseline ~font ~gid ~g_y ~fg =
+let emit_glyph t scene ~positions ~scale ~pen ~baseline ~font ~gid ~g_y ~fg =
   let ix = Float.floor pen in
-  let n = Lui_text.subpixel_positions ~scale font in
+  let n = positions in
   (* The closest phase can be the first slot of the next pixel.
      Clamping to this pixel's last slot shifts those glyphs left. *)
   let slot = int_of_float ((pen -. ix) *. float n +. 0.5) in
@@ -1316,15 +1316,15 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
         emit_vector_text_run t ~scale ~line_x:rect.x ~baseline
           (Lui_text.span_text body.flow_spans) run
           (fun cluster -> Option.value (piece_color cluster) ~default:fg);
+        let positions = Lui_text.subpixel_positions ~scale run.font in
         Array.iter (fun (glyph:Lui_text.glyph) ->
           (match piece_color glyph.cluster with
           | None -> ()
           | Some fg ->
             let pen = rect.x +. glyph.x *. scale in
             let ix = Float.floor pen in
-            let n = Lui_text.subpixel_positions ~scale run.font in
-            let subpixel = int_of_float ((pen -. ix) *. float n +. 0.5) in
-            let ix = ix +. float (subpixel / n) and sub = subpixel mod n in
+            let subpixel = int_of_float ((pen -. ix) *. float positions +. 0.5) in
+            let ix = ix +. float (subpixel / positions) and sub = subpixel mod positions in
             (match slot_of t run.font glyph.id sub (shade_of fg) scale scene with
              | None -> ()
              | Some slot ->
@@ -1388,6 +1388,7 @@ let text_ops ?ink_at ?positioned t id (r : Lui_scene.rect) fg s =
                 match ink_at with
                 | Some color -> color cluster
                 | None -> fg);
+            let positions = Lui_text.subpixel_positions ~scale run.font in
             Array.iter
               (fun (g : Lui_text.glyph) ->
                  let fg = match ink_at with
@@ -1395,7 +1396,7 @@ let text_ops ?ink_at ?positioned t id (r : Lui_scene.rect) fg s =
                    | None -> fg
                  in
                  ignore
-                   (emit_glyph t scene ~scale
+                   (emit_glyph t scene ~positions ~scale
                       ~pen:(lx +. g.x *. scale)
                       ~baseline ~font:run.font ~gid:g.id ~g_y:g.y ~fg))
               run.glyphs
@@ -2214,8 +2215,9 @@ let gutter_ops t ~color_of ~foreground ~folding region g source =
         Array.iter (fun (digits : Lui_text.line) ->
           let x = right -. ((5. +. digits.width) *. scale) in
           Array.iter (fun (run : Lui_text.run) ->
+            let positions = Lui_text.subpixel_positions ~scale run.font in
             Array.iter (fun (glyph : Lui_text.glyph) ->
-              ignore (emit_glyph t scene ~scale
+              ignore (emit_glyph t scene ~positions ~scale
                 ~pen:(x +. glyph.x *. scale) ~baseline ~font:run.font
                 ~gid:glyph.id ~g_y:glyph.y ~fg:ink)) run.glyphs)
             digits.runs)
