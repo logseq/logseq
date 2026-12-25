@@ -17,6 +17,14 @@ let encode_utf8 cps =
   List.iter (fun cp -> Buffer.add_utf_8_uchar buf (Uchar.of_int cp)) cps;
   Buffer.contents buf
 
+(* ASCII scalars occur densely even in otherwise non-ASCII search text.
+   Query Uucp once for their exact casing properties instead of paying its
+   compressed-trie lookup for every byte in a hot scan. *)
+let ascii_case_data =
+  Array.init 128 (fun cp ->
+      let u = Uchar.of_int cp in
+      (Uucp.Case.Map.to_lower u, Uucp.Case.is_case_ignorable u, Uucp.Case.is_cased u))
+
 (* Unicode Final_Sigma ignores case-ignorable characters on either side. *)
 let lowercase s =
   let len = String.length s in
@@ -57,7 +65,11 @@ let lowercase s =
         let final_sigma =
           cp = 0x03A3 && preceding && not (followed_by_cased (i + width))
         in
-        let mapped = Uucp.Case.Map.to_lower u in
+        let mapped, case_ignorable, cased =
+          if cp < 0x80 then ascii_case_data.(cp)
+          else
+            (Uucp.Case.Map.to_lower u, Uucp.Case.is_case_ignorable u, Uucp.Case.is_cased u)
+        in
         let changed =
           final_sigma || not (Uchar.utf_decode_is_valid decoded)
           || (match mapped with `Self -> false | `Uchars _ -> true)
@@ -71,7 +83,7 @@ let lowercase s =
                | `Self -> Buffer.add_utf_8_uchar output u
                | `Uchars mapped -> List.iter (Buffer.add_utf_8_uchar output) mapped));
         loop (i + width)
-          (if Uucp.Case.is_case_ignorable u then preceding else Uucp.Case.is_cased u)
+          (if case_ignorable then preceding else cased)
       end
     in
     loop 0 false
