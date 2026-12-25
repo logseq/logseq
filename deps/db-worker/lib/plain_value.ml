@@ -351,17 +351,39 @@ let entity_forward_map ?(properties : attr list option)
   let datoms = List.filter (fun (d : datom) -> keep d.a) all_datoms in
   let value_to_plain = Option.value value_to_plain ~default:(attribute_value_to_plain db) in
   let m =
-    List.fold_left
-      (fun acc (d : datom) ->
+    (* Group each entity's datoms by attribute in one pass. The previous
+       assoc/append representation did O(n^2) list work for wide entities and
+       repeated cardinality-many values. Keep the same output ordering as the
+       assoc implementation: attributes are ordered by their last datom, with
+       the most recently touched attribute first and db/id last. *)
+    let groups = Hashtbl.create 16 in
+    List.iteri
+      (fun index (d : datom) ->
         let v' = value_to_plain d.a d.v in
-        if Ldb.many_attr db d.a then
-          match map_get d.a acc with
-          | Some (Wire.Array xs) -> assoc d.a (Wire.Array (xs @ [ v' ])) acc
-          | _ -> assoc d.a (Wire.Array [ v' ]) acc
-        else
-          assoc d.a v' acc)
+        match Hashtbl.find_opt groups d.a with
+        | Some (values_rev, last_index) ->
+            values_rev := v' :: !values_rev;
+            last_index := index
+        | None -> Hashtbl.add groups d.a (ref [ v' ], ref index))
+      datoms;
+    let ordered_groups =
+      Hashtbl.fold (fun a group acc -> (a, group) :: acc) groups []
+      |> List.sort (fun (_, (_, a_index)) (_, (_, b_index)) ->
+             compare !a_index !b_index)
+    in
+    List.fold_left
+      (fun acc (a, (values_rev, _)) ->
+        let value =
+          if Ldb.many_attr db a then
+            Wire.Array (List.rev !values_rev)
+          else
+            match !values_rev with
+            | v' :: _ -> v'
+            | [] -> Wire.Nil
+        in
+        field a value :: acc)
       [ field "db/id" (Wire.Int e.id) ]
-      datoms
+      ordered_groups
   in
   let m =
     if include_derived then
