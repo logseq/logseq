@@ -586,7 +586,20 @@
              (task-time-keys
               (affected-keys
                db
-               [[:db/add 16 :logseq.property.history/block 11]])))))))
+               [[:db/add 16 :logseq.property.history/block 11]])))))
+    (testing "toggling Repeat invalidates task time without a history write"
+      (is (= #{[:task-time task-before-uuid]}
+             (task-time-keys
+              (affected-keys db-without-history
+                             [[:db/add 10 :logseq.property.repeat/repeated? true]]))))
+      (let [db-repeated (db-with (conj base-entities
+                                       {:db/id 10
+                                        :block/uuid task-before-uuid
+                                        :logseq.property.repeat/repeated? true}))]
+        (is (= #{[:task-time task-before-uuid]}
+               (task-time-keys
+                (affected-keys db-repeated
+                               [[:db/retract 10 :logseq.property.repeat/repeated? true]]))))))))
 
 (deftest task-query-invalidation-is-semantic-test
   (let [status-value-uuid (random-uuid)
