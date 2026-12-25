@@ -66,36 +66,63 @@
 (def ^:private *contended-skips
   "How many eases, read with host CPU steal above `contended-steal-pct`
   around them, went without their check of steps, and of their floor, and
-  the most steal read (nil: no /proc/stat, not Linux): for the summary."
-  (atom {:steps 0 :floor 0 :steal-max nil}))
+  the most steal read, all CPUs' and any one CPU's (nil: no /proc/stat, not
+  Linux): for the summary."
+  (atom {:steps 0 :floor 0 :steal-max nil :cpu-steal-max nil}))
 
 (def ^:private proc-stat
   "Where Linux keeps the CPUs' times since boot."
   "/proc/stat")
 
-(defn- cpu-ticks
-  "The cpu line of `proc-stat`, all CPUs' time since boot, in ticks: the
-  hypervisor's steal, and the total (user, nice, system, idle, iowait, irq,
-  softirq, steal: guest time is in user and nice already). nil where there
-  is none (not Linux): then no ease is a contended-host skip. Read through
-  NIO: a FileInputStream's `available` can fail on procfs."
-  []
-  (when-let [line (try (with-open [r (Files/newBufferedReader (.toPath (java.io.File. ^String proc-stat)))]
-                         (.readLine r))
-                       (catch NoSuchFileException _ nil))]
-    (let [[label & fields] (string/split (string/trim line) #"\s+")
-          ticks (mapv parse-long (take 8 fields))]
-      (when-not (and (= "cpu" label) (= 8 (count ticks)) (every? some? ticks))
-        (throw (ex-info (str proc-stat "'s first line is not the cpu line with its 8 times, steal the 8th")
-                        {:line line})))
+(defn- line-ticks
+  "A cpu line of `proc-stat`'s times, in ticks: the hypervisor's steal, and
+  the total (user, nice, system, idle, iowait, irq, softirq, steal: guest
+  time is in user and nice already); nil where it has fewer than 8."
+  [fields]
+  (let [ticks (mapv parse-long (take 8 fields))]
+    (when (and (= 8 (count ticks)) (every? some? ticks))
       {:steal (peek ticks) :total (reduce + ticks)})))
+
+(defn- cpu-ticks
+  "`proc-stat`'s CPU times since boot, in ticks (`line-ticks`): its first
+  line's, all CPUs', as `:steal` and `:total`, and under `:cpus` each CPU's
+  own (its cpuN line), by name. nil where there is none (not Linux): then no
+  ease is a contended-host skip. Read through NIO: a FileInputStream's
+  `available` can fail on procfs."
+  []
+  (when-let [lines (try (with-open [r (Files/newBufferedReader (.toPath (java.io.File. ^String proc-stat)))]
+                          (doall (take-while #(string/starts-with? % "cpu") (line-seq r))))
+                        (catch NoSuchFileException _ nil))]
+    (let [[label & fields] (some-> (first lines) string/trim (string/split #"\s+"))
+          all (line-ticks fields)]
+      (when-not (and (= "cpu" label) all)
+        (throw (ex-info (str proc-stat "'s first line is not the cpu line with its 8 times, steal the 8th")
+                        {:line (first lines)})))
+      (assoc all :cpus (into {}
+                             (keep (fn [line]
+                                     (let [[label & fields] (string/split (string/trim line) #"\s+")]
+                                       (when-let [ticks (and (re-matches #"cpu\d+" label) (line-ticks fields))]
+                                         [label ticks]))))
+                             (rest lines))))))
+
+(defn- steal-pct
+  "The share of the ticks from `a` to `b` (`line-ticks`) that was steal, in
+  percent; nil where none passed."
+  [a b]
+  (let [total (- (:total b) (:total a))]
+    (when (pos? total)
+      (* 100.0 (/ (- (:steal b) (:steal a)) total)))))
 
 (defn- steal-during
   "Does `(f)` and returns `[ret steal]`: `ret` is what it returned, `steal`
   the host CPU steal over the time it took, waited out to `steal-sample-ms`
-  where shorter, as `{:pct :ms}`. `:pct` is LOGSEQ_E2E_STEAL_STUB's where it
-  is set, else nil where there is no /proc/stat (not Linux). The summary
-  keeps the most."
+  where shorter, as `{:pct :ms :cpu-pct :cpu}`. `:pct`, all CPUs', is what
+  is checked against `contended-steal-pct`: LOGSEQ_E2E_STEAL_STUB's where it
+  is set, else nil where there is no /proc/stat (not Linux). `:cpu-pct` is
+  logged only: the most steal any one CPU had over the same time (the cpuN
+  lines; `:cpu` names it), read from /proc/stat even where the stub stands
+  in for `:pct`, nil where there is none. The summary keeps the most of
+  each."
   [f]
   (let [t0 (System/nanoTime)
         ms #(/ (- (System/nanoTime) t0) 1e6)
@@ -104,12 +131,19 @@
     (when (and (or a steal-stub) (< (ms) steal-sample-ms))
       (Thread/sleep (long (Math/ceil (- steal-sample-ms (ms))))))
     (let [b (cpu-ticks)
-          pct (or steal-stub
-                  (when (and a b)
-                    (* 100.0 (/ (- (:steal b) (:steal a)) (- (:total b) (:total a))))))]
+          pct (or steal-stub (when (and a b) (steal-pct a b)))
+          [cpu cpu-pct] (when (and a b)
+                          (->> (:cpus b)
+                               (keep (fn [[cpu ticks]]
+                                       (when-let [pct (some-> (get-in a [:cpus cpu]) (steal-pct ticks))]
+                                         [cpu pct])))
+                               (sort-by second)
+                               last))]
       (when pct
         (swap! *contended-skips update :steal-max (fnil max pct) pct))
-      [ret {:pct pct :ms (ms)}])))
+      (when cpu-pct
+        (swap! *contended-skips update :cpu-steal-max (fnil max cpu-pct) cpu-pct))
+      [ret {:pct pct :ms (ms) :cpu-pct cpu-pct :cpu cpu}])))
 
 (defn- contended?
   "Whether the host CPU steal `steal` (`steal-during`'s) is above
@@ -117,10 +151,18 @@
   [{:keys [pct]}]
   (boolean (and pct (> pct contended-steal-pct))))
 
+(defn- cpu-steal-str
+  "The most steal one CPU had (`steal-during`'s `:cpu-pct`), logged only."
+  [{:keys [cpu-pct cpu]}]
+  (if cpu-pct
+    (str "per-CPU max " (format "%.2f" (double cpu-pct)) "%" (when cpu (str ", " cpu)))
+    "per-CPU steal unreadable"))
+
 (defn- steal-str
-  [{:keys [pct ms]}]
+  [{:keys [pct ms] :as steal}]
   (str "host CPU steal " (format "%.2f" (double pct)) "% over " (format "%.1f" (/ ms 1000)) "s"
-       (when steal-stub " (stubbed, LOGSEQ_E2E_STEAL_STUB)")))
+       (when steal-stub " (stubbed, LOGSEQ_E2E_STEAL_STUB)")
+       " (" (cpu-steal-str steal) ")"))
 
 (defn- ci?
   []
@@ -140,7 +182,9 @@
   ease), its too few frames, or a floor they leave open, are a counted,
   logged contended-host skip, never a pass; a too-short ease and one with
   no trigger seen fail all the same. Where there is no /proc/stat (not
-  Linux) there are none."
+  Linux) there are none. Each reading also logs the most steal any one CPU
+  had over the same time (its cpuN line), in the skips, the failures and
+  the summary: for the record only, the rule stays on all CPUs' steal."
   [f]
   (when (and (ci?) (not (string/blank? (System/getenv "LOGSEQ_E2E_UNDER_LOAD"))))
     (throw (ex-info (str "LOGSEQ_E2E_UNDER_LOAD is set while CI is: CI must run the Add property"
@@ -153,7 +197,7 @@
                          " skip locally).")
                     {:ci (System/getenv "CI") :LOGSEQ_E2E_STEAL_STUB (System/getenv "LOGSEQ_E2E_STEAL_STUB")})))
   (reset! *ease-skips {:steps 0 :floor 0})
-  (reset! *contended-skips {:steps 0 :floor 0 :steal-max nil})
+  (reset! *contended-skips {:steps 0 :floor 0 :steal-max nil :cpu-steal-max nil})
   (let [[_ steal] (steal-during #(Thread/sleep (long suite-steal-sample-ms)))]
     (println (if (:pct steal)
                (str "Add property eases: " (steal-str steal) " at the start of the suite; above "
@@ -166,12 +210,13 @@
         (println (str "Eases unchecked, too few frames painted under load (LOGSEQ_E2E_UNDER_LOAD="
                       (if under-load? "1" "unset") "), skips: steps=" steps " floor=" floor
                       (when under-load? "; floor under load: informational; rejection proven at idle"))))
-      (let [{:keys [steps floor steal-max]} @*contended-skips]
+      (let [{:keys [steps floor steal-max cpu-steal-max]} @*contended-skips]
         (println (str "Eases unchecked on a contended host (CPU steal above " contended-steal-pct
                       "% around them; never a pass), contended-host skips: steps=" steps " floor=" floor
                       (if steal-max
                         (str " (steal max " (format "%.2f" (double steal-max)) "%"
-                             (when steal-stub ", stubbed by LOGSEQ_E2E_STEAL_STUB") ")")
+                             (when steal-stub ", stubbed by LOGSEQ_E2E_STEAL_STUB")
+                             " (" (cpu-steal-str {:cpu-pct cpu-steal-max}) "; logged only, the rule is on all CPUs'))")
                         (str " (steal unreadable: no " proc-stat ")"))))))))
 
 (use-fixtures :once report-ease-skips fixtures/open-page)
