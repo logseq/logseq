@@ -228,40 +228,38 @@ let get_property_values_on_nodes (db : db) (nodes : IntSet.t) : IntSet.t =
 
 let get_db_public_ents (db : db) (public_pages : IntSet.t) : IntSet.t =
   let page_blocks =
-    List.of_seq (datoms db Avet ~a:"block/page" ())
-    |> List.filter_map (fun (d : datom) ->
-         match d.v with
-         | Ref v when IntSet.mem v public_pages -> Some d.e
-         | _ -> None)
-    |> IntSet.of_list
+    datoms db Avet ~a:"block/page" ()
+    |> Seq.fold_left
+         (fun ids (d : datom) ->
+            match d.v with
+            | Ref v when IntSet.mem v public_pages -> IntSet.add d.e ids
+            | _ -> ids)
+         IntSet.empty
   in
   let public_nodes = IntSet.union public_pages page_blocks in
-  let eavt = List.of_seq (datoms db Eavt ()) in
   let tags =
-    eavt
-    |> List.filter_map (fun (d : datom) ->
-         if IntSet.mem d.e public_nodes && d.a = "block/tags" then
-           match d.v with
-           | Ref v -> Some v
-           | _ -> None
-         else None)
-    |> IntSet.of_list
+    datoms db Avet ~a:"block/tags" ()
+    |> Seq.fold_left
+         (fun ids (d : datom) ->
+            match d.v with
+            | Ref v when IntSet.mem d.e public_nodes -> IntSet.add v ids
+            | _ -> ids)
+         IntSet.empty
   in
   let properties = get_properties_on_nodes db public_nodes in
   let property_values = get_property_values_on_nodes db public_nodes in
   let internal_ents =
     IntSet.union
-      (eavt
-       |> List.filter_map (fun (d : datom) ->
-            match d.a, d.v with
-            | "db/ident", Keyword s when Db_schema.internal_ident s -> Some d.e
-            | "db/ident", String s when Db_schema.internal_ident s -> Some d.e
-            | _ -> None)
-       |> IntSet.of_list)
-      (List.of_seq
-         (datoms db Avet ~a:"logseq.property/built-in?" ~v:(Bool true) ())
-       |> List.map (fun (d : datom) -> d.e)
-       |> IntSet.of_list)
+      (datoms db Avet ~a:"db/ident" ()
+       |> Seq.fold_left
+            (fun ids (d : datom) ->
+               match d.v with
+               | Keyword s when Db_schema.internal_ident s -> IntSet.add d.e ids
+               | String s when Db_schema.internal_ident s -> IntSet.add d.e ids
+               | _ -> ids)
+            IntSet.empty)
+      (datoms db Avet ~a:"logseq.property/built-in?" ~v:(Bool true) ()
+       |> Seq.fold_left (fun ids (d : datom) -> IntSet.add d.e ids) IntSet.empty)
   in
   List.fold_left IntSet.union IntSet.empty
     [ internal_ents; public_pages; page_blocks; properties; property_values
