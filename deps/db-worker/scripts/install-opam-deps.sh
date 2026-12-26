@@ -58,7 +58,7 @@ pin_git() {
 # would leak into CI builds untested, and Melange can only run datascript
 # code free of native-only externals such as Marshal.*. Bump deliberately
 # when upstream lands wanted changes.
-DATASCRIPT_SHA=4183e63761501bb63f6486510ad8f68afd08afea
+DATASCRIPT_SHA=83ba53d610298179912eeddfcdee11e6482e9dcc
 pin_datascript() {
   # The explicit pins below cover DataScript's pin-depends. With a lock,
   # let those pins select the revisions without fetching a floating
@@ -108,6 +108,7 @@ if [ "${OPAM_INSTALL_LOCKED_PINS:-}" = 1 ]; then
   # A partial switch cache can contain the previous revisions at the
   # same package versions. Rebuild their dependents in the same solve.
   opam reinstall -y logseq-native-http \
+    datascript_ocaml datascript-ocaml-native datascript-ocaml-melange \
     melange-edn-core melange-edn-melange melange-edn-native \
     melange-transit-core melange-transit-melange melange-transit-native
 else
