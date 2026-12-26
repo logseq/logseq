@@ -1444,27 +1444,36 @@
 
 (defonce ^:private *asset-uploads
   ;; Each empty block being edited that an upload is turning into its asset,
-  ;; by uuid: that asset's {:title, :checksum} and, noted once the upload is
-  ;; in the db, :session, the edit (`state/get-edit-session`) then. Until the
-  ;; upload is done, that edit's editor shows the block's text from before
-  ;; the upload; an edit begun since shows the db's.
+  ;; by uuid, from the upload's start until it's done:
+  ;; - :typed, the text last saved from an edit of the block that shows its
+  ;;   text from before the upload is in the db: typed, the title not in it;
+  ;; - once the upload's transaction is on its way, the asset's :title and
+  ;;   :checksum, and :inserted, the block's title in that transaction;
+  ;; - once that's in the db, :session, the block's edit then
+  ;;   (`state/get-edit-session`).
+  ;; Until the upload is in the db, every edit of the block shows its text
+  ;; from before it; once it is, only the edit it came into does, and an
+  ;; edit begun since shows the db's.
   (atom {}))
 
 (defn- text-with-asset-title
   "The text of a block an upload turned into the asset titled `title`, for
-  `typed`, what its editor shows of the text it had before the upload came
-  in. Blank, as nothing was typed into it since the upload began, leaves the
-  title as it is; else what was typed goes after the title, as had the
-  upload come in before it was typed."
+  `typed`, the text typed into it while the upload was on its way, which
+  its editor showed without the title: as had the upload come in first,
+  what was typed goes after the title. Blank, as nothing was typed or it
+  was deleted, leaves the title alone; text starting with the title, which
+  the user typed too, or which has it already, is taken as it is."
   [title typed]
   (let [typed (string/trim (or typed ""))]
-    (if (string/blank? typed)
-      title
-      (str title " " typed))))
+    (cond
+      (string/blank? typed) title
+      (or (= typed title) (string/starts-with? typed (str title " "))) typed
+      :else (str title " " typed))))
 
 (defn- asset-upload-in-db?
   [db-block {:keys [checksum]}]
-  (= checksum (:logseq.property.asset/checksum db-block)))
+  (and (some? checksum)
+       (= checksum (:logseq.property.asset/checksum db-block))))
 
 (defn- note-asset-upload-edit!
   "Notes `session` as the edit of the block `id` when the upload turning it
@@ -1477,19 +1486,41 @@
              (assoc-in uploads [id :session] session)
              uploads))))
 
-(defn- landed-asset-upload
+(defn- asset-upload-typed-into
   "The upload turning `db-block`, the empty block being edited, into its
-  asset, once that upload is in the db, while the block's edit is still the
-  one it had then: that edit's text is from before the upload."
+  asset, while the block's edit shows its text from before the upload is in
+  the db, text typed: until the upload is, any edit; once it is, the edit it
+  came into, while it's still the block's."
   [db-block]
   (let [id (:block/uuid db-block)
         upload (get @*asset-uploads id)]
-    (when (and upload (asset-upload-in-db? db-block upload))
+    (cond
+      (nil? upload)
+      nil
+
+      (not (asset-upload-in-db? db-block upload))
+      upload
+
+      :else
       (let [session (state/get-edit-session)]
         ;; no edit begun since the upload came in, or it'd be noted
         (note-asset-upload-edit! id session)
         (when (= session (get-in @*asset-uploads [id :session]))
           upload)))))
+
+(defn- text-to-save-while-asset-upload!
+  "The text to save for `db-block` from its editor's `value` while an
+  upload turns the block into its asset. Text typed is noted, and once the
+  upload's transaction is on its way, the db worker has it before what's
+  saved now: that goes after the asset's title, which it would take away."
+  [db-block value]
+  (if-let [{:keys [title]} (asset-upload-typed-into db-block)]
+    (let [id (:block/uuid db-block)]
+      (swap! *asset-uploads #(cond-> % (contains? % id) (assoc-in [id :typed] value)))
+      (if title
+        (text-with-asset-title title value)
+        value))
+    value))
 
 (defn save-current-block!
   ([]
@@ -1517,11 +1548,9 @@
                value (if (= (:block/uuid current-block) (:block/uuid block))
                        (:block/title current-block)
                        (and elem (gobj/get elem "value")))
-               ;; the editor's text is from before an upload made the block
-               ;; its asset: as is, it would take the asset's title away
-               value (if-let [{:keys [title]} (and value (landed-asset-upload db-block))]
-                       (text-with-asset-title title value)
-                       value)]
+               ;; text typed while an upload turns the block into its asset
+               value (when value
+                       (text-to-save-while-asset-upload! db-block value))]
            (when value
              (cond
                force?
@@ -1598,35 +1627,65 @@
           ;; into outliner history ops shared with the worker sync pipeline.
           :block/tags #{:logseq.class/Asset}})))))
 
+(defn- begin-asset-upload!
+  "Notes the upload turning the block `id`, the empty block being edited,
+  into its asset, and which edit of it is the one that upload comes into."
+  [id]
+  (swap! *asset-uploads assoc id {})
+  ;; an edit begun once the upload is in the db: the one before was the
+  ;; block's then
+  (add-watch (:editor/session @state/state) [::asset-upload id]
+             (fn [_ _ session _]
+               (when-let [upload (get @*asset-uploads id)]
+                 (when (asset-upload-in-db? (db/entity [:block/uuid id]) upload)
+                   (note-asset-upload-edit! id session))))))
+
+(defn- end-asset-upload!
+  [id]
+  (remove-watch (:editor/session @state/state) [::asset-upload id])
+  (swap! *asset-uploads dissoc id))
+
 (defn- edit-uploaded-asset-block!
   "Edits `block` once the upload that turned it, the empty block being
   edited, into its asset is done, from its title. Should text have been
   typed into its editor meanwhile, the editor keeps it, after the title,
   and it's saved: editing the block again would put its text from the db
   over what was typed and not saved yet. An edit of it begun since the
-  upload came in already shows its title, and is left as it is."
+  upload came in already shows its title, and is left as it is. Text saved
+  before the db worker had the upload's transaction, which took it away,
+  is saved again, after the title."
   [block]
   (let [id (:block/uuid block)
+        {:keys [title typed inserted]} (get @*asset-uploads id)
         input-id (str "edit-block-" id)
         editing? (= input-id (state/get-edit-input-id))
-        {:keys [title]} (when editing? (landed-asset-upload block))
-        input (when title (gdom/getElement input-id))
-        typed (some-> input (gobj/get "value"))]
+        typed-into? (when editing? (asset-upload-typed-into block))
+        input (when typed-into? (gdom/getElement input-id))]
     (cond
-      (and editing? (not title))
+      (and editing? (not typed-into?))
       nil
 
-      (string/blank? typed)
-      (edit-block! block :max)
+      input
+      (let [typed (gobj/get input "value")
+            value (text-with-asset-title title typed)]
+        (if (and (string/blank? typed) (= value (:block/title block)))
+          (edit-block! block :max)
+          (let [;; the caret as far from the end as it was
+                pos (- (count value) (- (count typed) (util/get-selection-start input)))]
+            ;; the editor now shows the asset's title
+            (swap! *asset-uploads dissoc id)
+            (state/set-edit-content! input-id value true (max 0 (min (count value) pos)))
+            (save-current-block!))))
 
       :else
-      (let [value (text-with-asset-title title typed)
-            ;; the caret as far from the end as it was
-            pos (- (count value) (- (count typed) (util/get-selection-start input)))]
-        ;; the editor now shows the asset's title
-        (swap! *asset-uploads dissoc id)
-        (state/set-edit-content! input-id value true (max 0 (min (count value) pos)))
-        (save-current-block!)))))
+      (let [;; the text saved, should the upload's transaction have taken it away
+            value (when (and (some? typed) (= inserted (:block/title block)))
+                    (text-with-asset-title title typed))]
+        (if (and value (not= value inserted))
+          (p/do!
+           (save-block! (state/get-current-repo) block value)
+           (edit-block! block :max))
+          (edit-block! block :max))))))
 
 (defn db-based-save-assets!
   "Save incoming(pasted) assets to assets directory.
@@ -1648,59 +1707,65 @@
                           state-edit-block (string/blank? (state/get-edit-content))
                           last-edit-block (string/blank? (:block/title last-edit-block))
                           :else false)
-          blocks* (p/all
-                   (for [^js [idx file] (medley/indexed files)]
-                     (new-asset-block repo file
-                                      {:repo-dir repo-dir
-                                       :asset-dir-rpath asset-dir-rpath
-                                       :block/uuid (when (and (zero? idx) empty-target?)
-                                                     (:block/uuid edit-block))})))
-          blocks (remove nil? blocks*)
-          insert-to-current-block-page? (boolean (and (not target-block) (:block/uuid edit-block) (not pdf-area?)))
-          target (cond
-                   target-block
-                   target-block
+          ;; the empty block being edited, which the first asset replaces
+          upload-into (when empty-target? (:block/uuid edit-block))]
+    (when upload-into
+      (begin-asset-upload! upload-into))
+    (p/finally
+     (p/let [blocks* (p/all
+                      (for [^js [idx file] (medley/indexed files)]
+                        (new-asset-block repo file
+                                         {:repo-dir repo-dir
+                                          :asset-dir-rpath asset-dir-rpath
+                                          :block/uuid (when (zero? idx) upload-into)})))
+             blocks (remove nil? blocks*)
+             insert-to-current-block-page? (boolean (and (not target-block) (:block/uuid edit-block) (not pdf-area?)))
+             target (cond
+                      target-block
+                      target-block
 
-                   insert-to-current-block-page?
-                   edit-block
-                   save-to-page
-                   save-to-page
-                   :else
-                   today-page)]
-    (when-not target
-      (throw (ex-info "invalid target" {:files files
-                                        :today-page today-page
-                                        :edit-block edit-block})))
-    (when (seq blocks)
-      (let [edit-block-id (:block/uuid edit-block)
-            replacing (some (fn [b] (when (= (:block/uuid b) edit-block-id) b)) blocks)]
-        (when replacing
-          (swap! *asset-uploads assoc edit-block-id
-                 {:title (:block/title replacing)
-                  :checksum (:logseq.property.asset/checksum replacing)})
-          ;; an edit begun once the upload is in the db: the one before was
-          ;; the block's then
-          (add-watch (:editor/session @state/state) [::asset-upload edit-block-id]
-                     (fn [_ _ session _]
-                       (when-let [upload (get @*asset-uploads edit-block-id)]
-                         (when (asset-upload-in-db? (db/entity [:block/uuid edit-block-id]) upload)
-                           (note-asset-upload-edit! edit-block-id session))))))
-        (p/finally
-         (p/do!
-          (ui-outliner-tx/transact!
-           {:outliner-op :insert-blocks}
-           (outliner-op/insert-blocks! blocks target {:keep-uuid? true
-                                                      :bottom? true
-                                                      :sibling? (boolean (and edit-block (= edit-block target)))
-                                                      :replace-empty-target? insert-to-current-block-page?}))
-          (p/let [blocks (map (fn [b] (db/entity [:block/uuid (:block/uuid b)])) blocks)]
-            (when-let [block (some (fn [block] (when (= (:block/uuid block) edit-block-id) block)) blocks)]
-              (edit-uploaded-asset-block! block))
-            blocks))
-         (fn []
+                      insert-to-current-block-page?
+                      edit-block
+                      save-to-page
+                      save-to-page
+                      :else
+                      today-page)]
+       (when-not target
+         (throw (ex-info "invalid target" {:files files
+                                           :today-page today-page
+                                           :edit-block edit-block})))
+       (when (seq blocks)
+         (let [edit-block-id (:block/uuid edit-block)
+               replacing (some (fn [b] (when (and upload-into (= (:block/uuid b) upload-into)) b)) blocks)
+               title (:block/title replacing)
+               ;; what's typed into the block since the upload began: its
+               ;; editor's text, else what was last saved from one
+               input-id (str "edit-block-" upload-into)
+               typed (when replacing
+                       (if (= input-id (state/get-edit-input-id))
+                         (some-> (gdom/getElement input-id) (gobj/get "value"))
+                         (get-in @*asset-uploads [upload-into :typed])))
+               inserted (when replacing (text-with-asset-title title typed))
+               blocks (map (fn [b] (cond-> b (= b replacing) (assoc :block/title inserted))) blocks)]
            (when replacing
-             (remove-watch (:editor/session @state/state) [::asset-upload edit-block-id])
-             (swap! *asset-uploads dissoc edit-block-id))))))))
+             (swap! *asset-uploads update upload-into assoc
+                    :title title
+                    :checksum (:logseq.property.asset/checksum replacing)
+                    :inserted inserted))
+           (p/do!
+            (ui-outliner-tx/transact!
+             {:outliner-op :insert-blocks}
+             (outliner-op/insert-blocks! blocks target {:keep-uuid? true
+                                                        :bottom? true
+                                                        :sibling? (boolean (and edit-block (= edit-block target)))
+                                                        :replace-empty-target? insert-to-current-block-page?}))
+            (p/let [blocks (map (fn [b] (db/entity [:block/uuid (:block/uuid b)])) blocks)]
+              (when-let [block (some (fn [block] (when (= (:block/uuid block) edit-block-id) block)) blocks)]
+                (edit-uploaded-asset-block! block))
+              blocks)))))
+     (fn []
+       (when upload-into
+         (end-asset-upload! upload-into))))))
 
 (def insert-command! editor-common-handler/insert-command!)
 
