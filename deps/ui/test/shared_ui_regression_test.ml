@@ -7197,6 +7197,13 @@ let run_views ~registry ~profile ~finish =
     trigger_pending:=false;fire ();
     check "resolved anchor geometry places the tooltip below its button"
       (Option.map (fun t -> t.Tooltip.tip_x,t.tip_y) (shown ())=Some (116.,132.));
+    fire ();
+    check "placement waits for the trigger measurement refreshed after the anchor read"
+      (Option.map (fun t -> t.Tooltip.tip_visible) (shown ())=Some false
+       && List.length !pending=1);
+    trigger_pending:=false;fire ();
+    check "the refreshed trigger measurement completes placement"
+      (Option.map (fun t -> t.Tooltip.tip_visible) (shown ())=Some true);
     Tooltip.hide ();pending:=[];
     trigger_pending:=true;move (Some button);fire ();Tooltip.hide ();
     trigger_pending:=false;fire ();
