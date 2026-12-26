@@ -2591,28 +2591,29 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
   let prefix = Fz.search_normalize remove_accents (Ldb.page_name_sanity_lc q) in
   if is_blank prefix || limit <= 0 then []
   else
-    let indexed_prefix = Fz.search_normalize true prefix in
-    let sql, query =
-      if has_trigram indexed_prefix then
-        "select id from blocks_fts where id = page and title match ?",
-        fts_phrase_input indexed_prefix
-      else
-        (* Trigrams need three code points and LIKE only folds ASCII. *)
-        "select id from blocks where id = page and (title like ? escape '\\' or title glob '*[^ -~]*')",
-        "%" ^ like_escape indexed_prefix ^ "%"
+    (* The navigation index already stores canonical page names in the same
+       normalized form as [prefix]. Use its ordered primary key to scan only
+       the prefix range; the old FTS/LIKE probes were substring searches that
+       could materialize and verify many non-prefix pages for short queries. *)
+    let range = "name >= ?1 AND name < CAST(?1 || x'ff' AS TEXT)" in
+    let sql =
+      "SELECT id, MIN(name) AS nav_name FROM navigation WHERE kind = 0 AND " ^ range
+      ^ " GROUP BY id"
     in
     let rows =
       if candidate_limit > 0 then
-        exec_rows search_db ~sql:(sql ^ " order by length(title) limit ?")
-          ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int candidate_limit) |]
-      else exec_rows search_db ~sql ~bind:[| Sqlite.Text query |]
+        exec_rows search_db ~sql:(sql ^ " ORDER BY length(nav_name), nav_name, id LIMIT ?")
+          ~bind:[| Sqlite.Text prefix; Sqlite.Integer (Int64.of_int candidate_limit) |]
+      else
+        exec_rows search_db ~sql:(sql ^ " ORDER BY length(nav_name), nav_name, id")
+          ~bind:[| Sqlite.Text prefix |]
     in
-    (* Short queries scan all non-ASCII titles, so this batch cannot
+    (* Short prefix ranges can still contain many pages, so this batch cannot
        retain every page. *)
     let read = Ev.batch_reader ~max_entries:256 graph_db in
     rows
     |> List.filter_map (function
-           | [| Sqlite.Text id |] ->
+           | [| Sqlite.Text id; Sqlite.Text _ |] ->
                Option.bind
                  (find_datom graph_db Avet ~a:"block/uuid" ~v:(Uuid id) ())
                  (fun entity_datom ->
