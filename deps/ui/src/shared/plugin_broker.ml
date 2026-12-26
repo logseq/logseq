@@ -202,9 +202,16 @@ let commands t session =
   require_owner t session;
   if session.closed || session.registering then [] else List.map fst session.commands
 
-let surfaces t session =
+let all_surfaces t session =
   require_owner t session;
   if session.closed || session.registering then [] else session.surfaces
+
+(* Hidden panes still participate in layout reconciliation, but a missing
+   tree there is intentional and must not trigger the failed-opening UI. *)
+let surfaces t session =
+  let entries = all_surfaces t session in
+  if Hashtbl.length session.hidden_panes = 0 then entries
+  else List.filter (fun (d, _) -> not (Hashtbl.mem session.hidden_panes (surface_key d))) entries
 
 let surface_tree t session ~key =
   require_owner t session;
@@ -944,7 +951,7 @@ let ui_tree_generation_clock = ref 0
 (* Only a live layout can create an instance key. Normal surface registration
    excludes ":" so an old callback can never target a later opening. *)
 let sync_panes t session ~repo openings =
-  let entries = surfaces t session in
+  let entries = all_surfaces t session in
   let factories = List.filter_map (fun (d, _) ->
     Option.map (fun slot -> surface_key d, (d, slot)) (surface_instance_slot d)) entries in
   if factories = [] then [] else
@@ -954,26 +961,31 @@ let sync_panes t session ~repo openings =
   let openings = Lazy.force openings in
   let pending = Hashtbl.create 8 in
   List.iter (fun (key, id, visible) -> Hashtbl.replace pending (key, id) visible) openings;
-  let kept = List.filter (fun (d, _) ->
+  let kept = List.filter_map (fun ((d, _) as entry) ->
     match surface_opening d with
-    | None -> true
+    | None -> Some entry
     | Some (key, id) ->
         let address = plugin ^ "/" ^ key, id in
         let slot = snd (List.assoc key factories) and token = surface_key d in
         if session.pane_repo = repo && Hashtbl.mem pending address then begin
           let visible = Hashtbl.find pending address in
           Hashtbl.remove pending address;
-          if visible = Hashtbl.mem session.hidden_panes token then begin
+          if surface_pane_dispatcher d = None ||
+             visible <> Hashtbl.mem session.hidden_panes token then Some entry
+          else begin
+            emit slot d (`Visibility visible);
             if visible then Hashtbl.remove session.hidden_panes token
-            else Hashtbl.replace session.hidden_panes token ();
-            emit slot d (`Visibility visible)
-          end;
-          true
+            else begin
+              Hashtbl.replace session.hidden_panes token ();
+              Hashtbl.remove ui_tree_generations (plugin, token)
+            end;
+            Some (d, None)
+          end
         end else begin
           Hashtbl.remove session.hidden_panes token;
           emit slot d `Close;
-          Hashtbl.remove ui_tree_generations (plugin, surface_key d);
-          false
+          Hashtbl.remove ui_tree_generations (plugin, token);
+          None
         end) entries in
   session.pane_repo <- repo;
   let by_name = List.map (fun (key, factory) -> plugin ^ "/" ^ key, factory) factories in
@@ -1123,7 +1135,10 @@ let service t invocation request =
             with Invalid_image -> Error Plugin_ui.Invalid_url)
       in
       let store node =
-        if List.exists (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces
+        (* A hide supersedes an in-flight publication before the queued
+           lifecycle callback can detach its SDK binding. *)
+        if Hashtbl.mem session.hidden_panes key then Ok Ui_tree_updated
+        else if List.exists (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces
         then begin
           session.surfaces <-
             List.map (fun (d, current) ->

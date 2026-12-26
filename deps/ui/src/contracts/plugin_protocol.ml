@@ -82,6 +82,9 @@ type surface_kind = Popup_surface | Pane_surface | Sidebar_surface
 type surface_descriptor = {
   surface_kind : surface_kind;
   instance_slot : int option;
+  (* V2 factories use the same callback for lifecycle and scoped actions.
+     Children retain the dispatcher but are never themselves factories. *)
+  pane_dispatcher : int option;
   opening : (string * int) option;
   agent_open : bool;
   surface_key : string;
@@ -909,14 +912,18 @@ let surface_descriptor value =
                 | Some (Json.Number n) when kind = "pane" && Float.is_integer n &&
                     n >= 1. && n <= float max_callback_slots -> Ok (Some (int_of_float n))
                 | _ -> Error Invalid_request in
+              let* pane_dispatcher = match Json.get "instanceVersion" value, instance_slot with
+                | None, _ -> Ok None
+                | Some (Json.Number 2.), Some _ -> Ok instance_slot
+                | _ -> Error Invalid_request in
               let* agent_open = match Json.get "agentOpen" value with
                 | None -> Ok false
                 | Some (Json.Bool enabled) when kind = "pane" -> Ok enabled
                 | _ -> Error Invalid_request in
               Ok { surface_key = key; surface_title = title; surface_kind;
-                   instance_slot; opening = None; agent_open;
+                   instance_slot; pane_dispatcher; opening = None; agent_open;
                    surface_chrome = Frameless; surface_width = None; surface_height = None }
-          | Some (Json.String "popup") -> (
+          | Some (Json.String "popup") when Json.get "instanceVersion" value = None -> (
               let fraction name =
                 match Json.get name value with
                 | None -> Ok None
@@ -932,7 +939,7 @@ let surface_descriptor value =
               match fraction "width", fraction "height", chrome with
               | Ok width, Ok height, Ok chrome ->
                   Ok { surface_key = key; surface_title = title; surface_kind = Popup_surface;
-                       instance_slot = None; opening = None; agent_open = false;
+                       instance_slot = None; pane_dispatcher = None; opening = None; agent_open = false;
                        surface_chrome = chrome; surface_width = width; surface_height = height }
               | Error error, _, _ | _, Error error, _ | _, _, Error error -> Error error)
           | _ -> Error Invalid_request)
@@ -940,6 +947,7 @@ let surface_descriptor value =
   | _ -> Error Invalid_request
 
 let surface_instance_slot d = d.instance_slot
+let surface_pane_dispatcher d = d.pane_dispatcher
 let surface_opening d = d.opening
 let surface_agent_open d = d.agent_open
 let open_pane d ~leaf ~token =
@@ -1749,7 +1757,7 @@ let reply_value = function
           "version", Json.Number 1.;
           "granted", Json.Bool (List.mem Editor_command capabilities);
           "operations", Json.Array (Array.map (fun op -> Json.String op)
-            [|"UI.pane"; "UI.paneFactory"; "Workspace.registerSidebar"; "Workspace.registerLayout";
+            [|"UI.pane"; "UI.paneFactory"; "UI.paneFactory.v2"; "Workspace.registerSidebar"; "Workspace.registerLayout";
               "Workspace.registerTabBadge"; "Flashcards.registerAnswerFooter"|])];
         "grantedCapabilities", Json.Array (Array.of_list
           (List.map (fun capability -> Json.String (capability_name capability)) normalized_capabilities))]

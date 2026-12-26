@@ -294,9 +294,14 @@ let invoke_event_now ?writes runner ~slot ~args services reads =
       let invocation = Plugin_broker.begin_invocation ~reads ?writes runner.broker runner.session services in
       perform ~event_args:args runner ~read_only:false invocation callback
 
-let text_state_event_args = function
-  | Json.Object [ "value", Json.String _ ] -> true
-  | _ -> false
+(* A V2 factory shares its callback slot across openings and fields.
+   Only consecutive edits to the very same field supersede each other. *)
+let text_state_target = function
+  | Json.Object [ "value", Json.String _ ] -> Some `Direct
+  | Json.Object [ "key", Json.String key; "action", Json.Number action;
+                  "args", Json.Object [ "value", Json.String _ ] ] ->
+      Some (`Pane (key, action))
+  | _ -> None
 
 (* Network chunks are a byte-stream segmentation, not discrete semantic
    events. When transport outruns the serialized runtime, adjacent queued
@@ -363,7 +368,8 @@ let invoke_event ?writes runner ~slot ~args services reads =
        invocation backlog behind the serialized QuickJS runtime. *)
     Ui_task.create (fun ~resolve ~reject:_ ->
       let superseded, queued =
-        if text_state_event_args args then
+        let target = text_state_target args in
+        if Option.is_some target then
           (* Supersede only when the queue's tail entry is itself a
              same-slot text sync: replacing within the contiguous tail
              run preserves ordering with any discrete events (submit,
@@ -373,7 +379,7 @@ let invoke_event ?writes runner ~slot ~args services reads =
              acting. *)
           match List.rev runner.queued_events with
           | (queued_slot, queued_args, _, _, _, queued_resolve) :: rev_rest
-            when queued_slot = slot && text_state_event_args queued_args ->
+            when queued_slot = slot && text_state_target queued_args = target ->
               (Some queued_resolve,
                List.rev ((slot, args, writes, services, reads, resolve) :: rev_rest))
           | _ -> None, runner.queued_events

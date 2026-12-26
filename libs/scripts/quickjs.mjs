@@ -34,6 +34,35 @@ function checkId(value) {
   if (typeof value !== 'string' || value.length > 128 || !/^[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?$/.test(value))
     fail('INVALID_ID', 'Use a lowercase plugin ID such as reading-list.')
 }
+// Inspect the entire module without evaluating a plugin in the CLI process.
+function checkImports(body) {
+  const stack = [...body]
+  while (stack.length) {
+    const node = stack.pop()
+    if (node.type === 'ImportDeclaration' || node.type === 'ImportExpression' ||
+        (node.type.startsWith('Export') && node.source))
+      fail('INVALID_BUNDLE', 'Bundle all dependencies into main.mjs.')
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) {
+        for (const item of child) if (item?.type) stack.push(item)
+      } else if (child?.type) stack.push(child)
+    }
+  }
+}
+
+function* bindingNames(pattern) {
+  switch (pattern.type) {
+    case 'Identifier': yield pattern.name; break
+    case 'RestElement': yield* bindingNames(pattern.argument); break
+    case 'AssignmentPattern': yield* bindingNames(pattern.left); break
+    case 'ObjectPattern':
+      for (const prop of pattern.properties) yield* bindingNames(prop.value ?? prop)
+      break
+    case 'ArrayPattern':
+      for (const item of pattern.elements) if (item) yield* bindingNames(item)
+  }
+}
+
 function checkBundle(bundle) {
   let body
   try {
@@ -41,15 +70,37 @@ function checkBundle(bundle) {
   } catch (error) {
     fail('INVALID_BUNDLE', 'main.mjs: ' + error.message)
   }
-  if (body.some(node => node.type === 'ImportDeclaration' || node.source))
-    fail('INVALID_BUNDLE', 'Bundle all dependencies into main.mjs.')
-  const hasRun = body.some(node => node.type === 'ExportNamedDeclaration' && (
-    node.specifiers.some(spec => spec.exported.name === 'run') ||
-    node.declaration?.id?.name === 'run' ||
-    node.declaration?.declarations?.some(item => item.id.name === 'run')
-  ))
-  if (!hasRun)
+  checkImports(body)
+  let entry
+  const constants = new Map()
+  for (const node of body) {
+    const exported = node.type === 'ExportNamedDeclaration'
+    if (exported) {
+      for (const spec of node.specifiers)
+        if ((spec.exported.name ?? spec.exported.value) === 'run') entry = spec.local.name
+    }
+    const declaration = exported ? node.declaration : node
+    if (declaration?.type === 'VariableDeclaration') {
+      for (const {id, init} of declaration.declarations) {
+        if (exported && [...bindingNames(id)].includes('run')) entry = 'run'
+        if (id.type === 'Identifier' && declaration.kind === 'const') constants.set(id.name, init)
+      }
+    } else if (exported && declaration?.id?.name === 'run') entry = 'run'
+    if (exported && declaration?.type === 'ClassDeclaration' && declaration.id.name === 'run')
+      fail('INVALID_BUNDLE', 'main.mjs must export a callable run function.')
+  }
+  if (!entry)
     fail('INVALID_BUNDLE', "main.mjs must export run. Add export { activate as run } from '@logseq/libs/quickjs' to index.ts and rebuild.")
+  // Follow immutable aliases only. Computed and reassignable bindings are
+  // checked by the native host at activation.
+  while (constants.has(entry)) {
+    const value = constants.get(entry)
+    constants.delete(entry)
+    if (['Literal', 'TemplateLiteral', 'ObjectExpression', 'ArrayExpression', 'ClassExpression'].includes(value.type))
+      fail('INVALID_BUNDLE', 'main.mjs must export a callable run function.')
+    if (value.type !== 'Identifier') break
+    entry = value.name
+  }
 }
 if (command === 'describe') {
   process.stdout.write(JSON.stringify(contract, null, 2) + '\n')

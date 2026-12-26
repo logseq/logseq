@@ -152,6 +152,16 @@ let cases = [
     {|export async function run(host){
       await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceSlot:17}); return [];
     }|} (Error Invalid_request);
+  case "versioned pane events require a factory"
+    {|export async function run(host){
+      await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceVersion:2}); return [];
+    }|} (Error Invalid_request);
+  case "unsupported pane event versions fail registration"
+    {|export async function run(host){
+      const {slot} = await host.allocateCallback(() => []);
+      await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceSlot:slot,instanceVersion:3});
+      return [];
+    }|} (Error Invalid_request);
   case "only pane descriptors can opt into agent navigation"
     {|export async function run(host){
       await host.registerSurface({kind:"sidebar",key:"notes",title:"Notes",agentOpen:true}); return [];

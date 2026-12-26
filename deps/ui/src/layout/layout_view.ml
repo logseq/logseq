@@ -1,10 +1,6 @@
 open Lui_elements
 module L = Layout_model
-type context = Layout_plugin.context
-type canvas_content = Layout_plugin.canvas_content
-type provider = Layout_plugin.provider
 
-let default_layout_provider = Workspace_layout.provider
 let reading_column = Pane_content.reading_column
 let block_label = Pane_content.block_label
 let truncate_title = Pane_content.truncate_title
@@ -28,8 +24,8 @@ let slot ms ~off active =
 let render ms ~main_content : t =
   slot ms ~off:main_content (fun ctx ->
     Pane_items.init ctx.Layout_plugin.state;
-    default_layout_provider.render_canvas ctx (canvas_content ctx.Layout_plugin.state main_content))
+    Workspace_layout.render_canvas ctx (canvas_content ctx.Layout_plugin.state main_content))
 
-let main_tab_strip ms = slot ms ~off:(box ~display:`none []) default_layout_provider.render_tab_strip
-let split_controls ms = slot ms ~off:(box ~display:`none []) default_layout_provider.render_split_controls
-let header_background ms = default_layout_provider.header_background (context ms)
+let main_tab_strip ms = slot ms ~off:(box ~display:`none []) Workspace_layout.render_tab_strip
+let split_controls ms = slot ms ~off:(box ~display:`none []) Workspace_layout.render_split_controls
+let header_background ms = Workspace_layout.header_background (context ms)

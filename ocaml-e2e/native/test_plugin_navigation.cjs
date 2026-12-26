@@ -175,3 +175,36 @@ test('large sidebar wraps shortcuts and retains the scrolled row on theme change
       'ls-left-sidebar-open?': 'true', 'ls-left-sidebar-width-px': '240',
     }));
   } }));
+
+test('sidebar change at the same position updates the button and preserves search focus', () =>
+  withHost(async fixture => {
+    const { find, text, button, click } = await sidebar(fixture);
+    const input = await find('sidebar filter', n => n.kind === 'search-field');
+    await button('Choose all');
+    await click(input);
+    await request(fixture, 'type', { text: 'red' });
+    const red = await button('Choose red');
+    assert.equal(red.text, 'Choose red');
+    await find('filter keeps focus', n => n.id === input.id && n.focused && n.text === 'red');
+    await click(red);
+    await text('Selected red');
+  }, { prepare: async dir => {
+    const entry = join(dir, 'choice.ts');
+    writeFileSync(entry, `
+      import { logseq, ui } from '@logseq/libs/quickjs'
+      void logseq.ready(() => {
+        const query = logseq.state('')
+        const selected = logseq.state('')
+        return logseq.Workspace.registerSidebar('choice', () => {
+          const choice = query.value || 'all'
+          return ui.column([
+            ui.searchField({value: query, placeholder: 'Filter', onChange: ({value}) => { query.value = value }}),
+            ui.button({label: 'Choose ' + choice, onPress: () => { selected.value = choice }}),
+            ui.text('Selected ' + selected.value),
+          ])
+        })
+      })`);
+    await install(dir, entry, { id: 'choice', name: 'Choice', version: '1.0.0',
+      main: 'main.mjs', capabilities: ['editor-command'] });
+    writeFileSync(join(dir, 'state/ui-state.json'), JSON.stringify({ 'ls-left-sidebar-open?': 'true' }));
+  } }));

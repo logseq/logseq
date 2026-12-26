@@ -1140,11 +1140,17 @@ function commitHandlers(
   releaseSlots(released)
 }
 
+// The host can queue edits while an earlier event publishes a new tree.
+// Keep live fields addressable across updates, but never recycle a retired
+// ID into a different control or a later mount.
+type PaneActions = { actions: Map<number, UiEventHandler>; fields: Map<string, number> }
+let nextPaneAction = 0
+
 async function serializeUiTree(
   node: unknown,
   depth: number,
   path: string[],
-  pending: Map<string, UiEventHandler>,
+  pending: Map<string, UiEventHandler> | PaneActions,
   reads: Set<object>
 ): Promise<Data> {
   if (depth > 64) failure('Resource_limit')
@@ -1156,8 +1162,18 @@ async function serializeUiTree(
     reads.add(node)
     return serializeUiTree((node as StateRef<unknown>).value, depth, path, pending, reads)
   }
-  if (typeof node === 'function')
+  if (typeof node === 'function') {
+    if ('actions' in pending) {
+      if (pending.actions.size >= 1024)
+        throw new RangeError('A pane can have at most 1024 actions. Render fewer rows at once.')
+      const key = slotKey(path)
+      const slot = panelBindings.get(path[0])?.pane?.fields.get(key) ?? ++nextPaneAction
+      pending.fields.set(key, slot)
+      pending.actions.set(slot, node as UiEventHandler)
+      return { slot }
+    }
     return { slot: await slotFor(path, node as UiEventHandler, pending) }
+  }
   if (node === null || typeof node === 'boolean') return node as Data
   if (typeof node === 'string') {
     if (bytes(node) > 65536) failure('Resource_limit')
@@ -1184,7 +1200,13 @@ async function serializeUiTree(
       /* Optional props authored as undefined are omitted, matching data(). */
       const value = (node as { [key: string]: unknown })[key]
       if (value === undefined) continue
-      out[key] = await serializeUiTree(value, depth + 1, [...path, key], pending, reads)
+      const child = [...path, key]
+      // A new button can replace an old row at the same list position.
+      if ('actions' in pending && key === 'onPress') {
+        const label = (node as UiProps).label
+        if (typeof label === 'string') child.push(label)
+      }
+      out[key] = await serializeUiTree(value, depth + 1, child, pending, reads)
     }
     return out
   }
@@ -1199,15 +1221,9 @@ export interface StateRef<T> {
   value: T
 }
 
-type Binding = { build: () => unknown; reads: Set<object> | null }
+type Binding = { build: () => unknown; reads: Set<object> | null; pane?: PaneActions }
 const panelBindings = new Map<string, Binding>()
 const dirtySurfaces = new Set<string>()
-const hiddenPanes = new Map<string, boolean>()
-
-function invalidate(key: string): void {
-  if (hiddenPanes.has(key)) hiddenPanes.set(key, true)
-  else dirtySurfaces.add(key)
-}
 let currentReads: Set<object> | undefined
 let revision = 0
 const stateRefs = new WeakMap<object, number>()
@@ -1226,9 +1242,12 @@ function scheduleRender(): void {
 async function publishTree(
   surface: string,
   build: () => unknown,
-  reactive = false
+  reactive = false,
+  dispatched = false
 ): Promise<void> {
-  const pending = new Map<string, UiEventHandler>()
+  const pending = dispatched
+    ? { actions: new Map<number, UiEventHandler>(), fields: new Map<string, number>() }
+    : new Map<string, UiEventHandler>()
   const reads = new Set<object>()
   const started = revision
   try {
@@ -1243,18 +1262,23 @@ async function publishTree(
     const asyncView = typeof (result as PromiseLike<unknown> | null)?.then === 'function'
     const tree = await serializeUiTree(await result, 0, [surface], pending, reads)
     await call((host) => host.setUiTree(surface, tree))
-    commitHandlers(surface, pending)
+    if (!('actions' in pending)) commitHandlers(surface, pending)
     if (reactive) {
-      panelBindings.set(surface, { build, reads: asyncView ? null : reads })
+      const pane = 'actions' in pending ? pending : undefined
+      panelBindings.set(surface, { build, reads: asyncView ? null : reads, pane })
       // A write can land before the first binding exists, or while the next
       // tree is switching to a previously unread state ref.
       if (revision !== started && (asyncView || [...reads].some(ref => stateRefs.get(ref)! > started))) {
-        invalidate(surface)
+        dirtySurfaces.add(surface)
         scheduleRender()
       }
     }
   } catch (error) {
-    rollbackHandlers(surface, pending)
+    if (!('actions' in pending)) rollbackHandlers(surface, pending)
+    // The native Resource_limit code retires the entire runtime. A rejected
+    // view is recoverable and should leave its siblings running.
+    else if (error instanceof PluginError && error.code === 'Resource_limit')
+      throw new RangeError('Pane tree exceeds the size or depth limit.')
     throw error
   }
 }
@@ -1266,7 +1290,7 @@ async function runRender(): Promise<void> {
     dirtySurfaces.delete(key)
     const binding = panelBindings.get(key)!
     try {
-      await publishTree(key, binding.build, true)
+      await publishTree(key, binding.build, true, !!binding.pane)
     } catch (error) {
       // Keep the accepted tree. A later write can repair a failed branch.
       binding.reads = null
@@ -1289,7 +1313,7 @@ export function state<T>(initial: T): StateRef<T> {
       current = next
       stateRefs.set(ref, ++revision)
       for (const [key, binding] of panelBindings) {
-        if (!binding.reads || binding.reads.has(ref)) invalidate(key)
+        if (!binding.reads || binding.reads.has(ref)) dirtySurfaces.add(key)
       }
       scheduleRender()
     },
@@ -2065,48 +2089,50 @@ async function registerPaneFactory(
 ): Promise<void> {
   const surface = surfaceDescriptor(descriptor, 'pane')
   if (typeof create !== 'function') failure('Invalid_request')
-  const cleanups = new Map<string, Set<() => void>>()
+  const dispatched = info?.workspace?.operations.includes('UI.paneFactory.v2') ?? false
+  // The factory closure outlives its visible tree, subscriptions and handlers.
+  const instances = new Map<string, { build: () => UiTree; handlers: Set<() => void> }>()
   const instanceSlot = await allocateUiCallback(async event => {
     if (!event || typeof event !== 'object' || Array.isArray(event) ||
-        typeof event.key !== 'string' || !/^:[0-9]+$/.test(event.key) ||
-        typeof event.opened !== 'boolean') failure('Invalid_request')
+        typeof event.key !== 'string' || !/^:[0-9]+$/.test(event.key)) failure('Invalid_request')
     const id = event.key
-    if (typeof event.visible === 'boolean') {
-      if (!event.visible) hiddenPanes.set(id, dirtySurfaces.delete(id))
-      else {
-        const dirty = hiddenPanes.get(id)
-        hiddenPanes.delete(id)
-        if (dirty && panelBindings.has(id)) {
-          dirtySurfaces.add(id)
-          scheduleRender()
-        }
-      }
+    const instance = instances.get(id)
+    if (dispatched && typeof event.action === 'number') {
+      if (instance) await panelBindings.get(id)?.pane?.actions.get(event.action)?.(event.args)
       return
     }
-    const close = () => {
-      hiddenPanes.delete(id)
-      const handlers = cleanups.get(id)
-      cleanups.delete(id)
+    if (typeof event.opened !== 'boolean') failure('Invalid_request')
+    const unmount = () => {
       panelBindings.delete(id)
       dirtySurfaces.delete(id)
-      commitHandlers(id, new Map())
-      handlers?.forEach(dispose => dispose())
+      if (!dispatched) commitHandlers(id, new Map())
     }
-    if (!event.opened) return close()
-    if (cleanups.has(id)) failure('Invalid_request')
-    const handlers = new Set<() => void>()
-    cleanups.set(id, handlers)
+    if (!event.opened) {
+      unmount()
+      instances.delete(id)
+      instance?.handlers.forEach(dispose => dispose())
+      return
+    }
+    const resume = typeof event.visible === 'boolean'
+    if (resume) {
+      if (!instance) return
+      if (!event.visible) return unmount()
+    } else if (instance && panelBindings.has(id)) failure('Invalid_request')
+    const handlers = instance?.handlers ?? new Set<() => void>()
     try {
-      const build = create({ id, onClose: dispose => { handlers.add(dispose) } })
+      const build = instance ? instance.build : create({ id, onClose: dispose => { handlers.add(dispose) } })
       if (typeof build !== 'function') failure('Invalid_request')
-      await publishTree(id, build, true)
+      await publishTree(id, build, true, dispatched)
+      instances.set(id, { build, handlers })
     } catch (error) {
-      close()
+      // Retry a failed reveal with the original state and disposers.
+      if (!instance) handlers.forEach(dispose => dispose())
       throw error
     }
   })
   try {
-    await call(host => host.registerSurface({ ...surface, instanceSlot } as UiSurfaceDescriptor))
+    const registration = { ...surface, instanceSlot, ...(dispatched ? { instanceVersion: 2 } : {}) }
+    await call(host => host.registerSurface(registration))
   } catch (error) {
     releaseSlots([Promise.resolve(instanceSlot)])
     throw error

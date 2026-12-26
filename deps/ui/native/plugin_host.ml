@@ -1121,6 +1121,10 @@ let invoke_surface_event ?writes ~id ~slot ~args services reads =
             (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
 
 let send_pane_event plugin (slot, key, event) =
+  (* Failed creations have no instance to suspend or resume. Only Retry
+     can open them again. *)
+  if (match event with `Visibility _ -> Hashtbl.mem plugin.failed_panes key | _ -> false)
+  then () else
   let id = plugin.id in
   let fields = match event with
     | `Visibility visible -> ["opened", Json.Bool true; "visible", Bool visible]
@@ -1130,7 +1134,7 @@ let send_pane_event plugin (slot, key, event) =
   let args = Json.Object (("key", Json.String key) :: fields) in
   let services, reads = Plugin_read_services.capture ~id:(Result.get_ok (Plugin_protocol.plugin_id id)) in
   ignore (Ui_task.bind (invoke_surface_event ~id ~slot ~args services reads) (fun _ ->
-    if event = `Open && Plugin_runner.current plugin.runner then begin
+    if (event = `Open || event = `Visibility true) && Plugin_runner.current plugin.runner then begin
       (* A close or graph switch can retire the opening while creation is pending. *)
       match List.find_opt (fun (d, _) -> Plugin_protocol.surface_key d = key)
               (Plugin_runner.surfaces plugin.runner) with

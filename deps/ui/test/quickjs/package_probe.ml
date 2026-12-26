@@ -228,6 +228,10 @@ let run command_source read_source url_base =
   check "scanning a reduced grant shows both the active and pending access"
     (changed.capabilities = [Plugin_protocol.Editor_command] &&
      changed.running = Some ("0.0.1", [Plugin_protocol.Editor_command; Plugin_protocol.Editor_read]));
+  write_file manifest_path (manifest ());
+  check "reverting a pending manifest clears the restart prompt without reload"
+    ((pending ()).running = None && loaded ());
+  write_file manifest_path (manifest ~caps:["editor-command"] ());
   check "manifest-only update reloads" (task (Plugin_packages.check_reload ()) = [] &&
      (pending ()).running = None);
   write_file manifest_path (manifest ());

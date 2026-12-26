@@ -7,7 +7,7 @@ type package = {
   mutable dir : string;
   mutable loaded : loaded option;
   mutable load_error : string option;
-  mutable attempted_stamp : (float * int) option;
+  mutable attempted_stamp : (Plugin_manifest.t * (float * int) option) option;
 }
 type scan_error = { scan_dir : string; scan_error : string; }
 val theme_changed : (unit -> unit) ref

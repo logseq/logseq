@@ -114,22 +114,31 @@ for (const [failure, canvas] of [
     } }));
 }
 
-function restoredPanes(count, source) {
+function restoredPanes(count, source, { split = false, legacy = false } = {}) {
   return async dir => {
     const entry = join(dir, 'desk.ts');
     writeFileSync(entry, "import { logseq, ui } from '@logseq/libs/quickjs'\n" + source);
     await install(dir, entry, {
       id: 'desk', name: 'Desk', version: '1.0.0', main: 'main.mjs', capabilities: ['editor-command'],
     });
+    if (legacy) writeFileSync(join(dir, '.logseq/plugins/desk/main.mjs'), source);
     const workspaces = Array.from({ length: count }, (_, index) => {
       const id = 2 * index + 2;
       return { ws_id: id - 1, focus: id, floating: [], root: { leaf: {
         id, payload: ['plugin', 'logseq.sdk-pane', 'desk/tasks'], scroll: 0, back: [], fwd: [],
       } } };
     });
+    let nextId = 2 * count + 1;
+    if (split) {
+      const roots = workspaces.splice(1).map(ws => ws.root);
+      workspaces[0].root = roots.reduceRight((b, a, index) => ({
+        split: { id: nextId++, dir: 'h', ratio: 1 / (count - index), a, b },
+      }), workspaces[0].root);
+    }
     writeFileSync(join(dir, 'state/ui-state.json'), JSON.stringify({
+      'ls-left-sidebar-open?': 'false',
       'ls-layout-state-v2-logseq_db_Demo': JSON.stringify({
-        version: 2, workspaces, active_ws: 1, next_id: 2 * count + 1, next_z: 1,
+        version: 2, workspaces, active_ws: 1, next_id: nextId, next_z: 1,
       }),
     }));
     return { LOGSEQ_WIDTH: '1320', LOGSEQ_HEIGHT: '768' };
@@ -197,6 +206,104 @@ test('retry a failed opening without replacing a working sibling', () =>
         const id = ++created
         if (id === 1) throw Error('initial load failed')
         return () => ui.text('Opening ' + id)
+      })
+    })
+  `) }));
+
+const listFactory = (size, startExpanded) => `
+  void logseq.ready(() => {
+    const expanded = logseq.state(${startExpanded})
+    let created = 0
+    return logseq.UI.paneFactory({ key: 'tasks', title: 'Tasks' }, () => {
+      const pane = ++created
+      const selected = logseq.state(-1)
+      return () => ui.scroll(ui.column([
+        ui.button({ label: 'Expand', onPress: () => { expanded.value = true } }),
+        ...(expanded.value ? Array.from({length: ${size}}, (_, row) => ui.button({
+          label: 'Task ' + pane + '-' + row + (selected.value === row ? ' selected' : ''),
+          onPress: () => { selected.value = row },
+        })) : []),
+      ]))
+    })
+  })
+`;
+
+test('four visible lists expand together and dispatch to the right opening', () =>
+  withHost(async fixture => {
+    const { send, until } = controls(fixture);
+    const all = await until('four lists', nodes => {
+      const buttons = nodes.filter(n => n.label === 'Expand');
+      return buttons.length === 4 && buttons;
+    });
+    await send('click', { target: { id: all[0].id } });
+    await until('all lists expanded', nodes => nodes.filter(n => /^Task \d-0$/.test(n.label)).length === 4);
+    for (const id of [3, 1, 4, 2]) {
+      const label = 'Task ' + id + '-1';
+      const button = await until(label, nodes => nodes.find(n => n.label === label));
+      await send('click', { target: { id: button.id } });
+      await until('selected ' + label, nodes => nodes.some(n => n.label === label + ' selected'));
+    }
+  }, { prepare: restoredPanes(4, listFactory(64, false), { split: true }) }));
+
+test('nine visited lists retain state and rebind controls on every reveal', () =>
+  withHost(async fixture => {
+    const { send, until, click } = controls(fixture);
+    const button = label => until(label, nodes => nodes.find(n => n.label === label));
+    for (let id = 1; id <= 9; id++) {
+      if (id > 1) await click('ws-' + (2 * id - 1));
+      const label = 'Task ' + id + '-0';
+      await send('click', { target: { id: (await button(label)).id } });
+      await button(label + ' selected');
+    }
+    for (const id of [1, 9]) {
+      await click('ws-' + (2 * id - 1));
+      await button('Task ' + id + '-0 selected');
+      await send('click', { target: { id: (await button('Task ' + id + '-1')).id } });
+      await button('Task ' + id + '-1 selected');
+    }
+  }, { prepare: restoredPanes(9, listFactory(114, true)) }));
+
+test('unversioned factories only receive open and close, including after failure', () =>
+  withHost(async fixture => {
+    const { send, until, click } = controls(fixture);
+    const shown = value => until(value, nodes => nodes.find(n => n.text === value));
+    await shown('Retry');
+    await click('ws-3');
+    await shown('Opening 2');
+    await click('ws-1');
+    await send('click', { target: { id: (await shown('Retry')).id } });
+    await shown('Opening 3');
+    await click('ws-3');
+    await shown('Opening 2');
+  }, { prepare: restoredPanes(2, `
+    export async function run(host) {
+      let attempts = 0
+      const {slot} = await host.allocateCallback(async (current, event) => {
+        if (event.opened) {
+          if (++attempts === 1) throw Error('load failed')
+          await current.setUiTree(event.key, {type:'text', content:'Opening ' + attempts})
+        }
+        return []
+      })
+      await host.registerSurface({kind:'pane', key:'tasks', title:'Tasks', instanceSlot:slot})
+      return []
+    }
+  `, { legacy: true }) }));
+
+test('an oversized opening fails locally and leaves the next pane usable', () =>
+  withHost(async fixture => {
+    const { click, until } = controls(fixture);
+    await until('oversized pane can retry', nodes => nodes.some(n => n.text === 'Retry'));
+    await click('ws-3');
+    await until('sibling still loads', nodes => nodes.some(n => n.text === 'Ready for study'));
+  }, { prepare: restoredPanes(2, `
+    void logseq.ready(() => {
+      let first = true
+      return logseq.UI.paneFactory({key: 'tasks', title: 'Tasks'}, () => {
+        if (!first) return () => ui.text('Ready for study')
+        first = false
+        return () => ui.column(Array.from({length: 3}, () =>
+          ui.column(Array.from({length: 400}, () => ui.button({ label: 'Read', onPress() {} })))))
       })
     })
   `) }));

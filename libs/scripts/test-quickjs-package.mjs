@@ -87,6 +87,28 @@ test('packed starters compile and activate without a repo path mapping', async t
     writeFileSync(manifest, JSON.stringify(valid))
     writeFileSync(join(dir, 'main.mjs'), "throw Error('never execute'); /* export {run} */ export {}")
     assert.throws(() => cli('check', target, '--built'), /must export run/)
+    if (target === 'guide') {
+      for (const source of [
+        "export async function run() { await import('./extra.mjs'); return [] }",
+        "export const run = () => () => import('./extra.mjs')",
+        "export { run } from './extra.mjs'",
+        'export const run = 1',
+        'const entry = {}; export {entry as run}',
+        'export class run {}',
+      ]) {
+        writeFileSync(join(dir, 'main.mjs'), source)
+        assert.throws(() => cli('check', target, '--built'), /INVALID_BUNDLE/, source)
+      }
+      for (const source of [
+        'export const {run} = {run: async () => []}',
+        'export const [{start: run}] = [{start: () => []}]',
+        'const start = () => []; export {start as "run"}',
+        "throw Error('never execute'); export function run() { return [] }",
+      ]) {
+        writeFileSync(join(dir, 'main.mjs'), source)
+        cli('check', target, '--built')
+      }
+    }
     const invalid = { ...valid, capabilities: [] }
     writeFileSync(manifest, JSON.stringify(invalid))
     assert.throws(() => cli('check', target), /MISSING_UI_GRANT/)

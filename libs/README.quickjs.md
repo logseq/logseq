@@ -249,9 +249,15 @@ void logseq.ready(() =>
 Create state inside the factory for a private filter. Move it outside for
 shared state. Use `onClose(dispose)` for per-opening subscriptions. The
 opening ID is transient. Restored factory panes start on first display.
-Switching tabs or minimizing keeps existing state. A hidden instance
-publishes its latest changes when shown again. Closing releases its
-handlers and tree. Unloading the package destroys its runtime. Synchronous views refresh when a state
+Switching tabs or minimizing keeps existing state. With `UI.paneFactory.v2`
+in `workspace.operations`, the SDK uses one callback per factory. Hiding a
+pane releases its tree and handlers. Showing it rebuilds from the latest
+state. Only closing it calls the registered disposers during normal use.
+A view can bind up to 1,024 actions. Rebuild older bundles with the current
+SDK to opt in automatically. Unversioned factories keep their original
+open/close events and per-control callbacks. Older hosts also use that path.
+
+Unloading the package destroys its runtime. Synchronous views refresh when a state
 reference they read changes. Async views can read after an await, so any
 state change can refresh them. Keep view functions free of side effects.
 

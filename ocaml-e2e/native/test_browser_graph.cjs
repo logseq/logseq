@@ -7,9 +7,10 @@ const { request, waitFor, withHost } = require('./native_runtime.cjs');
 
 test('browser navigation belongs to its graph when saved splits reuse leaf IDs',
   { skip: process.platform !== 'darwin' }, async t => {
-    const hits = [];
+    const hits = new Map();
     const server = createServer((req, res) => {
-      hits.push(req.url);
+      hits.set(req.url, (hits.get(req.url) ?? 0) + 1);
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Type', 'text/html');
       res.end('<p>Test page</p>');
     });
@@ -35,8 +36,8 @@ test('browser navigation belongs to its graph when saved splits reuse leaf IDs',
         await send('wait');
       };
       const address = 'browser-3-address';
-      const loaded = (graph, path) => waitFor(graph + path, 12000, async () =>
-        (await send('state')).repo === 'logseq_db_' + graph && hits.includes(path) &&
+      const loaded = (graph, path, minimum = 1) => waitFor(graph + path, 12000, async () =>
+        (await send('state')).repo === 'logseq_db_' + graph && (hits.get(path) ?? 0) >= minimum &&
         (await nodes()).some(n => n.identifier === address && n.text === base + path));
       await loaded('Demo', '/one');
       await send('navigate', { path: '#/graphs' });
@@ -45,9 +46,10 @@ test('browser navigation belongs to its graph when saved splits reuse leaf IDs',
       await choose('Submit');
       await loaded('TabGraph', '/two');
       for (const [graph, path] of [['Demo', '/one'], ['TabGraph', '/two']]) {
+        const previous = hits.get(path);
         await choose('graph-selector');
         await choose(graph);
-        await loaded(graph, path);
+        await loaded(graph, path, previous + 1);
       }
       await choose(address);
       for (let i = 0; i < 3; i++) await send('key', { key: 'Backspace' });

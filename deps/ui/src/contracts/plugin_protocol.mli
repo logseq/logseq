@@ -270,6 +270,7 @@ val valid_asset_dir : string -> bool
 val max_asset_bytes : int
 val surface_descriptor : Json.t -> (surface_descriptor, error) result
 val surface_instance_slot : surface_descriptor -> int option
+val surface_pane_dispatcher : surface_descriptor -> int option
 val surface_opening : surface_descriptor -> (string * int) option
 val surface_agent_open : surface_descriptor -> bool
 val open_pane : surface_descriptor -> leaf:int -> token:int -> surface_descriptor

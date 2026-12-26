@@ -14,7 +14,10 @@ test('pane filters are disposable even if the initial render fails', async () =>
       dispatch = args => callback(host, args)
       return { slot: 1 }
     },
-    registerSurface: async descriptor => assert.equal(descriptor.instanceSlot, 1),
+    registerSurface: async descriptor => {
+      assert.equal(descriptor.instanceSlot, 1)
+      assert.equal('instanceVersion' in descriptor, false)
+    },
     setUiTree: async (key, tree) => {
       if (key === ':3') throw new Error('rejected tree')
       shown.set(key, tree.content)

@@ -22,10 +22,3 @@ type canvas_content = {
      registered tool panes without copying layout state into the provider. *)
   pane_content : frame:frame -> L.id -> Lui_elements.t;
 }
-
-type provider = {
-  render_canvas : context -> canvas_content -> Lui_elements.t;
-  render_tab_strip : context -> Lui_elements.t;
-  render_split_controls : context -> Lui_elements.t;
-  header_background : context -> string Signal.signal;
-}

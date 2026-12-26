@@ -1157,12 +1157,7 @@ let sidebar_fingerprint (node : Plugin_ui.node) =
     | Grid g -> Grid {g with children = [||]}
     | Scroll s -> Scroll {s with child = Divider}
     | other -> other in
-  let key = (if subtree_has_canvas node then "1" else "0") ^ fingerprint_string shape in
-  (* Button labels are static accessibility props. A new site in the same
-     list position must not inherit the previous site's label. *)
-  match node with
-  | Button {label; _} -> key ^ ":" ^ label
-  | _ -> key
+  (if subtree_has_canvas node then "1" else "0") ^ fingerprint_string shape
 
 let render_input ~search ~text_signal ~placeholder ?placeholder_signal ~on_input ?on_submit () =
   if search then

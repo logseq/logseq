@@ -836,6 +836,3 @@ let render_canvas ctx canvas : t =
       (Signal.value st.Layout_state.layout) (Workspace_sdk.Layout.revision context)) in
     reactive ~equal:( = )
       (fun (_, panes) -> if panes then split_canvas st canvas else single_canvas st canvas) mode)
-
-let provider : Layout_plugin.provider =
-  { render_canvas; render_tab_strip; render_split_controls; header_background }

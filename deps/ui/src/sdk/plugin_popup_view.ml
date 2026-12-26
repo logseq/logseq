@@ -19,6 +19,13 @@ let surface_panel ?(fill = false) ?(frameless = false) surface_s =
     match Plugin_protocol.plugin_id surface.Plugin_host.surface_id with
     | Error _ -> ()
     | Ok id ->
+        let slot, args =
+          match Plugin_protocol.surface_pane_dispatcher surface.surface_descriptor with
+          | None -> slot, args
+          | Some dispatcher ->
+              dispatcher, Json.Object [
+                "key", Json.String (Plugin_protocol.surface_key surface.surface_descriptor);
+                "action", Json.Number (float_of_int slot); "args", args ] in
         let services, reads, writes = Plugin_read_services.capture_editor ~id in
         ignore
           (Plugin_host.invoke_surface_event ~writes ~id:surface.Plugin_host.surface_id

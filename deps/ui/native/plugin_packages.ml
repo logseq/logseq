@@ -21,11 +21,8 @@ type package = {
   mutable dir : string;
   mutable loaded : loaded option;
   mutable load_error : string option;
-  (* stamp of the main file at the last load attempt (mtime, size);
-     hot reload compares the on-disk stamp against this and reloads
-     when it diverges — including retrying after a load error once the
-     file is rewritten *)
-  mutable attempted_stamp : (float * int) option;
+  (* Scanning pending edits must never change the last attempted snapshot. *)
+  mutable attempted_stamp : (Plugin_manifest.t * (float * int) option) option;
 }
 
 type scan_error = {
@@ -147,12 +144,13 @@ let package_entry_path pkg =
   | Plugin_manifest.Theme { entry } -> Filename.concat pkg.dir entry
   | _ -> Filename.concat pkg.dir pkg.manifest.Plugin_manifest.main
 
-let main_stamp pkg =
-  let path = package_entry_path pkg in
-  try
-    let st = Unix.stat path in
-    Some (st.Unix.st_mtime, st.Unix.st_size)
-  with Unix.Unix_error _ -> None
+let package_stamp pkg =
+  let file =
+    try
+      let st = Unix.stat (package_entry_path pkg) in
+      Some (st.Unix.st_mtime, st.Unix.st_size)
+    with Unix.Unix_error _ -> None in
+  Some (pkg.manifest, file)
 
 let validate_theme_package pkg entry =
   let path = Filename.concat pkg.dir entry in
@@ -246,7 +244,7 @@ let load_package pkg =
   else match check_host ~version:Version.app manifest with
   | Error reason ->
     let error = error_name reason in
-    pkg.attempted_stamp <- main_stamp pkg;
+    pkg.attempted_stamp <- package_stamp pkg;
     pkg.load_error <- Some error;
     Ui_task.resolve (Error error)
   | Ok _ when not (valid_combination manifest.capabilities) ->
@@ -255,7 +253,7 @@ let load_package pkg =
   | Ok manifest ->
     match manifest.kind with
     | Theme { entry } -> (
-        pkg.attempted_stamp <- main_stamp pkg;
+        pkg.attempted_stamp <- package_stamp pkg;
         match validate_theme_package pkg entry with
         | Error error ->
             pkg.load_error <- Some error;
@@ -281,7 +279,7 @@ let load_package pkg =
             Ui_task.resolve (Ok ()))
     | Headless | Webview _ ->
     let main_path = Filename.concat pkg.dir manifest.main in
-    pkg.attempted_stamp <- main_stamp pkg;
+    pkg.attempted_stamp <- package_stamp pkg;
     if not (Sys.file_exists main_path) then begin
       pkg.load_error <- Some "manifest:missing-main";
       Ui_task.resolve (Error "manifest:missing-main")
@@ -372,8 +370,6 @@ let scan () =
                    Hashtbl.replace present manifest.id ();
                    match Hashtbl.find_opt packages manifest.id with
                    | Some pkg ->
-                       if pkg.manifest <> manifest then
-                         pkg.attempted_stamp <- None;
                        pkg.manifest <- manifest;
                        pkg.dir <- dir
                    | None ->
@@ -471,7 +467,7 @@ let refresh_active_theme () =
   match Option.bind (active_theme_pref ()) find with
   | Some ({manifest = {kind = Plugin_manifest.Theme _; _}; _} as pkg)
     when not (disabled pkg.manifest.id)
-         && (pkg.loaded = None || main_stamp pkg <> pkg.attempted_stamp) ->
+         && (pkg.loaded = None || package_stamp pkg <> pkg.attempted_stamp) ->
       unload_package pkg;
       ignore (load_package pkg)
   | _ ->
@@ -510,10 +506,8 @@ let check_reload () =
     | pkg :: rest ->
         let id = pkg.manifest.Plugin_manifest.id in
         if disabled id then loop rest errors
-        else if main_stamp pkg = pkg.attempted_stamp && pkg.loaded <> None then
-          loop rest errors
-        else if main_stamp pkg = pkg.attempted_stamp && pkg.attempted_stamp <> None then
-          (* unchanged file that already failed — do not retry-loop *)
+        else if package_stamp pkg = pkg.attempted_stamp then
+          (* Skip unchanged packages, including failed attempts. *)
           loop rest errors
         else begin
           unload_package pkg;
@@ -764,7 +758,7 @@ let package_infos () =
          ; minimum_host = pkg.manifest.min_host_version
          ; capabilities = pkg.manifest.capabilities
          ; running = Option.bind (running_manifest pkg) (fun m ->
-             if m = pkg.manifest && main_stamp pkg = pkg.attempted_stamp then None
+             if m = pkg.manifest && package_stamp pkg = pkg.attempted_stamp then None
              else Some (m.version, m.capabilities))
          ; description = Option.value ~default:"" pkg.manifest.description
          ; author = Option.value ~default:"" pkg.manifest.author
