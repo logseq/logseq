@@ -534,6 +534,32 @@ let test_create_only_initialization_failure_removes_only_created_storage () =
          && not (Sys.file_exists (search_db ^ "-wal"))
          && not (Sys.file_exists (search_db ^ "-shm"))))
 
+let test_create_only_preserves_existing_search_database () =
+  with_repo_env (fun () ->
+      let repo = "create-only-existing-search" in
+      let path = Endpoint_search.search_db_path repo in
+      let with_search f =
+        let db = Sqlite.open_db ~path in
+        Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () -> f db)
+      in
+      with_search (fun db ->
+          ignore (Sqlite.exec db ~sql:"create table sentinel as select 42 as value" ~bind:[||]));
+      ignore
+        (await_error
+           (Dispatcher.invoke "thread-api/create-or-open-db"
+              [ Wire.String repo
+              ; Wire.Map
+                  [ kw "create-only?", Wire.Bool true
+                  ; kw "datoms", Wire.String "bad transit" ] ]));
+      check "failed creation removes only the new graph database"
+        (not (Sys.file_exists (Endpoint_lifecycle.db_path repo)));
+      check "failed creation preserves the existing search database"
+        (Sys.file_exists path && with_search (fun db ->
+             Sqlite.query db ~sql:"select name from sqlite_master where type='table'" ~bind:[||]
+             = [ [| Sqlite.Text "sentinel" |] ]
+             && Sqlite.query db ~sql:"select value from sentinel" ~bind:[||]
+             = [ [| Sqlite.Integer 42L |] ])))
+
 let test_create_only_foreign_data_during_open_is_preserved () =
   with_repo_env (fun () ->
       let repo = "create-only-foreign-race" in
@@ -590,6 +616,28 @@ let test_binary_import_preserves_existing_graph_on_invalid_payload () =
           ~finally:(fun () -> close_in_noerr ic)
           (fun () -> In_channel.input_all ic) in
       check "invalid import leaves the existing database untouched" (after = before))
+
+let test_file_import_uses_staged_copy () =
+  with_repo_env (fun () ->
+      let repo = "file-import-target" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+      let payload = match invoke "thread-api/export-db-binary" [ Wire.String repo ] with
+        | Wire.Binary bytes -> bytes
+        | _ -> failwith "expected binary export"
+      in
+      let import id = Dispatcher.invoke "thread-api/import-db-file"
+          [ Wire.String repo; Wire.String id ] in
+      let id = String.make 32 'a' in
+      let dir = Filename.concat (Endpoint_lifecycle.db_dir repo) (".sqlite-import-" ^ id) in
+      let path = Filename.concat dir "db.sqlite" in
+      ignore (await (File_sys.mkdir_p dir));
+      ignore (await (File_sys.write_binary path payload));
+      check "a filesystem path is not an import id"
+        (match await_error (import path) with Invalid_argument _ -> true | _ -> false);
+      ignore (await (import id));
+      check "the staged copy was consumed" (not (Sys.file_exists path));
+      check "file import opens the installed graph"
+        (Option.is_some (Worker_state.datascript_conn repo)))
 
 (* (deftest complete-datoms-import-invalidates-existing-search-db-test ...) *)
 let test_complete_datoms_import () =
@@ -2239,6 +2287,8 @@ let cases : unit Alcotest.test_case list =
       test_create_only_create_or_open_protects_existing_graphs
   ; Alcotest.test_case "create-only-initialization-failure-removes-created-storage" `Quick
       test_create_only_initialization_failure_removes_only_created_storage
+  ; Alcotest.test_case "create-only-preserves-existing-search-database" `Quick
+      test_create_only_preserves_existing_search_database
   ; Alcotest.test_case "create-only-foreign-data-during-open-is-preserved" `Quick
       test_create_only_foreign_data_during_open_is_preserved
   ; Alcotest.test_case "search-db-storage-budget" `Quick test_search_db_storage_budget
@@ -2248,6 +2298,8 @@ let cases : unit Alcotest.test_case list =
       test_binary_import_requires_graph_root
   ; Alcotest.test_case "binary-import-preserves-existing-graph-on-invalid-payload" `Quick
       test_binary_import_preserves_existing_graph_on_invalid_payload
+  ; Alcotest.test_case "file-import-uses-staged-copy" `Quick
+      test_file_import_uses_staged_copy
   ; Alcotest.test_case "import-normalizes-graph-identity" `Quick
       test_import_normalizes_graph_identity
   ; Alcotest.test_case

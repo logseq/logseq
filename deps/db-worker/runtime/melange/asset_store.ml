@@ -9,10 +9,13 @@ external window_ : < pfs : pfs Js.Undefined.t > Js.t Js.Undefined.t = "window"
 
 external global_pfs : pfs Js.Undefined.t = "pfs" [@@mel.scope "globalThis"]
 
-external pfs_stat
-  :  pfs
-  -> string
-  -> < size : float ; type_ : string > Js.t Js.Promise.t = "stat" [@@mel.send]
+type stat = { kind : string [@mel.as "type"] }
+
+external pfs_stat : pfs -> string -> stat Js.Promise.t = "stat" [@@mel.send]
+
+external pfs_lstat : pfs -> string -> Js.Json.t Js.Promise.t = "lstat" [@@mel.send]
+external promise_error_code : Js.Promise.error -> string option = "code"
+  [@@mel.get] [@@mel.return { undefined_to_opt }]
 
 external pfs_mkdir : pfs -> string -> unit Js.Promise.t = "mkdir" [@@mel.send]
 
@@ -138,16 +141,21 @@ let path ~repo ~name =
 
 let pfs_parent dir = Filename.dirname dir
 
-(* cljs ensure-pfs-dir!: stat dir; on miss ensure parent then mkdir. *)
+(* A different file can win the race to create a shared parent. Only
+   accept a failed mkdir if the directory is now present. *)
 let rec ensure_pfs_dir pfs dir =
   if dir = "" || dir = "/" || dir = "." then Db_worker_effect.pure ()
   else
-    Db_worker_effect.catch
-      (Db_worker_effect.map (fun _ -> ())
-         (task_of_promise (pfs_stat pfs dir)))
-      (fun _ ->
-        Db_worker_effect.bind (ensure_pfs_dir pfs (pfs_parent dir))
-          (fun () -> task_of_promise (pfs_mkdir pfs dir)))
+    let open Db_worker_effect.Infix in
+    let check () =
+      task_of_promise (pfs_stat pfs dir) >>= fun stat ->
+      if stat.kind = "dir" then Db_worker_effect.pure ()
+      else Db_worker_effect.error (Failure (dir ^ ": not a directory"))
+    in
+    Db_worker_effect.catch (check ()) (fun _ ->
+        ensure_pfs_dir pfs (pfs_parent dir) >>= fun () ->
+        Db_worker_effect.catch (task_of_promise (pfs_mkdir pfs dir))
+          (fun error -> Db_worker_effect.catch (check ()) (fun _ -> Db_worker_effect.error error)))
 
 let read_bytes ~repo ~name =
   if is_browser () then
@@ -156,18 +164,58 @@ let read_bytes ~repo ~name =
           (task_of_promise (pfs_read pfs (browser_path ~repo ~name))))
   else File_sys.read_binary (path ~repo ~name)
 
+(* LightningFS has no exclusive write flag. All browser asset writers,
+   including UI uploads, hold the same Web Lock through the final write. *)
+let browser_write ~exclusive ~repo ~name payload =
+  let open Db_worker_effect.Infix in
+  let file_path = browser_path ~repo ~name in
+  Navigator_locks.request ~name:("logseq-asset:" ^ Filename.basename name) (fun _ ->
+      browser_pfs () >>= fun pfs ->
+      ensure_pfs_dir pfs (pfs_parent file_path) >>= fun () ->
+      let available =
+        if not exclusive then Db_worker_effect.pure true
+        else task_of_promise
+          (pfs_lstat pfs file_path
+           |> Js.Promise.then_ (fun _ -> Js.Promise.resolve false)
+           |> Js.Promise.catch (fun error ->
+                if promise_error_code error = Some "ENOENT" then Js.Promise.resolve true
+                else Js.Promise.reject
+                    (Failure (Option.value (promise_error_message error)
+                                ~default:"asset lstat failed"))))
+      in
+      available >>= fun create ->
+      if not create then Db_worker_effect.pure false
+      else Db_worker_effect.map (fun () -> true)
+          (task_of_promise (pfs_write pfs file_path (U8a.of_string payload))))
+
 let write_bytes ~repo ~name payload =
   if is_browser () then
-    Db_worker_effect.bind (browser_pfs ()) (fun pfs ->
-        let file_path = browser_path ~repo ~name in
-        Db_worker_effect.bind
-          (ensure_pfs_dir pfs (pfs_parent file_path))
-          (fun () -> task_of_promise (pfs_write pfs file_path (U8a.of_string payload))))
+    Db_worker_effect.map ignore (browser_write ~exclusive:false ~repo ~name payload)
   else begin
     let p = path ~repo ~name in
     Db_worker_effect.bind (File_sys.mkdir_p (Filename.dirname p)) (fun () ->
         File_sys.write_binary p payload)
   end
+
+external link_sync : string -> string -> unit = "linkSync" [@@mel.module "fs"]
+external exn_code : Js.Exn.t -> string option = "code"
+  [@@mel.get] [@@mel.return { undefined_to_opt }]
+
+let write_bytes_if_absent ~repo ~name payload =
+  if is_browser () then browser_write ~exclusive:true ~repo ~name payload
+  else
+    let open Db_worker_effect.Infix in
+    let dest = path ~repo ~name in
+    let dir = Filename.dirname dest in
+    let tmp = Filename.concat dir (".asset-" ^ Uuid_gen.uuid ()) in
+    File_sys.mkdir_p dir >>= fun () ->
+    Db_worker_effect.finally
+      (File_sys.write_binary tmp payload >>= fun () ->
+       match link_sync tmp dest with
+       | () -> Db_worker_effect.pure true
+       | exception Js.Exn.Error e when exn_code e = Some "EEXIST" ->
+           Db_worker_effect.pure false)
+      (fun () -> File_sys.remove tmp)
 
 let exists ~repo ~name =
   if is_browser () then

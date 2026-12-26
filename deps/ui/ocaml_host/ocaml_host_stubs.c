@@ -6110,6 +6110,128 @@ static uint8_t logseq_webp_flags(const uint8_t *data, size_t data_length) {
   return data_length >= 21 && memcmp(data + 12, "VP8X", 4) == 0 ? data[20] : 0;
 }
 
+static int logseq_is_png(const unsigned char *data, size_t data_length) {
+  static const unsigned char signature[8] = { 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a };
+  return data_length >= 8 && memcmp(data, signature, 8) == 0;
+}
+
+struct logseq_png_decode_state {
+  const unsigned char *data;
+  size_t length;
+  size_t offset;
+  char error[160];
+  unsigned char *pixels;
+  png_bytep *rows;
+};
+
+static void logseq_png_memory_error(png_structp png, png_const_charp message) {
+  struct logseq_png_decode_state *state = png_get_error_ptr(png);
+  if (state) snprintf(state->error, sizeof state->error, "%s", message ? message : "PNG decode error");
+  longjmp(png_jmpbuf(png), 1);
+}
+
+static void logseq_png_memory_warning(png_structp png, png_const_charp message) {
+  (void)png;
+  (void)message;
+}
+
+static void logseq_png_memory_read(png_structp png, png_bytep output, png_size_t length) {
+  struct logseq_png_decode_state *state = png_get_io_ptr(png);
+  if (!state || state->offset > state->length || length > state->length - state->offset)
+    png_error(png, "Unexpected end of PNG data");
+  memcpy(output, state->data + state->offset, length);
+  state->offset += length;
+}
+
+static int logseq_decode_png_linux(const unsigned char *data, size_t data_length,
+    unsigned char **pixels_out, size_t *width_out, size_t *height_out,
+    size_t *size_out, char *error_out, size_t error_size) {
+  struct logseq_png_decode_state *state = calloc(1, sizeof(*state));
+  if (!state) {
+    snprintf(error_out, error_size, "Cannot allocate PNG decoder state");
+    return -1;
+  }
+  state->data = data;
+  state->length = data_length;
+  png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, state,
+    logseq_png_memory_error, logseq_png_memory_warning);
+  if (!png) {
+    free(state);
+    snprintf(error_out, error_size, "Cannot allocate PNG decoder");
+    return -1;
+  }
+  png_infop info = png_create_info_struct(png);
+  if (!info) {
+    png_destroy_read_struct(&png, NULL, NULL);
+    free(state);
+    snprintf(error_out, error_size, "Cannot allocate PNG metadata");
+    return -1;
+  }
+  if (setjmp(png_jmpbuf(png))) {
+    snprintf(error_out, error_size, "%s", state->error[0] ? state->error : "Cannot decode PNG data");
+    png_destroy_read_struct(&png, &info, NULL);
+    free(state->rows);
+    free(state->pixels);
+    free(state);
+    return -1;
+  }
+
+  png_set_read_fn(png, state, logseq_png_memory_read);
+  /* Reject corrupt ancillary chunks too. Discarding tRNS would turn
+     transparent pixels opaque. */
+  png_set_crc_action(png, PNG_CRC_ERROR_QUIT, PNG_CRC_ERROR_QUIT);
+  png_read_info(png, info);
+  png_uint_32 source_width = png_get_image_width(png, info);
+  png_uint_32 source_height = png_get_image_height(png, info);
+  size_t width = source_width;
+  size_t height = source_height;
+  if (!width || !height || width > SIZE_MAX / 4 || height > SIZE_MAX / (width * 4) ||
+      width > Max_long || height > Max_long || width > INT32_MAX / 4 ||
+      height > SIZE_MAX / sizeof(png_bytep))
+    png_error(png, "PNG bitmap dimensions overflow");
+  size_t size = width * height * 4;
+  if (size > Max_long) png_error(png, "PNG bitmap size overflow");
+
+  int bit_depth = png_get_bit_depth(png, info);
+  int color_type = png_get_color_type(png, info);
+  png_set_expand(png);
+  if (bit_depth == 16) png_set_scale_16(png);
+  png_set_gray_to_rgb(png);
+  bool has_alpha = (color_type & PNG_COLOR_MASK_ALPHA) != 0 ||
+    png_get_valid(png, info, PNG_INFO_tRNS);
+  if (!has_alpha) png_set_add_alpha(png, 0xff, PNG_FILLER_AFTER);
+  png_set_interlace_handling(png);
+  png_read_update_info(png, info);
+  if (png_get_bit_depth(png, info) != 8 || png_get_channels(png, info) != 4 ||
+      png_get_rowbytes(png, info) != width * 4)
+    png_error(png, "Unsupported PNG channel layout");
+
+  state->pixels = malloc(size);
+  state->rows = malloc(height * sizeof(*state->rows));
+  if (!state->pixels || !state->rows) png_error(png, "Cannot allocate PNG bitmap");
+  for (size_t y = 0; y < height; y++) state->rows[y] = state->pixels + y * width * 4;
+  png_read_image(png, state->rows);
+  png_read_end(png, info);
+  if (state->offset != state->length) png_error(png, "Data after the PNG IEND chunk");
+
+  /* The scene bitmap format is premultiplied RGBA. PNG stores straight
+     alpha, so apply the same rounding conversion used for WebP and the
+     portable decoder. */
+  for (size_t offset = 0; offset < size; offset += 4) {
+    unsigned int alpha = state->pixels[offset + 3];
+    for (size_t channel = 0; channel < 3; channel++)
+      state->pixels[offset + channel] = (uint8_t)((state->pixels[offset + channel] * alpha + 127) / 255);
+  }
+  *pixels_out = state->pixels;
+  *width_out = width;
+  *height_out = height;
+  *size_out = size;
+  png_destroy_read_struct(&png, &info, NULL);
+  free(state->rows);
+  free(state);
+  return 0;
+}
+
 static int logseq_decode_webp_linux(const unsigned char *data, size_t data_length, bool premultiply,
     unsigned char **pixels_out, size_t *width_out, size_t *height_out,
     size_t *size_out, char *error_out, size_t error_size) {
@@ -6338,8 +6460,12 @@ static int logseq_decode_platform_linux(const unsigned char *data, size_t data_l
   if (logseq_is_webp(data, data_length))
     return logseq_decode_webp_linux(data, data_length, true, pixels_out, width_out, height_out,
       size_out, error_out, error_size);
-  /* Host_image routes only positively sniffed JPEG, WebP, or HEIF input here.
-     Keep the HEIF container brand parser in OCaml rather than duplicating it in C. */
+  if (logseq_is_png(data, data_length))
+    return logseq_decode_png_linux(data, data_length, pixels_out, width_out, height_out,
+      size_out, error_out, error_size);
+  /* Host_image routes only positively sniffed JPEG, PNG, WebP, or HEIF input
+     here. Keep the HEIF container brand parser in OCaml rather than
+     duplicating it in C. */
   if (data_length < 3 || data[0] != 0xff || data[1] != 0xd8 || data[2] != 0xff)
     return logseq_decode_heif_linux(data, data_length, pixels_out, width_out, height_out,
       size_out, error_out, error_size);

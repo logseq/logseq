@@ -343,6 +343,14 @@ let watch_entities_hit inst affected =
       | _ -> false)
     affected
 
+let data_watch_hit inst affected =
+  affected = []
+  ||
+  match !(inst.resource_watch) with
+  | Some resource ->
+      watch_hit resource affected || watch_entities_hit inst affected
+  | None -> true
+
 let resource_watch_hit inst affected =
   affected = []
   ||
@@ -620,8 +628,13 @@ let ctx_of ?state inst : W.t =
         let chrome_height = Outliner_projection.estimated_heading_height +. 66. in
         let n =
           (Ui_services.dom_viewport_height () -. chrome_height) /. 33.
-          |> max 1. |> ceil |> int_of_float |> min 1000 in
-        base @ [ (W.kw "initial-row-count", W.Int (max n s.fetch_limit)) ]
+          |> max 1. |> ceil |> int_of_float in
+        (* Reserve enough initial rows to clear the host pagination overscan
+           edge on first paint so opening a tag/property page does not
+           immediately trigger a second view-data round trip. Only the
+           visible prefix is hydrated before first paint. *)
+        let initial = min Views_wire.max_row_window (n + 16) in
+        base @ [ (W.kw "initial-row-count", W.Int (max initial s.fetch_limit)) ]
     | ("all-pages" | "class-objects" | "property-objects"), None ->
         let n =
           Ui_services.dom_viewport_height () /. 33.

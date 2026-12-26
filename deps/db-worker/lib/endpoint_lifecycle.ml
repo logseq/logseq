@@ -396,10 +396,24 @@ let search_db_files repo =
   let path = Endpoint_search.search_db_path repo in
   [path; path ^ "-wal"; path ^ "-shm"; path ^ "-journal"]
 
+let prepare_fresh_storage repo =
+  let open Db_worker_effect.Infix in
+  graph_storage_occupied repo >>= fun occupied ->
+  if occupied then Db_worker_effect.error (Failure "Import target is already in use")
+  else if Sqlite.pooled_runtime () then Db_worker_effect.pure []
+  else
+    (* The graph directory can be empty while sibling search files predate creation. *)
+    search_db_files repo
+    |> List.map (fun path ->
+        File_sys.exists path >>= fun exists ->
+        Db_worker_effect.pure (if exists then Some path else None))
+    |> Db_worker_effect.all
+    |> Db_worker_effect.map (List.filter_map Fun.id)
+
 (* Remove only storage created after an empty creation-owned target was
    admitted. The worker log directory predates creation and stays behind;
    explicit graph deletion remains responsible for removing it. *)
-let remove_created_graph_storage ?(preserve = []) repo =
+let remove_created_graph_storage ~preserve repo =
   if Sqlite.pooled_runtime () then Sqlite.remove_vfs ~repo
   else
     let dir = db_dir repo in
@@ -418,7 +432,7 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
       let opts = match opts_rest with t :: _ -> t | [] -> Wire.Nil in
       let creating_remote_graph = opt_bool "creating-remote-graph?" false opts in
       let create_only = opt_bool "create-only?" false opts in
-      let start () =
+      let start preserve =
            if opt_bool "close-other-db?" true opts then
              Worker_state.close_other_sqlite_conns repo;
            Db_worker_effect.bind
@@ -454,7 +468,7 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
               open so tx-listener upserts hit it immediately; the
               enable-sqlite-wal-mode! pragmas run inside open_search_db
               before its tables are created. *)
-           ignore (Endpoint_search.get_search_db repo);
+           if preserve = [] then ignore (Endpoint_search.get_search_db repo);
            let finish () : Wire.t Db_worker_effect.t =
              Graph_store.create_kvs_table db;
              let verified_checksum = Option.bind before_restore (fun install -> install db) in
@@ -515,13 +529,13 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
              in
              if create_only then begin
                if stored_initial_data_exists then begin
-                 fresh_creation := false;
+                 fresh_creation := None;
                  failwith "Import target is already in use"
                end;
                (* Only a successfully opened empty database is creation-owned.
                   Earlier failures may be caused by another creator's lock and
                   must never remove that creator's storage. *)
-               fresh_creation := true
+               fresh_creation := Some preserve
              end;
              let sync_download = opt_bool "sync-download-graph?" false opts in
              (* cljs db-fix/check-and-fix-schema! right after
@@ -548,6 +562,9 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
                     | Some t -> Some (debug_transit_raw_to_datoms t)
                     | None -> None)
              in
+             (* An existing sibling can acquire WAL files and search tables on
+                open. Validate the incoming data before touching it. *)
+             if preserve <> [] then ignore (Endpoint_search.get_search_db repo);
              (match datoms with
               | Some ds -> bootstrap_datoms conn ds
               | None -> ());
@@ -683,11 +700,8 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
                  | None -> finish ()))))
       in
       if create_only then
-        Db_worker_effect.bind (graph_storage_occupied repo) (fun occupied ->
-            if occupied then
-              Db_worker_effect.error (Failure "Import target is already in use")
-            else start ())
-      else start ()
+        Db_worker_effect.bind (prepare_fresh_storage repo) start
+      else start []
   | _ -> invalid_arg "create-or-open-db expects (repo opts)"
 
 (* close-db-aux!: checkpoint + close every sqlite conn, close import
@@ -818,7 +832,7 @@ let open_admitted_db ?before_restore args =
            Db_worker_effect.error (Failure "Graph resources are closing")
        | (Some Ready | None), _ ->
            let task, resolver = Db_worker_effect.wait () in
-           let fresh_creation = ref false in
+           let fresh_creation = ref None in
            Hashtbl.replace open_states repo (Opening (task, resolver));
            let owns_open () =
              match Hashtbl.find_opt open_states repo with
@@ -856,11 +870,11 @@ let open_admitted_db ?before_restore args =
                         (Printf.sprintf "Graph initialization failed: %s; cleanup failed: %s"
                            (Printexc.to_string exn) (Printexc.to_string cleanup_exn))
                   in
-                  if not !fresh_creation then
-                    Db_worker_effect.reject resolver error
-                  else
+                  match !fresh_creation with
+                  | None -> Db_worker_effect.reject resolver error
+                  | Some preserve ->
                     Db_worker_effect.on_any
-                      (remove_created_graph_storage repo)
+                      (remove_created_graph_storage ~preserve repo)
                       (fun () -> Db_worker_effect.reject resolver error)
                       (fun storage_cleanup_exn ->
                          Db_worker_effect.reject resolver

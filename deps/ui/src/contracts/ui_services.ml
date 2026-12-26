@@ -678,6 +678,16 @@ let dom_scroll_table_cell_into_view cell =
 let dom_ensure_fixups () = (get ()).dom.ensure_fixups ()
 
 let timers_timeout f ms = (get ()).timers.timeout f ms
+
+let with_measured_rects ~is_current ~pending f =
+  let rec wait remaining =
+    if is_current () then
+      if remaining > 0 && pending () then
+        ignore (timers_timeout (fun () -> wait (remaining - 1)) 32)
+      else f ()
+  in
+  wait 4
+
 let timers_clear_timeout id = (get ()).timers.clear_timeout id
 let timers_interval f ms = (get ()).timers.interval f ms
 let timers_clear_interval id = (get ()).timers.clear_interval id

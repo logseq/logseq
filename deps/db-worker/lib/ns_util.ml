@@ -4,18 +4,37 @@ let parent_char = "/"
 let namespace_char = "/"
 
 let str_starts_with (s : string) (prefix : string) : bool =
-  let n = String.length prefix in
-  String.length s >= n && String.sub s 0 n = prefix
+  String_scan.starts_with s prefix
 
 let str_contains (s : string) (sub : string) : bool =
-  let n = String.length sub and slen = String.length s in
-  let rec go i =
-    if i + n > slen then false
-    else
-      let rec eq j = j >= n || (s.[i + j] = sub.[j] && eq (j + 1)) in
-      if eq 0 then true else go (i + 1)
-  in
-  n = 0 || go 0
+  String_scan.contains s sub
+
+let rec first_index_char_from (s : string) (c : char) (len : int) (i : int) : int =
+  if i >= len then -1 else if s.[i] = c then i else first_index_char_from s c len (i + 1)
+
+let first_index_char (s : string) (c : char) : int =
+  first_index_char_from s c (String.length s) 0
+
+let rec last_index_char_from (s : string) (c : char) (i : int) : int =
+  if i < 0 then -1 else if s.[i] = c then i else last_index_char_from s c (i - 1)
+
+let last_index_char (s : string) (c : char) : int =
+  last_index_char_from s c (String.length s - 1)
+
+let rec byte_eq_at (s : string) (sub : string) i n j =
+  j >= n || (s.[i + j] = sub.[j] && byte_eq_at s sub i n (j + 1))
+
+let rec contains_bytes_within (s : string) (sub : string) len n i =
+  if i + n > len then false
+  else if byte_eq_at s sub i n 0 then true
+  else contains_bytes_within s sub len n (i + 1)
+
+let prefix_equals_slice (s : string) (len : int) (prefix : string) : bool =
+  len = String.length prefix && byte_eq_at s prefix 0 len 0
+
+let contains_within (s : string) (sub : string) (len : int) : bool =
+  let n = String.length sub in
+  n = 0 || contains_bytes_within s sub len n 0
 
 (* `new URL(s)` parseability — approximates the WHATWG basic URL parser:
    leading/trailing C0-control-or-space are trimmed and tab/LF/CR removed

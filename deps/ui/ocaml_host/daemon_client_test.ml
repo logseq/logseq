@@ -199,6 +199,7 @@ type fake_daemon =
   ; fake_base : string
   ; fake_repo : string
   ; fake_generation : string
+  ; fake_health_chunked : bool
   ; fake_mutex : Mutex.t
   ; mutable fake_stopped : bool
   ; mutable fake_listener_open : bool
@@ -268,6 +269,12 @@ let send_chunked_json fd status body =
        "HTTP/1.1 %d status\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n%X\r\n%s\r\n0\r\n\r\n"
        status (String.length body) body)
 
+let send_fixed_json fd status body =
+  write_all fd
+    (Printf.sprintf
+       "HTTP/1.1 %d status\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+       status (String.length body) body)
+
 let fake_health_json d =
   let fingerprint = sha256_hex "0:0:" in
   let root = Unix.realpath daemon_test_root in
@@ -322,7 +329,10 @@ let rec serve_fake_connection d fd =
                 d.fake_health_requests <- d.fake_health_requests + 1;
                 d.fake_unavailable)
           in
-          send_chunked_json fd (if unavailable then 503 else 200) (fake_health_json d);
+          let status = if unavailable then 503 else 200 in
+          let body = fake_health_json d in
+          if d.fake_health_chunked then send_chunked_json fd status body
+          else send_fixed_json fd status body;
           loop ()
         end
         else if method_ = "GET" && String.starts_with ~prefix:"/v1/events" path then begin
@@ -356,7 +366,8 @@ let rec serve_fake_connection d fd =
       if not (List.exists ((=) fd) d.fake_sse_fds) then
         (try Unix.close fd with Unix.Unix_error _ -> ()))
 
-let start_fake_daemon ?(generation = fake_default_generation) repo =
+let start_fake_daemon ?(generation = fake_default_generation)
+    ?(health_chunked = true) repo =
   write_fake_lifecycle_state ~generation repo;
   let listener = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.setsockopt listener Unix.SO_REUSEADDR true;
@@ -373,6 +384,7 @@ let start_fake_daemon ?(generation = fake_default_generation) repo =
     ; fake_base = "http://127.0.0.1:" ^ string_of_int port
     ; fake_repo = repo
     ; fake_generation = generation
+    ; fake_health_chunked = health_chunked
     ; fake_mutex = Mutex.create ()
     ; fake_stopped = false
     ; fake_listener_open = true
@@ -465,11 +477,11 @@ let local_graph_gone_frame repo =
   in
   "{\"type\":\"local-graph-gone\",\"payload\":" ^ json_quote payload ^ "}"
 
-let send_fake_sse d event_json =
+let send_fake_sse d line =
   let sockets = fake_mutate d (fun () -> d.fake_sse_fds) in
   List.iter
     (fun fd ->
-       try write_all fd ("data: " ^ event_json ^ "\n\n")
+       try write_all fd (line ^ "\n\n")
        with Unix.Unix_error _ -> fake_close_sse d fd)
     sockets
 
@@ -514,7 +526,7 @@ let assert_no_shutdowns daemons =
    pipe is what allows the app-owned worker to exit without process exit. *)
 let check_owned_runtime_attach_is_idempotent_and_duplicate_release_is_noop () =
   let repo = "logseq_db_daemon_client_owned_idempotent" in
-  let daemon = start_fake_daemon repo in
+  let daemon = start_fake_daemon ~health_chunked:false repo in
   with_lifecycle_test [ daemon ] (fun () ->
       let reader = install_owned_attachment daemon repo in
       Fun.protect ~finally:(fun () -> Unix.close reader) (fun () ->
@@ -908,7 +920,7 @@ let check_attach_waits_for_unavailable_worker_to_become_ready () =
 (* Post-attach deletion counterpart relevant to master's generation and
    invalidation cases: a worker-published local-graph-gone event invalidates
    this process's cached attachment immediately. *)
-let check_local_graph_gone_detaches_cached_runtime () =
+let check_local_graph_gone_detaches_cached_runtime padding =
   let repo = "logseq_db_daemon_client_deleted" in
   let daemon = start_fake_daemon repo in
   with_lifecycle_test [ daemon ] (fun () ->
@@ -916,12 +928,15 @@ let check_local_graph_gone_detaches_cached_runtime () =
       let events = ref [] in
       transport.sink <- (fun kind payload -> events := (kind, payload) :: !events);
       ignore (open_graph transport repo);
-      send_fake_sse daemon (local_graph_gone_frame repo);
+      send_fake_sse daemon
+        (padding ^ "data: " ^ padding ^ local_graph_gone_frame repo ^ padding);
       wait_for "local graph deletion kept the cached runtime"
         (fun () -> not (Hashtbl.mem attached (attachment_key repo)));
       wait_for "local graph deletion event did not reach the transport"
         (fun () -> List.exists (fun (kind, _) -> kind = "local-graph-gone") !events);
       let _, _, shutdowns, _, _ = fake_counts daemon in
+      if List.length (List.filter (fun (kind, _) -> kind = "local-graph-gone") !events) <> 1
+      then failwith "duplicate graph deletion event";
       if shutdowns <> 0 then failwith "deletion sent an explicit shutdown from the host")
 
 (* Master: ensure-window-stopped-releases-active-runtime-by-window. Native
@@ -996,7 +1011,36 @@ let check_import_registration_gate () =
         failwith "rollback without a worker base kept the import registration"
   | _ -> failwith "rollback without a worker base was not a no-op"
 
+let check_worker_client_close_drain_read_and_write_failures () =
+  let client invoke_fn =
+    let dead, _, _ = Js.Promise.pending () in
+    { Worker_client.invoke_fn; on_message = (fun _ _ -> ()); dead }
+  in
+  let run_rejected name error =
+    let call, _, reject = Js.Promise.pending () in
+    let t = client (fun _ _ -> call) in
+    ignore (Worker_client.invoke t name []);
+    let idle = Worker_client.await_idle () in
+    if idle.Js.Promise.state <> Js.Promise.Pending then failwith ("close drain settled before " ^ name ^ " settled");
+    reject error;
+    idle
+  in
+  List.iter (fun name ->
+      match (run_rejected name (Failure "read failed")).Js.Promise.state with
+      | Resolved () -> ()
+      | _ -> failwith ("close blocked on a failed read " ^ name))
+    [ "thread-api/get-page-blocks-tree"; "thread-api/db-sync-list-remote-graphs"
+    ; "thread-api/parse-content-ast" ];
+  List.iter (fun name ->
+      let error = Failure "write failed" in
+      match (run_rejected name error).Js.Promise.state with
+      | Rejected cause when cause == error -> ()
+      | _ -> failwith ("close lost the original write failure " ^ name))
+    [ "thread-api/set-page-favorite"; "thread-api/convert-page-to-tag"
+    ; "thread-api/transact"; "thread-api/unknown" ]
+
 let () =
+  check_worker_client_close_drain_read_and_write_failures ();
   check_owned_runtime_attach_is_idempotent_and_duplicate_release_is_noop ();
   check_prefix_equivalent_runtime_is_reused ();
   check_owned_graph_switch_releases_lifetime_pipe ();
@@ -1013,7 +1057,8 @@ let () =
   check_graph_switch_releases_previous_pin_without_shutdown ();
   check_unhealthy_attachment_rediscovers_compatible_worker ();
   check_attach_waits_for_unavailable_worker_to_become_ready ();
-  check_local_graph_gone_detaches_cached_runtime ();
+  check_local_graph_gone_detaches_cached_runtime "";
+  check_local_graph_gone_detaches_cached_runtime "\012 \t";
   check_dispose_releases_graph_pin_without_shutdown ();
   check_asset_restore ();
   check_import_registration_gate ();

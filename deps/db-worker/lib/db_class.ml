@@ -216,24 +216,33 @@ type class_object_hidden_index =
   ; built_in_set : (entity_id, unit) Hashtbl.t
   }
 
+let class_object_hidden_memo : (db * class_object_hidden_index) option ref = ref None
+
 let class_object_hidden_index db : class_object_hidden_index =
-  let property_eids =
-    match ident_eid db "logseq.class/Property" with
-    | Some tag_id -> eids_with_attr_value db "block/tags" (Ref tag_id)
-    | None -> []
-  in
-  let hide_eids = eids_with_attr_value db "logseq.property/hide?" (Bool true) in
-  let deleted_eids = eids_with_attr db "logseq.property/deleted-at" in
-  let built_in_eids =
-    eids_with_attr_value db "logseq.property/built-in?" (Bool true)
-  in
-  { property_set = set_of_eids property_eids
-  ; hide_eids
-  ; hide_set = set_of_eids hide_eids
-  ; deleted_eids
-  ; deleted_set = set_of_eids deleted_eids
-  ; built_in_set = set_of_eids built_in_eids
-  }
+  match !class_object_hidden_memo with
+  | Some (cached_db, idx) when cached_db == db -> idx
+  | _ ->
+      let property_eids =
+        match ident_eid db "logseq.class/Property" with
+        | Some tag_id -> eids_with_attr_value db "block/tags" (Ref tag_id)
+        | None -> []
+      in
+      let hide_eids = eids_with_attr_value db "logseq.property/hide?" (Bool true) in
+      let deleted_eids = eids_with_attr db "logseq.property/deleted-at" in
+      let built_in_eids =
+        eids_with_attr_value db "logseq.property/built-in?" (Bool true)
+      in
+      let idx =
+        { property_set = set_of_eids property_eids
+        ; hide_eids
+        ; hide_set = set_of_eids hide_eids
+        ; deleted_eids
+        ; deleted_set = set_of_eids deleted_eids
+        ; built_in_set = set_of_eids built_in_eids
+        }
+      in
+      class_object_hidden_memo := Some (db, idx);
+      idx
 
 (* Reverse parent seeks are local to the parent index. Stop if the
    hidden subtrees outgrow the budget for checking the candidates. *)

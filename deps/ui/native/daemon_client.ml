@@ -407,32 +407,53 @@ let http_get ~(port : int) ~(path : string) : (int * string) option =
           Option.value (int_of_string_opt code) ~default:0
       | _ -> 0
     in
-    let rec skip () =
-      let line = input_line ic in
-      if line <> "" && line <> "\r" then skip ()
+    let strip_cr s =
+      if s <> "" && s.[String.length s - 1] = '\r' then
+        String.sub s 0 (String.length s - 1)
+      else s
     in
-    skip ();
-    (* the daemon always sends Transfer-Encoding: chunked, so decode
-       chunk frames — a raw read-to-EOF leaves the hex sizes in the
-       body and breaks JSON parsing *)
+    let rec headers length chunked =
+      let line = strip_cr (input_line ic) in
+      if line = "" then length, chunked
+      else
+        match String.index_opt line ':' with
+        | None -> headers length chunked
+        | Some colon ->
+            let key = String.lowercase_ascii (String.sub line 0 colon) in
+            let value =
+              String.trim
+                (String.sub line (colon + 1) (String.length line - colon - 1))
+            in
+            (match key with
+             | "content-length" -> headers (int_of_string_opt value) chunked
+             | "transfer-encoding" -> headers length (String.lowercase_ascii value = "chunked")
+             | _ -> headers length chunked)
+    in
+    let length, chunked = headers None false in
     let buf = Buffer.create 2048 in
-    (try
-       while true do
-         let size_line = String.trim (input_line ic) in
-         match int_of_string_opt ("0x" ^ size_line) with
-         | Some 0 ->
-             (* consume the terminal CRLF, then stop — the daemon may
-                keep the connection alive, so do NOT read past the last
-                chunk (a timeout raises EAGAIN, not End_of_file, and
-                would discard the body via the outer catch) *)
-             ignore (input_line ic);
-             raise Exit
-         | Some n ->
-             Buffer.add_channel buf ic n;
-             ignore (input_line ic)
-         | None -> raise Exit
-       done
-     with End_of_file | Exit -> ());
+    if chunked then begin
+      (try
+         while true do
+           let size_line = String.trim (input_line ic) in
+           match int_of_string_opt ("0x" ^ size_line) with
+           | Some 0 ->
+               (* consume the terminal CRLF, then stop — the daemon may
+                  keep the connection alive, so do NOT read past the last
+                  chunk (a timeout raises EAGAIN, not End_of_file, and
+                  would discard the body via the outer catch) *)
+               ignore (input_line ic);
+               raise Exit
+           | Some n ->
+               Buffer.add_channel buf ic n;
+               ignore (input_line ic)
+           | None -> raise Exit
+         done
+       with End_of_file | Exit -> ())
+    end else begin
+      match length with
+      | Some n -> Buffer.add_channel buf ic n
+      | None -> failwith "Missing HTTP response length"
+    end;
     Unix.close fd;
     Some (status, Buffer.contents buf)
   with _ ->
@@ -1304,14 +1325,27 @@ let post_ordered_invoke t base_url name args =
     result
   end
 
+let trim_bounds s start stop =
+  let space c = c = ' ' || c = '\t' || c = '\r' || c = '\n' || c = '\012' in
+  let last = ref stop in
+  while !last > start && space s.[!last - 1] do
+    decr last
+  done;
+  let first = ref start in
+  while !first < !last && space s.[!first] do
+    incr first
+  done;
+  (!first, !last)
+
 (* SSE: lines "data: {json}"; payload is a transit string carrying
    [<kw> ...]. *)
 let sse_thread ~host ~port ~path ~state ~on_ready ~emit =
   http_get_stream ~host ~port ~path ~state ~on_ready
     ~on_line:(fun line ->
-      let line = String.trim line in
-      if String.length line > 5 && String.sub line 0 5 = "data:" then
-        let data = String.sub line 5 (String.length line - 5) |> String.trim in
+      let line_start, line_stop = trim_bounds line 0 (String.length line) in
+      if line_stop - line_start > 5 && Str_util.starts_at line line_start "data:" then
+        let data_start, data_stop = trim_bounds line (line_start + 5) line_stop in
+        let data = String.sub line data_start (data_stop - data_start) in
         (match (try Some (Js.Json.parseExn data) with _ -> None) with
          | Some j -> (
              match

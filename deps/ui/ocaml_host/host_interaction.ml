@@ -308,17 +308,36 @@ let prepare_paint ui host =
     if Lui_store.mem_prop store id "hover-foreground" then
       Lui_store.iter_preorder ~root:id store repaint
     else repaint id) hard;
-  Hashtbl.iter (fun id () -> Lui_host.note_moved host id) soft
+  let rec mark_direct_boxed parent =
+    List.iter (fun child ->
+      Lui_host.note_moved host child;
+      if Lui_paint.unboxed store child then mark_direct_boxed child)
+      (Lui_store.child_ids store parent)
+  in
+  Hashtbl.iter (fun id () ->
+    if Hashtbl.mem hard id then mark_direct_boxed id
+    else
+      let parent = Lui_store.parent_id store id in
+      if parent = 0 || not (Hashtbl.mem soft parent) then
+        Lui_host.note_moved host id) soft
 
 let rec attribute_matches payload name i j =
   j = String.length name ||
-  (payload.[i + j] = name.[j] && attribute_matches payload name i (j + 1))
+  (String.unsafe_get payload (i + j) = String.unsafe_get name j
+   && attribute_matches payload name i (j + 1))
 
-let rec attribute_found payload name i =
-  i + String.length name <= String.length payload &&
-  (attribute_matches payload name i 0 || attribute_found payload name (i + 1))
+let rec attribute_scan payload name first limit i =
+  if i > limit then false
+  else if String.unsafe_get payload i = first
+          && attribute_matches payload name i 1 then true
+  else attribute_scan payload name first limit (i + 1)
 
-let has_attribute payload name = attribute_found payload name 0
+let has_attribute payload name =
+  let nlen = String.length name and plen = String.length payload in
+  if nlen = 0 then true
+  else if nlen > plen then false
+  else
+    attribute_scan payload name (String.unsafe_get name 0) (plen - nlen) 0
 
 let prop_has_attribute store id name prop =
   match Lui_store.string_prop store id prop with
@@ -351,6 +370,9 @@ type geometry_nodes = {
   mutable scrollables : Node_ids.t;
   mutable drag_candidates : Node_ids.t;
   mutable autofocus_fields : Node_ids.t;
+  mutable pdf_nodes : Node_ids.t;
+  mutable canvas_wheel_nodes : Node_ids.t;
+  mutable fit_containers : Node_ids.t;
   viewport : viewport_markers;
 }
 
@@ -359,6 +381,9 @@ let geometry_nodes () =
   ; scrollables = Node_ids.empty
   ; drag_candidates = Node_ids.empty
   ; autofocus_fields = Node_ids.empty
+  ; pdf_nodes = Node_ids.empty
+  ; canvas_wheel_nodes = Node_ids.empty
+  ; fit_containers = Node_ids.empty
   ; viewport = { markers = Node_map.empty; in_order = Some [] } }
 
 (* The store already reflects the entire batch. Reclassify only nodes whose
@@ -369,18 +394,37 @@ let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_
     nodes.scrollables <-
       if Lui_window.Ui.scrollable store id then Node_ids.add id nodes.scrollables
       else Node_ids.remove id nodes.scrollables in
-  let classify_drag id =
+  let classify_drag ?data_attrs id =
+    let is_titlebar = match data_attrs with
+      | Some (Some attrs) -> has_attribute attrs "data-window-titlebar"
+      | Some None -> false
+      | None -> titlebar_node store id in
     nodes.drag_candidates <-
-      if titlebar_node store id || window_control store id then Node_ids.add id nodes.drag_candidates
+      if is_titlebar || window_control store id then Node_ids.add id nodes.drag_candidates
       else Node_ids.remove id nodes.drag_candidates in
   let classify_autofocus id =
     nodes.autofocus_fields <-
       if Lui_store.bool_prop store id "autofocus" then Node_ids.add id nodes.autofocus_fields
       else Node_ids.remove id nodes.autofocus_fields in
-  let classify_viewport id =
+  let classify_canvas_wheel ?data_attrs id =
+    let has = match data_attrs with
+      | Some (Some attrs) -> has_attribute attrs "data-plugin-canvas-wheel"
+      | Some None -> false
+      | None -> prop_has_attribute store id "data-plugin-canvas-wheel" "data-attrs" in
+    nodes.canvas_wheel_nodes <-
+      if has then Node_ids.add id nodes.canvas_wheel_nodes
+      else Node_ids.remove id nodes.canvas_wheel_nodes in
+  let classify_viewport ?data_attrs id =
+    let data = match data_attrs with
+      | Some d -> d
+      | None -> Lui_store.string_prop store id "data-attrs" in
+    let attrs = Lui_store.string_prop store id "attrs" in
+    let has name =
+      (match attrs with Some a -> has_attribute a name | None -> false)
+      || (match data with Some d -> has_attribute d name | None -> false) in
     let marker =
-      if node_has_attribute store id "data-lazy-mount" then Some Lazy_row
-      else if node_has_attribute store id "data-virt-count" then Some Pagination
+      if has "data-lazy-mount" then Some Lazy_row
+      else if has "data-virt-count" then Some Pagination
       else None in
     nodes.viewport.markers <- match marker with
       | Some value -> Node_map.add id value nodes.viewport.markers
@@ -388,31 +432,49 @@ let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_
   let viewport_before = nodes.viewport.markers in
   let structural = ref false in
   let order_changed = ref false in
+  let created = ref Node_ids.empty in
   List.iter (function
     | Lui_protocol.CreateNode (id, _) | CreateExtension (id, _, _) ->
         structural := true;
+        created := Node_ids.add id !created;
+        let kind = Lui_store.kind store id in
+        let data_attrs = Lui_store.string_prop store id "data-attrs" in
         classify_scroll id;
-        classify_drag id;
+        classify_drag ~data_attrs id;
         classify_autofocus id;
-        classify_viewport id
+        nodes.pdf_nodes <-
+          if kind = "extension:logseq-pdf" then Node_ids.add id nodes.pdf_nodes
+          else Node_ids.remove id nodes.pdf_nodes;
+        classify_canvas_wheel ~data_attrs id;
+        nodes.fit_containers <-
+          if kind = "view-that-fits" then Node_ids.add id nodes.fit_containers
+          else Node_ids.remove id nodes.fit_containers;
+        classify_viewport ~data_attrs id
     | DropNode _ | DetachSubtree _ -> structural := true
     | SetProp (id, FrameEnabled, _) | RemoveProp (id, FrameEnabled) ->
         if Lui_store.bool_prop store id "frame-enabled" then Hashtbl.replace nodes.frames id None
         else Hashtbl.remove nodes.frames id
     | SetProp (id, (Overflow | RoleValue), _) | RemoveProp (id, (Overflow | RoleValue))
     | SetExtensionProp (id, ("overflow" | "role"), _)
-    | RemoveExtensionProp (id, ("overflow" | "role")) -> classify_scroll id
+    | RemoveExtensionProp (id, ("overflow" | "role")) ->
+        if not (Node_ids.mem id !created) then classify_scroll id
     | SetProp (id, DataAttrs, _) | RemoveProp (id, DataAttrs)
     | SetExtensionProp (id, "data-attrs", _) | RemoveExtensionProp (id, "data-attrs") ->
-        classify_drag id; classify_viewport id
-    | SetExtensionProp (id, "attrs", _) | RemoveExtensionProp (id, "attrs") -> classify_viewport id
+        if not (Node_ids.mem id !created) then begin
+          let data_attrs = Lui_store.string_prop store id "data-attrs" in
+          classify_drag ~data_attrs id;
+          classify_canvas_wheel ~data_attrs id;
+          classify_viewport ~data_attrs id
+        end
+    | SetExtensionProp (id, "attrs", _) | RemoveExtensionProp (id, "attrs") ->
+        if not (Node_ids.mem id !created) then classify_viewport id
     | SetProp (id, (PressEnabled | PointerCapture), _) | RemoveProp (id, (PressEnabled | PointerCapture))
     | SetExtensionProp (id, ("press-enabled" | "pointer-capture"), _)
     | RemoveExtensionProp (id, ("press-enabled" | "pointer-capture")) ->
-        classify_drag id
+        if not (Node_ids.mem id !created) then classify_drag id
     | SetProp (id, Autofocus, _) | RemoveProp (id, Autofocus)
     | SetExtensionProp (id, "autofocus", _) | RemoveExtensionProp (id, "autofocus") ->
-        classify_autofocus id
+        if not (Node_ids.mem id !created) then classify_autofocus id
     | InsertChild _ | MoveChild _ | RemoveChild _ -> order_changed := true
     | _ -> ()) batch.ops;
   if !structural then begin
@@ -422,6 +484,9 @@ let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_
     nodes.scrollables <- Node_ids.filter (Lui_store.mem store) nodes.scrollables;
     nodes.drag_candidates <- Node_ids.filter (Lui_store.mem store) nodes.drag_candidates;
     nodes.autofocus_fields <- Node_ids.filter (Lui_store.mem store) nodes.autofocus_fields;
+    nodes.pdf_nodes <- Node_ids.filter (Lui_store.mem store) nodes.pdf_nodes;
+    nodes.canvas_wheel_nodes <- Node_ids.filter (Lui_store.mem store) nodes.canvas_wheel_nodes;
+    nodes.fit_containers <- Node_ids.filter (Lui_store.mem store) nodes.fit_containers;
     nodes.viewport.markers <- Node_map.filter (fun id _ -> Lui_store.mem store id) nodes.viewport.markers
   end;
   if !structural || !order_changed || viewport_before != nodes.viewport.markers then
@@ -492,16 +557,18 @@ let refresh_changed_rects ~moved ~touched ~store ~base ~shift rects =
 
 let seal_overlay (scene : Lui_scene.t) = scene.glyphs <- List.rev scene.glyphs
 
+module Int_tbl = Hashtbl.Make (Int)
+
 let scroll_shifts ~store ~scroll_epoch ~scroll_x ~scroll_y =
-  let shifts = Hashtbl.create 256 in
+  let shifts : (float * float) Int_tbl.t = Int_tbl.create 256 in
   let revision = ref (-1) and epoch = ref (-1) in
   let rec read id =
     let current_store = store () in
     let current_revision = Lui_store.revision current_store and current_epoch = scroll_epoch () in
     if !revision <> current_revision || !epoch <> current_epoch then begin
-      Hashtbl.reset shifts; revision := current_revision; epoch := current_epoch
+      Int_tbl.reset shifts; revision := current_revision; epoch := current_epoch
     end;
-    match Hashtbl.find shifts id with
+    match Int_tbl.find shifts id with
     | shift -> shift
     | exception Not_found ->
       let shift = match Lui_store.parent current_store id with
@@ -512,7 +579,7 @@ let scroll_shifts ~store ~scroll_epoch ~scroll_x ~scroll_y =
           if dx=0. && dy=0. then inherited
           else let x,y = inherited in x +. dx, y +. dy
       in
-      Hashtbl.replace shifts id shift;
+      Int_tbl.replace shifts id shift;
       shift
   in
   read

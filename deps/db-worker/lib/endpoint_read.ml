@@ -21,9 +21,14 @@ let with_conn args f =
   | Some conn -> f (Datascript.db conn)
 
 (* entity->plain-map = entity-forward-map + with-explicit-ref-fields-recursive *)
-let plain_map_wire db (e : entity) : Wire.t =
+let plain_map_wire ?plain_cache db (e : entity) : Wire.t =
+  let value_to_plain =
+    Option.map
+      (fun cache -> Plain_value.attribute_value_to_plain_cached ~cache db)
+      plain_cache
+  in
   Plain_value.with_explicit_ref_fields_recursive
-    (Plain_value.entity_forward_map db e)
+    (Plain_value.entity_forward_map ?value_to_plain db e)
 
 (* Carry tag identity and icons with the route so a page can render from one snapshot. *)
 let tags_wire (page : entity) : Wire.t =
@@ -410,8 +415,8 @@ let with_navigation_title page key wire =
        | _ -> wire)
   | _ -> wire
 
-let navigation_page db page =
-  with_navigation_title page "block/title" (plain_map_wire db page)
+let navigation_page ?plain_cache db page =
+  with_navigation_title page "block/title" (plain_map_wire ?plain_cache db page)
 
 (* :thread-api/get-favorite-pages [repo] *)
 let get_favorite_pages args =
@@ -424,7 +429,9 @@ let get_favorite_pages args =
              |> List.filter_map (fun block -> Ldb.ref_ent block "block/link")
              |> Delete_blocks.distinct_entities
              |> List.filter (fun e -> not (Ldb.recycled e))
-             |> fun es -> Wire.Array (List.map (navigation_page db) es)))
+             |> fun es ->
+             let plain_cache = Plain_value.new_plain_ref_cache () in
+             Wire.Array (List.map (navigation_page ~plain_cache db) es)))
 
 (* :thread-api/favorited-page? [repo page-block-uuid] *)
 let favorited_page args =
@@ -463,6 +470,7 @@ let get_recent_pages args =
         | None -> []
       in
       let seen = Hashtbl.create 31 in
+      let plain_cache = Plain_value.new_plain_ref_cache () in
       Db_worker_effect.pure
         (Wire.Array
            (ids
@@ -481,7 +489,7 @@ let get_recent_pages args =
                       match Ldb.raw_title db e with
                       | Some (String s) -> Unicode.trim s = ""
                       | _ -> true))
-            |> List.map (navigation_page db))))
+            |> List.map (navigation_page ~plain_cache db))))
 
 (* :thread-api/get-block-source [repo id] — :db/id of first
    :block/_alias of the entity. *)
@@ -725,10 +733,11 @@ let get_block_refs args =
         (match eid with
          | Some eid ->
              let res = Db_reference.get_linked_references db eid in
+             let plain_cache = Plain_value.new_plain_ref_cache () in
              Wire.List
                (List.filter_map
                   (fun (b : entity) ->
-                    Some (plain_map_wire db b))
+                    Some (plain_map_wire ~plain_cache db b))
                   res.Db_reference.ref_blocks)
          | None -> Wire.nil))
 
@@ -740,8 +749,9 @@ let get_unlinked_references args =
       Db_worker_effect.pure
         (match eid with
          | Some eid ->
+             let plain_cache = Plain_value.new_plain_ref_cache () in
              Wire.List
-               (List.map (plain_map_wire db)
+               (List.map (plain_map_wire ~plain_cache db)
                   (Db_view.get_unlinked_references db eid))
          | None -> Wire.nil))
 
@@ -757,8 +767,9 @@ let get_unlinked_refs args =
       Db_worker_effect.pure
         (match eid with
          | Some eid ->
+             let plain_cache = Plain_value.new_plain_ref_cache () in
              Wire.List
-               (List.map (plain_map_wire db)
+               (List.map (plain_map_wire ~plain_cache db)
                   (Db_view.get_unlinked_references db eid))
          | None -> Wire.nil))
 

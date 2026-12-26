@@ -1,13 +1,6 @@
 module Lui_text = Host_platform.Text
+module Int_tbl : Hashtbl.S with type key = int
 val scene_text_params : Lui_scene.text_params
-type glyph_key = {
-  mutable gk_font : Lui_text.font;
-  mutable gk_id : int;
-  mutable gk_sub : int;
-  mutable gk_shade : int;
-  mutable gk_scale : int;
-  mutable gk_coverage : Host_platform.display_coverage;
-}
 type slot = {
   sl_x : int;
   sl_y : int;
@@ -38,6 +31,9 @@ type flow_body = {
   flow_pieces : flow_piece array;
   flow_objects : flow_range list;
   mutable title_layout : (Lui_text.layout * float * Lui_text.layout) option;
+  mutable flow_results :
+    (float * float * Lui_text.font * float option * int option
+     * Lui_paint.text_flow_layout) list;
 }
 type flow_surface = {
   surface_layout : Lui_text.layout;
@@ -45,9 +41,21 @@ type flow_surface = {
   surface_y : float;
   surface_ranges : (int, flow_projection) Hashtbl.t;
 }
+type font_spec = {
+  fs_size : float option;
+  fs_weight : int option;
+  fs_family : string option;
+  fs_italic : bool option;
+  fs_white_space : string option;
+  fs_decoration : string option;
+  fs_letter_spacing : float option;
+  fs_line_height : (int * Lui_protocol.wire_value) option;
+}
 type font_cache = {
-  fonts : (int, Lui_text.font) Hashtbl.t;
-  font_metrics : (int, Lui_text.metrics) Hashtbl.t;
+  fonts : Lui_text.font Int_tbl.t;
+  font_specs : font_spec Int_tbl.t;
+  font_metrics : Lui_text.metrics Int_tbl.t;
+  mutable last_font : (string option * int * bool * float * Lui_text.font) option;
   mutable font_stamp : (Lui_store.t * int * int) option;
 }
 type vector_text_event = {
@@ -63,17 +71,26 @@ type t = {
   scale : unit -> float;
   store : unit -> Lui_store.t;
   coverage : unit -> Host_platform.display_coverage;
-  slots : (glyph_key, slot option) Hashtbl.t;
-  mutable glyph_probe : glyph_key option;
+  slot_buckets :
+    (Lui_text.font * int * int * Host_platform.display_coverage, slot option Int_tbl.t) Hashtbl.t;
+  mutable slot_total : int;
+  mutable last_slot_bucket :
+    (Lui_text.font * int * int * Host_platform.display_coverage * slot option Int_tbl.t) option;
   layouts : Lui_text.Cache.t;
   font_cache : font_cache;
-  editing_layouts : (int, int * Lui_text.Cache.t) Hashtbl.t;
-  static_layouts : (int, Lui_text.Cache.t) Hashtbl.t;
+  editing_layouts : (int * Lui_text.Cache.t) Int_tbl.t;
   mutable layout_revision : int;
-  flow_bodies : (int, int * int * flow_body option) Hashtbl.t;
-  flow_placements : (int, Lui_paint.text_placement) Hashtbl.t;
+  flow_bodies : (int * int * int * flow_body option) Int_tbl.t;
+  flow_candidates : unit Int_tbl.t;
+  mutable flow_candidates_synced : bool;
+  mutable flow_candidate_updates : int list;
+  flow_placements : Lui_paint.text_placement Int_tbl.t;
+  foreground_memo : Lui_scene.color option Int_tbl.t;
   mutable flow_placement_stamp : (Lui_store.t * int) option;
   mutable flow_revision : int;
+  mutable synced_store : Lui_store.t option;
+  mutable synced_store_rev : int;
+  mutable synced_layout_rev : int;
   mutable input_node : int;
   mutable input_session : int;
   mutable input_caret : int;
@@ -91,6 +108,9 @@ type t = {
 val create :
   scene:(unit -> Lui_scene.t) ->
   scale:(unit -> float) -> store:(unit -> Lui_store.t) -> t
+val slot_count : t -> int
+val note_batch : t -> Lui_store.t -> Lui_protocol.patch_batch -> unit
+val finish_batch : t -> Lui_store.t -> unit
 val start_vector_text_capture : t -> unit
 val vector_text_events : t -> vector_text_event list
 val text_flow : t -> int -> float -> Lui_paint.text_flow_layout option
@@ -186,6 +206,7 @@ val pad_size : Lui_store.t -> int -> scale:float -> float * float -> float * flo
 val input_offset : t -> int -> float
 val input_offset_y : t -> int -> float
 val font_of : Lui_store.t -> int -> Lui_text.font
+val cached_text_decoration : t -> Lui_store.t -> int -> string option
 val inherited_weight : Lui_store.t -> int -> int option
 val inherited_str : Lui_store.t -> int -> string -> string option
 val is_flow_root : Lui_store.t -> int -> bool

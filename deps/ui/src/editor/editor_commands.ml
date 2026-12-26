@@ -290,23 +290,19 @@ let close_menu () =
 (* f mx my with the anchor's bottom-left corner in the popup's own
    coordinate frame. On the native host a first rect read only requests
    the measurement and answers an empty rect, so wait while either rect
-   is pending — same retry as Properties_popup.measure_anchor. *)
+   is pending. *)
 let measure_menu_offsets ~is_current (root : Ui_services.el)
     (anchor : Ui_services.el) f =
-  let rec go tries_left =
-    if is_current () then begin
-      (* ask for both so they are measured in the same host round *)
-      let root_pending = root.Ui_services.rect_pending () in
-      let anchor_pending = anchor.Ui_services.rect_pending () in
-      if (root_pending || anchor_pending) && tries_left > 0 then
-        ignore (Ui_services.timers_timeout (fun () -> go (tries_left - 1)) 32)
-      else
-        let ax, ay, _aw, ah = anchor.Ui_services.rect () in
-        let rx, ry, _rw, _rh = root.Ui_services.rect () in
-        f (ax -. rx) (ay +. ah -. ry)
-    end
+  let pending () =
+    (* Ask for both so they are measured in the same host round. *)
+    let root_pending = root.Ui_services.rect_pending () in
+    let anchor_pending = anchor.Ui_services.rect_pending () in
+    root_pending || anchor_pending
   in
-  go 4
+  Ui_services.with_measured_rects ~is_current ~pending (fun () ->
+      let ax, ay, _aw, ah = anchor.Ui_services.rect () in
+      let rx, ry, _rw, _rh = root.Ui_services.rect () in
+      f (ax -. rx) (ay +. ah -. ry))
 
 let with_menu_offsets sel f =
   with_p (fun p ->

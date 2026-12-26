@@ -15,6 +15,7 @@
 open Lui_scene
 
 module Lui_text = Host_platform.Text
+module Int_tbl = Hashtbl.Make (Int)
 
 let scene_text_params =
   (* CoreText masks already contain display-encoded coverage. Linux
@@ -34,14 +35,6 @@ let scene_text_params =
     | None -> { default_text_params with gamma_ratios = gamma_ratios 2.2 }
 
 (* Cache key for one rasterized glyph in an atlas. *)
-type glyph_key = {
-  mutable gk_font : Lui_text.font;
-  mutable gk_id : int;
-  mutable gk_sub : int;   (* quantized subpixel origin slot *)
-  mutable gk_shade : int; (* quantized ink luminance, 0..8 *)
-  mutable gk_scale : int; (* device scale, thousandths *)
-  mutable gk_coverage : Host_platform.display_coverage;
-}
 
 (* Atlas position plus the bitmap's draw offsets — everything the
    glyph record needs, so a cached glyph never re-rasterizes. *)
@@ -71,6 +64,9 @@ type flow_body = {
   flow_pieces : flow_piece array;
   flow_objects : flow_range list;
   mutable title_layout : (Lui_text.layout * float * Lui_text.layout) option;
+  mutable flow_results :
+    (float * float * Lui_text.font * float option * int option
+     * Lui_paint.text_flow_layout) list;
 }
 
 type flow_surface = {
@@ -80,9 +76,22 @@ type flow_surface = {
   surface_ranges : (int, flow_projection) Hashtbl.t;
 }
 
+type font_spec = {
+  fs_size : float option;
+  fs_weight : int option;
+  fs_family : string option;
+  fs_italic : bool option;
+  fs_white_space : string option;
+  fs_decoration : string option;
+  fs_letter_spacing : float option;
+  fs_line_height : (int * Lui_protocol.wire_value) option;
+}
+
 type font_cache = {
-  fonts : (int, Lui_text.font) Hashtbl.t;
-  font_metrics : (int, Lui_text.metrics) Hashtbl.t;
+  fonts : Lui_text.font Int_tbl.t;
+  font_specs : font_spec Int_tbl.t;
+  font_metrics : Lui_text.metrics Int_tbl.t;
+  mutable last_font : (string option * int * bool * float * Lui_text.font) option;
   mutable font_stamp : (Lui_store.t * int * int) option;
 }
 
@@ -104,17 +113,26 @@ type t = {
   scale : unit -> float;
   store : unit -> Lui_store.t;
   coverage : unit -> Host_platform.display_coverage;
-  slots : (glyph_key, slot option) Hashtbl.t;
-  mutable glyph_probe : glyph_key option;
+  slot_buckets :
+    (Lui_text.font * int * int * Host_platform.display_coverage, slot option Int_tbl.t) Hashtbl.t;
+  mutable slot_total : int;
+  mutable last_slot_bucket :
+    (Lui_text.font * int * int * Host_platform.display_coverage * slot option Int_tbl.t) option;
   layouts : Lui_text.Cache.t;
   font_cache : font_cache;
-  editing_layouts : (int, int * Lui_text.Cache.t) Hashtbl.t;
-  static_layouts : (int, Lui_text.Cache.t) Hashtbl.t;
+  editing_layouts : (int * Lui_text.Cache.t) Int_tbl.t;
   mutable layout_revision : int;
-  flow_bodies : (int, int * int * flow_body option) Hashtbl.t;
-  flow_placements : (int, Lui_paint.text_placement) Hashtbl.t;
+  flow_bodies : (int * int * int * flow_body option) Int_tbl.t;
+  flow_candidates : unit Int_tbl.t;
+  mutable flow_candidates_synced : bool;
+  mutable flow_candidate_updates : int list;
+  flow_placements : Lui_paint.text_placement Int_tbl.t;
+  foreground_memo : Lui_theme.color option Int_tbl.t;
   mutable flow_placement_stamp : (Lui_store.t * int) option;
   mutable flow_revision : int;
+  mutable synced_store : Lui_store.t option;
+  mutable synced_store_rev : int;
+  mutable synced_layout_rev : int;
   mutable input_node : int;
   mutable input_session : int;
   mutable input_caret : int;
@@ -132,19 +150,25 @@ type t = {
 
 let create_with_coverage ~coverage ~scene ~scale ~store =
   { scene; scale; store; coverage;
-    slots = Hashtbl.create 512; glyph_probe = None;
-    layouts = Lui_text.Cache.create ~max_bytes:4096 384;
-    font_cache = {fonts=Hashtbl.create 64; font_metrics=Hashtbl.create 64; font_stamp=None};
-    editing_layouts = Hashtbl.create 4; static_layouts = Hashtbl.create 4;
+    slot_buckets = Hashtbl.create 32; slot_total = 0; last_slot_bucket = None;
+    layouts = Lui_text.Cache.create ~max_total_layout_bytes:(64 * 1024 * 1024) 2048;
+    font_cache = {fonts=Int_tbl.create 64; font_specs=Int_tbl.create 64; font_metrics=Int_tbl.create 64; last_font=None; font_stamp=None};
+    editing_layouts = Int_tbl.create 4;
     layout_revision = -1;
-    flow_bodies = Hashtbl.create 4; flow_placements = Hashtbl.create 64;
+    flow_bodies = Int_tbl.create 64; flow_candidates = Int_tbl.create 64;
+    flow_candidates_synced = false; flow_candidate_updates = [];
+    flow_placements = Int_tbl.create 64;
+    foreground_memo = Int_tbl.create 16;
     flow_placement_stamp = None; flow_revision = -1;
+    synced_store = None; synced_store_rev = -1; synced_layout_rev = -1;
     input_node = 0; input_session = 0; input_caret = 0; input_anchor = 0;
     input_text = ""; input_ime = Lui_ime.initial; input_visible = false;
     input_next = None; input_pan = 0.; input_pan_y = 0.; vector_text_capture = false;
     vector_text_group = 0; vector_text_events = [] }
 
 let create = create_with_coverage ~coverage:(fun () -> Host_platform.Grayscale)
+
+let slot_count t = t.slot_total
 
 let start_vector_text_capture t =
   t.vector_text_capture <- true;
@@ -171,46 +195,207 @@ let editable_text store id =
     | None -> false
 
 (* Editing shapes belong to the current node version, including its caret
-   prefixes and wrap offers. Static mounted text is node-scoped too: a
-   shared source-byte history cannot model the much larger shaped-layout
-   memory and can evict the current viewport when several long labels are
-   visible. Node lifetime bounds the working set without retaining caption
-   history after unmount; four entries cover the intrinsic, measurement,
-   and snapped paint widths used for one stable node. Node zero and other
-   synthetic callers still use the shared caption cache. *)
+   prefixes and wrap offers. Static text is safe to share across nodes: the
+   cache key already contains the immutable source string, font, width, line
+   height, caret mode, and span signature. A single measured-layout budget is
+   essential for hostile long content because shaped glyph/caret arrays can be
+   two orders of magnitude larger than their source text; per-node caches
+   otherwise multiply that memory by the number of mounted rows. *)
+let synced_incremental t store =
+  match t.synced_store with
+  | Some previous ->
+    previous == store
+    && t.synced_store_rev = Lui_store.revision store
+    && t.synced_layout_rev = Lui_store.layout_rev store
+  | None -> false
+
+let is_flow_candidate store id =
+  match Lui_store.string_prop store id "style-class" with
+  | Some ("ed-line" | "markdown-table-cell-text" | "property-value-title" | "block-title-wrap") -> true
+  | _ -> Lui_store.prop store id "line-clamp" <> None
+
+let clear_node_caches t =
+  Int_tbl.reset t.font_cache.fonts;
+  Int_tbl.reset t.font_cache.font_specs;
+  Int_tbl.reset t.font_cache.font_metrics;
+  t.font_cache.last_font <- None;
+  t.font_cache.font_stamp <- None;
+  Int_tbl.reset t.flow_placements;
+  t.flow_placement_stamp <- None;
+  Int_tbl.reset t.flow_bodies;
+  Int_tbl.reset t.flow_candidates;
+  t.flow_candidates_synced <- false;
+  t.flow_candidate_updates <- [];
+  Int_tbl.reset t.editing_layouts
+
+let note_batch t store (batch : Lui_protocol.patch_batch) =
+  if not (synced_incremental t store) then
+    clear_node_caches t
+  else begin
+    let invalidate_flow_root id =
+      if Int_tbl.mem t.flow_bodies id then
+        Int_tbl.remove t.flow_bodies id
+    in
+    let rec invalidate_flow_ancestors id =
+      invalidate_flow_root id;
+      match Lui_store.parent store id with
+      | Some parent when parent <> id -> invalidate_flow_ancestors parent
+      | _ -> ()
+    in
+    let drop_node id =
+      Int_tbl.remove t.font_cache.fonts id;
+      Int_tbl.remove t.font_cache.font_specs id;
+      Int_tbl.remove t.font_cache.font_metrics id;
+      Int_tbl.remove t.flow_placements id;
+      Int_tbl.remove t.flow_bodies id;
+      Int_tbl.remove t.flow_candidates id;
+      Int_tbl.remove t.editing_layouts id
+    in
+    let drop_subtree id =
+      if Lui_store.mem store id then
+        Lui_store.iter_preorder ~root:id store drop_node
+      else drop_node id
+    in
+    let drop_font_and_flow_subtree id =
+      let clear node =
+        Int_tbl.remove t.font_cache.fonts node;
+        Int_tbl.remove t.font_cache.font_specs node;
+        Int_tbl.remove t.font_cache.font_metrics node;
+        invalidate_flow_root node
+      in
+      if Lui_store.mem store id then
+        Lui_store.iter_preorder ~root:id store clear
+      else clear id
+    in
+    let drop_flow_subtree id =
+      if Lui_store.mem store id then
+        Lui_store.iter_preorder ~root:id store invalidate_flow_root
+      else invalidate_flow_root id
+    in
+    List.iter (function
+      | Lui_protocol.CreateNode (id, _) | CreateExtension (id, _, _) ->
+        if Lui_store.mem store id then begin
+          invalidate_flow_ancestors id;
+          drop_subtree id
+        end else drop_node id
+      | DropNode id | DetachSubtree id ->
+        invalidate_flow_ancestors id;
+        drop_subtree id
+      | RemoveChild (parent, child) ->
+        invalidate_flow_ancestors parent;
+        invalidate_flow_ancestors child;
+        drop_font_and_flow_subtree child
+      | InsertChild (parent, child, _) | MoveChild (parent, child, _) ->
+        invalidate_flow_ancestors parent;
+        if Lui_store.mem store child then begin
+          invalidate_flow_ancestors child;
+          if Lui_store.parent store child <> Some parent then
+            drop_font_and_flow_subtree child
+        end
+      | SetProp (id, prop, _) | RemoveProp (id, prop) ->
+        (match prop with
+         | StyleClass ->
+           t.flow_candidate_updates <- id :: t.flow_candidate_updates;
+           invalidate_flow_ancestors id;
+           drop_font_and_flow_subtree id
+         | FontSize | FontWeight | FontStyle | FontFamily
+         | LineHeight | LetterSpacing | WhiteSpace | TextDecoration ->
+           invalidate_flow_ancestors id;
+           drop_font_and_flow_subtree id
+         | DisplayValue ->
+           invalidate_flow_ancestors id;
+           drop_flow_subtree id
+         | Selected ->
+           Int_tbl.remove t.font_cache.fonts id;
+           Int_tbl.remove t.font_cache.font_metrics id;
+           invalidate_flow_ancestors id
+         | BorderWidth | PaddingValue | PaddingHorizontal | PaddingVertical
+         | PaddingTop | PaddingRight | PaddingBottom | PaddingLeft ->
+           Int_tbl.remove t.flow_placements id;
+           invalidate_flow_ancestors id
+         | LineClamp ->
+           t.flow_candidate_updates <- id :: t.flow_candidate_updates;
+           invalidate_flow_ancestors id
+         | TextValue | Gap | UrlValue
+         | MarginValue | MarginHorizontal | MarginVertical
+         | MarginTop | MarginRight | MarginBottom | MarginLeft
+         | WidthValue | HeightValue ->
+           invalidate_flow_ancestors id
+         | _ -> ())
+      | SetExtensionProp (id, name, _) | RemoveExtensionProp (id, name) ->
+        Int_tbl.remove t.flow_placements id;
+        (match name with
+         | "style-class" | "line-clamp" ->
+           t.flow_candidate_updates <- id :: t.flow_candidate_updates;
+           invalidate_flow_ancestors id
+         | "font-weight-bolder" | "font-size" | "font-weight" | "font-style" | "font-family"
+         | "line-height" | "letter-spacing" | "white-space" | "text-decoration" ->
+           invalidate_flow_ancestors id;
+           drop_font_and_flow_subtree id
+         | "display" ->
+           invalidate_flow_ancestors id;
+           drop_flow_subtree id
+         | _ -> invalidate_flow_ancestors id))
+      batch.ops
+  end
+
+let finish_batch t store =
+  let rev = Lui_store.revision store in
+  let lrev = Lui_store.layout_rev store in
+  let theme = !Theme_vars.generation in
+  t.synced_store <- Some store;
+  t.synced_store_rev <- rev;
+  t.synced_layout_rev <- lrev;
+  t.layout_revision <- rev;
+  t.flow_revision <- lrev;
+  t.flow_placement_stamp <- Some (store, rev);
+  if not t.flow_candidates_synced then begin
+    Int_tbl.reset t.flow_candidates;
+    Lui_store.iter_preorder store (fun id ->
+      if is_flow_candidate store id then Int_tbl.replace t.flow_candidates id ());
+    t.flow_candidates_synced <- true;
+    t.flow_candidate_updates <- []
+  end else if t.flow_candidate_updates <> [] then begin
+    List.iter (fun id ->
+      if Lui_store.mem store id && is_flow_candidate store id then
+        Int_tbl.replace t.flow_candidates id ()
+      else
+        Int_tbl.remove t.flow_candidates id) t.flow_candidate_updates;
+    t.flow_candidate_updates <- []
+  end;
+  match t.font_cache.font_stamp with
+  | Some (previous, _, gen) when previous == store && gen = theme ->
+    t.font_cache.font_stamp <- Some (store, rev, theme)
+  | _ ->
+    Int_tbl.reset t.font_cache.fonts;
+    Int_tbl.reset t.font_cache.font_specs;
+    Int_tbl.reset t.font_cache.font_metrics;
+    t.font_cache.last_font <- None;
+    t.font_cache.font_stamp <- Some (store, rev, theme)
+
 let layout_cache t id =
   let store = t.store () in
   let store_revision = Lui_store.revision store in
   if store_revision <> t.layout_revision then begin
     t.layout_revision <- store_revision;
-    Hashtbl.filter_map_inplace (fun node cached ->
+    Int_tbl.filter_map_inplace (fun node cached ->
       if Lui_store.mem store node && editable_text store node then Some cached else None)
-      t.editing_layouts;
-    Hashtbl.filter_map_inplace (fun node cache ->
-      if Lui_store.mem store node && not (editable_text store node) then Some cache else None)
-      t.static_layouts
+      t.editing_layouts
   end;
   if editable_text store id then
     let node_revision = Lui_store.node_revision (Option.get (Lui_store.find_opt store id)) in
-    match Hashtbl.find_opt t.editing_layouts id with
-    | Some (previous,cache) ->
+    match Int_tbl.find t.editing_layouts id with
+    | previous, cache ->
       if previous <> node_revision then begin
         Lui_text.Cache.clear cache;
-        Hashtbl.replace t.editing_layouts id (node_revision,cache)
+        Int_tbl.replace t.editing_layouts id (node_revision,cache)
       end;
       cache
-    | None ->
+    | exception Not_found ->
       let cache = Lui_text.Cache.create 32 in
-      Hashtbl.add t.editing_layouts id (node_revision,cache);
+      Int_tbl.add t.editing_layouts id (node_revision,cache);
       cache
-  else if not (Lui_store.mem store id) then t.layouts
-  else
-    match Hashtbl.find_opt t.static_layouts id with
-    | Some cache -> cache
-    | None ->
-      let cache = Lui_text.Cache.create ~max_bytes:max_int ~max_total_bytes:max_int 4 in
-      Hashtbl.add t.static_layouts id cache;
-      cache
+  else t.layouts
 
 (* ---- font + text prop plumbing ---- *)
 
@@ -317,27 +502,29 @@ let var_fallback s = Theme_vars.resolve_value s
    parsed family list; theme generation changes reset the snapshot-dependent
    entries. The cap keeps pathological distinct tokens bounded without
    changing resolution semantics. *)
-let resolved_family_cache = Hashtbl.create 16
+module String_tbl = Hashtbl.Make (String)
+
+let resolved_family_cache : string list String_tbl.t = String_tbl.create 16
 let resolved_family_generation = ref (-1)
 let resolved_family_cap = 256
 
 let families_of_string s =
   let generation = !Theme_vars.generation in
   if !resolved_family_generation <> generation then begin
-    Hashtbl.reset resolved_family_cache;
+    String_tbl.reset resolved_family_cache;
     resolved_family_generation := generation
   end;
-  match Hashtbl.find_opt resolved_family_cache s with
-  | Some families -> families
-  | None ->
+  match String_tbl.find resolved_family_cache s with
+  | families -> families
+  | exception Not_found ->
     let families =
       match var_fallback s with
       | Some value -> String.split_on_char ',' value |> List.map String.trim
       | None -> ["Inter"]
     in
-    if Hashtbl.length resolved_family_cache >= resolved_family_cap then
-      Hashtbl.reset resolved_family_cache;
-    Hashtbl.add resolved_family_cache s families;
+    if String_tbl.length resolved_family_cache >= resolved_family_cap then
+      String_tbl.reset resolved_family_cache;
+    String_tbl.add resolved_family_cache s families;
     families
 
 let inherited_str store id name =
@@ -438,23 +625,165 @@ let font_of store id =
    | _ -> ());
   f
 
+let empty_font_spec =
+  { fs_size = None; fs_weight = None; fs_family = None; fs_italic = None;
+    fs_white_space = None; fs_decoration = None;
+    fs_letter_spacing = None; fs_line_height = None }
+
+let ensure_font_stamp cache store =
+  let revision = Lui_store.revision store and theme = !Theme_vars.generation in
+  match cache.font_stamp with
+  | Some (previous, rev, gen) when previous == store && rev = revision && gen = theme -> ()
+  | _ ->
+      Int_tbl.reset cache.fonts;
+      Int_tbl.reset cache.font_specs;
+      Int_tbl.reset cache.font_metrics;
+      cache.last_font <- None;
+      cache.font_stamp <- Some (store, revision, theme)
+
+let rec cached_font_spec cache store id =
+  match Int_tbl.find cache.font_specs id with
+  | spec -> spec
+  | exception Not_found ->
+    let parent_spec =
+      match Lui_store.parent store id with
+      | Some pid when pid <> id -> cached_font_spec cache store pid
+      | _ -> empty_font_spec
+    in
+    let fs_size =
+      match num_prop store id "font-size" with
+      | Some _ as v -> v
+      | None -> parent_spec.fs_size
+    in
+    let fs_weight =
+      if Lui_store.bool_prop store id "font-weight-bolder" then
+        let parent_weight = Option.value ~default:400 parent_spec.fs_weight in
+        Some (if parent_weight < 350 then 400
+              else if parent_weight < 550 then 700
+              else max 900 parent_weight)
+      else
+        match Lui_store.int_prop store id "font-weight" with
+        | Some _ as v -> v
+        | None -> parent_spec.fs_weight
+    in
+    let fs_family =
+      match Lui_store.prop store id "font-family" with
+      | Some (Lui_protocol.StringValue s) -> Some s
+      | Some _ -> None
+      | None -> parent_spec.fs_family
+    in
+    let fs_italic =
+      match Lui_store.prop store id "font-style" with
+      | Some (Lui_protocol.StringValue ("italic" | "oblique")) -> Some true
+      | Some _ -> Some false
+      | None -> parent_spec.fs_italic
+    in
+    let fs_white_space =
+      match Lui_store.prop store id "white-space" with
+      | Some (Lui_protocol.StringValue s) -> Some s
+      | Some _ -> None
+      | None -> parent_spec.fs_white_space
+    in
+    let fs_decoration =
+      match Lui_store.prop store id "text-decoration" with
+      | Some (Lui_protocol.StringValue s) -> Some s
+      | Some _ -> None
+      | None -> parent_spec.fs_decoration
+    in
+    let fs_letter_spacing =
+      match num_prop store id "letter-spacing" with
+      | Some _ as v -> v
+      | None -> parent_spec.fs_letter_spacing
+    in
+    let fs_line_height =
+      match Lui_store.prop store id "line-height" with
+      | Some v -> Some (id, v)
+      | None -> parent_spec.fs_line_height
+    in
+    let spec =
+      if fs_size == parent_spec.fs_size
+         && fs_weight == parent_spec.fs_weight
+         && fs_family == parent_spec.fs_family
+         && fs_italic == parent_spec.fs_italic
+         && fs_white_space == parent_spec.fs_white_space
+         && fs_decoration == parent_spec.fs_decoration
+         && fs_letter_spacing == parent_spec.fs_letter_spacing
+         && fs_line_height == parent_spec.fs_line_height
+      then parent_spec
+      else { fs_size; fs_weight; fs_family; fs_italic;
+             fs_white_space; fs_decoration; fs_letter_spacing; fs_line_height }
+    in
+    Int_tbl.add cache.font_specs id spec;
+    spec
+
+let cached_spec t store id =
+  let cache = t.font_cache in
+  ensure_font_stamp cache store;
+  cached_font_spec cache store id
+
+let cached_text_decoration t store id =
+  (cached_spec t store id).fs_decoration
+
+let cached_white_space t store id =
+  (cached_spec t store id).fs_white_space
+
+let cached_letter_spacing t store id =
+  (cached_spec t store id).fs_letter_spacing
+
+let resolve_cached_font cache store id =
+  let spec = cached_font_spec cache store id in
+  let size =
+    match spec.fs_size with
+    | Some v -> v
+    | None -> (
+      match Lui_store.kind store id with
+      | "kbd" -> 11.
+      | _ -> 14.)
+  in
+  let weight =
+    match spec.fs_weight with
+    | Some w -> min 900 (max 100 w)
+    | None ->
+      (match Lui_store.kind store id with
+       | "heading" -> 700
+       | "tab" | "button" when selected_tab_trigger store id -> 600
+       | "dialog" | "sheet" -> 600
+       | _ -> 400)
+  in
+  let italic = Option.value ~default:false spec.fs_italic in
+  match cache.last_font with
+  | Some (lf, lw, li, ls, font)
+    when lw = weight && li = italic && ls = size
+         && (lf == spec.fs_family || lf = spec.fs_family) ->
+    font
+  | _ ->
+    let families =
+      match spec.fs_family with
+      | Some s -> families_of_string s
+      | None -> ["Inter"]
+    in
+    let f = Lui_text.create ~families ~weight ~italic ~size () in
+    cache.last_font <- Some (spec.fs_family, weight, italic, size, f);
+    (match Sys.getenv_opt "LOGSEQ_NATIVE_DEBUG", !logged_family with
+     | Some _, false ->
+       logged_family := true;
+       Printf.eprintf "font_of: families=[%s] resolved=%s size=%g weight=%d\n%!"
+         (String.concat "," families)
+         (Lui_text.family f) size weight
+     | _ -> ());
+    f
+
 (* Measurement, painting and caret positioning often resolve the same
    font against one store snapshot. Snapshot-wide invalidation also
    covers inherited changes and nodes moved to a different parent. *)
 let cached_font t store id =
   let cache = t.font_cache in
-  let revision = Lui_store.revision store and theme = !Theme_vars.generation in
-  (match cache.font_stamp with
-   | Some (previous, rev, gen) when previous == store && rev = revision && gen = theme -> ()
-   | _ ->
-       Hashtbl.reset cache.fonts;
-       Hashtbl.reset cache.font_metrics;
-       cache.font_stamp <- Some (store, revision, theme));
-  match Hashtbl.find cache.fonts id with
+  ensure_font_stamp cache store;
+  match Int_tbl.find cache.fonts id with
   | font -> font
   | exception Not_found ->
-      let font = font_of store id in
-      Hashtbl.add cache.fonts id font;
+      let font = resolve_cached_font cache store id in
+      Int_tbl.add cache.fonts id font;
       font
 
 (* Platform metrics are immutable for a resolved font. Cache them beside
@@ -463,22 +792,17 @@ let cached_font t store id =
 let cached_metrics t store id =
   let cache = t.font_cache in
   let font = cached_font t store id in
-  match Hashtbl.find cache.font_metrics id with
+  match Int_tbl.find cache.font_metrics id with
   | metrics -> metrics
   | exception Not_found ->
       let metrics = Lui_text.metrics font in
-      Hashtbl.add cache.font_metrics id metrics;
+      Int_tbl.add cache.font_metrics id metrics;
       metrics
 
 (* Unitless CSS line heights inherit as multipliers; lengths and percentages
    inherit the value computed at the declaring node. Numeric wire values are
    already resolved point lengths. *)
-let line_height_with_font font_of store id =
-  let rec owner node =
-    match Lui_store.prop store node "line-height" with
-    | Some value -> Some (node, value)
-    | None -> Option.bind (Lui_store.parent store node) owner
-  in
+let resolve_line_height font_of store id owner_prop =
   let points owner spec =
     let s = String.trim spec in
     let length suffix factor =
@@ -502,7 +826,7 @@ let line_height_with_font font_of store id =
             length "%" (Lui_text.size (font_of store owner) /. 100.)
           else invalid_arg ("Unsupported native line height: " ^ s)
   in
-  match owner id with
+  match owner_prop with
   | None -> None
   | Some (_, Lui_protocol.FloatValue value) -> Some value
   | Some (_, IntValue value) -> Some (float value)
@@ -510,8 +834,16 @@ let line_height_with_font font_of store id =
       Option.bind (Theme_vars.resolve_value value) (points node)
   | Some _ -> invalid_arg "Invalid native line-height property"
 
-let line_height_of = line_height_with_font font_of
-let cached_line_height t = line_height_with_font (cached_font t)
+let line_height_of store id =
+  let rec owner node =
+    match Lui_store.prop store node "line-height" with
+    | Some value -> Some (node, value)
+    | None -> Option.bind (Lui_store.parent store node) owner
+  in
+  resolve_line_height font_of store id (owner id)
+
+let cached_line_height t store id =
+  resolve_line_height (cached_font t) store id (cached_spec t store id).fs_line_height
 
 (* ---- atlas upload ---- *)
 
@@ -547,30 +879,33 @@ let atlas_put ~colored atlas b =
       ~stride:(b.Lui_text.w * (if colored then 4 else 1));
     Some (x, y)
 
+let slot_bucket_of t run_font shade scale_i coverage =
+  match t.last_slot_bucket with
+  | Some (lf, lsh, lsc, lcov, bucket)
+    when lf == run_font && lsh = shade && lsc = scale_i && lcov = coverage ->
+      bucket
+  | _ ->
+      let bkey = (run_font, shade, scale_i, coverage) in
+      let bucket =
+        match Hashtbl.find_opt t.slot_buckets bkey with
+        | Some b -> b
+        | None ->
+            let b = Int_tbl.create 64 in
+            Hashtbl.replace t.slot_buckets bkey b;
+            b
+      in
+      t.last_slot_bucket <- Some (run_font, shade, scale_i, coverage, bucket);
+      bucket
+
 (* Rasterize + upload each glyph for its position, shade, scale and coverage. *)
 let slot_of t run_font gid sub shade scale scene =
   let coverage = t.coverage () in
-  let scale_key = int_of_float (scale *. 1024.) in
-  let probe =
-    match t.glyph_probe with
-    | Some probe -> probe
-    | None ->
-        let probe =
-          { gk_font = run_font; gk_id = 0; gk_sub = 0; gk_shade = 0;
-            gk_scale = 0; gk_coverage = coverage }
-        in
-        t.glyph_probe <- Some probe;
-        probe
-  in
-  probe.gk_font <- run_font;
-  probe.gk_id <- gid;
-  probe.gk_sub <- sub;
-  probe.gk_shade <- shade;
-  probe.gk_scale <- scale_key;
-  probe.gk_coverage <- coverage;
-  match Hashtbl.find t.slots probe with
-  | s -> s
-  | exception Not_found ->
+  let scale_i = int_of_float (scale *. 1024.) in
+  let bucket = slot_bucket_of t run_font shade scale_i coverage in
+  let gkey = (gid lsl 4) lor sub in
+  match Int_tbl.find_opt bucket gkey with
+  | Some s -> s
+  | None ->
     let n = Lui_text.subpixel_positions ~scale run_font in
     let dx = if n <= 1 then 0. else float sub /. float n in
     let slot =
@@ -594,20 +929,17 @@ let slot_of t run_font gid sub shade scale scene =
          | None -> None)
       | _ -> None
     in
-    let stored_key =
-      { gk_font = run_font; gk_id = gid; gk_sub = sub; gk_shade = shade;
-        gk_scale = scale_key; gk_coverage = coverage }
-    in
-    Hashtbl.replace t.slots stored_key slot;
+    Int_tbl.replace bucket gkey slot;
+    t.slot_total <- t.slot_total + 1;
     slot
 
 (* ---- paint hook ---- *)
 
 (* Emit one positioned glyph; appends to [scene.glyphs] and returns
    whether one was added. *)
-let emit_glyph t scene ~scale ~pen ~baseline ~font ~gid ~g_y ~fg =
+let emit_glyph t scene ~positions ~scale ~pen ~baseline ~font ~gid ~g_y ~fg =
   let ix = Float.floor pen in
-  let n = Lui_text.subpixel_positions ~scale font in
+  let n = positions in
   (* The closest phase can be the first slot of the next pixel.
      Clamping to this pixel's last slot shifts those glyphs left. *)
   let slot = int_of_float ((pen -. ix) *. float n +. 0.5) in
@@ -640,28 +972,25 @@ let math_image_source store id =
 let inline_span_kind kind =
   kind = "extension:logseq-span" || kind = "extension:lui-dom-span"
 
-let inline_extension_container_kind kind =
-  let tag_of_prefix prefix =
-    let prefix_length = String.length prefix in
-    if String.length kind > prefix_length
-       && String.sub kind 0 prefix_length = prefix then
-      Some (String.sub kind prefix_length (String.length kind - prefix_length))
-    else None
-  in
-  match tag_of_prefix "extension:logseq-" with
-  | Some tag ->
-      List.mem tag
-        [ "span"; "a"; "b"; "i"; "em"; "strong"; "code"; "small"; "kbd"; "u"
-        ; "mark"; "del"; "ins"; "sub"; "sup"; "tspan"; "label"; "em-emoji" ]
-  | None -> (
-      match tag_of_prefix "extension:lui-dom-" with
-      | Some tag ->
-          List.mem tag
-            [ "span"; "a"; "abbr"; "b"; "bdi"; "bdo"; "cite"; "code"; "data"
-            ; "del"; "dfn"; "em"; "i"; "ins"; "kbd"; "mark"; "q"; "rp"; "rt"
-            ; "ruby"; "s"; "samp"; "small"; "strong"; "sub"; "sup"; "time"
-            ; "u"; "var"; "wbr" ]
-      | None -> false)
+let inline_extension_container_kind = function
+  | "extension:logseq-span" | "extension:logseq-a" | "extension:logseq-b"
+  | "extension:logseq-i" | "extension:logseq-em" | "extension:logseq-strong"
+  | "extension:logseq-code" | "extension:logseq-small" | "extension:logseq-kbd"
+  | "extension:logseq-u" | "extension:logseq-mark" | "extension:logseq-del"
+  | "extension:logseq-ins" | "extension:logseq-sub" | "extension:logseq-sup"
+  | "extension:logseq-tspan" | "extension:logseq-label" | "extension:logseq-em-emoji"
+  | "extension:lui-dom-span" | "extension:lui-dom-a" | "extension:lui-dom-abbr"
+  | "extension:lui-dom-b" | "extension:lui-dom-bdi" | "extension:lui-dom-bdo"
+  | "extension:lui-dom-cite" | "extension:lui-dom-code" | "extension:lui-dom-data"
+  | "extension:lui-dom-del" | "extension:lui-dom-dfn" | "extension:lui-dom-em"
+  | "extension:lui-dom-i" | "extension:lui-dom-ins" | "extension:lui-dom-kbd"
+  | "extension:lui-dom-mark" | "extension:lui-dom-q" | "extension:lui-dom-rp"
+  | "extension:lui-dom-rt" | "extension:lui-dom-ruby" | "extension:lui-dom-s"
+  | "extension:lui-dom-samp" | "extension:lui-dom-small" | "extension:lui-dom-strong"
+  | "extension:lui-dom-sub" | "extension:lui-dom-sup" | "extension:lui-dom-time"
+  | "extension:lui-dom-u" | "extension:lui-dom-var" | "extension:lui-dom-wbr" ->
+      true
+  | _ -> false
 
 let inline_container_kind kind =
   inline_span_kind kind || inline_extension_container_kind kind
@@ -672,22 +1001,54 @@ let rec contains_shaped_inline store id =
   || match math_image_source store id with
      | Some (_, false) -> true
      | _ when inline_container_kind kind || kind = "row" ->
-         List.exists (contains_shaped_inline store) (Lui_store.child_ids store id)
+         Lui_store.exists_child store id (contains_shaped_inline store)
      | _ -> false
 
 let is_title_flow store id =
-  Lui_store.string_prop store id "style-class" = Some "block-title-wrap"
+  (match Lui_store.string_prop store id "style-class" with
+   | Some "block-title-wrap" -> true
+   | _ -> false)
   && inline_span_kind (Lui_store.kind store id)
 
 let is_flow_root store id =
-  let style_class = Lui_store.string_prop store id "style-class" in
-  style_class = Some "ed-line"
-  || style_class = Some "markdown-table-cell-text"
-  || style_class = Some "property-value-title"
-  || num_prop store id "line-clamp" <> None
-  || (style_class = Some "block-title-wrap"
-      && inline_span_kind (Lui_store.kind store id)
-      && contains_shaped_inline store id)
+  match Lui_store.string_prop store id "style-class" with
+  | Some ("ed-line" | "markdown-table-cell-text" | "property-value-title") -> true
+  | Some "block-title-wrap" ->
+      (inline_span_kind (Lui_store.kind store id) && contains_shaped_inline store id)
+      || num_prop store id "line-clamp" <> None
+  | _ -> num_prop store id "line-clamp" <> None
+
+let supported_flow_kind kind =
+  match kind with
+  | "text" | "row" | "column" | "stack" | "box" | "link" | "paragraph" | "kbd" -> true
+  | _ -> inline_container_kind kind
+
+let has_flow_edge_prop store node =
+  let nonzero key =
+    match num_prop store node key with
+    | Some value -> value <> 0.
+    | None -> false
+  in
+  nonzero "margin" || nonzero "margin-horizontal" || nonzero "margin-vertical"
+  || nonzero "margin-top" || nonzero "margin-right" || nonzero "margin-bottom"
+  || nonzero "margin-left" || nonzero "width" || nonzero "height" || nonzero "gap"
+
+let has_style_token s token =
+  let n = String.length s and m = String.length token in
+  let rec scan i =
+    if i + m > n then false
+    else
+      let rec eq j =
+        if j = m then true
+        else if String.unsafe_get s (i + j) = String.unsafe_get token j then eq (j + 1)
+        else false
+      in
+      let boundary_before = i = 0 || String.unsafe_get s (i - 1) = ' ' in
+      let boundary_after = i + m = n || String.unsafe_get s (i + m) = ' ' in
+      if boundary_before && boundary_after && eq 0 then true
+      else scan (i + 1)
+  in
+  scan 0
 
 let inline_object_ascent height (metrics : Lui_text.metrics) =
   Float.max 0. (Float.min height ((height +. metrics.ascent -. metrics.descent) /. 2.))
@@ -701,33 +1062,144 @@ let cached_flow_placement t store id =
    | Some (previous, previous_revision)
      when previous == store && previous_revision = revision -> ()
    | _ ->
-       Hashtbl.reset t.flow_placements;
+       Int_tbl.reset t.flow_placements;
        t.flow_placement_stamp <- Some (store, revision));
-  match Hashtbl.find t.flow_placements id with
+  match Int_tbl.find t.flow_placements id with
   | placement -> placement
   | exception Not_found ->
       let placement = Lui_paint.text_placement_of store id in
-      Hashtbl.add t.flow_placements id placement;
+      Int_tbl.add t.flow_placements id placement;
       placement
+
+let option_equal eq left right =
+  match left, right with
+  | None, None -> true
+  | Some left, Some right -> eq left right
+  | None, Some _ | Some _, None -> false
+
+let inline_object_equal (left : Lui_text.inline_object) (right : Lui_text.inline_object) =
+  left.object_width = right.object_width
+  && left.object_ascent = right.object_ascent
+  && left.object_descent = right.object_descent
+
+let span_style_equal (left : Lui_text.span_style) (right : Lui_text.span_style) =
+  option_equal (fun left right -> left == right) left.sfont right.sfont
+  && left.scolor = right.scolor
+  && left.skern = right.skern
+  && left.sunder = right.sunder
+  && option_equal inline_object_equal left.sobject right.sobject
+
+let span_input_equal (left : Lui_text.span) (right : Lui_text.span) =
+  left.range = right.range
+  && span_style_equal left.style right.style
+
+let projection_equal left right =
+  left.flow_lo = right.flow_lo
+  && left.flow_hi = right.flow_hi
+  && left.content_lo = right.content_lo
+  && left.content_hi = right.content_hi
+
+let flow_range_equal left right =
+  left.range_node = right.range_node
+  && projection_equal left.range_projection right.range_projection
+  && left.range_visible = right.range_visible
+  && left.range_object = right.range_object
+
+let piece_equal left right =
+  left.piece_node = right.piece_node
+  && left.piece_lo = right.piece_lo
+  && left.piece_hi = right.piece_hi
+
+let list_equal equal left right =
+  let rec loop left right =
+    match left, right with
+    | [], [] -> true
+    | left :: left_rest, right :: right_rest ->
+        equal left right && loop left_rest right_rest
+    | [], _ :: _ | _ :: _, [] -> false
+  in
+  loop left right
+
+let array_equal equal left right =
+  Array.length left = Array.length right
+  && (let same = ref true in
+      for index = 0 to Array.length left - 1 do
+        same := !same && equal left.(index) right.(index)
+      done;
+      !same)
+
+(* Equivalent spans can reuse the shaped title. Range rectangles also
+   depend on insets that are not part of the flattened input. *)
+let flow_input_equal left right =
+  (match left.flow_spans, right.flow_spans with
+   | [], [] -> true
+   | left_span :: _, right_span :: _ -> left_span.text = right_span.text
+   | [], _ :: _ | _ :: _, [] -> false)
+  && list_equal span_input_equal left.flow_spans right.flow_spans
+  && list_equal flow_range_equal left.flow_ranges right.flow_ranges
+  && array_equal piece_equal left.flow_pieces right.flow_pieces
+  && list_equal flow_range_equal left.flow_objects right.flow_objects
+
+(* A node's revision marks every write to that node, including visibility
+   and other paint-state writes that can affect flattened flow content. Walk
+   only the root's ancestors and descendants: writes elsewhere cannot change
+   its flattened flow input, while walking the whole patch journal once per
+   root is itself quadratic on large documents. *)
+let flow_cache_invalidated store root since_revision =
+  let rec ancestor_invalid node fuel =
+    if node = 0 || fuel <= 0 then false
+    else match Lui_store.find_opt store node with
+      | None -> true
+      | Some store_node ->
+        Lui_store.node_revision store_node > since_revision
+        || ancestor_invalid (Option.value (Lui_store.node_parent store_node) ~default:0) (fuel - 1)
+  in
+  let rec descendant_invalid node =
+    match Lui_store.find_opt store node with
+    | None -> true
+    | Some store_node ->
+      Lui_store.node_revision store_node > since_revision
+      || children_invalid (Lui_store.child_ids store node)
+  and children_invalid children =
+    match children with
+    | [] -> false
+    | child :: rest -> descendant_invalid child || children_invalid rest
+  in
+  ancestor_invalid root (Lui_store.node_count store + 1) || descendant_invalid root
 
 let flow_body t id =
   let store = t.store () in
+  let incremental = synced_incremental t store in
+  let candidate =
+    if incremental && t.flow_candidates_synced then
+      Int_tbl.mem t.flow_candidates id
+    else
+      is_flow_candidate store id
+  in
+  if not candidate then None
+  else
   let revision = Lui_store.layout_rev store in
-  if revision <> t.flow_revision then begin
+  if not incremental && revision <> t.flow_revision then begin
     t.flow_revision <- revision;
-    Hashtbl.filter_map_inplace (fun node cached ->
+    Int_tbl.filter_map_inplace (fun node cached ->
       if is_flow_root store node then Some cached else None)
       t.flow_bodies
   end;
-  if not (is_flow_root store id) then None
-  else match Hashtbl.find_opt t.flow_bodies id with
-  | Some (previous,theme,body) when previous=revision && theme= !Theme_vars.generation -> body
-  | previous ->
-    let buffer = Buffer.create 128 and spans = ref [] and ranges = ref [] and pieces = ref [] and objects = ref [] in
+  let theme_gen = !Theme_vars.generation in
+  let store_revision = Lui_store.revision store in
+  let recompute previous =
+    if not (is_flow_root store id) then begin
+      if incremental && Lui_store.mem store id then
+        Int_tbl.replace t.flow_bodies id (revision, store_revision, theme_gen, None);
+      None
+    end else
+    let buffer = Buffer.create 64 and spans = ref [] and ranges = ref [] and pieces = ref [] and objects = ref [] in
     let supported = ref true in
-    let add_text node text =
-      if num_prop store id "line-clamp"=None
-         || inherited_str store node "white-space"=Some "pre-wrap" then
+    let has_line_clamp = num_prop store id "line-clamp" <> None in
+    let root_kern = Option.value (cached_letter_spacing t store id) ~default:0. in
+    let root_pre_wrap = has_line_clamp && cached_white_space t store id = Some "pre-wrap" in
+    let add_text pre_wrap text =
+      if not has_line_clamp || pre_wrap then
         Buffer.add_string buffer text
       else String.iter (fun character ->
         match character with
@@ -735,15 +1207,22 @@ let flow_body t id =
           let length=Buffer.length buffer in
           if length>0 && Buffer.nth buffer (length-1)<>' ' then Buffer.add_char buffer ' '
         | character -> Buffer.add_char buffer character) text in
-    let edge_keys = ["margin";"margin-horizontal";
-      "margin-vertical";"margin-top";"margin-right";"margin-bottom";"margin-left";
-      "width";"height";"gap"] in
-    let rec visit visible node =
+    let rec visit visible kern pre_wrap node =
+      if !supported then begin
       let visible = visible && Lui_store.string_prop store node "display" <> Some "none" in
+      let kern =
+        if node = id then kern
+        else match num_prop store node "letter-spacing" with Some k -> k | None -> kern
+      in
+      let pre_wrap =
+        if not has_line_clamp || node = id then pre_wrap
+        else match Lui_store.prop store node "white-space" with
+          | Some (Lui_protocol.StringValue s) -> s = "pre-wrap"
+          | Some _ -> false
+          | None -> pre_wrap
+      in
       let start = Buffer.length buffer in
       let padding=cached_flow_placement t store node in
-      let font=cached_font t store node in
-      let metrics=cached_metrics t store node in
       let atomic =
         if node=id || not visible then None else
         match Lui_store.kind store node,num_prop store node "width",num_prop store node "height" with
@@ -751,14 +1230,15 @@ let flow_body t id =
           Some (width,height)
         | "text",_,_ when Lui_store.string_prop store node "white-space"=Some "nowrap" ->
           Option.map (fun text ->
+            let font=cached_font t store node in
             let layout=Lui_text.Cache.layout (layout_cache t node) font text
-              ?line_height:(cached_line_height t store node) in
+              ~caret_units:false ?line_height:(cached_line_height t store node) in
             let border=Option.value (num_prop store node "border-width") ~default:0. in
             layout.lay_width+.padding.tp_pad_left+.padding.tp_pad_right+.2.*.border,
             layout.lay_height+.padding.tp_pad_top+.padding.tp_pad_bottom+.2.*.border)
             (Lui_store.string_prop store node "text")
         | _ -> None in
-      let object_ width =
+      let object_ font width =
         if visible && node<>id && width>0. then begin
           let first=Buffer.length buffer in
           Buffer.add_string buffer "\xef\xbf\xbc";
@@ -767,12 +1247,14 @@ let flow_body t id =
         end in
       match atomic with
       | Some (width,height) ->
+        let font=cached_font t store node in
+        let metrics=cached_metrics t store node in
         let ascent = inline_object_ascent height metrics in
         let margin side=Option.value (num_prop store node ("margin-"^side))
           ~default:(Option.value (num_prop store node "margin-horizontal")
             ~default:(Option.value (num_prop store node "margin") ~default:0.)) in
         let left=margin "left" and right=margin "right" in
-        if left>0. then begin object_ left;Buffer.add_string buffer "\xe2\x81\xa0" end;
+        if left>0. then begin object_ font left;Buffer.add_string buffer "\xe2\x81\xa0" end;
         let start=Buffer.length buffer in
         Buffer.add_string buffer "\xef\xbf\xbc";
         let stop=Buffer.length buffer in
@@ -785,41 +1267,44 @@ let flow_body t id =
           ranges:=range descendant::!ranges;
           List.iter record (Lui_store.child_ids store descendant) in
         record node;objects:=range node::!objects;
-        if right>0. then begin Buffer.add_string buffer "\xe2\x81\xa0";object_ right end
+        if right>0. then begin Buffer.add_string buffer "\xe2\x81\xa0";object_ font right end
       | None ->
       (* Measured U+FFFC objects carry padding; U+2060 keeps each inset attached
          to its content at a wrap boundary. Neither contributes painted ink. *)
       if visible && node<>id && padding.tp_pad_left>0. then begin
-        object_ padding.tp_pad_left;Buffer.add_string buffer "\xe2\x81\xa0"
+        object_ (cached_font t store node) padding.tp_pad_left;Buffer.add_string buffer "\xe2\x81\xa0"
       end;
       let content_start=Buffer.length buffer in
       if visible then begin
-        if node<>id && (not (List.mem (Lui_store.kind store node)
-          ["text";"row";"column";"stack";"box";"link";"paragraph";"kbd"]
-          || inline_container_kind (Lui_store.kind store node))
-          || List.exists (fun key -> match num_prop store node key with
-             | Some value -> value<>0. | None -> false) edge_keys) then supported:=false;
-        let pad = match Lui_store.string_prop store node "style-class" with
-          | Some value -> List.mem "ed-pad" (String.split_on_char ' ' value) | None -> false in
-        (match Lui_store.string_prop store node "text" with
-         | Some text when text<>"" && not pad ->
-           add_text node text;
-           let stop = Buffer.length buffer in
-           spans := ((content_start,stop),{Lui_text.default_style with sfont=Some font;
-             skern=Option.value (inherited_num store node "letter-spacing") ~default:0.}) :: !spans;
-           pieces := {piece_node=node;piece_lo=content_start;piece_hi=stop} :: !pieces
-         | _ -> ())
+        if node<>id && (not (supported_flow_kind (Lui_store.kind store node))
+          || has_flow_edge_prop store node) then supported:=false
+        else begin
+          let pad = match Lui_store.string_prop store node "style-class" with
+            | Some value -> has_style_token value "ed-pad" | None -> false in
+          (match Lui_store.string_prop store node "text" with
+           | Some text when text<>"" && not pad ->
+             let font=cached_font t store node in
+             add_text pre_wrap text;
+             let stop = Buffer.length buffer in
+             spans := ((content_start,stop),{Lui_text.default_style with sfont=Some font;
+               skern=kern}) :: !spans;
+             pieces := {piece_node=node;piece_lo=content_start;piece_hi=stop} :: !pieces
+           | _ -> ())
+        end
       end;
-      List.iter (visit visible) (Lui_store.child_ids store node);
-      let content_stop=Buffer.length buffer in
-      if visible && node<>id && padding.tp_pad_right>0. then begin
-        Buffer.add_string buffer "\xe2\x81\xa0";object_ padding.tp_pad_right
-      end;
-      if node<>id then ranges := {range_node=node;range_projection={flow_lo=start;
-        flow_hi=Buffer.length buffer;content_lo=content_start;content_hi=content_stop};
-        range_visible=visible;range_object=None} :: !ranges
+      if !supported then begin
+        List.iter (visit visible kern pre_wrap) (Lui_store.child_ids store node);
+        let content_stop=Buffer.length buffer in
+        if visible && node<>id && padding.tp_pad_right>0. then begin
+          Buffer.add_string buffer "\xe2\x81\xa0";object_ (cached_font t store node) padding.tp_pad_right
+        end;
+        if node<>id then ranges := {range_node=node;range_projection={flow_lo=start;
+          flow_hi=Buffer.length buffer;content_lo=content_start;content_hi=content_stop};
+          range_visible=visible;range_object=None} :: !ranges
+      end
+      end
     in
-    visit true id;
+    visit true root_kern root_pre_wrap id;
     let body = if not !supported then None else
       let text = Buffer.contents buffer in
       let ranges=List.rev !ranges in
@@ -844,27 +1329,38 @@ let flow_body t id =
       in
       Some {flow_spans=List.rev_map (fun (range,style) -> {Lui_text.text;range;style}) !spans;
         flow_ranges=ranges;flow_range_table=range_table;
-        flow_pieces;flow_objects=List.rev !objects;title_layout=None} in
-    (match previous,body with
-     | Some (_,_,Some old),Some body when old.flow_spans<>body.flow_spans ->
-       Lui_text.Cache.clear (layout_cache t id)
+        flow_pieces;flow_objects=List.rev !objects;title_layout=None;flow_results=[]} in
+    (match previous, body with
+     | Some (_, _, _, Some old), Some current ->
+       if flow_input_equal old current then
+         current.title_layout <- old.title_layout
      | _ -> ());
-    Hashtbl.replace t.flow_bodies id (revision, !Theme_vars.generation,body);
+    Int_tbl.replace t.flow_bodies id (revision, store_revision, theme_gen, body);
     body
+  in
+  match Int_tbl.find t.flow_bodies id with
+  | (previous_rev, previous_store_rev, theme, body)
+    when theme = theme_gen && (incremental || (previous_rev = revision && previous_store_rev = store_revision)) -> body
+  | (_, previous_store_rev, theme, body)
+    when theme = theme_gen && not (flow_cache_invalidated store id previous_store_rev) ->
+      Int_tbl.replace t.flow_bodies id (revision, store_revision, theme_gen, body);
+      body
+  | stale -> recompute (Some stale)
+  | exception Not_found -> recompute None
 
 (* Layout snaps both edges independently, so the paint rectangle can be
    up to one device pixel narrower than the width used for measurement. *)
 let text_fit_width width =
   if width > 0. then width +. 1. else width
 
-let shaped_flow t id offered =
+let shaped_flow_detail t id offered =
   match flow_body t id with
   | None -> None
   | Some body ->
     let store=t.store () in
     let title = is_title_flow store id in
     let width=
-      if inherited_str store id "white-space" = Some "nowrap"
+      if cached_white_space t store id = Some "nowrap"
          && num_prop store id "line-clamp" = None then 0.
       else if Float.is_finite offered && offered>0. then
         (if title || Lui_store.string_prop store id "style-class" = Some "property-value-title"
@@ -873,10 +1369,10 @@ let shaped_flow t id offered =
     in
     let line_height = cached_line_height t store id in
     let font = cached_font t store id in
+    let max_lines = Option.map int_of_float (num_prop store id "line-clamp") in
     let layout=Lui_text.Cache.layout_spans (layout_cache t id) ~width
       ?line_height:(if title then None else line_height)
-      ?max_lines:(Option.map int_of_float (num_prop store id "line-clamp"))
-      font body.flow_spans in
+      ?max_lines font body.flow_spans in
     let layout =
       match title, line_height, body.title_layout with
       | true, Some minimum, Some (source, height, adjusted)
@@ -889,7 +1385,10 @@ let shaped_flow t id offered =
           adjusted
       | _ -> layout
     in
-    Some (body,layout)
+    Some (body,layout,width,font,line_height,max_lines)
+
+let shaped_flow t id offered =
+  Option.map (fun (body,layout,_,_,_,_) -> body,layout) (shaped_flow_detail t id offered)
 
 let flow_span_rects layout first last =
   if first=last then [Lui_text.caret_rect layout first]
@@ -912,14 +1411,93 @@ let flow_node_rects t layout range =
       {rect with Lui_text.ry=line.ll_baseline-.metrics.ascent-.padding.tp_pad_top;
         rh=metrics.ascent+.metrics.descent+.padding.tp_pad_top+.padding.tp_pad_bottom}) rects
 
+let flow_line_coverage_end (line : Lui_text.line_layout) =
+  let units = line.ll_units in
+  let count = Array.length units in
+  if count = 0 then line.ll_line.stop else units.(count - 1).ce
+
+let rec flow_lower_line (lines : Lui_text.line_layout array) lo left right =
+  if left >= right then left
+  else
+    let mid = (left + right) / 2 in
+    if flow_line_coverage_end lines.(mid) <= lo then
+      flow_lower_line lines lo (mid + 1) right
+    else flow_lower_line lines lo left mid
+
+let rec flow_lower_unit (units : Lui_text.cunit array) lo left right =
+  if left >= right then left
+  else
+    let mid = (left + right) / 2 in
+    if units.(mid).ce <= lo then flow_lower_unit units lo (mid + 1) right
+    else flow_lower_unit units lo left mid
+
+let rec flow_scan_units object_edge (units : Lui_text.cunit array) lo hi unit_index unit_count scratch =
+  if unit_index < unit_count && units.(unit_index).cs < hi then begin
+    let u = units.(unit_index) in
+    if u.Lui_text.cs < hi && u.ce > lo then begin
+      scratch.(6) <- 1.;
+      scratch.(4) <- Float.min scratch.(4) u.cx0;
+      (* Object width is nonnegative, so max(cx0 + width) is max(cx0) +
+         width. Deferring the addition keeps one float box per covered
+         line instead of one per overlapped unit. *)
+      let edge_base = if object_edge then u.cx0 else u.cx1 in
+      scratch.(5) <- Float.max scratch.(5) edge_base
+    end;
+    flow_scan_units object_edge units lo hi (unit_index + 1) unit_count scratch
+  end
+
+let rec flow_scan_lines (lines : Lui_text.line_layout array) line_index line_count lo hi
+    (metrics : Lui_text.metrics) (padding : Lui_paint.text_placement)
+    range_object scratch =
+  if line_index < line_count then begin
+    let line = lines.(line_index) in
+    let units = line.ll_units in
+    let unit_count = Array.length units in
+    let coverage_start =
+      if unit_count = 0 then line.ll_line.start else units.(0).cs
+    in
+    if coverage_start < hi then begin
+      scratch.(4) <- infinity;
+      scratch.(5) <- neg_infinity;
+      scratch.(6) <- 0.;
+      let object_edge = Option.is_some range_object in
+      flow_scan_units object_edge units lo hi
+        (flow_lower_unit units lo 0 unit_count) unit_count scratch;
+      if scratch.(6) <> 0. then begin
+        let y, height =
+          match range_object with
+          | Some (_, height, ascent) -> line.ll_baseline -. ascent, height
+          | None ->
+            line.ll_baseline -. metrics.ascent -. padding.tp_pad_top,
+            metrics.ascent +. metrics.descent +. padding.tp_pad_top +. padding.tp_pad_bottom
+        in
+        let right =
+          match range_object with
+          | Some (width, _, _) -> scratch.(5) +. width
+          | None -> scratch.(5)
+        in
+        scratch.(0) <- min scratch.(0) scratch.(4);
+        scratch.(2) <- max scratch.(2) right;
+        scratch.(1) <- min scratch.(1) y;
+        scratch.(3) <- max scratch.(3) (y +. height)
+      end;
+      flow_scan_lines lines (line_index + 1) line_count lo hi metrics padding
+        range_object scratch
+    end
+  end
+
 (* Measurement only needs the union of a range's visual fragments. Scanning
    caret units directly avoids materializing highlight rectangles that paint
    needs for exact backgrounds and decorations. *)
-let flow_node_bounds t layout range =
+let flow_node_rect t layout range scale scratch =
   let projection=range.range_projection in
   if projection.flow_lo=projection.flow_hi then
     let rect=Lui_text.caret_rect layout projection.flow_lo in
-    Some (rect.Lui_text.rx,rect.ry,rect.rx+.rect.rw,rect.ry+.rect.rh)
+    Some
+      { Lui_scene.x = rect.Lui_text.rx *. scale
+      ; y = rect.ry *. scale
+      ; w = rect.rw *. scale
+      ; h = rect.rh *. scale }
   else
     let len=String.length layout.Lui_text.lay_text in
     let a=projection.flow_lo and b=projection.flow_hi in
@@ -929,67 +1507,71 @@ let flow_node_bounds t layout range =
       let store=t.store () in
       let metrics=cached_metrics t store range.range_node in
       let padding=cached_flow_placement t store range.range_node in
-      let x0=ref infinity and y0=ref infinity in
-      let x1=ref neg_infinity and y1=ref neg_infinity in
-      (* Reuse the per-line accumulators across explicit loops: Work/tag
-         pages measure thousands of inline ranges, and allocating fresh
-         refs plus an inner closure for every shaped line dominated this
-         measurement path. *)
-      let covered=ref false in
-      let left=ref infinity and right=ref neg_infinity in
       let lines=layout.Lui_text.lay_lines in
-      for line_index=0 to Array.length lines-1 do
-        let line=lines.(line_index) in
-        covered:=false;
-        left:=infinity;
-        right:=neg_infinity;
-        let units=line.ll_units in
-        for unit_index=0 to Array.length units-1 do
-          let u=units.(unit_index) in
-          if u.Lui_text.cs < hi && u.ce > lo then begin
-            covered:=true;
-            left:=min !left u.cx0;
-            (* Object width is nonnegative, so max(cx0 + width) is
-               max(cx0) + width. Deferring the addition keeps one float
-               box per covered line instead of one per overlapped unit. *)
-            let edge_base=match range.range_object with
-              | Some _ -> u.cx0
-              | None -> u.cx1 in
-            right:=max !right edge_base
-          end
-        done;
-        if !covered then begin
-          let y,height=match range.range_object with
-            | Some (_,height,ascent) -> line.ll_baseline-.ascent,height
-            | None ->
-              line.ll_baseline-.metrics.ascent-.padding.tp_pad_top,
-              metrics.ascent+.metrics.descent+.padding.tp_pad_top+.padding.tp_pad_bottom
-          in
-          let right=match range.range_object with
-            | Some (width,_,_) -> !right+.width
-            | None -> !right in
-          x0:=min !x0 !left;
-          x1:=max !x1 right;
-          y0:=min !y0 y;
-          y1:=max !y1 (y+.height)
-        end
-      done;
-      if !x0=infinity then None else Some (!x0,!y0,!x1,!y1)
+      let line_count=Array.length lines in
+      (* Caret-unit byte ranges tile each line in sorted order. Binary
+         search the first line and unit whose coverage ends after [lo],
+         then stop at the first line starting at or after [hi]; large
+         titles otherwise rescan every unit for every inline range. *)
+      scratch.(0) <- infinity;
+      scratch.(1) <- infinity;
+      scratch.(2) <- neg_infinity;
+      scratch.(3) <- neg_infinity;
+      flow_scan_lines lines (flow_lower_line lines lo 0 line_count) line_count
+        lo hi metrics padding range.range_object scratch;
+      if scratch.(0)=infinity then None
+      else
+        Some
+          { Lui_scene.x = scratch.(0) *. scale
+          ; y = scratch.(1) *. scale
+          ; w = (scratch.(2) -. scratch.(0)) *. scale
+          ; h = (scratch.(3) -. scratch.(1)) *. scale }
 
 let text_flow t id offered =
-  match shaped_flow t id offered with
+  match shaped_flow_detail t id offered with
   | None -> None
-  | Some (body,layout) ->
+  | Some (body,layout,width,font,line_height,max_lines) ->
     let scale=t.scale () in
-    let rects=List.filter_map (fun range ->
-      if not range.range_visible then None else
-      match flow_node_bounds t layout range with
-      | None -> None
-      | Some (x,y,right,bottom) ->
-        Some (range.range_node,
-          {Lui_scene.x=x*.scale;y=y*.scale;w=(right-.x)*.scale;h=(bottom-.y)*.scale})) body.flow_ranges in
-    Some {Lui_paint.flow_width=layout.lay_width*.scale;flow_height=layout.lay_height*.scale;
-      flow_rects=rects}
+    let cached =
+      List.find_opt (fun (cached_width,cached_scale,cached_font,cached_line_height,cached_max_lines,_) ->
+        cached_width = width && cached_scale = scale && cached_font == font
+        && cached_line_height = line_height && cached_max_lines = max_lines)
+        body.flow_results
+    in
+    (match cached with
+     | Some (_,_,_,_,_,flow) -> Some flow
+     | None ->
+       let rect_scratch = Array.make 7 0. in
+       let rec collect_rects acc = function
+         | [] -> List.rev acc
+         | range :: rest ->
+             let acc =
+               if not range.range_visible then acc
+               else
+                 match flow_node_rect t layout range scale rect_scratch with
+                 | None -> acc
+                 | Some rect -> (range.range_node, rect) :: acc
+             in
+             collect_rects acc rest
+       in
+       let rects=collect_rects [] body.flow_ranges in
+       let flow =
+         {Lui_paint.flow_width=layout.lay_width*.scale;flow_height=layout.lay_height*.scale;
+          flow_rects=rects}
+       in
+       (* Flow nodes are measured and then collected again in the same layout
+          pass. Keep a tiny per-body result cache keyed by the normalized
+          shaping inputs; otherwise every pass rebuilds one rect list per
+          inline range, which dominates allocation on reference-dense titles. *)
+       let rec keep count = function
+         | [] -> []
+         | _ when count = 0 -> []
+         | entry :: rest -> entry :: keep (count - 1) rest
+       in
+       body.flow_results <-
+         (width,scale,font,line_height,max_lines,flow)
+         :: keep 3 body.flow_results;
+       Some flow)
 
 let shaped_flow_in_rect t id rect =
   Option.bind (flow_body t id) (fun _ ->
@@ -998,7 +1580,7 @@ let shaped_flow_in_rect t id rect =
     let width =
       if num_prop store id "line-clamp" = Some 1. then text_fit_width rect.w
       else rect.w in
-    Option.map (fun (body,layout) -> body,layout,rect) (shaped_flow t id width))
+    Option.map (fun (body,layout,_,_,_,_) -> body,layout,rect) (shaped_flow_detail t id width))
 
 let flow_surface t id rect =
   Option.map (fun (body,layout,(rect:Lui_scene.rect)) ->
@@ -1056,9 +1638,10 @@ let flow_press_rect t ~rect_of id visible =
 let layout_string t store id ~width ~display_only s =
   let font = cached_font t store id and line_height = cached_line_height t store id in
   if display_only && String.length s > 2048 && is_code_editor store id then
-    Lui_text.layout ~breaks:[||] ~width ?line_height font s
+    Lui_text.layout ~caret_units:false ~width ?line_height font s
   else
-    Lui_text.Cache.layout (layout_cache t id) ~width ?line_height font s
+    Lui_text.Cache.layout (layout_cache t id) ~width ?line_height
+      ~caret_units:(not display_only) font s
 
 let text_layout ?(display_only = false) t id (r : Lui_scene.rect) s =
   match flow_surface t id r with
@@ -1075,7 +1658,7 @@ let text_layout ?(display_only = false) t id (r : Lui_scene.rect) s =
   (* Flowing text wraps at its padded width so a long line never spills
      into the node's inset; labeled controls keep a single line. *)
   let wrap_w =
-    if r.w <= 0. || inherited_str store id "white-space" = Some "nowrap" then 0.
+    if r.w <= 0. || cached_white_space t store id = Some "nowrap" then 0.
     else match Lui_store.kind store id with
     | "textarea" when nowrap_code_editor store id || wrap_disabled store id -> 0.
     | "textarea" -> w' /. scale
@@ -1211,12 +1794,13 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
   | Some (body,layout,(rect:Lui_scene.rect)) ->
     let scene=t.scene () and scale=t.scale () and store=t.store () in
     let fallback_fg = Lui_paint.text_fg ctx store id in
-    let foreground_memo = Hashtbl.create 8 in
+    let foreground_memo = t.foreground_memo in
+    Int_tbl.clear foreground_memo;
     let rec flow_foreground node =
       if node = id then None
-      else match Hashtbl.find_opt foreground_memo node with
-      | Some result -> result
-      | None ->
+      else match Int_tbl.find foreground_memo node with
+      | result -> result
+      | exception Not_found ->
         let state = Lui_paint.effective_state ctx.Lui_paint.hooks store node in
         let direct = Lui_paint.node_foreground ctx.Lui_paint.hooks store node state in
         let result =
@@ -1227,24 +1811,46 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
              | Some parent when parent <> node -> flow_foreground parent
              | _ -> None)
         in
-        Hashtbl.replace foreground_memo node result;
+        Int_tbl.replace foreground_memo node result;
         result
     in
+    let pieces = body.flow_pieces in
+    let piece_count = Array.length pieces in
+    let last_piece_index = ref (-1) in
+    let last_piece_color = ref None in
+    let piece_index cluster =
+      let last = !last_piece_index in
+      if last >= 0 && last < piece_count
+         && cluster >= pieces.(last).piece_lo
+         && cluster < pieces.(last).piece_hi
+      then last
+      else begin
+        let lo = ref 0 and hi = ref (piece_count - 1) and found = ref (-1) in
+        while !lo <= !hi && !found < 0 do
+          let mid = !lo + ((!hi - !lo) / 2) in
+          let piece = pieces.(mid) in
+          if cluster < piece.piece_lo then hi := mid - 1
+          else if cluster >= piece.piece_hi then lo := mid + 1
+          else found := mid
+        done;
+        !found
+      end
+    in
     let piece_color cluster =
-      let pieces=body.flow_pieces in
-      let rec find lo hi =
-        if lo>hi then None else
-        let mid=lo+(hi-lo)/2 in
-        let piece=pieces.(mid) in
-        if cluster<piece.piece_lo then find lo (mid-1)
-        else if cluster>=piece.piece_hi then find (mid+1) hi
-        else Some piece in
-      match find 0 (Array.length pieces-1) with
-      | None -> None
-      | Some piece ->
-        Some (match flow_foreground piece.piece_node with
-          | Some color -> color
-          | None -> fallback_fg) in
+      let index = piece_index cluster in
+      if index < 0 then None
+      else if index = !last_piece_index then !last_piece_color
+      else begin
+        let piece = pieces.(index) in
+        let color =
+          Some (match flow_foreground piece.piece_node with
+            | Some color -> color
+            | None -> fallback_fg)
+        in
+        last_piece_index := index;
+        last_piece_color := color;
+        color
+      end in
     let backgrounds=List.concat_map (fun range ->
       if not range.range_visible || range.range_object<>None
          || range.range_projection.flow_lo=range.range_projection.flow_hi then [] else
@@ -1304,15 +1910,15 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
         emit_vector_text_run t ~scale ~line_x:rect.x ~baseline
           (Lui_text.span_text body.flow_spans) run
           (fun cluster -> Option.value (piece_color cluster) ~default:fg);
+        let positions = Lui_text.subpixel_positions ~scale run.font in
         Array.iter (fun (glyph:Lui_text.glyph) ->
           (match piece_color glyph.cluster with
           | None -> ()
           | Some fg ->
             let pen = rect.x +. glyph.x *. scale in
             let ix = Float.floor pen in
-            let n = Lui_text.subpixel_positions ~scale run.font in
-            let subpixel = int_of_float ((pen -. ix) *. float n +. 0.5) in
-            let ix = ix +. float (subpixel / n) and sub = subpixel mod n in
+            let subpixel = int_of_float ((pen -. ix) *. float positions +. 0.5) in
+            let ix = ix +. float (subpixel / positions) and sub = subpixel mod positions in
             (match slot_of t run.font glyph.id sub (shade_of fg) scale scene with
              | None -> ()
              | Some slot ->
@@ -1349,7 +1955,7 @@ let text_ops ?ink_at ?positioned t id (r : Lui_scene.rect) fg s =
   let tp = text_placement_of store id in
   let layout, x0, y0 = match positioned with
     | Some placement -> placement
-    | None -> text_layout t id r s in
+    | None -> text_layout ~display_only:true t id r s in
   let w' = Float.max 0. (r.w -. ((tp.tp_pad_left +. tp.tp_pad_right) *. scale)) in
   let lines =
     if Lui_store.string_prop store id "text-overflow" = Some "ellipsis"
@@ -1376,6 +1982,7 @@ let text_ops ?ink_at ?positioned t id (r : Lui_scene.rect) fg s =
                 match ink_at with
                 | Some color -> color cluster
                 | None -> fg);
+            let positions = Lui_text.subpixel_positions ~scale run.font in
             Array.iter
               (fun (g : Lui_text.glyph) ->
                  let fg = match ink_at with
@@ -1383,7 +1990,7 @@ let text_ops ?ink_at ?positioned t id (r : Lui_scene.rect) fg s =
                    | None -> fg
                  in
                  ignore
-                   (emit_glyph t scene ~scale
+                   (emit_glyph t scene ~positions ~scale
                       ~pen:(lx +. g.x *. scale)
                       ~baseline ~font:run.font ~gid:g.id ~g_y:g.y ~fg))
               run.glyphs
@@ -1429,7 +2036,7 @@ let measure store id ~scale =
     in
     if text = "" then (0., 0.)
     else
-      let layout = Lui_text.layout ?line_height:(line_height_of store id) (font_of store id) text in
+      let layout = Lui_text.layout ~caret_units:false ?line_height:(line_height_of store id) (font_of store id) text in
       let w,h=layout.lay_width,layout.lay_height in
       pad_size store id ~scale (w *. scale, h *. scale)
 
@@ -1455,7 +2062,7 @@ let measure_text ?(width = 0.) t id s =
   else
     let scale = t.scale () in
     let width =
-      if inherited_str store id "white-space" = Some "nowrap"
+      if cached_white_space t store id = Some "nowrap"
          || nowrap_code_editor store id || wrap_disabled store id then 0.
       else if Float.is_finite width && width > 0. then width /. scale else 0.
     in
@@ -2202,8 +2809,9 @@ let gutter_ops t ~color_of ~foreground ~folding region g source =
         Array.iter (fun (digits : Lui_text.line) ->
           let x = right -. ((5. +. digits.width) *. scale) in
           Array.iter (fun (run : Lui_text.run) ->
+            let positions = Lui_text.subpixel_positions ~scale run.font in
             Array.iter (fun (glyph : Lui_text.glyph) ->
-              ignore (emit_glyph t scene ~scale
+              ignore (emit_glyph t scene ~positions ~scale
                 ~pen:(x +. glyph.x *. scale) ~baseline ~font:run.font
                 ~gid:glyph.id ~g_y:glyph.y ~fg:ink)) run.glyphs)
             digits.runs)
@@ -2305,7 +2913,11 @@ let control_text_ops t ~ui ~color_of id region foreground text =
     in
     let gutter = paint_gutter ~folding g display in
     let glyphs =
-      paint_text ?composition ?folding (shift region) ink
+      if ink = display then
+        paint_text ?composition ?folding
+          ~positioned:(g.shaped, g.origin_x -. t.input_pan, g.origin_y -. t.input_pan_y)
+          (shift region) ink
+      else paint_text ?composition ?folding (shift region) ink
     in
     let selection_ink =
       if code || selected_regions = [] then []

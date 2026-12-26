@@ -25,12 +25,12 @@ module E = Db_worker_effect
 
 (* ---- constants (cljs defs at top of handler/search.cljs) ---- *)
 
-let search_db_version = 8
+let search_db_version = 9
 
 (* fts-id-keyed-search-db-version — the last version whose blocks_fts
    rows have rowids unrelated to their blocks rows. Such an index moves
    to rowid keys in place instead of a rebuild from the graph. *)
-let fts_id_keyed_search_db_version = 4
+let fts_id_keyed_search_db_version = Search_index.fts_id_keyed_search_db_version
 
 let search_index_build_batch_size = 200
 
@@ -626,8 +626,7 @@ let lt_migrate_fts_to_rowid repo search_db build_id : unit E.t =
       ensure_active_search_index_build repo build_id;
       let version = search_index_version search_db in
       let migrate_fts = version = fts_id_keyed_search_db_version in
-      if migrate_fts || version = Search_index.pre_navigation_version
-         || version = Search_index.pre_fuzzy_search_db_version
+      if Search_index.needs_search_backfill version
       then begin
         if migrate_fts then Search_index.start_fts_rowid_migration search_db;
         let conn = Endpoint_db.require_conn repo in
@@ -645,10 +644,10 @@ let lt_migrate_fts_to_rowid repo search_db build_id : unit E.t =
                         ~limit:search_index_build_batch_size
                     with
                     | Some after' ->
-                        Search_index.backfill_fuzzy_titles search_db ~after ~last:after';
-                        if version <> Search_index.pre_fuzzy_search_db_version then
-                          Search_index.backfill_navigation search_db (Datascript.db conn)
-                            ~after ~last:after';
+                        if version <> Search_index.pre_spelling_search_db_version then
+                          Search_index.backfill_fuzzy_titles search_db ~after ~last:after';
+                        Search_index.backfill_navigation search_db (Datascript.db conn)
+                          ~after ~last:after';
                         loop after'
                           (fts_rowid_migration_pause_ratio
                           *. (Time.epoch_ms_to_float (Time.now ())
@@ -970,6 +969,12 @@ let search_navigation args =
       E.pure (outcome_to_wire (Search_index.Rows rows))
   | _ -> invalid_arg "search-navigation expects (repo q options)"
 
+let upsert_search_items repo db items =
+  E.bind (invalidate_vector_metadata_when_unindexed repo) (fun () ->
+      Search_index.upsert_blocks db items;
+      schedule_vector_index_upsert repo items;
+      E.pure Wire.nil)
+
 let search_upsert_blocks args : Wire.t E.t =
   let args = normalize_repo_args args in
   match args with
@@ -977,11 +982,19 @@ let search_upsert_blocks args : Wire.t E.t =
       match get_search_db repo with
       | None -> E.pure Wire.nil
       | Some db ->
-          let items = List.map index_item_of_wire (Wire.as_seq blocks_w) in
-          E.bind (invalidate_vector_metadata_when_unindexed repo) (fun () ->
-              Search_index.upsert_blocks db items;
-              schedule_vector_index_upsert repo items;
-              E.pure Wire.nil))
+          let decode wire =
+            let item = index_item_of_wire wire in
+            if item.item_id <> item.item_page || item.item_names <> [] then item
+            else
+              (* Updating a page clears its navigation keys, even when
+                 the caller only supplies the searchable title. *)
+              let graph = Datascript.db (Endpoint_db.require_conn repo) in
+              match Datascript.entity graph (Lookup_ref ("block/uuid", Uuid item.item_id)) with
+              | None -> item
+              | Some page -> { item with item_names = Search_index.navigation_names (Ev.of_entity page) }
+          in
+          let items = List.map decode (Wire.as_seq blocks_w) in
+          upsert_search_items repo db items)
   | _ -> invalid_arg "search-upsert-blocks expects (repo blocks)"
 
 let search_delete_blocks args : Wire.t E.t =
@@ -1045,8 +1058,7 @@ let search_build_blocks_indice_in_worker args : Wire.t E.t =
             let version = search_index_version search_db in
             if version = search_db_version && not force then
               E.pure (Wire.Int version)
-            else if (version = fts_id_keyed_search_db_version || version = Search_index.pre_navigation_version
-                     || version = Search_index.pre_fuzzy_search_db_version)
+            else if Search_index.needs_search_backfill version
                     && not force then begin
               (* The index is complete, so search keeps working while it moves *)
               schedule_fts_rowid_migration repo search_db;
@@ -1204,12 +1216,11 @@ let search_listener repo (r : tx_report) : unit =
                       ; Wire.Array
                           (List.map (fun s -> Wire.String s) blocks_to_remove) ])
                    (fun _ ->
-                     Db_worker_effect.map
-                       (fun _ -> ())
-                       (search_upsert_blocks
-                          [ Wire.String repo
-                          ; Wire.Array
-                              (List.map wire_of_index_item blocks_to_add) ])))
+                     (* The listener already has names from the transaction
+                        snapshot. Only external wire input needs enrichment. *)
+                     match get_search_db repo with
+                     | None -> E.pure ()
+                     | Some db -> E.map (fun _ -> ()) (upsert_search_items repo db blocks_to_add)))
                 (fun e ->
                   Worker_log.error "search/sync-search-indice-failed"
                     [ ("repo", repo); ("error", Printexc.to_string e) ];

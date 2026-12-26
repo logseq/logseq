@@ -1,6 +1,38 @@
-let nfc s = Uunf_string.normalize_utf_8 `NFC s
-let nfkc s = Uunf_string.normalize_utf_8 `NFKC s
-let nfd s = Uunf_string.normalize_utf_8 `NFD s
+(* Uunf always builds fresh output. A string is already normalized when no
+   scalar decomposes, every scalar has canonical combining class zero, and no
+   adjacent pair is a primary composite. Once nonzero combining classes are
+   ruled out, canonical reordering cannot change adjacency, so the adjacent
+   composite probe is sufficient. Malformed input still goes through Uunf to
+   preserve its U+FFFD replacement behavior. *)
+let normalization_may_change s =
+  let len = String.length s in
+  let rec scan previous i =
+    if i >= len then false
+    (* Adjacent ASCII bytes cannot compose. Keep the last one for a
+       combining mark or other non-ASCII scalar at the boundary. *)
+    else if previous < 0x80 && Char.code s.[i] < 0x80 then
+      scan (Char.code s.[i]) (i + 1)
+    else begin
+      let decoded = String.get_utf_8_uchar s i in
+      if not (Uchar.utf_decode_is_valid decoded) then true
+      else begin
+        let u = Uchar.utf_decode_uchar decoded in
+        let cp = Uchar.to_int u in
+        if previous >= 0 && Uunf.composite (Uchar.of_int previous) u <> None then true
+        else if cp < 0x80 then scan cp (i + Uchar.utf_decode_length decoded)
+        else if Array.length (Uunf.decomp u) <> 0 || Uunf.ccc u <> 0 then true
+        else scan cp (i + Uchar.utf_decode_length decoded)
+      end
+    end
+  in
+  scan (-1) 0
+
+let normalize_utf_8 form s =
+  if normalization_may_change s then Uunf_string.normalize_utf_8 form s else s
+
+let nfc s = normalize_utf_8 `NFC s
+let nfkc s = normalize_utf_8 `NFKC s
+let nfd s = normalize_utf_8 `NFD s
 
 let decode_utf8 s =
   let rec loop i acc =
@@ -17,40 +49,82 @@ let encode_utf8 cps =
   List.iter (fun cp -> Buffer.add_utf_8_uchar buf (Uchar.of_int cp)) cps;
   Buffer.contents buf
 
+(* ASCII scalars occur densely even in otherwise non-ASCII search text.
+   Query Uucp once for their exact casing properties instead of paying its
+   compressed-trie lookup for every byte in a hot scan. *)
+let ascii_case_data =
+  Array.init 128 (fun cp ->
+      let u = Uchar.of_int cp in
+      (Uucp.Case.Map.to_lower u, Uucp.Case.is_case_ignorable u, Uucp.Case.is_cased u))
+
+let rec buffer_add_uchars output = function
+  | [] -> ()
+  | u :: rest ->
+      Buffer.add_utf_8_uchar output u;
+      buffer_add_uchars output rest
+
+let rec ascii_only s len i =
+  i = len || (Char.code s.[i] < 0x80 && ascii_only s len (i + 1))
+
+let rec followed_by_cased s len i =
+  if i >= len then false
+  else
+    let decoded = String.get_utf_8_uchar s i in
+    let u = Uchar.utf_decode_uchar decoded in
+    if Uucp.Case.is_case_ignorable u then
+      followed_by_cased s len (i + Uchar.utf_decode_length decoded)
+    else Uucp.Case.is_cased u
+
+let lowercase_buffer_at buf s len i =
+  match !buf with
+  | Some output -> output
+  | None ->
+      let output = Buffer.create len in
+      (* Every scalar before the first change is valid and case-maps to
+         itself, so its source bytes are already the lowercase output. *)
+      Buffer.add_substring output s 0 i;
+      buf := Some output;
+      output
+
 (* Unicode Final_Sigma ignores case-ignorable characters on either side. *)
 let lowercase s =
   let len = String.length s in
-  let rec ascii_only i = i = len || (Char.code s.[i] < 0x80 && ascii_only (i + 1)) in
-  if ascii_only 0 then String.lowercase_ascii s
+  if ascii_only s len 0 then String.lowercase_ascii s
   else begin
-    let rec followed_by_cased i =
-      if i >= len then false
-      else
-        let decoded = String.get_utf_8_uchar s i in
-        let u = Uchar.utf_decode_uchar decoded in
-        if Uucp.Case.is_case_ignorable u then
-          followed_by_cased (i + Uchar.utf_decode_length decoded)
-        else Uucp.Case.is_cased u
-    in
-    let buf = Buffer.create len in
-    let add = Buffer.add_utf_8_uchar buf in
-    let rec loop i preceding =
-      if i >= len then Buffer.contents buf
-      else begin
-        let decoded = String.get_utf_8_uchar s i in
-        let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-        let u = Uchar.utf_decode_uchar decoded in
-        if cp = 0x03A3 && preceding
-           && not (followed_by_cased (i + Uchar.utf_decode_length decoded))
-        then add (Uchar.of_int 0x03C2)
-        else (match Uucp.Case.Map.to_lower u with
-          | `Self -> add u
-          | `Uchars mapped -> List.iter add mapped);
-        loop (i + Uchar.utf_decode_length decoded)
-          (if Uucp.Case.is_case_ignorable u then preceding else Uucp.Case.is_cased u)
-      end
-    in
-    loop 0 false
+    let buf = ref None in
+    let i = ref 0 in
+    let preceding = ref false in
+    while !i < len do
+      let decoded = String.get_utf_8_uchar s !i in
+      let width = Uchar.utf_decode_length decoded in
+      let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+      let u = Uchar.utf_decode_uchar decoded in
+      let final_sigma =
+        cp = 0x03A3 && !preceding && not (followed_by_cased s len (!i + width))
+      in
+      let mapped, case_ignorable, cased =
+        if cp < 0x80 then ascii_case_data.(cp)
+        else
+          (Uucp.Case.Map.to_lower u, Uucp.Case.is_case_ignorable u, Uucp.Case.is_cased u)
+      in
+      let changed =
+        final_sigma || not (Uchar.utf_decode_is_valid decoded)
+        || (match mapped with `Self -> false | `Uchars _ -> true)
+      in
+      (match !buf, changed with
+       | None, false -> ()
+       | _ ->
+           let output = lowercase_buffer_at buf s len !i in
+           if final_sigma then Buffer.add_utf_8_uchar output (Uchar.of_int 0x03C2)
+           else (match mapped with
+             | `Self -> Buffer.add_utf_8_uchar output u
+             | `Uchars mapped -> buffer_add_uchars output mapped));
+      i := !i + width;
+      preceding := if case_ignorable then !preceding else cased
+    done;
+    match !buf with
+    | Some output -> Buffer.contents output
+    | None -> s
   end
 
 (* String.prototype.toUpperCase — per-codepoint full simple case mapping. *)
@@ -199,18 +273,24 @@ let utf16_units s =
 
 let of_utf16_units units =
   let n = Array.length units in
-  let rec decode i acc =
-    if i >= n then encode_utf8 (List.rev acc)
-    else
+  let buf = Buffer.create n in
+  let add cp = Buffer.add_utf_8_uchar buf (Uchar.of_int cp) in
+  let rec decode i =
+    if i < n then begin
       let u = units.(i) in
       if u >= 0xD800 && u <= 0xDBFF && i + 1 < n
-         && units.(i + 1) >= 0xDC00 && units.(i + 1) <= 0xDFFF then
-        let cp = 0x10000 + ((u - 0xD800) lsl 10) + (units.(i + 1) - 0xDC00) in
-        decode (i + 2) (cp :: acc)
-      else
-        decode (i + 1) ((if u >= 0xD800 && u <= 0xDFFF then 0xFFFD else u) :: acc)
+         && units.(i + 1) >= 0xDC00 && units.(i + 1) <= 0xDFFF then begin
+        add (0x10000 + ((u - 0xD800) lsl 10) + (units.(i + 1) - 0xDC00));
+        decode (i + 2)
+      end
+      else begin
+        add (if u >= 0xD800 && u <= 0xDFFF then 0xFFFD else u);
+        decode (i + 1)
+      end
+    end
   in
-  decode 0 []
+  decode 0;
+  Buffer.contents buf
 
 (* subs on UTF-16 units — a boundary inside an astral char keeps/drops
    the whole char (a lone surrogate is not encodable). *)

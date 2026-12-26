@@ -110,6 +110,18 @@ let () =
     Fest.deep_equal (Json_codec.parse escaped) (Wire.String text) Fest.expect;
     Fest.equal (Edn_parser.to_edn_string (Edn_parser.of_edn_string escaped))
       ("\"" ^ text ^ "\"") Fest.expect);
+  Fest.test "mirror names stop at a whole Unicode scalar" (fun () ->
+    let fit = String.make 158 'a' ^ {js|😀|js} in
+    let split = String.make 159 'a' in
+    Fest.deep_equal (Markdown_mirror.normalize_file_stem fit) (Some fit) Fest.expect;
+    Fest.deep_equal (Markdown_mirror.normalize_file_stem (split ^ {js|😀|js})) (Some split) Fest.expect);
+  Fest.test "utf8_length matches Node Buffer.byteLength" (fun () ->
+    let lone_high = Js.String.fromCharCode 0xd800 in
+    let lone_low = Js.String.fromCharCode 0xdc00 in
+    List.iter
+      (fun text ->
+         Fest.equal (Worker_text.utf8_length text) (buffer_utf8_length text) Fest.expect)
+      [ ""; "ascii"; {js|中|js}; {js|😀|js} ^ "x"; lone_high ^ "x"; lone_low ^ "x" ]);
   Fest.test "large titles use UTF-8 bytes on the JavaScript runtime" (fun () ->
     let repeat n s = String.concat "" (List.init n (fun _ -> s)) in
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1365 {js|界|js})) false Fest.expect;
@@ -347,6 +359,59 @@ let () =
                    (fun decoded -> Fest.equal decoded payload Fest.expect)
                    (Sync_crypt.decrypt_uint8array_impl (Wire.Binary key) encrypted))))))
 
+external file_lstat : string -> Js.Json.t Js.Promise.t = "lstat" [@@mel.module "fs/promises"]
+
+let () =
+  Fest.Promise.test "Node asset publication preserves a competing file" (fun () ->
+    let open Db_worker_effect.Infix in
+    let repo = "logseq_db_" ^ Uuid_gen.uuid () and name = "image.png" in
+    let path = Asset_store.path ~repo ~name in
+    let payload = String.init 256 Char.chr in
+    let run =
+      Asset_store.write_bytes_if_absent ~repo ~name payload >>= fun created ->
+      Asset_store.write_bytes_if_absent ~repo ~name "different" >>= fun replaced ->
+      Asset_store.read_bytes ~repo ~name >>= fun actual ->
+      Fest.equal created true Fest.expect;
+      Fest.equal replaced false Fest.expect;
+      Fest.equal actual payload Fest.expect;
+      Db_worker_effect.pure ()
+    in
+    promise_finally (promise_of_task run)
+      (fun [@u] () -> cleanup_dir (Filename.dirname (Filename.dirname path))))
+
+let () =
+  Fest.Promise.test "browser asset publication tolerates a concurrent mkdir" (fun () ->
+    let previous_process = browser_process and previous_pfs = browser_pfs in
+    let missing = Filename.concat (tmpdir ()) (Uuid_gen.uuid ()) in
+    let created = ref false in
+    let writes = ref 0 in
+    set_browser_process browser_global Js.Undefined.empty;
+    set_browser_pfs browser_global (Js.Undefined.return [%mel.obj
+      { stat = (fun path ->
+          if not !created && Filename.basename path = "assets" then
+            Js.Promise.reject (Failure "missing directory")
+          else Js.Promise.resolve (Js.Dict.fromList ["type", "dir"]));
+        mkdir = (fun _path ->
+          created := true;
+          Js.Promise.reject (Failure "directory already created"));
+        lstat = (fun path ->
+          if Filename.basename path = "unreadable" then Js.Promise.reject (Failure "denied")
+          else file_lstat missing);
+        writeFile = (fun _path _payload -> incr writes; Js.Promise.resolve ()) }]);
+    let open Db_worker_effect.Infix in
+    let publish name = Asset_store.write_bytes_if_absent ~repo:"logseq_db_first" ~name "data" in
+    let run =
+      publish "file" >>= fun written ->
+      Fest.equal written true Fest.expect;
+      outcome_of_task (Db_worker_effect.map ignore (publish "unreadable")) >>= fun error ->
+      Fest.equal (Option.is_some error) true Fest.expect;
+      Fest.equal !writes 1 Fest.expect;
+      Db_worker_effect.pure ()
+    in
+    promise_finally (promise_of_task run) (fun [@u] () ->
+        set_browser_process browser_global previous_process;
+        set_browser_pfs browser_global previous_pfs))
+
 let () =
   Fest.Promise.test "graph replacement waits for a browser asset write already in progress" (fun () ->
     Worker_core.init ();
@@ -370,21 +435,33 @@ let () =
     in
     let started, signal_started = Db_worker_effect.wait () in
     let completion, finish = Db_worker_effect.wait () in
+    let written = ref None in
+    let missing = Filename.concat (tmpdir ()) (Uuid_gen.uuid ()) in
     set_browser_process browser_global Js.Undefined.empty;
     set_browser_self browser_global (Js.Undefined.return
       [%mel.obj { postMessage = (fun _payload -> ()) }]);
     set_browser_pfs browser_global (Js.Undefined.return [%mel.obj
-      { stat = (fun _path -> Js.Promise.resolve [%mel.obj { size = 0.; type_ = "dir" }]);
-        writeFile = (fun _path _payload -> Db_worker_effect.wakeup signal_started ();
-                     promise_of_task completion) }]);
+      { stat = (fun _path -> Js.Promise.resolve (Js.Dict.fromList ["type", "dir"]));
+        lstat = (fun _path -> match !written with
+          | None -> file_lstat missing
+          | Some _ -> Js.Promise.resolve Js.Json.null);
+        writeFile = (fun _path payload ->
+          Db_worker_effect.wakeup signal_started ();
+          promise_of_task (Db_worker_effect.map (fun () ->
+              written := Some (U8a.to_string payload)) completion)) }]);
     Worker_state.set_datascript_conn repo source;
     let write = Sync_assets.write_asset_bytes repo "image" "png" "pending bytes" in
     let run = Db_worker_effect.bind started (fun () ->
+        let competing = Asset_store.write_bytes_if_absent ~repo ~name:"image.png" "other bytes" in
         let reset = Dispatcher.invoke "thread-api/reset-db" [ Wire.String repo; Wire.String snapshot ] in
         let waited = Db_worker_effect.is_pending reset in
         let original_was_open = Sync_util.get_graph_id repo = Some before in
         Db_worker_effect.wakeup finish ();
-        Db_worker_effect.bind write (fun () -> Db_worker_effect.map (fun _ ->
+        Db_worker_effect.bind (Db_worker_effect.both write competing) (fun results ->
+          Db_worker_effect.map (fun _ ->
+            Fest.equal (fst results) true Fest.expect;
+            Fest.equal (snd results) false Fest.expect;
+            Fest.equal !written (Some "pending bytes") Fest.expect;
             Fest.equal waited true Fest.expect;
             Fest.equal original_was_open true Fest.expect;
             Fest.equal (Sync_util.get_graph_id repo = Some after) true Fest.expect) reset)) in
@@ -1107,6 +1184,12 @@ let () =
     ; "Chinese query", {js|今天学习中文|js}, {js|中文|js}, {js|今天学习|js} ^ marked {js|中文|js}
     ; "accented text and emoji", {js|Repro · café 😀 中文|js}, "repro",
       marked "Repro" ^ {js| · café 😀 中文|js}
+    ; "expanding case after adjacent Latin characters",
+      {js|Ã©İ|js}, {js|©|js}, {js|Ã|js} ^ marked {js|©|js} ^ {js|İ|js}
+    ; "expanded case after an astral character",
+      {js|😀中İx|js}, "x", {js|😀中İ|js} ^ marked "x"
+    ; "two terms in one expanded letter",
+      {js|İ|js}, {js|i \u0307|js}, marked {js|İ|js}
     ; "astral query", {js|中文 😀 search|js}, {js|😀|js}, {js|中文 |js} ^ marked {js|😀|js} ^ " search" ];
   Fest.test "search snippets preserve Chinese in a distant match window" (fun () ->
       let title = String.concat "" (List.init 300 (fun _ -> {js|中|js})) ^ {js| target 中文内容|js} in
@@ -1114,6 +1197,25 @@ let () =
       Fest.expect |> Fest.equal (contains actual (marked "target" ^ {js| 中文内容|js})) true;
       Fest.expect |> Fest.equal (contains actual {js|中|js}) true;
       Fest.expect |> Fest.equal (contains actual {js|ï|js}) false);
+  Fest.test "title references preserve UTF-16 boundaries and unresolved tags" (fun () ->
+      let id = "11111111-1111-1111-1111-111111111111" in
+      let missing = "[[22222222-2222-2222-2222-222222222222]]" in
+      let link = "[[" ^ id ^ "]]" in
+      let input = {js|🚀#|js} ^ link ^ link ^ missing ^ {js|尾|js} in
+      let title = {js|🌳中文|js} in
+      let expected = {js|🚀#🌳中文[[🌳中文]]|js} ^ missing ^ {js|尾|js} in
+      let refs = [id, title] in
+      Fest.expect |> Fest.equal
+        (Db_content.replace_title_refs_once input (fun uuid -> List.assoc_opt uuid refs)) expected;
+      Fest.expect |> Fest.equal (Search_index.replace_title_refs_once input refs) expected);
+  Fest.test "UTF-16 cursor preserves JavaScript units and lone surrogates" (fun () ->
+      let expected = [|0x61; 0xd83d; 0xde00; 0x301; 0xdc00; 0x4e2d; 0xd800|] in
+      let text = Array.to_list expected |> List.map Js.String.fromCharCode |> String.concat "" in
+      let cursor = Worker_text.make_unit_cursor text in
+      Array.iter (fun unit ->
+          Fest.expect |> Fest.equal (Worker_text.next_unit cursor) unit) expected;
+      Fest.expect |> Fest.equal (Worker_text.next_unit cursor) (-1);
+      Fest.expect |> Fest.equal cursor.units_read (Array.length expected));
   Fest.test "fuzzy search distinguishes Chinese text and counts astral characters" (fun () ->
       Fest.expect |> Fest.equal (Search_fuzzy.utf16_length {js|中文😀|js}) 4;
       Fest.expect |> Fest.equal

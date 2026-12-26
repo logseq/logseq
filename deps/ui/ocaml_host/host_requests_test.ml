@@ -403,6 +403,69 @@ let () =
 
 let () =
   let store = Lui_store.create () in
+  let create () = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text measurement should not paint") in
+  let engine = create () in
+  let apply generation ops =
+    Text_engine.note_batch engine store { Lui_protocol.generation; ops };
+    List.iter (Lui_store.apply_op store) ops;
+    Text_engine.finish_batch engine store
+  in
+  let measure engine = Option.get (Text_engine.text_flow engine 1 160.) in
+  apply 1
+    [ CreateExtension (1, "logseq-span", "")
+    ; SetExtensionProp (1, "style-class", StringValue "property-value-title")
+    ; CreateNode (2, Text); SetProp (2, TextValue, StringValue "short")
+    ; InsertChild (1, 2, 0); CreateNode (3, Text) ];
+  let first = measure engine in
+  apply 2 [ SetProp (3, TextValue, StringValue "unrelated") ];
+  check "An unrelated patch reuses the cached text flow" (first == measure engine);
+  apply 3 [ SetProp (2, TextValue, StringValue "a long label that wraps across multiple lines") ];
+  let wrapped = measure engine in
+  check "Child text changes refresh wrapped geometry"
+    (wrapped.flow_height > first.flow_height && wrapped = measure (create ()));
+  apply 4 [ SetExtensionProp (1, "font-size", FloatValue 25.) ];
+  let resized = measure engine in
+  check "A new font size refreshes the cached text flow"
+    (resized <> wrapped && resized = measure (create ()))
+
+let () =
+  let verify label patch =
+    let store = Lui_store.create () in
+    let create () = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+      ~scene:(fun () -> failwith "Text measurement should not paint") in
+    let engine = create () in
+    let measure engine id = Text_engine.text_flow engine id 220. in
+    let apply generation ops =
+      Text_engine.note_batch engine store { Lui_protocol.generation; ops };
+      List.iter (Lui_store.apply_op store) ops;
+      Text_engine.finish_batch engine store
+    in
+    apply 1
+      [ CreateExtension (1, "logseq-span", "")
+      ; SetExtensionProp (1, "style-class", StringValue "property-value-title")
+      ; CreateNode (2, Text); SetProp (2, TextValue, StringValue "label")
+      ; InsertChild (1, 2, 0)
+      ; CreateExtension (3, "logseq-span", "")
+      ; SetExtensionProp (3, "style-class", StringValue "property-value-title") ];
+    let before = measure engine 1 in
+    ignore (measure engine 3);
+    patch store (apply 2);
+    let fresh = create () in
+    check label (before <> measure fresh 1 && measure fresh 1 = measure engine 1
+                 && measure fresh 3 = measure engine 3)
+  in
+  verify "Inline borders update the cached insets"
+    (fun _ apply -> apply [ SetProp (2, BorderWidth, FloatValue 4.) ]);
+  verify "Extension padding updates the cached insets"
+    (fun _ apply -> apply [ SetExtensionProp (2, "padding-left", FloatValue 9.) ]);
+  verify "Inserting an attached child refreshes both title flows"
+    (fun _ apply -> apply [ InsertChild (3, 2, 0) ]);
+  verify "Vertical padding changes refresh rectangles outside a patch batch"
+    (fun store _ -> Lui_store.apply_op store (SetProp (2, PaddingTop, FloatValue 6.)))
+
+let () =
+  let store = Lui_store.create () in
   let prefix = "Source: " in
   let url = "https://example.com/one-two-three-four-five-six-seven-eight" in
   List.iter (Lui_store.apply_op store)
@@ -3099,6 +3162,12 @@ let () =
   let _,measured_height = Text_engine.measure_text ~width:rect.w engine 1 text in
   check "No-wrap measurement disagreed with painted text"
     (abs_float (measured_height -. single.lay_height *. 2.) < 0.01);
+  let label = "Measure and paint" in
+  ignore (Text_engine.measure_text ~width:rect.w engine 1 label);
+  let hits, misses = Lui_text.Cache.stats engine.layouts in
+  ignore (Text_engine.text_ops engine 1 rect (Lui_scene.color 0 0 0 255) label);
+  check "No-wrap painting reuses the measured display layout"
+    (Lui_text.Cache.stats engine.layouts = (hits + 1, misses));
   Lui_store.apply_op store (SetProp (1, TextOverflow, StringValue "ellipsis"));
   scene.glyphs <- [];
   ignore (Text_engine.text_ops engine 1 rect (Lui_scene.color 0 0 0 255) text);
@@ -7369,9 +7438,19 @@ let () = with_test_entry (fun () ->
     (Hashtbl.mem Native_embed.attrs_parse_cache id);
   check "A live extension lost its DOM mutation overlay"
     (Hashtbl.mem Dom_ext.overlays id);
+  check "Extension selectors read current class and id"
+    (Native_embed.node_dom_class rt id = "updated-class"
+     && Native_embed.node_dom_id rt id = "cache-lifetime");
+  Lui_runtime.set_extension_prop rt id "accessibility-identifier" (StringValue "fallback-id");
+  Lui_runtime.set_extension_prop rt id "attrs" (StringValue {|{"id":"row-id"}|});
+  ignore (Lui_app.flush app);
+  check "Changed extension id wins over the accessibility identifier"
+    (Native_embed.node_dom_id rt id = "row-id");
   Lui_runtime.remove_extension_prop rt id "attrs";
   ignore (Lui_app.flush app);
   Native_embed.invalidate_stale_snapshots rt;
+  check "Removing extension attributes restores the accessibility identifier"
+    (Native_embed.node_dom_id rt id = "fallback-id");
   check "Removed attributes remain in the parsed snapshot cache"
     (not (Hashtbl.mem Native_embed.attrs_parse_cache id));
   ignore (Lui_app.dispose app);
@@ -7447,6 +7526,13 @@ let () = with_test_entry (fun () ->
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
     let rt=Lui_app.runtime app in
     let root=Lui_app.root_node app in
+    Native_embed.invalidate_stale_snapshots rt;
+    let before_classes = Gc.allocated_bytes () in
+    let missing = Native_embed.node_by_id "absent-id" in
+    let matches = Native_embed.nodes_by_simple_selector [] ["absent-class"] ~all:true in
+    let class_bytes = Gc.allocated_bytes () -. before_classes in
+    check "Missing selectors must not build snapshots of every standard row"
+      (missing = None && matches = [] && class_bytes < 500000.);
     ignore (Native_embed.collect_subtree root);
     let target=List.find (fun id -> Lui_store.string_prop store id "text"=Some "snapshot row 0")
       (Lui_store.preorder store) in
@@ -7469,7 +7555,13 @@ let () = with_test_entry (fun () ->
     ignore (Lui_app.flush app);
     let updated=Native_embed.ext_snapshot rt target in
     check "A changed attribute returned stale parsed data"
-      (Dom_ext.el_attr updated "data-owner"=Some "updated"));
+      (Dom_ext.el_attr updated "data-owner"=Some "updated");
+    Lui_runtime.set_prop rt target AccessibilityIdentifier (StringValue "row-id");
+    Lui_runtime.set_prop rt target StyleClass (StringValue "updated-row");
+    ignore (Lui_app.flush app);
+    check "Selectors must see changed attributes and classes"
+      (Option.is_some (Native_embed.node_by_id "row-id")
+       && List.length (Native_embed.nodes_by_simple_selector [] ["updated-row"] ~all:true) = 1));
   print_endline "native per-node snapshot reuse: OK")
 
 let () = with_test_entry (fun () ->
@@ -7836,14 +7928,26 @@ let () =
      verify "Long static text was not cached while its node was mounted" (current==repeated));
     Lui_store.apply_op store (DropNode 3);
     ignore (Text_engine.text_layout engine 2 rect "Unchanged caption");
-    Gc.full_major ();
-    verify "A disposed long static caption retained its layout" (Weak.get long_disposed 0=None);
     Lui_store.apply_op store (DropNode 1);
     ignore (Text_engine.text_layout engine 2 rect "Unchanged caption");
     Gc.full_major ();
     let live_caption,_,_=Text_engine.text_layout engine 2 rect "Unchanged caption" in
     verify "Editor disposal invalidated the live caption cache" (caption==live_caption);
-    verify "A disposed editor retained its current layout" (Weak.get disposed 0=None)
+    verify "A disposed editor retained its current layout" (Weak.get disposed 0=None);
+    (* Static layouts may outlive their node inside the shared LRU. The memory
+       contract is bounded eviction, not immediate ownership-based release. *)
+    for index=0 to 359 do
+      let payload=Bytes.make 1000 'x' in
+      Bytes.set payload 0 (Char.chr (48 + (index / 100 mod 10)));
+      Bytes.set payload 1 (Char.chr (48 + (index / 10 mod 10)));
+      Bytes.set payload 2 (Char.chr (48 + (index mod 10)));
+      let pressure_text=Bytes.to_string payload in
+      ignore (Text_engine.text_layout engine 2 rect pressure_text)
+    done;
+    Gc.full_major ();
+    verify "Static layout memory pressure retained a disposed long layout" (Weak.get long_disposed 0=None);
+    let static_cache_bytes=Obj.reachable_words (Obj.repr engine.Text_engine.layouts)*(Sys.word_size/8) in
+    verify "Static layout cache exceeded its measured memory budget" (static_cache_bytes <= 66*1024*1024)
   ) [Text;Input];
   List.iter prerr_endline (List.rev !errors);
   check "Native edited layout ownership failed" (!errors=[]);
@@ -14921,6 +15025,7 @@ let () =
      {|<!DOCTYPE opml><opml><body><outline text="A"/></body></opml>|}]
 
 let () = with_test_entry (fun () ->
+  let dialogs = !Dialogs_state.st in
   let previous_host = !Host.host_op and previous_flush = !Runtime.app_flush
   and previous_width=Host.inner_width () and previous_height=Host.inner_height () in
   Host.set_window_size 1280. 1000.;
@@ -14931,11 +15036,13 @@ let () = with_test_entry (fun () ->
   let store=Lui_store.create () in
   let backend={backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
-  let app=Lui_app.create backend () (fun () () -> ()) (fun _ _ _ ->
+  let app=Lui_app.create backend () (fun () () -> ()) (fun ctx _ _ ->
+    Dialogs_state.mount ctx Dialogs_state.initial;
     Ui_components.overlay_typography (Lui_elements.column
       ~foreground:"var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))))"
       [Importer.view ()])) in
   Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app);Host.host_op:=previous_host;
+    Dialogs_state.st := dialogs;
     Runtime.app_flush:=previous_flush;Host.set_window_size previous_width previous_height;
     Theme_vars.set_dark false;Theme_vars.set_accent "logseq";
     check "Disposing Import releases its viewport subscription" (listener_count ()=listeners_before)) (fun () ->
@@ -14988,6 +15095,33 @@ let () = with_test_entry (fun () ->
         expect "Cancelling Import releases its native picker callback"
           (Hashtbl.length Browser_ui.pick_pending=0)
       end) choices;
+    let press_choice name =
+      ignore (Lui_app.dispatch_event app (Press (List.assoc name choices)));ignore (Lui_app.flush app);
+      let payload=Queue.pop requests in
+      let open Yojson.Safe.Util in
+      member "request" payload |> to_int in
+    let complete_pick request file_name =
+      Platform.emit_event "files-picked" (Js.Json.JObject
+        ["request",Js.Json.JNumber (float_of_int request);
+         "files",Js.Json.JArray [|Js.Json.JObject ["name",Js.Json.JString file_name]|]]);
+      Host.drain () in
+    let prompt_default () =
+      Option.map (fun (prompt: Dialogs_state.prompt) -> prompt.default_value)
+        (Dialogs_state.value ()).prompt in
+    let older=press_choice "import-notion" in
+    let newer=press_choice "import-roam" in
+    complete_pick newer "newer.json";
+    expect "The newer import picker opens its name prompt" (prompt_default ()=Some "newer");
+    complete_pick older "older.zip";
+    expect "A stale import picker cannot replace the newer selection" (prompt_default ()=Some "newer");
+    Dialogs_state.close_all ();
+    let pending=press_choice "import-notion" in
+    Dialogs_state.prompt ~title:"another prompt" ~on_submit:(fun _ -> ()) ();
+    complete_pick pending "other.zip";
+    expect "A stale import picker cannot replace another prompt"
+      (Option.exists (fun (prompt: Dialogs_state.prompt) -> prompt.title="another prompt")
+         (Dialogs_state.value ()).prompt);
+    Dialogs_state.close_all ();
     let layout=Lui_layout.create () in
     List.iter (fun (mode,name) ->
       let snapshot=Ui_theme.snapshot mode in

@@ -52,6 +52,9 @@ let schema_edn =
     :block/collapsed? {}
     :block/journal-day {:db/index true}
     :block/link {:db/valueType :db.type/ref}
+    :logseq.property/hide? {:db/index true}
+    :logseq.property/deleted-at {:db/index true}
+    :logseq.property/view-for {:db/valueType :db.type/ref :db/index true}
     :logseq.property/status {:db/valueType :db.type/ref}}"
 
 let uuid_b1 = "11111111-1111-1111-1111-111111111111"
@@ -281,6 +284,50 @@ let () =
   in
   check "render snapshot preserves bracketed tag identity and page ref display"
     (title = Some (Wire.String ("#" ^ token ^ " and [[[QA]]]")))
+
+let () =
+  let schema = Datascript.schema_of_edn_string schema_edn in
+  let conn = Datascript.create_conn ~schema () in
+  let target_uuid = "33333333-3333-3333-3333-333333333333" in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:db/id -101 :block/name \"target\" :block/title \"target\"
+             :block/uuid #uuid \"%s\"}
+            {:db/id -102 :block/name \"alias\" :block/title \"alias\"
+             :block/uuid #uuid \"44444444-4444-4444-4444-444444444444\"
+             :block/alias [-101]}
+            {:db/id -103 :block/title \"internal mention\" :block/page -102
+             :block/refs [-101]
+             :block/uuid #uuid \"55555555-5555-5555-5555-555555555555\"}]"
+          target_uuid));
+  let snapshot =
+    Render_snapshot.canonical_blocks (Datascript.db conn) [ Wire.Uuid target_uuid ]
+  in
+  let refs_count =
+    match wire_get "blocks" snapshot with
+    | Some (Wire.Map blocks) ->
+        Option.bind (List.assoc_opt (Wire.Uuid target_uuid) blocks)
+          (wire_get "block.temp/refs-count")
+    | _ -> None
+  in
+  check "render snapshot excludes references inside a backward alias page"
+    (refs_count = Some (Wire.Int 0))
+
+let () =
+  let db = Datascript.db conn in
+  let page = Option.get (Ldb.get_page db (String "page1")) in
+  let blocks = Ldb.get_page_blocks db page.id in
+  ignore (Outliner_tree.cached_page_tree db page.id (fun () ->
+      Wire.Array (Outliner_tree.page_blocks_vec_tree db blocks page)));
+  Outliner_tree.with_property_cache db (fun cache ->
+      List.iter (fun (block : Datascript.pulled_entity) ->
+          ignore (Render_snapshot.direct_plain_property_datoms ~cache db block.pulled_id)) blocks;
+      check "plain rows share scans within a batch"
+        (blocks <> [] && Hashtbl.length cache.direct_property_scans = List.length blocks));
+  Outliner_tree.with_property_cache db (fun cache ->
+      check "page cache drops row scans between batches"
+        (Hashtbl.length cache.direct_property_scans = 0))
 
 let () =
   if !failures > 0 then begin

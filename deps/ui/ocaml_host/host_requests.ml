@@ -1811,11 +1811,8 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
          Legacy file-graph import keeps its own directory filtering. *)
       let db_graph = directory && filters = ["sqlite"] in
       let db_backup = not directory && filters = ["sqlite"; "zip"] in
-      let paths =
-        Lui_shell.open_dialog ~dirs:directory ~files:(not directory)
-          ~multi:multiple ~filters ()
-      in
-      match request with
+      let complete paths =
+        match request with
       | None -> ()
       | Some request ->
         let errors = ref [] in
@@ -1857,7 +1854,16 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
            reply "files-picked" (`Assoc [ ("request", `Int request); ("cancelled", `Bool true) ])
          | [] ->
            reply "files-picked"
-             (`Assoc [ ("request", `Int request); ("files", files) ])))
+             (`Assoc [ ("request", `Int request); ("files", files) ]))
+      in
+      let started =
+        Lui_shell.open_dialog_async ~dirs:directory ~files:(not directory)
+          ~multi:multiple ~filters complete
+      in
+      if not started then
+        complete
+          (Lui_shell.open_dialog ~dirs:directory ~files:(not directory)
+             ~multi:multiple ~filters ()))
   | "click" | "katex-pending" | "hljs-pending"
   | "imperative-attach" | "imperative-detach" -> ()
   | "caret-rect" | "selection-rects" | "offset-at" | "line-ranges" | "scroll-height" ->

@@ -39,7 +39,8 @@ val load_view_data :
   ?visible_rows:int -> ?fetch_limit:int ->
   ?row_offset:int ->
   ?built_in:bool ->
-  ?on_ready:(V.vstate * (current:(unit -> bool) -> unit) -> unit) ->
+  ?on_ready:(V.vstate * (current:(unit -> bool) -> unit) *
+             (bool * int * string list) option -> unit) ->
   ?resume:((unit -> unit) -> unit) ->
   ?selecting:bool ->
   ?reset_table_window:bool ->
@@ -59,6 +60,8 @@ type prepared = {
   create_on_mount : bool;
   state : V.vstate;
   collapse : current:(unit -> bool) -> unit;
+  restore_watches : V.inst -> unit;
+  remaining : (bool * int * string list) option;
 }
 val prepare :
   route:Model.route -> current:(unit -> bool) ->
@@ -82,7 +85,8 @@ val query_caret_ops : float -> Lui_paint_ops.operation list
 val refresh : ?visible_rows:int -> ?after:(unit -> unit) -> V.inst -> unit
 val load_more_rows : V.inst -> unit
 val ensure_default_view :
-  ?on_ready:(V.vstate * (current:(unit -> bool) -> unit) -> unit) ->
+  ?on_ready:(V.vstate * (current:(unit -> bool) -> unit) *
+             (bool * int * string list) option -> unit) ->
   ?defer_creation:bool -> V.inst -> unit
 val rename_editor_box : V.inst -> Wr.view_ent -> Lui_elements.t
 val live : (int, V.inst) Hashtbl.t

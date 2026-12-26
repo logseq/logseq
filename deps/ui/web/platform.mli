@@ -119,9 +119,8 @@ external random_uuid : unit -> string = "randomUUID"
   [@@mel.scope "crypto"]
 type pfs
 val pfs_handle : unit -> pfs option
-external pfs_write_file :
-  pfs -> string -> Js.Typed_array.Uint8Array.t -> unit Js.Promise.t =
-  "writeFile" [@@mel.send]
+val pfs_write_file :
+  pfs -> string -> Js.Typed_array.Uint8Array.t -> unit Js.Promise.t
 type subtle
 external crypto_subtle : subtle = "subtle" [@@mel.scope "crypto"]
 external crypto_digest :

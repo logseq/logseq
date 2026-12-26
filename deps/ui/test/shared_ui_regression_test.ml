@@ -3317,7 +3317,18 @@ let run_views ~registry ~profile ~finish =
          (!placed = None && List.length !timers = 1);
        pending := false; fire ();
        check "Editor date picker menus anchor under their trigger once measured"
-         (!placed = Some (297., 159.))));
+         (!placed = Some (297., 159.));
+       let active = ref true and calls = ref 0 in
+       let request () =
+         Ui_services.with_measured_rects ~is_current:(fun () -> !active)
+           ~pending:(fun () -> true) (fun () -> incr calls)
+       in
+       request (); active := false; fire ();
+       check "Retired measurement never retries or opens" (!calls = 0 && !timers = []);
+       active := true; request (); fire (); fire (); fire ();
+       check "Pending geometry waits through three retries" (!calls = 0);
+       fire ();
+       check "Fourth retry runs the caller fallback once" (!calls = 1 && !timers = [])));
   let popup_anchor () =
     let body = Ui_services.dom_body () in
     {body with Ui_services.attr=(fun name ->

@@ -4,7 +4,7 @@
    /<graph-sans-logseq_db_>/assets/<name>. *)
 
 open Promise_ext
-type pfs
+type pfs = Platform.pfs
 
 external window_pfs : pfs Js.Undefined.t = "pfs" [@@mel.scope "window"]
 
@@ -26,19 +26,10 @@ external pfs_stat
   -> pfs_stat_result Js.Promise.t = "stat"
   [@@mel.send]
 
-external pfs_mkdir : pfs -> string -> unit Js.Promise.t = "mkdir"
-  [@@mel.send]
-
 external pfs_read
   :  pfs
   -> string
   -> Js.Typed_array.Uint8Array.t Js.Promise.t = "readFile" [@@mel.send]
-
-external pfs_write
-  :  pfs
-  -> string
-  -> Js.Typed_array.Uint8Array.t
-  -> unit Js.Promise.t = "writeFile" [@@mel.send]
 
 external pfs_unlink : pfs -> string -> unit Js.Promise.t = "unlink"
   [@@mel.send]
@@ -148,19 +139,6 @@ let repo_dir repo = "/" ^ strip_db_prefix repo
 let assets_dir repo = repo_dir repo ^ "/assets"
 let asset_path repo name = assets_dir repo ^ "/" ^ name
 
-let unit_promise () = Js.Promise.resolve ()
-
-(* recursive mkdir -p over pfs (no recursive option in lightning-fs) *)
-let rec ensure_dir p dir =
-  if dir = "" || dir = "/" || dir = "." then unit_promise ()
-  else
-    (let* _ = pfs_stat p dir in
-    unit_promise ())
-    |> Js.Promise.catch (fun _ ->
-           let parent = Filename.dirname dir in
-           let* () = ensure_dir p parent in
-           pfs_mkdir p dir)
-
 let url_cache : (string, string) Hashtbl.t = Hashtbl.create 17
 
 let cache_key repo name = repo ^ "|" ^ name
@@ -178,8 +156,8 @@ let write_asset ~repo ~name ~u8 =
   | Some p ->
       (* parent of the full path, not just the assets root: plugin asset
          files can live in subdirectories (boards/x.ext) *)
-      let* () = ensure_dir p (Filename.dirname (asset_path repo name)) in
-      let* () = pfs_write p (asset_path repo name) u8 in
+      let* () = Platform.pfs_ensure_dir p (Filename.dirname (asset_path repo name)) in
+      let* () = Platform.pfs_write_file p (asset_path repo name) u8 in
       Hashtbl.remove url_cache (cache_key repo name);
       !on_asset_written ~repo ~name;
       Js.Promise.resolve ()

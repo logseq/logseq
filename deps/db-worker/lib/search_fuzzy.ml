@@ -494,23 +494,33 @@ let rec accent_at s offset = function
 
 let remove_accents (s : string) : string =
   let len = String.length s in
-  let buf = Buffer.create len in
-  let rec scan i =
+  let candidates_at i =
+    try Hashtbl.find accent_candidates s.[i] with Not_found -> []
+  in
+  let rec scan_output buf i =
     if i < len then begin
-      let candidates =
-        Option.value (Hashtbl.find_opt accent_candidates s.[i]) ~default:[]
-      in
-      match accent_at s i candidates with
+      match accent_at s i (candidates_at i) with
       | Some (klen, rep) ->
           Buffer.add_string buf rep;
-          scan (i + klen)
+          scan_output buf (i + klen)
       | None ->
           Buffer.add_char buf s.[i];
-          scan (i + 1)
+          scan_output buf (i + 1)
     end
   in
-  scan 0;
-  Buffer.contents buf
+  let rec scan_input i =
+    if i >= len then s
+    else
+      match accent_at s i (candidates_at i) with
+      | Some (klen, rep) ->
+          let buf = Buffer.create len in
+          Buffer.add_substring buf s 0 i;
+          Buffer.add_string buf rep;
+          scan_output buf (i + klen);
+          Buffer.contents buf
+      | None -> scan_input (i + 1)
+  in
+  scan_input 0
 
 (* UTF-16 code units — cljs iterates strings by JS UTF-16 units
    ((seq s), .-length, .indexOf), so score/length math must count
@@ -541,50 +551,186 @@ let str_len_distance s1 s2 =
   if maxed = 0 then 1.0
   else 1.0 -. (Float.of_int (maxed - mined) /. Float.of_int maxed)
 
+let lowercase_ascii_preserving (s : string) =
+  let len = String.length s in
+  let rec needs_case i =
+    if i = len then false
+    else
+      let c = Char.code s.[i] in
+      (c >= Char.code 'A' && c <= Char.code 'Z') || needs_case (i + 1)
+  in
+  if needs_case 0 then String.lowercase_ascii s else s
+
+(* Normalization is pure and search repeatedly revisits the same page/block
+   spellings while a user types. Bound each flag-specific cache by the bytes
+   it pins rather than by title length: hostile long titles are exactly the
+   inputs whose repeated normalization is expensive. *)
+type search_normalize_cache =
+  { table : (string, string) Hashtbl.t
+  ; mutable bytes : int
+  }
+
+let search_normalize_cache_budget = 4 * 1024 * 1024
+let search_normalize_entry_overhead = 64
+let new_search_normalize_cache () = { table = Hashtbl.create 256; bytes = 0 }
+let cache_lower_remove = new_search_normalize_cache ()
+let cache_lower_keep = new_search_normalize_cache ()
+let cache_case_remove = new_search_normalize_cache ()
+let cache_case_keep = new_search_normalize_cache ()
+let cache_normalize_score = new_search_normalize_cache ()
+let search_normalize_cache_mu = Mutex.create ()
+
+let search_normalize_cache lower_case remove_accents_flag =
+  match lower_case, remove_accents_flag with
+  | true, true -> cache_lower_remove
+  | true, false -> cache_lower_keep
+  | false, true -> cache_case_remove
+  | false, false -> cache_case_keep
+
+let search_normalize_entry_bytes input normalized =
+  String.length input + search_normalize_entry_overhead
+  + if input == normalized then 0 else String.length normalized
+
+let compute_search_normalize ~lower_case remove_accents_flag (s : string) =
+  let len = String.length s in
+  let rec ascii_only i = i = len || (Char.code s.[i] < 0x80 && ascii_only (i + 1)) in
+  if ascii_only 0 then
+    (* ASCII has no NFKC compatibility decomposition and no accents to
+       strip. Most search candidates take this path, so avoid decoding and
+       rebuilding them through the full Unicode normalizer. *)
+    if lower_case then lowercase_ascii_preserving s else s
+  else
+    let s' = if lower_case then Unicode.lowercase s else s in
+    let normalized = Unicode.nfkc s' in
+    if remove_accents_flag then remove_accents normalized else normalized
+
+let cached_normalize cache compute s =
+  match Mutex.protect search_normalize_cache_mu (fun () -> Hashtbl.find_opt cache.table s) with
+  | Some normalized -> normalized
+  | None ->
+      (* Normalization may itself consult another cache. Compute outside
+         the lock, then charge only the first insertion for this key. *)
+      let normalized = compute s in
+      let entry_bytes = search_normalize_entry_bytes s normalized in
+      if entry_bytes <= search_normalize_cache_budget then
+        Mutex.protect search_normalize_cache_mu (fun () ->
+            if not (Hashtbl.mem cache.table s) then begin
+              if cache.bytes + entry_bytes > search_normalize_cache_budget then begin
+                Hashtbl.clear cache.table;
+                cache.bytes <- 0
+              end;
+              Hashtbl.add cache.table s normalized;
+              cache.bytes <- cache.bytes + entry_bytes
+            end);
+      normalized
+
 (* cljs search-fuzzy/search-normalize *)
 let search_normalize ?(lower_case = true) remove_accents_flag (s : string) : string =
-  let s' = if lower_case then Unicode.lowercase s else s in
-  let normalized = Unicode.nfkc s' in
-  if remove_accents_flag then remove_accents normalized else normalized
+  cached_normalize (search_normalize_cache lower_case remove_accents_flag)
+    (compute_search_normalize ~lower_case remove_accents_flag) s
 
-let normalize_for_score s = search_normalize true (clean_str s)
+(* Key by the original spelling so a cache hit skips clean_str's copies. *)
+let normalize_for_score s =
+  cached_normalize cache_normalize_score (fun text -> search_normalize true (clean_str text)) s
 
-(* cljs search-fuzzy/score — loops over UTF-16 units like cljs seq. *)
-let score_normalized (query : string) (original_s : string) : float =
-  let qu = utf16_units query and su = utf16_units original_s in
-  let qlen = Array.length qu and slen = Array.length su in
-  (* .indexOf original_s query at unit level *)
+let str_len_distance_units len1 len2 =
+  let maxed = max len1 len2 and mined = min len1 len2 in
+  if maxed = 0 then 1.0
+  else 1.0 -. (Float.of_int (maxed - mined) /. Float.of_int maxed)
+
+(* cljs search-fuzzy/score — loops over UTF-16 units like cljs seq. Native
+   decodes those units on demand so a long candidate does not allocate a
+   second array as large as its title. Melange keeps its array-backed text
+   representation behind the same cursor contract. *)
+let score_normalized_units (qu : int array) (original_s : string) : float =
+  let qlen = Array.length qu and slen = utf16_length original_s in
+  (* .indexOf original_s query at unit level. KMP preserves the first-match
+     result while streaming the target units instead of copying them. *)
   let index_of () =
     if qlen = 0 then 0
     else if qlen > slen then -1
     else
-      let rec find i =
-        if i + qlen > slen then -1
-        else
-          let rec eq j = j = qlen || (qu.(j) = su.(i + j) && eq (j + 1)) in
-          if eq 0 then i else find (i + 1)
+      let prefix = Array.make qlen 0 in
+      let rec build matched i =
+        if i < qlen then begin
+          if qu.(i) = qu.(matched) then begin
+            prefix.(i) <- matched + 1;
+            build (matched + 1) (i + 1)
+          end
+          else if matched > 0 then build prefix.(matched - 1) i
+          else begin
+            prefix.(i) <- 0;
+            build 0 (i + 1)
+          end
+        end
       in
-      find 0
+      build 0 1;
+      let cursor = Worker_text.make_unit_cursor original_s in
+      let qi = ref 0 and pos = ref 0 and result = ref (-1) in
+      let exhausted = ref false in
+      while !result < 0 && not !exhausted do
+        let unit = Worker_text.next_unit cursor in
+        if unit < 0 then exhausted := true
+        else begin
+          while !qi > 0 && unit <> qu.(!qi) do
+            qi := prefix.(!qi - 1)
+          done;
+          if unit = qu.(!qi) then
+            if !qi + 1 = qlen then result := !pos - !qi
+            else incr qi;
+          incr pos
+        end
+      done;
+      !result
   in
   let starts_with () =
-    qlen <= slen
-    && (let rec eq j = j = qlen || (qu.(j) = su.(j) && eq (j + 1)) in
-        eq 0)
+    if qlen > slen then false
+    else begin
+      let cursor = Worker_text.make_unit_cursor original_s in
+      let qi = ref 0 and matches = ref true and exhausted = ref false in
+      while !matches && not !exhausted && !qi < qlen do
+        let unit = Worker_text.next_unit cursor in
+        if unit < 0 then exhausted := true
+        else if unit <> qu.(!qi) then matches := false
+        else incr qi
+      done;
+      !matches && not !exhausted
+    end
   in
-  let rec loop qi si mult idx score' =
-    if qi >= qlen then
-      score'
-      +. str_len_distance query original_s
+  let cursor = Worker_text.make_unit_cursor original_s in
+  (* Keep the mutable multiplier/score in a flat float array.  Storing them in
+     refs or passing them through the recursive loop boxes a fresh float for
+     every scanned UTF-16 unit, which dominates allocation on long titles. *)
+  let state = Array.make 2 0.0 in
+  state.(0) <- 1.0;
+  let qi = ref 0 and exhausted = ref false in
+  while not !exhausted && !qi < qlen do
+    let unit = Worker_text.next_unit cursor in
+    if unit < 0 then exhausted := true
+    else if qu.(!qi) = unit then begin
+      state.(1) <- state.(0) +. state.(1);
+      incr qi;
+      state.(0) <- state.(0) +. 1.0
+    end
+    else begin
+      state.(0) <- 1.0;
+      state.(1) <- state.(1) -. 0.1
+    end
+  done;
+  if !exhausted then 0.0
+  else begin
+    let result = state.(1) +. str_len_distance_units qlen slen in
+    let result =
+      result
       +. (if starts_with () then max_string_length +. 10.0
           else if index_of () >= 0 then max_string_length
           else 0.0)
-      +. (if si >= slen then 1.0 else 0.0)
-    else if si >= slen then 0.0
-    else if qu.(qi) = su.(si) then
-      loop (qi + 1) (si + 1) (mult +. 1.0) (idx -. 1.0) (mult +. score')
-    else loop qi (si + 1) 1.0 (idx -. 1.0) (score' -. 0.1)
-  in
-  loop 0 0 1.0 max_string_length 0.0
+    in
+    result +. (if cursor.units_read >= slen then 1.0 else 0.0)
+  end
+
+let score_normalized (query : string) (original_s : string) : float =
+  score_normalized_units (utf16_units query) original_s
 
 let score (oquery : string) (ostr : string) : float =
   score_normalized (normalize_for_score oquery) (normalize_for_score ostr)

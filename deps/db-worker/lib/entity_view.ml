@@ -18,7 +18,7 @@ type node =
 (* A search batch reads many fields and revisits the same pages, tags and
    parents. Fetch one ordered forward slice per id in this snapshot. The
    caller drops the resolver after the batch, including any missing ids. *)
-let batch_reader db =
+let batch_reader ?max_entries db =
   let cache = Hashtbl.create 256 in
   let rec read id =
     match Hashtbl.find_opt cache id with
@@ -29,6 +29,10 @@ let batch_reader db =
           | [] -> None
           | rows -> Some (Batch (db, id, List.rev rows, read))
         in
+        (match max_entries with
+         | Some capacity when Hashtbl.length cache >= capacity ->
+             Hashtbl.clear cache
+         | _ -> ());
         Hashtbl.add cache id result;
         result
   in
@@ -52,14 +56,16 @@ let pulled_stub id =
       [ (Keyword "db/id", Pulled_scalar (Int64 (Int64.of_int id))) ]
   }
 
-let pulled_values (p : pulled_entity) (a : attr) : pulled_value option =
-  List.find_map
-    (fun (k, v) ->
-       match k with
+let rec scan_pulled_attrs a = function
+  | [] -> None
+  | (k, v) :: rest ->
+      (match k with
        | Keyword ka when String.equal ka a -> Some v
        | String ka when String.equal ka a -> Some v
-       | _ -> None)
-    p.pulled_attrs
+       | _ -> scan_pulled_attrs a rest)
+
+let pulled_values (p : pulled_entity) (a : attr) : pulled_value option =
+  scan_pulled_attrs a p.pulled_attrs
 
 (* scalar values of an attr — entity materializes refs (Ref ids);
    pulled scalars pass through; pulled entities surface as Ref. *)

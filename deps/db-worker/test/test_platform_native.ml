@@ -103,6 +103,111 @@ let test_websocket_close_without_peer_reply () =
       check "WebSocket emits close even when the peer keeps the socket open"
         (Atomic.get closed && Web_socket.ready_state ws = 3))
 
+let with_websocket_close_peer ?after_connect payload run =
+  let listener = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen listener 1;
+  let port = match Unix.getsockname listener with
+    | Unix.ADDR_INET (_, port) -> port
+    | _ -> assert false in
+  let echoed_code = Atomic.make None in
+  let close_frame =
+    Printf.sprintf "\x88%c%s" (Char.chr (String.length payload)) payload
+  in
+  let read_close_reply input =
+    let header = really_input_string input 2 in
+    let length = Char.code header.[1] land 0x7f in
+    if Char.code header.[0] <> 0x88 || Char.code header.[1] land 0x80 = 0 then None
+    else
+      let masked = really_input_string input (4 + length) in
+      if length <> 2 then None
+      else
+        let payload = String.init length (fun i ->
+            Char.chr (Char.code masked.[4 + i] lxor Char.code masked.[i mod 4])) in
+        Some (String.get_uint16_be payload 0)
+  in
+  let peer = Thread.create (fun () ->
+      let readable, _, _ = Unix.select [ listener ] [] [] 4. in
+      if readable <> [] then begin
+        let socket, _ = Unix.accept listener in
+        let input = Unix.in_channel_of_descr socket in
+        let output = Unix.out_channel_of_descr (Unix.dup socket) in
+        Fun.protect ~finally:(fun () -> close_in_noerr input; close_out_noerr output) (fun () ->
+            let rec handshake key =
+              let field = String.trim (input_line input) in
+              if field = "" then Option.get key
+              else match String.split_on_char ':' field with
+              | [ name; value ] when String.lowercase_ascii name = "sec-websocket-key" ->
+                  handshake (Some (String.trim value))
+              | _ -> handshake key in
+            let key = handshake None in
+            let accept = Digestif.SHA1.digest_string (key ^ "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+                         |> Digestif.SHA1.to_raw_string |> Base64.encode_exn in
+            Printf.fprintf output
+              "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n%!"
+              accept;
+            Option.iter (fun connected ->
+                let deadline = Unix.gettimeofday () +. 2. in
+                while Atomic.get connected = None && Unix.gettimeofday () < deadline do
+                  Thread.delay 0.001
+                done) after_connect;
+            output_string output close_frame;
+            flush output;
+            let readable, _, _ = Unix.select [ socket ] [] [] 2. in
+            if readable <> [] then
+              match read_close_reply input with
+              | Some code -> Atomic.set echoed_code (Some code)
+              | None -> ())
+      end) () in
+  Fun.protect ~finally:(fun () -> Thread.join peer; Unix.close listener) (fun () ->
+      run (Printf.sprintf "ws://127.0.0.1:%d/rtc" port) echoed_code)
+
+let close_status_payload code reason =
+  Printf.sprintf "%c%c%s" (Char.chr (code lsr 8)) (Char.chr (code land 0xff)) reason
+
+let test_websocket_close_frame_validation () =
+  let connected = Atomic.make None in
+  with_websocket_close_peer ~after_connect:connected "" (fun url _ ->
+      let state_at_close = Atomic.make None in
+      let ws = await (Web_socket.connect ~url ~on_event:(function
+          | Web_socket.Close _ ->
+              Atomic.set state_at_close (Option.map Web_socket.ready_state (Atomic.get connected))
+          | _ -> ())) in
+      Atomic.set connected (Some ws);
+      let deadline = Unix.gettimeofday () +. 2. in
+      while Atomic.get state_at_close = None && Unix.gettimeofday () < deadline do
+        Thread.delay 0.01
+      done;
+      check "peer close callback observes a closed WebSocket"
+        (Atomic.get state_at_close = Some 3));
+  let run_case (name, payload, expected_code, expected_reason) =
+    with_websocket_close_peer payload (fun url echoed_code ->
+      let peer_close = Atomic.make None in
+      let _ws = await (Web_socket.connect ~url ~on_event:(function
+          | Web_socket.Close (code, reason) -> Atomic.set peer_close (Some (code, reason))
+          | _ -> ())) in
+      let deadline = Unix.gettimeofday () +. 2. in
+      while (Atomic.get peer_close = None || Option.is_none (Atomic.get echoed_code))
+            && Unix.gettimeofday () < deadline do
+        Thread.delay 0.01
+      done;
+      check (name ^ " close event")
+        (Atomic.get peer_close = Some (expected_code, expected_reason));
+      check (name ^ " close reply")
+        (Atomic.get echoed_code = Some expected_code))
+  in
+  List.iter run_case
+    [ "peer close", close_status_payload 1001 "going away", 1001, "going away"
+    ; "empty close", "", 1000, ""
+    ; "application close", close_status_payload 3000 "bye 中", 3000, "bye 中"
+    ; "one-byte close", "\x03", 1002, ""
+    ; "reserved 1005", close_status_payload 1005 "", 1002, ""
+    ; "reserved 1006", close_status_payload 1006 "", 1002, ""
+    ; "reserved 1015", close_status_payload 1015 "", 1002, ""
+    ; "unsupported 1016", close_status_payload 1016 "", 1002, ""
+    ; "unsupported 5000", close_status_payload 5000 "", 1002, ""
+    ; "invalid UTF-8 reason", close_status_payload 1001 "bad\xff", 1007, "" ]
+
 let test_websocket_answers_ping preceding_frames expected_messages () =
   let listener = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
@@ -176,6 +281,7 @@ let collect read =
   next ()
 
 let () =
+  test "WebSocket close frame validation" test_websocket_close_frame_validation;
   test "WebSocket ping pong" (test_websocket_answers_ping "" []);
   test "WebSocket buffered ping pong"
     (test_websocket_answers_ping "\x81\x02hi\x81\x02yo" [ "hi"; "yo" ]);
@@ -192,6 +298,21 @@ let () =
           if Sys.os_type = "Win32" || Sys.file_exists "/System/Library/CoreServices/SystemVersion.plist" then
             check "native file creation time is available" (Option.is_some metadata.birthtime_ms));
     check "missing files have no metadata" (await (File_sys.stat path) = None));
+  test "sqlite cached select width after alter table" (fun () ->
+    let db = Sqlite.open_db ~path:":memory:" in
+    Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () ->
+      Sqlite.exec db ~sql:"create table cached_width (id integer primary key, c0 text)" ~bind:[||];
+      Sqlite.exec db ~sql:"insert into cached_width values (1, 'zero')" ~bind:[||];
+      let query () = Sqlite.query db ~sql:"select * from cached_width" ~bind:[||] in
+      let bound () = Sqlite.query db ~sql:"select * from cached_width where id = ?"
+          ~bind:[| Sqlite.Integer 1L |] in
+      ignore (query ());
+      ignore (bound ());
+      Sqlite.exec db ~sql:"alter table cached_width add column c1 text" ~bind:[||];
+      Sqlite.exec db ~sql:"update cached_width set c1 = 'one' where id = 1" ~bind:[||];
+      let expected = [ [| Sqlite.Integer 1L; Sqlite.Text "zero"; Sqlite.Text "one" |] ] in
+      check "unbound select includes the added column" (query () = expected);
+      check "bound select includes the added column" (bound () = expected)));
   test "gzip" (fun () ->
     check "native gzip is supported" (Compression.supported ());
     List.iter (fun payload ->

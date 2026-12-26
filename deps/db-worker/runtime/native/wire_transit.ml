@@ -41,13 +41,6 @@ let scalar_to_transit (t : Wire.t) : T.value =
   | Wire.Array _ | Wire.List _ | Wire.Map _ | Wire.Set _ | Wire.Tagged _ ->
       invalid_arg "compound Transit value is not a scalar"
 
-let write_elements context buffer values write_element =
-  List.iteri
-    (fun index value ->
-      if index > 0 then Buffer.add_char buffer ',';
-      write_element context buffer value)
-    values
-
 let is_stringable_key = function
   | Wire.Array _ | Wire.List _ | Wire.Map _ | Wire.Set _ | Wire.Tagged _ -> false
   | Wire.Nil | Wire.Bool _ | Wire.String _ | Wire.Int _ | Wire.Int64 _
@@ -137,7 +130,7 @@ let rec write_value ~verbose context buffer wire =
         (Transit_json.yojson_of_value context (scalar_to_transit wire))
   | Wire.Array values ->
       Buffer.add_char buffer '[';
-      write_elements context buffer values (write_value ~verbose);
+      write_value_elements ~verbose context buffer 0 values;
       Buffer.add_char buffer ']'
   | Wire.Map entries -> write_map_value ~verbose context buffer entries
   | Wire.Set values ->
@@ -146,6 +139,14 @@ let rec write_value ~verbose context buffer wire =
       write_tagged_array ~verbose context buffer "list" (Wire.Array values)
   | Wire.Tagged (tag, value) ->
       write_tagged_array ~verbose context buffer tag value
+
+and write_value_elements ~verbose context buffer index values =
+  match values with
+  | [] -> ()
+  | value :: rest ->
+      if index > 0 then Buffer.add_char buffer ',';
+      write_value ~verbose context buffer value;
+      write_value_elements ~verbose context buffer (index + 1) rest
 
 and write_tagged_array ~verbose context buffer tag value =
   if verbose then begin
@@ -265,4 +266,37 @@ let buffer_size_hint wire =
 let to_string ?(mode = Wire.Normal) wire =
   let buffer = Buffer.create (buffer_size_hint wire) in
   write_to_buffer ~mode buffer wire;
+  Buffer.contents buffer
+
+let write_serializable_db ~transit_of_schema ~transit_of_datom
+    (db : Datascript.serializable_db) : string =
+  let context = Transit_json.make_write_context Transit_json.Normal in
+  let buffer = Buffer.create 65_536 in
+  let write_value wire =
+    Yojson.Safe.to_buffer buffer
+      (Transit_json.yojson_of_value context (to_transit wire))
+  in
+  let write_key wire =
+    match Transit_json.key_string context (to_transit wire) with
+    | Some key -> write_json_string buffer key
+    | None -> invalid_arg "write_serializable_db: composite map key"
+  in
+  Buffer.add_char buffer '[';
+  write_json_string buffer (Transit_json.write_cache_any context "~#datascript/DB");
+  Buffer.add_char buffer ',';
+  Buffer.add_string buffer "[\"^ \"";
+  Buffer.add_char buffer ',';
+  write_key (Wire.Keyword "schema");
+  Buffer.add_char buffer ',';
+  write_value (transit_of_schema db.serializable_schema);
+  Buffer.add_char buffer ',';
+  write_key (Wire.Keyword "datoms");
+  Buffer.add_char buffer ',';
+  Buffer.add_char buffer '[';
+  List.iteri
+    (fun index datom ->
+      if index > 0 then Buffer.add_char buffer ',';
+      write_value (transit_of_datom datom))
+    db.serializable_datoms;
+  Buffer.add_string buffer "]]]";
   Buffer.contents buffer

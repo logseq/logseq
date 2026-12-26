@@ -28,16 +28,17 @@ module U16 = struct
 
   let sub_string (u : t) start len = to_string (sub_u u start len)
 
+  let rec eq_at (text : t) (sub : t) i m j =
+    j >= m || (text.(i + j) = sub.(j) && eq_at text sub i m (j + 1))
+
   let index_of (text : t) (sub : t) (from : int) : int option =
     let n = Array.length text and m = Array.length sub in
     if m = 0 then Some (min (max 0 from) n)
     else begin
       let rec go i =
         if i + m > n then None
-        else begin
-          let rec eq j = j >= m || (text.(i + j) = sub.(j) && eq (j + 1)) in
-          if eq 0 then Some i else go (i + 1)
-        end
+        else if eq_at text sub i m 0 then Some i
+        else go (i + 1)
       in
       if from >= n then None else go (max 0 from)
     end
@@ -49,25 +50,106 @@ module U16 = struct
     else begin
       let rec go i =
         if i < 0 then None
-        else begin
-          let rec eq j = j >= m || (text.(i + j) = sub.(j) && eq (j + 1)) in
-          if eq 0 then Some i else go (i - 1)
-        end
+        else if eq_at text sub i m 0 then Some i
+        else go (i - 1)
       in
       go (n - m)
     end
 
   let starts_with (text : t) (prefix : t) : bool =
     let n = Array.length text and m = Array.length prefix in
-    m <= n
-    && (let rec eq i = i >= m || (text.(i) = prefix.(i) && eq (i + 1)) in
-        eq 0)
+    m <= n && eq_at text prefix 0 m 0
 
   let ends_with (text : t) (suffix : t) : bool =
     let n = Array.length text and m = Array.length suffix in
-    m <= n
-    && (let rec eq i = i >= m || (text.(n - m + i) = suffix.(i) && eq (i + 1)) in
-        eq 0)
+    m <= n && eq_at text suffix (n - m) m 0
+
+  (* Search verification rejects most candidates.  Scanning UTF-8 directly
+     avoids materializing every candidate as a UTF-16 array just to discover
+     that the needle is absent.  The ring keeps the last [m] UTF-16 units and
+     follows [String.get_utf_8_uchar] malformed-input semantics, matching
+     [utf16_units]. *)
+  let rec ring_eq_at ring (sub : t) start m j =
+    j = m || (ring.((start + j) mod m) = sub.(j) && ring_eq_at ring sub start m (j + 1))
+
+  let index_of_utf8 (text : string) (sub : t) (from : int) : int option =
+    if not Worker_text.native_utf8_strings then index_of (of_string text) sub from
+    else
+      let m = Array.length sub in
+      if m = 0 then Some (min (max 0 from) (Unicode.js_length text))
+      else
+        let ring = Array.make m 0 in
+        let matches ending =
+          let start = ending - m + 1 in
+          start >= from && ring_eq_at ring sub start m 0
+        in
+        let feed u unit_pos =
+          ring.(unit_pos mod m) <- u;
+          if unit_pos + 1 >= m && matches unit_pos then Some (unit_pos - m + 1)
+          else None
+        in
+        let cursor = Worker_text.make_unit_cursor text in
+        let rec scan () =
+          match Worker_text.next_unit cursor with
+          | -1 -> None
+          | unit ->
+              match feed unit (cursor.units_read - 1) with
+              | Some _ as hit -> hit
+              | None -> scan ()
+        in
+        scan ()
+
+  let sub_string_utf8 (text : string) total start len =
+    let start = min total (max 0 start) in
+    let len = max 0 (min len (total - start)) in
+    if len = 0 then ""
+    else begin
+      let end_ = start + len in
+      let byte_len = String.length text in
+      let buf = Buffer.create (min byte_len (len * 4)) in
+      let replacement = Uchar.of_int 0xFFFD in
+      let rec scan byte_pos unit_pos =
+        if byte_pos < byte_len && unit_pos < end_ then begin
+          let decoded = String.get_utf_8_uchar text byte_pos in
+          let uchar = Uchar.utf_decode_uchar decoded in
+          let cp = Uchar.to_int uchar in
+          let byte_next = byte_pos + Uchar.utf_decode_length decoded in
+          let width = if cp > 0xFFFF then 2 else 1 in
+          let unit_end = unit_pos + width in
+          if unit_end > start then begin
+            if unit_pos >= start && unit_end <= end_ then
+              Buffer.add_utf_8_uchar buf uchar
+            else begin
+              let overlap_start = max start unit_pos in
+              let overlap_end = min end_ unit_end in
+              for _ = overlap_start to overlap_end - 1 do
+                Buffer.add_utf_8_uchar buf replacement
+              done
+            end
+          end;
+          scan byte_next unit_end
+        end
+      in
+      scan 0 0;
+      Buffer.contents buf
+    end
+
+  let ends_with_utf8 (text : string) (suffix : t) : bool =
+    let m = Array.length suffix in
+    if m = 0 then true
+    else begin
+      let ring = Array.make m 0 in
+      let cursor = Worker_text.make_unit_cursor text in
+      let rec scan () =
+        match Worker_text.next_unit cursor with
+        | -1 -> cursor.units_read
+        | unit ->
+            ring.((cursor.units_read - 1) mod m) <- unit;
+            scan ()
+      in
+      let total = scan () in
+      total >= m && ring_eq_at ring suffix total m 0
+    end
 
   let char_at (u : t) i = u.(i)
 end
@@ -156,8 +238,17 @@ let add_blocks_fts_triggers (db : Sqlite.db) =
     (fun sql -> Sqlite.exec db ~sql ~bind:[||])
     (blocks_fts_triggers ~trigger_prefix:"blocks" ~fts_table:"blocks_fts")
 
+let pre_spelling_search_db_version = 8
 let pre_fuzzy_search_db_version = 7
 let pre_navigation_version = 6
+let fts_id_keyed_search_db_version = 4
+
+let needs_navigation_backfill version =
+  version = fts_id_keyed_search_db_version || version = pre_navigation_version
+
+let needs_search_backfill version =
+  needs_navigation_backfill version || version = pre_fuzzy_search_db_version
+  || version = pre_spelling_search_db_version
 
 let search_index_version (db : Sqlite.db) : int =
   match Sqlite.query db ~sql:"PRAGMA user_version" ~bind:[||] with
@@ -310,14 +401,15 @@ let insert_names db id names =
   List.iteri (fun i name ->
       let key = navigation_key false name in
       let folded = navigation_key true name in
-      let insert key =
+      (* Bit zero distinguishes aliases. Bit one marks a folded-only spelling. *)
+      let insert key flag =
         if not (is_blank key) then
           Sqlite.exec db ~sql:"INSERT OR IGNORE INTO navigation VALUES (?, ?, ?)"
-            ~bind:[| Sqlite.Text key; Sqlite.Integer (if i = 0 then 0L else 1L);
+            ~bind:[| Sqlite.Text key; Sqlite.Integer (if i = 0 then flag else Int64.succ flag);
                      Sqlite.Text id |]
       in
-      insert key;
-      if key <> folded then insert folded)
+      insert key 0L;
+      if key <> folded then insert folded 2L)
     names
 
 let upsert_blocks (db : Sqlite.db) (blocks : index_item list) : unit =
@@ -428,6 +520,58 @@ let query_to_terms (q : string) : string list =
 
 type term_match = { term : string; idx : int; len : int; mend : int }
 
+(* Search snippets and fuzzy verification revisit the same titles on every
+   keystroke. Keep small byte-bounded caches of UTF-16 unit arrays so long
+   hostile titles do not pay full conversion for every result render. *)
+type utf16_unit_cache =
+  { table : (string, U16.t) Hashtbl.t
+  ; mutable pinned_bytes : int
+  }
+
+let new_utf16_unit_cache () =
+  { table = Hashtbl.create 128; pinned_bytes = 0 }
+
+let utf16_unit_cache_mu = Mutex.create ()
+let utf16_unit_cache_budget = 2 * 1024 * 1024
+let utf16_unit_entry_overhead = 96
+let normalized_unit_cache = new_utf16_unit_cache ()
+let lowercase_unit_cache = new_utf16_unit_cache ()
+
+let utf16_unit_entry_bytes text units =
+  String.length text + utf16_unit_entry_overhead
+  + (Array.length units * (Sys.word_size / 8))
+
+let lookup_cached_units cache text =
+  Mutex.protect utf16_unit_cache_mu (fun () ->
+      Hashtbl.find_opt cache.table text)
+
+let cache_units cache text units =
+  let entry_bytes = utf16_unit_entry_bytes text units in
+  if entry_bytes <= utf16_unit_cache_budget then
+    Mutex.protect utf16_unit_cache_mu (fun () ->
+        match Hashtbl.find_opt cache.table text with
+        | Some _ -> ()
+        | None ->
+            if cache.pinned_bytes + entry_bytes > utf16_unit_cache_budget then begin
+              Hashtbl.clear cache.table;
+              cache.pinned_bytes <- 0
+            end;
+            Hashtbl.replace cache.table text units;
+            cache.pinned_bytes <- cache.pinned_bytes + entry_bytes);
+  units
+
+let cached_utf16_units text =
+  match lookup_cached_units normalized_unit_cache text with
+  | Some units -> units
+  | None -> cache_units normalized_unit_cache text (U16.of_string text)
+
+let lowercase_units text =
+  match lookup_cached_units lowercase_unit_cache text with
+  | Some units -> units
+  | None ->
+      cache_units lowercase_unit_cache text
+        (cached_utf16_units (Unicode.lowercase text))
+
 let overlap_match (a : term_match) (b : term_match) =
   a.idx < b.mend && b.idx < a.mend
 
@@ -447,58 +591,134 @@ let find_non_overlap_term_match (text_lc : U16.t) (term : string)
 (* Unicode case mappings can change UTF-16 length: for example, U+0130
    lowercases to "i" plus U+0307. Matching is performed in lowercased
    coordinates, while snippets and highlights are sliced from the original
-   string. Build monotone boundary maps so a match overlapping part of an
-   expanded scalar covers that scalar in original coordinates. *)
-let lowercase_boundary_maps (text : string) (lower_len : int)
-    : int array * int array =
+   string. Only match endpoints are needed, so scan the original UTF-16 units once
+   and fill just those endpoints instead of dense boundary arrays. *)
+let map_lowercase_boundaries text lower_len matches =
   let lowercase_len_cache = Hashtbl.create 31 in
+  let items = Array.of_list matches in
+  let count = Array.length items in
+  let starts = Array.make count (-1) in
+  let ends = Array.make count (-1) in
+  let start_index = ref 0 in
+  let end_index = ref 0 in
   let original = U16.of_string text in
   let n = Array.length original in
-  let start_map = Array.make (lower_len + 1) 0 in
-  let end_map = Array.make (lower_len + 1) 0 in
-  let rec loop original_pos lower_pos =
-    if original_pos < n then begin
-      let scalar_len =
-        if original_pos + 1 < n && original.(original_pos) >= 0xD800
-           && original.(original_pos) <= 0xDBFF
-           && original.(original_pos + 1) >= 0xDC00
-           && original.(original_pos + 1) <= 0xDFFF
-        then 2 else 1
-      in
-      let scalar = U16.sub_string original original_pos scalar_len in
-      let cp =
-        if scalar_len = 2 then
-          0x10000 + ((original.(original_pos) - 0xD800) lsl 10)
-          + (original.(original_pos + 1) - 0xDC00)
-        else original.(original_pos)
-      in
-      let mapped_len =
-        if cp < 0x80 then 1
-        else
-          match Hashtbl.find_opt lowercase_len_cache cp with
-          | Some n -> n
-          | None ->
-              let n = Unicode.js_length (Unicode.lowercase scalar) in
-              Hashtbl.add lowercase_len_cache cp n;
-              n
-      in
-      for k = 0 to mapped_len do
-        let lp = lower_pos + k in
-        if lp <= lower_len then begin
-          start_map.(lp) <-
-            (if k = mapped_len then original_pos + scalar_len
-             else original_pos);
-          end_map.(lp) <-
-            (if k = 0 then original_pos else original_pos + scalar_len)
-        end
-      done;
-      loop (original_pos + scalar_len) (lower_pos + mapped_len)
-    end
-    else if lower_pos <> lower_len then
-      invalid_arg "Inconsistent UTF-16 length after lowercasing"
+  let original_pos = ref 0 in
+  let lower_pos = ref 0 in
+  while !original_pos < n do
+    let scalar_len = Worker_text.scalar_width original !original_pos in
+    let cp =
+      if scalar_len = 2 then
+        0x10000 + ((original.(!original_pos) - 0xD800) lsl 10)
+        + (original.(!original_pos + 1) - 0xDC00)
+      else original.(!original_pos)
+    in
+    let mapped_len =
+      if cp < 0x80 then 1
+      else
+        match Hashtbl.find_opt lowercase_len_cache cp with
+        | Some n -> n
+        | None ->
+            let scalar = U16.sub_string original !original_pos scalar_len in
+            let n = Unicode.js_length (Unicode.lowercase scalar) in
+            Hashtbl.add lowercase_len_cache cp n;
+            n
+    in
+    let lower_end = !lower_pos + mapped_len in
+    let original_end = !original_pos + scalar_len in
+    (* Match positions are sorted and non-overlapping, so each endpoint is
+       examined once across the whole text scan. *)
+    while !start_index < count && items.(!start_index).idx <= lower_end do
+      let m = items.(!start_index) in
+      starts.(!start_index) <-
+        (if m.idx = lower_end then original_end else !original_pos);
+      incr start_index
+    done;
+    while !end_index < count && items.(!end_index).mend <= lower_end do
+      let m = items.(!end_index) in
+      ends.(!end_index) <-
+        (if m.mend = !lower_pos then !original_pos else original_end);
+      incr end_index
+    done;
+    original_pos := original_end;
+    lower_pos := lower_end
+  done;
+  if !lower_pos <> lower_len then
+    invalid_arg "Inconsistent UTF-16 length after lowercasing";
+  List.mapi
+    (fun index m ->
+       let idx = starts.(index) and mend = ends.(index) in
+       if idx < 0 || mend < 0 then invalid_arg "Missing lowercase boundary mapping";
+       { m with idx; len = mend - idx; mend })
+    matches
+
+let ascii_only s =
+  let rec loop i =
+    i = String.length s || (Char.code s.[i] < 0x80 && loop (i + 1))
   in
-  loop 0 0;
-  start_map, end_map
+  loop 0
+
+let ascii_lower_code c =
+  if c >= Char.code 'A' && c <= Char.code 'Z' then c + 32 else c
+
+let rec ascii_lowercase_eq_at text term i j m =
+  j >= m
+  || (ascii_lower_code (Char.code text.[i + j])
+      = ascii_lower_code (Char.code term.[j])
+      && ascii_lowercase_eq_at text term i (j + 1) m)
+
+let index_of_ascii_lowercase text term from =
+  let n = String.length text and m = String.length term in
+  if m = 0 then Some (min (max 0 from) n)
+  else
+    let rec loop i =
+      if i + m > n then None
+      else if ascii_lowercase_eq_at text term i 0 m then Some i
+      else loop (i + 1)
+    in
+    if from >= n then None else loop (max 0 from)
+
+(* ASCII case mapping is total, length-preserving, and uses one UTF-16 unit
+   per byte. Scan it in place rather than materializing a lowercased copy and
+   UTF-16 array for every long result title. *)
+let find_non_overlap_ascii_term_match text term selected =
+  (* Compatibility characters such as U+212A KELVIN SIGN lowercase to ASCII,
+     so test the lowercased term rather than rejecting every non-ASCII input. *)
+  let lowered = Unicode.lowercase term in
+  if not (ascii_only lowered) then None
+  else
+    let rec loop from =
+      match index_of_ascii_lowercase text lowered from with
+      | None -> None
+      | Some idx ->
+          let len = String.length lowered in
+          let m = { term; idx; len; mend = idx + len } in
+          if List.exists (overlap_match m) selected then loop (idx + 1)
+          else Some m
+    in
+    loop 0
+
+let lowercase_contains text needle =
+  if ascii_only text then
+    let lowered = Unicode.lowercase needle in
+    ascii_only lowered && index_of_ascii_lowercase text lowered 0 <> None
+  else Ns_util.str_contains (Unicode.lowercase text) needle
+
+let select_matches_ascii text terms =
+  let with_order = List.mapi (fun i t -> (i, t)) terms in
+  let sorted =
+    List.stable_sort
+      (fun (i1, t1) (i2, t2) ->
+        let l1 = Fz.utf16_length t1 and l2 = Fz.utf16_length t2 in
+        if l1 <> l2 then compare l2 l1 else compare i1 i2)
+      with_order
+  in
+  List.fold_left
+    (fun sel (_, term) ->
+       match find_non_overlap_ascii_term_match text term sel with
+       | Some m -> m :: sel
+       | None -> sel)
+    [] sorted
 
 let select_matches text_lc terms =
   let with_order = List.mapi (fun i t -> (i, t)) terms in
@@ -518,19 +738,18 @@ let select_matches text_lc terms =
     [] sorted
 
 let find_matches text terms =
-  let text_lc = U16.of_string (Unicode.lowercase text) in
-  let matches =
-    select_matches text_lc terms
+  if ascii_only text then
+    select_matches_ascii text terms
     |> List.stable_sort (fun a b -> compare a.idx b.idx)
-  in
-  if matches = [] || Unicode.js_length text = Array.length text_lc then matches
   else
-    let start_map, end_map = lowercase_boundary_maps text (Array.length text_lc) in
-    List.map
-      (fun m ->
-        let idx = start_map.(m.idx) and mend = end_map.(m.mend) in
-        { m with idx; len = mend - idx; mend })
-      matches
+    let text_lc = lowercase_units text in
+    let matches =
+      select_matches text_lc terms
+      |> List.stable_sort (fun a b -> compare a.idx b.idx)
+    in
+    if matches = [] || Unicode.js_length text = Array.length text_lc then matches
+    else
+      map_lowercase_boundaries text (Array.length text_lc) matches
 
 (* Only the final splices share a range. Window selection and scoring need
    every term, even when two lowercase hits cover one original scalar. *)
@@ -565,21 +784,64 @@ let snippet_window (text : U16.t) (idx : int) (match_len : int) (window_len : in
   let snippet_end = min text_len (snippet_start + window_len) in
   U16.sub_string text snippet_start (snippet_end - snippet_start)
 
+(* Search snippets are bounded even when titles are not. Decode only the
+   candidate window on native UTF-8 strings instead of materializing the whole
+   title as a UTF-16 array before cutting a few hundred units out of it. *)
+let snippet_window_utf8 text text_len idx match_len window_len =
+  let window_start = max 0 (idx - (window_len / 2)) in
+  let min_end = min text_len (idx + match_len) in
+  let window_end = min text_len (max min_end (window_start + window_len)) in
+  let window =
+    U16.of_string
+      (U16.sub_string_utf8 text text_len window_start (window_end - window_start))
+  in
+  let relative_idx = idx - window_start in
+  let break_idx = find_break_before window 0 relative_idx in
+  let relative_start =
+    min (window_end - window_start)
+      (max 0 (match break_idx with Some b -> b + 1 | None -> 0))
+  in
+  let snippet_start = window_start + relative_start in
+  let snippet_end = min text_len (snippet_start + window_len) in
+  U16.sub_string_utf8 text text_len snippet_start (snippet_end - snippet_start)
+
+let blit_units src src_pos dst dst_pos len =
+  Array.blit src src_pos dst dst_pos len;
+  dst_pos + len
+
 let highlight_terms_u (text_u : U16.t) (terms : string list) (max_len : int) : string =
-  let clipped = U16.sub_u text_u 0 max_len in
+  let clipped =
+    if max_len >= Array.length text_u then text_u else U16.sub_u text_u 0 max_len
+  in
   (* find-matches must see the clipped *string*: cljs clips the string
      then indexes it, so work on the clipped text's own unit array. *)
   let clipped_s = U16.to_string clipped in
-  let matches = find_matches clipped_s terms |> highlight_ranges in
-  List.fold_left
-    (fun (acc : string) (m : term_match) ->
-       let acc_u = U16.of_string acc in
-       U16.sub_string acc_u 0 m.idx
-       ^ snippet_highlight_start
-       ^ U16.sub_string acc_u m.idx m.len
-       ^ snippet_highlight_end
-       ^ U16.sub_string acc_u (m.idx + m.len) (Array.length acc_u - m.idx - m.len))
-    clipped_s matches
+  (* highlight_ranges consumes ascending matches by prepending, so reversing
+     its result emits ranges in input order. *)
+  let ranges = find_matches clipped_s terms |> highlight_ranges |> List.rev in
+  if ranges = [] then clipped_s
+  else begin
+    let marker_len = Array.length hl_start_u + Array.length hl_end_u in
+    let out_len = Array.length clipped + (List.length ranges * marker_len) in
+    let out = Array.make out_len 0 in
+    let input_pos = ref 0 in
+    let output_pos = ref 0 in
+    let remaining = ref ranges in
+    while !remaining <> [] do
+      match !remaining with
+      | [] -> ()
+      | m :: rest ->
+          output_pos := blit_units clipped !input_pos out !output_pos (m.idx - !input_pos);
+          output_pos := blit_units hl_start_u 0 out !output_pos (Array.length hl_start_u);
+          output_pos := blit_units clipped m.idx out !output_pos m.len;
+          output_pos := blit_units hl_end_u 0 out !output_pos (Array.length hl_end_u);
+          input_pos := m.idx + m.len;
+          remaining := rest
+    done;
+    output_pos := blit_units clipped !input_pos out !output_pos (Array.length clipped - !input_pos);
+    if !output_pos <> out_len then invalid_arg "Inconsistent highlight output length";
+    U16.to_string out
+  end
 
 let highlight_terms (text : string) (terms : string list) (max_len : int) : string =
   highlight_terms_u (U16.of_string text) terms max_len
@@ -590,9 +852,8 @@ let count_byte_substring (text : string) (needle : string) : int =
   else
     let rec loop i count =
       if i + n > len then count
-      else
-        let rec eq j = j >= n || (text.[i + j] = needle.[j] && eq (j + 1)) in
-        if eq 0 then loop (i + n) (count + 1) else loop (i + 1) count
+      else if String_scan.match_bytes text i needle 0 n then loop (i + n) (count + 1)
+      else loop (i + 1) count
     in
     loop 0 0
 
@@ -609,9 +870,8 @@ let strip_highlight_markers (s : string) : string =
       let n = String.length src and m = String.length pattern in
       let b = Buffer.create n in
       let rec go i =
-        if i + m <= n && String.sub src i m = pattern then begin
-          Buffer.add_string b ""; go (i + m)
-        end else if i < n then begin
+        if String_scan.match_at src i pattern then go (i + m)
+        else if i < n then begin
           Buffer.add_char b src.[i]; go (i + 1)
         end
       in
@@ -620,9 +880,8 @@ let strip_highlight_markers (s : string) : string =
     rep_all (rep_all s ~pattern:snippet_highlight_start) ~pattern:snippet_highlight_end
   end
 
-let keep_result_tail (result : string) (text : string) : bool =
+let keep_result_tail (result : string) ends_with : bool =
   let plain = U16.of_string (strip_highlight_markers result) in
-  let text_u = U16.of_string text in
   let tail =
     match U16.last_index_of plain ellipsis_u with
     | Some idx ->
@@ -630,7 +889,7 @@ let keep_result_tail (result : string) (text : string) : bool =
           (Array.length plain - idx - Array.length ellipsis_u)
     | None -> plain
   in
-  U16.length tail = 0 || U16.ends_with text_u tail
+  U16.length tail = 0 || ends_with tail
 
 (* strip leading/trailing literal "..." (cljs replace #"^(?:\.{3})|(?:\.{3})$") *)
 let strip_edge_dots (s : string) : string =
@@ -670,10 +929,16 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
         in
         (match text', matches with
          | Some text_s, (m1 :: _ as ms) ->
-             let text_u = U16.of_string text_s in
-             let prefix =
-               U16.sub_string text_u 0 (min snippet_prefix_length (Array.length text_u))
+             let text_len, slice, window, ends_with =
+               if Worker_text.native_utf8_strings then
+                 let len = Unicode.js_length text_s in
+                 len, U16.sub_string_utf8 text_s len, snippet_window_utf8 text_s len,
+                 U16.ends_with_utf8 text_s
+               else
+                 let units = U16.of_string text_s in
+                 U16.length units, U16.sub_string units, snippet_window units, U16.ends_with units
              in
+             let prefix = slice 0 (min snippet_prefix_length text_len) in
              let merged_window_len =
                max 0 (max_snippet_length - snippet_prefix_length - Array.length ellipsis_u)
              in
@@ -685,7 +950,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
              let match_terms = List.map (fun m -> m.term) ms in
              let m2 = match ms with _ :: m2 :: _ -> Some m2 | _ -> None in
              let use_window =
-               Array.length text_u > max_snippet_length
+               text_len > max_snippet_length
                && (match m2 with Some m -> m.mend | None -> m1.mend) >= max_snippet_length
              in
              let close =
@@ -698,7 +963,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
              let result =
                if not use_window then highlight_terms text_s terms max_snippet_length
                else if use_merge then
-                 let snip = snippet_window text_u m1.idx m1.len merged_window_len in
+                 let snip = window m1.idx m1.len merged_window_len in
                  prefix ^ snippet_ellipsis
                  ^ highlight_terms snip match_terms merged_window_len
                else begin
@@ -708,7 +973,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                  if prefix_full_hit then
                    let snip2 =
                      match m2 with
-                     | Some m -> snippet_window text_u m.idx m.len split_window_len
+                     | Some m -> window m.idx m.len split_window_len
                      | None -> ""
                    in
                    let hp =
@@ -717,7 +982,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                    hp ^ snippet_ellipsis ^ highlight_terms snip2 term2 split_window_len
                  else if cross_prefix_hit then
                    let prefix_for_split =
-                     U16.sub_string text_u 0 (min m1.mend (Array.length text_u))
+                     slice 0 (min m1.mend text_len)
                    in
                    let cross_window_len =
                      max 0
@@ -727,7 +992,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                    in
                    let snip2 =
                      match m2 with
-                     | Some m -> snippet_window text_u m.idx m.len cross_window_len
+                     | Some m -> window m.idx m.len cross_window_len
                      | None -> ""
                    in
                    let hp =
@@ -736,10 +1001,10 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                    in
                    hp ^ snippet_ellipsis ^ highlight_terms snip2 term2 cross_window_len
                  else
-                   let snip1 = snippet_window text_u m1.idx m1.len split_window_len in
+                   let snip1 = window m1.idx m1.len split_window_len in
                    let snip2 =
                      match m2 with
-                     | Some m -> snippet_window text_u m.idx m.len split_window_len
+                     | Some m -> window m.idx m.len split_window_len
                      | None -> ""
                    in
                    prefix ^ snippet_ellipsis
@@ -750,7 +1015,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
              in
              if (not (String.length result >= 3
                       && String.sub result (String.length result - 3) 3 = "..."))
-                && not (keep_result_tail result text_s)
+                && not (keep_result_tail result ends_with)
              then Some (result ^ "...")
              else Some result
          | _ -> base)
@@ -892,14 +1157,14 @@ let build_search_bind ?(match_input = get_match_input) q input page limit
   | true, None, Some lp -> [| t input; t lp; Sqlite.Integer (Int64.of_int limit) |]
   | _ -> [| t input; Sqlite.Integer (Int64.of_int limit) |]
 
-let score_index_row normalized_q row title =
+let score_index_row normalized_qu row title =
   let normalized_title =
     match row with
     | [| _; _; _; Sqlite.Text cached |]
     | [| _; _; _; _; Sqlite.Text cached |] -> cached
     | _ -> Fz.normalize_for_score title
   in
-  Fz.score_normalized normalized_q normalized_title
+  Fz.score_normalized_units normalized_qu normalized_title
 
 let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~q
     ~input ~page ~limit : result list =
@@ -910,14 +1175,14 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
     Sqlite.query db ~sql ~bind
   in
   let results_of rows =
-    let normalized_q = Fz.normalize_for_score q in
+    let normalized_qu = Fz.utf16_units (Fz.normalize_for_score q) in
     List.filter_map
       (fun row ->
          if Array.length row >= 3 then
            let id = row.(0) and page = row.(1) and title = row.(2) in
            match bind_text_opt title with
            | Some t ->
-               let score = score_index_row normalized_q row t in
+               let score = score_index_row normalized_qu row t in
                Some
                  (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
                     ~title:t ~keyword_score:score ())
@@ -978,7 +1243,7 @@ let fuzzy_like_pattern q = like_escape ~fuzzy:true q
 let exec_rows (db : Sqlite.db) ~sql ~bind = Sqlite.query db ~sql ~bind
 
 let fuzzy_block_rows_to_results (q : string) (rows : Sqlite.row list) : result list =
-  let normalized_q = Fz.normalize_for_score q in
+  let normalized_qu = Fz.utf16_units (Fz.normalize_for_score q) in
   let scored =
     List.filter_map
       (fun row ->
@@ -986,7 +1251,7 @@ let fuzzy_block_rows_to_results (q : string) (rows : Sqlite.row list) : result l
            let id = row.(0) and page = row.(1) and title = row.(2) in
            match bind_text_opt title with
            | Some t ->
-               let score = score_index_row normalized_q row t in
+               let score = score_index_row normalized_qu row t in
                if score > 0. then
                  Some
                    (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
@@ -1182,7 +1447,18 @@ let title_ref_replacement id_to_title ~match_ ~groups ~offset:_ ~input:_ =
   | Some ref_title ->
       if hash_prefix = "#" && not (String.contains ref_title ' ') then
         "#" ^ ref_title
-      else hash_prefix ^ "[[" ^ ref_title ^ "]]"
+      else if Sys.backend_type = Other "Melange" then
+        (* Melange concatenates JS strings directly but copies Bytes through a numeric array. *)
+        hash_prefix ^ "[[" ^ ref_title ^ "]]"
+      else begin
+        let prefix = if hash_prefix = "#" then "#[[" else "[[" in
+        let prefix_len = String.length prefix and title_len = String.length ref_title in
+        let out = Bytes.create (prefix_len + title_len + 2) in
+        Bytes.blit_string prefix 0 out 0 prefix_len;
+        Bytes.blit_string ref_title 0 out prefix_len title_len;
+        Bytes.blit_string "]]" 0 out (prefix_len + title_len) 2;
+        Bytes.unsafe_to_string out
+      end
   | None -> match_
 
 let replace_title_refs_once content id_to_title =
@@ -1350,6 +1626,8 @@ let backfill_navigation db graph_db ~after ~last =
   Sqlite.transaction db (fun () ->
       List.iter (function
         | [| Sqlite.Text id |] ->
+            (* Replace the v7/v8 unmarked spellings atomically per batch. *)
+            Sqlite.exec db ~sql:"DELETE FROM navigation WHERE id = ?" ~bind:[| Sqlite.Text id |];
             Option.iter (fun e -> insert_names db id (navigation_names (Ev.of_entity e)))
               (Datascript.entity graph_db (Lookup_ref ("block/uuid", Uuid id)))
         | _ -> ()) rows)
@@ -2240,19 +2518,39 @@ let rec take n = function
    appending FF (never a UTF-8 byte) bounds even a non-ASCII prefix.
    Recheck the live spelling: folded keys share the same index and the
    listener can still be catching up to a rename or visibility change. *)
+(* A spelling hit can be stale, hidden, duplicated or accent-folded. Only
+   verified rows count towards the limit. Each query supplies a total order. *)
+let verified_prefix_batches ~limit ~batch_size ~fetch ~verify ~rank_window =
+  let rec collect offset size remaining acc =
+    let rows = fetch ~offset ~size in
+    let hits =
+      if rank_window then List.filter_map verify rows
+      else List.to_seq rows |> Seq.filter_map verify |> Seq.take remaining |> List.of_seq
+    in
+    let acc = List.rev_append hits acc in
+    let remaining = remaining - List.length hits in
+    if remaining <= 0 || List.length rows < size then List.rev acc
+    else collect (offset + size) (size * 2) remaining acc
+  in
+  collect 0 batch_size limit []
+
+let prefix_batch db sql query ~offset ~size =
+  exec_rows db ~sql
+    ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int size);
+             Sqlite.Integer (Int64.of_int offset) |]
+
 let navigation_hits ?accept graph_db search_db ~q ~opts =
   let key = navigation_key opts.opt_remove_accents in
   let prefix = key q in
   if is_blank prefix || tag_title_query q <> None || opts.opt_page <> None
      || opts.opt_code_only || opts.opt_node_class_ids <> None then []
   else
-    let rows condition order =
-      Sqlite.query search_db
-        ~sql:("SELECT name, kind, id FROM navigation WHERE " ^ condition
-              ^ " ORDER BY " ^ order)
-        ~bind:[| Sqlite.Text prefix |]
+    let select =
+      "SELECT name, kind & 1 AS role, id FROM navigation WHERE "
+      ^ (if opts.opt_remove_accents then "" else "kind < 2 AND ")
     in
-    let exact = rows "name = ?1" "kind, id" in
+    let exact = Sqlite.query search_db
+        ~sql:(select ^ "name = ?1 ORDER BY role, id") ~bind:[| Sqlite.Text prefix |] in
     let seen = Hashtbl.create 32 in
     let verify = function
       | [| Sqlite.Text name; Sqlite.Integer kind; Sqlite.Text id |]
@@ -2284,17 +2582,19 @@ let navigation_hits ?accept graph_db search_db ~q ~opts =
     in
     let exact = List.filter_map verify exact in
     let range = "name > ?1 AND name < CAST(?1 || x'ff' AS TEXT)" in
+    let select = select ^ range in
+    let sql, batch_size =
+      match accept with
+      | None -> select ^ " ORDER BY length(name), name, role, id LIMIT ?2 OFFSET ?3", 32
+      | Some _ ->
+          (* Cmd-K ranks a bounded window of the name index by length. *)
+          "SELECT name, role, id FROM (" ^ select
+          ^ " ORDER BY name, kind, id LIMIT ?2 OFFSET ?3)"
+          ^ " ORDER BY length(name), name, role, id", 128
+    in
     let prefixes =
-      (match accept with
-       | None -> rows range "length(name), name, kind, id LIMIT 32"
-       | Some _ ->
-           (* Bound the index range before sorting by length. Refill
-              from up to four batches of spellings after verification. *)
-           Sqlite.query search_db ~bind:[| Sqlite.Text prefix |]
-             ~sql:("SELECT name, kind, id FROM (SELECT name, kind, id FROM navigation WHERE "
-                   ^ range ^ " ORDER BY name, kind, id LIMIT 128)"
-                   ^ " ORDER BY length(name), name, kind, id"))
-      |> List.to_seq |> Seq.filter_map verify |> Seq.take 32 |> List.of_seq
+      verified_prefix_batches ~limit:32 ~batch_size
+        ~fetch:(prefix_batch search_db sql prefix) ~verify ~rank_window:false
       |> List.stable_sort (fun (_, _, _, a) (_, _, _, b) -> compare b.keyword_score a.keyword_score) in
     exact @ prefixes
 
@@ -2328,38 +2628,50 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
   let prefix = Fz.search_normalize remove_accents (Ldb.page_name_sanity_lc q) in
   if is_blank prefix || limit <= 0 then []
   else
-    let indexed_prefix = Fz.search_normalize true prefix in
+    let lookup_prefix = navigation_key remove_accents q in
     let sql, query =
-      if has_trigram indexed_prefix then
-        "select id from blocks_fts where id = page and title match ?",
-        fts_phrase_input indexed_prefix
+      if lookup_prefix = "" || needs_navigation_backfill (search_index_version search_db) then
+        (* An empty navigation key would scan every page. The complete
+           blocks index also serves queries until navigation backfill commits. *)
+        let indexed = Fz.search_normalize true prefix in
+        if has_trigram indexed then
+          "SELECT id FROM blocks_fts WHERE id = page AND title MATCH ?1 ORDER BY length(title), id",
+          fts_phrase_input indexed
+        else
+          "SELECT id FROM blocks WHERE id = page AND (title LIKE ?1 ESCAPE '\\' OR title GLOB '*[^ -~]*') ORDER BY length(title), id",
+          "%" ^ like_escape indexed ^ "%"
       else
-        (* Trigrams need three code points and LIKE only folds ASCII. *)
-        "select id from blocks where id = page and (title like ? escape '\\' or title glob '*[^ -~]*')",
-        "%" ^ like_escape indexed_prefix ^ "%"
+        (* Keys trim boundary whitespace. Probe the wider range, then
+           verify the untrimmed spelling against the current graph. *)
+        "SELECT id FROM navigation WHERE "
+        ^ (if remove_accents then "kind IN (0,2)" else "kind = 0")
+        ^ " AND name >= ?1 AND name < CAST(?1 || x'ff' AS TEXT) "
+        ^ "GROUP BY id ORDER BY length(MIN(name)), MIN(name), id",
+        lookup_prefix
     in
-    let rows =
-      if candidate_limit > 0 then
-        exec_rows search_db ~sql:(sql ^ " order by length(title) limit ?")
-          ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int candidate_limit) |]
-      else exec_rows search_db ~sql ~bind:[| Sqlite.Text query |]
+    (* Short prefix ranges can still contain many pages, so this batch cannot
+       retain every page. *)
+    let read = Ev.batch_reader ~max_entries:256 graph_db in
+    let verify = function
+      | [| Sqlite.Text id |] ->
+          Option.bind
+            (find_datom graph_db Avet ~a:"block/uuid" ~v:(Uuid id) ())
+            (fun entity_datom ->
+               Option.bind (read entity_datom.e) (fun page ->
+                   match Ev.string_value page "block/name", Ev.title page with
+                   | Some name, Some title
+                     when Ev.is_page page && not (hidden_entity page)
+                          && String.starts_with ~prefix
+                               (Fz.search_normalize remove_accents name) ->
+                       Some (result_of_row ~id ~page:id ~title
+                               ~keyword_score:(Fz.score q title) ())
+                   | _ -> None))
+      | _ -> None
     in
-    rows
-    |> List.filter_map (function
-           | [| Sqlite.Text id |] ->
-               Option.bind
-                 (Datascript.entity graph_db (Lookup_ref ("block/uuid", Uuid id)))
-                 (fun entity ->
-                    let page = Ev.of_entity entity in
-                    match Ev.string_value page "block/name", Ev.title page with
-                    | Some name, Some title
-                      when Ev.is_page page && not (hidden_entity page)
-                           && String.starts_with ~prefix
-                                (Fz.search_normalize remove_accents name) ->
-                        Some (result_of_row ~id ~page:id ~title
-                                ~keyword_score:(Fz.score q title) ())
-                    | _ -> None)
-           | _ -> None)
+    (if candidate_limit > 0 then
+       verified_prefix_batches ~limit ~batch_size:candidate_limit ~verify ~rank_window:true
+         ~fetch:(prefix_batch search_db (sql ^ " LIMIT ?2 OFFSET ?3") query)
+     else exec_rows search_db ~sql ~bind:[| Sqlite.Text query |] |> List.filter_map verify)
     |> List.stable_sort (fun a b -> compare b.keyword_score a.keyword_score)
     |> take limit
 
@@ -2640,26 +2952,56 @@ module Cmdk = struct
     ; "match-normalized-offsets-utf16", List (List.map (fun (i, j) ->
           List [offset i; offset j]) hit.spans) ]
 
-  let boundary units i =
-    i = 0 || units.(i - 1) <= 32
-    || List.mem units.(i - 1) [45; 47; 58; 95; 0xFF1A]
+  let boundary_unit unit =
+    unit <= 32 || List.mem unit [45; 47; 58; 95; 0xFF1A]
 
-  let make_hit row tier source units spans score =
+  let boundary units i = i = 0 || boundary_unit units.(i - 1)
+
+  let make_hit_metrics row tier source text_length boundaries spans score =
     let field = match tier, source with
       | _, Context -> 2
       | Phrase, (Page_name | Alias_name) when fst (List.hd spans) > 0 -> 1
       | Fuzzy, Alias_name -> 1
       | Fuzzy, Body -> 2
       | _ -> 0 in
-    let first, last, boundaries = List.fold_left (fun (lo, hi, n) (i, j) ->
-        min i lo, max j hi, (if boundary units i then n + 1 else n))
-        (Array.length units, 0, 0) spans in
+    let first, last = List.fold_left (fun (lo, hi) (i, j) ->
+        min i lo, max j hi) (text_length, 0) spans in
     let width = max 0 (last - first) in
     { row; tier; source; spans;
-      quality = field, -boundaries, (if first = 0 then 0 else 1), width, -.score, Array.length units }
+      quality = field, -boundaries, (if first = 0 then 0 else 1), width, -.score, text_length }
+
+  let make_hit row tier source units spans score =
+    let boundaries = List.fold_left (fun n (i, _) ->
+        if boundary units i then n + 1 else n) 0 spans in
+    make_hit_metrics row tier source (Array.length units) boundaries spans score
+
+  let make_scanned_hit row tier source text spans score =
+    let cached =
+      if Worker_text.native_utf8_strings then lookup_cached_units normalized_unit_cache text
+      else Some (cached_utf16_units text)
+    in
+    match cached with
+    | Some units -> make_hit row tier source units spans score
+    | None ->
+        (* Visit starts in UTF-16 order, retaining repeated starts and the
+           original query order of the spans returned to the caller. *)
+        let cursor = Worker_text.make_unit_cursor text in
+        let previous = ref (-1) in
+        let boundaries = List.fold_left (fun n (i, _) ->
+            while cursor.units_read < i do
+              previous := Worker_text.next_unit cursor;
+              if !previous = -1 then invalid_arg "Cmdk.make_scanned_hit: span outside text"
+            done;
+            if i = 0 || boundary_unit !previous then n + 1 else n)
+            0 (List.sort compare spans) in
+        while Worker_text.next_unit cursor <> -1 do () done;
+        make_hit_metrics row tier source cursor.units_read boundaries spans score
 
   let locate text term =
     Option.map (fun i -> i, i + Array.length term) (U16.index_of text term 0)
+
+  let locate_text text term =
+    Option.map (fun i -> i, i + Array.length term) (U16.index_of_utf8 text term 0)
 
   (* Keep surrogate pairs together when matching initials. *)
   let fuzzy_spans text query =
@@ -2819,7 +3161,7 @@ module Cmdk = struct
           let result = result_of_row ~id ~block ~page:(bind_text row.(1)) () in
           let field source text =
             let text = normalize text in
-            classify result source text (U16.of_string text)
+            classify result source text
           in
           (* Never use the concatenated search document as evidence. *)
           match Option.bind (block_result_title block) (field (if page then Page_name else Body)) with
@@ -2842,8 +3184,8 @@ module Cmdk = struct
       List.iter remember hits;
       hits
     in
-    let literal row source text units =
-      match locate units needle with
+    let literal row source text =
+      match locate_text text needle with
       | None -> None
       | Some (0, _) when opts.opt_page = None && (source = Page_name || source = Alias_name) && text <> query ->
           (* Prefix hits have their own budget, not a second one in FTS. *)
@@ -2851,17 +3193,17 @@ module Cmdk = struct
       | Some span ->
           let tier = if text <> query then Phrase else match source with
             | Body -> Exact_block | Alias_name -> Alias | Page_name -> Canonical | Context -> Phrase in
-          Some (make_hit row tier source units [span] 0.)
+          Some (make_scanned_hit row tier source text [span] 0.)
     in
     let exact = rows "title = ? collate nocase" (sanitize query) 100 |> pool 100 literal in
     let phrases = matching (Unicode.trim q) 100 |> pool 100 literal in
     let anchor, fuzzy_anchor =
       if List.length terms > 1 then anchors db (List.map sanitize terms) else None, None in
-    let all_terms row source _ units =
-      if source <> Body || locate units needle <> None then None else
-        let spans = List.filter_map (locate units) term_units in
+    let all_terms row source text =
+      if source <> Body || locate_text text needle <> None then None else
+        let spans = List.filter_map (locate_text text) term_units in
         if List.length spans <> List.length terms then None
-        else Some (make_hit row All_terms source units spans 0.)
+        else Some (make_scanned_hit row All_terms source text spans 0.)
     in
     let apart =
       match terms with
@@ -2887,27 +3229,38 @@ module Cmdk = struct
       if part = query || not (has_trigram part) then []
       else
         let component = U16.of_string part in
-        let classify row source _ units =
-          Option.map (fun span -> make_hit row Component source units [span] 0.)
-            (locate units component)
+        let classify row source text =
+          Option.map (fun span -> make_scanned_hit row Component source text [span] 0.)
+            (locate_text text component)
         in
         matching part 100 |> pool (100 - List.length phrases) classify
     in
     let cleaned = Fz.clean_str query in
     let initials = U16.of_string cleaned in
+    (* Scoring every candidate with [Fz.score] would normalize and decode the
+       same query once per candidate. Hoist that pure input; candidate text
+       remains normalized per candidate below. *)
+    let score_query_units = Fz.utf16_units (Fz.normalize_for_score query) in
     let short = if List.length terms < 2 then [] else List.filter (fun t -> not (has_trigram t)) terms in
     let indexed_short = List.map sanitize short in
     let possible row =
-      let title = Unicode.lowercase (bind_text row.(2)) in
-      List.for_all (Ns_util.str_contains title) indexed_short
+      let title = bind_text row.(2) in
+      List.for_all (lowercase_contains title) indexed_short
     in
-    let fuzzy row source text units =
-      if source = Context || locate units needle <> None
+    let fuzzy row source text =
+      if source = Context || locate_text text needle <> None
          || List.exists (fun term -> not (Ns_util.str_contains text term)) short
       then None else
+        let units = cached_utf16_units text in
         let hit = make_hit row Fuzzy source units in
         if transposed units needle then Some (hit [0, Array.length units] 0.)
-        else Option.map (fun spans -> hit spans (Fz.score query text)) (fuzzy_spans units initials)
+        else
+          Option.map
+            (fun spans ->
+               hit spans
+                 (Fz.score_normalized_units score_query_units
+                    (Fz.normalize_for_score text)))
+            (fuzzy_spans units initials)
     in
     let fuzzy_hits =
       if is_blank cleaned || has_like_metacharacter query || Array.length initials < 2 then []

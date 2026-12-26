@@ -61,6 +61,8 @@ val node_view :
   ?surface:[ `Default | `Table | `Tag_cell ] ->
   ?bottom_pill:bool ->
   ?bottom_expanded:bool -> ctx -> D.W.t -> Lui_elements.t
+val recycled_tag_cell :
+  (ctx * D.W.t) Signal.signal -> Lui_elements.t
 val node_items_source :
   block_uuid:string ->
   prop:D.W.t ->
