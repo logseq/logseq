@@ -87,6 +87,21 @@ let rec command_loop t (src : _ Eio.Flow.source) =
 let connect_timeout_s = 30.
 let close_timeout_s = 1.
 
+let valid_close_code code =
+  (code >= 1000 && code <= 1014 && code <> 1004 && code <> 1005 && code <> 1006)
+  || (code >= 3000 && code <= 4999)
+
+let parse_close_payload payload =
+  let length = String.length payload in
+  if length = 0 then (1000, "")
+  else if length = 1 then (1002, "")
+  else
+    let code = String.get_uint16_be payload 0 in
+    if not (valid_close_code code) then (1002, "")
+    else
+      let reason = String.sub payload 2 (length - 2) in
+      if String.is_valid_utf_8 reason then (code, reason) else (1007, "")
+
 let connect ~url ~on_event =
   let task, resolver = Db_worker_effect.wait () in
   (* A socketpair rather than a pipe: the read end is imported as an
@@ -206,22 +221,11 @@ let connect ~url ~on_event =
                            payload
                            ~on_eof:(fun () ->
                              let s = Buffer.contents close_payload in
-                             let len = String.length s in
-                             let code =
-                               if len >= 2 then
-                                 (Char.code s.[0] lsl 8) lor Char.code s.[1]
-                               else 1000
-                             in
-                             let reason =
-                               if len > 2 then String.sub s 2 (len - 2) else ""
-                             in
+                             let code, reason = parse_close_payload s in
                              (* httpun-ws 0.2 misindexes Close_code.of_int
                                 for standard codes; `Other preserves the
-                                exact wire code. *)
-                             let close_code =
-                               if code >= 1000 then `Other code
-                               else `Normal_closure
-                             in
+                                exact integer code. *)
+                             let close_code = `Other code in
                              if not (Httpun_ws.Wsd.is_closed wsd) then
                                Httpun_ws.Wsd.close ~code:close_code wsd;
                              emit_close ~reason code;

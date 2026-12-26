@@ -103,15 +103,29 @@ let test_websocket_close_without_peer_reply () =
       check "WebSocket emits close even when the peer keeps the socket open"
         (Atomic.get closed && Web_socket.ready_state ws = 3))
 
-let test_websocket_peer_close_frame () =
+let with_websocket_close_peer payload run =
   let listener = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
   Unix.listen listener 1;
   let port = match Unix.getsockname listener with
     | Unix.ADDR_INET (_, port) -> port
     | _ -> assert false in
-  let release = Atomic.make false in
-  let close_response = Atomic.make false in
+  let echoed_code = Atomic.make None in
+  let close_frame =
+    Printf.sprintf "\x88%c%s" (Char.chr (String.length payload)) payload
+  in
+  let read_close_reply input =
+    let header = really_input_string input 2 in
+    let length = Char.code header.[1] land 0x7f in
+    if Char.code header.[0] <> 0x88 || Char.code header.[1] land 0x80 = 0 then None
+    else
+      let masked = really_input_string input (4 + length) in
+      if length <> 2 then None
+      else
+        let payload = String.init length (fun i ->
+            Char.chr (Char.code masked.[4 + i] lxor Char.code masked.[i mod 4])) in
+        Some (String.get_uint16_be payload 0)
+  in
   let peer = Thread.create (fun () ->
       let readable, _, _ = Unix.select [ listener ] [] [] 4. in
       if readable <> [] then begin
@@ -132,40 +146,48 @@ let test_websocket_peer_close_frame () =
             Printf.fprintf output
               "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n%!"
               accept;
-            output_string output "\x88\x0c\x03\xe9going away";
+            output_string output close_frame;
             flush output;
-            while not (Atomic.get close_response || Atomic.get release) do
-              let readable, _, _ = Unix.select [ socket ] [] [] 0.1 in
-              if readable <> [] then begin
-                let header = really_input_string input 6 in
-                let len = Char.code header.[1] land 0x7f in
-                let masked = really_input_string input len in
-                let payload = String.init len (fun i ->
-                    Char.chr (Char.code masked.[i] lxor Char.code header.[2 + (i mod 4)])) in
-                Atomic.set close_response
-                  (Char.code header.[0] = 0x88 && len = 2
-                   && Char.code payload.[0] = 0x03 && Char.code payload.[1] = 0xe9)
-              end
-            done)
+            let readable, _, _ = Unix.select [ socket ] [] [] 2. in
+            if readable <> [] then
+              match read_close_reply input with
+              | Some code -> Atomic.set echoed_code (Some code)
+              | None -> ())
       end) () in
-  Fun.protect ~finally:(fun () ->
-      Atomic.set release true;
-      Thread.join peer;
-      Unix.close listener) (fun () ->
+  Fun.protect ~finally:(fun () -> Thread.join peer; Unix.close listener) (fun () ->
+      run (Printf.sprintf "ws://127.0.0.1:%d/rtc" port) echoed_code)
+
+let close_status_payload code reason =
+  Printf.sprintf "%c%c%s" (Char.chr (code lsr 8)) (Char.chr (code land 0xff)) reason
+
+let test_websocket_close_frame_validation () =
+  let run_case (name, payload, expected_code, expected_reason) =
+    with_websocket_close_peer payload (fun url echoed_code ->
       let peer_close = Atomic.make None in
-      let url = Printf.sprintf "ws://127.0.0.1:%d/rtc" port in
       let _ws = await (Web_socket.connect ~url ~on_event:(function
           | Web_socket.Close (code, reason) -> Atomic.set peer_close (Some (code, reason))
           | _ -> ())) in
-      let deadline = Unix.gettimeofday () +. 4. in
-      while (Atomic.get peer_close = None || not (Atomic.get close_response))
+      let deadline = Unix.gettimeofday () +. 2. in
+      while (Atomic.get peer_close = None || Option.is_none (Atomic.get echoed_code))
             && Unix.gettimeofday () < deadline do
         Thread.delay 0.01
       done;
-      check "WebSocket preserves peer close code and reason"
-        (Atomic.get peer_close = Some (1001, "going away"));
-      check "WebSocket answers a peer close frame"
-        (Atomic.get close_response))
+      check (name ^ " close event")
+        (Atomic.get peer_close = Some (expected_code, expected_reason));
+      check (name ^ " close reply")
+        (Atomic.get echoed_code = Some expected_code))
+  in
+  List.iter run_case
+    [ "peer close", close_status_payload 1001 "going away", 1001, "going away"
+    ; "empty close", "", 1000, ""
+    ; "application close", close_status_payload 3000 "bye 中", 3000, "bye 中"
+    ; "one-byte close", "\x03", 1002, ""
+    ; "reserved 1005", close_status_payload 1005 "", 1002, ""
+    ; "reserved 1006", close_status_payload 1006 "", 1002, ""
+    ; "reserved 1015", close_status_payload 1015 "", 1002, ""
+    ; "unsupported 1016", close_status_payload 1016 "", 1002, ""
+    ; "unsupported 5000", close_status_payload 5000 "", 1002, ""
+    ; "invalid UTF-8 reason", close_status_payload 1001 "bad\xff", 1007, "" ]
 
 let stream url = { Http_bytes.url; method_ = "GET"; headers = []; body = None }
 
@@ -177,7 +199,7 @@ let collect read =
   next ()
 
 let () =
-  test "WebSocket peer close frame" test_websocket_peer_close_frame;
+  test "WebSocket close frame validation" test_websocket_close_frame_validation;
   test "WebSocket close without peer reply" test_websocket_close_without_peer_reply;
   test "file metadata" (fun () ->
     let path = Filename.temp_file "worker-stat-" ".png" in
