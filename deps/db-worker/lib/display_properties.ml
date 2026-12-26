@@ -20,7 +20,13 @@ let entity_tagged_with ?cache (e : entity) (tag_ident : string) : bool =
     | None -> entity e.db (Ident tag_ident)
   in
   match tag with
-  | Some tag -> List.exists (fun id -> id = tag.id) (Ldb.ref_ids e "block/tags")
+  | Some tag ->
+      (* Existence filtering cannot change this identity test: a matching
+         target id is the already-existing [tag] entity itself. Scan the
+         bounded owner/attribute slice directly and accept legacy numeric
+         refs instead of resolving every referenced tag entity. *)
+      datoms e.db Eavt ~e:e.id ~a:"block/tags" ()
+      |> Seq.exists (fun (d : datom) -> Db_reference.entid d.v = Some tag.id)
   | None -> false
 
 (* display-property-value — worker-plain/attribute-value->plain *)
