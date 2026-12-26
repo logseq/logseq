@@ -713,6 +713,37 @@ let test_code_block_markdown_list_lines_do_not_consume_block_db_ids_test () =
         "Code List" "pages/Code List.md"
         "- ```clojure\n  - not an outline block\n  (+ 1 2)\n  ```\n- after code")
 
+let test_status_code_block_lines_do_not_consume_ordered_block_test () =
+  with_mirror_fs (fun () ->
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:
+            [ pb "Status Code List"
+                ~children:
+                  [ blk "- foo"
+                      ~tags:[ "logseq.class/Code-block"; "logseq.class/Task" ]
+                      ~properties:
+                        [ "logseq.property.node/display-type", Kw "code"
+                        ; "logseq.property/status",
+                          Kw "logseq.property/status.todo" ]
+                      ()
+                  ; blk "foo"
+                      ~properties:
+                        [ "logseq.property/order-list-type", Str "number" ]
+                      () ]
+                () ]
+          ~properties:
+            [ "logseq.property/order-list-type",
+              Db_test_util.{ default_property with p_type = "default" } ]
+          ~pre_txs:(status_ontology_pre_txs
+                    @ hidden_built_in_property_pre_txs)
+          ()
+      in
+      check_mirrored_content
+        "status code list lines do not consume ordered block" conn
+        "Status Code List" "pages/Status Code List.md"
+        "- TODO ```\n  - foo\n  ```\n1. foo")
+
 (* (deftest property-value-lines-do-not-render-db-id-comments-test ...) *)
 let test_property_value_lines_do_not_render_db_id_comments_test () =
   with_mirror_fs (fun () ->
@@ -2529,6 +2560,9 @@ let cases : unit Alcotest.test_case list =
       "code-block-markdown-list-lines-do-not-consume-block-db-ids-test"
       `Quick
       test_code_block_markdown_list_lines_do_not_consume_block_db_ids_test
+  ; Alcotest.test_case
+      "status-code-block-lines-do-not-consume-ordered-block-test" `Quick
+      test_status_code_block_lines_do_not_consume_ordered_block_test
   ; Alcotest.test_case
       "property-value-lines-do-not-render-db-id-comments-test" `Quick
       test_property_value_lines_do_not_render_db_id_comments_test

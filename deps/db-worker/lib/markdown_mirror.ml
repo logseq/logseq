@@ -524,7 +524,7 @@ let rec decorate_rendered_content content line_infos ~initial_lines : string lis
                     let line = spaces ^ info.marker
                       ^ (if str_blank content then "" else " " ^ content) in
                     loop more rest_infos (line :: out') true None
-                      (info.code_block && code_fence_block_line title)
+                      info.code_block
                 | _ ->
                     loop more infos (line :: out) seen_block property_indent
                       false)
