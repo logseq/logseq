@@ -1122,9 +1122,11 @@
   or nil for the default (the user's keys, no aes-key for the graph yet, and the
   key upload accepted). The clock (`common-util/time-ms`) starts at
   `pending-graph-created-at`, each request takes 100 ms, and a retry delay moves
-  the clock instead of sleeping. Resolves to the result or error, the requests,
-  the retry delays, the elapsed time and the log messages."
-  [{:keys [graph-id *user pending-remote-graph respond]}]
+  the clock instead of sleeping. `(during-delay n delay-ms)`, when given, runs
+  while the n-th retry delay waits and gives how many ms late its timer fires, or
+  nil for on time. Resolves to the result or error, the requests, the retry
+  delays, the elapsed time and the log messages."
+  [{:keys [graph-id *user pending-remote-graph respond during-delay]}]
   (let [fetch-prev js/fetch
         state-prev @worker-state/*state
         *now (atom pending-graph-created-at)
@@ -1175,7 +1177,9 @@
                         common-util/time-ms (fn [] @*now)
                         sync-crypt/<pending-graph-aes-key-retry-delay (fn [delay-ms]
                                                                          (swap! *delays conj delay-ms)
-                                                                         (swap! *now + delay-ms)
+                                                                         (let [late-ms (when during-delay
+                                                                                         (during-delay (count @*delays) delay-ms))]
+                                                                           (swap! *now + delay-ms (or late-ms 0)))
                                                                          (p/resolved nil))
                         log/log (fn
                                   ([_name level message] (swap! *logs conj [level message]))
@@ -1386,5 +1390,80 @@
                          (is (nil? (:code (ex-data error))) "the 403 isn't user-2's upload failing")
                          (is (= 2 aes-key-gets))
                          (is (= [250] delays))
+                         (is (= [[:warn {:graph-id graph-id :attempts 2 :elapsed-ms 550 :reason :user-changed}]]
+                                (logged logs :db-sync/stop-pending-graph-aes-key-retry)))
                          (is (empty? (logged logs :db-sync/give-up-pending-graph-aes-key)))))
+               (p/finally done)))))
+
+(defn- <change-user-during-second-retry-delay!
+  "Runs the pending graph's aes-key fetch against a server that keeps answering
+  403, with the logged-in user becoming `user-after` while the second retry delay
+  waits"
+  [graph-id user-after]
+  (let [*user (atom "user-1")]
+    (<ensure-graph-aes-key-against-server!
+     {:graph-id graph-id
+      :*user *user
+      :pending-remote-graph (pending-graph graph-id)
+      :respond (aes-key-get-403s graph-id 1000)
+      :during-delay (fn [n _delay-ms]
+                      (when (= 2 n) (reset! *user user-after))
+                      nil)})))
+
+(defn- assert-stopped-quietly-before-the-third-get
+  "The fetch sent nothing after the second retry delay and failed with the
+  server's 403, which the app doesn't show, logging why it stopped"
+  [{:keys [error requests aes-key-gets delays logs]} graph-id reason]
+  (is (= 2 aes-key-gets) "no GET after the delay")
+  (is (= 3 (count requests)) "no request at all after the delay: the user's keys and two GETs")
+  (is (= [250 500] delays))
+  (is (= "db-sync request failed" (ex-message error)))
+  (is (= 403 (:status (ex-data error))))
+  (is (nil? (:code (ex-data error))) "not the give-up the app shows")
+  (is (= [[:warn {:graph-id graph-id :attempts 2 :elapsed-ms 1050 :reason reason}]]
+         (logged logs :db-sync/stop-pending-graph-aes-key-retry)))
+  (is (empty? (logged logs :db-sync/give-up-pending-graph-aes-key))))
+
+(deftest pending-graph-aes-key-retry-sends-nothing-after-a-logout-during-its-delay-test
+  (async done
+         (let [graph-id (str (random-uuid))]
+           (-> (<change-user-during-second-retry-delay! graph-id nil)
+               (p/then #(assert-stopped-quietly-before-the-third-get % graph-id :logged-out))
+               (p/finally done)))))
+
+(deftest pending-graph-aes-key-retry-sends-nothing-after-an-account-switch-during-its-delay-test
+  (async done
+         (let [graph-id (str (random-uuid))]
+           (-> (<change-user-during-second-retry-delay! graph-id "user-2")
+               (p/then #(assert-stopped-quietly-before-the-third-get % graph-id :user-changed))
+               (p/finally done)))))
+
+(deftest pending-graph-aes-key-retry-whose-timer-fires-after-the-window-gives-up-without-a-request-test
+  (async done
+         (let [graph-id (str (random-uuid))]
+           (-> (<ensure-graph-aes-key-against-server!
+                {:graph-id graph-id
+                 :*user (atom "user-1")
+                 :pending-remote-graph (pending-graph graph-id)
+                 :respond (aes-key-get-403s graph-id 1000)
+                 ;; The 10th delay, 4 s from 24.85 s, fires 2.15 s late: at 31 s
+                 :during-delay (fn [n _delay-ms] (when (= 10 n) 2150))})
+               (p/then (fn [{:keys [error requests aes-key-gets delays elapsed-ms logs]}]
+                         (is (= 10 aes-key-gets) "no GET after the window")
+                         (is (= 11 (count requests)) "the user's keys and ten GETs")
+                         (is (= [250 500 1000 2000 4000 4000 4000 4000 4000 4000] delays))
+                         (is (= 31000 elapsed-ms))
+                         (is (= "graph aes-key still forbidden after create" (ex-message error)))
+                         (is (= {:code :db-sync/pending-graph-aes-key-forbidden
+                                 :graph-id graph-id
+                                 :attempts 10
+                                 :elapsed-ms 31000
+                                 :status 403
+                                 :url (str "https://example.com/e2ee/graphs/" graph-id "/aes-key")}
+                                (ex-data error))
+                             "the give-up the app surfaces as the upload failing")
+                         (is (= 403 (:status (ex-data (ex-cause error)))) "the server's last 403 is the cause")
+                         (is (= [[:error {:graph-id graph-id :attempts 10 :elapsed-ms 31000 :window-ms 30000}]]
+                                (logged logs :db-sync/give-up-pending-graph-aes-key)))
+                         (is (empty? (logged logs :db-sync/stop-pending-graph-aes-key-retry)))))
                (p/finally done)))))

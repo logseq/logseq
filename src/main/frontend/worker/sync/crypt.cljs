@@ -487,25 +487,64 @@
 (defn- pending-graph-aes-key-forbidden?
   "The server's access check lags behind graph create, so `GET aes-key` can answer
   403 right after it. True only for such a 403 for `pending-remote-graph`, the graph
-  this client just created or uploaded, while the user it's bound to is logged in."
+  this client just created or uploaded for a user."
   [error graph-id {pending-graph-id :graph-id :keys [user-id added-at window-ms]}]
   (and (= 403 (:status (ex-data error)))
        (some? graph-id)
        (= graph-id pending-graph-id)
        (number? added-at)
        (number? window-ms)
-       (some? user-id)
-       (= user-id (get-user-uuid))))
+       (some? user-id)))
+
+(defn- pending-graph-aes-key-retry-stop
+  "Why the GET aes-key for `pending-remote-graph` must not be sent again, or nil when
+  it may: its user logged out, another user logged in, or its window is over."
+  [{:keys [user-id added-at window-ms]}]
+  (let [current-user-id (get-user-uuid)]
+    (cond
+      (nil? current-user-id) :logged-out
+      (not= user-id current-user-id) :user-changed
+      (>= (- (common-util/time-ms) added-at) window-ms) :window-over)))
 
 (defn- <fetch-graph-encrypted-aes-key-raw
   "`pending-remote-graph` is nil, or the graph this client just created or uploaded:
   `{:graph-id :user-id :added-at :window-ms}`. A 403 for that graph is retried with
-  backoff until `window-ms` after `added-at`; every other error fails at once."
+  backoff until `window-ms` after `added-at`, while its user stays logged in; every
+  other error fails at once."
   ([base graph-id]
    (<fetch-graph-encrypted-aes-key-raw base graph-id nil))
   ([base graph-id pending-remote-graph]
-   (let [url (str base "/e2ee/graphs/" graph-id "/aes-key")]
-     (letfn [(<attempt [attempt delay-ms]
+   (let [url (str base "/e2ee/graphs/" graph-id "/aes-key")
+         {:keys [added-at window-ms]} pending-remote-graph
+         elapsed-ms (fn [] (- (common-util/time-ms) added-at))]
+     (letfn [(give-up! [attempts error]
+               (let [elapsed (elapsed-ms)]
+                 (log/error :db-sync/give-up-pending-graph-aes-key
+                            {:graph-id graph-id
+                             :attempts attempts
+                             :elapsed-ms elapsed
+                             :window-ms window-ms})
+                 (throw (ex-info "graph aes-key still forbidden after create"
+                                 {:code :db-sync/pending-graph-aes-key-forbidden
+                                  :graph-id graph-id
+                                  :attempts attempts
+                                  :elapsed-ms elapsed
+                                  :status 403
+                                  :url url}
+                                 error))))
+             (stop! [attempts reason error]
+               (if (= :window-over reason)
+                 (give-up! attempts error)
+                 ;; The upload was another session's: it fails with the server's 403,
+                 ;; which the app doesn't show
+                 (do
+                   (log/warn :db-sync/stop-pending-graph-aes-key-retry
+                             {:graph-id graph-id
+                              :attempts attempts
+                              :elapsed-ms (elapsed-ms)
+                              :reason reason})
+                   (throw error))))
+             (<attempt [attempt delay-ms]
                (p/catch
                 (fetch-json url
                             {:method "GET"}
@@ -513,41 +552,38 @@
                 (fn [error]
                   (if-not (pending-graph-aes-key-forbidden? error graph-id pending-remote-graph)
                     (throw error)
-                    (let [{:keys [added-at window-ms]} pending-remote-graph
-                          elapsed-ms (- (common-util/time-ms) added-at)]
+                    (let [stop-reason (pending-graph-aes-key-retry-stop pending-remote-graph)
+                          elapsed (elapsed-ms)]
                       (cond
-                        ;; The window was over by the first 403: the graph isn't pending
-                        (and (= 1 attempt) (>= elapsed-ms window-ms))
+                        ;; By the first 403 the graph isn't pending for the logged-in user
+                        (and stop-reason (= 1 attempt))
                         (throw error)
 
-                        (< (+ elapsed-ms delay-ms) window-ms)
+                        stop-reason
+                        (stop! attempt stop-reason error)
+
+                        (< (+ elapsed delay-ms) window-ms)
                         (do
                           (log/info :db-sync/retry-pending-graph-aes-key
                                     {:graph-id graph-id
                                      :attempt attempt
-                                     :elapsed-ms elapsed-ms
+                                     :elapsed-ms elapsed
                                      :retry-in-ms delay-ms})
                           (p/do!
                            (<pending-graph-aes-key-retry-delay delay-ms)
-                           (<attempt (inc attempt)
-                                     (min (* 2 delay-ms)
-                                          pending-graph-aes-key-max-retry-delay-ms))))
+                           (<retry (inc attempt)
+                                   (min (* 2 delay-ms)
+                                        pending-graph-aes-key-max-retry-delay-ms)
+                                   error)))
 
                         :else
-                        (do
-                          (log/error :db-sync/give-up-pending-graph-aes-key
-                                     {:graph-id graph-id
-                                      :attempts attempt
-                                      :elapsed-ms elapsed-ms
-                                      :window-ms window-ms})
-                          (throw (ex-info "graph aes-key still forbidden after create"
-                                          {:code :db-sync/pending-graph-aes-key-forbidden
-                                           :graph-id graph-id
-                                           :attempts attempt
-                                           :elapsed-ms elapsed-ms
-                                           :status 403
-                                           :url url}
-                                          error)))))))))]
+                        (give-up! attempt error)))))))
+             (<retry [attempt delay-ms last-error]
+               ;; The delay can outlast the user's session, or the window when its
+               ;; timer fires late, so check again before the request goes out
+               (if-let [stop-reason (pending-graph-aes-key-retry-stop pending-remote-graph)]
+                 (stop! (dec attempt) stop-reason last-error)
+                 (<attempt attempt delay-ms)))]
        (<attempt 1 pending-graph-aes-key-first-retry-delay-ms)))))
 
 (defn- <fetch-graph-encrypted-aes-key

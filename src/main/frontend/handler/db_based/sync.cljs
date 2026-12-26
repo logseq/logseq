@@ -520,7 +520,9 @@
                                                          {:user-id user-id
                                                           :window-ms pending-remote-graph-window-ms}})
                                (p/catch (fn [error]
-                                          (when (aes-key-retry-gave-up? error)
+                                          ;; Not to another user who logged in meanwhile
+                                          (when (and (aes-key-retry-gave-up? error)
+                                                     (= user-id (user-handler/user-uuid)))
                                             (notification/show! (t :sync/something-wrong) :error))
                                           (throw error))))
                   _ (<get-remote-graphs)

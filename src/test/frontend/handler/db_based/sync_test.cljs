@@ -443,8 +443,9 @@
   "Runs `<rtc-upload-graph!` for logseq_db_demo through the real
   `<get-remote-graphs` and `<rtc-start!`. The worker's upload resolves to
   `uploaded`, or gives `(uploaded)` when it's a fn, and each `GET /graphs`
-  answers with the next of `remote-lists`. Resolves to what happened."
-  [uploaded remote-lists]
+  answers with the next of `remote-lists`. The logged-in user is user-1, or the
+  value of `*user`. Resolves to what happened."
+  [uploaded remote-lists & [{:keys [*user] :or {*user (atom "user-1")}}]]
   (let [worker-calls (atom [])
         list-calls (atom 0)
         repo-refreshes (atom 0)
@@ -452,7 +453,7 @@
     (p/with-redefs [db-sync/http-base (fn [] "http://base")
                     user-handler/task--ensure-id&access-token (fn [resolve _reject]
                                                                 (resolve true))
-                    user-handler/user-uuid (fn [] "user-1")
+                    user-handler/user-uuid (fn [] @*user)
                     db-sync/fetch-json (fn [url opts _]
                                          (is (= "http://base/graphs" url))
                                          (is (= "GET" (:method opts)))
@@ -616,6 +617,38 @@
                          (is (false? should-start?))
                          (is (false? (:rtc/uploading? @state/state)))
                          (is (empty? (:rtc/pending-remote-graphs @state/state)))))
+               (p/catch (fn [e]
+                          (is false (str e))))
+               (p/finally (fn []
+                            (reset! state/*db-worker worker-prev)
+                            (reset! state/state state-prev)
+                            (done)))))))
+
+(deftest rtc-upload-graph-aes-key-retry-gives-up-shows-nothing-to-another-user-test
+  (async done
+         (let [worker-prev @state/*db-worker
+               state-prev @state/state]
+           (reset! state/*db-worker :worker)
+           (-> (reduce (fn [acc user-after]
+                         (p/let [outcomes acc
+                                 _ (swap! state/state assoc :rtc/uploading? false :rtc/graphs [])
+                                 *user (atom "user-1")
+                                 outcome (<run-upload-graph-with-remote-lists!
+                                          ;; user-1 logs out, or user-2 logs in, before
+                                          ;; the worker's give-up reaches the app
+                                          #(do (reset! *user user-after)
+                                               (<worker-call-failing-with aes-key-retry-gave-up))
+                                          [[listed-other-graph]]
+                                          {:*user *user})]
+                           (conj outcomes [user-after outcome])))
+                       (p/resolved [])
+                       [nil "user-2"])
+               (p/then (fn [outcomes]
+                         (doseq [[user-after {:keys [upload-error notifications]}] outcomes]
+                           (is (= :db-sync/pending-graph-aes-key-forbidden (:code (ex-data upload-error)))
+                               (str "the upload still fails: " user-after))
+                           (is (empty? notifications)
+                               (str "user-1's upload failing isn't shown: " user-after)))))
                (p/catch (fn [e]
                           (is false (str e))))
                (p/finally (fn []
