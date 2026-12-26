@@ -56,16 +56,16 @@ let pulled_stub id =
       [ (Keyword "db/id", Pulled_scalar (Int64 (Int64.of_int id))) ]
   }
 
+let rec scan_pulled_attrs a = function
+  | [] -> None
+  | (k, v) :: rest ->
+      (match k with
+       | Keyword ka when String.equal ka a -> Some v
+       | String ka when String.equal ka a -> Some v
+       | _ -> scan_pulled_attrs a rest)
+
 let pulled_values (p : pulled_entity) (a : attr) : pulled_value option =
-  let rec scan = function
-    | [] -> None
-    | (k, v) :: rest ->
-        (match k with
-         | Keyword ka when String.equal ka a -> Some v
-         | String ka when String.equal ka a -> Some v
-         | _ -> scan rest)
-  in
-  scan p.pulled_attrs
+  scan_pulled_attrs a p.pulled_attrs
 
 (* scalar values of an attr — entity materializes refs (Ref ids);
    pulled scalars pass through; pulled entities surface as Ref. *)
