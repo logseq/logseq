@@ -171,6 +171,60 @@
                    (is false (str error))))
         (p/finally done))))
 
+(deftest tag-title-does-not-resolve-to-another-tags-plugin-ident
+  (async done
+    (test-helper/load-test-files
+     {:classes {:BookReview {:block/title "BookReview"}}})
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [property (db-based-api/upsert-property "isbn" #js {:type "default"} nil)
+                    property-id (aget property "id")
+                    plugin-tag (db-based-api/create-tag "Book Review" nil)
+                    plugin-map (api-test/js->clj-kw plugin-tag)
+                    by-title (db-based-api/get-tag "BookReview")
+                    by-title-map (api-test/js->clj-kw by-title)
+                    _ (db-based-api/tag-add-property "BookReview" "isbn")
+                    user-with (db-based-api/get-tag "BookReview")
+                    plugin-after (db-based-api/get-tag (aget plugin-tag "uuid"))
+                    _ (db-based-api/tag-remove-property "BookReview" "isbn")
+                    user-without (db-based-api/get-tag "BookReview")]
+              (is (= "Book Review" (:title plugin-map)))
+              (is (string/includes? (str (:ident plugin-map)) "plugin.class"))
+              (is (= "BookReview" (:title by-title-map)))
+              (is (string/includes? (str (:ident by-title-map)) "user.class"))
+              (is (contains? (class-property-ids user-with) property-id))
+              (is (empty? (class-property-ids plugin-after)))
+              (is (empty? (class-property-ids user-without))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest tag-lookup-prefers-tag-when-page-shares-title
+  (async done
+    (test-helper/load-test-files
+     [{:page {:block/title "Books"}
+       :blocks []}])
+    (test-helper/load-test-files
+     {:classes {:Books {:block/title "Books"}}})
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [property (db-based-api/upsert-property "isbn" #js {:type "default"} nil)
+                    property-id (aget property "id")
+                    tag (db-based-api/get-tag "Books")
+                    tag-map (api-test/js->clj-kw tag)
+                    _ (db-based-api/tag-add-property "Books" "isbn")
+                    with-prop (db-based-api/get-tag "Books")
+                    _ (db-based-api/tag-remove-property "Books" "isbn")
+                    without-prop (db-based-api/get-tag "Books")]
+              (is (some? tag) "get-tag must return the tag, not the ordinary page")
+              (is (= "Books" (:title tag-map)))
+              (is (string/includes? (str (:ident tag-map)) "user.class"))
+              (is (contains? (class-property-ids with-prop) property-id))
+              (is (empty? (class-property-ids without-prop))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
 (deftest tag-add-property-rejects-non-tag-and-non-property
   (async done
     (test-helper/load-test-files

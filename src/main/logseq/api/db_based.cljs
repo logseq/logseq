@@ -331,27 +331,69 @@
 (defn- get-tags [name]
   (db-async/<get-tags-by-name (state/get-current-repo) name))
 
+(defn- direct-entity-ref?
+  "UUIDs, entity ids, and qualified idents. Bare titles are not rewritten to a plugin ident."
+  [id]
+  (or (uuid? id)
+      (number? id)
+      (qualified-keyword? id)
+      (and (string? id)
+           (let [s (string/replace id #"^:+" "")]
+             (or (util/uuid-string? s)
+                 (text/namespace-page? s))))))
+
+(defn- class-entity
+  [entity]
+  (when (entity/class? entity) entity))
+
+(defn- property-entity
+  [entity]
+  (when (entity/property? entity) entity))
+
+(defn- pick-title-match
+  [entities title]
+  (or (when (string? title)
+        (some (fn [entity]
+                (when (= title (:block/title entity))
+                  entity))
+              entities))
+      (first entities)))
+
 (defn- <resolve-tag-entity
-  "Resolve a tag by ident, uuid, or case-sensitive title."
+  "Resolve a tag by ident, uuid, or case-sensitive title.
+
+  Bare titles look up an exact class, not a synthesized plugin ident. A
+  same-titled ordinary page from get-case-page does not hide the tag."
   [this tag-id]
   (p/let [repo (state/get-current-repo)
-          eid (resolve-tag-eid this tag-id)
-          tag-by-eid (<get-block eid)
-          tag-by-case (when-not tag-by-eid
-                        (db-async/<get-case-page repo tag-id))
-          tags-by-name (when-not (or tag-by-eid tag-by-case)
-                         (get-tags tag-id))]
-    (or tag-by-eid tag-by-case (first tags-by-name))))
+          tag-by-ref (when (direct-entity-ref? tag-id)
+                       (<get-block (resolve-tag-eid this tag-id)))
+          class-by-ref (class-entity tag-by-ref)
+          page (when-not class-by-ref
+                 (when (string? tag-id)
+                   (db-async/<get-case-page repo tag-id)))
+          class-by-title (class-entity page)
+          tags-by-name (when-not (or class-by-ref class-by-title)
+                         (when (string? tag-id)
+                           (get-tags tag-id)))]
+    (or class-by-ref
+        class-by-title
+        (pick-title-match (filter entity/class? tags-by-name) tag-id))))
 
 (defn- <resolve-property-entity
-  "Resolve a property by ident, uuid, or case-sensitive title."
+  "Resolve a property by ident, uuid, or case-sensitive title.
+
+  Short names still prefer the caller's plugin ident. A same-titled page
+  is not returned as a property."
   [this property-id-or-name]
   (p/let [repo (state/get-current-repo)
           eid (resolve-property-eid this property-id-or-name)
           property-by-eid (<get-block eid)
-          property-by-case (when-not property-by-eid
-                             (db-async/<get-case-page repo property-id-or-name))]
-    (or property-by-eid property-by-case)))
+          property-by-case (when-not (property-entity property-by-eid)
+                             (when (string? property-id-or-name)
+                               (db-async/<get-case-page repo property-id-or-name)))]
+    (or (property-entity property-by-eid)
+        (property-entity property-by-case))))
 
 (defn get-tag [class-uuid-or-ident-or-title]
   (this-as this
