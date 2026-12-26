@@ -872,56 +872,6 @@ let consume_valid_trailers line =
   in
   loop ()
 
-let response_body_refill ic line length chunked =
-  if chunked then begin
-    let state = ref `Need_size in
-    let parse_size () =
-      let size = List.hd (String.split_on_char ';' (line ())) in
-      int_of_string ("0x" ^ size)
-    in
-    let rec refill dst len =
-      if len = 0 then 0
-      else
-        match !state with
-        | `Done -> 0
-        | `Need_size ->
-            let size = parse_size () in
-            if size = 0 then begin
-              consume_valid_trailers line;
-              state := `Done;
-              0
-            end else begin
-              state := `In_chunk size;
-              refill dst len
-            end
-        | `In_chunk remaining ->
-            let wanted = min len remaining in
-            let nread = input ic dst 0 wanted in
-            if nread = 0 then failwith "Unexpected EOF in HTTP chunk";
-            let left = remaining - nread in
-            if left = 0 then begin
-              if line () <> "" then failwith "Invalid HTTP chunk terminator";
-              state := `Need_size
-            end else
-              state := `In_chunk left;
-            nread
-    in
-    refill
-  end else
-    match length with
-    | Some n ->
-        let remaining = ref n in
-        fun dst len ->
-          if len = 0 || !remaining = 0 then 0
-          else begin
-            let wanted = min len !remaining in
-            let nread = input ic dst 0 wanted in
-            if nread = 0 then failwith "Unexpected EOF in HTTP response body";
-            remaining := !remaining - nread;
-            nread
-          end
-    | None -> failwith "Missing HTTP response length"
-
 let read_post_response ic =
   let status, line, length, chunked = read_response_head ic in
   let body =
@@ -1016,9 +966,8 @@ let invoke_serve ?timeout (host, port) conn job =
     | () ->
         (* Once written, a mutation may have committed. Never replay a read
            or decode failure, and never reuse a partially consumed stream. *)
-        let status, line, length, chunked = read_response_head ic in
-        let refill = response_body_refill ic line length chunked in
-        status, Transit.of_lexbuf (Lexing.from_function refill)
+        let status, body = read_post_response ic in
+        status, Transit.of_string body
   in
   let result =
     try Ok (run true) with e -> close_conn conn; Error e
