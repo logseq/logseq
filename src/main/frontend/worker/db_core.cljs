@@ -776,8 +776,8 @@
   (db-sync/list-remote-graphs!))
 
 (def-thread-api :thread-api/db-sync-upload-graph
-  [repo]
-  (db-sync/upload-graph! repo))
+  [repo & [opts]]
+  (db-sync/upload-graph! repo opts))
 
 (def-thread-api :thread-api/db-sync-create-remote-graph
   [repo graph-e2ee? graph-ready-for-use?]

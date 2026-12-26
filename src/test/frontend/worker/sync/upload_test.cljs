@@ -9,6 +9,7 @@
             [frontend.worker.sync.temp-sqlite :as sync-temp-sqlite]
             [frontend.worker.sync.util :as sync-util]
             [frontend.worker.sync.upload :as sync-upload]
+            [logseq.common.util :as common-util]
             [logseq.db-sync.checksum :as sync-checksum]
             [promesa.core :as p]
             [clojure.string :as string]))
@@ -258,6 +259,93 @@
                        (is (false? (:graph-ready-for-use? result)))))
              (p/catch (fn [error]
                         (is false (str "unexpected error: " error))))
+             (p/finally done))))
+
+(defn- <upload-e2ee-graph!
+  "Runs `upload-graph!` for the e2ee repo-1 with `upload-opts`, stubbed graph create
+  (at 5000 ms on the clock) and snapshot I/O, and `<ensure-graph-aes-key` answering
+  with `<aes-key`. Resolves to the result or error, the `<ensure-graph-aes-key`
+  calls and the snapshot upload URLs."
+  [upload-opts <aes-key]
+  (let [*now (atom 1000)
+        aes-key-calls (atom [])
+        upload-urls (atom [])]
+    (p/with-redefs [sync-upload/http-base-url (fn [] "https://sync.example.test")
+                    worker-state/get-datascript-conn (fn [_repo] (d/create-conn))
+                    worker-util/post-message (fn [& _] nil)
+                    common-util/time-ms (fn [] @*now)
+                    sync-crypt/graph-e2ee? (fn [_repo] true)
+                    sync-upload/create-remote-graph! (fn [_repo _opts]
+                                                       (reset! *now 5000)
+                                                       (p/resolved {:graph-id "graph-1"
+                                                                    :graph-name "repo-1"
+                                                                    :schema-version "65"
+                                                                    :graph-e2ee? true
+                                                                    :graph-ready-for-use? false}))
+                    sync-crypt/<ensure-graph-aes-key (fn [& args]
+                                                       (swap! aes-key-calls conj (vec args))
+                                                       (<aes-key))
+                    sync-checksum/recompute-checksum (fn [_db] "checksum-1")
+                    client-op/update-local-checksum (fn [& _] nil)
+                    sync-upload/<prepare-upload-temp-sqlite! (fn [& _] (p/resolved {:db :temp-db}))
+                    sync-upload/count-kvs-rows (fn [_db] 1)
+                    sync-upload/fetch-kvs-rows (fn [_db last-addr _limit]
+                                                 (clj->js (filterv #(> (first %) last-addr) [[1 "a" nil]])))
+                    sync-upload/<snapshot-upload-body (fn [rows]
+                                                        (p/resolved {:body rows :encoding nil}))
+                    sync-util/fetch-json (fn [url _request _opts]
+                                           (swap! upload-urls conj url)
+                                           (p/resolved {:ok true :count 1}))
+                    sync-apply/clear-pending-txs! (fn [_repo] nil)
+                    client-op/reset-local-tx (fn [_repo] nil)
+                    client-op/add-all-exists-asset-as-ops (fn [_repo] nil)
+                    sync-temp-sqlite/cleanup-temp-sqlite! (fn [_temp] nil)]
+      (-> (if (some? upload-opts)
+            (sync-upload/upload-graph! "repo-1" upload-opts)
+            (sync-upload/upload-graph! "repo-1"))
+          (p/then (fn [result] {:result result}))
+          (p/catch (fn [error] {:error error}))
+          (p/then (fn [outcome]
+                    (assoc outcome
+                           :aes-key-calls @aes-key-calls
+                           :upload-urls @upload-urls)))))))
+
+(deftest upload-graph-binds-the-created-graph-to-the-apps-pending-user-test
+  (async done
+         (-> (<upload-e2ee-graph! {:pending-remote-graph {:user-id "user-1" :window-ms 30000}}
+                                  #(p/resolved :aes-key))
+             (p/then (fn [{:keys [result error aes-key-calls upload-urls]}]
+                       (is (nil? error) (str error))
+                       (is (= [["repo-1" "graph-1" {:user-id "user-1"
+                                                    :window-ms 30000
+                                                    :graph-id "graph-1"
+                                                    :added-at 5000}]]
+                              aes-key-calls)
+                           "the aes-key fetch knows the graph is pending from its create on")
+                       (is (true? (:graph-ready-for-use? result)))
+                       (is (= 1 (count upload-urls)))))
+             (p/finally done))))
+
+(deftest upload-graph-without-pending-user-has-no-pending-graph-test
+  (async done
+         ;; e.g. the CLI's upload
+         (-> (<upload-e2ee-graph! nil #(p/resolved :aes-key))
+             (p/then (fn [{:keys [error aes-key-calls]}]
+                       (is (nil? error) (str error))
+                       (is (= [["repo-1" "graph-1" nil]] aes-key-calls))))
+             (p/finally done))))
+
+(deftest upload-graph-stops-when-the-pending-graph-aes-key-retry-gives-up-test
+  (async done
+         (-> (<upload-e2ee-graph! {:pending-remote-graph {:user-id "user-1" :window-ms 30000}}
+                                  #(p/rejected (ex-info "graph aes-key still forbidden after create"
+                                                        {:code :db-sync/pending-graph-aes-key-forbidden
+                                                         :graph-id "graph-1"})))
+             (p/then (fn [{:keys [result error upload-urls]}]
+                       (is (nil? result))
+                       (is (= :db-sync/pending-graph-aes-key-forbidden (:code (ex-data error)))
+                           "the app gets the give-up error")
+                       (is (empty? upload-urls) "no snapshot is sent")))
              (p/finally done))))
 
 (deftest create-remote-graph-rejects-matching-remote-graph-test

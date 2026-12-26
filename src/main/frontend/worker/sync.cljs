@@ -443,8 +443,8 @@
   (sync-apply/rehydrate-large-titles-from-db! repo graph-id))
 
 (defn upload-graph!
-  [repo]
-  (sync-upload/upload-graph! repo))
+  [repo & [opts]]
+  (sync-upload/upload-graph! repo opts))
 
 (defn create-remote-graph!
   [repo opts]

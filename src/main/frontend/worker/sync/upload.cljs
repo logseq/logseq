@@ -13,6 +13,7 @@
    [frontend.worker.sync.temp-sqlite :as sync-temp-sqlite]
    [frontend.worker.sync.util :refer [coerce-http-request fail-fast fetch-json] :as sync-util]
    [logseq.common.config :as common-config]
+   [logseq.common.util :as common-util]
    [logseq.db :as ldb]
    [logseq.db-sync.checksum :as sync-checksum]
    [logseq.db.sqlite.util :as sqlite-util]
@@ -351,7 +352,10 @@
                                              :graph-ready-for-use? graph-ready-for-use?})))))))
 
 (defn upload-graph!
-  [repo]
+  "`pending-remote-graph` is nil, or `{:user-id :window-ms}` from the app: the user
+  who started the upload and how long a graph stays pending after its create. The
+  aes-key fetch right after create retries a 403 for the created graph within it."
+  [repo & [{:keys [pending-remote-graph]}]]
   (let [base (http-base-url)
         update-progress (fn [payload]
                           (worker-util/post-message :rtc-log
@@ -363,9 +367,13 @@
       (if-let [source-conn (worker-state/get-datascript-conn repo)]
         (p/let [graph-e2ee? (normalize-graph-e2ee? (sync-crypt/graph-e2ee? repo))
                 {:keys [graph-id] :as created} (create-remote-graph! repo {:graph-e2ee? graph-e2ee?
-                                                                           :graph-ready-for-use? false})]
+                                                                           :graph-ready-for-use? false})
+                pending-remote-graph (when pending-remote-graph
+                                       (assoc pending-remote-graph
+                                              :graph-id graph-id
+                                              :added-at (common-util/time-ms)))]
           (p/let [aes-key (when graph-e2ee?
-                            (sync-crypt/<ensure-graph-aes-key repo graph-id))
+                            (sync-crypt/<ensure-graph-aes-key repo graph-id pending-remote-graph))
                   _ (when (and graph-e2ee? (nil? aes-key))
                       (fail-fast :db-sync/missing-field {:repo repo :field :aes-key}))]
             (let [snapshot-checksum (sync-checksum/recompute-checksum @source-conn)]
