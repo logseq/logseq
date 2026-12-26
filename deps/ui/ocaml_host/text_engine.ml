@@ -644,7 +644,7 @@ let inline_span_kind kind =
   kind = "extension:logseq-span" || kind = "extension:lui-dom-span"
 
 let inline_extension_container_kind kind =
-  List.mem kind
+  String.starts_with ~prefix:"extension:" kind && List.mem kind
     [ "extension:logseq-span"; "extension:logseq-a"; "extension:logseq-b"
     ; "extension:logseq-i"; "extension:logseq-em"; "extension:logseq-strong"
     ; "extension:logseq-code"; "extension:logseq-small"; "extension:logseq-kbd"
