@@ -663,6 +663,7 @@ let is_title_flow store id =
 let is_flow_root store id =
   let style_class = Lui_store.string_prop store id "style-class" in
   style_class = Some "ed-line"
+  || style_class = Some "chats-paragraph"
   || style_class = Some "markdown-table-cell-text"
   || style_class = Some "property-value-title"
   || num_prop store id "line-clamp" <> None

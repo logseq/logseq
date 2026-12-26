@@ -23,6 +23,7 @@ let leaf_icon (leaf : L.leaf) = `app (match leaf.payload with
   | L.Block _ -> "point"
   | L.Browser _ -> "world"
   | L.Terminal _ -> "terminal"
+  | L.Plugin _ when leaf.payload = Core_plugins.chats -> "messages"
   | L.Plugin _ when leaf.payload = Core_plugins.cards -> "cards"
   | L.Plugin _ when leaf.payload = Core_plugins.picker -> "search"
   | L.Plugin _ -> "puzzle"

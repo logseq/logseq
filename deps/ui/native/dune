@@ -714,7 +714,8 @@
    uri
    unix
    threads.posix
-   digestif str markup mtime.clock.os mcp-kit logseq-native-http)
+   mirage-crypto-rng.unix
+   digestif str markup mldoc mtime.clock.os mcp-kit logseq-native-http)
  (preprocess
   (pps lui.ppx)))
 
@@ -749,3 +750,25 @@
 
 (rule (copy ../core_plugins/core_bundle.ml core_bundle.ml))
 (rule (copy ../src/sdk/workspace_sdk.ml workspace_sdk.ml))
+
+(rule
+ (enabled_if (<> %{profile} agent_e2e))
+ (target chats_worker.ml)
+ (deps chats_worker.mjs)
+ (action
+  (with-stdout-to %{target}
+   (progn
+    (echo "let source = {js|")
+    (cat %{dep:chats_worker.mjs})
+    (echo "|js}")))))
+
+(rule
+ (enabled_if (= %{profile} agent_e2e))
+ (target chats_worker.ml)
+ (deps ../test/chats_provider_fixture.mjs)
+ (action
+  (with-stdout-to %{target}
+   (progn
+    (echo "let source = {js|")
+    (cat %{dep:../test/chats_provider_fixture.mjs})
+    (echo "|js}")))))

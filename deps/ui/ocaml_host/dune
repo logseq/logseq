@@ -312,3 +312,30 @@
  (name terminal_pty_test)
  (modules terminal_pty_test)
  (libraries logseq_ui_native unix))
+
+(test
+ (name agent_access_test)
+ (modules agent_access_test)
+ (libraries logseq_ui_native logseq_ui_native_services yojson unix threads.posix))
+
+(test
+ (name agent_ledger_test)
+ (modules agent_ledger_test)
+ (libraries logseq_ui_native))
+
+(executable
+ (name agent_bindings)
+ (modules agent_bindings)
+ (libraries logseq_ui_native))
+
+(rule
+ (target agent.generated.ts)
+ (action (with-stdout-to %{target} (run %{exe:agent_bindings.exe}))))
+
+(rule
+ (alias agent_contract)
+ (action (diff ../agent_sdk/agent.ts agent.generated.ts)))
+
+(alias
+ (name runtest)
+ (deps (alias agent_contract)))

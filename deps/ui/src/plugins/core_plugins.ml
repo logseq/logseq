@@ -1,6 +1,6 @@
 (* Built-ins are part of the application. Their graph preferences are
    independent of the switch for third-party plugin runtimes. *)
-type id = Layout | Left_sidebar | Flashcards | Browser | Terminal
+type id = Layout | Left_sidebar | Flashcards | Chats | Browser | Terminal
 
 type plugin = {
   id : id;
@@ -17,6 +17,8 @@ let catalog =
       description = "settings.core-plugins/left-sidebar-desc"; config = "feature/enable-left-sidebar?" }
   ; { id = Flashcards; key = "cards"; label = "settings.features/enable-flashcards";
       description = "settings.core-plugins/flashcards-desc"; config = "feature/enable-flashcards?" }
+  ; { id = Chats; key = "chats"; label = "settings.core-plugins/chats";
+      description = "settings.core-plugins/chats-desc"; config = "feature/enable-chats?" }
   ; { id = Browser; key = "browser"; label = "settings.core-plugins/browser";
       description = "settings.core-plugins/browser-desc"; config = "feature/enable-browser?" }
   ; { id = Terminal; key = "terminal"; label = "settings.core-plugins/terminal";
@@ -24,7 +26,7 @@ let catalog =
 
 let supported = function
   | Layout | Left_sidebar | Flashcards -> true
-  | Browser | Terminal -> Platform.desktop
+  | Chats | Browser | Terminal -> Platform.desktop
 
 let available () = List.filter (fun p -> supported p.id) catalog
 
@@ -39,9 +41,11 @@ let enabled id model =
 
 let name = function
   | Left_sidebar -> "Left sidebar"
+  | Chats -> "Chats"
   | Flashcards -> "Flashcards" | Browser -> "Browser" | Terminal -> "Terminal" | Layout -> "Layout"
 
 let picker = Layout_model.Plugin ("logseq.split-search", None)
+let chats = Layout_model.Plugin ("logseq.chats", None)
 let cards = Layout_model.Plugin ("logseq.flashcards", None)
 
 let terminal_ids layout =
@@ -58,4 +62,4 @@ let terminal_ids layout =
 let sdk_pane key = Layout_model.Plugin ("logseq.sdk-pane", Some key)
 let owns_pane = function
   | Layout_model.Plugin ("logseq.sdk-pane", Some _) -> true
-  | payload -> payload = picker || payload = cards || Layout_model.is_tool_payload payload
+  | payload -> payload = chats || payload = picker || payload = cards || Layout_model.is_tool_payload payload

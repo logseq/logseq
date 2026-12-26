@@ -2348,6 +2348,7 @@ let () =
     | Some parent -> retain_scroll_position store parent
     | None -> ()
   in
+  let end_pin_actions = ref [] in
   let update_scroll_caps id =
     let _, _, right, bottom = content_box id in
     let x, y = Host_interaction.scroll_extent (engine_rect id) ~right ~bottom in
@@ -2380,7 +2381,14 @@ let () =
               cap
             end
         | _ -> cap in
-      Ui.set_scroll_cap ui id cap) cap_y;
+      (* Follow a streaming tail only while the reader is at the previous
+         end. Scrolling up takes precedence until they return to the end. *)
+      let follow = Lui_store.bool_prop (store_of ()) id "scroll-end-pin"
+        && cap > Ui.scroll_cap ui id
+        && Ui.scroll_offset ui id >= Ui.scroll_cap ui id -. 1. in
+      Ui.set_scroll_cap ui id cap;
+      if follow then end_pin_actions := List.rev_append
+        (Ui.scroll_to ui (store_of ()) id cap) !end_pin_actions) cap_y;
     Ui.set_scroll_cap_x ui id x
   in
   let geometry_nodes = Host_interaction.geometry_nodes () in
@@ -7996,6 +8004,9 @@ let () =
     let populate_started = perf_s () in
     populate_rects ();
     (* Layout can produce visible-range events. Dispatch after publishing geometry. *)
+    let pin_actions = List.rev !end_pin_actions in
+    end_pin_actions := [];
+    apply_actions pin_actions;
     let dpi_actions = List.rev !dpi_scroll_actions in
     dpi_scroll_actions := [];
     apply_actions dpi_actions;

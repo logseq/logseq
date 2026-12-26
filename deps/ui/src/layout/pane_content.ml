@@ -126,6 +126,7 @@ let payload_title item payload =
       let raw = if is_block then block_label raw else raw in
       display_title lookup_title raw
   | L.Plugin _ when payload = Core_plugins.picker -> t "split.search/title"
+  | L.Plugin _ when payload = Core_plugins.chats -> t "settings.core-plugins/chats"
   | L.Plugin _ when payload = Core_plugins.cards -> t "settings.features/enable-flashcards"
   | L.Plugin ("logseq.sdk-pane", Some key) ->
       Option.value (List.assoc_opt key (Plugin_popup_view.destinations ())) ~default:key
@@ -321,6 +322,7 @@ let hosted_pane_content st ~main_content ~frame id =
                 frame None (Plugin_popup_view.pane ~key ~unavailable:Pane_plugins.unavailable)
             | L.Browser url -> Pane_plugins.view ~frame Browser id url
             | L.Terminal session -> Pane_plugins.view ~frame Terminal id session
+            | payload when payload = Core_plugins.chats -> Pane_plugins.view ~frame Chats id ""
             | payload when payload = Core_plugins.cards -> Pane_plugins.view ~frame Flashcards id ""
             | _ -> frame None (pane_body st leaf))
       source)

@@ -575,6 +575,9 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
   Logseq_codemirror.register registry;
   Logseq_katex.register registry;
   Logseq_editor.register registry;
+  Settings_server_view.agent_access := Agent_controls.mcp_view;
+  Pane_plugins.register Chats ~icon:"messages"
+    ~create:(fun () -> Core_plugins.chats) Chats_pane.view;
   Browser_pane.register registry;
   Pane_plugins.register Browser ~icon:"world"
     ~create:(fun () -> Layout_model.Browser "") Browser_pane.view;
@@ -647,6 +650,10 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
   let flush_app () = app_flush_checked app in
   Runtime.app_send :=
     (fun action ->
+      (match action with
+       | Action.Boot_graph_ready _ | Action.Boot_failed _ | Action.Graph_closed ->
+           Agent_host.invalidate ()
+       | _ -> ());
       let changed = Lui_app.send app action in
       Sdk_config.sync_markdown_mirror action;
       (match action with
@@ -1115,6 +1122,8 @@ let keyboard_event node payload values =
 
 let dispose () =
   with_entry_lock (fun () ->
+    Agent_host.invalidate ();
+    Chats_pane.shutdown ();
     Terminal_pane.shutdown ();
     Daemon_client.dispose ();
     Native_backup.stop ();

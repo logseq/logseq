@@ -232,6 +232,13 @@ let current_payload st =
   let layout = Runtime.signal_get st.layout in
   Option.map (fun (leaf : L.leaf) -> leaf.payload) (route_leaf_in layout)
 
+(* Both document kinds use #/page/<uuid>. Keep the resolved block payload
+   when its own hash comes back through the router. *)
+let represents current routed =
+  match current, routed with
+  | L.Block uuid, L.Page name -> uuid = name && Wire.is_canonical_uuid_string uuid
+  | _ -> current = routed
+
 (* When the tab already points at the requested destination the router
    is displaying an existing visit, e.g. after a tab switch or Back. *)
 let shows st route =
@@ -241,7 +248,7 @@ let shows st route =
   | Model.Page_block _ -> false
   | _ -> (
       match payload_of_route route with
-      | Some payload -> current_payload st = Some payload
+      | Some payload -> Option.exists (fun current -> represents current payload) (current_payload st)
       | None -> false)
 
 let editing_scope id = Editor_state.pane_scope_prefix ^ string_of_int id
@@ -286,7 +293,7 @@ let sync_pane_from_route st route =
   | Some payload -> (
       let layout = Runtime.signal_get st.layout in
       match route_leaf_in layout with
-      | Some leaf when leaf.payload <> payload ->
+      | Some leaf when not (represents leaf.payload payload) ->
           apply ~save:flush_persist st (fun l -> L.navigate l leaf.leaf_id payload)
       | _ -> ())
   | _ -> ()

@@ -854,6 +854,7 @@ test('native-core-plugin-toggles-and-search', () => withHost(async fixture => {
   await waitFor('sidebar removed independently', 5000, async () =>
     !(await has('left-menu')) && !(await has('left-sidebar')) && await has('split-add'));
   await toggle('Flashcards');
+  await toggle('Chats');
   await toggle('Workspace layout');
   await waitFor('split controls removed', 5000, async () => !await has('split-add'));
   await fixture.restart();
@@ -867,6 +868,7 @@ test('native-core-plugin-toggles-and-search', () => withHost(async fixture => {
   await waitFor('split controls restored', 5000, () => has('split-add'));
   const available = await results();
   assert.ok(!available.includes('Flashcards'));
+  assert.ok(!available.includes('Chats'));
   assert.ok(available.includes('Browser'));
   assert.ok(available.includes('Terminal'));
   await send('key', { key: 'Escape' });
@@ -874,13 +876,39 @@ test('native-core-plugin-toggles-and-search', () => withHost(async fixture => {
     !(await visible()).some(n => n.identifier?.startsWith('split-search-')));
   await settings();
   await toggle('Flashcards');
-  assert.ok((await results()).includes('Flashcards'));
+  await toggle('Chats');
+  const enabled = await results();
+  assert.ok(enabled.includes('Flashcards'));
+  assert.ok(enabled.includes('Chats'));
   const id = await splitQuery(send, 'Flashcards');
   await send('key', { key: 'Return' });
   await waitFor('embedded review', 5000, () => has('flashcards-pane-' + id));
   await waitFor('card deck loaded in place', 5000, async () =>
     (await visible()).some(n => n.text === 'Time to create a card!'));
   assert.ok(!await has('cards-modal'));
+}));
+
+test('native-chats-opens-without-sign-in-or-graph-writes', () => withHost(async fixture => {
+  const send = (op, args) => request(fixture, op, args);
+  const nodes = async () => (await send('tree', { visible: true })).nodes;
+  const click = identifier => send('click', { target: { identifier } });
+  await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  await click('split-add');
+  const id = await splitQuery(send, 'Chats');
+  await send('key', { key: 'Return' });
+  const control = name => 'chats-' + id + '-' + name;
+  const has = async name => (await nodes()).some(n => n.identifier === control(name));
+  await waitFor('sign-in prompt', 5000, () => has('signin'));
+  assert.ok(!await has('draft'));
+  await click(control('history'));
+  await waitFor('empty history', 5000, async () =>
+    (await nodes()).some(n => n.text === 'Completed conversations in this graph will appear here.'));
+  await click(control('new'));
+  await waitFor('new conversation', 5000, () => has('signin'));
+  await click(control('account'));
+  await waitFor('usage link', 5000, () => has('usage'));
+  await click(control('back'));
+  await waitFor('back to chat', 5000, () => has('signin'));
 }));
 
 test('native-split-terminal-keeps-session-while-minimized', () =>
@@ -975,3 +1003,73 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
     captureDir = dir;
     return { LOGSEQ_NATIVE_WEBVIEW_DEBUG: '1' };
   } }));
+
+// Run only with the dedicated offline provider build described in agent_sdk.
+test('native-agent-study-plan', { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(async fixture => {
+  const send = (op, args = {}) => request(fixture, op, args);
+  const nodes = async () => (await send('tree', { visible: true })).nodes;
+  const find = prefix => waitFor(prefix, 6000, async () =>
+    (await nodes()).find(n => n.identifier?.startsWith(prefix)));
+  const click = async prefix => {
+    const { identifier } = await find(prefix);
+    await send('click', { target: { identifier } });
+  };
+  const key = key => send('key', { key });
+  const titles = ['Active recall', 'Spaced repetition'];
+  const question = 'Turn my selection into a study plan and open it beside my notes.';
+  await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  await send('navigate', { path: '#/page/Contents' });
+  const add = await waitFor('Contents editor', 10000, async () =>
+    (await send('state')).page?.title === 'Contents' && (await nodes()).find(n => n.parentBlockUuid));
+  await send('click', { target: { id: add.id } });
+  for (const text of titles) {
+    await send('type', { text });
+    await key('Return');
+  }
+  await key('Escape');
+  await key('Escape');
+  await click('split-add');
+  const id = await splitQuery(send, 'Chats');
+  await key('Return');
+  const chat = name => 'chats-' + id + '-' + name;
+  await click(chat('signin'));
+  await click(chat('access'));
+  const source = (await nodes()).find(n =>
+    n.identifier?.startsWith('agent-source-') && n.identifier !== 'agent-source-' + id);
+  assert.ok(source);
+  await click(source.identifier);
+  for (const item of ['read', 'graph', 'write', 'navigate', 'once', 'issue']) await click('agent-' + item);
+  await find(chat('draft'));
+  const selectNotes = async () => {
+    const rows = (await nodes()).filter(n => titles.includes(n.text)).sort((a, b) => a.rect.y - b.rect.y);
+    const [first, last] = rows.map(n => n.rect);
+    await send('drag', { x1: first.x + 6, y1: first.y + first.height / 2,
+      x2: last.x + 20, y2: last.y + last.height / 2, steps: 12, holdMs: 60 });
+    await waitFor('selection', 4000, async () => (await send('state')).selected.length === 2);
+    await click(chat('draft'));
+  };
+  await selectNotes();
+  await send('type', { text: question });
+  await key('Return');
+  await find('agent-approve-');
+  await click(chat('stop'));
+  await waitFor('cancelled preview', 4000, async () =>
+    !(await nodes()).some(n => n.identifier?.startsWith('agent-approve-')));
+  assert.ok(!(await nodes()).some(n => n.text === 'Study plan'));
+  await selectNotes();
+  await key('Return');
+  await click('agent-approve-');
+  await waitFor('plan in source and new split', 12000, async () => {
+    const rendered = await nodes();
+    return rendered.filter(n => n.text === 'Recall without notes').length === 2 &&
+      rendered.some(n => n.text === 'Study plan created');
+  });
+  await send('navigate', { path: '#/page/Chats' });
+  const page = await waitFor('saved pair', 10000, async () => {
+    const { page } = await send('state');
+    return page?.title === 'Chats' && page.blocks.length && page;
+  });
+  assert.equal(page.blocks.length, 1);
+  assert.deepEqual(page.blocks[0].children.map(b => b.title),
+    ['**You**\n' + question, '**ChatGPT**\n## Study plan created\n\nOpened beside the source.']);
+}));

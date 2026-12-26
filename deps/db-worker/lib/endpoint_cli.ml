@@ -732,7 +732,156 @@ let lookup_named db kind name selector =
   |> List.filter_map (Option.map Ds_wire.transit_of_pulled)
   |> fun rows -> Wire.Array rows
 
+(* The parent index is ordered by entity ID. Keep the next bounded set of
+   ordering keys and materialize only those entities. Hidden children and
+   selective searches can require another pass over the same immutable index. *)
+module Agent_child = struct
+  type t = string option * string * entity_id
+  let compare = Ldb.compare_block_order ~order_of:(fun (order,_,_) -> order)
+      ~uuid_of:(fun (_,uuid,_) -> uuid)
+end
+module Agent_children = Set.Make (Agent_child)
+
+let iter_agent_children db ~budget (parent:entity) visit =
+  let order_key (order,uuid) (d:datom) = match d.a,d.v with
+    | "block/order",String s -> Some s,uuid
+    | "block/uuid",Uuid id -> order,Some id
+    | _ -> order,uuid in
+  let rec batch after =
+    let next = ref Agent_children.empty and count = ref 0 and more = ref false in
+    let keep key =
+      if !count < 101 then (next := Agent_children.add key !next; incr count)
+      else (
+        more := true;
+        let last = Agent_children.max_elt !next in
+        if Agent_child.compare key last < 0 then
+          next := Agent_children.add key (Agent_children.remove last !next)) in
+    fold_datoms (fun () (d:datom) ->
+      budget ();
+      match fold_datoms order_key (None,None) db Eavt ~e:d.e () with
+      | order,Some uuid ->
+          let key = order,uuid,d.e in
+          if Option.fold ~none:true ~some:(fun prev -> Agent_child.compare key prev > 0) after
+          then keep key
+      | _ -> ()) () db Avet ~a:"block/parent" ~v:(Ref parent.id) ();
+    Agent_children.iter (fun (_,_,id) ->
+      Option.iter visit (entity db (Entity_id id))) !next;
+    if !more then batch (Some (Agent_children.max_elt !next)) in
+  batch None
+
+(* One immutable worker snapshot per agent read. Restrict traversal before
+   projecting titles, and never expand references or return entity maps. *)
+let agent_read db root operation selector =
+  let start = Time.monotonic_now () in
+  let expired () = Time.diff_monotonic_ms start (Time.monotonic_now ()) >= 4_500. in
+  let exception Stop of string in
+  let budget () = if expired () then raise (Stop "time") in
+  let lookup id = entity db (Lookup_ref ("block/uuid", Uuid id)) in
+  let visible (e : entity) =
+    not (Search_index.hidden_entity_datom ~outline:true db e.id)
+    && not (Ldb.hidden e || Ldb.closed_value e || Ldb.asset e)
+    && Option.is_none (Ldb.value e "block/closed-value-property")
+    && Option.is_none (Ldb.value e "logseq.property/created-from-property") in
+  let title e = match Ldb.value e "block/title" with
+    | Some (String text) -> text
+    | _ -> "" in
+  let rows = ref [] and size = ref 0 and count = ref 0 in
+  let emit depth e =
+    budget ();
+    match uuid_str e with
+    | None -> ()
+    | Some uuid ->
+        let text = title e in
+        if !count >= 100 then raise (Stop "rows");
+        size := !size + String.length text + 96;
+        if !size > 65_000 then raise (Stop "bytes");
+        incr count;
+        rows := Wire.Array [Wire.Uuid uuid; Wire.String text; Wire.Int depth] :: !rows in
+  let require = function
+    | Some e when visible e -> e
+    | _ -> raise (Stop "notFound") in
+  let run () =
+    let scope = match root with
+      | Wire.Nil -> None
+      | Wire.Uuid id -> Some (require (lookup id))
+      | _ -> invalid_arg "Invalid agent root" in
+    let inside e = match scope with
+      | None -> true
+      | Some ancestor ->
+          let rec walk remaining (item : entity) =
+            budget ();
+            if item.id = ancestor.id then true
+            else if remaining = 0 || not (visible item) then false
+            else Option.fold ~none:false ~some:(walk (remaining - 1)) (Ldb.ref_ent item "block/parent") in
+          walk 128 e in
+    let rec visit matches depth e =
+      budget ();
+      if visible e then begin
+        if depth > 8 then raise (Stop "depth");
+        if matches e then emit depth e;
+        iter_agent_children db ~budget e (visit matches (depth+1))
+      end in
+    let scan datoms accept =
+      Seq.iter (fun (d : datom) ->
+        budget ();
+        if accept d then match entity db (Entity_id d.e) with
+          | Some e when visible e -> emit 0 e
+          | _ -> ()) datoms in
+    match operation, selector with
+    | ("selection" | "inspect"), Wire.Array ids ->
+        if List.length ids > 101 then raise (Stop "rows");
+        List.iter (function
+          | Wire.Uuid id ->
+              budget ();
+              (match lookup id with
+               | Some e when visible e && inside e ->
+                   if operation = "selection" then rows := Wire.Uuid id :: !rows
+                   else (
+                     let parent = match Ldb.ref_ent e "block/parent" with
+                       | Some parent when inside parent && visible parent ->
+                           Option.fold ~none:Wire.Nil ~some:(fun id -> Wire.Uuid id) (uuid_str parent)
+                       | _ -> Wire.Nil in
+                     let text = title e in
+                     size := !size + String.length text + 128;
+                     if !size > 65_000 then raise (Stop "bytes");
+                     rows := Wire.Array [Wire.Uuid id; Wire.String text; parent;
+                       Wire.Bool (Ldb.is_page e); Wire.Bool (Outliner_validate.built_in_entity e)] :: !rows)
+               | _ when operation = "selection" -> ()
+               | _ -> raise (Stop "denied"))
+          | _ -> invalid_arg "Invalid agent target") ids
+    | ("getPage" | "getBlock" | "checkPage" | "checkBlock" | "checkTarget"), Wire.Uuid uuid ->
+        let e = require (lookup uuid) in
+        if not (inside e) then raise (Stop "denied");
+        if operation <> "checkTarget" &&
+           Ldb.is_page e <> (operation = "getPage" || operation = "checkPage")
+        then raise (Stop "notFound");
+        if operation = "getPage" || operation = "getBlock"
+        then visit (fun _ -> true) 0 e else emit 0 e
+    | "searchBlocks", Wire.String query when Unicode.trim query <> "" ->
+        let needle = Unicode.lowercase query in
+        let matches text = str_contains (Unicode.lowercase text) needle in
+        (match scope with
+         | Some e -> visit (fun item -> matches (title item)) 0 e
+         | None -> scan (datoms db Aevt ~a:"block/title" ())
+             (fun d -> match d.v with String text -> matches text | _ -> false))
+    | "listPages", Wire.Nil when scope = None ->
+        scan (datoms db Avet ~a:"block/name" ()) (fun _ -> true)
+    | ("listTags" | "listProperties"), Wire.Nil when scope = None ->
+        let ident = if operation = "listTags" then "logseq.class/Tag" else "logseq.class/Property" in
+        Option.iter (fun (tag : entity) ->
+          scan (datoms db Avet ~a:"block/tags" ~v:(Ref tag.id) ()) (fun _ -> true))
+          (entity db (Ident ident))
+    | _ -> raise (Stop "denied") in
+  let status = try run (); Wire.Nil with Stop reason -> Wire.String reason in
+  Wire.Array [Wire.Int db.max_tx; status; Wire.Array (List.rev !rows)]
+
 let register_cli_endpoints () =
+  Read_query.register "thread-api/agent-read" (fun args ->
+    with_conn args (fun db ->
+      match args with
+      | [_; root; Wire.String operation; selector] ->
+          Db_worker_effect.pure (agent_read db root operation selector)
+      | _ -> invalid_arg "Invalid agent read"));
   Read_query.register "thread-api/lookup-named" (fun args ->
       with_conn args (fun db ->
         match args with

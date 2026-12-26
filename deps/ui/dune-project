@@ -28,6 +28,8 @@
   logseq-native-http
   logseq-native-modes
   lui
+  mirage-crypto-rng
+  mldoc
   (mcp-kit (= 0.2.0))
   melange-edn-core
   melange-edn-native

@@ -350,6 +350,92 @@ let search_normalization_memory_tests () =
     [ String.make 10000 'x'
     ; String.concat "" (List.init 1000 (fun _ -> "A̋ café 中文 😀 ")) ]
 
+let agent_transaction_tests repo =
+  let open Wire in
+  let conn = Option.get (Worker_state.datascript_conn repo) in
+  let snapshot () = Datascript.Conn.db conn in
+  let revision () = (snapshot ()).max_tx in
+  let target = Uuid "00000000-0000-0000-0000-000000000099" in
+  let block = Uuid "ad000000-0000-4000-8000-000000000001" in
+  let exists () =
+    let result = Endpoint_cli.agent_read (snapshot ()) Nil "getBlock" block in
+    match result with Array [_;Nil;Array [_]] -> true | _ -> false in
+  let apply expected =
+    let info = Map [Keyword "block/uuid", block; Keyword "block/title",String "Study plan";
+                    Keyword "block/level",Int 1] in
+    let insert = Array [Keyword "insert-blocks"; Array [Array [info];target;
+      Map [Keyword "keep-uuid?",Bool true; Keyword "relative-position",String "last-child"]]] in
+    let opts = Map [Keyword "outliner/expected-tx",Int expected;
+                    Keyword "outliner-op",Keyword "insert-blocks";
+                    Keyword "gen-undo-ops?",Bool true] in
+    let response = await (Endpoint_transaction.apply_outliner_ops [String repo; Array [insert]; opts]) in
+    Option.get (get "result" response) in
+  let before = revision () in
+  let history () = History_stack.referenced_history_tx_ids repo in
+  let prior = history () in
+  let stale = apply (before - 1) in
+  check "stale approval has no graph or history effect"
+    (get "conflict" stale = Some (Bool true) && revision () = before && history () = prior && not (exists ()));
+  let result = apply before in
+  check "approved write reports the committed revision"
+    (get "revision" result = Some (Int (revision ())) && revision () > before && exists ());
+  let entries = List.filter (fun id -> not (List.mem id prior)) (history ()) in
+  check "approved write creates one undo record" (List.length entries = 1);
+  check "approved write enters the ordinary local sync history"
+    (List.exists (fun id -> Option.is_some (Sync_client_op.get_local_tx_entry repo id)) entries);
+  ignore (Undo_redo.undo repo);
+  check "undo removes the approved block" (not (exists ()));
+  ignore (Undo_redo.redo repo);
+  check "redo restores the planned UUID" (exists ());
+  ignore (Undo_redo.undo repo)
+
+let agent_read_tests () =
+  let open Datascript in
+  let uuid n = Printf.sprintf "aaa00000-0000-4000-8000-%012d" n in
+  let row ?parent ?(hidden=false) id title =
+    Entity { db_id = Some (Entity_id id); attrs =
+      [ "block/uuid", One_value (Uuid (uuid id))
+      ; "block/title", One_value (String title) ]
+      @ (if hidden then ["logseq.property/hide?", One_value (Bool true)] else [])
+      @ (match parent with Some p -> ["block/parent", One_value (Ref p)] | None -> []) } in
+  let conn = conn_from_db (empty_db ~schema:(Db_schema.schema ()) ()) in
+  ignore (transact_conn conn
+    ([ row 1 "Notes"; row 2 "Different source"; row ~hidden:true ~parent:1 3 "Hidden";
+       row ~parent:3 4 "Hidden child"; row 5 (String.make 65536 'x'); row 6 "Deep" ]
+     @ List.init 12 (fun i -> row ~parent:(6+i) (7+i) "Child")
+     @ List.init 8000 (fun i -> row ~parent:1 (20+i) "Recall")));
+  let db = Conn.db conn in
+  let id n = Wire.Uuid (uuid n) in
+  let read root op selector =
+    let before = Sys.time () and initial = Gc.allocated_bytes () in
+    let result = Endpoint_cli.agent_read db root op selector in
+    let elapsed = Sys.time () -. before and allocated = Gc.allocated_bytes () -. initial in
+    match result with
+    | Wire.Array [Wire.Int tx; status; Wire.Array rows] when tx = db.max_tx ->
+        Printf.printf "agent %s rows=%d cpu_ms=%.2f allocated_bytes=%.0f\n%!"
+          op (List.length rows) (elapsed *. 1000.) allocated;
+        status, rows
+    | _ -> failwith "Unexpected bounded agent read response" in
+  let search s = read Wire.Nil "searchBlocks" (Wire.String s) in
+  check "hidden ancestors excluded from global results" (search "Hidden" = (Wire.Nil, []));
+  let status, rows = search "RECALL" in
+  check "large search is bounded" (status = Wire.String "rows" && List.length rows = 100);
+  let status, rows = read (id 1) "getBlock" (id 1) in
+  check "large outline is bounded in document order"
+    (status = Wire.String "rows" && List.length rows = 100 &&
+     List.nth rows 1 = Wire.Array [id 20; Wire.String "Recall"; Wire.Int 1]);
+  check "selection contains authorized descendants only"
+    (read (id 1) "selection" (Wire.Array [id 2;id 4;id 20]) = (Wire.Nil, [id 20]));
+  check "a move cannot target another subtree"
+    (fst (read (id 1) "inspect" (Wire.Array [id 20;id 2])) = Wire.String "denied");
+  check "a read cannot escape its subtree"
+    (read (id 1) "getBlock" (id 2) = (Wire.String "denied", []));
+  check "oversized rows are omitted without splitting text"
+    (read Wire.Nil "getBlock" (id 5) = (Wire.String "bytes", []));
+  let status, rows = read Wire.Nil "getBlock" (id 6) in
+  check "deep graph stops at the advertised depth"
+    (status = Wire.String "depth" && List.length rows = 9)
+
 let search_build_memory_tests () =
   let open Datascript in
   List.iter (fun count ->
@@ -832,6 +918,7 @@ let () =
   markdown_archive_filename_tests ();
   search_normalization_memory_tests ();
   search_build_memory_tests ();
+  agent_read_tests ();
   search_dirty_rebuild_test ();
   graph_store_durability_tests ();
   graph_store_batch_listener_tests ();
@@ -931,6 +1018,7 @@ let () =
          ])
   in
   let tx_res = await (Worker_core.invoke "thread-api/transact" tx_args) in
+  agent_transaction_tests repo;
   check "transact ok" (not (string_contains tx_res "error"));
 
   let q_args =

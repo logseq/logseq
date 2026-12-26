@@ -7,7 +7,7 @@ const { once } = require('node:events');
 const { createServer } = require('node:http');
 const { basename, dirname, join } = require('node:path');
 const { mkdirSync, readdirSync, writeFileSync } = require('node:fs');
-const { request, waitFor, withHost } = require('./native_runtime.cjs');
+const { request, waitFor, withHost, readClipboard } = require('./native_runtime.cjs');
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -15,7 +15,7 @@ async function listen(server) {
   return server.address().port;
 }
 
-async function withApi(run) {
+async function withApi(run, { mcp = false } = {}) {
   const server = createServer();
   const port = await listen(server);
   server.close();
@@ -25,7 +25,7 @@ async function withApi(run) {
   function prepare(dir) {
     const config = join(dir, 'configs.edn');
     writeFileSync(config, `{:server/host "127.0.0.1" :server/port ${port}
-      :server/tokens [{:name "test" :value "${token}"}] :server/autostart true}`, { mode: 0o600 });
+      :server/tokens [{:name "test" :value "${token}"}] :server/mcp-enabled? ${mcp} :server/autostart true}`, { mode: 0o600 });
     writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({
       'http-server-enabled': 'true', 'system-theme?': 'false', theme: '"light"',
     }));
@@ -49,7 +49,7 @@ async function withApi(run) {
   await withHost(async fixture => {
     const state = () => request(fixture, 'state', {});
     await waitFor('the new graph', 30_000, async () => (await state()).journals?.length);
-    await run({ fixture, api, post, state, called });
+    await run({ fixture, api, post, state, called, port });
   }, { prepare });
 }
 
@@ -606,3 +606,121 @@ test('macOS logseq links capture text and open graph destinations', { skip: proc
         }));
     assert.equal((await state()).route, original);
   }));
+
+test('scoped MCP reads, approval, replay, conflict and revocation', {
+  skip: process.platform !== 'linux' && 'Uses the isolated X11 clipboard',
+}, () => withApi(async ({ fixture, api, port }) => {
+  const nodes = async () => (await request(fixture, 'tree', { visible: true })).nodes;
+  const button = prefix => waitFor(prefix, 6000, async () =>
+    (await nodes()).find(n => n.identifier?.startsWith(prefix)));
+  const click = async prefix => {
+    const { identifier } = await button(prefix);
+    await request(fixture, 'click', { target: { identifier } });
+  };
+  const page = await api('Editor.createPage', 'Study notes', {}, { redirect: false });
+  const insert = title => api('cli.insertBlockTree', { targetId: page.uuid, blocks: [{ title }] });
+  const { blocks: [note] } = await insert('Active recall');
+  await request(fixture, 'navigate', { path: '#/settings' });
+  await click('developer');
+  for (const key of ['source-', 'read', 'graph', 'whole', 'write', 'once', 'issue']) {
+    await click('agent-' + key);
+  }
+  await button('agent-revoke-');
+  let token = await readClipboard();
+  assert.ok(token.startsWith('logseq_agent_'));
+  let session, seq = 0;
+  const rpc = async (method, params = {}) => {
+    const headers = { Authorization: 'Bearer ' + token, Accept: 'application/json, text/event-stream',
+      'Content-Type': 'application/json' };
+    if (session) headers['Mcp-Session-Id'] = session;
+    const id = method.startsWith('notifications/') ? undefined : ++seq;
+    const res = await fetch('http://127.0.0.1:' + port + '/mcp', {
+      method: 'POST', headers, signal: AbortSignal.timeout(12000),
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    });
+    if (res.status !== 200) return res.status;
+    session ??= res.headers.get('mcp-session-id');
+    const line = (await res.text()).split('\n').find(line => line.startsWith('data:'));
+    return JSON.parse(line.slice(5)).result;
+  };
+  await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'study', version: '1' } });
+  await rpc('notifications/initialized');
+  const names = (await rpc('tools/list')).tools.map(t => t.name);
+  assert.ok(names.includes('insertBlockTree') && !names.includes('openPage'));
+  const tool = async (name, args) => {
+    const result = await rpc('tools/call', { name, arguments: args });
+    const parsed = JSON.parse(result.content[0].text);
+    if (!result.isError) assert.deepEqual(result.structuredContent, parsed);
+    return parsed;
+  };
+  const context = async () => (await tool('getAppContext', {})).context;
+  const read = async () => (await tool('getPage', { context: await context(), uuid: page.uuid }))
+    .items.map(item => item.title);
+  const edit = { context: await context(), targetId: note.uuid, key: 'study-1',
+    blocks: [{ title: 'Study plan', depth: 0 }, { title: 'Review tomorrow', depth: 1 }] };
+  const decide = async (name, args, decision, intervene) => {
+    const result = tool(name, args);
+    await button('agent-' + decision + '-');
+    await waitFor('preview', 3000, async () => (await nodes()).some(n => n.text === 'Review tomorrow' ||
+      n.text?.includes('Study plan') || n.text?.includes('Practice')));
+    if (intervene) await intervene();
+    await click('agent-' + decision + '-');
+    return result;
+  };
+  const cancelled = tool('insertBlockTree', { ...edit, key: 'cancel' });
+  await button('agent-approve-');
+  assert.equal(await rpc('notifications/cancelled', { requestId: seq }), 202);
+  assert.equal((await cancelled).error.code, 'cancelled');
+  assert.equal((await decide('insertBlockTree', edit, 'deny')).error.code, 'denied');
+  assert.deepEqual(await read(), ['Study notes', 'Active recall']);
+  const result = await decide('insertBlockTree', edit, 'approve');
+  assert.equal(result.changed.length, 2);
+  assert.deepEqual(await tool('insertBlockTree', edit), result);
+  assert.equal((await tool('insertBlockTree', { ...edit, targetId: page.uuid })).error.code, 'conflict');
+  assert.deepEqual(await read(), ['Study notes', 'Active recall', 'Study plan', 'Review tomorrow']);
+  const uuid = result.changed[1];
+  await decide('upsertNodes', { context: await context(), key: 'update', nodes: [{ uuid, title: 'Practice' }] }, 'approve');
+  await decide('moveBlocks', { context: await context(), key: 'move', targetId: page.uuid, blockIds: [uuid] }, 'approve');
+  const block = await tool('getBlock', { context: await context(), uuid: result.changed[0] });
+  assert.deepEqual(block.items.map(b => b.title), ['Study plan']);
+  const stale = await decide('insertBlockTree', { ...edit, key: 'study-2', context: await context() },
+    'approve', () => insert('Another edit'));
+  assert.equal(stale.error.code, 'conflict');
+  assert.deepEqual(await read(), ['Study notes', 'Active recall', 'Study plan', 'Practice', 'Another edit']);
+  const created = await decide('upsertNodes', { context: await context(), key: 'page',
+    nodes: [{ uuid: null, title: 'Practice notes' }] }, 'approve');
+  const wide = { uuid: created.changed[0] };
+  const createdPage = await tool('getPage', { context: await context(), uuid: wide.uuid });
+  assert.equal(createdPage.items[0].title, 'Practice notes');
+  await api('cli.insertBlockTree', { targetId: wide.uuid,
+    blocks: Array.from({ length: 120 }, (_, n) => ({ title: 'Vocabulary ' + n })) });
+  const large = await tool('searchBlocks', { context: await context(), query: 'Vocabulary' });
+  assert.equal(large.items.length, 100);
+  assert.equal(large.truncated, 'rows');
+  assert.ok(Buffer.byteLength(JSON.stringify(large)) < 65536);
+  await waitFor('preview dismissal', 4000, async () =>
+    !(await nodes()).some(n => n.identifier?.startsWith('agent-approve-')));
+  await click('agent-revoke-');
+  await waitFor('revocation', 4000, async () =>
+    !(await nodes()).some(n => n.identifier?.startsWith('agent-revoke-')));
+  assert.equal(await rpc('tools/list'), 401);
+
+  await click('agent-issue');
+  await button('agent-revoke-');
+  token = await readClipboard();
+  session = undefined;
+  await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'switch', version: '1' } });
+  await rpc('notifications/initialized');
+  assert.ok((await rpc('tools/list')).tools.length);
+  const clickText = async text => {
+    const { id } = await waitFor(text, 8000, async () => (await nodes()).find(n => n.text === text));
+    await request(fixture, 'click', { target: { id } });
+  };
+  await request(fixture, 'navigate', { path: '#/graphs' });
+  await clickText('Create a new graph');
+  await request(fixture, 'wait', {});
+  await request(fixture, 'type', { text: 'SecondGraph' });
+  await clickText('Submit');
+  await waitFor('second graph', 15000, async () => (await request(fixture, 'state', {})).repo === 'logseq_db_SecondGraph');
+  assert.equal(await rpc('tools/list'), 401);
+}, { mcp: true }));
