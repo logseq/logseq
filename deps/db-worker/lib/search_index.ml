@@ -2188,20 +2188,31 @@ let hidden_datom ?(include_hidden = false) (db : db) (e : entity_id) : bool =
   in
   flags e || hidden_parent (parent_of e) []
 
-(* Ev.has_tag via block/tags ref ids *)
-let has_tag_datom (db : db) (e : entity_id) (tag_ident : string) : bool =
-  List.exists
+(* Ev.has_tag via block/tags ref ids. Read the tag slice once per entity:
+   page candidate filtering otherwise repeated the same seek for every class
+   test plus the hidden-property test. *)
+let tag_idents_datom (db : db) (e : entity_id) : string list =
+  List.filter_map
     (fun tag ->
        match find_datom db Eavt ~e:tag ~a:"db/ident" () with
-       | Some d -> d.v = Keyword tag_ident
-       | None -> false)
+       | Some d -> (match d.v with Keyword ident -> Some ident | _ -> None)
+       | None -> None)
     (ref_ids_datom db e "block/tags")
+
+let has_tag_datom (db : db) (e : entity_id) (tag_ident : string) : bool =
+  List.mem tag_ident (tag_idents_datom db e)
+
+let is_page_tag_idents idents =
+  List.mem "logseq.class/Page" idents
+  || List.mem "logseq.class/Journal" idents
+  || List.mem "logseq.class/Tag" idents
+  || List.mem "logseq.class/Property" idents
 
 (* hidden_entity: is_property entities check deleted-at or private
    built-in (property: built-in? && not public?); others take the
    hidden walk; plus the block/page hidden-unless-"Quick add" rule. *)
-let hidden_entity_datom ?(outline = false) (db : db) (e : entity_id) : bool =
-  (if has_tag_datom db e "logseq.class/Property" then
+let hidden_entity_datom_with_tags ?(outline = false) (db : db) (e : entity_id) tag_idents : bool =
+  (if List.mem "logseq.class/Property" tag_idents then
      (* Outline searches also respect explicit hide flags on properties and ancestors. *)
      (outline && hidden_datom db e)
      || Option.is_some
@@ -2217,6 +2228,9 @@ let hidden_entity_datom ?(outline = false) (db : db) (e : entity_id) : bool =
             | Some d -> d.v <> String "Quick add"
             | None -> true)
    | None -> false)
+
+let hidden_entity_datom ?(outline = false) (db : db) (e : entity_id) : bool =
+  hidden_entity_datom_with_tags ~outline db e (tag_idents_datom db e)
 
 let block_candidates (db : db) =
   datoms db Avet ~a:"block/uuid" ()
@@ -2625,15 +2639,11 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
                       | Some d -> (match d.v with String value -> Some value | _ -> None)
                       | None -> None
                     in
-                    let is_page =
-                      has_tag_datom graph_db e "logseq.class/Page"
-                      || has_tag_datom graph_db e "logseq.class/Journal"
-                      || has_tag_datom graph_db e "logseq.class/Tag"
-                      || has_tag_datom graph_db e "logseq.class/Property"
-                    in
+                    let tag_idents = tag_idents_datom graph_db e in
                     match string_datom "block/name", string_datom "block/title" with
                     | Some name, Some title
-                      when is_page && not (hidden_entity_datom graph_db e)
+                      when is_page_tag_idents tag_idents
+                           && not (hidden_entity_datom_with_tags graph_db e tag_idents)
                            && String.starts_with ~prefix
                                 (Fz.search_normalize remove_accents name) ->
                         Some (result_of_row ~id ~page:id ~title
