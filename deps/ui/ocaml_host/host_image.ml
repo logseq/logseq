@@ -487,7 +487,7 @@ let decode_sized ~max_edge encoded =
       match Lui_image.sniff encoded with
       | Some Lui_image.Jpeg ->
           Result.map (limit_bitmap ~max_edge) (platform_bitmap ~max_edge encoded)
-      | Some Lui_image.Png when Host_platform.is_macos ->
+      | Some Lui_image.Png when Host_platform.is_macos || linux ->
           Result.map (limit_bitmap ~max_edge) (platform_bitmap ~max_edge encoded)
       | None when Host_platform.is_macos || sniff_webp encoded || sniff_heif encoded ->
           Result.map (limit_bitmap ~max_edge) (platform_bitmap ~max_edge encoded)

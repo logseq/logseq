@@ -228,6 +228,24 @@ let bytes_of_hex value =
   Bytes.init (String.length value / 2) (fun index ->
     Char.chr (int_of_string ("0x" ^ String.sub value (index * 2) 2)))
 
+let interlaced_png () =
+  bytes_of_hex (String.concat ""
+    [ "89504e470d0a1a0a0000000d4948445200000003000000020806000001ea73568c000000174944415408d763483192ac"
+    ; "6780138c294692f50c50000054a904baeaa3e04c0000000049454e44ae426082" ])
+
+let () =
+  match Host_image.decode (interlaced_png ()) with
+  | Error error -> failwith ("interlaced PNG decode: " ^ error)
+  | Ok image ->
+      let pixel offset = Bytes.sub_string image.ipix offset 4 in
+      let expected = "\x32\x19\x0c\x7f" in
+      let uniform = ref true in
+      for index = 0 to (Bytes.length image.ipix / 4) - 1 do
+        if pixel (index * 4) <> expected then uniform := false
+      done;
+      check "interlaced PNG decodes premultiplied pixels"
+        (image.Lui_scene.iw = 3 && image.Lui_scene.ih = 2 && !uniform)
+
 let () =
   if Host_platform.is_macos || Host_platform.platform_code = 4 then begin
     (* Two plays of a transparent 6x6 GIF. The blue patch is cleared before
