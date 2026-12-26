@@ -22,22 +22,22 @@
  (url "git+https://github.com/logseq/persistent-sorted-set-ocaml.git#main")
  (package (name persistent_sorted_set_ocaml)))
 (pin
- (url "git+https://github.com/logseq/melange-edn.git#main")
+ (url "git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b")
  (package (name melange-edn-core) (version 0.5.0)))
 (pin
- (url "git+https://github.com/logseq/melange-edn.git#main")
+ (url "git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b")
  (package (name melange-edn-melange) (version 0.5.0)))
 (pin
- (url "git+https://github.com/logseq/melange-edn.git#main")
+ (url "git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b")
  (package (name melange-edn-native) (version 0.5.0)))
 (pin
- (url "git+https://github.com/logseq/melange-transit.git#main")
+ (url "git+https://github.com/logseq/melange-transit.git#e58125dc7769541e0690f03f8155ac9baabbb3d2")
  (package (name melange-transit-core) (version 0.1.2)))
 (pin
- (url "git+https://github.com/logseq/melange-transit.git#main")
+ (url "git+https://github.com/logseq/melange-transit.git#e58125dc7769541e0690f03f8155ac9baabbb3d2")
  (package (name melange-transit-melange) (version 0.1.2)))
 (pin
- (url "git+https://github.com/logseq/melange-transit.git#main")
+ (url "git+https://github.com/logseq/melange-transit.git#e58125dc7769541e0690f03f8155ac9baabbb3d2")
  (package (name melange-transit-native) (version 0.1.2)))
 (pin
  (url "git+https://github.com/logseq/rrbvec.git#main")

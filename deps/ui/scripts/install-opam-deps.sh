@@ -55,19 +55,19 @@ pin_git() {
 if [ -n "${LUI_SOURCE:-}" ]; then
   opam pin add --kind=git -y -n lui "$LUI_SOURCE"
 else
-opam pin add -y -n lui git+https://github.com/logseq/lui.git#81b1a46880f62f46fd7ce4109406d9212d2a9d50
+opam pin add -y -n lui git+https://github.com/logseq/lui.git#156973552738f74da0b91ed817e3d115ff427747
 fi
-codemirror_source=git+https://github.com/logseq/codemirror-ml.git#181d18aff8a761926e67b13aa6d1dcac0a478b32
+codemirror_source=git+https://github.com/logseq/codemirror-ml.git#a273b6e10706a8bf9620f2eb620af2ccf34f33ac
 pin_git codemirror-ml "$codemirror_source"
 pin_git logseq-native-modes "$codemirror_source" --subpath=integrations/logseq-native-modes
 opam pin add -y -n ocaml-signal git+https://github.com/logseq/ocaml-signal.git#02e18cdc5e0ad672aa223f638eaa3ba52fc9421e
 pin_git rrbvec git+https://github.com/logseq/rrbvec.git#main
-pin_git melange-transit-core git+https://github.com/logseq/melange-transit.git#main
-pin_git melange-transit-melange git+https://github.com/logseq/melange-transit.git#main
-pin_git melange-transit-native git+https://github.com/logseq/melange-transit.git#main
-pin_git melange-edn-core git+https://github.com/logseq/melange-edn.git#main
-pin_git melange-edn-melange git+https://github.com/logseq/melange-edn.git#main
-pin_git melange-edn-native git+https://github.com/logseq/melange-edn.git#main
+pin_git melange-transit-core git+https://github.com/logseq/melange-transit.git#e58125dc7769541e0690f03f8155ac9baabbb3d2
+pin_git melange-transit-melange git+https://github.com/logseq/melange-transit.git#e58125dc7769541e0690f03f8155ac9baabbb3d2
+pin_git melange-transit-native git+https://github.com/logseq/melange-transit.git#e58125dc7769541e0690f03f8155ac9baabbb3d2
+pin_git melange-edn-core git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b
+pin_git melange-edn-melange git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b
+pin_git melange-edn-native git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b
 if [ "${OPAM_INSTALL_LOCKED_PINS:-}" = 1 ]; then
   : "${OPAM_PIN_LOCK:?OPAM_INSTALL_LOCKED_PINS requires OPAM_PIN_LOCK}"
 else
@@ -84,4 +84,4 @@ opam install -y logseq-native-http mcp-kit.0.2.0 lui codemirror-ml logseq-native
 # no-op for already-installed packages, and locked-pin mode deliberately
 # skips update/upgrade). Reinstall them after the dependency solve so
 # dependents always compile against this checkout.
-opam reinstall -y logseq-native-http lui
+opam reinstall -y logseq-native-http lui codemirror-ml logseq-native-modes
