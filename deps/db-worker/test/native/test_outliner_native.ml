@@ -596,8 +596,10 @@ let test_asset_insert_placement_tree () =
          {default_block with b_title = Some "Target";
           b_children = [{default_block with b_title = Some "Existing child"}]};
          {default_block with b_title = Some ""; b_uuid = Some blank_uuid};
-         {default_block with b_title = Some "Tail"}]}] () in
+         {default_block with b_title = Some "Tail"}]}
+   ; {page = {default_page with pg_title = Some "Empty asset placement"}; blocks = []}] () in
   let page = Option.get (find_page conn "Asset placement") in
+  let empty_page = Option.get (find_page conn "Empty asset placement") in
   let target_uuid = uuid_of
     (Option.get (find_block_by_content (db_of conn) "Target")) in
   let children uuid =
@@ -646,7 +648,11 @@ let test_asset_insert_placement_tree () =
     "10000000-0000-4000-8000-000000000094" "Appended image";
   check "owner upload appends after the existing root tree"
     (children (uuid_of page) = [Some "Before"; Some "Target"; Some "First image";
-       Some "Replacement image"; Some "Tail"; Some "Appended image"])
+       Some "Replacement image"; Some "Tail"; Some "Appended image"]);
+  insert ~target:(uuid_of empty_page) ~sibling:true ~bottom:false ~replace_empty:false
+    "10000000-0000-4000-8000-000000000095" "Page root image";
+  check "page-root sibling insert becomes the first page child"
+    (children (uuid_of empty_page) = [Some "Page root image"])
 
 (* cljs stamps block/created-at+updated-at with (common-util/time-ms) — a
    plain number, never a js/Date — on every save *)
