@@ -1328,6 +1328,29 @@
       (let [timeout (js/setTimeout #(state/pub-event! [:editor/show-action-bar]) delay)]
         (reset! *action-bar-timeout timeout)))))
 
+(defonce ^:private *selecting-edit-block
+  ;; A select key's selection of the block being edited, which waits for the
+  ;; block's save to land: its promise, until it settles
+  (atom nil))
+
+(defn- selecting-edit-block!
+  [result]
+  (reset! *selecting-edit-block result)
+  (p/handle result
+            (fn [_ _]
+              (swap! *selecting-edit-block #(when-not (identical? result %) %)))))
+
+(defn- after-selecting-edit-block!
+  "Runs `select!`, a select key's action, once no select key before it waits
+   for the save of the block being edited to select that block (late when
+   the db worker is busy). Each key then acts on the selection the one
+   before made, as when the save is quick, instead of selecting that same
+   block again."
+  [select!]
+  (if-let [selecting @*selecting-edit-block]
+    (p/handle selecting (fn [_ _] (after-selecting-edit-block! select!)))
+    (select!)))
+
 (defn- select-block-up-down
   [direction]
   (cond
@@ -1335,10 +1358,11 @@
     (state/editing?)
     (when-let [element (state/get-editor-block-container)]
       (when element
-        (p/do!
-         (save-current-block!)
-         (util/scroll-to-block element)
-         (state/exit-editing-and-set-selected-blocks! [element]))))
+        (selecting-edit-block!
+         (p/do!
+          (save-current-block!)
+          (util/scroll-to-block element)
+          (state/exit-editing-and-set-selected-blocks! [element])))))
 
     ;; when selection and one block selected, select next block
     (and (state/selection?) (== 1 (count (state/get-selection-blocks))))
@@ -1387,7 +1411,7 @@
 (defn on-select-block
   [direction]
   (fn [_event]
-    (select-block-up-down direction)))
+    (after-selecting-edit-block! #(select-block-up-down direction))))
 
 (defn save-block-aux!
   [block value opts]
@@ -3650,22 +3674,24 @@
 (defn shortcut-select-up-down [direction]
   (fn [e]
     (util/stop e)
-    (if (state/editing?)
-      (let [input (state/get-input)
-            selected-start (util/get-selection-start input)
-            selected-end (util/get-selection-end input)
-            [anchor cursor] (case (util/get-selection-direction input)
-                              "backward" [selected-end selected-start]
-                              [selected-start selected-end])
-            cursor-rect (cursor/get-caret-pos input cursor)]
-        (if
-          ;; if the move is to cross block boundary, select the whole block
-         (or (and (= direction :up) (cursor/textarea-cursor-rect-first-row? cursor-rect))
-             (and (= direction :down) (cursor/textarea-cursor-rect-last-row? cursor-rect)))
-          (select-block-up-down direction)
-          ;; simulate text selection
-          (cursor/select-up-down input direction anchor cursor-rect)))
-      (select-block-up-down direction))))
+    (after-selecting-edit-block!
+     (fn []
+       (if (state/editing?)
+         (let [input (state/get-input)
+               selected-start (util/get-selection-start input)
+               selected-end (util/get-selection-end input)
+               [anchor cursor] (case (util/get-selection-direction input)
+                                 "backward" [selected-end selected-start]
+                                 [selected-start selected-end])
+               cursor-rect (cursor/get-caret-pos input cursor)]
+           (if
+             ;; if the move is to cross block boundary, select the whole block
+            (or (and (= direction :up) (cursor/textarea-cursor-rect-first-row? cursor-rect))
+                (and (= direction :down) (cursor/textarea-cursor-rect-last-row? cursor-rect)))
+             (select-block-up-down direction)
+             ;; simulate text selection
+             (cursor/select-up-down input direction anchor cursor-rect)))
+         (select-block-up-down direction))))))
 
 (defn editor-commands-popup-exists?
   []
