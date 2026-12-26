@@ -348,6 +348,18 @@ let ellipsis_count s =
   go 0 0
 
 let test_ensure_highlighted_snippet_multi_term_split () =
+  let gap = repeat_str 150 "😀 " in
+  let text = String.make 49 'a' ^ gap ^ "first " ^ gap ^ "last" in
+  let split =
+    Option.value
+      (Search_index.ensure_highlighted_snippet None (Some text) "first last")
+      ~default:"<nil>"
+  in
+  check "split prefix ending inside a surrogate pair uses the replacement character"
+    (starts_with split (String.make 49 'a' ^ "�" ^ ellipsis));
+  check "two distant hits survive astral character windows"
+    (str_contains split (mk_open ^ "first" ^ mk_close)
+     && str_contains split (mk_open ^ "last" ^ mk_close));
   let filler = repeat_str 20 "甲乙丙丁戊己庚辛壬癸，子丑寅卯辰巳午未申酉戌亥。" in
   let text = "君不见黄河之水天上来，" ^ filler ^ "奔流到海不复回" in
   let result =
