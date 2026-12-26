@@ -313,6 +313,41 @@
                 (map #(:db/ident (d/entity @conn (:db/id %))))))
         "New journal only has Journal tag")))
 
+(deftest reopen-recycled-journal
+  (let [conn (db-test/create-conn-with-blocks
+              {:properties {:user.property/due {:logseq.property/type :date}}
+               :pages-and-blocks [{:page {:block/title "Project"}}]})
+        title "Dec 16th, 2024"
+        [_ page-uuid] (outliner-page/create! conn title {:journal? true})
+        page-id (:db/id (ldb/get-journal-page-by-day @conn 20241216))
+        child-uuid (random-uuid)
+        project-id (:db/id (ldb/get-page @conn "Project"))]
+    (d/transact! conn [{:block/uuid child-uuid
+                        :block/title "Keep this note"
+                        :block/page page-id
+                        :block/parent page-id
+                        :block/order (db-order/gen-key)}
+                       [:db/add project-id :user.property/due page-id]])
+    (outliner-page/delete! conn page-uuid)
+    (is (ldb/recycled? (d/entity @conn page-id)))
+    (is (nil? (ldb/get-journal-page-by-day @conn 20241216)))
+    (outliner-page/create! conn title {:today-journal? true})
+    (let [journal (ldb/get-journal-page-by-day @conn 20241216)
+          child (d/entity @conn [:block/uuid child-uuid])]
+      (is (= page-id (:db/id journal)))
+      (is (= page-uuid (:block/uuid journal)))
+      (is (= "Keep this note" (:block/title child)))
+      (is (= page-id (:db/id (:block/parent child))))
+      (is (= page-id (-> (d/entity @conn project-id) :user.property/due :db/id))))))
+
+(deftest lookup-skips-recycled-journal-before-live-journal
+  (let [conn (db-test/create-conn)
+        [_ page-uuid] (outliner-page/create! conn "Dec 16th, 2024" {:journal? true})
+        live-uuid (random-uuid)]
+    (outliner-page/delete! conn page-uuid)
+    (d/transact! conn [{:block/uuid live-uuid :block/journal-day 20241216}])
+    (is (= live-uuid (:block/uuid (ldb/get-journal-page-by-day @conn 20241216))))))
+
 (deftest create-journal-name-uses-current-formatter
   (let [conn (db-test/create-conn)
         _ (d/transact! conn [[:db/add :logseq.class/Journal :logseq.property.journal/title-format "yyyy-MM-dd EEEE"]])

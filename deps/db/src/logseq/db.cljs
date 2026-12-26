@@ -678,11 +678,11 @@
   "Get a journal page given its :block/journal-day value."
   [db journal-day]
   (when (and db journal-day)
-    (when-let [eid (some-> (first (d/datoms db :avet :block/journal-day journal-day))
-                           :e)]
-      (let [entity (d/entity db eid)]
-        (when-not (entity-util/recycled? entity)
-          entity)))))
+    (some (fn [datom]
+            (let [page (d/entity db (:e datom))]
+              (when-not (entity-util/recycled? page)
+                page)))
+          (d/datoms db :avet :block/journal-day journal-day))))
 
 (def get-built-in-page db-db/get-built-in-page)
 
