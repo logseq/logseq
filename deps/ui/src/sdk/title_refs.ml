@@ -93,10 +93,12 @@ let query_ranges title =
   in
   scan 0 []
 
-let source_end_containing ranges i =
-  match List.find_opt (fun (start, finish) -> i >= start && i < finish) ranges with
-  | Some (_, finish) -> Some finish
-  | None -> None
+let rec source_end_containing_scan i = function
+  | [] -> None
+  | (start, finish) :: _ when i >= start && i < finish -> Some finish
+  | _ :: rest -> source_end_containing_scan i rest
+
+let source_end_containing ranges i = source_end_containing_scan i ranges
 
 let in_source ranges i = source_end_containing ranges i <> None
 

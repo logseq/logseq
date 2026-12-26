@@ -174,12 +174,12 @@ let write_text_atomic path contents =
   if is_browser () then unsupported "write_text_atomic"
   else
     wrap (fun () ->
-        (* cljs write-text-atomic!: ensure-dir + .<base>.tmp-<uuid> + rename *)
+        (* Do not append temporary suffixes to a full-length filename. *)
         let path = expand_home path in
         let dir = Filename.dirname path in
         let tmp =
           Filename.concat dir
-            ("." ^ Filename.basename path ^ ".tmp-" ^ Uuid_gen.uuid ())
+            (".tmp-" ^ Uuid_gen.uuid ())
         in
         Fs_ext.mkdirSync dir [%mel.obj { recursive = true }];
         Node.Fs.writeFileAsUtf8Sync tmp contents;
@@ -247,6 +247,8 @@ module Fs_stat_extra = struct
   external is_file : Js.Json.t -> bool = "isFile" [@@mel.send]
   external copyFileSync : string -> string -> unit = "copyFileSync"
     [@@mel.module "fs"]
+  external chmodSync : string -> int -> unit = "chmodSync"
+    [@@mel.module "fs"]
   external symlinkSync : string -> string -> unit = "symlinkSync"
     [@@mel.module "fs"]
 end
@@ -258,7 +260,14 @@ let is_file path =
 
 let copy_file src dst =
   if is_browser () then unsupported "copy_file"
-  else wrap (fun () -> Fs_stat_extra.copyFileSync src dst)
+  else
+    wrap (fun () ->
+        Fs_stat_extra.copyFileSync src dst;
+        (* copyFileSync preserves a read-only source mode, unlike the native
+           implementation which creates a writable destination. Imported
+           snapshots must remain writable after installation. *)
+        let mode = Fs_more.const_int (Fs_more.statSync_obj dst) "mode" in
+        Fs_stat_extra.chmodSync dst (mode lor 0o200))
 
 let symlink ~target ~link =
   if is_browser () then unsupported "symlink"

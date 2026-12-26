@@ -263,9 +263,15 @@ let thread_api_get_e2ee_password config ~refresh_token =
     (Vec.singleton (Edn_util.string refresh_token))
 
 let thread_api_import_db_binary config ~(repo : Cli_primitive.repo) ~data =
-  invoke config
-    (thread_api_method "import-db-binary")
-    (Vec.of_array [| repo_value repo; data |])
+  match Edn_util.as_sqlite_import_id data with
+  | Some staging_id ->
+      invoke config
+        (thread_api_method "import-db-file")
+        (Vec.of_array [| repo_value repo; Edn_util.string staging_id |])
+  | None ->
+      invoke config
+        (thread_api_method "import-db-binary")
+        (Vec.of_array [| repo_value repo; data |])
 
 let thread_api_import_edn config ~(repo : Cli_primitive.repo) ~data =
   invoke config

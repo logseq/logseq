@@ -62,6 +62,8 @@ external set_browser_location : 'a -> 'b Js.Undefined.t -> unit = "location" [@@
 
 external buffer_utf8_length : string -> int = "byteLength" [@@mel.scope "Buffer"]
 
+external url_can_parse : string -> bool = "canParse" [@@mel.scope "URL"]
+
 let repeat_text n s = String.concat "" (List.init n (fun _ -> s))
 
 let archive_digest title =
@@ -108,12 +110,36 @@ let () =
     Fest.deep_equal (Json_codec.parse escaped) (Wire.String text) Fest.expect;
     Fest.equal (Edn_parser.to_edn_string (Edn_parser.of_edn_string escaped))
       ("\"" ^ text ^ "\"") Fest.expect);
+  Fest.test "mirror names stop at a whole Unicode scalar" (fun () ->
+    let fit = String.make 158 'a' ^ {js|😀|js} in
+    let split = String.make 159 'a' in
+    Fest.deep_equal (Markdown_mirror.normalize_file_stem fit) (Some fit) Fest.expect;
+    Fest.deep_equal (Markdown_mirror.normalize_file_stem (split ^ {js|😀|js})) (Some split) Fest.expect);
+  Fest.test "utf8_length matches Node Buffer.byteLength" (fun () ->
+    let lone_high = Js.String.fromCharCode 0xd800 in
+    let lone_low = Js.String.fromCharCode 0xdc00 in
+    List.iter
+      (fun text ->
+         Fest.equal (Worker_text.utf8_length text) (buffer_utf8_length text) Fest.expect)
+      [ ""; "ascii"; {js|中|js}; {js|😀|js} ^ "x"; lone_high ^ "x"; lone_low ^ "x" ]);
   Fest.test "large titles use UTF-8 bytes on the JavaScript runtime" (fun () ->
     let repeat n s = String.concat "" (List.init n (fun _ -> s)) in
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1365 {js|界|js})) false Fest.expect;
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1366 {js|界|js})) true Fest.expect;
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1024 {js|🙂|js})) false Fest.expect;
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1025 {js|🙂|js})) true Fest.expect);
+  Fest.test "url parser accepts master host edge cases" (fun () ->
+    Fest.equal (Ns_util.url_parses {js|https://例え.テスト/|js}) true Fest.expect;
+    Fest.equal (Ns_util.url_parses "file://C:/docs/sample.pdf") true Fest.expect;
+    Fest.equal (Ns_util.url_parses "http://127/") true Fest.expect);
+  Fest.test "IPv6 URL literals match Node URL.canParse" (fun () ->
+    List.iter
+      (fun (input, expected) ->
+         Fest.equal (url_can_parse input) expected Fest.expect;
+         Fest.equal (Ns_util.url_parses input) expected Fest.expect)
+      [ "http://[192.0.2.1::1]/", false
+      ; "http://[192.0.2.1::]/", false
+      ; "http://[::ffff:192.0.2.1]/", true ]);
   Fest.Promise.test "Markdown archive page filenames obey the ZIP UTF-8 byte budget" (fun () ->
     Worker_core.init ();
     let exact_title = repeat_text 84 {js|日|js} in

@@ -1,22 +1,59 @@
 (* ocaml-sqlite3 backend. *)
+type recursive_mutex =
+  { guard : Mutex.t
+  ; available : Condition.t
+  ; mutable owner : int option
+  ; mutable depth : int
+  }
+
 type db =
   { handle : Sqlite3.db
   ; filename : string
   ; mutable tx_depth : int
   ; mutable savepoint_seq : int
-  ; mu : Mutex.t
+  ; mu : recursive_mutex
+  ; stmt_cache : (string, Sqlite3.stmt option ref) Hashtbl.t
   }
 
-(* conn-level mutex: worker invokes serialize on the global invoke mutex,
-   but detached background work (search index builds, WAL checkpoint
-   timers) can reach a conn from its own thread — each exec/query
-   serializes here. It guards statements only: whole-transaction
-   atomicity still belongs to the caller's serialization, because [f] in
-   transaction calls exec/query back on the same conn and the mutex is
-   non-recursive. *)
+let recursive_mutex_create () =
+  { guard = Mutex.create (); available = Condition.create (); owner = None; depth = 0 }
+
+let recursive_lock r =
+  let id = Thread.id (Thread.self ()) in
+  Mutex.lock r.guard;
+  if r.owner = Some id then r.depth <- r.depth + 1
+  else begin
+    while r.owner <> None do
+      Condition.wait r.available r.guard
+    done;
+    r.owner <- Some id;
+    r.depth <- 1
+  end;
+  Mutex.unlock r.guard
+
+let recursive_unlock r =
+  let id = Thread.id (Thread.self ()) in
+  Mutex.lock r.guard;
+  if r.owner <> Some id then begin
+    Mutex.unlock r.guard;
+    invalid_arg "Sqlite connection lock released by a non-owner thread"
+  end;
+  r.depth <- r.depth - 1;
+  if r.depth = 0 then begin
+    r.owner <- None;
+    Condition.signal r.available
+  end;
+  Mutex.unlock r.guard
+
+(* conn-level recursive mutex: worker invokes serialize on the global invoke
+   mutex, but detached background work (search index builds, WAL checkpoint
+   timers) can reach a conn from its own thread. exec/query serialize each
+   statement here; transaction keeps the same recursive lock across its whole
+   callback, so statements inside the transaction do not deadlock while other
+   threads cannot interleave another transaction or statement. *)
 let with_lock t f =
-  Mutex.lock t.mu;
-  Fun.protect ~finally:(fun () -> Mutex.unlock t.mu) f
+  recursive_lock t.mu;
+  Fun.protect ~finally:(fun () -> recursive_unlock t.mu) f
 
 type bind =
   | Null
@@ -51,7 +88,7 @@ let check rc context =
 let open_db ~path =
   let handle = Sqlite3.db_open path in
   { handle; filename = path; tx_depth = 0; savepoint_seq = 0
-  ; mu = Mutex.create () }
+  ; mu = recursive_mutex_create (); stmt_cache = Hashtbl.create 64 }
 
 let prepare_pool ~name:_ = Db_worker_effect.pure ()
 
@@ -77,8 +114,54 @@ let open_db_pool ~name ~path =
       Hashtbl.replace by_path path db;
       db
 
+
+let max_cached_statements = 256
+
+let finalize_cached_statements t =
+  Hashtbl.iter
+    (fun _ stmt_ref ->
+       match !stmt_ref with
+       | Some stmt -> ignore (Sqlite3.finalize stmt)
+       | None -> ())
+    t.stmt_cache;
+  Hashtbl.clear t.stmt_cache
+
+let invalidate_cached_statement t sql stmt_ref =
+  (match !stmt_ref with
+   | Some stmt -> ignore (Sqlite3.finalize stmt)
+   | None -> ());
+  Hashtbl.remove t.stmt_cache sql
+
+let cached_statement t sql =
+  let stmt_ref =
+    match Hashtbl.find_opt t.stmt_cache sql with
+    | Some stmt_ref -> stmt_ref
+    | None ->
+        (* Statement text is almost always one of a bounded set of templates;
+           clear the cache wholesale if dynamic batch shapes exceed the bound
+           rather than retaining unbounded SQLite memory. *)
+        if Hashtbl.length t.stmt_cache >= max_cached_statements then
+          finalize_cached_statements t;
+        let stmt_ref = ref None in
+        Hashtbl.add t.stmt_cache sql stmt_ref;
+        stmt_ref
+  in
+  try (Sqlite3.prepare_or_reset t.handle stmt_ref sql, stmt_ref)
+  with exn ->
+    invalidate_cached_statement t sql stmt_ref;
+    raise exn
+
+let release_cached_statement stmt =
+  (* sqlite3_reset reports the prior step error as well as resetting the
+     statement, so do not turn cleanup into a new failure.  Clearing bindings
+     also avoids retaining graph payload strings inside idle cached statements. *)
+  ignore (Sqlite3.reset stmt);
+  ignore (Sqlite3.clear_bindings stmt)
+
 let close t =
-  ignore (Sqlite3.db_close t.handle);
+  with_lock t (fun () ->
+      finalize_cached_statements t;
+      ignore (Sqlite3.db_close t.handle));
   let empty_names = ref [] in
   Hashtbl.iter
     (fun name by_path ->
@@ -94,8 +177,9 @@ let exec t ~sql ~bind =
   if Array.length bind = 0 then begin
     check (Sqlite3.exec t.handle sql) sql
   end else begin
-    let stmt = Sqlite3.prepare t.handle sql in
+    let stmt, stmt_ref = cached_statement t sql in
     (try
+       check (Sqlite3.clear_bindings stmt) sql;
        Array.iteri (fun i b -> check (Sqlite3.bind stmt (i + 1) (data_of_bind b)) sql) bind;
        let rec loop () =
          match Sqlite3.step stmt with
@@ -105,72 +189,88 @@ let exec t ~sql ~bind =
        in
        loop ()
      with exn ->
-       ignore (Sqlite3.finalize stmt);
+       invalidate_cached_statement t sql stmt_ref;
        raise exn);
-    ignore (Sqlite3.finalize stmt)
+    release_cached_statement stmt
   end)
 
 let query t ~sql ~bind =
+  let read_rows stmt =
+    let rec loop width rows =
+      match Sqlite3.step stmt with
+      | Sqlite3.Rc.DONE -> List.rev rows
+      | Sqlite3.Rc.ROW ->
+          (* SQLite may recompile a cached query on the first step after DDL. *)
+          let width = if width = 0 then Sqlite3.column_count stmt else width in
+          let row = Array.init width (fun i -> bind_of_data (Sqlite3.column stmt i)) in
+          loop width (row :: rows)
+      | Sqlite3.Rc.ERROR -> raise (Sqlite_error (Sqlite3.errmsg t.handle))
+      | rc -> raise (Sqlite_error (sql ^ ": " ^ Sqlite3.Rc.to_string rc))
+    in
+    loop 0 []
+  in
   with_lock t (fun () ->
-  let stmt = Sqlite3.prepare t.handle sql in
-  let rows = ref [] in
-  (try
-     Array.iteri (fun i b -> check (Sqlite3.bind stmt (i + 1) (data_of_bind b)) sql) bind;
-     let ncols = Sqlite3.column_count stmt in
-     let rec loop () =
-       match Sqlite3.step stmt with
-       | Sqlite3.Rc.DONE -> ()
-       | Sqlite3.Rc.ROW ->
-           let row = Array.init ncols (fun i -> bind_of_data (Sqlite3.column stmt i)) in
-           rows := row :: !rows;
-           loop ()
-       | Sqlite3.Rc.ERROR -> raise (Sqlite_error (Sqlite3.errmsg t.handle))
-       | rc -> raise (Sqlite_error (sql ^ ": " ^ Sqlite3.Rc.to_string rc))
-     in
-     loop ()
-   with exn ->
-     ignore (Sqlite3.finalize stmt);
-     raise exn);
-  ignore (Sqlite3.finalize stmt);
-  List.rev !rows)
+      if Array.length bind = 0 then begin
+        let stmt = Sqlite3.prepare t.handle sql in
+        Fun.protect ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
+          (fun () -> read_rows stmt)
+      end else begin
+        let stmt, stmt_ref = cached_statement t sql in
+        let rows =
+          try
+            check (Sqlite3.clear_bindings stmt) sql;
+            Array.iteri (fun i b -> check (Sqlite3.bind stmt (i + 1) (data_of_bind b)) sql) bind;
+            read_rows stmt
+          with exn ->
+            invalidate_cached_statement t sql stmt_ref;
+            raise exn
+        in
+        release_cached_statement stmt;
+        rows
+      end)
 
 (* cljs platform/node.cljs with-transaction: BEGIN at depth 0,
-   SAVEPOINT __logseq_tx_N when nested. Whole-transaction atomicity still
-   relies on the caller (invoke_mu on the worker); [f] calls the locked
-   exec/query, which serialize per statement. *)
+   SAVEPOINT __logseq_tx_N when nested. Native background threads can use one
+   connection concurrently, so the recursive connection lock is held across
+   the whole callback; nested calls re-enter it and unrelated threads wait
+   until commit or rollback. *)
 let transaction t f =
-  let outermost = t.tx_depth = 0 in
-  let savepoint =
-    if outermost then ""
-    else begin
-      t.savepoint_seq <- t.savepoint_seq + 1;
-      Printf.sprintf "__logseq_tx_%d" t.savepoint_seq
-    end
-  in
-  exec t ~sql:(if outermost then "begin" else "SAVEPOINT " ^ savepoint)
-    ~bind:[||];
-  t.tx_depth <- t.tx_depth + 1;
+  recursive_lock t.mu;
   Fun.protect
-    ~finally:(fun () -> t.tx_depth <- t.tx_depth - 1)
+    ~finally:(fun () -> recursive_unlock t.mu)
     (fun () ->
-      try
-        let result = f () in
-        exec t
-          ~sql:
-            (if outermost then "commit" else "RELEASE SAVEPOINT " ^ savepoint)
-          ~bind:[||];
-        result
-      with exn ->
-        (if outermost then
-           (try exec t ~sql:"rollback" ~bind:[||] with _ -> ())
-         else begin
-           (try
-              exec t ~sql:("ROLLBACK TO SAVEPOINT " ^ savepoint) ~bind:[||]
-            with _ -> ());
-           (try exec t ~sql:("RELEASE SAVEPOINT " ^ savepoint) ~bind:[||]
-            with _ -> ())
-         end);
-        raise exn)
+      let outermost = t.tx_depth = 0 in
+      let savepoint =
+        if outermost then ""
+        else begin
+          t.savepoint_seq <- t.savepoint_seq + 1;
+          Printf.sprintf "__logseq_tx_%d" t.savepoint_seq
+        end
+      in
+      exec t ~sql:(if outermost then "begin" else "SAVEPOINT " ^ savepoint)
+        ~bind:[||];
+      t.tx_depth <- t.tx_depth + 1;
+      Fun.protect
+        ~finally:(fun () -> t.tx_depth <- t.tx_depth - 1)
+        (fun () ->
+          try
+            let result = f () in
+            exec t
+              ~sql:
+                (if outermost then "commit" else "RELEASE SAVEPOINT " ^ savepoint)
+              ~bind:[||];
+            result
+          with exn ->
+            (if outermost then
+               (try exec t ~sql:"rollback" ~bind:[||] with _ -> ())
+             else begin
+               (try
+                  exec t ~sql:("ROLLBACK TO SAVEPOINT " ^ savepoint) ~bind:[||]
+                with _ -> ());
+               (try exec t ~sql:("RELEASE SAVEPOINT " ^ savepoint) ~bind:[||]
+                with _ -> ())
+             end);
+            raise exn))
 
 let checkpoint t = exec t ~sql:"pragma wal_checkpoint(TRUNCATE)" ~bind:[||]
 

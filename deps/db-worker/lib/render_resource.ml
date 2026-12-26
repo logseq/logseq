@@ -641,15 +641,26 @@ let render_linked_ref_pages_count db key _runtime =
 (* unlinked-reference-exists? — needs full-text search (Render_deps hook). *)
 let unlinked_reference_exists db repo (id : entity_id) : bool =
   let titles, matches, eligible = Db_view.unlinked_reference_query db id in
-  let candidate_matches (cand : entity) =
+  let candidate_matches ~uuid =
+    match find_datom db Avet ~a:"block/uuid" ~v:(Uuid uuid) () with
+    | Some uuid_datom -> (
+        match Seq.uncons (datoms db Eavt ~e:uuid_datom.e ~a:"block/title" ()) with
+        | Some (title_datom, _) -> (
+            match title_datom.v with
+            | String title -> matches uuid_datom.e title && eligible uuid_datom.e
+            | _ -> false)
+        | None -> false)
+    | None -> false
+  in
+  let entity_matches (cand : entity) =
     match Ldb.string_value cand "block/title" with
-    | Some title -> matches cand.id title && eligible cand
+    | Some title -> matches cand.id title && eligible cand.id
     | None -> false
   in
   List.exists (fun title ->
     match Render_deps.search_substring_blocks ~repo ~db title 100 ~matches:candidate_matches with
     | Some found -> found
-    | None -> List.exists candidate_matches (Render_deps.search_blocks ~repo ~db title 100))
+    | None -> List.exists entity_matches (Render_deps.search_blocks ~repo ~db title 100))
     titles
 
 let render_block_unlinked_ref_exists db key runtime =

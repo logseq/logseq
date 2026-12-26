@@ -1,12 +1,12 @@
 module Lui_text = Host_platform.Text
 val scene_text_params : Lui_scene.text_params
 type glyph_key = {
-  gk_font : Lui_text.font;
-  gk_id : int;
-  gk_sub : int;
-  gk_shade : int;
-  gk_scale : int;
-  gk_coverage : Host_platform.display_coverage;
+  mutable gk_font : Lui_text.font;
+  mutable gk_id : int;
+  mutable gk_sub : int;
+  mutable gk_shade : int;
+  mutable gk_scale : int;
+  mutable gk_coverage : Host_platform.display_coverage;
 }
 type slot = {
   sl_x : int;
@@ -38,6 +38,9 @@ type flow_body = {
   flow_pieces : flow_piece array;
   flow_objects : flow_range list;
   mutable title_layout : (Lui_text.layout * float * Lui_text.layout) option;
+  mutable flow_results :
+    (float * float * Lui_text.font * float option * int option
+     * Lui_paint.text_flow_layout) list;
 }
 type flow_surface = {
   surface_layout : Lui_text.layout;
@@ -64,12 +67,13 @@ type t = {
   store : unit -> Lui_store.t;
   coverage : unit -> Host_platform.display_coverage;
   slots : (glyph_key, slot option) Hashtbl.t;
+  mutable glyph_probe : glyph_key option;
   layouts : Lui_text.Cache.t;
   font_cache : font_cache;
   editing_layouts : (int, int * Lui_text.Cache.t) Hashtbl.t;
   static_layouts : (int, Lui_text.Cache.t) Hashtbl.t;
   mutable layout_revision : int;
-  flow_bodies : (int, int * int * flow_body option) Hashtbl.t;
+  flow_bodies : (int, int * int * int * flow_body option) Hashtbl.t;
   flow_placements : (int, Lui_paint.text_placement) Hashtbl.t;
   mutable flow_placement_stamp : (Lui_store.t * int) option;
   mutable flow_revision : int;

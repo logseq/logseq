@@ -446,6 +446,9 @@
  :command.sidebar/open-today-page "Open today's page in the right sidebar"
 
  :command.tabs/close "Close tab"
+ :command.tabs/new "New tab"
+ :command.tabs/next "Next tab"
+ :command.tabs/prev "Previous tab"
 
  :command.ui/clear-all-notifications "Clear all notifications"
  :command.ui/customize-appearance "Customize appearance"

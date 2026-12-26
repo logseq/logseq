@@ -220,6 +220,26 @@ type orphan_cleanup =
   | Immediate
   | Deferred of (orphan_candidate -> unit)
 
+(* get_orphaned_pages treats a lone empty, "-", or "*" block as page padding.
+   When such a page is collected, that padding must go with it: retracting
+   only the page strips the child's required parent/page edges and validation
+   rejects the user's save. Keep the child predicate narrow so inconsistent
+   non-placeholder content is never deleted as a side effect. *)
+let orphan_placeholder_child_retractions (db : db) (page : entity) : tx_op list =
+  datoms db Avet ~a:"block/parent" ~v:(Ref page.id) ()
+  |> Seq.fold_left
+       (fun acc (d : datom) ->
+          match Ldb.ent_of_id db d.e with
+          | Some child
+            when (match Ldb.string_value child "block/title" with
+                  | Some title -> List.mem (Unicode.trim title) [ ""; "-"; "*" ]
+                  | None -> false)
+                 && Ldb.unreferenced_placeholder db child ->
+              RetractEntity (Entity_id child.id) :: acc
+          | _ -> acc)
+       []
+  |> List.rev
+
 let remove_orphaned_page_refs ?(orphan_cleanup = Immediate)
     (db : db) (db_id : entity_id) (txs_state : txs_state)
     (old_refs : entity list) (new_refs : value list) : unit =
@@ -271,12 +291,13 @@ let remove_orphaned_page_refs ?(orphan_cleanup = Immediate)
             ~built_in_pages_names:Ldb.built_in_pages_names
         in
         txs_push txs_state
-          (List.map (fun (p : entity) -> RetractEntity (Entity_id p.id)) orphaned)
+          (List.concat_map (orphan_placeholder_child_retractions db) orphaned
+           @ List.map (fun (p : entity) -> RetractEntity (Entity_id p.id)) orphaned)
       end
 
 let deferred_orphan_txs (db : db) (candidates : orphan_candidate list)
     : tx_op list =
-  List.filter_map
+  List.concat_map
     (fun candidate ->
       match Ldb.ent_of_id db candidate.orphan_id with
       | Some page
@@ -292,10 +313,12 @@ let deferred_orphan_txs (db : db) (candidates : orphan_candidate list)
                      && not (Ldb.is_property page))
                    ~built_in_pages_names:Ldb.built_in_pages_names
                in
-               if orphaned = [] then None
-               else Some (RetractEntity (Entity_id candidate.orphan_id))
-           | None -> None)
-      | _ -> None)
+               if orphaned = [] then []
+               else
+                 orphan_placeholder_child_retractions db page
+                 @ [ RetractEntity (Entity_id candidate.orphan_id) ]
+           | None -> [])
+      | _ -> [])
     candidates
 
 (* cljs page-updated-at-tx — stamp :block/updated-at on a page eid,
@@ -1934,9 +1957,13 @@ let get_target_block (db : db) (blocks : Block_map.t list)
   in
   let linked = Ldb.ref_ent target_block "block/link" in
   let library_ = Ldb.is_library target_block in
+  let root_page_target =
+    Ldb.is_page target_block && Ldb.ref_ent target_block "block/parent" = None
+  in
+  let sibling = opts.sibling && not root_page_target in
   let up_down = opts.outliner_op = Some "move-blocks-up-down" in
   if up_down then
-    if opts.sibling then Some (target_block, true)
+    if sibling then Some (target_block, true)
     else
       let target = match linked with Some l -> l | None -> target_block in
       let first_parent =
@@ -1978,16 +2005,16 @@ let get_target_block (db : db) (blocks : Block_map.t list)
       match List.rev (Ldb.get_children target_block) with
       | last_child :: _ -> Some (last_child, true)
       | [] -> Some (target_block, false)
-    else Some (target_block, (if library_ then false else opts.sibling))
+    else Some (target_block, (if library_ then false else sibling))
   end
   else
     match linked with
-    | Some _ when opts.outliner_op = Some "paste" && opts.sibling
+    | Some _ when opts.outliner_op = Some "paste" && sibling
                   && opts.outliner_real_op <> Some "insert-block-tree"
                   && opts.replace_empty_target_specified && not opts.replace_empty_target ->
         Some (target_block, true)
     | Some l -> Some (get_last_child_or_self db l)
-    | None -> Some (target_block, opts.sibling)
+    | None -> Some (target_block, sibling)
 
 (* blocks-with-level — annotate :block/level from parent chains in the
    input order *)
@@ -2737,22 +2764,8 @@ let asset_block_map block =
   | None | Some Nil -> false
   | Some _ -> true
 
-let unreferenced_placeholder ?(extra_attrs = []) db (target : entity) =
-  let allowed_attrs =
-    [ "block/uuid"; "block/title"; "block/parent"; "block/page"; "block/order"
-    ; "block/created-at"; "block/updated-at"; "block/tx-id"
-    ; "logseq.property/created-by-ref"; "logseq.property/updated-by-ref" ]
-    @ extra_attrs
-  in
-  datoms db Eavt ~e:target.id ()
-  |> Seq.for_all (fun (d : datom) -> List.mem d.a allowed_attrs)
-  && not (List.exists (fun (attr, attr_schema) ->
-      attr_schema.value_type = Some RefType
-      && not (Seq.is_empty (datoms db Avet ~a:attr ~v:(Ref target.id) ())))
-      (schema db))
-
 let asset_replaceable_placeholder db (target : entity) =
-  unreferenced_placeholder db target
+  Ldb.unreferenced_placeholder db target
 
 let empty_library_page db (page : entity) =
   Ldb.string_value page "block/name" = Some ""
@@ -2762,7 +2775,7 @@ let empty_library_page db (page : entity) =
   && Ldb.internal_page page
   && List.length (Ldb.values page "block/tags") = 1
   && Entity_view.page_in_library db (Entity_view.of_entity page)
-  && unreferenced_placeholder db page
+  && Ldb.unreferenced_placeholder db page
        ~extra_attrs:[ "block/name"; "block/tags"; "block/refs" ]
 
 let lookup_block_uuid = function

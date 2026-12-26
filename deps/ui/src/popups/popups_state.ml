@@ -196,11 +196,10 @@ type cm =
     (* anchor element center-x — cljs popup-show! re-anchors
        pointer-opened dropdowns to the event target's rect and centers
        the content on it *)
-  ; cy : float (* menu top: anchor bottom, or anchor top when flipped —
-                  the ls-anchor-top CSS translate lifts it by its own
-                  height *)
+  ; cy : float (* preferred menu edge: anchor bottom, or anchor top when flipped *)
   ; atop : float (* anchor element top — bounds the flipped menu's
                     available height *)
+  ; abot : float (* anchor element bottom — bounds the menu below *)
   ; flip : bool (* menu opens above the anchor *)
   ; block_id : string (* owner block/page entity of the menu target *)
   ; occurrence_id : string option
@@ -3432,7 +3431,7 @@ let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type =
   let flip = anchor_above atop abot in
   let cm =
     { epoch = next_cm_epoch t
-    ; cx = ax; cy = (if flip then atop else abot); atop; flip
+    ; cx = ax; cy = (if flip then atop else abot); atop; abot; flip
     ; block_id; occurrence_id; occurrence_type; scope; multi; entries; sub_open = -1; sub_xy = (0., 0.)
     ; sub_focus_first = false; highlighted = None; tag = None; ref_target = None; link_target = None
     ; math_tex = None }
@@ -3446,7 +3445,7 @@ let open_cm_for_block ?math_tex ?link_target t ~scope ~ax ~atop ~abot ~block_id 
   let flip = anchor_above atop abot in
   set_cm t (Some
     { epoch = next_cm_epoch t
-    ; cx = ax; cy = (if flip then atop else abot); atop; flip
+    ; cx = ax; cy = (if flip then atop else abot); atop; abot; flip
     ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false; entries
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false; tag = None
     ; ref_target = None; link_target; highlighted; math_tex })
@@ -3506,7 +3505,7 @@ let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
   let flip = anchor_above atop abot in
   set_cm t (Some
     { epoch = next_cm_epoch t
-    ; cx = ax; cy = (if flip then atop else abot); atop; flip
+    ; cx = ax; cy = (if flip then atop else abot); atop; abot; flip
     ; block_id; occurrence_id = None; occurrence_type = None; scope; multi = false
     ; entries = tag_entries ~title:tag_title ~priv
     ; sub_open = -1; sub_xy = (0., 0.); sub_focus_first = false
@@ -3522,7 +3521,7 @@ let open_cm_property_ref t ~scope ~ax ~atop ~abot ~ref_uuid ~ref_title =
   let flip = anchor_above atop abot in
   set_cm t (Some
     { epoch = next_cm_epoch t
-    ; cx = ax; cy = (if flip then atop else abot); atop; flip
+    ; cx = ax; cy = (if flip then atop else abot); atop; abot; flip
     ; block_id = ""; occurrence_id = None; occurrence_type = None; scope
     ; multi = false
     ; entries =
