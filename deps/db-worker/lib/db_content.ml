@@ -29,8 +29,10 @@ let uuid_body_at s start =
 
 let exact_uuid s = String.length s = 36 && uuid_body_at s 0
 
+let id_ref_width = 40
+
 let id_ref_at s start =
-  start + 40 <= String.length s
+  start + id_ref_width <= String.length s
   && s.[start] = '['
   && s.[start + 1] = '['
   && uuid_body_at s (start + 2)
@@ -40,8 +42,8 @@ let id_ref_at s start =
 let find_id_ref s pos =
   let n = String.length s in
   let rec loop i =
-    if i + 40 > n then None
-    else if id_ref_at s i then Some (i, i + 40)
+    if i + id_ref_width > n then None
+    else if id_ref_at s i then Some (i, i + id_ref_width)
     else loop (i + 1)
   in
   if pos >= n then None else loop pos
@@ -366,52 +368,66 @@ let block_route_resolution db (ref_v : value) (route_name : string)
 
 (* --- recur-replace-uuid-in-block-title (content.cljs) --- *)
 
+(* Keep only resolved edits. They are already in the order needed to
+   write backwards, without rescanning the title or repeating lookups. *)
+type title_edits =
+  | No_edits
+  | Edit of { start : int; title : string; bracketed : bool; previous : title_edits }
+
+let rec write_title_edits content out src dst = function
+  | No_edits -> Bytes.blit_string content 0 out 0 src
+  | Edit { start; title; bracketed; previous } ->
+      let stop = start + id_ref_width in
+      let gap = src - stop in
+      let finish = dst - gap in
+      Bytes.blit_string content stop out finish gap;
+      let title_len = String.length title in
+      let padding = if bracketed then 2 else 0 in
+      let offset = finish - padding - title_len in
+      Bytes.blit_string title 0 out offset title_len;
+      if bracketed then begin
+        Bytes.blit_string "[[" 0 out (offset - 2) 2;
+        Bytes.blit_string "]]" 0 out (finish - 2) 2
+      end;
+      write_title_edits content out start (offset - padding) previous
+
+(* On Melange, String.sub copies the entire input to a numeric array.
+   Use JS slices with the UTF-16 offsets returned by find_id_ref. *)
+let rec join_title_edits content src suffix = function
+  | No_edits -> Unicode.js_sub content 0 src ^ suffix
+  | Edit { start; title; bracketed; previous } ->
+      let replacement = if bracketed then "[[" ^ title ^ "]]" else title in
+      join_title_edits content start
+        (replacement ^ Unicode.js_sub content (start + id_ref_width) src ^ suffix) previous
+
 let replace_title_refs_once content lookup_title =
-  (* The reference shape is fixed ASCII, so scan it directly instead of
-     allocating regexp match/group state for every candidate. Unmatched ids
-     still consume their reference: regexp replacement uses non-overlapping
-     leftmost matches, so overlapping candidates inside that reference are
-     never visited. *)
   let n = String.length content in
-  let output = ref None in
-  let copied_from = ref 0 in
-  let pos = ref 0 in
-  while !pos < n do
-    match find_id_ref content !pos with
-    | None -> pos := n
+  let melange = Sys.backend_type = Other "Melange" in
+  let rec scan pos len edits =
+    match find_id_ref content pos with
+    | None ->
+        (match edits with
+         | No_edits -> content
+         | _ when melange -> join_title_edits content n "" edits
+         | _ ->
+             let out = Bytes.create len in
+             write_title_edits content out n len edits;
+             Bytes.unsafe_to_string out)
     | Some (start, stop) ->
-        let tagged = start > 0 && content.[start - 1] = '#' in
-        (match lookup_title (String.sub content (start + 2) 36) with
-         | None -> ()
-         | Some ref_title ->
-             let replacement_start = if tagged then start - 1 else start in
-             let b =
-               match !output with
-               | Some b -> b
-               | None ->
-                   let b = Buffer.create n in
-                   output := Some b;
-                   b
-             in
-             Buffer.add_substring b content !copied_from
-               (replacement_start - !copied_from);
-             if tagged && not (String.contains ref_title ' ') then begin
-               Buffer.add_char b '#';
-               Buffer.add_string b ref_title
-             end else begin
-               if tagged then Buffer.add_char b '#';
-               Buffer.add_string b "[[";
-               Buffer.add_string b ref_title;
-               Buffer.add_string b "]]"
-             end;
-             copied_from := stop);
-        pos := stop
-  done;
-  match !output with
-  | None -> content
-  | Some b ->
-      Buffer.add_substring b content !copied_from (n - !copied_from);
-      Buffer.contents b
+        (* A missing match still consumes the reference. Keep the leading
+           hash in the untouched span for both forms of tag. *)
+        let id = if melange then Unicode.js_sub content (start + 2) (stop - 2)
+          else String.sub content (start + 2) 36 in
+        (match lookup_title id with
+         | None -> scan stop len edits
+         | Some title ->
+             let bracketed =
+               start = 0 || content.[start - 1] <> '#' || String.contains title ' ' in
+             let size = String.length title + if bracketed then 4 else 0 in
+             scan stop (len + size - (stop - start))
+               (Edit { start; title; bracketed; previous = edits }))
+  in
+  scan 0 n No_edits
 
 let ref_to_title_entry replace_block_refs (ref_ : entity) =
   match Ldb.value ref_ "block/uuid", Ldb.string_value ref_ "block/title" with
