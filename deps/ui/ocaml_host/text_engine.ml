@@ -108,6 +108,12 @@ type vector_text_event = {
   vt_color : color;
 }
 
+type editing_layout_entry = {
+  cache : Lui_text.Cache.t;
+  mutable node_revision : int;
+  mutable last_used : int;
+}
+
 type t = {
   scene : unit -> Lui_scene.t;
   scale : unit -> float;
@@ -120,7 +126,8 @@ type t = {
     (Lui_text.font * int * int * Host_platform.display_coverage * slot option Int_tbl.t) option;
   layouts : Lui_text.Cache.t;
   font_cache : font_cache;
-  editing_layouts : (int * Lui_text.Cache.t) Int_tbl.t;
+  editing_layouts : editing_layout_entry Int_tbl.t;
+  mutable editing_clock : int;
   mutable layout_revision : int;
   flow_bodies : (int * int * int * flow_body option) Int_tbl.t;
   flow_candidates : unit Int_tbl.t;
@@ -153,7 +160,7 @@ let create_with_coverage ~coverage ~scene ~scale ~store =
     slot_buckets = Hashtbl.create 32; slot_total = 0; last_slot_bucket = None;
     layouts = Lui_text.Cache.create ~max_total_layout_bytes:(64 * 1024 * 1024) 2048;
     font_cache = {fonts=Int_tbl.create 64; font_specs=Int_tbl.create 64; font_metrics=Int_tbl.create 64; last_font=None; font_stamp=None};
-    editing_layouts = Int_tbl.create 4;
+    editing_layouts = Int_tbl.create 4; editing_clock = 0;
     layout_revision = -1;
     flow_bodies = Int_tbl.create 64; flow_candidates = Int_tbl.create 64;
     flow_candidates_synced = false; flow_candidate_updates = [];
@@ -195,12 +202,37 @@ let editable_text store id =
     | None -> false
 
 (* Editing shapes belong to the current node version, including its caret
-   prefixes and wrap offers. Static text is safe to share across nodes: the
-   cache key already contains the immutable source string, font, width, line
-   height, caret mode, and span signature. A single measured-layout budget is
-   essential for hostile long content because shaped glyph/caret arrays can be
-   two orders of magnitude larger than their source text; per-node caches
-   otherwise multiply that memory by the number of mounted rows. *)
+   prefixes and wrap offers. Keep that locality, but bound both the shaped
+   memory inside one editor and the number of editor nodes with retained
+   layouts. Measured layout bytes matter here: shaped glyph/caret arrays can
+   be two orders of magnitude larger than their source text. Static text is
+   safe to share across nodes because its cache key already contains the
+   immutable shaping inputs; a single measured-layout budget is essential for
+   hostile long content because per-node caches otherwise multiply that
+   memory by the number of mounted rows. *)
+let editing_layout_cache_bytes = 512 * 1024
+let editing_layout_node_cap = 128
+
+let touch_editing_layout t entry =
+  t.editing_clock <- t.editing_clock + 1;
+  entry.last_used <- t.editing_clock
+
+let enforce_editing_layout_cap t =
+  if Int_tbl.length t.editing_layouts > editing_layout_node_cap then begin
+    let oldest =
+      Int_tbl.fold
+        (fun node entry acc ->
+          match acc with
+          | None -> Some (node, entry.last_used)
+          | Some (_, used) when entry.last_used < used ->
+            Some (node, entry.last_used)
+          | Some _ -> acc)
+        t.editing_layouts None
+    in
+    match oldest with
+    | Some (node, _) -> Int_tbl.remove t.editing_layouts node
+    | None -> ()
+  end
 let synced_incremental t store =
   match t.synced_store with
   | Some previous ->
@@ -385,16 +417,24 @@ let layout_cache t id =
   if editable_text store id then
     let node_revision = Lui_store.node_revision (Option.get (Lui_store.find_opt store id)) in
     match Int_tbl.find t.editing_layouts id with
-    | previous, cache ->
-      if previous <> node_revision then begin
-        Lui_text.Cache.clear cache;
-        Int_tbl.replace t.editing_layouts id (node_revision,cache)
+    | entry ->
+      touch_editing_layout t entry;
+      if entry.node_revision <> node_revision then begin
+        Lui_text.Cache.clear entry.cache;
+        entry.node_revision <- node_revision
       end;
-      cache
+      entry.cache
     | exception Not_found ->
-      let cache = Lui_text.Cache.create 32 in
-      Int_tbl.add t.editing_layouts id (node_revision,cache);
-      cache
+      let entry =
+        { cache =
+            Lui_text.Cache.create
+              ~max_total_layout_bytes:editing_layout_cache_bytes 32;
+          node_revision; last_used = 0 }
+      in
+      touch_editing_layout t entry;
+      Int_tbl.add t.editing_layouts id entry;
+      enforce_editing_layout_cap t;
+      entry.cache
   else t.layouts
 
 (* ---- font + text prop plumbing ---- *)

@@ -9062,7 +9062,8 @@ let () =
          (Lui_store.node_count store)
          (Text_engine.slot_count text_engine)
          (Host_platform.Text.Cache.length text_engine.layouts)
-         (Text_engine.Int_tbl.fold (fun _ (_,cache) total -> total + Host_platform.Text.Cache.length cache)
+         (Text_engine.Int_tbl.fold (fun _ entry total ->
+            total + Host_platform.Text.Cache.length entry.Text_engine.cache)
             text_engine.editing_layouts 0)
          (Text_engine.Int_tbl.length text_engine.editing_layouts)
          (Host_platform.Text.Cache.length metrics_text_engine.layouts)
