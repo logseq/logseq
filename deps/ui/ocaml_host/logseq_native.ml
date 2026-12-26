@@ -8222,23 +8222,32 @@ let () =
      | Some exn -> raise exn
      | None -> ());
     let t0 = perf_s () in
+    let trigger_mtime = match allocation_path,allocation_trigger with
+      | Some _,Some path ->
+        let mtime =
+          try Some (Unix.stat path).st_mtime
+          with Unix.Unix_error (Unix.ENOENT, _, _) -> None
+        in
+        (match mtime with
+         | Some mtime when mtime <> !allocation_trigger_mtime -> Some mtime
+         | _ -> None)
+      | _ -> None in
     let allocation_requested = match allocation_path,allocation_trigger with
       | None,_ -> None
-      | Some _,Some path ->
-        if Sys.file_exists path then begin
-          let mtime = (Unix.stat path).st_mtime in
-          if mtime <> !allocation_trigger_mtime then Some mtime else None
-        end else None
+      | Some _,Some _ -> trigger_mtime
       | Some _,None ->
         if not !allocation_done && t0 -. allocation_started >= allocation_delay
         then Some 0. else None in
+    let trigger_stopped = match allocation_trigger with
+      | Some path -> not (Sys.file_exists path)
+      | None -> false in
     (match allocation_path,allocation_requested with
      | Some _,Some trigger_mtime when !allocation_profile = None ->
        allocation_trigger_mtime := trigger_mtime;
        allocation_done := false;
        start_allocation t0
      | Some _,_ when !allocation_profile <> None && not !allocation_done
-         && t0 -. !capture_started >= allocation_duration ->
+         && (trigger_stopped || t0 -. !capture_started >= allocation_duration) ->
        finish_allocation ()
      | _ -> ());
     (match !previous_loop with
