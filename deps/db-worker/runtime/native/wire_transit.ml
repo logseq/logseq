@@ -41,13 +41,6 @@ let scalar_to_transit (t : Wire.t) : T.value =
   | Wire.Array _ | Wire.List _ | Wire.Map _ | Wire.Set _ | Wire.Tagged _ ->
       invalid_arg "compound Transit value is not a scalar"
 
-let write_elements context buffer values write_element =
-  List.iteri
-    (fun index value ->
-      if index > 0 then Buffer.add_char buffer ',';
-      write_element context buffer value)
-    values
-
 let is_stringable_key = function
   | Wire.Array _ | Wire.List _ | Wire.Map _ | Wire.Set _ | Wire.Tagged _ -> false
   | Wire.Nil | Wire.Bool _ | Wire.String _ | Wire.Int _ | Wire.Int64 _
@@ -137,7 +130,7 @@ let rec write_value ~verbose context buffer wire =
         (Transit_json.yojson_of_value context (scalar_to_transit wire))
   | Wire.Array values ->
       Buffer.add_char buffer '[';
-      write_elements context buffer values (write_value ~verbose);
+      write_value_elements ~verbose context buffer 0 values;
       Buffer.add_char buffer ']'
   | Wire.Map entries -> write_map_value ~verbose context buffer entries
   | Wire.Set values ->
@@ -146,6 +139,14 @@ let rec write_value ~verbose context buffer wire =
       write_tagged_array ~verbose context buffer "list" (Wire.Array values)
   | Wire.Tagged (tag, value) ->
       write_tagged_array ~verbose context buffer tag value
+
+and write_value_elements ~verbose context buffer index values =
+  match values with
+  | [] -> ()
+  | value :: rest ->
+      if index > 0 then Buffer.add_char buffer ',';
+      write_value ~verbose context buffer value;
+      write_value_elements ~verbose context buffer (index + 1) rest
 
 and write_tagged_array ~verbose context buffer tag value =
   if verbose then begin
