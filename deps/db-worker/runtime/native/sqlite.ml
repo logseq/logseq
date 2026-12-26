@@ -202,7 +202,10 @@ let query t ~sql ~bind =
       | Sqlite3.Rc.ROW ->
           (* SQLite may recompile a cached query on the first step after DDL. *)
           let width = if width = 0 then Sqlite3.column_count stmt else width in
-          let row = Array.init width (fun i -> bind_of_data (Sqlite3.column stmt i)) in
+          let row = Array.make width Null in
+          for i = 0 to width - 1 do
+            row.(i) <- bind_of_data (Sqlite3.column stmt i)
+          done;
           loop width (row :: rows)
       | Sqlite3.Rc.ERROR -> raise (Sqlite_error (Sqlite3.errmsg t.handle))
       | rc -> raise (Sqlite_error (sql ^ ": " ^ Sqlite3.Rc.to_string rc))
