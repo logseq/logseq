@@ -255,6 +255,15 @@ let set_editing_input t id entry =
           entry.active_input <- false
         end)
       t.editing_layouts
+
+let demote_editing_input t id =
+  match Int_tbl.find t.editing_layouts id with
+  | entry when entry.active_input ->
+    entry.cache <- editing_layout_cache false;
+    entry.active_input <- false
+  | _ -> ()
+  | exception Not_found -> ()
+
 let synced_incremental t store =
   match t.synced_store with
   | Some previous ->
@@ -2483,6 +2492,7 @@ let tick_input t ui ~now =
   let id = Lui_window.Ui.focused ui in
   if not (active_input (t.store ()) ui id) then begin
     let old = t.input_node in
+    demote_editing_input t old;
     t.input_node <- 0;
     t.input_next <- None;
     t.input_visible <- false;
@@ -2509,7 +2519,10 @@ let tick_input t ui ~now =
       id <> t.input_node || session <> t.input_session || caret <> t.input_caret
       || anchor <> t.input_anchor || text != t.input_text || composition_changed
     then begin
-      if id <> t.input_node || session <> t.input_session then (
+      let previous_input = t.input_node in
+      if id <> previous_input then
+        demote_editing_input t previous_input;
+      if id <> previous_input || session <> t.input_session then (
         t.input_pan <- 0.;
         t.input_pan_y <- 0.);
       t.input_node <- id;
