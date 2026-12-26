@@ -1974,7 +1974,7 @@ let text_ops ?ink_at ?positioned t id (r : Lui_scene.rect) fg s =
   let tp = text_placement_of store id in
   let layout, x0, y0 = match positioned with
     | Some placement -> placement
-    | None -> text_layout t id r s in
+    | None -> text_layout ~display_only:true t id r s in
   let w' = Float.max 0. (r.w -. ((tp.tp_pad_left +. tp.tp_pad_right) *. scale)) in
   let lines =
     if Lui_store.string_prop store id "text-overflow" = Some "ellipsis"
@@ -2932,7 +2932,9 @@ let control_text_ops t ~ui ~color_of id region foreground text =
     in
     let gutter = paint_gutter ~folding g display in
     let glyphs =
-      paint_text ?composition ?folding (shift region) ink
+      paint_text ?composition ?folding
+        ~positioned:(g.shaped, g.origin_x -. t.input_pan, g.origin_y -. t.input_pan_y)
+        (shift region) ink
     in
     let selection_ink =
       if code || selected_regions = [] then []
