@@ -1045,12 +1045,12 @@ let rec flow_scan_units object_edge (units : Lui_text.cunit array) lo hi unit_in
     let u = units.(unit_index) in
     if u.Lui_text.cs < hi && u.ce > lo then begin
       scratch.(6) <- 1.;
-      scratch.(4) <- min scratch.(4) u.cx0;
+      scratch.(4) <- Float.min scratch.(4) u.cx0;
       (* Object width is nonnegative, so max(cx0 + width) is max(cx0) +
          width. Deferring the addition keeps one float box per covered
          line instead of one per overlapped unit. *)
       let edge_base = if object_edge then u.cx0 else u.cx1 in
-      scratch.(5) <- max scratch.(5) edge_base
+      scratch.(5) <- Float.max scratch.(5) edge_base
     end;
     flow_scan_units object_edge units lo hi (unit_index + 1) unit_count scratch
   end
