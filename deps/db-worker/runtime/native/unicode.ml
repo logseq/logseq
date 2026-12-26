@@ -69,24 +69,91 @@ let is_js_whitespace cp =
   | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF -> true
   | _ -> cp >= 0x2000 && cp <= 0x200A
 
-(* List.drop_while is OCaml >= 5.3; this tree still builds on 5.1 *)
+(* Invalid byte input is outside the normal text contract, but keep the
+   decoder/re-encoder behavior here so existing malformed imported bytes are
+   still normalized to U+FFFD instead of leaking back out unchanged. *)
 let rec drop_while_js_ws cps =
   match cps with
   | cp :: rest when is_js_whitespace cp -> drop_while_js_ws rest
   | _ -> cps
 
-let trim (s : string) : string =
+let trim_invalid (s : string) : string =
   match decode_utf8 s with
   | [] -> ""
   | cps ->
       let cps = List.rev (drop_while_js_ws (List.rev (drop_while_js_ws cps))) in
       encode_utf8 cps
 
-let triml (s : string) : string =
+let triml_invalid (s : string) : string =
   encode_utf8 (drop_while_js_ws (decode_utf8 s))
 
-let trimr (s : string) : string =
+let trimr_invalid (s : string) : string =
   encode_utf8 (List.rev (drop_while_js_ws (List.rev (decode_utf8 s))))
+
+let trim (s : string) : string =
+  let len = String.length s in
+  let first_non_ws = ref None in
+  let end_after_non_ws = ref 0 in
+  let pos = ref 0 in
+  let invalid = ref false in
+  while !pos < len do
+    let decoded = String.get_utf_8_uchar s !pos in
+    let valid = Uchar.utf_decode_is_valid decoded in
+    let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+    let width = Uchar.utf_decode_length decoded in
+    if not valid then invalid := true;
+    if not (is_js_whitespace cp) then begin
+      if Option.is_none !first_non_ws then first_non_ws := Some !pos;
+      end_after_non_ws := !pos + width
+    end;
+    pos := !pos + width
+  done;
+  if !invalid then trim_invalid s
+  else match !first_non_ws with
+  | None -> ""
+  | Some start ->
+      if start = 0 && !end_after_non_ws = len then s
+      else String.sub s start (!end_after_non_ws - start)
+
+let triml (s : string) : string =
+  let len = String.length s in
+  let first_non_ws = ref None in
+  let pos = ref 0 in
+  let invalid = ref false in
+  while !pos < len do
+    let decoded = String.get_utf_8_uchar s !pos in
+    let valid = Uchar.utf_decode_is_valid decoded in
+    let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+    let width = Uchar.utf_decode_length decoded in
+    if not valid then invalid := true;
+    if Option.is_none !first_non_ws && not (is_js_whitespace cp) then
+      first_non_ws := Some !pos;
+    pos := !pos + width
+  done;
+  if !invalid then triml_invalid s
+  else match !first_non_ws with
+  | None -> ""
+  | Some 0 -> s
+  | Some start -> String.sub s start (len - start)
+
+let trimr (s : string) : string =
+  let len = String.length s in
+  let end_after_non_ws = ref 0 in
+  let pos = ref 0 in
+  let invalid = ref false in
+  while !pos < len do
+    let decoded = String.get_utf_8_uchar s !pos in
+    let valid = Uchar.utf_decode_is_valid decoded in
+    let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+    let width = Uchar.utf_decode_length decoded in
+    if not valid then invalid := true;
+    if not (is_js_whitespace cp) then end_after_non_ws := !pos + width;
+    pos := !pos + width
+  done;
+  if !invalid then trimr_invalid s
+  else if !end_after_non_ws = len then s
+  else if !end_after_non_ws = 0 then ""
+  else String.sub s 0 !end_after_non_ws
 
 let capitalize s =
   if s = "" then s

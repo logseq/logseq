@@ -596,8 +596,10 @@ let test_asset_insert_placement_tree () =
          {default_block with b_title = Some "Target";
           b_children = [{default_block with b_title = Some "Existing child"}]};
          {default_block with b_title = Some ""; b_uuid = Some blank_uuid};
-         {default_block with b_title = Some "Tail"}]}] () in
+         {default_block with b_title = Some "Tail"}]}
+   ; {page = {default_page with pg_title = Some "Empty asset placement"}; blocks = []}] () in
   let page = Option.get (find_page conn "Asset placement") in
+  let empty_page = Option.get (find_page conn "Empty asset placement") in
   let target_uuid = uuid_of
     (Option.get (find_block_by_content (db_of conn) "Target")) in
   let children uuid =
@@ -646,7 +648,11 @@ let test_asset_insert_placement_tree () =
     "10000000-0000-4000-8000-000000000094" "Appended image";
   check "owner upload appends after the existing root tree"
     (children (uuid_of page) = [Some "Before"; Some "Target"; Some "First image";
-       Some "Replacement image"; Some "Tail"; Some "Appended image"])
+       Some "Replacement image"; Some "Tail"; Some "Appended image"]);
+  insert ~target:(uuid_of empty_page) ~sibling:true ~bottom:false ~replace_empty:false
+    "10000000-0000-4000-8000-000000000095" "Page root image";
+  check "page-root sibling insert becomes the first page child"
+    (children (uuid_of empty_page) = [Some "Page root image"])
 
 (* cljs stamps block/created-at+updated-at with (common-util/time-ms) — a
    plain number, never a js/Date — on every save *)
@@ -1121,7 +1127,24 @@ let test_collapse_expand_blocks_op () =
   collapse_op false;
   check "collapse-expand-blocks-op expanded"
     (Ldb.value (entity_by_uuid_exn conn block_uuid) "block/collapsed?"
-     = Some (Bool false))
+     = Some (Bool false));
+  let missing_uuid = "7eedc7c8-2a8b-468c-8684-54e89af77f31" in
+  apply_ops conn
+    [ Wire.List
+        [ Wire.Keyword "collapse-expand-blocks"
+        ; Wire.List
+            [ Wire.List
+                [ Wire.Map
+                    [ Wire.Keyword "block/uuid", Wire.Uuid missing_uuid
+                    ; Wire.Keyword "block/collapsed?", Wire.Bool true ]
+                ; Wire.Map
+                    [ Wire.Keyword "block/uuid", Wire.Uuid block_uuid
+                    ; Wire.Keyword "block/collapsed?", Wire.Bool true ] ]
+            ; Wire.Map [] ] ] ];
+  check "collapse-expand-blocks-op ignores missing blocks"
+    (Datascript.entity (db_of conn) (Lookup_ref ("block/uuid", Uuid missing_uuid)) = None
+     && Ldb.value (entity_by_uuid_exn conn block_uuid) "block/collapsed?"
+        = Some (Bool true))
 
 (* (deftest resolve-indent-outdent-parent-original-test ...) *)
 let test_resolve_indent_outdent_parent_original () =

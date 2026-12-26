@@ -294,12 +294,18 @@ let fetch_fresh inst gen =
   !(inst.data_gen) = gen
   && match inst.staging_current with
      | Some current -> current ()
-     (* A restored object table can outlive the main route's initial
-        context change. Its explicit owner and mount generation remain
-        valid in the same graph. Prepared route loads use [current] above. *)
+     (* A restored object table or sidebar linked-references view can
+        outlive the main route's initial context change: restored sidebar
+        panes mount while the initial route is still resolving, and they
+        stay mounted across later navigations, so a context revision bump
+        must not drop their in-flight loads. Their explicit owner and
+        mount generation remain valid in the same graph, and unmount
+        disposal still retires them through [data_gen]. Prepared route
+        loads use [current] above. *)
      | None ->
          match inst.kind with
-         | KTagPage _ | KPropertyPage _ -> Runtime.repo () = inst.mounted_repo
+         | KTagPage _ | KPropertyPage _ | KLinkedRefs ->
+             Runtime.repo () = inst.mounted_repo
          | _ -> (Runtime.model ()).Model.context_revision = !(inst.data_context_revision)
 
 let current_context () =

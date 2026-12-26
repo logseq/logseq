@@ -1,23 +1,59 @@
 (* ocaml-sqlite3 backend. *)
+type recursive_mutex =
+  { guard : Mutex.t
+  ; available : Condition.t
+  ; mutable owner : int option
+  ; mutable depth : int
+  }
+
 type db =
   { handle : Sqlite3.db
   ; filename : string
   ; mutable tx_depth : int
   ; mutable savepoint_seq : int
-  ; mu : Mutex.t
+  ; mu : recursive_mutex
   ; stmt_cache : (string, Sqlite3.stmt option ref) Hashtbl.t
   }
 
-(* conn-level mutex: worker invokes serialize on the global invoke mutex,
-   but detached background work (search index builds, WAL checkpoint
-   timers) can reach a conn from its own thread — each exec/query
-   serializes here. It guards statements only: whole-transaction
-   atomicity still belongs to the caller's serialization, because [f] in
-   transaction calls exec/query back on the same conn and the mutex is
-   non-recursive. *)
+let recursive_mutex_create () =
+  { guard = Mutex.create (); available = Condition.create (); owner = None; depth = 0 }
+
+let recursive_lock r =
+  let id = Thread.id (Thread.self ()) in
+  Mutex.lock r.guard;
+  if r.owner = Some id then r.depth <- r.depth + 1
+  else begin
+    while r.owner <> None do
+      Condition.wait r.available r.guard
+    done;
+    r.owner <- Some id;
+    r.depth <- 1
+  end;
+  Mutex.unlock r.guard
+
+let recursive_unlock r =
+  let id = Thread.id (Thread.self ()) in
+  Mutex.lock r.guard;
+  if r.owner <> Some id then begin
+    Mutex.unlock r.guard;
+    invalid_arg "Sqlite connection lock released by a non-owner thread"
+  end;
+  r.depth <- r.depth - 1;
+  if r.depth = 0 then begin
+    r.owner <- None;
+    Condition.signal r.available
+  end;
+  Mutex.unlock r.guard
+
+(* conn-level recursive mutex: worker invokes serialize on the global invoke
+   mutex, but detached background work (search index builds, WAL checkpoint
+   timers) can reach a conn from its own thread. exec/query serialize each
+   statement here; transaction keeps the same recursive lock across its whole
+   callback, so statements inside the transaction do not deadlock while other
+   threads cannot interleave another transaction or statement. *)
 let with_lock t f =
-  Mutex.lock t.mu;
-  Fun.protect ~finally:(fun () -> Mutex.unlock t.mu) f
+  recursive_lock t.mu;
+  Fun.protect ~finally:(fun () -> recursive_unlock t.mu) f
 
 type bind =
   | Null
@@ -52,7 +88,7 @@ let check rc context =
 let open_db ~path =
   let handle = Sqlite3.db_open path in
   { handle; filename = path; tx_depth = 0; savepoint_seq = 0
-  ; mu = Mutex.create (); stmt_cache = Hashtbl.create 64 }
+  ; mu = recursive_mutex_create (); stmt_cache = Hashtbl.create 64 }
 
 let prepare_pool ~name:_ = Db_worker_effect.pure ()
 
@@ -194,42 +230,47 @@ let query t ~sql ~bind =
       end)
 
 (* cljs platform/node.cljs with-transaction: BEGIN at depth 0,
-   SAVEPOINT __logseq_tx_N when nested. Whole-transaction atomicity still
-   relies on the caller (invoke_mu on the worker); [f] calls the locked
-   exec/query, which serialize per statement. *)
+   SAVEPOINT __logseq_tx_N when nested. Native background threads can use one
+   connection concurrently, so the recursive connection lock is held across
+   the whole callback; nested calls re-enter it and unrelated threads wait
+   until commit or rollback. *)
 let transaction t f =
-  let outermost = t.tx_depth = 0 in
-  let savepoint =
-    if outermost then ""
-    else begin
-      t.savepoint_seq <- t.savepoint_seq + 1;
-      Printf.sprintf "__logseq_tx_%d" t.savepoint_seq
-    end
-  in
-  exec t ~sql:(if outermost then "begin" else "SAVEPOINT " ^ savepoint)
-    ~bind:[||];
-  t.tx_depth <- t.tx_depth + 1;
+  recursive_lock t.mu;
   Fun.protect
-    ~finally:(fun () -> t.tx_depth <- t.tx_depth - 1)
+    ~finally:(fun () -> recursive_unlock t.mu)
     (fun () ->
-      try
-        let result = f () in
-        exec t
-          ~sql:
-            (if outermost then "commit" else "RELEASE SAVEPOINT " ^ savepoint)
-          ~bind:[||];
-        result
-      with exn ->
-        (if outermost then
-           (try exec t ~sql:"rollback" ~bind:[||] with _ -> ())
-         else begin
-           (try
-              exec t ~sql:("ROLLBACK TO SAVEPOINT " ^ savepoint) ~bind:[||]
-            with _ -> ());
-           (try exec t ~sql:("RELEASE SAVEPOINT " ^ savepoint) ~bind:[||]
-            with _ -> ())
-         end);
-        raise exn)
+      let outermost = t.tx_depth = 0 in
+      let savepoint =
+        if outermost then ""
+        else begin
+          t.savepoint_seq <- t.savepoint_seq + 1;
+          Printf.sprintf "__logseq_tx_%d" t.savepoint_seq
+        end
+      in
+      exec t ~sql:(if outermost then "begin" else "SAVEPOINT " ^ savepoint)
+        ~bind:[||];
+      t.tx_depth <- t.tx_depth + 1;
+      Fun.protect
+        ~finally:(fun () -> t.tx_depth <- t.tx_depth - 1)
+        (fun () ->
+          try
+            let result = f () in
+            exec t
+              ~sql:
+                (if outermost then "commit" else "RELEASE SAVEPOINT " ^ savepoint)
+              ~bind:[||];
+            result
+          with exn ->
+            (if outermost then
+               (try exec t ~sql:"rollback" ~bind:[||] with _ -> ())
+             else begin
+               (try
+                  exec t ~sql:("ROLLBACK TO SAVEPOINT " ^ savepoint) ~bind:[||]
+                with _ -> ());
+               (try exec t ~sql:("RELEASE SAVEPOINT " ^ savepoint) ~bind:[||]
+                with _ -> ())
+             end);
+            raise exn))
 
 let checkpoint t = exec t ~sql:"pragma wal_checkpoint(TRUNCATE)" ~bind:[||]
 

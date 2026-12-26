@@ -511,6 +511,11 @@ and verbose_tagged_wire_value context tag value =
       Wire.Tagged (String.sub tag 2 (String.length tag - 2), wire_of_yojson context value)
   | _ -> decode_error ("invalid Transit verbose tag: " ^ tag)
 
+let wire_of_lexbuf lexbuf =
+  protect_decode (fun () ->
+      Yojson.Safe.from_lexbuf (Yojson.Safe.init_lexer ()) lexbuf
+      |> wire_of_yojson (make_read_context ()))
+
 let wire_of_string text =
   protect_decode (fun () ->
       text |> Yojson.Safe.from_string |> wire_of_yojson (make_read_context ()))
@@ -563,5 +568,7 @@ let rec to_transit (t : Wire.t) : value =
   | Wire.Tagged (tag, rep) -> Tagged (tag, to_transit rep)
 
 let of_string s = wire_of_string s
+
+let of_lexbuf lexbuf = wire_of_lexbuf lexbuf
 
 let to_string t = string_of_value (to_transit t)

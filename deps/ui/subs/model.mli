@@ -111,6 +111,8 @@ type pdf_asset = {
   pdf_url : string;
   pdf_original_path : string;
 }
+val journal_entity : block -> bool
+val editable_for_block : bool -> block -> bool
 type page = {
   page_title : string;
   page_navigation_title : string option;
