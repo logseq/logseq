@@ -45,7 +45,8 @@ let rec scan_index_kmp s len pattern pattern_len failure index matched =
   else scan_index_kmp s len pattern pattern_len failure index failure.(matched - 1)
 
 let scan_index s pattern pattern_len len =
-  if use_naive_scan len pattern_len then scan_index_naive s pattern pattern_len len 0
+  if pattern_len > len then -1
+  else if use_naive_scan len pattern_len then scan_index_naive s pattern pattern_len len 0
   else begin
     let failure = Array.make pattern_len 0 in
     build_failure pattern failure 1 0;

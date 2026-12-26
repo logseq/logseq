@@ -1221,9 +1221,8 @@ let search_listener repo (r : tx_report) : unit =
 
 (* ---- init wiring ---- *)
 
-let substring_block_exists search_db ~db query limit ~matches =
-  Search_index.substring_block_exists search_db query ~limit ~matches:(fun uuid ->
-    Option.fold ~none:false ~some:matches (Datascript.entity db (Lookup_ref ("block/uuid", Uuid uuid))))
+let substring_block_exists search_db query limit ~matches =
+  Search_index.substring_block_exists search_db query ~limit ~matches
 
 let register_search_endpoints () =
   Dispatcher.register "thread-api/search-blocks" search_blocks_handler;
@@ -1274,10 +1273,10 @@ let register_search_endpoints () =
                rows
          | None -> []);
   Render_deps.search_substring_blocks_fn :=
-    Some (fun ~repo ~db query limit ~matches ->
+    Some (fun ~repo ~db:_db query limit ~matches ->
       match get_search_db repo with
       | Some search_db when Search_index.search_index_version search_db = search_db_version ->
-          Some (substring_block_exists search_db ~db query limit ~matches)
+          Some (substring_block_exists search_db query limit ~matches)
       | _ -> None)
 
 let init () =

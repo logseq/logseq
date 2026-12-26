@@ -1934,9 +1934,13 @@ let get_target_block (db : db) (blocks : Block_map.t list)
   in
   let linked = Ldb.ref_ent target_block "block/link" in
   let library_ = Ldb.is_library target_block in
+  let root_page_target =
+    Ldb.is_page target_block && Ldb.ref_ent target_block "block/parent" = None
+  in
+  let sibling = opts.sibling && not root_page_target in
   let up_down = opts.outliner_op = Some "move-blocks-up-down" in
   if up_down then
-    if opts.sibling then Some (target_block, true)
+    if sibling then Some (target_block, true)
     else
       let target = match linked with Some l -> l | None -> target_block in
       let first_parent =
@@ -1978,16 +1982,16 @@ let get_target_block (db : db) (blocks : Block_map.t list)
       match List.rev (Ldb.get_children target_block) with
       | last_child :: _ -> Some (last_child, true)
       | [] -> Some (target_block, false)
-    else Some (target_block, (if library_ then false else opts.sibling))
+    else Some (target_block, (if library_ then false else sibling))
   end
   else
     match linked with
-    | Some _ when opts.outliner_op = Some "paste" && opts.sibling
+    | Some _ when opts.outliner_op = Some "paste" && sibling
                   && opts.outliner_real_op <> Some "insert-block-tree"
                   && opts.replace_empty_target_specified && not opts.replace_empty_target ->
         Some (target_block, true)
     | Some l -> Some (get_last_child_or_self db l)
-    | None -> Some (target_block, opts.sibling)
+    | None -> Some (target_block, sibling)
 
 (* blocks-with-level — annotate :block/level from parent chains in the
    input order *)

@@ -364,8 +364,11 @@ let delete_blocks (db : Sqlite.db) (ids : string list) : unit =
     ~bind:[||]
 
 let truncate_table (db : Sqlite.db) : unit =
-  drop_tables_and_triggers db;
-  create_tables_and_triggers db;
+  (* SQLite DDL is transactional. Keep the drop/recreate atomic so a failed
+     or concurrent rebuild cannot expose a half-dropped search schema. *)
+  Sqlite.transaction db (fun () ->
+      drop_tables_and_triggers db;
+      create_tables_and_triggers db);
   Sqlite.exec db ~sql:"PRAGMA user_version = 0" ~bind:[||]
 
 (* ---- snippet / highlight ---- *)
@@ -1153,8 +1156,8 @@ let substring_block_exists (db : Sqlite.db) (q : string) ~limit ~matches =
         ~bind:[| Sqlite.Text query; Sqlite.Integer after; Sqlite.Integer (Int64.of_int limit) |] in
       let rec visit remaining = function
         | [] -> false
-        | [| Sqlite.Integer rowid; Sqlite.Text id |] :: rest ->
-            if matches id then true
+        | [| Sqlite.Integer rowid; Sqlite.Text uuid |] :: rest ->
+            if matches ~uuid then true
             else if remaining = 1 then page rowid
             else visit (remaining - 1) rest
         | _ -> failwith "Invalid substring search result"

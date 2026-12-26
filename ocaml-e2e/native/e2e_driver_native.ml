@@ -104,10 +104,15 @@ let key_chord chord =
       key, modifiers
   | _ -> invalid_arg ("Invalid native key chord: " ^ chord)
 
-let click_send fixture target_fields =
-  let* _ = Native_fixture.request fixture "click" (obj ["target", obj target_fields]) in
-  let* _ = Native_fixture.request fixture "wait" (obj []) in
+let wait_input_frame fixture result =
+  let frame = int result "frame" in
+  let* _ = Native_fixture.request fixture "wait"
+    (obj ["afterFrame", Json.number (float_of_int frame)]) in
   Js.Promise.resolve ()
+
+let click_send fixture target_fields =
+  let* result = Native_fixture.request fixture "click" (obj ["target", obj target_fields]) in
+  wait_input_frame fixture result
 
 (* A click needs a visible retained layout rect at the instant the host
    processes it. Layout can lag behind model readiness at boot, and
@@ -191,8 +196,8 @@ let of_fixture fixture =
     Js.Promise.resolve ()
   in
   let send op fields =
-    let* _ = request op fields in
-    wait ()
+    let* result = request op fields in
+    wait_input_frame fixture result
   in
   let tree ?(visible = true) target =
     let* result = request "tree" ["target", obj target; "visible", Json.boolean visible] in
@@ -592,6 +597,8 @@ let of_fixture fixture =
   ; new_blocks
   ; input_text
   ; press_key
+  ; indent = (fun () -> press_key "Tab")
+  ; outdent = (fun () -> press_key "Shift+Tab")
   ; exit_edit
   ; editing_text = (fun () ->
       let* snapshot = state () in
