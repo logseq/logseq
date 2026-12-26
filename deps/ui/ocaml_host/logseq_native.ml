@@ -1380,6 +1380,7 @@ let () =
                    minor_heap_size = max gc.minor_heap_size (1024 * 1024) };
   let allocation_profile = ref None in
   let allocation_done = ref false in
+  let allocation_trigger_mtime = ref 0. in
   let allocation_census = ref None in
   let allocation_samples = Hashtbl.create 32 in
   let allocation_mutex = Mutex.create () in
@@ -1447,6 +1448,7 @@ let () =
     | _ -> () in
   let start_allocation now =
     capture_started := now;
+    census_done := false;
     allocation_profile := Some (Gc.Memprof.start ~sampling_rate:0.0001 ~callstack_size:12
       {Gc.Memprof.alloc_minor=sample_allocation; alloc_major=sample_allocation;
        promote=(fun allocation -> Some allocation);
@@ -2183,7 +2185,10 @@ let () =
     | None -> Rects.zero
   in
   let shifted_layout_rect id =
-    Option.bind !host_cell (fun host -> Lui_host.presented_rect host id) in
+    match !host_cell with
+    | None -> None
+    | Some host -> Lui_host.presented_rect host id
+  in
   let shifted_rect id = Option.value ~default:Rects.zero (shifted_layout_rect id) in
   let walk_visible_frames ?after visit =
     let host = Option.get !host_cell in
@@ -3100,13 +3105,23 @@ let () =
       Host_interaction.rect_approaches_viewport
         ~width:(float !win_w *. !scale_cell)
         ~height:(float !win_h *. !scale_cell) r);
+  let viewport_rect_cache = ref None in
+  let viewport_rect () =
+    let width = float !win_w *. !scale_cell and height = float !win_h *. !scale_cell in
+    match !viewport_rect_cache with
+    | Some (cached_width, cached_height, cached) when cached_width = width && cached_height = height -> cached
+    | _ ->
+      let cached = Lui_scene.rect 0. 0. width height in
+      viewport_rect_cache := Some (width, height, cached);
+      cached
+  in
   let visible_rect_in_viewport id =
+    let viewport = viewport_rect () in
     match shifted_layout_rect id with
-    | Some rect when Lui_focus.chain_visible store id && not (Ui.hidden ui store id) ->
+    | Some rect when Lui_scene.rect_overlaps rect viewport
+        && Lui_focus.chain_visible store id && not (Ui.hidden ui store id) ->
         let clipped = clip_scroll_frame id
-          (Lui_scene.rect_intersect rect
-            (Lui_scene.rect 0. 0. (float !win_w *. !scale_cell)
-              (float !win_h *. !scale_cell))) in
+          (Lui_scene.rect_intersect rect viewport) in
         if Lui_scene.rect_empty clipped then None else Some clipped
     | _ -> None
   in
@@ -7684,13 +7699,14 @@ let () =
         modified_keycode = Scancode.get_key_from scancode keymod false } in
     let input_reply = `Assoc ["frame", `Int !frame] in
     function
-    | Tree (target, visible) ->
+    | Tree (target, visible, max_string_bytes, include_data_attrs) ->
         Some (tree store ~visible_rect:visible_rect_in_viewport
-          ~focused:(Ui.focused ui) ~frame:!frame target visible)
-    | State ->
+          ~focused:(Ui.focused ui) ~frame:!frame target visible max_string_bytes include_data_attrs)
+    | State (include_blocks, max_string_bytes) ->
         Native_embed.with_entry_lock (fun () ->
           let app = Option.get !Native_embed.current_app in
-          Some (state (Lui_app.model app) ~route:(Router.route_path ()) ~frame:!frame
+          Some (state (Lui_app.model app) ~include_blocks ~max_string_bytes
+                  ~route:(Router.route_path ()) ~frame:!frame
                   ~selected_text:(selected_text ())))
     | Click (target, mouse_button, modifiers) ->
         let matching = Lui_store.preorder store |> List.filter_map (fun id ->
@@ -7786,7 +7802,7 @@ let () =
                "bytes", `Int (String.length bytes);
                "data-b64", `String (Platform_native.base64_encode bytes) ])
          | None -> fail "export_failed" "PDF export produced no document")
-    | Invoke (name, args) ->
+    | Invoke (name, args, _) ->
         (match !test_invoke with
          | None ->
              let promise =
@@ -8252,15 +8268,32 @@ let () =
      | Some exn -> raise exn
      | None -> ());
     let t0 = perf_s () in
+    let trigger_mtime = match allocation_path,allocation_trigger with
+      | Some _,Some path ->
+        let mtime =
+          try Some (Unix.stat path).st_mtime
+          with Unix.Unix_error (Unix.ENOENT, _, _) -> None
+        in
+        (match mtime with
+         | Some mtime when mtime <> !allocation_trigger_mtime -> Some mtime
+         | _ -> None)
+      | _ -> None in
     let allocation_requested = match allocation_path,allocation_trigger with
-      | None,_ -> false
-      | Some _,Some path -> not !allocation_done && Sys.file_exists path
-      | Some _,None -> t0 -. allocation_started >= allocation_delay in
-    (match allocation_path with
-     | Some _ when allocation_requested && not !allocation_done && !allocation_profile = None ->
+      | None,_ -> None
+      | Some _,Some _ -> trigger_mtime
+      | Some _,None ->
+        if not !allocation_done && t0 -. allocation_started >= allocation_delay
+        then Some 0. else None in
+    let trigger_stopped = match allocation_trigger with
+      | Some path -> not (Sys.file_exists path)
+      | None -> false in
+    (match allocation_path,allocation_requested with
+     | Some _,Some trigger_mtime when !allocation_profile = None ->
+       allocation_trigger_mtime := trigger_mtime;
+       allocation_done := false;
        start_allocation t0
-     | Some _ when !allocation_profile <> None && not !allocation_done
-         && (not allocation_requested || t0 -. !capture_started >= allocation_duration) ->
+     | Some _,_ when !allocation_profile <> None && not !allocation_done
+         && (trigger_stopped || t0 -. !capture_started >= allocation_duration) ->
        finish_allocation ()
      | _ -> ());
     (match !previous_loop with
@@ -8781,7 +8814,10 @@ let () =
             triggered by an expose callback between loop iterations. *)
          if busy then test_last_activity := (!frame, now);
          let idle = !frame > 0 && not busy && now -. last_activity >= 0.05 in
-         Host_test_control.tick control ~now ~run:(run_test_command ~idle));
+         Host_test_control.tick control ~now ~run:(run_test_command ~idle)
+           ~expire:(function
+             | Host_test_control.Invoke _ -> test_invoke := None
+             | _ -> ()));
     match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction) ~now ~last_busy:!last_busy with
     | Some timeout ->
         (* Trimming shrinks the drawable to 1x1. Keep it full size while
