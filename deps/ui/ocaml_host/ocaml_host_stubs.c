@@ -6115,18 +6115,6 @@ static int logseq_is_png(const unsigned char *data, size_t data_length) {
   return data_length >= 8 && memcmp(data, signature, 8) == 0;
 }
 
-static int logseq_png_has_trailing_data(const unsigned char *data, size_t data_length) {
-  size_t offset = 8;
-  while (offset + 12 <= data_length) {
-    uint32_t chunk_length = logseq_exif_u32(data + offset, 0);
-    if ((size_t)chunk_length > data_length - offset - 12) return false;
-    size_t next = offset + 12 + (size_t)chunk_length;
-    if (memcmp(data + offset + 4, "IEND", 4) == 0) return next < data_length;
-    offset = next;
-  }
-  return false;
-}
-
 struct logseq_png_decode_state {
   const unsigned char *data;
   size_t length;
@@ -6158,11 +6146,6 @@ static void logseq_png_memory_read(png_structp png, png_bytep output, png_size_t
 static int logseq_decode_png_linux(const unsigned char *data, size_t data_length,
     unsigned char **pixels_out, size_t *width_out, size_t *height_out,
     size_t *size_out, char *error_out, size_t error_size) {
-  if (logseq_png_has_trailing_data(data, data_length)) {
-    snprintf(error_out, error_size, "Data after the PNG IEND chunk");
-    return -1;
-  }
-
   struct logseq_png_decode_state *state = calloc(1, sizeof(*state));
   if (!state) {
     snprintf(error_out, error_size, "Cannot allocate PNG decoder state");
@@ -6194,6 +6177,9 @@ static int logseq_decode_png_linux(const unsigned char *data, size_t data_length
   }
 
   png_set_read_fn(png, state, logseq_png_memory_read);
+  /* Reject corrupt ancillary chunks too. Discarding tRNS would turn
+     transparent pixels opaque. */
+  png_set_crc_action(png, PNG_CRC_ERROR_QUIT, PNG_CRC_ERROR_QUIT);
   png_read_info(png, info);
   png_uint_32 source_width = png_get_image_width(png, info);
   png_uint_32 source_height = png_get_image_height(png, info);
@@ -6226,6 +6212,7 @@ static int logseq_decode_png_linux(const unsigned char *data, size_t data_length
   for (size_t y = 0; y < height; y++) state->rows[y] = state->pixels + y * width * 4;
   png_read_image(png, state->rows);
   png_read_end(png, info);
+  if (state->offset != state->length) png_error(png, "Data after the PNG IEND chunk");
 
   /* The scene bitmap format is premultiplied RGBA. PNG stores straight
      alpha, so apply the same rounding conversion used for WebP and the
