@@ -359,6 +359,59 @@ let () =
                    (fun decoded -> Fest.equal decoded payload Fest.expect)
                    (Sync_crypt.decrypt_uint8array_impl (Wire.Binary key) encrypted))))))
 
+external file_lstat : string -> Js.Json.t Js.Promise.t = "lstat" [@@mel.module "fs/promises"]
+
+let () =
+  Fest.Promise.test "Node asset publication preserves a competing file" (fun () ->
+    let open Db_worker_effect.Infix in
+    let repo = "logseq_db_" ^ Uuid_gen.uuid () and name = "image.png" in
+    let path = Asset_store.path ~repo ~name in
+    let payload = String.init 256 Char.chr in
+    let run =
+      Asset_store.write_bytes_if_absent ~repo ~name payload >>= fun created ->
+      Asset_store.write_bytes_if_absent ~repo ~name "different" >>= fun replaced ->
+      Asset_store.read_bytes ~repo ~name >>= fun actual ->
+      Fest.equal created true Fest.expect;
+      Fest.equal replaced false Fest.expect;
+      Fest.equal actual payload Fest.expect;
+      Db_worker_effect.pure ()
+    in
+    promise_finally (promise_of_task run)
+      (fun [@u] () -> cleanup_dir (Filename.dirname (Filename.dirname path))))
+
+let () =
+  Fest.Promise.test "browser asset publication tolerates a concurrent mkdir" (fun () ->
+    let previous_process = browser_process and previous_pfs = browser_pfs in
+    let missing = Filename.concat (tmpdir ()) (Uuid_gen.uuid ()) in
+    let created = ref false in
+    let writes = ref 0 in
+    set_browser_process browser_global Js.Undefined.empty;
+    set_browser_pfs browser_global (Js.Undefined.return [%mel.obj
+      { stat = (fun path ->
+          if not !created && Filename.basename path = "assets" then
+            Js.Promise.reject (Failure "missing directory")
+          else Js.Promise.resolve (Js.Dict.fromList ["type", "dir"]));
+        mkdir = (fun _path ->
+          created := true;
+          Js.Promise.reject (Failure "directory already created"));
+        lstat = (fun path ->
+          if Filename.basename path = "unreadable" then Js.Promise.reject (Failure "denied")
+          else file_lstat missing);
+        writeFile = (fun _path _payload -> incr writes; Js.Promise.resolve ()) }]);
+    let open Db_worker_effect.Infix in
+    let publish name = Asset_store.write_bytes_if_absent ~repo:"logseq_db_first" ~name "data" in
+    let run =
+      publish "file" >>= fun written ->
+      Fest.equal written true Fest.expect;
+      outcome_of_task (Db_worker_effect.map ignore (publish "unreadable")) >>= fun error ->
+      Fest.equal (Option.is_some error) true Fest.expect;
+      Fest.equal !writes 1 Fest.expect;
+      Db_worker_effect.pure ()
+    in
+    promise_finally (promise_of_task run) (fun [@u] () ->
+        set_browser_process browser_global previous_process;
+        set_browser_pfs browser_global previous_pfs))
+
 let () =
   Fest.Promise.test "graph replacement waits for a browser asset write already in progress" (fun () ->
     Worker_core.init ();
@@ -382,21 +435,33 @@ let () =
     in
     let started, signal_started = Db_worker_effect.wait () in
     let completion, finish = Db_worker_effect.wait () in
+    let written = ref None in
+    let missing = Filename.concat (tmpdir ()) (Uuid_gen.uuid ()) in
     set_browser_process browser_global Js.Undefined.empty;
     set_browser_self browser_global (Js.Undefined.return
       [%mel.obj { postMessage = (fun _payload -> ()) }]);
     set_browser_pfs browser_global (Js.Undefined.return [%mel.obj
-      { stat = (fun _path -> Js.Promise.resolve [%mel.obj { size = 0.; type_ = "dir" }]);
-        writeFile = (fun _path _payload -> Db_worker_effect.wakeup signal_started ();
-                     promise_of_task completion) }]);
+      { stat = (fun _path -> Js.Promise.resolve (Js.Dict.fromList ["type", "dir"]));
+        lstat = (fun _path -> match !written with
+          | None -> file_lstat missing
+          | Some _ -> Js.Promise.resolve Js.Json.null);
+        writeFile = (fun _path payload ->
+          Db_worker_effect.wakeup signal_started ();
+          promise_of_task (Db_worker_effect.map (fun () ->
+              written := Some (U8a.to_string payload)) completion)) }]);
     Worker_state.set_datascript_conn repo source;
     let write = Sync_assets.write_asset_bytes repo "image" "png" "pending bytes" in
     let run = Db_worker_effect.bind started (fun () ->
+        let competing = Asset_store.write_bytes_if_absent ~repo ~name:"image.png" "other bytes" in
         let reset = Dispatcher.invoke "thread-api/reset-db" [ Wire.String repo; Wire.String snapshot ] in
         let waited = Db_worker_effect.is_pending reset in
         let original_was_open = Sync_util.get_graph_id repo = Some before in
         Db_worker_effect.wakeup finish ();
-        Db_worker_effect.bind write (fun () -> Db_worker_effect.map (fun _ ->
+        Db_worker_effect.bind (Db_worker_effect.both write competing) (fun results ->
+          Db_worker_effect.map (fun _ ->
+            Fest.equal (fst results) true Fest.expect;
+            Fest.equal (snd results) false Fest.expect;
+            Fest.equal !written (Some "pending bytes") Fest.expect;
             Fest.equal waited true Fest.expect;
             Fest.equal original_was_open true Fest.expect;
             Fest.equal (Sync_util.get_graph_id repo = Some after) true Fest.expect) reset)) in

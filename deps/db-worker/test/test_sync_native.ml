@@ -1108,7 +1108,7 @@ let () =
            (Sync_util.ex_info "download asset failed"
               [ kw "type", kw "rtc.exception/download-asset-failed"
               ; kw "data", Wire.Map [ kw "status", Wire.Int 404 ] ])
-       else Db_worker_effect.pure ());
+       else Db_worker_effect.pure true);
   Broadcast.set_post_fn (fun ~kind:_ ~payload:_ -> ());
   Fun.protect
     (fun () ->
@@ -1162,7 +1162,7 @@ let () =
   Sync_assets.download_remote_asset_fn :=
     (fun r g u t ->
        download_calls := (r, g, u, t) :: !download_calls;
-       Db_worker_effect.pure ());
+       Db_worker_effect.pure true);
   Fun.protect
     (fun () ->
        Sync_assets.request_asset_download repo asset_uuid
@@ -1358,7 +1358,7 @@ let () =
   Sync_assets.download_remote_asset_fn :=
     (fun r g u t ->
        download_calls := (r, g, u, t) :: !download_calls;
-       Db_worker_effect.pure ());
+       Db_worker_effect.pure true);
   Fun.protect
     (fun () ->
        let result =
@@ -1393,7 +1393,7 @@ let () =
        download_calls := u :: !download_calls;
        if u = failed_uuid then
          Db_worker_effect.error (Failure "download asset failed")
-       else Db_worker_effect.pure ());
+       else Db_worker_effect.pure true);
   Fun.protect
     (fun () ->
        let result =
@@ -1624,15 +1624,15 @@ let () =
                     check "encrypted asset upload decrypts with graph key"
                       (await (Sync_crypt.decrypt_uint8array_impl key (Transit_codec.of_string uploaded)) = payload)
                   end else check "plain asset upload preserves bytes" (uploaded = payload);
-                  await_network
-                    (Sync_assets.download_remote_asset_impl receiver (Some graph_id) asset_id (Some "png"));
+                  ignore (await_network
+                    (Sync_assets.download_remote_asset_impl receiver (Some graph_id) asset_id (Some "png")));
                   check (label ^ " asset downloads to another client")
                     (await (Asset_store.read_bytes ~repo:receiver ~name:(asset_id ^ ".png")) = payload);
                   let missing_id = fresh_uuid () in
                   let failure =
                     try
-                      await_network
-                        (Sync_assets.download_remote_asset_impl receiver (Some graph_id) missing_id (Some "png"));
+                      ignore (await_network
+                        (Sync_assets.download_remote_asset_impl receiver (Some graph_id) missing_id (Some "png")));
                       None
                     with exn -> Some exn
                   in
@@ -1785,6 +1785,32 @@ let () =
                  (Sync_client_op.get_unpushed_asset_ops_count repo = 1))))
 
 let () =
+  let repo = "native-asset-recreated-during-get" in
+  let graph_id = fresh_uuid () and asset_id = fresh_uuid () in
+  let name = asset_id ^ ".png" in
+  let path = "/assets/" ^ graph_id ^ "/" ^ name in
+  let original = "remote bytes" and edited = "local bytes awaiting indexing" in
+  let conn = asset_conn ~checksum:(await (Crypto.sha256_hex original)) asset_id in
+  Sync_download.set_graph_sync_metadata conn graph_id false;
+  let before_get requested_path =
+    if requested_path = path then await (Asset_store.write_bytes ~repo ~name edited)
+  in
+  let previous_config = Worker_state.db_sync_config () in
+  Worker_state.set_datascript_conn repo conn;
+  Fun.protect
+    ~finally:(fun () ->
+      Worker_state.drop_datascript_conn repo;
+      Worker_state.set_db_sync_config previous_config)
+    (fun () -> with_asset_server ~before_get (fun base stored ->
+         set_sync_config base;
+         set_auth_token ();
+         Hashtbl.replace stored path original;
+         let written = await_network (Sync_assets.download_remote_asset_if_missing repo graph_id asset_id "png") in
+         check "a skipped GET write does not acknowledge a restoration" (not written);
+         check "a missing-file GET preserves local bytes written before the checksum update"
+           (await (Asset_store.read_bytes ~repo ~name) = edited)))
+
+let () =
   List.iter (fun changed_during_get ->
       let repo = if changed_during_get then "native-asset-download-raced-edit" else "native-asset-download-mismatched-bytes" in
       let graph_id = fresh_uuid () and asset_id = fresh_uuid () in
@@ -1816,7 +1842,7 @@ let () =
                await_network (Sync_assets.download_remote_asset_impl repo (Some graph_id) asset_id (Some "png"))
              in
              let rejected =
-               try download (); false
+               try ignore (download ()); false
                with error -> Sync_util.ex_message error = "asset bytes do not match the current checksum"
              in
              if changed_during_get then
@@ -1826,9 +1852,8 @@ let () =
                check "an HTTP 200 with the wrong checksum is not saved"
                  (rejected && not (await (Asset_store.exists ~repo ~name)));
                Hashtbl.replace stored path original;
-               download ();
                check "a correct retry after a checksum mismatch is saved"
-                 (await (Asset_store.read_bytes ~repo ~name) = original)
+                 (download () && await (Asset_store.read_bytes ~repo ~name) = original)
              end))) [false; true]
 
 let () =
@@ -1875,7 +1900,7 @@ let () =
                    else payload in
                  Hashtbl.replace stored path body;
                  let rejected = try
-                     await_network (Sync_assets.download_remote_asset_impl repo (Some graph) asset_id (Some "png"));
+                     ignore (await_network (Sync_assets.download_remote_asset_impl repo (Some graph) asset_id (Some "png")));
                      false
                    with Dispatcher.Exn_info _ -> true in
                  check ("a late response leaves no file after " ^ label)
@@ -1912,7 +1937,7 @@ let () =
        Db_worker_effect.reject cancel_old (Failure "old download cancelled");
        ignore (await_error old);
        check "late cancellation cannot clear the current download reservation" (download () == current);
-       Db_worker_effect.wakeup finish_new ();
+       Db_worker_effect.wakeup finish_new true;
        check "the current download completes after the old download is cancelled" (await current))
 
 let () =
@@ -2030,8 +2055,10 @@ let () =
              in
              enqueue_transient ();
              enqueue_transient ();
-             check "transient asset upload errors are not auth-cooled down"
-               (request_count requests "POST" transient_path = 2))))
+             check "transient upload failures back off without blocking graph authentication"
+               (request_count requests "POST" transient_path = 1
+                && Sync_auth.asset_denial_status transient_graph = None
+                && Sync_client_op.get_unpushed_asset_ops_count repo = 1))))
 
 let () =
   with_counted_asset_server (fun base stored requests set_status ->
@@ -2408,8 +2435,7 @@ let () =
                        try
                          await_network
                            (Sync_assets.download_remote_asset_impl repo (Some graph_id)
-                              asset_id (Some "png"));
-                         true
+                              asset_id (Some "png"))
                        with _ -> false
                      in
                      let name = asset_id ^ ".png" in
@@ -2820,6 +2846,22 @@ let () =
      && title_of db 2 = Some "edited"
      && title_of db 3 = None
      && title_of db 4 = Some "downloaded")
+
+let () =
+  let repo = "sync-publication-" ^ Uuid_gen.uuid () and name = "image.png" in
+  let dir = Filename.dirname (Asset_store.path ~repo ~name) in
+  Fun.protect ~finally:(fun () -> await (File_sys.remove (Filename.dirname dir)))
+    (fun () ->
+      let publish payload = await (Asset_store.write_bytes_if_absent ~repo ~name payload) in
+      let binary = String.init 65536 (fun i -> Char.chr (i mod 256)) in
+      let left = "a" ^ binary and right = "b" ^ binary in
+      let other = Domain.spawn (fun () -> publish right) in
+      let won = publish left in
+      check "only one concurrent asset writer wins" (Domain.join other <> won);
+      check "a later download leaves the winning asset intact"
+        (not (publish "new") &&
+         await (Asset_store.read_bytes ~repo ~name) = (if won then left else right));
+      check "no temporary asset remains" (await (File_sys.readdir dir) = [name]))
 
 (* ---- summary ---- *)
 
