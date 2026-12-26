@@ -75,15 +75,19 @@ let () =
   in
   check "Transit direct wire roundtrips compound values and cache references"
     (Transit.of_string (Transit.to_string rich_payload) = rich_payload);
-  let integers = "[2147483647,2147483648,9007199254740993,-9007199254740993]" in
+  let integers =
+    {|[2147483647,2147483648,9007199254740993,-9007199254740993,"~i9007199254740993","~i-9007199254740993"]|}
+  in
   let expected =
     Wire.Array
       [ Wire.Int 2_147_483_647
       ; Wire.Int64 2_147_483_648L
+      ; Wire.Int64 9_007_199_254_740_992L
+      ; Wire.Int64 (-9_007_199_254_740_992L)
       ; Wire.Int64 9_007_199_254_740_993L
       ; Wire.Int64 (-9_007_199_254_740_993L) ]
   in
-  check "Transit readers preserve exact integers outside the safe float range"
+  check "Transit readers round bare numbers like JavaScript and preserve tagged integers"
     (Transit.of_string integers = expected
      && Transit.of_lexbuf (Lexing.from_string integers) = expected);
   check "Transit arrays preserve a leading plain string"
