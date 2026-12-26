@@ -263,8 +263,8 @@ let close server client =
 
 let write_idle_timeout = 10.
 
-let reply client now fields =
-  let buffer = Buffer.create 65536 in
+let reply ?(size_hint = 4096) client now fields =
+  let buffer = Buffer.create size_hint in
   Yojson.Safe.to_buffer buffer (`Assoc (("v", `Int 1) :: fields));
   Buffer.add_char buffer '\n';
   client.stage <- Writing (Buffer.contents buffer, 0);
@@ -319,7 +319,13 @@ let tick server ~now ~run ~expire =
           end
       | Running (cmd, deadline) ->
           (match run cmd with
-           | Some result -> reply client now ["ok", `Bool true; "result", result]; advance ()
+           | Some result ->
+             let size_hint = match cmd with
+               | Tree _ -> 65536
+               | State (include_blocks, _) -> if include_blocks then 65536 else 4096
+               | _ -> 4096
+             in
+             reply ~size_hint client now ["ok", `Bool true; "result", result]; advance ()
            | None when now >= deadline ->
                let message = match cmd with
                  | Wait (_, Some _, _) -> "Command palette results did not settle for the requested query"
