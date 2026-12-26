@@ -649,6 +649,36 @@ let test_remove_vfs_clears_graph_resources () =
           check "db.sqlite removed" (not (Sys.file_exists db_path));
           check "nested asset removed" (not (Sys.file_exists nested))))
 
+
+let test_transit_wire_writer_matches_tree_encoding () =
+  let keyword name = Wire.Keyword name in
+  let repeated = Wire.String "shared-cache-token" in
+  let composite_key = Wire.Array [ keyword "key/first"; repeated ] in
+  let value =
+    Wire.Array
+      [ Wire.Map
+          [ Wire.Float 0.0, Wire.String "zero"
+          ; Wire.Float (-0.0), Wire.String "negative-zero"
+          ; keyword "color", keyword "color"
+          ; keyword "long/cache-key", Wire.Int 1
+          ; keyword "long/cache-key", Wire.Int 2 ]
+      ; Wire.Map [ composite_key, Wire.Set [ repeated; keyword "shared/tag" ] ]
+      ; Wire.List [ Wire.Tagged ("point", Wire.Array [ Wire.Int 1; Wire.Int 2 ]) ]
+      ]
+  in
+  List.iter
+    (fun mode ->
+      let transit_mode =
+        match mode with Wire.Normal -> Transit_core.Json.Normal | Wire.Verbose -> Transit_core.Json.Verbose
+      in
+      let expected =
+        Transit_native.Transit.Json.to_string ~mode:transit_mode
+          (Wire_transit.to_transit value)
+      in
+      let actual = Wire_transit.to_string ~mode value in
+      Alcotest.(check string) "wire writer matches tree writer" expected actual)
+    [ Wire.Normal; Wire.Verbose ]
+
 let cases =
   List.map
     (fun (n, f) -> Alcotest.test_case n `Quick f)
@@ -691,6 +721,8 @@ let cases =
     , test_asset_path_uses_encoded_graph_dir
     ; "remove-vfs-clears-graph-resources"
     , test_remove_vfs_clears_graph_resources
+    ; "transit-wire-writer-matches-tree-encoding"
+    , test_transit_wire_writer_matches_tree_encoding
     ; "kv-update-preserves-unreadable-state"
     , test_kv_update_preserves_unreadable_state
     ; "kv-write-waits-for-sqlite-lock-and-serializes-writers"
