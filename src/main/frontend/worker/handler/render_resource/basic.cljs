@@ -237,6 +237,17 @@
           (mapv #(common/require-uuid! :comment-thread-uuid
                                 (:block/uuid %))))]))
 
+(defn- history-resource-item
+  [{:block/keys [created-at]
+    :logseq.property.history/keys [property-ident property-uuid ref-value-uuid scalar-value]}]
+  (if (= property-ident :logseq.property/status)
+    {:created-at created-at :status-uuid (common/require-uuid! :status-uuid ref-value-uuid)}
+    (cond-> {:created-at created-at
+             :property-ident property-ident
+             :property-uuid (common/require-uuid! :property-uuid property-uuid)}
+      ref-value-uuid (assoc :value-uuid (common/require-uuid! :history-value-uuid ref-value-uuid))
+      (some? scalar-value) (assoc :scalar-value scalar-value))))
+
 (defn- block-task-time
   [db resource-key _runtime]
   (let [block-uuid (second resource-key)
@@ -246,14 +257,7 @@
                                            (common-util/time-ms))
             [[] 0])]
     [#{[:task-time block-uuid]}
-     {:history
-      (mapv (fn [item]
-              {:created-at (:block/created-at item)
-               :status-uuid
-               (common/require-uuid!
-                :status-uuid
-                (:logseq.property.history/ref-value-uuid item))})
-            history)
+     {:history (mapv history-resource-item history)
       :seconds seconds}]))
 
 (defn- route-block

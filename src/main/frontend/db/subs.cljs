@@ -200,10 +200,12 @@
        (= (:tx-id current) (:tx-id next-slot))
        (= (select-keys (get-in current [:snapshot :value])
                        [:block.temp/positioned-properties :property/closed-values
-                        :block.temp/has-children? :block.temp/class-property-idents])
+                        :block.temp/has-children? :block.temp/class-property-idents
+                        :block.temp/history-summary])
           (select-keys (get-in next-slot [:snapshot :value])
                        [:block.temp/positioned-properties :property/closed-values
-                        :block.temp/has-children? :block.temp/class-property-idents]))))
+                        :block.temp/has-children? :block.temp/class-property-idents
+                        :block.temp/history-summary]))))
 
 (defn- wire-slot
   [basis-rev [kind key :as slot-key] wire]
