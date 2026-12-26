@@ -383,10 +383,49 @@ let render_schema_or_tag_related_property (property_id : string) : bool =
    block/tags plus the classes' parent chains, so a whole window of
    same-class pages shares one result. The logseq.class/Tag self-check
    stays per-block. *)
+let has_ref_datom (db : db) (id : entity_id) (a : attr) (target : entity_id) :
+    bool =
+  Option.is_some (find_datom db Eavt ~e:id ~a ~v:(Ref target) ())
+
+let ref_ids_rev (db : db) (id : entity_id) (a : attr) acc =
+  Seq.fold_left
+    (fun acc (d : datom) ->
+      match d.v with Ref target -> target :: acc | _ -> acc)
+    acc (datoms db Eavt ~e:id ~a ())
+
+(* Class membership only needs the direct tag ids, the identifying tag-class
+   datom, and bounded class-extends walks. Materializing every block and tag
+   entity here forced a storage-backed entity probe plus slice decode for each
+   rendered block. *)
+let class_tag_membership (db : db) ~(class_id : entity_id)
+    ~(tag_ids : entity_id list) : bool =
+  if List.mem class_id tag_ids then true
+  else
+    let class_tags =
+      List.filter
+        (fun id -> has_ref_datom db id "block/tags" class_id)
+        tag_ids
+    in
+    let seen = Hashtbl.create 17 in
+    let rec loop stack =
+      match stack with
+      | [] -> false
+      | id :: rest ->
+          if Hashtbl.mem seen id then loop rest
+          else begin
+            Hashtbl.replace seen id ();
+            if id = class_id then true
+            else
+              loop
+                (ref_ids_rev db id "logseq.property.class/extends" rest)
+          end
+    in
+    loop class_tags
+
 let render_tag_class_page ~(cache : batch_cache) (db : db)
-    ~(tag_ids : entity_id list) (block : entity) : bool =
+    ~(tag_ids : entity_id list) ~(block_id : entity_id) : bool =
   match ident_entity ~cache db "logseq.class/Tag" with
-  | Some tag when tag.id = block.id -> true
+  | Some tag when tag.id = block_id -> true
   | Some tag ->
       if tag_ids = [] then false
       else
@@ -394,10 +433,7 @@ let render_tag_class_page ~(cache : batch_cache) (db : db)
         (match Hashtbl.find_opt cache.tag_class_page key with
          | Some b -> b
          | None ->
-             let r =
-               Entity_view.class_instance (Entity_view.of_entity tag)
-                 (Entity_view.of_entity block)
-             in
+             let r = class_tag_membership db ~class_id:tag.id ~tag_ids in
              Hashtbl.replace cache.tag_class_page key r;
              r)
   | None -> false
@@ -537,9 +573,9 @@ let positioned_property_meta ~(cache : batch_cache) (db : db)
    property positions at exactly one slot — one direct-value lookup
    instead of a seek per candidate position *)
 let render_positioned_property ~(cache : batch_cache) db
-    ~(tag_ids : entity_id list) ~(direct_value : attr -> value option)
-    (block_id : entity_id) (property_id : string)
-    (allow_empty_block_below : bool) : string option =
+    ~(tag_ids : entity_id list) ~(class_page : bool)
+    ~(direct_value : attr -> value option) (block_id : entity_id)
+    (property_id : string) (allow_empty_block_below : bool) : string option =
   match positioned_property_meta ~cache db property_id with
   | None -> None
   | Some (_, property_position, public_, hide, hide_empty, default_) ->
@@ -556,9 +592,7 @@ let render_positioned_property ~(cache : batch_cache) db
                (property_position = "block-below"
                 && property_value = None
                 && (not allow_empty_block_below)
-                && (match Ldb.ent_of_id db block_id with
-                    | Some b -> not (render_tag_class_page ~cache ~tag_ids db b)
-                    | None -> true))
+                && not class_page)
         then Some property_position
         else None
 
@@ -566,12 +600,7 @@ let block_positioned_property_idents_by_position ~(cache : batch_cache)
     (db : db) ~(tag_ids : entity_id list) ~(own_property_ids : string list)
     ~(direct_value : attr -> value option)
     (block_id : entity_id) : (string * string list) list =
-  let block = Ldb.ent_of_id db block_id in
-  let class_page =
-    match block with
-    | Some b -> render_tag_class_page ~cache ~tag_ids db b
-    | None -> false
-  in
+  let class_page = render_tag_class_page ~cache ~tag_ids ~block_id db in
   let classes_properties =
     if class_page then []
     else
@@ -590,7 +619,7 @@ let block_positioned_property_idents_by_position ~(cache : batch_cache)
   let grouped =
     List.filter_map
       (fun property_id ->
-        render_positioned_property ~cache ~tag_ids ~direct_value db
+        render_positioned_property ~cache ~tag_ids ~class_page ~direct_value db
           block_id property_id
           (List.mem property_id classes_property_ids_set)
         |> Option.map (fun pos -> (pos, property_id)))
