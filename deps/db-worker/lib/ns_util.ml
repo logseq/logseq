@@ -60,14 +60,14 @@ let valid_hextet (s : string) : bool =
   let n = String.length s in
   n >= 1 && n <= 4 && String.for_all is_hex s
 
-let valid_ipv6_side (side : string) : int option =
+let valid_ipv6_side ?(allow_ipv4 = true) (side : string) : int option =
   if side = "" then Some 0
   else
     let rec loop parts acc =
       match parts with
       | [] -> Some acc
       | [ last ] ->
-          if valid_ipv4 last then Some (acc + 2)
+          if allow_ipv4 && valid_ipv4 last then Some (acc + 2)
           else if valid_hextet last then Some (acc + 1)
           else None
       | part :: rest ->
@@ -109,7 +109,7 @@ let valid_ipv6 (s : string) : bool =
           let right =
             String.sub s (i + 2) (String.length s - i - 2)
           in
-          (match valid_ipv6_side left, valid_ipv6_side right with
+          (match valid_ipv6_side ~allow_ipv4:false left, valid_ipv6_side right with
            | Some left_count, Some right_count -> left_count + right_count < 8
            | _ -> false)
     else
