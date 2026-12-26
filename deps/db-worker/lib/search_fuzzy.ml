@@ -577,6 +577,7 @@ let cache_lower_remove = new_search_normalize_cache ()
 let cache_lower_keep = new_search_normalize_cache ()
 let cache_case_remove = new_search_normalize_cache ()
 let cache_case_keep = new_search_normalize_cache ()
+let cache_normalize_score = new_search_normalize_cache ()
 let search_normalize_cache_mu = Mutex.create ()
 
 let search_normalize_cache lower_case remove_accents_flag =
@@ -623,7 +624,26 @@ let search_normalize ?(lower_case = true) remove_accents_flag (s : string) : str
             cache.bytes <- cache.bytes + entry_bytes);
       normalized
 
-let normalize_for_score s = search_normalize true (clean_str s)
+(* Cache the composition as well as the inner normalization. Otherwise even
+   a cache hit still lowercases and copies the whole candidate in clean_str
+   before lookup, which dominates repeated searches over long titles. *)
+let normalize_for_score s =
+  match
+    Mutex.protect search_normalize_cache_mu (fun () -> Hashtbl.find_opt cache_normalize_score.table s)
+  with
+  | Some normalized -> normalized
+  | None ->
+      let normalized = search_normalize true (clean_str s) in
+      let entry_bytes = search_normalize_entry_bytes s normalized in
+      if entry_bytes <= search_normalize_cache_budget then
+        Mutex.protect search_normalize_cache_mu (fun () ->
+            if cache_normalize_score.bytes + entry_bytes > search_normalize_cache_budget then begin
+              Hashtbl.clear cache_normalize_score.table;
+              cache_normalize_score.bytes <- 0
+            end;
+            Hashtbl.replace cache_normalize_score.table s normalized;
+            cache_normalize_score.bytes <- cache_normalize_score.bytes + entry_bytes);
+      normalized
 
 type unit_cursor = {
   text : string;
