@@ -590,6 +590,74 @@ let lowercase_boundary_maps (text : string) (lower_len : int)
   loop 0 0;
   start_map, end_map
 
+let ascii_only s =
+  let rec loop i =
+    i = String.length s || (Char.code s.[i] < 0x80 && loop (i + 1))
+  in
+  loop 0
+
+let ascii_lower_code c =
+  if c >= Char.code 'A' && c <= Char.code 'Z' then c + 32 else c
+
+let rec ascii_lowercase_eq_at text term i j m =
+  j >= m
+  || (ascii_lower_code (Char.code text.[i + j])
+      = ascii_lower_code (Char.code term.[j])
+      && ascii_lowercase_eq_at text term i (j + 1) m)
+
+let index_of_ascii_lowercase text term from =
+  let n = String.length text and m = String.length term in
+  if m = 0 then Some (min (max 0 from) n)
+  else
+    let rec loop i =
+      if i + m > n then None
+      else if ascii_lowercase_eq_at text term i 0 m then Some i
+      else loop (i + 1)
+    in
+    if from >= n then None else loop (max 0 from)
+
+(* ASCII case mapping is total, length-preserving, and uses one UTF-16 unit
+   per byte. Scan it in place rather than materializing a lowercased copy and
+   UTF-16 array for every long result title. *)
+let find_non_overlap_ascii_term_match text term selected =
+  (* Compatibility characters such as U+212A KELVIN SIGN lowercase to ASCII,
+     so test the lowercased term rather than rejecting every non-ASCII input. *)
+  let lowered = Unicode.lowercase term in
+  if not (ascii_only lowered) then None
+  else
+    let rec loop from =
+      match index_of_ascii_lowercase text lowered from with
+      | None -> None
+      | Some idx ->
+          let len = String.length lowered in
+          let m = { term; idx; len; mend = idx + len } in
+          if List.exists (overlap_match m) selected then loop (idx + 1)
+          else Some m
+    in
+    loop 0
+
+let lowercase_contains text needle =
+  if ascii_only text then
+    let lowered = Unicode.lowercase needle in
+    ascii_only lowered && index_of_ascii_lowercase text lowered 0 <> None
+  else Ns_util.str_contains (Unicode.lowercase text) needle
+
+let select_matches_ascii text terms =
+  let with_order = List.mapi (fun i t -> (i, t)) terms in
+  let sorted =
+    List.stable_sort
+      (fun (i1, t1) (i2, t2) ->
+        let l1 = Fz.utf16_length t1 and l2 = Fz.utf16_length t2 in
+        if l1 <> l2 then compare l2 l1 else compare i1 i2)
+      with_order
+  in
+  List.fold_left
+    (fun sel (_, term) ->
+       match find_non_overlap_ascii_term_match text term sel with
+       | Some m -> m :: sel
+       | None -> sel)
+    [] sorted
+
 let select_matches text_lc terms =
   let with_order = List.mapi (fun i t -> (i, t)) terms in
   let sorted =
@@ -608,19 +676,23 @@ let select_matches text_lc terms =
     [] sorted
 
 let find_matches text terms =
-  let text_lc = lowercase_units text in
-  let matches =
-    select_matches text_lc terms
+  if ascii_only text then
+    select_matches_ascii text terms
     |> List.stable_sort (fun a b -> compare a.idx b.idx)
-  in
-  if matches = [] || Unicode.js_length text = Array.length text_lc then matches
   else
-    let start_map, end_map = lowercase_boundary_maps text (Array.length text_lc) in
-    List.map
-      (fun m ->
-        let idx = start_map.(m.idx) and mend = end_map.(m.mend) in
-        { m with idx; len = mend - idx; mend })
-      matches
+    let text_lc = lowercase_units text in
+    let matches =
+      select_matches text_lc terms
+      |> List.stable_sort (fun a b -> compare a.idx b.idx)
+    in
+    if matches = [] || Unicode.js_length text = Array.length text_lc then matches
+    else
+      let start_map, end_map = lowercase_boundary_maps text (Array.length text_lc) in
+      List.map
+        (fun m ->
+          let idx = start_map.(m.idx) and mend = end_map.(m.mend) in
+          { m with idx; len = mend - idx; mend })
+        matches
 
 (* Only the final splices share a range. Window selection and scoring need
    every term, even when two lowercase hits cover one original scalar. *)
@@ -2994,8 +3066,8 @@ module Cmdk = struct
     let short = if List.length terms < 2 then [] else List.filter (fun t -> not (has_trigram t)) terms in
     let indexed_short = List.map sanitize short in
     let possible row =
-      let title = Unicode.lowercase (bind_text row.(2)) in
-      List.for_all (Ns_util.str_contains title) indexed_short
+      let title = bind_text row.(2) in
+      List.for_all (lowercase_contains title) indexed_short
     in
     let fuzzy row source text units_lazy =
       if source = Context || locate_text text needle <> None
