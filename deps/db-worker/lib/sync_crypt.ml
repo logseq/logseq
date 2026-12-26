@@ -373,34 +373,6 @@ let scan_utf8 (bytes : string) : utf8_scan =
   in
   loop 0 false
 
-let replace_surrogate_utf8 (bytes : string) : string =
-  let len = String.length bytes in
-  let byte i = Char.code (String.get bytes i) in
-  let buf = Buffer.create len in
-  let rec loop i segment_start =
-    if i >= len then begin
-      Buffer.add_substring buf bytes segment_start (len - segment_start);
-      Buffer.contents buf
-    end else
-      let b0 = byte i in
-      let width =
-        if b0 < 0x80 then 1 else if b0 < 0xE0 then 2 else if b0 < 0xF0 then 3 else 4
-      in
-      if width = 3 then begin
-        let cp =
-          ((b0 land 0x0F) lsl 12)
-          lor ((byte (i + 1) land 0x3F) lsl 6)
-          lor (byte (i + 2) land 0x3F)
-        in
-        if cp >= 0xD800 && cp <= 0xDFFF then begin
-          Buffer.add_substring buf bytes segment_start (i - segment_start);
-          Buffer.add_string buf "\xEF\xBF\xBD";
-          loop (i + width) (i + width)
-        end else loop (i + width) segment_start
-      end else loop (i + width) segment_start
-  in
-  loop 0 0
-
 let utf8_decode_strict (bytes : string) : int list option =
   let len = String.length bytes in
   let byte i = Char.code (String.get bytes i) in
@@ -471,7 +443,7 @@ let string_of_utf8_bytes (bytes : string) : string =
            packages still decrypt. Valid UTF-8 already survives the legacy
            UTF-16 round trip byte-for-byte, so return it without copying. *)
         bytes
-    | Utf8_valid_with_surrogate -> replace_surrogate_utf8 bytes
+    | Utf8_valid_with_surrogate -> legacy_string_of_utf8_bytes bytes
   else legacy_string_of_utf8_bytes bytes
 
 let encrypt_text_impl (aes_key : Wire.t) (text : string) : Wire.t t =
