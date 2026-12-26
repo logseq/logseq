@@ -1020,10 +1020,85 @@ let flow_node_rects t layout range =
       {rect with Lui_text.ry=line.ll_baseline-.metrics.ascent-.padding.tp_pad_top;
         rh=metrics.ascent+.metrics.descent+.padding.tp_pad_top+.padding.tp_pad_bottom}) rects
 
+let flow_line_coverage_end (line : Lui_text.line_layout) =
+  let units = line.ll_units in
+  let count = Array.length units in
+  if count = 0 then line.ll_line.stop else units.(count - 1).ce
+
+let rec flow_lower_line (lines : Lui_text.line_layout array) lo left right =
+  if left >= right then left
+  else
+    let mid = (left + right) / 2 in
+    if flow_line_coverage_end lines.(mid) <= lo then
+      flow_lower_line lines lo (mid + 1) right
+    else flow_lower_line lines lo left mid
+
+let rec flow_lower_unit (units : Lui_text.cunit array) lo left right =
+  if left >= right then left
+  else
+    let mid = (left + right) / 2 in
+    if units.(mid).ce <= lo then flow_lower_unit units lo (mid + 1) right
+    else flow_lower_unit units lo left mid
+
+let rec flow_scan_units object_edge (units : Lui_text.cunit array) lo hi unit_index unit_count scratch =
+  if unit_index < unit_count && units.(unit_index).cs < hi then begin
+    let u = units.(unit_index) in
+    if u.Lui_text.cs < hi && u.ce > lo then begin
+      scratch.(6) <- 1.;
+      scratch.(4) <- min scratch.(4) u.cx0;
+      (* Object width is nonnegative, so max(cx0 + width) is max(cx0) +
+         width. Deferring the addition keeps one float box per covered
+         line instead of one per overlapped unit. *)
+      let edge_base = if object_edge then u.cx0 else u.cx1 in
+      scratch.(5) <- max scratch.(5) edge_base
+    end;
+    flow_scan_units object_edge units lo hi (unit_index + 1) unit_count scratch
+  end
+
+let rec flow_scan_lines (lines : Lui_text.line_layout array) line_index line_count lo hi
+    (metrics : Lui_text.metrics) (padding : Lui_paint.text_placement)
+    range_object scratch =
+  if line_index < line_count then begin
+    let line = lines.(line_index) in
+    let units = line.ll_units in
+    let unit_count = Array.length units in
+    let coverage_start =
+      if unit_count = 0 then line.ll_line.start else units.(0).cs
+    in
+    if coverage_start < hi then begin
+      scratch.(4) <- infinity;
+      scratch.(5) <- neg_infinity;
+      scratch.(6) <- 0.;
+      let object_edge = Option.is_some range_object in
+      flow_scan_units object_edge units lo hi
+        (flow_lower_unit units lo 0 unit_count) unit_count scratch;
+      if scratch.(6) <> 0. then begin
+        let y, height =
+          match range_object with
+          | Some (_, height, ascent) -> line.ll_baseline -. ascent, height
+          | None ->
+            line.ll_baseline -. metrics.ascent -. padding.tp_pad_top,
+            metrics.ascent +. metrics.descent +. padding.tp_pad_top +. padding.tp_pad_bottom
+        in
+        let right =
+          match range_object with
+          | Some (width, _, _) -> scratch.(5) +. width
+          | None -> scratch.(5)
+        in
+        scratch.(0) <- min scratch.(0) scratch.(4);
+        scratch.(2) <- max scratch.(2) right;
+        scratch.(1) <- min scratch.(1) y;
+        scratch.(3) <- max scratch.(3) (y +. height)
+      end;
+      flow_scan_lines lines (line_index + 1) line_count lo hi metrics padding
+        range_object scratch
+    end
+  end
+
 (* Measurement only needs the union of a range's visual fragments. Scanning
    caret units directly avoids materializing highlight rectangles that paint
    needs for exact backgrounds and decorations. *)
-let flow_node_rect t layout range scale =
+let flow_node_rect t layout range scale scratch =
   let projection=range.range_projection in
   if projection.flow_lo=projection.flow_hi then
     let rect=Lui_text.caret_rect layout projection.flow_lo in
@@ -1041,97 +1116,25 @@ let flow_node_rect t layout range scale =
       let store=t.store () in
       let metrics=cached_metrics t store range.range_node in
       let padding=cached_flow_placement t store range.range_node in
-      let x0=ref infinity and y0=ref infinity in
-      let x1=ref neg_infinity and y1=ref neg_infinity in
-      (* Reuse the per-line accumulators across explicit loops: Work/tag
-         pages measure thousands of inline ranges, and allocating fresh
-         refs plus an inner closure for every shaped line dominated this
-         measurement path. *)
-      let covered=ref false in
-      let left=ref infinity and right=ref neg_infinity in
       let lines=layout.Lui_text.lay_lines in
       let line_count=Array.length lines in
-      let line_coverage_end (line:Lui_text.line_layout) =
-        let units=line.ll_units in
-        let count=Array.length units in
-        if count=0 then line.ll_line.stop else units.(count-1).ce
-      in
       (* Caret-unit byte ranges tile each line in sorted order. Binary
          search the first line and unit whose coverage ends after [lo],
          then stop at the first line starting at or after [hi]; large
          titles otherwise rescan every unit for every inline range. *)
-      let first_line =
-        let left_line=ref 0 and right_line=ref line_count in
-        while !left_line < !right_line do
-          let mid=(!left_line + !right_line)/2 in
-          if line_coverage_end lines.(mid) <= lo then left_line:=mid+1
-          else right_line:=mid
-        done;
-        !left_line
-      in
-      let line_index=ref first_line and scanning=ref true in
-      while !scanning && !line_index < line_count do
-        let line=lines.(!line_index) in
-        let units=line.ll_units in
-        let unit_count=Array.length units in
-        let coverage_start=
-          if unit_count=0 then line.ll_line.start else units.(0).cs
-        in
-        if coverage_start >= hi then scanning:=false
-        else begin
-          covered:=false;
-          left:=infinity;
-          right:=neg_infinity;
-          let first_unit=
-            let left_unit=ref 0 and right_unit=ref unit_count in
-            while !left_unit < !right_unit do
-              let mid=(!left_unit + !right_unit)/2 in
-              if units.(mid).ce <= lo then left_unit:=mid+1
-              else right_unit:=mid
-            done;
-            !left_unit
-          in
-          let unit_index=ref first_unit in
-          while !unit_index < unit_count && units.(!unit_index).cs < hi do
-            let u=units.(!unit_index) in
-            if u.Lui_text.cs < hi && u.ce > lo then begin
-              covered:=true;
-              left:=min !left u.cx0;
-              (* Object width is nonnegative, so max(cx0 + width) is
-                 max(cx0) + width. Deferring the addition keeps one float
-                 box per covered line instead of one per overlapped unit. *)
-              let edge_base=match range.range_object with
-                | Some _ -> u.cx0
-                | None -> u.cx1 in
-              right:=max !right edge_base
-            end;
-            incr unit_index
-          done;
-          if !covered then begin
-            let y,height=match range.range_object with
-              | Some (_,height,ascent) -> line.ll_baseline-.ascent,height
-              | None ->
-                line.ll_baseline-.metrics.ascent-.padding.tp_pad_top,
-                metrics.ascent+.metrics.descent+.padding.tp_pad_top+.padding.tp_pad_bottom
-            in
-            let right=match range.range_object with
-              | Some (width,_,_) -> !right+.width
-              | None -> !right in
-            x0:=min !x0 !left;
-            x1:=max !x1 right;
-            y0:=min !y0 y;
-            y1:=max !y1 (y+.height)
-          end;
-          incr line_index
-        end
-      done;
-      if !x0=infinity then None
+      scratch.(0) <- infinity;
+      scratch.(1) <- infinity;
+      scratch.(2) <- neg_infinity;
+      scratch.(3) <- neg_infinity;
+      flow_scan_lines lines (flow_lower_line lines lo 0 line_count) line_count
+        lo hi metrics padding range.range_object scratch;
+      if scratch.(0)=infinity then None
       else
         Some
-          { Lui_scene.x = !x0 *. scale
-          ; y = !y0 *. scale
-          ; w = (!x1 -. !x0) *. scale
-          ; h = (!y1 -. !y0) *. scale }
+          { Lui_scene.x = scratch.(0) *. scale
+          ; y = scratch.(1) *. scale
+          ; w = (scratch.(2) -. scratch.(0)) *. scale
+          ; h = (scratch.(3) -. scratch.(1)) *. scale }
 
 let text_flow t id offered =
   match shaped_flow_detail t id offered with
@@ -1147,13 +1150,14 @@ let text_flow t id offered =
     (match cached with
      | Some (_,_,_,_,_,flow) -> Some flow
      | None ->
+       let rect_scratch = Array.make 7 0. in
        let rec collect_rects acc = function
          | [] -> List.rev acc
          | range :: rest ->
              let acc =
                if not range.range_visible then acc
                else
-                 match flow_node_rect t layout range scale with
+                 match flow_node_rect t layout range scale rect_scratch with
                  | None -> acc
                  | Some rect -> (range.range_node, rect) :: acc
              in
