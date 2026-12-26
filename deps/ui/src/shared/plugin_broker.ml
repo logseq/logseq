@@ -70,6 +70,7 @@ type session = {
   mutable events : (event_kind * callback_id) list;
   mutable pane_repo : string option;
   mutable next_opening : int;
+  hidden_panes : (string, unit) Hashtbl.t;
   mutable surfaces : (surface_descriptor * Plugin_ui.node option) list;
   mutable macro_trees : (string * Plugin_ui.node) list;
   renderers : string list;
@@ -169,7 +170,7 @@ let require_owner t session =
 let open_session ?(renderers = []) broker plugin capabilities =
   let session =
     { broker; plugin; capabilities; closed = false; invocations = [];
-      registering = true; commands = []; providers = []; chrome = []; surfaces = []; pane_repo = None; next_opening = 0;
+      registering = true; commands = []; providers = []; chrome = []; surfaces = []; pane_repo = None; next_opening = 0; hidden_panes = Hashtbl.create 4;
       macro_trees = []; renderers;
       settings_schema = []; settings_values = !settings_load_hook plugin; events = [] }
   in
@@ -189,7 +190,8 @@ let activate_commands t session =
   if session.closed then Error Cancelled
   else if not session.registering then Error Invalid_request
   else if List.exists (fun (d, tree) ->
-    surface_kind d = Sidebar_surface && Option.is_none tree) session.surfaces then Error Invalid_request
+    (surface_kind d = Sidebar_surface || surface_kind d = Pane_surface) &&
+    surface_instance_slot d = None && Option.is_none tree) session.surfaces then Error Invalid_request
   else begin
     session.registering <- false;
     if session.renderers <> [] then !macro_change_hook ();
@@ -947,37 +949,45 @@ let sync_panes t session ~repo openings =
     Option.map (fun slot -> surface_key d, (d, slot)) (surface_instance_slot d)) entries in
   if factories = [] then [] else
   let events = ref [] in
-  let emit slot d opened =
-    let args = Json.Object ["key", String (surface_key d); "opened", Bool opened] in
-    events := (slot, args) :: !events in
+  let emit slot d event = events := (slot, surface_key d, event) :: !events in
   let plugin = plugin_id_value session.plugin in
   let openings = Lazy.force openings in
   let pending = Hashtbl.create 8 in
-  List.iter (fun address -> Hashtbl.replace pending address ()) openings;
+  List.iter (fun (key, id, visible) -> Hashtbl.replace pending (key, id) visible) openings;
   let kept = List.filter (fun (d, _) ->
     match surface_opening d with
     | None -> true
     | Some (key, id) ->
         let address = plugin ^ "/" ^ key, id in
+        let slot = snd (List.assoc key factories) and token = surface_key d in
         if session.pane_repo = repo && Hashtbl.mem pending address then begin
+          let visible = Hashtbl.find pending address in
           Hashtbl.remove pending address;
+          if visible = Hashtbl.mem session.hidden_panes token then begin
+            if visible then Hashtbl.remove session.hidden_panes token
+            else Hashtbl.replace session.hidden_panes token ();
+            emit slot d (`Visibility visible)
+          end;
           true
         end else begin
-          emit (snd (List.assoc key factories)) d false;
+          Hashtbl.remove session.hidden_panes token;
+          emit slot d `Close;
           Hashtbl.remove ui_tree_generations (plugin, surface_key d);
           false
         end) entries in
   session.pane_repo <- repo;
   let by_name = List.map (fun (key, factory) -> plugin ^ "/" ^ key, factory) factories in
-  let added = List.filter_map (fun ((name, leaf) as address) ->
-    if not (Hashtbl.mem pending address) then None else
+  (* Restored, inactive tabs need no instance until their first reveal. *)
+  let added = List.filter_map (fun (name, leaf, visible) ->
+    let address = name, leaf in
+    if not visible || not (Hashtbl.mem pending address) then None else
     match List.assoc_opt name by_name with
     | None -> None
     | Some (d, slot) ->
         Hashtbl.remove pending address;
         session.next_opening <- session.next_opening + 1;
         let child = open_pane d ~leaf ~token:session.next_opening in
-        emit slot child true;
+        emit slot child `Open;
         Some (child, None)) openings in
   if !events <> [] then session.surfaces <- kept @ added;
   List.rev !events

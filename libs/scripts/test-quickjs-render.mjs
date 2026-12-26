@@ -12,7 +12,9 @@ test('first publication catches pending writes and updates only dependent views'
   const choice = logseq.state(false)
   const snapshot = () => ui.text(choice.value ? typed.value : 'no filter')
   const counts = new Map()
-  void logseq.ready(async () => {
+  void logseq.ready(async info => {
+    assert.equal(info.workspace?.operations.includes('UI.paneFactory'), undefined)
+    assert.ok(info.grantedCapabilities.includes('assets'))
     const registration = logseq.Workspace.registerSidebar('sidebar', async () => {
       const value = label.value
       read.resolve()
@@ -33,9 +35,11 @@ test('first publication catches pending writes and updates only dependent views'
     await logseq.UI.pane({ key: 'other', title: 'Other' }, () => ui.text('other'))
     choice.value = true
     typed.value = 'ab'
+    void logseq.UI.pane({ key: 'unawaited', title: 'List' }, () =>
+      ui.column(Array.from({ length: 20 }, () => ui.text('row'))))
   })
   await activate({
-    getPluginInfo: async () => ({ id: 'test', runtime: 'quickjs', grantedCapabilities: ['editor_command'] }),
+    getPluginInfo: async () => ({ id: 'test', runtime: 'quickjs', grantedCapabilities: ['editor_command', 'assets'] }),
     registerSurface: async () => {},
     setUiTree: async (key, tree) => {
       counts.set(key, (counts.get(key) ?? 0) + 1)
@@ -44,6 +48,7 @@ test('first publication catches pending writes and updates only dependent views'
     },
   })
   assert.equal(trees.get('sidebar'), 'loaded')
+  assert.equal(counts.get('unawaited'), 1)
   assert.equal(trees.get('filter'), 'ab')
   assert.equal(trees.get('ref'), 'ab')
   assert.equal(counts.get('static'), 1)

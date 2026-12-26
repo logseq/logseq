@@ -391,7 +391,8 @@ type read_plugin = Plugin_runner.t
 let load_read_plugin = Plugin_runner.start_read
 let unload_read_plugin = Plugin_runner.close
 
-type command_plugin = { id : string; generation : int; runner : Plugin_runner.t }
+type command_plugin = { id : string; generation : int; runner : Plugin_runner.t;
+  failed_panes : (string, int) Hashtbl.t }
 let command_plugins : (string, command_plugin option ref) Hashtbl.t = Hashtbl.create 8
 let command_generation = ref 0
 
@@ -440,7 +441,7 @@ let load_command_plugin ~renderers ~id ~grants ~source =
                   if not reserved then begin
                     Plugin_runner.close runner; Error Plugin_protocol.Cancelled
                   end else begin
-                    let plugin = { id=key; generation; runner } in
+                    let plugin = { id=key; generation; runner; failed_panes=Hashtbl.create 4 } in
                     slot := Some plugin;
                     !Plugin_broker.macro_change_hook ();
                     Ok plugin
@@ -1083,6 +1084,7 @@ type portable_surface = {
   surface_id : string;
   surface_descriptor : Plugin_protocol.surface_descriptor;
   surface_tree : Plugin_ui.node option;
+  surface_failed : bool;
 }
 
 let portable_surfaces () =
@@ -1090,7 +1092,8 @@ let portable_surfaces () =
     match !slot with
     | Some plugin when Plugin_runner.current plugin.runner ->
         List.map (fun (surface_descriptor, surface_tree) ->
-          { surface_id = id; surface_descriptor; surface_tree })
+          { surface_id = id; surface_descriptor; surface_tree;
+            surface_failed = Hashtbl.mem plugin.failed_panes (Plugin_protocol.surface_key surface_descriptor) })
           (Plugin_runner.surfaces plugin.runner) @ result
     | Some _ | None -> result) command_plugins []
 
@@ -1117,18 +1120,40 @@ let invoke_surface_event ?writes ~id ~slot ~args services reads =
               resolve result; Ui_task.resolve ()))
             (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
 
+let send_pane_event plugin (slot, key, event) =
+  let id = plugin.id in
+  let fields = match event with
+    | `Visibility visible -> ["opened", Json.Bool true; "visible", Bool visible]
+    | `Open | `Close ->
+        Hashtbl.remove plugin.failed_panes key;
+        ["opened", Json.Bool (event = `Open)] in
+  let args = Json.Object (("key", Json.String key) :: fields) in
+  let services, reads = Plugin_read_services.capture ~id:(Result.get_ok (Plugin_protocol.plugin_id id)) in
+  ignore (Ui_task.bind (invoke_surface_event ~id ~slot ~args services reads) (fun _ ->
+    if event = `Open && Plugin_runner.current plugin.runner then begin
+      (* A close or graph switch can retire the opening while creation is pending. *)
+      match List.find_opt (fun (d, _) -> Plugin_protocol.surface_key d = key)
+              (Plugin_runner.surfaces plugin.runner) with
+      | Some (_, None) ->
+          Hashtbl.replace plugin.failed_panes key slot;
+          bump ()
+      | _ -> ()
+    end;
+    Ui_task.resolve ()))
+
+let retry_pane ~id ~key =
+  Option.iter (fun plugin ->
+    Option.iter (fun slot -> send_pane_event plugin (slot, key, `Open); bump ())
+      (Hashtbl.find_opt plugin.failed_panes key)) (surface_instance id)
+
 let sync_panes ~repo openings =
-  let send (id, runner, events) =
-    List.iter (fun (slot, args) ->
-      if Plugin_runner.current runner then begin
-        let plugin = Result.get_ok (Plugin_protocol.plugin_id id) in
-        let services, reads = Plugin_read_services.capture ~id:plugin in
-        ignore (invoke_surface_event ~id ~slot ~args services reads)
-      end) events in
-  Hashtbl.fold (fun id entry acc -> match !entry with
+  let send (plugin, events) =
+    List.iter (fun event ->
+      if Plugin_runner.current plugin.runner then send_pane_event plugin event) events in
+  Hashtbl.fold (fun _ entry acc -> match !entry with
     | Some p when Plugin_runner.current p.runner ->
         let events = Plugin_runner.sync_panes p.runner ~repo openings in
-        if events = [] then acc else (id, p.runner, events) :: acc
+        if events = [] then acc else (p, events) :: acc
     | _ -> acc) command_plugins [] |> List.iter send
 
 let () =

@@ -2,8 +2,10 @@ type portable_surface = {
   surface_id : string;
   surface_descriptor : Plugin_protocol.surface_descriptor;
   surface_tree : Plugin_ui.node option;
+  surface_failed : bool;
 }
 
+let retry_pane ~id:_ ~key:_ = ()
 let sync_panes ~repo:_ _ = ()
 let portable_surfaces () : portable_surface list = []
 let invoke_surface_event ?writes:(_ : Plugin_broker.write_services option) ~id:(_ : string)

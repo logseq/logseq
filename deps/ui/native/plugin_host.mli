@@ -105,6 +105,7 @@ type command_plugin = {
   id : string;
   generation : int;
   runner : Plugin_runner.t;
+  failed_panes : (string, int) Hashtbl.t;
 }
 val has_packages : (unit -> bool) ref
 val has_installed_plugins : unit -> bool
@@ -155,8 +156,10 @@ type portable_surface = {
   surface_id : string;
   surface_descriptor : Plugin_protocol.surface_descriptor;
   surface_tree : Plugin_ui.node option;
+  surface_failed : bool;
 }
-val sync_panes : repo:string option -> (string * int) list Lazy.t -> unit
+val retry_pane : id:string -> key:string -> unit
+val sync_panes : repo:string option -> (string * int * bool) list Lazy.t -> unit
 val portable_surfaces : unit -> portable_surface list
 val invoke_surface_event :
   ?writes:Plugin_broker.write_services ->

@@ -3,7 +3,7 @@ open Logseq
 let tabs input =
   let total = int (member "count" input) and active = int (member "active" input) in
   let previous = int (member "previous" input) in
-  let tab_gap = 2 and control_size = 20 and strip_padding = 4 in
+  let open Tab_metrics in
   let minimum = 92 + tab_gap in
   let control = control_size + tab_gap in
   let count, limit, show_more, show_new = match member "width" input with

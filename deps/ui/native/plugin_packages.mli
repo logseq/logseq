@@ -1,6 +1,6 @@
 type loaded =
-    Command of Plugin_host.command_plugin
-  | Read of Plugin_host.read_plugin
+    Command of Plugin_host.command_plugin * Plugin_manifest.t
+  | Read of Plugin_host.read_plugin * Plugin_manifest.t
   | Theme
 type package = {
   mutable manifest : Plugin_manifest.t;

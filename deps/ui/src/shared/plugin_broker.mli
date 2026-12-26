@@ -109,7 +109,7 @@ val network_services_hook : (unit -> network_services option) ref
 val ui_action_services_hook : (unit -> ui_action_services option) ref
 val host_info_hook : (unit -> Json.t) option ref
 val chrome_wired : bool ref
-val sync_panes : t -> session -> repo:string option -> (string * int) list Lazy.t -> (int * Json.t) list
+val sync_panes : t -> session -> repo:string option -> (string * int * bool) list Lazy.t -> (int * string * [ `Open | `Close | `Visibility of bool ]) list
 val surfaces : t -> session -> (Plugin_protocol.surface_descriptor * Plugin_ui.node option) list
 val surface_tree : t -> session -> key:string -> Plugin_ui.node option
 val session_renderers : t -> session -> string list

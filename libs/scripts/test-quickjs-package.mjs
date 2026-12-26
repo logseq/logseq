@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -15,6 +15,8 @@ test('packed starters compile and activate without a repo path mapping', async t
   const installed = join(cwd, 'node_modules/@logseq/libs')
   mkdirSync(installed, { recursive: true })
   execFileSync('tar', ['-xzf', join(cwd, file), '-C', installed, '--strip-components=1'])
+  // Extracting a tarball bypasses npm's dependency installation.
+  symlinkSync(join(libs, 'node_modules/acorn'), join(cwd, 'node_modules/acorn'), 'junction')
   const cli = (...args) => execFileSync(process.execPath, [join(installed, 'scripts/quickjs.mjs'), ...args],
     { cwd, encoding: 'utf8', stdio: 'pipe' })
   const describe = JSON.parse(cli('describe'))
@@ -24,12 +26,27 @@ test('packed starters compile and activate without a repo path mapping', async t
   `], { cwd, encoding: 'utf8' })
   assert.deepEqual(describe.controls.sort(), JSON.parse(controls).sort())
   const tsc = join(libs, 'node_modules/.bin/tsc')
-  for (const target of Object.keys(describe.recipes)) {
-    cli('new', target, target)
-    assert.throws(() => cli('new', target, target), /CREATE_FAILED/)
+  execFileSync(process.execPath, ['-e', "require.resolve('@logseq/libs')"], { cwd })
+  writeFileSync(join(cwd, 'legacy.ts'), `
+    import '@logseq/libs'
+    import type { ILSPluginUser } from '@logseq/libs/dist/LSPlugin'
+    import type * as User from '@logseq/libs/dist/LSPlugin.user'
+    const user: ILSPluginUser = logseq
+  `)
+  execFileSync(tsc, ['--noEmit', '--skipLibCheck', '--module', 'esnext', '--moduleResolution', 'bundler',
+    '--target', 'es2022', 'legacy.ts'], { cwd, stdio: 'inherit' })
+  for (const target of [...Object.keys(describe.recipes), 'guide']) {
+    const recipe = target === 'guide' ? 'counter' : target
+    cli('new', recipe, target)
+    assert.throws(() => cli('new', recipe, target), /CREATE_FAILED/)
     assert.throws(() => cli('check', target, '--built'), /INVALID_BUNDLE/)
     const dir = join(cwd, target)
     const manifest = join(dir, 'manifest.json')
+    if (target === 'guide') {
+      const guide = readFileSync(join(installed, 'README.quickjs.md'), 'utf8')
+      const example = guide.split('## Workspace panes')[1].split('```ts')[1].split('```')[0]
+      writeFileSync(join(dir, 'index.ts'), example)
+    }
     assert.equal(JSON.parse(cli('check', target)).id, target)
     execFileSync(tsc, ['-p', dir, '--noEmit', 'false'], { cwd, stdio: 'inherit' })
     await new Promise((done, reject) => webpack({
@@ -48,7 +65,10 @@ test('packed starters compile and activate without a repo path mapping', async t
       await run({
         getPluginInfo: async () => ({ id: 'demo', runtime: 'quickjs', grantedCapabilities: ['editor_command'] }),
         allocateCallback: async () => ({ slot: ++n }),
-        registerSurface: async ({kind}) => { surfaces.push(kind) },
+        registerSurface: async ({kind, agentOpen}) => {
+          if (agentOpen) throw new Error('Starter unexpectedly enables navigation')
+          surfaces.push(kind)
+        },
         setUiTree: async () => {},
         registerWorkspaceProvider: async kind => { surfaces.push(kind) }
       })
@@ -56,12 +76,17 @@ test('packed starters compile and activate without a repo path mapping', async t
     `], { cwd, encoding: 'utf8' })
     const expected = { counter: ['pane'], 'independent-panes': ['pane'],
       'workspace-controls': ['workspace.tab', 'flashcards.answer.footer'] }
-    assert.deepEqual(JSON.parse(result), expected[target] ?? [target])
+    assert.deepEqual(JSON.parse(result), expected[recipe] ?? [recipe])
     const valid = JSON.parse(readFileSync(manifest, 'utf8'))
+    writeFileSync(manifest, JSON.stringify({ ...valid, minHostVerison: '2.0.4' }))
+    assert.throws(() => cli('check', target, '--built'), /minHostVerison/)
     writeFileSync(manifest, JSON.stringify({ ...valid, minHostVersion: 'next' }))
     assert.throws(() => cli('check', target), /INVALID_VERSION/)
     writeFileSync(manifest, JSON.stringify({ ...valid, capabilities: ['editor-command', 'graph-read'] }))
     assert.throws(() => cli('check', target), /EXTRA_GRANTS/)
+    writeFileSync(manifest, JSON.stringify(valid))
+    writeFileSync(join(dir, 'main.mjs'), "throw Error('never execute'); /* export {run} */ export {}")
+    assert.throws(() => cli('check', target, '--built'), /must export run/)
     const invalid = { ...valid, capabilities: [] }
     writeFileSync(manifest, JSON.stringify(invalid))
     assert.throws(() => cli('check', target), /MISSING_UI_GRANT/)

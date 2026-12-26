@@ -113,3 +113,90 @@ for (const [failure, canvas] of [
       writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({ 'ls-left-sidebar-open?': 'true' }));
     } }));
 }
+
+function restoredPanes(count, source) {
+  return async dir => {
+    const entry = join(dir, 'desk.ts');
+    writeFileSync(entry, "import { logseq, ui } from '@logseq/libs/quickjs'\n" + source);
+    await install(dir, entry, {
+      id: 'desk', name: 'Desk', version: '1.0.0', main: 'main.mjs', capabilities: ['editor-command'],
+    });
+    const workspaces = Array.from({ length: count }, (_, index) => {
+      const id = 2 * index + 2;
+      return { ws_id: id - 1, focus: id, floating: [], root: { leaf: {
+        id, payload: ['plugin', 'logseq.sdk-pane', 'desk/tasks'], scroll: 0, back: [], fwd: [],
+      } } };
+    });
+    writeFileSync(join(dir, 'state/ui-state.json'), JSON.stringify({
+      'ls-layout-state-v2-logseq_db_Demo': JSON.stringify({
+        version: 2, workspaces, active_ws: 1, next_id: 2 * count + 1, next_z: 1,
+      }),
+    }));
+    return { LOGSEQ_WIDTH: '1320', LOGSEQ_HEIGHT: '768' };
+  };
+}
+
+test('only visible openings publish shared changes and hidden local state survives', () =>
+  withHost(async fixture => {
+    const { send, until, click } = controls(fixture);
+    const press = async label => {
+      const button = await until(label, tree => tree.find(n => n.label === label));
+      await send('click', { target: { id: button.id } });
+    };
+    const shown = value => until(value, tree => tree.some(n => n.text === value));
+    await shown('Task 1');
+    await press('Complete');
+    await shown('Task 1 done');
+    await until('visible and accessible label', tree => tree.some(n => n.label === 'Undo' && n.text === 'Undo'));
+    for (let i = 2; i <= 4; i++) {
+      await click('ws-' + (2 * i - 1));
+      await shown('Task ' + i);
+    }
+    await press('Expand');
+    await shown('Row 0');
+    await click('ws-1');
+    await shown('Task 1 done');
+    await shown('Row 0');
+    await press('Undo');
+    await shown('Task 1');
+  }, { prepare: restoredPanes(4, `
+    void logseq.ready(() => {
+      const expanded = logseq.state(false)
+      let created = 0
+      return logseq.UI.paneFactory({ key: 'tasks', title: 'Tasks' }, () => {
+        const id = ++created
+        const done = logseq.state(false)
+        return () => ui.scroll(ui.column([
+          ui.actionCard({ title: 'Task ' + id + (done.value ? ' done' : ''), actions: [
+            { label: done.value ? 'Undo' : 'Complete', onPress: () => { done.value = !done.value } },
+            { label: 'Expand', onPress: () => { expanded.value = true } },
+          ] }),
+          ...(expanded.value ? Array.from({length: 64}, (_, i) =>
+            ui.button({ label: 'Row ' + i, onPress: () => {} })) : []),
+        ]))
+      })
+    })
+  `) }));
+
+test('retry a failed opening without replacing a working sibling', () =>
+  withHost(async fixture => {
+    const { send, until, click } = controls(fixture);
+    const shown = value => until(value, tree => tree.find(n => n.text === value));
+    await shown('Retry');
+    await click('ws-3');
+    await shown('Opening 2');
+    await click('ws-1');
+    await send('click', { target: { id: (await shown('Retry')).id } });
+    await shown('Opening 3');
+    await click('ws-3');
+    await shown('Opening 2');
+  }, { prepare: restoredPanes(2, `
+    void logseq.ready(() => {
+      let created = 0
+      return logseq.UI.paneFactory({ key: 'tasks', title: 'Tasks' }, () => {
+        const id = ++created
+        if (id === 1) throw Error('initial load failed')
+        return () => ui.text('Opening ' + id)
+      })
+    })
+  `) }));

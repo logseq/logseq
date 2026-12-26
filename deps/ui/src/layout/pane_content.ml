@@ -319,7 +319,9 @@ let hosted_pane_content st ~main_content ~frame id =
         | Some (Pane_items.Pane (leaf, _)) ->
             match leaf.payload with
             | L.Plugin ("logseq.sdk-pane", Some key) ->
-                frame None (Plugin_popup_view.pane ~leaf:id ~key ~unavailable:Pane_plugins.unavailable)
+                frame None (Plugin_popup_view.pane ~leaf:id ~key ~unavailable:(fun () ->
+                  column ~grow:1. ~main:`center ~cross:`center ~padding:16
+                    [text ~value:(I18n.t "plugin/pane-unavailable") []]))
             | L.Browser url -> Pane_plugins.view ~frame Browser id url
             | L.Terminal session -> Pane_plugins.view ~frame Terminal id session
             | payload when payload = Core_plugins.chats -> Pane_plugins.view ~frame Chats id ""

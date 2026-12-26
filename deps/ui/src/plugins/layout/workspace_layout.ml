@@ -432,7 +432,7 @@ let render_split_controls ctx : t =
 
 (* ---------- header workspace tabs ---------- *)
 
-let tab_gap = 2
+open Tab_metrics
 
 type tab_window = {
   first : int;
@@ -745,9 +745,6 @@ let workspace_menu st layout dismiss =
        [ scroll ~orientation:`vertical ~max_height:(11 * row_height)
            [ column (List.map item layout.L.workspaces) ] ])
 
-let strip_padding = 4
-let control_size = 20
-
 (* Reserve buttons before dividing the available width. Until the first
    frame arrives only mount the active tab. *)
 let tab_window (layout : L.t) width previous =
@@ -833,10 +830,12 @@ let render_canvas ctx canvas : t =
     let tiled = L.tiled (L.active l) and tool = Option.is_some (single_tool_leaf l) in
     Workspace_sdk.Layout.canvas ~tiled ~tool = `Panes in
   Lui_elements.scoped (fun context ->
-    let mode = Logseq_el.own context (Signal.map2 (fun l _ -> split l)
+    (* Read the owner when its restored layout is published. The app model
+       switches graphs before the new layout is ready. *)
+    let mode = Logseq_el.own context (Signal.map2 (fun l _ -> st.repo, split l)
       (Signal.value st.Layout_state.layout) (Workspace_sdk.Layout.revision context)) in
-    reactive ~equal:Bool.equal
-      (fun panes -> if panes then split_canvas st canvas else single_canvas st canvas) mode)
+    reactive ~equal:( = )
+      (fun (_, panes) -> if panes then split_canvas st canvas else single_canvas st canvas) mode)
 
 let provider : Layout_plugin.provider =
   { render_canvas; render_tab_strip; render_split_controls; header_background }

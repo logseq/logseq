@@ -124,6 +124,7 @@ const capabilityNames = [
   'graph_read',
   'db_query',
   'graph_write',
+  'assets',
   'network',
 ] as const
 
@@ -830,10 +831,10 @@ function pluginInfo(value: PortablePluginInfo): Readonly<PortablePluginInfo> {
     workspace.granted !== grants.includes('editor_command')
   )) failure('Invalid_request')
   return surface({
-    ...(workspace && { workspace: Object.freeze({
+    workspace: workspace && Object.freeze({
       version: workspace.version, granted: workspace.granted,
       operations: Object.freeze([...workspace.operations]),
-    }) }),
+    }),
     id: value.id,
     runtime: value.runtime,
     grantedCapabilities: Object.freeze([...grants]),
@@ -1201,6 +1202,12 @@ export interface StateRef<T> {
 type Binding = { build: () => unknown; reads: Set<object> | null }
 const panelBindings = new Map<string, Binding>()
 const dirtySurfaces = new Set<string>()
+const hiddenPanes = new Map<string, boolean>()
+
+function invalidate(key: string): void {
+  if (hiddenPanes.has(key)) hiddenPanes.set(key, true)
+  else dirtySurfaces.add(key)
+}
 let currentReads: Set<object> | undefined
 let revision = 0
 const stateRefs = new WeakMap<object, number>()
@@ -1242,7 +1249,7 @@ async function publishTree(
       // A write can land before the first binding exists, or while the next
       // tree is switching to a previously unread state ref.
       if (revision !== started && (asyncView || [...reads].some(ref => stateRefs.get(ref)! > started))) {
-        dirtySurfaces.add(surface)
+        invalidate(surface)
         scheduleRender()
       }
     }
@@ -1282,7 +1289,7 @@ export function state<T>(initial: T): StateRef<T> {
       current = next
       stateRefs.set(ref, ++revision)
       for (const [key, binding] of panelBindings) {
-        if (!binding.reads || binding.reads.has(ref)) dirtySurfaces.add(key)
+        if (!binding.reads || binding.reads.has(ref)) invalidate(key)
       }
       scheduleRender()
     },
@@ -2064,7 +2071,20 @@ async function registerPaneFactory(
         typeof event.key !== 'string' || !/^:[0-9]+$/.test(event.key) ||
         typeof event.opened !== 'boolean') failure('Invalid_request')
     const id = event.key
+    if (typeof event.visible === 'boolean') {
+      if (!event.visible) hiddenPanes.set(id, dirtySurfaces.delete(id))
+      else {
+        const dirty = hiddenPanes.get(id)
+        hiddenPanes.delete(id)
+        if (dirty && panelBindings.has(id)) {
+          dirtySurfaces.add(id)
+          scheduleRender()
+        }
+      }
+      return
+    }
     const close = () => {
+      hiddenPanes.delete(id)
       const handlers = cleanups.get(id)
       cleanups.delete(id)
       panelBindings.delete(id)
@@ -2633,19 +2653,19 @@ export const logseq = surface({
     /* a popup surface floats anchored below the toolbar — visibility toggles when any toolbar item
        of the owning plugin is pressed, mirroring the original
        journals-calendar interaction */
-    async popup(
+    popup(
       descriptor: UiSurfaceDescriptor,
       view: () => unknown
     ): Promise<void> {
-      return registerSurface(descriptor, view, 'popup')
+      return track(registerSurface(descriptor, view, 'popup'))
     },
     /** Add a searchable, restorable destination to the workspace. All
      * openings of this surface share its reactive state. */
-    async pane(
+    pane(
       descriptor: PaneDescriptor,
       view: () => UiTree
     ): Promise<void> {
-      return registerSurface(descriptor, view, 'pane')
+      return track(registerSurface(descriptor, view, 'pane'))
     },
     /** Create state once per opening. Switching tabs does not close the pane. */
     paneFactory(

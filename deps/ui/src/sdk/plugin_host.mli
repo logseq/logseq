@@ -2,8 +2,10 @@ type portable_surface = {
   surface_id : string;
   surface_descriptor : Plugin_protocol.surface_descriptor;
   surface_tree : Plugin_ui.node option;
+  surface_failed : bool;
 }
-val sync_panes : repo:string option -> (string * int) list Lazy.t -> unit
+val retry_pane : id:string -> key:string -> unit
+val sync_panes : repo:string option -> (string * int * bool) list Lazy.t -> unit
 val portable_surfaces : unit -> portable_surface list
 val invoke_surface_event :
   ?writes:Plugin_broker.write_services ->

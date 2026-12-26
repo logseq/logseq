@@ -52,10 +52,10 @@ async function installPreview(dir, entry, id) {
     { stdio: 'inherit' });
   const plugin = join(dir, '.logseq', 'plugins', id);
   mkdirSync(plugin, { recursive: true });
-  const { version, minHostVersion } = JSON.parse(readFileSync(join(entry, 'manifest.json')));
+  const manifest = JSON.parse(readFileSync(join(entry, 'manifest.json')));
   // Use a fixed local identity and UI grant, even for an externally built bundle.
   writeFileSync(join(plugin, 'manifest.json'), JSON.stringify({
-    id, version, minHostVersion, name: 'UI preview', main: 'main.mjs', capabilities: ['editor-command'],
+    ...manifest, id, capabilities: ['editor-command'],
   }));
   writeFileSync(join(plugin, 'main.mjs'), readFileSync(join(entry, 'main.mjs')));
 }

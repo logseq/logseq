@@ -221,6 +221,19 @@ let run command_source read_source url_base =
        (Plugin_packages.install_files ~theme_text:None ~manifest_text:future ~main_text:"throw 0")
      && loaded () && read_file main_path = command_source
      && List.mem "lifecycle-echo" (portable_command_keys ()));
+  let manifest_path = Filename.concat (Filename.dirname main_path) "manifest.json" in
+  let pending () = List.find (fun p -> p.Package_host.id = "lifecycle-probe") (Package_host.list ()) in
+  write_file manifest_path (manifest ~caps:["editor-command"] ());
+  let changed = pending () in
+  check "scanning a reduced grant shows both the active and pending access"
+    (changed.capabilities = [Plugin_protocol.Editor_command] &&
+     changed.running = Some ("0.0.1", [Plugin_protocol.Editor_command; Plugin_protocol.Editor_read]));
+  check "manifest-only update reloads" (task (Plugin_packages.check_reload ()) = [] &&
+     (pending ()).running = None);
+  write_file manifest_path (manifest ());
+  check "restoring requested access leaves running permissions alone"
+    ((pending ()).running = Some ("0.0.1", [Plugin_protocol.Editor_command]));
+  check "restore manifest" (task (Plugin_packages.check_reload ()) = []);
   let swapped = replace_first command_source "lifecycle-echo" "lifecycle-echO2" in
   check "rewrite actually differs" (swapped <> command_source);
   write_file main_path swapped;

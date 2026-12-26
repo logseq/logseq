@@ -1227,12 +1227,17 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
           | _ -> initial) tree_s) in
         render_navigation dispatch nav)
   | Button { label; variant; icon; children; _ } ->
-      content_sized_button children
-        (render_button ~label ~variant ~icon
-          ~on_press:(fun () ->
-            fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
-          (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
-             (Array.to_list children)))
+      let render label =
+        content_sized_button children
+          (render_button ~label ~variant ~icon
+            ~on_press:(fun () ->
+              fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
+            (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
+               (Array.to_list children))) in
+      scoped (fun ctx ->
+        let current = Logseq_el.own ctx (Signal.map (fun tree ->
+          match at_path tree path with Some (Button b) -> b.label | _ -> label) tree_s) in
+        reactive ~equal:String.equal render current)
   | Text_input { search; value; placeholder; on_submit; _ } ->
       let pending_echoes = ref [] in
       let local_value = ref value in

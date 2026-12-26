@@ -725,6 +725,14 @@ let portable_package_card ~key (info : Package_host.info) : t =
            else
              [ Ui_components.with_props [ Ui_components.Prop.opacity 0.7 ]
                  (paragraph ~key:"desc" ~font_size:"0.75rem" ~value:info.description []) ])
+        @ (match info.running with
+           | None -> []
+           | Some (version, grants) ->
+               let access = match grants with
+                 | [] -> t "plugin/no-access"
+                 | _ -> String.concat ", " (List.map access_label grants) in
+               [ paragraph ~key:"running" ~font_size:"0.75rem"
+                   ~value:(I18n.tf "plugin/running-access" [version; access]) [] ])
         @ (match info.capabilities with
            | [] -> []
            | capabilities ->

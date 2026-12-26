@@ -246,10 +246,16 @@ let init st =
       let layout = Signal.value st.Layout_state.layout in
       scheduler_ref := Some (Signal.signal_owner layout);
       let sync_panes () =
-        let panes = lazy (List.concat_map (fun (w : L.workspace) ->
-          List.filter_map (fun (l : L.leaf) -> match l.payload with
-            | L.Plugin ("logseq.sdk-pane", Some key) -> Some (key, l.leaf_id)
-            | _ -> None) (L.workspace_leaves w)) (Signal.get layout).workspaces) in
+        let panes = lazy (
+          let model = Signal.get layout in
+          let collect visible (l : L.leaf) = match l.payload with
+            | L.Plugin ("logseq.sdk-pane", Some key) -> Some (key, l.leaf_id, visible)
+            | _ -> None in
+          List.concat_map (fun (w : L.workspace) ->
+            let active = w.ws_id = model.active_ws in
+            List.filter_map (collect active) (L.leaves w.root) @
+            List.filter_map (fun m -> collect false m.L.pane) w.minimized @
+            List.filter_map (fun f -> collect active f.L.flo_leaf) w.floating) model.workspaces) in
         Plugin_host.sync_panes ~repo:st.repo panes in
       let changes = Signal.subscribe ~emit_initial:true layout (fun model ->
         ensure_loads st model;

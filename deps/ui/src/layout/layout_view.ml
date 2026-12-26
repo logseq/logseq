@@ -10,11 +10,6 @@ let block_label = Pane_content.block_label
 let truncate_title = Pane_content.truncate_title
 let display_title = Pane_content.display_title
 
-let () = Layout_plugin.install_default default_layout_provider
-
-let register_layout_provider = Layout_plugin.register_provider
-let reset_layout_provider = Layout_plugin.reset_provider
-
 let context ms : Layout_plugin.context = {
   model = ms;
   state = Layout_state.ensure ms;
@@ -33,8 +28,8 @@ let slot ms ~off active =
 let render ms ~main_content : t =
   slot ms ~off:main_content (fun ctx ->
     Pane_items.init ctx.Layout_plugin.state;
-    Layout_plugin.render_canvas ctx (canvas_content ctx.Layout_plugin.state main_content))
+    default_layout_provider.render_canvas ctx (canvas_content ctx.Layout_plugin.state main_content))
 
-let main_tab_strip ms = slot ms ~off:(box ~display:`none []) Layout_plugin.render_tab_strip
-let split_controls ms = slot ms ~off:(box ~display:`none []) Layout_plugin.render_split_controls
-let header_background ms = Layout_plugin.header_background (context ms)
+let main_tab_strip ms = slot ms ~off:(box ~display:`none []) default_layout_provider.render_tab_strip
+let split_controls ms = slot ms ~off:(box ~display:`none []) default_layout_provider.render_split_controls
+let header_background ms = default_layout_provider.header_background (context ms)

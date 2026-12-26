@@ -31,11 +31,21 @@ test('pane filters are disposable even if the initial render fails', async () =>
   query.get(':1').value = 'red'
   await dispatch({ key: ':2', opened: true })
   assert.deepEqual([...shown.values()], ['all/red', 'all/'])
+  await dispatch({ key: ':2', opened: true, visible: false })
+  shared.value = 'new'
+  await dispatch({ key: ':1', opened: true, visible: false })
+  assert.equal(shown.get(':2'), 'all/')
+  shared.value = 'recent'
+  await dispatch({ key: ':1', opened: true, visible: true })
+  assert.equal(shown.get(':1'), 'recent/red')
+  assert.equal(shown.get(':2'), 'all/')
+  await dispatch({ key: ':2', opened: true, visible: true })
+  assert.equal(shown.get(':2'), 'recent/')
   await dispatch({ key: ':1', opened: false })
   query.get(':1').value = 'blue'
   shared.value = 'today'
   await dispatch({ key: ':1', opened: false })
-  assert.deepEqual([...shown.values()], ['all/red', 'today/'])
+  assert.deepEqual([...shown.values()], ['recent/red', 'today/'])
   await assert.rejects(dispatch({ key: ':3', opened: true }), /rejected tree/)
   assert.deepEqual(closed, [':1', ':3'])
 })

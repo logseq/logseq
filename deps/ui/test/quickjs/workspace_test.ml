@@ -48,6 +48,9 @@ let contributions () =
   check (run true = (actions, true)) "restore native controls"
 
 let regressions () =
+  let overflows width =
+    (L.tabs ~count:2 ~active:0 ~width:(Some width) ~previous:0).show_more in
+  check (overflows 215 && not (overflows 216) && not (overflows 217)) "tab overflow boundary";
   let tabs = L.tabs ~count:1000 ~active:980 ~width:(Some 1200) ~previous:0 in
   check (tabs.first + tabs.count = 981 && tabs.show_more && tabs.show_new) "active tab";
   let widths = L.arrange ~width:1200 [0.5; 0.5] in

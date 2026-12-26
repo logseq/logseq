@@ -20,12 +20,3 @@ type provider = {
   render_split_controls : context -> Lui_elements.t;
   header_background : context -> string Signal.signal;
 }
-
-val install_default : provider -> unit
-val register_provider : provider -> unit
-val reset_provider : unit -> unit
-val current_provider : unit -> provider
-val render_canvas : context -> canvas_content -> Lui_elements.t
-val render_tab_strip : context -> Lui_elements.t
-val render_split_controls : context -> Lui_elements.t
-val header_background : context -> string Signal.signal

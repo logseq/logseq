@@ -96,10 +96,17 @@ let embedded kind ~leaf ~key ~unavailable = scoped (fun ctx ->
   column ~grow:1. ~min_width:0 ~min_height:0
     [ keyed ~source:(reactive (fun entry -> [entry]) surface)
         ~key:(Option.map (fun entry ->
-          Plugin_protocol.surface_key entry.Plugin_host.surface_descriptor))
-        ~cmp:(Option.compare String.compare) ~mount:(fun item ->
-          if Option.is_none (Signal.get item) then unavailable ()
-          else scoped (fun child ->
+          Plugin_protocol.surface_key entry.Plugin_host.surface_descriptor, entry.surface_failed))
+        ~cmp:compare ~mount:(fun item ->
+          match Signal.get item with
+          | None -> unavailable ()
+          | Some entry when entry.surface_failed ->
+              let key = Plugin_protocol.surface_key entry.surface_descriptor in
+              column ~grow:1. ~main:`center ~cross:`center ~gap:8
+                [ text ~value:(I18n.t "plugin/pane-load-failed") []
+                ; Ui_components.button ~variant:`outline ~text:(I18n.t "ui/retry")
+                    ~on_press:(fun _ -> Plugin_host.retry_pane ~id:entry.surface_id ~key) [] ]
+          | Some _ -> scoped (fun child ->
             surface_panel ~fill:true ~frameless:true
               (Logseq_el.own child (Signal.map Option.get item)))) ])
 

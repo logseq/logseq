@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { parse } from 'acorn'
 
 const recipes = {
-  'independent-panes': { source: 'independent-panes', entry: 'UI.paneFactory', effect: 'add pane with per-opening state and opt-in navigation' },
+  'independent-panes': { source: 'independent-panes', entry: 'UI.paneFactory', effect: 'add pane with per-opening state' },
   'workspace-controls': { source: 'workspace-controls', entry: ['Workspace.registerTabBadge', 'Flashcards.registerAnswerFooter'], effect: 'label tabs and reorder review buttons' },
   counter: { source: 'counter', entry: 'UI.pane', effect: 'add pane' },
   sidebar: { source: 'search-results', entry: 'Workspace.registerSidebar', effect: 'replace sidebar' },
@@ -33,6 +34,23 @@ function checkId(value) {
   if (typeof value !== 'string' || value.length > 128 || !/^[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?$/.test(value))
     fail('INVALID_ID', 'Use a lowercase plugin ID such as reading-list.')
 }
+function checkBundle(bundle) {
+  let body
+  try {
+    body = parse(bundle.toString('utf8'), { sourceType: 'module', ecmaVersion: 2022 }).body
+  } catch (error) {
+    fail('INVALID_BUNDLE', 'main.mjs: ' + error.message)
+  }
+  if (body.some(node => node.type === 'ImportDeclaration' || node.source))
+    fail('INVALID_BUNDLE', 'Bundle all dependencies into main.mjs.')
+  const hasRun = body.some(node => node.type === 'ExportNamedDeclaration' && (
+    node.specifiers.some(spec => spec.exported.name === 'run') ||
+    node.declaration?.id?.name === 'run' ||
+    node.declaration?.declarations?.some(item => item.id.name === 'run')
+  ))
+  if (!hasRun)
+    fail('INVALID_BUNDLE', "main.mjs must export run. Add export { activate as run } from '@logseq/libs/quickjs' to index.ts and rebuild.")
+}
 if (command === 'describe') {
   process.stdout.write(JSON.stringify(contract, null, 2) + '\n')
 } else if (command === 'new') {
@@ -57,6 +75,13 @@ if (command === 'describe') {
   try { manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')) }
   catch { fail('INVALID_MANIFEST', 'Add a valid JSON manifest.json to the plugin directory.') }
   checkId(manifest?.id)
+  const fields = ['id', 'name', 'version', 'main', 'capabilities', 'minHostVersion', 'description', 'author']
+  for (const key of Object.keys(manifest)) {
+    if (!fields.includes(key))
+      fail('INVALID_MANIFEST', 'Unsupported starter field in manifest.json: ' + key + '. Allowed fields: ' + fields.join(', '))
+    if (['description', 'author'].includes(key) && typeof manifest[key] !== 'string')
+      fail('INVALID_MANIFEST', 'Expected a string in manifest.json for ' + key + '.')
+  }
   if (typeof manifest.name !== 'string' || !manifest.name.trim())
     fail('INVALID_MANIFEST', 'Set a nonempty name in manifest.json.')
   if (typeof manifest.version !== 'string' || !/^[a-z0-9.-]{1,64}$/.test(manifest.version) ||
@@ -79,6 +104,7 @@ if (command === 'describe') {
     catch { fail('INVALID_BUNDLE', 'Bundle index.ts into main.mjs before preview.') }
     if (!bundle.length || bundle.length > 256 * 1024)
       fail('INVALID_BUNDLE', 'Provide one nonempty ES module of at most 256 KiB.')
+    checkBundle(bundle)
   } else if (id) fail('USAGE', 'Use check DIRECTORY [--built].')
   process.stdout.write(JSON.stringify({ id: manifest.id, runtime: contract.runtime, capabilities: manifest.capabilities }) + '\n')
 } else {

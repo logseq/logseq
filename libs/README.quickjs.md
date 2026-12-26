@@ -30,8 +30,9 @@ strip, `independent-panes` for separate counters or `workspace-controls`
 for native tab badges and review controls. Each starter exports `run` and
 uses just `editor-command`. The JSON from `describe` lists the starter
 effects, controls and diagnostic codes. The check reads files without
-running plugin code. It checks the starter conventions and optional bundle
-size. TypeScript checks callback shapes. The native host validates the
+running plugin code. It validates starter fields. With `--built` it also checks the module
+size, syntax, imports and named `run` export without evaluating the code.
+TypeScript checks callback shapes. The native host validates the
 manifest, activation, grants and every submitted tree.
 
 Preview with the disposable profile below before installing. To apply,
@@ -210,6 +211,7 @@ Use a stable key so saved workspaces can find it after a restart.
 
 ```ts
 import { logseq, ui } from '@logseq/libs/quickjs'
+export { activate as run } from '@logseq/libs/quickjs'
 
 void logseq.ready(async () => {
   const count = logseq.state(0)
@@ -231,6 +233,7 @@ Popup visibility and anchor operations reject pane keys.
 
 ```ts
 import { logseq, ui } from '@logseq/libs/quickjs'
+export { activate as run } from '@logseq/libs/quickjs'
 
 void logseq.ready(() =>
   logseq.UI.paneFactory({ key: 'notes', title: 'Notes' }, ({ onClose }) => {
@@ -245,8 +248,10 @@ void logseq.ready(() =>
 
 Create state inside the factory for a private filter. Move it outside for
 shared state. Use `onClose(dispose)` for per-opening subscriptions. The
-opening ID is transient. Closing releases its handlers and tree. Unloading
-the package destroys its runtime. Synchronous views refresh when a state
+opening ID is transient. Restored factory panes start on first display.
+Switching tabs or minimizing keeps existing state. A hidden instance
+publishes its latest changes when shown again. Closing releases its
+handlers and tree. Unloading the package destroys its runtime. Synchronous views refresh when a state
 reference they read changes. Async views can read after an await, so any
 state change can refresh them. Keep view functions free of side effects.
 
@@ -283,6 +288,7 @@ starts a fresh runtime and cannot restore unsaved plugin state.
 
 ```ts
 import { logseq } from '@logseq/libs/quickjs'
+export { activate as run } from '@logseq/libs/quickjs'
 
 void logseq.ready(async () => {
   await logseq.Workspace.registerSidebar('reading', {
@@ -324,6 +330,7 @@ behavior and narrow-window overlay. The plugin controls the content.
 
 ```ts
 import { logseq, ui } from '@logseq/libs/quickjs'
+export { activate as run } from '@logseq/libs/quickjs'
 
 void logseq.ready(async () => {
   const count = logseq.state(0)
@@ -352,6 +359,7 @@ set of tabs and lets the user bring a shortcut back into view.
 
 ```ts
 import { logseq, ui } from '@logseq/libs/quickjs'
+export { activate as run } from '@logseq/libs/quickjs'
 
 void logseq.ready(async () => {
   const sites = [

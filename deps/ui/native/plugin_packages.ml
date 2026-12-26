@@ -12,8 +12,8 @@
    never rolled back. *)
 
 type loaded =
-  | Command of Plugin_host.command_plugin
-  | Read of Plugin_host.read_plugin
+  | Command of Plugin_host.command_plugin * Plugin_manifest.t
+  | Read of Plugin_host.read_plugin * Plugin_manifest.t
   | Theme
 
 type package = {
@@ -314,7 +314,7 @@ let load_package pkg =
                 (fun result ->
                   finish
                     (match result with
-                     | Ok plugin -> Ok (Command plugin)
+                     | Ok plugin -> Ok (Command (plugin, manifest))
                      | Error error -> Error (Plugin_protocol.error_name error)))
           | `read_only ->
               Ui_task.bind
@@ -322,7 +322,7 @@ let load_package pkg =
                 (fun result ->
                   finish
                     (match result with
-                     | Ok plugin -> Ok (Read plugin)
+                     | Ok plugin -> Ok (Read (plugin, manifest))
                      | Error error -> Error (Plugin_protocol.error_name error)))))
 
 let unload_package pkg =
@@ -330,10 +330,10 @@ let unload_package pkg =
      not show a dead card for a plugin the user disabled or removed —
      crash-close paths keep theirs for diagnostics *)
   (match pkg.loaded with
-   | Some (Command plugin) ->
+   | Some (Command (plugin, _)) ->
        Plugin_host.unload_command_plugin plugin;
        Plugin_runner.forget_instance plugin.Plugin_host.runner
-   | Some (Read plugin) ->
+   | Some (Read (plugin, _)) ->
        Plugin_host.unload_read_plugin plugin;
        Plugin_runner.forget_instance plugin
    | Some Theme | None -> ());
@@ -372,7 +372,7 @@ let scan () =
                    Hashtbl.replace present manifest.id ();
                    match Hashtbl.find_opt packages manifest.id with
                    | Some pkg ->
-                       if pkg.manifest.min_host_version <> manifest.min_host_version then
+                       if pkg.manifest <> manifest then
                          pkg.attempted_stamp <- None;
                        pkg.manifest <- manifest;
                        pkg.dir <- dir
@@ -712,15 +712,22 @@ type info = {
   info_error : string option;
 }
 
+let running_manifest pkg =
+  match pkg.loaded with
+  | Some (Command (plugin, manifest)) when Plugin_runner.current plugin.runner -> Some manifest
+  | Some (Read (runner, manifest)) when Plugin_runner.current runner -> Some manifest
+  | _ -> None
+
 let info_of_package disabled pkg =
+  let manifest = Option.value (running_manifest pkg) ~default:pkg.manifest in
   let open Plugin_manifest in
   {
-    info_id = pkg.manifest.id;
-    info_name = pkg.manifest.name;
-    info_version = pkg.manifest.version;
-    info_description = Option.value ~default:"" pkg.manifest.description;
-    info_author = Option.value ~default:"" pkg.manifest.author;
-    info_capabilities = List.map capability_to_string pkg.manifest.capabilities;
+    info_id = manifest.id;
+    info_name = manifest.name;
+    info_version = manifest.version;
+    info_description = Option.value ~default:"" manifest.description;
+    info_author = Option.value ~default:"" manifest.author;
+    info_capabilities = List.map capability_to_string manifest.capabilities;
     info_loaded = pkg.loaded <> None;
     info_disabled = List.mem pkg.manifest.id disabled;
     info_error = pkg.load_error;
@@ -756,6 +763,9 @@ let package_infos () =
          ; version = pkg.manifest.version
          ; minimum_host = pkg.manifest.min_host_version
          ; capabilities = pkg.manifest.capabilities
+         ; running = Option.bind (running_manifest pkg) (fun m ->
+             if m = pkg.manifest && main_stamp pkg = pkg.attempted_stamp then None
+             else Some (m.version, m.capabilities))
          ; description = Option.value ~default:"" pkg.manifest.description
          ; author = Option.value ~default:"" pkg.manifest.author
          ; is_theme = (match pkg.manifest.kind with Theme _ -> true | Headless | Webview _ -> false)

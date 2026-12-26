@@ -72,15 +72,16 @@ let initial_url value =
 
 module L = Layout_model
 
-let commit_url leaf_id url =
+let commit_url repo leaf_id url =
   if valid_http_url url then
     Option.iter (fun (st : Layout_state.t) ->
-      let layout = Runtime.signal_get st.layout in
-      match L.find_leaf_in layout leaf_id with
-      | Some { payload = L.Browser previous; _ } when previous <> url ->
-        Runtime.signal_set st.layout (L.replace_payload layout leaf_id (L.Browser url));
-        Layout_state.flush_persist st
-      | _ -> ()) !Layout_state.st_ref
+      if st.repo = Some repo && !Runtime.current_repo = Some repo then
+        let layout = Runtime.signal_get st.layout in
+        match L.find_leaf_in layout leaf_id with
+        | Some { payload = L.Browser previous; _ } when previous <> url ->
+            Runtime.signal_set st.layout (L.replace_payload layout leaf_id (L.Browser url));
+            Layout_state.flush_persist st
+        | _ -> ()) !Layout_state.st_ref
 
 let retains_leaf leaf_id =
   let matches (leaf : L.leaf) =
@@ -140,7 +141,7 @@ let browser_surface leaf_id repo target command_s navigation draft error =
           Signal.set target url;
           Signal.set draft url;
           Signal.set error "";
-          commit_url leaf_id url
+          commit_url repo leaf_id url
         end
       | _ -> ());
     (match parent with
