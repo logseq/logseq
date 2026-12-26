@@ -83,6 +83,15 @@ let () =
      = Wire.String "a\000中😀");
   check "Transit rejects misspelled JSON literals"
     (try ignore (Transit.of_string {|["~#'",truz]|}); false with Transit.Decode_error _ -> true);
+  let rejects input =
+    try ignore (Transit.of_string input); false
+    with Transit.Decode_error _ -> true
+  in
+  check "Transit rejects malformed JSON arrays and numbers"
+    (rejects {|["~#'",[1,2,]]|}
+     && rejects {|["~#'",01]|}
+     && rejects {|["^ ","key",1,]|}
+     && Transit.of_string {|["~#'",0]|} = Wire.Int 0);
   check "Transit duplicate map keys keep first position and last value"
     (Transit.of_string
        (Transit.to_string

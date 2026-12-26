@@ -772,9 +772,15 @@ let parse_json_number parser =
   let start = parser.jp_pos in
   if json_peek parser = '-' then parser.jp_pos <- parser.jp_pos + 1;
   let digit_start = parser.jp_pos in
-  while (not (json_eof parser)) && json_peek parser >= '0' && json_peek parser <= '9' do
-    parser.jp_pos <- parser.jp_pos + 1
-  done;
+  if (not (json_eof parser)) && json_peek parser = '0' then begin
+    parser.jp_pos <- parser.jp_pos + 1;
+    if (not (json_eof parser)) && json_peek parser >= '0' && json_peek parser <= '9' then
+      json_error parser "leading zero in number"
+  end
+  else
+    while (not (json_eof parser)) && json_peek parser >= '0' && json_peek parser <= '9' do
+      parser.jp_pos <- parser.jp_pos + 1
+    done;
   if parser.jp_pos = digit_start then begin
     if String.sub text start (min 3 (len - start)) = "NaN" then begin
       parser.jp_pos <- start + 3;
@@ -887,9 +893,10 @@ let rec parse_wire_value context parser =
 
 and parse_wire_plain_array context parser =
   (* The opening bracket is already consumed. *)
-  let rec loop acc =
+  let rec loop acc allow_empty =
     json_skip_ws parser;
     if json_peek parser = ']' then begin
+      if not allow_empty then json_error parser "trailing comma in array";
       parser.jp_pos <- parser.jp_pos + 1;
       Wire.Array (List.rev acc)
     end
@@ -899,14 +906,14 @@ and parse_wire_plain_array context parser =
       match json_peek parser with
       | ',' ->
           parser.jp_pos <- parser.jp_pos + 1;
-          loop (value :: acc)
+          loop (value :: acc) false
       | ']' ->
           parser.jp_pos <- parser.jp_pos + 1;
           Wire.Array (List.rev (value :: acc))
       | _ -> json_error parser "expected array separator"
     end
   in
-  loop []
+  loop [] true
 
 and parse_wire_map_key_value context parser =
   json_skip_ws parser;
@@ -917,11 +924,7 @@ and parse_wire_string_key_map context parser =
   (* The array marker [^ ] is already consumed. *)
   let rec loop acc =
     json_skip_ws parser;
-    if json_peek parser = ']' then begin
-      parser.jp_pos <- parser.jp_pos + 1;
-      if acc <> [] then json_error parser "Transit map expects an even number of entries";
-      Wire.Map []
-    end
+    if json_peek parser = ']' then json_error parser "trailing comma in Transit map"
     else begin
       let key = parse_wire_map_key_value context parser in
       json_skip_ws parser;
@@ -942,12 +945,12 @@ and parse_wire_string_key_map context parser =
 
 and parse_wire_flat_map context parser =
   (* Used by ~#cmap: keys are regular transit values. *)
-  let rec loop acc =
+  let rec loop acc allow_empty =
     json_skip_ws parser;
     if json_peek parser = ']' then begin
+      if not allow_empty then json_error parser "trailing comma in cmap";
       parser.jp_pos <- parser.jp_pos + 1;
-      if acc <> [] then json_error parser "Transit map expects an even number of entries";
-      Wire.Map []
+      Wire.Map (List.rev acc)
     end
     else begin
       let key = parse_wire_value context parser in
@@ -958,14 +961,14 @@ and parse_wire_flat_map context parser =
       match json_peek parser with
       | ',' ->
           parser.jp_pos <- parser.jp_pos + 1;
-          loop ((key, value) :: acc)
+          loop ((key, value) :: acc) false
       | ']' ->
           parser.jp_pos <- parser.jp_pos + 1;
           Wire.Map (List.rev ((key, value) :: acc))
       | _ -> json_error parser "expected cmap separator"
     end
   in
-  loop []
+  loop [] true
 
 and parse_wire_tagged_array_value context parser tag =
   json_skip_ws parser;
