@@ -94,18 +94,18 @@
    "updatePage" ["Update a page" "Renames one page identified by its block UUID."]
    "deletePage" ["Delete a page" "Deletes one page through Logseq's page deletion rules, including its block tree."]
    "getBlock" ["Get a block" "Returns one block or page by UUID without loading an unbounded tree."]
-   "updateBlock" ["Update a block" "Replaces the title of one block identified by UUID."]
+   "updateBlock" ["Update a block" "Replaces the title of one block identified by UUID. On E2EE graphs, pass refs with the UUIDs of existing pages or blocks referenced by [[uuid]] in the encrypted title."]
    "deleteBlock" ["Delete a block" "Deletes one block and its descendants. Asset blocks are deleted through this same operation."]
    "moveBlocks" ["Move blocks" "Moves one or more blocks together before, after, into the first-child position, or into the last-child position of a target block. Logseq preserves the blocks' outliner order."]
-   "insertBlockChildren" ["Insert child block trees" "Appends or prepends one or more recursive block trees as children of the addressed block."]
-   "insertBlockTree" ["Insert block trees" "Inserts one or more recursive block trees relative to an explicit target block."]
+   "insertBlockChildren" ["Insert child block trees" "Appends or prepends one or more recursive block trees as children of the addressed block. On E2EE graphs, each tree node may include refs: UUIDs of existing pages or blocks referenced by [[uuid]] in the encrypted title."]
+   "insertBlockTree" ["Insert block trees" "Inserts one or more recursive block trees relative to an explicit target block. On E2EE graphs, each tree node may include refs: UUIDs of existing pages or blocks referenced by [[uuid]] in the encrypted title."]
    "setBlockProperty" ["Set a block property" "Idempotently adds or replaces one typed property value on one block in a DB graph. The property path value may be its UUID or ident. Never write legacy file-graph key:: value syntax into the block title."]
    "deleteBlockProperty" ["Delete a block property" "Idempotently removes one property from one block. The property definition itself is not deleted."]
    "batchSetBlockProperty" ["Set block properties in a batch" "Atomically adds or replaces multiple typed block-property values in a DB graph after validating every entry. Property IDs are UUIDs or idents; never use legacy file-graph key:: value syntax."]
    "batchDeleteBlockProperty" ["Delete block properties in a batch" "Atomically removes multiple block-property values after validating every entry."]
-   "captureToToday" ["Capture to today's journal" "Creates today's journal page when necessary and appends the supplied recursive block trees to its end."]
+   "captureToToday" ["Capture to today's journal" "Creates today's journal page when necessary and appends the supplied recursive block trees to its end. On E2EE graphs, each tree node may include refs for [[uuid]] references in encrypted titles."]
    "listTasks" ["List DB tasks" "Lists cursor-paginated DB Task objects using the Task class index, with optional status, priority, and title-content filters. Use this operation instead of graph search to retrieve tasks."]
-   "createTask" ["Create a DB task" "Creates a DB Task object with the Task class and typed status, priority, scheduled, and deadline properties. Never encode a task as Markdown TODO text."]
+   "createTask" ["Create a DB task" "Creates a DB Task object with the Task class and typed status, priority, scheduled, and deadline properties. Never encode a task as Markdown TODO text. On E2EE graphs, pass refs for [[uuid]] references in the encrypted title."]
    "listTags" ["List tags" "Returns a cursor-paginated list of tag entities in the graph."]
    "createTag" ["Create a tag" "Creates a Logseq tag with the supplied title."]
    "getTag" ["Get a tag" "Returns one tag by UUID."]
@@ -191,11 +191,17 @@
   {:type "string"
    :description "On E2EE graphs, required whenever renaming a page, tag, or property: separately encrypt the normalized lowercase plaintext name with the graph AES key. Omit on plain graphs."})
 
+(def ^:private title-refs-schema
+  {:type "array"
+   :items {:type "string" :format "uuid"}
+   :description "On E2EE graphs, UUIDs of existing pages or blocks referenced by [[uuid]] in the encrypted title. The server cannot extract refs from ciphertext. Ignored on unencrypted graphs, which extract refs from the plaintext title. Omit to leave existing refs unchanged on update and to store none on insert; send an empty array on update to clear refs."})
+
 (defn- request-schema [operation-id]
   (case operation-id
     "createPage" {:required ["title"] :properties {:title {:type "string"} :name encrypted-name-schema}}
     "updatePage" {:required ["title"] :properties {:title {:type "string"} :name encrypted-name-schema}}
-    "updateBlock" {:required ["title"] :properties {:title {:type "string"} :name encrypted-name-schema}}
+    "updateBlock" {:required ["title"] :properties {:title {:type "string"} :name encrypted-name-schema
+                                                    :refs title-refs-schema}}
     "moveBlocks" {:required ["block-ids" "target-id" "position"]
                   :properties {:block-ids {:type "array" :minItems 1 :uniqueItems true
                                            :items {:type "string"}}
@@ -228,6 +234,7 @@
                       :properties {:blocks {:type "array" :items {:$ref "#/components/schemas/BlockTree"}}}}
     "createTask" {:required ["title"]
                   :properties {:title {:type "string"}
+                               :refs title-refs-schema
                                :page-id {:type "string"
                                          :description "Destination page UUID. Omit to append to today's journal."}
                                :status {:$ref "#/components/schemas/TaskStatusSelector"}
@@ -350,6 +357,7 @@
                           :properties {:uuid {:type "string" :format "uuid"
                                               :description "Optional stable identity for retry-safe insertion. An existing block under the same parent is reused without changing its title or order; duplicate IDs and other-parent collisions are rejected."}
                                        :title {:type "string"}
+                                       :refs title-refs-schema
                                        :children {:type "array" :items {:$ref "#/components/schemas/BlockTree"}}}}
               :BlockResponse {:type "object" :required ["uuid" "kind" "title"]
                               :properties {:uuid {:type "string"}
