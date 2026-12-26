@@ -14,13 +14,31 @@ let ( let* ) p f = Js.Promise.then_ f p
 
 (* ---- buffer + focus ---- *)
 
+(* A browser code editor exposes the body. Raw source blocks also own
+   a declaration, delimiters and any text following the fence. *)
+let code_document block =
+  let title = block.Model.block_title in
+  if Ops.is_source_block block then title, Fun.id
+  else
+    match Str_util.src_block_with_save title with
+    | Some (_, original, save, _) ->
+        original, (fun body -> if original = body then title else save body)
+    | None -> title, Fun.id
+
+let code_source uuid body =
+  match S.find uuid with
+  | Some block ->
+      let _, save = code_document block in
+      save body
+  | None -> body
+
 let live_buffer uuid =
   (* code-fence blocks edit inside a mounted CodeMirror — its doc, not
      the block model, holds the live value. For the logseq-editor
      surface e.buffer is authoritative: it always mirrors
      e.model.source *)
   match !(S.code_buffer_of) uuid with
-  | Some v -> v
+  | Some v -> code_source uuid v
   | None -> (
       match S.editing () with
       | Some e when e.uuid = uuid -> e.buffer

@@ -2864,6 +2864,31 @@ let test_comment_current_context (h : host) =
   let* () = h.wait_ms 450 in
   check "comment opens after the live code edit" (!events = [ "save"; "ensure" ]);
   reset_editor ();
+  let source = "#+BEGIN_SRC clojure :results\n#+END_SRC" in
+  let raw = Test_check.block "source" source in
+  let body, save = Editor_actions.code_document raw in
+  check "syncing an unfocused source sends only its body and round trips once"
+    (body = "" && save body = source);
+  let literal, write = Editor_actions.code_document
+      { raw with Model.block_display_type = Some "code" } in
+  check "a code block containing literal fences keeps them in its document"
+    (literal = source && write "new" = "new");
+  stage_page h [ raw ];
+  set_editing ~uuid:"source" ~buffer:source ~caret:0 ~base:source;
+  install_worker ~repo:h.repo { h with base_handler };
+  events := [];
+  Fun.protect ~finally:(fun () -> S.code_buffer_of := previous) (fun () ->
+      S.code_buffer_of := (function "source" -> Some "" | _ -> None);
+      check "an empty source body preserves the declaration"
+        (Editor_actions.live_buffer "source" = source);
+      check "editing the body keeps the source declaration and terminator"
+        (Editor_actions.code_source "source" "中文😀" =
+           "#+BEGIN_SRC clojure :results\n中文😀\n#+END_SRC");
+      Comments.add_comment ());
+  let* () = h.wait_ms 50 in
+  check "comment on an empty source opens its own thread without changing the block"
+    (!events = [ "ensure" ] && !ops = []);
+  reset_editor ();
   stage_page h [ Test_check.block "pending" "unchanged" ];
   install_worker ~repo:h.repo { h with base_handler };
   events := [];

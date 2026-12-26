@@ -36,7 +36,9 @@ let ensure_for uuids = Comments_ops.ensure_for ~on_ready:(fun _ -> ()) uuids
    block or the current selection *)
 let add_comment () =
   match S.editing () with
-  | Some e when String.trim (Editor_actions.live_buffer e.S.uuid) = "" ->
+  | Some e when String.trim e.S.buffer = ""
+                && Option.is_none (!S.code_buffer_of e.S.uuid)
+                && not (Option.exists Outliner_ops.is_source_block (S.find e.S.uuid)) ->
       let repo = Runtime.repo () in
       ignore
         (let* () =

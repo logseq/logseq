@@ -151,6 +151,69 @@ let source_fence_at s i =
               if inline_span then None
               else Some { marker_end; body_start; body_end = n; stop = n; markdown }
 
+(* #+BEGIN_SRC lang\n...\n#+END_SRC or a markdown ```lang\n...\n``` fence —
+   code block; plain pre.CodeMirror-line fallback (real CodeMirror mount
+   is a separate editor concern). *)
+let src_block_with_save s =
+  let sub s off len = Js.String.slice ~start:off ~end_:(off + len) s in
+  let finish markdown_fence prefix_end body s =
+    let prefix = String.sub s 0 prefix_end in
+    let suffix_start = prefix_end + String.length body in
+    let suffix =
+      String.sub s suffix_start (String.length s - suffix_start)
+    in
+    let drop_prefix n = String.sub suffix n (String.length suffix - n) in
+    let line_separator, suffix =
+      if markdown_fence && String.starts_with ~prefix:"\r\n" suffix then
+        "\r\n", drop_prefix 2
+      else if String.starts_with ~prefix:"\n" suffix then
+        "\n", drop_prefix 1
+      else if markdown_fence && String.ends_with ~suffix:"\r\n" prefix then
+        "\r\n", suffix
+      else "\n", suffix
+    in
+    let save_source value =
+      let value =
+        (* A one-line source has no separator of its own. Use the
+           enclosing Markdown fence's separator for newly added lines. *)
+        if line_separator = "\r\n" && not (String.contains body '\n')
+           && String.contains value '\n' then begin
+          let buffer = Buffer.create (String.length value) in
+          String.iteri (fun i c ->
+            if c = '\n' && (i = 0 || value.[i - 1] <> '\r') then
+              Buffer.add_char buffer '\r';
+            Buffer.add_char buffer c) value;
+          Buffer.contents buffer
+        end else value
+      in
+      let separator =
+        if value = "" then ""
+        else if suffix <> "" && markdown_fence then line_separator
+        else if suffix = ""
+             || (String.length value > 0 && value.[String.length value - 1] = '\n')
+        then ""
+        else "\n"
+      in
+      prefix ^ value ^ separator ^ suffix
+    in
+    save_source
+  in
+  match source_fence_at s 0 with
+  | None -> None
+  | Some fence ->
+      let { marker_end; body_start; body_end; stop; markdown } = fence in
+      let lang = String.trim (sub s marker_end (body_start - marker_end - 1)) in
+      let n = String.length s in
+      let source_end =
+        if markdown && body_end < n && body_end > body_start && s.[body_end - 1] = '\n' then
+          if body_end - 1 > body_start && s.[body_end - 2] = '\r'
+          then body_end - 2 else body_end - 1
+        else body_end
+      in
+      let body = sub s body_start (source_end - body_start) in
+      let trailing = sub s stop (n - stop) in
+      Some (lang, body, finish markdown body_start body s, trailing)
+
 type footnote_definition =
   { name : string
   ; body : string
