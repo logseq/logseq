@@ -1,0 +1,16 @@
+(copy_files ../web/sdk_json.ml*)
+(copy_files ../src/layout/pane_motion.ml)
+(copy_files ../src/plugins/flashcards/fsrs_sched.ml*)
+
+(melange.emit
+ (target js)
+ (modules sdk_json pane_motion fsrs_sched logseq layout sidebar flashcards)
+ (module_systems esm)
+ (libraries logseq_ui_contracts logseq_ui_shared melange.js)
+ (preprocess (pps melange.ppx)))
+
+; The SDK lives outside this Dune project. Recheck it on incremental builds.
+(rule
+ (targets core_bundle.ml web_bundle.ml)
+ (deps (alias melange) build.mjs entry.mjs (universe))
+ (action (run node %{dep:build.mjs} %{project_root})))

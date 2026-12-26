@@ -12,7 +12,8 @@ type command =
   | Keypress of string * string list
   | Navigate of string
   | Scroll of float * float * float * float * int
-  | Drag of float * float * float * float * int * int
+  | Drag of { x1 : float; y1 : float; x2 : float; y2 : float;
+              steps : int; hold_ms : int; escape : bool }
   | Drop_files of string list
   | Rtc of bool
   | Export_pdf of string list * string option
@@ -162,7 +163,11 @@ let parse line =
       let count name default = match field name with
         | None -> default | Some (`Int i) when i >= 1 -> i
         | Some _ -> invalid ("Expected a positive integer " ^ name) in
-      Drag (num "x1", num "y1", num "x2", num "y2", count "steps" 24, count "holdMs" 400)
+      let escape = match field "escape" with
+        | None -> false | Some (`Bool value) -> value
+        | Some _ -> invalid "Expected a boolean escape field" in
+      Drag { x1 = num "x1"; y1 = num "y1"; x2 = num "x2"; y2 = num "y2";
+             steps = count "steps" 24; hold_ms = count "holdMs" 400; escape }
   | "drop-files" ->
       (match required "paths" with
        | `List (_ :: _ as paths) -> Drop_files (List.map string paths)
@@ -284,7 +289,7 @@ let tick server ~now ~run =
                 let timeout = match cmd with
                   | Wait (_, _, timeout) -> timeout
                   | Invoke _ -> 10.
-                  | Drag (_, _, _, _, steps, hold_ms) ->
+                  | Drag { steps; hold_ms; _ } ->
                       (* press hold + one move per frame at the fastest paint
                          cadence, plus slack for a busy host *)
                       float_of_int hold_ms /. 1000. +. (float_of_int steps /. 30.) +. 2.
@@ -347,7 +352,7 @@ let matches store target id =
     | Parent_block_uuid value -> List.assoc_opt "data-parentblockid" (data_attrs store id) = Some value
     | Cmdk_item_key value -> cmdk_item_key (data_attrs store id) = Some value) target
 
-let tree store ~visible_rect ~focused ~frame target visible =
+let tree store ~scale ~backing_scale ~visible_rect ~focused ~frame target visible =
   let nodes = Lui_store.preorder store |> List.filter_map (fun id ->
     if not (matches store target id) then None else
     let rect = visible_rect id in
@@ -370,7 +375,8 @@ let tree store ~visible_rect ~focused ~frame target visible =
       "rect", json_option (fun (r : Lui_scene.rect) ->
         `Assoc ["x", `Float r.x; "y", `Float r.y; "width", `Float r.w; "height", `Float r.h])
         rect ])) in
-  `Assoc ["frame", `Int frame; "nodes", `List nodes]
+  `Assoc ["frame", `Int frame; "scale", `Float scale; "backingScale", `Float backing_scale;
+          "nodes", `List nodes]
 
 let rec block (item : Model.block) : Yojson.Safe.t =
   `Assoc [
@@ -407,7 +413,7 @@ let state (model : Model.t) ~route ~frame ~selected_text =
     "page", json_option page model.route_page;
     "journals", `List (List.map page model.journals);
     "journalsStatus", `String journals_status;
-    "leftSidebarOpen", `Bool model.left_sidebar_open;
+    "leftSidebarOpen", `Bool (Model.sidebar_visible model);
     "selectedText", json_option json_string selected_text;
     "selected", `List (List.map json_string (Editor_state.String_set.elements (Editor_state.selected ())));
     "editing", editing]

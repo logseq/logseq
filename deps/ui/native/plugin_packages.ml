@@ -12,8 +12,8 @@
    never rolled back. *)
 
 type loaded =
-  | Command of Plugin_host.command_plugin
-  | Read of Plugin_host.read_plugin
+  | Command of Plugin_host.command_plugin * Plugin_manifest.t
+  | Read of Plugin_host.read_plugin * Plugin_manifest.t
   | Theme
 
 type package = {
@@ -21,11 +21,8 @@ type package = {
   mutable dir : string;
   mutable loaded : loaded option;
   mutable load_error : string option;
-  (* stamp of the main file at the last load attempt (mtime, size);
-     hot reload compares the on-disk stamp against this and reloads
-     when it diverges — including retrying after a load error once the
-     file is rewritten *)
-  mutable attempted_stamp : (float * int) option;
+  (* Scanning pending edits must never change the last attempted snapshot. *)
+  mutable attempted_stamp : (Plugin_manifest.t * (float * int) option) option;
 }
 
 type scan_error = {
@@ -147,12 +144,13 @@ let package_entry_path pkg =
   | Plugin_manifest.Theme { entry } -> Filename.concat pkg.dir entry
   | _ -> Filename.concat pkg.dir pkg.manifest.Plugin_manifest.main
 
-let main_stamp pkg =
-  let path = package_entry_path pkg in
-  try
-    let st = Unix.stat path in
-    Some (st.Unix.st_mtime, st.Unix.st_size)
-  with Unix.Unix_error _ -> None
+let package_stamp pkg =
+  let file =
+    try
+      let st = Unix.stat (package_entry_path pkg) in
+      Some (st.Unix.st_mtime, st.Unix.st_size)
+    with Unix.Unix_error _ -> None in
+  Some (pkg.manifest, file)
 
 let validate_theme_package pkg entry =
   let path = Filename.concat pkg.dir entry in
@@ -243,14 +241,19 @@ let load_package pkg =
        lsp-enabled?: enable/install/autoload all defer activation to
        the restart the features pane offers. *)
     Ui_task.resolve (Ok ())
-  else if not (valid_combination manifest.capabilities) then begin
+  else begin
+  pkg.attempted_stamp <- package_stamp pkg;
+  match check_host ~version:Version.app manifest with
+  | Error reason ->
+    let error = error_name reason in
+    pkg.load_error <- Some error;
+    Ui_task.resolve (Error error)
+  | Ok _ when not (valid_combination manifest.capabilities) ->
     pkg.load_error <- Some "manifest:graph-write-requires-editor-command";
     Ui_task.resolve (Error "manifest:graph-write-requires-editor-command")
-  end
-  else
+  | Ok manifest ->
     match manifest.kind with
     | Theme { entry } -> (
-        pkg.attempted_stamp <- main_stamp pkg;
         match validate_theme_package pkg entry with
         | Error error ->
             pkg.load_error <- Some error;
@@ -276,7 +279,6 @@ let load_package pkg =
             Ui_task.resolve (Ok ()))
     | Headless | Webview _ ->
     let main_path = Filename.concat pkg.dir manifest.main in
-    pkg.attempted_stamp <- main_stamp pkg;
     if not (Sys.file_exists main_path) then begin
       pkg.load_error <- Some "manifest:missing-main";
       Ui_task.resolve (Error "manifest:missing-main")
@@ -309,7 +311,7 @@ let load_package pkg =
                 (fun result ->
                   finish
                     (match result with
-                     | Ok plugin -> Ok (Command plugin)
+                     | Ok plugin -> Ok (Command (plugin, manifest))
                      | Error error -> Error (Plugin_protocol.error_name error)))
           | `read_only ->
               Ui_task.bind
@@ -317,18 +319,19 @@ let load_package pkg =
                 (fun result ->
                   finish
                     (match result with
-                     | Ok plugin -> Ok (Read plugin)
+                     | Ok plugin -> Ok (Read (plugin, manifest))
                      | Error error -> Error (Plugin_protocol.error_name error)))))
+  end
 
 let unload_package pkg =
   (* deliberate lifecycle unload: forget the instance so the manager does
      not show a dead card for a plugin the user disabled or removed —
      crash-close paths keep theirs for diagnostics *)
   (match pkg.loaded with
-   | Some (Command plugin) ->
+   | Some (Command (plugin, _)) ->
        Plugin_host.unload_command_plugin plugin;
        Plugin_runner.forget_instance plugin.Plugin_host.runner
-   | Some (Read plugin) ->
+   | Some (Read (plugin, _)) ->
        Plugin_host.unload_read_plugin plugin;
        Plugin_runner.forget_instance plugin
    | Some Theme | None -> ());
@@ -464,7 +467,7 @@ let refresh_active_theme () =
   match Option.bind (active_theme_pref ()) find with
   | Some ({manifest = {kind = Plugin_manifest.Theme _; _}; _} as pkg)
     when not (disabled pkg.manifest.id)
-         && (pkg.loaded = None || main_stamp pkg <> pkg.attempted_stamp) ->
+         && (pkg.loaded = None || package_stamp pkg <> pkg.attempted_stamp) ->
       unload_package pkg;
       ignore (load_package pkg)
   | _ ->
@@ -482,7 +485,10 @@ let autoload () =
   let enabled =
     List.filter (fun pkg -> not (disabled pkg.manifest.Plugin_manifest.id)) scanned
   in
-  Ui_task.bind (load_all enabled []) (fun errors -> restore_active_theme (); Ui_task.resolve errors)
+  Ui_task.bind (load_all enabled []) (fun errors ->
+    restore_active_theme ();
+    if scanned <> [] then Plugin_host.bump ();
+    Ui_task.resolve errors)
 
 (* Hot reload for local development: rescan the store, then for every
    enabled package compare the on-disk main stamp with the stamp at the
@@ -500,10 +506,8 @@ let check_reload () =
     | pkg :: rest ->
         let id = pkg.manifest.Plugin_manifest.id in
         if disabled id then loop rest errors
-        else if main_stamp pkg = pkg.attempted_stamp && pkg.loaded <> None then
-          loop rest errors
-        else if main_stamp pkg = pkg.attempted_stamp && pkg.attempted_stamp <> None then
-          (* unchanged file that already failed — do not retry-loop *)
+        else if package_stamp pkg = pkg.attempted_stamp then
+          (* Skip unchanged packages, including failed attempts. *)
           loop rest errors
         else begin
           unload_package pkg;
@@ -544,11 +548,14 @@ let set_disabled id disabled =
    integrity checks). The id directory is replaced atomically enough for
    a plugin store: previous runtime is unloaded first, then files are
    rewritten. *)
+let install_manifest json =
+  Result.bind (Plugin_manifest.validate json) (Plugin_manifest.check_host ~version:Version.app)
+
 let install_files ~theme_text ~manifest_text ~main_text =
   match
     (try
        let json = Sdk_json.of_js (Js.Json.parseExn manifest_text) in
-       Plugin_manifest.validate json
+       install_manifest json
      with _ -> Error Plugin_manifest.(Invalid_field "json"))
   with
   | Error error -> Error (Plugin_manifest.error_name error)
@@ -622,7 +629,7 @@ let install_from_url base_url =
         (match
            (try
               let json = Sdk_json.of_js (Js.Json.parseExn response.Fetch.Response.body) in
-              Plugin_manifest.validate json
+              install_manifest json
             with _ -> Error Plugin_manifest.(Invalid_field "json"))
          with
          | Error error -> resolve (Error (Plugin_manifest.error_name error))
@@ -699,15 +706,22 @@ type info = {
   info_error : string option;
 }
 
+let running_manifest pkg =
+  match pkg.loaded with
+  | Some (Command (plugin, manifest)) when Plugin_runner.current plugin.runner -> Some manifest
+  | Some (Read (runner, manifest)) when Plugin_runner.current runner -> Some manifest
+  | _ -> None
+
 let info_of_package disabled pkg =
+  let manifest = Option.value (running_manifest pkg) ~default:pkg.manifest in
   let open Plugin_manifest in
   {
-    info_id = pkg.manifest.id;
-    info_name = pkg.manifest.name;
-    info_version = pkg.manifest.version;
-    info_description = Option.value ~default:"" pkg.manifest.description;
-    info_author = Option.value ~default:"" pkg.manifest.author;
-    info_capabilities = List.map capability_to_string pkg.manifest.capabilities;
+    info_id = manifest.id;
+    info_name = manifest.name;
+    info_version = manifest.version;
+    info_description = Option.value ~default:"" manifest.description;
+    info_author = Option.value ~default:"" manifest.author;
+    info_capabilities = List.map capability_to_string manifest.capabilities;
     info_loaded = pkg.loaded <> None;
     info_disabled = List.mem pkg.manifest.id disabled;
     info_error = pkg.load_error;
@@ -741,6 +755,11 @@ let package_infos () =
          { Package_host.id = pkg.manifest.id
          ; name = pkg.manifest.name
          ; version = pkg.manifest.version
+         ; minimum_host = pkg.manifest.min_host_version
+         ; capabilities = pkg.manifest.capabilities
+         ; running = Option.bind (running_manifest pkg) (fun m ->
+             if m = pkg.manifest && package_stamp pkg = pkg.attempted_stamp then None
+             else Some (m.version, m.capabilities))
          ; description = Option.value ~default:"" pkg.manifest.description
          ; author = Option.value ~default:"" pkg.manifest.author
          ; is_theme = (match pkg.manifest.kind with Theme _ -> true | Headless | Webview _ -> false)
@@ -753,6 +772,7 @@ let () =
   Theme_host.list_hook := theme_infos;
   Theme_host.activate_hook := activate_theme;
   Theme_host.clear_hook := clear_active_theme;
+  Plugin_host.has_packages := (fun () -> Hashtbl.length packages > 0);
   Package_host.list_hook := package_infos;
   Package_host.set_disabled_hook := set_disabled;
   Package_host.uninstall_hook := (fun id ->

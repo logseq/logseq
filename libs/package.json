@@ -6,7 +6,34 @@
   "main": "dist/lsplugin.user.js",
   "typings": "index.d.ts",
   "private": false,
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./dist/lsplugin.user.js"
+    },
+    "./quickjs": {
+      "types": "./dist/quickjs/LSPlugin.quickjs.d.ts",
+      "default": "./dist/quickjs/LSPlugin.quickjs.mjs"
+    },
+    "./quickjs/operations": {
+      "types": "./dist/quickjs/operations.d.ts"
+    },
+    "./dist/quickjs/*": null,
+    "./src/LSPlugin.workspace*": null,
+    "./dist/*.d.ts": "./dist/*.d.ts",
+    "./dist/*": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*"
+    },
+    "./*": "./*"
+  },
+  "bin": {
+    "logseq-plugin": "scripts/quickjs.mjs"
+  },
   "scripts": {
+    "prepack": "npm run build",
+    "build:quickjs-sdk": "tsc -p tsconfig.quickjs.publish.json && node -e \"require('node:fs').renameSync('dist/quickjs/LSPlugin.quickjs.js', 'dist/quickjs/LSPlugin.quickjs.mjs')\" && node scripts/build-quickjs-catalog.mjs",
+    "test:quickjs": "node --experimental-transform-types --test scripts/test-quickjs-*.mjs",
     "build:quickjs": "webpack --config webpack.config.quickjs.js",
     "typecheck:quickjs": "tsc -p tsconfig.quickjs.json",
     "build:user": "webpack --mode production",
@@ -14,13 +41,14 @@
     "build:core": "webpack --config webpack.config.core.js --mode production",
     "dev:core": "pnpm build:core -- --mode development --watch",
     "generate:schema": "node scripts/extract-sdk-schema.js",
-    "build": "tsc && rm dist/*.js && pnpm build:user",
+    "build": "tsc -p tsconfig.user.json && npm run build:user && npm run build:quickjs-sdk",
     "lint": "prettier --check \"src/**/*.{ts, js}\"",
     "fix": "prettier --write \"src/**/*.{ts, js}\"",
     "build:docs": "typedoc src/LSPlugin.user.ts",
     "build:docs:json": "typedoc --json docs/out.json ./src/LSPlugin.user.ts"
   },
   "dependencies": {
+    "acorn": "8.16.0",
     "change-case": "^5.4.4",
     "csstype": "3.2.3",
     "debug": "4.4.3",
@@ -35,6 +63,7 @@
     "@babel/preset-env": "^8.0.6",
     "@types/debug": "^4.1.13",
     "@types/lodash-es": "4.17.12",
+    "@types/node": "16.7.1",
     "babel-loader": "^10.1.1",
     "prettier": "^3.9.9",
     "prettier-config-standard": "^7.0.0",

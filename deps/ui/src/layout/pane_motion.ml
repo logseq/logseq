@@ -171,17 +171,17 @@ let min_pane = 320.
 let widths ~width shares =
   let n = List.length shares in
   let room = Float.max (width -. gap *. float (n - 1)) (min_pane *. float n) in
-  (* Pin the columns that are too narrow and share the rest again. *)
-  let rec fit pinned =
-    let free = List.filteri (fun i _ -> not (List.mem i pinned)) shares in
-    let total = List.fold_left ( +. ) 0. free in
-    let left = room -. min_pane *. float (List.length pinned) in
-    let sizes = List.mapi (fun i share ->
-      if List.mem i pinned then min_pane else left *. share /. total) shares in
-    let narrow = List.filteri (fun i _ -> List.nth sizes i < min_pane -. 0.01
-        && not (List.mem i pinned)) (List.init n Fun.id) in
-    if narrow = [] then sizes else fit (narrow @ pinned) in
-  fit []
+  if room = min_pane *. float n then List.map (fun _ -> min_pane) shares
+  else
+    (* Once pinned, a column stays pinned. Work from smallest share up
+       without searching the original list for every column. *)
+    let rec scale left total = function
+      | [] -> 0.
+      | share :: rest when share *. left /. total < min_pane -. 0.01 ->
+          scale (left -. min_pane) (total -. share) rest
+      | _ -> left /. total in
+    let factor = scale room (List.fold_left ( +. ) 0. shares) (List.sort Float.compare shares) in
+    List.map (fun share -> Float.max min_pane (share *. factor)) shares
 
 let positions sizes =
   let _, placed = List.fold_left_map (fun x w -> x +. w +. gap, (x, w)) 0. sizes in

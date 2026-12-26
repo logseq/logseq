@@ -784,6 +784,47 @@ let test_mcp_disabled () =
           check (mcp.status = 404) "disabled /mcp status was %d" mcp.status);
   pass "API-only mode disables MCP route"
 
+let test_scoped_server () =
+  let module D = Native_desktop_server in
+  let server = D.create ~lifecycle:ignore fake_invoke in
+  let config = { Native_server_config.default with port = 0; mcp_enabled = true;
+    tokens = List.map (fun key -> Native_server_config.{server_token_name=key; server_token_value=key})
+      ["first"; "second"] } in
+  let port = D.start server config |> Result.get_ok in
+  Fun.protect ~finally:(fun () -> D.stop server) (fun () ->
+    let grant () =
+      let live = Atomic.make true in
+      let token, revoke = D.register_agent server ~live ~requests:(Native_mcp_transport.requests ())
+        (Mcp_kit.Server.create ~name:"Test" ~version:"1" ()) |> Result.get_ok in
+      token, live, revoke in
+    let post ?session ?(path="/mcp") token body =
+      let headers = ["Authorization", "Bearer " ^ token; "Content-Type","application/json";
+        "Accept","application/json, text/event-stream"] @
+        Option.to_list (Option.map (fun v -> "Mcp-Session-Id", v) session) in
+      http_request ~port ~meth:"POST" ~headers ~path ~body () in
+    let init = {|{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}|} in
+    let session_for key = List.assoc "mcp-session-id" (post key init).headers in
+    let first, live, revoke = grant () in
+    let second, other, _ = grant () in
+    let session = session_for first in
+    let list = {|{"jsonrpc":"2.0","id":2,"method":"tools/list"}|} in
+    check ((post ~path:"/api" first "{}").status = 401) "scoped credential accepted on /api";
+    check ((post ~session first list).status = 200) "scoped MCP session was rejected";
+    List.iter (fun key -> check ((post ~session key list).status = 404)
+      "MCP session crossed caller boundary") [second; "first"];
+    let admin = session_for "first" in
+    check ((post ~session:admin "second" list).status = 404) "admin sessions crossed callers";
+    revoke ();
+    check (not (Atomic.get live) && (post ~session first list).status = 401) "revoked token was accepted";
+    check (Atomic.get other && (post second init).status = 200) "revocation affected another client";
+    D.update_config server {config with mcp_enabled = false};
+    D.update_config server config;
+    check (not (Atomic.get other) && (post second init).status = 401) "toggling MCP restored a grant";
+    let _, final, _ = grant () in
+    D.stop server;
+    check (not (Atomic.get final)) "server shutdown kept a live grant");
+  pass "isolated scoped MCP access, revocation and server shutdown"
+
 let test_port_in_use () =
   let holder = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   Fun.protect
@@ -816,5 +857,6 @@ let () =
   test_mcp_transport ();
   test_http_integration ();
   test_mcp_disabled ();
+  test_scoped_server ();
   test_port_in_use ();
   print_endline "native_desktop_server_test: all tests passed"

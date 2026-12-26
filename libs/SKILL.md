@@ -1,11 +1,27 @@
 ---
 name: logseq-plugin-sdk
-description: Build, debug, or review Logseq plugins with the `@logseq/libs` SDK (TypeScript/JavaScript, iframe/shadow sandboxed). Use when the task involves writing plugin entry code, registering slash/command/UI items, provideUI/provideStyle/provideModel, settings schema, macro renderers, DB-graph properties & tags, Datascript/DSL queries, experimental APIs, theme plugins, or the `logseq/*` CLJS facade generated under this package.
+description: Build, debug, or review Logseq plugins with the `@logseq/libs` SDK (TypeScript/JavaScript, native QuickJS or legacy iframe/shadow sandbox). Use when the task involves writing plugin entry code, registering slash/command/UI items, provideUI/provideStyle/provideModel, settings schema, macro renderers, DB-graph properties & tags, Datascript/DSL queries, experimental APIs, theme plugins, or the `logseq/*` CLJS facade generated under this package.
 ---
 
 # Logseq Plugin SDK Skill
 
 This skill governs work inside `libs/` — the source of the npm package [`@logseq/libs`](./package.json) and its CLJS facade under [`cljs-sdk/`](./cljs-sdk). Use it whenever the user is authoring, upgrading, or debugging a Logseq plugin, or extending the SDK itself.
+
+## Choose the runtime first
+
+For a native pane, sidebar, tab badge, workspace layout or Flashcards answer
+footer, use [the QuickJS guide](./README.quickjs.md). Run
+`npx logseq-plugin describe` for supported starters, controls and required
+access. Generate the nearest starter, preserve its named imports from
+`@logseq/libs/quickjs` and keep the `run` export. Use `ui` components so
+the host supplies the theme and interaction behavior. Choose `UI.pane` for
+shared views and `UI.paneFactory` for per-opening state. Ask for graph
+access only when a feature needs it. Keep agent navigation opt-in.
+
+Run the starter check, strict TypeScript check and single-module build in
+the guide. Preview on disposable data. Check light and dark themes, focus,
+empty results and closing a pane. The linked core registry is internal.
+The remaining iframe and CLJS instructions apply to the legacy entry only.
 
 ## When to use
 

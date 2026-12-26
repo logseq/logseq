@@ -7,7 +7,7 @@ type env = {
   defer_embed : unit -> bool;
   corner : unit -> Lui_scene.rect;
 }
-type content = Embed of string option | Audio | Video
+type content = Embed of string option | Audio | Video | Browser
 type playback_check
 type state = {
   id : int;
@@ -33,11 +33,18 @@ type state = {
   mutable source_rejected : bool;
   mutable cache_bypass_requested : bool;
   mutable load_generation : int;
+  mutable browser_token : (string * int) option;
+  mutable browser_node : int option;
+  mutable browser_committed : string;
+  mutable browser_command : string;
 }
+
 type t = {
   env : env;
   states : (int, state) Hashtbl.t;
+  browser_keys : (string * int, int) Hashtbl.t;
   pending_seeks : (int, int) Hashtbl.t;
+  mutable next_browser_key : int;
   mutable frame_index : int;
   mutable backend_error : string;
   mutable passive_paints : int;
@@ -48,6 +55,7 @@ type t = {
   mutable pressed : (state option * int list) option;
   mutable pointer : float * float;
 }
+
 val create : env -> t
 val with_passive_paints : t -> (unit -> 'a) -> 'a
 val passive_painting : t -> bool
@@ -92,3 +100,7 @@ val enter_viewport : state -> unit
 val ensure : t -> state -> string -> content -> local_path:string option -> pin_host:string option -> frame:Lui_webview.rect -> clipped:Lui_webview.rect -> unit
 val hide : t -> state -> unit
 val leave_viewport : t -> state -> unit
+val browser_event_sink : (int -> string -> string -> string -> unit) ref
+val paint_browser :
+  t -> Lui_paint.ctx ->
+  Lui_store.t -> Lui_store.node -> Lui_scene.rect -> Lui_scene.op list

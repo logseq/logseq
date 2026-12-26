@@ -228,3 +228,10 @@ let validate_auth_token ~tokens authorization =
   match bearer_token authorization with
   | Some token -> List.exists (fun entry -> String.equal token entry.server_token_value) tokens
   | None -> false
+
+let random_hex count =
+  let bytes = Mirage_crypto_rng_unix.getrandom count in
+  let hex = "0123456789abcdef" in
+  String.init (count * 2) (fun n ->
+    let byte = Char.code bytes.[n / 2] in
+    hex.[if n mod 2 = 0 then byte lsr 4 else byte land 15])

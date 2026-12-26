@@ -7,7 +7,7 @@ const { once } = require('node:events');
 const { createServer } = require('node:http');
 const { basename, dirname, join } = require('node:path');
 const { mkdirSync, readdirSync, writeFileSync } = require('node:fs');
-const { request, waitFor, withHost } = require('./native_runtime.cjs');
+const { request, waitFor, withHost, readClipboard } = require('./native_runtime.cjs');
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -15,17 +15,18 @@ async function listen(server) {
   return server.address().port;
 }
 
-async function withApi(run) {
+async function withApi(run, { mcp = false, setup } = {}) {
   const server = createServer();
   const port = await listen(server);
   server.close();
   await once(server, 'close');
   const token = randomUUID();
   const called = new Set();
-  function prepare(dir) {
+  async function prepare(dir) {
+    await setup?.(dir);
     const config = join(dir, 'configs.edn');
     writeFileSync(config, `{:server/host "127.0.0.1" :server/port ${port}
-      :server/tokens [{:name "test" :value "${token}"}] :server/autostart true}`, { mode: 0o600 });
+      :server/tokens [{:name "test" :value "${token}"}] :server/mcp-enabled? ${mcp} :server/autostart true}`, { mode: 0o600 });
     writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({
       'http-server-enabled': 'true', 'system-theme?': 'false', theme: '"light"',
     }));
@@ -49,7 +50,7 @@ async function withApi(run) {
   await withHost(async fixture => {
     const state = () => request(fixture, 'state', {});
     await waitFor('the new graph', 30_000, async () => (await state()).journals?.length);
-    await run({ fixture, api, post, state, called });
+    await run({ fixture, api, post, state, called, port });
   }, { prepare });
 }
 
@@ -334,6 +335,62 @@ test('native HTTP API uses a real graph', () => withApi(async ({ fixture, api, s
   assert.equal(called.size, 98);
 }));
 
+async function reviewIntervals({ api, fixture }, custom) {
+  const page = await api('Editor.createPage', 'Recall practice', {}, { redirect: false });
+  const [tag] = await api('Editor.getTagsByName', 'Card');
+  const { blocks: [card] } = await api('cli.insertBlockTree', {
+    targetId: page.uuid, blocks: [{ title: 'Question', children: [{ title: 'Answer' }] }],
+  });
+  await api('Editor.addBlockTag', card.uuid, tag.uuid);
+  const send = (op, fields) => request(fixture, op, fields);
+  const visible = async () => (await send('tree', { visible: true })).nodes;
+  const click = async identifier => {
+    await waitFor(identifier, 5000, async () => (await visible()).some(n => n.identifier === identifier));
+    await send('click', { target: { identifier } });
+  };
+  await click('split-add');
+  await waitFor('split search', 5000, async () =>
+    (await visible()).some(n => n.identifier?.startsWith('split-search-') && n.focused));
+  await send('type', { text: 'Flashcards' });
+  await waitFor('Flashcards result', 5000, async () =>
+    (await visible()).some(n => n.identifier?.startsWith('split-result-') && n.text === 'Flashcards'));
+  await send('key', { key: 'Return' });
+  await click('card-answers');
+  const ratings = async single => {
+    const rows = await waitFor('revealed card in ' + (single ? 'single pane' : 'split'), 5000, async () => {
+      const tree = await visible();
+      return tree.some(n => n.identifier === 'single-pane') === single &&
+        tree.some(n => n.identifier === 'card-good') && tree;
+    });
+    const x = rating => rows.find(n => n.identifier === 'card-' + rating).rect.x;
+    assert.equal(x('good') < x('again'), custom, 'native rating order');
+    return rows.filter(n => /^\d+ (minute|day)s?$/.test(n.text)).length;
+  };
+  if (custom) {
+    const nodes = await visible();
+    const tab = nodes.find(n => n.identifier === 'ws-1');
+    assert.ok(tab && nodes.some(n => n.text === '1' && n.rect.x >= tab.rect.x &&
+      n.rect.x < tab.rect.x + tab.rect.width && n.rect.y < tab.rect.y + tab.rect.height), 'tab badge');
+  }
+  await click('pane-2-minimize');
+  assert.equal(await ratings(true), 4);
+  await click('pane-thumb-2');
+  assert.equal(await ratings(false), 0);
+  await click('pane-2-close');
+  assert.equal(await ratings(true), 4);
+  await click('card-good');
+}
+
+test('Flashcards only shows review intervals when the pane is alone', () =>
+  withApi(ctx => reviewIntervals(ctx, false)));
+
+test('SDK tab badge and answer footer preserve native review intervals', () => withApi(async ctx => {
+  await reviewIntervals(ctx, true);
+}, { setup: dir => require('./plugin_preview.cjs').install(dir,
+  join(__dirname, '../../libs/examples/workspace-controls/index.ts'), {
+    id: 'controls', version: '1.0.0', name: 'Controls', main: 'main.mjs', capabilities: ['editor-command'],
+  }) }));
+
 test('Editor.createPage redirect controls navigation', () => withApi(async ({ api, state }) => {
   const initial = (await state()).route;
   const uuid = randomUUID();
@@ -569,3 +626,125 @@ test('macOS logseq links capture text and open graph destinations', { skip: proc
         }));
     assert.equal((await state()).route, original);
   }));
+
+test('scoped MCP reads, approval, replay, conflict and revocation', {
+  skip: process.platform !== 'linux' && 'Uses the isolated X11 clipboard',
+}, () => withApi(async ({ fixture, api, port }) => {
+  const nodes = async () => (await request(fixture, 'tree', { visible: true })).nodes;
+  const button = prefix => waitFor(prefix, 6000, async () =>
+    (await nodes()).find(n => n.identifier?.startsWith(prefix)));
+  const click = async prefix => {
+    const { identifier } = await button(prefix);
+    await request(fixture, 'click', { target: { identifier } });
+  };
+  const page = await api('Editor.createPage', 'Study notes', {}, { redirect: false });
+  const insert = title => api('cli.insertBlockTree', { targetId: page.uuid, blocks: [{ title }] });
+  const { blocks: [note] } = await insert('Active recall');
+  await request(fixture, 'navigate', { path: '#/settings' });
+  await click('developer');
+  for (const key of ['source-', 'read', 'graph', 'whole', 'write', 'once', 'issue']) {
+    await click('agent-' + key);
+  }
+  await button('agent-revoke-');
+  let token = await readClipboard();
+  assert.ok(token.startsWith('logseq_agent_'));
+  let session, seq = 0;
+  const rpc = async (method, params = {}) => {
+    const headers = { Authorization: 'Bearer ' + token, Accept: 'application/json, text/event-stream',
+      'Content-Type': 'application/json' };
+    if (session) headers['Mcp-Session-Id'] = session;
+    const id = method.startsWith('notifications/') ? undefined : ++seq;
+    const res = await fetch('http://127.0.0.1:' + port + '/mcp', {
+      method: 'POST', headers, signal: AbortSignal.timeout(12000),
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    });
+    if (res.status !== 200) return res.status;
+    session ??= res.headers.get('mcp-session-id');
+    const line = (await res.text()).split('\n').find(line => line.startsWith('data:'));
+    return JSON.parse(line.slice(5)).result;
+  };
+  await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'study', version: '1' } });
+  await rpc('notifications/initialized');
+  const names = (await rpc('tools/list')).tools.map(t => t.name);
+  assert.ok(names.includes('insertBlockTree') && !names.includes('openPage'));
+  const tool = async (name, args) => {
+    const result = await rpc('tools/call', { name, arguments: args });
+    const parsed = JSON.parse(result.content[0].text);
+    if (!result.isError) assert.deepEqual(result.structuredContent, parsed);
+    return parsed;
+  };
+  const context = async () => (await tool('getAppContext', {})).context;
+  const read = async () => (await tool('getPage', { context: await context(), uuid: page.uuid }))
+    .items.map(item => item.title);
+  const edit = { context: await context(), targetId: note.uuid, key: 'study-1',
+    blocks: [{ title: 'Study plan', depth: 0 }, { title: 'Review tomorrow', depth: 1 }] };
+  const decide = async (name, args, decision, intervene) => {
+    const result = tool(name, args);
+    await button('agent-' + decision + '-');
+    await waitFor('preview', 3000, async () => (await nodes()).some(n => n.text === 'Review tomorrow' ||
+      n.text?.includes('Study plan') || n.text?.includes('Practice')));
+    if (intervene) await intervene();
+    await click('agent-' + decision + '-');
+    return result;
+  };
+  const cancelled = tool('insertBlockTree', { ...edit, key: 'cancel' });
+  await button('agent-approve-');
+  assert.equal(await rpc('notifications/cancelled', { requestId: seq }), 202);
+  assert.equal((await cancelled).error.code, 'cancelled');
+  assert.equal((await decide('insertBlockTree', edit, 'deny')).error.code, 'denied');
+  assert.deepEqual(await read(), ['Study notes', 'Active recall']);
+  const result = await decide('insertBlockTree', edit, 'approve');
+  assert.equal(result.changed.length, 2);
+  assert.deepEqual(await tool('insertBlockTree', edit), result);
+  assert.equal((await tool('insertBlockTree', { ...edit, targetId: page.uuid })).error.code, 'conflict');
+  assert.deepEqual(await read(), ['Study notes', 'Active recall', 'Study plan', 'Review tomorrow']);
+  const overlap = await tool('moveBlocks', {
+    context: await context(), key: 'overlap', targetId: page.uuid, blockIds: result.changed,
+  });
+  assert.equal(overlap.error.code, 'denied');
+  const uuid = result.changed[1];
+  await decide('upsertNodes', { context: await context(), key: 'update', nodes: [{ uuid, title: 'Practice' }] }, 'approve');
+  await decide('moveBlocks', { context: await context(), key: 'move', targetId: page.uuid, blockIds: [uuid] }, 'approve');
+  const block = await tool('getBlock', { context: await context(), uuid: result.changed[0] });
+  assert.deepEqual(block.items.map(b => b.title), ['Study plan']);
+  const stale = await decide('insertBlockTree', { ...edit, key: 'study-2', context: await context() },
+    'approve', () => insert('Another edit'));
+  assert.equal(stale.error.code, 'conflict');
+  assert.deepEqual(await read(), ['Study notes', 'Active recall', 'Study plan', 'Practice', 'Another edit']);
+  const created = await decide('upsertNodes', { context: await context(), key: 'page',
+    nodes: [{ uuid: null, title: 'Practice notes' }] }, 'approve');
+  const wide = { uuid: created.changed[0] };
+  const createdPage = await tool('getPage', { context: await context(), uuid: wide.uuid });
+  assert.equal(createdPage.items[0].title, 'Practice notes');
+  await api('cli.insertBlockTree', { targetId: wide.uuid,
+    blocks: Array.from({ length: 120 }, (_, n) => ({ title: 'Vocabulary ' + n })) });
+  const large = await tool('searchBlocks', { context: await context(), query: 'Vocabulary' });
+  assert.equal(large.items.length, 100);
+  assert.equal(large.truncated, 'rows');
+  assert.ok(Buffer.byteLength(JSON.stringify(large)) < 65536);
+  await waitFor('preview dismissal', 4000, async () =>
+    !(await nodes()).some(n => n.identifier?.startsWith('agent-approve-')));
+  await click('agent-revoke-');
+  await waitFor('revocation', 4000, async () =>
+    !(await nodes()).some(n => n.identifier?.startsWith('agent-revoke-')));
+  assert.equal(await rpc('tools/list'), 401);
+
+  await click('agent-issue');
+  await button('agent-revoke-');
+  token = await readClipboard();
+  session = undefined;
+  await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'switch', version: '1' } });
+  await rpc('notifications/initialized');
+  assert.ok((await rpc('tools/list')).tools.length);
+  const clickText = async text => {
+    const { id } = await waitFor(text, 8000, async () => (await nodes()).find(n => n.text === text));
+    await request(fixture, 'click', { target: { id } });
+  };
+  await request(fixture, 'navigate', { path: '#/graphs' });
+  await clickText('Create a new graph');
+  await request(fixture, 'wait', {});
+  await request(fixture, 'type', { text: 'SecondGraph' });
+  await clickText('Submit');
+  await waitFor('second graph', 15000, async () => (await request(fixture, 'state', {})).repo === 'logseq_db_SecondGraph');
+  assert.equal(await rpc('tools/list'), 401);
+}, { mcp: true }));

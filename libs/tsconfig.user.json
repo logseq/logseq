@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "emitDeclarationOnly": true,
+    "strict": false,
+    "types": ["node"]
+  },
+  "exclude": ["src/LSPlugin.quickjs*.ts", "src/LSPlugin.workspace.ts"]
+}

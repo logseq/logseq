@@ -17,6 +17,8 @@ void logseq.ready(async () => {
       throw Error('Unexpected external calls: ' + JSON.stringify(received))
     return []
   })
+  let windowUpdates = 0
+  let stopWindow: () => Promise<void>
   let tagged = false
   let changed = false
   let disposedCalled = false
@@ -49,6 +51,16 @@ void logseq.ready(async () => {
     await editor.addTagExtends(tag.uuid, parent.uuid)
     await editor.removeTagExtends(tag.uuid, parent.uuid)
     await editor.addTagProperty(tag.uuid, 'rating')
+    stopWindow = await logseq.DB.watchQuery({
+      query: '[:find ?e ?title :in $ ?e :where [?e :block/title ?title]]',
+      inputs: [(await editor.getBlock(block.uuid))!.id!], limit: 1,
+    }, update => {
+      if (windowUpdates === 0 && (!update.reset || update.rows[0]?.[1] !== 'plain title'))
+        throw Error('initial query projection')
+      if (windowUpdates === 1 && update.rows[0]?.[1] !== 'updated projection')
+        throw Error('changed query projection')
+      windowUpdates++
+    })
     const off = logseq.DB.onChanged(() => { disposedCalled = true })
     off()
     const stop = logseq.DB.onChanged(({ txData }) => {
@@ -106,9 +118,12 @@ void logseq.ready(async () => {
         (error) => error instanceof Error && error.message === 'Unsupported'
       )
     if (!builtinRejected) throw Error('built-in tag mutation allowed')
+    await editor.updateBlock(block.uuid, 'updated projection')
     return []
   })
   await register({ key: 'schema-check', label: 'Check DB events' }, async () => {
+    if (windowUpdates !== 2) throw Error('Unexpected projection count ' + windowUpdates)
+    await stopWindow()
     if (!tagged || !changed || disposedCalled) throw Error('DB subscription contract')
     return []
   })

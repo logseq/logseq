@@ -322,6 +322,11 @@ type t =
                       block trees are never structurally compared *)
   }
 
+let sidebar_enabled model =
+  Wire.get model.graph_config "feature/enable-left-sidebar?" <> Some (Wire.Bool false)
+
+let sidebar_visible model = model.left_sidebar_open && sidebar_enabled model
+
 let flashcards_enabled model =
   Wire.get model.graph_config "feature/enable-flashcards?" <> Some (Wire.Bool false)
 

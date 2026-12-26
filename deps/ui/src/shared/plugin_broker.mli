@@ -59,6 +59,7 @@ val open_session : ?renderers:string list -> t -> Plugin_protocol.plugin_id -> P
 val session_current : t -> session -> bool
 val activate_commands : t -> session -> (unit, Plugin_protocol.error) result
 val commands : t -> session -> Plugin_protocol.command_descriptor list
+val providers : t -> session -> (Plugin_protocol.workspace_slot * (string * Plugin_protocol.callback_id)) list
 val chrome : t -> session -> Plugin_protocol.chrome_descriptor list
 val settings_snapshot : t -> session -> (Plugin_protocol.settings_entry * Json.t) list
 val write_setting_host : t -> session -> string -> Json.t -> (Plugin_protocol.reply, Plugin_protocol.error) result
@@ -106,8 +107,11 @@ val navigation_hook : (Plugin_protocol.navigation_target -> unit) option ref
 val asset_services_hook : (unit -> asset_services option) ref
 val network_services_hook : (unit -> network_services option) ref
 val ui_action_services_hook : (unit -> ui_action_services option) ref
+val workspace_hook : (titles:bool -> string -> string -> string ->
+  (Json.t, Plugin_protocol.error) result) option ref
 val host_info_hook : (unit -> Json.t) option ref
 val chrome_wired : bool ref
+val sync_panes : t -> session -> repo:string option -> (string * int * bool) list Lazy.t -> (int * string * [ `Open | `Close | `Visibility of bool ]) list
 val surfaces : t -> session -> (Plugin_protocol.surface_descriptor * Plugin_ui.node option) list
 val surface_tree : t -> session -> key:string -> Plugin_ui.node option
 val session_renderers : t -> session -> string list

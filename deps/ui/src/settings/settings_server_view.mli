@@ -10,3 +10,4 @@ type token_row = {
 }
 val tokens_body : Model.t Signal.signal -> Lui_elements.t
 val server_indicator : unit -> Lui_elements.t
+val agent_access : (unit -> Lui_elements.t) ref

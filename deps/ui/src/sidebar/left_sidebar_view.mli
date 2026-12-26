@@ -14,7 +14,8 @@ val nav_group :
 val plugins_toolbar : Model.t Signal.signal -> Lui_elements.t
 val graphs_selector :
   ?inline_indicator:bool -> Sidebar_state.t -> Model.t Signal.signal -> Lui_elements.t
-val contents : Model.t Signal.signal -> Lui_elements.t
+val when_enabled : Model.t Signal.signal -> (unit -> Lui_elements.t) -> Lui_elements.t
+val panel : Model.t Signal.signal -> Sidebar_state.t -> graph:(unit -> Lui_elements.t) -> Lui_elements.t
 val menus : Model.t Signal.signal -> Lui_elements.t
 val repos_menu : Sidebar_state.t -> Model.t Signal.signal -> Lui_elements.t
 val all_pages_nav_id : string

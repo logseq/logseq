@@ -391,7 +391,9 @@ type read_plugin = Plugin_runner.t
 let load_read_plugin = Plugin_runner.start_read
 let unload_read_plugin = Plugin_runner.close
 
-type command_plugin = { id : string; generation : int; runner : Plugin_runner.t }
+type command_plugin = { id : string; generation : int; runner : Plugin_runner.t;
+  failed_panes : (string, int) Hashtbl.t;
+  pending_reveals : (string, unit ref) Hashtbl.t }
 let command_plugins : (string, command_plugin option ref) Hashtbl.t = Hashtbl.create 8
 let command_generation = ref 0
 
@@ -399,7 +401,11 @@ let command_generation = ref 0
    the legacy LSPluginCore package surface is unavailable. The toolbar uses
    this both to show the manager button and as the stable fallback anchor
    for plugin popups whose plugin contributes no toolbar button. *)
+(* A disabled package has no runner. Keep its manager reachable so that
+   unloading the last workspace provider can be undone. *)
+let has_packages = ref (fun () -> false)
 let has_installed_plugins () =
+  !has_packages () ||
   Hashtbl.fold (fun _ slot present ->
     present || Option.fold ~none:false
       ~some:(fun plugin -> Plugin_runner.current plugin.runner) !slot)
@@ -436,7 +442,7 @@ let load_command_plugin ~renderers ~id ~grants ~source =
                   if not reserved then begin
                     Plugin_runner.close runner; Error Plugin_protocol.Cancelled
                   end else begin
-                    let plugin = { id=key; generation; runner } in
+                    let plugin = { id=key; generation; runner; failed_panes=Hashtbl.create 4; pending_reveals=Hashtbl.create 4 } in
                     slot := Some plugin;
                     !Plugin_broker.macro_change_hook ();
                     Ok plugin
@@ -569,10 +575,44 @@ let fire_theme_mode_changed mode =
   fire_event Plugin_protocol.Event_theme_changed
     (Json.Object ["mode", Json.String mode])
 
-(* Unlike the advisory graph event, each DB notification corresponds to a
-   transaction. Capture subscribers before deferring and keep the report on
-   its originating graph, even if a navigation happens before delivery. *)
+let subscribed kind =
+  let found = ref false in
+  Plugin_runner.iter_instances (fun _ runner ->
+    if Plugin_runner.current runner && Plugin_runner.has_subscription runner kind then found := true);
+  !found
+
+let query_edge = ref None
+let notify_queries repo reset =
+  if subscribed Plugin_protocol.Event_query_changed then match !query_edge with
+  | Some (pending_repo, previous) when pending_repo = repo ->
+      query_edge := Some (repo, previous || reset)
+  | _ ->
+      query_edge := Some (repo, reset);
+      ignore (Host.set_timeout (fun () ->
+        match !query_edge with
+        | Some (pending_repo, reset) when pending_repo = repo ->
+            query_edge := None;
+            if (Runtime.model ()).repo = Some repo then
+              Plugin_runner.iter_instances (fun id runner ->
+                let kind = Plugin_protocol.Event_query_changed in
+                if Plugin_runner.current runner && Plugin_runner.has_subscription runner kind then
+                  match Plugin_protocol.plugin_id id with
+                  | Error _ -> ()
+                  | Ok pid ->
+                      let services, reads = Plugin_read_services.capture ~id:pid in
+                      Plugin_runner.fire_event runner kind ~args:(Json.Object ["reset", Json.Bool reset]) services reads)
+        | _ -> ()) 0)
+
+(* DB subscribers receive each transaction on its originating graph. Query
+   observers only need a coalesced invalidation for their latest projection. *)
 let fire_db_hooks payload =
+  (match Wire.map_get_string payload "repo" with
+   | Some repo when (Runtime.model ()).repo = Some repo ->
+       let reset = match Wire.get payload "tx-data" with
+         | Some (Wire.Array datoms) -> List.length datoms > 512
+         | _ -> true in
+       notify_queries repo reset
+   | _ -> ());
   let kind = Plugin_protocol.Event_db_changed in
   let recipients = ref [] in
   Plugin_runner.iter_instances (fun id runner ->
@@ -600,6 +640,7 @@ let fire_db_hooks payload =
               "txMeta", Sdk_convert.json_of_wire meta] in
             (match Plugin_protocol.validate_value value with Ok () -> Some value | Error _ -> None)
         | _ -> None in
+      if report = None then notify_queries repo true;
       let args = Option.value report ~default:(Json.Object [
         "blocks", Json.Array [||]; "deletedBlockUuids", Json.Array [||];
         "txData", Json.Array [||]; "truncated", Json.Bool true]) in
@@ -614,6 +655,15 @@ let fire_db_hooks payload =
                   Plugin_runner.fire_event ~writes runner kind ~args services reads)
             subscribers) 0)
   | _ -> ()
+
+let workspace_pending = ref false
+let workspace_changed () =
+  if not !workspace_pending && subscribed Plugin_protocol.Event_workspace_changed then begin
+    workspace_pending := true;
+    ignore (Host.set_timeout (fun () ->
+      workspace_pending := false;
+      fire_event Plugin_protocol.Event_workspace_changed (Json.Object [])) 16)
+  end
 
 let fire_graph_changed () =
   fire_event Plugin_protocol.Event_graph_changed (Json.Object [])
@@ -888,7 +938,9 @@ let toggle_popup ?chrome_key id =
         | Some slot -> (
             match !slot with
             | Some plugin ->
-                List.map (fun (descriptor, _) -> Plugin_protocol.surface_key descriptor)
+                List.filter_map (fun (descriptor, _) ->
+                  if Plugin_protocol.surface_kind descriptor <> Plugin_protocol.Popup_surface then None
+                  else Some (Plugin_protocol.surface_key descriptor))
                   (Plugin_runner.surfaces plugin.runner)
             | None -> [])
         | None -> [] in
@@ -1077,6 +1129,7 @@ type portable_surface = {
   surface_id : string;
   surface_descriptor : Plugin_protocol.surface_descriptor;
   surface_tree : Plugin_ui.node option;
+  surface_failed : bool;
 }
 
 let portable_surfaces () =
@@ -1084,7 +1137,8 @@ let portable_surfaces () =
     match !slot with
     | Some plugin when Plugin_runner.current plugin.runner ->
         List.map (fun (surface_descriptor, surface_tree) ->
-          { surface_id = id; surface_descriptor; surface_tree })
+          { surface_id = id; surface_descriptor; surface_tree;
+            surface_failed = Hashtbl.mem plugin.failed_panes (Plugin_protocol.surface_key surface_descriptor) })
           (Plugin_runner.surfaces plugin.runner) @ result
     | Some _ | None -> result) command_plugins []
 
@@ -1110,6 +1164,66 @@ let invoke_surface_event ?writes ~id ~slot ~args services reads =
               if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin;
               resolve result; Ui_task.resolve ()))
             (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
+
+let send_pane_event plugin (slot, key, event) =
+  (* Failed creations have no instance to suspend or resume. Only Retry
+     can open them again. *)
+  if (match event with `Visibility _ -> Hashtbl.mem plugin.failed_panes key | _ -> false)
+  then () else
+  let id = plugin.id in
+  let ticket = ref () in
+  (match event with
+   | `Open | `Visibility true -> Hashtbl.replace plugin.pending_reveals key ticket
+   | `Close | `Visibility false -> Hashtbl.remove plugin.pending_reveals key);
+  let fields = match event with
+    | `Visibility visible -> ["opened", Json.Bool true; "visible", Bool visible]
+    | `Open | `Close ->
+        Hashtbl.remove plugin.failed_panes key;
+        let pane = if event = `Close then None else
+          List.find_map (fun (d, _) ->
+            if Plugin_protocol.surface_key d = key then Plugin_protocol.surface_opening d
+            else None) (Plugin_runner.surfaces plugin.runner) in
+        ("opened", Json.Bool (event = `Open)) ::
+          (match pane with
+           | Some (_, leaf) -> ["paneId", Json.String (Layout_state.workspace_key leaf)]
+           | None -> []) in
+  let args = Json.Object (("key", Json.String key) :: fields) in
+  let services, reads = Plugin_read_services.capture ~id:(Result.get_ok (Plugin_protocol.plugin_id id)) in
+  ignore (Ui_task.bind (invoke_surface_event ~id ~slot ~args services reads) (fun _ ->
+    (* Older callbacks can finish after the host has queued another hide or reveal. *)
+    if Plugin_runner.current plugin.runner &&
+       Option.fold ~none:false ~some:(fun current -> current == ticket)
+         (Hashtbl.find_opt plugin.pending_reveals key) then begin
+      Hashtbl.remove plugin.pending_reveals key;
+      (* A close or graph switch can retire the opening while creation is pending. *)
+      match List.find_opt (fun (d, _) -> Plugin_protocol.surface_key d = key)
+              (Plugin_runner.surfaces plugin.runner) with
+      | Some (_, None) ->
+          Hashtbl.replace plugin.failed_panes key slot;
+          bump ()
+      | _ -> ()
+    end;
+    Ui_task.resolve ()))
+
+let retry_pane ~id ~key =
+  Option.iter (fun plugin ->
+    Option.iter (fun slot -> send_pane_event plugin (slot, key, `Open); bump ())
+      (Hashtbl.find_opt plugin.failed_panes key)) (surface_instance id)
+
+let observed_repo = ref None
+let sync_panes ~repo openings =
+  if repo <> !observed_repo then begin
+    observed_repo := repo;
+    Option.iter (fun graph -> notify_queries graph true) repo
+  end;
+  let send (plugin, events) =
+    List.iter (fun event ->
+      if Plugin_runner.current plugin.runner then send_pane_event plugin event) events in
+  Hashtbl.fold (fun _ entry acc -> match !entry with
+    | Some p when Plugin_runner.current p.runner ->
+        let events = Plugin_runner.sync_panes p.runner ~repo openings in
+        if events = [] then acc else (p, events) :: acc
+    | _ -> acc) command_plugins [] |> List.iter send
 
 let () =
   Plugin_renderer_hooks.dispatch_macro_hook := (fun plugin ~slot ~args ->

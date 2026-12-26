@@ -834,6 +834,7 @@ let navigate ?boot_config ?sidebar_page requested =
     if Option.is_none boot_config
        && Option.exists (fun st -> Layout_state.shows st requested) !Layout_state.st_ref
     then Layout_state.Stored_position else Layout_state.Fresh_route_commit in
+  let owner = Option.map Layout_state.leaf_of_focus !Layout_state.st_ref in
   let ticket = ref () in
   pending_navigation := Some (source_repo, requested, ticket);
   let current () =
@@ -873,6 +874,13 @@ let navigate ?boot_config ?sidebar_page requested =
         let owns_route () = repo () = source_repo && Runtime.route () = route in
         (* The retained source can receive new edits while navigation loads. *)
         if route <> origin_route then flush_departing_editor route;
+        (* A pane without a URL can take focus while the previous document
+           is loading. Publishing its data must not navigate the new pane. *)
+        Option.iter (fun st ->
+          if Some (Layout_state.leaf_of_focus st) <> owner && Layout_state.current_hash st = None
+          then st.Layout_state.last_synced_route <- Some route
+          else if Option.is_none boot_config then Layout_state.ensure_route_target st route)
+          !Layout_state.st_ref;
         Runtime.publish_together (fun () ->
           if route <> origin_route || Option.is_some boot_config then
             ignore (Runtime.dispatch_action (Action.Navigate_to route));
@@ -1096,6 +1104,7 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
        (remapped || (displayed = route &&
         (route <> Model.Home || (Runtime.model ()).Model.journals_status <> Model.Journal_pending)))
     then begin
+      Option.iter (fun st -> Layout_state.ensure_route_target st displayed) !Layout_state.st_ref;
       (* Search can change only the block anchor, with no model update. *)
       (match route, !Layout_state.st_ref with
        | Model.Page _, Some st when not remapped -> Layout_state.sync_pane_from_route st route

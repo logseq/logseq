@@ -2463,6 +2463,17 @@ let () =
     Theme_vars.set_dark (mode = Ui_theme.Dark);
     List.iter (fun accent ->
       Theme_vars.set_accent accent;
+      let resolve token = match Theme_vars.color_of token with
+        | Some color -> color
+        | None -> failwith ("Unresolved terminal token " ^ token) in
+      let ansi = Ui_theme.terminal_palette mode ~resolve in
+      check "Terminal has all 16 ANSI colors" (Array.length ansi = 16);
+      check "Terminal ANSI black and bright white coincide" (ansi.(0) <> ansi.(15));
+      let distinct start = Array.sub ansi start 6 |> Array.to_list |> List.sort_uniq compare in
+      check ("Terminal ANSI hues collapsed for " ^ accent)
+        (List.length (distinct 1) = 6 && List.length (distinct 9) = 6);
+      check "Terminal text and background are distinct"
+        (resolve Ui_theme.application_foreground <> resolve Ui_theme.application_background);
       List.iter (fun name ->
         check ("Native semantic color ignores shared theme: " ^ accent ^ "/" ^ name)
           (Theme_vars.color_of name = Theme_vars.color_of ("var(--lui-" ^ name ^ ")")))
@@ -8672,7 +8683,21 @@ let () =
       apply [SetProp (830001, BorderWidth, StringValue "1 2 3 4")];
       expect ~measured:(12., 8., 12., 8.) 16. 9. 14. 11.;
       apply [SetProp (830001, BorderWidth, IntValue 0)];
-      expect ~measured:(12., 8., 12., 8.) 12. 8. 12. 8.)
+      expect ~measured:(12., 8., 12., 8.) 12. 8. 12. 8.;
+      let hint = "Search for a project page or a related block in the graph" in
+      apply [SetProp (830001, PlaceholderValue, StringValue hint)];
+      let draw value =
+        apply [SetProp (830001, TextValue, StringValue value)];
+        scene.glyphs <- [];
+        ignore (Text_engine.text_ops engine 830001 region (Lui_scene.color 0 0 0 255) hint);
+        scene.glyphs in
+      let placeholder = draw "" in
+      check "Search hint stays inside the trailing padding"
+        (placeholder <> [] && List.for_all (fun g ->
+           g.Lui_scene.gbox.gx +. g.gbox.gw <= region.x +. region.w -. (12. *. scale) +. 2.)
+           placeholder);
+      check "An identical typed query retains its full text for caret scrolling"
+        (List.length (draw hint) > List.length placeholder))
     [ 1.; 2. ];
   print_endline "native text padding edges: OK"
 
@@ -12504,7 +12529,11 @@ let () = with_test_entry (fun () ->
                 (label ^ " navigation scrolling must not move the article")
                 (W.Ui.scroll_offset (A.ui surface) article = before));
             List.iter (fun (name, control) ->
-              if name = "keymap" && width < 768. then wheel features 2000.;
+              (* A short stacked dialog keeps the scroll offset from the previous
+                 resize. Scroll from the visible frame before targeting a row. *)
+              if width < 768. && not (visible control) then (
+                wheel inner 2000.;
+                if not (visible control) then wheel aside (-2.));
               expect
                 (label ^ " must expose a hit-testable category: " ^ name)
                 (visible control);
@@ -12522,7 +12551,7 @@ let () = with_test_entry (fun () ->
                 expect
                   (label ^ " must activate the category: " ^ name)
                   ((Settings_state.value ()).tab = name)))
-              ["features", features; "keymap", keymap];
+              ["features", features; "core-plugins", nav_id "core-plugins"; "keymap", keymap];
             if width < 768. && height < 500. then (
               Settings_state.set_tab "general";
               refresh ();
@@ -19568,9 +19597,9 @@ let () = with_test_entry (fun () ->
       List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"
         = Some "card-practice-again") (Lui_store.preorder store) in
     check "Empty decks have no retry action" (find () = None);
-    Signal.set cards.all_cards [1];
+    Signal.set cards.has_cards true;
     List.iter (fun finished ->
-      if finished then begin Signal.set cards.cards [1]; Signal.set cards.pos 1 end;
+      if finished then begin Signal.set cards.cards [|1|]; Signal.set cards.pos 1 end;
       let again = Option.get (find ()) in
       check "Practice again uses neutral outline styling"
         (Lui_store.string_prop store again "variant" = Some "outline"

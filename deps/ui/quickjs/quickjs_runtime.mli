@@ -9,6 +9,7 @@ type t
     load/activation also retires the instance. *)
 val create : Plugin_broker.t -> Plugin_broker.session -> (t, Plugin_protocol.error) result
 val load : t -> source:string -> (Plugin_protocol.callback_id, Plugin_protocol.error) result
+val project : t -> Plugin_protocol.callback_id -> Json.t -> Json.t option
 val invoke_command : t -> Plugin_broker.invocation -> Plugin_protocol.callback_id ->
   (Plugin_protocol.program, Plugin_protocol.error) result Ui_task.t
 val event_callback : t -> int -> (Plugin_protocol.callback_id, Plugin_protocol.error) result

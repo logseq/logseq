@@ -15,6 +15,7 @@ type t = {
   runtime : Quickjs_runtime.t;
   broker : Plugin_broker.t;
   session : Plugin_broker.session;
+  mutable remove_providers : (unit -> unit) list;
   mutable timer : int option;
   mutable busy : bool;
   mutable closed : bool;
@@ -63,6 +64,8 @@ let close runner =
   (Ui_services.get ()).assert_owner ();
   if not runner.closed then begin
     runner.closed <- true;
+    List.iter (fun remove -> remove ()) runner.remove_providers;
+    runner.remove_providers <- [];
     !close_hook_ref runner;
     stop_timer runner;
     (* the instance stays in the registry after close: the manager shows
@@ -74,6 +77,7 @@ let close runner =
 let current runner = not runner.closed && Plugin_broker.session_current runner.broker runner.session
 let invoking runner = current runner && runner.busy
 let commands runner = Plugin_broker.commands runner.broker runner.session
+let sync_panes runner = Plugin_broker.sync_panes runner.broker runner.session
 let surfaces runner = Plugin_broker.surfaces runner.broker runner.session
 let chrome runner = Plugin_broker.chrome runner.broker runner.session
 let settings_snapshot runner = Plugin_broker.settings_snapshot runner.broker runner.session
@@ -225,7 +229,7 @@ let start ~commands ~renderers ~id ~grants ~source =
   | Ok runtime ->
       let id_string = Plugin_protocol.plugin_id_value id in
       let runner =
-        { id = id_string; last_error = None; runtime; broker; session; timer = None; busy = false; closed = false;
+        { id = id_string; last_error = None; runtime; broker; session; remove_providers = []; timer = None; busy = false; closed = false;
           network_traces = Hashtbl.create 8; queued_events = [] }
       in
       (match Hashtbl.find_opt instances id_string with
@@ -242,7 +246,17 @@ let start ~commands ~renderers ~id ~grants ~source =
               if commands then Plugin_broker.activate_commands broker session else Ok ()) in
             (match result with
              | Error error -> crash runner error; close runner
-             | Ok () -> ());
+             | Ok () ->
+                 let providers = Plugin_broker.providers broker session
+                   |> List.map (fun (kind, (key, callback)) ->
+                     Workspace_providers.install kind (id_string ^ "/" ^ key)
+                       (Quickjs_runtime.project runtime callback)) in
+                 runner.remove_providers <- List.fold_left (fun removers (descriptor, _) ->
+                   if surface_kind descriptor <> Sidebar_surface then removers
+                   else
+                     let key = id_string ^ "/" ^ surface_key descriptor in
+                     Workspace_providers.Sidebar.install key `Surface :: removers)
+                   providers (surfaces runner));
             Ui_task.resolve (Result.map (fun () -> runner) result)))
 
 let start_read ~id ~grants ~source =
@@ -280,9 +294,14 @@ let invoke_event_now ?writes runner ~slot ~args services reads =
       let invocation = Plugin_broker.begin_invocation ~reads ?writes runner.broker runner.session services in
       perform ~event_args:args runner ~read_only:false invocation callback
 
-let text_state_event_args = function
-  | Json.Object [ "value", Json.String _ ] -> true
-  | _ -> false
+(* A V2 factory shares its callback slot across openings and fields.
+   Only consecutive edits to the very same field supersede each other. *)
+let text_state_target = function
+  | Json.Object [ "value", Json.String _ ] -> Some `Direct
+  | Json.Object [ "key", Json.String key; "action", Json.Number action;
+                  "args", Json.Object [ "value", Json.String _ ] ] ->
+      Some (`Pane (key, action))
+  | _ -> None
 
 (* Network chunks are a byte-stream segmentation, not discrete semantic
    events. When transport outruns the serialized runtime, adjacent queued
@@ -349,7 +368,8 @@ let invoke_event ?writes runner ~slot ~args services reads =
        invocation backlog behind the serialized QuickJS runtime. *)
     Ui_task.create (fun ~resolve ~reject:_ ->
       let superseded, queued =
-        if text_state_event_args args then
+        let target = text_state_target args in
+        if Option.is_some target then
           (* Supersede only when the queue's tail entry is itself a
              same-slot text sync: replacing within the contiguous tail
              run preserves ordering with any discrete events (submit,
@@ -359,7 +379,7 @@ let invoke_event ?writes runner ~slot ~args services reads =
              acting. *)
           match List.rev runner.queued_events with
           | (queued_slot, queued_args, _, _, _, queued_resolve) :: rev_rest
-            when queued_slot = slot && text_state_event_args queued_args ->
+            when queued_slot = slot && text_state_target queued_args = target ->
               (Some queued_resolve,
                List.rev ((slot, args, writes, services, reads, resolve) :: rev_rest))
           | _ -> None, runner.queued_events
@@ -401,24 +421,24 @@ let has_subscription runner kind =
     (Plugin_broker.events runner.broker runner.session)
 
 let fire_event ?writes runner kind ~args services reads =
-  (* fire-and-forget fan-out to the plugin's own subscriptions of this
-     kind. Graph edges are a continuous signal — one is always followed
-     by another data change — so they drop under contention instead of
-     queueing; settings/theme edges are rare state transitions and rely
-     on invoke_event's FIFO queue so they never drop *)
+  (* Transaction and settings events preserve FIFO order. Advisory edges
+     use the newest read context and retain any pending projection reset. *)
   List.iter (fun (subscribed, callback) ->
     if subscribed = kind then begin
       let slot = Plugin_protocol.callback_slot callback in
-      let contended = runner.busy || runner.queued_events <> [] in
-      (* graph edges coalesce instead of dropping: at most one queued
-         entry per subscription — the signal is advisory and the latest
-         state matters, never the count. Dropping outright (the previous
-         behavior) could lose the FINAL edge of a burst, leaving the
-         panel stale until an unrelated later edit *)
-      let already_queued =
-        kind = Event_graph_changed
-        && List.exists (fun (queued_slot, _, _, _, _, _) -> queued_slot = slot) runner.queued_events in
-      if not (contended && kind = Event_graph_changed && already_queued) then
+      let refresh = kind = Event_graph_changed || kind = Event_workspace_changed
+                    || kind = Event_query_changed in
+      let replaced = ref false in
+      if refresh then
+        runner.queued_events <- List.map (fun ((queued, prior, _, _, _, resolve) as entry) ->
+          if queued <> slot then entry
+          else begin
+            replaced := true;
+            let payload = if kind = Event_query_changed && Json.get "reset" prior = Some (Json.Bool true)
+              then prior else args in
+            (slot, payload, writes, services, reads, resolve)
+          end) runner.queued_events;
+      if not !replaced then
         ignore (invoke_event ?writes runner ~slot ~args services reads)
     end)
     (Plugin_broker.events runner.broker runner.session)

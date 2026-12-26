@@ -87,6 +87,9 @@ let install_pdf_shortcuts () =
 
 let main root =
   Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files;
+  Platform_web.on_appearance_change (fun dark ->
+    if Ui_services.theme_mode () = "system" then
+      Settings_view.apply_theme_dom (if dark then "dark" else "light"));
   Keyboard_capture.install ();
   Pane_driver_web.install ();
   install_error_reporting ();
@@ -254,6 +257,8 @@ let main root =
       | None -> None);
   Plugins_view.webview_section_hook := Some Webview_launcher.section;
   Page.webview_view_hook := Some Webview_view.view;
+  Split_picker.extension_panes := (fun () ->
+    Webview_host.all () |> List.map (fun (p : Webview_host.instance) -> p.id, p.name));
   Properties_view.install ();
   Editor_commands.install ();
   Editor_keys.install_once ();

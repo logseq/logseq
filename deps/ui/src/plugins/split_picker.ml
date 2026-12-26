@@ -1,0 +1,178 @@
+(* The destination owns its input and results. No palette or global search state. *)
+open Lui_elements
+module L = Layout_model
+module C = Core_plugins
+
+type target = Document of L.payload | Create of string | Launch of (unit -> L.payload)
+type choice = { title : string; icon : string; target : target }
+
+let extension_panes : (unit -> (string * string) list) ref = ref (fun () -> [])
+
+let plugins model query =
+  let items = Pane_plugins.available model |> List.map (fun ((p : C.plugin), icon, create) ->
+    { title = I18n.t p.label; icon; target = Launch create }, (if p.id = C.Chats then "Chats ChatGPT" else C.name p.id)) in
+  let items = items @ List.map (fun (id, title) ->
+    { title; icon = "puzzle"; target = Document (L.Plugin (id, None)) }, id) (!extension_panes ()) in
+  let items = items @ List.map (fun (key, title) ->
+    { title; icon = "puzzle"; target = Document (C.sdk_pane key) }, key)
+    (Plugin_popup_view.destinations ()) in
+  let extract (item, name) = item.title ^ " " ^ name in
+  List.map fst (if query = "" then items else Fuzzy.fuzzy_search ~extract ~limit:8 items query)
+
+let document ~recent row =
+  let uuid = match Wire.map_get_uuid row "block/uuid" with
+    | Some _ as id -> id | None -> Wire.map_get_string row "block/uuid" in
+  let title = List.find_map (Wire.map_get_string row)
+    ["navigation-title"; "block.temp/unique-title"; "block.temp/original-title"; "block/title"] in
+  match uuid, title with
+  | Some id, Some title when title <> "" ->
+      let page = recent || Wire.get row "page?" = Some (Wire.Bool true) in
+      Some { title; icon = (if page then "file-text" else "circle-dot");
+             target = Document (if page then L.Page id else L.Block id) }
+  | _ -> None
+
+let search repo query =
+  if query = "" then
+    let ids = Sidebar_state.recent_ids_of_storage repo |> List.map (fun i -> Wire.Int i) in
+    Runtime.invoke "thread-api/get-recent-pages" [Wire.String repo; Wire.List ids]
+  else
+    let config = (Runtime.model ()).Model.graph_config in
+    let accents = "feature/enable-search-remove-accents?" in
+    let options = Wire.Map [
+      Wire.kw "built-in?", Wire.Bool true; Wire.kw "limit", Wire.Int 12; Wire.kw "search-limit", Wire.Int 100;
+      Wire.kw "enable-snippet?", Wire.Bool false;
+      Wire.kw accents, Wire.Bool (Wire.get config accents <> Some (Wire.Bool false)) ] in
+    Runtime.invoke "thread-api/search-blocks" [Wire.String repo; Wire.String query; options]
+
+let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
+  let state initial = Signal.state ctx.Lui_ui.ui_scheduler initial in
+  let query = state "" and results = state (Ok []) and cursor = state 0 in
+  let repo = Runtime.repo () in
+  let timer = ref None and generation = ref 0 in
+  let invalidate () =
+    incr generation;
+    Option.iter Ui_services.timers_clear_timeout !timer;
+    timer := None in
+  Signal.on_dispose ctx.ui_scope invalidate;
+  let choices model q results =
+    let title = String.trim q in
+    let create = match results with
+      | Ok rows when title <> "" && not (List.exists (function
+          | { target = Document (L.Page _); title = name; _ } ->
+              Fuzzy.lowercase name = Fuzzy.lowercase title
+          | _ -> false) rows) ->
+          [{ title = I18n.t1 "split.search/create-page" title;
+             icon = "plus"; target = Create title }]
+      | _ -> [] in
+    plugins model title @ Result.value results ~default:[] @ create in
+  let current () = choices (Runtime.model ()) (Runtime.signal_get query) (Runtime.signal_get results) in
+  let select item =
+    invalidate ();
+    match item.target with
+    | Create title ->
+        let request = !generation in
+        Signal.set results (Error "ui/loading");
+        let open Js.Promise in
+        ignore (Sdk_util.create_page_for_repo ~origin:User_edit repo title
+          |> then_ (fun created ->
+            if request = !generation && Runtime.repo () = repo then
+              (match created with
+               | Some (uuid, _) -> choose (L.Page uuid)
+               | None -> Runtime.signal_set results (Error "search/select-error"));
+            resolve ())
+          |> catch (fun error ->
+            Ui_services.log_error ("Split page creation failed", error);
+            if request = !generation then Runtime.signal_set results (Error "search/select-error");
+            resolve ()))
+    | Document (L.Block uuid) ->
+        let request = !generation in
+        let invoke name args = Subs_state.task_of_promise (Runtime.invoke name args) in
+        let open Js.Promise in
+        ignore (Subs_state.promise_of_task (Block_reveal.resolve ~invoke repo uuid)
+          |> then_ (fun reveal ->
+            if request = !generation && Runtime.repo () = repo then begin
+              match reveal with
+              | Some { Block_reveal.zoom = false; page_uuid = Some page; target_uuid } ->
+                  choose (L.Anchored_page (page, "ls-block-" ^ target_uuid))
+              | Some target -> choose (L.Page target.target_uuid)
+              | None -> Runtime.signal_set results (Error "search/select-error")
+            end;
+            resolve ())
+          |> catch (fun error ->
+            Ui_services.log_error ("Split block reveal failed", error);
+            if request = !generation then Runtime.signal_set results (Error "search/select-error");
+            resolve ()))
+    | Document payload -> choose payload
+    | Launch create -> choose (create ()) in
+  (* Return can arrive while the debounced query is still in flight. *)
+  let pending = ref false in
+  let submit () =
+    match List.nth_opt (current ()) (Runtime.signal_get cursor) with
+    | Some item -> select item
+    | None -> pending := Runtime.signal_get results = Error "ui/loading" in
+  let update raw =
+    pending := false;
+    invalidate ();
+    Signal.set query raw;
+    Signal.set cursor 0;
+    Signal.set results (Error "ui/loading");
+    let q = String.trim raw and request = !generation in
+    let publish value =
+      if request = !generation && Runtime.repo () = repo then begin
+        Runtime.signal_set results value;
+        if !pending then (pending := false; submit ())
+      end in
+    timer := Some (Ui_services.timers_timeout (fun () ->
+      timer := None;
+      let open Js.Promise in
+      ignore (search repo q |> then_ (fun rows ->
+        let rows = match rows with
+          | Wire.List xs | Wire.Array xs -> xs
+          | _ -> failwith "Invalid split search result" in
+        publish (Ok (List.filter_map (document ~recent:(q = "")) rows
+                     |> List.take (if q = "" then 5 else 12)));
+        resolve ()) |> catch (fun err ->
+          Ui_services.log_error ("Split search failed", err);
+          publish (Error "search/select-error");
+          resolve ()))) (if q = "" then 0 else 100)) in
+  let navigate = function
+    | Key { key = "Escape"; _ } -> cancel ()
+    | Key _ -> ()
+    | (Next | Previous) as direction ->
+        pending := false;
+        let count = List.length (current ()) in
+        if count > 0 then Signal.update cursor (fun i ->
+          (i + count + (if direction = Next then 1 else -1)) mod count) in
+  let destinations = Logseq_el.own ctx (Signal.cutoff ( = )
+    (Logseq_el.own ctx (Signal.map (fun _ -> Plugin_popup_view.destinations ())
+      (Plugin_host.dirty_value ctx.Lui_ui.ui_scheduler)))) in
+  let suffix = string_of_int leaf in
+  let input_id = "split-search-" ^ suffix in
+  Ui_services.dom_subscribe_field_key ~scope:ctx.ui_scope ~identifier:input_id
+    (function "Escape" -> cancel (); true | _ -> false);
+  let prompt = I18n.t "split.search/placeholder" in
+  column ~key:("split-picker-" ^ suffix) ~grow:1. ~padding:16 ~gap:8 ~min_width:0 ~min_height:0
+    [ Ui_components.with_props
+        [Ui_components.Prop.focus_shadow Ui_navigation.field_focus]
+        (Ui_components.input ~key:"search" ~accessibility_identifier:input_id
+        ~data_attrs:["data-search-keys", "escape"] ~label:prompt ~placeholder:prompt ~autofocus:true ~height:40 ~padding_horizontal:12
+        ~corner_radius:10 ~text:(reactive (Signal.value query))
+        ~on_appear:(fun () -> update (Runtime.signal_get query))
+        ~on_input:update ~on_navigate:navigate
+        ~on_submit:submit [])
+    ; scroll ~grow:1. ~min_height:0
+        [ reactive ~equal:(fun (a, q, r, ps) (b, q2, r2, ps2) ->
+            a.Model.graph_config == b.Model.graph_config && q = q2 && r == r2 && ps = ps2)
+          (fun model q data _ ->
+            let rows = choices model q data in
+            let notice = match data, rows with
+              | Error key, _ -> [text ~value:(I18n.t key) []]
+              | Ok _, [] -> [text ~value:(I18n.t "search/no-result") []]
+              | _ -> [] in
+            column ~gap:2 (List.mapi (fun i item ->
+              let key = "split-result-" ^ suffix ^ "-" ^ string_of_int i in
+              Ui_components.button ~key ~accessibility_identifier:key
+                ~variant:`ghost ~main:`start ~text_alignment:`start ~height:36 ~min_width:0
+                ~background:(reactive (fun n -> if i = n then "var(--lx-gray-04)" else "transparent") (Signal.value cursor))
+                ~icon:(`app item.icon) ~text:item.title ~on_press:(fun () -> select item) []) rows @ notice))
+            (Runtime.model_signal ()) (Signal.value query) (Signal.value results) destinations ] ])

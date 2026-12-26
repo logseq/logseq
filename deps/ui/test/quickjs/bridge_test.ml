@@ -50,6 +50,15 @@ let case ?(grants = capabilities) ?(change = None_pending) ?(repeat = false) nam
   { name; source; grants; change; repeat; expected }
 
 let cases = [
+  case ~grants:[Graph_read] "query projections require query authority"
+    {|export async function run(host) { await host.queryWindow([1,0,10,"[:find ?e :where [?e :block/uuid]]",[]]); return []; }|}
+    (Error Permission_denied);
+  case ~grants:[Graph_read;Db_query] "query windows are bounded"
+    {|export async function run(host) { await host.queryWindow([1,0,129,"[:find ?e :where [?e :block/uuid]]",[]]); return []; }|}
+    (Error Invalid_request);
+  case ~grants:[Graph_read] "workspace operations require the UI grant"
+    {|export async function run(host) { await host.workspace("snapshot","",""); return []; }|}
+    (Error Permission_denied);
   case ~grants:[Graph_read] "DB subscriptions require query authority"
     {|export async function run(host) { await host.subscribeEvent("db", () => []); return []; }|}
     (Error Permission_denied);
@@ -148,6 +157,34 @@ let cases = [
     {|export async function run(host){
       await host.registerEditorCommand({key:"test",label:"Test"},()=>[]); return [];
     }|} (Error Permission_denied);
+  case "a pane factory requires a live callback"
+    {|export async function run(host){
+      await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceSlot:17}); return [];
+    }|} (Error Invalid_request);
+  case "versioned pane events require a factory"
+    {|export async function run(host){
+      await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceVersion:2}); return [];
+    }|} (Error Invalid_request);
+  case "shared surfaces require a live dispatcher"
+    {|export async function run(host){
+      await host.registerSurface({kind:"sidebar",key:"notes",title:"Notes",actionSlot:17}); return [];
+    }|} (Error Invalid_request);
+  case "factories cannot install a second dispatcher"
+    {|export async function run(host){
+      const {slot} = await host.allocateCallback(() => []);
+      await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceSlot:slot,actionSlot:slot});
+      return [];
+    }|} (Error Invalid_request);
+  case "unsupported pane event versions fail registration"
+    {|export async function run(host){
+      const {slot} = await host.allocateCallback(() => []);
+      await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceSlot:slot,instanceVersion:4});
+      return [];
+    }|} (Error Invalid_request);
+  case "only pane descriptors can opt into agent navigation"
+    {|export async function run(host){
+      await host.registerSurface({kind:"sidebar",key:"notes",title:"Notes",agentOpen:true}); return [];
+    }|} (Error Invalid_request);
   case "callback slots cannot be supplied by JavaScript"
     {|export async function run(host){
       await host.registerEditorCommand({key:"test",label:"Test"},1); return [];
@@ -285,6 +322,20 @@ let network_probe () =
            ; "capabilities", Json.Array (Array.of_list (List.map (fun name -> Json.String name) capabilities)) ]
          @ network ))
   in
+  let compatible version =
+    Result.bind (manifest_with [] ["minHostVersion", Json.String version])
+      (Plugin_manifest.check_host ~version:"2.10.3") in
+  List.iter (fun required ->
+    if Result.is_error (compatible required) then failwith ("compatible version rejected: " ^ required))
+    ["2.9.99"; "2.10"; "2.10.3"];
+  List.iter (fun required ->
+    if compatible required <> Error (Plugin_manifest.Version_not_supported required) then
+      failwith ("future version accepted: " ^ required))
+    ["2.10.4"; "2.11"; "9999.0.0"];
+  List.iter (fun required ->
+    if compatible required <> Error (Plugin_manifest.Invalid_field "minHostVersion") then
+      failwith ("invalid minimum accepted: " ^ required))
+    ["2..3"; "x.y"; "-1.0"; "2.0.3.4"];
   (match manifest_with [ "network" ]
      [ "network", Json.Object [ "domains", Json.Array [| Json.String "API.EXAMPLE.com" |] ] ] with
    | Ok manifest when manifest.Plugin_manifest.capabilities = [network_grant [ "api.example.com" ]] -> ()
@@ -607,7 +658,8 @@ let media_redirect_probe () =
         flush ();
         Option.get !observed
       in
-      let descriptor = get (surface_descriptor (Json.Object [ "key", Json.String "main"; "title", Json.String "Main" ])) in
+      let descriptor = get (surface_descriptor (Json.Object
+        [ "key", Json.String "main"; "title", Json.String "Main"; "kind", Json.String "popup" ])) in
       (match settle (Plugin_broker.dispatch broker session invocation (Register_surface descriptor)) with
        | Ok Surface_registered -> ()
        | Error error -> failwith ("surface registration failed: " ^ error_name error)

@@ -536,6 +536,75 @@ let progressive_stream_probe () =
        | None -> false)
   end
 
+(* A native web view can deliver navigation after its graph has gone away.
+   Exercise both sides of the model/layout handoff with a reused leaf ID. *)
+let browser_commit_probe scheduler =
+  let module L = Layout_model in
+  let saved_repo = !Runtime.current_repo and saved_state = !Layout_state.st_ref in
+  let make repo path =
+    let layout = L.of_page (L.Browser ("https://example.org/" ^ path)) in
+    let st = { Layout_state.layout = Signal.state scheduler layout;
+      preview = Signal.state scheduler None; canvas_width = Signal.state scheduler 0;
+      gen = Signal.state scheduler 0; repo = Some repo; last_synced_route = None;
+      enabled = true; restore_pending = false; persisted_layout = layout } in
+    Layout_state.flush_persist st;
+    st in
+  let a = make "a" "one" and b = make "b" "two" in
+  let leaf = (L.active a.persisted_layout).focus in
+  check "browser probe reuses leaf" (leaf = (L.active b.persisted_layout).focus);
+  let snapshot st =
+    let key = "ls-layout-state-v2-" ^ Option.get st.Layout_state.repo in
+    Runtime.signal_get st.layout, Option.get (Ui_services.storage_get key) in
+  let before_a = snapshot a and before_b = snapshot b in
+  Runtime.current_repo := Some "b";
+  List.iter (fun st ->
+    Layout_state.st_ref := Some st;
+    Browser_pane.commit_url "a" leaf "https://example.org/stale";
+    check "late commit changes neither live nor stored layout"
+      (snapshot a = before_a && snapshot b = before_b)) [a; b];
+  Browser_pane.commit_url "b" leaf "https://example.org/current";
+  let layout, stored = snapshot b in
+  check "current commit updates only the owner"
+    (layout <> fst before_b && stored <> snd before_b && snapshot a = before_a);
+  Layout_state.st_ref := saved_state;
+  Runtime.current_repo := saved_repo
+
+let chat_preview_probe () =
+  let module S = Chats_markdown.Stream in
+  let stream = S.create () in
+  let previous = ref [] and parsed = ref 0 in
+  let publish () =
+    let chunks = S.snapshot stream in
+    List.iteri (fun i text ->
+      if List.nth_opt !previous i <> Some text then parsed := !parsed + String.length text) chunks;
+    previous := chunks in
+  let delta = String.make 62 'a' ^ "\n\n" in
+  for _ = 1 to 2048 do if S.append stream delta then publish () done;
+  publish ();
+  let answer = String.concat "" (List.init 2048 (fun _ -> delta)) in
+  check "stream preserves all Markdown" (String.concat "" !previous = answer);
+  check "stable paragraphs are not reparsed" (!parsed < 24 * String.length answer);
+  S.reset stream;
+  let fence = "```ocaml\n" ^ String.make 3000 'x' ^ "\n\nlet x = 1" in
+  ignore (S.append stream fence);
+  check "unfinished code fence stays together" (S.snapshot stream = [fence]);
+  S.reset stream;
+  check "stream reset removes all preview chunks" (S.snapshot stream = []);
+  let turn = Chats_graph.turn None "Question" "Completed **answer**" in
+  let interrupted =
+    try promise (Chats_graph.save repo ~current:(fun () -> false) turn); false
+    with Failure message -> message = "Chat pane closed" in
+  check "unmount interrupts the save before commit" interrupted;
+  let retry = match Chats_pane.resume (Some turn) with
+    | Some question, [body], Unsaved retry, _
+        when question = turn.question && body = turn.answer && retry == turn -> retry
+    | _ -> failwith "failed turn lost answer or original retry IDs" in
+  for _ = 1 to 2 do promise (Chats_graph.save repo ~current:(fun () -> true) retry) done;
+  check "replaying a recovered save writes one pair of message blocks"
+    (promise (Chats_graph.messages repo turn.thread) =
+       [{Chats_graph.role=User; text=turn.question}; {Chats_graph.role=Assistant; text=turn.answer}]);
+  check "discarded turn has no retry" (Chats_pane.resume None = (None, [], Idle, ""))
+
 let run path =
   check "owned graph root" (Sys.file_exists
     (Filename.concat (Sys.getenv "LOGSEQ_ROOT_DIR") ".quickjs-sdk-probe"));
@@ -558,6 +627,8 @@ let run path =
   let application = Lui_runtime.create scheduler backend in
   Runtime.app_flush := (fun () -> ignore (Lui_runtime.flush application));
   Runtime.schedule_flush := (fun callback -> callback ());
+  chat_preview_probe ();
+  browser_commit_probe scheduler;
   canvas_reconcile_probe application scheduler;
   wheel_registration_probe application scheduler;
   wheel_delivery_probe application scheduler;
@@ -575,6 +646,12 @@ let run path =
         "kind", Json.String "popup"; "chrome", Json.String "bare"]) with
    | Error _ -> check "invalid surface chrome rejected" true
    | Ok _ -> failwith "invalid surface chrome accepted");
+  let module L = Workspace_sdk.Layout in
+  let sections = Workspace_sdk.Sidebar.content in
+  let tabs () = L.tabs ~count:6 ~active:3 ~width:(Some 800) ~previous:0 in
+  let split () = L.arrange ~width:800 [0.5; 0.5] in
+  let canvas () = L.canvas ~tiled:false ~tool:false in
+  let initial_workspace = tabs (), split (), canvas (), sections () in
   let id = success (plugin_id "ui-probe") in
   let source = source path in
   (* Graph_write because the fixture exercises journal navigation, which
@@ -582,14 +659,56 @@ let run path =
   let grants = [Editor_read; Editor_command; Graph_read; Graph_write; Db_query; Plugin_protocol.Network { network_domains = ["*"]; network_private = true }] in
   Plugin_broker.chrome_wired := true;
   let runner = task (Plugin_host.load_command_plugin ~renderers:[":linkpreview"] ~id ~grants ~source) |> success in
+  check "installed layout overrides the cached canvas and tab geometry"
+    (canvas () = `Panes && (tabs ()).first = 3 && (tabs ()).limit = 133 &&
+     split () = [0,400; 405,400]);
+  let custom_sidebar () = sections () = `Surface "ui-probe/reading" in
+  check "sidebar is bound to its owning plugin" (custom_sidebar ());
+  let sidebar_plugin code =
+    let source = "export async function run(host) { " ^ code ^ " return []; }" in
+    task (Plugin_host.load_command_plugin ~renderers:[] ~id:(success (plugin_id "sidebar-probe"))
+      ~grants:[Editor_command] ~source) in
+  let surface = "await host.registerSurface({key:'reading',title:'Reading',kind:'sidebar'});" in
+  let projection = "await host.registerWorkspaceProvider('sidebar','compact',() => " ^
+    "({header:['graph'],body:['recents','favorites']}));" in
+  let alternate = success (sidebar_plugin projection) in
+  check "a section provider can replace a custom tree"
+    (sections () = `Sections ([`Graph], [`Recents; `Favorites]));
+  Plugin_host.unload_command_plugin alternate;
+  check "removing the section provider restores the tree" (custom_sidebar ());
+  List.iter (fun code ->
+    check "failed activation cannot replace the current sidebar"
+      (Result.is_error (sidebar_plugin code) && custom_sidebar ()))
+    [surface; surface ^ projection; projection ^ surface;
+     surface ^ "await host.setUiTree('reading',{type:'bad'});"];
+  let overlay body =
+    let source = "export async function run(host) { await host.registerWorkspaceProvider(" ^
+      "'layout', 'override', req => {" ^ body ^ "}); return []; }" in
+    let id = success (plugin_id "override-probe") in
+    task (Plugin_host.load_command_plugin ~renderers:[] ~id ~grants:[Editor_command] ~source)
+    |> success in
+  let second = overlay "return [[0,500],[505,320]];" in
+  check "later provider takes precedence" (split () = [0,500; 505,320]);
+  Plugin_host.unload_command_plugin second;
+  check "unloading restores the previous provider" (split () = [0,400; 405,400]);
+  List.iter (fun body ->
+    let broken = overlay body in
+    check "bad projection restores earlier provider" (split () = [0,400; 405,400]);
+    check "failed contribution does not retire other plugin features"
+      (Plugin_runner.current broken.Plugin_host.runner && canvas () = `Panes);
+    Plugin_host.unload_command_plugin broken)
+    ["return [[0,500],[2,320]];"; "return [[0,500]];"; "throw Error('bad layout');";
+     "return Promise.resolve([]);"; "while (true) {}"];
 
   let surfaces = Plugin_host.portable_surfaces () in
-  check "four surfaces registered" (List.length surfaces = 4);
+  check "six surfaces registered" (List.length surfaces = 6);
+  check "only panes are workspace destinations"
+    (Plugin_popup_view.destinations () = ["ui-probe/study", "Study"]);
   check "surface registration order"
     (List.map
        (fun surface -> Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor)
        surfaces
-     = [ "main"; "growth"; "churn"; "late-popup" ]);
+     = [ "main"; "growth"; "churn"; "study"; "late-popup"; "reading" ]);
   (* the growth panel re-rendered 40 structurally different trees; hoarding the
      path-keyed callback slots would be ~6500 live entries against a bounded
      table, so the runtime would already have retired with Resource_limit *)
@@ -700,15 +819,29 @@ let run path =
     | _ -> failwith "unexpected child kinds" in
 
   let services, reads, writes = Plugin_read_services.capture_editor ~id in
-  let fire slot args =
-    match task (Plugin_host.invoke_surface_event ~writes ~id:"ui-probe" ~slot ~args services reads) with
+  let invoke key slot args =
+    let descriptor = (surface_of key).Plugin_host.surface_descriptor in
+    let slot, args = Plugin_protocol.surface_event descriptor ~slot ~args in
+    Plugin_host.invoke_surface_event ~writes ~id:"ui-probe" ~slot ~args services reads in
+  let fire ?(key = "main") slot args =
+    match task (invoke key slot args) with
     | Ok _ -> ()
     | Error error -> failwith ("event: " ^ error_name error) in
 
+  let sidebar_children () =
+    children_of (Option.get (surface_of "reading").Plugin_host.surface_tree) in
+  let review_slot = match (sidebar_children ()).(1) with
+    | Plugin_ui.Button b -> b.on_press
+    | _ -> failwith "missing sidebar button" in
+  fire ~key:"reading" review_slot Json.Null;
+  check "sidebar event publishes a new tree"
+    (text_is "Reviews: 1" (sidebar_children ()).(0));
   fire press_slot Json.Null;
   check "button press increments" (text_is "count:1 text: enabled:true label:def" (tree_of ()));
 
   fire input_slot (Json.Object ["value", Json.String "hi"]);
+  check "sidebar reacts to values shared with a popup"
+    (text_is "hi" (sidebar_children ()).(2));
   check "input change updates text" (text_is "count:1 text:hi enabled:true label:def" (tree_of ()));
 
   fire toggle_slot Json.Null;
@@ -816,7 +949,7 @@ let run path =
   (* rapid user-driven events must queue and all land: a burst of presses
      exercises the busy/queued flush path that kills runtimes on device *)
   let burst = List.init 8 (fun _ ->
-    observe (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot:press_slot ~args:Json.Null services reads)) in
+    observe (invoke "main" press_slot Json.Null)) in
   List.iter (fun pending -> ignore (await pending)) burst;
   spin (fun () -> text_is "count:20 text:g:testgraph enabled:false label:set" (tree_of ()));
   check "burst of rapid presses all land" (text_is "count:20 text:g:testgraph enabled:false label:set" (tree_of ()));
@@ -878,7 +1011,7 @@ let run path =
         | Drop_target node -> contains_canvas node.target_child
         | Drag_source node -> contains_canvas node.source_child
         | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Circle _
-        | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> false
+        | Navigation _ | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> false
       in
       let has_canvas = contains_canvas tree in
       let plugin = Plugin_protocol.plugin_id_value plugin in
@@ -984,10 +1117,7 @@ let run path =
    | None -> ()
    | Some error -> failwith ("network probe server: " ^ error));
 
-  (* Layout-switch regression: toggling between two layouts of 128 replaced
-     controls allocates 128 slots and drops the other 128 in the same
-     invocation. Releases must travel as one bounded request, and the dropped
-     slots must really come back once the panel returns to its bare shape. *)
+  (* Adding 256 buttons must stay within a single invocation's host call budget. *)
   let churn_node () =
     match (surface_of "churn").Plugin_host.surface_tree with
     | Some node -> node
@@ -1004,26 +1134,28 @@ let run path =
     | Plugin_ui.Column column -> Array.length column.children
     | _ -> -1 in
   let callbacks_before = Plugin_runner.callback_count runner.Plugin_host.runner in
-  fire churn_slot Json.Null;
-  check "flat layout has header plus 128 controls" (churn_children () = 129);
+  fire ~key:"churn" churn_slot Json.Null;
+  check "flat layout has header plus 256 controls" (churn_children () = 257);
   check "first layout switch keeps the runtime open"
     (Plugin_runner.current runner.Plugin_host.runner
      && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
-  check "flat layout allocated its controls"
-    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before + 128);
-  fire churn_slot Json.Null;
+  check "flat layout uses one dispatcher"
+    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before);
+  fire ~key:"churn" churn_slot Json.Null;
   check "nested layout wraps the controls" (churn_children () = 2);
   check "second layout switch keeps the runtime open"
     (Plugin_runner.current runner.Plugin_host.runner
      && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
-  check "nested layout reclaimed the flat controls"
-    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before + 128);
-  fire churn_slot Json.Null;
+  check "nested layout keeps the dispatcher"
+    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before);
+  fire ~key:"churn" churn_slot Json.Null;
   check "bare layout restored" (churn_children () = 1);
   check "obsolete layout slots reclaimed"
     (Plugin_runner.callback_count runner.Plugin_host.runner <= callbacks_before);
 
   Plugin_host.unload_command_plugin runner;
+  check "unloading restores all built-in projections"
+    ((tabs (), split (), canvas (), sections ()) = initial_workspace);
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);
 
   (* A runnable invocation that spans more than one QuickJS poll slice must

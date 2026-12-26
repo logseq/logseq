@@ -225,6 +225,8 @@ type t = {
   rtc_uploading : bool;
   data_gen : int;
 }
+val sidebar_enabled : t -> bool
+val sidebar_visible : t -> bool
 val flashcards_enabled : t -> bool
 val initial : t
 val empty_block : uuid:string -> title:string -> is_page:bool -> block

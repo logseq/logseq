@@ -16,7 +16,7 @@ type env = {
   corner : unit -> rect;
 }
 
-type content = Embed of string option | Audio | Video
+type content = Embed of string option | Audio | Video | Browser
 
 type playback_check
 
@@ -51,12 +51,18 @@ type state = {
   mutable source_rejected : bool;
   mutable cache_bypass_requested : bool;
   mutable load_generation : int;
+  mutable browser_token : (string * int) option;
+  mutable browser_node : int option;
+  mutable browser_committed : string;
+  mutable browser_command : string;
 }
 
 type t = {
   env : env;
   states : (int, state) Hashtbl.t;
+  browser_keys : (string * int, int) Hashtbl.t;
   pending_seeks : (int, int) Hashtbl.t;
+  mutable next_browser_key : int;
   mutable frame_index : int;
   mutable backend_error : string;
   mutable passive_paints : int;
@@ -69,7 +75,8 @@ type t = {
 }
 
 let create env =
-  { env; states = Hashtbl.create 8; pending_seeks = Hashtbl.create 4
+  { env; states = Hashtbl.create 8; browser_keys = Hashtbl.create 4
+  ; pending_seeks = Hashtbl.create 4; next_browser_key = -1
   ; frame_index = 0; backend_error = ""; passive_paints = 0
   ; input_capture = false; painted = []; focused = None; window_focused = true
   ; pressed = None
@@ -95,7 +102,11 @@ let log fmt =
 
 let count t = Hashtbl.length t.states
 
-let ids t = Hashtbl.fold (fun id _ acc -> id :: acc) t.states []
+(* A browser uses a persistent session key across pane remounts. Repaint
+   and hit testing must always address the currently mounted LUI node. *)
+let paint_node state = Option.value state.browser_node ~default:state.id
+
+let ids t = Hashtbl.fold (fun _ state acc -> paint_node state :: acc) t.states []
 
 let begin_frame t =
   t.frame_index <- t.frame_index + 1;
@@ -148,7 +159,7 @@ let youtube_source source =
 let youtube_embed state =
   match state.content with
   | Embed _ -> youtube_source state.source
-  | Audio | Video -> false
+  | Audio | Video | Browser -> false
 
 let hosted_youtube source sandbox =
   (* Navigate the app's YouTube embeds to the wrapper used by Logseq mobile.
@@ -277,7 +288,7 @@ let local_path_for content store id source =
   match content with
   | Audio -> Asset_dom.local_webm_path source
   | Video -> local_video_path store id source
-  | Embed _ -> None
+  | Embed _ | Browser -> None
 
 let youtube_driver frame_id start =
   let start_script =
@@ -500,6 +511,7 @@ let webview_source ~local_path ~pin_host source content =
   | _, Audio -> Lui_webview.Html (media_html ~tag:"audio" ~attributes:"" ~pin_host source, "")
   | _, Video when Sys.win32 -> Lui_webview.Html (windows_video_html ~pin_host source, "")
   | _, Video -> Lui_webview.Html (media_html ~tag:"video" ~attributes:" playsinline" ~pin_host source, "")
+  | _, Browser -> Lui_webview.Url source
   | _, Embed sandbox ->
     match hosted_youtube source sandbox with
     | Some (url, _) -> Lui_webview.Url url
@@ -647,7 +659,7 @@ let ensure t state source content ~local_path ~pin_host ~frame ~clipped =
          in
          if Host_platform.is_macos then begin
            try
-             state.playback_check <- Some (track_playback host);
+             if content <> Browser then state.playback_check <- Some (track_playback host);
              load view document
            with exn ->
              Option.iter untrack_playback state.playback_check;
@@ -730,6 +742,7 @@ let discard t id =
   | Some state ->
     hide t state;
     close_view state;
+    Option.iter (Hashtbl.remove t.browser_keys) state.browser_token;
     Hashtbl.remove t.states id
   | None -> ()
 
@@ -818,6 +831,74 @@ let solid_export_placeholder r =
     ~c2:(color 243 244 246 255) ~grad:(0., 0., 0., 0.) ~border:(0., 0., 0., 0.)
     ~bcolor:(color 0 0 0 0) ~dashed:false ~alpha:1.
 
+(* Browser events are delivered by the host executable, which owns the
+   patch-application pipeline. The default sink is inert so headless tests can
+   exercise the webview lifetime without a mounted LUI application. *)
+let browser_event_sink = ref (fun _node _identifier _name _payload -> ())
+
+let browser_key t token =
+  match Hashtbl.find_opt t.browser_keys token with
+  | Some key -> key
+  | None ->
+    let key = t.next_browser_key in
+    t.next_browser_key <- t.next_browser_key - 1;
+    Hashtbl.add t.browser_keys token key;
+    key
+
+let emit_browser_event state kind ?error view url =
+  match state.browser_node with
+  | Some node ->
+    let query fn = match view with Some view -> fn view | None -> false in
+    let fields =
+      [ "kind", `String kind
+      ; "url", `String url
+      ; "can-back", `Bool (query Lui_webview.can_go_back)
+      ; "can-forward", `Bool (query Lui_webview.can_go_forward)
+      ; "loading", `Bool (query Lui_webview.is_loading) ]
+      @ match error with
+        | Some message when message <> "" -> [ "error", `String message ]
+        | _ -> []
+    in
+    !browser_event_sink node Browser_pane.identifier "browser-event"
+      (Yojson.Safe.to_string (`Assoc fields))
+  | None -> ()
+
+let emit_browser_status state =
+  let url =
+    if state.browser_committed <> "" then state.browser_committed
+    else state.source
+  in
+  emit_browser_event state "status" state.view url
+
+let browser_command_action command =
+  if command = "" || command = "0" then None
+  else
+    match String.index_opt command ':' with
+    | Some colon when colon + 1 < String.length command ->
+      Some (String.sub command (colon + 1) (String.length command - colon - 1))
+    | _ -> None
+
+let apply_browser_command state command =
+  if command <> state.browser_command then begin
+    state.browser_command <- command;
+    match browser_command_action command, state.view with
+    | Some "back", Some view when Lui_webview.can_go_back view ->
+      Lui_webview.go_back view
+    | Some "forward", Some view when Lui_webview.can_go_forward view ->
+      Lui_webview.go_forward view
+    | Some "reload", Some view when state.source <> "" ->
+      Lui_webview.reload view
+    | Some "navigate", Some view when http_source state.source ->
+      Lui_webview.load_url view state.source
+    | _ -> ()
+  end
+
+let browser_retained state =
+  match state.browser_token with
+  | Some (repo, leaf) ->
+    repo = Option.value !Runtime.current_repo ~default:"" && Browser_pane.retains_leaf leaf
+  | None -> false
+
 let state_for t id content =
   match Hashtbl.find_opt t.states id with
   | Some state -> state
@@ -829,17 +910,27 @@ let state_for t id content =
       ; playback_rate = 1.; playback_wall_at = 0.; player_poll_at = 0.
       ; http_video_fallback = false; local_media = false
       ; local_media_committed = false; source_rejected = false
-      ; cache_bypass_requested = false; load_generation = 0 }
+      ; cache_bypass_requested = false; load_generation = 0
+      ; browser_token = None; browser_node = None; browser_committed = ""
+      ; browser_command = "" }
     in
     Hashtbl.add t.states id state;
     state
 
-let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
+let paint_source ?state_key ?browser_token ?browser_command t content source
+    (ctx : Lui_paint.ctx) store node frame =
   let id = Lui_store.node_id node in
   let local_path = local_path_for content store id source in
-  if not (http_source source || Option.is_some local_path) then []
+  let supported =
+    match content with
+    | Browser -> source = "" || http_source source
+    | Embed _ | Audio | Video -> http_source source || Option.is_some local_path
+  in
+  if not supported then []
   else begin
-    let state = state_for t id content in
+    let key = Option.value state_key ~default:id in
+    let state = state_for t key content in
+    if state.browser_token = None then state.browser_token <- browser_token;
     let passive = t.passive_paints > 0 in
     if not passive then state.painted_frame <- t.frame_index;
     (* Provider iframes are CSS-sized to fill their `.video-embed-frame`
@@ -889,14 +980,29 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
           match content with
           | Audio | Video when Lui_store.bool_prop store id "plugin-media" ->
               media_url_authority source
-          | Audio | Video | Embed _ -> None
+          | Audio | Video | Embed _ | Browser -> None
         in
-        ensure t state source content ~local_path ~pin_host
-          ~frame:(window_rect scale frame) ~clipped:visible;
-        if Option.is_none state.view then hide t state
-        else if state.composited then begin
-          state.input_frame <- Some (visible, hit_id);
-          t.painted <- state :: t.painted
+        let browser_blank = content = Browser && source = "" in
+        if browser_blank then begin
+          state.input_frame <- None;
+          match state.view with
+          | Some _ -> hide t state
+          | None -> ()
+        end
+        else begin
+          ensure t state source content ~local_path ~pin_host
+            ~frame:(window_rect scale frame) ~clipped:visible;
+          if content = Browser then begin
+            let newly_bound = state.browser_node <> Some id in
+            state.browser_node <- Some id;
+            if newly_bound then emit_browser_status state;
+            Option.iter (apply_browser_command state) browser_command
+          end;
+          if Option.is_none state.view then hide t state
+          else if state.composited then begin
+            state.input_frame <- Some (visible, hit_id);
+            t.painted <- state :: t.painted
+          end
         end
       end
     end;
@@ -910,7 +1016,7 @@ let paint_source t content source (ctx : Lui_paint.ctx) store node frame =
         (* Provider frames can be transparent around their content. *)
         let backing =
           match content with
-          | Embed _ -> []
+          | Embed _ | Browser -> []
           | Audio | Video -> [solid_black (if state.composited then clipped else frame)]
         in
         match state.image with
@@ -950,6 +1056,21 @@ let paint t ctx store node frame =
 
 let paint_video t source = paint_source t Video source
 let paint_audio t source = paint_source t Audio source
+
+let paint_browser t ctx store node frame =
+  let id = Lui_store.node_id node in
+  let leaf_id =
+    match Lui_store.int_prop store id "leaf-id" with
+    | Some leaf_id -> leaf_id
+    | None -> invalid_arg "logseq-browser requires a leaf-id property"
+  in
+  let repo = Option.value (Lui_store.string_prop store id "repo") ~default:"" in
+  let token = (repo, leaf_id) in
+  let state_key = browser_key t token in
+  let url = Option.value (Lui_store.string_prop store id "url") ~default:"" in
+  let browser_command = Lui_store.string_prop store id "command" in
+  paint_source ~state_key ~browser_token:token ?browser_command t Browser url
+    ctx store node frame
 
 let seek_youtube t id seconds =
   let seconds = max 0 seconds in
@@ -1111,17 +1232,31 @@ let drain_state state =
             if not state.local_media_committed then state.source_rejected <- true
           end
           else state.error <- message;
+          if state.content = Browser then
+            emit_browser_event state "error" ~error:message (Some view) url;
           log "webview load error id=%d url=%s error=%s" state.id url message
+        | Lui_webview.Did_commit url when state.content = Browser ->
+          let url = if url <> "" then url else Lui_webview.url view in
+          state.browser_committed <- url;
+          state.source <- url;
+          state.error <- "";
+          emit_browser_event state "commit" (Some view) url
+        | Lui_webview.Did_navigate url when state.content = Browser ->
+          emit_browser_event state "navigate" (Some view) url
         | Lui_webview.Did_commit _ when state.local_media ->
           state.local_media_committed <- true;
           watch_media_source_error state view ~local:true
         | Lui_webview.Did_finish url ->
           log "webview finish id=%d url=%s" state.id url;
+          if state.content = Browser then begin
+            let url = if url <> "" then url else Lui_webview.url view in
+            emit_browser_event state "finish" (Some view) url
+          end;
           if macos_remote_video state then watch_video_mute state view;
           if state.http_video_fallback then watch_media_source_error state view ~local:false;
           (match (match state.content with
                   | Embed sandbox -> hosted_youtube state.source sandbox
-                  | Audio | Video -> None) with
+                  | Audio | Video | Browser -> None) with
            | Some (url, start) ->
                let expected_url = Yojson.Safe.to_string (`String url) in
                (* WebView2 does not include the URL in Did_finish. Check it
@@ -1209,7 +1344,8 @@ let pump t store =
                  Bytes.blit pixels 0 image.ipix 0 (Bytes.length pixels);
                  image_changed image
                | _ -> state.image <- Some (new_image ~w ~h pixels));
-              id :: changed)
+              let node = paint_node state in
+              if Lui_store.mem store node then node :: changed else changed)
         t.states videos
     in
     List.fold_left (fun changed (id, source) ->
@@ -1227,16 +1363,22 @@ let end_frame t store =
     t.pending_seeks;
   Hashtbl.filter_map_inplace
     (fun id state ->
-      if not (Lui_store.mem store id)
-         || (match state.content with
-             | Audio | Video ->
-               let source = source_of store id in
-               not (http_source source
-                    || Option.is_some (local_path_for state.content store id source))
-             | Embed _ -> false) then begin
+      let detached =
+        match state.content with
+        | Browser -> not (browser_retained state)
+        | Audio | Video ->
+          not (Lui_store.mem store id)
+          ||
+          (let source = source_of store id in
+           not (http_source source
+                || Option.is_some (local_path_for state.content store id source)))
+        | Embed _ -> not (Lui_store.mem store id)
+      in
+      if detached then begin
         log "webview destroy detached id=%d src=%s" id state.source;
         hide t state;
         close_view state;
+        Option.iter (Hashtbl.remove t.browser_keys) state.browser_token;
         Hashtbl.remove t.pending_seeks id;
         None
       end else begin
@@ -1244,7 +1386,8 @@ let end_frame t store =
           log "webview frame mismatch id=%d painted=%d frame=%d" id state.painted_frame t.frame_index;
           leave_viewport t state
         end;
-        if state.offscreen && Option.is_none state.view && state.error = "" then None
+        if state.content <> Browser && state.offscreen
+           && Option.is_none state.view && state.error = "" then None
         else Some state
       end)
     t.states
@@ -1252,4 +1395,5 @@ let end_frame t store =
 let destroy_all t =
   Hashtbl.iter (fun _ state -> close_view state) t.states;
   Hashtbl.reset t.states;
+  Hashtbl.reset t.browser_keys;
   Hashtbl.reset t.pending_seeks

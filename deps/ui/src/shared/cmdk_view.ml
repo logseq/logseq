@@ -648,8 +648,6 @@ let input_row svs st : t =
              (fun (v : S.view) ->
                if v.S.move_mode then
                  svs.Svs.i18n "cmdk.input/move-blocks-placeholder"
-               else if Option.is_some st.S.split_picker then
-                 svs.Svs.i18n "cmdk.input/split-right-placeholder"
                else svs.Svs.i18n "cmdk.input/default-placeholder")
              view_sig)
         ~on_text:(S.on_input st)
@@ -709,8 +707,7 @@ let action_hints svs st action =
     | Some action -> (
         match action with
         | `open_, has_ref ->
-            [ primary (if has_ref && Option.is_some st.S.split_picker
-                       then "cmdk.action/open-on-right" else "cmdk.action/open") ]
+            [ primary "cmdk.action/open" ]
             @ (if has_ref then
                  [ hint_button svs (svs.Svs.i18n "cmdk.action/open-in-new-tab")
                      [ "mod"; "return" ]
@@ -760,10 +757,9 @@ let palette svs st : t =
 (* -- delegated event handlers -------------------------------------------- *)
 
 let cancel_target st =
-  match st.S.split_picker, (S.get st).S.restore_edit_at_open with
-  | Some picker, _ -> `Trigger picker.trigger
-  | None, Some target -> `Editor target
-  | None, None -> `Body
+  match (S.get st).S.restore_edit_at_open with
+  | Some target -> `Editor target
+  | None -> `Body
 
 let restore_focus_after_close st target selection =
   (* The host dialog restore pass focuses the search trigger after close.
@@ -772,9 +768,6 @@ let restore_focus_after_close st target selection =
     ignore (Ui_services.timers_timeout (fun () ->
       if not (S.get st).S.open_ then
         match target with
-        | `Trigger selector ->
-            Option.iter (fun (el : Ui_services.el) -> el.focus ())
-              (Ui_services.dom_query selector)
         | `Editor target -> st.S.svs.Svs.restore_editing target
         | `Body ->
             Option.iter (fun restore -> restore ()) selection;

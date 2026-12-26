@@ -2348,6 +2348,7 @@ let () =
     | Some parent -> retain_scroll_position store parent
     | None -> ()
   in
+  let end_pin_actions = ref [] in
   let update_scroll_caps id =
     let _, _, right, bottom = content_box id in
     let x, y = Host_interaction.scroll_extent (engine_rect id) ~right ~bottom in
@@ -2380,7 +2381,14 @@ let () =
               cap
             end
         | _ -> cap in
-      Ui.set_scroll_cap ui id cap) cap_y;
+      (* Follow a streaming tail only while the reader is at the previous
+         end. Scrolling up takes precedence until they return to the end. *)
+      let follow = Lui_store.bool_prop (store_of ()) id "scroll-end-pin"
+        && cap > Ui.scroll_cap ui id
+        && Ui.scroll_offset ui id >= Ui.scroll_cap ui id -. 1. in
+      Ui.set_scroll_cap ui id cap;
+      if follow then end_pin_actions := List.rev_append
+        (Ui.scroll_to ui (store_of ()) id cap) !end_pin_actions) cap_y;
     Ui.set_scroll_cap_x ui id x
   in
   let geometry_nodes = Host_interaction.geometry_nodes () in
@@ -2742,6 +2750,8 @@ let () =
   in
   Lui_paint.register_extension ~identifier:"logseq-pdf"
     { Lui_paint.paint = Host_pdf_viewer.paint ~repaint:repaint_node };
+  Lui_paint.register_extension ~identifier:"logseq-terminal"
+    { Lui_paint.paint = Host_terminal.paint ~repaint:repaint_node };
   Pdf.activate_toolbar_action := (fun ~node_id ~instance ~trigger action ->
     let store = store_of () in
     if Ui.accepts_accessibility_input ui store node_id then
@@ -2771,6 +2781,13 @@ let () =
     | _ -> Host_media.video_volume_control id source action);
   Asset_dom.local_media_failed := (fun id source ->
     Host_webviews.local_media_failed webviews id source || Host_media.local_media_failed id source);
+  (* Binding a retained webview can emit an event during paint. Only dispatch
+     it after the frame has finished traversing the mounted tree. *)
+  let browser_events = Queue.create () in
+  Host_webviews.browser_event_sink := (fun node identifier name data ->
+    Queue.push (node, identifier, name, data) browser_events);
+  Lui_paint.register_extension ~identifier:Browser_pane.identifier
+    { Lui_paint.paint = Host_webviews.paint_browser webviews };
   Lui_paint.register_extension ~identifier:"logseq-iframe"
     { Lui_paint.paint = Host_webviews.paint webviews };
   let measure_memo : (int * string * float * float, (float * float) option) Hashtbl.t =
@@ -3642,7 +3659,22 @@ let () =
              input
          | _ -> false)
       in
-      if pdf_owned || Option.is_some media_actions then begin
+      let terminal_owned, terminal_actions =
+        Host_terminal.handle_input store ~scale:!scale_cell
+          ~rect_of:shifted_rect
+          ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
+          ~focused:(Ui.focused ui)
+          ~focus:(fun id ->
+            let moved = id <> Ui.focused ui in
+            Ui.set_focused ui store id;
+            if moved then [ Focus_changed id ] else [])
+          input
+      in
+      if terminal_owned then begin
+        component_input := true;
+        invalidate_component_paint ();
+        terminal_actions
+      end else if pdf_owned || Option.is_some media_actions then begin
         component_input := true;
         invalidate_component_paint ();
         match media_actions, input with
@@ -7662,7 +7694,8 @@ let () =
     let input_reply = `Assoc ["frame", `Int !frame] in
     function
     | Tree (target, visible) ->
-        Some (tree store ~visible_rect:visible_rect_in_viewport
+        Some (tree store ~scale:!scale_cell ~backing_scale:!backing_scale
+          ~visible_rect:visible_rect_in_viewport
           ~focused:(Ui.focused ui) ~frame:!frame target visible)
     | State ->
         Native_embed.with_entry_lock (fun () ->
@@ -7713,7 +7746,7 @@ let () =
         enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
         for _ = 1 to count do enqueue (Mouse_wheel (dx, dy)) done;
         Some input_reply
-    | Drag (x1, y1, x2, y2, steps, hold_ms) ->
+    | Drag { x1; y1; x2; y2; steps; hold_ms; escape } ->
         let backing = !backing_scale in
         let sx x = x /. backing and sy y = y /. backing in
         (match !test_drag with
@@ -7737,6 +7770,11 @@ let () =
              else begin
                let x = sx x2 and y = sy y2 in
                enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+               if escape then begin
+                 let key = test_key (Sdl3.Categories.Keyboard.Scancode.get_from_name "Escape") [] in
+                 enqueue (Key_down key);
+                 enqueue (Key_up key)
+               end;
                enqueue (Mouse_button_up { x; y; button = 1; clicks = 1 });
                test_drag := None;
                Some input_reply
@@ -7967,6 +8005,9 @@ let () =
     let populate_started = perf_s () in
     populate_rects ();
     (* Layout can produce visible-range events. Dispatch after publishing geometry. *)
+    let pin_actions = List.rev !end_pin_actions in
+    end_pin_actions := [];
+    apply_actions pin_actions;
     let dpi_actions = List.rev !dpi_scroll_actions in
     dpi_scroll_actions := [];
     apply_actions dpi_actions;
@@ -8269,6 +8310,16 @@ let () =
     let events_started = perf_s () in
     if drain_fifo_lines () > 0 then last_busy := t0;
     (match Host_webviews.pump webviews (store_of ()) with
+     | [] -> ()
+     | ids ->
+       List.iter (Lui_host.note_paint host) ids;
+       host_req_repaint := true);
+    while not (Queue.is_empty browser_events) do
+      let node, identifier, name, data = Queue.pop browser_events in
+      if Lui_store.mem store node then
+        apply_patches (Native_embed.extension_event node identifier name data)
+    done;
+    (match Host_terminal.pump store ~focused:(Ui.focused ui) with
      | [] -> ()
      | ids ->
        List.iter (Lui_host.note_paint host) ids;
@@ -8822,6 +8873,7 @@ let () =
         let timeout =
           if Host_media.http_video_waiting ~visible:visible_in_viewport then min timeout 50
           else timeout in
+        let timeout = if Host_terminal.active () then min timeout 16 else timeout in
         let timeout = match Text_engine.input_deadline text_engine with
           | None -> timeout
           | Some deadline -> min timeout
@@ -8863,6 +8915,7 @@ let () =
     else run_frame ()
   done);
   Native_server_control.shutdown ();
+  Terminal_pane.shutdown ();
   Host_platform.Accessibility.dispose linux_a11y;
   Host_webviews.destroy_all webviews;
   Host_media.close_http_videos ();

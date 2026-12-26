@@ -663,6 +663,7 @@ let is_title_flow store id =
 let is_flow_root store id =
   let style_class = Lui_store.string_prop store id "style-class" in
   style_class = Some "ed-line"
+  || style_class = Some "chats-paragraph"
   || style_class = Some "markdown-table-cell-text"
   || style_class = Some "property-value-title"
   || num_prop store id "line-clamp" <> None
@@ -1333,8 +1334,13 @@ let text_ops ?ink_at ?positioned t id (r : Lui_scene.rect) fg s =
     | None -> text_layout t id r s in
   let w' = Float.max 0. (r.w -. ((tp.tp_pad_left +. tp.tp_pad_right) *. scale)) in
   let lines =
-    if Lui_store.string_prop store id "text-overflow" = Some "ellipsis"
-       && layout.lay_width *. scale > text_fit_width w' then
+    (* A single-line hint can exceed the width of a narrow sidebar.
+       Preserve the full editing layout for typed and composing text. *)
+    if layout.lay_width *. scale > text_fit_width w'
+       && (Lui_store.string_prop store id "text-overflow" = Some "ellipsis"
+           || (Lui_store.kind store id = "search-field"
+               && not (Option.exists ((<>) "") (Lui_store.string_prop store id "text"))
+               && Lui_store.string_prop store id "placeholder" = Some s)) then
       match Lui_text.truncate ~width:(w' /. scale) layout.lay_base s with
       | Some line -> [|line,layout.lay_lines.(0).ll_baseline|]
       | None -> [||]

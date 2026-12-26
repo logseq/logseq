@@ -33,6 +33,13 @@ type payload =
   | Pdf of string
   | File of string
 
+(* Tool panes render host-provided content and never become the application
+   route themselves. They still live in the same tree, history and workspace
+   model as document panes. *)
+let is_tool_payload = function
+  | Browser _ | Terminal _ -> true
+  | _ -> false
+
 (* one navigation-history entry: the payload plus the scroll offset the
    user had reached — going back restores both *)
 type hist = {
@@ -86,6 +93,7 @@ type workspace = {
   ws_id : id;
   opener : id option;
   root : node;
+  route_owner : id option; (* document behind a focused tool *)
   focus : id; (* leaf_id of the focused leaf *)
   minimized : minimized list; (* oldest first *)
   floating : floating list;
@@ -108,13 +116,13 @@ let mk_leaf leaf_id payload =
 
 let empty () =
   let ws =
-    { ws_id = 1; opener = None; root = Leaf (mk_leaf 2 Home); focus = 2; minimized = []; floating = []; tiled = false }
+    { ws_id = 1; opener = None; route_owner = None; root = Leaf (mk_leaf 2 Home); focus = 2; minimized = []; floating = []; tiled = false }
   in
   { workspaces = [ ws ]; active_ws = 1; next_id = 3; next_z = 1 }
 
 let of_page payload =
   let ws =
-    { ws_id = 1; opener = None; root = Leaf (mk_leaf 2 payload); focus = 2; minimized = []; floating = []; tiled = false }
+    { ws_id = 1; opener = None; route_owner = None; root = Leaf (mk_leaf 2 payload); focus = 2; minimized = []; floating = []; tiled = false }
   in
   { workspaces = [ ws ]; active_ws = 1; next_id = 3; next_z = 1 }
 
@@ -173,6 +181,11 @@ let rec leaves node =
   | Split s -> leaves s.a @ leaves s.b
 
 let all_leaves st = leaves (active st).root
+
+(* Ids are creation-stable rather than position-stable. The canvas keys its
+   mounted panes with this list so moving a pane never moves its mount. *)
+let stable_pane_ids st =
+  List.sort Int.compare (List.map (fun (leaf : leaf) -> leaf.leaf_id) (all_leaves st))
 
 let leaf_count st = List.length (all_leaves st)
 
@@ -365,26 +378,71 @@ let balanced_split s a b =
   let ca = h_cols a and cb = h_cols b in
   Split { s with a; b; ratio = float ca /. float (ca + cb) }
 
-let insert_leaf st leaf_id dir ratio right =
-  let split_id, st = fresh st in
-  let rec insert = function
-    | Leaf l as a when l.leaf_id = leaf_id ->
-        Split { split_id; dir; ratio; a; b = Leaf right }
-    | Leaf _ as node -> node
-    | Split s as node ->
-        let a = insert s.a and b = insert s.b in
-        if a == s.a && b == s.b then node
-        else if s.dir = H && dir = H then balanced_split s a b
-        else Split { s with a; b }
-  in
-  map_active st (fun w -> { w with root = insert w.root; focus = right.leaf_id })
+let rec edit_split ~balance id edit = function
+  | Leaf l when l.leaf_id = id -> edit l
+  | Leaf _ as node -> node
+  | Split s as node ->
+      let visit = edit_split ~balance id edit in
+      let a = visit s.a and b = visit s.b in
+      if a == s.a && b == s.b then node
+      else if balance && s.dir = H then balanced_split s a b
+      else Split { s with a; b }
 
-let split_leaf ?(initial_ratio = 0.5) st leaf_id dir payload =
+let insert_leaf ~balance st leaf_id dir ratio right =
+  let split_id, st = fresh st in
+  let insert l = Split { split_id; dir; ratio; a = Leaf l; b = Leaf right } in
+  map_active st (fun w ->
+    { w with root = edit_split ~balance:(balance && dir = H) leaf_id insert w.root;
+             focus = right.leaf_id })
+
+let split_leaf ?(initial_ratio = 0.5) ?(balance = true) st leaf_id dir payload =
   match find_leaf leaf_id (active st).root with
   | None -> st
   | Some _ ->
       let id, st = fresh st in
-      insert_leaf st leaf_id dir initial_ratio (mk_leaf id payload)
+      insert_leaf ~balance st leaf_id dir initial_ratio (mk_leaf id payload)
+
+(* A preview only divides its source leaf. On acceptance rebalance the
+   same ancestors as a direct split, preserving leaf IDs and visits. *)
+let accept_split st id payload =
+  map_active st (fun w ->
+    let root = edit_split ~balance:true id (fun l -> Leaf { l with payload }) w.root in
+    if root == w.root then w else { w with root; focus = id })
+
+(* Keep the current siblings, including edits or scrolls made while the
+   picker was visible. A normal close would redistribute all their shares. *)
+let dismiss_previews matches w =
+  let rec strip = function
+    | Leaf l when matches l -> None
+    | Leaf _ as n -> Some n
+    | Split s as n ->
+        match strip s.a, strip s.b with
+        | None, x | x, None -> x
+        | Some a, Some b ->
+            Some (if a == s.a && b == s.b then n else Split { s with a; b })
+  in
+  let minimized = List.filter (fun m -> not (matches m.pane)) w.minimized in
+  let w = if List.length minimized = List.length w.minimized then w else { w with minimized } in
+  let result = match strip w.root with
+  | None ->
+      let leaf, minimized = match w.minimized with
+        | m :: rest -> m.pane, rest
+        | [] -> mk_leaf w.focus Home, [] in
+      { w with root = Leaf leaf; focus = leaf.leaf_id; minimized; route_owner = None }
+  | Some root when root == w.root -> w
+  | Some root ->
+      let rec previous last = function
+        | [] -> w.focus
+        | l :: _ when l.leaf_id = w.focus ->
+            if matches l then last else w.focus
+        | l :: rest -> previous (if matches l then last else l.leaf_id) rest
+      in
+      let focus = previous (List.hd (leaves root)).leaf_id (leaves w.root) in
+      { w with root; focus } in
+  match result.route_owner with
+  | Some id when not (List.exists (fun leaf -> leaf.leaf_id = id) (workspace_leaves result)) ->
+      { result with route_owner = None }
+  | _ -> result
 
 (* Balanced ratio targets for every horizontal split on the path from
    the root to [leaf_id], outermost first: each split's ratio becomes
@@ -463,6 +521,10 @@ let close_leaf_real st leaf_id =
       let st = { st with next_id = st.next_id + 1 } in
       map_active st (fun w -> { w with root = Leaf leaf; focus = leaf.leaf_id }))
   | `node _, _ -> close_leaf st leaf_id
+
+let set_route_owner st route_owner =
+  if (active st).route_owner = route_owner then st
+  else map_active st (fun w -> { w with route_owner })
 
 let focus_leaf st leaf_id =
   map_active st (fun w ->
@@ -650,7 +712,7 @@ let resize_floating st flo_id ~w ~h =
 let open_workspace st payload =
   let ws_id = st.next_id and leaf_id = st.next_id + 1 in
   let opener = Some st.active_ws in
-  let ws = { ws_id; opener; root = Leaf (mk_leaf leaf_id payload);
+  let ws = { ws_id; opener; route_owner = None; root = Leaf (mk_leaf leaf_id payload);
              focus = leaf_id; minimized = []; floating = []; tiled = false } in
   (* A child can itself open a tab between two earlier siblings. *)
   let after = List.fold_left (fun last w ->
@@ -669,7 +731,7 @@ let new_workspace st =
   let cur = active st in
   let source = Option.value (find_leaf cur.focus cur.root) ~default:(List.hd (leaves cur.root)) in
   let ws_id = st.next_id and leaf_id = st.next_id + 1 in
-  let ws = { ws_id; opener = None; focus = leaf_id; minimized = []; floating = []; tiled = false;
+  let ws = { ws_id; opener = None; route_owner = None; focus = leaf_id; minimized = []; floating = []; tiled = false;
              root = Leaf { source with leaf_id; back = []; fwd = [] } } in
   { st with workspaces = st.workspaces @ [ ws ]; active_ws = ws_id; next_id = leaf_id + 1 }
 
@@ -749,7 +811,7 @@ let extract_leaf ?before st leaf_id =
   | None -> st
   | Some leaf ->
       let ws_id, rest = fresh rest in
-      let ws = { ws_id; opener = None; root = Leaf leaf; focus = leaf_id;
+      let ws = { ws_id; opener = None; route_owner = None; root = Leaf leaf; focus = leaf_id;
                  minimized = []; floating = []; tiled = true } in
       let after_source = List.concat_map (fun w ->
         if w.ws_id = source.ws_id then [ w; ws ] else [ w ]) rest.workspaces in
@@ -767,6 +829,7 @@ let separate_workspace st ws_id =
             List.mapi
               (fun i leaf ->
                 { ws_id = (if i = 0 then source.ws_id else st.next_id + i - 1)
+                ; route_owner = None
                 ; opener = (if i = 0 then source.opener else None)
                 ; root = Leaf leaf
                 ; focus = leaf.leaf_id
@@ -900,6 +963,7 @@ let serialize st =
             add "}}"
       in
       ser_node w.root;
+      Option.iter (fun id -> add (Printf.sprintf {|,"routeOwner":%d|} id)) w.route_owner;
       Option.iter (fun id -> add (Printf.sprintf {|,"opener":%d|} id)) w.opener;
       if w.minimized <> [] then begin
         add {|,"minimized":[|};
@@ -1064,6 +1128,7 @@ let deserialize text =
                     Some
                       { ws_id
                       ; opener = Option.bind (get "opener" j) as_int
+                      ; route_owner = Option.bind (get "routeOwner" j) as_int
                       ; root
                       ; focus =
                           Option.value

@@ -220,6 +220,14 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
     | Some (Wire.Map _ as m) -> m
     | _ -> Wire.Map []
   in
+  (* Compare on the worker immediately before the synchronous transaction.
+     A stale preview must never modify editor history or reach sync. *)
+  let expected = Cljs_map.get opts "outliner/expected-tx" in
+  let opts = Cljs_map.dissoc_list opts ["outliner/expected-tx"] in
+  if Option.fold ~none:false ~some:(fun tx -> tx <> Wire.Int (Conn.db conn).max_tx) expected then
+    Db_worker_effect.pure (Wire.Map [Wire.keyword "result",
+      Wire.Map [Wire.keyword "conflict", Wire.Bool true]])
+  else
   (try
      (* must run before apply-ops! so undo records pre-op editor state *)
      if not (Outliner_op.preview_request ops) then
@@ -285,7 +293,11 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
          | None -> Wire.Map []
      in
      let response =
-       [ (Wire.keyword "result", operation_result) ]
+       [ (Wire.keyword "result",
+          (match expected with
+           | None -> operation_result
+           | Some _ -> Wire.Map [Wire.keyword "revision", Wire.Int db_after.max_tx;
+                                 Wire.keyword "value", operation_result])) ]
        |> (fun m ->
           if created_block_uuids = [] then m
           else

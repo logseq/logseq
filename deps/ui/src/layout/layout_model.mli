@@ -50,6 +50,7 @@ type workspace = {
   ws_id : id;
   opener : id option;
   root : node;
+  route_owner : id option; (* document behind a focused tool *)
   focus : id;
   minimized : minimized list;
   floating : floating list;
@@ -65,11 +66,14 @@ val fresh : t -> id * t
 val empty : unit -> t
 val of_page : payload -> t
 val active : t -> workspace
+val set_route_owner : t -> id option -> t
 val find_leaf : id -> node -> leaf option
 val find_leaf_in : t -> id -> leaf option
 val leaves : node -> leaf list
 val all_leaves : t -> leaf list
+val stable_pane_ids : t -> id list
 val leaf_count : t -> int
+val is_tool_payload : payload -> bool
 val tiled : workspace -> bool
 val workspace_leaves : workspace -> leaf list
 val columns : t -> leaf list list
@@ -85,7 +89,9 @@ val go_back : t -> id -> t
 val go_fwd : t -> id -> t
 val can_back : t -> id -> bool
 val can_fwd : t -> id -> bool
-val split_leaf : ?initial_ratio:float -> t -> id -> direction -> payload -> t
+val accept_split : t -> id -> payload -> t
+val dismiss_previews : (leaf -> bool) -> workspace -> workspace
+val split_leaf : ?initial_ratio:float -> ?balance:bool -> t -> id -> direction -> payload -> t
 val h_path_targets : id -> node -> (int * float) list
 val close_leaf_real : t -> id -> t
 val focus_leaf : t -> id -> t

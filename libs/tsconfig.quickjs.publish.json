@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.quickjs.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "noEmitOnError": true,
+    "declaration": true,
+    "rootDir": "src",
+    "outDir": "dist/quickjs"
+  },
+  "include": ["src/LSPlugin.quickjs.ts"]
+}

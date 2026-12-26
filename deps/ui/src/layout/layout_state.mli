@@ -7,20 +7,25 @@ type t = {
   gen : int Signal.state;
   mutable repo : string option;
   mutable last_synced_route : Model.route option;
+  mutable enabled : bool;
   mutable restore_pending : bool;
   mutable persisted_layout : L.t;
 }
 val st_ref : t option ref
+val workspace_token : unit -> string
+val workspace_key : int -> string
 val editing_scope : int -> string
 val owns_editor : Model.route -> bool
 val owns_selection : Model.route -> bool
 val pane_of_scope : string -> int option
 val single_pane : L.t -> bool
 val focused_split : Model.route -> L.leaf option
+val route_target : L.t -> L.id option
 val payload_uuid : L.payload -> string option
 val layout_uuids : L.t -> string list
 val entity_key_hit : string list -> Wire.t -> bool
 val shows : t -> Model.route -> bool
+val ensure_route_target : t -> Model.route -> unit
 val sync_pane_from_route : t -> Model.route -> unit
 type scroll_restore_context = Fresh_route_commit | Stored_position
 val route_committed : ?context:scroll_restore_context -> t -> Model.route -> unit
@@ -42,6 +47,7 @@ val is_split : L.workspace -> bool
 val splittable : L.leaf -> bool
 val split_trigger : string
 val pick_split : t -> unit
+val finish_split : t -> L.id -> L.payload option -> unit
 val edit_when_shown : string option ref
 val open_beside : ?edit:bool -> string -> unit
 val open_split : t -> L.payload -> unit

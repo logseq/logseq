@@ -6685,6 +6685,15 @@ let test_page_block_deep_link (h : host) =
     (L.open_workspace previous_layout (L.Page "foo"));
   check "page-block link from its parent is a new history visit"
     (not (Layout_state.shows layout_state (Model.Page_block ("foo", "header 2"))));
+  let block_id = "11111111-1111-4111-8111-111111111111" in
+  let zoomed = L.open_workspace previous_layout (L.Block block_id) in
+  Runtime.signal_set layout_state.Layout_state.layout zoomed;
+  check "a block pane recognizes its own page hash"
+    (Layout_state.shows layout_state (Model.Page block_id));
+  check "a different page still creates a visit"
+    (not (Layout_state.shows layout_state (Model.Page "foo")));
+  check "a zoomed block keeps its document when the router echoes its UUID"
+    (Layout_state.shows layout_state (Model.Block_zoom block_id));
   Runtime.signal_set layout_state.Layout_state.layout previous_layout;
   Ui_services.nav_replace_hash "#/page/next";
   Router.resolve ();

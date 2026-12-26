@@ -493,3 +493,66 @@ let () =
     (not (hit (Wire.Array [ Wire.Keyword "route-page"; Wire.Uuid uuid_a ]))
      && not (hit (Wire.Array [ Wire.Keyword "entity" ]))
      && not (hit (Wire.Keyword "entity")))
+
+(* Tool payloads stay ordinary serializable leaves, but route ownership skips
+   them. The focused terminal can therefore remain mounted while its sibling
+   document continues to own the application route. *)
+let () =
+  let base = L.of_page (pg "route-owner") in
+  let page_id = focus_of base in
+  let split = L.split_leaf base page_id L.H (L.Terminal "session-1") in
+  let terminal_id = focus_of split in
+  check "opening a terminal beside a page focuses the terminal"
+    (terminal_id <> page_id);
+  check "a focused terminal does not become the route owner"
+    (Layout_state.route_target split = Some page_id);
+  check "focusing the page returns route ownership to it"
+    (Layout_state.route_target (L.focus_leaf split page_id) = Some page_id);
+  let tool_only = L.navigate base page_id (L.Terminal "session-1") in
+  check "a standalone tool has no route owner"
+    (Layout_state.route_target tool_only = None);
+  let browser = L.replace_payload base page_id (L.Browser "https://example.com") in
+  check "browser and terminal panes are splittable"
+    (Layout_state.can_split (L.active browser)
+     && Layout_state.can_split (L.active tool_only));
+  let roundtrip = Option.get (L.deserialize (L.serialize split)) in
+  check "browser and terminal payloads survive layout serialization"
+    (match L.find_leaf_in roundtrip terminal_id with
+     | Some leaf -> leaf.payload = L.Terminal "session-1"
+     | None -> false)
+
+(* The canvas uses creation-stable ids as keys, independently of column order. *)
+let () =
+  let base = L.of_page (pg "keys-a") in
+  let a = focus_of base in
+  let split = L.split_leaf base a L.H (pg "keys-b") in
+  let b = focus_of split in
+  let split = L.split_leaf split b L.H (pg "keys-c") in
+  let keys = L.stable_pane_ids split in
+  check "pane mount keys stay stable while panes move"
+    (L.stable_pane_ids (L.move_leaf split b 0) = keys);
+  let minimized = L.minimize_leaf split b in
+  check "a minimized pane keeps its key"
+    (List.mem b keys && not (List.mem b (L.stable_pane_ids minimized)));
+  check "restoring a pane restores the same key sequence"
+    (L.stable_pane_ids (L.restore_leaf minimized b) = keys)
+
+let () =
+  let base = L.of_page (pg "document") in
+  let doc = focus_of base in
+  let picker = Core_plugins.picker in
+  let split = L.split_leaf base doc L.H picker in
+  let strip = L.dismiss_previews (fun leaf -> leaf.payload = picker) in
+  let saved layout =
+    let w = strip (L.active layout) in
+    L.active (Option.get (L.deserialize (L.serialize { layout with workspaces = [w] }))) in
+  let orphan = L.set_route_owner (L.close_leaf_real split doc) (Some doc) in
+  let w = saved orphan in
+  check "a picker alone becomes Home with a valid focus and no dangling owner"
+    ((single_leaf w).payload = L.Home && (single_leaf w).leaf_id = w.focus && w.route_owner = None);
+  let restored = saved (L.minimize_leaf split doc) in
+  check "a minimized document replaces the last preview"
+    ((single_leaf restored).leaf_id = doc && restored.minimized = []);
+  let hidden = saved (L.minimize_leaf split (focus_of split)) in
+  check "minimized previews never enter the persisted workspace"
+    (hidden.minimized = [] && (single_leaf hidden).leaf_id = doc)

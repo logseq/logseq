@@ -8,6 +8,39 @@ This inventory describes the QuickJS SDK on this branch. It is not a promise tha
 the legacy plugin API works everywhere, or that a QuickJS Web/WASM or mobile
 host has shipped.
 
+## Build a native plugin outside this repository
+
+Run `npm pack` in `libs` on this branch. In a new npm project install that
+local tarball, then generate a starter. The package root serves legacy iframe
+plugins. Native entries use named imports from `@logseq/libs/quickjs`.
+
+```sh
+npm install /absolute/path/to/logseq-libs-0.3.6.tgz
+npm install -D typescript esbuild
+npx logseq-plugin describe
+npx logseq-plugin new counter reading-list
+npx logseq-plugin check reading-list
+npx tsc -p reading-list
+npx esbuild reading-list/index.ts --bundle --format=esm --platform=neutral --target=es2022 --outfile=reading-list/main.mjs
+npx logseq-plugin check reading-list --built
+```
+
+Use `sidebar` for search over sample notes, `layout` for a compact tab
+strip, `independent-panes` for separate counters or `workspace-controls`
+for native tab badges and review controls. Each
+starter exports `run`. The JSON from `describe` lists the starter
+effects, controls and diagnostic codes. The check reads files without
+running plugin code. It validates starter fields. With `--built` it also checks the module
+size, syntax, imports and named `run` export without evaluating the code.
+TypeScript checks callback shapes. The native host validates the
+manifest, activation, grants and every submitted tree.
+
+Preview with the disposable profile below before installing. To apply,
+copy only `manifest.json` and `main.mjs` to `~/.logseq/plugins/reading-list/`
+and enable the package in Plugins. Review its access first. Set
+`minHostVersion` to a numeric `major.minor` or `major.minor.patch` when a
+plugin needs a newer application. Incompatible packages fail before execution.
+
 ## Discover session grants
 
 After `logseq.ready`, the callback argument and `logseq.baseInfo` refer to the
@@ -18,13 +51,21 @@ interface PortablePluginInfo {
   readonly id: string
   readonly runtime: 'quickjs'
   readonly grantedCapabilities: readonly QuickjsCapability[]
+  readonly workspace?: {
+    readonly version: number
+    readonly granted: boolean
+    readonly operations: readonly string[]
+  }
 }
 
 type QuickjsCapability =
-  'editor_read' | 'editor_command' | 'graph_read' | 'db_query' | 'graph_write' | 'network'
+  'editor_read' | 'editor_command' | 'graph_read' | 'db_query' | 'graph_write' | 'assets' | 'network'
 ```
 
-For example, in a plugin using the QuickJS SDK entry:
+Use `workspace?.operations.includes('UI.paneFactory')` to detect host
+support. Check `workspace?.granted` separately for the session grant.
+The graph's core plugin switches still determine which features are visible.
+A host without this field has no advertised workspace contract.
 
 ```ts
 logseq.ready(async ({ grantedCapabilities }) => {
@@ -162,6 +203,399 @@ and the existing configured editor executor. Read/query calls inside a handler
 still need their separate grants. The command slice requires a noncomposing,
 collapsed editor selection; delayed UI commits retain the plugin/editor lease.
 See [the command migration notes](../docs/api-migrations.md).
+
+## Discover operations
+
+Run `npx logseq-plugin describe Workspace.onChanged` for a signature,
+lifetime, grants and starter. Combine operations with
+`npx logseq-plugin permissions Workspace.addSidebarWidget DB.watchQuery`.
+Check conditional grants in `describe` before requesting access. For
+example, workspace titles require both `editor-read` and `graph-read`.
+The generated starter stores the operations in `logseq.operations` in
+`tsconfig.json`. Keep this list current and use plain JSON. `check`
+compares it with the manifest. It does not infer operations from your
+code. The host checks actual calls.
+
+The build joins the public declarations to the operation metadata in
+`scripts/build-quickjs-catalog.mjs`. Missing and repeated entries fail the
+build. The published `dist/quickjs/operations.md` and `operations.json`
+describe the same installed API. Import `Operation`, `OperationMap` and
+`RequiredGrants` as types from `@logseq/libs/quickjs/operations`. Check
+`linkedOnly` before generating code for an installed package. For example,
+use `UI.paneFactory` for a native pane. `Workspace.registerPane` belongs
+to the linked registry.
+
+## Follow the workspace
+
+`await logseq.Workspace.snapshot()` returns ordered tabs. Each has an
+`active` flag and panes with `focused` and `minimized` flags. Subscribe
+with `const stop = await logseq.Workspace.onChanged(render)` to receive
+the initial snapshot and subsequent changes. Call `stop()` to detach.
+Store view state locally and let the app persist the workspace.
+
+Use the opaque IDs from the current snapshot. `activateTab`, `closeTab`
+and `moveTab(id, before?)` operate on tabs. Omitting `before` appends.
+`newTab(activeTabId)` opens Home. `focusPane` and `closePane` work in the
+active tab. `split(focusedPaneId)` opens the app's split picker. Refresh
+after a stale ID or focus change. The last tab and last pane cannot be
+closed with these commands. The layout must be enabled and ready.
+
+Use `Workspace.addSidebarWidget`, `App.registerToolbarItem` and
+`Flashcards.addReviewWidget` during activation for additive contributions.
+Give each surface a distinct key within the package. Widgets coexist
+with sidebar replacements and other packages. A review widget gets no
+card data or grading authority. The host owns scheduling, undo and
+interval visibility. Unloading the package removes its contributions.
+
+## Watch a bounded projection
+
+Await `logseq.DB.watchQuery({ query, inputs, limit }, onChange)` and retain the
+returned function. Call `await stop()` to release the window. Each row
+must be a tuple whose first field is a unique string or numeric ID. Use
+a stable query order. The initial update has `reset: true`. Clear old
+state on reset, remove `removed` IDs, upsert `rows`, and replace your ID
+order only when `order` is non-null. A missed revision or a transaction
+marked truncated causes a full refresh. Unchanged results are silent.
+
+The default window holds 64 rows. Each package may watch up to 16
+windows of at most 128 rows each. Keep projections narrow enough for
+the 64 KiB bridge budget. The worker still runs the query and returns
+its result to the host before windowing. The delta reduces traffic from
+the host into QuickJS. Use selective queries even with a small limit.
+
+## Workspace panes
+
+Register a pane during activation to make it searchable in the split picker.
+Use a stable key so saved workspaces can find it after a restart.
+
+```ts
+import { logseq, ui } from '@logseq/libs/quickjs'
+export { activate as run } from '@logseq/libs/quickjs'
+
+void logseq.ready(async () => {
+  const count = logseq.state(0)
+  await logseq.UI.pane({ key: 'counter', title: 'Counter' }, () =>
+    ui.column([
+      ui.text(String(count.value)),
+      ui.button({ label: 'Add', onPress: () => { count.value += 1 } }),
+    ])
+  )
+})
+```
+
+The host owns the pane title, size, drag handle and navigation controls.
+Each plugin ID and surface key identifies one reactive tree shared by all
+openings when using `UI.pane`. A pane and popup cannot share a key.
+Popup visibility and anchor operations reject pane keys.
+
+### Give each opening its own state
+
+```ts
+import { logseq, ui } from '@logseq/libs/quickjs'
+export { activate as run } from '@logseq/libs/quickjs'
+
+void logseq.ready(() =>
+  logseq.UI.paneFactory({ key: 'notes', title: 'Notes' }, ({ onClose }) => {
+    const query = logseq.state('')
+    return () => ui.searchField({
+      value: query, placeholder: 'Filter notes',
+      onChange: ({ value }) => { query.value = value },
+    })
+  })
+)
+```
+
+Create state inside the factory for a private filter. Move it outside for
+shared state. Use `onClose(dispose)` for per-opening subscriptions. The
+opening ID is transient. Restored factory panes start on first display.
+Switching tabs or minimizing keeps existing state. With `UI.paneFactory.v2`
+in `workspace.operations`, the SDK uses one callback per factory. Hiding a
+pane releases its tree and handlers. Showing it rebuilds from the latest
+state. Only closing it calls the registered disposers during normal use.
+On hosts advertising `UI.paneFactory.v3`, `instance.paneId` identifies
+the corresponding workspace pane. `instance.onViewChange(listener)`
+immediately sends the current view and returns a disposer. Size starts
+as `null` and becomes a width and height in logical pixels. A visible
+sibling can lose focus without being hidden. A hidden pane keeps its
+state and reports a null size. Register cleanup with `instance.onClose`
+for each opening.
+
+On hosts advertising `UI.surfaceActions`, shared panes, popups and sidebars
+also dispatch actions through one callback per surface. A view can bind up to
+1,024 actions. A successful refresh retires unkeyed button presses from the
+previous tree. To allow repeated presses across refreshes, give the button
+a unique `actionKey` such as `"increment:" + row.id`. Use a stable target ID
+and an action name. A removed target loses its pending presses. Rebuild older bundles with the current
+SDK to opt in automatically. Unversioned factories keep their original
+open/close events and per-control callbacks. Older hosts also use that path.
+
+Unloading the package destroys its runtime. Synchronous views refresh when a state
+reference they read changes. Async views can read after an await, so any
+state change can refresh them. Keep view functions free of side effects.
+
+Setting `agentOpen: true` on either pane descriptor permits discovery and
+navigation for [authorized callers](../deps/ui/agent_sdk/README.md). It
+grants no access to the plugin's own callbacks, credentials or graph data.
+
+### Customize native tabs and reviews
+
+See [workspace-controls](examples/workspace-controls/index.ts).
+`Workspace.registerTabBadge` receives a tab ID, zero-based index, active,
+split and closable flags. Return `null` or a label up to 24 UTF-8 bytes.
+`Flashcards.registerAnswerFooter` receives rating IDs and the split flag.
+Return each rating exactly once plus `showIntervals`. The host always hides
+intervals in split view and owns grading, shortcuts, focus and undo.
+Both callbacks run synchronously with a 5 ms budget. Neither receives
+document text or card contents.
+
+### Replace the workspace layout or left sidebar
+
+An installed native plugin with the `editor-command` grant can register one
+layout and one sidebar during activation. Each slot is independent. The most
+recent successful activation takes precedence. Disabling or unloading it
+restores the previous provider, then the built-in. The graph's Core plugins
+switches control whether each slot is shown.
+
+In Plugins, choose **Use built-in** to revert one slot, **Use plugin** to
+switch providers, or **Retry** to try a failed callback again. Selections
+last for the current session. Disable the package to keep it off across
+restarts. Invalid or slow callbacks fall back to the next working provider
+for that slot. A failed activation never installs new providers. Keep a
+copy of the original bundle before overwriting a local package. A reload
+starts a fresh runtime and cannot restore unsaved plugin state.
+
+```ts
+import { logseq } from '@logseq/libs/quickjs'
+export { activate as run } from '@logseq/libs/quickjs'
+
+void logseq.ready(async () => {
+  await logseq.Workspace.registerSidebar('reading', {
+    header: ['graph'],
+    body: ['recents', 'favorites'],
+  })
+  await logseq.Workspace.registerLayout('reading', {
+    tabs({ active, count }) {
+      return { first: active, count: 1, limit: 156, showMore: count > 1, showNew: true }
+    },
+    arrange({ width, shares }) {
+      const room = width - 5 * (shares.length - 1)
+      const size = Math.max(320, Math.floor(room / shares.length))
+      return shares.map((_, i) => [i * (size + 5), size])
+    },
+    canvas({ tiled, tool }) {
+      return tiled ? 'panes' : tool ? 'tool' : 'single'
+    },
+  })
+})
+```
+
+Layout callbacks run synchronously inside the package's QuickJS runtime
+with a 5 ms deadline per call. Keep them pure. They receive no host handle
+or document content. Exceptions, timeouts, promises and invalid results
+deactivate that contribution until the next activation. The tab window
+uses zero-based indices and must include the active tab when nonempty.
+Return one ordered, non-overlapping integer pixel pair `[left, width]` per
+column. Wider layouts scroll horizontally. A tiled workspace must keep
+`panes`. Sidebar sections are unique, ordered host views. Choose from
+`graph` and `navigation` in the header, and `favorites` and `recents` in the
+body. Include at least one section.
+
+### Render a custom sidebar
+
+Pass a view function instead of the section list to replace the entire sidebar
+below the window controls. The host keeps the resize handle, hide/show
+behavior and narrow-window overlay. The plugin controls the content.
+
+```ts
+import { logseq, ui } from '@logseq/libs/quickjs'
+export { activate as run } from '@logseq/libs/quickjs'
+
+void logseq.ready(async () => {
+  const count = logseq.state(0)
+  await logseq.Workspace.registerSidebar('review', () =>
+    ui.column({ gap: 8, padding: 12 }, [
+      ui.text(`Reviewed today · ${count.value}`),
+      ui.button({ label: 'Mark reviewed', onPress: () => { count.value++ } }),
+    ])
+  )
+})
+```
+
+The view can return a `UiTree` or a promise for one. It uses the same
+validated widgets, event handlers and graph permissions as a pane. Use
+`ui.scroll` for long lists. Keep the filter input at a stable child index so
+it retains focus while results change. Surface keys are unique across
+sidebars, panes and popups within a plugin. Sidebars cannot be shown as
+popups and never appear in split search. Activation requires a valid initial
+tree. A failed update leaves the last accepted tree visible.
+
+### Build a sidebar from data and actions
+
+Start with the semantic controls. The host supplies spacing, theme colors,
+keyboard navigation, focus and drag feedback. This example filters a small
+set of tabs and lets the user bring a shortcut back into view.
+
+```ts
+import { logseq, ui } from '@logseq/libs/quickjs'
+export { activate as run } from '@logseq/libs/quickjs'
+
+void logseq.ready(async () => {
+  const sites = [
+    { id: 'notes', label: 'Notes', icon: 'book-2' },
+    { id: 'docs', label: 'Documentation', icon: 'world' },
+  ]
+  const query = logseq.state('')
+  const selected = logseq.state('notes')
+  const select = (id: string) => {
+    selected.value = id
+    query.value = ''
+  }
+
+  await logseq.Workspace.registerSidebar('sites', () => {
+    const term = query.value.toLowerCase()
+    const items = sites.filter(site => site.label.toLowerCase().includes(term))
+    return ui.sidebar({
+      search: ui.searchField({
+        placeholder: 'Search tabs', value: query,
+        onChange: ({ value }) => { query.value = value },
+        onSubmit: () => { if (items.length) select(items[0].id) },
+      }),
+      shortcuts: ui.shortcutDock({ items: sites, onSelect: select }),
+      content: ui.tabList({
+        heading: 'Tabs', items, selected: selected.value, onSelect: select,
+        emptyLabel: 'No matching tabs',
+      }),
+    })
+  })
+})
+```
+
+Use a stable, unique string ID for each item. Two items may share a label.
+Keep the selected ID when filtering hides the selected tab. Pass a small
+array of shortcuts to the dock. The SDK sends only each item's ID, label and
+optional app icon to the host. Keep URLs and graph data in plugin state.
+
+Supply `onClose(id)` to enable closing and `onReorder(id, targetId)` to enable
+dragging. Move the source to the target's original index. The host sends one
+event on a changed drop. The plugin controls the resulting order. Omit
+`onReorder` during filtering if moving a hidden neighbor would be ambiguous.
+Press Escape in a nonempty search field to clear the query and keep focus.
+
+The [Melange bindings](../deps/ui/plugin_sdk/logseq.ml) expose the same
+controls. The [Melange example](../deps/ui/test/quickjs/melange/navigation.ml)
+runs in the native QuickJS test harness. Run
+`bash test/quickjs/melange/run.sh` from `deps/ui` to verify both the bindings
+and the events returned by the host.
+
+See the [vertical sidebar example](examples/vertical-sidebar/index.ts).
+Its website shortcuts and tabs use local plugin state. Selecting a site
+shows an explicit link to open it. The example does not manipulate the
+host's workspace tabs or live browser sessions.
+
+From `libs/`, build the example with the SDK dependencies installed.
+
+```sh
+mkdir -p /tmp/vertical-sidebar
+cp examples/vertical-sidebar/manifest.json /tmp/vertical-sidebar/
+./node_modules/.bin/webpack --config webpack.config.quickjs.js \
+  --env plugin="$PWD/examples/vertical-sidebar/index.ts" \
+  --env output=/tmp/vertical-sidebar/main.mjs
+```
+
+The resulting `vertical-sidebar` folder is a native plugin package.
+
+### Choose controls by task
+
+For a new sidebar, start with `ui.sidebar({ content })`. Pick the controls
+below by the action the user should be able to take. The same recipes work
+when generating a plugin from a short description.
+
+| Task | Supply | Host behavior |
+| --- | --- | --- |
+| Filter notes | `ui.searchField({ value, placeholder, onChange })` | Focus, caret, clear button and Escape |
+| Jump to a favorite | `ui.shortcutDock({ items, onSelect })` | App icons, wrapping, labels and tooltips |
+| Select a result | `ui.tabList({ items, selected, onSelect, emptyLabel })` | Highlight, arrow navigation and empty state |
+| Manage tabs | Add `onClose` and `onReorder` to the list | Close affordance, focus transfer, drag preview and cancellation |
+| Read details or grade a card | `ui.actionCard({ title, body, actions })` | Title hierarchy, single action emphasis or a two-column action grid |
+
+Use `ui.column([...])` to combine a list with a detail card. The optional
+`heading` on a list can include a count. In the sidebar, a heading makes
+the list collapsible like Favorites and Recent. Use `headingActions` for
+up to three icon buttons beside it, such as
+`[{ icon: 'plus', label: 'New tab', onPress: createTab }]`.
+The host uses the label for the tooltip and accessibility. Sidebar
+buttons default to a compact 28 px height and a quiet background.
+A shortcut with no icon displays
+its label. Keep search mounted during
+empty states. For example, change `items` to an empty array and provide
+`emptyLabel`. Keep the selected ID in plugin state and pass its string value
+to the list. A search field accepts a string or a state reference.
+
+Each card action takes a label and an `onPress` function. Choose an optional
+semantic variant for the action's meaning. Core Flashcards uses `accent`
+for reveal, then `danger`, `warning`, `info` and `success` for the four
+ratings. Always include labels so that colors are supplementary. Let the
+host resolve colors in the current theme. Reserve brand colors for content.
+
+Start from the [search example](examples/search-results/index.ts) or
+[review example](examples/review/index.ts). Both use local sample data.
+The [Melange review example](../deps/ui/test/quickjs/melange/flashcards.ml)
+uses the shared scheduler with the same card controls.
+
+The SDK checks props before dispatch. For instance, an error naming
+`tab-list.items[2].id` points to the third item's ID. IDs must be unique
+within the list, nonempty and at most 256 UTF-8 bytes. Use lowercase app
+icon names such as `book-2`. A list accepts at most 512 items and counts
+toward the overall UI budget. Filter large result sets in the plugin.
+
+### Preview a starter on disposable data
+
+On macOS with Cocoa, FFmpeg and the native build prerequisites installed,
+run the following from the repository root. The preview type-checks one
+entry point, builds it with the public SDK, starts a disposable Demo profile
+with the editor command grant and captures the same mounted view in light
+and dark modes. It writes `light.png` and `dark.png` to the output directory.
+For bundled starter directories it also verifies a restart and disables the
+package in that disposable profile.
+
+```sh
+(cd deps/db-worker && opam exec -- dune build bin/main.exe)
+(cd deps/ui && opam exec -- dune build ocaml_host/logseq_native.exe)
+export LOGSEQ_NATIVE_HOST_BIN="$PWD/deps/ui/_build/default/ocaml_host/logseq_native.exe"
+export LOGSEQ_DB_WORKER_BIN="$PWD/deps/db-worker/_build/default/bin/main.exe"
+node ocaml-e2e/native/plugin_preview.cjs libs/examples/search-results/index.ts /tmp/notes-preview
+# Use the already bundled external starter with its original index.ts
+node ocaml-e2e/native/plugin_preview.cjs /absolute/path/to/reading-list /tmp/counter-preview counter
+# Choose sidebar or layout as the final argument for the corresponding starter
+node --test ocaml-e2e/native/test_plugin_navigation.cjs
+```
+
+Try a narrow window, a long title, no matches and keyboard-only navigation.
+Check that switching themes preserves selection, scroll position and any
+query in progress. The application supplies transient pointer feedback
+locally. Only the completed selection, close or move needs plugin state.
+
+### Linked providers
+
+The application builds its Layout, Left sidebar and Flashcards providers from
+`deps/ui/core_plugins`. Melange bindings in `logseq.ml` call the typed
+`Workspace` registry in `libs/src/LSPlugin.workspace.ts`. The build embeds
+the same bundle in the web app and the desktop QuickJS evaluator.
+Installed packages stay in their separate brokered runtimes.
+
+Layout receives a viewport and pane width shares. The host retains the
+workspace tree, editing scopes, scroll state and document bodies. A pane
+provider declares slots, actions and projected properties. Its view decides
+which controls to show. Its action returns a patch for the current block.
+The host validates property names and submits all changes in one outliner
+operation. The graph and block identity stay under host control.
+
+From `deps/ui`, run `LOGSEQ_WORKSPACE_BENCH=1 opam exec -- dune exec
+test/quickjs/workspace_test.exe` for native provider timings. This measures
+serialization, dispatch and result decoding. Use
+`ocaml-e2e/native/bench_workspace.cjs` with the native E2E binary environment
+and `test/quickjs/sdk_read_probe.exe` built to measure UI interactions on
+an isolated graph.
 
 ## Editor graph writes
 
@@ -370,7 +804,7 @@ pnpm --dir libs run build:quickjs \
   --env output=/absolute/path/to/plugin.mjs
 ```
 
-The build aliases `@logseq/libs` to the QuickJS SDK. Its types live in
+The repository bundler resolves both `@logseq/libs/quickjs` and existing `@logseq/libs` imports to the same SDK instance. Its types live in
 `libs/src/LSPlugin.quickjs.ts`; legacy DOM-oriented global declarations are not
 the type contract for this target. Building a bundle does not install or launch
 it, and does not establish Web/WASM/mobile runtime support.

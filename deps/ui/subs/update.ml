@@ -240,6 +240,7 @@ let update (model : t) (action : Action.t) : t =
         page_menu = if open_ then None else model.page_menu }
   | Dismiss_all ->
       { model with page_menu = None; appearance = false }
+  | Toggle_left_sidebar when not (Model.sidebar_enabled model) -> model
   | Toggle_left_sidebar ->
       (* cljs set-left-sidebar-open! persists to storage *)
       let open_ = not model.left_sidebar_open in

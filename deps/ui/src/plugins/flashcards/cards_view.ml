@@ -79,8 +79,8 @@ let selector_row st =
         (text ~key:"prog" ~style_class:"ls-desc ls-nowrap"
         ~white_space:`nowrap ~font_size:"0.875rem" ~line_height:"1.25rem"
         ~value:(reactive
-                  (fun (pos : int) (cards : int list) ->
-                    let n = List.length cards in
+                  (fun (pos : int) (cards : int array) ->
+                    let n = Array.length cards in
                     let cur = if n = 0 then 0 else min (pos + 1) n in
                     Printf.sprintf "%d/%d" cur n)
                   (Signal.value st.Cards_state.pos)
@@ -88,49 +88,36 @@ let selector_row st =
         [])
     ]
 
-let ratings =
-  [ ("again", "flashcard.rating/again", "1", "var(--rx-red-10)")
-  ; ("hard", "flashcard.rating/hard", "2", "var(--rx-purple-10)")
-  ; ("good", "flashcard.rating/good", "3", "hsl(200 97% 37%)")
-  ; ("easy", "flashcard.rating/easy", "4", "var(--rx-green-10)")
-  ]
-
-let action_button ~key ~id ~label ~shortcut ~color ?disabled_signal on_press =
+let action_button ~key ~id ~label ~shortcut ~tone ?disabled_signal on_press =
   Lui_elements.scoped (fun ctx ->
     let viewport = Ui_services.viewport_width_signal
         ~scheduler:ctx.Lui_ui.ui_scheduler ~scope:ctx.ui_scope in
-    let tint percent =
-      Printf.sprintf "color-mix(in srgb, %s %d%%, transparent)" color percent in
-    Ui_components.with_props [Ui_components.Prop.opacity 0.9; Ui_components.Prop.hover_opacity 1.]
-      (Ui_components.button ~text:"" ~key ~accessibility_identifier:id
-         ~style_class:id ~variant:`outline ~size:`sm
-         ~padding_horizontal:8 ~padding_vertical:4
-         ~background:(tint 5) ~border_color:color
-         ~foreground:Ui_theme.application_foreground
-         ~style:(Slot_style.make ~hover_background:(tint 10)
-                  ~hover_foreground:Ui_theme.application_foreground ())
+    Ui_components.toned_button ~tone ~text:"" ~key ~accessibility_identifier:id
+         ~style_class:id
          ~label ?disabled_signal ~tooltip:(I18n.t1 "flashcard/shortcut-tooltip" shortcut)
          ~on_press [ row ~cross:`center ~gap:4
            [ text ~value:label []
            ; if_ ~test:(reactive (fun width -> width >= 640.) viewport)
                (Ui_components.keycap ~key:"shortcut" ~boxed:true ~glow:false
                   ~min_slot:16 ~value:shortcut)
-           ] ]))
+           ] ])
 
-let rating_btn st i (rating, label_key, shortcut, color) =
+let rating_btn ~show_due st i (rating, label_key, shortcut, tone) =
   let id = "card-" ^ rating in
-  row ~key:id ~cross:`center ~gap:8
-    [ action_button ~key:"rate" ~id ~label:(t_ label_key) ~shortcut ~color
-        ~disabled_signal:(Signal.value st.Cards_state.grading)
-        (fun _ -> Cards_state.rate st rating)
-    ; Ui_components.with_props [Ui_components.Prop.opacity 0.5]
-        (text ~key:"due" ~style_class:"ls-desc" ~font_size:"0.875rem"
-           ~value:(reactive
-                     (fun (ls : string list) ->
-                       Option.value (List.nth_opt ls i) ~default:"")
-                     (Signal.value st.Cards_state.due_labels))
-           [])
-    ]
+  let button =
+    action_button ~key:id ~id ~label:(t_ label_key) ~shortcut ~tone
+      ~disabled_signal:(Signal.value st.Cards_state.grading)
+      (fun _ -> Cards_state.rate st rating)
+  in
+  if not show_due then button
+  else
+    row ~key:id ~cross:`center ~gap:8
+      [ button
+      ; text ~foreground:Ui_components.control_secondary ~key:"due" ~style_class:"ls-desc"
+          ~font_size:"0.875rem"
+          ~value:(reactive (fun labels -> Option.value (List.nth_opt labels i) ~default:"")
+                    (Signal.value st.Cards_state.due_labels)) []
+      ]
 
 (* the ⓘ descriptions popup — cljs rating-desc popup *)
 let info_btn st =
@@ -156,23 +143,29 @@ let info_btn st =
                       [ text ~font_weight:500
                           ~value:(t_ label_key) []
                       ; text ~value:(t_ desc_key) [] ])
-                  ratings))
+                  (Cards_state.ratings ())))
          (Signal.value st.Cards_state.info_open)
      ]))
 
-let rating_buttons st =
+let rating_buttons st actions show_due =
+  let order, show_due = Workspace_sdk.Answer_footer.presentation ~actions ~show_due in
+  let ratings = List.mapi (fun i id ->
+    let action = List.find (fun (name, _, _, _) -> name = id) (Cards_state.ratings ()) in
+    id, (i, action)) actions in
   row ~key:"ratings" ~style_class:"ls-ratings" ~grow:1. ~min_width:0
-    ~main:`center ~cross:`center ~gap:32 ~flex_wrap:`wrap
-    (List.mapi (rating_btn st) ratings @ [ info_btn st ])
+    ~main:`center ~cross:`center ~gap:(if show_due then 32 else 14) ~flex_wrap:`wrap
+    (List.map (fun id ->
+       let i, action = List.assoc id ratings in
+       rating_btn ~show_due st i action) order @ [ info_btn st ])
 
 (* cljs phase-locked option map: :init/:show-cloze hide children,
    :show-answer shows them (plus ignore-block-collapsed? — Decode drops
    collapsed flags so LUI children are already expanded) *)
-let rec card_view st b phase =
+let rec card_view ~scope ~show_due st b phase =
   let cloze = Cards_state.has_cloze b.Model.block_title in
-  let np = Cards_state.next_phase cloze phase in
+  let view = Cards_state.review_view cloze phase in
   let b' =
-    if phase = "show-answer" then b
+    if view.children then b
     else { b with Model.block_children = [] }
   in
   (* Let the card body scroll independently of the review actions. *)
@@ -200,23 +193,29 @@ let rec card_view st b phase =
                 (Signal.value st.Cards_state.crumbs)
             ; (* remount per card+phase so clozes take the right initial
                  revealed state (cloze_reveal_all is read at mount) *)
-              keyed_card st b'
+              keyed_card ~scope st b'
+            ; Plugin_popup_view.widgets Review_widget
             ]
         ]
     ; Ui_components.with_props [Ui_components.Prop.padding_bottom 8]
         (row ~key:"actions" ~style_class:"ls-card-actions"
            ~margin_top:32 ~cross:`start ~shrink:0.
-           [ if np = "show-cloze" || np = "show-answer" then
-               let label = if np = "show-answer" then t_ "flashcard.review/show-answers"
-                 else t_ "flashcard.review/show-clozes" in
+           [ match view.prompt with
+             | Some prompt ->
+               let label = t_ prompt in
                action_button ~key:"answers" ~id:"card-answers" ~label ~shortcut:"S"
-                 ~color:"hsl(var(--primary))" (fun _ -> Cards_state.advance_phase st)
-             else rating_buttons st ])
+                 ~tone:Plugin_ui.Accent (fun _ -> Cards_state.advance_phase st)
+             | None ->
+               Lui_elements.scoped (fun context ->
+                 let revision = Workspace_sdk.Answer_footer.revision context in
+                 match show_due with
+                 | None -> reactive (fun _ -> rating_buttons st view.actions true) revision
+                 | Some visible -> reactive (fun _ due -> rating_buttons st view.actions due) revision visible) ])
     ]
 
 (* the card subtree keyed on (eid, phase) — a fresh mount re-reads
    Render_inline.cloze_reveal_all for the new phase *)
-and keyed_card st b : t =
+and keyed_card ~scope st b : t =
  Lui_elements.scoped (fun ctx ->
   let item_sig =
     Logseq_el.own ctx
@@ -229,7 +228,7 @@ and keyed_card st b : t =
         ph)
     ~cmp:String.compare
     ~mount:(fun item_sig ->
-      Tree.block_row ~scope:"cards" ~editable:false ~library:false
+      Tree.block_row ~scope ~editable:false ~library:false
         (fst (Signal.get item_sig)))))
 
 let practice_again_btn st =
@@ -249,50 +248,53 @@ let status_column ~key ~min_height children =
   column ~key ~style_class:"ls-card content ls-ml" ~margin_left:8
     ~min_height:min_height children
 
-let loading_body () =
-  status_column ~key:"loading"
-    ~min_height:(int_of_float (0.6 *. Ui_services.dom_viewport_height ()))
+let default_min_height () =
+  int_of_float (0.6 *. Ui_services.dom_viewport_height ())
+
+let loading_body min_height =
+  status_column ~key:"loading" ~min_height
     [ paragraph ~key:"d" ~foreground:"hsl(var(--muted-foreground))"
         ~value:(t_ "ui/loading") [] ]
 
-let failed_body st =
-  status_column ~key:"failed"
-    ~min_height:(int_of_float (0.6 *. Ui_services.dom_viewport_height ()))
+let failed_body min_height ~retry st =
+  status_column ~key:"failed" ~min_height
     [ heading ~key:"h" ~level:`h2 ~font_size:"1rem" ~font_weight:500
         ~value:(t_ "flashcard/load-error") []
     ; box ~key:"btns" ~margin_top:16
         [ Ui_components.button ~key:"retry" ~variant:`outline ~size:`sm
             ~accessibility_identifier:"card-retry"
             ~text:(t_ "ui/retry")
-            ~on_press:(fun _ -> Cards_state.reload st) [] ] ]
+            ~on_press:(fun _ -> retry st) [] ] ]
 
-let cards_body st =
+let cards_body ?(scope = "cards") ?min_height ?show_due ?(retry = Cards_state.reload) st =
   reactive
-    (fun cards pos phase cur all status ->
-      if status = Cards_state.Failed then failed_body st
-      else if status = Cards_state.Loading then loading_body ()
+    (fun cards pos phase cur has_cards status ->
+      let min_height = Option.value min_height ~default:(default_min_height ()) in
+      if status = Cards_state.Failed then failed_body min_height ~retry st
+      else if status = Cards_state.Opening || status = Cards_state.Loading
+      then loading_body min_height
       else
-      match List.nth_opt cards pos, cur with
+      match Cards_state.card_at cards pos, cur with
       | Some _, Some b ->
           column ~key:"cards" ~style_class:"ls-cards-col" ~grow:1. ~min_height:0
-            [ card_view st b phase ]
+            [ card_view ~scope ~show_due st b phase ]
       | Some _, None -> spacer ~key:"loading" []
       | None, _ ->
           (* cljs: (empty? block-ids) -> no-due (or create-a-card when the
              scope has no cards at all); a consumed list -> finished *)
-          if List.length cards = 0 && all = [] then
+          if Array.length cards = 0 && not has_cards then
             column ~key:"empty" ~style_class:"ls-card content ls-ml"
               ~margin_left:8
-              ~min_height:(int_of_float (0.6 *. Ui_services.dom_viewport_height ()))
+              ~min_height
               [ heading ~key:"h" ~level:`h2 ~font_size:"1rem" ~font_weight:500
                   ~value:(t_ "flashcard.empty/title") []
               ; paragraph ~key:"d"
                   ~value:(I18n.t1 "flashcard.empty/desc" "#Card")
                   [] ]
-          else if List.length cards = 0 then
+          else if Array.length cards = 0 then
             column ~key:"nodue" ~style_class:"ls-card content ls-ml"
               ~margin_left:8
-              ~min_height:(int_of_float (0.6 *. Ui_services.dom_viewport_height ()))
+              ~min_height
               [ heading ~key:"h" ~level:`h2 ~font_size:"1rem" ~font_weight:500
                   ~value:(t_ "flashcard.empty/no-due-title") []
               ; paragraph ~key:"d"
@@ -301,15 +303,15 @@ let cards_body st =
           else
             column ~key:"fin" ~style_class:"ls-card content ls-ml"
               ~margin_left:8
-              ~min_height:(int_of_float (0.6 *. Ui_services.dom_viewport_height ()))
+              ~min_height
               [ paragraph ~key:"d"
                   ~value:(t_ "flashcard.review/finished") []
-              ; if all = [] then Logseq_el.nothing else practice_again_btn st ])
+              ; if not has_cards then Logseq_el.nothing else practice_again_btn st ])
     (Signal.value st.Cards_state.cards)
     (Signal.value st.Cards_state.pos)
     (Signal.value st.Cards_state.phase)
     (Signal.value st.Cards_state.cur)
-    (Signal.value st.Cards_state.all_cards)
+    (Signal.value st.Cards_state.has_cards)
     (Signal.value st.Cards_state.status)
 
 (* cljs :modal/show-cards -> shui/dialog-open! {:id :srs :label
@@ -353,8 +355,17 @@ let modal st : t =
         [ Ui_components.Prop.accessibility_label (t_ "nav/flashcards") ]
     ]))
 
-let render (ms : Model.t Signal.signal) : t =
-  let st = Cards_state.init ms in
+let present st =
   if_ ~test:(reactive (function Cards_state.Closed | Opening -> false | _ -> true)
                (Signal.value st.Cards_state.status))
     (modal st)
+
+let enabled_overlay st =
+  Lui_elements.scoped (fun ctx ->
+    Cards_state.install_modal_listeners ~scope:ctx.Lui_ui.ui_scope st;
+    Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> Cards_state.close st);
+    present st)
+
+let render (ms : Model.t Signal.signal) : t =
+  let st = Cards_state.init ms in
+  if_ ~test:(reactive Model.flashcards_enabled ms) (enabled_overlay st)
