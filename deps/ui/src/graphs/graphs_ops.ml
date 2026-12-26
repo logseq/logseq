@@ -279,6 +279,19 @@ let list_remote_graphs () =
        let entries =
          match w with
          | Wire.Array xs | Wire.List xs -> xs
+         | _ when Rtc_error.is_error w ->
+             let messages =
+               Rtc_error.fold_maps w ~f:(fun m ->
+                   match Wire.get m "message" with
+                   | Some (Wire.String message) -> [ message ]
+                   | _ -> [])
+             in
+             let message =
+               match messages with
+               | message :: _ -> message
+               | [] -> "Cloud graph list request failed"
+             in
+             failwith message
          | _ -> failwith "Invalid cloud graph list response"
        in
        let graphs =

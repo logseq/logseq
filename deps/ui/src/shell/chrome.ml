@@ -647,7 +647,7 @@ let leading_overlay : t =
     ; Ui_components.Prop.inset_left 0.
     ; Ui_components.Prop.z_index 30 ]
     (row ~key:"leading-overlay" ~height:48 ~min_height:48 ~cross:`center
-       ~padding_horizontal:8
+       ~padding_horizontal:8 ~style_class:"cp__leading-toolbar"
        [ left_menu_button (); search_button () ])))
 
 let shell (ms : Model.t Signal.signal) : t =

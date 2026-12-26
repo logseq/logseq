@@ -171,8 +171,14 @@ let show_for (trig : Ui_services.el) =
                 match Ui_services.dom_query "#lui-tooltip" with
                 | None -> hide ()
                 | Some bubble ->
-                    if bubble.Ui_services.rect_pending () && tries > 0 then
-                      schedule 16 (fun () -> place (tries - 1))
+                    (* The first anchor read consumed a native measurement. Wait
+                       for the next one here; a direct read would leave that stale
+                       result available to a later hover after layout changes. *)
+                    let trigger_pending = trig.Ui_services.rect_pending () in
+                    let bubble_pending = bubble.Ui_services.rect_pending () in
+                    if trigger_pending || bubble_pending then
+                      if tries > 0 then schedule 16 (fun () -> place (tries - 1))
+                      else hide ()
                     else
                       let tx, ty, tw, th = trig.Ui_services.rect () in
                       let trig_cx = tx +. (tw /. 2.) in

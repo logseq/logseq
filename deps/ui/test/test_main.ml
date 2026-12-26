@@ -7526,8 +7526,10 @@ let test_embedded_enter ~finish =
   let target = block ~children:[child] "enter-target" "Embedded only" in
   let host = {(block "enter-host" "") with Model.block_link = Some 91;
     block_embed_children = [target]} in
+  let journal = {(block "enter-journal" "Dec 24th, 2026") with
+    Model.block_is_page = true; block_tag_idents = ["logseq.class/Journal"]} in
   let reference_row = {(block "enter-reference" "Reference") with
-    Model.block_children = [host]} in
+    Model.block_children = [host; journal]} in
   let outer_scope = "enter-reference-row" in
   let projected_row = S.rendered_block_tree ~scope:outer_scope reference_row in
   let projected_target = List.hd projected_row.Model.block_children in
@@ -7561,9 +7563,30 @@ let test_embedded_enter ~finish =
         (match S.editing () with
          | Some editing -> editing.S.uuid = "enter-child" && editing.S.scope = nested_scope
          | None -> false);
-      model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources;
-      S.pending_focus := saved_focus;
-      finish ()) 20)) 20)
+      S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+        selection_scope = outer_scope;
+        selected = S.String_set.singleton "enter-journal";
+        selected_hosts = S.Hosts.of_list ["enter-journal", ("enter-journal", outer_scope)];
+        anchor = Some "enter-journal"});
+      A.open_selected_block ~at_end:true ();
+      ignore (Ui_services.timers_timeout (fun () ->
+        check "Enter keeps a selected journal row read-only"
+          (S.editing () = None
+           && S.String_set.mem "enter-journal" (S.value ()).S.selected);
+        model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources;
+        S.pending_focus := saved_focus;
+        finish ()) 20)) 20)) 20)
+
+let test_journal_table_popup_readonly () =
+  let journal = {(block "table-journal" "Dec 24th, 2026") with
+    Model.block_is_page = true; block_tag_idents = ["logseq.class/Journal"]} in
+  Views_popup.close_all ();
+  Fun.protect ~finally:Views_popup.close_all (fun () ->
+    Table_title_editor.show ~anchor:"table-title-test-journal" ~column_width:240 journal;
+    check "Journal table rows do not open an empty editor popup"
+      (!(Views_popup.open_popups) = []))
+
+let () = test_journal_table_popup_readonly ()
 
 let test_retired_embed_selection () =
   let module S = Editor_state in

@@ -476,6 +476,42 @@ let test_ignored_markdown_mirror_path () =
   check "not ignored mirror/markdown2/foo.md"
     (not (Common_graph.ignored_path dir (dir ^ "/mirror/markdown2/foo.md")))
 
+(* ---------- common_version ---------- *)
+
+let test_version_defaults_and_env_override () =
+  let prev_time_env = Sys.getenv_opt "LOGSEQ_BUILD_TIME" in
+  let prev_rev_env = Sys.getenv_opt "LOGSEQ_BUILD_REVISION" in
+  Unix.putenv "LOGSEQ_BUILD_TIME" "";
+  Unix.putenv "LOGSEQ_BUILD_REVISION" "";
+  let prev_default_time = Common_version.build_time () in
+  let prev_default_rev = Common_version.revision () in
+  Fun.protect
+    ~finally:(fun () ->
+      Common_version.set_defaults ~build_time:prev_default_time
+        ~revision:prev_default_rev;
+      Unix.putenv "LOGSEQ_BUILD_TIME" (Option.value prev_time_env ~default:"");
+      Unix.putenv "LOGSEQ_BUILD_REVISION" (Option.value prev_rev_env ~default:""))
+    (fun () ->
+      Common_version.set_defaults ~build_time:"2026-12-25T00:00:00Z"
+        ~revision:"v2.0.4-0-g1234567";
+      check "embedded default build_time"
+        (Common_version.build_time () = "2026-12-25T00:00:00Z");
+      check "embedded default revision"
+        (Common_version.revision () = "v2.0.4-0-g1234567");
+      check "format_version uses defaults"
+        (Common_version.format_version ()
+         = "Build time: 2026-12-25T00:00:00Z\nRevision: v2.0.4-0-g1234567");
+      Common_version.set_defaults ~build_time:"" ~revision:"";
+      check "empty set_defaults preserves existing values"
+        (Common_version.revision () = "v2.0.4-0-g1234567"
+         && Common_version.build_time () = "2026-12-25T00:00:00Z");
+      Unix.putenv "LOGSEQ_BUILD_TIME" "2026-12-26T01:02:03Z";
+      Unix.putenv "LOGSEQ_BUILD_REVISION" "override-sha";
+      check "env overrides build_time"
+        (Common_version.build_time () = "2026-12-26T01:02:03Z");
+      check "env overrides revision"
+        (Common_version.revision () = "override-sha"))
+
 (* ---------- suite ---------- *)
 
 let () =
@@ -529,4 +565,7 @@ let () =
       , [ Alcotest.test_case "get-files" `Quick test_get_files
         ; Alcotest.test_case
             "ignored-markdown-mirror-path-honors-directory-boundary-test"
-            `Quick test_ignored_markdown_mirror_path ] ) ]
+            `Quick test_ignored_markdown_mirror_path ] )
+    ; ( "version_test"
+      , [ Alcotest.test_case "defaults-and-env-override" `Quick
+            test_version_defaults_and_env_override ] ) ]

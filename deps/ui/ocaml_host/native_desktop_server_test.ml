@@ -164,9 +164,35 @@ let test_config () =
   (match (try ignore (Native_server_config.load ~path:malformed ()); `Loaded with _ -> `Failed) with
    | `Failed -> ()
    | `Loaded -> failwith "malformed server config loaded successfully");
+  let legacy_port = path ^ ".legacy-port" in
+  let oc = open_out legacy_port in
+  output_string oc
+    "{:server/host \"127.0.0.1\" :server/port \"12315\" :server/autostart true :server/mcp-enabled? true}";
+  close_out oc;
+  let loaded_legacy = Native_server_config.load ~path:legacy_port () in
+  check
+    (loaded_legacy.port = 12315 && loaded_legacy.autostart && loaded_legacy.mcp_enabled)
+    "legacy string server/port did not load";
+  let normalized =
+    Native_server_config.save_patch ~path:legacy_port
+      { Native_server_config.empty_patch with patch_mcp_enabled = Some false }
+  in
+  check
+    (normalized.port = 12315 && not normalized.mcp_enabled)
+    "save_patch failed on legacy string server/port";
+  let invalid_string_port = path ^ ".invalid-string-port" in
+  let oc = open_out invalid_string_port in
+  output_string oc "{:server/port \"not-a-port\"}";
+  close_out oc;
+  (match
+     (try ignore (Native_server_config.load ~path:invalid_string_port ()); `Loaded
+      with _ -> `Failed)
+   with
+   | `Failed -> ()
+   | `Loaded -> failwith "non-numeric string server/port loaded successfully");
   let mistyped = path ^ ".mistyped" in
   let oc = open_out mistyped in
-  output_string oc "{:server/port \"12315\" :server/autostart \"true\"}";
+  output_string oc "{:server/port \"not-a-port\" :server/autostart \"true\"}";
   close_out oc;
   (match (try ignore (Native_server_config.load ~path:mistyped ()); `Loaded with _ -> `Failed) with
    | `Failed -> ()
