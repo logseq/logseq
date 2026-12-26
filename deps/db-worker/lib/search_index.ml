@@ -2146,17 +2146,27 @@ let truncate_vector_index (vector_index : Vector_index.index option) =
    aligned with hidden_entity/hidden_search_node/Ev.hidden above. *)
 
 let ref_ids_datom (db : db) (e : entity_id) (a : attr) : entity_id list =
-  (* Ldb.ref_ids without ref-target materialization; drops dangling
-     refs like entity_visible_attr_values. *)
-  datoms db Eavt ~e ~a ()
-  |> Seq.filter_map (fun (d : datom) ->
-         match d.v with
-         | Ref id -> Some id
-         | Int64 i -> Datascript.Util.int64_to_int i
-         | _ -> None)
-  |> List.of_seq
-  |> List.filter (fun id ->
-         Option.is_some (Seq.uncons (datoms db Eavt ~e:id ())))
+  (* The only callers are the hidden/tag walks below. A dangling ref is
+     already invisible there: it has no db/ident, hidden flag, title, or
+     parent datoms, so checking whether the target has any datom at all
+     would only add one whole-entity probe per ref. *)
+  fold_datoms
+    (fun acc (d : datom) ->
+       match d.v with
+       | Ref id -> id :: acc
+       | Int64 i -> (match Datascript.Util.int64_to_int i with Some id -> id :: acc | None -> acc)
+       | _ -> acc)
+    [] db Eavt ~e ~a ()
+  |> List.rev
+
+let first_ref_id_datom (db : db) (e : entity_id) (a : attr) : entity_id option =
+  match find_datom db Eavt ~e ~a () with
+  | Some d ->
+      (match d.v with
+       | Ref id -> Some id
+       | Int64 i -> Datascript.Util.int64_to_int i
+       | _ -> None)
+  | None -> None
 
 let truthy_datom (db : db) (e : entity_id) (a : attr) : bool =
   match find_datom db Eavt ~e ~a () with
@@ -2169,11 +2179,7 @@ let hidden_datom ?(include_hidden = false) (db : db) (e : entity_id) : bool =
     (not include_hidden && truthy_datom db id "logseq.property/hide?")
     || truthy_datom db id "logseq.property/deleted-at"
   in
-  let parent_of id =
-    match ref_ids_datom db id "block/parent" with
-    | p :: _ -> Some p
-    | [] -> None
-  in
+  let parent_of id = first_ref_id_datom db id "block/parent" in
   let rec hidden_parent (parent : entity_id option) (seen : entity_id list) : bool =
     match parent with
     | Some id when not (List.mem id seen) ->
@@ -2204,13 +2210,13 @@ let hidden_entity_datom ?(outline = false) (db : db) (e : entity_id) : bool =
          && not (truthy_datom db e "logseq.property/public?"))
    else hidden_datom db e)
   ||
-  (match ref_ids_datom db e "block/page" with
-   | page :: _ ->
+  (match first_ref_id_datom db e "block/page" with
+   | Some page ->
        hidden_datom db page
        && (match find_datom db Eavt ~e:page ~a:"block/title" () with
             | Some d -> d.v <> String "Quick add"
             | None -> true)
-   | [] -> false)
+   | None -> false)
 
 let block_candidates (db : db) =
   datoms db Avet ~a:"block/uuid" ()
