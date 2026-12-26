@@ -92,14 +92,19 @@ let pending_calls : (int, string * (unit, exn) result Js.Promise.t) Hashtbl.t =
   Hashtbl.create 16
 let next_call = ref 0
 
-(* Window-close preparation must not fail because an unrelated read timed
-   out or was rejected. Local data writes still report failure so close does
-   not silently discard input that never reached the worker. *)
-let close_critical_write name =
-  match method_name name with
-  | "apply-outliner-ops" | "transact" | "delete-comment"
-  | "undo-redo-undo" | "undo-redo-redo" -> true
-  | _ -> false
+(* Unknown methods may write user data. Only ignore failed reads on close. *)
+let confirmed_read_method name =
+  let name = method_name name in
+  if String.starts_with ~prefix:"get-" name || String.starts_with ~prefix:"query-" name
+  then true
+  else
+    match name with
+    | "api-get-page-data" | "api-list-pages" | "api-list-properties"
+    | "api-list-tags" | "datoms" | "entity" | "favorited-page?"
+    | "list-db" | "list-graphs" | "page-exists?" | "pull" | "pull-many"
+    | "q" | "resolve-query-inputs" | "search-blocks" | "search-navigation"
+    | "task-spent-time" | "db-sync-list-remote-graphs" | "parse-content-ast" -> true
+    | _ -> false
 
 let invoke t name args =
   let id = !next_call in
@@ -132,16 +137,16 @@ let rec await_idle () =
          snapshot before recursing; otherwise this continuation can resample
          the same entries ahead of their ordinary cleanup and recurse forever. *)
       Array.iter (fun (id, _) -> Hashtbl.remove pending_calls id) pending_array;
-      let write_failure = ref None in
+      let close_failure = ref None in
       Array.iteri
         (fun i result ->
           let _, (name, _) = pending_array.(i) in
-          match result, !write_failure with
-          | Error error, None when close_critical_write name ->
-              write_failure := Some error
+          match result, !close_failure with
+          | Error error, None when not (confirmed_read_method name) ->
+              close_failure := Some error
           | _ -> ())
         results;
-      (match !write_failure with
+      (match !close_failure with
        | Some error -> Js.Promise.reject error
        | None -> await_idle ())
 
