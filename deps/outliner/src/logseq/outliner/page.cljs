@@ -451,13 +451,17 @@
              :title (:block/title existing-page)})
 
           (ldb/recycled? existing-page)
+          ;; For a recycled journal the date-addressed page entity is
+          ;; reactivated (same uuid/db id, so Date property refs survive),
+          ;; but its content stays in Recycle as individually recyclable
+          ;; blocks (normal Restore and 30-day expiry).
           (let [options' (assoc options :uuid (:block/uuid existing-page))
                 tx-meta' (outliner-tx-meta/ensure-outliner-ops
                           {:persist-op? persist-op?
                            :outliner-op :create-page}
                           [:create-page [title options']])]
             {:tx-meta tx-meta'
-             :tx-data (outliner-recycle/restore-tx-data db existing-page)
+             :tx-data (outliner-recycle/restore-page-shell-tx-data db existing-page)
              :page-uuid (:block/uuid existing-page)
              :title (:block/title existing-page)})
 

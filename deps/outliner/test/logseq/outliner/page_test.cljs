@@ -11,6 +11,7 @@
             [logseq.db.test.helper :as db-test]
             [logseq.graph-parser.block :as gp-block]
             [logseq.outliner.page :as outliner-page]
+            [logseq.outliner.recycle :as outliner-recycle]
             [logseq.outliner.validate :as outliner-validate]))
 
 (deftest create-class
@@ -331,14 +332,24 @@
     (outliner-page/delete! conn page-uuid)
     (is (ldb/recycled? (d/entity @conn page-id)))
     (is (nil? (ldb/get-journal-page-by-day @conn 20241216)))
-    (outliner-page/create! conn title {:today-journal? true})
-    (let [journal (ldb/get-journal-page-by-day @conn 20241216)
-          child (d/entity @conn [:block/uuid child-uuid])]
-      (is (= page-id (:db/id journal)))
-      (is (= page-uuid (:block/uuid journal)))
-      (is (= "Keep this note" (:block/title child)))
-      (is (= page-id (:db/id (:block/parent child))))
-      (is (= page-id (-> (d/entity @conn project-id) :user.property/due :db/id))))))
+    (let [deleted-at (:logseq.property/deleted-at (d/entity @conn page-id))]
+      (outliner-page/create! conn title {:today-journal? true})
+      (let [journal (ldb/get-journal-page-by-day @conn 20241216)
+            child (d/entity @conn [:block/uuid child-uuid])]
+        (is (= page-id (:db/id journal)) "journal entity is reused")
+        (is (= page-uuid (:block/uuid journal)))
+        (is (empty? (remove ldb/page? (:block/_parent journal)))
+            "reopened journal is empty")
+        (is (ldb/recycled? child) "old content stays in Recycle")
+        (is (= deleted-at (:logseq.property/deleted-at child))
+            "old content keeps original expiry")
+        (is (= page-id (-> (d/entity @conn project-id) :user.property/due :db/id))
+            "Date property ref survives"))
+      (outliner-recycle/restore! conn child-uuid)
+      (let [child (d/entity @conn [:block/uuid child-uuid])]
+        (is (not (ldb/recycled? child)))
+        (is (= page-id (:db/id (:block/parent child)))
+            "restored block returns to the journal")))))
 
 (deftest lookup-skips-recycled-journal-before-live-journal
   (let [conn (db-test/create-conn)
