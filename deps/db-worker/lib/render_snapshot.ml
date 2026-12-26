@@ -456,17 +456,16 @@ let direct_block_property_ids (db : db) (block_id : entity_id) : string list =
 let scan_direct_block_properties (db : db) (block_id : entity_id)
     : direct_property_scan =
   let db_rev, plain_rev =
-    datoms db Eavt ~e:block_id ()
-    |> Seq.fold_left
-         (fun (db_rev, plain_rev) (d : datom) ->
-           let db_rev =
-             if Db_property.property d.a then d :: db_rev else db_rev
-           in
-           let plain_rev =
-             if Plain_value.db_property_pred d.a then d :: plain_rev else plain_rev
-           in
-           db_rev, plain_rev)
-         ([], [])
+    fold_datoms
+      (fun (db_rev, plain_rev) (d : datom) ->
+        let db_rev =
+          if Db_property.property d.a then d :: db_rev else db_rev
+        in
+        let plain_rev =
+          if Plain_value.db_property_pred d.a then d :: plain_rev else plain_rev
+        in
+        db_rev, plain_rev)
+      ([], []) db Eavt ~e:block_id ()
   in
   { db_property_datoms = List.rev db_rev
   ; plain_property_datoms = List.rev plain_rev
