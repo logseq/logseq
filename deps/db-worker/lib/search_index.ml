@@ -2611,12 +2611,23 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
     |> List.filter_map (function
            | [| Sqlite.Text id |] ->
                Option.bind
-                 (Datascript.entity graph_db (Lookup_ref ("block/uuid", Uuid id)))
-                 (fun entity ->
-                    let page = Ev.of_entity entity in
-                    match Ev.string_value page "block/name", Ev.title page with
+                 (find_datom graph_db Avet ~a:"block/uuid" ~v:(Uuid id) ())
+                 (fun entity_datom ->
+                    let e = entity_datom.e in
+                    let string_datom attr =
+                      match find_datom graph_db Eavt ~e ~a:attr () with
+                      | Some d -> (match d.v with String value -> Some value | _ -> None)
+                      | None -> None
+                    in
+                    let is_page =
+                      has_tag_datom graph_db e "logseq.class/Page"
+                      || has_tag_datom graph_db e "logseq.class/Journal"
+                      || has_tag_datom graph_db e "logseq.class/Tag"
+                      || has_tag_datom graph_db e "logseq.class/Property"
+                    in
+                    match string_datom "block/name", string_datom "block/title" with
                     | Some name, Some title
-                      when Ev.is_page page && not (hidden_entity page)
+                      when is_page && not (hidden_entity_datom graph_db e)
                            && String.starts_with ~prefix
                                 (Fz.search_normalize remove_accents name) ->
                         Some (result_of_row ~id ~page:id ~title
@@ -2725,8 +2736,8 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
         let uuids =
           List.filter_map
             (fun id ->
-               match Ldb.ent_of_id graph_db id with
-               | Some e -> Ldb.uuid_value e "block/uuid"
+               match find_datom graph_db Eavt ~e:id ~a:"block/uuid" () with
+               | Some d -> (match d.v with Uuid uuid -> Some uuid | _ -> None)
                | None -> None)
             ids
         in
@@ -2741,12 +2752,12 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
   in
   let in_scope block_id =
     small
-    || List.exists
+    || Seq.exists
          (fun (d : datom) ->
             match d.v with
             | Ref id -> List.mem id class_ids
             | _ -> false)
-         (List.of_seq (datoms graph_db Eavt ~e:block_id ~a:"block/tags" ()))
+         (datoms graph_db Eavt ~e:block_id ~a:"block/tags" ())
   in
   let visible row =
     Array.length row >= 3
@@ -2756,11 +2767,11 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
         || normalized = Unicode.lowercase (bind_text row.(2)))
     &&
     let id = bind_text row.(0) in
-    match Datascript.entity graph_db (Lookup_ref ("block/uuid", Uuid id)) with
+    match find_datom graph_db Avet ~a:"block/uuid" ~v:(Uuid id) () with
     | Some block ->
-        in_scope block.id
-        && not (Ldb.built_in block)
-        && not (hidden_entity (Ev.of_entity block))
+        in_scope block.e
+        && not (truthy_datom graph_db block.e "logseq.property/built-in?")
+        && not (hidden_entity_datom graph_db block.e)
     | None -> false
   in
   rows
