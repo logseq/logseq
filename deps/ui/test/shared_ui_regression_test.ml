@@ -7259,6 +7259,17 @@ let run_views ~registry ~profile ~finish =
          | Keymap_data.Shortcut row -> Some (Keymap_data.command_id row.title)
          | Keymap_data.Category _ -> None)
   in
+  let localized_command_label id =
+    Keymap_data.items
+    |> List.find_map (function
+         | Keymap_data.Shortcut row
+           when Keymap_data.command_id row.title = id ->
+             Some (Settings_shortcuts.keymap_label row)
+         | _ -> None)
+  in
+  check "Tab shortcut commands use localized names"
+    (List.map localized_command_label ["tabs/new";"tabs/next";"tabs/prev"]
+     = [Some "New tab";Some "Next tab";Some "Previous tab"]);
   check "Keymap catalog omits toggle-document-mode (master has no category row)"
     (not (List.mem "ui/toggle-document-mode" catalog_ids));
   check "Keymap catalog omits goto-plugins (master has no category row)"
