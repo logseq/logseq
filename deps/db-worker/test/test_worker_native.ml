@@ -173,6 +173,20 @@ let markdown_archive_filename_tests () =
          path = "pages/" ^ exact_title ^ ".md" && content = "")
        files)
 
+let sync_crypt_surrogate_text_tests () =
+  let key = Wire.Binary (String.make 32 'k') in
+  let decrypt payload =
+    let encrypted = await (Sync_crypt.encrypt_uint8array_impl key payload) in
+    await (Sync_crypt.decrypt_text_impl key encrypted)
+  in
+  let paired_surrogates = "\xED\xA0\xBD\xED\xB8\x80" in
+  let lone_surrogate = "\xED\xA0\xBD" in
+  let canonical_emoji = "\xF0\x9F\x98\x80" in
+  let replacement = "\xEF\xBF\xBD" in
+  check "encrypted text decoder preserves surrogate pairs and canonical UTF-8"
+    (decrypt (paired_surrogates ^ lone_surrogate ^ canonical_emoji ^ "x")
+     = canonical_emoji ^ replacement ^ canonical_emoji ^ "x")
+
 let graph_store_durability_tests () =
   let open Datascript in
   let exec db sql = Sqlite.exec db ~sql ~bind:[||] in
@@ -889,6 +903,7 @@ let () =
   let _worker_db_dir = setup () in
   markdown_input_tests ();
   markdown_archive_filename_tests ();
+  sync_crypt_surrogate_text_tests ();
   search_normalization_memory_tests ();
   search_build_memory_tests ();
   search_dirty_rebuild_test ();

@@ -649,6 +649,33 @@ let test_remove_vfs_clears_graph_resources () =
           check "db.sqlite removed" (not (Sys.file_exists db_path));
           check "nested asset removed" (not (Sys.file_exists nested))))
 
+let hex_encode payload =
+  let buf = Buffer.create (String.length payload * 2) in
+  String.iter (fun ch -> Buffer.add_string buf (Printf.sprintf "%02x" (Char.code ch))) payload;
+  Buffer.contents buf
+
+let test_pbkdf2_sha256_vectors_and_allocation () =
+  let vectors =
+    [ "password", "salt", 1, 32,
+      "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+    ; "password", "salt", 2, 32,
+      "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
+    ; String.make 100 'x', "salt", 3, 32,
+      "59bfa49750dd5462ce38370a1e7abe0736ff334cf1c2f0d84f23a03435d660d1"
+    ; "", "1234567890abcdef", 5, 32,
+      "eac7f0a0195a21c3baa0007d5d1c14d1f45a6ca28b18b517da75384a16ae4e39" ]
+  in
+  List.iter
+    (fun (password, salt, iterations, dk_len, expected) ->
+       let derived = await (Crypto.Pbkdf2.derive_aes_gcm_256 ~password ~salt ~iterations) in
+       check "pbkdf2 vector" (String.length derived = dk_len && hex_encode derived = expected))
+    vectors;
+  let before = Gc.allocated_bytes () in
+  ignore
+    (await
+       (Crypto.Pbkdf2.derive_aes_gcm_256 ~password:"password" ~salt:"salt" ~iterations:4096));
+  let allocated = Gc.allocated_bytes () -. before in
+  check "pbkdf2 allocation stays bounded" (allocated < 1048576.0)
 
 let test_transit_wire_writer_matches_tree_encoding () =
   let keyword name = Wire.Keyword name in
@@ -682,7 +709,9 @@ let test_transit_wire_writer_matches_tree_encoding () =
 let cases =
   List.map
     (fun (n, f) -> Alcotest.test_case n `Quick f)
-    [ (* platform_test.cljs *)
+    [ "pbkdf2-sha256-vectors-and-allocation"
+    , test_pbkdf2_sha256_vectors_and_allocation
+    ; (* platform_test.cljs *)
       "kv-get-normalizes-undefined-to-nil-test"
     , test_kv_get_normalizes_undefined_to_nil
     ; "native-secret-store-falls-back-to-kv"
