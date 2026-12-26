@@ -69,16 +69,35 @@ let utf8_length text =
     loop 0 0
 
 let truncate_utf8 ?(max_units = max_int) ~max_bytes text =
-  let units = Unicode.utf16_units text in
-  let rec loop i remaining =
-    if i = Array.length units then text
-    else
-      let width = scalar_width units i in
-      let bytes =
-        if width = 2 then 4
-        else if units.(i) < 0x80 then 1
-        else if units.(i) < 0x800 then 2 else 3 in
-      if bytes > remaining || i + width > max_units then Unicode.js_sub text 0 i
-      else loop (i + width) (remaining - bytes)
-  in
-  loop 0 max_bytes
+  if Sys.backend_type <> Other "Melange" then begin
+    let length = String.length text in
+    let rec scan pos units remaining valid =
+      if pos = length then text
+      else
+        let decoded = String.get_utf_8_uchar text pos in
+        let scalar = Uchar.utf_decode_uchar decoded in
+        let width = if Uchar.to_int scalar > 0xffff then 2 else 1 in
+        let bytes = Uchar.utf_8_byte_length scalar in
+        if bytes > remaining || units + width > max_units then
+          (* A malformed prefix is normalized by the original UTF-16 slice. *)
+          if valid then String.sub text 0 pos else Unicode.js_sub (String.sub text 0 pos) 0 units
+        else
+          scan (pos + Uchar.utf_decode_length decoded) (units + width)
+            (remaining - bytes) (valid && Uchar.utf_decode_is_valid decoded)
+    in
+    scan 0 0 max_bytes true
+  end else begin
+    let units = Unicode.utf16_units text in
+    let rec loop i remaining =
+      if i = Array.length units then text
+      else
+        let width = scalar_width units i in
+        let bytes =
+          if width = 2 then 4
+          else if units.(i) < 0x80 then 1
+          else if units.(i) < 0x800 then 2 else 3 in
+        if bytes > remaining || i + width > max_units then Unicode.js_sub text 0 i
+        else loop (i + width) (remaining - bytes)
+    in
+    loop 0 max_bytes
+  end

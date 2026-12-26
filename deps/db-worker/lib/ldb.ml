@@ -135,9 +135,11 @@ let has_tag (e : entity) (tag_ident : string) : bool =
     (fun v ->
       match v with
       | Ref id ->
-          (match ent_of_id e.db id with
-           | Some t -> ident_of t = Some tag_ident
-           | None -> false)
+          (* A ref-tag check only needs the target's identifying datom.
+             Materializing the whole tag entity would cost a storage-backed
+             entity probe and slice decode for every referenced tag. *)
+          Option.is_some
+            (find_datom e.db Eavt ~e:id ~a:"db/ident" ~v:(Keyword tag_ident) ())
       | Keyword s -> s = tag_ident
       | _ -> false)
     (values e "block/tags")

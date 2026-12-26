@@ -8014,7 +8014,7 @@ let () =
                "bytes", `Int (String.length bytes);
                "data-b64", `String (Platform_native.base64_encode bytes) ])
          | None -> fail "export_failed" "PDF export produced no document")
-    | Invoke (name, args, _) ->
+    | Invoke (name, args, _, include_wire, include_transit) ->
         (match !test_invoke with
          | None ->
              let promise =
@@ -8027,9 +8027,15 @@ let () =
               | Js.Promise.Pending -> None
               | Js.Promise.Resolved wire ->
                   test_invoke := None;
-                  Some (`Assoc [
-                    "wire", json_of_wire wire;
-                    "transit", `String (Transit.to_string wire) ])
+                  let fields =
+                    if include_transit then
+                      [ "transit", `String (Transit.to_string wire) ]
+                    else []
+                  in
+                  let fields =
+                    if include_wire then ("wire", json_of_wire wire) :: fields else fields
+                  in
+                  Some (`Assoc fields)
               | Js.Promise.Rejected error ->
                   test_invoke := None;
                   fail "invoke_failed" (Printexc.to_string error)))
