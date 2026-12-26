@@ -29,11 +29,10 @@
                  (p/let [_ (db-sync/<rtc-remove-member! "graph-1" "user-2")
                          {:keys [url opts]} @called]
                    (is (= "http://base/graphs/graph-1/members/user-2" url))
-                   (is (= "DELETE" (:method opts)))
-                   (done)))
+                   (is (= "DELETE" (:method opts)))))
                (p/catch (fn [e]
-                          (is false (str e))
-                          (done)))))))
+                          (is false (str e))))
+               (p/finally done)))))
 
 (deftest leave-graph-uses-current-user-test
   (async done
@@ -48,11 +47,10 @@
                  (p/let [_ (db-sync/<rtc-leave-graph! "graph-1")
                          {:keys [url opts]} @called]
                    (is (= "http://base/graphs/graph-1/members/user-1" url))
-                   (is (= "DELETE" (:method opts)))
-                   (done)))
+                   (is (= "DELETE" (:method opts)))))
                (p/catch (fn [e]
-                          (is false (str e))
-                          (done)))))))
+                          (is false (str e))))
+               (p/finally done)))))
 
 (deftest leave-graph-missing-user-test
   (async done
