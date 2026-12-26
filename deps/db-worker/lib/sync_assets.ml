@@ -907,7 +907,8 @@ let rec ensure_download_retry_batch ?changed repo graph_id =
         if not state.running then
           let next =
             match changed, state.timer with
-            | Some key, Some _ -> download_retry_remaining_unlocked key
+            | Some key, Some _ when Hashtbl.mem download_retries key ->
+                Some (Option.value ~default:0 (download_retry_remaining_unlocked key))
             | _ -> next_download_retry_delay_unlocked repo graph_id
           in
           match next with
@@ -1014,19 +1015,31 @@ and download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
             task, Some (source, checksum, resolver))
   in
   Option.iter (fun (source, checksum, resolver) ->
-    let current () =
+    let owns_request () =
       match Hashtbl.find_opt pending_downloads key with
-      | Some (_, _, active) when active == task ->
-          download_source_is_current repo source
-          && download_checksum source asset_uuid asset_type = checksum
+      | Some (_, _, active) when active == task -> download_source_is_current repo source
       | _ -> false
+    in
+    let current () =
+      owns_request () && download_checksum source asset_uuid asset_type = checksum
+    in
+    let schedule_retry () =
+      if owns_request () then begin
+        (* Charge only the attempted revision. A replacement is due now,
+           even when browser replay never starts a second request. *)
+        note_download_failure key checksum;
+        ensure_download_retry_batch ~changed:key repo graph_id
+      end
     in
     let download =
       Db_worker_effect.pure () >>= fun () ->
       Asset_store.exists ~repo ~name:(asset_file_name asset_uuid asset_type)
       >>= fun exists ->
       Sync_state.with_graph_access (fun () ->
-          if not (current ()) then Db_worker_effect.error (download_target_changed ())
+          if not (current ()) then begin
+            schedule_retry ();
+            Db_worker_effect.error (download_target_changed ())
+          end
           else if exists then begin
             clear_download_retry key;
             Db_worker_effect.pure false
@@ -1040,11 +1053,7 @@ and download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
                  (match exn_data_field "status" e, exn_data_field "graph-changed" e with
                   | Some (Wire.Int (401 | 403)), _ | _, Some (Wire.Bool true) -> ()
                   | _ ->
-                      Sync_state.with_graph_access (fun () ->
-                          if current () then begin
-                            note_download_failure key checksum;
-                            ensure_download_retry_batch ~changed:key repo graph_id
-                          end));
+                      Sync_state.with_graph_access schedule_retry);
                  Db_worker_effect.error e))
     in
     let download =

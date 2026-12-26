@@ -21930,20 +21930,39 @@ let test_asset_download_failure_backs_off_retry () =
                     ignore (Datascript.transact_conn_string conn
                       (Printf.sprintf
                          {|[{:block/uuid #uuid "%s" :logseq.property.asset/type "png"
-                              :logseq.property.asset/checksum "%s"}]|}
-                         asset_uuid checksum))
+                              :logseq.property.asset/checksum "%s"
+                              :logseq.property.asset/remote-metadata {:type "png" :checksum "%s"}}]|}
+                         asset_uuid checksum checksum))
                   in
                   let request () =
                     ignore (await_error
                       (Sync_assets.download_remote_asset_if_missing test_repo graph_id
                          asset_uuid "png"))
                   in
+                  let key = test_repo, graph_id, asset_uuid, "png" in
+                  let fail = !Sync_assets.download_remote_asset_fn in
+                  set_checksum "old";
+                  Sync_assets.download_remote_asset_fn := (fun repo gid uuid kind ->
+                      set_checksum "new";
+                      fail repo gid uuid kind);
+                  request ();
+                  check "replacement discovered in flight schedules a fresh download"
+                    (Queue.length retry_delays = 1 && Queue.peek retry_delays = 0
+                     && Sync_assets.download_retry_remaining_unlocked key = None);
+                  Sync_assets.download_remote_asset_fn := fail;
+                  (Queue.pop retry_callbacks) ();
+                  check "browser replacement starts without another view request"
+                    (!downloads = 2 && Sync_assets.download_retry_remaining_unlocked key <> None);
+                  Sync_assets.clear_download_retry key;
+                  Queue.clear retry_handles;
+                  Queue.clear retry_callbacks;
+                  Queue.clear retry_delays;
+                  downloads := 0;
                   set_checksum "A";
                   request ();
                   request ();
                   check "an immediate retry does not repeat a failed asset download"
                     (!downloads = 1);
-                  let key = test_repo, graph_id, asset_uuid, "png" in
                   Sync_assets.stop_download_retries test_repo;
                   for _ = 2 to 9 do
                     Sync_assets.note_download_failure key (Some "A")
