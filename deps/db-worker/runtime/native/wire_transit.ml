@@ -1,5 +1,4 @@
 module T = Transit_core.Json
-module Json = Transit_native.Transit.Json
 
 let rec to_transit (t : Wire.t) : T.value =
   match t with
@@ -42,11 +41,11 @@ let scalar_to_transit (t : Wire.t) : T.value =
   | Wire.Array _ | Wire.List _ | Wire.Map _ | Wire.Set _ | Wire.Tagged _ ->
       invalid_arg "compound Transit value is not a scalar"
 
-let write_elements writer buffer values write_element =
+let write_elements context buffer values write_element =
   List.iteri
     (fun index value ->
       if index > 0 then Buffer.add_char buffer ',';
-      write_element writer buffer value)
+      write_element context buffer value)
     values
 
 let is_stringable_key = function
@@ -128,60 +127,64 @@ let iter_deduped_entries entries f =
 
 let write_json_string buffer text = Yojson.Safe.write_string buffer text
 
-let rec write_value ~verbose writer buffer wire =
+let rec write_value ~verbose context buffer wire =
   match wire with
   | Wire.Nil | Wire.Bool _ | Wire.String _ | Wire.Int _ | Wire.Int64 _
   | Wire.Float _ | Wire.Binary _ | Wire.Keyword _ | Wire.Symbol _
   | Wire.Big_decimal _ | Wire.Big_int _ | Wire.Date_ms _ | Wire.Uuid _
   | Wire.Uri _ ->
-      Json.write_fragment writer buffer (scalar_to_transit wire)
+      Yojson.Safe.to_buffer buffer
+        (Transit_json.yojson_of_value context (scalar_to_transit wire))
   | Wire.Array values ->
       Buffer.add_char buffer '[';
-      write_elements writer buffer values (write_value ~verbose);
+      write_elements context buffer values (write_value ~verbose);
       Buffer.add_char buffer ']'
-  | Wire.Map entries -> write_map_value ~verbose writer buffer entries
+  | Wire.Map entries -> write_map_value ~verbose context buffer entries
   | Wire.Set values ->
-      write_tagged_array ~verbose writer buffer "set" (Wire.Array values)
+      write_tagged_array ~verbose context buffer "set" (Wire.Array values)
   | Wire.List values ->
-      write_tagged_array ~verbose writer buffer "list" (Wire.Array values)
+      write_tagged_array ~verbose context buffer "list" (Wire.Array values)
   | Wire.Tagged (tag, value) ->
-      write_tagged_array ~verbose writer buffer tag value
+      write_tagged_array ~verbose context buffer tag value
 
-and write_tagged_array ~verbose writer buffer tag value =
+and write_tagged_array ~verbose context buffer tag value =
   if verbose then begin
     Buffer.add_char buffer '{';
     write_json_string buffer ("~#" ^ tag);
     Buffer.add_char buffer ':';
-    write_value ~verbose writer buffer value;
+    write_value ~verbose context buffer value;
     Buffer.add_char buffer '}'
   end
   else begin
     Buffer.add_char buffer '[';
-    Json.write_tag writer buffer tag;
+    write_json_string buffer
+      (Transit_json.write_cache_any context ("~#" ^ tag));
     Buffer.add_char buffer ',';
-    write_value ~verbose writer buffer value;
+    write_value ~verbose context buffer value;
     Buffer.add_char buffer ']'
   end
 
-and write_map_key writer buffer key =
-  Json.write_map_key writer buffer (scalar_to_transit key)
+and write_map_key context buffer key =
+  match Transit_json.key_string context (scalar_to_transit key) with
+  | Some key -> write_json_string buffer key
+  | None -> assert false
 
-and write_map_value ~verbose writer buffer entries =
+and write_map_value ~verbose context buffer entries =
   let write_entry first write_key_value (key, value) =
     if !first then first := false else Buffer.add_char buffer ',';
     write_key_value key value
   in
   if not (List.for_all (fun (key, _) -> is_stringable_key key) entries) then begin
     Buffer.add_char buffer '[';
-    if verbose then write_json_string buffer "~#cmap"
-    else Json.write_tag writer buffer "cmap";
+    write_json_string buffer
+      (Transit_json.write_cache_any context "~#cmap");
     Buffer.add_string buffer ",[";
     let first = ref true in
     iter_deduped_entries entries
       (write_entry first (fun key value ->
-        write_value ~verbose writer buffer key;
+        write_value ~verbose context buffer key;
         Buffer.add_char buffer ',';
-        write_value ~verbose writer buffer value));
+        write_value ~verbose context buffer value));
     Buffer.add_string buffer "]]"
   end
   else if verbose then begin
@@ -189,9 +192,9 @@ and write_map_value ~verbose writer buffer entries =
     let first = ref true in
     iter_deduped_entries entries
       (write_entry first (fun key value ->
-        write_map_key writer buffer key;
+        write_map_key context buffer key;
         Buffer.add_char buffer ':';
-        write_value ~verbose writer buffer value));
+        write_value ~verbose context buffer value));
     Buffer.add_char buffer '}'
   end
   else begin
@@ -199,35 +202,37 @@ and write_map_value ~verbose writer buffer entries =
     iter_deduped_entries entries
       (fun (key, value) ->
         Buffer.add_char buffer ',';
-        write_map_key writer buffer key;
+        write_map_key context buffer key;
         Buffer.add_char buffer ',';
-        write_value ~verbose writer buffer value);
+        write_value ~verbose context buffer value);
     Buffer.add_char buffer ']'
   end
 
-let write_root ~verbose writer buffer wire =
+let write_root ~verbose context buffer wire =
   if is_ground wire then begin
     if verbose then begin
       Buffer.add_char buffer '{';
       write_json_string buffer "~#'";
       Buffer.add_char buffer ':';
-      write_value ~verbose writer buffer wire;
+      write_value ~verbose context buffer wire;
       Buffer.add_char buffer '}'
     end
     else begin
       Buffer.add_char buffer '[';
       write_json_string buffer "~#'";
       Buffer.add_char buffer ',';
-      write_value ~verbose writer buffer wire;
+      write_value ~verbose context buffer wire;
       Buffer.add_char buffer ']'
     end
   end
-  else write_value ~verbose writer buffer wire
+  else write_value ~verbose context buffer wire
 
 let write_to_buffer ?(mode = Wire.Normal) buffer wire =
   let verbose = match mode with Wire.Normal -> false | Wire.Verbose -> true in
-  let writer = Json.make_writer ~mode:(if verbose then T.Verbose else T.Normal) () in
-  write_root ~verbose writer buffer wire
+  let context =
+    Transit_json.make_write_context (if verbose then T.Verbose else T.Normal)
+  in
+  write_root ~verbose context buffer wire
 
 let buffer_size_hint wire =
   let cap = 16 * 1024 * 1024 in
