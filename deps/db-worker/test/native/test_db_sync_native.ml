@@ -21867,6 +21867,35 @@ let test_failed_pull_does_not_confirm_journal_echo () =
           check "failed pull does not upload against an incomplete journal"
             (not (List.exists (fun m -> Wire.get "type" m = Some (Wire.String "tx/batch")) !sent))))
 
+let test_asset_progress_ownership () =
+  let repo = test_repo and asset_uuid = fresh_uuid () in
+  let current = ref None and progress = ref None in
+  let request revision =
+    let token = ref revision in
+    current := Some token;
+    Sync_assets.download_progress ~repo ~asset_uuid
+      ~current:(fun () -> Option.exists (( == ) token) !current)
+      ~emit:(fun loaded total -> progress := if loaded = total then None else Some loaded)
+  in
+  let first = request "A" in
+  first 1 10;
+  current := None;
+  first 0 0;
+  check "deleting metadata still clears download progress" (!progress = None);
+  let old = request "A" in
+  old 2 10;
+  let replacement = request "B" in
+  replacement 5 10;
+  let latest = request "A" in
+  latest 5 10;
+  old 3 10;
+  old 0 0;
+  check "late progress and completion leave a replacement alone" (!progress = Some 5);
+  replacement 0 0;
+  check "earlier completion cannot clear a reused checksum" (!progress = Some 5);
+  latest 0 0;
+  check "the current request clears its progress" (!progress = None)
+
 let test_asset_download_failure_backs_off_retry () =
   preserve_state (fun () ->
       let conn = Db_test_util.create_conn_bare () in
@@ -21897,22 +21926,50 @@ let test_asset_download_failure_backs_off_retry () =
                 ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
               Fun.protect ~finally:Native_test_hooks.restore_timers (fun () ->
                   Sync_state.db_sync_client := Some (mk_client ~graph_id:(Some graph_id) ());
-                  ignore
-                    (await_error
-                       (Sync_assets.download_remote_asset_if_missing test_repo graph_id
-                          asset_uuid "png"));
-                  ignore
-                    (await_error
-                       (Sync_assets.download_remote_asset_if_missing test_repo graph_id
-                          asset_uuid "png"));
+                  let set_checksum checksum =
+                    ignore (Datascript.transact_conn_string conn
+                      (Printf.sprintf
+                         {|[{:block/uuid #uuid "%s" :logseq.property.asset/type "png"
+                              :logseq.property.asset/checksum "%s"}]|}
+                         asset_uuid checksum))
+                  in
+                  let request () =
+                    ignore (await_error
+                      (Sync_assets.download_remote_asset_if_missing test_repo graph_id
+                         asset_uuid "png"))
+                  in
+                  set_checksum "A";
+                  request ();
+                  request ();
                   check "an immediate retry does not repeat a failed asset download"
                     (!downloads = 1);
+                  let key = test_repo, graph_id, asset_uuid, "png" in
+                  Sync_assets.stop_download_retries test_repo;
+                  for _ = 2 to 9 do
+                    Sync_assets.note_download_failure key (Some "A")
+                  done;
+                  Queue.clear retry_handles;
+                  Queue.clear retry_callbacks;
+                  Queue.clear retry_delays;
+                  Sync_assets.ensure_download_retry_batch test_repo graph_id;
+                  let long_timer = Queue.pop retry_handles in
+                  let cancelled_callback = Queue.pop retry_callbacks in
+                  check "repeated failures have a long cooldown" (Queue.pop retry_delays > 290_000);
+                  set_checksum "B";
+                  request ();
+                  check "replacement content bypasses the previous checksum cooldown"
+                    (!downloads = 2);
+                  check "the replacement advances the retry deadline"
+                    (long_timer.cancelled && Queue.peek retry_delays <= 2_000);
+                  cancelled_callback ();
+                  request ();
+                  check "the replacement has its own cooldown" (!downloads = 2);
                   ignore
                     (await_error
                        (Sync_assets.download_remote_asset_if_missing test_repo graph_id
                           second_asset_uuid "png"));
                   check "failed assets share one delayed retry scheduler"
-                    (!downloads = 2
+                    (!downloads = 3
                      && Queue.length retry_callbacks = 1
                      && Queue.length retry_delays = 1
                      && Queue.peek retry_delays > 0);
@@ -22255,6 +22312,7 @@ let () =
     ; ( "snapshot-assets"
       , [ Alcotest.test_case "asset-download-failure-backs-off-retry" `Quick
             test_asset_download_failure_backs_off_retry
+        ; Alcotest.test_case "asset-progress-ownership" `Quick test_asset_progress_ownership
         ; Alcotest.test_case "asset-download-auth-cooldown-does-not-spin" `Quick
             test_asset_download_auth_cooldown_does_not_spin
         ; Alcotest.test_case "desktop-starts-background-download" `Quick
