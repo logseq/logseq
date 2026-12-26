@@ -294,7 +294,8 @@ let with_property_cache db render =
         | None -> Render_snapshot.new_batch_cache () in
       window.properties <- None;
       let result = render cache in
-      Hashtbl.reset cache.plain_property_refs;
+      Plain_value.reset_plain_ref_values cache.plain_property_refs;
+      Hashtbl.reset cache.direct_property_scans;
       let entries = Hashtbl.length cache.ident_entity
         + Hashtbl.length cache.classes_props
         + Hashtbl.length cache.tag_ident_value
@@ -304,7 +305,11 @@ let with_property_cache db render =
         + Hashtbl.length cache.entity_ident
         + Hashtbl.length cache.sort_keys
         + Hashtbl.length cache.tag_class_page
-        + Hashtbl.length cache.attr_schema in
+        + Hashtbl.length cache.attr_schema
+        + Hashtbl.length cache.entity_by_id
+        + Hashtbl.length cache.recycled_status
+        + Hashtbl.length cache.many_attrs
+        + Hashtbl.length (cache.plain_property_refs.Plain_value.ref_attrs) in
       if entries <= 512 then
         window.properties <- Some cache;
       result
