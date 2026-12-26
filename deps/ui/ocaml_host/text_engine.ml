@@ -644,27 +644,23 @@ let inline_span_kind kind =
   kind = "extension:logseq-span" || kind = "extension:lui-dom-span"
 
 let inline_extension_container_kind kind =
-  let tag_of_prefix prefix =
-    let prefix_length = String.length prefix in
-    if String.length kind > prefix_length
-       && String.sub kind 0 prefix_length = prefix then
-      Some (String.sub kind prefix_length (String.length kind - prefix_length))
-    else None
-  in
-  match tag_of_prefix "extension:logseq-" with
-  | Some tag ->
-      List.mem tag
-        [ "span"; "a"; "b"; "i"; "em"; "strong"; "code"; "small"; "kbd"; "u"
-        ; "mark"; "del"; "ins"; "sub"; "sup"; "tspan"; "label"; "em-emoji" ]
-  | None -> (
-      match tag_of_prefix "extension:lui-dom-" with
-      | Some tag ->
-          List.mem tag
-            [ "span"; "a"; "abbr"; "b"; "bdi"; "bdo"; "cite"; "code"; "data"
-            ; "del"; "dfn"; "em"; "i"; "ins"; "kbd"; "mark"; "q"; "rp"; "rt"
-            ; "ruby"; "s"; "samp"; "small"; "strong"; "sub"; "sup"; "time"
-            ; "u"; "var"; "wbr" ]
-      | None -> false)
+  List.mem kind
+    [ "extension:logseq-span"; "extension:logseq-a"; "extension:logseq-b"
+    ; "extension:logseq-i"; "extension:logseq-em"; "extension:logseq-strong"
+    ; "extension:logseq-code"; "extension:logseq-small"; "extension:logseq-kbd"
+    ; "extension:logseq-u"; "extension:logseq-mark"; "extension:logseq-del"
+    ; "extension:logseq-ins"; "extension:logseq-sub"; "extension:logseq-sup"
+    ; "extension:logseq-tspan"; "extension:logseq-label"; "extension:logseq-em-emoji"
+    ; "extension:lui-dom-span"; "extension:lui-dom-a"; "extension:lui-dom-abbr"
+    ; "extension:lui-dom-b"; "extension:lui-dom-bdi"; "extension:lui-dom-bdo"
+    ; "extension:lui-dom-cite"; "extension:lui-dom-code"; "extension:lui-dom-data"
+    ; "extension:lui-dom-del"; "extension:lui-dom-dfn"; "extension:lui-dom-em"
+    ; "extension:lui-dom-i"; "extension:lui-dom-ins"; "extension:lui-dom-kbd"
+    ; "extension:lui-dom-mark"; "extension:lui-dom-q"; "extension:lui-dom-rp"
+    ; "extension:lui-dom-rt"; "extension:lui-dom-ruby"; "extension:lui-dom-s"
+    ; "extension:lui-dom-samp"; "extension:lui-dom-small"; "extension:lui-dom-strong"
+    ; "extension:lui-dom-sub"; "extension:lui-dom-sup"; "extension:lui-dom-time"
+    ; "extension:lui-dom-u"; "extension:lui-dom-var"; "extension:lui-dom-wbr" ]
 
 let inline_container_kind kind =
   inline_span_kind kind || inline_extension_container_kind kind
