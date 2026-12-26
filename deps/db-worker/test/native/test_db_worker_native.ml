@@ -534,6 +534,32 @@ let test_create_only_initialization_failure_removes_only_created_storage () =
          && not (Sys.file_exists (search_db ^ "-wal"))
          && not (Sys.file_exists (search_db ^ "-shm"))))
 
+let test_create_only_preserves_existing_search_database () =
+  with_repo_env (fun () ->
+      let repo = "create-only-existing-search" in
+      let path = Endpoint_search.search_db_path repo in
+      let with_search f =
+        let db = Sqlite.open_db ~path in
+        Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () -> f db)
+      in
+      with_search (fun db ->
+          ignore (Sqlite.exec db ~sql:"create table sentinel as select 42 as value" ~bind:[||]));
+      ignore
+        (await_error
+           (Dispatcher.invoke "thread-api/create-or-open-db"
+              [ Wire.String repo
+              ; Wire.Map
+                  [ kw "create-only?", Wire.Bool true
+                  ; kw "datoms", Wire.String "bad transit" ] ]));
+      check "failed creation removes only the new graph database"
+        (not (Sys.file_exists (Endpoint_lifecycle.db_path repo)));
+      check "failed creation preserves the existing search database"
+        (Sys.file_exists path && with_search (fun db ->
+             Sqlite.query db ~sql:"select name from sqlite_master where type='table'" ~bind:[||]
+             = [ [| Sqlite.Text "sentinel" |] ]
+             && Sqlite.query db ~sql:"select value from sentinel" ~bind:[||]
+             = [ [| Sqlite.Integer 42L |] ])))
+
 let test_create_only_foreign_data_during_open_is_preserved () =
   with_repo_env (fun () ->
       let repo = "create-only-foreign-race" in
@@ -2261,6 +2287,8 @@ let cases : unit Alcotest.test_case list =
       test_create_only_create_or_open_protects_existing_graphs
   ; Alcotest.test_case "create-only-initialization-failure-removes-created-storage" `Quick
       test_create_only_initialization_failure_removes_only_created_storage
+  ; Alcotest.test_case "create-only-preserves-existing-search-database" `Quick
+      test_create_only_preserves_existing_search_database
   ; Alcotest.test_case "create-only-foreign-data-during-open-is-preserved" `Quick
       test_create_only_foreign_data_during_open_is_preserved
   ; Alcotest.test_case "search-db-storage-budget" `Quick test_search_db_storage_budget
