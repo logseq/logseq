@@ -569,13 +569,13 @@ let block_refs_count_bounded ~(cache : batch_cache) (db : db) ~lookup_reverse
     ~(forward_aliases : entity_id list)
     (id : entity_id) (limit : int) : int option =
   let backward_aliases = List.of_seq (lookup_reverse "block/alias" id) in
-  let with_alias =
-    List.sort_uniq compare (id :: forward_aliases @ backward_aliases)
-  in
+  let alias_ids = List.sort_uniq compare (forward_aliases @ backward_aliases) in
+  let with_alias = id :: List.filter (( <> ) id) alias_ids in
   let hidden_ref =
     Db_view.hidden_ref_id_pred_with db id
       ~hidden_eid:(hidden_eid_pred ~cache db) ~is_class ~entity_ident
-      ~alias_ids:forward_aliases ~ref_eavt:cache.ref_eavt ()
+      ~alias_ids
+      ~ref_eavt:cache.ref_eavt ()
   in
   let exception Over_limit in
   try

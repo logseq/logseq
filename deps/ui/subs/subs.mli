@@ -17,7 +17,6 @@ val install_hooks : hooks -> unit
 val clear_pending_deltas : unit -> unit
 val apply_pending : unit -> unit Ui_task.t
 val on_stream_restored : unit -> unit
-val note_local_default_view : string -> unit
 val on_db_changes : Wire.t -> unit
 val hooks : hooks option ref
 val pending_deltas : Wire.t list ref

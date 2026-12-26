@@ -126,6 +126,21 @@ let () =
           if Sys.os_type = "Win32" || Sys.file_exists "/System/Library/CoreServices/SystemVersion.plist" then
             check "native file creation time is available" (Option.is_some metadata.birthtime_ms));
     check "missing files have no metadata" (await (File_sys.stat path) = None));
+  test "sqlite cached select width after alter table" (fun () ->
+    let db = Sqlite.open_db ~path:":memory:" in
+    Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () ->
+      Sqlite.exec db ~sql:"create table cached_width (id integer primary key, c0 text)" ~bind:[||];
+      Sqlite.exec db ~sql:"insert into cached_width values (1, 'zero')" ~bind:[||];
+      let query () = Sqlite.query db ~sql:"select * from cached_width" ~bind:[||] in
+      let bound () = Sqlite.query db ~sql:"select * from cached_width where id = ?"
+          ~bind:[| Sqlite.Integer 1L |] in
+      ignore (query ());
+      ignore (bound ());
+      Sqlite.exec db ~sql:"alter table cached_width add column c1 text" ~bind:[||];
+      Sqlite.exec db ~sql:"update cached_width set c1 = 'one' where id = 1" ~bind:[||];
+      let expected = [ [| Sqlite.Integer 1L; Sqlite.Text "zero"; Sqlite.Text "one" |] ] in
+      check "unbound select includes the added column" (query () = expected);
+      check "bound select includes the added column" (bound () = expected)));
   test "gzip" (fun () ->
     check "native gzip is supported" (Compression.supported ());
     List.iter (fun payload ->

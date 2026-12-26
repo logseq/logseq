@@ -78,6 +78,11 @@ let conflicts_cache : (Sqlite.db * (int * string * string * string * int option 
 let drop_conflicts_cache db =
   conflicts_cache := List.filter (fun (d, _) -> d != db) !conflicts_cache
 
+let () =
+  Sync_state.register_client_ops_close_hook (fun db ->
+      drop_conflicts_cache db;
+      schema_ready_dbs := List.filter (fun d -> d != db) !schema_ready_dbs)
+
 let ensure_schema (db : Sqlite.db) =
   if not (List.exists (fun d -> d == db) !schema_ready_dbs) then begin
     Sqlite.transaction db (fun () ->

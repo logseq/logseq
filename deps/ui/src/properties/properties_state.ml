@@ -723,60 +723,13 @@ let area_state context ~key ~fetch =
 
 let block_key uuid = "block:" ^ uuid
 
-(* Coalesce individual block property-area misses from the same mount/scroll
-   batch into a single get-block-property-areas batch RPC and publish all
-   updates together so scrolling does not trigger N+1 RPCs or per-row layout
-   storms. Single misses still go through D.block_render_data. *)
-let pending_block_fetches : (string, (area_data -> unit) list ref) Hashtbl.t =
-  Hashtbl.create 16
-let pending_block_batch : unit Js.Promise.t option ref = ref None
-
-let flush_block_fetches () =
-  pending_block_batch := None;
-  let items =
-    Hashtbl.fold (fun uuid waiters acc -> (uuid, List.rev !waiters) :: acc)
-      pending_block_fetches []
-  in
-  Hashtbl.clear pending_block_fetches;
-  match items with
-  | [] -> Js.Promise.resolve ()
-  | [ (uuid, waiters) ] ->
-      let* block_w = D.block_render_data ~show_hidden:(show_empty_enabled uuid) uuid in
-      let data = area_data_of_block_wire block_w in
-      Runtime.publish_together (fun () -> List.iter (fun cb -> cb data) waiters);
-      Js.Promise.resolve ()
-  | many ->
-      let uuids = List.map fst many in
-      let* pairs = D.render_data_batch ~show_hidden_for:show_empty_enabled uuids in
-      let by_uuid = Hashtbl.create (List.length pairs) in
-      List.iter (fun (uuid, block_w) -> Hashtbl.replace by_uuid uuid block_w) pairs;
-      Runtime.publish_together (fun () ->
-          List.iter
-            (fun (uuid, waiters) ->
-              let data =
-                match Hashtbl.find_opt by_uuid uuid with
-                | Some block_w -> area_data_of_block_wire block_w
-                | None -> empty_area_data
-              in
-              List.iter (fun cb -> cb data) waiters)
-            many);
-      Js.Promise.resolve ()
-
 (* The property area supplies positioned values and display rows.
    Drop icon/query/class-properties from the panel — master shows the
    icon as the block bullet only, never as an Icon property row. *)
 let block_fetch uuid (publish : area_data -> unit) : unit Js.Promise.t =
-  (match Hashtbl.find_opt pending_block_fetches uuid with
-   | Some waiters -> waiters := publish :: !waiters
-   | None -> Hashtbl.replace pending_block_fetches uuid (ref [ publish ]));
-  match !pending_block_batch with
-  | Some p -> p
-  | None ->
-      let p =
-        Js.Promise.then_ (fun () -> flush_block_fetches ()) (Js.Promise.resolve ())
-      in
-      pending_block_batch := Some p;
-      p
+  let* block_w = D.block_render_data ~show_hidden:(show_empty_enabled uuid) uuid in
+  publish (area_data_of_block_wire block_w);
+  Js.Promise.resolve ()
 
 let block_data context uuid =
   area context ~key:(block_key uuid) ~fetch:(block_fetch uuid)

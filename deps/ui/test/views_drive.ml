@@ -1268,10 +1268,14 @@ let class_objects_beyond_worker_limit (h : (_, _) Shared_scenarios_views.host) ~
   Views_view.load_view_data ~fetch_limit:1000 inst;
   h.after 30 (fun () ->
     let prefix = loaded () in
+    let delayed = List.nth rows 500 in
+    Hashtbl.remove (Views_state.get inst).blocks delayed;
     Views_view.load_more_rows inst;
     let pending = loaded () in
     h.after 30 (fun () ->
       let paginated = loaded () in
+      check "Pagination includes rows still awaiting their first block fetch"
+        (Hashtbl.mem (Views_state.get inst).blocks delayed);
       Views_view.refresh inst;
       h.after 30 (fun () ->
         check "Class objects retain their rows while loading and refreshing past the worker window limit"

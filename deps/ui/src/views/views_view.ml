@@ -171,10 +171,8 @@ let body_equal ~live_rows (a : V.vstate) (b : V.vstate) =
   && a.V.is_advanced = b.V.is_advanced
   && a.V.query_has_settings = b.V.query_has_settings
   && a.V.qsrc = b.V.qsrc
-  && (a.V.view_uuid = b.V.view_uuid
-      || (live_rows && a.V.view_uuid = "" && b.V.view_uuid <> ""))
-  && (a.V.views = b.V.views
-      || (live_rows && a.V.views = [] && b.V.views <> []))
+  && a.V.view_uuid = b.V.view_uuid
+  && a.V.views = b.V.views
   && a.V.asset_class = b.V.asset_class
 
 let body_eq = body_equal ~live_rows:false
@@ -598,9 +596,11 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
         if Hashtbl.mem child_uuids uuid then Db.Complete_tree
         else Db.No_children)
       ~on_error:fail (fun bs ->
+        if not (fresh ()) then finally () else
         ignore ((let* row_pairs, collapse_updates =
           hydrate_list_row_models ~current:fresh (Db.repo ()) child_uuids bs
         in
+        if not (fresh ()) then Js.Promise.resolve (finally ()) else begin
         List.iter (fun b ->
           match W.map_get_uuid b "block/uuid" with
           | Some uuid -> Hashtbl.replace blocks uuid b
@@ -622,7 +622,7 @@ let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
         let* () = refs in
         let* () = areas in
         apply ?collapse_updates blocks list_models;
-        Js.Promise.resolve ())
+        Js.Promise.resolve () end)
         |> Db.catch_quiet ~on_error:fail))
 
 let load_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
@@ -687,17 +687,24 @@ let fetch_column_properties ?asset_class:known_asset_class inst ~fresh ~on_error
       apply false props
   | _ -> apply false []
 
-let hydrate_rows ~metadata ~batch inst rows =
+let hydrate_rows ~current ~metadata ~batch inst rows =
   let data = (V.get inst).V.data in
-  let rec load size = function
+  let fresh () =
+    current () && Runtime.repo () = inst.V.mounted_repo && (V.get inst).V.data == data
+  in
+  let rec load ~retry size = function
     | [] -> ()
     | rows ->
-        load_blocks ~merge:true ~metadata ~fresh:(fun () -> (V.get inst).V.data == data)
-          ~on_error:(fun () -> (V.ops ()).V.o_refresh inst)
+        let on_error () =
+          if fresh () then
+            if retry then load ~retry:false size rows
+            else Ui_services.log_error_message "[views] Failed to load remaining table rows"
+        in
+        load_blocks ~merge:true ~metadata ~fresh ~on_error
           inst (List.take size rows)
-          (fun () -> load (2 * size) (List.drop size rows))
+          (fun () -> load ~retry:true (2 * size) (List.drop size rows))
   in
-  load batch rows
+  load ~retry:true batch rows
 
 (* Fetch using the next configuration, then install it with the result. *)
 let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
@@ -751,8 +758,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
   let hydrate_metadata = ref true in
   (* Start before the first paint so the rest of the table is ready when it
      scrolls into view. The rows nearest the viewport arrive first; batches
-     double, so long tables still take few requests. The first mount does not
-     refetch, so a failure here must reload the query. *)
+     double, so long tables still take few requests. *)
   let pending_hydration () =
     match !hydrate_batch, !remaining_rows with
     | Some batch, (_ :: _ as rows) -> Some (!hydrate_metadata, batch, rows)
@@ -760,7 +766,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
   in
   let hydrate_remaining () =
     Option.iter
-      (fun (metadata, batch, rows) -> hydrate_rows ~metadata ~batch inst rows)
+      (fun (metadata, batch, rows) -> hydrate_rows ~current:(fun () -> V.fetch_fresh inst gen) ~metadata ~batch inst rows)
       (pending_hydration ()) in
   let commit_watch () = V.set_resource_watch inst !watch_keys !watch_all in
   let fresh () = V.fetch_fresh inst gen in
@@ -933,6 +939,14 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
                                   && state.V.query_view = None && state.V.display_type = "table" ->
                    List.mem "block.temp/refs-count" query_idents
                | _ -> true in
+             let uuids =
+               match state.V.data with
+               | Wr.VFlat previous when row_offset > 0 ->
+                   (* Advancing the window invalidates any outstanding hydration
+                      of the old prefix. Carry its missing rows into this fetch. *)
+                   List.filter (fun id -> not (Hashtbl.mem state.V.blocks id)) previous.rows @ uuids
+               | _ -> uuids
+             in
              hydrate_metadata := metadata;
              let effective_visible_rows =
                match visible_rows, inst.V.kind, data with
@@ -999,7 +1013,9 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
       Outliner_ops.check_loader_result entities;
       if fresh () then resume (fun () -> ignore (load_rows entities |> Db.catch_quiet ~on_error));
       Js.Promise.resolve ()) |> Db.catch_quiet ~on_error)
-  end else if view_uuid = "" then
+  end else if view_uuid = "" && (Ui_services.env_publishing ()
+      || (inst.V.kind = V.KLinkedRefs && Option.is_some on_ready)
+      || (match inst.V.kind with V.KTagPage _ | V.KPropertyPage _ -> true | _ -> false)) then
     let repo = Db.repo () in
     let owner_ref = match inst.V.owner with
       | W.String name -> W.Array [ W.kw "block/name"; W.String name ]
@@ -1602,9 +1618,9 @@ let ensure_default_view_impl ?on_ready ?(defer_creation=false) ?(persist_only=fa
         load_view_data inst
     | None -> refresh inst
   in
-  let select v =
+  let select ?created v =
     V.update inst (fun s -> V.table_clear_selection (V.apply_view_entity s v));
-    if not persist_only then load ()
+    if not persist_only || created <> Some v.Wr.vu then load ()
   in
   match (V.get inst).V.views with
   | v :: _ -> select v
@@ -1620,14 +1636,13 @@ let ensure_default_view_impl ?on_ready ?(defer_creation=false) ?(persist_only=fa
             views_page_uuid ~on_error (function
               | _ when not (current ()) -> ()
               | Some vpuuid ->
-                  Subs.note_local_default_view uuid;
                   Db.insert_view_block ~current ~on_error ~title:(default_view_title inst)
                     ~uuid ~page_uuid:vpuuid
                     ~owner_uuid:ouuid ~feature_type:inst.V.feature
                     ~after:(fun () ->
                       load_views inst ~on_error:(fun () -> settle Fun.id) ~on_done:(fun () ->
                           match (V.get inst).V.views with
-                          | v :: _ -> select v
+                          | v :: _ -> select ~created:uuid v
                           | [] ->
                               V.update inst
                                 (fun s -> { s with V.view_uuid = uuid });
@@ -2229,7 +2244,8 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
                 | _ -> if not (take_primed inst) then refresh inst)
            | _, Some prepared ->
                Option.iter (fun (metadata, batch, rows) ->
-                 hydrate_rows ~metadata ~batch inst rows) prepared.remaining;
+                 hydrate_rows ~current:(fun () -> Ui_effect.alive ctx.Lui_ui.ui_scope)
+                   ~metadata ~batch inst rows) prepared.remaining;
                if prepared.create_on_mount then begin
                  match kind with
                  | V.KUnlinkedRefs -> (V.ops ()).V.o_create_view inst ~on_created:ignore

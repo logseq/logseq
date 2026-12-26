@@ -143,21 +143,19 @@ let exec t ~sql ~bind =
 let query t ~sql ~bind =
   with_lock t (fun () ->
   with_stmt t sql (fun stmt ->
-    let rows = ref [] in
     Array.iteri (fun i b -> check (Sqlite3.bind stmt (i + 1) (data_of_bind b)) sql) bind;
-    let ncols = Sqlite3.column_count stmt in
-    let rec loop () =
+    let rec loop width rows =
       match Sqlite3.step stmt with
-      | Sqlite3.Rc.DONE -> ()
+      | Sqlite3.Rc.DONE -> List.rev rows
       | Sqlite3.Rc.ROW ->
-          let row = Array.init ncols (fun i -> bind_of_data (Sqlite3.column stmt i)) in
-          rows := row :: !rows;
-          loop ()
+          (* A cached statement can recompile on the first step after DDL. *)
+          let width = if width = 0 then Sqlite3.column_count stmt else width in
+          let row = Array.init width (fun i -> bind_of_data (Sqlite3.column stmt i)) in
+          loop width (row :: rows)
       | Sqlite3.Rc.ERROR -> raise (Sqlite_error (Sqlite3.errmsg t.handle))
       | rc -> raise (Sqlite_error (sql ^ ": " ^ Sqlite3.Rc.to_string rc))
     in
-    loop ();
-    List.rev !rows))
+    loop 0 []))
 
 (* cljs platform/node.cljs with-transaction: BEGIN at depth 0,
    SAVEPOINT __logseq_tx_N when nested. Whole-transaction atomicity still
