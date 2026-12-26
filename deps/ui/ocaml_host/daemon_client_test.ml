@@ -477,11 +477,11 @@ let local_graph_gone_frame repo =
   in
   "{\"type\":\"local-graph-gone\",\"payload\":" ^ json_quote payload ^ "}"
 
-let send_fake_sse d event_json =
+let send_fake_sse d line =
   let sockets = fake_mutate d (fun () -> d.fake_sse_fds) in
   List.iter
     (fun fd ->
-       try write_all fd ("data: " ^ event_json ^ "\n\n")
+       try write_all fd (line ^ "\n\n")
        with Unix.Unix_error _ -> fake_close_sse d fd)
     sockets
 
@@ -920,7 +920,7 @@ let check_attach_waits_for_unavailable_worker_to_become_ready () =
 (* Post-attach deletion counterpart relevant to master's generation and
    invalidation cases: a worker-published local-graph-gone event invalidates
    this process's cached attachment immediately. *)
-let check_local_graph_gone_detaches_cached_runtime () =
+let check_local_graph_gone_detaches_cached_runtime padding =
   let repo = "logseq_db_daemon_client_deleted" in
   let daemon = start_fake_daemon repo in
   with_lifecycle_test [ daemon ] (fun () ->
@@ -928,12 +928,15 @@ let check_local_graph_gone_detaches_cached_runtime () =
       let events = ref [] in
       transport.sink <- (fun kind payload -> events := (kind, payload) :: !events);
       ignore (open_graph transport repo);
-      send_fake_sse daemon (local_graph_gone_frame repo);
+      send_fake_sse daemon
+        (padding ^ "data: " ^ padding ^ local_graph_gone_frame repo ^ padding);
       wait_for "local graph deletion kept the cached runtime"
         (fun () -> not (Hashtbl.mem attached (attachment_key repo)));
       wait_for "local graph deletion event did not reach the transport"
         (fun () -> List.exists (fun (kind, _) -> kind = "local-graph-gone") !events);
       let _, _, shutdowns, _, _ = fake_counts daemon in
+      if List.length (List.filter (fun (kind, _) -> kind = "local-graph-gone") !events) <> 1
+      then failwith "duplicate graph deletion event";
       if shutdowns <> 0 then failwith "deletion sent an explicit shutdown from the host")
 
 (* Master: ensure-window-stopped-releases-active-runtime-by-window. Native
@@ -1054,7 +1057,8 @@ let () =
   check_graph_switch_releases_previous_pin_without_shutdown ();
   check_unhealthy_attachment_rediscovers_compatible_worker ();
   check_attach_waits_for_unavailable_worker_to_become_ready ();
-  check_local_graph_gone_detaches_cached_runtime ();
+  check_local_graph_gone_detaches_cached_runtime "";
+  check_local_graph_gone_detaches_cached_runtime "\012 \t";
   check_dispose_releases_graph_pin_without_shutdown ();
   check_asset_restore ();
   check_import_registration_gate ();
