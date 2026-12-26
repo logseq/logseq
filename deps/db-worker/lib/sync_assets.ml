@@ -279,6 +279,41 @@ let upload_asset_payload ~graph_id ~url ~asset_type ~checksum ~size ~payload ~te
          | _ -> invalid_arg "invalid direct asset upload plan")
     | _ -> invalid_arg "invalid asset upload plan"
 
+let asset_checksum_attr = "logseq.property.asset/checksum"
+
+type checksum_donor_candidates = db -> string -> entity_id list
+
+(* The built-in checksum attribute has no value index. Share one lazy
+   attribute scan across all missing files in this batch. *)
+let make_checksum_donor_candidates () : checksum_donor_candidates =
+  let by_checksum = ref None in
+  fun db checksum ->
+    if Schema.schema_attr_is_avet_accessible db.schema asset_checksum_attr then
+      datoms db Avet ~a:asset_checksum_attr ~v:(String checksum) ()
+      |> Seq.fold_left (fun eids (d : datom) -> d.e :: eids) []
+      |> List.rev
+    else
+      let table =
+        match !by_checksum with
+        | Some table -> table
+        | None ->
+            let scanned = Hashtbl.create 64 in
+            Seq.iter
+              (fun (d : datom) ->
+                 match d.v with
+                 | String checksum ->
+                     let eids =
+                       Option.value (Hashtbl.find_opt scanned checksum) ~default:[]
+                     in
+                     Hashtbl.replace scanned checksum (d.e :: eids)
+                 | _ -> ())
+              (datoms db Aevt ~a:asset_checksum_attr ());
+            Hashtbl.filter_map_inplace (fun _ eids -> Some (List.rev eids)) scanned;
+            by_checksum := Some scanned;
+            scanned
+      in
+      Option.value (Hashtbl.find_opt table checksum) ~default:[]
+
 (* Assets are content-addressed by their SHA-256 checksum even though their
    local file names use the asset UUID. A cut/pasted asset can therefore use
    payload bytes from any other local asset carrying the same verified
@@ -286,7 +321,7 @@ let upload_asset_payload ~graph_id ~url ~asset_type ~checksum ~size ~payload ~te
    when the pasted UUID was never published. The bytes are only an upload
    source: writing them to the target file here could overwrite a concurrent
    save that legitimately recreated that file. *)
-let recover_asset_payload_from_checksum repo asset_uuid checksum =
+let recover_asset_payload_from_checksum ~checksum_donor_candidates repo asset_uuid checksum =
   match Worker_state.datascript_conn repo with
   | None -> Db_worker_effect.pure None
   | Some conn -> (
@@ -300,22 +335,28 @@ let recover_asset_payload_from_checksum repo asset_uuid checksum =
             | None -> None
           in
           let donors =
-            datoms db Avet ~a:"block/tags" ~v:(Ref asset_class.id) ()
-            |> List.of_seq
-            |> List.filter_map (fun (d : datom) ->
+            checksum_donor_candidates db checksum
+            |> List.filter_map (fun eid ->
                    let has_checksum =
-                     match find_datom db Eavt ~e:d.e
-                             ~a:"logseq.property.asset/checksum"
+                     match find_datom db Eavt ~e:eid
+                             ~a:asset_checksum_attr
                              ~v:(String checksum) ()
                      with
                      | Some _ -> true
                      | None -> false
                    in
-                   if not has_checksum then None
+                   let is_asset =
+                     match find_datom db Eavt ~e:eid
+                             ~a:"block/tags" ~v:(Ref asset_class.id) ()
+                     with
+                     | Some _ -> true
+                     | None -> false
+                   in
+                   if not (has_checksum && is_asset) then None
                    else
                      match
-                       ( datom_value d.e "block/uuid"
-                       , datom_value d.e "logseq.property.asset/type" )
+                       ( datom_value eid "block/uuid"
+                       , datom_value eid "logseq.property.asset/type" )
                      with
                      | ( Some ((Uuid donor_uuid | String donor_uuid))
                        , Some (String donor_type) )
@@ -341,7 +382,7 @@ let recover_asset_payload_from_checksum repo asset_uuid checksum =
           try_donor donors)
 
 (* upload-remote-asset! *)
-let upload_remote_asset repo graph_id asset_uuid asset_type checksum
+let upload_remote_asset ?(checksum_donor_candidates = make_checksum_donor_candidates ()) repo graph_id asset_uuid asset_type checksum
     : unit Db_worker_effect.t =
   match (http_base (), graph_id, asset_type, checksum) with
   | Some base, Some gid, Some at, Some cs
@@ -355,7 +396,7 @@ let upload_remote_asset repo graph_id asset_uuid asset_type checksum
          Db_worker_effect.catch
            (read_asset_bytes repo asset_id at)
            (fun e ->
-              recover_asset_payload_from_checksum repo asset_id cs
+              recover_asset_payload_from_checksum ~checksum_donor_candidates repo asset_id cs
               >>= function
               | Some payload -> Db_worker_effect.pure payload
               | None ->
@@ -423,8 +464,8 @@ let upload_remote_asset repo graph_id asset_uuid asset_type checksum
            ; Wire.Keyword "base", str_or (http_base ())
            ; Wire.Keyword "graph-id", str_or graph_id ])
 
-(* test hook — cljs tests rebind upload-remote-asset! *)
-let upload_remote_asset_fn = ref upload_remote_asset
+let upload_remote_asset_fn =
+  ref (fun candidates -> upload_remote_asset ~checksum_donor_candidates:candidates)
 
 let header_opt name (headers : (string * string) list) =
   let name = Unicode.lowercase name in
@@ -857,7 +898,7 @@ and download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
   task
 
 let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op)
-    ~current_client ~broadcast_rtc_state : unit Db_worker_effect.t =
+    ~checksum_donor_candidates ~current_client ~broadcast_rtc_state : unit Db_worker_effect.t =
   let asset_uuid = asset_op.uuid in
   let is_pending () =
     Option.exists (( == ) db) (Sync_state.client_ops_conn_opt repo)
@@ -978,7 +1019,7 @@ let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op
                         Db_worker_effect.pure ())
              in
              Db_worker_effect.catch
-               (!upload_remote_asset_fn repo (Some graph_id) asset_uuid (Some at) (Some cs)
+               (!upload_remote_asset_fn checksum_donor_candidates repo (Some graph_id) asset_uuid (Some at) (Some cs)
                 >>= acknowledge_upload
                 >>= restore_uploaded_asset)
                (fun e ->
@@ -1025,6 +1066,7 @@ let process_asset_ops repo (client : Sync_state.client)
   let asset_ops = Sync_client_op.queued_asset_ops db in
   match (client.Sync_state.graph_id, asset_ops) with
   | Some graph_id, _ :: _ ->
+      let checksum_donor_candidates = make_checksum_donor_candidates () in
       let queue = ref asset_ops in
       let rec worker () : unit Db_worker_effect.t =
         let next =
@@ -1032,7 +1074,7 @@ let process_asset_ops repo (client : Sync_state.client)
               match !queue with
               | asset_op :: rest when Option.exists (( == ) db) (Sync_state.client_ops_conn_opt repo) ->
                   queue := rest;
-                  Some (process_asset_op repo graph_id db asset_op ~current_client ~broadcast_rtc_state)
+                  Some (process_asset_op repo graph_id db asset_op ~checksum_donor_candidates ~current_client ~broadcast_rtc_state)
               | _ -> None)
         in
         match next with
