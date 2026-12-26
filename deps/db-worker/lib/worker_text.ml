@@ -68,12 +68,13 @@ let utf8_length text =
     in
     loop 0 0
 
-let truncate_utf8 ~max_bytes text =
+let truncate_utf8 ?(max_units = max_int) ~max_bytes text =
   if Sys.backend_type <> Other "Melange" then begin
     let length = String.length text in
     let truncated = ref false in
     let pos = ref 0 in
     let remaining = ref max_bytes in
+    let units_used = ref 0 in
     while (not !truncated) && !pos < length do
       let decoded = String.get_utf_8_uchar text !pos in
       let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
@@ -83,10 +84,13 @@ let truncate_utf8 ~max_bytes text =
         else if cp < 0x10000 then 3
         else 4
       in
-      if bytes > !remaining then truncated := true
+      let unit_width = if cp < 0x10000 then 1 else 2 in
+      if bytes > !remaining || !units_used + unit_width > max_units then
+        truncated := true
       else begin
         pos := !pos + Uchar.utf_decode_length decoded;
-        remaining := !remaining - bytes
+        remaining := !remaining - bytes;
+        units_used := !units_used + unit_width
       end
     done;
     if not !truncated then text
@@ -94,6 +98,7 @@ let truncate_utf8 ~max_bytes text =
       let output = Buffer.create (max 0 (min max_bytes length)) in
       pos := 0;
       remaining := max_bytes;
+      units_used := 0;
       while !pos < length do
         let decoded = String.get_utf_8_uchar text !pos in
         let scalar = Uchar.utf_decode_uchar decoded in
@@ -104,10 +109,12 @@ let truncate_utf8 ~max_bytes text =
           else if cp < 0x10000 then 3
           else 4
         in
-        if bytes <= !remaining then begin
+        let unit_width = if cp < 0x10000 then 1 else 2 in
+        if bytes <= !remaining && !units_used + unit_width <= max_units then begin
           Buffer.add_utf_8_uchar output scalar;
           pos := !pos + Uchar.utf_decode_length decoded;
-          remaining := !remaining - bytes
+          remaining := !remaining - bytes;
+          units_used := !units_used + unit_width
         end else pos := length
       done;
       Buffer.contents output
@@ -122,7 +129,7 @@ let truncate_utf8 ~max_bytes text =
           if width = 2 then 4
           else if units.(i) < 0x80 then 1
           else if units.(i) < 0x800 then 2 else 3 in
-        if bytes > remaining then Unicode.js_sub text 0 i
+        if bytes > remaining || i + width > max_units then Unicode.js_sub text 0 i
         else loop (i + width) (remaining - bytes)
     in
     loop 0 max_bytes

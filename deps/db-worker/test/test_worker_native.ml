@@ -173,6 +173,20 @@ let markdown_archive_filename_tests () =
          path = "pages/" ^ exact_title ^ ".md" && content = "")
        files)
 
+let sync_crypt_surrogate_text_tests () =
+  let key = Wire.Binary (String.make 32 'k') in
+  let decrypt payload =
+    let encrypted = await (Sync_crypt.encrypt_uint8array_impl key payload) in
+    await (Sync_crypt.decrypt_text_impl key encrypted)
+  in
+  let paired_surrogates = "\xED\xA0\xBD\xED\xB8\x80" in
+  let lone_surrogate = "\xED\xA0\xBD" in
+  let canonical_emoji = "\xF0\x9F\x98\x80" in
+  let replacement = "\xEF\xBF\xBD" in
+  check "encrypted text decoder preserves surrogate pairs and canonical UTF-8"
+    (decrypt (paired_surrogates ^ lone_surrogate ^ canonical_emoji ^ "x")
+     = canonical_emoji ^ replacement ^ canonical_emoji ^ "x")
+
 let graph_store_durability_tests () =
   let open Datascript in
   let exec db sql = Sqlite.exec db ~sql ~bind:[||] in
@@ -727,6 +741,26 @@ let sqlite_check_reusable db =
   if result <> "committed" then failwith "lost transaction result";
   sqlite_check_rows db "parent" [[| Sqlite.Integer 99L |]]
 
+let test_sqlite_parameterized_query_after_alter_table () =
+  let db = Sqlite.open_db ~path:":memory:" in
+  Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () ->
+      sqlite_exec db "CREATE TABLE t(x)";
+      sqlite_exec db "INSERT INTO t VALUES (1)";
+      let select () =
+        Sqlite.query db ~sql:"SELECT * FROM t WHERE x = ?"
+          ~bind:[| Sqlite.Integer 1L |]
+      in
+      let before = select () in
+      sqlite_exec db "ALTER TABLE t ADD COLUMN y DEFAULT 2";
+      let first_after = select () in
+      let second_after = select () in
+      let expected_before = [ [| Sqlite.Integer 1L |] ] in
+      let expected_after = [ [| Sqlite.Integer 1L; Sqlite.Integer 2L |] ] in
+      check "sqlite parameterized query follows schema after ALTER TABLE"
+        (before = expected_before
+         && first_after = expected_after
+         && second_after = expected_after))
+
 let sqlite_transaction_cases =
   [ "sqlite nested transaction commits and returns result", (fun () ->
         with_sqlite_transaction_db (fun db ->
@@ -807,6 +841,15 @@ let sqlite_transaction_cases =
             sqlite_check_reusable db)) ]
 
 let () =
+  let title = String.make 256 'a' in
+  let query = String.make 100_000 'a' in
+  let before = Gc.allocated_bytes () in
+  let found = String_scan.contains title query in
+  let index = String_scan.index_of title query in
+  let allocated = Gc.allocated_bytes () -. before in
+  check "oversized queries skip the substring failure table"
+    (not found && index = None && allocated < 4096.);
+  check "equal-length queries still match" (String_scan.index_of title title = Some 0);
   check "capitalize whole scalars in journal titles"
     (Date_time_util.capitalize_all "中文  éCOLE 𐐨" = "中文  École 𐐀");
   check "page keys apply contextual final sigma"
@@ -832,6 +875,7 @@ let () =
   check "limited empty-pattern split keeps the suffix after an astral character"
     (Edn_eval.split_regex "😀ab" "" 3 =
      Datascript.[String ""; String "😀"; String "ab"]);
+  test_sqlite_parameterized_query_after_alter_table ();
   List.iter
     (fun (input, expected) ->
        check ("IPv6 URL literal " ^ input)
@@ -889,6 +933,7 @@ let () =
   let _worker_db_dir = setup () in
   markdown_input_tests ();
   markdown_archive_filename_tests ();
+  sync_crypt_surrogate_text_tests ();
   search_normalization_memory_tests ();
   search_build_memory_tests ();
   search_dirty_rebuild_test ();

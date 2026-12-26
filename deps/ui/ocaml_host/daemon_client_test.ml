@@ -1008,7 +1008,36 @@ let check_import_registration_gate () =
         failwith "rollback without a worker base kept the import registration"
   | _ -> failwith "rollback without a worker base was not a no-op"
 
+let check_worker_client_close_drain_read_and_write_failures () =
+  let client invoke_fn =
+    let dead, _, _ = Js.Promise.pending () in
+    { Worker_client.invoke_fn; on_message = (fun _ _ -> ()); dead }
+  in
+  let run_rejected name error =
+    let call, _, reject = Js.Promise.pending () in
+    let t = client (fun _ _ -> call) in
+    ignore (Worker_client.invoke t name []);
+    let idle = Worker_client.await_idle () in
+    if idle.Js.Promise.state <> Js.Promise.Pending then failwith ("close drain settled before " ^ name ^ " settled");
+    reject error;
+    idle
+  in
+  List.iter (fun name ->
+      match (run_rejected name (Failure "read failed")).Js.Promise.state with
+      | Resolved () -> ()
+      | _ -> failwith ("close blocked on a failed read " ^ name))
+    [ "thread-api/get-page-blocks-tree"; "thread-api/db-sync-list-remote-graphs"
+    ; "thread-api/parse-content-ast" ];
+  List.iter (fun name ->
+      let error = Failure "write failed" in
+      match (run_rejected name error).Js.Promise.state with
+      | Rejected cause when cause == error -> ()
+      | _ -> failwith ("close lost the original write failure " ^ name))
+    [ "thread-api/set-page-favorite"; "thread-api/convert-page-to-tag"
+    ; "thread-api/transact"; "thread-api/unknown" ]
+
 let () =
+  check_worker_client_close_drain_read_and_write_failures ();
   check_owned_runtime_attach_is_idempotent_and_duplicate_release_is_noop ();
   check_prefix_equivalent_runtime_is_reused ();
   check_owned_graph_switch_releases_lifetime_pipe ();
