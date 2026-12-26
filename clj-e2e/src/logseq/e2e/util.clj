@@ -25,7 +25,8 @@
             MouseButton]
            [java.nio.charset StandardCharsets]
            [java.util Base64 Collections WeakHashMap]
-           [java.util.function BooleanSupplier Consumer]))
+           [java.util.function BooleanSupplier Consumer]
+           [org.opentest4j AssertionFailedError]))
 
 (def ui-settle-timeout-ms
   "Safety net for a wait on the app's own sign that an action took effect: a
@@ -225,20 +226,54 @@
                       {:what what :bound-ms timeout-ms})))
     value))
 
+(def repeat-until-visible-deadline-ms
+  "Bound on all of `repeat-until-visible`'s attempts together: no attempt
+  starts after it. Each attempt keeps its own bounds (the visibility
+  assertion's timeout, and those of the step it repeats)."
+  60000)
+
+(defn- not-visible-yet
+  "Runs the visibility assertion on `q`: nil when `q` is visible, else the
+  error that says it isn't there yet. That is the assertion's failure
+  (`AssertionFailedError`) or a Playwright `TimeoutError`; any other error
+  is a real failure, and it propagates."
+  [q]
+  (try
+    (assert/assert-is-visible q)
+    nil
+    (catch AssertionFailedError e e)
+    (catch TimeoutError e e)))
+
+(defn- print-retry!
+  [helper attempt attempts q ^Throwable e verdict]
+  (println (format "E2E-RETRY: %s attempt %d/%d failed, %s; query: %s; %s: %s"
+                   helper attempt attempts verdict q (.getName (class e))
+                   (-> (str (.getMessage e)) string/split-lines first str string/trim)))
+  (flush))
+
 (defn repeat-until-visible
-  [n q repeat-fn]
+  "Until `q` is visible, calls `repeat-fn` and then asserts `q` is visible:
+  at most `n` + 1 attempts, and none starts after `deadline-ms`
+  (`repeat-until-visible-deadline-ms`). An attempt that finds `q` not there
+  yet prints an `E2E-RETRY` line. When none sees it, this throws the last
+  attempt's error, as it is."
+  [n q repeat-fn & {:keys [deadline-ms] :or {deadline-ms repeat-until-visible-deadline-ms}}]
   (when-not (w/visible? q)
-    (loop [i n]
-      (repeat-fn)
-      (let [visible?
-            (try
-              (assert/assert-is-visible q)
-              (catch TimeoutError e
-                (if (zero? i)
-                  (throw e)
-                  false)))]
-        (when-not visible?
-          (recur (dec i)))))))
+    (let [start (System/nanoTime)
+          attempts (inc n)]
+      (loop [attempt 1]
+        (repeat-fn)
+        (when-let [e (not-visible-yet q)]
+          (let [last? (= attempt attempts)
+                past-deadline? (>= (elapsed-ms start) deadline-ms)]
+            (print-retry! "repeat-until-visible" attempt attempts q e
+                          (cond
+                            last? "giving up"
+                            past-deadline? (format "giving up at the %d ms deadline" deadline-ms)
+                            :else "retrying"))
+            (if (or last? past-deadline?)
+              (throw e)
+              (recur (inc attempt)))))))))
 
 (defn wait-timeout
   [ms]
