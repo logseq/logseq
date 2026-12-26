@@ -316,6 +316,25 @@
                (fn []
                  (state/set-state! :rtc/downloading-graph-uuid nil)))))))))
 
+(defn- remote-graph-entry
+  "Converts a graph from the server's `GET /graphs` list into an `:rtc/graphs` entry."
+  [graph]
+  (let [graph-e2ee? (if (contains? graph :graph-e2ee?)
+                      (normalize-graph-e2ee? (:graph-e2ee? graph))
+                      true)
+        graph-ready-for-use? (not= false (:graph-ready-for-use? graph))]
+    (merge
+     {:url (str config/db-version-prefix (:graph-name graph))
+      :GraphName (:graph-name graph)
+      :GraphSchemaVersion (:schema-version graph)
+      :GraphUUID (:graph-id graph)
+      :rtc-graph? true
+      :graph-e2ee? graph-e2ee?
+      :graph-ready-for-use? graph-ready-for-use?
+      :graph<->user-user-type (:role graph)
+      :graph<->user-grant-by-user (:invited-by graph)}
+     (dissoc graph :graph-id :graph-name :schema-version :role :invited-by :graph-ready-for-use?))))
+
 (defn <get-remote-graphs
   []
   (let [base (http-base)]
@@ -329,23 +348,7 @@
                   _ (<ensure-user-rsa-keys-on-server! {:server-rsa-keys-exists?
                                                        (:user-rsa-keys-exists? resp)})
                   graphs (:graphs resp)
-                  result (mapv (fn [graph]
-                                 (let [graph-e2ee? (if (contains? graph :graph-e2ee?)
-                                                     (normalize-graph-e2ee? (:graph-e2ee? graph))
-                                                     true)
-                                       graph-ready-for-use? (not= false (:graph-ready-for-use? graph))]
-                                   (merge
-                                    {:url (str config/db-version-prefix (:graph-name graph))
-                                     :GraphName (:graph-name graph)
-                                     :GraphSchemaVersion (:schema-version graph)
-                                     :GraphUUID (:graph-id graph)
-                                     :rtc-graph? true
-                                     :graph-e2ee? graph-e2ee?
-                                     :graph-ready-for-use? graph-ready-for-use?
-                                     :graph<->user-user-type (:role graph)
-                                     :graph<->user-grant-by-user (:invited-by graph)}
-                                    (dissoc graph :graph-id :graph-name :schema-version :role :invited-by :graph-ready-for-use?))))
-                               graphs)]
+                  result (mapv remote-graph-entry graphs)]
             (state/set-state! :rtc/graphs result)
             (repo-handler/refresh-repos!)
             result)
