@@ -260,12 +260,17 @@ let add_blocks_fts_triggers (db : Sqlite.db) =
     (fun sql -> Sqlite.exec db ~sql ~bind:[||])
     (blocks_fts_triggers ~trigger_prefix:"blocks" ~fts_table:"blocks_fts")
 
+let pre_spelling_search_db_version = 8
 let pre_fuzzy_search_db_version = 7
 let pre_navigation_version = 6
 let fts_id_keyed_search_db_version = 4
 
 let needs_navigation_backfill version =
   version = fts_id_keyed_search_db_version || version = pre_navigation_version
+
+let needs_search_backfill version =
+  needs_navigation_backfill version || version = pre_fuzzy_search_db_version
+  || version = pre_spelling_search_db_version
 
 let search_index_version (db : Sqlite.db) : int =
   match Sqlite.query db ~sql:"PRAGMA user_version" ~bind:[||] with
@@ -418,14 +423,15 @@ let insert_names db id names =
   List.iteri (fun i name ->
       let key = navigation_key false name in
       let folded = navigation_key true name in
-      let insert key =
+      (* Bit zero distinguishes aliases. Bit one marks a folded-only spelling. *)
+      let insert key flag =
         if not (is_blank key) then
           Sqlite.exec db ~sql:"INSERT OR IGNORE INTO navigation VALUES (?, ?, ?)"
-            ~bind:[| Sqlite.Text key; Sqlite.Integer (if i = 0 then 0L else 1L);
+            ~bind:[| Sqlite.Text key; Sqlite.Integer (if i = 0 then flag else Int64.succ flag);
                      Sqlite.Text id |]
       in
-      insert key;
-      if key <> folded then insert folded)
+      insert key 0L;
+      if key <> folded then insert folded 2L)
     names
 
 let upsert_blocks (db : Sqlite.db) (blocks : index_item list) : unit =
@@ -1642,6 +1648,8 @@ let backfill_navigation db graph_db ~after ~last =
   Sqlite.transaction db (fun () ->
       List.iter (function
         | [| Sqlite.Text id |] ->
+            (* Replace the v7/v8 unmarked spellings atomically per batch. *)
+            Sqlite.exec db ~sql:"DELETE FROM navigation WHERE id = ?" ~bind:[| Sqlite.Text id |];
             Option.iter (fun e -> insert_names db id (navigation_names (Ev.of_entity e)))
               (Datascript.entity graph_db (Lookup_ref ("block/uuid", Uuid id)))
         | _ -> ()) rows)
@@ -2559,13 +2567,12 @@ let navigation_hits ?accept graph_db search_db ~q ~opts =
   if is_blank prefix || tag_title_query q <> None || opts.opt_page <> None
      || opts.opt_code_only || opts.opt_node_class_ids <> None then []
   else
-    let rows condition order =
-      Sqlite.query search_db
-        ~sql:("SELECT name, kind, id FROM navigation WHERE " ^ condition
-              ^ " ORDER BY " ^ order)
-        ~bind:[| Sqlite.Text prefix |]
+    let select =
+      "SELECT name, kind & 1 AS role, id FROM navigation WHERE "
+      ^ (if opts.opt_remove_accents then "" else "kind < 2 AND ")
     in
-    let exact = rows "name = ?1" "kind, id" in
+    let exact = Sqlite.query search_db
+        ~sql:(select ^ "name = ?1 ORDER BY role, id") ~bind:[| Sqlite.Text prefix |] in
     let seen = Hashtbl.create 32 in
     let verify = function
       | [| Sqlite.Text name; Sqlite.Integer kind; Sqlite.Text id |]
@@ -2597,15 +2604,15 @@ let navigation_hits ?accept graph_db search_db ~q ~opts =
     in
     let exact = List.filter_map verify exact in
     let range = "name > ?1 AND name < CAST(?1 || x'ff' AS TEXT)" in
-    let select = "SELECT name, kind, id FROM navigation WHERE " ^ range in
+    let select = select ^ range in
     let sql, batch_size =
       match accept with
-      | None -> select ^ " ORDER BY length(name), name, kind, id LIMIT ?2 OFFSET ?3", 32
+      | None -> select ^ " ORDER BY length(name), name, role, id LIMIT ?2 OFFSET ?3", 32
       | Some _ ->
           (* Cmd-K ranks a bounded window of the name index by length. *)
-          "SELECT name, kind, id FROM (" ^ select
+          "SELECT name, role, id FROM (" ^ select
           ^ " ORDER BY name, kind, id LIMIT ?2 OFFSET ?3)"
-          ^ " ORDER BY length(name), name, kind, id", 128
+          ^ " ORDER BY length(name), name, role, id", 128
     in
     let prefixes =
       verified_prefix_batches ~limit:32 ~batch_size
@@ -2658,7 +2665,9 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
       else
         (* Keys trim boundary whitespace. Probe the wider range, then
            verify the untrimmed spelling against the current graph. *)
-        "SELECT id FROM navigation WHERE kind = 0 AND name >= ?1 AND name < CAST(?1 || x'ff' AS TEXT) "
+        "SELECT id FROM navigation WHERE "
+        ^ (if remove_accents then "kind IN (0,2)" else "kind = 0")
+        ^ " AND name >= ?1 AND name < CAST(?1 || x'ff' AS TEXT) "
         ^ "GROUP BY id ORDER BY length(MIN(name)), MIN(name), id",
         lookup_prefix
     in

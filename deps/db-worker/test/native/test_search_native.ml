@@ -1314,6 +1314,22 @@ let test_prefix_rejects_folded_spellings_before_limit () =
   check_prefix "a picker prefix" (search picker);
   check_prefix "navigation" (Search_index.search_navigation ~conn sdb ~q:"e_" ~opts:options);
   check_prefix "Cmd-K" (search options);
+  let check_spellings () =
+    let rows = Sqlite.query sdb ~bind:[||]
+        ~sql:"SELECT count(*) FROM navigation WHERE kind < 2 AND name GLOB 'e_*'" in
+    check "accent-sensitive range excludes folded-only rows before hydration"
+      (rows = [ [| Sqlite.Integer 1L |] ]);
+    let folded = { options with opt_remove_accents = true } in
+    check "folded navigation still returns accented titles"
+      (Search_index.search_navigation ~conn sdb ~q:"e_" ~opts:folded
+       |> result_titles |> List.exists (String.starts_with ~prefix:"é_"))
+  in
+  check_spellings ();
+  Sqlite.exec sdb ~sql:"PRAGMA user_version = 8; UPDATE navigation SET kind = kind & 1" ~bind:[||];
+  check_prefix "legacy navigation before backfill"
+    (Search_index.search_navigation ~conn sdb ~q:"e_" ~opts:options);
+  Search_index.backfill_navigation sdb (Datascript.db conn) ~after:0L ~last:Int64.max_int;
+  check_spellings ();
   Sqlite.close sdb
 
 let test_page_only_short_prefix_across_batches () =
