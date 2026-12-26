@@ -325,25 +325,64 @@ let block_route_resolution db (ref_v : value) (route_name : string)
 
 (* --- recur-replace-uuid-in-block-title (content.cljs) --- *)
 
-let id_or_tag_ref_re =
-  Regexp.compile
-    "(#?)\\[\\[([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\]\\]"
+let rec uuid_key_matches_at content start key i =
+  i = 36
+  || (content.[start + 2 + i] = key.[i]
+      && uuid_key_matches_at content start key (i + 1))
 
-let title_ref_replacement id_to_title ~match_ ~groups ~offset:_ ~input:_ =
-  (* spec regexp groups: groups.(0) is the whole match, captures start at 1 *)
-  let hash_prefix = match groups.(1) with Some s -> s | None -> "" in
-  let id = match groups.(2) with Some s -> s | None -> "" in
-  match List.assoc_opt id id_to_title with
-  | Some ref_title ->
-      if hash_prefix = "#" && not (String.contains ref_title ' ') then
-        "#" ^ ref_title
-      else hash_prefix ^ page_ref ref_title
-  | None -> match_
+let rec title_for_ref_at content start = function
+  | [] -> None
+  | (id, title) :: rest ->
+      if String.length id = 36 && uuid_key_matches_at content start id 0 then
+        Some title
+      else title_for_ref_at content start rest
 
 let replace_title_refs_once content id_to_title =
-  Regexp.replace_all id_or_tag_ref_re
-    ~f:(title_ref_replacement id_to_title)
-    content
+  (* The reference shape is fixed ASCII, so scan it directly instead of
+     allocating regexp match/group state for every candidate. Unmatched ids
+     still consume their reference: regexp replacement uses non-overlapping
+     leftmost matches, so overlapping candidates inside that reference are
+     never visited. *)
+  let n = String.length content in
+  let output = ref None in
+  let copied_from = ref 0 in
+  let pos = ref 0 in
+  while !pos < n do
+    match find_id_ref content !pos with
+    | None -> pos := n
+    | Some (start, stop) ->
+        let tagged = start > 0 && content.[start - 1] = '#' in
+        (match title_for_ref_at content start id_to_title with
+         | None -> ()
+         | Some ref_title ->
+             let replacement_start = if tagged then start - 1 else start in
+             let b =
+               match !output with
+               | Some b -> b
+               | None ->
+                   let b = Buffer.create n in
+                   output := Some b;
+                   b
+             in
+             Buffer.add_substring b content !copied_from
+               (replacement_start - !copied_from);
+             if tagged && not (String.contains ref_title ' ') then begin
+               Buffer.add_char b '#';
+               Buffer.add_string b ref_title
+             end else begin
+               if tagged then Buffer.add_char b '#';
+               Buffer.add_string b "[[";
+               Buffer.add_string b ref_title;
+               Buffer.add_string b "]]"
+             end;
+             copied_from := stop);
+        pos := stop
+  done;
+  match !output with
+  | None -> content
+  | Some b ->
+      Buffer.add_substring b content !copied_from (n - !copied_from);
+      Buffer.contents b
 
 let ref_to_title_entry replace_block_refs (ref_ : entity) =
   match Ldb.value ref_ "block/uuid", Ldb.string_value ref_ "block/title" with
