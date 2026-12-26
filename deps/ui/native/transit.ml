@@ -689,20 +689,20 @@ let add_utf8_raw buffer codepoint =
     Buffer.add_char buffer (Char.chr (0x80 lor (codepoint land 0x3F)))
   end
 
+let rec scan_json_string_end parser text len i =
+  if i >= len then json_error parser "unterminated string";
+  match text.[i] with
+  | '"' -> `Plain i
+  | '\\' -> `Escaped i
+  | c when Char.code c < 0x20 -> json_error parser "unescaped control character"
+  | _ -> scan_json_string_end parser text len (i + 1)
+
 let parse_json_string parser =
   json_expect parser '"';
   let text = parser.jp_text in
   let len = String.length text in
   let start = parser.jp_pos in
-  let rec find_end i =
-    if i >= len then json_error parser "unterminated string";
-    match text.[i] with
-    | '"' -> `Plain i
-    | '\\' -> `Escaped i
-    | c when Char.code c < 0x20 -> json_error parser "unescaped control character"
-    | _ -> find_end (i + 1)
-  in
-  match find_end start with
+  match scan_json_string_end parser text len start with
   | `Plain end_pos ->
       parser.jp_pos <- end_pos + 1;
       String.sub text start (end_pos - start)
