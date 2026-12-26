@@ -9,6 +9,7 @@
             [frontend.handler.user :as user-handler]
             [frontend.state :as state]
             [frontend.util :as util]
+            [lambdaisland.glogi :as log]
             [logseq.db :as ldb]
             [promesa.core :as p]))
 
@@ -561,6 +562,183 @@
                             (reset! state/*db-worker worker-prev)
                             (reset! state/state state-prev)
                             (done)))))))
+
+(defn- <with-remote-graph-list-and-clock!
+  "Calls `(f)` with `GET /graphs` answering with the graphs in `*remote-list`, the
+  clock (`util/time-ms`) at `*now`, `DELETE /graphs/:id` succeeding, create and
+  upload resolving to graph-new, and the log messages collected in `*logs`."
+  [{:keys [*remote-list *now *logs]} f]
+  (p/with-redefs [db-sync/http-base (fn [] "http://base")
+                  user-handler/task--ensure-id&access-token (fn [resolve _reject]
+                                                              (resolve true))
+                  user-handler/user-uuid (fn [] "user-1")
+                  util/time-ms (fn [] @*now)
+                  db-sync/<rtc-create-graph! (fn [& _] (p/resolved uploaded-new-graph))
+                  db-sync/fetch-json (fn [url opts _]
+                                       (if (= "DELETE" (:method opts))
+                                         (p/resolved {:graph-id (last (string/split url #"/"))
+                                                      :deleted true})
+                                         (p/resolved {:graphs @*remote-list
+                                                      :user-rsa-keys-exists? true})))
+                  repo-handler/refresh-repos! (fn [] (p/resolved nil))
+                  state/<invoke-db-worker (fn [& args]
+                                            (p/resolved
+                                             (if (= :thread-api/db-sync-upload-graph (first args))
+                                               uploaded-new-graph
+                                               :ok)))
+                  log/log (fn
+                            ([_name level message] (swap! *logs conj [level message]))
+                            ([_name level message _exception] (swap! *logs conj [level message])))]
+    (f)))
+
+(defn- logged
+  [logs k]
+  (keep (fn [[level message]] (when-let [data (get message k)] [level data])) logs))
+
+(defn- graph-ids
+  [graphs]
+  (mapv :GraphUUID graphs))
+
+(defn- <with-pending-remote-graph-test-state!
+  "Runs `(f clock)` against fresh `:rtc/graphs` state and restores the state after.
+  `clock` holds `*remote-list`, `*now` and `*logs` for `<with-remote-graph-list-and-clock!`."
+  [f]
+  (let [worker-prev @state/*db-worker
+        state-prev @state/state
+        clock {:*remote-list (atom [listed-other-graph])
+               :*now (atom 1000000)
+               :*logs (atom [])}]
+    (reset! state/*db-worker :worker)
+    (swap! state/state assoc :rtc/uploading? false :rtc/graphs [] :rtc/pending-remote-graphs {})
+    (-> (f clock)
+        (p/catch (fn [e]
+                   (is false (str e))))
+        (p/finally (fn []
+                     (reset! state/*db-worker worker-prev)
+                     (reset! state/state state-prev))))))
+
+(deftest stale-list-refresh-keeps-created-graph-within-window-test
+  (async done
+         (-> (<with-pending-remote-graph-test-state!
+              (fn [{:keys [*now *logs] :as clock}]
+                (p/let [{:keys [graphs-5s graphs-29s should-start?]}
+                        (<with-remote-graph-list-and-clock!
+                         clock
+                         (fn []
+                           ;; Create at t=0; every list until t=29.999 s lacks the graph
+                           (p/let [_ (db-sync/<rtc-create-graph-and-start-sync! "logseq_db_demo" true)
+                                   _ (reset! *now 1005000)
+                                   graphs-5s (db-sync/<get-remote-graphs)
+                                   _ (reset! *now 1029999)
+                                   graphs-29s (db-sync/<get-remote-graphs)]
+                             {:graphs-5s graphs-5s
+                              :graphs-29s graphs-29s
+                              :should-start? (#'db-sync/should-start-rtc? "logseq_db_demo")})))]
+                  (is (= ["graph-new" "graph-other"] (graph-ids graphs-5s))
+                      "a stale refresh 5 s after create keeps the created graph, once")
+                  (is (= ["graph-new" "graph-other"] (graph-ids graphs-29s))
+                      "and so does one just inside the 30 s window")
+                  (is (= graphs-29s (state/get-rtc-graphs)))
+                  (is (= (#'db-sync/remote-graph-entry
+                          (assoc listed-new-graph :created-at 1000000 :updated-at 1000000))
+                         (first graphs-29s))
+                      "the kept entry is the one built from the create result")
+                  (is (true? should-start?))
+                  (is (= ["graph-new"] (keys (:rtc/pending-remote-graphs @state/state))))
+                  (is (= [[:info {:graph-id "graph-new" :elapsed-ms 5000 :listed? false}]
+                          [:info {:graph-id "graph-new" :elapsed-ms 29999 :listed? false}]]
+                         (logged @*logs :db-sync/keep-pending-remote-graph)))
+                  (is (empty? (logged @*logs :db-sync/drop-pending-remote-graph))))))
+             (p/finally done))))
+
+(deftest list-refresh-replaces-pending-graph-once-server-lists-it-test
+  (async done
+         (-> (<with-pending-remote-graph-test-state!
+              (fn [{:keys [*remote-list *now *logs] :as clock}]
+                (p/let [graphs (<with-remote-graph-list-and-clock!
+                                clock
+                                (fn []
+                                  (p/let [_ (db-sync/<rtc-create-graph-and-start-sync! "logseq_db_demo" true)
+                                          _ (reset! *now 1002000)
+                                          _ (reset! *remote-list [listed-new-graph listed-other-graph])]
+                                    (db-sync/<get-remote-graphs))))]
+                  (is (= ["graph-new" "graph-other"] (graph-ids graphs)) "no duplicate")
+                  (is (= (#'db-sync/remote-graph-entry listed-new-graph) (first graphs))
+                      "the server's entry replaces the one from the create result")
+                  (is (empty? (:rtc/pending-remote-graphs @state/state))
+                      "the graph is no longer pending")
+                  (is (empty? (logged @*logs :db-sync/keep-pending-remote-graph)))
+                  (is (empty? (logged @*logs :db-sync/drop-pending-remote-graph))))))
+             (p/finally done))))
+
+(deftest stale-list-refresh-drops-pending-graph-after-window-test
+  (async done
+         (-> (<with-pending-remote-graph-test-state!
+              (fn [{:keys [*now *logs] :as clock}]
+                (p/let [{:keys [graphs-30s graphs-31s]}
+                        (<with-remote-graph-list-and-clock!
+                         clock
+                         (fn []
+                           ;; The list still lacks the graph 30 s after create
+                           (p/let [_ (db-sync/<rtc-create-graph-and-start-sync! "logseq_db_demo" true)
+                                   _ (reset! *now 1030000)
+                                   graphs-30s (db-sync/<get-remote-graphs)
+                                   _ (reset! *now 1031000)
+                                   graphs-31s (db-sync/<get-remote-graphs)]
+                             {:graphs-30s graphs-30s
+                              :graphs-31s graphs-31s})))]
+                  (is (= ["graph-other"] (graph-ids graphs-30s))
+                      "30 s after create, a list that lacks the graph drops it")
+                  (is (= ["graph-other"] (graph-ids graphs-31s)))
+                  (is (empty? (:rtc/pending-remote-graphs @state/state)))
+                  (is (= [[:warn {:graph-id "graph-new" :elapsed-ms 30000 :listed? false}]]
+                         (logged @*logs :db-sync/drop-pending-remote-graph))
+                      "the drop is logged once, with the graph id and the elapsed time"))))
+             (p/finally done))))
+
+(deftest stale-list-refresh-does-not-keep-deleted-graph-test
+  (async done
+         (-> (<with-pending-remote-graph-test-state!
+              (fn [{:keys [*now] :as clock}]
+                (p/let [graphs (<with-remote-graph-list-and-clock!
+                                clock
+                                (fn []
+                                  (p/let [_ (db-sync/<rtc-create-graph-and-start-sync! "logseq_db_demo" true)
+                                          _ (reset! *now 1003000)
+                                          _ (db-sync/<rtc-delete-graph! "graph-new" "65")
+                                          _ (reset! *now 1004000)]
+                                    (db-sync/<get-remote-graphs))))]
+                  (is (= ["graph-other"] (graph-ids graphs))
+                      "a graph deleted inside the window isn't kept")
+                  (is (empty? (:rtc/pending-remote-graphs @state/state))))))
+             (p/finally done))))
+
+(deftest stale-list-refresh-keeps-uploaded-graph-ready-within-window-test
+  (async done
+         (-> (<with-pending-remote-graph-test-state!
+              (fn [{:keys [*remote-list *now] :as clock}]
+                (let [listed-not-ready (assoc listed-new-graph :graph-ready-for-use? false)]
+                  (reset! *remote-list [listed-not-ready listed-other-graph])
+                  (p/let [{:keys [graphs-3s graphs-4s]}
+                          (<with-remote-graph-list-and-clock!
+                           clock
+                           (fn []
+                             ;; Upload at t=0; the list says not ready until t=4 s
+                             (p/let [_ (db-sync/<rtc-upload-graph! "logseq_db_demo" true)
+                                     _ (reset! *now 1003000)
+                                     graphs-3s (db-sync/<get-remote-graphs)
+                                     _ (reset! *now 1004000)
+                                     _ (reset! *remote-list [listed-new-graph listed-other-graph])
+                                     graphs-4s (db-sync/<get-remote-graphs)]
+                               {:graphs-3s graphs-3s
+                                :graphs-4s graphs-4s})))]
+                    (is (= ["graph-new" "graph-other"] (graph-ids graphs-3s)))
+                    (is (= (#'db-sync/remote-graph-entry listed-new-graph) (first graphs-3s))
+                        "a stale refresh keeps the uploaded graph ready for use")
+                    (is (= (#'db-sync/remote-graph-entry listed-new-graph) (first graphs-4s)))
+                    (is (empty? (:rtc/pending-remote-graphs @state/state))
+                        "once the server lists it ready, it's no longer pending")))))
+             (p/finally done))))
 
 (deftest rtc-start-skips-while-graph-upload-is-active-test
   (async done

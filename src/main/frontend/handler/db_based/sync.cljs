@@ -269,11 +269,61 @@
    (state/<invoke-db-worker :thread-api/db-sync-create-remote-graph
                             repo graph-e2ee? graph-ready-for-use?)))
 
+(def ^:private pending-remote-graph-window-ms
+  "How long after create or upload a graph this client made stays in `:rtc/graphs`
+  while the remote graph list doesn't list it. The list has lagged by up to about 2 s."
+  30000)
+
+(defn- remember-pending-remote-graph!
+  [entry]
+  (state/update-state! :rtc/pending-remote-graphs
+                       #(assoc % (str (:GraphUUID entry)) {:entry entry
+                                                           :added-at (util/time-ms)})))
+
+(defn- forget-pending-remote-graph!
+  [graph-id]
+  (state/update-state! :rtc/pending-remote-graphs #(dissoc % (str graph-id))))
+
+(defn- keep-pending-remote-graphs
+  "The remote graph list lags behind create and upload, so a refreshed list can lack
+  a graph this client just created or uploaded, or list it as not ready yet. Keeps
+  this client's entry for such a graph in `graphs` until the server lists it as this
+  client knows it, for at most `pending-remote-graph-window-ms` after the create or
+  upload."
+  [graphs]
+  (let [now (util/time-ms)]
+    (reduce-kv
+     (fn [graphs graph-id {:keys [entry added-at]}]
+       (let [listed (some #(when (= graph-id (str (:GraphUUID %))) %) graphs)
+             listed-not-ready? (and (true? (:graph-ready-for-use? entry))
+                                    (false? (:graph-ready-for-use? listed)))
+             elapsed-ms (- now added-at)]
+         (cond
+           (and listed (not listed-not-ready?))
+           (do (forget-pending-remote-graph! graph-id)
+               graphs)
+
+           (>= elapsed-ms pending-remote-graph-window-ms)
+           (do (log/warn :db-sync/drop-pending-remote-graph
+                         {:graph-id graph-id :elapsed-ms elapsed-ms :listed? (some? listed)})
+               (forget-pending-remote-graph! graph-id)
+               graphs)
+
+           :else
+           (do (log/info :db-sync/keep-pending-remote-graph
+                         {:graph-id graph-id :elapsed-ms elapsed-ms :listed? (some? listed)})
+               (if listed
+                 (replace {listed (assoc listed :graph-ready-for-use? true)} graphs)
+                 (into [entry] graphs))))))
+     graphs
+     (:rtc/pending-remote-graphs @state/state))))
+
 (defn <rtc-delete-graph!
   [graph-uuid _schema-version]
   (let [base (http-base)]
     (if (and graph-uuid base)
-      (p/let [_ (js/Promise. user-handler/task--ensure-id&access-token)]
+      (p/let [_ (forget-pending-remote-graph! graph-uuid)
+              _ (js/Promise. user-handler/task--ensure-id&access-token)]
         (fetch-json (str base "/graphs/" graph-uuid)
                     {:method "DELETE"}
                     {:response-schema :graphs/delete}))
@@ -349,7 +399,7 @@
                   _ (<ensure-user-rsa-keys-on-server! {:server-rsa-keys-exists?
                                                        (:user-rsa-keys-exists? resp)})
                   graphs (:graphs resp)
-                  result (mapv remote-graph-entry graphs)]
+                  result (keep-pending-remote-graphs (mapv remote-graph-entry graphs))]
             (state/set-state! :rtc/graphs result)
             (repo-handler/refresh-repos!)
             result)
@@ -473,6 +523,7 @@
 
                 :else
                 listed)]
+    (remember-pending-remote-graph! entry)
     (if (= entry listed)
       (p/resolved nil)
       (do

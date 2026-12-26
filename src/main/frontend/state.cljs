@@ -325,6 +325,9 @@
       :rtc/uploading?                        false
       :rtc/downloading-graph-uuid            nil
       :rtc/graphs                            []
+      ;; graph-id -> {:entry :added-at}, graphs this client just created or uploaded,
+      ;; kept in :rtc/graphs until the lagging remote graph list has them
+      :rtc/pending-remote-graphs             {}
       :rtc/online-info                       (atom {})
       :rtc/asset-upload-download-progress    (atom {})
       :rtc/users-info                        (atom {})
