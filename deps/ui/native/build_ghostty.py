@@ -31,7 +31,10 @@ def unpack(url, digest, dest):
     if not archive.exists():
         with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
             partial = Path(tmp) / archive.name
-            with urllib.request.urlopen(url, timeout=120) as response, partial.open("wb") as out:
+            request = urllib.request.Request(url, headers={
+                "User-Agent": "Logseq-Native-Build/1.0 (+https://github.com/logseq/logseq)"
+            })
+            with urllib.request.urlopen(request, timeout=120) as response, partial.open("wb") as out:
                 shutil.copyfileobj(response, out)
             if hashlib.sha256(partial.read_bytes()).hexdigest() != digest:
                 raise ValueError(f"Checksum mismatch for {url}")
