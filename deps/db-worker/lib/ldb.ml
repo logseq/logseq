@@ -1309,6 +1309,20 @@ let get_first_child db (id : entity_id) : entity option =
            | None, None -> None)
   | None -> None
 
+let unreferenced_placeholder ?(extra_attrs = []) db (target : entity) =
+  let allowed_attrs =
+    [ "block/uuid"; "block/title"; "block/parent"; "block/page"; "block/order"
+    ; "block/created-at"; "block/updated-at"; "block/tx-id"
+    ; "logseq.property/created-by-ref"; "logseq.property/updated-by-ref" ]
+    @ extra_attrs
+  in
+  datoms db Eavt ~e:target.id ()
+  |> Seq.for_all (fun (d : datom) -> List.mem d.a allowed_attrs)
+  && not (List.exists (fun (attr, attr_schema) ->
+      attr_schema.value_type = Some RefType
+      && not (Seq.is_empty (datoms db Avet ~a:attr ~v:(Ref target.id) ())))
+      (schema db))
+
 let page_has_metadata (page : entity) : bool =
   (* Type tags and automatic authorship are present even on empty pages. *)
   List.exists
@@ -1356,8 +1370,7 @@ let get_orphaned_pages db
                           (* A blank title is padding only when the child has no
                              independent references or metadata. Otherwise the
                              page still contains user data and is not orphaned. *)
-                          && ref_ids first_child "block/_refs" = []
-                          && not (page_has_metadata first_child)
+                          && unreferenced_placeholder db first_child
                       | None -> false)
                  | None -> false))
             && not (List.mem name' built_in_lower)

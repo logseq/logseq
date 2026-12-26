@@ -2210,6 +2210,43 @@ let test_save_block_orphan_page_keeps_meaningful_placeholder_child () =
       check "meaningful placeholder child kept"
         (ent_at_uuid (db_of conn) placeholder_uuid <> None))
 
+let test_save_block_orphan_page_keeps_linked_placeholder_child () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _page_uuid, _parent_uuid, source_uuid = seed_page_parent_child () in
+      let target_uuid = Uuid_gen.uuid () in
+      let placeholder_uuid = Uuid_gen.uuid () in
+      let linked_page_uuid = Uuid_gen.uuid () in
+      let now = Time.epoch_ms_to_int64 (Time.now ()) in
+      ignore
+        (transact_conn_string conn
+           (Printf.sprintf
+              "[{:block/uuid %s :block/title %s :block/name %s :block/tags [:logseq.class/Page] :block/created-at %Ld :block/updated-at %Ld} \
+                {:block/uuid %s :block/title %s :block/name %s :block/tags [:logseq.class/Page] :block/created-at %Ld :block/updated-at %Ld} \
+                {:block/uuid %s :block/title %s :block/page [:block/uuid %s] :block/parent [:block/uuid %s] :block/order %s :block/link [:block/uuid %s] :block/created-at %Ld :block/updated-at %Ld}]"
+              (uuid_lit target_uuid) (qstr "Linked Orphan")
+              (qstr "linked orphan") now now (uuid_lit linked_page_uuid)
+              (qstr "Linked Target") (qstr "linked target") now now
+              (uuid_lit placeholder_uuid) (qstr "") (uuid_lit target_uuid)
+              (uuid_lit target_uuid) (qstr "a0") (uuid_lit linked_page_uuid)
+              now now));
+      ignore
+        (apply_ops_edn conn
+           (Printf.sprintf
+              "[[:save-block [{:block/uuid %s :block/title %s} {}]]]"
+              (uuid_lit source_uuid) (qstr "[[Linked Orphan]]")));
+      check "linked target page exists while referenced"
+        (ent_at_uuid (db_of conn) target_uuid <> None);
+      ignore
+        (apply_ops_edn conn
+           (Printf.sprintf
+              "[[:save-block [{:block/uuid %s :block/title %s} {}]]]"
+              (uuid_lit source_uuid) (qstr "plain text")));
+      check "page with linked placeholder child kept"
+        (ent_at_uuid (db_of conn) target_uuid <> None);
+      check "linked placeholder child kept"
+        (ent_at_uuid (db_of conn) placeholder_uuid <> None))
+
 let test_repeated_save_block_op_content_undo_redo () =
   with_worker_conns (fun () ->
       Undo_redo.clear_history test_repo;
@@ -4421,6 +4458,9 @@ let cases =
   ; Alcotest.test_case
       "save-block-orphan-page-keeps-meaningful-placeholder-child-test" `Quick
       test_save_block_orphan_page_keeps_meaningful_placeholder_child
+  ; Alcotest.test_case
+      "save-block-orphan-page-keeps-linked-placeholder-child-test" `Quick
+      test_save_block_orphan_page_keeps_linked_placeholder_child
   ; Alcotest.test_case "repeated-save-block-op-content-undo-redo-test" `Quick
       test_repeated_save_block_op_content_undo_redo
   ; Alcotest.test_case

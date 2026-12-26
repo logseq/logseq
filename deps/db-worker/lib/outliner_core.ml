@@ -234,8 +234,7 @@ let orphan_placeholder_child_retractions (db : db) (page : entity) : tx_op list 
             when (match Ldb.string_value child "block/title" with
                   | Some title -> List.mem (Unicode.trim title) [ ""; "-"; "*" ]
                   | None -> false)
-                 && Seq.is_empty
-                      (datoms db Avet ~a:"block/parent" ~v:(Ref child.id) ()) ->
+                 && Ldb.unreferenced_placeholder db child ->
               RetractEntity (Entity_id child.id) :: acc
           | _ -> acc)
        []
@@ -2761,22 +2760,8 @@ let asset_block_map block =
   | None | Some Nil -> false
   | Some _ -> true
 
-let unreferenced_placeholder ?(extra_attrs = []) db (target : entity) =
-  let allowed_attrs =
-    [ "block/uuid"; "block/title"; "block/parent"; "block/page"; "block/order"
-    ; "block/created-at"; "block/updated-at"; "block/tx-id"
-    ; "logseq.property/created-by-ref"; "logseq.property/updated-by-ref" ]
-    @ extra_attrs
-  in
-  datoms db Eavt ~e:target.id ()
-  |> Seq.for_all (fun (d : datom) -> List.mem d.a allowed_attrs)
-  && not (List.exists (fun (attr, attr_schema) ->
-      attr_schema.value_type = Some RefType
-      && not (Seq.is_empty (datoms db Avet ~a:attr ~v:(Ref target.id) ())))
-      (schema db))
-
 let asset_replaceable_placeholder db (target : entity) =
-  unreferenced_placeholder db target
+  Ldb.unreferenced_placeholder db target
 
 let empty_library_page db (page : entity) =
   Ldb.string_value page "block/name" = Some ""
@@ -2786,7 +2771,7 @@ let empty_library_page db (page : entity) =
   && Ldb.internal_page page
   && List.length (Ldb.values page "block/tags") = 1
   && Entity_view.page_in_library db (Entity_view.of_entity page)
-  && unreferenced_placeholder db page
+  && Ldb.unreferenced_placeholder db page
        ~extra_attrs:[ "block/name"; "block/tags"; "block/refs" ]
 
 let lookup_block_uuid = function
