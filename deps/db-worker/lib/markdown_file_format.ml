@@ -193,11 +193,11 @@ let content_tag_titles content : (string, unit) Hashtbl.t =
 
 let str_blank s = Unicode.trim s = ""
 
-let decorate_block_content ~status ~tag_tokens content : string =
+let decorate_block_content ?(literal_title = false) ~status ~tag_tokens content : string =
   let content = Option.value ~default:"" content in
   let content =
     match status with
-    | Some m when not (content_has_status_marker content m) ->
+    | Some m when literal_title || not (content_has_status_marker content m) ->
         if str_blank content then m else m ^ " " ^ content
     | _ -> content
   in

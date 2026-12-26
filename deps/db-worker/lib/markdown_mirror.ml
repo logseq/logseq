@@ -518,11 +518,10 @@ let rec decorate_rendered_content content line_infos ~initial_lines : string lis
                         "" :: out
                       else out
                     in
-                    let content =
-                      Markdown_file_format.decorate_block_content ~status:info.status ~tag_tokens:info.tag_tokens
-                        (Some title) in
+                    (* Export_file has already added the status and tags. A second
+                       leading marker can be literal title text. *)
                     let line = spaces ^ info.marker
-                      ^ (if str_blank content then "" else " " ^ content) in
+                      ^ (if str_blank title then "" else " " ^ title) in
                     loop more rest_infos (line :: out') true None
                       info.code_block
                 | _ ->

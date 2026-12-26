@@ -988,29 +988,34 @@ let whole_block_math_content (title : string) : string option =
   then Some (String.trim (String.sub trimmed 2 (n - 4)))
   else None
 
-(* Tag rewrite helpers operate on textual block content. Inline tags cannot
-   span lines, so rewrite each non-fenced line independently and copy fence
-   delimiters and code lines byte-for-byte. Whole-block math is entirely math
-   content and is not rewritten. Trim once after reassembly, matching the
-   whole-content rewrite behavior without trimming indentation inside the
-   block. *)
+(* Rewrite each contiguous section of prose once. A shorter backtick
+   run inside a longer fence is literal code, not a closing delimiter. *)
 let map_text_outside_fenced_content (title : string) ~(f : string -> string) :
     string =
   if whole_block_math_content title <> None then Unicode.trim title
   else
-    let in_code = ref false in
-    String.split_on_char '\n' title
-    |> List.map (fun line ->
-           let trimmed = Unicode.trim line in
-           if !in_code then (
-             if trimmed = "```" then in_code := false;
-             line)
-           else if Regexp.test fence_line_re trimmed then (
-             in_code := true;
-             line)
-           else f line)
-    |> String.concat "\n"
-    |> Unicode.trim
+    let flush prose out =
+      match prose with
+      | [] -> out
+      | _ -> f (String.concat "\n" (List.rev prose)) :: out
+    in
+    let rec loop fence prose out = function
+      | [] -> flush prose out |> List.rev |> String.concat "\n" |> Unicode.trim
+      | line :: rest ->
+          let trimmed = Unicode.trim line in
+          let len = String.length trimmed in
+          let rec backticks i =
+            if i < len && trimmed.[i] = '`' then backticks (i + 1) else i
+          in
+          let width = backticks 0 in
+          if fence > 0 then
+            let next = if width >= fence && width = len then 0 else fence in
+            loop next [] (line :: out) rest
+          else if width >= 3 then
+            loop width [] (line :: flush prose out) rest
+          else loop 0 (line :: prose) out rest
+    in
+    loop 0 [] [] (String.split_on_char '\n' title)
 
 (* content-without-tags-ignore-case *)
 let content_without_tags_ignore_case_no_trim (content : string)

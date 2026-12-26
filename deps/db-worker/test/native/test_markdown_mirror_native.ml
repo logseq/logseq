@@ -1039,6 +1039,27 @@ let test_page_mirror_emits_todo_for_task_with_default_status_test () =
              (page_marker (uuid_of page) ^ "\n\n"
               ^ "- TODO default todo\n- DOING doing task\n- DONE done task\n- CANCELED canceled task")))
 
+(* A literal leading marker in the title is part of the block content. The
+   mirror must keep exactly one semantic status marker before it, not drop the
+   literal text or add another decoration while rewriting the generated line. *)
+let test_page_mirror_marker_prefixed_task_title_test () =
+  with_mirror_fs (fun () ->
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:
+            [ pb "Tasks"
+                ~children:
+                  [ blk "TODO review" ~tags:[ "logseq.class/Task" ]
+                      ~properties:
+                        [ "logseq.property/status",
+                          Kw "logseq.property/status.todo" ]
+                      () ]
+                () ]
+          ~pre_txs:status_ontology_pre_txs ()
+      in
+      check_mirrored_content "marker-prefixed task title" conn "Tasks"
+        "pages/Tasks.md" "- TODO TODO review")
+
 (* (deftest page-mirror-skips-empty-placeholder-status-test ...) *)
 let test_page_mirror_skips_empty_placeholder_status_test () =
   with_mirror_fs (fun () ->
@@ -2591,6 +2612,8 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "page-mirror-emits-todo-for-task-with-default-status-test" `Quick
       test_page_mirror_emits_todo_for_task_with_default_status_test
+  ; Alcotest.test_case "page-mirror-marker-prefixed-task-title-test" `Quick
+      test_page_mirror_marker_prefixed_task_title_test
   ; Alcotest.test_case "page-mirror-skips-empty-placeholder-status-test"
       `Quick test_page_mirror_skips_empty_placeholder_status_test
   ; Alcotest.test_case

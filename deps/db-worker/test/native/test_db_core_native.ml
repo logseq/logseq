@@ -3175,6 +3175,53 @@ let test_markdown_export_import_task_and_tag_fidelity () =
   check "built-in status datom uses the established task marker encoding"
     (Graph_dir.contains_substring edge_content "- TODO ordinary status")
 
+(* A leading marker can be literal title text rather than redundant export
+   decoration. The exporter must repeat the semantic status marker so the
+   file importer strips only the status and preserves the title text. *)
+let test_markdown_export_import_marker_prefixed_task_title () =
+  let source_repo = fresh_repo () in
+  let source_conn = create_pipeline_conn () in
+  let source_result =
+    import_markdown_archive source_repo source_conn
+      [ "pages/Tasks.md", "- TODO TODO review\n" ]
+  in
+  check "marker-prefixed source import completed"
+    (wire_str "status" source_result = Some "completed"
+     || wire_field "status" source_result = Some (Wire.Keyword "completed"));
+  let source_db = db_of source_conn in
+  let source_block = find_block_by_content source_db "TODO review" in
+  check "source import preserves the literal marker in the title"
+    (source_block <> None);
+  check "source import records the TODO status"
+    (match source_block with
+     | Some block -> status_ident_of block = Some "logseq.property/status.todo"
+     | None -> false);
+  let exported =
+    api "export-get-all-markdown-files" [ Wire.String source_repo; Wire.Map [] ]
+  in
+  let exported_files = markdown_export_pairs exported in
+  let tasks_content =
+    Option.value ~default:"" (List.assoc_opt "pages/Tasks.md" exported_files)
+  in
+  check "markdown export repeats the status before a marker-prefixed title"
+    (Graph_dir.contains_substring tasks_content "- TODO TODO review");
+  let target_repo = fresh_repo () in
+  let target_conn = create_pipeline_conn () in
+  let target_result =
+    import_markdown_archive target_repo target_conn exported_files
+  in
+  check "marker-prefixed roundtrip import completed"
+    (wire_str "status" target_result = Some "completed"
+     || wire_field "status" target_result = Some (Wire.Keyword "completed"));
+  let target_db = db_of target_conn in
+  let target_block = find_block_by_content target_db "TODO review" in
+  check "roundtrip preserves the literal marker in the title"
+    (target_block <> None);
+  check "roundtrip preserves the TODO status"
+    (match target_block with
+     | Some block -> status_ident_of block = Some "logseq.property/status.todo"
+     | None -> false)
+
 let custom_status_choice_pre_tx uuid title order : (string * edn) list list =
   [ [ "block/uuid", Uuid uuid
     ; "block/title", Str title
@@ -6803,6 +6850,8 @@ let cases =
       test_markdown_export_import_custom_journal_title_roundtrip
   ; Alcotest.test_case "markdown-export-import-task-and-tag-fidelity" `Quick
       test_markdown_export_import_task_and_tag_fidelity
+  ; Alcotest.test_case "markdown-export-import-marker-prefixed-task-title" `Quick
+      test_markdown_export_import_marker_prefixed_task_title
   ; Alcotest.test_case "markdown-export-import-custom-status-exactness" `Quick
       test_markdown_export_import_custom_status_exactness
   ; Alcotest.test_case "markdown-export-import-fenced-block-tags" `Quick

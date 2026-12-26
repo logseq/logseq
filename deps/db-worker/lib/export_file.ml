@@ -61,8 +61,16 @@ let decorate_file_format_content db (block : entity) (content : string) : string
   match split_lines content with
   | [] -> Markdown_file_format.decorate_block_content ~status ~tag_tokens (Some "")
   | first :: rest ->
+      (* A task's marker is separate from its title. Status-only blocks can
+         already contain the marker as part of the rendered content. *)
+      let literal_title =
+        match status with
+        | Some marker when Markdown_file_format.content_has_status_marker first marker ->
+            Markdown_file_format.task_object db block
+        | _ -> false
+      in
       String.concat "\n"
-        (Markdown_file_format.decorate_block_content ~status ~tag_tokens (Some first)
+        (Markdown_file_format.decorate_block_content ~literal_title ~status ~tag_tokens (Some first)
          :: rest)
 
 (* ---------- db-property predicates ---------- *)
