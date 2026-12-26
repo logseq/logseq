@@ -33,9 +33,9 @@ let bytes value =
     (Melange_edn_melange.tagged "transit/bytes"
        (string (Bytes.to_string value)))
 
-let sqlite_import_path value =
+let sqlite_import_id value =
   any
-    (Melange_edn_melange.tagged "cli/sqlite-import-path" (string value))
+    (Melange_edn_melange.tagged "cli/sqlite-import-id" (string value))
 
 let list values = any (list_t values)
 let vector values = any (vector_t values)
@@ -112,11 +112,9 @@ let as_bytes = function
       Option.map Bytes.of_string (raw_string value)
   | _ -> None
 
-let as_sqlite_import_path = function
+let as_sqlite_import_id = function
   | Melange_edn_melange.Any
-      (Melange_edn_melange.Tagged ("cli/sqlite-import-path", value)) ->
-      (* Paths are byte sequences, not display text. Preserve the exact
-         filename instead of normalizing it as UTF-8 text. *)
+      (Melange_edn_melange.Tagged ("cli/sqlite-import-id", value)) ->
       raw_string value
   | _ -> None
 

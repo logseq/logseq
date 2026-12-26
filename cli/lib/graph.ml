@@ -612,6 +612,20 @@ let graph_exists config graph =
   Cli_unix.file_exists (graph_path config graph)
   && Cli_unix.is_directory (graph_path config graph)
 
+let import_sqlite_file config invoke_config graph repo source =
+  let open Cli_effect in
+  let id = Cli_platform.Crypto.random_base64url 32 in
+  let dir = Filename.concat (graph_path config graph) (".sqlite-import-" ^ id) in
+  Cli_unix.mkdir dir 0o700;
+  finally
+    (bind (pure ()) (fun () ->
+         let copy = Filename.concat dir "db.sqlite" in
+         Cli_unix.copy_file source copy;
+         Cli_unix.chmod copy 0o600;
+         Transport.thread_api_import_db_binary invoke_config ~repo
+           ~data:(Edn_util.sqlite_import_id id)))
+    (fun () -> Cli_unix.remove_tree dir; pure ())
+
 let graph_item_value (item : Graph_types.graph_item) =
   Edn_util.map_vec
     (Vec.of_array
@@ -1227,9 +1241,7 @@ let execute_graph_import mode graph repo opts config =
                               Transport.thread_api_import_edn invoke_config
                                 ~repo ~data:input_data
                           | Prepared_sqlite_path source_path ->
-                              Transport.thread_api_import_db_binary
-                                invoke_config ~repo
-                                ~data:(Edn_util.sqlite_import_path source_path))
+                              import_sqlite_file config invoke_config graph repo source_path)
                           (fun result ->
                             match graph_import_rejection result with
                             | Some err ->

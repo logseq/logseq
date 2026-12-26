@@ -348,6 +348,89 @@ let () =
       expect_named_not_contains "skill markdown data wrapper" output "\"data\"")
 
 let () =
+  test_promise "graph import stages a relative unicode SQLite file" (fun () ->
+      let root = temp_dir "logseq-cli-import-stage-root-" in
+      let relative_dir =
+        "logseq-cli-import-cwd-" ^ unicode_text [| 0x56fe |] ^ "-"
+        ^ Add.generate_uuid ()
+      in
+      let work_dir = Node.Path.join [| Sys.getcwd (); relative_dir |] in
+      let file_name =
+        unicode_text [| 0x5bfc; 0x5165; 0x20; 0x1f600 |] ^ ".sqlite"
+      in
+      let input = Node.Path.join [| relative_dir; file_name |] in
+      let absolute_input = Node.Path.join [| work_dir; file_name |] in
+      let payload = "sqlite fixture payload" in
+      let seen_staging_path = ref None in
+      let staged_contents = ref None in
+      let server =
+        invoke_server (fun method_ body ->
+            if method_ = "thread-api/import-db-file" then (
+              let args =
+                Transit_melange.Transit.Json.(of_string body |> to_edn)
+              in
+              match Edn_util.as_seq args with
+              | Some args when Vec.length args >= 2 -> (
+                  match Edn_util.as_string (Vec.nth args 1) with
+                  | Some staging_id ->
+                      let path =
+                        Node.Path.join
+                          [|
+                            root;
+                            "graphs";
+                            "demo";
+                            ".sqlite-import-" ^ staging_id;
+                            "db.sqlite";
+                          |]
+                      in
+                      seen_staging_path := Some path;
+                      staged_contents :=
+                        if Node.Fs.existsSync path then (
+                          let data = read_file path in
+                          write_file path data;
+                          Some data)
+                        else None
+                  | None -> ())
+              | _ -> ());
+            if method_ = "thread-api/import-db-file"
+            then "[\"^ \",\"~:ok\",true]"
+            else "null")
+      in
+      with_server server (fun base_url ->
+          mkdir_p work_dir;
+          write_file absolute_input payload;
+          Cli_unix.chmod absolute_input 0o400;
+          let* output =
+            run_cli_p
+              ~env:
+                [| ("HOME", root); ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [|
+                "--root-dir";
+                root;
+                "--graph";
+                "demo";
+                "--output";
+                "json";
+                "graph";
+                "import";
+                "--type";
+                "sqlite";
+                "--input";
+                input;
+              |]
+          in
+          let cleaned = Option.exists (fun path ->
+              not (Node.Fs.existsSync (Filename.dirname path))) !seen_staging_path in
+          remove_tree root;
+          remove_tree work_dir;
+          ignore (expect_cli_exit_zero "sqlite file import" output);
+          assert_true "staging copy preserved the file bytes"
+            (!staged_contents = Some payload) "staging copy missing or corrupt";
+          assert_true "private staging directory removed after import" cleaned
+            "temporary import directory was retained";
+          Js.Promise.resolve pass))
+
+let () =
   let run_import_case name ~import_type ~reply ~output_mode ~error_message =
     test_promise ("graph import worker result: " ^ name) (fun () ->
         let root = temp_dir "logseq-cli-import-result-" in
