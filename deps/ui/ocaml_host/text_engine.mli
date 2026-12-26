@@ -67,9 +67,10 @@ type vector_text_event = {
   vt_color : Lui_scene.color;
 }
 type editing_layout_entry = {
-  cache : Lui_text.Cache.t;
+  mutable cache : Lui_text.Cache.t;
   mutable node_revision : int;
   mutable last_used : int;
+  mutable active_input : bool;
 }
 
 type t = {

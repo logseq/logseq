@@ -109,9 +109,10 @@ type vector_text_event = {
 }
 
 type editing_layout_entry = {
-  cache : Lui_text.Cache.t;
+  mutable cache : Lui_text.Cache.t;
   mutable node_revision : int;
   mutable last_used : int;
+  mutable active_input : bool;
 }
 
 type t = {
@@ -202,16 +203,22 @@ let editable_text store id =
     | None -> false
 
 (* Editing shapes belong to the current node version, including its caret
-   prefixes and wrap offers. Keep that locality, but bound both the shaped
-   memory inside one editor and the number of editor nodes with retained
-   layouts. Measured layout bytes matter here: shaped glyph/caret arrays can
-   be two orders of magnitude larger than their source text. Static text is
-   safe to share across nodes because its cache key already contains the
-   immutable shaping inputs; a single measured-layout budget is essential for
-   hostile long content because per-node caches otherwise multiply that
-   memory by the number of mounted rows. *)
-let editing_layout_cache_bytes = 512 * 1024
+   prefixes and wrap offers. Keep that ownership and locality, but bound both
+   the shaped memory inside one editor and the number of editor nodes with
+   retained layouts. Measured layout bytes matter here: shaped glyph/caret
+   arrays can be two orders of magnitude larger than their source text. The
+   focused input gets a larger budget so an unchanged long line survives a
+   caret blink; inactive editors use a small budget because their noninteractive
+   measurements do not need deep caret-prefix history. *)
+let inactive_editing_layout_cache_bytes = 512 * 1024
+let active_editing_layout_cache_bytes = 8 * 1024 * 1024
 let editing_layout_node_cap = 128
+
+let editing_layout_cache active_input =
+  Lui_text.Cache.create
+    ~max_total_layout_bytes:(if active_input then active_editing_layout_cache_bytes
+                             else inactive_editing_layout_cache_bytes)
+    32
 
 let touch_editing_layout t entry =
   t.editing_clock <- t.editing_clock + 1;
@@ -233,6 +240,21 @@ let enforce_editing_layout_cap t =
     | Some (node, _) -> Int_tbl.remove t.editing_layouts node
     | None -> ()
   end
+
+let set_editing_input t id entry =
+  let active_input = id = t.input_node && id <> 0 in
+  if entry.active_input <> active_input then begin
+    entry.cache <- editing_layout_cache active_input;
+    entry.active_input <- active_input
+  end;
+  if active_input then
+    Int_tbl.iter
+      (fun other entry ->
+        if other <> id && entry.active_input then begin
+          entry.cache <- editing_layout_cache false;
+          entry.active_input <- false
+        end)
+      t.editing_layouts
 let synced_incremental t store =
   match t.synced_store with
   | Some previous ->
@@ -419,20 +441,21 @@ let layout_cache t id =
     match Int_tbl.find t.editing_layouts id with
     | entry ->
       touch_editing_layout t entry;
+      set_editing_input t id entry;
       if entry.node_revision <> node_revision then begin
         Lui_text.Cache.clear entry.cache;
         entry.node_revision <- node_revision
       end;
       entry.cache
     | exception Not_found ->
+      let active_input = id = t.input_node && id <> 0 in
       let entry =
-        { cache =
-            Lui_text.Cache.create
-              ~max_total_layout_bytes:editing_layout_cache_bytes 32;
-          node_revision; last_used = 0 }
+        { cache = editing_layout_cache active_input;
+          node_revision; last_used = 0; active_input }
       in
       touch_editing_layout t entry;
       Int_tbl.add t.editing_layouts id entry;
+      set_editing_input t id entry;
       enforce_editing_layout_cap t;
       entry.cache
   else t.layouts
