@@ -828,6 +828,7 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
   ignore (Lui_app.flush app);
   perf_mark "init.app" t0;
   let t1 = perf_ms () in
+  if Chatgpt.available then Settings_page.install_chatgpt Chatgpt.account;
   Sdk_api.install ();
   Properties_view.install ();
   Editor_commands.install ();

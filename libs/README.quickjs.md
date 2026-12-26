@@ -21,7 +21,7 @@ interface PortablePluginInfo {
 }
 
 type QuickjsCapability =
-  'editor_read' | 'editor_command' | 'graph_read' | 'db_query' | 'graph_write' | 'network'
+  'editor_read' | 'editor_command' | 'graph_read' | 'db_query' | 'graph_write' | 'chatgpt' | 'network'
 ```
 
 For example, in a plugin using the QuickJS SDK entry:
@@ -388,3 +388,22 @@ grants, immutable metadata, and unchanged permission enforcement after attempted
 JS mutation. This is headless/native engine evidence, not GUI validation or a
 portable-host parity claim. The same script also runs the separate configured
 command probe on the current application baseline.
+
+## ChatGPT plan usage on desktop
+
+For local development with Node 22.12+ and an OS keyring (Secret Service on Linux), run
+`npm ci && npm run build` in `deps/ui/chatgpt`. The optional helper uses the
+[OpenAI devkit](https://github.com/openai/sign-in-with-chatgpt-devkit)
+under its noncommercial license. The native executable discovers the built
+helper in the source tree or in an adjacent `chatgpt` directory. Set
+`LOGSEQ_CHATGPT_HELPER` to an absolute helper.mjs path for a custom install.
+Node must be on the desktop process PATH.
+
+In Settings → AI, choose Continue with ChatGPT and approve plan usage.
+The same row links to usage controls and disconnects the local session.
+Plugins declaring `chatgpt` can call
+`await logseq.ChatGPT.generate(prompt, { onChunk, onDone, onError })`.
+This registers a stream and returns a handle. Each request opens a native
+prompt for review and confirmation. The helper uses the first model returned
+by model discovery. Results arrive as text chunks in subsequent callbacks.
+Cancellation stops delivery. Only the helper accesses OAuth credentials.

@@ -98,6 +98,7 @@ let capability_of_string = function
   | "graph-read" -> Some Plugin_protocol.Graph_read
   | "db-query" -> Some Plugin_protocol.Db_query
   | "graph-write" -> Some Plugin_protocol.Graph_write
+  | "chatgpt" -> Some Plugin_protocol.Chatgpt
   | "assets" -> Some Plugin_protocol.Assets
   | "network" -> Some (Plugin_protocol.Network { Plugin_protocol.network_domains = []; network_private = false })
   | _ -> None
@@ -108,6 +109,7 @@ let capability_to_string = function
   | Plugin_protocol.Graph_read -> "graph-read"
   | Plugin_protocol.Db_query -> "db-query"
   | Plugin_protocol.Graph_write -> "graph-write"
+  | Plugin_protocol.Chatgpt -> "chatgpt"
   | Plugin_protocol.Assets -> "assets"
   | Plugin_protocol.Network _ -> "network"
 

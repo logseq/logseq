@@ -70,7 +70,7 @@ type network_capability =
   { network_domains : string list
   ; network_private : bool
   }
-type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability
+type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Chatgpt | Network of network_capability
 type asset_encoding = Asset_utf8 | Asset_base64
 type network_request =
   { network_url : string
@@ -148,6 +148,7 @@ type request =
   | Read_asset of string
   | List_assets of string
   | Delete_asset of string
+  | Chatgpt_generate of string
   | Network_fetch of network_request
   | Network_fetch_stream of network_request
   | Network_cancel_stream of int

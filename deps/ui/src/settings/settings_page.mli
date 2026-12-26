@@ -12,6 +12,10 @@ type updater = {
 }
 val install_updater :
   automatic:bool -> check:(unit -> unit) -> set_auto:(bool -> unit) -> unit
+type chatgpt_status = [ `Connected of string * bool | `Disconnected | `Failed ]
+type chatgpt_account =
+  [ `Status | `Login | `Disconnect ] -> (chatgpt_status -> unit) -> unit
+val install_chatgpt : chatgpt_account -> unit
 val general_pane :
   Lui_ui.ui_context -> [< `general | `tree_item ] Lui_elements.el
 val dfmt_menu :

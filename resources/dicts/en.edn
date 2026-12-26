@@ -1374,6 +1374,9 @@
  :pdf/zoom-out "Zoom out"
 
  :plugin/all "All"
+ :plugin/chatgpt-prompt "Plugin {1} wants to use your ChatGPT plan. Review the text before sending."
+ :plugin/chatgpt-send "Send"
+ :plugin/chatgpt-title "Send to ChatGPT?"
  :plugin/auto-update-check "Auto check for updates"
  :plugin/auto-update-check-feedback "Auto check for updates: {1}!"
  :plugin/bulk-remove-disabled "Remove disabled plugins and themes"
@@ -1925,6 +1928,14 @@
  :settings.advanced/network-proxy "Network proxy"
  :settings.advanced/server-url-warning "Only use a server you trust. Logseq sends your authentication tokens to this server."
 
+ :settings.ai/chatgpt "ChatGPT"
+ :settings.ai/chatgpt-disconnect "Disconnect"
+ :settings.ai/chatgpt-enable "Enable plan usage"
+ :settings.ai/chatgpt-error "Check the local ChatGPT helper and try again."
+ :settings.ai/chatgpt-login "Continue with ChatGPT"
+ :settings.ai/chatgpt-retry "Retry"
+ :settings.ai/chatgpt-usage "Manage usage"
+ :settings.ai/chatgpt-wait "Waiting for ChatGPT…"
  :settings.ai/enable-mcp-server "MCP Server"
  :settings.ai/enable-mcp-server-desc "Connect local AI apps to Logseq. Enabling MCP also enables the HTTP API server."
 
