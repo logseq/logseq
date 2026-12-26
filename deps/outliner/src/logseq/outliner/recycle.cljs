@@ -287,6 +287,28 @@
       (ldb/transact! conn tx-data {:outliner-op :restore-recycled})
       true)))
 
+(defn ^:api restore-page-shell-tx-data
+  "Like restore-tx-data, but for a recycled journal page: reactivates the
+  date-addressed page entity (same uuid/db id, so refs survive) while moving
+  its top-level content blocks into Recycle. The blocks keep the page's
+  original deleted-at, so normal Restore and 30-day expiry still apply.
+  Non-journal pages and blocks are restored as usual."
+  [db root]
+  (if (and (ldb/page? root)
+           (:block/journal-day root)
+           (recycled? root))
+    (let [top-blocks (->> (concat (:block/_page root)
+                                  (remove ldb/page? (block-children root)))
+                          (filter #(= (:db/id (:block/parent %)) (:db/id root)))
+                          (common-util/distinct-by :db/id)
+                          ldb/sort-by-order)]
+      (concat
+       (when (seq top-blocks)
+         (recycle-blocks-tx-data db top-blocks
+                                 {:now-ms (:logseq.property/deleted-at root)}))
+       (restore-tx-data db root)))
+    (restore-tx-data db root)))
+
 (defn ^:api permanently-delete-tx-data
   [db root]
   (when (and root (recycled? root))

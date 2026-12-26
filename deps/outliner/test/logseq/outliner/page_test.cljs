@@ -11,6 +11,7 @@
             [logseq.db.test.helper :as db-test]
             [logseq.graph-parser.block :as gp-block]
             [logseq.outliner.page :as outliner-page]
+            [logseq.outliner.recycle :as outliner-recycle]
             [logseq.outliner.validate :as outliner-validate]))
 
 (deftest create-class
@@ -312,6 +313,51 @@
                 :block/tags
                 (map #(:db/ident (d/entity @conn (:db/id %))))))
         "New journal only has Journal tag")))
+
+(deftest reopen-recycled-journal
+  (let [conn (db-test/create-conn-with-blocks
+              {:properties {:user.property/due {:logseq.property/type :date}}
+               :pages-and-blocks [{:page {:block/title "Project"}}]})
+        title "Dec 16th, 2024"
+        [_ page-uuid] (outliner-page/create! conn title {:journal? true})
+        page-id (:db/id (ldb/get-journal-page-by-day @conn 20241216))
+        child-uuid (random-uuid)
+        project-id (:db/id (ldb/get-page @conn "Project"))]
+    (d/transact! conn [{:block/uuid child-uuid
+                        :block/title "Keep this note"
+                        :block/page page-id
+                        :block/parent page-id
+                        :block/order (db-order/gen-key)}
+                       [:db/add project-id :user.property/due page-id]])
+    (outliner-page/delete! conn page-uuid)
+    (is (ldb/recycled? (d/entity @conn page-id)))
+    (is (nil? (ldb/get-journal-page-by-day @conn 20241216)))
+    (let [deleted-at (:logseq.property/deleted-at (d/entity @conn page-id))]
+      (outliner-page/create! conn title {:today-journal? true})
+      (let [journal (ldb/get-journal-page-by-day @conn 20241216)
+            child (d/entity @conn [:block/uuid child-uuid])]
+        (is (= page-id (:db/id journal)) "journal entity is reused")
+        (is (= page-uuid (:block/uuid journal)))
+        (is (empty? (remove ldb/page? (:block/_parent journal)))
+            "reopened journal is empty")
+        (is (ldb/recycled? child) "old content stays in Recycle")
+        (is (= deleted-at (:logseq.property/deleted-at child))
+            "old content keeps original expiry")
+        (is (= page-id (-> (d/entity @conn project-id) :user.property/due :db/id))
+            "Date property ref survives"))
+      (outliner-recycle/restore! conn child-uuid)
+      (let [child (d/entity @conn [:block/uuid child-uuid])]
+        (is (not (ldb/recycled? child)))
+        (is (= page-id (:db/id (:block/parent child)))
+            "restored block returns to the journal")))))
+
+(deftest lookup-skips-recycled-journal-before-live-journal
+  (let [conn (db-test/create-conn)
+        [_ page-uuid] (outliner-page/create! conn "Dec 16th, 2024" {:journal? true})
+        live-uuid (random-uuid)]
+    (outliner-page/delete! conn page-uuid)
+    (d/transact! conn [{:block/uuid live-uuid :block/journal-day 20241216}])
+    (is (= live-uuid (:block/uuid (ldb/get-journal-page-by-day @conn 20241216))))))
 
 (deftest create-journal-name-uses-current-formatter
   (let [conn (db-test/create-conn)
