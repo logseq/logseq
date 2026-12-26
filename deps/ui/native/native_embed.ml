@@ -362,69 +362,18 @@ let collect_subtree (root : int) : Js.Json.t list =
            Hashtbl.replace subtree_cache root els;
            els)
 
-let string_contains s sub =
-  let n = String.length s and m = String.length sub in
-  let rec scan i =
-    if i + m > n then false
-    else
-      let rec eq j =
-        if j = m then true
-        else if String.unsafe_get s (i + j) = String.unsafe_get sub j then eq (j + 1)
-        else false
-      in
-      if eq 0 then true else scan (i + 1)
-  in
-  m = 0 || scan 0
+let snapshot_string_field name = function
+  | Js.Json.JObject kvs ->
+      Option.value
+        (Option.bind (List.assoc_opt name kvs) Js.Json.decodeString)
+        ~default:""
+  | _ -> ""
 
 let node_dom_id (rt : Lui_runtime.application) node : string =
-  let props =
-    match Hashtbl.find_opt rt.Lui_runtime.runtime_extension_properties node with
-    | Some p -> p
-    | None -> Lui_protocol.String_map.empty
-  in
-  let attr_id =
-    match ext_prop_string props "attrs" with
-    | Some json when string_contains json "\"id\"" -> (
-        let parsed =
-          match Hashtbl.find_opt attrs_parse_cache node with
-          | Some (raw, parsed) when raw = json -> parsed
-          | _ ->
-              let parsed =
-                try Js.Json.parseExn json with _ -> Js.Json.JObject []
-              in
-              Hashtbl.replace attrs_parse_cache node (json, parsed);
-              parsed
-        in
-        match parsed with
-        | Js.Json.JObject kvs -> Option.bind (List.assoc_opt "id" kvs) Js.Json.decodeString
-        | _ -> None)
-    | Some _ -> None
-    | None -> (
-        match std_prop_string rt node Lui_protocol.DataAttrs with
-        | Some raw when string_contains raw "id\x1f" ->
-            List.assoc_opt "id" (Lui_protocol.data_attrs_decode raw)
-        | _ -> None)
-  in
-  match attr_id with
-  | Some id -> id
-  | None -> (
-      match ext_prop_string props "accessibility-identifier" with
-      | Some id -> id
-      | None ->
-          Option.value
-            (std_prop_string rt node Lui_protocol.AccessibilityIdentifier)
-            ~default:"")
+  snapshot_string_field "id" (shallow_of rt node)
 
 let node_dom_class (rt : Lui_runtime.application) node : string =
-  let props =
-    match Hashtbl.find_opt rt.Lui_runtime.runtime_extension_properties node with
-    | Some p -> p
-    | None -> Lui_protocol.String_map.empty
-  in
-  match ext_prop_string props "style-class" with
-  | Some cls -> cls
-  | None ->
-      Option.value (std_prop_string rt node Lui_protocol.StyleClass) ~default:""
+  snapshot_string_field "class" (shallow_of rt node)
 
 let has_class_token (cls : string) (target : string) : bool =
   let n = String.length cls and m = String.length target in
