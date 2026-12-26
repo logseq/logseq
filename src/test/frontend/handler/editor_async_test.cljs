@@ -1057,3 +1057,48 @@
               first-comment (assoc first-comment :block/parent comments-area)]
           (is (= [comments-area]
                  (delete-targets first-comment))))))))
+
+(deftest-async copy-block-ref-writes-the-clipboard-before-the-save
+  (let [block-id (random-uuid)
+        ref (str "[[" block-id "]]")
+        ;; the save on its way, till it lands
+        save (p/deferred)
+        ;; copies a ref to `block-id`, the editing block's save being
+        ;; `save`, and `copy-fails?` the clipboard write failing. Runs
+        ;; `before-save-lands` while the save's on its way. Returns the calls
+        ;; to the clipboard and to the save, in order, and how the copy ended.
+        copy! (fn [save & {:keys [copy-fails? before-save-lands land!]}]
+                (let [calls (atom [])
+                      ended (atom nil)]
+                  (p/with-redefs [util/copy-to-clipboard! (fn [text & {:as opts}]
+                                                            (swap! calls conj [:clipboard text opts])
+                                                            (when copy-fails?
+                                                              (throw (ex-info "copy failed" {}))))
+                                  editor/save-current-block! (fn
+                                                               ([] (swap! calls conj :save) save)
+                                                               ([_opts] (swap! calls conj :save) save))]
+                    ;; not a step of the body, which waits for each
+                    (let [_ (p/handle (editor/copy-block-ref! block-id #(str "[[" % "]]"))
+                                      (fn [v e] (reset! ended (if e [:failed (ex-message e)] [:done v]))))]
+                      (p/do!
+                       (p/delay 0)
+                       (when before-save-lands (before-save-lands @calls @ended))
+                       (when land! (land!))
+                       (p/delay 0)
+                       [@calls @ended])))))]
+    (p/let [[on-time on-time-ended] (copy! save
+                                           :land! #(p/resolve! save nil)
+                                           :before-save-lands
+                                           (fn [calls ended]
+                                             (is (= [[:clipboard ref nil] :save] calls)
+                                                 "the clipboard has the ref while the save is on its way")
+                                             (is (nil? ended) "the copy ends once the save lands")))
+            [failed-save failed-save-ended] (copy! (p/rejected (ex-info "save failed" {})))
+            [failed-copy failed-copy-ended] (copy! (p/resolved nil) :copy-fails? true)]
+      (is (= [[:clipboard ref nil] :save] on-time))
+      (is (= [:done nil] on-time-ended) "the copy ends once the save lands")
+      (is (= [[:clipboard ref nil] :save] failed-save)
+          "a failed save: the clipboard has the ref all the same")
+      (is (= [:failed "save failed"] failed-save-ended) "a failed save fails the copy, as before")
+      (is (= [[:clipboard ref nil] :save] failed-copy) "a failed clipboard write: the block is still saved")
+      (is (= [:failed "copy failed"] failed-copy-ended) "a failed clipboard write fails the copy, as before"))))

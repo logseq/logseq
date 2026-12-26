@@ -933,9 +933,19 @@
   ([block-id]
    (copy-block-ref! block-id #(str %)))
   ([block-id tap-clipboard]
-   (p/do!
-    (save-current-block!)
-    (util/copy-to-clipboard! (tap-clipboard block-id)))))
+   (copy-block-ref! block-id tap-clipboard nil))
+  ([block-id tap-clipboard clipboard-opts]
+   ;; The ref is known before the save: the clipboard has it first, so a
+   ;; paste right after the copy doesn't wait for a late save. The save
+   ;; goes even should the copy fail; then the copy fails once the save is
+   ;; done, as before.
+   (let [copied (try
+                  (util/copy-to-clipboard! (tap-clipboard block-id) clipboard-opts)
+                  (catch :default e
+                    (p/rejected e)))]
+     (p/do!
+      (save-current-block!)
+      copied))))
 
 (defn select-block!
   [block-uuid]
@@ -3523,12 +3533,10 @@
   (when-let [current-block (state/get-edit-block)]
     (when-let [block-id (:block/uuid current-block)]
       (if (= format "embed")
-        (p/do!
-         (save-current-block!)
-         (util/copy-to-clipboard! (ref/->page-ref block-id)
-                                  {:graph (state/get-current-repo)
-                                   :blocks [{:block/uuid (:block/uuid current-block)}]
-                                   :embed-block? true}))
+        (copy-block-ref! block-id ref/->page-ref
+                         {:graph (state/get-current-repo)
+                          :blocks [{:block/uuid (:block/uuid current-block)}]
+                          :embed-block? true})
         (copy-block-ref! block-id ref/->page-ref)))))
 
 (defn copy-current-block-embed []
