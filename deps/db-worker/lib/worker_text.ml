@@ -69,16 +69,61 @@ let utf8_length text =
     loop 0 0
 
 let truncate_utf8 ~max_bytes text =
-  let units = Unicode.utf16_units text in
-  let rec loop i remaining =
-    if i = Array.length units then text
-    else
-      let width = scalar_width units i in
+  if Sys.backend_type <> Other "Melange" then begin
+    let length = String.length text in
+    let truncated = ref false in
+    let pos = ref 0 in
+    let remaining = ref max_bytes in
+    while (not !truncated) && !pos < length do
+      let decoded = String.get_utf_8_uchar text !pos in
+      let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
       let bytes =
-        if width = 2 then 4
-        else if units.(i) < 0x80 then 1
-        else if units.(i) < 0x800 then 2 else 3 in
-      if bytes > remaining then Unicode.js_sub text 0 i
-      else loop (i + width) (remaining - bytes)
-  in
-  loop 0 max_bytes
+        if cp < 0x80 then 1
+        else if cp < 0x800 then 2
+        else if cp < 0x10000 then 3
+        else 4
+      in
+      if bytes > !remaining then truncated := true
+      else begin
+        pos := !pos + Uchar.utf_decode_length decoded;
+        remaining := !remaining - bytes
+      end
+    done;
+    if not !truncated then text
+    else begin
+      let output = Buffer.create (max 0 (min max_bytes length)) in
+      pos := 0;
+      remaining := max_bytes;
+      while !pos < length do
+        let decoded = String.get_utf_8_uchar text !pos in
+        let scalar = Uchar.utf_decode_uchar decoded in
+        let cp = Uchar.to_int scalar in
+        let bytes =
+          if cp < 0x80 then 1
+          else if cp < 0x800 then 2
+          else if cp < 0x10000 then 3
+          else 4
+        in
+        if bytes <= !remaining then begin
+          Buffer.add_utf_8_uchar output scalar;
+          pos := !pos + Uchar.utf_decode_length decoded;
+          remaining := !remaining - bytes
+        end else pos := length
+      done;
+      Buffer.contents output
+    end
+  end else begin
+    let units = Unicode.utf16_units text in
+    let rec loop i remaining =
+      if i = Array.length units then text
+      else
+        let width = scalar_width units i in
+        let bytes =
+          if width = 2 then 4
+          else if units.(i) < 0x80 then 1
+          else if units.(i) < 0x800 then 2 else 3 in
+        if bytes > remaining then Unicode.js_sub text 0 i
+        else loop (i + width) (remaining - bytes)
+    in
+    loop 0 max_bytes
+  end
