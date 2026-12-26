@@ -298,7 +298,7 @@ let delete_asset ~repo ~name =
                ("asset delete failed", asset_path repo name, e);
              Js.Promise.resolve ())
 
-let clear_repo_urls repo =
+let clear_repo_urls ~repo =
   let prefix = repo ^ "|" in
   let n = String.length prefix in
   let keys =
@@ -343,7 +343,7 @@ let delete_graph_assets ~repo =
     match Js.Undefined.toOption window_worker_thread with
     | None -> unit_promise ()
     | Some worker ->
-        clear_repo_urls repo;
+        clear_repo_urls ~repo;
         (match graph_owned_assets_dir repo with
          | None ->
              Ui_services.log_error_message

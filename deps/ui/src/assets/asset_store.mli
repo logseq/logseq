@@ -37,6 +37,7 @@ val read_asset :
   repo:string -> name:string -> Js.Typed_array.Uint8Array.t Js.Promise.t
 val backup_entries : repo:string -> (string * string) list Js.Promise.t
 val clear_url : repo:string -> name:string -> unit
+val clear_repo_urls : repo:string -> unit
 val delete_asset : repo:string -> name:string -> unit Js.Promise.t
 val delete_graph_assets : repo:string -> unit Js.Promise.t
 val sha256_hex : Js.Typed_array.Uint8Array.t -> string Js.Promise.t
