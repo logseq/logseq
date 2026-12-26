@@ -118,16 +118,92 @@ let iter_deduped_entries entries f =
       (List.rev !selected_rev)
   end
 
-let write_json_string buffer text = Yojson.Safe.write_string buffer text
+let json_hex_digit n = Char.chr (if n < 10 then n + Char.code '0' else n + 87)
+
+(* Keep the escaping contract exactly aligned with Yojson while avoiding its
+   per-string [ref] cell. Responses contain many small map keys and strings,
+   and that cell dominated this writer's allocation even when nothing needed
+   escaping. *)
+let rec write_json_string_body buffer text len start index =
+  if index >= len then Buffer.add_substring buffer text start (len - start)
+  else begin
+    match text.[index] with
+    | '"' ->
+        Buffer.add_substring buffer text start (index - start);
+        Buffer.add_string buffer "\\\"";
+        write_json_string_body buffer text len (index + 1) (index + 1)
+    | '\\' ->
+        Buffer.add_substring buffer text start (index - start);
+        Buffer.add_string buffer "\\\\";
+        write_json_string_body buffer text len (index + 1) (index + 1)
+    | '\b' ->
+        Buffer.add_substring buffer text start (index - start);
+        Buffer.add_string buffer "\\b";
+        write_json_string_body buffer text len (index + 1) (index + 1)
+    | '\012' ->
+        Buffer.add_substring buffer text start (index - start);
+        Buffer.add_string buffer "\\f";
+        write_json_string_body buffer text len (index + 1) (index + 1)
+    | '\n' ->
+        Buffer.add_substring buffer text start (index - start);
+        Buffer.add_string buffer "\\n";
+        write_json_string_body buffer text len (index + 1) (index + 1)
+    | '\r' ->
+        Buffer.add_substring buffer text start (index - start);
+        Buffer.add_string buffer "\\r";
+        write_json_string_body buffer text len (index + 1) (index + 1)
+    | '\t' ->
+        Buffer.add_substring buffer text start (index - start);
+        Buffer.add_string buffer "\\t";
+        write_json_string_body buffer text len (index + 1) (index + 1)
+    | '\x00' .. '\x1f' | '\x7f' as c ->
+        Buffer.add_substring buffer text start (index - start);
+        Buffer.add_string buffer "\\u00";
+        Buffer.add_char buffer (json_hex_digit (Char.code c lsr 4));
+        Buffer.add_char buffer (json_hex_digit (Char.code c land 0xf));
+        write_json_string_body buffer text len (index + 1) (index + 1)
+    | _ -> write_json_string_body buffer text len start (index + 1)
+  end
+
+let write_json_string buffer text =
+  Buffer.add_char buffer '"';
+  write_json_string_body buffer text (String.length text) 0 0;
+  Buffer.add_char buffer '"'
+
+let write_scalar_value context buffer wire =
+  match wire with
+  | Wire.String text ->
+      write_json_string buffer (Transit_json.escaped_string text)
+  | Wire.Binary text ->
+      write_json_string buffer ("~b" ^ Transit_core.Json.Internal.base64_encode text)
+  | Wire.Keyword text ->
+      write_json_string buffer (Transit_json.write_keyword_cache context text)
+  | Wire.Symbol text ->
+      write_json_string buffer
+        (Transit_json.write_cache_token context ("~$" ^ text))
+  | Wire.Big_decimal text -> write_json_string buffer ("~f" ^ text)
+  | Wire.Big_int text -> write_json_string buffer ("~n" ^ text)
+  | Wire.Date_ms milliseconds ->
+      let text =
+        match context.mode with
+        | T.Normal -> "~m" ^ Int64.to_string milliseconds
+        | T.Verbose -> "~t" ^ Transit_json.iso_of_milliseconds milliseconds
+      in
+      write_json_string buffer text
+  | Wire.Uuid text -> write_json_string buffer ("~u" ^ text)
+  | Wire.Uri text -> write_json_string buffer ("~r" ^ text)
+  | Wire.Nil | Wire.Bool _ | Wire.Int _ | Wire.Int64 _ | Wire.Float _ ->
+      Yojson.Safe.to_buffer buffer
+        (Transit_json.yojson_of_value context (scalar_to_transit wire))
+  | Wire.Array _ | Wire.List _ | Wire.Map _ | Wire.Set _ | Wire.Tagged _ ->
+      invalid_arg "compound Transit value is not a scalar"
 
 let rec write_value ~verbose context buffer wire =
   match wire with
   | Wire.Nil | Wire.Bool _ | Wire.String _ | Wire.Int _ | Wire.Int64 _
   | Wire.Float _ | Wire.Binary _ | Wire.Keyword _ | Wire.Symbol _
   | Wire.Big_decimal _ | Wire.Big_int _ | Wire.Date_ms _ | Wire.Uuid _
-  | Wire.Uri _ ->
-      Yojson.Safe.to_buffer buffer
-        (Transit_json.yojson_of_value context (scalar_to_transit wire))
+  | Wire.Uri _ -> write_scalar_value context buffer wire
   | Wire.Array values ->
       Buffer.add_char buffer '[';
       write_value_elements ~verbose context buffer 0 values;
