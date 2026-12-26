@@ -180,13 +180,12 @@
                          (is (= [:thread-api/db-sync-upload-graph "logseq_db_demo"]
                                 (second @upload-calls)))
                          (is (= 1 @refresh-calls))
-                         (is (= ["logseq_db_demo"] @start-calls))
-                         (done)))
+                         (is (= ["logseq_db_demo"] @start-calls))))
                (p/catch (fn [e]
-                          (is false (str e))
-                          (done)))
+                          (is false (str e))))
                (p/finally (fn []
-                            (reset! state/state state-prev)))))))
+                            (reset! state/state state-prev)
+                            (done)))))))
 
 (deftest rtc-download-graph-rejects-while-another-download-is-active-test
   (async done
@@ -579,14 +578,13 @@
                  (db-sync/<rtc-start! "demo-graph"))
                (p/then (fn [_]
                          (is (not-any? #(= :thread-api/db-sync-start (first %)) @calls))
-                         (is (some #(= :thread-api/db-sync-stop (first %)) @calls))
-                         (done)))
+                         (is (some #(= :thread-api/db-sync-stop (first %)) @calls))))
                (p/catch (fn [error]
-                          (is false (str error))
-                          (done)))
+                          (is false (str error))))
                (p/finally (fn []
                             (reset! state/*db-worker worker-prev)
-                            (reset! state/state state-prev)))))))
+                            (reset! state/state state-prev)
+                            (done)))))))
 
 (deftest rtc-start-skips-when-remote-graph-is-not-ready-for-use-test
   (async done
@@ -605,14 +603,13 @@
                  (db-sync/<rtc-start! "demo-graph"))
                (p/then (fn [_]
                          (is (not-any? #(= :thread-api/db-sync-start (first %)) @calls))
-                         (is (some #(= :thread-api/db-sync-stop (first %)) @calls))
-                         (done)))
+                         (is (some #(= :thread-api/db-sync-stop (first %)) @calls))))
                (p/catch (fn [error]
-                          (is false (str error))
-                          (done)))
+                          (is false (str error))))
                (p/finally (fn []
                             (reset! state/*db-worker worker-prev)
-                            (reset! state/state state-prev)))))))
+                            (reset! state/state state-prev)
+                            (done)))))))
 
 (deftest rtc-start-syncs-auth-state-before-db-sync-start-test
   (async done
@@ -652,14 +649,13 @@
                                    (assoc :auth/oauth-client-id config/COGNITO-CLIENT-ID))
                                 (second (first @calls))))
                          (is (= [:thread-api/db-sync-start "demo-graph"]
-                                (second @calls)))
-                         (done)))
+                                (second @calls)))))
                (p/catch (fn [error]
-                          (is false (str error))
-                          (done)))
+                          (is false (str error))))
                (p/finally (fn []
                             (reset! state/*db-worker worker-prev)
-                            (reset! state/state state-prev)))))))
+                            (reset! state/state state-prev)
+                            (done)))))))
 
 (deftest rtc-download-graph-emits-feedback-before-snapshot-fetch-test
   (let [trace (atom [])
@@ -720,13 +716,12 @@
                (p/then (fn [graphs]
                          (is (= false (:graph-ready-for-use? (first graphs))))
                          (is (= false (:graph-ready-for-use? (first @graphs-state))))
-                         (is (empty? @ensure-calls))
-                         (done)))
+                         (is (empty? @ensure-calls))))
                (p/catch (fn [error]
-                          (is false (str error))
-                          (done)))
+                          (is false (str error))))
                (p/finally (fn []
-                            (reset! state/*db-worker worker-prev)))))))
+                            (reset! state/*db-worker worker-prev)
+                            (done)))))))
 
 (deftest get-remote-graphs-ensures-user-rsa-keys-when-server-missing-test
   (async done
@@ -751,13 +746,12 @@
                          (is (= [[:thread-api/db-sync-ensure-user-rsa-keys
                                   {:ensure-server? true
                                    :server-rsa-keys-exists? false}]]
-                                @ensure-calls))
-                         (done)))
+                                @ensure-calls))))
                (p/catch (fn [error]
-                          (is false (str error))
-                          (done)))
+                          (is false (str error))))
                (p/finally (fn []
-                            (reset! state/*db-worker worker-prev)))))))
+                            (reset! state/*db-worker worker-prev)
+                            (done)))))))
 
 (deftest get-remote-graphs-syncs-auth-before-ensuring-user-rsa-keys-test
   (async done
@@ -788,14 +782,13 @@
                                   :thread-api/db-sync-ensure-user-rsa-keys]
                                 (mapv first @worker-calls)))
                          (is (= "refresh-token-1"
-                                (:auth/refresh-token (second (first @worker-calls)))))
-                         (done)))
+                                (:auth/refresh-token (second (first @worker-calls)))))))
                (p/catch (fn [error]
-                          (is false (str error))
-                          (done)))
+                          (is false (str error))))
                (p/finally (fn []
                             (reset! state/*db-worker worker-prev)
-                            (reset! state/state state-prev)))))))
+                            (reset! state/state state-prev)
+                            (done)))))))
 
 (deftest rtc-download-graph-sets-and-clears-downloading-state-test
   (async done
@@ -814,14 +807,13 @@
                (p/then (fn [_]
                          (is (= [[:rtc/downloading-graph-uuid "graph-1"]
                                  [:rtc/downloading-graph-uuid nil]]
-                                @state-calls))
-                         (done)))
+                                @state-calls))))
                (p/catch (fn [error]
                           (reset! state/*db-worker worker-prev)
-                          (is false (str error))
-                          (done)))
+                          (is false (str error))))
                (p/finally (fn []
-                            (reset! state/*db-worker worker-prev)))))))
+                            (reset! state/*db-worker worker-prev)
+                            (done)))))))
 
 (deftest rtc-download-graph-rebinds-desktop-runtime-before-download-test
   (async done
