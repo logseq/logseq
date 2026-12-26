@@ -1325,8 +1325,10 @@ let search_blocks_exact_title_aux (db : Sqlite.db) ~q ~page ~limit : result list
 
 (* Scoring only needs the normalized title. Result rendering resolves the
    display title from the pulled entity, so fuzzy candidates do not copy the
-   original title through SQLite as well. *)
-let search_blocks_fuzzy_aux (db : Sqlite.db) ~(q : string) ~page ~limit : result list =
+   original title through SQLite as well. Semantic search is the exception:
+   hybrid scoring compares query terms with the indexed title. *)
+let search_blocks_fuzzy_aux (db : Sqlite.db) ~(q : string) ~page ~limit
+    ~include_title : result list =
   let q' = Fz.clean_str (Fz.search_normalize true q) in
   let q' =
     if String.length q' > 0 && q'.[0] = '#' then String.sub q' 1 (String.length q' - 1)
@@ -1337,17 +1339,21 @@ let search_blocks_fuzzy_aux (db : Sqlite.db) ~(q : string) ~page ~limit : result
     try
       let candidate_limit = fuzzy_candidate_limit limit in
       let pattern = fuzzy_like_pattern q' in
+      let title_expr =
+        if include_title then "title"
+        else "case when fuzzy_title is null then title else null end"
+      in
       let rows =
         match page with
         | Some p ->
             exec_rows db
-              ~sql:"select id, page, null as title, fuzzy_title from blocks where page = ? and lower(title) like ? escape '\\' limit ?"
+              ~sql:("select id, page, " ^ title_expr ^ " as title, fuzzy_title from blocks where page = ? and lower(title) like ? escape '\\' limit ?")
               ~bind:[| Sqlite.Text p; Sqlite.Text pattern
                      ; Sqlite.Integer (Int64.of_int candidate_limit) |]
         | None ->
             let page_blocks =
               exec_rows db
-                ~sql:"select id, page, null as title, fuzzy_title from blocks where id = page and lower(title) like ? escape '\\' limit ?"
+                ~sql:("select id, page, " ^ title_expr ^ " as title, fuzzy_title from blocks where id = page and lower(title) like ? escape '\\' limit ?")
                 ~bind:[| Sqlite.Text pattern; Sqlite.Integer (Int64.of_int candidate_limit) |]
             in
             let page_ids =
@@ -1361,7 +1367,7 @@ let search_blocks_fuzzy_aux (db : Sqlite.db) ~(q : string) ~page ~limit : result
             if remaining > 0 then
               let block_candidates =
                 exec_rows db
-                  ~sql:"select id, page, null as title, fuzzy_title from blocks where lower(title) like ? escape '\\' limit ?"
+                  ~sql:("select id, page, " ^ title_expr ^ " as title, fuzzy_title from blocks where lower(title) like ? escape '\\' limit ?")
                   ~bind:[| Sqlite.Text pattern
                          ; Sqlite.Integer
                              (Int64.of_int (remaining + List.length page_blocks)) |]
@@ -2828,7 +2834,9 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
   |> List.of_seq
   |> fuzzy_block_rows_to_results q
 
-let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p opts node_picker =
+let keyword_candidates ?navigation ?(include_candidate_titles = false) graph_db search_db q
+    tag_title limit limit_p opts node_picker =
+
   let short_literal =
     if has_trigram q then None
     else
@@ -2921,7 +2929,9 @@ let keyword_candidates ?navigation graph_db search_db q tag_title limit limit_p 
   in
   let fuzzy_result =
     if skip_fuzzy then []
-    else search_blocks_fuzzy_aux search_db ~q ~page:opts.opt_page ~limit
+    else
+      search_blocks_fuzzy_aux search_db ~q ~page:opts.opt_page ~limit
+        ~include_title:include_candidate_titles
   in
   property_result @ page_prefix_result @ exact_title_result @ fuzzy_result @ matched_result
   @ non_match_result
@@ -3312,6 +3322,12 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
         Some (navigation_results db_ctx db ~q ~opts)
       else None
     in
+    let semantic_search_active =
+      match vector_index, opts.opt_page_only, opts.opt_enable_semantic_search,
+            opts.opt_query_embedding with
+      | Some _, false, true, Some embedding when Array.length embedding > 0 -> true
+      | _ -> false
+    in
     let candidates =
       match node_class_ids with
       | Some class_ids ->
@@ -3323,6 +3339,7 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
                hit.row)
       | None ->
           keyword_candidates ?navigation db_ctx db q tag_title limit limit_p opts node_picker
+            ~include_candidate_titles:semantic_search_active
     in
     let vector_result =
       match vector_index, opts.opt_page_only, opts.opt_enable_semantic_search with
