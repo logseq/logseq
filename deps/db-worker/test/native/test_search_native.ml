@@ -1067,6 +1067,15 @@ let test_search_blocks_fuzzy_matches_from_search_db () =
   check_list "fuzzy returns New Project" [ "New Project" ]
     (result_titles rows) Fun.id
 
+let test_search_blocks_fuzzy_matches_during_fuzzy_title_backfill () =
+  let conn, sdb = graph_with_blocks [ "New Project" ] in
+  Sqlite.exec sdb ~sql:"UPDATE blocks SET fuzzy_title = NULL" ~bind:[||];
+  let res =
+    run_search conn sdb "nwp" ~opts:(opts ~limit:10 ~enable_snippet:false ()) ()
+  in
+  check_list "fuzzy backfill gap still returns New Project" [ "New Project" ]
+    (result_titles (outcome_rows res)) Fun.id
+
 let test_search_blocks_fuzzy_matches_sanitized_umlaut () =
   let conn, sdb = graph_with_blocks [ "Grun" ] in
   let res =
@@ -3272,6 +3281,7 @@ let () =
   test_search_blocks_large_graph_no_rank_scan ();
   test_short_block_search ();
   test_search_blocks_fuzzy_matches_from_search_db ();
+  test_search_blocks_fuzzy_matches_during_fuzzy_title_backfill ();
   test_search_blocks_fuzzy_matches_sanitized_umlaut ();
   test_search_blocks_fuzzy_prioritizes_page_candidates ();
   test_search_blocks_page_filter ();
