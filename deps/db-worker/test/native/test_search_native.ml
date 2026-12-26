@@ -833,6 +833,22 @@ let test_palette_same_block_terms () =
       check "literal callers still require adjacency"
         (not (List.mem "15 pending page" (search false))))
 
+let test_utf16_cursor () =
+  List.iter (fun text ->
+      let expected = Unicode.utf16_units text in
+      let cursor = Worker_text.make_unit_cursor text in
+      let actual = Array.init (Array.length expected) (fun _ -> Worker_text.next_unit cursor) in
+      check "native UTF-16 stream agrees with the platform decoder"
+        (expected = actual && Worker_text.next_unit cursor = -1
+         && cursor.units_read = Array.length expected);
+      Array.iteri (fun i unit ->
+          check "index match may start within a surrogate pair"
+            (Search_index.U16.index_of_utf8 text [|unit|] i = Some i);
+          let suffix = Array.sub expected i (Array.length expected - i) in
+          check "streamed suffix compares code units"
+            (Search_index.U16.ends_with_utf8 text suffix)) expected)
+    [""; "abc"; "中😀e\u{301}"; "\255x\240\159"]
+
 let test_palette_utf16_boundaries () =
   let conn, sdb = graph_with_blocks ["😀xalpha beta"; "😀：alpha beta"] in
   Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
@@ -3180,6 +3196,7 @@ let () =
   if Array.length Sys.argv = 2 && List.mem Sys.argv.(1) ["--baseline"; "--baseline-rows"]
   then (Baseline.run ~export:(Sys.argv.(1) = "--baseline-rows"); exit 0);
   test_palette_same_block_terms ();
+  test_utf16_cursor ();
   test_palette_utf16_boundaries ();
   test_palette_overflow_intersection_and_fuzzy_alias_rank ();
   test_node_picker_scope_and_reference ();

@@ -5,6 +5,58 @@ let scalar_width units i =
   if high units.(i) && i + 1 < Array.length units && low units.(i + 1)
   then 2 else 1
 
+type unit_cursor = {
+  text : string;
+  units : int array option;
+  mutable pos : int;
+  mutable pending_low : int;
+  mutable units_read : int;
+}
+
+let native_utf8_strings = Sys.backend_type <> Other "Melange"
+
+let make_unit_cursor text =
+  {
+    text;
+    units = (if native_utf8_strings then None else Some (Unicode.utf16_units text));
+    pos = 0;
+    pending_low = -1;
+    units_read = 0;
+  }
+
+(* Return -1 at end. UTF-16 units are non-negative, so the sentinel avoids
+   one option allocation per scanned character. *)
+let next_unit cursor =
+  match cursor.units with
+  | Some units ->
+      if cursor.pos >= Array.length units then -1
+      else begin
+        let unit = units.(cursor.pos) in
+        cursor.pos <- cursor.pos + 1;
+        cursor.units_read <- cursor.units_read + 1;
+        unit
+      end
+  | None ->
+      if cursor.pending_low >= 0 then begin
+        let unit = cursor.pending_low in
+        cursor.pending_low <- -1;
+        cursor.units_read <- cursor.units_read + 1;
+        unit
+      end
+      else if cursor.pos >= String.length cursor.text then -1
+      else begin
+        let decoded = String.get_utf_8_uchar cursor.text cursor.pos in
+        let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+        cursor.pos <- cursor.pos + Uchar.utf_decode_length decoded;
+        cursor.units_read <- cursor.units_read + 1;
+        if cp <= 0xFFFF then cp
+        else begin
+          let cp' = cp - 0x10000 in
+          cursor.pending_low <- 0xDC00 lor (cp' land 0x3FF);
+          0xD800 lor (cp' lsr 10)
+        end
+      end
+
 (* JSON and EDN string escapes each supply one UTF-16 code unit. *)
 let add_escape buf ~read ~next ~fail =
   let first = read () in
@@ -23,7 +75,7 @@ let add_escape buf ~read ~next ~fail =
 
 (* Only call on packed bytes, never on a Transit text argument. *)
 let decode_utf8 bytes =
-  if Sys.backend_type <> Other "Melange" then bytes
+  if native_utf8_strings then bytes
   else
     (* Melange's String.get_utf_8_uchar copies the entire string on each
        call. Convert once per payload and scan the same byte array. *)
@@ -48,7 +100,7 @@ let decode_utf8 bytes =
     loop 0
 
 let utf8_length text =
-  if Sys.backend_type <> Other "Melange" then String.length text
+  if native_utf8_strings then String.length text
   else
     let length = String.length text in
     let rec loop i acc =
@@ -69,7 +121,7 @@ let utf8_length text =
     loop 0 0
 
 let truncate_utf8 ?(max_units = max_int) ~max_bytes text =
-  if Sys.backend_type <> Other "Melange" then begin
+  if native_utf8_strings then begin
     let length = String.length text in
     let rec scan pos units remaining valid =
       if pos = length then text

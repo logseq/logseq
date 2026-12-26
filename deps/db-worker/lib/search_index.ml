@@ -73,7 +73,7 @@ module U16 = struct
     j = m || (ring.((start + j) mod m) = sub.(j) && ring_eq_at ring sub start m (j + 1))
 
   let index_of_utf8 (text : string) (sub : t) (from : int) : int option =
-    if not Fz.native_utf8_strings then index_of (of_string text) sub from
+    if not Worker_text.native_utf8_strings then index_of (of_string text) sub from
     else
       let m = Array.length sub in
       if m = 0 then Some (min (max 0 from) (Unicode.js_length text))
@@ -88,27 +88,16 @@ module U16 = struct
           if unit_pos + 1 >= m && matches unit_pos then Some (unit_pos - m + 1)
           else None
         in
-        let len = String.length text in
-        let rec scan byte_pos unit_pos =
-          if byte_pos >= len then None
-          else
-            let decoded = String.get_utf_8_uchar text byte_pos in
-            let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-            let byte_next = byte_pos + Uchar.utf_decode_length decoded in
-            if cp <= 0xFFFF then
-              match feed cp unit_pos with
+        let cursor = Worker_text.make_unit_cursor text in
+        let rec scan () =
+          match Worker_text.next_unit cursor with
+          | -1 -> None
+          | unit ->
+              match feed unit (cursor.units_read - 1) with
               | Some _ as hit -> hit
-              | None -> scan byte_next (unit_pos + 1)
-            else
-              let cp' = cp - 0x10000 in
-              match feed (0xD800 lor (cp' lsr 10)) unit_pos with
-              | Some _ as hit -> hit
-              | None ->
-                  (match feed (0xDC00 lor (cp' land 0x3FF)) (unit_pos + 1) with
-                   | Some _ as hit -> hit
-                   | None -> scan byte_next (unit_pos + 2))
+              | None -> scan ()
         in
-        scan 0 0
+        scan ()
 
   let sub_string_utf8 (text : string) total start len =
     let start = min total (max 0 start) in
@@ -150,26 +139,15 @@ module U16 = struct
     if m = 0 then true
     else begin
       let ring = Array.make m 0 in
-      let feed u unit_pos = ring.(unit_pos mod m) <- u in
-      let byte_len = String.length text in
-      let rec scan byte_pos unit_pos =
-        if byte_pos >= byte_len then unit_pos
-        else begin
-          let decoded = String.get_utf_8_uchar text byte_pos in
-          let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-          let byte_next = byte_pos + Uchar.utf_decode_length decoded in
-          if cp <= 0xFFFF then begin
-            feed cp unit_pos;
-            scan byte_next (unit_pos + 1)
-          end else begin
-            let cp' = cp - 0x10000 in
-            feed (0xD800 lor (cp' lsr 10)) unit_pos;
-            feed (0xDC00 lor (cp' land 0x3FF)) (unit_pos + 1);
-            scan byte_next (unit_pos + 2)
-          end
-        end
+      let cursor = Worker_text.make_unit_cursor text in
+      let rec scan () =
+        match Worker_text.next_unit cursor with
+        | -1 -> cursor.units_read
+        | unit ->
+            ring.((cursor.units_read - 1) mod m) <- unit;
+            scan ()
       in
-      let total = scan 0 0 in
+      let total = scan () in
       total >= m && ring_eq_at ring suffix total m 0
     end
 
@@ -946,7 +924,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
         (match text', matches with
          | Some text_s, (m1 :: _ as ms) ->
              let text_len, slice, window, ends_with =
-               if Fz.native_utf8_strings then
+               if Worker_text.native_utf8_strings then
                  let len = Unicode.js_length text_s in
                  len, U16.sub_string_utf8 text_s len, snippet_window_utf8 text_s len,
                  U16.ends_with_utf8 text_s
@@ -2977,7 +2955,7 @@ module Cmdk = struct
 
   let make_scanned_hit row tier source text spans score =
     let cached =
-      if Fz.native_utf8_strings then lookup_cached_units normalized_unit_cache text
+      if Worker_text.native_utf8_strings then lookup_cached_units normalized_unit_cache text
       else Some (cached_utf16_units text)
     in
     match cached with
@@ -2985,16 +2963,16 @@ module Cmdk = struct
     | None ->
         (* Visit starts in UTF-16 order, retaining repeated starts and the
            original query order of the spans returned to the caller. *)
-        let cursor = Fz.make_unit_cursor text in
+        let cursor = Worker_text.make_unit_cursor text in
         let previous = ref (-1) in
         let boundaries = List.fold_left (fun n (i, _) ->
             while cursor.units_read < i do
-              previous := Fz.next_unit cursor;
+              previous := Worker_text.next_unit cursor;
               if !previous = -1 then invalid_arg "Cmdk.make_scanned_hit: span outside text"
             done;
             if i = 0 || boundary_unit !previous then n + 1 else n)
             0 (List.sort compare spans) in
-        while Fz.next_unit cursor <> -1 do () done;
+        while Worker_text.next_unit cursor <> -1 do () done;
         make_hit_metrics row tier source cursor.units_read boundaries spans score
 
   let locate text term =
