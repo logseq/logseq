@@ -80,9 +80,9 @@ pin_git melange-fest git+https://github.com/ahrefs/melange-fest.git#d12e265cd22e
 pin_git melange-edn-core git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b
 pin_git melange-edn-melange git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b
 pin_git melange-edn-native git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b
-pin_git melange-transit-core git+https://github.com/logseq/melange-transit.git#e58125dc7769541e0690f03f8155ac9baabbb3d2
-pin_git melange-transit-melange git+https://github.com/logseq/melange-transit.git#e58125dc7769541e0690f03f8155ac9baabbb3d2
-pin_git melange-transit-native git+https://github.com/logseq/melange-transit.git#e58125dc7769541e0690f03f8155ac9baabbb3d2
+pin_git melange-transit-core git+https://github.com/logseq/melange-transit.git#85f9eac0073f733d2aa6841c14fd3f47d38acd4d
+pin_git melange-transit-melange git+https://github.com/logseq/melange-transit.git#85f9eac0073f733d2aa6841c14fd3f47d38acd4d
+pin_git melange-transit-native git+https://github.com/logseq/melange-transit.git#85f9eac0073f733d2aa6841c14fd3f47d38acd4d
 pin_git rrbvec git+https://github.com/logseq/rrbvec.git#main
 if [ "${OPAM_INSTALL_LOCKED_PINS:-}" != 1 ]; then
   pin_git angstrom git+https://github.com/logseq/angstrom#fork
