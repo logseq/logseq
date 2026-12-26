@@ -13,6 +13,7 @@ type conversation_state = {
   mutable thread : G.thread option;
   mutable messages : G.message list;
   mutable note : (string * string) option;
+  mutable unsaved : G.turn option;
 }
 
 let conversations = Hashtbl.create 4
@@ -41,6 +42,11 @@ let attachment (p : Model.page) =
   let titles = List.fold_left blocks [Model.navigation_title p] p.page_blocks in
   Ui_unicode.truncate_utf16 (String.concat "\n" (List.rev titles)) 12000
 
+let resume = function
+  | Some (turn:G.turn) ->
+      Some turn.question, [turn.answer], Unsaved turn, tr "chats/save-error"
+  | None -> None, [], Idle, ""
+
 let conversation leaf_id repo ctx ~frame =
   let state initial = Signal.state ctx.Lui_ui.ui_scheduler initial in
   let id suffix = Printf.sprintf "chats-%d-%s" leaf_id suffix in
@@ -49,12 +55,20 @@ let conversation leaf_id repo ctx ~frame =
   let saved = match Hashtbl.find_opt conversations (repo, leaf_id) with
     | Some saved -> saved
     | None ->
-        let saved = {draft = ""; note = None; thread = None; messages = []} in
+        let saved = {draft = ""; note = None; thread = None; messages = []; unsaved = None} in
         Hashtbl.add conversations (repo, leaf_id) saved;
         saved in
-  let draft = state saved.draft and note = state saved.note and problem = state "" in
-  let thread = state saved.thread and messages = state saved.messages and pending = state None in
-  let preview = state "" and panel = state Chat and phase = state Idle in
+  let prompt, answer, status, error = resume saved.unsaved in
+  let draft = state saved.draft and note = state saved.note and problem = state error in
+  let thread = state saved.thread and messages = state saved.messages and pending = state prompt in
+  let preview = state answer and panel = state Chat and phase = state status in
+  let module Stream = Chats_markdown.Stream in
+  let stream = Stream.create () and timer = ref None in
+  let cancel_timer () =
+    Option.iter Ui_services.timers_clear_timeout !timer;
+    timer := None in
+  let clear_stream () = cancel_timer (); Stream.reset stream in
+  let publish () = cancel_timer (); set preview (Stream.snapshot stream) in
   let model = state (List.nth_opt !C.models 0) in
   let ps = Signal.value phase and ms = Signal.value model in
   let principal = Agent_access.Chats leaf_id in
@@ -71,12 +85,17 @@ let conversation leaf_id repo ctx ~frame =
     !cancel (); finish_turn ();
     Option.iter (set draft) (get pending);
     set pending None;
-    set preview "";
+    saved.unsaved <- None;
+    clear_stream ();
+    set preview [];
     set phase Idle
   in
   Signal.on_dispose ctx.ui_scope (fun () ->
     alive := false;
-    saved.draft <- Option.value (get pending) ~default:(get draft);
+    clear_stream ();
+    saved.draft <- (match saved.unsaved with
+      | Some _ -> get draft
+      | None -> Option.value (get pending) ~default:(get draft));
     saved.thread <- get thread;
     saved.messages <- get messages;
     saved.note <- get note;
@@ -112,6 +131,9 @@ let conversation leaf_id repo ctx ~frame =
     | History _ -> set panel Chat
     | _ -> load (fun () -> G.history repo) (fun threads -> set panel (History threads)) in
   let save (turn : G.turn) =
+    (* A save may outlive this mount. Retain both stable block IDs until
+       persistence is confirmed or the user discards the turn. *)
+    saved.unsaved <- Some turn;
     set phase Saving;
     set problem "";
     run (fun () ->
@@ -120,7 +142,8 @@ let conversation leaf_id repo ctx ~frame =
         set thread (Some turn.thread);
         set messages (get messages @ [{ G.role = User; text = turn.question };
                                        { G.role = Assistant; text = turn.answer }]);
-        set pending None; set preview ""; set draft ""; set note None;
+        saved.unsaved <- None;
+        set pending None; set preview []; set draft ""; set note None;
         set phase Idle; Runtime.flush ()
       end;
       Js.Promise.resolve ())
@@ -131,12 +154,18 @@ let conversation leaf_id repo ctx ~frame =
     | C.Error reason ->
         stop ();
         set problem (tr ("chats/" ^ reason))
-    | C.Reset -> set preview ""
-    | C.Delta delta -> set preview (get preview ^ delta)
+    | C.Reset -> clear_stream (); set preview []
+    | C.Delta delta ->
+        if Stream.append stream delta then publish ()
+        else if !timer = None then
+          timer := Some (Ui_services.timers_timeout (fun () ->
+            timer := None;
+            if current () then (publish (); Runtime.flush ())) 300)
     | C.Complete answer ->
         finish_turn ();
         let question = Option.get (get pending) in
-        set preview answer;
+        clear_stream ();
+        set preview [answer];
         save (G.turn (get thread) question answer) in
   let start task f =
     set problem ""; set phase task;
@@ -197,8 +226,11 @@ let conversation leaf_id repo ctx ~frame =
            | None -> spacer []
            | Some prompt -> column ~gap:16
                [question prompt;
-                reactive (fun s -> if s = "" then hint (tr "chats/thinking")
-                    else Chats_markdown.render s) (Signal.value preview)])
+                if_ ~test:(reactive ((=) []) (Signal.value preview)) (hint (tr "chats/thinking"));
+                keyed ~source:(reactive (List.mapi (fun i text -> i,text)) (Signal.value preview))
+                  ~key:fst ~cmp:Int.compare
+                  ~mount:(fun chunk ->
+                    reactive ~equal:String.equal Chats_markdown.render (Signal.map snd chunk))])
            (Signal.value pending)]] in
   let account () =
     scroll ~grow:1. ~min_height:0

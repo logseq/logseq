@@ -569,6 +569,42 @@ let browser_commit_probe scheduler =
   Layout_state.st_ref := saved_state;
   Runtime.current_repo := saved_repo
 
+let chat_preview_probe () =
+  let module S = Chats_markdown.Stream in
+  let stream = S.create () in
+  let previous = ref [] and parsed = ref 0 in
+  let publish () =
+    let chunks = S.snapshot stream in
+    List.iteri (fun i text ->
+      if List.nth_opt !previous i <> Some text then parsed := !parsed + String.length text) chunks;
+    previous := chunks in
+  let delta = String.make 62 'a' ^ "\n\n" in
+  for _ = 1 to 2048 do if S.append stream delta then publish () done;
+  publish ();
+  let answer = String.concat "" (List.init 2048 (fun _ -> delta)) in
+  check "stream preserves all Markdown" (String.concat "" !previous = answer);
+  check "stable paragraphs are not reparsed" (!parsed < 24 * String.length answer);
+  S.reset stream;
+  let fence = "```ocaml\n" ^ String.make 3000 'x' ^ "\n\nlet x = 1" in
+  ignore (S.append stream fence);
+  check "unfinished code fence stays together" (S.snapshot stream = [fence]);
+  S.reset stream;
+  check "stream reset removes all preview chunks" (S.snapshot stream = []);
+  let turn = Chats_graph.turn None "Question" "Completed **answer**" in
+  let interrupted =
+    try promise (Chats_graph.save repo ~current:(fun () -> false) turn); false
+    with Failure message -> message = "Chat pane closed" in
+  check "unmount interrupts the save before commit" interrupted;
+  let retry = match Chats_pane.resume (Some turn) with
+    | Some question, [body], Unsaved retry, _
+        when question = turn.question && body = turn.answer && retry == turn -> retry
+    | _ -> failwith "failed turn lost answer or original retry IDs" in
+  for _ = 1 to 2 do promise (Chats_graph.save repo ~current:(fun () -> true) retry) done;
+  check "replaying a recovered save writes one pair of message blocks"
+    (promise (Chats_graph.messages repo turn.thread) =
+       [{Chats_graph.role=User; text=turn.question}; {Chats_graph.role=Assistant; text=turn.answer}]);
+  check "discarded turn has no retry" (Chats_pane.resume None = (None, [], Idle, ""))
+
 let run path =
   check "owned graph root" (Sys.file_exists
     (Filename.concat (Sys.getenv "LOGSEQ_ROOT_DIR") ".quickjs-sdk-probe"));
@@ -591,6 +627,7 @@ let run path =
   let application = Lui_runtime.create scheduler backend in
   Runtime.app_flush := (fun () -> ignore (Lui_runtime.flush application));
   Runtime.schedule_flush := (fun callback -> callback ());
+  chat_preview_probe ();
   browser_commit_probe scheduler;
   canvas_reconcile_probe application scheduler;
   wheel_registration_probe application scheduler;
