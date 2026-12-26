@@ -1147,20 +1147,15 @@ let open_for_anchor_el ?on_close ?(remove = false) ?(phase = Prop_select)
     (anchor : Ui_services.el) target =
   retire_open ();
   let ticket = Ui_effect.issue open_requests in
-  let rec open_measured tries_left =
-    if not (Ui_effect.is_current open_requests ticket)
-       || not (anchor.Ui_services.connected ()) then ()
-    else if tries_left > 0 && anchor.Ui_services.rect_pending () then
-      ignore
-        (Ui_services.timers_timeout
-           (fun () -> open_measured (tries_left - 1)) 32)
-    else
+  Ui_services.with_measured_rects
+    ~is_current:(fun () ->
+      Ui_effect.is_current open_requests ticket && anchor.Ui_services.connected ())
+    ~pending:anchor.Ui_services.rect_pending
+    (fun () ->
       let x, y, w, h = anchor.Ui_services.rect () in
       if x <> 0. || y <> 0. || w <> 0. || h <> 0. then
         open_at ?on_close ~remove ~phase (Anchor_rect (x,y,w,h)) target
-      else open_dialog ?on_close ~remove ~phase target
-  in
-  open_measured 4
+      else open_dialog ?on_close ~remove ~phase target)
 
 (* ---------- triggers ---------- *)
 
