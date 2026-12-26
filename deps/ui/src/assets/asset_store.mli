@@ -33,6 +33,8 @@ val write_asset_path :
   repo:string ->
   path:string -> u8:Js.Typed_array.Uint8Array.t -> unit Js.Promise.t
 val list_assets : repo:string -> path:string -> string array Js.Promise.t
+val read_asset_if_present :
+  repo:string -> name:string -> Js.Typed_array.Uint8Array.t option Js.Promise.t
 val read_asset :
   repo:string -> name:string -> Js.Typed_array.Uint8Array.t Js.Promise.t
 val backup_entries : repo:string -> (string * string) list Js.Promise.t

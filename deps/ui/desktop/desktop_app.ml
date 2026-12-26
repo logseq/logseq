@@ -377,7 +377,10 @@ let graph_assets encoded =
       |> List.map (fun (name, data) -> Wire.Array [Wire.String name; Wire.Binary data])
       |> fun entries -> Transit.to_string (Wire.Array entries)
   | Wire.Array [Wire.String repo; Wire.String path] ->
-      Transit.to_string (Wire.Binary (Graph_assets.read (dir repo) path))
+      let folder = dir repo in
+      (match Graph_assets.read folder path with
+       | data -> Transit.to_string (Wire.Binary data)
+       | exception Unix.Unix_error (Unix.ENOENT, _, _) -> nil_transit)
   | Wire.Array [Wire.String repo; Wire.String path; Wire.Binary data] ->
       Graph_assets.restore (dir repo) path data;
       nil_transit

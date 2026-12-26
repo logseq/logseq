@@ -8692,6 +8692,17 @@ let test_delta_recursive_embed () =
     ["moved", ["page-link","a1"], false; "empty", [], false;
      "missing", ["missing","a1"], true]
 
+let test_export_archive_parts () =
+  let files = ["First.txt", "One"; "Second.bin", "\000\255Two"] in
+  let input = List.map (fun (name, data) -> name, Web_dom.binary_to_u8 data) files in
+  let parts = Asset_export.archive_parts input in
+  check "Browser export keeps each payload as a separate Blob part"
+    (Array.length parts = 5 && parts.(1) == snd (List.hd input)
+     && parts.(3) == snd (List.nth input 1));
+  let bytes = Array.to_list parts |> List.map Web_dom.u8_to_bytes |> Bytes.concat Bytes.empty in
+  check "Browser export headers and offsets match a single ZIP"
+    (Bytes.to_string bytes = Zip.build files)
+
 let test_notion () =
   let csv = Notion_csv.to_markdown in
   let expect label input expected =
@@ -8754,6 +8765,7 @@ let test_workflowy () =
     (try ignore (convert []); false with Invalid_argument _ -> true)
 
 let () =
+  test_export_archive_parts ();
   test_notion ();
   test_roam ();
   test_workflowy ();

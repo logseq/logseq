@@ -1174,9 +1174,9 @@ let inflate_raw ~expected_size (data : string) : string Js.Promise.t =
   in
   consume ()
 
-let download_blob ~filename ~mime payload_u8 =
+let download_blob_parts ~filename ~mime parts =
   let blob =
-    make_blob [| payload_u8 |]
+    make_blob parts
       (json_props [ ("type", Js.Json.string mime) ])
   in
   let url = create_object_url blob in
@@ -1190,6 +1190,9 @@ let download_blob ~filename ~mime payload_u8 =
   later ~ms:0 (fun () ->
       el_remove a;
       revoke_object_url url)
+
+let download_blob ~filename ~mime payload_u8 =
+  download_blob_parts ~filename ~mime [| payload_u8 |]
 
 let save_binary_with_picker : string -> Js.Typed_array.Uint8Array.t -> (unit -> unit) -> bool =
   [%mel.raw {|function(filename, data, fallback) {

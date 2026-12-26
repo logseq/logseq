@@ -1310,6 +1310,41 @@ let () =
       check_gallery_fields env "File"))
 
 let () =
+  Fest.Promise.test "asset-table-exports-selected-files" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Block.new_block env "Assets" in
+      let* _ = upload_asset_file env "Export first" "txt" "text/plain" "first" in
+      let* _ = upload_asset_file env "Export second" "txt" "text/plain" "second" in
+      let* _ = upload_asset_file env "Not selected" "txt" "text/plain" "other" in
+      let* () = Util.double_esc env in
+      let* _ = goto_asset_tag_page env in
+      let choose title =
+        let row = has_text env title ".ls-view-body .ls-table-row" in
+        let* () = Playwright.hover row in
+        Pw.click_l (Playwright.locator_locator row "[aria-label='Select row']") in
+      let* () = choose "Export first" in
+      let* () = choose "Export second" in
+      let download = Playwright.wait_for_event (Env.page env) "download" in
+      let* () = Pw.click env ".table-action-bar button[aria-label='Export files']" in
+      let* (file : Playwright.download) = download in
+      let* path = Playwright.download_path file in
+      let unzip flags : string =
+        Node.Child_process.execSync (Printf.sprintf "unzip %s %s" flags path)
+          (Node.Child_process.option ~encoding:"utf8" ()) in
+      let names = String.split_on_char '\n' (unzip "-Z1")
+        |> List.filter (fun name -> String.trim name <> "") in
+      let exported title = List.length (List.filter (fun name ->
+        String.starts_with ~prefix:title name && Filename.check_suffix name ".txt") names) in
+      Fest.equal (List.length names) 2 Fest.expect;
+      Fest.equal (exported "Export first") 1 Fest.expect;
+      Fest.equal (exported "Export second") 1 Fest.expect;
+      let contents = unzip "-p" in
+      Fest.equal (contents = "firstsecond" || contents = "secondfirst") true Fest.expect;
+      let* _ = E2e_assert.is_hidden env ".table-action-bar" in
+      Fixtures.validate_graph env))
+
+let () =
   Fest.Promise.test "table-search-keeps-focus-through-debounced-refresh-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in

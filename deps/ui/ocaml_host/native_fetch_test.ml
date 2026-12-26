@@ -71,6 +71,48 @@ let test_native_graph_downloads () =
          && read zip = Zip.build ["db.sqlite", data; "assets/" ^ asset, payload]
          && List.length !snapshots = 4 && not (List.exists Sys.file_exists !snapshots))))
 
+let test_native_asset_export () =
+  Native_embed.with_entry_lock (fun () ->
+    let root = Sys.getenv "LOGSEQ_UI_STATE_DIR" in
+    Unix.putenv "LOGSEQ_GRAPHS_DIR" (Filename.concat root "graphs");
+    let repo = "logseq_db_Asset export" in
+    let store name payload = Graph_assets.restore (Asset_store.asset_dir repo) name payload in
+    Daemon_client.mkdir_p (Asset_store.graph_dir repo);
+    let large = String.init 600_000 (fun i -> Char.chr (i land 0xff)) in
+    store "a.pdf" large; store "b.pdf" "second"; store "c.txt" "long";
+    let entity uuid title ext = Wire.Map
+      [ Wire.kw "block/uuid", Wire.Uuid uuid; Wire.kw "block/title", Wire.String title
+      ; Wire.kw "logseq.property.asset/type", Wire.String ext ] in
+    let folder = Filename.temp_dir ~temp_dir:root "asset-export-" "" in
+    let read dir name = In_channel.with_open_bin (Filename.concat dir name) In_channel.input_all in
+    let names dir = let names = Sys.readdir dir in Array.sort String.compare names; Array.to_list names in
+    let export ?(folder=Some folder) rows =
+      let promise = Asset_export.save ~repo (Asset_export_plan.files rows) in
+      Asset_export.drain ~choose:(fun () -> folder);
+      await promise in
+    let source = names (Asset_store.asset_dir repo) in
+    let rows = [entity "a" "Report" "pdf"; entity "b" "Report" "pdf"; entity "gone" "Gone" "pdf"] in
+    check "Cancelling the folder dialog copies nothing"
+      (export ~folder:None rows = Ok Asset_export.Cancelled && names folder = []);
+    check "Files are copied under their titles and a missing file is counted"
+      (export rows = Ok (Asset_export.Saved { saved = 2; missing = 1 })
+       && names folder = ["Report (2).pdf"; "Report.pdf"]
+       && read folder "Report.pdf" = large && read folder "Report (2).pdf" = "second");
+    check "A repeated export keeps the files already in the folder"
+      (export [entity "b" "Report" "pdf"] = Ok (Asset_export.Saved { saved = 1; missing = 0 })
+       && read folder "Report.pdf" = large && read folder "Report (3).pdf" = "second");
+    let long_title = String.concat "" (List.init 120 (fun _ -> "中")) in
+    check "A long title is cut on a character boundary"
+      (export [entity "c" long_title "txt"] = Ok (Asset_export.Saved { saved = 1; missing = 0 })
+       && List.exists (fun name -> Filename.extension name = ".txt" && String.length name = 202
+            && String.is_valid_utf_8 name) (names folder));
+    check "The graph's own folders are refused"
+      (List.for_all (fun dir -> export ~folder:(Some dir) rows = Ok Asset_export.Inside_graph)
+         [Asset_store.graph_dir repo; Asset_store.asset_dir repo]);
+    check "Export leaves the graph's files unchanged"
+      (names (Asset_store.asset_dir repo) = source
+       && read (Asset_store.asset_dir repo) "a.pdf" = large))
+
 let test_zip_unsigned_fields () =
   let high = 1 lsl 31 in
   let file = Zip.entry ~name:"large.bin" ~size:high ~offset:(high + 1) ~crc:0l in
@@ -1491,5 +1533,6 @@ let () =
   List.iter (fun signed_in_at_mount ->
     test_toolbar_graph_actions ~signed_in_at_mount) [false; true];
   test_native_graph_downloads ();
+  test_native_asset_export ();
   Printf.printf "native Fetch: %d failures\n%!" !failures;
   if !failures<>0 then exit 1

@@ -747,6 +747,35 @@ let grouped_table_selection ~registry ~profile =
       check "Bulk actions use current row order once, without stale selections"
         (Views_table.selected_uuids inst = ["b"; "a"; "c"]))
 
+let export_selection ~registry ~profile =
+  let module V = Views_state in
+  let instance = ref None in
+  let session = S.mount ~registry ~profile ~initial:Model.initial
+      ~reducer:(fun model () -> model)
+      ~view:(fun context _ _ ->
+        let inst = V.make ~sched:context.Lui_ui.ui_scheduler
+            ~kind:V.KAllPages ~feature:"all-pages" ~owner:Wire.Nil in
+        instance := Some inst;
+        let previews = Hashtbl.create 1 in
+        Hashtbl.add previews "a" (Wire.Map [Wire.kw "block/uuid", Wire.Uuid "a"]);
+        V.set inst { (V.empty_vstate ()) with
+          V.loading = false; table_offset = Some 0; blocks = previews;
+          selected = V.Sset.singleton "a";
+          data = Views_wire.VFlat { rows=["a"]; count=2; previews; qprops=[] } };
+        Views_table.action_bar inst) () in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose session.S.app))
+    (fun () ->
+      let inst = Option.get !instance in
+      let visible () = List.exists
+          (fun n -> button_label n = Some (I18n.t "asset/export-files")) (nodes session) in
+      check "A compact page preview cannot rule out attachments" (visible ());
+      V.update inst (fun s -> { s with selected = V.Sset.singleton "offscreen" });
+      S.flush session;
+      check "Offscreen selections can still export files" (visible ());
+      V.update inst (fun s -> { s with table_offset = None; selected = V.Sset.singleton "a" });
+      S.flush session;
+      check "Complete rows without attachments hide export" (not (visible ())))
+
 let table_range_selection () =
   let module V = Views_state in
   let initial = { (V.empty_vstate ()) with
@@ -2558,6 +2587,7 @@ let run_views ~registry ~profile ~finish =
   table_resize_transaction ();
   table_range_selection ();
   grouped_table_selection ~registry ~profile;
+  export_selection ~registry ~profile;
   let uuid = "00000000-0000-0000-0000-000000000091" in
   let asset_view = Views_state.make ~sched:(Signal.scheduler ())
       ~kind:(Views_state.KTagPage uuid) ~feature:"class-objects" ~owner:(Wire.Uuid uuid) in
@@ -2596,6 +2626,41 @@ let run_views ~registry ~profile ~finish =
      && file "clip.MP4" "mp4" = "clip.MP4"
      && file "My paper" "pdf" = "My paper"
      && file "" "zip" = "id.zip");
+  let asset ?url uuid title ext = Wire.Map
+    ([ Wire.kw "block/uuid", Wire.Uuid uuid; Wire.kw "block/title", Wire.String title
+     ; Wire.kw "logseq.property.asset/type", Wire.String ext ]
+     @ Option.fold ~none:[] ~some:(fun url ->
+         ["logseq.property.asset/external-url" |> Wire.kw, Wire.String url]) url) in
+  let line fields = Wire.Map ((Wire.kw "block/uuid", Wire.Uuid "line") :: fields) in
+  let names n rows = List.map (fun file ->
+    file.Asset_export_plan.stored, Asset_export_plan.file_name file n)
+    (Asset_export_plan.files rows) in
+  check "Exported files use the title and the stored extension"
+    (names 1 [asset "a" "Annual report" "pdf"; asset "b" "scan.PDF" "pdf"; asset "c" "" "png"
+             ; asset "d" "Q1/Q2: totals?" "docx"; asset "e" ({js|中😀|js}) "txt"]
+     = ["a.pdf", "Annual report.pdf"; "b.pdf", "scan.PDF"; "c.png", "c.png"
+       ; "d.docx", "Q1_Q2_ totals_.docx"; "e.txt", {js|中😀.txt|js}]);
+  check "Repeated export names are numbered before the extension"
+    (names 2 [asset "a" "scan.pdf" "pdf"] = ["a.pdf", "scan (2).pdf"]);
+  check "Export skips linked assets and plain rows, and copies a repeated file once"
+    (names 1 [asset ~url:"https://example.com/a.pdf" "a" "Linked" "pdf"; line []
+             ; asset "b" "Kept" "pdf"; asset "b" "Kept" "pdf"] = ["b.pdf", "Kept.pdf"]);
+  let with_attachment row =
+    match row with
+    | Wire.Map fields ->
+        Wire.Map ((Wire.kw "user.property/file", asset "attached" "Notes" "txt") :: fields)
+    | _ -> assert false in
+  check "Export includes attachments of local and linked assets"
+    (names 1 [with_attachment (asset "a" "Report" "pdf")]
+       = ["a.pdf", "Report.pdf"; "attached.txt", "Notes.txt"]
+     && names 1 [with_attachment (asset ~url:"https://example.com/b" "b" "Link" "pdf")]
+       = ["attached.txt", "Notes.txt"]);
+  check "Export follows user properties but not structural references"
+    (names 1 [line [ Wire.kw "user.property/file-1", asset "a" "One" "pdf"
+                   ; Wire.kw "user.property/files-2", Wire.Array [asset "b" "Two" "txt"]
+                   ; Wire.kw "block/parent", asset "c" "Parent" "pdf"
+                   ; Wire.kw "logseq.property/asset", asset "d" "Annotated" "pdf" ]]
+     = ["a.pdf", "One.pdf"; "b.txt", "Two.txt"]);
   reference_group_spacing ~registry ~profile;
   reference_group_disclosure ~registry ~profile;
   settings_config ~registry ~profile ~finish:(fun () ->
