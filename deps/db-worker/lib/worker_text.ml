@@ -50,15 +50,19 @@ let decode_utf8 bytes =
 let utf8_length text =
   if Sys.backend_type <> Other "Melange" then String.length text
   else
-    let units = Unicode.utf16_units text in
+    let length = String.length text in
     let rec loop i acc =
-      if i = Array.length units then acc
+      if i = length then acc
       else
-        let width = scalar_width units i in
+        let u = Char.code text.[i] in
+        let width =
+          if high u && i + 1 < length && low (Char.code text.[i + 1])
+          then 2 else 1
+        in
         let bytes =
           if width = 2 then 4
-          else if units.(i) < 0x80 then 1
-          else if units.(i) < 0x800 then 2 else 3
+          else if u < 0x80 then 1
+          else if u < 0x800 then 2 else 3
         in
         loop (i + width) (acc + bytes)
     in
