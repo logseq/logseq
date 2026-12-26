@@ -222,10 +222,7 @@ let plain_value_instrumentation_reset () =
    stored value under a ref attr is an entity id, so Int/Float values
    (e.g. restored datoms that kept their raw numeric tag) must summarize
    exactly like Ref *)
-let attribute_value_to_plain db (a : attr) (v : value) : Wire.t =
-  Hashtbl.replace attribute_value_to_plain_calls a
-    (1 + Option.value ~default:0
-       (Hashtbl.find_opt attribute_value_to_plain_calls a));
+let property_value ~cache ~is_ref ~is_node ~summary db a v =
   let eid_opt =
     match v with
     | Ref id -> Some id
@@ -234,17 +231,27 @@ let attribute_value_to_plain db (a : attr) (v : value) : Wire.t =
     | _ -> None
   in
   match eid_opt with
-  | Some id when Ldb.ref_attr db a ->
-      let property = entity db (Ident a) in
-      let ref_id =
-        match property with
-        | Some p
-          when Ldb.value p "logseq.property/type" = Some (Keyword "node") ->
-            node_property_target_id db id a
-        | _ -> id
-      in
-      ref_value_summary db ref_id
+  | Some id when is_ref ~cache db a ->
+      let target = if is_node ~cache db a then node_property_target_id db id a else id in
+      summary ~cache db target
   | _ -> Ds_wire.transit_of_value v
+
+let plain_is_node ~cache:_ db attr =
+  match entity db (Ident attr) with
+  | Some p -> Ldb.value p "logseq.property/type" = Some (Keyword "node")
+  | None -> false
+
+let record_conversion a =
+  Hashtbl.replace attribute_value_to_plain_calls a
+    (1 + Option.value ~default:0
+       (Hashtbl.find_opt attribute_value_to_plain_calls a))
+
+let plain_summary ~cache:_ db id = ref_value_summary db id
+
+let attribute_value_to_plain db a v =
+  record_conversion a;
+  property_value ~cache:() ~is_ref:(fun ~cache:() -> Ldb.ref_attr)
+    ~is_node:plain_is_node ~summary:plain_summary db a v
 
 (* Memoize reference summaries for one immutable read/render batch. The key
    includes the attribute because node-property targets can resolve through
@@ -257,6 +264,19 @@ type plain_ref_cache =
 let new_plain_ref_cache () : plain_ref_cache =
   { values = Hashtbl.create 63; ref_attrs = Hashtbl.create 31 }
 
+let cached_ref_attr cache db attr =
+  match Hashtbl.find_opt cache.ref_attrs attr with
+  | Some result -> result
+  | None ->
+      let result = Ldb.ref_attr db attr in
+      Hashtbl.add cache.ref_attrs attr result;
+      result
+
+let is_cached_ref ~cache db attr =
+  let is_ref = cached_ref_attr cache db attr in
+  if is_ref then record_conversion attr;
+  is_ref
+
 let attribute_value_to_plain_cached ~(cache : plain_ref_cache) db attr value =
   match value with
   | Ref _ | Int64 _ | Float _ ->
@@ -264,17 +284,9 @@ let attribute_value_to_plain_cached ~(cache : plain_ref_cache) db attr value =
       (match Hashtbl.find_opt cache.values key with
        | Some plain -> plain
        | None ->
-           let is_ref_attr =
-             match Hashtbl.find_opt cache.ref_attrs attr with
-             | Some result -> result
-             | None ->
-                 let result = Ldb.ref_attr db attr in
-                 Hashtbl.replace cache.ref_attrs attr result;
-                 result
-           in
            let plain =
-             if is_ref_attr then attribute_value_to_plain db attr value
-             else Ds_wire.transit_of_value value
+             property_value ~cache ~is_ref:is_cached_ref ~is_node:plain_is_node
+               ~summary:plain_summary db attr value
            in
            Hashtbl.add cache.values key plain;
            plain)

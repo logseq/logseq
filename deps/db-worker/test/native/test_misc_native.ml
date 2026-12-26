@@ -1081,9 +1081,20 @@ let forward_map_get (k : string) (m : Wire.t) : (Wire.t * Wire.t) list =
 let test_node_property_values_resolve_their_target_entity () =
   (* cljs: "Page values are returned as the page, not the
      property-value wrapper" *)
-  let db, host, target_uuid, _value_uuid =
+  let db, host, target_uuid, value_uuid =
     property_value_db ":node" ":block/name \"target\" :block/tags :logseq.class/Page"
   in
+  let value_id = (Option.get (e_at_uuid db value_uuid)).id in
+  let batch = Plain_value.new_plain_ref_cache () in
+  let render = Render_snapshot.new_batch_cache () in
+  List.iter (fun raw ->
+      List.iter (fun attr ->
+          let expected = Plain_value.attribute_value_to_plain db attr raw in
+          check "batch and render resolve the same id according to each property"
+            (Plain_value.attribute_value_to_plain_cached ~cache:batch db attr raw = expected
+             && Render_snapshot.property_value_to_plain ~cache:render db attr raw = expected))
+        ["user.property/related"; "block/title"; "block/tags"])
+    [Ref value_id; Int64 (Int64.of_int value_id); Float (float_of_int value_id)];
   let fm = Plain_value.entity_forward_map db host in
   let value = forward_map_get "user.property/related" fm in
   check "node-property-values: page uuid"
