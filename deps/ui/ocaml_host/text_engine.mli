@@ -79,7 +79,6 @@ type t = {
   layouts : Lui_text.Cache.t;
   font_cache : font_cache;
   editing_layouts : (int * Lui_text.Cache.t) Int_tbl.t;
-  static_layouts : Lui_text.Cache.t Int_tbl.t;
   mutable layout_revision : int;
   flow_bodies : (int * int * int * flow_body option) Int_tbl.t;
   flow_candidates : unit Int_tbl.t;

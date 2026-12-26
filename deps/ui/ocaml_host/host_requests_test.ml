@@ -7928,14 +7928,26 @@ let () =
      verify "Long static text was not cached while its node was mounted" (current==repeated));
     Lui_store.apply_op store (DropNode 3);
     ignore (Text_engine.text_layout engine 2 rect "Unchanged caption");
-    Gc.full_major ();
-    verify "A disposed long static caption retained its layout" (Weak.get long_disposed 0=None);
     Lui_store.apply_op store (DropNode 1);
     ignore (Text_engine.text_layout engine 2 rect "Unchanged caption");
     Gc.full_major ();
     let live_caption,_,_=Text_engine.text_layout engine 2 rect "Unchanged caption" in
     verify "Editor disposal invalidated the live caption cache" (caption==live_caption);
-    verify "A disposed editor retained its current layout" (Weak.get disposed 0=None)
+    verify "A disposed editor retained its current layout" (Weak.get disposed 0=None);
+    (* Static layouts may outlive their node inside the shared LRU. The memory
+       contract is bounded eviction, not immediate ownership-based release. *)
+    for index=0 to 359 do
+      let payload=Bytes.make 1000 'x' in
+      Bytes.set payload 0 (Char.chr (48 + (index / 100 mod 10)));
+      Bytes.set payload 1 (Char.chr (48 + (index / 10 mod 10)));
+      Bytes.set payload 2 (Char.chr (48 + (index mod 10)));
+      let pressure_text=Bytes.to_string payload in
+      ignore (Text_engine.text_layout engine 2 rect pressure_text)
+    done;
+    Gc.full_major ();
+    verify "Static layout memory pressure retained a disposed long layout" (Weak.get long_disposed 0=None);
+    let static_cache_bytes=Obj.reachable_words (Obj.repr engine.Text_engine.layouts)*(Sys.word_size/8) in
+    verify "Static layout cache exceeded its measured memory budget" (static_cache_bytes <= 66*1024*1024)
   ) [Text;Input];
   List.iter prerr_endline (List.rev !errors);
   check "Native edited layout ownership failed" (!errors=[]);
