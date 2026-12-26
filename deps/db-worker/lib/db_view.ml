@@ -21,48 +21,8 @@ let rec list_take_while p l =
 
 module Int_set = Db_reference.IdSet
 
-(* clojure.string/includes? equivalent. Native strings are bytes, so the
-   search is byte-oriented. Keep short needles on the allocation-free scan;
-   long adversarial needles use KMP because destructive titles can make the
-   naive scan quadratic. *)
-let contains_substring haystack needle =
-  let lh = String.length haystack and ln = String.length needle in
-  if ln = 0 then true
-  else if ln > lh then false
-  else if ln < 32 || lh < 256 then begin
-    let rec go i =
-      if i + ln > lh then false
-      else begin
-        let rec same j =
-          j >= ln || (haystack.[i + j] = needle.[j] && same (j + 1))
-        in
-        same 0 || go (i + 1)
-      end
-    in
-    go 0
-  end
-  else begin
-    (* failure.(i) is the fallback prefix length for the match ending at i. *)
-    let failure = Array.make ln 0 in
-    let rec build i len =
-      if i < ln then
-        if needle.[i] = needle.[len] then begin
-          failure.(i) <- len + 1;
-          build (i + 1) (len + 1)
-        end
-        else if len = 0 then build (i + 1) 0
-        else build i failure.(len - 1)
-    in
-    build 1 0;
-    let rec scan i j =
-      if j = ln then true
-      else if i = lh then false
-      else if haystack.[i] = needle.[j] then scan (i + 1) (j + 1)
-      else if j = 0 then scan (i + 1) 0
-      else scan i failure.(j - 1)
-    in
-    scan 0 0
-  end
+(* clojure.string/includes? equivalent *)
+let contains_substring haystack needle = String_scan.contains haystack needle
 
 (* cljs distinct — first occurrence kept, order preserved *)
 let dedupe_ids (ids : entity_id list) : entity_id list =

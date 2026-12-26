@@ -375,15 +375,7 @@ let ns_of a =
   | Some i -> Some (String.sub a 0 i)
   | None -> None
 
-let includes s sub =
-  let n = String.length s and m = String.length sub in
-  let rec match_at i j =
-    j = m || (Char.equal (String.unsafe_get s (i + j)) (String.unsafe_get sub j) && match_at i (j + 1))
-  in
-  let rec loop i =
-    i + m <= n && (match_at i 0 || loop (i + 1))
-  in
-  m = 0 || loop 0
+let includes s sub = String_scan.contains s sub
 
 let db_property_pred (a : attr) : bool =
   match ns_of a with

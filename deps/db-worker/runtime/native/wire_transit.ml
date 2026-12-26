@@ -266,3 +266,36 @@ let to_string ?(mode = Wire.Normal) wire =
   let buffer = Buffer.create (buffer_size_hint wire) in
   write_to_buffer ~mode buffer wire;
   Buffer.contents buffer
+
+let write_serializable_db ~transit_of_schema ~transit_of_datom
+    (db : Datascript.serializable_db) : string =
+  let context = Transit_json.make_write_context Transit_json.Normal in
+  let buffer = Buffer.create 65_536 in
+  let write_value wire =
+    Yojson.Safe.to_buffer buffer
+      (Transit_json.yojson_of_value context (to_transit wire))
+  in
+  let write_key wire =
+    match Transit_json.key_string context (to_transit wire) with
+    | Some key -> write_json_string buffer key
+    | None -> invalid_arg "write_serializable_db: composite map key"
+  in
+  Buffer.add_char buffer '[';
+  write_json_string buffer (Transit_json.write_cache_any context "~#datascript/DB");
+  Buffer.add_char buffer ',';
+  Buffer.add_string buffer "[\"^ \"";
+  Buffer.add_char buffer ',';
+  write_key (Wire.Keyword "schema");
+  Buffer.add_char buffer ',';
+  write_value (transit_of_schema db.serializable_schema);
+  Buffer.add_char buffer ',';
+  write_key (Wire.Keyword "datoms");
+  Buffer.add_char buffer ',';
+  Buffer.add_char buffer '[';
+  List.iteri
+    (fun index datom ->
+      if index > 0 then Buffer.add_char buffer ',';
+      write_value (transit_of_datom datom))
+    db.serializable_datoms;
+  Buffer.add_string buffer "]]]";
+  Buffer.contents buffer

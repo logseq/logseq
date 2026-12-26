@@ -347,6 +347,95 @@ let () =
         "\"status\"";
       expect_named_not_contains "skill markdown data wrapper" output "\"data\"")
 
+let test_sqlite_staging ~interrupt name =
+  test_promise name (fun () ->
+      let root = temp_dir "logseq-cli-import-stage-root-" in
+      let relative_dir =
+        "logseq-cli-import-cwd-" ^ unicode_text [| 0x56fe |] ^ "-"
+        ^ Add.generate_uuid ()
+      in
+      let work_dir = Node.Path.join [| Sys.getcwd (); relative_dir |] in
+      let file_name =
+        unicode_text [| 0x5bfc; 0x5165; 0x20; 0x1f600 |] ^ ".sqlite"
+      in
+      let input = Node.Path.join [| relative_dir; file_name |] in
+      let absolute_input = Node.Path.join [| work_dir; file_name |] in
+      let payload = "sqlite fixture payload" in
+      let seen_staging_path = ref None in
+      let staged_contents = ref None in
+      let child = ref None in
+      let server =
+        invoke_server_with_response (fun res method_ body ->
+            if method_ = "thread-api/import-db-file" then (
+              let args =
+                Transit_melange.Transit.Json.(of_string body |> to_edn)
+              in
+              match Edn_util.as_seq args with
+              | Some args when Vec.length args >= 2 -> (
+                  match Edn_util.as_string (Vec.nth args 1) with
+                  | Some staging_id ->
+                      let path =
+                        Node.Path.join
+                          [|
+                            root;
+                            "graphs";
+                            "demo";
+                            ".sqlite-import-" ^ staging_id;
+                            "db.sqlite";
+                          |]
+                      in
+                      seen_staging_path := Some path;
+                      staged_contents :=
+                        if Node.Fs.existsSync path then (
+                          let data = read_file path in
+                          write_file path data;
+                          Some data)
+                        else None
+                  | None -> ())
+              | _ -> ());
+            match method_, !child with
+            | "thread-api/import-db-file", Some proc -> child_kill proc "SIGINT"
+            | "thread-api/import-db-file", None -> write_transit res 200 "[\"^ \",\"~:ok\",true]"
+            | _ -> write_transit res 200 "null")
+      in
+      with_server server (fun base_url ->
+          mkdir_p work_dir;
+          write_file absolute_input payload;
+          Cli_unix.chmod absolute_input 0o400;
+          let env = [| ("HOME", root); ("LOGSEQ_CLI_BASE_URL", base_url) |] in
+          let args =
+            [| "--root-dir"; root; "--graph"; "logseq_db_demo"; "--output"; "json";
+               "graph"; "import"; "--type"; "sqlite"; "--input"; input |]
+          in
+          let* code =
+            if interrupt then (
+              let proc = spawn_cli_async ~env args in
+              child := Some proc;
+              Js.Promise.make (fun ~resolve ~reject ->
+                  child_on_error proc "error" (fun[@u] exn -> (reject exn [@u]));
+                  child_on_close proc "close" (fun[@u] code -> (resolve code [@u]))))
+            else
+              let* output = run_cli_p ~env args in
+              ignore (expect_cli_exit_zero "sqlite file import" output);
+              Js.Promise.resolve output.code
+          in
+          let cleaned = Option.exists (fun path ->
+              not (Node.Fs.existsSync (Filename.dirname path))) !seen_staging_path in
+          remove_tree root;
+          remove_tree work_dir;
+          if interrupt then assert_true "interrupted import exit" (code = 130) "expected exit code 130";
+          assert_true "staging copy preserved the file bytes"
+            (!staged_contents = Some payload) "staging copy missing or corrupt";
+          assert_true "private staging directory removed after import" cleaned
+            "temporary import directory was retained";
+          Js.Promise.resolve pass))
+
+let () =
+  test_sqlite_staging ~interrupt:false
+    "graph import stages a relative unicode SQLite file under the normalized name";
+  test_sqlite_staging ~interrupt:true
+    "graph import removes its staged SQLite copy on interrupt"
+
 let () =
   let run_import_case name ~import_type ~reply ~output_mode ~error_message =
     test_promise ("graph import worker result: " ^ name) (fun () ->
@@ -358,7 +447,7 @@ let () =
           invoke_server (fun method_ _body ->
               let expected =
                 if import_type = "edn" then "thread-api/import-edn"
-                else "thread-api/import-db-binary"
+                else "thread-api/import-db-file"
               in
               if method_ = expected
               then (
