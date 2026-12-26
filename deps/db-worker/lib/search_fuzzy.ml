@@ -577,6 +577,7 @@ let cache_lower_remove = new_search_normalize_cache ()
 let cache_lower_keep = new_search_normalize_cache ()
 let cache_case_remove = new_search_normalize_cache ()
 let cache_case_keep = new_search_normalize_cache ()
+let cache_normalize_score = new_search_normalize_cache ()
 let search_normalize_cache_mu = Mutex.create ()
 
 let search_normalize_cache lower_case remove_accents_flag =
@@ -603,27 +604,34 @@ let compute_search_normalize ~lower_case remove_accents_flag (s : string) =
     let normalized = Unicode.nfkc s' in
     if remove_accents_flag then remove_accents normalized else normalized
 
-(* cljs search-fuzzy/search-normalize *)
-let search_normalize ?(lower_case = true) remove_accents_flag (s : string) : string =
-  let cache = search_normalize_cache lower_case remove_accents_flag in
-  match
-    Mutex.protect search_normalize_cache_mu (fun () -> Hashtbl.find_opt cache.table s)
-  with
+let cached_normalize cache compute s =
+  match Mutex.protect search_normalize_cache_mu (fun () -> Hashtbl.find_opt cache.table s) with
   | Some normalized -> normalized
   | None ->
-      let normalized = compute_search_normalize ~lower_case remove_accents_flag s in
+      (* Normalization may itself consult another cache. Compute outside
+         the lock, then charge only the first insertion for this key. *)
+      let normalized = compute s in
       let entry_bytes = search_normalize_entry_bytes s normalized in
       if entry_bytes <= search_normalize_cache_budget then
         Mutex.protect search_normalize_cache_mu (fun () ->
-            if cache.bytes + entry_bytes > search_normalize_cache_budget then begin
-              Hashtbl.clear cache.table;
-              cache.bytes <- 0
-            end;
-            Hashtbl.replace cache.table s normalized;
-            cache.bytes <- cache.bytes + entry_bytes);
+            if not (Hashtbl.mem cache.table s) then begin
+              if cache.bytes + entry_bytes > search_normalize_cache_budget then begin
+                Hashtbl.clear cache.table;
+                cache.bytes <- 0
+              end;
+              Hashtbl.add cache.table s normalized;
+              cache.bytes <- cache.bytes + entry_bytes
+            end);
       normalized
 
-let normalize_for_score s = search_normalize true (clean_str s)
+(* cljs search-fuzzy/search-normalize *)
+let search_normalize ?(lower_case = true) remove_accents_flag (s : string) : string =
+  cached_normalize (search_normalize_cache lower_case remove_accents_flag)
+    (compute_search_normalize ~lower_case remove_accents_flag) s
+
+(* Key by the original spelling so a cache hit skips clean_str's copies. *)
+let normalize_for_score s =
+  cached_normalize cache_normalize_score (fun text -> search_normalize true (clean_str text)) s
 
 type unit_cursor = {
   text : string;

@@ -2908,6 +2908,20 @@ let test_fts_rowid_migration_keeps_search_right () =
 
 (* ---------- fuzzy-search (frontend.common.search-fuzzy) ---------- *)
 
+let test_repeated_score_normalization () =
+  let title = repeat_str 256 "[Grün_東京 / (A😀)]" in
+  let expected = repeat_str 256 "grun東京a😀" in
+  check "score normalization folds accents and strips delimiters"
+    (Search_fuzzy.normalize_for_score title = expected);
+  check "ordinary accent-sensitive normalization keeps the original delimiters"
+    (Search_fuzzy.search_normalize false title = repeat_str 256 "[grün_東京 / (a😀)]");
+  let before = Gc.allocated_bytes () in
+  for _ = 1 to 32 do
+    ignore (Sys.opaque_identity (Search_fuzzy.normalize_for_score title))
+  done;
+  check "repeated scoring avoids copying the full title on each lookup"
+    (Gc.allocated_bytes () -. before < float_of_int (32 * String.length title))
+
 let test_fuzzy_search_umlauts () =
   let data = [ "Überprüfen"; "Grün"; "Ändern"; "Todo" ] in
   let search q =
@@ -3253,6 +3267,7 @@ let () =
   test_large_fts_result ();
   test_fts_rows_keep_blocks_rowids ();
   test_fts_rowid_migration_keeps_search_right ();
+  test_repeated_score_normalization ();
   test_fuzzy_search_umlauts ();
   test_fuzzy_search_multi ();
   Printf.printf "\n%d failures\n%!" !failures;
