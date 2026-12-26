@@ -8,7 +8,7 @@ let rec ts = function
   | Number _ -> "number"
   | Flag -> "boolean"
   | Choice choices -> union choices
-  | Array (_, item) -> "Array<" ^ ts item ^ ">"
+  | Array (_, _, item) -> "Array<" ^ ts item ^ ">"
   | Nullable item -> ts item ^ " | null"
   | Fields [] -> "Record<string, never>"
   | Fields fields ->
