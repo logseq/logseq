@@ -334,6 +334,23 @@ let test_publishing_frontend () =
         && (String.sub html i (String.length needle) = needle || contains (i + 1)) in
       contains 0)))
 
+let test_serializable_db_streaming_parity () =
+  let conn =
+    conn_with_blocks
+      [ pab (page "Home") [ block "Visible block"; block "Café 搜索 😀" ]
+      ; pab (page "Other") [ block "Reference [[Home]]" ] ]
+  in
+  let serial = Datascript.serializable (db_of conn) in
+  let expected =
+    Transit_codec.to_string (Ds_wire.transit_of_serializable_db serial)
+  in
+  let actual =
+    Wire_transit.write_serializable_db
+      ~transit_of_schema:Ds_wire.transit_of_schema
+      ~transit_of_datom:Ds_wire.transit_of_datom serial
+  in
+  check "Streaming serializable db preserves exact transit bytes" (actual = expected)
+
 let test_memory_api () =
   let conn = conn_with_blocks
       [ pab (page "Home") [ block "Visible block" ]
@@ -484,7 +501,9 @@ let test_memory_search () =
 let () =
   Alcotest.run "publishing"
     [ ( "publishing"
-      , [ Alcotest.test_case "memory publishing API" `Quick test_memory_api
+      , [ Alcotest.test_case "serializable db streaming parity" `Quick
+            test_serializable_db_streaming_parity
+        ; Alcotest.test_case "memory publishing API" `Quick test_memory_api
         ; Alcotest.test_case "memory publishing search" `Quick test_memory_search
         ; Alcotest.test_case "LUI publishing frontend" `Quick test_publishing_frontend
         ; Alcotest.test_case "portable export artifact" `Quick test_export_artifact
