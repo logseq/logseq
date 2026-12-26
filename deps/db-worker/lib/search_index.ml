@@ -2607,21 +2607,24 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
           ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int candidate_limit) |]
       else exec_rows search_db ~sql ~bind:[| Sqlite.Text query |]
     in
+    (* Short queries scan all non-ASCII titles, so this batch cannot
+       retain every page. *)
+    let read = Ev.batch_reader ~max_entries:256 graph_db in
     rows
     |> List.filter_map (function
            | [| Sqlite.Text id |] ->
                Option.bind
-                 (Datascript.entity graph_db (Lookup_ref ("block/uuid", Uuid id)))
-                 (fun entity ->
-                    let page = Ev.of_entity entity in
-                    match Ev.string_value page "block/name", Ev.title page with
-                    | Some name, Some title
-                      when Ev.is_page page && not (hidden_entity page)
-                           && String.starts_with ~prefix
-                                (Fz.search_normalize remove_accents name) ->
-                        Some (result_of_row ~id ~page:id ~title
-                                ~keyword_score:(Fz.score q title) ())
-                    | _ -> None)
+                 (find_datom graph_db Avet ~a:"block/uuid" ~v:(Uuid id) ())
+                 (fun entity_datom ->
+                    Option.bind (read entity_datom.e) (fun page ->
+                        match Ev.string_value page "block/name", Ev.title page with
+                        | Some name, Some title
+                          when Ev.is_page page && not (hidden_entity page)
+                               && String.starts_with ~prefix
+                                    (Fz.search_normalize remove_accents name) ->
+                            Some (result_of_row ~id ~page:id ~title
+                                    ~keyword_score:(Fz.score q title) ())
+                        | _ -> None))
            | _ -> None)
     |> List.stable_sort (fun a b -> compare b.keyword_score a.keyword_score)
     |> take limit

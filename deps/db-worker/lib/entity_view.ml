@@ -18,7 +18,7 @@ type node =
 (* A search batch reads many fields and revisits the same pages, tags and
    parents. Fetch one ordered forward slice per id in this snapshot. The
    caller drops the resolver after the batch, including any missing ids. *)
-let batch_reader db =
+let batch_reader ?max_entries db =
   let cache = Hashtbl.create 256 in
   let rec read id =
     match Hashtbl.find_opt cache id with
@@ -29,6 +29,10 @@ let batch_reader db =
           | [] -> None
           | rows -> Some (Batch (db, id, List.rev rows, read))
         in
+        (match max_entries with
+         | Some capacity when Hashtbl.length cache >= capacity ->
+             Hashtbl.clear cache
+         | _ -> ());
         Hashtbl.add cache id result;
         result
   in
