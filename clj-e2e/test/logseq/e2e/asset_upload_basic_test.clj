@@ -7,7 +7,8 @@
   outliner ops, as a busy worker would be late with them, so that window is
   open for as long as the test needs, and check that neither the asset's
   title nor text typed into the block while the upload is on its way is
-  lost."
+  lost, and that an edit of the block begun once the upload is in the UI's
+  db, which shows the asset's title, is taken as it is."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [logseq.e2e.assert :as assert]
             [logseq.e2e.block :as b]
@@ -60,11 +61,21 @@
   (assert/assert-graph-loaded?)
   (f))
 
+(defn- release-held-replies
+  "However the test ends, the replies held go through: the next test's page,
+  and the graph's validation, need the db worker."
+  [f]
+  (try
+    (f)
+    (finally
+      (util/page-value "release the held replies" "() => window.__e2eReplies.release()" nil))))
+
 (use-fixtures :once fixtures/open-page with-held-replies)
 
 (use-fixtures :each
   fixtures/new-logseq-page
-  fixtures/validate-graph)
+  fixtures/validate-graph
+  release-held-replies)
 
 (def ^:private pdf-file
   (-> (Paths/get "../deps/graph-parser/test/resources/zotero/storage/RX5JS7SY/zlib.pdf"
@@ -157,11 +168,14 @@
                           sent))
 
 (defn- type-into-editor!
-  [text]
-  (util/press-seq text {:delay 20})
-  (util/wait-for-page-fn! (format "the editor showing %s" (pr-str text))
-                          "(text) => { const e = document.querySelector('.editor-wrapper textarea'); return !!e && e.value === text; }"
-                          text))
+  "Types `text`, then waits for the editor to show `shown`, `text` by default."
+  ([text]
+   (type-into-editor! text text))
+  ([text shown]
+   (util/press-seq text {:delay 20})
+   (util/wait-for-page-fn! (format "the editor showing %s" (pr-str shown))
+                           "(text) => { const e = document.querySelector('.editor-wrapper textarea'); return !!e && e.value === text; }"
+                           shown)))
 
 (defn- db-title
   "The block's title in the UI's db. The read goes through the db worker,
@@ -241,3 +255,27 @@
       (is (= {"id" id "value" (str asset-title " hello")} (util/page-value "the editor" editor-js nil))
           "the editor keeps the typed text, after the asset's title")
       (assert-asset-shows! id (str asset-title " hello")))))
+
+(deftest esc-then-editing-the-block-again-before-the-upload-is-done-is-a-new-edit
+  (testing "Esc once the upload is in the UI's db, then the block edited again, before the worker's reply to it"
+    (let [id (upload-in-flight!)]
+      (esc! (replies-sent))
+      (util/wait-for-page-fn! "the block selected, out of the editor"
+                              "(id) => !document.querySelector('.editor-wrapper textarea')
+                                      && !!document.querySelector('.ls-block.selected[blockid=\"' + id + '\"]')"
+                              id)
+      (k/enter)
+      (util/wait-for-page-fn! "the block edited again, from the asset's title"
+                              "({id, title}) => { const e = document.querySelector('.editor-wrapper textarea');
+                                                  return !!e && e.id === 'edit-block-' + id && e.value === title; }"
+                              {"id" id "title" asset-title})
+      (is (= asset-title (release-and-settle! id))
+          "the new edit's text, the asset's title, isn't taken for text typed before the upload came in")
+      (is (= {"id" id "value" asset-title} (util/page-value "the editor" editor-js nil))
+          "the new edit is left as it is")
+      (let [sent (replies-sent)]
+        (type-into-editor! " more" (str asset-title " more"))
+        (esc! sent))
+      (is (= (str asset-title " more") (release-and-settle! id))
+          "what's typed into the new edit is saved as it is")
+      (assert-asset-shows! id (str asset-title " more")))))
