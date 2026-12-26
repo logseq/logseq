@@ -285,6 +285,17 @@ let title_ref_entities (ent : entity) : entity list =
 
 let block_ref_id_to_title (ent : entity) max_depth replace_block_refs =
   let seen = Hashtbl.create 64 in
+  let dedupe_entities entities =
+    let ids = Hashtbl.create 64 in
+    List.filter
+      (fun (e : entity) ->
+        if Hashtbl.mem ids e.id then false
+        else begin
+          Hashtbl.add ids e.id ();
+          true
+        end)
+      entities
+  in
   let rec loop frontier id_to_title_rev depth =
     if depth >= max_depth || frontier = [] then List.rev id_to_title_rev
     else begin
@@ -294,7 +305,7 @@ let block_ref_id_to_title (ent : entity) max_depth replace_block_refs =
             match uuid_of e with
             | Some u -> not (Hashtbl.mem seen u)
             | None -> false)
-          frontier
+          (dedupe_entities frontier)
       in
       List.iter
         (fun (e : entity) ->
@@ -308,15 +319,28 @@ let block_ref_id_to_title (ent : entity) max_depth replace_block_refs =
           id_to_title_rev
           (List.filter_map (ref_to_title_entry replace_block_refs) new_refs)
       in
-      let next =
-        List.concat_map
-          (fun e -> Ldb.ref_ents e "block/refs" @ title_ref_entities e)
-          new_refs
+      (* Upstream puts each frontier in a set. Dense reference graphs otherwise
+         keep duplicate entities inside one list frontier, so every child can
+         multiply the same work again before `seen` has a chance to filter it. *)
+      let next_rev =
+        List.fold_left
+          (fun acc e ->
+            let acc =
+              List.fold_left
+                (fun acc ref_ent -> ref_ent :: acc)
+                acc
+                (Ldb.ref_ents e "block/refs")
+            in
+            List.fold_left
+              (fun acc ref_ent -> ref_ent :: acc)
+              acc
+              (title_ref_entities e))
+          [] new_refs
       in
-      loop next id_to_title_rev (depth + 1)
+      loop (dedupe_entities (List.rev next_rev)) id_to_title_rev (depth + 1)
     end
   in
-  loop (Ldb.ref_ents ent "block/refs" @ title_ref_entities ent) [] 0
+  loop (dedupe_entities (Ldb.ref_ents ent "block/refs" @ title_ref_entities ent)) [] 0
 
 (* db-content/recur-replace-uuid-in-block-title *)
 let recur_replace_uuid_in_block_title ?(max_depth = 10)
