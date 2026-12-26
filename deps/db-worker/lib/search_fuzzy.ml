@@ -633,58 +633,6 @@ let search_normalize ?(lower_case = true) remove_accents_flag (s : string) : str
 let normalize_for_score s =
   cached_normalize cache_normalize_score (fun text -> search_normalize true (clean_str text)) s
 
-type unit_cursor = {
-  text : string;
-  units : int array option;
-  mutable pos : int;
-  mutable pending_low : int;
-  mutable units_read : int;
-}
-
-let native_utf8_strings = Sys.backend_type <> Other "Melange"
-
-let make_unit_cursor text =
-  {
-    text;
-    units = (if native_utf8_strings then None else Some (utf16_units text));
-    pos = 0;
-    pending_low = -1;
-    units_read = 0;
-  }
-
-(* Return -1 at end. UTF-16 units are non-negative, so the sentinel avoids
-   one option allocation per scanned character. *)
-let next_unit cursor =
-  match cursor.units with
-  | Some units ->
-      if cursor.pos >= Array.length units then -1
-      else begin
-        let unit = units.(cursor.pos) in
-        cursor.pos <- cursor.pos + 1;
-        cursor.units_read <- cursor.units_read + 1;
-        unit
-      end
-  | None ->
-      if cursor.pending_low >= 0 then begin
-        let unit = cursor.pending_low in
-        cursor.pending_low <- -1;
-        cursor.units_read <- cursor.units_read + 1;
-        unit
-      end
-      else if cursor.pos >= String.length cursor.text then -1
-      else begin
-        let decoded = String.get_utf_8_uchar cursor.text cursor.pos in
-        let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-        cursor.pos <- cursor.pos + Uchar.utf_decode_length decoded;
-        cursor.units_read <- cursor.units_read + 1;
-        if cp <= 0xFFFF then cp
-        else begin
-          let cp' = cp - 0x10000 in
-          cursor.pending_low <- 0xDC00 lor (cp' land 0x3FF);
-          0xD800 lor (cp' lsr 10)
-        end
-      end
-
 let str_len_distance_units len1 len2 =
   let maxed = max len1 len2 and mined = min len1 len2 in
   if maxed = 0 then 1.0
@@ -717,11 +665,11 @@ let score_normalized_units (qu : int array) (original_s : string) : float =
         end
       in
       build 0 1;
-      let cursor = make_unit_cursor original_s in
+      let cursor = Worker_text.make_unit_cursor original_s in
       let qi = ref 0 and pos = ref 0 and result = ref (-1) in
       let exhausted = ref false in
       while !result < 0 && not !exhausted do
-        let unit = next_unit cursor in
+        let unit = Worker_text.next_unit cursor in
         if unit < 0 then exhausted := true
         else begin
           while !qi > 0 && unit <> qu.(!qi) do
@@ -738,10 +686,10 @@ let score_normalized_units (qu : int array) (original_s : string) : float =
   let starts_with () =
     if qlen > slen then false
     else begin
-      let cursor = make_unit_cursor original_s in
+      let cursor = Worker_text.make_unit_cursor original_s in
       let qi = ref 0 and matches = ref true and exhausted = ref false in
       while !matches && not !exhausted && !qi < qlen do
-        let unit = next_unit cursor in
+        let unit = Worker_text.next_unit cursor in
         if unit < 0 then exhausted := true
         else if unit <> qu.(!qi) then matches := false
         else incr qi
@@ -749,7 +697,7 @@ let score_normalized_units (qu : int array) (original_s : string) : float =
       !matches && not !exhausted
     end
   in
-  let cursor = make_unit_cursor original_s in
+  let cursor = Worker_text.make_unit_cursor original_s in
   (* Keep the mutable multiplier/score in a flat float array.  Storing them in
      refs or passing them through the recursive loop boxes a fresh float for
      every scanned UTF-16 unit, which dominates allocation on long titles. *)
@@ -757,7 +705,7 @@ let score_normalized_units (qu : int array) (original_s : string) : float =
   state.(0) <- 1.0;
   let qi = ref 0 and exhausted = ref false in
   while not !exhausted && !qi < qlen do
-    let unit = next_unit cursor in
+    let unit = Worker_text.next_unit cursor in
     if unit < 0 then exhausted := true
     else if qu.(!qi) = unit then begin
       state.(1) <- state.(0) +. state.(1);

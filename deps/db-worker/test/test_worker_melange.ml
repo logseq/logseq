@@ -1208,6 +1208,14 @@ let () =
       Fest.expect |> Fest.equal
         (Db_content.replace_title_refs_once input (fun uuid -> List.assoc_opt uuid refs)) expected;
       Fest.expect |> Fest.equal (Search_index.replace_title_refs_once input refs) expected);
+  Fest.test "UTF-16 cursor preserves JavaScript units and lone surrogates" (fun () ->
+      let expected = [|0x61; 0xd83d; 0xde00; 0x301; 0xdc00; 0x4e2d; 0xd800|] in
+      let text = Array.to_list expected |> List.map Js.String.fromCharCode |> String.concat "" in
+      let cursor = Worker_text.make_unit_cursor text in
+      Array.iter (fun unit ->
+          Fest.expect |> Fest.equal (Worker_text.next_unit cursor) unit) expected;
+      Fest.expect |> Fest.equal (Worker_text.next_unit cursor) (-1);
+      Fest.expect |> Fest.equal cursor.units_read (Array.length expected));
   Fest.test "fuzzy search distinguishes Chinese text and counts astral characters" (fun () ->
       Fest.expect |> Fest.equal (Search_fuzzy.utf16_length {js|中文😀|js}) 4;
       Fest.expect |> Fest.equal
