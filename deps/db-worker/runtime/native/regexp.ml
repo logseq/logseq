@@ -93,25 +93,39 @@ let replace t ~f s =
       ^ String.sub s stop (String.length s - stop)
 
 let replace_all t ~f s =
-  let b = Buffer.create (String.length s) in
-  let matched = ref false in
+  let len = String.length s in
+  let output = ref None in
   let rec loop pos =
     match Re.exec_opt ~pos t s with
     | None ->
-        if !matched then Buffer.add_substring b s pos (String.length s - pos)
+        (match !output with
+         | Some b -> Buffer.add_substring b s pos (len - pos)
+         | None -> ())
     | Some g ->
-        matched := true;
         let m = re_match_of_group g in
         let match_ =
           match m.groups with [||] -> "" | xs -> Option.value ~default:"" xs.(0)
         in
-        Buffer.add_substring b s pos (m.offset - pos);
-        Buffer.add_string b (f ~match_ ~groups:m.groups ~offset:m.offset ~input:s);
+        let replacement = f ~match_ ~groups:m.groups ~offset:m.offset ~input:s in
+        (match !output with
+         | Some b ->
+             Buffer.add_substring b s pos (m.offset - pos);
+             Buffer.add_string b replacement
+         | None when not (String.equal replacement match_) ->
+             let b = Buffer.create len in
+             Buffer.add_substring b s 0 m.offset;
+             Buffer.add_string b replacement;
+             output := Some b
+         | None -> ());
         (* empty match: emit one char and advance, as JS /g does *)
-        if m.last = m.offset && m.last < String.length s then begin
-          Buffer.add_char b s.[m.last];
+        if m.last = m.offset && m.last < len then begin
+          (match !output with
+           | Some b -> Buffer.add_char b s.[m.last]
+           | None -> ());
           loop (m.last + 1)
         end else if m.last > m.offset then loop m.last
   in
   loop 0;
-  if !matched then Buffer.contents b else s
+  match !output with
+  | Some b -> Buffer.contents b
+  | None -> s
