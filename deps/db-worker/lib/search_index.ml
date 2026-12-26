@@ -466,6 +466,46 @@ let query_to_terms (q : string) : string list =
 
 type term_match = { term : string; idx : int; len : int; mend : int }
 
+(* Search snippets and fuzzy verification revisit the same titles on every
+   keystroke. Keep a small byte-bounded cache of UTF-16 unit arrays so long
+   hostile titles do not pay full conversion for every result render. *)
+type utf16_unit_cache =
+  { table : (string, U16.t) Hashtbl.t
+  ; mutable bytes : int
+  }
+
+let utf16_unit_cache =
+  { table = Hashtbl.create 128; bytes = 0 }
+
+let utf16_unit_cache_mu = Mutex.create ()
+let utf16_unit_cache_budget = 4 * 1024 * 1024
+let utf16_unit_entry_overhead = 96
+
+let utf16_unit_entry_bytes text units =
+  String.length text + utf16_unit_entry_overhead
+  + (Array.length units * (Sys.word_size / 8))
+
+let cached_utf16_units text =
+  match
+    Mutex.protect utf16_unit_cache_mu (fun () ->
+        Hashtbl.find_opt utf16_unit_cache.table text)
+  with
+  | Some units -> units
+  | None ->
+      let units = U16.of_string text in
+      let entry_bytes = utf16_unit_entry_bytes text units in
+      if entry_bytes <= utf16_unit_cache_budget then
+        Mutex.protect utf16_unit_cache_mu (fun () ->
+            if utf16_unit_cache.bytes + entry_bytes > utf16_unit_cache_budget then begin
+              Hashtbl.clear utf16_unit_cache.table;
+              utf16_unit_cache.bytes <- 0
+            end;
+            Hashtbl.replace utf16_unit_cache.table text units;
+            utf16_unit_cache.bytes <- utf16_unit_cache.bytes + entry_bytes);
+      units
+
+let lowercase_units text = cached_utf16_units (Unicode.lowercase text)
+
 let overlap_match (a : term_match) (b : term_match) =
   a.idx < b.mend && b.idx < a.mend
 
@@ -556,7 +596,7 @@ let select_matches text_lc terms =
     [] sorted
 
 let find_matches text terms =
-  let text_lc = U16.of_string (Unicode.lowercase text) in
+  let text_lc = lowercase_units text in
   let matches =
     select_matches text_lc terms
     |> List.stable_sort (fun a b -> compare a.idx b.idx)
@@ -2858,7 +2898,7 @@ module Cmdk = struct
           let result = result_of_row ~id ~block ~page:(bind_text row.(1)) () in
           let field source text =
             let text = normalize text in
-            classify result source text (lazy (U16.of_string text))
+            classify result source text (lazy (cached_utf16_units text))
           in
           (* Never use the concatenated search document as evidence. *)
           match Option.bind (block_result_title block) (field (if page then Page_name else Body)) with
