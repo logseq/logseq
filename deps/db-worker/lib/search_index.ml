@@ -1434,7 +1434,18 @@ let title_ref_replacement id_to_title ~match_ ~groups ~offset:_ ~input:_ =
   | Some ref_title ->
       if hash_prefix = "#" && not (String.contains ref_title ' ') then
         "#" ^ ref_title
-      else hash_prefix ^ "[[" ^ ref_title ^ "]]"
+      else if Sys.backend_type = Other "Melange" then
+        (* Melange concatenates JS strings directly but copies Bytes through a numeric array. *)
+        hash_prefix ^ "[[" ^ ref_title ^ "]]"
+      else begin
+        let prefix = if hash_prefix = "#" then "#[[" else "[[" in
+        let prefix_len = String.length prefix and title_len = String.length ref_title in
+        let out = Bytes.create (prefix_len + title_len + 2) in
+        Bytes.blit_string prefix 0 out 0 prefix_len;
+        Bytes.blit_string ref_title 0 out prefix_len title_len;
+        Bytes.blit_string "]]" 0 out (prefix_len + title_len) 2;
+        Bytes.unsafe_to_string out
+      end
   | None -> match_
 
 let replace_title_refs_once content id_to_title =
