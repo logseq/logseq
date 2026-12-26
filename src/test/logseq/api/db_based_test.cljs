@@ -102,6 +102,10 @@
                    (is false (str error))))
         (p/finally done))))
 
+(defn- class-property-ids
+  [tag-js]
+  (set (js->clj (or (aget tag-js ":logseq.property.class/properties") #js []))))
+
 (deftest tag-properties-and-node-tags
   (async done
     (-> (api-test/with-plugin-api
@@ -121,6 +125,68 @@
               (is (empty? (or (aget without-prop ":logseq.property.class/properties") #js [])))
               (is (= [(aget tag "id")]
                      (js->clj (aget property-after ":logseq.property/classes")))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest add-and-remove-tag-property-by-title-uuid-and-ident
+  (async done
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [property (db-based-api/upsert-property "isbn" #js {:type "default"} nil)
+                    property-id (aget property "id")
+                    property-uuid (aget property "uuid")
+                    property-ident (aget property "ident")
+                    task (db-based-api/get-tag "Task")
+                    task-uuid (aget task "uuid")
+                    task-before (class-property-ids task)
+                    user-tag (db-based-api/create-tag "Shelf" nil)
+                    user-uuid (aget user-tag "uuid")
+                    _ (db-based-api/tag-add-property "Task" "isbn")
+                    task-by-title (db-based-api/get-tag "Task")
+                    _ (db-based-api/tag-remove-property "Task" property-uuid)
+                    task-title-removed (db-based-api/get-tag "Task")
+                    _ (db-based-api/tag-add-property task-uuid property-ident)
+                    task-by-uuid (db-based-api/get-tag task-uuid)
+                    _ (db-based-api/tag-remove-property task-uuid "isbn")
+                    task-uuid-removed (db-based-api/get-tag "logseq.class/Task")
+                    _ (db-based-api/tag-add-property "logseq.class/Task" property-uuid)
+                    task-by-ident (db-based-api/get-tag ":logseq.class/Task")
+                    _ (db-based-api/tag-remove-property ":logseq.class/Task" property-ident)
+                    task-ident-removed (db-based-api/get-tag "Task")
+                    _ (db-based-api/tag-add-property "Shelf" "isbn")
+                    user-with (db-based-api/get-tag "Shelf")
+                    _ (db-based-api/tag-remove-property user-uuid property-uuid)
+                    user-without (db-based-api/get-tag user-uuid)]
+              (is (some? task) "built-in Task must resolve by title")
+              (is (contains? (class-property-ids task-by-title) property-id))
+              (is (= task-before (class-property-ids task-title-removed)))
+              (is (contains? (class-property-ids task-by-uuid) property-id))
+              (is (= task-before (class-property-ids task-uuid-removed)))
+              (is (contains? (class-property-ids task-by-ident) property-id))
+              (is (= task-before (class-property-ids task-ident-removed)))
+              (is (contains? (class-property-ids user-with) property-id))
+              (is (empty? (class-property-ids user-without))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest tag-add-property-rejects-non-tag-and-non-property
+  (async done
+    (test-helper/load-test-files
+     [{:page {:block/title "Not A Tag"}
+       :blocks [{:block/title "plain"}]}])
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [property (db-based-api/upsert-property "isbn" #js {:type "default"} nil)
+                    tag-error (-> (db-based-api/tag-add-property "Not A Tag" (aget property "uuid"))
+                                  (p/then (fn [_] :unexpected-success))
+                                  (p/catch (fn [error] (ex-message error))))
+                    property-error (-> (db-based-api/tag-add-property "Task" "missing-property")
+                                       (p/then (fn [_] :unexpected-success))
+                                       (p/catch (fn [error] (ex-message error))))]
+              (is (re-find #"Not a valid tag" (str tag-error)))
+              (is (re-find #"Not a valid property" (str property-error))))))
         (p/catch (fn [error]
                    (is false (str error))))
         (p/finally done))))

@@ -15,6 +15,7 @@
             [frontend.state :as state]
             [frontend.test.helper :as test-helper]
             [frontend.util :as util]
+            [frontend.worker.plain-value :as worker-plain]
             [logseq.api.db-based.tools :as api-tools]
             [logseq.common.util.page-ref :as page-ref]
             [logseq.db :as ldb]
@@ -246,12 +247,14 @@
       (->> (entity-util/get-pages-by-name db name)
            (keep (fn [datom] (d/entity db (:e datom))))
            (filter ldb/class?)
-           (mapv #(entity->api-map db %))))
+           (mapv #(worker-plain/entity->plain-map db %))))
 
     :thread-api/get-case-page
     (let [[_repo page-name-or-uuid] args]
-      (entity->api-map db (or (resolve-block-entity db page-name-or-uuid)
-                              (ldb/get-case-page db page-name-or-uuid))))
+      (worker-plain/entity->plain-map
+       db
+       (or (resolve-block-entity db page-name-or-uuid)
+           (ldb/get-case-page db page-name-or-uuid))))
 
     :thread-api/get-all-classes
     (let [[_repo opts] args

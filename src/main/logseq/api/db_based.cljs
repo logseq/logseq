@@ -331,12 +331,31 @@
 (defn- get-tags [name]
   (db-async/<get-tags-by-name (state/get-current-repo) name))
 
+(defn- <resolve-tag-entity
+  "Resolve a tag by ident, uuid, or case-sensitive title."
+  [this tag-id]
+  (p/let [repo (state/get-current-repo)
+          eid (resolve-tag-eid this tag-id)
+          tag-by-eid (<get-block eid)
+          tag-by-case (when-not tag-by-eid
+                        (db-async/<get-case-page repo tag-id))
+          tags-by-name (when-not (or tag-by-eid tag-by-case)
+                         (get-tags tag-id))]
+    (or tag-by-eid tag-by-case (first tags-by-name))))
+
+(defn- <resolve-property-entity
+  "Resolve a property by ident, uuid, or case-sensitive title."
+  [this property-id-or-name]
+  (p/let [repo (state/get-current-repo)
+          eid (resolve-property-eid this property-id-or-name)
+          property-by-eid (<get-block eid)
+          property-by-case (when-not property-by-eid
+                             (db-async/<get-case-page repo property-id-or-name))]
+    (or property-by-eid property-by-case)))
+
 (defn get-tag [class-uuid-or-ident-or-title]
   (this-as this
-           (p/let [eid (resolve-tag-eid this class-uuid-or-ident-or-title)
-                   tag (<get-block eid)
-                   tags-by-name (when-not tag (get-tags class-uuid-or-ident-or-title))
-                   tag (or tag (first tags-by-name))]
+           (p/let [tag (<resolve-tag-entity this class-uuid-or-ident-or-title)]
              (when (entity/class? tag)
                (sdk-utils/result->js tag)))))
 
@@ -346,9 +365,8 @@
 
 (defn tag-add-property [tag-id property-id-or-name]
   (this-as this
-           (p/let [tag (db-async/<get-case-page (state/get-current-repo) tag-id)
-                   eid (resolve-property-eid this property-id-or-name)
-                   property (<get-block eid)]
+           (p/let [tag (<resolve-tag-entity this tag-id)
+                   property (<resolve-property-entity this property-id-or-name)]
              (when-not (entity/class? tag) (throw (ex-info "Not a valid tag" {:tag tag-id})))
              (when-not (entity/property? property) (throw (ex-info "Not a valid property" {:property property-id-or-name})))
              (when (and (not (ldb/public-built-in-property? property))
@@ -356,19 +374,19 @@
                (throw (ex-info "This is a private built-in property that can't be used." {:value property})))
              (p/do!
               (db-property-handler/class-add-property! (:db/id tag) (:db/ident property))
-              (p/let [tag (db-async/<get-case-page (state/get-current-repo) tag-id)]
-                (sdk-utils/result->js tag))))))
+              (p/let [tag' (<get-block (:db/id tag))]
+                (sdk-utils/result->js tag'))))))
 
 (defn tag-remove-property [tag-id property-id-or-name]
-  (p/let [repo (state/get-current-repo)
-          tag (db-async/<get-case-page repo tag-id)
-          property (db-async/<get-case-page repo property-id-or-name)]
-    (when-not (entity/class? tag) (throw (ex-info "Not a valid tag" {:tag tag-id})))
-    (when-not (entity/property? property) (throw (ex-info "Not a valid property" {:property property-id-or-name})))
-    (p/do!
-     (db-property-handler/class-remove-property! (:db/id tag) (:db/ident property))
-     (p/let [tag (db-async/<get-case-page repo tag-id)]
-       (sdk-utils/result->js tag)))))
+  (this-as this
+           (p/let [tag (<resolve-tag-entity this tag-id)
+                   property (<resolve-property-entity this property-id-or-name)]
+             (when-not (entity/class? tag) (throw (ex-info "Not a valid tag" {:tag tag-id})))
+             (when-not (entity/property? property) (throw (ex-info "Not a valid property" {:property property-id-or-name})))
+             (p/do!
+              (db-property-handler/class-remove-property! (:db/id tag) (:db/ident property))
+              (p/let [tag' (<get-block (:db/id tag))]
+                (sdk-utils/result->js tag'))))))
 
 (defn add-block-tag [id-or-name tag-id]
   (this-as this
