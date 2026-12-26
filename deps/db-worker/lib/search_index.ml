@@ -364,8 +364,11 @@ let delete_blocks (db : Sqlite.db) (ids : string list) : unit =
     ~bind:[||]
 
 let truncate_table (db : Sqlite.db) : unit =
-  drop_tables_and_triggers db;
-  create_tables_and_triggers db;
+  (* SQLite DDL is transactional. Keep the drop/recreate atomic so a failed
+     or concurrent rebuild cannot expose a half-dropped search schema. *)
+  Sqlite.transaction db (fun () ->
+      drop_tables_and_triggers db;
+      create_tables_and_triggers db);
   Sqlite.exec db ~sql:"PRAGMA user_version = 0" ~bind:[||]
 
 (* ---- snippet / highlight ---- *)

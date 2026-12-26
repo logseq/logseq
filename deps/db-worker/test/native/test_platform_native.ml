@@ -497,6 +497,43 @@ let test_nested_transactions_keep_outer_writes_after_inner_rollback () =
       check "inner rollback keeps outer writes"
         (rows_as_strings rows = [ [ "1" ]; [ "3" ] ]))
 
+let test_transactions_are_exclusive_across_threads () =
+  let db, _ = open_test_db "db.sqlite" in
+  Fun.protect
+    ~finally:(fun () -> Sqlite.close db)
+    (fun () ->
+      Sqlite.exec db ~sql:"create table tx_log (value integer)" ~bind:[||];
+      let first_started = Atomic.make false in
+      let first_open = Atomic.make false in
+      let second_entered_while_first_open = Atomic.make false in
+      let first_error = Atomic.make None in
+      let second_error = Atomic.make None in
+      let first = Thread.create (fun () ->
+        try
+          Sqlite.transaction db (fun () ->
+            Atomic.set first_open true;
+            Atomic.set first_started true;
+            Unix.sleepf 0.15;
+            Atomic.set first_open false)
+        with exn -> Atomic.set first_error (Some (Printexc.to_string exn))) () in
+      let deadline = Unix.gettimeofday () +. 2. in
+      while not (Atomic.get first_started) && Unix.gettimeofday () < deadline do
+        Unix.sleepf 0.005
+      done;
+      if not (Atomic.get first_started) then failwith "first transaction did not start";
+      let second = Thread.create (fun () ->
+        try
+          Sqlite.transaction db (fun () ->
+            if Atomic.get first_open then
+              Atomic.set second_entered_while_first_open true)
+        with exn -> Atomic.set second_error (Some (Printexc.to_string exn))) () in
+      Thread.join first;
+      Thread.join second;
+      check "transaction threads completed"
+        (Atomic.get first_error = None && Atomic.get second_error = None);
+      check "a concurrent transaction waits for the open transaction"
+        (not (Atomic.get second_entered_while_first_open)))
+
 (* (deftest sqlite-backup-db-creates-importable-copy ...) *)
 let test_sqlite_backup_db_creates_importable_copy () =
   let dir = Filename.temp_dir "platform-node-backup" "" in
@@ -644,6 +681,8 @@ let cases =
     , test_transaction_rolls_back_when_callback_throws
     ; "nested-transactions-keep-outer-writes-after-inner-rollback"
     , test_nested_transactions_keep_outer_writes_after_inner_rollback
+    ; "transactions-are-exclusive-across-threads"
+    , test_transactions_are_exclusive_across_threads
     ; "sqlite-backup-db-creates-importable-copy"
     , test_sqlite_backup_db_creates_importable_copy
     ; "storage-list-graphs-ignores-backup-root"
