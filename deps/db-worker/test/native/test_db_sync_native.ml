@@ -18412,6 +18412,67 @@ let test_prepare_upload_parent_fallback_sends_uuid_ref () =
               | _ -> Alcotest.fail "no tx-data")
           | _ -> Alcotest.fail "expected one tx entry"))
 
+(* A move whose replacement block/page target was remotely deleted must
+   not keep the paired old-page retraction after the replacement add is
+   dropped. Keeping it strips the required page edge from an otherwise
+   live block and validation rejects the whole pending entry. *)
+let test_prepare_upload_missing_page_replacement_drops_paired_retract () =
+  preserve_state (fun () ->
+      let conn, ops, parent, c1, _c2, _c3 = setup_parent_child () in
+      let child_u = entity_block_uuid c1 in
+      let parent_u = entity_block_uuid parent in
+      let page_u =
+        match Ldb.value c1 "block/page" with
+        | Some (Ref id) ->
+            wire_uuid_str
+              (entity_block_uuid
+                 (Option.get (Ldb.ent_of_id (Datascript.db conn) id)))
+        | _ -> failwith "child has no block/page"
+      in
+      let srv = Db_test_util.create_conn () in
+      ignore
+        (Db_transact.transact srv
+           [ db_add (Wire.String "child") "block/uuid" child_u
+           ; db_add (Wire.String "page") "block/uuid" (Wire.Uuid page_u) ]
+           [ "skip-validate-db?", Bool true ]);
+      let missing_u = fresh_uuid () in
+      let child_ref = block_uuid_lookup child_u in
+      let missing_ref = block_uuid_lookup (Wire.Uuid missing_u) in
+      with_datascript_conns conn (Some ops) (fun () ->
+          seed_client_op_txs test_repo
+            [ seed_tx ~created_at:1 ~outliner_op:"move-blocks"
+                ~tx_data_v:
+                  (Wire.Array
+                     [ db_retract child_ref "block/parent"
+                         (block_uuid_lookup parent_u)
+                     ; db_add child_ref "block/parent" missing_ref
+                     ; db_retract child_ref "block/page"
+                         (block_uuid_lookup (Wire.Uuid page_u))
+                     ; db_add child_ref "block/page" missing_ref ])
+                "tx-move" ];
+          let pending = Sync_apply.pending_tx_rows test_repo () in
+          let tx_entries, _drops, _ =
+            Sync_apply.prepare_upload_tx_entries ~repo:test_repo
+              ~server_db:(Datascript.db srv) (Some conn) pending
+          in
+          match tx_entries with
+          | [ entry ] -> (
+              match Wire.get "tx-data" entry with
+              | Some (Wire.Array items | Wire.List items) ->
+                  check "paired page retraction dropped"
+                    (List.for_all
+                       (fun i ->
+                          match i with
+                          | Wire.Array l | Wire.List l ->
+                              not
+                                (List.length l >= 4
+                                 && List.nth l 0 = kw "db/retract"
+                                 && List.nth l 2 = kw "block/page")
+                          | _ -> true)
+                       items)
+              | _ -> Alcotest.fail "no tx-data")
+          | _ -> Alcotest.fail "expected one tx entry"))
+
 (* a pending attr-retract's reversed restore applies only while the
    attr is still absent: a forward db/retract writes nothing, so the
    forward-value guard must not demand the conn hold the removed value
@@ -22888,6 +22949,9 @@ let () =
         ; Alcotest.test_case
             "prepare-upload-parent-fallback-sends-uuid-ref-test" `Quick
             test_prepare_upload_parent_fallback_sends_uuid_ref
+        ; Alcotest.test_case
+            "prepare-upload-missing-page-replacement-drops-paired-retract-test"
+            `Quick test_prepare_upload_missing_page_replacement_drops_paired_retract
         ; Alcotest.test_case
             "bookkeeping-timestamps-do-not-revalidate-entities-test"
             `Quick test_bookkeeping_timestamps_do_not_revalidate_entities

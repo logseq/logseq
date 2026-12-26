@@ -312,6 +312,8 @@ let test_leading_toolbar_ownership () =
                | None -> Hashtbl.replace control_ids id control.M.id);
               check (id ^ " belongs to the fixed leading overlay")
                 (inside_fixed_leading_overlay control);
+              check (id ^ " exposes the leading toolbar focus scope")
+                (inside "cp__leading-toolbar" control);
               check (id ^ " is absent from the header and sidebar toolbars")
                 (not (inside "cp__header" control)
                  && not (inside "left-sidebar-top" control))) found)

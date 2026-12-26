@@ -71,12 +71,12 @@ let value_id (v : value) : entity_id option =
   match v with Ref id -> Some id | Int64 id -> Datascript.Util.int64_to_int id | _ -> None
 
 let entity_uuid_at (db : db) (entity_id : entity_id) : string option =
-  match entity_at db entity_id with
-  | Some e -> (
-      match Ldb.value e "block/uuid" with
-      | Some (Uuid u) -> Some u
-      | _ -> None)
-  | None -> None
+  (* A missing entity and an entity without block/uuid both produce None,
+     so this bounded datom seek preserves the entity lookup semantics
+     without constructing the lazy entity/schema view. *)
+  match Seq.uncons (datoms db Eavt ~e:entity_id ~a:"block/uuid" ()) with
+  | Some ({v = Uuid u; _}, _) -> Some u
+  | _ -> None
 
 let ref_uuid_at = entity_uuid_at
 

@@ -903,7 +903,7 @@ let update_property conn (db_ident : string) (property : entity)
     let attrs =
       List.filter_map
         (fun (k, v) ->
-           if k = "db/cardinality" then None
+           if k = "db/cardinality" || k = "logseq.property/classes" then None
            else if ent_get property k <> v then Some (k, v)
            else None)
         (match schema with
@@ -925,17 +925,68 @@ let update_property conn (db_ident : string) (property : entity)
     in
     attrs
   in
+  let classes_tx_data =
+    match Cljs_map.get schema "logseq.property/classes" with
+    | None -> []
+    | Some raw_classes ->
+        let class_ref_id (v : Wire.t) : int option =
+          match v with
+          | Wire.Int id -> Some id
+          | Wire.Int64 n ->
+              Some (Datascript.Util.int64_to_int_exn "property class ref" n)
+          | _ -> Option.map (fun (e : entity) -> e.id) (entity_of_wire db v)
+        in
+        let new_class_ids =
+          match raw_classes with
+          | Wire.Set vs | Wire.Array vs | Wire.List vs ->
+              List.filter_map class_ref_id vs |> List.sort_uniq Int.compare
+          | Wire.Nil -> []
+          | other -> Option.to_list (class_ref_id other)
+        in
+        let old_class_ids =
+          List.filter_map (function Ref id -> Some id | _ -> None)
+            (Ldb.values property "logseq.property/classes")
+        in
+        let retracts =
+          List.filter_map
+            (fun id ->
+               if List.mem id new_class_ids then None
+               else
+                 Some
+                   (Wire.Array
+                      [ Wire.keyword "db/retract"
+                      ; Wire.Int property.id
+                      ; Wire.keyword "logseq.property/classes"
+                      ; Wire.Int id ]))
+            old_class_ids
+        in
+        let adds =
+          List.filter_map
+            (fun id ->
+               if List.mem id old_class_ids then None
+               else
+                 Some
+                   (Wire.Array
+                      [ Wire.keyword "db/add"
+                      ; Wire.Int property.id
+                      ; Wire.keyword "logseq.property/classes"
+                      ; Wire.Int id ]))
+            new_class_ids
+        in
+        retracts @ adds
+  in
   let property_tx_data =
-    (match changed_property_attrs with
-     | [] -> []
-     | attrs ->
+    (match changed_property_attrs, classes_tx_data with
+     | [], [] -> []
+     | attrs, classes_ops ->
          [ Cljs_map.merge
              (Wire.Map
                 [ (Wire.keyword "db/ident", Wire.keyword db_ident)
                 ; (Wire.keyword "block/updated-at",
                    Ds_wire.wire_int64 (Time.epoch_ms_to_int64 (Time.now ()))) ])
              (Wire.Map
-                (List.map (fun (k, v) -> (Wire.Keyword k, v)) attrs)) ])
+                (List.map (fun (k, v) -> (Wire.Keyword k, v)) attrs)) ]
+         @ classes_ops)
     @
     (* A metadata-only patch must leave the stored DataScript schema
        intact, including the cardinality of existing multi-value fields. *)

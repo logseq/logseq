@@ -300,9 +300,18 @@ let allowed_options_for_path path =
         "no-deadline";
       |]
   else if path2 path "upsert" "tag" then
-    option_names [| "id"; "name"; "add-properties"; "remove-properties" |]
+    option_names
+      [|
+        "id";
+        "name";
+        "add-properties";
+        "remove-properties";
+        "extends";
+        "remove-extends";
+      |]
   else if path2 path "upsert" "property" then
-    option_names [| "id"; "name"; "type"; "cardinality"; "hide"; "public" |]
+    option_names
+      [| "id"; "name"; "type"; "cardinality"; "classes"; "hide"; "public" |]
   else if
     path2_any path "search"
       (option_names [| "block"; "page"; "property"; "tag" |])
@@ -709,6 +718,8 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
                 name = option_value "name" options;
                 add_properties_edn = option_value "add-properties" options;
                 remove_properties_edn = option_value "remove-properties" options;
+                extends_edn = option_value "extends" options;
+                remove_extends_edn = option_value "remove-extends" options;
               }))
   | "property" ->
       Some
@@ -725,6 +736,7 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
                   Option.bind
                     (option_value "cardinality" options)
                     Property.cardinality_of_string;
+                classes_edn = option_value "classes" options;
                 hide = bool_option_value "hide" options;
                 public = bool_option_value "public" options;
               }))
