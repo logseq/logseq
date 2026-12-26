@@ -607,58 +607,66 @@ let find_non_overlap_term_match (text_lc : U16.t) (term : string)
 (* Unicode case mappings can change UTF-16 length: for example, U+0130
    lowercases to "i" plus U+0307. Matching is performed in lowercased
    coordinates, while snippets and highlights are sliced from the original
-   string. Build monotone boundary maps so a match overlapping part of an
-   expanded scalar covers that scalar in original coordinates. *)
-let lowercase_boundary_maps (text : string) (lower_len : int)
-    : int array * int array =
+   string. Only match endpoints are needed, so scan the original UTF-16 units once
+   and fill just those endpoints instead of dense boundary arrays. *)
+let map_lowercase_boundaries text lower_len matches =
   let lowercase_len_cache = Hashtbl.create 31 in
+  let items = Array.of_list matches in
+  let count = Array.length items in
+  let starts = Array.make count (-1) in
+  let ends = Array.make count (-1) in
+  let start_index = ref 0 in
+  let end_index = ref 0 in
   let original = U16.of_string text in
   let n = Array.length original in
-  let start_map = Array.make (lower_len + 1) 0 in
-  let end_map = Array.make (lower_len + 1) 0 in
-  let rec loop original_pos lower_pos =
-    if original_pos < n then begin
-      let scalar_len =
-        if original_pos + 1 < n && original.(original_pos) >= 0xD800
-           && original.(original_pos) <= 0xDBFF
-           && original.(original_pos + 1) >= 0xDC00
-           && original.(original_pos + 1) <= 0xDFFF
-        then 2 else 1
-      in
-      let cp =
-        if scalar_len = 2 then
-          0x10000 + ((original.(original_pos) - 0xD800) lsl 10)
-          + (original.(original_pos + 1) - 0xDC00)
-        else original.(original_pos)
-      in
-      let mapped_len =
-        if cp < 0x80 then 1
-        else
-          match Hashtbl.find_opt lowercase_len_cache cp with
-          | Some n -> n
-          | None ->
-              let scalar = U16.sub_string original original_pos scalar_len in
-              let n = Unicode.js_length (Unicode.lowercase scalar) in
-              Hashtbl.add lowercase_len_cache cp n;
-              n
-      in
-      for k = 0 to mapped_len do
-        let lp = lower_pos + k in
-        if lp <= lower_len then begin
-          start_map.(lp) <-
-            (if k = mapped_len then original_pos + scalar_len
-             else original_pos);
-          end_map.(lp) <-
-            (if k = 0 then original_pos else original_pos + scalar_len)
-        end
-      done;
-      loop (original_pos + scalar_len) (lower_pos + mapped_len)
-    end
-    else if lower_pos <> lower_len then
-      invalid_arg "Inconsistent UTF-16 length after lowercasing"
-  in
-  loop 0 0;
-  start_map, end_map
+  let original_pos = ref 0 in
+  let lower_pos = ref 0 in
+  while !original_pos < n do
+    let scalar_len = Worker_text.scalar_width original !original_pos in
+    let cp =
+      if scalar_len = 2 then
+        0x10000 + ((original.(!original_pos) - 0xD800) lsl 10)
+        + (original.(!original_pos + 1) - 0xDC00)
+      else original.(!original_pos)
+    in
+    let mapped_len =
+      if cp < 0x80 then 1
+      else
+        match Hashtbl.find_opt lowercase_len_cache cp with
+        | Some n -> n
+        | None ->
+            let scalar = U16.sub_string original !original_pos scalar_len in
+            let n = Unicode.js_length (Unicode.lowercase scalar) in
+            Hashtbl.add lowercase_len_cache cp n;
+            n
+    in
+    let lower_end = !lower_pos + mapped_len in
+    let original_end = !original_pos + scalar_len in
+    (* Match positions are sorted and non-overlapping, so each endpoint is
+       examined once across the whole text scan. *)
+    while !start_index < count && items.(!start_index).idx <= lower_end do
+      let m = items.(!start_index) in
+      starts.(!start_index) <-
+        (if m.idx = lower_end then original_end else !original_pos);
+      incr start_index
+    done;
+    while !end_index < count && items.(!end_index).mend <= lower_end do
+      let m = items.(!end_index) in
+      ends.(!end_index) <-
+        (if m.mend = !lower_pos then !original_pos else original_end);
+      incr end_index
+    done;
+    original_pos := original_end;
+    lower_pos := lower_end
+  done;
+  if !lower_pos <> lower_len then
+    invalid_arg "Inconsistent UTF-16 length after lowercasing";
+  List.mapi
+    (fun index m ->
+       let idx = starts.(index) and mend = ends.(index) in
+       if idx < 0 || mend < 0 then invalid_arg "Missing lowercase boundary mapping";
+       { m with idx; len = mend - idx; mend })
+    matches
 
 let ascii_only s =
   let rec loop i =
@@ -757,12 +765,7 @@ let find_matches text terms =
     in
     if matches = [] || Unicode.js_length text = Array.length text_lc then matches
     else
-      let start_map, end_map = lowercase_boundary_maps text (Array.length text_lc) in
-      List.map
-        (fun m ->
-          let idx = start_map.(m.idx) and mend = end_map.(m.mend) in
-          { m with idx; len = mend - idx; mend })
-        matches
+      map_lowercase_boundaries text (Array.length text_lc) matches
 
 (* Only the final splices share a range. Window selection and scoring need
    every term, even when two lowercase hits cover one original scalar. *)
