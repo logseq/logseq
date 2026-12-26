@@ -1432,23 +1432,18 @@ let title_ref_replacement id_to_title ~match_ ~groups ~offset:_ ~input:_ =
   let id = match groups.(2) with Some s -> s | None -> "" in
   match List.assoc_opt (Unicode.lowercase id) id_to_title with
   | Some ref_title ->
-      let title_len = String.length ref_title in
-      if hash_prefix = "#" && not (String.contains ref_title ' ') then begin
-        let out = Bytes.create (title_len + 1) in
-        Bytes.set out 0 '#';
-        Bytes.blit_string ref_title 0 out 1 title_len;
-        Bytes.unsafe_to_string out
-      end else begin
-        let hash_len = String.length hash_prefix in
-        let out = Bytes.create (hash_len + title_len + 4) in
-        let pos = ref 0 in
-        if hash_len > 0 then begin
-          Bytes.blit_string hash_prefix 0 out 0 hash_len;
-          pos := hash_len
-        end;
-        Bytes.blit_string "[[" 0 out !pos 2;
-        Bytes.blit_string ref_title 0 out (!pos + 2) title_len;
-        Bytes.blit_string "]]" 0 out (!pos + 2 + title_len) 2;
+      if hash_prefix = "#" && not (String.contains ref_title ' ') then
+        "#" ^ ref_title
+      else if Sys.backend_type = Other "Melange" then
+        (* Melange concatenates JS strings directly but copies Bytes through a numeric array. *)
+        hash_prefix ^ "[[" ^ ref_title ^ "]]"
+      else begin
+        let prefix = if hash_prefix = "#" then "#[[" else "[[" in
+        let prefix_len = String.length prefix and title_len = String.length ref_title in
+        let out = Bytes.create (prefix_len + title_len + 2) in
+        Bytes.blit_string prefix 0 out 0 prefix_len;
+        Bytes.blit_string ref_title 0 out prefix_len title_len;
+        Bytes.blit_string "]]" 0 out (prefix_len + title_len) 2;
         Bytes.unsafe_to_string out
       end
   | None -> match_

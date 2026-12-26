@@ -2288,19 +2288,19 @@ let test_search_result_keeps_page_title_when_canonical_matches () =
 
 let test_search_result_replaces_page_title_uuid_refs () =
   let page_id = "00000000-0000-0000-0000-000000000246" in
-  let ref_id = "00000000-0000-0000-0000-000000000247" in
+  let ref_id = "00000000-0000-0000-0000-000000000a47" in
   let page =
     pulled_node 1
       [ pscalar "block/uuid" (Uuid page_id)
       ; pscalar "block/title"
-          (String (Printf.sprintf "Artificial [[%s]]" ref_id))
+          (String (Printf.sprintf "Artificial [[%s]] #[[%s]]" ref_id (String.uppercase_ascii ref_id)))
       ; ( Keyword "block/refs",
           Pulled_many
             [ Pulled_entity
                 { pulled_id = 9
                 ; pulled_attrs =
                     [ pscalar "block/uuid" (Uuid ref_id)
-                    ; pscalar "block/title" (String "Machine Learning") ] } ] )
+                    ; pscalar "block/title" (String "机器 Learning 🚀") ] } ] )
       ; ( Keyword "block/alias",
           Pulled_many [ pulled_alias "00000000-0000-0000-0000-000000000248" "ai" ] )
       ; ( Keyword "block/tags",
@@ -2309,14 +2309,14 @@ let test_search_result_replaces_page_title_uuid_refs () =
   let conn = T.create_conn () in
   let r =
     Search_index.result_of_row ~id:page_id ~page:page_id
-      ~title:"Artificial [[Machine Learning]] ai" ~block:page ()
+      ~title:"Artificial [[机器 Learning 🚀]] #[[机器 Learning 🚀]] ai" ~block:page ()
   in
   match call_result_to_block conn "Artificial" (opts ~enable_snippet:false ()) r
   with
   | None -> check "result produced" false
   | Some br ->
       check_eq "uuid refs resolved"
-        "Artificial [[Machine Learning]]"
+        "Artificial [[机器 Learning 🚀]] #[[机器 Learning 🚀]]"
         (Option.value (br_string br "block/title") ~default:"");
       check "no alias [uuid]" (br_get br "alias" = None)
 
