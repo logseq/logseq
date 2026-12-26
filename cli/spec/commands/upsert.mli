@@ -63,6 +63,8 @@ type tag_opts = {
   name : string option;
   add_properties_edn : string option;
   remove_properties_edn : string option;
+  extends_edn : string option;
+  remove_extends_edn : string option;
 }
 
 type property_opts = {
@@ -70,6 +72,7 @@ type property_opts = {
   name : string option;
   kind : Property.kind option;
   cardinality : Property.cardinality option;
+  classes_edn : string option;
   hide : bool option;
   public : bool option;
 }
@@ -166,6 +169,8 @@ type action =
       name : string option;
       add_properties : Property.key Rrbvec.t;
       remove_properties : Property.key Rrbvec.t;
+      extends : Selector.tag Rrbvec.t;
+      remove_extends : Selector.tag Rrbvec.t;
     }
   | Upsert_property of {
       repo : Cli_primitive.repo;
@@ -174,6 +179,7 @@ type action =
       id : Cli_primitive.db_id option;
       name : string option;
       schema : Property.schema;
+      classes : Selector.tag Rrbvec.t option;
     }
 
 val update_mode : block_opts -> bool

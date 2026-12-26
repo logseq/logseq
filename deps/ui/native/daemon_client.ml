@@ -407,32 +407,53 @@ let http_get ~(port : int) ~(path : string) : (int * string) option =
           Option.value (int_of_string_opt code) ~default:0
       | _ -> 0
     in
-    let rec skip () =
-      let line = input_line ic in
-      if line <> "" && line <> "\r" then skip ()
+    let strip_cr s =
+      if s <> "" && s.[String.length s - 1] = '\r' then
+        String.sub s 0 (String.length s - 1)
+      else s
     in
-    skip ();
-    (* the daemon always sends Transfer-Encoding: chunked, so decode
-       chunk frames — a raw read-to-EOF leaves the hex sizes in the
-       body and breaks JSON parsing *)
+    let rec headers length chunked =
+      let line = strip_cr (input_line ic) in
+      if line = "" then length, chunked
+      else
+        match String.index_opt line ':' with
+        | None -> headers length chunked
+        | Some colon ->
+            let key = String.lowercase_ascii (String.sub line 0 colon) in
+            let value =
+              String.trim
+                (String.sub line (colon + 1) (String.length line - colon - 1))
+            in
+            (match key with
+             | "content-length" -> headers (int_of_string_opt value) chunked
+             | "transfer-encoding" -> headers length (String.lowercase_ascii value = "chunked")
+             | _ -> headers length chunked)
+    in
+    let length, chunked = headers None false in
     let buf = Buffer.create 2048 in
-    (try
-       while true do
-         let size_line = String.trim (input_line ic) in
-         match int_of_string_opt ("0x" ^ size_line) with
-         | Some 0 ->
-             (* consume the terminal CRLF, then stop — the daemon may
-                keep the connection alive, so do NOT read past the last
-                chunk (a timeout raises EAGAIN, not End_of_file, and
-                would discard the body via the outer catch) *)
-             ignore (input_line ic);
-             raise Exit
-         | Some n ->
-             Buffer.add_channel buf ic n;
-             ignore (input_line ic)
-         | None -> raise Exit
-       done
-     with End_of_file | Exit -> ());
+    if chunked then begin
+      (try
+         while true do
+           let size_line = String.trim (input_line ic) in
+           match int_of_string_opt ("0x" ^ size_line) with
+           | Some 0 ->
+               (* consume the terminal CRLF, then stop — the daemon may
+                  keep the connection alive, so do NOT read past the last
+                  chunk (a timeout raises EAGAIN, not End_of_file, and
+                  would discard the body via the outer catch) *)
+               ignore (input_line ic);
+               raise Exit
+           | Some n ->
+               Buffer.add_channel buf ic n;
+               ignore (input_line ic)
+           | None -> raise Exit
+         done
+       with End_of_file | Exit -> ())
+    end else begin
+      match length with
+      | Some n -> Buffer.add_channel buf ic n
+      | None -> failwith "Missing HTTP response length"
+    end;
     Unix.close fd;
     Some (status, Buffer.contents buf)
   with _ ->
@@ -812,7 +833,7 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
 (* ---------- http ---------- *)
 
 (* minimal blocking HTTP over a socket; localhost only *)
-let read_post_response ic =
+let read_response_head ic =
   let line () =
     let s = input_line ic in
     if not (String.ends_with ~suffix:"\r" s) then failwith "Invalid HTTP line";
@@ -839,6 +860,70 @@ let read_post_response ic =
         | _ -> headers length chunked
   in
   let length, chunked = headers None false in
+  status, line, length, chunked
+
+let consume_valid_trailers line =
+  let rec loop () =
+    match line () with
+    | "" -> ()
+    | trailer ->
+        ignore (String.index trailer ':');
+        loop ()
+  in
+  loop ()
+
+let response_body_refill ic line length chunked =
+  if chunked then begin
+    let state = ref `Need_size in
+    let parse_size () =
+      let size = List.hd (String.split_on_char ';' (line ())) in
+      int_of_string ("0x" ^ size)
+    in
+    let rec refill dst len =
+      if len = 0 then 0
+      else
+        match !state with
+        | `Done -> 0
+        | `Need_size ->
+            let size = parse_size () in
+            if size = 0 then begin
+              consume_valid_trailers line;
+              state := `Done;
+              0
+            end else begin
+              state := `In_chunk size;
+              refill dst len
+            end
+        | `In_chunk remaining ->
+            let wanted = min len remaining in
+            let nread = input ic dst 0 wanted in
+            if nread = 0 then failwith "Unexpected EOF in HTTP chunk";
+            let left = remaining - nread in
+            if left = 0 then begin
+              if line () <> "" then failwith "Invalid HTTP chunk terminator";
+              state := `Need_size
+            end else
+              state := `In_chunk left;
+            nread
+    in
+    refill
+  end else
+    match length with
+    | Some n ->
+        let remaining = ref n in
+        fun dst len ->
+          if len = 0 || !remaining = 0 then 0
+          else begin
+            let wanted = min len !remaining in
+            let nread = input ic dst 0 wanted in
+            if nread = 0 then failwith "Unexpected EOF in HTTP response body";
+            remaining := !remaining - nread;
+            nread
+          end
+    | None -> failwith "Missing HTTP response length"
+
+let read_post_response ic =
+  let status, line, length, chunked = read_response_head ic in
   let body =
     if chunked then begin
       let buf = Buffer.create 4096 in
@@ -846,7 +931,7 @@ let read_post_response ic =
         let size = List.hd (String.split_on_char ';' (line ())) in
         match int_of_string ("0x" ^ size) with
         | 0 ->
-            ignore (headers None false);
+            consume_valid_trailers line;
             Buffer.contents buf
         | n ->
             Buffer.add_channel buf ic n;
@@ -931,8 +1016,9 @@ let invoke_serve ?timeout (host, port) conn job =
     | () ->
         (* Once written, a mutation may have committed. Never replay a read
            or decode failure, and never reuse a partially consumed stream. *)
-        let status, body = read_post_response ic in
-        status, Transit.of_string body
+        let status, line, length, chunked = read_response_head ic in
+        let refill = response_body_refill ic line length chunked in
+        status, Transit.of_lexbuf (Lexing.from_function refill)
   in
   let result =
     try Ok (run true) with e -> close_conn conn; Error e

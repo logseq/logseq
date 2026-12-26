@@ -7,13 +7,14 @@
    O(len s) per position — quadratic on buffer-scale scans. *)
 
 (* byte-wise equality of [pat] against s[i, i+len pat) — no allocation *)
+let rec byte_eq_from s i pat k n =
+  k = n
+  || (String.unsafe_get s (i + k) = String.unsafe_get pat k
+      && byte_eq_from s i pat (k + 1) n)
+
 let starts_at s i pat =
   let n = String.length pat in
-  i >= 0
-  && i + n <= String.length s
-  &&
-  let rec go k = k = n || (String.unsafe_get s (i + k) = String.unsafe_get pat k && go (k + 1)) in
-  go 0
+  i >= 0 && i + n <= String.length s && byte_eq_from s i pat 0 n
 
 (* index of needle from position i *)
 let index_from s i sub =

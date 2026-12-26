@@ -145,6 +145,12 @@ type pdf_asset =
   ; pdf_original_path : string
   }
 
+let journal_entity (b : block) =
+  List.mem "logseq.class/Journal" b.block_tag_idents
+
+let editable_for_block editable (b : block) =
+  editable && not (journal_entity b)
+
 
 type page =
   { page_title : string

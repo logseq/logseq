@@ -17,6 +17,14 @@ let encode_utf8 cps =
   List.iter (fun cp -> Buffer.add_utf_8_uchar buf (Uchar.of_int cp)) cps;
   Buffer.contents buf
 
+(* ASCII scalars occur densely even in otherwise non-ASCII search text.
+   Query Uucp once for their exact casing properties instead of paying its
+   compressed-trie lookup for every byte in a hot scan. *)
+let ascii_case_data =
+  Array.init 128 (fun cp ->
+      let u = Uchar.of_int cp in
+      (Uucp.Case.Map.to_lower u, Uucp.Case.is_case_ignorable u, Uucp.Case.is_cased u))
+
 (* Unicode Final_Sigma ignores case-ignorable characters on either side. *)
 let lowercase s =
   let len = String.length s in
@@ -32,22 +40,50 @@ let lowercase s =
           followed_by_cased (i + Uchar.utf_decode_length decoded)
         else Uucp.Case.is_cased u
     in
-    let buf = Buffer.create len in
-    let add = Buffer.add_utf_8_uchar buf in
+    let buf = ref None in
+    let buffer_at i =
+      match !buf with
+      | Some output -> output
+      | None ->
+          let output = Buffer.create len in
+          (* Every scalar before the first change is valid and case-maps to
+             itself, so its source bytes are already the lowercase output. *)
+          Buffer.add_substring output s 0 i;
+          buf := Some output;
+          output
+    in
     let rec loop i preceding =
-      if i >= len then Buffer.contents buf
+      if i >= len then
+        match !buf with
+        | Some output -> Buffer.contents output
+        | None -> s
       else begin
         let decoded = String.get_utf_8_uchar s i in
+        let width = Uchar.utf_decode_length decoded in
         let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
         let u = Uchar.utf_decode_uchar decoded in
-        if cp = 0x03A3 && preceding
-           && not (followed_by_cased (i + Uchar.utf_decode_length decoded))
-        then add (Uchar.of_int 0x03C2)
-        else (match Uucp.Case.Map.to_lower u with
-          | `Self -> add u
-          | `Uchars mapped -> List.iter add mapped);
-        loop (i + Uchar.utf_decode_length decoded)
-          (if Uucp.Case.is_case_ignorable u then preceding else Uucp.Case.is_cased u)
+        let final_sigma =
+          cp = 0x03A3 && preceding && not (followed_by_cased (i + width))
+        in
+        let mapped, case_ignorable, cased =
+          if cp < 0x80 then ascii_case_data.(cp)
+          else
+            (Uucp.Case.Map.to_lower u, Uucp.Case.is_case_ignorable u, Uucp.Case.is_cased u)
+        in
+        let changed =
+          final_sigma || not (Uchar.utf_decode_is_valid decoded)
+          || (match mapped with `Self -> false | `Uchars _ -> true)
+        in
+        (match !buf, changed with
+         | None, false -> ()
+         | _ ->
+             let output = buffer_at i in
+             if final_sigma then Buffer.add_utf_8_uchar output (Uchar.of_int 0x03C2)
+             else (match mapped with
+               | `Self -> Buffer.add_utf_8_uchar output u
+               | `Uchars mapped -> List.iter (Buffer.add_utf_8_uchar output) mapped));
+        loop (i + width)
+          (if case_ignorable then preceding else cased)
       end
     in
     loop 0 false
@@ -69,24 +105,91 @@ let is_js_whitespace cp =
   | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF -> true
   | _ -> cp >= 0x2000 && cp <= 0x200A
 
-(* List.drop_while is OCaml >= 5.3; this tree still builds on 5.1 *)
+(* Invalid byte input is outside the normal text contract, but keep the
+   decoder/re-encoder behavior here so existing malformed imported bytes are
+   still normalized to U+FFFD instead of leaking back out unchanged. *)
 let rec drop_while_js_ws cps =
   match cps with
   | cp :: rest when is_js_whitespace cp -> drop_while_js_ws rest
   | _ -> cps
 
-let trim (s : string) : string =
+let trim_invalid (s : string) : string =
   match decode_utf8 s with
   | [] -> ""
   | cps ->
       let cps = List.rev (drop_while_js_ws (List.rev (drop_while_js_ws cps))) in
       encode_utf8 cps
 
-let triml (s : string) : string =
+let triml_invalid (s : string) : string =
   encode_utf8 (drop_while_js_ws (decode_utf8 s))
 
-let trimr (s : string) : string =
+let trimr_invalid (s : string) : string =
   encode_utf8 (List.rev (drop_while_js_ws (List.rev (decode_utf8 s))))
+
+let trim (s : string) : string =
+  let len = String.length s in
+  let first_non_ws = ref None in
+  let end_after_non_ws = ref 0 in
+  let pos = ref 0 in
+  let invalid = ref false in
+  while !pos < len do
+    let decoded = String.get_utf_8_uchar s !pos in
+    let valid = Uchar.utf_decode_is_valid decoded in
+    let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+    let width = Uchar.utf_decode_length decoded in
+    if not valid then invalid := true;
+    if not (is_js_whitespace cp) then begin
+      if Option.is_none !first_non_ws then first_non_ws := Some !pos;
+      end_after_non_ws := !pos + width
+    end;
+    pos := !pos + width
+  done;
+  if !invalid then trim_invalid s
+  else match !first_non_ws with
+  | None -> ""
+  | Some start ->
+      if start = 0 && !end_after_non_ws = len then s
+      else String.sub s start (!end_after_non_ws - start)
+
+let triml (s : string) : string =
+  let len = String.length s in
+  let first_non_ws = ref None in
+  let pos = ref 0 in
+  let invalid = ref false in
+  while !pos < len do
+    let decoded = String.get_utf_8_uchar s !pos in
+    let valid = Uchar.utf_decode_is_valid decoded in
+    let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+    let width = Uchar.utf_decode_length decoded in
+    if not valid then invalid := true;
+    if Option.is_none !first_non_ws && not (is_js_whitespace cp) then
+      first_non_ws := Some !pos;
+    pos := !pos + width
+  done;
+  if !invalid then triml_invalid s
+  else match !first_non_ws with
+  | None -> ""
+  | Some 0 -> s
+  | Some start -> String.sub s start (len - start)
+
+let trimr (s : string) : string =
+  let len = String.length s in
+  let end_after_non_ws = ref 0 in
+  let pos = ref 0 in
+  let invalid = ref false in
+  while !pos < len do
+    let decoded = String.get_utf_8_uchar s !pos in
+    let valid = Uchar.utf_decode_is_valid decoded in
+    let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+    let width = Uchar.utf_decode_length decoded in
+    if not valid then invalid := true;
+    if not (is_js_whitespace cp) then end_after_non_ws := !pos + width;
+    pos := !pos + width
+  done;
+  if !invalid then trimr_invalid s
+  else if !end_after_non_ws = len then s
+  else if !end_after_non_ws = 0 then ""
+  else String.sub s 0 !end_after_non_ws
 
 let capitalize s =
   if s = "" then s
@@ -132,18 +235,24 @@ let utf16_units s =
 
 let of_utf16_units units =
   let n = Array.length units in
-  let rec decode i acc =
-    if i >= n then encode_utf8 (List.rev acc)
-    else
+  let buf = Buffer.create n in
+  let add cp = Buffer.add_utf_8_uchar buf (Uchar.of_int cp) in
+  let rec decode i =
+    if i < n then begin
       let u = units.(i) in
       if u >= 0xD800 && u <= 0xDBFF && i + 1 < n
-         && units.(i + 1) >= 0xDC00 && units.(i + 1) <= 0xDFFF then
-        let cp = 0x10000 + ((u - 0xD800) lsl 10) + (units.(i + 1) - 0xDC00) in
-        decode (i + 2) (cp :: acc)
-      else
-        decode (i + 1) ((if u >= 0xD800 && u <= 0xDFFF then 0xFFFD else u) :: acc)
+         && units.(i + 1) >= 0xDC00 && units.(i + 1) <= 0xDFFF then begin
+        add (0x10000 + ((u - 0xD800) lsl 10) + (units.(i + 1) - 0xDC00));
+        decode (i + 2)
+      end
+      else begin
+        add (if u >= 0xD800 && u <= 0xDFFF then 0xFFFD else u);
+        decode (i + 1)
+      end
+    end
   in
-  decode 0 []
+  decode 0;
+  Buffer.contents buf
 
 (* subs on UTF-16 units — a boundary inside an astral char keeps/drops
    the whole char (a lone surrogate is not encodable). *)

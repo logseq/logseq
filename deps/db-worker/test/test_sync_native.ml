@@ -1671,6 +1671,9 @@ let () =
       set_sync_config base;
       set_auth_token ();
       let scan () =
+        (* Each step simulates the retry cooldown elapsing before the remote
+           fixture changes; this test exercises checksum recovery, not backoff. *)
+        Sync_assets.clear_download_retry (repo, graph, asset, "png");
         await_network (Sync_assets.download_remote_assets_if_missing repo graph [asset, "png"])
       in
       Fun.protect
