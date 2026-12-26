@@ -5931,6 +5931,37 @@ let test_search_build_skips_when_current () =
       check "skip rebuild returns version"
         (result = Wire.Int Endpoint_search.search_db_version))
 
+let test_search_spelling_upgrade () =
+  List.iter (fun version ->
+      let repo = fresh_repo () in
+      with_search_db repo (fun () ->
+          let conn = create_conn_with_blocks
+              ~pages_and_blocks:
+                [ { page = { default_page with pg_title = Some "Étude" }; blocks = [] } ] ()
+          in
+          Worker_state.set_datascript_conn repo conn;
+          let db = Option.get (Worker_state.sqlite_conn_of repo Worker_state.Search) in
+          Search_index.upsert_blocks db (Search_index.build_blocks_indice (db_of conn));
+          Sqlite.exec db ~bind:[||] ~sql:(Printf.sprintf
+              "PRAGMA user_version = %d; UPDATE navigation SET kind = kind & 1" version);
+          let deferred = Queue.create () in
+          Native_test_hooks.install_timers
+            ~set_timeout:(fun _ callback ->
+              Queue.push callback deferred; { Native_test_hooks.cancelled = false })
+            ~set_interval:(fun _ _ -> failwith "unexpected migration interval");
+          Fun.protect ~finally:Native_test_hooks.restore_timers (fun () ->
+              let result = api "search-build-blocks-indice-in-worker"
+                  [ Wire.String repo; Wire.Bool false ] in
+              check "use the complete index while scheduling its upgrade"
+                (result = Wire.Int version && Queue.length deferred = 1);
+              (Queue.pop deferred) ();
+              check "the migration marks folded names before publishing the new version"
+                (Search_index.search_index_version db = Endpoint_search.search_db_version
+                 && Worker_state.search_index_build_id repo = None
+                 && Sqlite.query db ~bind:[||]
+                      ~sql:"SELECT kind FROM navigation WHERE name = 'etude'"
+                    = [ [| Sqlite.Integer 2L |] ])))) [7; 8]
+
 (* (deftest search-build-blocks-indice-in-worker-starts-rebuild-for-version-two-test ...) *)
 let test_search_build_starts_for_version_two () =
   let repo = fresh_repo () in
@@ -7033,6 +7064,7 @@ let cases =
       test_report_search_index_progress
   ; Alcotest.test_case "search-build-blocks-indice-in-worker-skips-rebuild-when-current-test" `Quick
       test_search_build_skips_when_current
+  ; Alcotest.test_case "search spelling upgrade" `Quick test_search_spelling_upgrade
   ; Alcotest.test_case "search-build-blocks-indice-in-worker-starts-rebuild-for-version-two-test" `Quick
       test_search_build_starts_for_version_two
   ; Alcotest.test_case "search-upsert-blocks-and-search-blocks-fallback-test" `Quick

@@ -238,12 +238,17 @@ let add_blocks_fts_triggers (db : Sqlite.db) =
     (fun sql -> Sqlite.exec db ~sql ~bind:[||])
     (blocks_fts_triggers ~trigger_prefix:"blocks" ~fts_table:"blocks_fts")
 
+let pre_spelling_search_db_version = 8
 let pre_fuzzy_search_db_version = 7
 let pre_navigation_version = 6
 let fts_id_keyed_search_db_version = 4
 
 let needs_navigation_backfill version =
   version = fts_id_keyed_search_db_version || version = pre_navigation_version
+
+let needs_search_backfill version =
+  needs_navigation_backfill version || version = pre_fuzzy_search_db_version
+  || version = pre_spelling_search_db_version
 
 let search_index_version (db : Sqlite.db) : int =
   match Sqlite.query db ~sql:"PRAGMA user_version" ~bind:[||] with
@@ -396,14 +401,15 @@ let insert_names db id names =
   List.iteri (fun i name ->
       let key = navigation_key false name in
       let folded = navigation_key true name in
-      let insert key =
+      (* Bit zero distinguishes aliases. Bit one marks a folded-only spelling. *)
+      let insert key flag =
         if not (is_blank key) then
           Sqlite.exec db ~sql:"INSERT OR IGNORE INTO navigation VALUES (?, ?, ?)"
-            ~bind:[| Sqlite.Text key; Sqlite.Integer (if i = 0 then 0L else 1L);
+            ~bind:[| Sqlite.Text key; Sqlite.Integer (if i = 0 then flag else Int64.succ flag);
                      Sqlite.Text id |]
       in
-      insert key;
-      if key <> folded then insert folded)
+      insert key 0L;
+      if key <> folded then insert folded 2L)
     names
 
 let upsert_blocks (db : Sqlite.db) (blocks : index_item list) : unit =
@@ -1620,6 +1626,8 @@ let backfill_navigation db graph_db ~after ~last =
   Sqlite.transaction db (fun () ->
       List.iter (function
         | [| Sqlite.Text id |] ->
+            (* Replace the v7/v8 unmarked spellings atomically per batch. *)
+            Sqlite.exec db ~sql:"DELETE FROM navigation WHERE id = ?" ~bind:[| Sqlite.Text id |];
             Option.iter (fun e -> insert_names db id (navigation_names (Ev.of_entity e)))
               (Datascript.entity graph_db (Lookup_ref ("block/uuid", Uuid id)))
         | _ -> ()) rows)
@@ -2510,19 +2518,39 @@ let rec take n = function
    appending FF (never a UTF-8 byte) bounds even a non-ASCII prefix.
    Recheck the live spelling: folded keys share the same index and the
    listener can still be catching up to a rename or visibility change. *)
+(* A spelling hit can be stale, hidden, duplicated or accent-folded. Only
+   verified rows count towards the limit. Each query supplies a total order. *)
+let verified_prefix_batches ~limit ~batch_size ~fetch ~verify ~rank_window =
+  let rec collect offset size remaining acc =
+    let rows = fetch ~offset ~size in
+    let hits =
+      if rank_window then List.filter_map verify rows
+      else List.to_seq rows |> Seq.filter_map verify |> Seq.take remaining |> List.of_seq
+    in
+    let acc = List.rev_append hits acc in
+    let remaining = remaining - List.length hits in
+    if remaining <= 0 || List.length rows < size then List.rev acc
+    else collect (offset + size) (size * 2) remaining acc
+  in
+  collect 0 batch_size limit []
+
+let prefix_batch db sql query ~offset ~size =
+  exec_rows db ~sql
+    ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int size);
+             Sqlite.Integer (Int64.of_int offset) |]
+
 let navigation_hits ?accept graph_db search_db ~q ~opts =
   let key = navigation_key opts.opt_remove_accents in
   let prefix = key q in
   if is_blank prefix || tag_title_query q <> None || opts.opt_page <> None
      || opts.opt_code_only || opts.opt_node_class_ids <> None then []
   else
-    let rows condition order =
-      Sqlite.query search_db
-        ~sql:("SELECT name, kind, id FROM navigation WHERE " ^ condition
-              ^ " ORDER BY " ^ order)
-        ~bind:[| Sqlite.Text prefix |]
+    let select =
+      "SELECT name, kind & 1 AS role, id FROM navigation WHERE "
+      ^ (if opts.opt_remove_accents then "" else "kind < 2 AND ")
     in
-    let exact = rows "name = ?1" "kind, id" in
+    let exact = Sqlite.query search_db
+        ~sql:(select ^ "name = ?1 ORDER BY role, id") ~bind:[| Sqlite.Text prefix |] in
     let seen = Hashtbl.create 32 in
     let verify = function
       | [| Sqlite.Text name; Sqlite.Integer kind; Sqlite.Text id |]
@@ -2554,17 +2582,19 @@ let navigation_hits ?accept graph_db search_db ~q ~opts =
     in
     let exact = List.filter_map verify exact in
     let range = "name > ?1 AND name < CAST(?1 || x'ff' AS TEXT)" in
+    let select = select ^ range in
+    let sql, batch_size =
+      match accept with
+      | None -> select ^ " ORDER BY length(name), name, role, id LIMIT ?2 OFFSET ?3", 32
+      | Some _ ->
+          (* Cmd-K ranks a bounded window of the name index by length. *)
+          "SELECT name, role, id FROM (" ^ select
+          ^ " ORDER BY name, kind, id LIMIT ?2 OFFSET ?3)"
+          ^ " ORDER BY length(name), name, role, id", 128
+    in
     let prefixes =
-      (match accept with
-       | None -> rows range "length(name), name, kind, id LIMIT 32"
-       | Some _ ->
-           (* Bound the index range before sorting by length. Refill
-              from up to four batches of spellings after verification. *)
-           Sqlite.query search_db ~bind:[| Sqlite.Text prefix |]
-             ~sql:("SELECT name, kind, id FROM (SELECT name, kind, id FROM navigation WHERE "
-                   ^ range ^ " ORDER BY name, kind, id LIMIT 128)"
-                   ^ " ORDER BY length(name), name, kind, id"))
-      |> List.to_seq |> Seq.filter_map verify |> Seq.take 32 |> List.of_seq
+      verified_prefix_batches ~limit:32 ~batch_size
+        ~fetch:(prefix_batch search_db sql prefix) ~verify ~rank_window:false
       |> List.stable_sort (fun (_, _, _, a) (_, _, _, b) -> compare b.keyword_score a.keyword_score) in
     exact @ prefixes
 
@@ -2613,7 +2643,9 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
       else
         (* Keys trim boundary whitespace. Probe the wider range, then
            verify the untrimmed spelling against the current graph. *)
-        "SELECT id FROM navigation WHERE kind = 0 AND name >= ?1 AND name < CAST(?1 || x'ff' AS TEXT) "
+        "SELECT id FROM navigation WHERE "
+        ^ (if remove_accents then "kind IN (0,2)" else "kind = 0")
+        ^ " AND name >= ?1 AND name < CAST(?1 || x'ff' AS TEXT) "
         ^ "GROUP BY id ORDER BY length(MIN(name)), MIN(name), id",
         lookup_prefix
     in
@@ -2636,19 +2668,9 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
                    | _ -> None))
       | _ -> None
     in
-    (* Folded keys, hidden pages and stale names can consume the entire
-       picker limit. Grow the window only when live matches fall short. *)
-    let rec collect offset size remaining acc =
-      let rows = exec_rows search_db ~sql:(sql ^ " LIMIT ?2 OFFSET ?3")
-          ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int size);
-                   Sqlite.Integer (Int64.of_int offset) |] in
-      let hits = List.filter_map verify rows in
-      let acc = List.rev_append hits acc in
-      let remaining = remaining - List.length hits in
-      if remaining <= 0 || List.length rows < size then List.rev acc
-      else collect (offset + size) (size * 2) remaining acc
-    in
-    (if candidate_limit > 0 then collect 0 candidate_limit limit []
+    (if candidate_limit > 0 then
+       verified_prefix_batches ~limit ~batch_size:candidate_limit ~verify ~rank_window:true
+         ~fetch:(prefix_batch search_db (sql ^ " LIMIT ?2 OFFSET ?3") query)
      else exec_rows search_db ~sql ~bind:[| Sqlite.Text query |] |> List.filter_map verify)
     |> List.stable_sort (fun a b -> compare b.keyword_score a.keyword_score)
     |> take limit

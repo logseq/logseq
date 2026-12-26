@@ -1309,8 +1309,8 @@ let test_page_prefix_normalization_order () =
     [name] (List.filter_map (fun row -> row.Search_index.title) rows) Fun.id;
   Sqlite.close sdb
 
-let test_picker_prefix_rejects_folded_spellings_before_limit () =
-  let titles = "e_target" :: List.init 40 (Printf.sprintf "é_%02d") in
+let test_prefix_rejects_folded_spellings_before_limit () =
+  let titles = "e_target" :: List.init 129 (Printf.sprintf "é_%03d") in
   let pages_and_blocks =
     List.map (fun title ->
         T.{ page = { default_page with pg_title = Some title }; blocks = [] }) titles
@@ -1318,11 +1318,34 @@ let test_picker_prefix_rejects_folded_spellings_before_limit () =
   let conn = T.create_conn_with_blocks ~pages_and_blocks () in
   let sdb = open_search_db () in
   ignore (index_conn_blocks conn sdb);
-  let opts = { (opts ~page_only:true ~limit:1 ~search_limit:1 ~enable_snippet:false ())
-               with opt_node_picker = true; opt_remove_accents = false } in
-  let rows = run_search conn sdb "e_" ~opts () |> outcome_rows in
-  check_list "folded-only spellings do not crowd out a picker prefix"
-    ["e_target"] (result_titles rows) Fun.id;
+  let picker = { (opts ~page_only:true ~limit:1 ~search_limit:1 ~enable_snippet:false ())
+                 with opt_node_picker = true; opt_remove_accents = false } in
+  let options = { (opts ~limit:11 ~search_limit:100 ~built_in:true ~enable_snippet:false ())
+                  with opt_remove_accents = false; opt_exact_built_in_properties = true } in
+  let search opts = run_search conn sdb "e_" ~opts () |> outcome_rows in
+  let check_prefix label rows =
+    check_list ("folded-only spellings do not crowd out " ^ label)
+      ["e_target"] (result_titles rows) Fun.id
+  in
+  check_prefix "a picker prefix" (search picker);
+  check_prefix "navigation" (Search_index.search_navigation ~conn sdb ~q:"e_" ~opts:options);
+  check_prefix "Cmd-K" (search options);
+  let check_spellings () =
+    let rows = Sqlite.query sdb ~bind:[||]
+        ~sql:"SELECT count(*) FROM navigation WHERE kind < 2 AND name GLOB 'e_*'" in
+    check "accent-sensitive range excludes folded-only rows before hydration"
+      (rows = [ [| Sqlite.Integer 1L |] ]);
+    let folded = { options with opt_remove_accents = true } in
+    check "folded navigation still returns accented titles"
+      (Search_index.search_navigation ~conn sdb ~q:"e_" ~opts:folded
+       |> result_titles |> List.exists (String.starts_with ~prefix:"é_"))
+  in
+  check_spellings ();
+  Sqlite.exec sdb ~sql:"PRAGMA user_version = 8; UPDATE navigation SET kind = kind & 1" ~bind:[||];
+  check_prefix "legacy navigation before backfill"
+    (Search_index.search_navigation ~conn sdb ~q:"e_" ~opts:options);
+  Search_index.backfill_navigation sdb (Datascript.db conn) ~after:0L ~last:Int64.max_int;
+  check_spellings ();
   Sqlite.close sdb
 
 let test_page_only_short_prefix_across_batches () =
@@ -3239,7 +3262,7 @@ let () =
   test_page_only_short_prefix_across_batches ();
   test_partial_navigation_page_prefix ();
   test_page_prefix_normalization_order ();
-  test_picker_prefix_rejects_folded_spellings_before_limit ();
+  test_prefix_rejects_folded_spellings_before_limit ();
   test_combine_results_large_result_benchmark ();
   test_search_blocks_applies_final_limit ();
   test_search_blocks_can_return_matched_count ();
