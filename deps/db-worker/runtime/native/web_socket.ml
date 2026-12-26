@@ -87,6 +87,21 @@ let rec command_loop t (src : _ Eio.Flow.source) =
 let connect_timeout_s = 30.
 let close_timeout_s = 1.
 
+let valid_close_code code =
+  (code >= 1000 && code <= 1014 && code <> 1004 && code <> 1005 && code <> 1006)
+  || (code >= 3000 && code <= 4999)
+
+let parse_close_payload payload =
+  let length = String.length payload in
+  if length = 0 then (1000, "")
+  else if length = 1 then (1002, "")
+  else
+    let code = String.get_uint16_be payload 0 in
+    if not (valid_close_code code) then (1002, "")
+    else
+      let reason = String.sub payload 2 (length - 2) in
+      if String.is_valid_utf_8 reason then (code, reason) else (1007, "")
+
 let connect ~url ~on_event =
   let task, resolver = Db_worker_effect.wait () in
   (* A socketpair rather than a pipe: the read end is imported as an
@@ -123,11 +138,11 @@ let connect ~url ~on_event =
       resolved := true;
       Db_worker_effect.reject resolver (Failure msg))
   in
-  let emit_close code =
+  let emit_close ?(reason = "") code =
     mark_setup_done ();
     if not !close_sent then begin
       close_sent := true;
-      on_event (Close (code, ""))
+      on_event (Close (code, reason))
     end
   in
   let run () =
@@ -201,43 +216,44 @@ let connect ~url ~on_event =
                              read_payload ())
                        in
                        read_payload ()
-                   | `Ping ->
-                       (* RFC 6455 requires a pong carrying the ping's
-                          application data. Control payloads are small, but
-                          reads can still be split by the transport. *)
-                       let pong_payload = Buffer.create 8 in
-                       let rec read_payload () =
-                         Httpun_ws.Payload.schedule_read
-                           payload
-                           ~on_eof:(fun () ->
-                             let len = Buffer.length pong_payload in
+                   | (`Ping | `Connection_close) as control ->
+                       let data = Buffer.create 8 in
+                       let on_eof () =
+                         let s = Buffer.contents data in
+                         match control with
+                         | `Ping ->
+                             let len = String.length s in
                              if len = 0 then Httpun_ws.Wsd.send_pong wsd
                              else
-                               let s = Buffer.contents pong_payload in
-                               let payload =
-                                 Bigstringaf.of_string ~off:0 ~len s
-                               in
+                               let buffer = Bigstringaf.of_string ~off:0 ~len s in
                                Httpun_ws.Wsd.send_pong
-                                 ~application_data:
-                                   { Httpun_ws.IOVec.buffer = payload
-                                   ; off = 0
-                                   ; len }
-                                 wsd)
+                                 ~application_data:{ Httpun_ws.IOVec.buffer; off = 0; len }
+                                 wsd
+                         | `Connection_close ->
+                             let code, reason = parse_close_payload s in
+                             (* httpun-ws 0.2 misindexes Close_code.of_int
+                                for standard codes. Other preserves the wire code. *)
+                             if not (Httpun_ws.Wsd.is_closed wsd) then
+                               Httpun_ws.Wsd.close ~code:(`Other code) wsd;
+                             finish ws;
+                             emit_close ~reason code
+                       in
+                       let rec read_payload () =
+                         Httpun_ws.Payload.schedule_read payload ~on_eof
                            ~on_read:(fun b ~off ~len ->
-                             Buffer.add_string
-                               pong_payload
-                               (Bigstringaf.substring b ~off ~len);
+                             Buffer.add_string data (Bigstringaf.substring b ~off ~len);
                              read_payload ())
                        in
                        read_payload ()
-                   | `Connection_close | `Pong | `Other _ ->
+                   | `Pong | `Other _ ->
                        Httpun_ws.Payload.schedule_read payload
                          ~on_eof:(fun () -> ())
                          ~on_read:(fun _ ~off:_ ~len:_ -> ()))
             ; eof =
                 (fun ?error:_ () ->
+                   let locally_closing = ws.state >= 2 in
                    finish ws;
-                   emit_close 1000)
+                   emit_close (if locally_closing then 1000 else 1006))
             }
           in
           let module Client = struct

@@ -283,6 +283,21 @@ let () =
     (title = Some (Wire.String ("#" ^ token ^ " and [[[QA]]]")))
 
 let () =
+  let db = Datascript.db conn in
+  let page = Option.get (Ldb.get_page db (String "page1")) in
+  let blocks = Ldb.get_page_blocks db page.id in
+  ignore (Outliner_tree.cached_page_tree db page.id (fun () ->
+      Wire.Array (Outliner_tree.page_blocks_vec_tree db blocks page)));
+  Outliner_tree.with_property_cache db (fun cache ->
+      List.iter (fun (block : Datascript.pulled_entity) ->
+          ignore (Render_snapshot.direct_plain_property_datoms ~cache db block.pulled_id)) blocks;
+      check "plain rows share scans within a batch"
+        (blocks <> [] && Hashtbl.length cache.direct_property_scans = List.length blocks));
+  Outliner_tree.with_property_cache db (fun cache ->
+      check "page cache drops row scans between batches"
+        (Hashtbl.length cache.direct_property_scans = 0))
+
+let () =
   if !failures > 0 then begin
     Printf.printf "%d failures\n%!" !failures;
     exit 1

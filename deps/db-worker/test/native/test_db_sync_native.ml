@@ -1469,7 +1469,7 @@ let test_flush_pending_honors_stop_upload_debug_flag () =
                 tx_id ];
           (* cljs with-redefs [sync-apply/prepare-upload-tx-entries ...] *)
           Sync_apply.prepare_upload_tx_entries_fn :=
-            (fun ?repo:_repo ?server_db:_server_db _conn _pending ->
+            (fun ?repo:_repo ?server_db:_server_db ?deferred:_deferred _conn _pending ->
                incr prepare_calls;
                ([], [], []));
           ignore (Sync_apply.set_upload_stopped test_repo true);
@@ -3228,6 +3228,163 @@ let test_prepare_upload_drops_deep_missing_refs () =
                      = db_add live "block/title" (Wire.String "kept"))
               | _ -> Alcotest.fail "entry has no tx-data")
           | _ -> Alcotest.fail "expected one tx entry"))
+
+(* A strict missing-ref failure is a dependency wait, not a payload that
+   benefits from immediate re-sanitization. Actual flush processing must keep
+   the row pending so the exact missing dependency can arrive later. *)
+let test_flush_missing_dependency ~removed () =
+  preserve_state (fun () ->
+      Sync_deps.graph_e2ee := Some (fun _ -> false);
+      let conn, ops, _p, child1, child2, _c3 = setup_parent_child () in
+      mark_graph_remote conn;
+      with_datascript_conns conn (Some ops) (fun () ->
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          let confirmed = Option.get (Sync_state.server_conn test_repo) in
+          let client, sent = sent_client () in
+          Hashtbl.replace Sync_apply.repo_latest_remote_tx test_repo 0;
+          let page_id =
+            match Ldb.value child1 "block/page" with
+            | Some (Ref id) -> id
+            | _ -> failwith "child has no block/page"
+          in
+          let page = Option.get (Ldb.ent_of_id (Conn.db display) page_id) in
+          let page_ref = block_uuid_lookup (entity_block_uuid page) in
+          let original_ms =
+            match Ldb.value page "block/updated-at" with
+            | Some (Int64 n | Instant n) -> n
+            | _ -> failwith "missing page timestamp"
+          in
+          let earlier = Int64.succ original_ms in
+          let later = Int64.succ earlier in
+          let missing_uuid = fresh_uuid () in
+          let missing_ref = block_uuid_lookup (Wire.Uuid missing_uuid) in
+          let title = Printf.sprintf "kept [[%s]]" missing_uuid in
+          let waiting = List.init 50 (fun _ -> fresh_uuid ()) in
+          let tx_id = List.hd waiting in
+          let newer = fresh_uuid () in
+          let edited = block_uuid_lookup (entity_block_uuid child2) in
+          (* Model the pending overlay state behind a dependency wait: the
+             target is present in the display graph, but its create has not
+             reached the confirmed server base yet. persist-op? false keeps
+             this fixture setup out of the outbox. *)
+          let phantom_id = (Datascript.db display).max_eid + 1 in
+          ignore
+            (Datascript.transact_conn
+               ~tx_meta:[ "persist-op?", Bool false ] display
+               [ Add (Entity_id phantom_id, "block/uuid", Uuid missing_uuid)
+               ; Add (Entity_id phantom_id, "block/title", String "pending dependency")
+               ; Add (Entity_id phantom_id, "block/page", Ref page_id)
+               ; Add (Entity_id phantom_id, "block/parent", Ref page_id)
+               ; Add (Entity_id phantom_id, "block/order", String "a0")
+               ; Add (Entity_id phantom_id, "block/created-at", Int64 1L)
+               ; Add (Entity_id phantom_id, "block/updated-at", Int64 1L) ]);
+          check "fixture target is visible in the display graph"
+            (ent_by_block_uuid (Datascript.db display) missing_uuid <> None);
+          seed_client_op_txs test_repo
+            (List.mapi (fun i id ->
+               let uuid = if i = 0 && not removed then entity_block_uuid child2 else Wire.Uuid missing_uuid in
+               let target = block_uuid_lookup uuid in
+               let outliner_op = if i = 0 then "save-block" else "insert-blocks" in
+               seed_tx ~created_at:1 ~outliner_op id
+                ~forward_ops:
+                  [ Wire.Array
+                      [ kw "save-block"
+                      ; Wire.Array
+                          [ wire_map
+                              [ "block/uuid", uuid
+                              ; "block/title", Wire.String title ]
+                          ; Wire.Nil ] ] ]
+                ~tx_data_v:
+                  (tx_data
+                     [ db_add target "block/title" (Wire.String title)
+                     ; db_add target "block/refs" missing_ref
+                     ; db_retract page_ref "block/updated-at" (Wire.Int64 original_ms)
+                     ; db_add page_ref "block/updated-at" (Wire.Int64 earlier) ])) waiting);
+          if not removed then
+            seed_client_op_txs test_repo
+              [ seed_tx ~created_at:2 ~outliner_op:"save-block" newer
+                  ~tx_data_v:(tx_data [ db_add edited "block/title" (Wire.String "newer") ]) ];
+          ignore
+            (Db_transact.transact display
+               [ db_add (block_uuid_lookup (entity_block_uuid child1))
+                   "block/title" (Wire.String "independent tail")
+               ; db_add page_ref "block/updated-at" (Wire.Int64 later) ]
+               [ "outliner-op", Keyword "save-block" ]);
+          let tail_id =
+            match
+              List.filter
+                (fun (row : Sync_client_op.pending_tx_row) -> row.tx_id <> newer && not (List.mem row.tx_id waiting))
+                (Sync_apply.pending_tx_rows test_repo ())
+            with
+            | [ row ] -> row.tx_id
+            | _ -> failwith "expected one independent tail row"
+          in
+          let flush () = await_unit (Sync_apply.flush_pending test_repo client) in
+          let sent_tx_ids () =
+            List.filter_map (wire_get_str "tx-id")
+              (List.concat_map payload_txs !sent)
+          in
+          flush ();
+          check "missing dependency waits in the outbox"
+            (List.mem tx_id (Sync_client_op.get_pending_local_tx_ids test_repo ()));
+          check "missing dependency is not terminal"
+            (Sync_client_op.get_failed_local_tx_count test_repo = 0);
+          check "a later save cannot overtake a deferred save on the same block"
+            (not (List.mem newer (sent_tx_ids ())));
+          check "dependency wait does not block an independent upload"
+            (List.mem tail_id (sent_tx_ids ()));
+          let apply_sent () =
+            List.concat_map payload_txs !sent |> List.iter (fun entry ->
+                let tx = read_transit_str (str_field "tx" entry) in
+                server_apply_entry confirmed
+                  (wire_map [ "tx-data", tx; "outliner-op", kw (str_field "outliner-op" entry) ]))
+          in
+          let page_time () =
+            let page = Option.get (Ldb.ent_of_id (Conn.db confirmed) page_id) in
+            Option.bind (Ldb.value page "block/updated-at") Common_util.timestamp_ms
+          in
+          apply_sent ();
+          check "the independent save advances the page timestamp" (page_time () = Some later);
+          Sync_apply.finish_upload_request client;
+          ignore
+            (Sync_apply.mark_pending_txs_false ~rebuild:false test_repo
+               [ tail_id ]);
+          sent := [];
+          flush ();
+          check "unchanged missing dependency does not upload"
+            (not (List.mem tx_id (sent_tx_ids ())));
+          check "unchanged missing dependency remains pending"
+            (List.mem tx_id (Sync_client_op.get_pending_local_tx_ids test_repo ()));
+          if removed then begin
+            ignore (Datascript.transact_conn ~tx_meta:[ "persist-op?", Bool false ] display
+                      [ RetractEntity (Entity_id phantom_id) ]);
+            flush ();
+            check "a removed target no longer waits on confirmation"
+              (not (List.mem tx_id (Sync_client_op.get_pending_local_tx_ids test_repo ())))
+          end else begin
+          let server_eid = (Datascript.db confirmed).max_eid + 1 in
+          ignore
+            (Datascript.transact_conn confirmed
+               [ Add (Entity_id server_eid, "block/uuid", Uuid missing_uuid)
+               ; Add (Entity_id server_eid, "block/title", String "created dependency")
+               ; Add (Entity_id server_eid, "block/page", Ref page_id)
+               ; Add (Entity_id server_eid, "block/parent", Ref page_id)
+               ; Add (Entity_id server_eid, "block/order", String "a0")
+               ; Add (Entity_id server_eid, "block/created-at", Int64 1L)
+               ; Add (Entity_id server_eid, "block/updated-at", Int64 1L) ]);
+          flush ();
+          check "dependency creation retries the upload"
+            (List.mem tx_id (sent_tx_ids ()));
+          apply_sent ();
+          check "a delayed save cannot rewind the confirmed page timestamp"
+            (page_time () = Some later);
+          Sync_apply.finish_upload_request client;
+          ignore (Sync_apply.mark_pending_txs_false ~rebuild:false test_repo (sent_tx_ids ()));
+          sent := [];
+          flush ();
+          check "the newer save follows the confirmed earlier batch"
+            (List.mem newer (sent_tx_ids ()))
+          end))
 
 (* b96e0400c1: retractEntity on a property entity derives per-value
    db/retract ops for every datom carrying its ident — otherwise the
@@ -23072,6 +23229,12 @@ let () =
             test_upload_rebase_missing_property_ref_keeps_content_and_tail
         ; Alcotest.test_case "prepare-upload-drops-deep-missing-refs-test"
             `Quick test_prepare_upload_drops_deep_missing_refs
+        ; Alcotest.test_case
+            "flush-keeps-missing-ref-upload-pending-until-dependency-arrives-test"
+            `Quick
+            (test_flush_missing_dependency ~removed:false)
+        ; Alcotest.test_case "flush-rechecks-removed-dependency" `Quick
+            (test_flush_missing_dependency ~removed:true)
         ; Alcotest.test_case
             "sanitize-tx-derives-property-value-retracts-test" `Quick
             test_sanitize_tx_derives_property_value_retracts

@@ -7,6 +7,11 @@ open Datascript
 
 let field k v = (Wire.keyword k, v)
 
+let rec datom_attr_value attr = function
+  | [] -> None
+  | (d : datom) :: rest ->
+      if String.equal attr d.a then Some d.v else datom_attr_value attr rest
+
 let map_get (k : string) (pairs : (Wire.t * Wire.t) list) : Wire.t option =
   List.find_map (function
     | Wire.Keyword key, v when String.equal key k -> Some v
@@ -69,8 +74,7 @@ let ref_value_summary db (eid : entity_id) : Wire.t =
           | _ -> acc) [] db Eavt ~e:e.id ()
         |> List.rev
       in
-      let get attr = List.find_map (fun (d : datom) ->
-        if String.equal attr d.a then Some d.v else None) fields in
+      let get attr = datom_attr_value attr fields in
       let tag_idents =
         List.filter_map
           (fun id ->
@@ -174,6 +178,42 @@ let attribute_value_to_plain db (a : attr) (v : value) : Wire.t =
       in
       ref_value_summary db ref_id
   | _ -> Ds_wire.transit_of_value v
+
+(* Memoize reference summaries for one immutable read/render batch. The key
+   includes the attribute because node-property targets can resolve through
+   the property that created the value block. *)
+type plain_ref_cache =
+  { values : (attr * value, Wire.t) Hashtbl.t
+  ; ref_attrs : (attr, bool) Hashtbl.t
+  }
+
+let new_plain_ref_cache () : plain_ref_cache =
+  { values = Hashtbl.create 63; ref_attrs = Hashtbl.create 31 }
+
+let reset_plain_ref_values (cache : plain_ref_cache) = Hashtbl.reset cache.values
+
+let attribute_value_to_plain_cached ~(cache : plain_ref_cache) db attr value =
+  match value with
+  | Ref _ | Int64 _ | Float _ ->
+      let key = attr, value in
+      (match Hashtbl.find_opt cache.values key with
+       | Some plain -> plain
+       | None ->
+           let is_ref_attr =
+             match Hashtbl.find_opt cache.ref_attrs attr with
+             | Some result -> result
+             | None ->
+                 let result = Ldb.ref_attr db attr in
+                 Hashtbl.replace cache.ref_attrs attr result;
+                 result
+           in
+           let plain =
+             if is_ref_attr then attribute_value_to_plain db attr value
+             else Ds_wire.transit_of_value value
+           in
+           Hashtbl.add cache.values key plain;
+           plain)
+  | _ -> attribute_value_to_plain db attr value
 
 (* number->letters / number->roman *)
 let number_to_letters n =
@@ -309,20 +349,20 @@ let ns_of a =
   | Some i -> Some (String.sub a 0 i)
   | None -> None
 
-let includes s sub =
-  let n = String.length s and m = String.length sub in
-  let rec loop i =
-    i + m <= n && (String.sub s i m = sub || loop (i + 1))
-  in
-  m = 0 || loop 0
+let includes s sub = String_scan.contains s sub
 
 let db_property_pred (a : attr) : bool =
-  match ns_of a with
-  | Some ns ->
-      List.mem ns logseq_property_namespaces
-      || includes ns ".property"
-      || List.mem a public_db_attribute_properties
-  | None -> List.mem a public_db_attribute_properties
+  let slash = Ns_util.last_index_char a '/' in
+  (slash >= 0
+   &&
+   let rec mem_last_namespace = function
+     | [] -> false
+     | ns :: rest ->
+         Ns_util.prefix_equals_slice a slash ns || mem_last_namespace rest
+   in
+   mem_last_namespace logseq_property_namespaces
+   || Ns_util.contains_within a ".property" slash)
+  || List.mem a public_db_attribute_properties
 
 (* entity-forward-map *)
 let entity_forward_map ?(properties : attr list option)

@@ -14921,6 +14921,7 @@ let () =
      {|<!DOCTYPE opml><opml><body><outline text="A"/></body></opml>|}]
 
 let () = with_test_entry (fun () ->
+  let dialogs = !Dialogs_state.st in
   let previous_host = !Host.host_op and previous_flush = !Runtime.app_flush
   and previous_width=Host.inner_width () and previous_height=Host.inner_height () in
   Host.set_window_size 1280. 1000.;
@@ -14931,11 +14932,13 @@ let () = with_test_entry (fun () ->
   let store=Lui_store.create () in
   let backend={backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
-  let app=Lui_app.create backend () (fun () () -> ()) (fun _ _ _ ->
+  let app=Lui_app.create backend () (fun () () -> ()) (fun ctx _ _ ->
+    Dialogs_state.mount ctx Dialogs_state.initial;
     Ui_components.overlay_typography (Lui_elements.column
       ~foreground:"var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))))"
       [Importer.view ()])) in
   Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app);Host.host_op:=previous_host;
+    Dialogs_state.st := dialogs;
     Runtime.app_flush:=previous_flush;Host.set_window_size previous_width previous_height;
     Theme_vars.set_dark false;Theme_vars.set_accent "logseq";
     check "Disposing Import releases its viewport subscription" (listener_count ()=listeners_before)) (fun () ->
@@ -14988,6 +14991,33 @@ let () = with_test_entry (fun () ->
         expect "Cancelling Import releases its native picker callback"
           (Hashtbl.length Browser_ui.pick_pending=0)
       end) choices;
+    let press_choice name =
+      ignore (Lui_app.dispatch_event app (Press (List.assoc name choices)));ignore (Lui_app.flush app);
+      let payload=Queue.pop requests in
+      let open Yojson.Safe.Util in
+      member "request" payload |> to_int in
+    let complete_pick request file_name =
+      Platform.emit_event "files-picked" (Js.Json.JObject
+        ["request",Js.Json.JNumber (float_of_int request);
+         "files",Js.Json.JArray [|Js.Json.JObject ["name",Js.Json.JString file_name]|]]);
+      Host.drain () in
+    let prompt_default () =
+      Option.map (fun (prompt: Dialogs_state.prompt) -> prompt.default_value)
+        (Dialogs_state.value ()).prompt in
+    let older=press_choice "import-notion" in
+    let newer=press_choice "import-roam" in
+    complete_pick newer "newer.json";
+    expect "The newer import picker opens its name prompt" (prompt_default ()=Some "newer");
+    complete_pick older "older.zip";
+    expect "A stale import picker cannot replace the newer selection" (prompt_default ()=Some "newer");
+    Dialogs_state.close_all ();
+    let pending=press_choice "import-notion" in
+    Dialogs_state.prompt ~title:"another prompt" ~on_submit:(fun _ -> ()) ();
+    complete_pick pending "other.zip";
+    expect "A stale import picker cannot replace another prompt"
+      (Option.exists (fun (prompt: Dialogs_state.prompt) -> prompt.title="another prompt")
+         (Dialogs_state.value ()).prompt);
+    Dialogs_state.close_all ();
     let layout=Lui_layout.create () in
     List.iter (fun (mode,name) ->
       let snapshot=Ui_theme.snapshot mode in

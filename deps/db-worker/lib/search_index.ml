@@ -110,6 +110,69 @@ module U16 = struct
         in
         scan 0 0
 
+  let sub_string_utf8 (text : string) total start len =
+    let start = min total (max 0 start) in
+    let len = max 0 (min len (total - start)) in
+    if len = 0 then ""
+    else begin
+      let end_ = start + len in
+      let byte_len = String.length text in
+      let buf = Buffer.create (min byte_len (len * 4)) in
+      let replacement = Uchar.of_int 0xFFFD in
+      let rec scan byte_pos unit_pos =
+        if byte_pos < byte_len && unit_pos < end_ then begin
+          let decoded = String.get_utf_8_uchar text byte_pos in
+          let uchar = Uchar.utf_decode_uchar decoded in
+          let cp = Uchar.to_int uchar in
+          let byte_next = byte_pos + Uchar.utf_decode_length decoded in
+          let width = if cp > 0xFFFF then 2 else 1 in
+          let unit_end = unit_pos + width in
+          if unit_end > start then begin
+            if unit_pos >= start && unit_end <= end_ then
+              Buffer.add_utf_8_uchar buf uchar
+            else begin
+              let overlap_start = max start unit_pos in
+              let overlap_end = min end_ unit_end in
+              for _ = overlap_start to overlap_end - 1 do
+                Buffer.add_utf_8_uchar buf replacement
+              done
+            end
+          end;
+          scan byte_next unit_end
+        end
+      in
+      scan 0 0;
+      Buffer.contents buf
+    end
+
+  let ends_with_utf8 (text : string) (suffix : t) : bool =
+    let m = Array.length suffix in
+    if m = 0 then true
+    else begin
+      let ring = Array.make m 0 in
+      let feed u unit_pos = ring.(unit_pos mod m) <- u in
+      let byte_len = String.length text in
+      let rec scan byte_pos unit_pos =
+        if byte_pos >= byte_len then unit_pos
+        else begin
+          let decoded = String.get_utf_8_uchar text byte_pos in
+          let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+          let byte_next = byte_pos + Uchar.utf_decode_length decoded in
+          if cp <= 0xFFFF then begin
+            feed cp unit_pos;
+            scan byte_next (unit_pos + 1)
+          end else begin
+            let cp' = cp - 0x10000 in
+            feed (0xD800 lor (cp' lsr 10)) unit_pos;
+            feed (0xDC00 lor (cp' land 0x3FF)) (unit_pos + 1);
+            scan byte_next (unit_pos + 2)
+          end
+        end
+      in
+      let total = scan 0 0 in
+      total >= m && ring_eq_at ring suffix total m 0
+    end
+
   let char_at (u : t) i = u.(i)
 end
 
@@ -730,6 +793,27 @@ let snippet_window (text : U16.t) (idx : int) (match_len : int) (window_len : in
   let snippet_end = min text_len (snippet_start + window_len) in
   U16.sub_string text snippet_start (snippet_end - snippet_start)
 
+(* Search snippets are bounded even when titles are not. Decode only the
+   candidate window on native UTF-8 strings instead of materializing the whole
+   title as a UTF-16 array before cutting a few hundred units out of it. *)
+let snippet_window_utf8 text text_len idx match_len window_len =
+  let window_start = max 0 (idx - (window_len / 2)) in
+  let min_end = min text_len (idx + match_len) in
+  let window_end = min text_len (max min_end (window_start + window_len)) in
+  let window =
+    U16.of_string
+      (U16.sub_string_utf8 text text_len window_start (window_end - window_start))
+  in
+  let relative_idx = idx - window_start in
+  let break_idx = find_break_before window 0 relative_idx in
+  let relative_start =
+    min (window_end - window_start)
+      (max 0 (match break_idx with Some b -> b + 1 | None -> 0))
+  in
+  let snippet_start = window_start + relative_start in
+  let snippet_end = min text_len (snippet_start + window_len) in
+  U16.sub_string_utf8 text text_len snippet_start (snippet_end - snippet_start)
+
 let highlight_terms_u (text_u : U16.t) (terms : string list) (max_len : int) : string =
   let clipped = U16.sub_u text_u 0 max_len in
   (* find-matches must see the clipped *string*: cljs clips the string
@@ -755,7 +839,7 @@ let count_byte_substring (text : string) (needle : string) : int =
   else
     let rec loop i count =
       if i + n > len then count
-      else if Ns_util.string_eq_at text needle i n 0 then loop (i + n) (count + 1)
+      else if String_scan.match_bytes text i needle 0 n then loop (i + n) (count + 1)
       else loop (i + 1) count
     in
     loop 0 0
@@ -773,7 +857,7 @@ let strip_highlight_markers (s : string) : string =
       let n = String.length src and m = String.length pattern in
       let b = Buffer.create n in
       let rec go i =
-        if i + m <= n && Ns_util.string_eq_at src pattern i m 0 then go (i + m)
+        if String_scan.match_at src i pattern then go (i + m)
         else if i < n then begin
           Buffer.add_char b src.[i]; go (i + 1)
         end
@@ -783,9 +867,8 @@ let strip_highlight_markers (s : string) : string =
     rep_all (rep_all s ~pattern:snippet_highlight_start) ~pattern:snippet_highlight_end
   end
 
-let keep_result_tail (result : string) (text : string) : bool =
+let keep_result_tail (result : string) ends_with : bool =
   let plain = U16.of_string (strip_highlight_markers result) in
-  let text_u = U16.of_string text in
   let tail =
     match U16.last_index_of plain ellipsis_u with
     | Some idx ->
@@ -793,7 +876,7 @@ let keep_result_tail (result : string) (text : string) : bool =
           (Array.length plain - idx - Array.length ellipsis_u)
     | None -> plain
   in
-  U16.length tail = 0 || U16.ends_with text_u tail
+  U16.length tail = 0 || ends_with tail
 
 (* strip leading/trailing literal "..." (cljs replace #"^(?:\.{3})|(?:\.{3})$") *)
 let strip_edge_dots (s : string) : string =
@@ -833,10 +916,16 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
         in
         (match text', matches with
          | Some text_s, (m1 :: _ as ms) ->
-             let text_u = U16.of_string text_s in
-             let prefix =
-               U16.sub_string text_u 0 (min snippet_prefix_length (Array.length text_u))
+             let text_len, slice, window, ends_with =
+               if Fz.native_utf8_strings then
+                 let len = Unicode.js_length text_s in
+                 len, U16.sub_string_utf8 text_s len, snippet_window_utf8 text_s len,
+                 U16.ends_with_utf8 text_s
+               else
+                 let units = U16.of_string text_s in
+                 U16.length units, U16.sub_string units, snippet_window units, U16.ends_with units
              in
+             let prefix = slice 0 (min snippet_prefix_length text_len) in
              let merged_window_len =
                max 0 (max_snippet_length - snippet_prefix_length - Array.length ellipsis_u)
              in
@@ -848,7 +937,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
              let match_terms = List.map (fun m -> m.term) ms in
              let m2 = match ms with _ :: m2 :: _ -> Some m2 | _ -> None in
              let use_window =
-               Array.length text_u > max_snippet_length
+               text_len > max_snippet_length
                && (match m2 with Some m -> m.mend | None -> m1.mend) >= max_snippet_length
              in
              let close =
@@ -861,7 +950,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
              let result =
                if not use_window then highlight_terms text_s terms max_snippet_length
                else if use_merge then
-                 let snip = snippet_window text_u m1.idx m1.len merged_window_len in
+                 let snip = window m1.idx m1.len merged_window_len in
                  prefix ^ snippet_ellipsis
                  ^ highlight_terms snip match_terms merged_window_len
                else begin
@@ -871,7 +960,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                  if prefix_full_hit then
                    let snip2 =
                      match m2 with
-                     | Some m -> snippet_window text_u m.idx m.len split_window_len
+                     | Some m -> window m.idx m.len split_window_len
                      | None -> ""
                    in
                    let hp =
@@ -880,7 +969,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                    hp ^ snippet_ellipsis ^ highlight_terms snip2 term2 split_window_len
                  else if cross_prefix_hit then
                    let prefix_for_split =
-                     U16.sub_string text_u 0 (min m1.mend (Array.length text_u))
+                     slice 0 (min m1.mend text_len)
                    in
                    let cross_window_len =
                      max 0
@@ -890,7 +979,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                    in
                    let snip2 =
                      match m2 with
-                     | Some m -> snippet_window text_u m.idx m.len cross_window_len
+                     | Some m -> window m.idx m.len cross_window_len
                      | None -> ""
                    in
                    let hp =
@@ -899,10 +988,10 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                    in
                    hp ^ snippet_ellipsis ^ highlight_terms snip2 term2 cross_window_len
                  else
-                   let snip1 = snippet_window text_u m1.idx m1.len split_window_len in
+                   let snip1 = window m1.idx m1.len split_window_len in
                    let snip2 =
                      match m2 with
-                     | Some m -> snippet_window text_u m.idx m.len split_window_len
+                     | Some m -> window m.idx m.len split_window_len
                      | None -> ""
                    in
                    prefix ^ snippet_ellipsis
@@ -913,7 +1002,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
              in
              if (not (String.length result >= 3
                       && String.sub result (String.length result - 3) 3 = "..."))
-                && not (keep_result_tail result text_s)
+                && not (keep_result_tail result ends_with)
              then Some (result ^ "...")
              else Some result
          | _ -> base)

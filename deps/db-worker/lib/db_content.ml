@@ -13,22 +13,54 @@ let page_ref_without_nested_re = Regexp.compile "\\[\\[([^\\[\\]]+)\\]\\]"
 
 let page_ref s = "[[" ^ s ^ "]]"
 
+let lowercase_hex_digit c = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+
+let rec uuid_body_chars_at s start i =
+  i = 36
+  ||
+  let c = s.[start + i] in
+  (match i with
+   | 8 | 13 | 18 | 23 -> c = '-'
+   | _ -> lowercase_hex_digit c)
+  && uuid_body_chars_at s start (i + 1)
+
+let uuid_body_at s start =
+  start + 36 <= String.length s && uuid_body_chars_at s start 0
+
+let exact_uuid s = String.length s = 36 && uuid_body_at s 0
+
+let id_ref_at s start =
+  start + 40 <= String.length s
+  && s.[start] = '['
+  && s.[start + 1] = '['
+  && uuid_body_at s (start + 2)
+  && s.[start + 38] = ']'
+  && s.[start + 39] = ']'
+
+let find_id_ref s pos =
+  let n = String.length s in
+  let rec loop i =
+    if i + 40 > n then None
+    else if id_ref_at s i then Some (i, i + 40)
+    else loop (i + 1)
+  in
+  if pos >= n then None else loop pos
+
 (* cljs get-matched-ids — distinct uuids captured by id-ref-pattern. *)
 let get_matched_ids (content : string) : string list =
+  let seen = Hashtbl.create 8 in
   let rec loop pos acc =
-    match Regexp.exec ~pos id_ref_re content with
+    match find_id_ref content pos with
     | None -> List.rev acc
-    | Some m ->
-        let uuid =
-          match m.Regexp.groups.(1) with
-          | Some u -> u
-          | None -> ""
-        in
-        loop m.Regexp.last (uuid :: acc)
+    | Some (start, stop) ->
+        let uuid = String.sub content (start + 2) 36 in
+        if Hashtbl.mem seen uuid then loop stop acc
+        else begin
+          Hashtbl.add seen uuid ();
+          loop stop (uuid :: acc)
+        end
   in
-  List.fold_left
-    (fun acc u -> if u <> "" && not (List.mem u acc) then acc @ [ u ] else acc)
-    [] (loop 0 [])
+  loop 0 []
 
 (* Match the editor's Title_refs.is_name_end. A display title can be
    edited again, so shortening #[[tag]]next would change the tag. *)
@@ -128,6 +160,100 @@ let content_id_ref_to_page (content : string) (refs : entity list) : string =
       | _ -> c)
     content refs
 
+type title_ref_rewrite =
+  { tr_title : string
+  ; tr_uuid : string
+  ; tr_keep_tag : bool
+  ; tr_tagged : string
+  ; tr_untagged : string
+  }
+
+let simple_title_rewrite (rewrite : title_ref_rewrite) =
+  (* Replacement markup can create new references, and adjacent references can
+     change each other's tag boundaries. In those cases keep the upstream
+     rewrite order exactly; plain separated references are independent and can
+     be applied in one scan. *)
+  not (String.contains rewrite.tr_title '[')
+  && not (String.contains rewrite.tr_title ']')
+  && not (exact_uuid rewrite.tr_title)
+
+let adjacent_id_refs content =
+  let rec loop pos previous_stop =
+    match find_id_ref content pos with
+    | None -> false
+    | Some (start, stop) ->
+        start = previous_stop || loop stop stop
+  in
+  loop 0 (-1)
+
+let rewrite_title_refs_sequential ~preserve_bracketed_tags content entries =
+  List.fold_left
+    (fun c (rewrite : title_ref_rewrite) ->
+      let c =
+        if not rewrite.tr_keep_tag && not (contains_space rewrite.tr_title) then
+          replace_all ~require_tag_end:preserve_bracketed_tags c
+            ~pattern:("#" ^ page_ref rewrite.tr_uuid)
+            ~replacement:rewrite.tr_tagged
+        else c
+      in
+      replace_all ~skip_tagged:rewrite.tr_keep_tag c
+        ~pattern:(page_ref rewrite.tr_uuid)
+        ~replacement:rewrite.tr_untagged)
+    content entries
+
+let rewrite_title_refs_direct ~preserve_bracketed_tags content entries =
+  let table = Hashtbl.create 31 in
+  List.iter
+    (fun (rewrite : title_ref_rewrite) ->
+      if not (Hashtbl.mem table rewrite.tr_uuid) then
+        Hashtbl.add table rewrite.tr_uuid rewrite)
+    entries;
+  let n = String.length content in
+  let output = ref None in
+  let copied_from = ref 0 in
+  let pos = ref 0 in
+  while !pos < n do
+    match find_id_ref content !pos with
+    | None -> pos := n
+    | Some (start, stop) ->
+        let uuid = String.sub content (start + 2) 36 in
+        (match Hashtbl.find_opt table uuid with
+         | None -> ()
+         | Some rewrite ->
+             let tagged = start > 0 && content.[start - 1] = '#' in
+             let replacement =
+               if tagged then
+                 if rewrite.tr_keep_tag then None
+                 else if not (contains_space rewrite.tr_title)
+                         && ((not preserve_bracketed_tags) || tag_ends_at content stop)
+                 then Some (rewrite.tr_tagged, true)
+                 else Some (rewrite.tr_untagged, false)
+               else Some (rewrite.tr_untagged, false)
+             in
+             (match replacement with
+              | None -> ()
+              | Some (replacement, consume_hash) ->
+                  let b =
+                    match !output with
+                    | Some b -> b
+                    | None ->
+                        let b = Buffer.create n in
+                        output := Some b;
+                        b
+                  in
+                  let replacement_start = if consume_hash then start - 1 else start in
+                  Buffer.add_substring b content !copied_from
+                    (replacement_start - !copied_from);
+                  Buffer.add_string b replacement;
+                  copied_from := stop));
+        pos := stop
+  done;
+  match !output with
+  | None -> content
+  | Some b ->
+      Buffer.add_substring b content !copied_from (n - !copied_from);
+      Buffer.contents b
+
 (* id-ref->title-ref — [[uuid]] -> [[title]] (and #[[uuid]] -> #title
    for single-word titles). Only page refs participate. *)
 let id_ref_to_title_ref ?(preserve_bracketed_tags = false) ?(page_title = title_of)
@@ -135,26 +261,30 @@ let id_ref_to_title_ref ?(preserve_bracketed_tags = false) ?(page_title = title_
   if not (Regexp.test id_ref_re content) then content
   else
     let page_refs = List.filter Ldb.is_page refs in
-    List.fold_left
-      (fun c (r : entity) ->
-        match page_title r, uuid_of r with
-        | Some title, Some u ->
-            let keep_tag =
-              preserve_bracketed_tags
-              && (String.contains title '[' || String.contains title ']')
-            in
-            let c =
-              if not keep_tag && not (contains_space title) then
-                replace_all ~require_tag_end:preserve_bracketed_tags c
-                  ~pattern:("#" ^ page_ref u)
-                  ~replacement:("#" ^ title)
-              else c
-            in
-            replace_all ~skip_tagged:keep_tag c
-              ~pattern:(page_ref u) ~replacement:(page_ref title)
-        | _ -> c)
-      content
-      (sort_refs (List.filter (fun e -> Option.is_some (title_of e)) page_refs))
+    let sorted_refs =
+      sort_refs (List.filter (fun e -> Option.is_some (title_of e)) page_refs)
+    in
+    let entries =
+      List.filter_map
+        (fun (r : entity) ->
+          match page_title r, uuid_of r with
+          | Some title, Some uuid ->
+              Some
+                { tr_title = title
+                ; tr_uuid = uuid
+                ; tr_keep_tag =
+                    preserve_bracketed_tags
+                    && (String.contains title '[' || String.contains title ']')
+                ; tr_tagged = "#" ^ title
+                ; tr_untagged = page_ref title
+                }
+          | _ -> None)
+        sorted_refs
+    in
+    if List.for_all simple_title_rewrite entries && not (adjacent_id_refs content) then
+      rewrite_title_refs_direct ~preserve_bracketed_tags content entries
+    else
+      rewrite_title_refs_sequential ~preserve_bracketed_tags content entries
 
 let renderer_title_refs content refs =
   let page_title page =
@@ -236,25 +366,64 @@ let block_route_resolution db (ref_v : value) (route_name : string)
 
 (* --- recur-replace-uuid-in-block-title (content.cljs) --- *)
 
-let id_or_tag_ref_re =
-  Regexp.compile
-    "(#?)\\[\\[([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\]\\]"
+let rec uuid_key_matches_at content start key i =
+  i = 36
+  || (content.[start + 2 + i] = key.[i]
+      && uuid_key_matches_at content start key (i + 1))
 
-let title_ref_replacement id_to_title ~match_ ~groups ~offset:_ ~input:_ =
-  (* spec regexp groups: groups.(0) is the whole match, captures start at 1 *)
-  let hash_prefix = match groups.(1) with Some s -> s | None -> "" in
-  let id = match groups.(2) with Some s -> s | None -> "" in
-  match List.assoc_opt id id_to_title with
-  | Some ref_title ->
-      if hash_prefix = "#" && not (String.contains ref_title ' ') then
-        "#" ^ ref_title
-      else hash_prefix ^ page_ref ref_title
-  | None -> match_
+let rec title_for_ref_at content start = function
+  | [] -> None
+  | (id, title) :: rest ->
+      if String.length id = 36 && uuid_key_matches_at content start id 0 then
+        Some title
+      else title_for_ref_at content start rest
 
 let replace_title_refs_once content id_to_title =
-  Regexp.replace_all id_or_tag_ref_re
-    ~f:(title_ref_replacement id_to_title)
-    content
+  (* The reference shape is fixed ASCII, so scan it directly instead of
+     allocating regexp match/group state for every candidate. Unmatched ids
+     still consume their reference: regexp replacement uses non-overlapping
+     leftmost matches, so overlapping candidates inside that reference are
+     never visited. *)
+  let n = String.length content in
+  let output = ref None in
+  let copied_from = ref 0 in
+  let pos = ref 0 in
+  while !pos < n do
+    match find_id_ref content !pos with
+    | None -> pos := n
+    | Some (start, stop) ->
+        let tagged = start > 0 && content.[start - 1] = '#' in
+        (match title_for_ref_at content start id_to_title with
+         | None -> ()
+         | Some ref_title ->
+             let replacement_start = if tagged then start - 1 else start in
+             let b =
+               match !output with
+               | Some b -> b
+               | None ->
+                   let b = Buffer.create n in
+                   output := Some b;
+                   b
+             in
+             Buffer.add_substring b content !copied_from
+               (replacement_start - !copied_from);
+             if tagged && not (String.contains ref_title ' ') then begin
+               Buffer.add_char b '#';
+               Buffer.add_string b ref_title
+             end else begin
+               if tagged then Buffer.add_char b '#';
+               Buffer.add_string b "[[";
+               Buffer.add_string b ref_title;
+               Buffer.add_string b "]]"
+             end;
+             copied_from := stop);
+        pos := stop
+  done;
+  match !output with
+  | None -> content
+  | Some b ->
+      Buffer.add_substring b content !copied_from (n - !copied_from);
+      Buffer.contents b
 
 let ref_to_title_entry replace_block_refs (ref_ : entity) =
   match Ldb.value ref_ "block/uuid", Ldb.string_value ref_ "block/title" with
@@ -548,18 +717,21 @@ let replace_inline_tag content name replacement =
       else match_)
     content
 
+(* db-content/replace-tags-with-id-refs, without the final whole-content trim.
+   Line-oriented callers use this to avoid stripping indentation inside blocks. *)
+let replace_tags_with_id_refs_no_trim (content : string)
+    (tags : (attr * value) list list) : string =
+  List.fold_left
+    (fun content tag ->
+      match ref_map_uuid tag, ref_map_string tag "block/title" with
+      | Some u, Some t -> replace_inline_tag content t (page_ref u)
+      | _ -> content)
+    content (sort_ref_maps tags)
+
 (* db-content/replace-tags-with-id-refs *)
 let replace_tags_with_id_refs (content : string) (tags : (attr * value) list list)
     : string =
-  Unicode.trim
-    (List.fold_left
-       (fun content tag ->
-         match ref_map_uuid tag, ref_map_string tag "block/title" with
-         | Some u, Some t ->
-             replace_inline_tag content t (page_ref u)
-         | _ -> content)
-       content
-       (sort_ref_maps tags))
+  Unicode.trim (replace_tags_with_id_refs_no_trim content tags)
 
 (* db-content/replace-tag-refs-with-page-refs — extracted-ref-map version
    for the import pipeline. *)

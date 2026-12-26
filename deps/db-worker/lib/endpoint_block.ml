@@ -116,6 +116,9 @@ let plain_render_block ~cache db (block : entity) : bool =
   |> ( = ) []
 
 let block_positioned_properties_map ~cache db (block : entity) : Wire.t =
+  let own_property_ids, direct_value =
+    Render_snapshot.direct_block_property_lookup ~cache db block.id
+  in
   Wire.Map
     (List.map
        (fun (position, idents) ->
@@ -128,10 +131,8 @@ let block_positioned_properties_map ~cache db (block : entity) : Wire.t =
        (Render_snapshot.block_positioned_property_idents_by_position
           ~cache
           ~tag_ids:(Render_snapshot.tag_ids_of db block.id)
-          ~own_property_ids:
-            (Render_snapshot.direct_block_property_ids db block.id)
-          ~direct_value:(fun a ->
-            Property_maps.entity_direct_value db block.id a)
+          ~own_property_ids
+          ~direct_value
           db
           block.id))
 
@@ -329,6 +330,7 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
                let child_map_base =
                  Plain_value.entity_forward_map db child
                    ~include_derived:(not opts.gb_include_property_block)
+                   ~value_to_plain:(Render_snapshot.property_value_to_plain ~cache db)
                in
                let child_map =
                  match opts.gb_render_data with
