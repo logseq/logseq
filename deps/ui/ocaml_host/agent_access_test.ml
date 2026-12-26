@@ -29,6 +29,18 @@ let run ?(read_state=fun () -> initial) ?(valid=fun () -> true) ?(focus=fun _ _ 
 let expect code result = assert (result |> member "error" |> member "code" = `String code)
 let context_arg s = ["context", run s "listCapabilities" [] |> member "context"]
 let () =
+  let writer = session [App_read;Graph_read;Graph_write] in
+  List.iter (fun (name,field) ->
+    let tool = List.find (fun (t:tool) -> t.name = name) tools in
+    assert (schema tool.input |> member "properties" |> member field |> member "minItems" = `Int 1);
+    let target = if field = "nodes" then [] else ["targetId", `String source] in
+    let args = context_arg writer @ ["key", `String "empty"; field, `List []] @ target in
+    expect "invalidArguments" (run writer name args))
+    ["insertBlockTree","blocks"; "upsertNodes","nodes"; "moveBlocks","blockIds"];
+  let plan : Agent_mutation.plan = {name="moveBlocks"; revision=7; destination=None;
+    edits=[]; ops=[]; operation="move-blocks"} in
+  (try ignore (Agent_mutation.reconcile ~repo:initial.repo ~root:Whole_graph "move" plan);
+       assert false with Reject Conflict -> ());
   let read = session [App_read] in
   let discover = run read "listCapabilities" [] in
   let names = discover |> member "operations" |> to_list |> List.map (fun v -> member "name" v |> to_string) in

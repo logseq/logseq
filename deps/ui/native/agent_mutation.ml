@@ -63,7 +63,7 @@ let outline ~fresh target rows =
 let prepare ~repo ~root (tool:tool) args =
   let name = tool.name in
   let fresh = Ui_services.env_random_uuid in
-  let inspect = G.inspect ~repo ~root in
+  let inspect = G.inspect ~move:(tool.op = Move) ~repo ~root in
   let build endpoint fields =
     Runtime.invoke2 endpoint (Wire.String repo) (Wire.Map fields) in
   match tool.op with
@@ -125,6 +125,9 @@ let receipt key plan revision =
           "revision", `String (string_of_int revision)]
 
 let reconcile ~repo ~root key plan =
+  (* A matching parent and a newer graph revision cannot prove that a
+     last-child reorder committed. Keep the receipt uncertain. *)
+  if plan.operation = "move-blocks" then reject Conflict;
   let* revision, nodes = G.inspect ~repo ~root (changed plan) in
   if revision <= plan.revision || not (List.for_all2 (fun (n:G.node) edit ->
       n.title = edit.title && n.parent = edit.parent) nodes plan.edits)

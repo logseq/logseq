@@ -732,42 +732,23 @@ let lookup_named db kind name selector =
   |> List.filter_map (Option.map Ds_wire.transit_of_pulled)
   |> fun rows -> Wire.Array rows
 
-(* The parent index is ordered by entity ID. Keep the next bounded set of
-   ordering keys and materialize only those entities. Hidden children and
-   selective searches can require another pass over the same immutable index. *)
-module Agent_child = struct
-  type t = string option * string * entity_id
-  let compare = Ldb.compare_block_order ~order_of:(fun (order,_,_) -> order)
-      ~uuid_of:(fun (_,uuid,_) -> uuid)
-end
-module Agent_children = Set.Make (Agent_child)
-
+(* The parent index is in entity order. Project each sibling's ordering
+   key once. Materialize full entities only when the ordered walk needs them. *)
 let iter_agent_children db ~budget (parent:entity) visit =
   let order_key (order,uuid) (d:datom) = match d.a,d.v with
     | "block/order",String s -> Some s,uuid
     | "block/uuid",Uuid id -> order,Some id
     | _ -> order,uuid in
-  let rec batch after =
-    let next = ref Agent_children.empty and count = ref 0 and more = ref false in
-    let keep key =
-      if !count < 101 then (next := Agent_children.add key !next; incr count)
-      else (
-        more := true;
-        let last = Agent_children.max_elt !next in
-        if Agent_child.compare key last < 0 then
-          next := Agent_children.add key (Agent_children.remove last !next)) in
-    fold_datoms (fun () (d:datom) ->
-      budget ();
-      match fold_datoms order_key (None,None) db Eavt ~e:d.e () with
-      | order,Some uuid ->
-          let key = order,uuid,d.e in
-          if Option.fold ~none:true ~some:(fun prev -> Agent_child.compare key prev > 0) after
-          then keep key
-      | _ -> ()) () db Avet ~a:"block/parent" ~v:(Ref parent.id) ();
-    Agent_children.iter (fun (_,_,id) ->
-      Option.iter visit (entity db (Entity_id id))) !next;
-    if !more then batch (Some (Agent_children.max_elt !next)) in
-  batch None
+  let children = fold_datoms (fun acc (d:datom) ->
+    budget ();
+    match fold_datoms order_key (None,None) db Eavt ~e:d.e () with
+    | order,Some uuid -> (order,uuid,d.e) :: acc
+    | _ -> acc) [] db Avet ~a:"block/parent" ~v:(Ref parent.id) () in
+  let compare = Ldb.compare_block_order ~order_of:(fun (order,_,_) -> order)
+      ~uuid_of:(fun (_,uuid,_) -> uuid) in
+  List.iter (fun (_,_,id) ->
+    budget ();
+    Option.iter visit (entity db (Entity_id id))) (List.sort compare children)
 
 (* One immutable worker snapshot per agent read. Restrict traversal before
    projecting titles, and never expand references or return entity maps. *)
@@ -828,8 +809,27 @@ let agent_read db root operation selector =
           | Some e when visible e -> emit 0 e
           | _ -> ()) datoms in
     match operation, selector with
-    | ("selection" | "inspect"), Wire.Array ids ->
+    | ("selection" | "inspect" | "inspectMove"), Wire.Array ids ->
         if List.length ids > 101 then raise (Stop "rows");
+        (* The destination comes first. An ancestor in the moving set would
+           either form a cycle or be canonicalized away by the outliner,
+           making the approval preview disagree with the actual move. *)
+        let module String_set = Set.Make (String) in
+        let moving = match operation, ids with
+          | "inspectMove", _ :: sources ->
+              List.fold_left (fun set -> function
+                | Wire.Uuid id -> String_set.add id set
+                | _ -> invalid_arg "Invalid move source") String_set.empty sources
+          | _ -> String_set.empty in
+        let rec check_parent depth e =
+          budget ();
+          match Ldb.ref_ent e "block/parent" with
+          | None -> ()
+          | Some parent ->
+              if depth = 0 then raise (Stop "depth");
+              if Option.exists (fun id -> String_set.mem id moving) (uuid_str parent)
+              then raise (Stop "denied");
+              check_parent (depth - 1) parent in
         List.iter (function
           | Wire.Uuid id ->
               budget ();
@@ -837,6 +837,7 @@ let agent_read db root operation selector =
                | Some e when visible e && inside e ->
                    if operation = "selection" then rows := Wire.Uuid id :: !rows
                    else (
+                     if operation = "inspectMove" then check_parent 128 e;
                      let parent = match Ldb.ref_ent e "block/parent" with
                        | Some parent when inside parent && visible parent ->
                            Option.fold ~none:Wire.Nil ~some:(fun id -> Wire.Uuid id) (uuid_str parent)

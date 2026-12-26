@@ -65,8 +65,9 @@ let selection ~repo ~root selected =
 
 type node = { uuid:string; title:string; parent:string option; page:bool; built_in:bool }
 
-let inspect ~repo ~root uuids =
-  let* revision, reason, rows = request ~repo ~root "inspect" (ids uuids) in
+let inspect ?(move=false) ~repo ~root uuids =
+  let operation = if move then "inspectMove" else "inspect" in
+  let* revision, reason, rows = request ~repo ~root operation (ids uuids) in
   if reason <> Wire.Nil then reject Limit;
   let node w = match Wire.elems w with
     | [Wire.Uuid uuid; Wire.String title; parent; Wire.Bool page; Wire.Bool built_in] ->

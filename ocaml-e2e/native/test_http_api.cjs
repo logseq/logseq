@@ -698,6 +698,10 @@ test('scoped MCP reads, approval, replay, conflict and revocation', {
   assert.deepEqual(await tool('insertBlockTree', edit), result);
   assert.equal((await tool('insertBlockTree', { ...edit, targetId: page.uuid })).error.code, 'conflict');
   assert.deepEqual(await read(), ['Study notes', 'Active recall', 'Study plan', 'Review tomorrow']);
+  const overlap = await tool('moveBlocks', {
+    context: await context(), key: 'overlap', targetId: page.uuid, blockIds: result.changed,
+  });
+  assert.equal(overlap.error.code, 'denied');
   const uuid = result.changed[1];
   await decide('upsertNodes', { context: await context(), key: 'update', nodes: [{ uuid, title: 'Practice' }] }, 'approve');
   await decide('moveBlocks', { context: await context(), key: 'move', targetId: page.uuid, blockIds: [uuid] }, 'approve');

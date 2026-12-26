@@ -403,7 +403,8 @@ let agent_read_tests () =
     ([ row 1 "Notes"; row 2 "Different source"; row ~hidden:true ~parent:1 3 "Hidden";
        row ~parent:3 4 "Hidden child"; row 5 (String.make 65536 'x'); row 6 "Deep" ]
      @ List.init 12 (fun i -> row ~parent:(6+i) (7+i) "Child")
-     @ List.init 8000 (fun i -> row ~parent:1 (20+i) "Recall")));
+     @ List.init 8000 (fun i -> row ~parent:1 (20+i) "Recall")
+     @ [row ~parent:1 8020 "Last sibling"]));
   let db = Conn.db conn in
   let id n = Wire.Uuid (uuid n) in
   let read root op selector =
@@ -424,6 +425,15 @@ let agent_read_tests () =
   check "large outline is bounded in document order"
     (status = Wire.String "rows" && List.length rows = 100 &&
      List.nth rows 1 = Wire.Array [id 20; Wire.String "Recall"; Wire.Int 1]);
+  check "late scoped match survives a wide sibling list"
+    (read (id 1) "searchBlocks" (Wire.String "Last sibling") =
+      (Wire.Nil, [Wire.Array [id 8020; Wire.String "Last sibling"; Wire.Int 1]]));
+  check "sparse search completes without truncation"
+    (read (id 1) "searchBlocks" (Wire.String "nonexistent") = (Wire.Nil, []));
+  let move items = fst (read Wire.Nil "inspectMove" (Wire.Array (List.map id items))) in
+  check "move rejects nonadjacent descendant and ancestor" (move [2; 10; 7] = Wire.String "denied");
+  check "move rejects a destination under a source" (move [10; 7] = Wire.String "denied");
+  check "move accepts sibling roots" (move [2; 20; 21] = Wire.Nil);
   check "selection contains authorized descendants only"
     (read (id 1) "selection" (Wire.Array [id 2;id 4;id 20]) = (Wire.Nil, [id 20]));
   check "a move cannot target another subtree"

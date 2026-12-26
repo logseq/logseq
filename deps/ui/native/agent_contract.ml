@@ -21,7 +21,7 @@ let scope = function
 
 type shape =
   | Text of int | Uuid | Number of int * int | Flag | Choice of string list
-  | Fields of (string * shape) list | Array of int * shape | Nullable of shape
+  | Fields of (string * shape) list | Array of int * int * shape | Nullable of shape
 
 type tool = {
   op : operation;
@@ -64,7 +64,8 @@ let rec schema shape : J.t =
       kind "object" ["properties", `Assoc (List.map (fun (k, v) -> k, schema v) fields);
         "required", `List (List.map (fun (k, _) -> `String k) fields);
         "additionalProperties", `Bool false]
-  | Array (n, t) -> kind "array" ["items", schema t; "maxItems", `Int n]
+  | Array (minimum, maximum, t) -> kind "array"
+      ["items", schema t; "minItems", `Int minimum; "maxItems", `Int maximum]
   | Nullable t -> `Assoc ["anyOf", `List [schema t; kind "null" []]]
 
 let within_limit s max =
@@ -93,7 +94,9 @@ let validate shape (json : J.t) =
           | None -> reject (Invalid path)
           | Some v -> check path t v) fields;
         if List.length fields <> List.length pairs then reject (Invalid path)
-    | Array (n, t), `List items when List.length items <= n ->
+    | Array (minimum, maximum, t), `List items ->
+        let count = List.length items in
+        if count < minimum || count > maximum then reject (Invalid path);
         List.iteri (fun i -> check (Printf.sprintf "%s[%d]" path i) t) items
     | _ -> reject (Invalid path)
   in
@@ -105,11 +108,11 @@ let pane_shape = Fields [
   "paneId", id; "kind", Text 32; "documentId", Nullable Uuid; "focused", Flag ]
 let pane_result = Fields ["workspaceId", id; "paneId", id]
 let summary = Fields ["uuid", Uuid; "title", Nullable (Text max_bytes); "depth", Number (0,max_depth)]
-let batch = Fields ["items", Array (max_rows, summary);
+let batch = Fields ["items", Array (0, max_rows, summary);
   "truncated", Nullable (Choice ["rows"; "bytes"; "depth"; "time"])]
 let limits = Fields ["rows", id; "depth", id; "bytes", id; "milliseconds", id]
-let metadata = Fields ["name", Text 48; "version", id; "scopes", Array (4, Text 32)]
-let receipt = Fields ["key", handle; "changed", Array (max_rows, Uuid); "revision", handle]
+let metadata = Fields ["name", Text 48; "version", id; "scopes", Array (0, 4, Text 32)]
+let receipt = Fields ["key", handle; "changed", Array (0, max_rows, Uuid); "revision", handle]
 
 let tools =
   let tool op name description permissions fields output =
@@ -126,21 +129,21 @@ let tools =
   let change op name description fields =
     tool op name description [Graph_read; Graph_write] (("key", handle) :: fields) receipt in
   [tool Discover "listCapabilities" "Get the current context handle, granted scopes and limits." [] []
-     (Fields ["context", handle; "version", id; "operations", Array (32, metadata);
-              "scopes", Array (4, Text 32); "limits", limits]);
+     (Fields ["context", handle; "version", id; "operations", Array (0, 32, metadata);
+              "scopes", Array (0, 4, Text 32); "limits", limits]);
    tool Context "getAppContext" "Get the bound source pane, selection and focused pane." [App_read] []
      (Fields ["context", handle; "version", Text 128; "platform", Text 24;
        "locale", Text 64; "theme", Choice ["light"; "dark"]; "workspaceId", id;
        "focusedPaneId", id; "sourcePaneId", id; "documentId", Nullable Uuid;
-       "selection", Array (max_rows, Uuid); "selectionTruncated", Flag;
-       "revision", handle; "corePlugins", Array (64, Text 80)]);
+       "selection", Array (0, max_rows, Uuid); "selectionTruncated", Flag;
+       "revision", handle; "corePlugins", Array (0, 64, Text 80)]);
    tool Panes "listPanes" "List visible panes in the current workspace." [App_read] []
-     (Fields ["panes", Array (max_rows, pane_shape); "truncated", Flag]);
+     (Fields ["panes", Array (0, max_rows, pane_shape); "truncated", Flag]);
    tool Focus "focusPane" "Focus a visible pane in this workspace." [App_read; Navigate]
      ["paneId", id] pane_result;
    tool Plugin_actions "listPluginActions" "List enabled plugin panes that explicitly allow navigation."
      [App_read; Navigate] []
-     (Fields ["actions", Array (max_rows, Fields ["target", Text 193; "effect", Choice ["openPane"]]);
+     (Fields ["actions", Array (0, max_rows, Fields ["target", Text 193; "effect", Choice ["openPane"]]);
               "truncated", Flag]);
    tool Open_plugin "openPluginPane" "Focus an open plugin pane or add it beside the source pane."
      [App_read; Navigate] ["target", Text 193] pane_result;
@@ -152,11 +155,11 @@ let tools =
    read Properties "listProperties" "List accessible properties." [];
    open_document Open_page "openPage"; open_document Open_block "openBlock";
    change Insert "insertBlockTree" "Append plain titles in preorder. Start depth at zero. Requires user approval."
-     ["targetId", Uuid; "blocks", Array (max_rows, Fields ["title", Text 8192; "depth", Number (0,max_depth)])];
+     ["targetId", Uuid; "blocks", Array (1, max_rows, Fields ["title", Text 8192; "depth", Number (0,max_depth)])];
    change Upsert "upsertNodes" "Create a page with null UUID or update a plain block title. Requires user approval."
-     ["nodes", Array (max_rows, Fields ["uuid", Nullable Uuid; "title", Text 8192])];
+     ["nodes", Array (1, max_rows, Fields ["uuid", Nullable Uuid; "title", Text 8192])];
    change Move "moveBlocks" "Preview moving blocks under a target. Requires user approval."
-     ["targetId", Uuid; "blockIds", Array (max_rows, Uuid)] ]
+     ["targetId", Uuid; "blockIds", Array (1, max_rows, Uuid)] ]
 
 let describe tool =
   `Assoc ["name", `String tool.name; "version", `Int version;
