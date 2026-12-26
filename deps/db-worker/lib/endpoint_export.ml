@@ -244,26 +244,11 @@ let import_into_fresh_pool ~repo ~name import =
      browser OPFS directory that import rollback cannot remove. *)
   Endpoint_lifecycle.validate_graph_storage_name repo >>= fun () ->
   let busy () = Db_worker_effect.error (Failure "Import target is already in use") in
-  (* Only the target directory is known to be empty. Sibling search files
-     may predate the import, even when the target graph does not exist. *)
-  let existing_search_files () =
-    if Sqlite.pooled_runtime () then Db_worker_effect.pure []
-    else
-      Endpoint_lifecycle.search_db_files repo
-      |> List.map (fun path ->
-          File_sys.exists path >>= fun exists ->
-          Db_worker_effect.pure (if exists then Some path else None))
-      |> Db_worker_effect.all
-      |> Db_worker_effect.map (List.filter_map Fun.id)
-  in
   if Hashtbl.mem importing_pools name then busy ()
   else begin
     Hashtbl.add importing_pools name ();
     Db_worker_effect.finally
-      (Endpoint_lifecycle.graph_storage_occupied repo >>= fun exists ->
-       if exists then busy ()
-       else
-         existing_search_files () >>= fun preserve ->
+      (Endpoint_lifecycle.prepare_fresh_storage repo >>= fun preserve ->
          Sqlite.prepare_pool ~name >>= fun () ->
          Db_worker_effect.catch (import ()) (fun exn ->
              Endpoint_lifecycle.close_db_aux repo;
