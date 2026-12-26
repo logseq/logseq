@@ -467,44 +467,56 @@ let query_to_terms (q : string) : string list =
 type term_match = { term : string; idx : int; len : int; mend : int }
 
 (* Search snippets and fuzzy verification revisit the same titles on every
-   keystroke. Keep a small byte-bounded cache of UTF-16 unit arrays so long
+   keystroke. Keep small byte-bounded caches of UTF-16 unit arrays so long
    hostile titles do not pay full conversion for every result render. *)
 type utf16_unit_cache =
   { table : (string, U16.t) Hashtbl.t
-  ; mutable bytes : int
+  ; mutable pinned_bytes : int
   }
 
-let utf16_unit_cache =
-  { table = Hashtbl.create 128; bytes = 0 }
+let new_utf16_unit_cache () =
+  { table = Hashtbl.create 128; pinned_bytes = 0 }
 
 let utf16_unit_cache_mu = Mutex.create ()
-let utf16_unit_cache_budget = 4 * 1024 * 1024
+let utf16_unit_cache_budget = 2 * 1024 * 1024
 let utf16_unit_entry_overhead = 96
+let normalized_unit_cache = new_utf16_unit_cache ()
+let lowercase_unit_cache = new_utf16_unit_cache ()
 
 let utf16_unit_entry_bytes text units =
   String.length text + utf16_unit_entry_overhead
   + (Array.length units * (Sys.word_size / 8))
 
-let cached_utf16_units text =
-  match
+let lookup_cached_units cache text =
+  Mutex.protect utf16_unit_cache_mu (fun () ->
+      Hashtbl.find_opt cache.table text)
+
+let cache_units cache text units =
+  let entry_bytes = utf16_unit_entry_bytes text units in
+  if entry_bytes <= utf16_unit_cache_budget then
     Mutex.protect utf16_unit_cache_mu (fun () ->
-        Hashtbl.find_opt utf16_unit_cache.table text)
-  with
+        match Hashtbl.find_opt cache.table text with
+        | Some _ -> ()
+        | None ->
+            if cache.pinned_bytes + entry_bytes > utf16_unit_cache_budget then begin
+              Hashtbl.clear cache.table;
+              cache.pinned_bytes <- 0
+            end;
+            Hashtbl.replace cache.table text units;
+            cache.pinned_bytes <- cache.pinned_bytes + entry_bytes);
+  units
+
+let cached_utf16_units text =
+  match lookup_cached_units normalized_unit_cache text with
+  | Some units -> units
+  | None -> cache_units normalized_unit_cache text (U16.of_string text)
+
+let lowercase_units text =
+  match lookup_cached_units lowercase_unit_cache text with
   | Some units -> units
   | None ->
-      let units = U16.of_string text in
-      let entry_bytes = utf16_unit_entry_bytes text units in
-      if entry_bytes <= utf16_unit_cache_budget then
-        Mutex.protect utf16_unit_cache_mu (fun () ->
-            if utf16_unit_cache.bytes + entry_bytes > utf16_unit_cache_budget then begin
-              Hashtbl.clear utf16_unit_cache.table;
-              utf16_unit_cache.bytes <- 0
-            end;
-            Hashtbl.replace utf16_unit_cache.table text units;
-            utf16_unit_cache.bytes <- utf16_unit_cache.bytes + entry_bytes);
-      units
-
-let lowercase_units text = cached_utf16_units (Unicode.lowercase text)
+      cache_units lowercase_unit_cache text
+        (cached_utf16_units (Unicode.lowercase text))
 
 let overlap_match (a : term_match) (b : term_match) =
   a.idx < b.mend && b.idx < a.mend
