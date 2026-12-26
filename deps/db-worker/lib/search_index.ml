@@ -2606,7 +2606,26 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
       ^ " GROUP BY id"
     in
     let rows =
-      if candidate_limit > 0 then
+      if lookup_prefix = "" then begin
+        (* A whitespace-only probe has no usable navigation key: canonical
+           names are trimmed before indexing. Preserve the old indexed-title
+           fallback for this degenerate query instead of reading every page. *)
+        let indexed_prefix = Fz.search_normalize true prefix in
+        let fallback_sql, query =
+          if has_trigram indexed_prefix then
+            "select id from blocks_fts where id = page and title match ?",
+            fts_phrase_input indexed_prefix
+          else
+            (* Trigrams need three code points and LIKE only folds ASCII. *)
+            "select id from blocks where id = page and (title like ? escape '\\' or title glob '*[^ -~]*')",
+            "%" ^ like_escape indexed_prefix ^ "%"
+        in
+        if candidate_limit > 0 then
+          exec_rows search_db ~sql:(fallback_sql ^ " order by length(title) limit ?")
+            ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int candidate_limit) |]
+        else exec_rows search_db ~sql:fallback_sql ~bind:[| Sqlite.Text query |]
+      end
+      else if candidate_limit > 0 then
         exec_rows search_db ~sql:(sql ^ " ORDER BY length(nav_name), nav_name, id LIMIT ?")
           ~bind:[| Sqlite.Text lookup_prefix; Sqlite.Integer (Int64.of_int candidate_limit) |]
       else
@@ -2618,7 +2637,7 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
     let read = Ev.batch_reader ~max_entries:256 graph_db in
     rows
     |> List.filter_map (function
-           | [| Sqlite.Text id; Sqlite.Text _ |] ->
+           | [| Sqlite.Text id |] | [| Sqlite.Text id; Sqlite.Text _ |] ->
                Option.bind
                  (find_datom graph_db Avet ~a:"block/uuid" ~v:(Uuid id) ())
                  (fun entity_datom ->
