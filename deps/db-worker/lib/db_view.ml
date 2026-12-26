@@ -1741,11 +1741,11 @@ let sort_by_single_property db (s : sorting_item) (entities : entity list)
         in
         List.iter (fun (e : entity) -> Hashtbl.replace row_ids e.id e) entities;
         let seen = Hashtbl.create (List.length entities) in
-        let sorted = Seq.fold_left (fun acc (d : datom) ->
+        let sorted = fold_datoms (fun acc (d : datom) ->
           match Hashtbl.find_opt row_ids d.e with
           | Some e when not (Hashtbl.mem seen d.e) ->
               Hashtbl.replace seen d.e (); e :: acc
-          | _ -> acc) [] (datoms db Avet ~a:s.s_id ()) in
+          | _ -> acc) [] db Avet ~a:s.s_id () in
         let sorted = if s.s_asc then List.rev sorted else sorted in
         let missing = List.filter (fun (e : entity) -> not (Hashtbl.mem seen e.id)) entities
           |> List.sort (fun (a : entity) (b : entity) -> if s.s_asc then compare a.id b.id else compare b.id a.id) in
@@ -2501,7 +2501,7 @@ let page_eids_tbl ?(require_uuid = false) db (excluded : (entity_id, unit) Hasht
   | _ ->
       let pages = Hashtbl.create 1024 in
       let count =
-        Seq.fold_left
+        fold_datoms
           (fun n (d : datom) ->
              if Hashtbl.mem excluded d.e
                 || (require_uuid && not (eid_has_uuid_logged db d.e))
@@ -2510,8 +2510,7 @@ let page_eids_tbl ?(require_uuid = false) db (excluded : (entity_id, unit) Hasht
                Hashtbl.replace pages d.e ();
                n + 1
              end)
-          0
-          (datoms db Avet ~a:"block/name" ())
+          0 db Avet ~a:"block/name" ()
       in
       page_eids_memo := Some (db, require_uuid, (count, pages));
       (count, pages)
