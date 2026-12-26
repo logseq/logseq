@@ -108,6 +108,11 @@ let () =
     Fest.deep_equal (Json_codec.parse escaped) (Wire.String text) Fest.expect;
     Fest.equal (Edn_parser.to_edn_string (Edn_parser.of_edn_string escaped))
       ("\"" ^ text ^ "\"") Fest.expect);
+  Fest.test "mirror names stop at a whole Unicode scalar" (fun () ->
+    let fit = String.make 158 'a' ^ {js|😀|js} in
+    let split = String.make 159 'a' in
+    Fest.deep_equal (Markdown_mirror.normalize_file_stem fit) (Some fit) Fest.expect;
+    Fest.deep_equal (Markdown_mirror.normalize_file_stem (split ^ {js|😀|js})) (Some split) Fest.expect);
   Fest.test "large titles use UTF-8 bytes on the JavaScript runtime" (fun () ->
     let repeat n s = String.concat "" (List.init n (fun _ -> s)) in
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1365 {js|界|js})) false Fest.expect;

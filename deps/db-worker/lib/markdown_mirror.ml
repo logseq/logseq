@@ -76,14 +76,13 @@ type job =
   ; page_id : entity_id
   ; db : db
   ; opts : opts
-  ; old_stem : string option
   ; old_path : string option
   ; new_path : string option
   ; delete_ : bool }
 
 let repo_enabled : (string, unit) Hashtbl.t = Hashtbl.create 8
 
-let queued_page_jobs : (string, (entity_id, job) Hashtbl.t) Hashtbl.t =
+let queued_page_jobs : (string, db * (entity_id, job) Hashtbl.t) Hashtbl.t =
   Hashtbl.create 8
 
 let flush_timers : (string, Timers.timer) Hashtbl.t = Hashtbl.create 8
@@ -109,34 +108,6 @@ let max_file_stem_length = 160
 let reserved_windows_device_name s =
   List.mem (Unicode.uppercase s) reserved_windows_device_names
 
-let utf8_len cp =
-  if cp <= 0x7F then 1
-  else if cp <= 0x7FF then 2
-  else if cp <= 0xFFFF then 3
-  else 4
-
-let cap_utf8_bytes max_bytes s =
-  let units = Unicode.utf16_units s in
-  let n = Array.length units in
-  let rec loop index bytes units_used =
-    if index >= n then units_used
-    else
-      let u = units.(index) in
-      let cp, width =
-        if u >= 0xD800 && u <= 0xDBFF && index + 1 < n
-           && units.(index + 1) >= 0xDC00 && units.(index + 1) <= 0xDFFF
-        then
-          (0x10000 + ((u - 0xD800) lsl 10) + (units.(index + 1) - 0xDC00), 2)
-        else if u >= 0xD800 && u <= 0xDFFF then (0xFFFD, 1)
-        else (u, 1)
-      in
-      let bytes' = bytes + utf8_len cp in
-      if bytes' > max_bytes then units_used
-      else loop (index + width) bytes' (units_used + width)
-  in
-  let units_used = loop 0 0 0 in
-  if units_used = Array.length units then s else Unicode.js_sub s 0 units_used
-
 let normalize_file_stem (s : string) : string option =
   let s =
     Unicode.nfc s
@@ -145,15 +116,9 @@ let normalize_file_stem (s : string) : string option =
     |> replace_all_const trailing_space_or_dot_re ""
   in
   let s =
-    (* cljs (subs s' 0 max-file-stem-length) — UTF-16 code units. That
-       unit count does not bound on-disk UTF-8 filename bytes; cap both so
-       atomic temporary names also stay inside the 255-byte component limit. *)
-    let capped =
-      if Unicode.js_length s > max_file_stem_length then
-        Unicode.js_sub s 0 max_file_stem_length
-      else s
-    in
-    cap_utf8_bytes max_file_stem_length capped
+    (* The old atomic writer admitted 210 bytes before ".md" and its
+       42-byte temporary suffix. Keep existing names and the UTF-16 cap. *)
+    Worker_text.truncate_utf8 ~max_units:max_file_stem_length ~max_bytes:210 s
   in
   if str_blank s || reserved_windows_device_name s then None else Some s
 
@@ -184,6 +149,14 @@ let non_journal_page (page : entity) : bool =
 let uuid_of (e : entity) : string =
   match Ldb.value e "block/uuid" with Some (Uuid u) -> u | _ -> ""
 
+let stem_key s = Unicode.nfc (Unicode.uppercase s)
+
+let numbered_suffix = Regexp.compile " \\([0-9]+\\)$"
+
+let related_stems stem =
+  let base = replace_all_const numbered_suffix "" stem in
+  if base = stem then [stem] else [stem; base]
+
 let build_stem_index db : stem_index =
   let index = Hashtbl.create 256 in
   Datascript.datoms db Datascript.Avet ~a:"block/name" ()
@@ -195,6 +168,7 @@ let build_stem_index db : stem_index =
                   Ldb.value page "block/uuid" )
               with
               | Some stem, Some (Uuid u) ->
+                  let stem = stem_key stem in
                   let s =
                     Option.value (Hashtbl.find_opt index stem)
                       ~default:SS.empty
@@ -217,6 +191,7 @@ let update_stem_index index ~db_before ~db_after ~page_ids : stem_index =
   let remove_uuid page =
     match normalize_file_stem_opt (Ldb.string_value page "block/title") with
     | Some old_stem ->
+        let old_stem = stem_key old_stem in
         (match Hashtbl.find_opt index' old_stem with
          | Some uuids ->
              let uuids' = SS.remove (uuid_of page) uuids in
@@ -228,6 +203,7 @@ let update_stem_index index ~db_before ~db_after ~page_ids : stem_index =
   let add_uuid page =
     match normalize_file_stem_opt (Ldb.string_value page "block/title") with
     | Some new_stem ->
+        let new_stem = stem_key new_stem in
         let s =
           Option.value (Hashtbl.find_opt index' new_stem) ~default:SS.empty
         in
@@ -245,16 +221,14 @@ let update_stem_index index ~db_before ~db_after ~page_ids : stem_index =
     page_ids;
   index'
 
-let pages_with_file_stem repo db stem : entity list =
-  match Hashtbl.find_opt (stem_index repo db) stem with
+let indexed_pages db index key =
+  match Hashtbl.find_opt index key with
   | None -> []
   | Some uuids ->
       SS.elements uuids
-      |> List.filter_map (fun u ->
-             entity db (Lookup_ref ("block/uuid", Uuid u)))
-      |> List.sort (fun a b -> compare (uuid_of a) (uuid_of b))
+      |> List.filter_map (fun u -> entity db (Lookup_ref ("block/uuid", Uuid u)))
 
-let page_relative_path repo db (page : entity) ~(opts : opts) : string option =
+let page_relative_path ?index repo db (page : entity) ~(opts : opts) : string option =
   if Ldb.is_journal page then
     let day =
       match Ldb.value page "block/journal-day" with
@@ -268,16 +242,21 @@ let page_relative_path repo db (page : entity) ~(opts : opts) : string option =
     match normalize_file_stem_opt (Ldb.string_value page "block/title") with
     | None -> None
     | Some stem ->
-        let dups = pages_with_file_stem repo db stem in
-        let idx =
-          match List.find_index (fun p -> uuid_of p = uuid_of page) dups with
-          | Some i -> i + 1
-          | None -> 1
+        let index = match index with Some i -> i | None -> stem_index repo db in
+        let key = stem_key stem in
+        let suffix i = " (" ^ string_of_int i ^ ")" in
+        let rec available i =
+          if Hashtbl.mem index (key ^ suffix i) then available (i + 1) else i
         in
-        let stem' =
-          if idx = 1 then stem else stem ^ " (" ^ string_of_int idx ^ ")"
+        let rec assign i = function
+          | [] -> stem
+          | p :: rest ->
+              let i = if i = 1 then 1 else available i in
+              if uuid_of p = uuid_of page then
+                if i = 1 then stem else stem ^ suffix i
+              else assign (i + 1) rest
         in
-        Some ("pages/" ^ stem' ^ ".md")
+        Some ("pages/" ^ assign 1 (indexed_pages db index key) ^ ".md")
 
 (* cljs platform/node.cljs path-under-data-dir — cljs mirror paths stay
    relative ("<enc>/mirror/markdown") and the platform storage functions
@@ -375,32 +354,26 @@ let expand_collision_page_ids ~(db_before : db) ~(db_after : db)
     if not (Hashtbl.mem seen id) then Hashtbl.add seen id ()
   in
   List.iter add affected;
-  let add_group db index stem =
-    match Hashtbl.find_opt index stem with
-    | Some uuids ->
-        SS.iter
-          (fun uuid ->
-            match entity db (Lookup_ref ("block/uuid", Uuid uuid)) with
-            | Some page when non_journal_page page -> add page.id
-            | _ -> ())
-          uuids
-    | None -> ()
+  let key db id =
+    match entity db (Entity_id id) with
+    | Some page when non_journal_page page ->
+        Option.map stem_key (normalize_file_stem_opt (Ldb.string_value page "block/title"))
+    | _ -> None
   in
-  List.iter
-    (fun pid ->
-      (match entity db_before (Entity_id pid) with
-       | Some page when non_journal_page page ->
-           (match normalize_file_stem_opt (Ldb.string_value page "block/title") with
-            | Some stem -> add_group db_before index_before stem
-            | None -> ())
-       | _ -> ());
-      match entity db_after (Entity_id pid) with
-      | Some page when non_journal_page page ->
-          (match normalize_file_stem_opt (Ldb.string_value page "block/title") with
-           | Some stem -> add_group db_after index_after stem
-           | None -> ())
-      | _ -> ())
-    affected;
+  let changed = List.fold_left (fun changed id ->
+      let before = key db_before id and after = key db_after id in
+      if before = after then changed
+      else List.fold_left (fun acc -> function
+          | None -> acc
+          | Some stem -> SS.add stem acc) changed [before; after]) SS.empty affected in
+  SS.iter (fun stem ->
+      List.iter (fun key ->
+          let add_group db index =
+            List.iter (fun (page : entity) -> add page.id) (indexed_pages db index key)
+          in
+          add_group db_before index_before;
+          add_group db_after index_after)
+        (related_stems stem)) changed;
   Hashtbl.fold (fun id () acc -> id :: acc) seen []
 
 (* ---------- enabled / platform ---------- *)
@@ -936,7 +909,7 @@ let deleted_page (page : entity option) : bool =
   | None -> true
   | Some p -> not (mirrorable_page p)
 
-let page_job repo ~(db_before : db) ~(db_after : db) (page_id : entity_id)
+let page_job repo ~index_before ~index_after ~(db_before : db) ~(db_after : db) (page_id : entity_id)
     (opts : opts) : job =
   let before_page = entity db_before (Entity_id page_id) in
   let after_page = entity db_after (Entity_id page_id) in
@@ -944,21 +917,18 @@ let page_job repo ~(db_before : db) ~(db_after : db) (page_id : entity_id)
     Option.bind before_page (fun p ->
         Option.map
           (fun r -> mirror_path repo r)
-          (page_relative_path repo db_before p ~opts))
+          (page_relative_path ~index:index_before repo db_before p ~opts))
   in
   let new_path =
     Option.bind after_page (fun p ->
         Option.map
           (fun r -> mirror_path repo r)
-          (page_relative_path repo db_after p ~opts))
+          (page_relative_path ~index:index_after repo db_after p ~opts))
   in
   { repo
   ; page_id
   ; db = db_after
   ; opts
-  ; old_stem =
-      Option.bind before_page (fun p ->
-          normalize_file_stem_opt (Ldb.string_value p "block/title"))
   ; old_path
   ; new_path
   ; delete_ = deleted_page after_page }
@@ -966,12 +936,10 @@ let page_job repo ~(db_before : db) ~(db_after : db) (page_id : entity_id)
 let queue_job (job : job) : unit =
   let table =
     match Hashtbl.find_opt queued_page_jobs job.repo with
-    | Some t -> t
-    | None ->
-        let t = Hashtbl.create 16 in
-        Hashtbl.replace queued_page_jobs job.repo t;
-        t
+    | Some (_, t) -> t
+    | None -> Hashtbl.create 16
   in
+  Hashtbl.replace queued_page_jobs job.repo (job.db, table);
   Hashtbl.replace table job.page_id
     (match Hashtbl.find_opt table job.page_id with
      | Some old ->
@@ -979,11 +947,7 @@ let queue_job (job : job) : unit =
             superseded by another edit must still delete the original mirror
             file, not merely the intermediate renamed path. *)
          { job with
-           old_stem =
-             (match old.old_path with
-              | Some _ -> old.old_stem
-              | None -> job.old_stem)
-         ; old_path =
+           old_path =
              (match old.old_path with
               | Some _ -> old.old_path
               | None -> job.old_path) }
@@ -992,26 +956,36 @@ let queue_job (job : job) : unit =
 let drain_repo_jobs repo : job list =
   match Hashtbl.find_opt queued_page_jobs repo with
   | None -> []
-  | Some t ->
+  | Some (db, t) ->
       Hashtbl.remove queued_page_jobs repo;
-      Hashtbl.fold (fun _ j acc -> j :: acc) t []
-
-let path_claimed_by_other (job : job) (path : string) : bool =
-  match job.old_stem with
-  | None -> false
-  | Some stem ->
-      pages_with_file_stem job.repo job.db stem
-      |> List.exists (fun (other : entity) ->
-             other.id <> job.page_id
-             && mirrorable_page other
-             &&
-             match page_relative_path job.repo job.db other ~opts:job.opts with
-             | Some relative -> mirror_path job.repo relative = path
-             | None -> false)
+      Hashtbl.fold (fun _ (j : job) acc -> { j with db } :: acc) t []
 
 let delete_unclaimed_file job path =
-  if path_claimed_by_other job path then Db_worker_effect.pure ()
-  else delete_file path
+  let open Db_worker_effect.Infix in
+  let key = stem_key (Filename.remove_extension (Filename.basename path)) in
+  let index = stem_index job.repo job.db in
+  let owners =
+    related_stems key
+    |> List.concat_map (indexed_pages job.db index)
+    |> List.filter_map (fun (page : entity) ->
+        if not (mirrorable_page page) then None
+        else Option.map (mirror_path job.repo)
+            (page_relative_path ~index job.repo job.db page ~opts:job.opts))
+  in
+  let owners = if job.delete_ then owners else Option.to_list job.new_path @ owners in
+  match List.find_opt (fun dest -> stem_key dest = stem_key path) owners with
+  | None -> delete_file path
+  | Some dest when dest = path -> Db_worker_effect.pure ()
+  | Some dest ->
+      File_sys.exists path >>= fun exists ->
+      if not exists then Db_worker_effect.pure ()
+      else
+        File_sys.exists dest >>= fun claimed ->
+        if not claimed then delete_file path
+        else
+          File_sys.realpath dest >>= fun current ->
+          File_sys.realpath path >>= fun previous ->
+          if current = previous then Db_worker_effect.pure () else delete_file path
 
 let rec run_job (job : job) : Wire.t Db_worker_effect.t =
   let open Db_worker_effect.Infix in
@@ -1097,7 +1071,7 @@ let handle_tx_report repo (report : tx_report) (opts : opts)
       let jobs =
         List.map
           (fun pid ->
-             page_job repo ~db_before:report.db_before
+             page_job repo ~index_before ~index_after ~db_before:report.db_before
                ~db_after:report.db_after pid opts)
           affected
       in
