@@ -1,6 +1,34 @@
-let nfc s = Uunf_string.normalize_utf_8 `NFC s
-let nfkc s = Uunf_string.normalize_utf_8 `NFKC s
-let nfd s = Uunf_string.normalize_utf_8 `NFD s
+(* Uunf always builds fresh output. A string is already normalized when no
+   scalar decomposes, every scalar has canonical combining class zero, and no
+   adjacent pair is a primary composite. Once nonzero combining classes are
+   ruled out, canonical reordering cannot change adjacency, so the adjacent
+   composite probe is sufficient. Malformed input still goes through Uunf to
+   preserve its U+FFFD replacement behavior. *)
+let normalization_may_change s =
+  let len = String.length s in
+  let rec scan previous i =
+    if i >= len then false
+    else begin
+      let decoded = String.get_utf_8_uchar s i in
+      if not (Uchar.utf_decode_is_valid decoded) then true
+      else begin
+        let u = Uchar.utf_decode_uchar decoded in
+        let cp = Uchar.to_int u in
+        if previous >= 0 && Uunf.composite (Uchar.of_int previous) u <> None then true
+        else if cp < 0x80 then scan cp (i + Uchar.utf_decode_length decoded)
+        else if Array.length (Uunf.decomp u) <> 0 || Uunf.ccc u <> 0 then true
+        else scan cp (i + Uchar.utf_decode_length decoded)
+      end
+    end
+  in
+  scan (-1) 0
+
+let normalize_utf_8 form s =
+  if normalization_may_change s then Uunf_string.normalize_utf_8 form s else s
+
+let nfc s = normalize_utf_8 `NFC s
+let nfkc s = normalize_utf_8 `NFKC s
+let nfd s = normalize_utf_8 `NFD s
 
 let decode_utf8 s =
   let rec loop i acc =
