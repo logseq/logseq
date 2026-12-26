@@ -776,6 +776,131 @@
       (editor/save-current-block! {:force? true})
       (is (empty? @sent) "bar isn't saved with the text of the block left"))))
 
+(deftest save-current-block-keeps-the-title-an-asset-upload-gave-the-block
+  (test-helper/load-test-files [{:page {:block/title "foo"}
+                                 :blocks [{:block/title "zlib"}]}])
+  (let [block (some #(when (= "zlib" (:block/title %)) %) (:block/_page (db/get-page "foo")))
+        id (:block/uuid block)
+        uploads @#'editor/*asset-uploads
+        input-id (str "edit-block-" id)
+        input #js {:value ""}
+        sent (atom [])]
+    ;; the upload's tx is in the db: the block has the asset's title and checksum
+    (d/transact! (db/get-db test-helper/test-db false)
+                 [{:db/id (:db/id block) :logseq.property.asset/checksum "c1"}])
+    (reset! uploads {id {:title "zlib" :checksum "c1"}})
+    (try
+      (with-redefs [state/get-editor-action (constantly nil)
+                    state/get-edit-block (constantly block)
+                    state/get-edit-input-id (constantly input-id)
+                    gdom/getElement (fn [id] (when (= input-id id) input))
+                    editor/save-block-aux! (fn [_block value _opts] (swap! sent conj value) nil)]
+        (editor/save-current-block!)
+        (is (empty? @sent) "the editor's blank text from before the upload isn't saved over the title")
+        (editor/save-current-block! {:force? true})
+        (is (= ["zlib"] @sent) "nor when forced")
+
+        (reset! sent [])
+        (set! (.-value input) "hello")
+        (editor/save-current-block!)
+        (is (= ["zlib hello"] @sent) "text typed since the upload began goes after the title")
+
+        (reset! sent [])
+        (set! (.-value input) "")
+        (reset! uploads {id {:title "zlib" :checksum "c2"}})
+        (editor/save-current-block!)
+        (is (= [""] @sent) "until its upload is in the db, the editor's text is the block's")
+
+        (reset! sent [])
+        (reset! uploads {})
+        (editor/save-current-block!)
+        (is (= [""] @sent) "and once the upload is done, too"))
+      (finally
+        (reset! uploads {})))))
+
+(deftest edit-uploaded-asset-block-keeps-text-typed-meanwhile
+  (let [id #uuid "5d0f3c8e-6a52-4a8f-9a0e-1f7f8d1c2b3a"
+        block {:block/uuid id}
+        uploads @#'editor/*asset-uploads
+        input-id (str "edit-block-" id)
+        input #js {:value "" :selectionStart 0}
+        *editing (atom input-id)
+        edited (atom [])
+        set-content (atom [])
+        saved (atom 0)
+        edit-after-upload! (fn []
+                             (reset! uploads {id {:title "zlib" :checksum "c1"}})
+                             (reset! edited [])
+                             (reset! set-content [])
+                             (reset! saved 0)
+                             (#'editor/edit-uploaded-asset-block! block))]
+    (try
+      (with-redefs [state/get-edit-input-id (fn [] @*editing)
+                    gdom/getElement (fn [id] (when (= input-id id) input))
+                    editor/edit-block! (fn [b pos & _] (swap! edited conj [(:block/uuid b) pos]) nil)
+                    state/set-edit-content! (fn [& args] (swap! set-content conj (vec args)))
+                    editor/save-current-block! (fn [& _] (swap! saved inc) nil)]
+        (edit-after-upload!)
+        (is (= [[id :max]] @edited) "nothing typed: edited from the asset's title, as before")
+        (is (empty? @set-content))
+        (is (contains? @uploads id) "the editor's blank text stays guarded until that edit is done")
+
+        (set! (.-value input) "hello")
+        (set! (.-selectionStart input) 5)
+        (edit-after-upload!)
+        (is (empty? @edited) "typed: not edited from the db's text, which would put it over what was typed")
+        (is (= [[input-id "zlib hello" true 10]] @set-content) "the editor keeps it, after the title")
+        (is (= 1 @saved) "and it's saved")
+        (is (not (contains? @uploads id)) "the editor's text is no longer from before the upload")
+
+        (set! (.-selectionStart input) 2)
+        (edit-after-upload!)
+        (is (= [[input-id "zlib hello" true 7]] @set-content) "the caret stays where it was in what was typed")
+
+        (reset! *editing (str "edit-block-" (random-uuid)))
+        (edit-after-upload!)
+        (is (= [[id :max]] @edited) "another block being edited: edited from the asset's title, as before")
+        (is (empty? @set-content)))
+      (finally
+        (reset! uploads {})))))
+
+(deftest db-based-save-assets-guards-the-edited-block-it-replaces-until-done
+  (async done
+    (let [edit-id #uuid "0b5f7f0e-2c1b-4f8e-8f6d-7d4c3b2a1908"
+          uploads @#'editor/*asset-uploads
+          during (atom nil)
+          edited (atom nil)]
+      (-> (p/with-redefs [assets-handler/ensure-assets-dir! (fn [_repo]
+                                                              (p/resolved ["/tmp/repo" "assets"]))
+                          model/get-today-journal-title (constantly "Today")
+                          model/get-journal-page (constantly {:block/uuid #uuid "f43caf78-18c4-4724-99d2-b2f61f697a0e"})
+                          state/get-edit-block (constantly {:block/uuid edit-id
+                                                            :block/title ""})
+                          state/get-edit-content (constantly "")
+                          editor/new-asset-block (fn [_repo _file opts]
+                                                   (p/resolved {:block/uuid (:block/uuid opts)
+                                                                :block/title "zlib"
+                                                                :logseq.property.asset/checksum "c1"}))
+                          outliner-op/insert-blocks! (fn [_blocks _target _opts]
+                                                       (reset! during @uploads))
+                          db/entity (fn [lookup]
+                                      (when (= lookup [:block/uuid edit-id])
+                                        {:block/uuid edit-id}))
+                          editor/edit-block! (fn [block pos & _]
+                                               (reset! edited [(:block/uuid block) pos @uploads])
+                                               nil)]
+            (editor/db-based-save-assets! "repo" [#js {:name "zlib.pdf"}]))
+          (p/then (fn [_]
+                    (is (= {edit-id {:title "zlib" :checksum "c1"}} @during)
+                        "the edited block is guarded while the upload is on its way")
+                    (is (= [edit-id :max {edit-id {:title "zlib" :checksum "c1"}}] @edited)
+                        "and while it's edited from the asset's title")
+                    (is (= {} @uploads) "then no more")))
+          (p/catch #(is (nil? %)))
+          (p/finally (fn []
+                       (reset! uploads {})
+                       (done)))))))
+
 (deftest block-default-collapsed-respects-ignore-block-collapsed-flag
   (with-redefs [db/entity (constantly nil)]
     (is (true? (editor/block-default-collapsed?
