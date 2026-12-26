@@ -314,7 +314,7 @@ let validate_sqlite_import_file ~name ~path =
 (* Validate the replacement before touching the live graph, then move it
    into place only after the old database has checkpointed and closed. The
    backup copy lets a failed reopen roll back to the old database. *)
-let import_existing_sqlite_db ~repo ~name data =
+let import_existing_sqlite_db_with ~repo ~name stage_temp =
   let open Db_worker_effect.Infix in
   let dir = Endpoint_lifecycle.db_dir repo in
   let target = Endpoint_lifecycle.db_path repo in
@@ -334,7 +334,7 @@ let import_existing_sqlite_db ~repo ~name data =
   in
   let install =
     File_sys.mkdir_p dir >>= fun () ->
-    File_sys.write_binary temp data >>= fun () ->
+    stage_temp temp >>= fun () ->
     validate_sqlite_import_file ~name ~path:temp;
     Db_worker_effect.all
       (List.map remove_if_exists [ temp ^ "-wal"; temp ^ "-shm"; temp ^ "-journal" ])
@@ -369,6 +369,10 @@ let import_existing_sqlite_db ~repo ~name data =
   in
   Db_worker_effect.finally install cleanup_temp
 
+let import_existing_sqlite_db ~repo ~name data =
+  import_existing_sqlite_db_with ~repo ~name (fun temp ->
+      File_sys.write_binary temp data)
+
 (* :thread-api/import-db-binary [repo data] *)
 let import_db_binary args =
   let repo = repo_arg0 args in
@@ -400,6 +404,34 @@ let import_db_binary args =
     Endpoint_lifecycle.validate_graph_storage_name repo >>= fun () ->
     Sqlite.prepare_pool ~name >>= fun () -> import_existing_sqlite_db ~repo ~name data
   end
+
+let valid_import_id id =
+  String.length id = 32 &&
+  String.for_all (function
+      | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_' -> true
+      | _ -> false) id
+
+(* The CLI stages a private copy under the destination graph. The worker
+   consumes it by rename without accepting a caller-supplied host path. *)
+let import_db_file args =
+  let open Db_worker_effect.Infix in
+  let repo = repo_arg0 args in
+  match arg args 1 with
+  | Some (Wire.String id) when valid_import_id id && Unicode.trim repo <> "" ->
+      let name = Graph_dir.pool_name repo in
+      let dir = Filename.concat (Endpoint_lifecycle.db_dir repo) (".sqlite-import-" ^ id) in
+      let source = Filename.concat dir "db.sqlite" in
+      Endpoint_lifecycle.validate_graph_storage_name repo >>= fun () ->
+      File_sys.is_symbolic_link dir >>= fun linked_dir ->
+      if linked_dir then Db_worker_effect.error (Failure "Invalid SQLite staging directory")
+      else
+        File_sys.is_symbolic_link source >>= fun linked_file ->
+        File_sys.is_file source >>= fun regular ->
+        if linked_file || not regular then Db_worker_effect.error (Failure "Invalid SQLite staging file")
+        else
+          Sqlite.prepare_pool ~name >>= fun () ->
+          import_existing_sqlite_db_with ~repo ~name (File_sys.rename source)
+  | _ -> Db_worker_effect.error (Invalid_argument "import-db-file: invalid staging id")
 
 (* cljs :export/error-unexpected notification posted via
    platform/post-message!; OCaml posts to all clients like the other
@@ -620,6 +652,7 @@ let init () =
   Dispatcher.register "thread-api/export-db-binary" export_db_binary;
   register_export_client_ops_db_binary ();
   Dispatcher.register "thread-api/import-db-binary" import_db_binary;
+  Dispatcher.register "thread-api/import-db-file" import_db_file;
   Dispatcher.register "thread-api/export-edn" export_edn_endpoint;
   register_validate_export ();
   Dispatcher.register "thread-api/import-graph" import_graph;

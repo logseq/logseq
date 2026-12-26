@@ -591,6 +591,28 @@ let test_binary_import_preserves_existing_graph_on_invalid_payload () =
           (fun () -> In_channel.input_all ic) in
       check "invalid import leaves the existing database untouched" (after = before))
 
+let test_file_import_uses_staged_copy () =
+  with_repo_env (fun () ->
+      let repo = "file-import-target" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+      let payload = match invoke "thread-api/export-db-binary" [ Wire.String repo ] with
+        | Wire.Binary bytes -> bytes
+        | _ -> failwith "expected binary export"
+      in
+      let import id = Dispatcher.invoke "thread-api/import-db-file"
+          [ Wire.String repo; Wire.String id ] in
+      let id = String.make 32 'a' in
+      let dir = Filename.concat (Endpoint_lifecycle.db_dir repo) (".sqlite-import-" ^ id) in
+      let path = Filename.concat dir "db.sqlite" in
+      ignore (await (File_sys.mkdir_p dir));
+      ignore (await (File_sys.write_binary path payload));
+      check "a filesystem path is not an import id"
+        (match await_error (import path) with Invalid_argument _ -> true | _ -> false);
+      ignore (await (import id));
+      check "the staged copy was consumed" (not (Sys.file_exists path));
+      check "file import opens the installed graph"
+        (Option.is_some (Worker_state.datascript_conn repo)))
+
 (* (deftest complete-datoms-import-invalidates-existing-search-db-test ...) *)
 let test_complete_datoms_import () =
   with_repo_env (fun () ->
@@ -2248,6 +2270,8 @@ let cases : unit Alcotest.test_case list =
       test_binary_import_requires_graph_root
   ; Alcotest.test_case "binary-import-preserves-existing-graph-on-invalid-payload" `Quick
       test_binary_import_preserves_existing_graph_on_invalid_payload
+  ; Alcotest.test_case "file-import-uses-staged-copy" `Quick
+      test_file_import_uses_staged_copy
   ; Alcotest.test_case "import-normalizes-graph-identity" `Quick
       test_import_normalizes_graph_identity
   ; Alcotest.test_case
