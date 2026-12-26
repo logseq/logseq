@@ -167,6 +167,7 @@ let connect ~url ~on_event =
           in
           let frag = Buffer.create 256 in
           let frag_kind = ref `Text in
+          let dispatched = ref false in
           let websocket_handler wsd =
             ws.wsd <- Some wsd;
             ws.state <- 1;
@@ -183,6 +184,7 @@ let connect ~url ~on_event =
             in
             { Httpun_ws.Websocket_connection.frame =
                 (fun ~opcode ~is_fin ~len:_ payload ->
+                   dispatched := true;
                    match opcode with
                    | `Text | `Binary | `Continuation ->
                        (match opcode with
@@ -238,8 +240,19 @@ let connect ~url ~on_event =
                    emit_close 1000)
             }
           in
+          let module Client = struct
+            include Httpun_ws.Client_connection
+
+            (* httpun-ws advances one queued frame per read decision. Drain
+               synchronous deliveries before waiting for more socket input. *)
+            let rec next_read_operation conn =
+              dispatched := false;
+              match Httpun_ws.Client_connection.next_read_operation conn with
+              | `Read when !dispatched -> next_read_operation conn
+              | operation -> operation
+          end in
           let conn =
-            Httpun_ws.Client_connection.connect
+            Client.connect
               ~nonce ~headers ~sha1 ~error_handler ~websocket_handler target
           in
           let cmd_src =
@@ -253,7 +266,7 @@ let connect ~url ~on_event =
           (* Finish teardown even when a peer never answers the close frame. *)
           (try
              Eio.Fiber.first
-               (fun () -> Net_eio.pump (module Httpun_ws.Client_connection) conn flow)
+               (fun () -> Net_eio.pump (module Client) conn flow)
                (fun () ->
                   Eio.Promise.await commands_done;
                   Eio.Time.sleep clock close_timeout_s)
