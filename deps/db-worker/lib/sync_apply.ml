@@ -2200,13 +2200,42 @@ let prepare_upload_tx_entries ?repo ?server_db ?(deferred = deferred_uploads ())
   (* A rebase can rewrite the pending transactions. Each pass computes
      UUID additions and parent edges from the current payloads. *)
   let previous_deferred = deferred.written in
+  let page_stamp db item =
+    if item_nth item 2 <> Wire.Keyword "block/updated-at" then None
+    else
+      Option.bind (tx_item_block_uuid db (item_nth item 1)) (fun uuid ->
+          match Outliner_op.entity_of_uuid db uuid with
+          | Some page when Ldb.is_page page -> Some (uuid, page)
+          | _ -> None)
+  in
+  let keep_newer_page_stamps db items =
+    let stale = List.fold_left (fun stale item ->
+        match page_stamp db item with
+        | Some (uuid, page) when item_nth item 0 = Wire.Keyword "db/add" ->
+            let current = Option.bind (Ldb.value page "block/updated-at") Common_util.timestamp_ms in
+            let proposed = Common_util.timestamp_ms (Ds_wire.value_of_transit (item_nth item 3)) in
+            (match current, proposed with
+             | Some current, Some proposed when proposed < current -> SSet.add uuid stale
+             | _ -> stale)
+        | _ -> stale) SSet.empty items
+    in
+    if SSet.is_empty stale then items
+    else List.filter (fun item ->
+        match page_stamp db item with
+        | Some (uuid, _) -> not (SSet.mem uuid stale)
+        | None -> true) items
+  in
   let written_blocks (entry : Sync_client_op.pending_tx_row) =
     match conn with
     | None -> []
     | Some c ->
         let items = tx_items_of entry.tx in
         let temp_id_uuid = tx_temp_id_uuid items in
-        List.filter_map (tx_item_entity_block_uuid ~temp_id_uuid (Conn.db c)) items
+        let db = Conn.db c in
+        List.filter_map (fun item ->
+            if Option.is_some (page_stamp db item)
+            then None
+            else tx_item_entity_block_uuid ~temp_id_uuid db item) items
   in
   let run_pass
       ~(strict : bool)
@@ -2228,6 +2257,7 @@ let prepare_upload_tx_entries ?repo ?server_db ?(deferred = deferred_uploads ())
            | Some db ->
                unacknowledged ~required:[] original
                |> skip_existing_journal_template_defaults db
+               |> keep_newer_page_stamps db
            | None -> original
          in
          let input_hash =

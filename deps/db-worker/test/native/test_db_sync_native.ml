@@ -3247,6 +3247,15 @@ let test_flush_missing_dependency ~removed () =
             | Some (Ref id) -> id
             | _ -> failwith "child has no block/page"
           in
+          let page = Option.get (Ldb.ent_of_id (Conn.db display) page_id) in
+          let page_ref = block_uuid_lookup (entity_block_uuid page) in
+          let original_ms =
+            match Ldb.value page "block/updated-at" with
+            | Some (Int64 n | Instant n) -> n
+            | _ -> failwith "missing page timestamp"
+          in
+          let earlier = Int64.succ original_ms in
+          let later = Int64.succ earlier in
           let missing_uuid = fresh_uuid () in
           let missing_ref = block_uuid_lookup (Wire.Uuid missing_uuid) in
           let title = Printf.sprintf "kept [[%s]]" missing_uuid in
@@ -3275,7 +3284,8 @@ let test_flush_missing_dependency ~removed () =
             (List.mapi (fun i id ->
                let uuid = if i = 0 && not removed then entity_block_uuid child2 else Wire.Uuid missing_uuid in
                let target = block_uuid_lookup uuid in
-               seed_tx ~created_at:1 ~outliner_op:"save-block" id
+               let outliner_op = if i = 0 then "save-block" else "insert-blocks" in
+               seed_tx ~created_at:1 ~outliner_op id
                 ~forward_ops:
                   [ Wire.Array
                       [ kw "save-block"
@@ -3287,7 +3297,9 @@ let test_flush_missing_dependency ~removed () =
                 ~tx_data_v:
                   (tx_data
                      [ db_add target "block/title" (Wire.String title)
-                     ; db_add target "block/refs" missing_ref ])) waiting);
+                     ; db_add target "block/refs" missing_ref
+                     ; db_retract page_ref "block/updated-at" (Wire.Int64 original_ms)
+                     ; db_add page_ref "block/updated-at" (Wire.Int64 earlier) ])) waiting);
           if not removed then
             seed_client_op_txs test_repo
               [ seed_tx ~created_at:2 ~outliner_op:"save-block" newer
@@ -3295,7 +3307,8 @@ let test_flush_missing_dependency ~removed () =
           ignore
             (Db_transact.transact display
                [ db_add (block_uuid_lookup (entity_block_uuid child1))
-                   "block/title" (Wire.String "independent tail") ]
+                   "block/title" (Wire.String "independent tail")
+               ; db_add page_ref "block/updated-at" (Wire.Int64 later) ]
                [ "outliner-op", Keyword "save-block" ]);
           let tail_id =
             match
@@ -3320,6 +3333,18 @@ let test_flush_missing_dependency ~removed () =
             (not (List.mem newer (sent_tx_ids ())));
           check "dependency wait does not block an independent upload"
             (List.mem tail_id (sent_tx_ids ()));
+          let apply_sent () =
+            List.concat_map payload_txs !sent |> List.iter (fun entry ->
+                let tx = read_transit_str (str_field "tx" entry) in
+                server_apply_entry confirmed
+                  (wire_map [ "tx-data", tx; "outliner-op", kw (str_field "outliner-op" entry) ]))
+          in
+          let page_time () =
+            let page = Option.get (Ldb.ent_of_id (Conn.db confirmed) page_id) in
+            Option.bind (Ldb.value page "block/updated-at") Common_util.timestamp_ms
+          in
+          apply_sent ();
+          check "the independent save advances the page timestamp" (page_time () = Some later);
           Sync_apply.finish_upload_request client;
           ignore
             (Sync_apply.mark_pending_txs_false ~rebuild:false test_repo
@@ -3350,6 +3375,9 @@ let test_flush_missing_dependency ~removed () =
           flush ();
           check "dependency creation retries the upload"
             (List.mem tx_id (sent_tx_ids ()));
+          apply_sent ();
+          check "a delayed save cannot rewind the confirmed page timestamp"
+            (page_time () = Some later);
           Sync_apply.finish_upload_request client;
           ignore (Sync_apply.mark_pending_txs_false ~rebuild:false test_repo (sent_tx_ids ()));
           sent := [];
