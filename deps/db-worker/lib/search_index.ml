@@ -1173,12 +1173,17 @@ let build_search_bind ?(match_input = get_match_input) q input page limit
   | true, None, Some lp -> [| t input; t lp; Sqlite.Integer (Int64.of_int limit) |]
   | _ -> [| t input; Sqlite.Integer (Int64.of_int limit) |]
 
+let cached_normalized_title row =
+  match row with
+  | [| _; _; _; Sqlite.Text cached |]
+  | [| _; _; _; _; Sqlite.Text cached |] -> Some cached
+  | _ -> None
+
 let score_index_row normalized_qu row title =
   let normalized_title =
-    match row with
-    | [| _; _; _; Sqlite.Text cached |]
-    | [| _; _; _; _; Sqlite.Text cached |] -> cached
-    | _ -> Fz.normalize_for_score title
+    match cached_normalized_title row with
+    | Some cached -> cached
+    | None -> Fz.normalize_for_score title
   in
   Fz.score_normalized_units normalized_qu normalized_title
 
@@ -1265,15 +1270,16 @@ let fuzzy_block_rows_to_results (q : string) (rows : Sqlite.row list) : result l
       (fun row ->
          if Array.length row >= 3 then
            let id = row.(0) and page = row.(1) and title = row.(2) in
-           match bind_text_opt title with
-           | Some t ->
-               let score = score_index_row normalized_qu row t in
+           let title = bind_text_opt title in
+           match title, cached_normalized_title row with
+           | None, None -> None
+           | _ ->
+               let score = score_index_row normalized_qu row (Option.value title ~default:"") in
                if score > 0. then
                  Some
                    (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
-                      ~title:t ~keyword_score:score ())
+                      ?title ~keyword_score:score ())
                else None
-           | None -> None
          else None)
       rows
   in
@@ -1317,6 +1323,9 @@ let search_blocks_exact_title_aux (db : Sqlite.db) ~q ~page ~limit : result list
       [ ("error", Printexc.to_string exn) ];
     []
 
+(* Scoring only needs the normalized title. Result rendering resolves the
+   display title from the pulled entity, so fuzzy candidates do not copy the
+   original title through SQLite as well. *)
 let search_blocks_fuzzy_aux (db : Sqlite.db) ~(q : string) ~page ~limit : result list =
   let q' = Fz.clean_str (Fz.search_normalize true q) in
   let q' =
@@ -1332,13 +1341,13 @@ let search_blocks_fuzzy_aux (db : Sqlite.db) ~(q : string) ~page ~limit : result
         match page with
         | Some p ->
             exec_rows db
-              ~sql:"select id, page, title, fuzzy_title from blocks where page = ? and lower(title) like ? escape '\\' limit ?"
+              ~sql:"select id, page, null as title, fuzzy_title from blocks where page = ? and lower(title) like ? escape '\\' limit ?"
               ~bind:[| Sqlite.Text p; Sqlite.Text pattern
                      ; Sqlite.Integer (Int64.of_int candidate_limit) |]
         | None ->
             let page_blocks =
               exec_rows db
-                ~sql:"select id, page, title, fuzzy_title from blocks where id = page and lower(title) like ? escape '\\' limit ?"
+                ~sql:"select id, page, null as title, fuzzy_title from blocks where id = page and lower(title) like ? escape '\\' limit ?"
                 ~bind:[| Sqlite.Text pattern; Sqlite.Integer (Int64.of_int candidate_limit) |]
             in
             let page_ids =
@@ -1352,7 +1361,7 @@ let search_blocks_fuzzy_aux (db : Sqlite.db) ~(q : string) ~page ~limit : result
             if remaining > 0 then
               let block_candidates =
                 exec_rows db
-                  ~sql:"select id, page, title, fuzzy_title from blocks where lower(title) like ? escape '\\' limit ?"
+                  ~sql:"select id, page, null as title, fuzzy_title from blocks where lower(title) like ? escape '\\' limit ?"
                   ~bind:[| Sqlite.Text pattern
                          ; Sqlite.Integer
                              (Int64.of_int (remaining + List.length page_blocks)) |]
