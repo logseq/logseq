@@ -130,6 +130,11 @@ let conversation leaf_id repo ctx ~frame =
     match get panel with
     | History _ -> set panel Chat
     | _ -> load (fun () -> G.history repo) (fun threads -> set panel (History threads)) in
+  let active_unsaved (turn : G.turn) =
+    match saved.unsaved with
+    | Some active ->
+        active.question_id = turn.question_id && active.answer_id = turn.answer_id
+    | None -> false in
   let save (turn : G.turn) =
     (* A save may outlive this mount. Retain both stable block IDs until
        persistence is confirmed or the user discards the turn. *)
@@ -138,16 +143,25 @@ let conversation leaf_id repo ctx ~frame =
     set problem "";
     run (fun () ->
       let* () = G.save repo ~current turn in
-      if current () then begin
-        set thread (Some turn.thread);
-        set messages (get messages @ [{ G.role = User; text = turn.question };
-                                       { G.role = Assistant; text = turn.answer }]);
+      (* Commit can win the race with a tab switch. Persistence is already
+         confirmed here even when the mounted view is gone. A newer retry
+         or turn owns the slot when the stable IDs no longer match. *)
+      if active_unsaved turn then begin
         saved.unsaved <- None;
-        set pending None; set preview []; set draft ""; set note None;
-        set phase Idle; Runtime.flush ()
+        if current () then begin
+          set thread (Some turn.thread);
+          set messages (get messages @ [{ G.role = User; text = turn.question };
+                                         { G.role = Assistant; text = turn.answer }]);
+          set pending None; set preview []; set draft ""; set note None;
+          set phase Idle; Runtime.flush ()
+        end
       end;
       Js.Promise.resolve ())
-      (fun () -> set phase (Unsaved turn); set problem (tr "chats/save-error")) in
+      (fun () ->
+        if active_unsaved turn then begin
+          set phase (Unsaved turn);
+          set problem (tr "chats/save-error")
+        end) in
   let receive event =
     if current () then match event with
     | C.Connected | C.Signed_out -> set phase Idle; set panel Chat
@@ -230,7 +244,8 @@ let conversation leaf_id repo ctx ~frame =
                 keyed ~source:(reactive (List.mapi (fun i text -> i,text)) (Signal.value preview))
                   ~key:fst ~cmp:Int.compare
                   ~mount:(fun chunk ->
-                    reactive ~equal:String.equal Chats_markdown.render (Signal.map snd chunk))])
+                    reactive ~equal:(fun (_, a) (_, b) -> a = b)
+                      (fun (_, text) -> Chats_markdown.render text) chunk)])
            (Signal.value pending)]] in
   let account () =
     scroll ~grow:1. ~min_height:0
