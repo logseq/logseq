@@ -9,6 +9,6 @@
 (source
  (fetch
   (url
-   git+https://github.com/logseq/melange-transit.git#85f9eac0073f733d2aa6841c14fd3f47d38acd4d)))
+   git+https://github.com/logseq/melange-transit.git#550d5e0608179b8c7d1e58a0e703620db048f65a)))
 
 (dev)

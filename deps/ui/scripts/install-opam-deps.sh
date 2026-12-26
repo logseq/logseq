@@ -62,9 +62,9 @@ pin_git codemirror-ml "$codemirror_source"
 pin_git logseq-native-modes "$codemirror_source" --subpath=integrations/logseq-native-modes
 opam pin add -y -n ocaml-signal git+https://github.com/logseq/ocaml-signal.git#02e18cdc5e0ad672aa223f638eaa3ba52fc9421e
 pin_git rrbvec git+https://github.com/logseq/rrbvec.git#main
-pin_git melange-transit-core git+https://github.com/logseq/melange-transit.git#85f9eac0073f733d2aa6841c14fd3f47d38acd4d
-pin_git melange-transit-melange git+https://github.com/logseq/melange-transit.git#85f9eac0073f733d2aa6841c14fd3f47d38acd4d
-pin_git melange-transit-native git+https://github.com/logseq/melange-transit.git#85f9eac0073f733d2aa6841c14fd3f47d38acd4d
+pin_git melange-transit-core git+https://github.com/logseq/melange-transit.git#550d5e0608179b8c7d1e58a0e703620db048f65a
+pin_git melange-transit-melange git+https://github.com/logseq/melange-transit.git#550d5e0608179b8c7d1e58a0e703620db048f65a
+pin_git melange-transit-native git+https://github.com/logseq/melange-transit.git#550d5e0608179b8c7d1e58a0e703620db048f65a
 pin_git melange-edn-core git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b
 pin_git melange-edn-melange git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b
 pin_git melange-edn-native git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b
