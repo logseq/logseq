@@ -212,6 +212,9 @@ type geometry_nodes = {
   mutable scrollables : Node_ids.t;
   mutable drag_candidates : Node_ids.t;
   mutable autofocus_fields : Node_ids.t;
+  mutable pdf_nodes : Node_ids.t;
+  mutable canvas_wheel_nodes : Node_ids.t;
+  mutable fit_containers : Node_ids.t;
   viewport : viewport_markers;
 }
 val geometry_nodes : unit -> geometry_nodes

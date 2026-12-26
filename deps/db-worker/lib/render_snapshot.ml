@@ -49,12 +49,16 @@ type batch_cache =
       (entity_id list, Outliner_property.block_classes_properties)
       Hashtbl.t
   ; display_property_maps : (entity_id, Wire.t) Hashtbl.t
-  ; plain_property_refs : Plain_value.plain_ref_cache
+  ; ref_summaries : (entity_id, Wire.t) Hashtbl.t
+  ; title_refs_pages : (string, string option) Hashtbl.t
+  ; ref_attr_cache : (attr, bool) Hashtbl.t
+  ; node_attr_cache : (attr, bool) Hashtbl.t
   ; display_property_policies : (attr, display_property_policy option) Hashtbl.t
   ; tag_class_page : (entity_id list, bool) Hashtbl.t
   ; entity_ident : (entity_id, string option) Hashtbl.t
   ; entity_by_id : (entity_id, entity option) Hashtbl.t
   ; sort_keys : (entity_id, value option * string) Hashtbl.t
+  ; ref_eavt : (entity_id, entity_id option * entity_id option * entity_id list) Hashtbl.t
   ; many_attrs : (attr, bool) Hashtbl.t
   ; recycled_status : (entity_id, bool) Hashtbl.t
   ; direct_property_scans : (entity_id, direct_property_scan) Hashtbl.t
@@ -69,12 +73,16 @@ let new_batch_cache () : batch_cache =
   ; positioned_meta = Hashtbl.create 31
   ; classes_props = Hashtbl.create 31
   ; display_property_maps = Hashtbl.create 31
-  ; plain_property_refs = Plain_value.new_plain_ref_cache ()
+  ; ref_summaries = Hashtbl.create 63
+  ; title_refs_pages = Hashtbl.create 63
+  ; ref_attr_cache = Hashtbl.create 31
+  ; node_attr_cache = Hashtbl.create 31
   ; display_property_policies = Hashtbl.create 31
   ; tag_class_page = Hashtbl.create 31
   ; entity_ident = Hashtbl.create 63
   ; entity_by_id = Hashtbl.create 127
   ; sort_keys = Hashtbl.create 63
+  ; ref_eavt = Hashtbl.create 256
   ; many_attrs = Hashtbl.create 63
   ; recycled_status = Hashtbl.create 127
   ; direct_property_scans = Hashtbl.create 127
@@ -192,9 +200,68 @@ let ident_entity ~cache (db : db) (a : attr) : entity option =
       Hashtbl.replace cache.ident_entity a e;
       e
 
+let eid_ident_of ~(cache : batch_cache) (db : db) (id : entity_id) : string option =
+  match Hashtbl.find_opt cache.entity_ident id with
+  | Some i -> i
+  | None ->
+      let i =
+        match eavt_scalar db id "db/ident" with
+        | Some (Keyword k) -> Some k
+        | _ -> None
+      in
+      Hashtbl.replace cache.entity_ident id i;
+      i
+
+let is_ref_attr ~cache db attr =
+  match Hashtbl.find_opt cache.ref_attr_cache attr with
+  | Some b -> b
+  | None ->
+      let b = Ldb.ref_attr db attr in
+      Hashtbl.replace cache.ref_attr_cache attr b;
+      b
+
+let is_node_attr ~cache db attr =
+  match Hashtbl.find_opt cache.node_attr_cache attr with
+  | Some b -> b
+  | None ->
+      let b =
+        match ident_entity ~cache db attr with
+        | Some p -> Ldb.value p "logseq.property/type" = Some (Keyword "node")
+        | None -> false
+      in
+      Hashtbl.replace cache.node_attr_cache attr b;
+      b
+
+let ref_summary_of ~cache db ref_id =
+  match Hashtbl.find_opt cache.ref_summaries ref_id with
+  | Some plain -> plain
+  | None ->
+      let plain =
+        Plain_value.ref_value_summary
+          ~resolved:cache.title_refs_pages
+          ~ident_of:(eid_ident_of ~cache db)
+          db ref_id
+      in
+      Hashtbl.replace cache.ref_summaries ref_id plain;
+      plain
+
 let property_value_to_plain ~cache db attr value =
-  Plain_value.attribute_value_to_plain_cached ~cache:cache.plain_property_refs
-    db attr value
+  let eid_opt =
+    match value with
+    | Ref id -> Some id
+    | Int64 id -> Datascript.Util.int64_to_int id
+    | Float f -> Some (int_of_float f)
+    | _ -> None
+  in
+  match eid_opt with
+  | Some id when is_ref_attr ~cache db attr ->
+      let ref_id =
+        if is_node_attr ~cache db attr then
+          Plain_value.node_property_target_id db id attr
+        else id
+      in
+      ref_summary_of ~cache db ref_id
+  | _ -> Ds_wire.transit_of_value value
 
 (* cljs block-revision — missing tx-id reads as 0; non-integer values
    pass through so valid-revision? rejects them downstream *)
@@ -654,12 +721,13 @@ let block_refs_count_bounded ~(cache : batch_cache) (db : db) ~lookup_reverse
     ~(forward_aliases : entity_id list)
     (id : entity_id) (limit : int) : int option =
   let backward_aliases = List.of_seq (lookup_reverse "block/alias" id) in
-  let with_alias =
-    List.sort_uniq compare (id :: forward_aliases @ backward_aliases)
-  in
+  let alias_ids = List.sort_uniq compare (forward_aliases @ backward_aliases) in
+  let with_alias = id :: List.filter (( <> ) id) alias_ids in
   let hidden_ref =
     Db_view.hidden_ref_id_pred_with db id
-      ~hidden_eid:(hidden_eid_pred ~cache db) ~is_class ~entity_ident ()
+      ~hidden_eid:(hidden_eid_pred ~cache db) ~is_class ~entity_ident
+      ~alias_ids
+      ~ref_eavt:cache.ref_eavt ()
   in
   let exception Over_limit in
   try

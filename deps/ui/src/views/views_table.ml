@@ -538,8 +538,13 @@ let block_title_cell inst item (c : V.column) : t =
           text ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
             ~value:(reactive Fun.id title) []
         else reactive (fun value ->
-          paragraph ~as_:`Span ~truncate:true ~grow:1.
-            (Render_inline.parse ~self:row_uuid ~table:true value)) title)) item in
+          match Render_inline.plain_text value with
+          | Some plain ->
+              text ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+                ~grow:1. ~value:plain []
+          | None ->
+              paragraph ~as_:`Span ~truncate:true ~grow:1.
+                (Render_inline.parse ~self:row_uuid ~table:true value)) title)) item in
   (* Native dispatches to the deepest press target. Web button clicks
      bubble, so only the caption should handle editing there. *)
   let press = Ui_parts.pressable ~on_press:edit in
@@ -612,12 +617,22 @@ let visible_multi_values (c : V.column) xs =
       else Wr.prop_text x <> "")
     xs
 
-let datetime_cell ?bind_toggle ms =
+let datetime_parts ms =
   let date = Dates.fields ms in
   let title = Dates.journal_title_ymd ~y:date.year ~m:date.month ~d:date.day in
   let url = "#/page/" ^ Ui_services.uri_encode_component title in
   let date_text = Printf.sprintf "%04d-%02d-%02d" date.year date.month date.day in
   let time_text = Printf.sprintf "%02d:%02d" date.hours date.minutes in
+  url, date_text, time_text
+
+let datetime_ms_of blk (c : V.column) =
+  match cell_value blk c with
+  | W.Int ms -> Some (float_of_int ms)
+  | W.Int64 ms | W.Date_ms ms -> Some (Int64.to_float ms)
+  | _ -> None
+
+let datetime_cell ?bind_toggle ms =
+  let url, date_text, time_text = datetime_parts ms in
   let activate () =
     Runtime.mark_nav ();
     Ui_services.nav_set_hash (Runtime.nav_hash url) in
@@ -629,6 +644,58 @@ let datetime_cell ?bind_toggle ms =
         ~on_press:(fun _ -> activate ()) []
     ; text ~value:time_text ~white_space:`nowrap ~overflow:`hidden
         ~text_overflow:`ellipsis [] ])
+
+let recycled_datetime_cell ~bind_toggle item (c : V.column) =
+  Lui_elements.scoped (fun context ->
+    let parts =
+      Lui_ui.map context (fun (_, blk) ->
+        Option.map datetime_parts (datetime_ms_of blk c)) item
+    in
+    let activate () =
+      match Signal.get parts with
+      | Some (url, _, _) ->
+          Runtime.mark_nav ();
+          Ui_services.nav_set_hash (Runtime.nav_hash url)
+      | None -> ()
+    in
+    bind_toggle context.ui_scope activate;
+    if_ ~test:(reactive Option.is_some parts)
+      (row ~gap:4 ~cross:`center ~min_width:0
+         [ link ~style_class:"page-ref"
+             ~url:(reactive (function Some (u, _, _) -> u | None -> "") parts)
+             ~target:`self_
+             ~text:(reactive (function Some (_, d, _) -> d | None -> "") parts)
+             ~data_attrs:["tabindex", "-1"]
+             ~foreground:"var(--ls-primary-text-color)"
+             ~on_press:(fun _ -> activate ()) []
+         ; text
+             ~value:(reactive (function Some (_, _, t) -> t | None -> "") parts)
+             ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis [] ]))
+
+let recycled_ref_cell item (c : V.column) =
+  Lui_elements.scoped (fun context ->
+    let ref_info =
+      Lui_ui.map context (fun (_, blk) ->
+        match cell_value blk c with
+        | W.Map _ as v when Wr.ref_uuid v <> None ->
+            let t_ = Option.value (Wr.ref_title v) ~default:"" in
+            let href = Option.value (Wr.ref_uuid v) ~default:t_ in
+            Some (t_, href)
+        | _ -> None) item
+    in
+    if_ ~test:(reactive Option.is_some ref_info)
+      (Ui_components.with_props
+         [ Ui_components.Prop.position `relative ]
+         (link ~style_class:"page-ref"
+            ~text:(reactive (function Some (t_, _) -> t_ | None -> "") ref_info)
+            ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))"
+            ~data_attrs:(reactive (function
+              | Some (t_, href) ->
+                  [ ("data-uuid", href); ("tabindex", "0")
+                  ; ("draggable", "true")
+                  ; ("data-ref", String.lowercase_ascii t_) ]
+              | None -> []) ref_info)
+            [])))
 
 let prop_cell ?bind_toggle ~blk (c : V.column) : t =
   match cell_value blk c with
@@ -826,6 +893,31 @@ let property_cell inst ~row_uuid ~blk (c : V.column) p value =
   in
   pctx, row
 
+let recycled_tags_cell inst item (c : V.column) =
+  let property =
+    W.Map
+      [ (W.Keyword "db/ident", W.Keyword c.V.c_id)
+      ; (W.Keyword "logseq.property/type", W.Keyword "class")
+      ; (W.Keyword "db/cardinality", W.Keyword "db.cardinality/many")
+      ; (W.Keyword "block/title", W.String c.V.c_name)
+      ]
+  in
+  Lui_elements.scoped (fun context ->
+    let has_array =
+      Lui_ui.map context (fun (_, blk) ->
+        match cell_value blk c with W.Array _ -> true | _ -> false) item
+    in
+    if_ ~test:has_array
+      (let cell_sig =
+         Lui_ui.map context (fun (row_uuid, blk) ->
+           let values = match cell_value blk c with
+             | W.Array xs -> visible_multi_values c xs
+             | _ -> []
+           in
+           property_cell inst ~row_uuid ~blk c property (W.Array values)) item
+       in
+       Properties_value.recycled_tag_cell cell_sig))
+
 let cell_content ?bind_edit ?bind_toggle inst ~row_uuid ~blk (c : V.column) : t =
   match c.V.c_id with
        | "select" -> select_cell inst ~row_uuid ~blk
@@ -913,6 +1005,15 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
           text ~value:(reactive (fun (_, blk) ->
             fmt_cell_value c (cell_value blk c)) item)
             ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis []
+      | _ when c.V.c_prop = None && c.V.c_type = "datetime"
+               && not (Ui_services.env_publishing ()) ->
+          recycled_datetime_cell ~bind_toggle:(bind toggle) item c
+      | "block/page" when c.V.c_prop = None && not c.V.c_many ->
+          recycled_ref_cell item c
+      | "block/tags"
+        when c.V.c_prop = None && c.V.c_many
+             && not (Ui_services.env_publishing ()) ->
+          recycled_tags_cell inst item c
       | _ -> reactive content_of item in
   let content = match shown with
     | None -> content
@@ -1938,17 +2039,44 @@ let row_stream ?(paginate = false) ?(live_rows = false) ?group_key
       let first, stop = span window offset in
       first >= window.first && stop <= window.first + Array.length window.items
     in
-    let show ?(publish = ignore) (window : _ Virt_list.window) offset =
+    let mounted_window = ref !current in
+    let mounted_start = ref !current.first in
+    let mounted_stop = ref (!current.first + Array.length !current.items) in
+    let show ?(publish = ignore) ?(force = false) (window : _ Virt_list.window) offset =
       let first, stop = span window offset in
-      let mount_margin = Virt_list.table_window_overscan in
-      let start = max window.first (first - mount_margin) in
-      let stop = min (window.first + Array.length window.items) (stop + mount_margin) in
-      Runtime.publish_together (fun () ->
-        publish ();
-        Signal.set count window.count;
-        Signal.set displayed offset;
-        Signal.set rows (List.init (max 0 (stop - start))
-          (fun i -> let index = start + i in index, window.items.(index - window.first))));
+      let win_start = window.first in
+      let win_stop = window.first + Array.length window.items in
+      let visible = max 1 (stop - first) in
+      let mount_margin = max Virt_list.table_window_overscan (visible / 2 + 4) in
+      let hysteresis = max 2 (mount_margin / 3) in
+      let need_rows =
+        force
+        || window != !mounted_window
+        || (first < !mounted_start + hysteresis && !mounted_start > win_start)
+        || (stop > !mounted_stop - hysteresis && !mounted_stop < win_stop)
+        || first < !mounted_start
+        || stop > !mounted_stop
+      in
+      if need_rows then begin
+        let start = max win_start (first - mount_margin) in
+        let stop = min win_stop (stop + mount_margin) in
+        mounted_window := window;
+        mounted_start := start;
+        mounted_stop := stop;
+        Runtime.publish_together (fun () ->
+          publish ();
+          Signal.set count window.count;
+          Signal.set displayed offset;
+          Signal.set rows (List.init (max 0 (stop - start))
+            (fun i -> let index = start + i in index, window.items.(index - window.first))))
+      end else begin
+        let changed = Signal.get (Signal.value displayed) <> offset in
+        if changed then
+          Runtime.publish_together (fun () ->
+            publish ();
+            Signal.set displayed offset)
+        else publish ()
+      end;
       !commit_offset offset
     in
     let rec move () =
@@ -2017,13 +2145,34 @@ let row_stream ?(paginate = false) ?(live_rows = false) ?group_key
         (Signal.cutoff (fun (a : V.vstate) b -> a.data == b.data && a.blocks == b.blocks)
            (Signal.value inst.V.st))
     in
+    let prev_items = ref (Hashtbl.create 0) in
     Logseq_el.own ctx
       (Signal.map
          (fun (s : V.vstate) ->
            let uuids = match live_rows, s.V.data with
              | true, Wr.VFlat { rows; _ } -> rows
              | _ -> uuids in
-           List.map (row_item_of s) uuids)
+           let prev = !prev_items in
+           let next = Hashtbl.create (max 16 (List.length uuids)) in
+           let items =
+             List.map
+               (fun u ->
+                 let blk =
+                   match Hashtbl.find_opt s.V.blocks u with
+                   | Some b -> b
+                   | None -> W.Map []
+                 in
+                 let item =
+                   match Hashtbl.find_opt prev u with
+                   | Some ((_, prev_blk) as cached) when prev_blk == blk -> cached
+                   | _ -> (u, blk)
+                 in
+                 Hashtbl.replace next u item;
+                 item)
+               uuids
+           in
+           prev_items := next;
+           items)
          row_state)
   in
   let row_ids () = List.map fst (Signal.get items_sig) in

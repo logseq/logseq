@@ -201,7 +201,9 @@ let get_view_data args =
       let result = Db_view.get_view_data db view_id option in
       Db_worker_effect.pure
         (if Wire.get "render?" option = Some (Wire.Bool true) then
-           Render_resource.normalize_view_data db result
+           Render_resource.normalize_view_data
+             ~all_pages_table:(Wire.get "all-pages-table?" option = Some (Wire.Bool true))
+             db result
              (Option.is_some (Wire.get "group-by-property-ident" option))
          else result))
 

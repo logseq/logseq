@@ -16468,6 +16468,21 @@ let test_sync_conflict_clear () =
            (Sync_client_op.get_sync_conflicts test_repo other_block_uuid)
          = [ "other remote title" ]))
 
+let test_sync_conflict_cache_released_on_close () =
+  let ops = new_client_ops_db () in
+  with_client_ops_db ops (fun () ->
+      let cache_has handle =
+        List.exists (fun (d, _) -> d == handle) !Sync_client_op.conflicts_cache
+      in
+      let block_uuid = fresh_uuid () in
+      Sync_client_op.add_sync_conflicts test_repo
+        [ block_uuid, "block/title", "remote title", 42 ];
+      ignore (Sync_client_op.get_all_sync_conflicts test_repo);
+      check "conflict cache is populated before close" (cache_has ops);
+      Sync_state.close_client_ops_conn test_repo;
+      check "closing the client-ops conn releases its conflict cache"
+        (not (cache_has ops)))
+
 (* f6fc6f78ac (deftest outliner-upload-chunks-preserve-entities-and-acknowledgment-test)
    cljs with-redefs sync-apply/max-upload-request-datoms (2 for delete,
    15 for insert) — the OCaml cap is a ref for the same purpose. *)
@@ -23143,6 +23158,8 @@ let () =
             test_sync_title_conflict_keeps_latest
         ; Alcotest.test_case "sync-conflict-clear-test" `Quick
             test_sync_conflict_clear
+        ; Alcotest.test_case "sync-conflict-cache-released-on-close-test" `Quick
+            test_sync_conflict_cache_released_on_close
         ; Alcotest.test_case
             "outliner-upload-chunks-preserve-entities-and-acknowledgment-test"
             `Quick
