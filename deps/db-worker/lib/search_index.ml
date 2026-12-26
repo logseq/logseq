@@ -517,54 +517,24 @@ type term_match = { term : string; idx : int; len : int; mend : int }
 (* Search snippets and fuzzy verification revisit the same titles on every
    keystroke. Keep small byte-bounded caches of UTF-16 unit arrays so long
    hostile titles do not pay full conversion for every result render. *)
-type utf16_unit_cache =
-  { table : (string, U16.t) Hashtbl.t
-  ; mutable pinned_bytes : int
-  }
+let utf16_unit_cache_mu = Mutex.create ()
 
 let new_utf16_unit_cache () =
-  { table = Hashtbl.create 128; pinned_bytes = 0 }
+  let entry_bytes text units =
+    String.length text + 96 + (Array.length units * (Sys.word_size / 8))
+  in
+  Fz.Byte_cache.create ~mutex:utf16_unit_cache_mu ~budget:(2 * 1024 * 1024)
+    ~entry_bytes 128
 
-let utf16_unit_cache_mu = Mutex.create ()
-let utf16_unit_cache_budget = 2 * 1024 * 1024
-let utf16_unit_entry_overhead = 96
 let normalized_unit_cache = new_utf16_unit_cache ()
 let lowercase_unit_cache = new_utf16_unit_cache ()
 
-let utf16_unit_entry_bytes text units =
-  String.length text + utf16_unit_entry_overhead
-  + (Array.length units * (Sys.word_size / 8))
-
-let lookup_cached_units cache text =
-  Mutex.protect utf16_unit_cache_mu (fun () ->
-      Hashtbl.find_opt cache.table text)
-
-let cache_units cache text units =
-  let entry_bytes = utf16_unit_entry_bytes text units in
-  if entry_bytes <= utf16_unit_cache_budget then
-    Mutex.protect utf16_unit_cache_mu (fun () ->
-        match Hashtbl.find_opt cache.table text with
-        | Some _ -> ()
-        | None ->
-            if cache.pinned_bytes + entry_bytes > utf16_unit_cache_budget then begin
-              Hashtbl.clear cache.table;
-              cache.pinned_bytes <- 0
-            end;
-            Hashtbl.replace cache.table text units;
-            cache.pinned_bytes <- cache.pinned_bytes + entry_bytes);
-  units
-
 let cached_utf16_units text =
-  match lookup_cached_units normalized_unit_cache text with
-  | Some units -> units
-  | None -> cache_units normalized_unit_cache text (U16.of_string text)
+  Fz.Byte_cache.get normalized_unit_cache U16.of_string text
 
 let lowercase_units text =
-  match lookup_cached_units lowercase_unit_cache text with
-  | Some units -> units
-  | None ->
-      cache_units lowercase_unit_cache text
-        (cached_utf16_units (Unicode.lowercase text))
+  Fz.Byte_cache.get lowercase_unit_cache
+    (fun s -> cached_utf16_units (Unicode.lowercase s)) text
 
 let overlap_match (a : term_match) (b : term_match) =
   a.idx < b.mend && b.idx < a.mend
@@ -2955,7 +2925,7 @@ module Cmdk = struct
 
   let make_scanned_hit row tier source text spans score =
     let cached =
-      if Worker_text.native_utf8_strings then lookup_cached_units normalized_unit_cache text
+      if Worker_text.native_utf8_strings then Fz.Byte_cache.find normalized_unit_cache text
       else Some (cached_utf16_units text)
     in
     match cached with

@@ -849,6 +849,28 @@ let test_utf16_cursor () =
             (Search_index.U16.ends_with_utf8 text suffix)) expected)
     [""; "abc"; "中😀e\u{301}"; "\255x\240\159"]
 
+let test_search_cache_admission () =
+  let module C = Search_fuzzy.Byte_cache in
+  let mutex = Mutex.create () in
+  let make () = C.create ~mutex ~budget:4 ~entry_bytes:(fun key _ -> String.length key) 4 in
+  let cache = make () and other = make () in
+  let get = C.get cache Fun.id in
+  let nested key =
+    ignore (C.get other Fun.id key);
+    get key
+  in
+  ignore (C.get cache nested "ab");
+  ignore (get "cd");
+  check "a second miss for the same key does not evict it at exact capacity"
+    (C.find cache "ab" = Some "ab" && C.find cache "cd" = Some "cd");
+  ignore (get "large");
+  check "oversized entries bypass the cache without evicting smaller keys"
+    (C.find cache "large" = None && C.find cache "ab" = Some "ab");
+  ignore (get "e");
+  check "overflow clears only the affected cache"
+    (C.find cache "ab" = None && C.find cache "e" = Some "e"
+     && C.find other "ab" = Some "ab")
+
 let test_palette_utf16_boundaries () =
   let conn, sdb = graph_with_blocks ["😀xalpha beta"; "😀：alpha beta"] in
   Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
@@ -3197,6 +3219,7 @@ let () =
   then (Baseline.run ~export:(Sys.argv.(1) = "--baseline-rows"); exit 0);
   test_palette_same_block_terms ();
   test_utf16_cursor ();
+  test_search_cache_admission ();
   test_palette_utf16_boundaries ();
   test_palette_overflow_intersection_and_fuzzy_alias_rank ();
   test_node_picker_scope_and_reference ();

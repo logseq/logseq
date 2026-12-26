@@ -561,24 +561,57 @@ let lowercase_ascii_preserving (s : string) =
   in
   if needs_case 0 then String.lowercase_ascii s else s
 
-(* Normalization is pure and search repeatedly revisits the same page/block
-   spellings while a user types. Bound each flag-specific cache by the bytes
-   it pins rather than by title length: hostile long titles are exactly the
-   inputs whose repeated normalization is expensive. *)
-type search_normalize_cache =
-  { table : (string, string) Hashtbl.t
-  ; mutable bytes : int
-  }
+module Byte_cache = struct
+  type 'a t =
+    { table : (string, 'a) Hashtbl.t
+    ; mutex : Mutex.t
+    ; budget : int
+    ; entry_bytes : string -> 'a -> int
+    ; mutable bytes : int
+    }
 
-let search_normalize_cache_budget = 4 * 1024 * 1024
-let search_normalize_entry_overhead = 64
-let new_search_normalize_cache () = { table = Hashtbl.create 256; bytes = 0 }
+  let create ~mutex ~budget ~entry_bytes size =
+    { table = Hashtbl.create size; mutex; budget; entry_bytes; bytes = 0 }
+
+  let find cache key =
+    Mutex.protect cache.mutex (fun () -> Hashtbl.find_opt cache.table key)
+
+  let get cache compute key =
+    match find cache key with
+    | Some value -> value
+    | None ->
+        (* Computing can recurse into a sibling cache using the same lock.
+           Charge only the first insertion after concurrent misses. *)
+        let value = compute key in
+        let cost = cache.entry_bytes key value in
+        if cost <= cache.budget then
+          Mutex.protect cache.mutex (fun () ->
+              if not (Hashtbl.mem cache.table key) then begin
+                if cache.bytes + cost > cache.budget then begin
+                  Hashtbl.clear cache.table;
+                  cache.bytes <- 0
+                end;
+                Hashtbl.add cache.table key value;
+                cache.bytes <- cache.bytes + cost
+              end);
+        value
+end
+
+let search_normalize_cache_mu = Mutex.create ()
+
+let new_search_normalize_cache () =
+  let entry_bytes input normalized =
+    String.length input + 64
+    + if input == normalized then 0 else String.length normalized
+  in
+  Byte_cache.create ~mutex:search_normalize_cache_mu ~budget:(4 * 1024 * 1024)
+    ~entry_bytes 256
+
 let cache_lower_remove = new_search_normalize_cache ()
 let cache_lower_keep = new_search_normalize_cache ()
 let cache_case_remove = new_search_normalize_cache ()
 let cache_case_keep = new_search_normalize_cache ()
 let cache_normalize_score = new_search_normalize_cache ()
-let search_normalize_cache_mu = Mutex.create ()
 
 let search_normalize_cache lower_case remove_accents_flag =
   match lower_case, remove_accents_flag with
@@ -586,10 +619,6 @@ let search_normalize_cache lower_case remove_accents_flag =
   | true, false -> cache_lower_keep
   | false, true -> cache_case_remove
   | false, false -> cache_case_keep
-
-let search_normalize_entry_bytes input normalized =
-  String.length input + search_normalize_entry_overhead
-  + if input == normalized then 0 else String.length normalized
 
 let compute_search_normalize ~lower_case remove_accents_flag (s : string) =
   let len = String.length s in
@@ -604,34 +633,14 @@ let compute_search_normalize ~lower_case remove_accents_flag (s : string) =
     let normalized = Unicode.nfkc s' in
     if remove_accents_flag then remove_accents normalized else normalized
 
-let cached_normalize cache compute s =
-  match Mutex.protect search_normalize_cache_mu (fun () -> Hashtbl.find_opt cache.table s) with
-  | Some normalized -> normalized
-  | None ->
-      (* Normalization may itself consult another cache. Compute outside
-         the lock, then charge only the first insertion for this key. *)
-      let normalized = compute s in
-      let entry_bytes = search_normalize_entry_bytes s normalized in
-      if entry_bytes <= search_normalize_cache_budget then
-        Mutex.protect search_normalize_cache_mu (fun () ->
-            if not (Hashtbl.mem cache.table s) then begin
-              if cache.bytes + entry_bytes > search_normalize_cache_budget then begin
-                Hashtbl.clear cache.table;
-                cache.bytes <- 0
-              end;
-              Hashtbl.add cache.table s normalized;
-              cache.bytes <- cache.bytes + entry_bytes
-            end);
-      normalized
-
 (* cljs search-fuzzy/search-normalize *)
 let search_normalize ?(lower_case = true) remove_accents_flag (s : string) : string =
-  cached_normalize (search_normalize_cache lower_case remove_accents_flag)
+  Byte_cache.get (search_normalize_cache lower_case remove_accents_flag)
     (compute_search_normalize ~lower_case remove_accents_flag) s
 
 (* Key by the original spelling so a cache hit skips clean_str's copies. *)
 let normalize_for_score s =
-  cached_normalize cache_normalize_score (fun text -> search_normalize true (clean_str text)) s
+  Byte_cache.get cache_normalize_score (fun text -> search_normalize true (clean_str text)) s
 
 let str_len_distance_units len1 len2 =
   let maxed = max len1 len2 and mined = min len1 len2 in
