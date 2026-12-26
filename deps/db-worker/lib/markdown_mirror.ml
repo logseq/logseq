@@ -840,6 +840,34 @@ let result_wire status repo page extra =
             [ (Wire.Keyword "page-uuid", Wire.String (uuid_of e)) ]
         | None -> []))
 
+(* Before case folding and reserved suffixes, only exact spellings
+   contributed to a page's number. Never remove an unmarked file or one
+   that has since been written by another page. *)
+let remove_renumbered_copy repo db page relative_path =
+  let open Db_worker_effect.Infix in
+  let stem_of page = normalize_file_stem_opt (Ldb.string_value page "block/title") in
+  match stem_of page with
+  | Some stem when non_journal_page page && relative_path <> "pages/" ^ stem ^ ".md" ->
+      let previous =
+        indexed_pages db (stem_index repo db) (stem_key stem)
+        |> List.filter (fun p -> stem_of p = Some stem)
+        |> List.find_index (fun (p : entity) -> p.id = page.id)
+      in
+      let previous = match previous with
+        | Some n when n > 0 -> Printf.sprintf "pages/%s (%d).md" stem (n + 1)
+        | _ -> "pages/" ^ stem ^ ".md"
+      in
+      if previous = relative_path then Db_worker_effect.pure ()
+      else
+        let path = mirror_path repo previous in
+        read_text_opt path >>= (function
+          | Some text when uuid_of page <> "" &&
+              (let marker = id_property_line (uuid_of page) in
+               text = marker || String.starts_with ~prefix:(marker ^ "\n") text) ->
+              delete_file path
+          | _ -> Db_worker_effect.pure ())
+  | _ -> Db_worker_effect.pure ()
+
 let mirror_page repo db (page_id : entity_id) (opts : opts)
     : Wire.t Db_worker_effect.t =
   let open Db_worker_effect.Infix in
@@ -896,6 +924,7 @@ let mirror_page repo db (page_id : entity_id) (opts : opts)
                  let content = render_page_content db page opts in
                  write_if_changed path content
                  >>= fun (status, reason) ->
+                 remove_renumbered_copy repo db page relative_path >>= fun () ->
                  Db_worker_effect.pure
                    (result_wire status (Some repo) (Some page)
                       ([ (Wire.Keyword "path", Wire.String path) ]

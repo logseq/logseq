@@ -1633,6 +1633,27 @@ let test_numbered_collision () =
           (Some (page_marker second ^ "\n\n- second"));
       check "unused numbered mirror removed" (not (file_exists (page_path "pages/a_b (3).md"))))
 
+let test_renumbered_existing_mirror () =
+  with_mirror_fs (fun () ->
+      let first = "11111111-1111-4111-8111-111111111111"
+      and second = "22222222-2222-4222-8222-222222222222" in
+      let conn = conn_with_blocks ~pages_and_blocks:
+          [ pb "A/B" ~uuid:first ~children:[blk "one" ()] ()
+          ; pb "a:b" ~uuid:second ~children:[blk "two" ()] () ] () in
+      let db = db_of conn in
+      let page = page_by_title db "a:b" in
+      let previous = page_path "pages/a_b.md" in
+      let current = page_path "pages/a_b (2).md" in
+      let content = MM.render_page_content db page opts in
+      write_file previous content;
+      ignore (mirror_page db page ());
+      check_file "new path receives the existing mirror" current (Some content);
+      check "old copy of this page is removed" (not (file_exists previous));
+      let other = page_marker first ^ "\n\n- one" in
+      write_file previous other;
+      ignore (mirror_page db page ());
+      check_file "another page's mirror is preserved" previous (Some other))
+
 let test_deferred_path_transfer () =
   with_mirror_fs (fun () ->
       let conn = conn_with_blocks ~pages_and_blocks:
@@ -2689,6 +2710,7 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case "rename-removes-old-mirror-path-test" `Quick
       test_rename_removes_old_mirror_path_test
   ; Alcotest.test_case "numbered-collision" `Quick test_numbered_collision
+  ; Alcotest.test_case "existing-renumbered-mirror" `Quick test_renumbered_existing_mirror
   ; Alcotest.test_case "deferred-path-transfer" `Quick test_deferred_path_transfer
   ; Alcotest.test_case "case-only-rename" `Quick test_case_only_rename
   ; Alcotest.test_case "collision-group-reorders-without-losing-mirror-test" `Quick
