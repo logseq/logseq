@@ -54,7 +54,45 @@ let () =
   check "Transit rejects cache digits beyond the alphabet"
     (try ignore (Transit.of_string {|["^]"]|}); false with Transit.Decode_error _ -> true);
   check "Transit rejects flat maps with a missing value"
-    (try ignore (Transit.of_string {|["^ ","key"]|}); false with Transit.Decode_error _ -> true)
+    (try ignore (Transit.of_string {|["^ ","key"]|}); false with Transit.Decode_error _ -> true);
+  let rich_payload =
+    Wire.Map
+      [ Wire.Keyword "text", Wire.String "中😀\n^caret ~tilde `tick"
+      ; Wire.Keyword "items",
+        Wire.Array
+          [ Wire.String "first"
+          ; Wire.Int 3
+          ; Wire.Int64 4_000_000_000L
+          ; Wire.Float 2.5
+          ; Wire.Binary "\000\255bytes"
+          ; Wire.Nil
+          ; Wire.Date_ms 1_700_000_000_123L
+          ; Wire.Uuid "00000000-0000-0000-0000-000000000037" ]
+      ; Wire.Keyword "set", Wire.Set [ Wire.Keyword "alpha"; Wire.Symbol "beta" ]
+      ; Wire.Keyword "list", Wire.List [ Wire.Bool true; Wire.Bool false ]
+      ; Wire.Keyword "tagged", Wire.Tagged ("custom/tag", Wire.String "payload")
+      ; Wire.Array [ Wire.String "compound" ], Wire.String "complex key" ]
+  in
+  check "Transit direct wire roundtrips compound values and cache references"
+    (Transit.of_string (Transit.to_string rich_payload) = rich_payload);
+  check "Transit arrays preserve a leading plain string"
+    (Transit.of_string {|["first",1]|}
+     = Wire.Array [ Wire.String "first"; Wire.Int 1 ]);
+  check "Transit decodes JSON unicode escapes and NUL"
+    (Transit.of_string {|["~#'","a\u0000\u4e2d\ud83d\ude00"]|}
+     = Wire.String "a\000中😀");
+  check "Transit rejects misspelled JSON literals"
+    (try ignore (Transit.of_string {|["~#'",truz]|}); false with Transit.Decode_error _ -> true);
+  check "Transit duplicate map keys keep first position and last value"
+    (Transit.of_string
+       (Transit.to_string
+          (Wire.Map
+             [ Wire.Keyword "dup", Wire.Int 1
+             ; Wire.Keyword "dup", Wire.Int 2
+             ; Wire.Keyword "tail", Wire.Int 3 ]))
+     = Wire.Map
+         [ Wire.Keyword "dup", Wire.Int 2
+         ; Wire.Keyword "tail", Wire.Int 3 ])
 
 let () =
   let initial = Views_state.empty_vstate () in
