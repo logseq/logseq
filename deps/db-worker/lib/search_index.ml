@@ -2146,27 +2146,17 @@ let truncate_vector_index (vector_index : Vector_index.index option) =
    aligned with hidden_entity/hidden_search_node/Ev.hidden above. *)
 
 let ref_ids_datom (db : db) (e : entity_id) (a : attr) : entity_id list =
-  (* The only callers are the hidden/tag walks below. A dangling ref is
-     already invisible there: it has no db/ident, hidden flag, title, or
-     parent datoms, so checking whether the target has any datom at all
-     would only add one whole-entity probe per ref. *)
-  fold_datoms
-    (fun acc (d : datom) ->
-       match d.v with
-       | Ref id -> id :: acc
-       | Int64 i -> (match Datascript.Util.int64_to_int i with Some id -> id :: acc | None -> acc)
-       | _ -> acc)
-    [] db Eavt ~e ~a ()
-  |> List.rev
-
-let first_ref_id_datom (db : db) (e : entity_id) (a : attr) : entity_id option =
-  match find_datom db Eavt ~e ~a () with
-  | Some d ->
-      (match d.v with
-       | Ref id -> Some id
-       | Int64 i -> Datascript.Util.int64_to_int i
-       | _ -> None)
-  | None -> None
+  (* Ldb.ref_ids without ref-target materialization; drops dangling
+     refs like entity_visible_attr_values. *)
+  datoms db Eavt ~e ~a ()
+  |> Seq.filter_map (fun (d : datom) ->
+         match d.v with
+         | Ref id -> Some id
+         | Int64 i -> Datascript.Util.int64_to_int i
+         | _ -> None)
+  |> List.of_seq
+  |> List.filter (fun id ->
+         Option.is_some (Seq.uncons (datoms db Eavt ~e:id ())))
 
 let truthy_datom (db : db) (e : entity_id) (a : attr) : bool =
   match find_datom db Eavt ~e ~a () with
@@ -2179,7 +2169,11 @@ let hidden_datom ?(include_hidden = false) (db : db) (e : entity_id) : bool =
     (not include_hidden && truthy_datom db id "logseq.property/hide?")
     || truthy_datom db id "logseq.property/deleted-at"
   in
-  let parent_of id = first_ref_id_datom db id "block/parent" in
+  let parent_of id =
+    match ref_ids_datom db id "block/parent" with
+    | p :: _ -> Some p
+    | [] -> None
+  in
   let rec hidden_parent (parent : entity_id option) (seen : entity_id list) : bool =
     match parent with
     | Some id when not (List.mem id seen) ->
@@ -2188,31 +2182,20 @@ let hidden_datom ?(include_hidden = false) (db : db) (e : entity_id) : bool =
   in
   flags e || hidden_parent (parent_of e) []
 
-(* Ev.has_tag via block/tags ref ids. Read the tag slice once per entity:
-   page candidate filtering otherwise repeated the same seek for every class
-   test plus the hidden-property test. *)
-let tag_idents_datom (db : db) (e : entity_id) : string list =
-  List.filter_map
+(* Ev.has_tag via block/tags ref ids *)
+let has_tag_datom (db : db) (e : entity_id) (tag_ident : string) : bool =
+  List.exists
     (fun tag ->
        match find_datom db Eavt ~e:tag ~a:"db/ident" () with
-       | Some d -> (match d.v with Keyword ident -> Some ident | _ -> None)
-       | None -> None)
+       | Some d -> d.v = Keyword tag_ident
+       | None -> false)
     (ref_ids_datom db e "block/tags")
-
-let has_tag_datom (db : db) (e : entity_id) (tag_ident : string) : bool =
-  List.mem tag_ident (tag_idents_datom db e)
-
-let is_page_tag_idents idents =
-  List.mem "logseq.class/Page" idents
-  || List.mem "logseq.class/Journal" idents
-  || List.mem "logseq.class/Tag" idents
-  || List.mem "logseq.class/Property" idents
 
 (* hidden_entity: is_property entities check deleted-at or private
    built-in (property: built-in? && not public?); others take the
    hidden walk; plus the block/page hidden-unless-"Quick add" rule. *)
-let hidden_entity_datom_with_tags ?(outline = false) (db : db) (e : entity_id) tag_idents : bool =
-  (if List.mem "logseq.class/Property" tag_idents then
+let hidden_entity_datom ?(outline = false) (db : db) (e : entity_id) : bool =
+  (if has_tag_datom db e "logseq.class/Property" then
      (* Outline searches also respect explicit hide flags on properties and ancestors. *)
      (outline && hidden_datom db e)
      || Option.is_some
@@ -2221,16 +2204,13 @@ let hidden_entity_datom_with_tags ?(outline = false) (db : db) (e : entity_id) t
          && not (truthy_datom db e "logseq.property/public?"))
    else hidden_datom db e)
   ||
-  (match first_ref_id_datom db e "block/page" with
-   | Some page ->
+  (match ref_ids_datom db e "block/page" with
+   | page :: _ ->
        hidden_datom db page
        && (match find_datom db Eavt ~e:page ~a:"block/title" () with
             | Some d -> d.v <> String "Quick add"
             | None -> true)
-   | None -> false)
-
-let hidden_entity_datom ?(outline = false) (db : db) (e : entity_id) : bool =
-  hidden_entity_datom_with_tags ~outline db e (tag_idents_datom db e)
+   | [] -> false)
 
 let block_candidates (db : db) =
   datoms db Avet ~a:"block/uuid" ()
@@ -2627,28 +2607,22 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
           ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int candidate_limit) |]
       else exec_rows search_db ~sql ~bind:[| Sqlite.Text query |]
     in
+    let read = Ev.batch_reader graph_db in
     rows
     |> List.filter_map (function
            | [| Sqlite.Text id |] ->
                Option.bind
                  (find_datom graph_db Avet ~a:"block/uuid" ~v:(Uuid id) ())
                  (fun entity_datom ->
-                    let e = entity_datom.e in
-                    let string_datom attr =
-                      match find_datom graph_db Eavt ~e ~a:attr () with
-                      | Some d -> (match d.v with String value -> Some value | _ -> None)
-                      | None -> None
-                    in
-                    let tag_idents = tag_idents_datom graph_db e in
-                    match string_datom "block/name", string_datom "block/title" with
-                    | Some name, Some title
-                      when is_page_tag_idents tag_idents
-                           && not (hidden_entity_datom_with_tags graph_db e tag_idents)
-                           && String.starts_with ~prefix
-                                (Fz.search_normalize remove_accents name) ->
-                        Some (result_of_row ~id ~page:id ~title
-                                ~keyword_score:(Fz.score q title) ())
-                    | _ -> None)
+                    Option.bind (read entity_datom.e) (fun page ->
+                        match Ev.string_value page "block/name", Ev.title page with
+                        | Some name, Some title
+                          when Ev.is_page page && not (hidden_entity page)
+                               && String.starts_with ~prefix
+                                    (Fz.search_normalize remove_accents name) ->
+                            Some (result_of_row ~id ~page:id ~title
+                                    ~keyword_score:(Fz.score q title) ())
+                        | _ -> None))
            | _ -> None)
     |> List.stable_sort (fun a b -> compare b.keyword_score a.keyword_score)
     |> take limit
@@ -2752,8 +2726,8 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
         let uuids =
           List.filter_map
             (fun id ->
-               match find_datom graph_db Eavt ~e:id ~a:"block/uuid" () with
-               | Some d -> (match d.v with Uuid uuid -> Some uuid | _ -> None)
+               match Ldb.ent_of_id graph_db id with
+               | Some e -> Ldb.uuid_value e "block/uuid"
                | None -> None)
             ids
         in
@@ -2768,12 +2742,12 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
   in
   let in_scope block_id =
     small
-    || Seq.exists
+    || List.exists
          (fun (d : datom) ->
             match d.v with
             | Ref id -> List.mem id class_ids
             | _ -> false)
-         (datoms graph_db Eavt ~e:block_id ~a:"block/tags" ())
+         (List.of_seq (datoms graph_db Eavt ~e:block_id ~a:"block/tags" ()))
   in
   let visible row =
     Array.length row >= 3
@@ -2783,11 +2757,11 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
         || normalized = Unicode.lowercase (bind_text row.(2)))
     &&
     let id = bind_text row.(0) in
-    match find_datom graph_db Avet ~a:"block/uuid" ~v:(Uuid id) () with
+    match Datascript.entity graph_db (Lookup_ref ("block/uuid", Uuid id)) with
     | Some block ->
-        in_scope block.e
-        && not (truthy_datom graph_db block.e "logseq.property/built-in?")
-        && not (hidden_entity_datom graph_db block.e)
+        in_scope block.id
+        && not (Ldb.built_in block)
+        && not (hidden_entity (Ev.of_entity block))
     | None -> false
   in
   rows
