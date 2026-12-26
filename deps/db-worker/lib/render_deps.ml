@@ -17,7 +17,7 @@ let search_blocks_fn :
 (* None means the index could not answer and generic search is needed. *)
 let search_substring_blocks_fn :
     (repo:string -> db:Datascript.db -> string -> int ->
-     matches:(Datascript.entity -> bool) -> bool option) option ref =
+     matches:(uuid:string -> bool) -> bool option) option ref =
   ref None
 
 (* sci/eval-string result transform — :result-transform-edn EDN source ->
