@@ -818,21 +818,43 @@ let snippet_window_utf8 text text_len idx match_len window_len =
   let snippet_end = min text_len (snippet_start + window_len) in
   U16.sub_string_utf8 text text_len snippet_start (snippet_end - snippet_start)
 
+let blit_units src src_pos dst dst_pos len =
+  Array.blit src src_pos dst dst_pos len;
+  dst_pos + len
+
 let highlight_terms_u (text_u : U16.t) (terms : string list) (max_len : int) : string =
-  let clipped = U16.sub_u text_u 0 max_len in
+  let clipped =
+    if max_len >= Array.length text_u then text_u else U16.sub_u text_u 0 max_len
+  in
   (* find-matches must see the clipped *string*: cljs clips the string
      then indexes it, so work on the clipped text's own unit array. *)
   let clipped_s = U16.to_string clipped in
-  let matches = find_matches clipped_s terms |> highlight_ranges in
-  List.fold_left
-    (fun (acc : string) (m : term_match) ->
-       let acc_u = U16.of_string acc in
-       U16.sub_string acc_u 0 m.idx
-       ^ snippet_highlight_start
-       ^ U16.sub_string acc_u m.idx m.len
-       ^ snippet_highlight_end
-       ^ U16.sub_string acc_u (m.idx + m.len) (Array.length acc_u - m.idx - m.len))
-    clipped_s matches
+  (* highlight_ranges consumes ascending matches by prepending, so reversing
+     its result emits ranges in input order. *)
+  let ranges = find_matches clipped_s terms |> highlight_ranges |> List.rev in
+  if ranges = [] then clipped_s
+  else begin
+    let marker_len = Array.length hl_start_u + Array.length hl_end_u in
+    let out_len = Array.length clipped + (List.length ranges * marker_len) in
+    let out = Array.make out_len 0 in
+    let input_pos = ref 0 in
+    let output_pos = ref 0 in
+    let remaining = ref ranges in
+    while !remaining <> [] do
+      match !remaining with
+      | [] -> ()
+      | m :: rest ->
+          output_pos := blit_units clipped !input_pos out !output_pos (m.idx - !input_pos);
+          output_pos := blit_units hl_start_u 0 out !output_pos (Array.length hl_start_u);
+          output_pos := blit_units clipped m.idx out !output_pos m.len;
+          output_pos := blit_units hl_end_u 0 out !output_pos (Array.length hl_end_u);
+          input_pos := m.idx + m.len;
+          remaining := rest
+    done;
+    output_pos := blit_units clipped !input_pos out !output_pos (Array.length clipped - !input_pos);
+    if !output_pos <> out_len then invalid_arg "Inconsistent highlight output length";
+    U16.to_string out
+  end
 
 let highlight_terms (text : string) (terms : string list) (max_len : int) : string =
   highlight_terms_u (U16.of_string text) terms max_len
