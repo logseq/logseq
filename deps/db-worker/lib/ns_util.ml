@@ -9,18 +9,17 @@ let str_starts_with (s : string) (prefix : string) : bool =
 let str_contains (s : string) (sub : string) : bool =
   String_scan.contains s sub
 
+let rec first_index_char_from (s : string) (c : char) (len : int) (i : int) : int =
+  if i >= len then -1 else if s.[i] = c then i else first_index_char_from s c len (i + 1)
+
 let first_index_char (s : string) (c : char) : int =
-  let len = String.length s in
-  let rec go i =
-    if i >= len then -1 else if s.[i] = c then i else go (i + 1)
-  in
-  go 0
+  first_index_char_from s c (String.length s) 0
+
+let rec last_index_char_from (s : string) (c : char) (i : int) : int =
+  if i < 0 then -1 else if s.[i] = c then i else last_index_char_from s c (i - 1)
 
 let last_index_char (s : string) (c : char) : int =
-  let rec go i =
-    if i < 0 then -1 else if s.[i] = c then i else go (i - 1)
-  in
-  go (String.length s - 1)
+  last_index_char_from s c (String.length s - 1)
 
 let rec byte_eq_at (s : string) (sub : string) i n j =
   j >= n || (s.[i + j] = sub.[j] && byte_eq_at s sub i n (j + 1))
