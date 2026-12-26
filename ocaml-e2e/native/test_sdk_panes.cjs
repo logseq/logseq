@@ -346,6 +346,9 @@ test('dismissing the last split search survives restart', () =>
     await click('split-add');
     await until('picker', hasSearch);
     await click('pane-2-close');
+    await until('sole picker ready for Escape', tree =>
+      !tree.some(n => n.identifier === 'pane-2-close') &&
+      tree.some(n => n.identifier?.startsWith('split-search-') && n.focused));
     await send('key', { key: 'Escape' });
     await until('dismissed picker', tree => !hasSearch(tree));
     await fixture.restart();

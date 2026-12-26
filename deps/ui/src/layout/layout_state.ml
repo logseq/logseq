@@ -662,7 +662,12 @@ let close_leaf st leaf_id =
   match L.find_leaf leaf_id (L.active layout).root with
   | Some leaf when leaf.payload = Core_plugins.picker -> finish_split st leaf_id None
   | _ when List.length (L.workspace_leaves (L.active layout)) > 1 ->
-      arrange ~focus:main_focus st (fun l -> L.close_leaf_real l leaf_id)
+      let focus = match List.filter (fun (l : L.leaf) -> l.leaf_id <> leaf_id)
+          (L.leaves (L.active layout).root) with
+        | [leaf] when leaf.payload = Core_plugins.picker ->
+            "#split-search-" ^ string_of_int leaf.leaf_id
+        | _ -> main_focus in
+      arrange ~focus st (fun l -> L.close_leaf_real l leaf_id)
   | _ -> ()
 
 let reveal_pane id =
