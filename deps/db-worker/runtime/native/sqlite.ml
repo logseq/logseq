@@ -159,54 +159,39 @@ let exec t ~sql ~bind =
   end)
 
 let query t ~sql ~bind =
+  let read_rows stmt =
+    let rec loop width rows =
+      match Sqlite3.step stmt with
+      | Sqlite3.Rc.DONE -> List.rev rows
+      | Sqlite3.Rc.ROW ->
+          (* SQLite may recompile a cached query on the first step after DDL. *)
+          let width = if width = 0 then Sqlite3.column_count stmt else width in
+          let row = Array.init width (fun i -> bind_of_data (Sqlite3.column stmt i)) in
+          loop width (row :: rows)
+      | Sqlite3.Rc.ERROR -> raise (Sqlite_error (Sqlite3.errmsg t.handle))
+      | rc -> raise (Sqlite_error (sql ^ ": " ^ Sqlite3.Rc.to_string rc))
+    in
+    loop 0 []
+  in
   with_lock t (fun () ->
-  if Array.length bind = 0 then begin
-    (* CLI/debug callers can send arbitrary SQL text.  Only parameterized
-       statements are cached so one-off SQL cannot grow the cache. *)
-    let stmt = Sqlite3.prepare t.handle sql in
-    let rows = ref [] in
-    (try
-       let ncols = Sqlite3.column_count stmt in
-       let rec loop () =
-         match Sqlite3.step stmt with
-         | Sqlite3.Rc.DONE -> ()
-         | Sqlite3.Rc.ROW ->
-             let row = Array.init ncols (fun i -> bind_of_data (Sqlite3.column stmt i)) in
-             rows := row :: !rows;
-             loop ()
-         | Sqlite3.Rc.ERROR -> raise (Sqlite_error (Sqlite3.errmsg t.handle))
-         | rc -> raise (Sqlite_error (sql ^ ": " ^ Sqlite3.Rc.to_string rc))
-       in
-       loop ()
-     with exn ->
-       ignore (Sqlite3.finalize stmt);
-       raise exn);
-    ignore (Sqlite3.finalize stmt);
-    List.rev !rows
-  end else begin
-    let stmt, stmt_ref = cached_statement t sql in
-    let rows = ref [] in
-    (try
-       check (Sqlite3.clear_bindings stmt) sql;
-       Array.iteri (fun i b -> check (Sqlite3.bind stmt (i + 1) (data_of_bind b)) sql) bind;
-       let ncols = Sqlite3.column_count stmt in
-       let rec loop () =
-         match Sqlite3.step stmt with
-         | Sqlite3.Rc.DONE -> ()
-         | Sqlite3.Rc.ROW ->
-             let row = Array.init ncols (fun i -> bind_of_data (Sqlite3.column stmt i)) in
-             rows := row :: !rows;
-             loop ()
-         | Sqlite3.Rc.ERROR -> raise (Sqlite_error (Sqlite3.errmsg t.handle))
-         | rc -> raise (Sqlite_error (sql ^ ": " ^ Sqlite3.Rc.to_string rc))
-       in
-       loop ()
-     with exn ->
-       invalidate_cached_statement t sql stmt_ref;
-       raise exn);
-    release_cached_statement stmt;
-    List.rev !rows
-  end)
+      if Array.length bind = 0 then begin
+        let stmt = Sqlite3.prepare t.handle sql in
+        Fun.protect ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
+          (fun () -> read_rows stmt)
+      end else begin
+        let stmt, stmt_ref = cached_statement t sql in
+        let rows =
+          try
+            check (Sqlite3.clear_bindings stmt) sql;
+            Array.iteri (fun i b -> check (Sqlite3.bind stmt (i + 1) (data_of_bind b)) sql) bind;
+            read_rows stmt
+          with exn ->
+            invalidate_cached_statement t sql stmt_ref;
+            raise exn
+        in
+        release_cached_statement stmt;
+        rows
+      end)
 
 (* cljs platform/node.cljs with-transaction: BEGIN at depth 0,
    SAVEPOINT __logseq_tx_N when nested. Whole-transaction atomicity still
