@@ -110,54 +110,6 @@ module U16 = struct
         in
         scan 0 0
 
-  (* Return the UTF-16 length and the unit before each requested position.
-     Search hits need only those facts for ranking; materializing the whole
-     candidate array just to read them allocates proportionally to hostile
-     long titles.  Positions are UTF-16 unit offsets produced by the scan
-     above. *)
-  let boundary_metrics_utf8 (text : string) positions =
-    if not Fz.native_utf8_strings then
-      let units = of_string text in
-      ( Array.length units
-      , List.map
-          (fun pos -> pos, if pos <= 0 || pos > Array.length units then None else Some units.(pos - 1))
-          positions )
-    else begin
-      let len = String.length text in
-      let remaining = ref (List.sort_uniq compare positions) in
-      let found = ref [] in
-      let prev_unit = ref (-1) in
-      let unit_pos = ref 0 in
-      let byte_pos = ref 0 in
-      let record () =
-        match !remaining with
-        | pos :: rest when pos = !unit_pos ->
-            found := (pos, if !prev_unit < 0 then None else Some !prev_unit) :: !found;
-            remaining := rest
-        | _ -> ()
-      in
-      let feed u =
-        record ();
-        prev_unit := u;
-        incr unit_pos
-      in
-      while !byte_pos < len do
-        let decoded = String.get_utf_8_uchar text !byte_pos in
-        let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-        if cp <= 0xFFFF then feed cp
-        else begin
-          let cp' = cp - 0x10000 in
-          feed (0xD800 lor (cp' lsr 10));
-          feed (0xDC00 lor (cp' land 0x3FF))
-        end;
-        byte_pos := !byte_pos + Uchar.utf_decode_length decoded
-      done;
-      while match !remaining with pos :: _ when pos = !unit_pos -> true | _ -> false do
-        record ()
-      done;
-      !unit_pos, List.rev !found
-    end
-
   let sub_string_utf8 (text : string) total start len =
     let start = min total (max 0 start) in
     let len = max 0 (min len (total - start)) in
@@ -2945,32 +2897,45 @@ module Cmdk = struct
 
   let boundary units i = i = 0 || boundary_unit units.(i - 1)
 
-  let make_hit_metrics row tier source text_length boundary_at spans score =
+  let make_hit_metrics row tier source text_length boundaries spans score =
     let field = match tier, source with
       | _, Context -> 2
       | Phrase, (Page_name | Alias_name) when fst (List.hd spans) > 0 -> 1
       | Fuzzy, Alias_name -> 1
       | Fuzzy, Body -> 2
       | _ -> 0 in
-    let first, last, boundaries = List.fold_left (fun (lo, hi, n) (i, j) ->
-        min i lo, max j hi, (if i = 0 || boundary_at i then n + 1 else n))
-        (text_length, 0, 0) spans in
+    let first, last = List.fold_left (fun (lo, hi) (i, j) ->
+        min i lo, max j hi) (text_length, 0) spans in
     let width = max 0 (last - first) in
     { row; tier; source; spans;
       quality = field, -boundaries, (if first = 0 then 0 else 1), width, -.score, text_length }
 
   let make_hit row tier source units spans score =
-    make_hit_metrics row tier source (Array.length units) (boundary units) spans score
+    let boundaries = List.fold_left (fun n (i, _) ->
+        if boundary units i then n + 1 else n) 0 spans in
+    make_hit_metrics row tier source (Array.length units) boundaries spans score
 
   let make_scanned_hit row tier source text spans score =
-    let positions = List.map fst spans in
-    let text_length, preceding = U16.boundary_metrics_utf8 text positions in
-    let boundary_at i =
-      match List.assoc_opt i preceding with
-      | Some (Some unit) -> boundary_unit unit
-      | Some None | None -> false
+    let cached =
+      if Fz.native_utf8_strings then lookup_cached_units normalized_unit_cache text
+      else Some (cached_utf16_units text)
     in
-    make_hit_metrics row tier source text_length boundary_at spans score
+    match cached with
+    | Some units -> make_hit row tier source units spans score
+    | None ->
+        (* Visit starts in UTF-16 order, retaining repeated starts and the
+           original query order of the spans returned to the caller. *)
+        let cursor = Fz.make_unit_cursor text in
+        let previous = ref (-1) in
+        let boundaries = List.fold_left (fun n (i, _) ->
+            while cursor.units_read < i do
+              previous := Fz.next_unit cursor;
+              if !previous = -1 then invalid_arg "Cmdk.make_scanned_hit: span outside text"
+            done;
+            if i = 0 || boundary_unit !previous then n + 1 else n)
+            0 (List.sort compare spans) in
+        while Fz.next_unit cursor <> -1 do () done;
+        make_hit_metrics row tier source cursor.units_read boundaries spans score
 
   let locate text term =
     Option.map (fun i -> i, i + Array.length term) (U16.index_of text term 0)
@@ -3136,7 +3101,7 @@ module Cmdk = struct
           let result = result_of_row ~id ~block ~page:(bind_text row.(1)) () in
           let field source text =
             let text = normalize text in
-            classify result source text (lazy (cached_utf16_units text))
+            classify result source text
           in
           (* Never use the concatenated search document as evidence. *)
           match Option.bind (block_result_title block) (field (if page then Page_name else Body)) with
@@ -3159,7 +3124,7 @@ module Cmdk = struct
       List.iter remember hits;
       hits
     in
-    let literal row source text _units_lazy =
+    let literal row source text =
       match locate_text text needle with
       | None -> None
       | Some (0, _) when opts.opt_page = None && (source = Page_name || source = Alias_name) && text <> query ->
@@ -3174,7 +3139,7 @@ module Cmdk = struct
     let phrases = matching (Unicode.trim q) 100 |> pool 100 literal in
     let anchor, fuzzy_anchor =
       if List.length terms > 1 then anchors db (List.map sanitize terms) else None, None in
-    let all_terms row source text _units_lazy =
+    let all_terms row source text =
       if source <> Body || locate_text text needle <> None then None else
         let spans = List.filter_map (locate_text text) term_units in
         if List.length spans <> List.length terms then None
@@ -3204,7 +3169,7 @@ module Cmdk = struct
       if part = query || not (has_trigram part) then []
       else
         let component = U16.of_string part in
-        let classify row source text _units_lazy =
+        let classify row source text =
           Option.map (fun span -> make_scanned_hit row Component source text [span] 0.)
             (locate_text text component)
         in
@@ -3222,11 +3187,11 @@ module Cmdk = struct
       let title = bind_text row.(2) in
       List.for_all (lowercase_contains title) indexed_short
     in
-    let fuzzy row source text units_lazy =
+    let fuzzy row source text =
       if source = Context || locate_text text needle <> None
          || List.exists (fun term -> not (Ns_util.str_contains text term)) short
       then None else
-        let units = Lazy.force units_lazy in
+        let units = cached_utf16_units text in
         let hit = make_hit row Fuzzy source units in
         if transposed units needle then Some (hit [0, Array.length units] 0.)
         else
