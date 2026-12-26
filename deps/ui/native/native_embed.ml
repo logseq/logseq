@@ -86,19 +86,26 @@ let std_prop_string (rt : Lui_runtime.application) node prop =
       | _ -> None)
   | None -> None
 
+let extension_props rt node =
+  Option.value (Hashtbl.find_opt rt.Lui_runtime.runtime_extension_properties node)
+    ~default:Lui_protocol.String_map.empty
+
+let prop_string rt node props name prop =
+  match ext_prop_string props name with
+  | Some _ as value -> value
+  | None -> std_prop_string rt node prop
+
+let style_class rt node props =
+  Option.value (prop_string rt node props "style-class" Lui_protocol.StyleClass)
+    ~default:""
+
+let accessibility_id rt node props =
+  Option.value
+    (prop_string rt node props "accessibility-identifier" Lui_protocol.AccessibilityIdentifier)
+    ~default:""
+
 let ext_shallow_snapshot (rt : Lui_runtime.application) node : Js.Json.t =
-  let props =
-    match
-      Hashtbl.find_opt rt.Lui_runtime.runtime_extension_properties node
-    with
-    | Some p -> p
-    | None -> Lui_protocol.String_map.empty
-  in
-  let prop_string name prop =
-    match ext_prop_string props name with
-    | Some s -> Some s
-    | None -> std_prop_string rt node prop
-  in
+  let props = extension_props rt node in
   let kind = Hashtbl.find_opt rt.Lui_runtime.mounted_nodes node in
   let tag =
     match Hashtbl.find_opt rt.Lui_runtime.runtime_extension_nodes node with
@@ -198,12 +205,7 @@ let ext_shallow_snapshot (rt : Lui_runtime.application) node : Js.Json.t =
         Js.Json.JObject kvs
     | other -> other
   in
-  let acc_id =
-    Option.value
-      (prop_string "accessibility-identifier"
-         Lui_protocol.AccessibilityIdentifier)
-      ~default:""
-  in
+  let acc_id = accessibility_id rt node props in
   let dom_id =
     match attrs with
     | Js.Json.JObject kvs -> (
@@ -215,12 +217,7 @@ let ext_shallow_snapshot (rt : Lui_runtime.application) node : Js.Json.t =
   in
   Js.Json.JObject
     [ ("tag", Js.Json.JString tag)
-    ; ( "class"
-      , Js.Json.JString
-          (Option.value
-             (prop_string "style-class" Lui_protocol.StyleClass)
-             ~default:"")
-      )
+    ; ("class", Js.Json.JString (style_class rt node props))
     ; ("id", Js.Json.JString dom_id)
     ; ( "#ref"
       , Js.Json.JString
@@ -232,7 +229,7 @@ let ext_shallow_snapshot (rt : Lui_runtime.application) node : Js.Json.t =
     ; ( "text"
       , Js.Json.JString
           (Option.value
-             (prop_string "text" Lui_protocol.TextValue)
+             (prop_string rt node props "text" Lui_protocol.TextValue)
              ~default:"") )
     ]
 
@@ -260,10 +257,6 @@ let subtree_cache : (int, Js.Json.t list) Hashtbl.t = Hashtbl.create 8
 let standard_props rt node =
   Option.value (Hashtbl.find_opt rt.Lui_runtime.runtime_properties node)
     ~default:Lui_protocol.Property_map.empty
-
-let extension_props rt node =
-  Option.value (Hashtbl.find_opt rt.Lui_runtime.runtime_extension_properties node)
-    ~default:Lui_protocol.String_map.empty
 
 let shallow_current rt node cached =
   cached.standard_props == standard_props rt node
@@ -362,69 +355,22 @@ let collect_subtree (root : int) : Js.Json.t list =
            Hashtbl.replace subtree_cache root els;
            els)
 
-let string_contains s sub =
-  let n = String.length s and m = String.length sub in
-  let rec scan i =
-    if i + m > n then false
-    else
-      let rec eq j =
-        if j = m then true
-        else if String.unsafe_get s (i + j) = String.unsafe_get sub j then eq (j + 1)
-        else false
-      in
-      if eq 0 then true else scan (i + 1)
-  in
-  m = 0 || scan 0
-
 let node_dom_id (rt : Lui_runtime.application) node : string =
-  let props =
-    match Hashtbl.find_opt rt.Lui_runtime.runtime_extension_properties node with
-    | Some p -> p
-    | None -> Lui_protocol.String_map.empty
-  in
-  let attr_id =
-    match ext_prop_string props "attrs" with
-    | Some json when string_contains json "\"id\"" -> (
-        let parsed =
-          match Hashtbl.find_opt attrs_parse_cache node with
-          | Some (raw, parsed) when raw = json -> parsed
-          | _ ->
-              let parsed =
-                try Js.Json.parseExn json with _ -> Js.Json.JObject []
-              in
-              Hashtbl.replace attrs_parse_cache node (json, parsed);
-              parsed
-        in
-        match parsed with
-        | Js.Json.JObject kvs -> Option.bind (List.assoc_opt "id" kvs) Js.Json.decodeString
-        | _ -> None)
-    | Some _ -> None
-    | None -> (
-        match std_prop_string rt node Lui_protocol.DataAttrs with
-        | Some raw when string_contains raw "id\x1f" ->
-            List.assoc_opt "id" (Lui_protocol.data_attrs_decode raw)
-        | _ -> None)
-  in
-  match attr_id with
-  | Some id -> id
-  | None -> (
-      match ext_prop_string props "accessibility-identifier" with
-      | Some id -> id
-      | None ->
-          Option.value
-            (std_prop_string rt node Lui_protocol.AccessibilityIdentifier)
-            ~default:"")
+  let props = extension_props rt node in
+  (* The protocol rejects "id" in standard DataAttrs. Only extension
+     attributes can override the accessibility identifier. *)
+  if not (Lui_protocol.String_map.mem "attrs" props)
+  then accessibility_id rt node props
+  else
+    match shallow_of rt node with
+    | Js.Json.JObject kvs ->
+        Option.value (Option.bind (List.assoc_opt "id" kvs) Js.Json.decodeString)
+          ~default:""
+    | _ -> ""
 
-let node_dom_class (rt : Lui_runtime.application) node : string =
-  let props =
-    match Hashtbl.find_opt rt.Lui_runtime.runtime_extension_properties node with
-    | Some p -> p
-    | None -> Lui_protocol.String_map.empty
-  in
-  match ext_prop_string props "style-class" with
-  | Some cls -> cls
-  | None ->
-      Option.value (std_prop_string rt node Lui_protocol.StyleClass) ~default:""
+(* Class-only selectors need a single property, even on a cold tree. *)
+let node_dom_class rt node =
+  style_class rt node (extension_props rt node)
 
 let has_class_token (cls : string) (target : string) : bool =
   let n = String.length cls and m = String.length target in
