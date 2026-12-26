@@ -1304,14 +1304,38 @@ let post_ordered_invoke t base_url name args =
     result
   end
 
+let trim_bounds s start stop =
+  let space c = c = ' ' || c = '\t' || c = '\r' || c = '\n' in
+  let last = ref stop in
+  while !last > start && space s.[!last - 1] do
+    decr last
+  done;
+  let first = ref start in
+  while !first < !last && space s.[!first] do
+    incr first
+  done;
+  (!first, !last)
+
+let has_prefix_in s start stop prefix =
+  let len = String.length prefix in
+  if stop - start < len then false
+  else begin
+    let i = ref 0 in
+    while !i < len && s.[start + !i] = prefix.[!i] do
+      incr i
+    done;
+    !i = len
+  end
+
 (* SSE: lines "data: {json}"; payload is a transit string carrying
    [<kw> ...]. *)
 let sse_thread ~host ~port ~path ~state ~on_ready ~emit =
   http_get_stream ~host ~port ~path ~state ~on_ready
     ~on_line:(fun line ->
-      let line = String.trim line in
-      if String.length line > 5 && String.sub line 0 5 = "data:" then
-        let data = String.sub line 5 (String.length line - 5) |> String.trim in
+      let line_start, line_stop = trim_bounds line 0 (String.length line) in
+      if line_stop - line_start > 5 && has_prefix_in line line_start line_stop "data:" then
+        let data_start, data_stop = trim_bounds line (line_start + 5) line_stop in
+        let data = String.sub line data_start (data_stop - data_start) in
         (match (try Some (Js.Json.parseExn data) with _ -> None) with
          | Some j -> (
              match
