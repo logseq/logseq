@@ -4,6 +4,7 @@
             [frontend.config :as config]
             [frontend.context.i18n :refer [t]]
             [frontend.db :as db]
+            [frontend.flows :as flows]
             [frontend.handler.notification :as notification]
             [frontend.handler.repo :as repo-handler]
             [frontend.handler.user :as user-handler]
@@ -275,9 +276,11 @@
   30000)
 
 (defn- remember-pending-remote-graph!
-  [entry]
+  "`user-id` is the user who created or uploaded the graph."
+  [entry user-id]
   (state/update-state! :rtc/pending-remote-graphs
                        #(assoc % (str (:GraphUUID entry)) {:entry entry
+                                                           :user-id user-id
                                                            :added-at (util/time-ms)})))
 
 (defn- forget-pending-remote-graph!
@@ -289,16 +292,23 @@
   a graph this client just created or uploaded, or list it as not ready yet. Keeps
   this client's entry for such a graph in `graphs` until the server lists it as this
   client knows it, for at most `pending-remote-graph-window-ms` after the create or
-  upload."
+  upload. Only the current user's graphs are kept."
   [graphs]
-  (let [now (util/time-ms)]
+  (let [now (util/time-ms)
+        current-user-id (user-handler/user-uuid)]
     (reduce-kv
-     (fn [graphs graph-id {:keys [entry added-at]}]
+     (fn [graphs graph-id {:keys [entry user-id added-at]}]
        (let [listed (some #(when (= graph-id (str (:GraphUUID %))) %) graphs)
              listed-not-ready? (and (true? (:graph-ready-for-use? entry))
                                     (false? (:graph-ready-for-use? listed)))
              elapsed-ms (- now added-at)]
          (cond
+           (not (and (some? current-user-id) (= current-user-id user-id)))
+           (do (log/info :db-sync/forget-pending-remote-graph
+                         {:graph-id graph-id :reason :user-changed})
+               (forget-pending-remote-graph! graph-id)
+               graphs)
+
            (and listed (not listed-not-ready?))
            (do (forget-pending-remote-graph! graph-id)
                graphs)
@@ -317,6 +327,23 @@
                  (into [entry] graphs))))))
      graphs
      (:rtc/pending-remote-graphs @state/state))))
+
+(defn- clear-pending-remote-graphs-on-user-change!
+  "Clears all pending graphs when the logged-in user changes: on logout and when
+  another user logs in. A token refresh for the same user keeps them."
+  [old-user new-user]
+  (let [pending (:rtc/pending-remote-graphs @state/state)]
+    (when (and (seq pending)
+               ;; :logout has no :sub
+               (not= (:sub old-user) (:sub new-user)))
+      (log/info :db-sync/clear-pending-remote-graphs
+                {:graph-ids (vec (keys pending))
+                 :reason (if (= :logout new-user) :logout :user-changed)})
+      (state/set-state! :rtc/pending-remote-graphs {}))))
+
+(add-watch flows/*current-login-user ::clear-pending-remote-graphs
+           (fn [_key _ref old-user new-user]
+             (clear-pending-remote-graphs-on-user-change! old-user new-user)))
 
 (defn <rtc-delete-graph!
   [graph-uuid _schema-version]
@@ -479,10 +506,11 @@
     (do
       (state/set-state! :rtc/uploading? true)
       (-> (p/let [_ (<sync-auth-state-to-db-worker!)
+                  user-id (user-handler/user-uuid)
                   uploaded (state/<invoke-db-worker :thread-api/db-sync-upload-graph repo)
                   _ (<get-remote-graphs)
                   _ (when (:graph-id uploaded)
-                      (<add-created-graph-to-remote-graphs! uploaded))
+                      (<add-created-graph-to-remote-graphs! uploaded user-id))
                   _ (state/set-state! :rtc/uploading? false)
                   _ (<rtc-start! repo)]
             true)
@@ -509,37 +537,45 @@
   "The remote graph list can lag behind graph create and upload, so the list fetched
   right after may lack the graph, or still list an uploaded graph as not ready, and
   `<rtc-start!` would skip sync. Adds the graph from the create or upload result
-  unless the list has it, and marks a listed graph ready when the result says it is."
-  [created]
-  (let [graphs (state/get-rtc-graphs)
-        listed (some #(when (= (:graph-id created) (:GraphUUID %)) %) graphs)
-        entry (cond
-                (nil? listed)
-                (created-graph-entry created)
+  unless the list has it, and marks a listed graph ready when the result says it is.
+  `user-id` is the user who started the create or upload; nothing is added once
+  another user, or no user, is logged in."
+  [created user-id]
+  (if-not (and (some? user-id) (= user-id (user-handler/user-uuid)))
+    (do
+      (log/info :db-sync/skip-add-created-graph-to-remote-graphs
+                {:graph-id (:graph-id created) :reason :user-changed})
+      (p/resolved nil))
+    (let [graphs (state/get-rtc-graphs)
+          listed (some #(when (= (:graph-id created) (:GraphUUID %)) %) graphs)
+          entry (cond
+                  (nil? listed)
+                  (created-graph-entry created)
 
-                (and (true? (:graph-ready-for-use? created))
-                     (false? (:graph-ready-for-use? listed)))
-                (assoc listed :graph-ready-for-use? true)
+                  (and (true? (:graph-ready-for-use? created))
+                       (false? (:graph-ready-for-use? listed)))
+                  (assoc listed :graph-ready-for-use? true)
 
-                :else
-                listed)]
-    (if (= entry listed)
-      (p/resolved nil)
-      (do
-        (log/info :db-sync/add-created-graph-to-remote-graphs
-                  {:repo (:url entry) :graph-id (:GraphUUID entry) :listed? (some? listed)})
-        (remember-pending-remote-graph! entry)
-        (state/set-state! :rtc/graphs (if listed
-                                        (replace {listed entry} graphs)
-                                        (into [entry] graphs)))
-        (repo-handler/refresh-repos!)))))
+                  :else
+                  listed)]
+      (if (= entry listed)
+        (p/resolved nil)
+        (do
+          (log/info :db-sync/add-created-graph-to-remote-graphs
+                    {:repo (:url entry) :graph-id (:GraphUUID entry) :listed? (some? listed)})
+          (remember-pending-remote-graph! entry user-id)
+          (state/set-state! :rtc/graphs (if listed
+                                          (replace {listed entry} graphs)
+                                          (into [entry] graphs)))
+          (repo-handler/refresh-repos!))))))
 
 (defn <rtc-create-graph-and-start-sync!
   [repo graph-e2ee?]
-  (p/let [created (<rtc-create-graph! repo graph-e2ee? true)]
+  (p/let [user-id (user-handler/user-uuid)
+          created (<rtc-create-graph! repo graph-e2ee? true)]
     (when (nil? (:graph-id created))
       (throw (ex-info "graph id doesn't exist when creating remote graph" {:repo repo})))
     (p/do!
      (<get-remote-graphs)
-     (<add-created-graph-to-remote-graphs! created)
+     (<add-created-graph-to-remote-graphs! created user-id)
      (<rtc-start! repo))))

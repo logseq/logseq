@@ -3,6 +3,7 @@
             [clojure.string :as string]
             [frontend.config :as config]
             [frontend.db :as db]
+            [frontend.flows :as flows]
             [frontend.handler.db-based.sync :as db-sync]
             [frontend.persist-db :as persist-db]
             [frontend.handler.repo :as repo-handler]
@@ -569,13 +570,14 @@
 
 (defn- <with-remote-graph-list-and-clock!
   "Calls `(f)` with `GET /graphs` answering with the graphs in `*remote-list`, the
-  clock (`util/time-ms`) at `*now`, `DELETE /graphs/:id` succeeding, create and
-  upload resolving to graph-new, and the log messages collected in `*logs`."
-  [{:keys [*remote-list *now *logs]} f]
+  clock (`util/time-ms`) at `*now`, the logged-in user's id at `*user-id`,
+  `DELETE /graphs/:id` succeeding, create and upload resolving to graph-new, and
+  the log messages collected in `*logs`."
+  [{:keys [*remote-list *now *user-id *logs]} f]
   (p/with-redefs [db-sync/http-base (fn [] "http://base")
                   user-handler/task--ensure-id&access-token (fn [resolve _reject]
                                                               (resolve true))
-                  user-handler/user-uuid (fn [] "user-1")
+                  user-handler/user-uuid (fn [] @*user-id)
                   util/time-ms (fn [] @*now)
                   db-sync/<rtc-create-graph! (fn [& _] (p/resolved uploaded-new-graph))
                   db-sync/fetch-json (fn [url opts _]
@@ -603,23 +605,42 @@
   [graphs]
   (mapv :GraphUUID graphs))
 
+(defn- login-user
+  "`flows/*current-login-user` for a logged-in user"
+  [user-id]
+  {:email (str user-id "@example.com") :sub user-id :cognito:username user-id})
+
 (defn- <with-pending-remote-graph-test-state!
-  "Runs `(f clock)` against fresh `:rtc/graphs` state and restores the state after.
-  `clock` holds `*remote-list`, `*now` and `*logs` for `<with-remote-graph-list-and-clock!`."
+  "Runs `(f clock)` against fresh `:rtc/graphs` state, with user-1 logged in, and
+  restores the state after. `clock` holds `*remote-list`, `*now`, `*user-id` and
+  `*logs` for `<with-remote-graph-list-and-clock!`."
   [f]
   (let [worker-prev @state/*db-worker
+        login-user-prev @flows/*current-login-user
         state-prev @state/state
         clock {:*remote-list (atom [listed-other-graph])
                :*now (atom 1000000)
+               :*user-id (atom "user-1")
                :*logs (atom [])}]
     (reset! state/*db-worker :worker)
     (swap! state/state assoc :rtc/uploading? false :rtc/graphs [] :rtc/pending-remote-graphs {})
+    (reset! flows/*current-login-user (login-user "user-1"))
     (-> (f clock)
         (p/catch (fn [e]
                    (is false (str e))))
         (p/finally (fn []
                      (reset! state/*db-worker worker-prev)
+                     (if (some? login-user-prev)
+                       (reset! flows/*current-login-user login-user-prev)
+                       ;; nil, the value before any login, doesn't pass the validator
+                       (set! (.-state flows/*current-login-user) nil))
                      (reset! state/state state-prev))))))
+
+(defn- log-in!
+  "What logging in as `user-id` does to the logged-in user, or logging out for nil"
+  [{:keys [*user-id]} user-id]
+  (reset! *user-id user-id)
+  (reset! flows/*current-login-user (if user-id (login-user user-id) :logout)))
 
 (deftest stale-list-refresh-keeps-created-graph-within-window-test
   (async done
@@ -766,6 +787,180 @@
                       "a graph the list already has isn't pending")
                   (is (= ["graph-other"] (graph-ids graphs))
                       "a later list that lacks the graph doesn't bring it back"))))
+             (p/finally done))))
+
+(deftest logout-clears-pending-remote-graphs-test
+  (async done
+         (-> (<with-pending-remote-graph-test-state!
+              (fn [{:keys [*now *logs] :as clock}]
+                (p/let [{:keys [pending-before pending-after-logout graphs]}
+                        (<with-remote-graph-list-and-clock!
+                         clock
+                         (fn []
+                           (p/let [_ (db-sync/<rtc-create-graph-and-start-sync! "logseq_db_demo" true)
+                                   pending-before (:rtc/pending-remote-graphs @state/state)
+                                   _ (reset! *now 1002000)
+                                   _ (log-in! clock nil)
+                                   pending-after-logout (:rtc/pending-remote-graphs @state/state)
+                                   ;; user-2 logs in inside the window; the list lags
+                                   _ (log-in! clock "user-2")
+                                   graphs (db-sync/<get-remote-graphs)]
+                             {:pending-before pending-before
+                              :pending-after-logout pending-after-logout
+                              :graphs graphs})))]
+                  (is (= ["graph-new"] (keys pending-before)))
+                  (is (= {} pending-after-logout) "logout clears all pending graphs")
+                  (is (= ["graph-other"] (graph-ids graphs))
+                      "the next user doesn't get the graph")
+                  (is (= [[:info {:graph-ids ["graph-new"] :reason :logout}]]
+                         (logged @*logs :db-sync/clear-pending-remote-graphs))))))
+             (p/finally done))))
+
+(deftest account-switch-clears-pending-remote-graphs-test
+  (async done
+         (-> (<with-pending-remote-graph-test-state!
+              (fn [{:keys [*now *logs] :as clock}]
+                (p/let [{:keys [pending-after-switch graphs]}
+                        (<with-remote-graph-list-and-clock!
+                         clock
+                         (fn []
+                           (p/let [_ (db-sync/<rtc-create-graph-and-start-sync! "logseq_db_demo" true)
+                                   _ (reset! *now 1002000)
+                                   ;; user-2 logs in without a logout in between
+                                   _ (log-in! clock "user-2")
+                                   pending-after-switch (:rtc/pending-remote-graphs @state/state)
+                                   graphs (db-sync/<get-remote-graphs)]
+                             {:pending-after-switch pending-after-switch
+                              :graphs graphs})))]
+                  (is (= {} pending-after-switch) "an account switch clears all pending graphs")
+                  (is (= ["graph-other"] (graph-ids graphs))
+                      "the next user doesn't get the graph")
+                  (is (= [[:info {:graph-ids ["graph-new"] :reason :user-changed}]]
+                         (logged @*logs :db-sync/clear-pending-remote-graphs))))))
+             (p/finally done))))
+
+(deftest token-refresh-keeps-pending-remote-graphs-test
+  (async done
+         (-> (<with-pending-remote-graph-test-state!
+              (fn [{:keys [*now *logs] :as clock}]
+                (p/let [graphs (<with-remote-graph-list-and-clock!
+                                clock
+                                (fn []
+                                  (p/let [_ (db-sync/<rtc-create-graph-and-start-sync! "logseq_db_demo" true)
+                                          _ (reset! *now 1002000)
+                                          ;; A token refresh sets the same user again
+                                          _ (log-in! clock "user-1")]
+                                    (db-sync/<get-remote-graphs))))]
+                  (is (= ["graph-new" "graph-other"] (graph-ids graphs))
+                      "the graph is still kept for the same user")
+                  (is (empty? (logged @*logs :db-sync/clear-pending-remote-graphs))))))
+             (p/finally done))))
+
+(deftest stale-list-refresh-does-not-keep-another-users-pending-graph-test
+  (async done
+         (-> (<with-pending-remote-graph-test-state!
+              (fn [{:keys [*user-id *now *logs] :as clock}]
+                (p/let [{:keys [graphs-other-user graphs-same-user]}
+                        (<with-remote-graph-list-and-clock!
+                         clock
+                         (fn []
+                           (p/let [_ (db-sync/<rtc-create-graph-and-start-sync! "logseq_db_demo" true)
+                                   _ (reset! *now 1002000)
+                                   ;; The tokens change to user-2's without a login user
+                                   ;; change, so the pending graph isn't cleared
+                                   _ (reset! *user-id "user-2")
+                                   graphs-other-user (db-sync/<get-remote-graphs)
+                                   _ (reset! *user-id "user-1")
+                                   graphs-same-user (db-sync/<get-remote-graphs)]
+                             {:graphs-other-user graphs-other-user
+                              :graphs-same-user graphs-same-user})))]
+                  (is (= ["graph-other"] (graph-ids graphs-other-user))
+                      "another user's pending graph isn't kept")
+                  (is (= ["graph-other"] (graph-ids graphs-same-user))
+                      "and it's forgotten, not just hidden")
+                  (is (empty? (:rtc/pending-remote-graphs @state/state)))
+                  (is (= [[:info {:graph-id "graph-new" :reason :user-changed}]]
+                         (logged @*logs :db-sync/forget-pending-remote-graph))))))
+             (p/finally done))))
+
+(deftest stale-list-refresh-does-not-keep-pending-graph-without-user-test
+  (async done
+         (-> (<with-pending-remote-graph-test-state!
+              (fn [{:keys [*user-id *now] :as clock}]
+                (p/let [graphs (<with-remote-graph-list-and-clock!
+                                clock
+                                (fn []
+                                  (p/let [_ (db-sync/<rtc-create-graph-and-start-sync! "logseq_db_demo" true)
+                                          _ (reset! *now 1002000)
+                                          ;; The tokens are cleared without a logout
+                                          _ (reset! *user-id nil)]
+                                    (db-sync/<get-remote-graphs))))]
+                  (is (= ["graph-other"] (graph-ids graphs)))
+                  (is (empty? (:rtc/pending-remote-graphs @state/state))))))
+             (p/finally done))))
+
+(deftest create-finishing-after-logout-does-not-add-graph-test
+  (async done
+         (-> (<with-pending-remote-graph-test-state!
+              (fn [{:keys [*now *logs] :as clock}]
+                (p/let [{:keys [graphs-after-create pending-after-create graphs]}
+                        (<with-remote-graph-list-and-clock!
+                         clock
+                         (fn []
+                           (p/with-redefs [db-sync/<rtc-create-graph!
+                                           (fn [& _]
+                                             ;; user-1 logs out and user-2 logs in
+                                             ;; while the create is in flight
+                                             (log-in! clock nil)
+                                             (log-in! clock "user-2")
+                                             (p/resolved uploaded-new-graph))]
+                             (p/let [_ (db-sync/<rtc-create-graph-and-start-sync! "logseq_db_demo" true)
+                                     graphs-after-create (state/get-rtc-graphs)
+                                     pending-after-create (:rtc/pending-remote-graphs @state/state)
+                                     _ (reset! *now 1002000)
+                                     graphs (db-sync/<get-remote-graphs)]
+                               {:graphs-after-create graphs-after-create
+                                :pending-after-create pending-after-create
+                                :graphs graphs}))))]
+                  (is (= ["graph-other"] (graph-ids graphs-after-create))
+                      "the create result isn't added for the next user")
+                  (is (= {} pending-after-create) "nothing is pending for the next user")
+                  (is (= ["graph-other"] (graph-ids graphs)))
+                  (is (= [[:info {:graph-id "graph-new" :reason :user-changed}]]
+                         (logged @*logs :db-sync/skip-add-created-graph-to-remote-graphs))))))
+             (p/finally done))))
+
+(deftest upload-finishing-after-account-switch-does-not-add-graph-test
+  (async done
+         (-> (<with-pending-remote-graph-test-state!
+              (fn [{:keys [*now *logs] :as clock}]
+                (p/let [{:keys [graphs-after-upload pending-after-upload graphs]}
+                        (<with-remote-graph-list-and-clock!
+                         clock
+                         (fn []
+                           (p/with-redefs [state/<invoke-db-worker
+                                           (fn [& args]
+                                             (when (= :thread-api/db-sync-upload-graph (first args))
+                                               ;; user-2 logs in while the upload is in flight
+                                               (log-in! clock "user-2"))
+                                             (p/resolved
+                                              (if (= :thread-api/db-sync-upload-graph (first args))
+                                                uploaded-new-graph
+                                                :ok)))]
+                             (p/let [_ (db-sync/<rtc-upload-graph! "logseq_db_demo" true)
+                                     graphs-after-upload (state/get-rtc-graphs)
+                                     pending-after-upload (:rtc/pending-remote-graphs @state/state)
+                                     _ (reset! *now 1002000)
+                                     graphs (db-sync/<get-remote-graphs)]
+                               {:graphs-after-upload graphs-after-upload
+                                :pending-after-upload pending-after-upload
+                                :graphs graphs}))))]
+                  (is (= ["graph-other"] (graph-ids graphs-after-upload))
+                      "the upload result isn't added for the next user")
+                  (is (= {} pending-after-upload) "nothing is pending for the next user")
+                  (is (= ["graph-other"] (graph-ids graphs)))
+                  (is (= [[:info {:graph-id "graph-new" :reason :user-changed}]]
+                         (logged @*logs :db-sync/skip-add-created-graph-to-remote-graphs))))))
              (p/finally done))))
 
 (deftest rtc-start-skips-while-graph-upload-is-active-test
