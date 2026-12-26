@@ -1454,15 +1454,30 @@
   ;; Until the upload is in the db, every edit of the block shows its text
   ;; from before it; once it is, only the edit it came into does, and an
   ;; edit begun since shows the db's.
+  ;;
+  ;; The rule this keeps: lose neither side. The asset's title survives, and
+  ;; text typed while the upload is on its way is saved as "<title> <typed>",
+  ;; as if the upload had finished first (`text-with-asset-title`). That
+  ;; merge may run more than once on the same text (a save, the upload's
+  ;; transaction, the reply), so text already starting with "<title> " is
+  ;; kept as it is and the title is never doubled. Deliberately, then, typing
+  ;; that starts with the file's name, e.g. "zlib notes" for zlib.pdf, stays
+  ;; "zlib notes" rather than "zlib zlib notes": nothing typed is lost. Don't
+  ;; simplify either part away.
   (atom {}))
 
 (defn- text-with-asset-title
   "The text of a block an upload turned into the asset titled `title`, for
   `typed`, the text typed into it while the upload was on its way, which
   its editor showed without the title: as had the upload come in first,
-  what was typed goes after the title. Blank, as nothing was typed or it
-  was deleted, leaves the title alone; text starting with the title, which
-  the user typed too, or which has it already, is taken as it is."
+  what was typed goes after the title, \"<title> <typed>\", so neither the
+  title nor what was typed is lost. Blank, as nothing was typed or it was
+  deleted, leaves the title alone. Text that is the title, or starts with
+  \"<title> \", is taken as it is: it has the title already, as this merge
+  can run on the same text more than once, and doing so again must never
+  double the title. By design, typing that starts with the file's name,
+  e.g. \"zlib notes\" for zlib.pdf, stays \"zlib notes\" (not \"zlib zlib
+  notes\"); nothing typed is lost. Keep both rules."
   [title typed]
   (let [typed (string/trim (or typed ""))]
     (cond
@@ -1679,6 +1694,14 @@
 
       :else
       (let [;; the text saved, should the upload's transaction have taken it away
+            ;; Known residual, only when requests are reordered (the upload's
+            ;; transaction held so that a save overtakes it; the worker
+            ;; applies the app's requests in order otherwise): an edit begun
+            ;; between the upload coming in and this reply shows the
+            ;; transaction's title without the earlier text, and once it's
+            ;; saved the block's title isn't the transaction's any more, so
+            ;; that earlier text isn't saved again here. No normal use gets
+            ;; here: in order, the transaction carries that text already.
             value (when (and (some? typed) (= inserted (:block/title block)))
                     (text-with-asset-title title typed))]
         (if (and value (not= value inserted))
