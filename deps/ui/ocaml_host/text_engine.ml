@@ -2932,9 +2932,11 @@ let control_text_ops t ~ui ~color_of id region foreground text =
     in
     let gutter = paint_gutter ~folding g display in
     let glyphs =
-      paint_text ?composition ?folding
-        ~positioned:(g.shaped, g.origin_x -. t.input_pan, g.origin_y -. t.input_pan_y)
-        (shift region) ink
+      if ink = display then
+        paint_text ?composition ?folding
+          ~positioned:(g.shaped, g.origin_x -. t.input_pan, g.origin_y -. t.input_pan_y)
+          (shift region) ink
+      else paint_text ?composition ?folding (shift region) ink
     in
     let selection_ink =
       if code || selected_regions = [] then []
