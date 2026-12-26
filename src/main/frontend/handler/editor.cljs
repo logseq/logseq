@@ -1668,7 +1668,8 @@
   over what was typed and not saved yet. An edit of it begun since the
   upload came in already shows its title, and is left as it is. Text saved
   before the db worker had the upload's transaction, which took it away,
-  is saved again, after the title."
+  is saved again, after the title. A block no longer edited (Esc, another
+  block, away) isn't edited again: the user left it."
   [block]
   (let [id (:block/uuid block)
         {:keys [title typed inserted]} (get @*asset-uploads id)
@@ -1704,11 +1705,9 @@
             ;; here: in order, the transaction carries that text already.
             value (when (and (some? typed) (= inserted (:block/title block)))
                     (text-with-asset-title title typed))]
-        (if (and value (not= value inserted))
-          (p/do!
-           (save-block! (state/get-current-repo) block value)
-           (edit-block! block :max))
-          (edit-block! block :max))))))
+        ;; the block isn't edited: the user left it, and isn't brought back
+        (when (and value (not= value inserted))
+          (save-block! (state/get-current-repo) block value))))))
 
 (defn db-based-save-assets!
   "Save incoming(pasted) assets to assets directory.

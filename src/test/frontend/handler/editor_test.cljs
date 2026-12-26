@@ -957,7 +957,7 @@
 
         (reset! *editing (str "edit-block-" (random-uuid)))
         (edit-after-upload!)
-        (is (= [[id :max]] @edited) "another block being edited: edited from the asset's title, as before")
+        (is (empty? @edited) "another block being edited: the user left this one, and isn't brought back")
         (is (empty? @set-content))
         (is (empty? @saved-block))
 
@@ -965,10 +965,10 @@
         (reset! *editing nil)
         (edit-after-upload! {:typed "hello" :inserted "zlib hello"} {:block/title "zlib hello"})
         (is (empty? @saved-block) "that transaction has the text saved, after the title: no more to save")
-        (is (= [[id :max]] @edited) "edited from it, as before")
+        (is (empty? @edited) "the editor left (Esc): the block isn't edited again")
         (edit-after-upload! {:typed "hello"} {:block/title "zlib more"})
         (is (empty? @saved-block) "the block's text changed since the transaction: left as it is")
-        (is (= [[id :max]] @edited)))
+        (is (empty? @edited)))
       (finally
         (reset! uploads {})))))
 
@@ -1016,7 +1016,10 @@
                            (reset! edited [(:block/uuid block) pos @uploads])
                            nil))}
            #(p/with-redefs [state/get-edit-block (constantly {:block/uuid edit-id
-                                                              :block/title ""})]
+                                                              :block/title ""})
+                            ;; still edited when the upload is done
+                            state/get-edit-input-id (constantly (str "edit-block-" edit-id))
+                            gdom/getElement (fn [id] (when (= id (str "edit-block-" edit-id)) #js {:value ""}))]
               (editor/db-based-save-assets! "repo" [#js {:name "zlib.pdf"}])))
           (p/then (fn [_]
                     (is (= {edit-id {}} @at-start) "the edited block is guarded from the upload's start")
@@ -1096,8 +1099,8 @@
                                                   :block/title "zlib"
                                                   :logseq.property.asset/checksum "c1"}))
           (p/then (fn [_]
-                    (is (= [[:saved "zlib hello"] [:edited :max]] @happened)
-                        "saved again, after the title, then edited from it")))
+                    (is (= [[:saved "zlib hello"]] @happened)
+                        "saved again, after the title; the block, no longer edited, isn't edited again")))
           (p/catch #(is (nil? %)))
           (p/finally (fn []
                        (reset! uploads {})
@@ -1190,7 +1193,10 @@
       (-> (upload-paths-redefs
            {:*asset *asset :*insert *insert :*entity *entity :*edit *edit}
            #(p/with-redefs [state/get-edit-block (constantly {:block/uuid edit-id
-                                                              :block/title ""})]
+                                                              :block/title ""})
+                            ;; still edited when the upload is done: edited again
+                            state/get-edit-input-id (constantly (str "edit-block-" edit-id))
+                            gdom/getElement (fn [id] (when (= id (str "edit-block-" edit-id)) #js {:value ""}))]
               ;; one path after the other
               (reduce (fn [results path]
                         (p/let [results results
