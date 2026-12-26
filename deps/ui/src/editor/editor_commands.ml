@@ -408,20 +408,6 @@ let show_popup p =
           place { left = x +. 24.; top = y +. height +. 4.; line_top = y }
       | None -> close_popup p
 
-(* cljs base-ui avoidCollisions for the horizontal axis too: the
-   two-column picker can overflow the right edge — shift it left
-   inside the viewport *)
-let clamp_x () =
-  match Ui_services.dom_by_id "date-time-picker" with
-  | Some root -> (
-      let rx, _ry, rw, _rh = root.Ui_services.rect () in
-      let vw = Ui_services.dom_viewport_width () in
-      if rx +. rw > vw -. 8. then
-        update_p (fun q ->
-            { q with anchor = Option.map (fun (a : Editor_sink.popup_anchor) ->
-                { a with left = Float.max 8. (vw -. 8. -. rw) }) q.anchor }))
-  | None -> ()
-
 (* ---------- repeat panel (cljs property/value.cljs repeat-setting) -- *)
 
 (* property writes for a popup-targeted block — same editing/non-editing
@@ -1040,7 +1026,11 @@ let popup_popover ps : t =
   popover ~transition:Ui_components.popover_transition ~key:"editor-popup"
     ~target:(reactive
       (function
-        | Some { anchor = Some a; _ } -> At (a.left, a.top)
+        | Some { anchor = Some a; _ } ->
+            Anchor { side = `below
+                   ; source = Rect { x = a.left; y = a.line_top; width = 1.
+                                   ; height = Float.max 1. (a.top -. a.line_top) }
+                   ; align = `start; offset = 0.; align_offset = 0. }
         | _ -> At (0., 0.)) ps)
     ~on_dismiss:(fun _ -> with_p (fun p -> close_popup p))
     [ reactive ~equal:kind_eq
@@ -1268,8 +1258,6 @@ let load_repeat p ident =
             }
           in
           update_p (fun q -> { q with rpt = Some r });
-          (* the panel widened the picker — keep it inside the viewport *)
-          clamp_x ();
           Js.Promise.resolve ()
       | _ -> Js.Promise.resolve ())
      |> Js.Promise.catch (fun e ->

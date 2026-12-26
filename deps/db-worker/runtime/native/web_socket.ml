@@ -182,6 +182,7 @@ let connect ~url ~on_event =
           in
           let frag = Buffer.create 256 in
           let frag_kind = ref `Text in
+          let dispatched = ref false in
           let websocket_handler wsd =
             ws.wsd <- Some wsd;
             ws.state <- 1;
@@ -198,6 +199,7 @@ let connect ~url ~on_event =
             in
             { Httpun_ws.Websocket_connection.frame =
                 (fun ~opcode ~is_fin ~len:_ payload ->
+                   dispatched := true;
                    match opcode with
                    | `Text | `Binary | `Continuation ->
                        (match opcode with
@@ -214,30 +216,36 @@ let connect ~url ~on_event =
                              read_payload ())
                        in
                        read_payload ()
-                   | `Connection_close ->
-                       let close_payload = Buffer.create 8 in
-                       let rec read_payload () =
-                         Httpun_ws.Payload.schedule_read
-                           payload
-                           ~on_eof:(fun () ->
-                             let s = Buffer.contents close_payload in
+                   | (`Ping | `Connection_close) as control ->
+                       let data = Buffer.create 8 in
+                       let on_eof () =
+                         let s = Buffer.contents data in
+                         match control with
+                         | `Ping ->
+                             let len = String.length s in
+                             if len = 0 then Httpun_ws.Wsd.send_pong wsd
+                             else
+                               let buffer = Bigstringaf.of_string ~off:0 ~len s in
+                               Httpun_ws.Wsd.send_pong
+                                 ~application_data:{ Httpun_ws.IOVec.buffer; off = 0; len }
+                                 wsd
+                         | `Connection_close ->
                              let code, reason = parse_close_payload s in
                              (* httpun-ws 0.2 misindexes Close_code.of_int
-                                for standard codes; `Other preserves the
-                                exact integer code. *)
-                             let close_code = `Other code in
+                                for standard codes. Other preserves the wire code. *)
                              if not (Httpun_ws.Wsd.is_closed wsd) then
-                               Httpun_ws.Wsd.close ~code:close_code wsd;
-                             emit_close ~reason code;
-                             finish ws)
+                               Httpun_ws.Wsd.close ~code:(`Other code) wsd;
+                             finish ws;
+                             emit_close ~reason code
+                       in
+                       let rec read_payload () =
+                         Httpun_ws.Payload.schedule_read payload ~on_eof
                            ~on_read:(fun b ~off ~len ->
-                             Buffer.add_string
-                               close_payload
-                               (Bigstringaf.substring b ~off ~len);
+                             Buffer.add_string data (Bigstringaf.substring b ~off ~len);
                              read_payload ())
                        in
                        read_payload ()
-                   | `Ping | `Pong | `Other _ ->
+                   | `Pong | `Other _ ->
                        Httpun_ws.Payload.schedule_read payload
                          ~on_eof:(fun () -> ())
                          ~on_read:(fun _ ~off:_ ~len:_ -> ()))
@@ -248,8 +256,19 @@ let connect ~url ~on_event =
                    emit_close (if locally_closing then 1000 else 1006))
             }
           in
+          let module Client = struct
+            include Httpun_ws.Client_connection
+
+            (* httpun-ws advances one queued frame per read decision. Drain
+               synchronous deliveries before waiting for more socket input. *)
+            let rec next_read_operation conn =
+              dispatched := false;
+              match Httpun_ws.Client_connection.next_read_operation conn with
+              | `Read when !dispatched -> next_read_operation conn
+              | operation -> operation
+          end in
           let conn =
-            Httpun_ws.Client_connection.connect
+            Client.connect
               ~nonce ~headers ~sha1 ~error_handler ~websocket_handler target
           in
           let cmd_src =
@@ -263,7 +282,7 @@ let connect ~url ~on_event =
           (* Finish teardown even when a peer never answers the close frame. *)
           (try
              Eio.Fiber.first
-               (fun () -> Net_eio.pump (module Httpun_ws.Client_connection) conn flow)
+               (fun () -> Net_eio.pump (module Client) conn flow)
                (fun () ->
                   Eio.Promise.await commands_done;
                   Eio.Time.sleep clock close_timeout_s)

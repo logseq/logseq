@@ -103,7 +103,7 @@ let test_websocket_close_without_peer_reply () =
       check "WebSocket emits close even when the peer keeps the socket open"
         (Atomic.get closed && Web_socket.ready_state ws = 3))
 
-let with_websocket_close_peer payload run =
+let with_websocket_close_peer ?after_connect payload run =
   let listener = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
   Unix.listen listener 1;
@@ -146,6 +146,11 @@ let with_websocket_close_peer payload run =
             Printf.fprintf output
               "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n%!"
               accept;
+            Option.iter (fun connected ->
+                let deadline = Unix.gettimeofday () +. 2. in
+                while Atomic.get connected = None && Unix.gettimeofday () < deadline do
+                  Thread.delay 0.001
+                done) after_connect;
             output_string output close_frame;
             flush output;
             let readable, _, _ = Unix.select [ socket ] [] [] 2. in
@@ -161,6 +166,20 @@ let close_status_payload code reason =
   Printf.sprintf "%c%c%s" (Char.chr (code lsr 8)) (Char.chr (code land 0xff)) reason
 
 let test_websocket_close_frame_validation () =
+  let connected = Atomic.make None in
+  with_websocket_close_peer ~after_connect:connected "" (fun url _ ->
+      let state_at_close = Atomic.make None in
+      let ws = await (Web_socket.connect ~url ~on_event:(function
+          | Web_socket.Close _ ->
+              Atomic.set state_at_close (Option.map Web_socket.ready_state (Atomic.get connected))
+          | _ -> ())) in
+      Atomic.set connected (Some ws);
+      let deadline = Unix.gettimeofday () +. 2. in
+      while Atomic.get state_at_close = None && Unix.gettimeofday () < deadline do
+        Thread.delay 0.01
+      done;
+      check "peer close callback observes a closed WebSocket"
+        (Atomic.get state_at_close = Some 3));
   let run_case (name, payload, expected_code, expected_reason) =
     with_websocket_close_peer payload (fun url echoed_code ->
       let peer_close = Atomic.make None in
@@ -189,6 +208,69 @@ let test_websocket_close_frame_validation () =
     ; "unsupported 5000", close_status_payload 5000 "", 1002, ""
     ; "invalid UTF-8 reason", close_status_payload 1001 "bad\xff", 1007, "" ]
 
+let test_websocket_answers_ping preceding_frames expected_messages () =
+  let listener = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen listener 1;
+  let port = match Unix.getsockname listener with
+    | Unix.ADDR_INET (_, port) -> port
+    | _ -> assert false in
+  let release = Atomic.make false in
+  let pong_payload = Atomic.make None in
+  let messages = Atomic.make [] in
+  let peer = Thread.create (fun () ->
+      let readable, _, _ = Unix.select [ listener ] [] [] 4. in
+      if readable <> [] then begin
+        let socket, _ = Unix.accept listener in
+        let input = Unix.in_channel_of_descr socket in
+        let output = Unix.out_channel_of_descr (Unix.dup socket) in
+        Fun.protect ~finally:(fun () -> close_in_noerr input; close_out_noerr output) (fun () ->
+            let rec handshake key =
+              let field = String.trim (input_line input) in
+              if field = "" then Option.get key
+              else match String.split_on_char ':' field with
+              | [ name; value ] when String.lowercase_ascii name = "sec-websocket-key" ->
+                  handshake (Some (String.trim value))
+              | _ -> handshake key in
+            let key = handshake None in
+            let accept = Digestif.SHA1.digest_string (key ^ "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+                         |> Digestif.SHA1.to_raw_string |> Base64.encode_exn in
+            let response = Printf.sprintf
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n"
+                accept in
+            output_string output (response ^ preceding_frames ^ "\x89\x03abc");
+            flush output;
+            let readable, _, _ = Unix.select [ socket ] [] [] 4. in
+            if readable <> [] then begin
+              let header = really_input_string input 6 in
+              let payload_length = Char.code header.[1] land 0x7f in
+              let mask = String.sub header 2 4 in
+              let masked = really_input_string input payload_length in
+              let payload = String.init payload_length (fun i ->
+                  Char.chr (Char.code masked.[i] lxor Char.code mask.[i mod 4])) in
+              if Char.code header.[0] = 0x8a && (Char.code header.[1] land 0x80) <> 0 then
+                Atomic.set pong_payload (Some payload)
+            end;
+            while not (Atomic.get release) do Thread.delay 0.01 done)
+      end) () in
+  Fun.protect ~finally:(fun () ->
+      Atomic.set release true;
+      Thread.join peer;
+      Unix.close listener) (fun () ->
+      let url = Printf.sprintf "ws://127.0.0.1:%d/rtc" port in
+      let ws = await (Web_socket.connect ~url ~on_event:(function
+          | Web_socket.Message message -> Atomic.set messages (message :: Atomic.get messages)
+          | _ -> ())) in
+      let deadline = Unix.gettimeofday () +. 4. in
+      while Atomic.get pong_payload = None && Unix.gettimeofday () < deadline do
+        Thread.delay 0.01
+      done;
+      ignore (await (Web_socket.close ws));
+      check "WebSocket delivers coalesced messages in order"
+        (List.rev (Atomic.get messages) = expected_messages);
+      check "WebSocket answers ping with a matching pong payload"
+        (Atomic.get pong_payload = Some "abc"))
+
 let stream url = { Http_bytes.url; method_ = "GET"; headers = []; body = None }
 
 let collect read =
@@ -200,6 +282,9 @@ let collect read =
 
 let () =
   test "WebSocket close frame validation" test_websocket_close_frame_validation;
+  test "WebSocket ping pong" (test_websocket_answers_ping "" []);
+  test "WebSocket buffered ping pong"
+    (test_websocket_answers_ping "\x81\x02hi\x81\x02yo" [ "hi"; "yo" ]);
   test "WebSocket close without peer reply" test_websocket_close_without_peer_reply;
   test "file metadata" (fun () ->
     let path = Filename.temp_file "worker-stat-" ".png" in

@@ -245,7 +245,9 @@ let create () =
     in
     let invoke_fn name args =
       match name, args with
-      | "thread-api/export-db-binary", [ Wire.String repo ] ->
+      | endpoint, [ Wire.String repo ]
+        when endpoint = "thread-api/export-db-binary"
+             || endpoint = "thread-api/export-client-ops-db-binary" ->
           (* Binary payloads can cross Comlink as a transferred Uint8Array.
              The generic transit path would base64-encode and materialize the
              whole SQLite export several times in both worker and UI. *)

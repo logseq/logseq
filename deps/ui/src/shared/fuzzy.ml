@@ -69,31 +69,46 @@ let hanzi_initials text =
    and search functions accept host text and return original items. *)
 
 (* binary search in a sorted (codepoint, replacement) table *)
-let lookup table cp =
-  let lo = ref 0 and hi = ref (Array.length table - 1) and hit = ref None in
-  while !lo <= !hi && !hit = None do
-    let mid = (!lo + !hi) / 2 in
+let rec lookup_scan table cp lo hi =
+  if lo > hi then None
+  else begin
+    let mid = (lo + hi) / 2 in
     let k, v = table.(mid) in
-    if k = cp then hit := Some v
-    else if k < cp then lo := mid + 1
-    else hi := mid - 1
-  done;
-  !hit
+    if k = cp then Some v
+    else if k < cp then lookup_scan table cp (mid + 1) hi
+    else lookup_scan table cp lo (mid - 1)
+  end
+
+let lookup table cp = lookup_scan table cp 0 (Array.length table - 1)
 
 let map_codepoints table s =
   let n = String.length s in
-  let b = Buffer.create n in
-  let i = ref 0 in
-  while !i < n do
-    let decoded = String.get_utf_8_uchar s !i in
-    let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-    let w = Uchar.utf_decode_length decoded in
-    (match lookup table cp with
-     | Some rep -> Buffer.add_string b rep
-     | None -> Buffer.add_substring b s !i w);
-    i := !i + w
-  done;
-  Buffer.contents b
+  let rec needs_mapping i =
+    if i >= n then false
+    else begin
+      let decoded = String.get_utf_8_uchar s i in
+      let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+      let w = Uchar.utf_decode_length decoded in
+      match lookup table cp with
+      | Some _ -> true
+      | None -> needs_mapping (i + w)
+    end
+  in
+  if not (needs_mapping 0) then s
+  else begin
+    let b = Buffer.create n in
+    let i = ref 0 in
+    while !i < n do
+      let decoded = String.get_utf_8_uchar s !i in
+      let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+      let w = Uchar.utf_decode_length decoded in
+      (match lookup table cp with
+       | Some rep -> Buffer.add_string b rep
+       | None -> Buffer.add_substring b s !i w);
+      i := !i + w
+    done;
+    Buffer.contents b
+  end
 
 (* String.prototype.normalize('NFKC'), per codepoint *)
 let nfkd s = map_codepoints Unicode_data.nfkd s
@@ -113,35 +128,38 @@ let lowercase s =
 
 let strip_combining s =
   let n = String.length s in
-  let b = Buffer.create n in
-  let i = ref 0 in
-  while !i < n do
-    let c = Char.code s.[!i] in
-    if c = 0xCC && !i + 1 < n then
-      (* U+0300–U+036F encode as 0xCC 0x80–0xBF *)
-      let c2 = Char.code s.[!i + 1] in
-      if c2 >= 0x80 && c2 <= 0xBF then i := !i + 2
-      else begin
-        Buffer.add_char b s.[!i];
-        incr i
-      end
-    else begin
-      Buffer.add_char b s.[!i];
-      incr i
-    end
-  done;
-  Buffer.contents b
+  let rec next_mark i =
+    if i + 1 >= n then n
+    else if Char.code s.[i] = 0xCC && Char.code s.[i + 1] land 0xC0 = 0x80 then i
+    else next_mark (i + 1)
+  in
+  let first = next_mark 0 in
+  if first = n then s
+  else
+    let b = Buffer.create n in
+    let rec copy start mark =
+      Buffer.add_substring b s start (mark - start);
+      if mark = n then Buffer.contents b
+      else copy (mark + 2) (next_mark (mark + 2))
+    in
+    copy 0 first
 
 let clean_str s =
   let s = lowercase s in
-  let b = Buffer.create (String.length s) in
-  String.iter
-    (fun c ->
-      match c with
-      | '[' | ']' | ' ' | '\\' | '/' | '_' | '(' | ')' -> ()
-      | _ -> Buffer.add_char b c)
-    s;
-  Buffer.contents b
+  let removable = function
+    | '[' | ']' | ' ' | '\\' | '/' | '_' | '(' | ')' -> true
+    | _ -> false
+  in
+  if not (String.exists removable s) then s
+  else begin
+    let b = Buffer.create (String.length s) in
+    let i = ref 0 in
+    while !i < String.length s do
+      if not (removable s.[!i]) then Buffer.add_char b s.[!i];
+      incr i
+    done;
+    Buffer.contents b
+  end
 
 let search_normalize s = strip_combining (nfkd s)
 
@@ -201,6 +219,7 @@ let score oquery ostr = score_prepared (prepare oquery) (prepare ostr)
    0, stable sort by score desc then first-field score desc, take
    `limit` *)
 let fuzzy_search_multi ~extract_fns ~limit data query =
+  let prepared_query = prepare query in
   data
   |> List.filter_map (fun item ->
          let field_scores =
@@ -208,7 +227,7 @@ let fuzzy_search_multi ~extract_fns ~limit data query =
            |> List.map (fun f ->
                   match f item with
                   | "" -> None
-                  | s -> Some (score query s))
+                  | s -> Some (score_prepared prepared_query (prepare s)))
          in
          let best = List.filter_map Fun.id field_scores |> List.fold_left Float.max 0.0 in
          let first_score = match field_scores with Some s :: _ -> s | _ -> 0.0 in
