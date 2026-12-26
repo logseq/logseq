@@ -28,16 +28,17 @@ module U16 = struct
 
   let sub_string (u : t) start len = to_string (sub_u u start len)
 
+  let rec eq_at (text : t) (sub : t) i m j =
+    j >= m || (text.(i + j) = sub.(j) && eq_at text sub i m (j + 1))
+
   let index_of (text : t) (sub : t) (from : int) : int option =
     let n = Array.length text and m = Array.length sub in
     if m = 0 then Some (min (max 0 from) n)
     else begin
       let rec go i =
         if i + m > n then None
-        else begin
-          let rec eq j = j >= m || (text.(i + j) = sub.(j) && eq (j + 1)) in
-          if eq 0 then Some i else go (i + 1)
-        end
+        else if eq_at text sub i m 0 then Some i
+        else go (i + 1)
       in
       if from >= n then None else go (max 0 from)
     end
@@ -49,25 +50,65 @@ module U16 = struct
     else begin
       let rec go i =
         if i < 0 then None
-        else begin
-          let rec eq j = j >= m || (text.(i + j) = sub.(j) && eq (j + 1)) in
-          if eq 0 then Some i else go (i - 1)
-        end
+        else if eq_at text sub i m 0 then Some i
+        else go (i - 1)
       in
       go (n - m)
     end
 
   let starts_with (text : t) (prefix : t) : bool =
     let n = Array.length text and m = Array.length prefix in
-    m <= n
-    && (let rec eq i = i >= m || (text.(i) = prefix.(i) && eq (i + 1)) in
-        eq 0)
+    m <= n && eq_at text prefix 0 m 0
 
   let ends_with (text : t) (suffix : t) : bool =
     let n = Array.length text and m = Array.length suffix in
-    m <= n
-    && (let rec eq i = i >= m || (text.(n - m + i) = suffix.(i) && eq (i + 1)) in
-        eq 0)
+    m <= n && eq_at text suffix (n - m) m 0
+
+  (* Search verification rejects most candidates.  Scanning UTF-8 directly
+     avoids materializing every candidate as a UTF-16 array just to discover
+     that the needle is absent.  The ring keeps the last [m] UTF-16 units and
+     follows [String.get_utf_8_uchar] malformed-input semantics, matching
+     [utf16_units]. *)
+  let rec ring_eq_at ring (sub : t) start m j =
+    j = m || (ring.((start + j) mod m) = sub.(j) && ring_eq_at ring sub start m (j + 1))
+
+  let index_of_utf8 (text : string) (sub : t) (from : int) : int option =
+    if not Fz.native_utf8_strings then index_of (of_string text) sub from
+    else
+      let m = Array.length sub in
+      if m = 0 then Some (min (max 0 from) (Unicode.js_length text))
+      else
+        let ring = Array.make m 0 in
+        let matches ending =
+          let start = ending - m + 1 in
+          start >= from && ring_eq_at ring sub start m 0
+        in
+        let feed u unit_pos =
+          ring.(unit_pos mod m) <- u;
+          if unit_pos + 1 >= m && matches unit_pos then Some (unit_pos - m + 1)
+          else None
+        in
+        let len = String.length text in
+        let rec scan byte_pos unit_pos =
+          if byte_pos >= len then None
+          else
+            let decoded = String.get_utf_8_uchar text byte_pos in
+            let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+            let byte_next = byte_pos + Uchar.utf_decode_length decoded in
+            if cp <= 0xFFFF then
+              match feed cp unit_pos with
+              | Some _ as hit -> hit
+              | None -> scan byte_next (unit_pos + 1)
+            else
+              let cp' = cp - 0x10000 in
+              match feed (0xD800 lor (cp' lsr 10)) unit_pos with
+              | Some _ as hit -> hit
+              | None ->
+                  (match feed (0xDC00 lor (cp' land 0x3FF)) (unit_pos + 1) with
+                   | Some _ as hit -> hit
+                   | None -> scan byte_next (unit_pos + 2))
+        in
+        scan 0 0
 
   let char_at (u : t) i = u.(i)
 end
@@ -428,6 +469,58 @@ let query_to_terms (q : string) : string list =
 
 type term_match = { term : string; idx : int; len : int; mend : int }
 
+(* Search snippets and fuzzy verification revisit the same titles on every
+   keystroke. Keep small byte-bounded caches of UTF-16 unit arrays so long
+   hostile titles do not pay full conversion for every result render. *)
+type utf16_unit_cache =
+  { table : (string, U16.t) Hashtbl.t
+  ; mutable pinned_bytes : int
+  }
+
+let new_utf16_unit_cache () =
+  { table = Hashtbl.create 128; pinned_bytes = 0 }
+
+let utf16_unit_cache_mu = Mutex.create ()
+let utf16_unit_cache_budget = 2 * 1024 * 1024
+let utf16_unit_entry_overhead = 96
+let normalized_unit_cache = new_utf16_unit_cache ()
+let lowercase_unit_cache = new_utf16_unit_cache ()
+
+let utf16_unit_entry_bytes text units =
+  String.length text + utf16_unit_entry_overhead
+  + (Array.length units * (Sys.word_size / 8))
+
+let lookup_cached_units cache text =
+  Mutex.protect utf16_unit_cache_mu (fun () ->
+      Hashtbl.find_opt cache.table text)
+
+let cache_units cache text units =
+  let entry_bytes = utf16_unit_entry_bytes text units in
+  if entry_bytes <= utf16_unit_cache_budget then
+    Mutex.protect utf16_unit_cache_mu (fun () ->
+        match Hashtbl.find_opt cache.table text with
+        | Some _ -> ()
+        | None ->
+            if cache.pinned_bytes + entry_bytes > utf16_unit_cache_budget then begin
+              Hashtbl.clear cache.table;
+              cache.pinned_bytes <- 0
+            end;
+            Hashtbl.replace cache.table text units;
+            cache.pinned_bytes <- cache.pinned_bytes + entry_bytes);
+  units
+
+let cached_utf16_units text =
+  match lookup_cached_units normalized_unit_cache text with
+  | Some units -> units
+  | None -> cache_units normalized_unit_cache text (U16.of_string text)
+
+let lowercase_units text =
+  match lookup_cached_units lowercase_unit_cache text with
+  | Some units -> units
+  | None ->
+      cache_units lowercase_unit_cache text
+        (cached_utf16_units (Unicode.lowercase text))
+
 let overlap_match (a : term_match) (b : term_match) =
   a.idx < b.mend && b.idx < a.mend
 
@@ -465,7 +558,6 @@ let lowercase_boundary_maps (text : string) (lower_len : int)
            && original.(original_pos + 1) <= 0xDFFF
         then 2 else 1
       in
-      let scalar = U16.sub_string original original_pos scalar_len in
       let cp =
         if scalar_len = 2 then
           0x10000 + ((original.(original_pos) - 0xD800) lsl 10)
@@ -478,6 +570,7 @@ let lowercase_boundary_maps (text : string) (lower_len : int)
           match Hashtbl.find_opt lowercase_len_cache cp with
           | Some n -> n
           | None ->
+              let scalar = U16.sub_string original original_pos scalar_len in
               let n = Unicode.js_length (Unicode.lowercase scalar) in
               Hashtbl.add lowercase_len_cache cp n;
               n
@@ -500,6 +593,74 @@ let lowercase_boundary_maps (text : string) (lower_len : int)
   loop 0 0;
   start_map, end_map
 
+let ascii_only s =
+  let rec loop i =
+    i = String.length s || (Char.code s.[i] < 0x80 && loop (i + 1))
+  in
+  loop 0
+
+let ascii_lower_code c =
+  if c >= Char.code 'A' && c <= Char.code 'Z' then c + 32 else c
+
+let rec ascii_lowercase_eq_at text term i j m =
+  j >= m
+  || (ascii_lower_code (Char.code text.[i + j])
+      = ascii_lower_code (Char.code term.[j])
+      && ascii_lowercase_eq_at text term i (j + 1) m)
+
+let index_of_ascii_lowercase text term from =
+  let n = String.length text and m = String.length term in
+  if m = 0 then Some (min (max 0 from) n)
+  else
+    let rec loop i =
+      if i + m > n then None
+      else if ascii_lowercase_eq_at text term i 0 m then Some i
+      else loop (i + 1)
+    in
+    if from >= n then None else loop (max 0 from)
+
+(* ASCII case mapping is total, length-preserving, and uses one UTF-16 unit
+   per byte. Scan it in place rather than materializing a lowercased copy and
+   UTF-16 array for every long result title. *)
+let find_non_overlap_ascii_term_match text term selected =
+  (* Compatibility characters such as U+212A KELVIN SIGN lowercase to ASCII,
+     so test the lowercased term rather than rejecting every non-ASCII input. *)
+  let lowered = Unicode.lowercase term in
+  if not (ascii_only lowered) then None
+  else
+    let rec loop from =
+      match index_of_ascii_lowercase text lowered from with
+      | None -> None
+      | Some idx ->
+          let len = String.length lowered in
+          let m = { term; idx; len; mend = idx + len } in
+          if List.exists (overlap_match m) selected then loop (idx + 1)
+          else Some m
+    in
+    loop 0
+
+let lowercase_contains text needle =
+  if ascii_only text then
+    let lowered = Unicode.lowercase needle in
+    ascii_only lowered && index_of_ascii_lowercase text lowered 0 <> None
+  else Ns_util.str_contains (Unicode.lowercase text) needle
+
+let select_matches_ascii text terms =
+  let with_order = List.mapi (fun i t -> (i, t)) terms in
+  let sorted =
+    List.stable_sort
+      (fun (i1, t1) (i2, t2) ->
+        let l1 = Fz.utf16_length t1 and l2 = Fz.utf16_length t2 in
+        if l1 <> l2 then compare l2 l1 else compare i1 i2)
+      with_order
+  in
+  List.fold_left
+    (fun sel (_, term) ->
+       match find_non_overlap_ascii_term_match text term sel with
+       | Some m -> m :: sel
+       | None -> sel)
+    [] sorted
+
 let select_matches text_lc terms =
   let with_order = List.mapi (fun i t -> (i, t)) terms in
   let sorted =
@@ -518,19 +679,23 @@ let select_matches text_lc terms =
     [] sorted
 
 let find_matches text terms =
-  let text_lc = U16.of_string (Unicode.lowercase text) in
-  let matches =
-    select_matches text_lc terms
+  if ascii_only text then
+    select_matches_ascii text terms
     |> List.stable_sort (fun a b -> compare a.idx b.idx)
-  in
-  if matches = [] || Unicode.js_length text = Array.length text_lc then matches
   else
-    let start_map, end_map = lowercase_boundary_maps text (Array.length text_lc) in
-    List.map
-      (fun m ->
-        let idx = start_map.(m.idx) and mend = end_map.(m.mend) in
-        { m with idx; len = mend - idx; mend })
-      matches
+    let text_lc = lowercase_units text in
+    let matches =
+      select_matches text_lc terms
+      |> List.stable_sort (fun a b -> compare a.idx b.idx)
+    in
+    if matches = [] || Unicode.js_length text = Array.length text_lc then matches
+    else
+      let start_map, end_map = lowercase_boundary_maps text (Array.length text_lc) in
+      List.map
+        (fun m ->
+          let idx = start_map.(m.idx) and mend = end_map.(m.mend) in
+          { m with idx; len = mend - idx; mend })
+        matches
 
 (* Only the final splices share a range. Window selection and scoring need
    every term, even when two lowercase hits cover one original scalar. *)
@@ -590,9 +755,8 @@ let count_byte_substring (text : string) (needle : string) : int =
   else
     let rec loop i count =
       if i + n > len then count
-      else
-        let rec eq j = j >= n || (text.[i + j] = needle.[j] && eq (j + 1)) in
-        if eq 0 then loop (i + n) (count + 1) else loop (i + 1) count
+      else if Ns_util.string_eq_at text needle i n 0 then loop (i + n) (count + 1)
+      else loop (i + 1) count
     in
     loop 0 0
 
@@ -609,9 +773,8 @@ let strip_highlight_markers (s : string) : string =
       let n = String.length src and m = String.length pattern in
       let b = Buffer.create n in
       let rec go i =
-        if i + m <= n && String.sub src i m = pattern then begin
-          Buffer.add_string b ""; go (i + m)
-        end else if i < n then begin
+        if i + m <= n && Ns_util.string_eq_at src pattern i m 0 then go (i + m)
+        else if i < n then begin
           Buffer.add_char b src.[i]; go (i + 1)
         end
       in
@@ -892,14 +1055,14 @@ let build_search_bind ?(match_input = get_match_input) q input page limit
   | true, None, Some lp -> [| t input; t lp; Sqlite.Integer (Int64.of_int limit) |]
   | _ -> [| t input; Sqlite.Integer (Int64.of_int limit) |]
 
-let score_index_row normalized_q row title =
+let score_index_row normalized_qu row title =
   let normalized_title =
     match row with
     | [| _; _; _; Sqlite.Text cached |]
     | [| _; _; _; _; Sqlite.Text cached |] -> cached
     | _ -> Fz.normalize_for_score title
   in
-  Fz.score_normalized normalized_q normalized_title
+  Fz.score_normalized_units normalized_qu normalized_title
 
 let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~q
     ~input ~page ~limit : result list =
@@ -910,14 +1073,14 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
     Sqlite.query db ~sql ~bind
   in
   let results_of rows =
-    let normalized_q = Fz.normalize_for_score q in
+    let normalized_qu = Fz.utf16_units (Fz.normalize_for_score q) in
     List.filter_map
       (fun row ->
          if Array.length row >= 3 then
            let id = row.(0) and page = row.(1) and title = row.(2) in
            match bind_text_opt title with
            | Some t ->
-               let score = score_index_row normalized_q row t in
+               let score = score_index_row normalized_qu row t in
                Some
                  (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
                     ~title:t ~keyword_score:score ())
@@ -978,7 +1141,7 @@ let fuzzy_like_pattern q = like_escape ~fuzzy:true q
 let exec_rows (db : Sqlite.db) ~sql ~bind = Sqlite.query db ~sql ~bind
 
 let fuzzy_block_rows_to_results (q : string) (rows : Sqlite.row list) : result list =
-  let normalized_q = Fz.normalize_for_score q in
+  let normalized_qu = Fz.utf16_units (Fz.normalize_for_score q) in
   let scored =
     List.filter_map
       (fun row ->
@@ -986,7 +1149,7 @@ let fuzzy_block_rows_to_results (q : string) (rows : Sqlite.row list) : result l
            let id = row.(0) and page = row.(1) and title = row.(2) in
            match bind_text_opt title with
            | Some t ->
-               let score = score_index_row normalized_q row t in
+               let score = score_index_row normalized_qu row t in
                if score > 0. then
                  Some
                    (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
@@ -2661,6 +2824,9 @@ module Cmdk = struct
   let locate text term =
     Option.map (fun i -> i, i + Array.length term) (U16.index_of text term 0)
 
+  let locate_text text term =
+    Option.map (fun i -> i, i + Array.length term) (U16.index_of_utf8 text term 0)
+
   (* Keep surrogate pairs together when matching initials. *)
   let fuzzy_spans text query =
     let rec loop only_initials start i acc =
@@ -2819,7 +2985,7 @@ module Cmdk = struct
           let result = result_of_row ~id ~block ~page:(bind_text row.(1)) () in
           let field source text =
             let text = normalize text in
-            classify result source text (U16.of_string text)
+            classify result source text (lazy (cached_utf16_units text))
           in
           (* Never use the concatenated search document as evidence. *)
           match Option.bind (block_result_title block) (field (if page then Page_name else Body)) with
@@ -2842,13 +3008,14 @@ module Cmdk = struct
       List.iter remember hits;
       hits
     in
-    let literal row source text units =
-      match locate units needle with
+    let literal row source text units_lazy =
+      match locate_text text needle with
       | None -> None
       | Some (0, _) when opts.opt_page = None && (source = Page_name || source = Alias_name) && text <> query ->
           (* Prefix hits have their own budget, not a second one in FTS. *)
           None
       | Some span ->
+          let units = Lazy.force units_lazy in
           let tier = if text <> query then Phrase else match source with
             | Body -> Exact_block | Alias_name -> Alias | Page_name -> Canonical | Context -> Phrase in
           Some (make_hit row tier source units [span] 0.)
@@ -2857,11 +3024,11 @@ module Cmdk = struct
     let phrases = matching (Unicode.trim q) 100 |> pool 100 literal in
     let anchor, fuzzy_anchor =
       if List.length terms > 1 then anchors db (List.map sanitize terms) else None, None in
-    let all_terms row source _ units =
-      if source <> Body || locate units needle <> None then None else
-        let spans = List.filter_map (locate units) term_units in
+    let all_terms row source text units_lazy =
+      if source <> Body || locate_text text needle <> None then None else
+        let spans = List.filter_map (locate_text text) term_units in
         if List.length spans <> List.length terms then None
-        else Some (make_hit row All_terms source units spans 0.)
+        else Some (make_hit row All_terms source (Lazy.force units_lazy) spans 0.)
     in
     let apart =
       match terms with
@@ -2887,27 +3054,38 @@ module Cmdk = struct
       if part = query || not (has_trigram part) then []
       else
         let component = U16.of_string part in
-        let classify row source _ units =
-          Option.map (fun span -> make_hit row Component source units [span] 0.)
-            (locate units component)
+        let classify row source text units_lazy =
+          Option.map (fun span -> make_hit row Component source (Lazy.force units_lazy) [span] 0.)
+            (locate_text text component)
         in
         matching part 100 |> pool (100 - List.length phrases) classify
     in
     let cleaned = Fz.clean_str query in
     let initials = U16.of_string cleaned in
+    (* Scoring every candidate with [Fz.score] would normalize and decode the
+       same query once per candidate. Hoist that pure input; candidate text
+       remains normalized per candidate below. *)
+    let score_query_units = Fz.utf16_units (Fz.normalize_for_score query) in
     let short = if List.length terms < 2 then [] else List.filter (fun t -> not (has_trigram t)) terms in
     let indexed_short = List.map sanitize short in
     let possible row =
-      let title = Unicode.lowercase (bind_text row.(2)) in
-      List.for_all (Ns_util.str_contains title) indexed_short
+      let title = bind_text row.(2) in
+      List.for_all (lowercase_contains title) indexed_short
     in
-    let fuzzy row source text units =
-      if source = Context || locate units needle <> None
+    let fuzzy row source text units_lazy =
+      if source = Context || locate_text text needle <> None
          || List.exists (fun term -> not (Ns_util.str_contains text term)) short
       then None else
+        let units = Lazy.force units_lazy in
         let hit = make_hit row Fuzzy source units in
         if transposed units needle then Some (hit [0, Array.length units] 0.)
-        else Option.map (fun spans -> hit spans (Fz.score query text)) (fuzzy_spans units initials)
+        else
+          Option.map
+            (fun spans ->
+               hit spans
+                 (Fz.score_normalized_units score_query_units
+                    (Fz.normalize_for_score text)))
+            (fuzzy_spans units initials)
     in
     let fuzzy_hits =
       if is_blank cleaned || has_like_metacharacter query || Array.length initials < 2 then []

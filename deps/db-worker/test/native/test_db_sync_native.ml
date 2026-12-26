@@ -5310,8 +5310,10 @@ let test_process_asset_op_settles_external_attachment_without_local_file () =
                check_asset_op_dropped (process_pending_asset_op asset_uuid);
                check "no local upload attempted" (!upload_calls = 0))))
 
-(* cljs process-asset-ops-retries-missing-file-without-blocking-later-ops-test *)
-let test_process_asset_ops_retries_missing_file_without_blocking_later_ops
+(* Missing local payloads stay pending, but automatic upload retries back off
+   instead of hot-looping on every asset-sync enqueue. Later independent asset
+   operations must still make progress. *)
+let test_process_asset_ops_backs_off_missing_file_without_blocking_later_ops
     () =
   preserve_state (fun () ->
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
@@ -5355,6 +5357,15 @@ let test_process_asset_ops_retries_missing_file_without_blocking_later_ops
         (fun () ->
            let client = Sync_state.new_client repo in
            client.Sync_state.graph_id <- Some "graph-id";
+           let retry_callbacks = Queue.create () in
+           let retry_delays = Queue.create () in
+           Native_test_hooks.install_timers
+             ~set_timeout:(fun delay callback ->
+               Queue.push delay retry_delays;
+               Queue.push callback retry_callbacks;
+               { Native_test_hooks.cancelled = false })
+             ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+           Fun.protect ~finally:Native_test_hooks.restore_timers (fun () ->
            Sync_assets.upload_remote_asset_fn :=
              (fun _repo _graph_id asset_uuid _asset_type _checksum ->
                 upload_calls := !upload_calls @ [ asset_uuid ];
@@ -5399,11 +5410,11 @@ let test_process_asset_ops_retries_missing_file_without_blocking_later_ops
            in
            restored := true;
            process_asset_ops ();
-           let pending_after_retry =
+           let pending_after_immediate_retry =
              Sync_client_op.get_unpushed_asset_ops_count repo
            in
-           check "upload calls"
-             (!upload_calls = [ missing_uuid; later_uuid; missing_uuid ]);
+           check "immediate retry is cooled down"
+             (!upload_calls = [ missing_uuid; later_uuid ]);
            check "pending after missing" (pending_after_missing = 1);
            check "later remote metadata"
              (match later_remote_metadata with
@@ -5413,13 +5424,27 @@ let test_process_asset_ops_retries_missing_file_without_blocking_later_ops
                   = Some (Wire.String "later-sha-256")
                   && Wire.get "type" m = Some (Wire.String "pdf")
               | None -> false);
-           check "pending after retry" (pending_after_retry = 0);
-           check "missing remote metadata"
+           check "pending after immediate retry" (pending_after_immediate_retry = 1);
+           check "cooled-down missing upload has no remote metadata"
+             (match ent_by_block_uuid (Datascript.db conn) missing_uuid with
+              | Some e ->
+                  Ldb.value e "logseq.property.asset/remote-metadata" = None
+              | None -> false);
+           check "broadcasts" (!broadcast_count = 2);
+           check "missing upload schedules one delayed retry"
+             (Queue.length retry_callbacks = 1 && Queue.peek retry_delays > 0);
+           Unix.sleepf 2.1;
+           let retry = Queue.pop retry_callbacks in
+           retry ();
+           await_task !(client.Sync_state.asset_queue);
+           check "delayed retry uploads restored file"
+             (!upload_calls = [ missing_uuid; later_uuid; missing_uuid ]);
+           check "pending after delayed retry"
+             (Sync_client_op.get_unpushed_asset_ops_count repo = 0);
+           check "delayed retry writes remote metadata"
              (match ent_by_block_uuid (Datascript.db conn) missing_uuid with
               | Some e -> (
-                  match
-                    Ldb.value e "logseq.property.asset/remote-metadata"
-                  with
+                  match Ldb.value e "logseq.property.asset/remote-metadata" with
                   | Some v ->
                       let m = Ds_wire.transit_of_value v in
                       Wire.get "checksum" m
@@ -5427,7 +5452,83 @@ let test_process_asset_ops_retries_missing_file_without_blocking_later_ops
                       && Wire.get "type" m = Some (Wire.String "pdf")
                   | None -> false)
               | None -> false);
-           check "broadcasts" (!broadcast_count = 3)))
+           check "broadcasts after delayed retry" (!broadcast_count = 3);
+           Sync_assets.clear_upload_retries repo)))
+
+let transact_test_asset conn asset_uuid checksum =
+  ignore
+    (Datascript.transact_conn conn
+       [ Datascript.Entity
+           { db_id = None
+           ; attrs =
+               [ "block/uuid", One_value (Uuid asset_uuid)
+               ; "block/title", One_value (String (asset_uuid ^ ".png"))
+               ; "logseq.property.asset/type", One_value (String "png")
+               ; "logseq.property.asset/checksum", One_value (String checksum) ] } ])
+
+let test_upload_retry_timer_replacement () =
+  preserve_state (fun () ->
+      let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
+      let old_uuid = fresh_uuid () and new_uuid = fresh_uuid () in
+      transact_test_asset conn old_uuid "old";
+      transact_test_asset conn new_uuid "new";
+      with_datascript_conns conn (Some ops) (fun () ->
+          let client = mk_client () in
+          let calls = ref [] and timers = Queue.create () in
+          Sync_assets.upload_remote_asset_fn :=
+            (fun _ _ uuid _ _ ->
+               calls := uuid :: !calls;
+               Db_worker_effect.error (Failure "upload failed"));
+          Native_test_hooks.install_timers
+            ~set_timeout:(fun delay callback ->
+              let handle = { Native_test_hooks.cancelled = false } in
+              Queue.push (delay, callback, handle) timers;
+              handle)
+            ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+          Fun.protect
+            ~finally:(fun () ->
+              Sync_assets.clear_upload_retries test_repo;
+              Native_test_hooks.restore_timers ())
+            (fun () ->
+              let process () =
+                await_unit (Sync_assets.process_asset_ops test_repo client
+                  ~current_client:(fun _ -> Some client) ~broadcast_rtc_state:ignore)
+              in
+              let add uuid t =
+                Sync_client_op.add_asset_ops test_repo
+                  [ Wire.Array [ kw "update-asset"; Wire.Int t
+                               ; wire_map [ "block-uuid", Wire.Uuid uuid ] ] ];
+                process ()
+              in
+              let key = Sync_assets.upload_retry_key test_repo "graph-1" old_uuid "png" "old" in
+              for _ = 1 to 9 do Sync_assets.note_upload_failure key done;
+              add old_uuid 10;
+              let delay, stale, first = Queue.pop timers in
+              check "old failure backs off" (delay > 250_000 && delay <= 300_000);
+              incr client.conn_gen;
+              process ();
+              check "reconnect replaces the old timer" first.cancelled;
+              let _, superseded, second = Queue.pop timers in
+              add new_uuid 11;
+              check "earlier deadline cancels long backoff" second.cancelled;
+              let delay, retry, _ = Queue.pop timers in
+              check "new failure retries promptly" (delay > 0 && delay <= 2_000);
+              Unix.sleepf 2.1;
+              stale ();
+              superseded ();
+              await_task !(client.Sync_state.asset_queue);
+              check "cancelled callbacks do not run" (!calls = [new_uuid]);
+              let held, release = Db_worker_effect.wait () in
+              client.asset_queue := held;
+              retry ();
+              incr client.conn_gen;
+              Db_worker_effect.wakeup release ();
+              await_task !(client.Sync_state.asset_queue);
+              check "retry queued before reconnect does not upload" (!calls = [new_uuid]);
+              process ();
+              check "current generation retries only the due asset" (!calls = [new_uuid; new_uuid]);
+              let delay, _, _ = Queue.pop timers in
+              check "repeated failure extends backoff" (delay > 2_000 && delay <= 4_000))))
 
 let test_process_asset_op_recovers_missing_file_from_remote scenario () =
   preserve_state (fun () ->
@@ -22413,9 +22514,12 @@ let () =
             `Quick
             test_process_asset_op_settles_external_attachment_without_local_file
         ; Alcotest.test_case
-            "process-asset-ops-retries-missing-file-without-blocking-later-ops"
+            "process-asset-ops-backs-off-missing-file-without-blocking-later-ops"
             `Quick
-            test_process_asset_ops_retries_missing_file_without_blocking_later_ops
+            test_process_asset_ops_backs_off_missing_file_without_blocking_later_ops
+        ; Alcotest.test_case
+            "asset-upload-retry-timer-replacement" `Quick
+            test_upload_retry_timer_replacement
         ; Alcotest.test_case
             "process-asset-op-recovers-missing-file-from-remote"
             `Quick

@@ -31,7 +31,9 @@ type flow_body = {
   flow_pieces : flow_piece array;
   flow_objects : flow_range list;
   mutable title_layout : (Lui_text.layout * float * Lui_text.layout) option;
-  mutable flow_layout_cache : (float * float * Lui_paint.text_flow_layout) list;
+  mutable flow_results :
+    (float * float * Lui_text.font * float option * int option
+     * Lui_paint.text_flow_layout) list;
 }
 type flow_surface = {
   surface_layout : Lui_text.layout;
@@ -79,7 +81,7 @@ type t = {
   editing_layouts : (int * Lui_text.Cache.t) Int_tbl.t;
   static_layouts : Lui_text.Cache.t Int_tbl.t;
   mutable layout_revision : int;
-  flow_bodies : (int * int * flow_body option) Int_tbl.t;
+  flow_bodies : (int * int * int * flow_body option) Int_tbl.t;
   flow_candidates : unit Int_tbl.t;
   mutable flow_candidates_synced : bool;
   mutable flow_candidate_updates : int list;

@@ -403,6 +403,69 @@ let () =
 
 let () =
   let store = Lui_store.create () in
+  let create () = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text measurement should not paint") in
+  let engine = create () in
+  let apply generation ops =
+    Text_engine.note_batch engine store { Lui_protocol.generation; ops };
+    List.iter (Lui_store.apply_op store) ops;
+    Text_engine.finish_batch engine store
+  in
+  let measure engine = Option.get (Text_engine.text_flow engine 1 160.) in
+  apply 1
+    [ CreateExtension (1, "logseq-span", "")
+    ; SetExtensionProp (1, "style-class", StringValue "property-value-title")
+    ; CreateNode (2, Text); SetProp (2, TextValue, StringValue "short")
+    ; InsertChild (1, 2, 0); CreateNode (3, Text) ];
+  let first = measure engine in
+  apply 2 [ SetProp (3, TextValue, StringValue "unrelated") ];
+  check "An unrelated patch reuses the cached text flow" (first == measure engine);
+  apply 3 [ SetProp (2, TextValue, StringValue "a long label that wraps across multiple lines") ];
+  let wrapped = measure engine in
+  check "Child text changes refresh wrapped geometry"
+    (wrapped.flow_height > first.flow_height && wrapped = measure (create ()));
+  apply 4 [ SetExtensionProp (1, "font-size", FloatValue 25.) ];
+  let resized = measure engine in
+  check "A new font size refreshes the cached text flow"
+    (resized <> wrapped && resized = measure (create ()))
+
+let () =
+  let verify label patch =
+    let store = Lui_store.create () in
+    let create () = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+      ~scene:(fun () -> failwith "Text measurement should not paint") in
+    let engine = create () in
+    let measure engine id = Text_engine.text_flow engine id 220. in
+    let apply generation ops =
+      Text_engine.note_batch engine store { Lui_protocol.generation; ops };
+      List.iter (Lui_store.apply_op store) ops;
+      Text_engine.finish_batch engine store
+    in
+    apply 1
+      [ CreateExtension (1, "logseq-span", "")
+      ; SetExtensionProp (1, "style-class", StringValue "property-value-title")
+      ; CreateNode (2, Text); SetProp (2, TextValue, StringValue "label")
+      ; InsertChild (1, 2, 0)
+      ; CreateExtension (3, "logseq-span", "")
+      ; SetExtensionProp (3, "style-class", StringValue "property-value-title") ];
+    let before = measure engine 1 in
+    ignore (measure engine 3);
+    patch store (apply 2);
+    let fresh = create () in
+    check label (before <> measure fresh 1 && measure fresh 1 = measure engine 1
+                 && measure fresh 3 = measure engine 3)
+  in
+  verify "Inline borders update the cached insets"
+    (fun _ apply -> apply [ SetProp (2, BorderWidth, FloatValue 4.) ]);
+  verify "Extension padding updates the cached insets"
+    (fun _ apply -> apply [ SetExtensionProp (2, "padding-left", FloatValue 9.) ]);
+  verify "Inserting an attached child refreshes both title flows"
+    (fun _ apply -> apply [ InsertChild (3, 2, 0) ]);
+  verify "Vertical padding changes refresh rectangles outside a patch batch"
+    (fun store _ -> Lui_store.apply_op store (SetProp (2, PaddingTop, FloatValue 6.)))
+
+let () =
+  let store = Lui_store.create () in
   let prefix = "Source: " in
   let url = "https://example.com/one-two-three-four-five-six-seven-eight" in
   List.iter (Lui_store.apply_op store)
