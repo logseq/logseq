@@ -990,13 +990,13 @@ let row_to_pending_tx_row (r : Sqlite.row) : pending_tx_row =
 let pending_tx_row_select =
   "select tx_id, outliner_op, normalized_tx_data, coalesce(rebase_outliner_ops, forward_outliner_ops) from client_ops where kind = 'tx'"
 
-let get_pending_tx_rows repo ?(limit : int option) () : pending_tx_row list =
+let get_pending_tx_rows repo ?(limit : int option) ?(offset = 0) () : pending_tx_row list =
   let sql =
     pending_tx_row_select
     ^ " and pending = 1 order by created_at asc, id asc"
-    ^ (match limit with Some _ -> " limit ?" | None -> "")
+    ^ (match limit with Some _ -> " limit ? offset ?" | None -> "")
   in
-  let params = match limit with Some n -> [ int n ] | None -> [] in
+  let params = match limit with Some n -> [ int n; int offset ] | None -> [] in
   rows (store repo) sql params
   |> List.map row_to_pending_tx_row
 
