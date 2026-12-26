@@ -523,12 +523,12 @@
 
                 :else
                 listed)]
-    (remember-pending-remote-graph! entry)
     (if (= entry listed)
       (p/resolved nil)
       (do
         (log/info :db-sync/add-created-graph-to-remote-graphs
                   {:repo (:url entry) :graph-id (:GraphUUID entry) :listed? (some? listed)})
+        (remember-pending-remote-graph! entry)
         (state/set-state! :rtc/graphs (if listed
                                         (replace {listed entry} graphs)
                                         (into [entry] graphs)))

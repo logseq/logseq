@@ -423,7 +423,9 @@
                              "exactly one entry for the created graph")
                          (is (= 100 (:created-at (first graphs-after-create)))
                              "the listed entry is kept as the server gave it")
-                         (is (= 1 repo-refreshes) "only the list refresh refreshes repos")))
+                         (is (= 1 repo-refreshes) "only the list refresh refreshes repos")
+                         (is (empty? (:rtc/pending-remote-graphs @state/state))
+                             "the list already has the graph, so it isn't pending")))
                (p/catch (fn [e]
                           (is false (str e))))
                (p/finally (fn []
@@ -555,7 +557,9 @@
                                  (#'db-sync/remote-graph-entry listed-other-graph)]
                                 graphs-after-upload)
                              "the listed entries are kept as the server gave them")
-                         (is (= 1 repo-refreshes) "only the list refresh refreshes repos")))
+                         (is (= 1 repo-refreshes) "only the list refresh refreshes repos")
+                         (is (empty? (:rtc/pending-remote-graphs @state/state))
+                             "the list already has the graph ready, so it isn't pending")))
                (p/catch (fn [e]
                           (is false (str e))))
                (p/finally (fn []
@@ -738,6 +742,30 @@
                     (is (= (#'db-sync/remote-graph-entry listed-new-graph) (first graphs-4s)))
                     (is (empty? (:rtc/pending-remote-graphs @state/state))
                         "once the server lists it ready, it's no longer pending")))))
+             (p/finally done))))
+
+(deftest stale-list-refresh-does-not-resurrect-graph-listed-at-create-test
+  (async done
+         (-> (<with-pending-remote-graph-test-state!
+              (fn [{:keys [*remote-list *now] :as clock}]
+                ;; The list right after create already has the graph, ready for use
+                (reset! *remote-list [listed-new-graph listed-other-graph])
+                (p/let [{:keys [pending-after-create graphs]}
+                        (<with-remote-graph-list-and-clock!
+                         clock
+                         (fn []
+                           (p/let [_ (db-sync/<rtc-create-graph-and-start-sync! "logseq_db_demo" true)
+                                   pending-after-create (:rtc/pending-remote-graphs @state/state)
+                                   ;; Then the graph is deleted elsewhere
+                                   _ (reset! *now 1002000)
+                                   _ (reset! *remote-list [listed-other-graph])
+                                   graphs (db-sync/<get-remote-graphs)]
+                             {:pending-after-create pending-after-create
+                              :graphs graphs})))]
+                  (is (empty? pending-after-create)
+                      "a graph the list already has isn't pending")
+                  (is (= ["graph-other"] (graph-ids graphs))
+                      "a later list that lacks the graph doesn't bring it back"))))
              (p/finally done))))
 
 (deftest rtc-start-skips-while-graph-upload-is-active-test
