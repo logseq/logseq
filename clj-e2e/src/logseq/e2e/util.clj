@@ -298,13 +298,73 @@
   (when (w/visible? "div[data-radix-popper-content-wrapper]")
     (k/esc)))
 
+(def ^:private keep-ctrl-k-js
+  "Page function: keeps the next Ctrl+K (or Meta+K) keydown event that
+  reaches the window in the bubble phase, where the app's shortcut handlers
+  listen, so that once it has been dispatched `ctrl-k-taken-js` can tell
+  whether the app took it. A key stopped on its way there, which the app's
+  handlers never see, is not kept."
+  "() => {
+     if (window.__e2eCtrlKStop) window.__e2eCtrlKStop();
+     const keep = (e) => {
+       if ((e.ctrlKey || e.metaKey) && e.key && e.key.toLowerCase() === 'k') {
+         window.__e2eCtrlK = e;
+         window.removeEventListener('keydown', keep);
+       }
+     };
+     window.__e2eCtrlK = null;
+     window.__e2eCtrlKStop = () => window.removeEventListener('keydown', keep);
+     window.addEventListener('keydown', keep);
+   }")
+
+(def ^:private ctrl-k-taken-js
+  "Page function: whether the app took the Ctrl+K kept by `keep-ctrl-k-js`:
+  its shortcut handler for Ctrl+K prevents the key's default."
+  "() => {
+     const e = window.__e2eCtrlK;
+     if (window.__e2eCtrlKStop) window.__e2eCtrlKStop();
+     window.__e2eCtrlK = null;
+     return !!e && e.defaultPrevented;
+   }")
+
+(def ^:private cmdk-input-shown-js
+  "Page function: whether a command palette input is shown, by the test
+  Playwright's `isVisible` makes."
+  "() => [...document.querySelectorAll('.cp__cmdk-search-input')].some((e) => {
+     if (!e.checkVisibility() || getComputedStyle(e).visibility !== 'visible') return false;
+     const r = e.getBoundingClientRect();
+     return r.width > 0 && r.height > 0;
+   })")
+
+(def ^:private cmdk-dialog-js
+  "Page function: whether a command palette dialog is in the page, such as
+  one turned into the new-page or capture dialog. The app opens no palette
+  on Ctrl+K while one exists, though those two keep its shortcuts on, so it
+  takes the key."
+  "() => !!document.querySelector('.ls-dialog-cmdk')")
+
 (defn search
+  "Types `text` into the command palette, opening it first. The app takes
+  Ctrl+K at once but renders the palette later, later still under load (and
+  128 ms later while a search mode is set). Looking for it right after the
+  key and falling back to the search button let a palette that opened late
+  cover the button, and the click failed after 10 s. So when the app took
+  the key, with no palette dialog up to make it ignore the key, this waits
+  for the palette. Otherwise, or when the palette never showed (after an
+  `E2E-WAIT-TIMEOUT` line), it looks for the palette once, as before, and
+  falls back to the button when it isn't there. Its checks up to the
+  fallback are bounded page calls: the driver's `isVisible` has no time
+  limit."
   [text]
-  (if (w/visible? ".cp__cmdk-search-input")
+  (if (page-value "search: whether the command palette is shown" cmdk-input-shown-js nil)
     (w/fill ".cp__cmdk-search-input" text)
-    (do
+    (let [dialog-up? (page-value "search: whether a command palette dialog is up" cmdk-dialog-js nil)]
+      (page-value "search: keep the next Ctrl+K keydown" keep-ctrl-k-js nil)
       (k/press "ControlOrMeta+k")
-      (when-not (w/visible? ".cp__cmdk-search-input")
+      (when-not (or (and (page-value "search: whether the app took Ctrl+K" ctrl-k-taken-js nil)
+                         (not dialog-up?)
+                         (wait-for-page-fn "search: the command palette Ctrl+K opens" cmdk-input-shown-js nil))
+                    (page-value "search: whether the command palette is shown" cmdk-input-shown-js nil))
         (double-esc)
         (assert/assert-in-normal-mode?)
         (w/click :#search-button))
