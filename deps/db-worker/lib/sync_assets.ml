@@ -618,7 +618,7 @@ let download_target_changed () =
 
 (* download-remote-asset! *)
 let download_remote_asset_impl repo graph_id asset_uuid asset_type
-    : unit Db_worker_effect.t =
+    : bool Db_worker_effect.t =
   let source = Sync_state.with_graph_access (fun () -> Worker_state.datascript_conn repo) in
   match http_base (), graph_id, asset_type, source with
   | Some base, Some gid, Some at, Some conn
@@ -640,6 +640,11 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
          the plaintext digest, so even a JSON file needs no format guess. *)
       let rec verify_and_write key payload =
         Crypto.sha256_hex payload >>= fun digest ->
+        (* Local bytes can arrive before their checksum is indexed. *)
+        Sync_state.with_graph_access (fun () ->
+            if is_current () then Asset_store.exists ~repo ~name:(asset_file_name asset_uuid at)
+            else Db_worker_effect.error (download_target_changed ()))
+        >>= fun exists ->
         let write = Sync_state.with_graph_access (fun () ->
             if not (is_current ()) then raise (download_target_changed ());
             match current_asset_checksum (Conn.db conn) asset_uuid at with
@@ -647,7 +652,9 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
                 raise (err "rtc.exception/download-asset-failed"
                          "asset no longer has a verifiable remote file")
             | Some expected when expected = digest ->
-                Some (write_asset_bytes repo asset_uuid at payload)
+                if exists then Some (Db_worker_effect.pure false)
+                else Some (Db_worker_effect.map (fun () -> true)
+                             (write_asset_bytes repo asset_uuid at payload))
             | Some _ -> None)
         in
         match write, key with
@@ -717,11 +724,11 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
                 in
                 collect ())
             >>= verify_and_write aes_key
-            >>= fun () ->
+            >>= fun written ->
             Sync_state.with_graph_access (fun () ->
                 if is_current () then begin
-                  mark_asset_write_finish repo asset_id;
-                  Db_worker_effect.pure ()
+                  if written then mark_asset_write_finish repo asset_id;
+                  Db_worker_effect.pure written
                 end else Db_worker_effect.error (download_target_changed ())))
            (fun () ->
              notify 0 0;
@@ -1001,9 +1008,9 @@ and download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
           end else
             Db_worker_effect.catch
               (download_remote_asset repo (Some graph_id) asset_uuid (Some asset_type)
-               >>= fun () ->
+               >>= fun written ->
                clear_download_retry key;
-               Db_worker_effect.pure true)
+               Db_worker_effect.pure written)
               (fun e ->
                  (match exn_data_field "status" e, exn_data_field "graph-changed" e with
                   | Some (Wire.Int (401 | 403)), _ | _, Some (Wire.Bool true) -> ()

@@ -3833,7 +3833,7 @@ let test_journal_asset_download_resumes_without_replaying_the_pull () =
                     Sync_assets.download_remote_asset_fn :=
                       (fun _repo _graph_id asset_uuid _asset_type ->
                          downloaded := !downloaded @ [ asset_uuid ];
-                         Db_worker_effect.pure ());
+                         Db_worker_effect.pure true);
                     (* cljs resume! re-enqueues synchronously; native
                        defers the scan through a zero timer *)
                     Native_test_hooks.install_timers
@@ -5582,9 +5582,9 @@ let test_process_asset_op_recovers_missing_file_from_remote scenario () =
              (fun _ _ _ _ ->
                 incr downloads;
                 match scenario with
-                | `Changed -> set_checksum "new-revision"; Db_worker_effect.pure ()
+                | `Changed -> set_checksum "new-revision"; Db_worker_effect.pure true
                 | `Rejected -> Db_worker_effect.error (Failure "download rejected")
-                | _ -> Asset_store.write_bytes ~repo ~name:file payload);
+                | _ -> Db_worker_effect.map (fun () -> true) (Asset_store.write_bytes ~repo ~name:file payload));
            (match scenario with
             | `Present ->
                 await_unit (Asset_store.write_bytes ~repo ~name:file "local revision");
@@ -5704,8 +5704,8 @@ let test_process_asset_ops_batches_checksum_donor_scan () =
                     downloads := download_uuid :: !downloads;
                     check "restored asset download target"
                       (download_repo = repo && download_type = Some "pdf");
-                    Asset_store.write_bytes ~repo
-                      ~name:(asset_file download_uuid) payload);
+                    Db_worker_effect.map (fun () -> true)
+                      (Asset_store.write_bytes ~repo ~name:(asset_file download_uuid) payload));
                Db_transact.transact_fn := (fun conn tx_data _ ->
                    Some (Datascript.transact_conn_string conn
                            ("[" ^ String.concat " " (List.map Ds_wire.edn_of_transit tx_data) ^ "]")));
@@ -21863,7 +21863,7 @@ let test_journal_asset_auth_drop_recovers_on_hello () =
                     [ Wire.Keyword "type", Wire.Keyword "rtc.exception/download-asset-failed"
                     ; ( Wire.Keyword "data"
                       , Wire.Map [ Wire.Keyword "status", Wire.Int 401 ] ) ])
-           | _ -> Db_worker_effect.pure ());
+           | _ -> Db_worker_effect.pure true);
       with_datascript_conns conn (Some ops) (fun () ->
           Sync_client_op.update_graph_uuid test_repo (Some graph_id);
           with_pull_ok_prelude (fun () ->
