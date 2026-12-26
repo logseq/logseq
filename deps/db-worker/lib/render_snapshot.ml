@@ -246,22 +246,8 @@ let ref_summary_of ~cache db ref_id =
       plain
 
 let property_value_to_plain ~cache db attr value =
-  let eid_opt =
-    match value with
-    | Ref id -> Some id
-    | Int64 id -> Datascript.Util.int64_to_int id
-    | Float f -> Some (int_of_float f)
-    | _ -> None
-  in
-  match eid_opt with
-  | Some id when is_ref_attr ~cache db attr ->
-      let ref_id =
-        if is_node_attr ~cache db attr then
-          Plain_value.node_property_target_id db id attr
-        else id
-      in
-      ref_summary_of ~cache db ref_id
-  | _ -> Ds_wire.transit_of_value value
+  Plain_value.property_value ~cache ~is_ref:is_ref_attr ~is_node:is_node_attr
+    ~summary:ref_summary_of db attr value
 
 (* cljs block-revision — missing tx-id reads as 0; non-integer values
    pass through so valid-revision? rejects them downstream *)
