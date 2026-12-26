@@ -31,16 +31,26 @@ let item ?key ?(tip = "") ?(icon = "") ?(detail = "") ?(strong = false) ?(checke
   ; it_new = false; it_strong = strong; it_checked = checked; it_has_header = has_header; on_choose
   }
 
-let matches needle item =
+let matches needle =
   let n = String.lowercase_ascii (String.trim needle) in
-  if n = "" then true
-  else
-    let hay = String.lowercase_ascii item.it_title in
-    let nl = String.length n and hl = String.length hay in
-    let rec go i =
-      i + nl <= hl && (String.sub hay i nl = n || go (i + 1))
-    in
-    nl <= hl && go 0
+  let nl = String.length n in
+  let lowercase_ascii c =
+    if c >= 'A' && c <= 'Z' then Char.chr (Char.code c + 32) else c
+  in
+  let rec region_matches hay start index =
+    index >= nl
+    || (lowercase_ascii hay.[start + index] = n.[index]
+        && region_matches hay start (index + 1))
+  in
+  let rec scan hay hl i =
+    i + nl <= hl && (region_matches hay i 0 || scan hay hl (i + 1))
+  in
+  fun item ->
+    if n = "" then true
+    else
+      let hay = item.it_title in
+      let hl = String.length hay in
+      nl <= hl && scan hay hl 0
 
 let result_limit = 100
 
