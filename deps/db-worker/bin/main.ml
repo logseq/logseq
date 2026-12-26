@@ -242,6 +242,9 @@ let watch_parent stop =
         stop ()) ())
 
 let () =
+  Common_version.set_defaults
+    ~build_time:Build_metadata.build_time
+    ~revision:Build_metadata.revision;
   (match Array.to_list Sys.argv with
    | [_; "--create-graph"; "--root-dir"; root_dir; "--graphs-dir"; graphs_dir; "--repo"; repo] ->
        run_create_graph_mode root_dir graphs_dir repo

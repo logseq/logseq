@@ -2025,7 +2025,12 @@ let test_block_unlinked_ref_exists_gates_empty_reference_views () =
           | Some rows -> rows
           | None -> Alcotest.fail "A complete index answer must not trigger ranked search");
         Render_deps.search_substring_blocks_fn := Some (fun ~repo:_ ~db:_ _ _ ~matches ->
-          Option.map (List.exists matches) index);
+          Option.map
+            (List.exists (fun cand ->
+               match Ldb.value cand "block/uuid" with
+               | Some (Uuid uuid) -> matches ~uuid
+               | _ -> false))
+            index);
         let r = call_resource ~runtime db resource_key in
         assert_resource_envelope db resource_key [] (Wire.Bool expected) r)
   in
@@ -2091,8 +2096,8 @@ let test_block_unlinked_ref_exists_real_search_path () =
   Search_index.upsert_blocks sdb (Search_index.build_blocks_indice db);
   let saved = !Render_deps.search_substring_blocks_fn in
   Render_deps.search_substring_blocks_fn :=
-    Some (fun ~repo:_ ~db q limit ~matches ->
-            Some (Endpoint_search.substring_block_exists sdb ~db q limit ~matches));
+    Some (fun ~repo:_ ~db:_ q limit ~matches ->
+            Some (Endpoint_search.substring_block_exists sdb q limit ~matches));
   Fun.protect ~finally:(fun () ->
       Render_deps.search_substring_blocks_fn := saved;
       Sqlite.close sdb)
@@ -2130,8 +2135,8 @@ let test_late_unlinked_mention () =
           (List.map (fun id -> Search_index.mk_index_item ~id ~page ~title ()) ids) in
       Render_deps.search_blocks_fn := Some (fun ~repo:_ ~db:_ _ _ -> []);
       Render_deps.search_substring_blocks_fn :=
-        Some (fun ~repo:_ ~db q limit ~matches ->
-            Some (Endpoint_search.substring_block_exists sdb ~db q limit ~matches));
+        Some (fun ~repo:_ ~db:_ q limit ~matches ->
+            Some (Endpoint_search.substring_block_exists sdb q limit ~matches));
       let exists () = Render_resource.unlinked_reference_exists db test_repo target in
       add (u "page") (next_uuid () :: own);
       check "No off-page mentions" (not (exists ()));
@@ -2178,8 +2183,8 @@ let test_unlinked_alias_mention () =
         Search_index.create_tables_and_triggers sdb;
         Search_index.upsert_blocks sdb (Search_index.build_blocks_indice db);
         Render_deps.search_substring_blocks_fn :=
-          Some (fun ~repo:_ ~db q limit ~matches ->
-            Some (Endpoint_search.substring_block_exists sdb ~db q limit ~matches));
+          Some (fun ~repo:_ ~db:_ q limit ~matches ->
+            Some (Endpoint_search.substring_block_exists sdb q limit ~matches));
         Render_deps.search_blocks_fn := Some (fun ~repo:_ ~db:_ _ _ -> []);
         check "A short uppercase Cyrillic alias matches without ASCII-only LIKE"
           (Render_resource.unlinked_reference_exists db test_repo page)))
