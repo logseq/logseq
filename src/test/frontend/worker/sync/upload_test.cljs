@@ -148,7 +148,10 @@
                                                               :graph-ready-for-use? false}))
                (p/then (fn [identity]
                          (is (= {:graph-id "new-graph-id"
-                                 :graph-e2ee? false}
+                                 :graph-name "repo-1"
+                                 :schema-version nil
+                                 :graph-e2ee? false
+                                 :graph-ready-for-use? false}
                                 identity))
                          (is (not-any? #(= :ensure-rsa (first %)) @calls*))
                          (is (= [[:list-remote-graphs]
@@ -163,6 +166,30 @@
                (p/catch (fn [error]
                           (is false (str "unexpected error: " error))))
                (p/finally done)))))
+
+(deftest create-remote-graph-aux-returns-ready-for-use-flag-from-response-test
+  (async done
+         (-> (p/with-redefs [sync-upload/http-base-url (fn [] "https://sync.example.test")
+                             sync-util/require-auth-token! (fn [_context] nil)
+                             sync-util/fetch-json (fn [_url _request _opts]
+                                                    (p/resolved {:graph-id "new-graph-id"
+                                                                 :graph-e2ee? false
+                                                                 :graph-ready-for-use? false}))
+                             sync-upload/persist-upload-graph-identity! (fn [_repo graph-id graph-e2ee?]
+                                                                          {:graph-id graph-id
+                                                                           :graph-e2ee? graph-e2ee?})]
+               (#'sync-upload/<create-remote-graph-aux! "repo-1" {:graph-e2ee? false
+                                                                   :graph-ready-for-use? true}))
+             (p/then (fn [created]
+                       (is (= {:graph-id "new-graph-id"
+                               :graph-name "repo-1"
+                               :schema-version nil
+                               :graph-e2ee? false
+                               :graph-ready-for-use? false}
+                              created))))
+             (p/catch (fn [error]
+                        (is false (str "unexpected error: " error))))
+             (p/finally done))))
 
 (deftest create-remote-graph-rejects-matching-remote-graph-test
   (async done

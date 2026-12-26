@@ -437,11 +437,41 @@
             (fn []
               (state/set-state! :rtc/uploading? false)))))))
 
+(defn- created-graph-entry
+  "The `:rtc/graphs` entry for a graph this client just created, built from the
+  create result as the server lists it: the creator is the graph's manager."
+  [{:keys [graph-id graph-name schema-version graph-e2ee? graph-ready-for-use?]}]
+  (let [now (util/time-ms)]
+    (remote-graph-entry {:graph-id graph-id
+                         :graph-name graph-name
+                         :schema-version schema-version
+                         :graph-e2ee? graph-e2ee?
+                         :graph-ready-for-use? graph-ready-for-use?
+                         :role "manager"
+                         :invited-by (user-handler/user-uuid)
+                         :created-at now
+                         :updated-at now})))
+
+(defn- <add-created-graph-to-remote-graphs!
+  "The remote graph list can lag behind graph creation, so the list fetched right
+  after create may lack the new graph and `<rtc-start!` would skip sync. Adds the
+  graph from the create result, unless the list already has it."
+  [created]
+  (let [graphs (state/get-rtc-graphs)]
+    (if (some #(= (:graph-id created) (:GraphUUID %)) graphs)
+      (p/resolved nil)
+      (let [entry (created-graph-entry created)]
+        (log/info :db-sync/add-created-graph-to-remote-graphs
+                  {:repo (:url entry) :graph-id (:GraphUUID entry)})
+        (state/set-state! :rtc/graphs (into [entry] graphs))
+        (repo-handler/refresh-repos!)))))
+
 (defn <rtc-create-graph-and-start-sync!
   [repo graph-e2ee?]
-  (p/let [graph-id (<rtc-create-graph! repo graph-e2ee? true)]
-    (when (nil? graph-id)
+  (p/let [created (<rtc-create-graph! repo graph-e2ee? true)]
+    (when (nil? (:graph-id created))
       (throw (ex-info "graph id doesn't exist when creating remote graph" {:repo repo})))
     (p/do!
      (<get-remote-graphs)
+     (<add-created-graph-to-remote-graphs! created)
      (<rtc-start! repo))))

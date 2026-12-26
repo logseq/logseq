@@ -277,13 +277,18 @@
          (let [create-calls (atom [])
                refresh-calls (atom 0)
                start-calls (atom [])
-               upload-calls (atom [])]
+               upload-calls (atom [])
+               state-prev @state/state]
            (-> (p/with-redefs [db-sync/<rtc-create-graph! (fn [repo graph-e2ee? & [graph-ready-for-use?]]
                                                             (swap! create-calls conj [repo graph-e2ee? graph-ready-for-use?])
-                                                            (p/resolved "graph-4"))
+                                                            (p/resolved {:graph-id "graph-4"
+                                                                         :graph-name "demo"
+                                                                         :graph-e2ee? true
+                                                                         :graph-ready-for-use? true}))
                                db-sync/<get-remote-graphs (fn []
                                                             (swap! refresh-calls inc)
                                                             (p/resolved []))
+                               repo-handler/refresh-repos! (fn [] (p/resolved nil))
                                db-sync/<rtc-start! (fn [repo & _]
                                                      (swap! start-calls conj repo)
                                                      (p/resolved :ok))
@@ -295,11 +300,136 @@
                          (is (= [["logseq_db_demo" true true]] @create-calls))
                          (is (= 1 @refresh-calls))
                          (is (= ["logseq_db_demo"] @start-calls))
-                         (is (empty? @upload-calls))
-                         (done)))
+                         (is (empty? @upload-calls))))
                (p/catch (fn [e]
-                          (is false (str e))
-                          (done)))))))
+                          (is false (str e))))
+               (p/finally (fn []
+                            (reset! state/state state-prev)
+                            (done)))))))
+
+(defn- <run-create-graph-and-start-sync-with-remote-lists!
+  "Runs `<rtc-create-graph-and-start-sync!` for logseq_db_demo through the real
+  `<get-remote-graphs` and `<rtc-start!`. Each `GET /graphs` answers with the
+  next of `remote-lists`. Resolves to what happened."
+  [remote-lists]
+  (let [worker-calls (atom [])
+        list-calls (atom 0)
+        repo-refreshes (atom 0)]
+    (p/with-redefs [db-sync/http-base (fn [] "http://base")
+                    user-handler/task--ensure-id&access-token (fn [resolve _reject]
+                                                                (resolve true))
+                    user-handler/user-uuid (fn [] "user-1")
+                    db-sync/<rtc-create-graph! (fn [_repo graph-e2ee? & _]
+                                                 (p/resolved {:graph-id "graph-new"
+                                                              :graph-name "demo"
+                                                              :schema-version "65"
+                                                              :graph-e2ee? graph-e2ee?
+                                                              :graph-ready-for-use? true}))
+                    db-sync/fetch-json (fn [url opts _]
+                                         (is (= "http://base/graphs" url))
+                                         (is (= "GET" (:method opts)))
+                                         (let [graphs (nth remote-lists @list-calls (last remote-lists))]
+                                           (swap! list-calls inc)
+                                           (p/resolved {:graphs graphs
+                                                        :user-rsa-keys-exists? true})))
+                    repo-handler/refresh-repos! (fn []
+                                                  (swap! repo-refreshes inc)
+                                                  (p/resolved nil))
+                    state/<invoke-db-worker (fn [& args]
+                                              (swap! worker-calls conj (vec args))
+                                              (p/resolved :ok))]
+      (p/let [_ (db-sync/<rtc-create-graph-and-start-sync! "logseq_db_demo" true)
+              result {:graphs-after-create (state/get-rtc-graphs)
+                      :should-start? (#'db-sync/should-start-rtc? "logseq_db_demo")
+                      :worker-ops (mapv first @worker-calls)
+                      :list-calls @list-calls
+                      :repo-refreshes @repo-refreshes}
+              ;; The next list refresh, once the list has caught up
+              _ (db-sync/<get-remote-graphs)]
+        (assoc result :graphs-after-refresh (state/get-rtc-graphs))))))
+
+(def ^:private listed-new-graph
+  "The created graph as `GET /graphs` returns it once the list has caught up"
+  {:graph-id "graph-new"
+   :graph-name "demo"
+   :schema-version "65"
+   :graph-e2ee? true
+   :graph-ready-for-use? true
+   :role "manager"
+   :invited-by "user-1"
+   :created-at 100
+   :updated-at 100})
+
+(def ^:private listed-other-graph
+  {:graph-id "graph-other"
+   :graph-name "other"
+   :schema-version "65"
+   :graph-e2ee? false
+   :graph-ready-for-use? true
+   :role "member"
+   :invited-by "user-2"
+   :created-at 1
+   :updated-at 2})
+
+(deftest rtc-create-graph-and-start-sync-starts-sync-when-remote-list-lags-test
+  (async done
+         (let [worker-prev @state/*db-worker
+               state-prev @state/state]
+           (reset! state/*db-worker :worker)
+           (swap! state/state assoc :rtc/uploading? false :rtc/graphs [])
+           (-> (<run-create-graph-and-start-sync-with-remote-lists!
+                ;; The first list after create lacks the new graph; the next has it
+                [[listed-other-graph]
+                 [listed-new-graph listed-other-graph]])
+               (p/then (fn [{:keys [graphs-after-create graphs-after-refresh should-start?
+                                    worker-ops list-calls repo-refreshes]}]
+                         (let [new-graphs (filter #(= "graph-new" (:GraphUUID %)) graphs-after-create)
+                               listed-entry (some #(when (= "graph-new" (:GraphUUID %)) %)
+                                                  graphs-after-refresh)]
+                           (is (= 1 list-calls) "create refetches the list once")
+                           (is (true? should-start?))
+                           (is (= [:thread-api/sync-app-state :thread-api/db-sync-start] worker-ops)
+                               "sync starts and isn't stopped")
+                           (is (= 1 (count new-graphs)) "exactly one entry for the created graph")
+                           (is (= ["graph-new" "graph-other"] (mapv :GraphUUID graphs-after-create))
+                               "the listed graphs are kept")
+                           (is (= (dissoc listed-entry :created-at :updated-at)
+                                  (dissoc (first new-graphs) :created-at :updated-at))
+                               "the entry from the create result has the shape the list gives it")
+                           (is (number? (:created-at (first new-graphs))))
+                           (is (= 2 repo-refreshes) "repos are refreshed after the entry is added")
+                           (is (= ["graph-new" "graph-other"] (mapv :GraphUUID graphs-after-refresh))
+                               "the next list refresh replaces the entry, no duplicate"))))
+               (p/catch (fn [e]
+                          (is false (str e))))
+               (p/finally (fn []
+                            (reset! state/*db-worker worker-prev)
+                            (reset! state/state state-prev)
+                            (done)))))))
+
+(deftest rtc-create-graph-and-start-sync-keeps-listed-graph-without-duplicate-test
+  (async done
+         (let [worker-prev @state/*db-worker
+               state-prev @state/state]
+           (reset! state/*db-worker :worker)
+           (swap! state/state assoc :rtc/uploading? false :rtc/graphs [])
+           (-> (<run-create-graph-and-start-sync-with-remote-lists!
+                ;; The first list after create already has the new graph
+                [[listed-new-graph listed-other-graph]])
+               (p/then (fn [{:keys [graphs-after-create should-start? worker-ops repo-refreshes]}]
+                         (is (true? should-start?))
+                         (is (= [:thread-api/sync-app-state :thread-api/db-sync-start] worker-ops))
+                         (is (= ["graph-new" "graph-other"] (mapv :GraphUUID graphs-after-create))
+                             "exactly one entry for the created graph")
+                         (is (= 100 (:created-at (first graphs-after-create)))
+                             "the listed entry is kept as the server gave it")
+                         (is (= 1 repo-refreshes) "only the list refresh refreshes repos")))
+               (p/catch (fn [e]
+                          (is false (str e))))
+               (p/finally (fn []
+                            (reset! state/*db-worker worker-prev)
+                            (reset! state/state state-prev)
+                            (done)))))))
 
 (deftest rtc-start-skips-while-graph-upload-is-active-test
   (async done

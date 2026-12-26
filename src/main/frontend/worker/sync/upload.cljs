@@ -295,7 +295,10 @@
                                                :op :create-graph}))
           (persist-upload-graph-identity! repo graph-id graph-e2ee?)
           {:graph-id graph-id
-           :graph-e2ee? graph-e2ee?})))))
+           :graph-name graph-name
+           :schema-version schema-version
+           :graph-e2ee? graph-e2ee?
+           :graph-ready-for-use? (not= false (get result :graph-ready-for-use? graph-ready-for-use?))})))))
 
 (defn list-remote-graphs!
   []
