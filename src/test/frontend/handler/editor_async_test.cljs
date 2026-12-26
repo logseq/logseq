@@ -1061,19 +1061,22 @@
 (deftest-async copy-block-ref-writes-the-clipboard-before-the-save
   (let [block-id (random-uuid)
         ref (str "[[" block-id "]]")
-        ;; the save on its way, till it lands
+        ;; the saves on their way, till they land
         save (p/deferred)
+        late-save (p/deferred)
         ;; copies a ref to `block-id`, the editing block's save being
         ;; `save`, and `copy-fails?` the clipboard write failing. Runs
         ;; `before-save-lands` while the save's on its way. Returns the calls
         ;; to the clipboard and to the save, in order, and how the copy ended.
-        copy! (fn [save & {:keys [copy-fails? before-save-lands land!]}]
+        copy! (fn [save & {:keys [copy-fails? copy-rejects? before-save-lands land!]}]
                 (let [calls (atom [])
                       ended (atom nil)]
                   (p/with-redefs [util/copy-to-clipboard! (fn [text & {:as opts}]
                                                             (swap! calls conj [:clipboard text opts])
-                                                            (when copy-fails?
-                                                              (throw (ex-info "copy failed" {}))))
+                                                            (cond
+                                                              copy-fails? (throw (ex-info "copy failed" {}))
+                                                              ;; as the native clipboard's write fails
+                                                              copy-rejects? (js/Promise.reject (ex-info "native copy failed" {}))))
                                   editor/save-current-block! (fn
                                                                ([] (swap! calls conj :save) save)
                                                                ([_opts] (swap! calls conj :save) save))]
@@ -1094,11 +1097,20 @@
                                                  "the clipboard has the ref while the save is on its way")
                                              (is (nil? ended) "the copy ends once the save lands")))
             [failed-save failed-save-ended] (copy! (p/rejected (ex-info "save failed" {})))
-            [failed-copy failed-copy-ended] (copy! (p/resolved nil) :copy-fails? true)]
+            [failed-copy failed-copy-ended] (copy! (p/resolved nil) :copy-fails? true)
+            [rejected-copy rejected-copy-ended] (copy! late-save
+                                                       :copy-rejects? true
+                                                       :land! #(p/resolve! late-save nil)
+                                                       :before-save-lands
+                                                       (fn [_calls ended]
+                                                         (is (nil? ended) "a failed native write waits for the save")))]
       (is (= [[:clipboard ref nil] :save] on-time))
       (is (= [:done nil] on-time-ended) "the copy ends once the save lands")
       (is (= [[:clipboard ref nil] :save] failed-save)
           "a failed save: the clipboard has the ref all the same")
       (is (= [:failed "save failed"] failed-save-ended) "a failed save fails the copy, as before")
       (is (= [[:clipboard ref nil] :save] failed-copy) "a failed clipboard write: the block is still saved")
-      (is (= [:failed "copy failed"] failed-copy-ended) "a failed clipboard write fails the copy, as before"))))
+      (is (= [:failed "copy failed"] failed-copy-ended) "a failed clipboard write fails the copy, as before")
+      (is (= [[:clipboard ref nil] :save] rejected-copy) "a failed native write: the block is still saved")
+      (is (= [:failed "native copy failed"] rejected-copy-ended)
+          "a failed native write fails the copy once the save lands"))))

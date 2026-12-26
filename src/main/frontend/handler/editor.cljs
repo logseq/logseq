@@ -938,9 +938,11 @@
    ;; The ref is known before the save: the clipboard has it first, so a
    ;; paste right after the copy doesn't wait for a late save. The save
    ;; goes even should the copy fail; then the copy fails once the save is
-   ;; done, as before.
+   ;; done, as before. A write that fails later (the native clipboard's
+   ;; promise) is handled at once, not left unhandled while the save is on
+   ;; its way.
    (let [copied (try
-                  (util/copy-to-clipboard! (tap-clipboard block-id) clipboard-opts)
+                  (p/promise (util/copy-to-clipboard! (tap-clipboard block-id) clipboard-opts))
                   (catch :default e
                     (p/rejected e)))]
      (p/do!
