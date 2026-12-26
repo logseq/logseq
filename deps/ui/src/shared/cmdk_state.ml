@@ -138,13 +138,19 @@ let pfts_open = "$pfts_2lqh>$"
 let pfts_close = "$<pfts_2lqh$"
 
 let find_sub sub s start =
+  if start < 0 then invalid_arg "Cmdk_state.find_sub";
   let n = String.length s and m = String.length sub in
-  let rec go i =
-    if i + m > n then -1
-    else if String.sub s i m = sub then i
-    else go (i + 1)
+  let rec match_rest i j =
+    j = m
+    || (String.unsafe_get s (i + j) = String.unsafe_get sub j
+        && match_rest i (j + 1))
   in
-  go start
+  let rec scan i =
+    if i + m > n then -1
+    else if match_rest i 0 then i
+    else scan (i + 1)
+  in
+  scan start
 
 (* strip the pfts markers, keeping the marked text itself *)
 let strip_pfts text =

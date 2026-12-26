@@ -189,16 +189,6 @@ let compact_shortcut svs s =
 
 let str_normalize svs (s : string) = svs.Svs.normalize s
 
-(* case-insensitive index of `sub` in `low` from `start`; -1 if none *)
-let find_sub_ci sub low start =
-  let m = String.length sub and n = String.length low in
-  let rec go i =
-    if i + m > n then -1
-    else if String.sub low i m = sub then i
-    else go (i + 1)
-  in
-  go start
-
 (* cljs cmdk/highlight-content-query parses the worker's pfts markers
    into span/mark segments via text-util/cut-by *)
 let pfts_segments text : (bool * string) list =
@@ -234,7 +224,7 @@ let hl_segments ~query ~text : (bool * string) list =
     let matches =
       List.filter_map
         (fun t ->
-          let i = find_sub_ci t low 0 in
+          let i = S.find_sub t low 0 in
           if i < 0 then None else Some (i, i + String.length t))
         terms
     in

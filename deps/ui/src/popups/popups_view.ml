@@ -45,26 +45,28 @@ let highlight_el ~key ~query label : t =
     let words =
       List.filter (fun w -> w <> "") (String.split_on_char ' ' query)
     in
-    let rec loop i words rest acc =
+    let rec loop i words offset acc =
       match words with
-      | [] -> List.rev (text_span ~key:("r" ^ string_of_int i) rest :: acc)
+      | [] ->
+          let rest_len = String.length label - offset in
+          let rest = String.sub label offset rest_len in
+          List.rev (text_span ~key:("r" ^ string_of_int i) rest :: acc)
       | w :: ws -> (
-          match I18n.index_ci rest w with
+          match I18n.index_ci ~start:offset label w with
           | Some j ->
               let hit_len = String.length w in
-              let rest' =
-                String.sub rest (j + hit_len)
-                  (String.length rest - j - hit_len)
-              in
-              loop (i + 2) ws rest'
+              loop (i + 2) ws (j + hit_len)
                 (mark_el ~key:("m" ^ string_of_int (i + 1))
-                   (String.sub rest j hit_len)
+                   (String.sub label j hit_len)
                  :: text_span ~key:("b" ^ string_of_int i)
-                      (String.sub rest 0 j)
+                      (String.sub label offset (j - offset))
                  :: acc)
-          | None -> List.rev (text_span ~key:"x" rest :: acc))
+          | None ->
+              let rest_len = String.length label - offset in
+              let rest = String.sub label offset rest_len in
+              List.rev (text_span ~key:"x" rest :: acc))
     in
-    text ~key (loop 0 words label []))
+    text ~key (loop 0 words 0 []))
   else
     match I18n.index_ci label query with
     | Some i ->

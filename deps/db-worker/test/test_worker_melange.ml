@@ -110,6 +110,13 @@ let () =
     Fest.deep_equal (Json_codec.parse escaped) (Wire.String text) Fest.expect;
     Fest.equal (Edn_parser.to_edn_string (Edn_parser.of_edn_string escaped))
       ("\"" ^ text ^ "\"") Fest.expect);
+  Fest.test "utf8_length matches Node Buffer.byteLength" (fun () ->
+    let lone_high = Js.String.fromCharCode 0xd800 in
+    let lone_low = Js.String.fromCharCode 0xdc00 in
+    List.iter
+      (fun text ->
+         Fest.equal (Worker_text.utf8_length text) (buffer_utf8_length text) Fest.expect)
+      [ ""; "ascii"; {js|中|js}; {js|😀|js} ^ "x"; lone_high ^ "x"; lone_low ^ "x" ]);
   Fest.test "large titles use UTF-8 bytes on the JavaScript runtime" (fun () ->
     let repeat n s = String.concat "" (List.init n (fun _ -> s)) in
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1365 {js|界|js})) false Fest.expect;
