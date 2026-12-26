@@ -57,13 +57,15 @@ let pulled_stub id =
   }
 
 let pulled_values (p : pulled_entity) (a : attr) : pulled_value option =
-  List.find_map
-    (fun (k, v) ->
-       match k with
-       | Keyword ka when String.equal ka a -> Some v
-       | String ka when String.equal ka a -> Some v
-       | _ -> None)
-    p.pulled_attrs
+  let rec scan = function
+    | [] -> None
+    | (k, v) :: rest ->
+        (match k with
+         | Keyword ka when String.equal ka a -> Some v
+         | String ka when String.equal ka a -> Some v
+         | _ -> scan rest)
+  in
+  scan p.pulled_attrs
 
 (* scalar values of an attr — entity materializes refs (Ref ids);
    pulled scalars pass through; pulled entities surface as Ref. *)
