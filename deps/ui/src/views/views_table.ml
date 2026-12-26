@@ -1542,18 +1542,20 @@ let copy_selected inst s current =
       Ui_task.resolve ()))
     (fun _ -> if current () then Toast.error (I.t "view/error"); Ui_task.resolve ()))
 
-(* Rows outside the loaded window have no block to inspect. The export itself
-   loads the full selection. *)
-let selection_has_files (s : V.vstate) =
-  Hashtbl.to_seq s.V.blocks
-  |> Seq.exists (fun (uuid, block) ->
+(* Windowed tables carry compact previews without property attachments.
+   Only the full selection fetched on click can rule out local files. *)
+let selection_may_have_files (s : V.vstate) =
+  Option.is_some s.V.table_offset ||
+  Seq.exists (fun (uuid, block) ->
     V.table_row_selected s uuid && Asset_export_plan.row_files block <> [])
+    (Hashtbl.to_seq s.V.blocks)
 
 let export_selected_files inst s current =
   let open Promise_ext in
   let files = Asset_export_plan.files
       (List.map (Hashtbl.find s.V.blocks) (selected_row_uuids s)) in
-  if files <> [] then
+  if files = [] then Toast.warning (I.t "asset/export-no-files")
+  else
     ignore ((let* outcome = Asset_export.save ~repo:(Runtime.repo ()) files in
       (match outcome with
        | Asset_export.Cancelled -> ()
@@ -1663,7 +1665,7 @@ let action_bar ?header_inset ?(select_all = false) inst : t =
                       (fun () -> with_full_selection inst ~scope set_tags_dlg)
                   ; action ~label:(I.t "ui/copy") ~text:(I.t "ui/copy")
                       (fun () -> with_full_selection ~include_parents:true inst ~scope (copy_selected inst))
-                  ; if_ ~test:(reactive selection_has_files isig)
+                  ; if_ ~test:(reactive selection_may_have_files isig)
                       (action ~label:(I.t "asset/export-files") ~text:(I.t "asset/export-files")
                         (fun () -> with_full_selection inst ~scope (export_selected_files inst)))
                   ; property_action ~remove:false (Printf.sprintf "table-%d-set-property" inst.V.id)

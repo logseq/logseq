@@ -208,15 +208,37 @@ let list_assets ~repo ~path =
       let dir = if path = "" then assets_dir repo else asset_path repo path in
       pfs_readdir p dir
 
+let desktop_asset ~repo ~name =
+  let* result = desktop_assets repo [Wire.String name] in
+  match result with
+  | Wire.Binary data -> Js.Promise.resolve (Some (Str_util.binary_to_u8 data))
+  | Wire.Nil -> Js.Promise.resolve None
+  | _ -> failwith "Invalid native asset"
+
 let read_asset ~repo ~name =
   if Lui_web_desktop.available () then
-    let* result = desktop_assets repo [Wire.String name] in
-    match result with
-    | Wire.Binary data -> Js.Promise.resolve (Str_util.binary_to_u8 data)
-    | _ -> failwith "Invalid native asset"
+    let* data = desktop_asset ~repo ~name in
+    match data with
+    | Some data -> Js.Promise.resolve data
+    | None -> Js.Promise.reject (Failure ("ENOENT: " ^ asset_path repo name))
   else match Js.Undefined.toOption window_pfs with
   | None -> Js.Promise.reject (Failure "window.pfs is not available")
   | Some p -> pfs_read p (asset_path repo name)
+
+let read_asset_if_present ~repo ~name =
+  if Lui_web_desktop.available () then desktop_asset ~repo ~name
+  else
+    (let* payload = read_asset ~repo ~name in Js.Promise.resolve (Some payload))
+    |> Js.Promise.catch (fun error ->
+      let value = error_value error in
+      let code = Option.bind (Js.Json.decodeObject value)
+          (fun obj -> Option.bind (Js.Dict.get obj "code") Js.Json.decodeString) in
+      if code = Some "ENOENT" || Js.Json.decodeString value = Some ("ENOENT: " ^ asset_path repo name)
+      then Js.Promise.resolve None
+      else begin
+        Ui_services.log_error ("Could not read graph asset", error);
+        Js.Promise.reject (Failure "Could not read graph asset")
+      end)
 
 let backup_entries ~repo =
   if Lui_web_desktop.available () then

@@ -44,9 +44,9 @@ let attached_files = function
   | _ -> []
 
 let row_files entity =
-  if Wire.get entity "logseq.property.asset/type" <> None then
-    Option.to_list (local_file entity)
-  else attached_files entity
+  match local_file entity with
+  | Some file -> file :: attached_files entity
+  | None -> attached_files entity
 
 let files entities =
   let seen = Hashtbl.create 16 in

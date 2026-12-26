@@ -100,6 +100,7 @@
  :asset/export-files-missing "已导出文件：{1}。此设备上未找到：{2}。"
  :asset/export-files-success "已导出文件：{1}"
  :asset/export-inside-graph "请选择图谱以外的文件夹。"
+ :asset/export-no-files "所选行中没有可导出的本地文件。"
  :asset/external-url-label "附件外部链接："
  :asset/file-extension-placeholder "例如：mp3"
  :asset/import-file-warning "无法导入 {1}。该文件不可访问，或该路径下没有普通文件。"

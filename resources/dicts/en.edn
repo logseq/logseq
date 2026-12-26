@@ -100,6 +100,7 @@
  :asset/export-files-missing "Files exported: {1}. Not found on this device: {2}."
  :asset/export-files-success "Files exported: {1}"
  :asset/export-inside-graph "Choose a folder outside the graph."
+ :asset/export-no-files "No local files to export in the selected rows."
  :asset/external-url-label "Asset external URL:"
  :asset/file-extension-placeholder "e.g. mp3"
  :asset/import-file-warning "Could not import {1}. The file is unavailable or is not a regular file at that path."
