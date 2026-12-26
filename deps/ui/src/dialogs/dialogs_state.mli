@@ -142,6 +142,7 @@ val close_tag : unit -> unit
 val known : string -> bool
 val init : unit -> unit
 val focus_returns : (layer * focus_return) list ref
+val capture_focus_return : unit -> (unit -> bool)
 val set_editing_restore_hook : (Editor_state.editing -> unit) -> unit
 val set_selection_restore_hook : (Editor_state.selection_snapshot -> unit) -> unit
 val set_editing_exit_hook : (Editor_state.editing -> (unit -> unit) -> unit) -> unit

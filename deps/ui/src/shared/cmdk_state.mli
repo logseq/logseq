@@ -85,6 +85,7 @@ type view = {
   results_query : string;
   move_mode : bool;
   editing_at_open : string option;
+  return_current : (unit -> bool) option;
   restore_edit_at_open : Svs.editor_target option;
   restore_selection_at_open : Svs.selection_target option;
   groups : group list;
