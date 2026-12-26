@@ -200,24 +200,27 @@ let parse_argv () : cli_opts =
 
 (* ---- event encoding + SSE ---- *)
 
-let json_hex_digit n = Char.chr (if n < 10 then n + 48 else n + 87)
-
-let json_escape_widths =
-  Array.init 128 (fun code ->
+(* Native JSON escapes match Yojson. An empty entry copies the byte as-is. *)
+let json_escapes =
+  Array.init 256 (fun code ->
       match Char.chr code with
-      | '"' | '\\' | '\b' | '\012' | '\n' | '\r' | '\t' -> 2
-      | '\x00' .. '\x1F' | '\x7F' -> 6
-      | _ -> 1)
-
-let json_escape_width code =
-  if code > 127 then 1 else Array.unsafe_get json_escape_widths code
+      | '"' -> "\\\""
+      | '\\' -> "\\\\"
+      | '\b' -> "\\b"
+      | '\012' -> "\\f"
+      | '\n' -> "\\n"
+      | '\r' -> "\\r"
+      | '\t' -> "\\t"
+      | '\x00' .. '\x1F' | '\x7F' -> Printf.sprintf "\\u%04x" code
+      | _ -> "")
 
 let json_escaped_length s =
-  let acc = ref 0 in
+  let len = ref (String.length s) in
   for i = 0 to String.length s - 1 do
-    acc := !acc + json_escape_width (Char.code (String.unsafe_get s i))
+    let width = String.length json_escapes.(Char.code s.[i]) in
+    if width > 0 then len := !len + width - 1
   done;
-  !acc
+  !len
 
 let blit_string_at src out pos =
   let len = String.length src in
@@ -233,57 +236,18 @@ let blit_json_escaped s out pos =
     if n > 0 then Bytes.blit_string s !start out !pos n;
     pos := !pos + n
   in
-  let rec loop i =
-    if i < len then begin
-      (match s.[i] with
-       | '"' ->
-           flush i;
-           pos := blit_string_at "\\\"" out !pos;
-           start := i + 1
-       | '\\' ->
-           flush i;
-           pos := blit_string_at "\\\\" out !pos;
-           start := i + 1
-       | '\b' ->
-           flush i;
-           pos := blit_string_at "\\b" out !pos;
-           start := i + 1
-       | '\012' ->
-           flush i;
-           pos := blit_string_at "\\f" out !pos;
-           start := i + 1
-       | '\n' ->
-           flush i;
-           pos := blit_string_at "\\n" out !pos;
-           start := i + 1
-       | '\r' ->
-           flush i;
-           pos := blit_string_at "\\r" out !pos;
-           start := i + 1
-       | '\t' ->
-           flush i;
-           pos := blit_string_at "\\t" out !pos;
-           start := i + 1
-       | '\x00' .. '\x1F' | '\x7F' as c ->
-           flush i;
-           let code = Char.code c in
-           Bytes.set out !pos '\\';
-           Bytes.set out (!pos + 1) 'u';
-           Bytes.set out (!pos + 2) '0';
-           Bytes.set out (!pos + 3) '0';
-           Bytes.set out (!pos + 4) (json_hex_digit (code lsr 4));
-           Bytes.set out (!pos + 5) (json_hex_digit (code land 0xf));
-           pos := !pos + 6;
-           start := i + 1
-       | _ -> ());
-      loop (i + 1)
+  for i = 0 to len - 1 do
+    let escape = json_escapes.(Char.code s.[i]) in
+    if escape <> "" then begin
+      flush i;
+      pos := blit_string_at escape out !pos;
+      start := i + 1
     end
-  in
-  loop 0;
+  done;
   flush len;
   !pos
 
-let sse_event_message type_ payload =
+let native_sse_event_message type_ payload =
   let prefix = "data: {\"type\":\"" in
   let middle = "\",\"payload\":\"" in
   let suffix = "\"}\n\n" in
@@ -305,6 +269,16 @@ let sse_event_message type_ payload =
   let pos = blit_string_at suffix out pos in
   if pos <> total then invalid_arg "sse_event_message length mismatch";
   Bytes.unsafe_to_string out
+
+let sse_event_message type_ payload =
+  (* JS strings are UTF-16. JSON.stringify escapes lone surrogates before
+     Node encodes the frame as UTF-8, and avoids a byte array per message. *)
+  if Sys.backend_type = Other "Melange" then
+    let event =
+      Json.stringify (smap [ "type", Wire.String type_; "payload", Wire.String payload ])
+    in
+    "data: " ^ event ^ "\n\n"
+  else native_sse_event_message type_ payload
 
 let handle_event (type_ : string) (payload : string) : unit =
   let message = sse_event_message type_ payload in

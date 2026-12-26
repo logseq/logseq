@@ -981,6 +981,15 @@ let () =
       |> Fest.equal (payload = kvs [ "repo", str "graph-a" ]) true;
       reset_daemon_state ());
 
+  Fest.test "SSE preserves isolated UTF-16 surrogates on the wire" (fun () ->
+      let high = Js.String.fromCharCode 0xd800 in
+      let low = Js.String.fromCharCode 0xdc00 in
+      let payload = high ^ "x" ^ low ^ "😀" in
+      let event = Json.stringify (kvs [ "type", str "edit"; "payload", str payload ]) in
+      Fest.expect
+      |> Fest.equal (Db_worker_node.sse_event_message "edit" payload)
+           ("data: " ^ event ^ "\n\n"));
+
   (* ---- db-worker-node-handle-event-preserves-namespaced-type ---- *)
   Fest.test "db-worker-node-handle-event-preserves-namespaced-type" (fun () ->
       reset_daemon_state ();

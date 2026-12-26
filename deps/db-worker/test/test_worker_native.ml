@@ -841,6 +841,21 @@ let sqlite_transaction_cases =
             sqlite_check_reusable db)) ]
 
 let () =
+  let event_type = "edit\n\"" in
+  let test_event payload =
+    let event =
+      Json.stringify
+        (Wire.Map
+           [ Wire.String "type", Wire.String event_type
+           ; Wire.String "payload", Wire.String payload ])
+    in
+    Db_worker_node.sse_event_message event_type payload = "data: " ^ event ^ "\n\n"
+  in
+  check "SSE frames preserve JSON escaping and payload bytes"
+    (List.for_all test_event
+       [ ""; "A😀中Z"; String.init 256 Char.chr; String.make 100_000 'a' ])
+
+let () =
   let text = "A😀中Z" in
   check "truncation respects both UTF-8 and UTF-16 limits"
     (Worker_text.truncate_utf8 ~max_bytes:8 ~max_units:3 text = "A😀"
