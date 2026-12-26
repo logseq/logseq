@@ -781,6 +781,13 @@ let () =
     (Edn_eval.split_regex "😀ab" "" 3 =
      Datascript.[String ""; String "😀"; String "ab"]);
   List.iter
+    (fun (input, expected) ->
+       check ("IPv6 URL literal " ^ input)
+         (Ns_util.url_parses input = expected))
+    [ "http://[192.0.2.1::1]/", false
+    ; "http://[192.0.2.1::]/", false
+    ; "http://[::ffff:192.0.2.1]/", true ];
+  List.iter
     (fun (name, f) ->
        try f (); check name true
        with exn ->
