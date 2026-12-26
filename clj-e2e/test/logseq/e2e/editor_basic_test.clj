@@ -820,6 +820,7 @@
 
 (deftest move-pages-to-library
   (testing "move pages using `mod+shift+m`"
+    (p/wait-for-page-in-search-index! "Library")
     (p/goto-page "Library")
     (p/new-page "test page")
     (b/new-blocks ["block1" "block2" "block3"])
@@ -850,6 +851,7 @@
 
 (deftest create-nested-pages-in-library
   (testing "create nested pages in Library"
+    (p/wait-for-page-in-search-index! "Library")
     (p/goto-page "Library")
     (b/new-blocks ["page parent" "page child"])
     (b/indent)

@@ -9,6 +9,40 @@
                                      TimeoutError)
            (com.microsoft.playwright.options AriaRole)))
 
+(def ^:private page-in-search-index-js
+  "Page function, with a page title: whether the app's search returns that
+  page, with the built-in nodes Cmd K's search includes. The page and the
+  search answer later, so each check reads the answers to the one before it
+  and, when none is pending, asks again. Should either fail, the next check
+  throws its error."
+  "(title) => {
+     const all = window.__e2eInSearchIndex || (window.__e2eInSearchIndex = {});
+     const s = all[title] || (all[title] = {});
+     if (s.error) { delete all[title]; throw new Error(s.error); }
+     if (s.found) { delete all[title]; return true; }
+     if (!s.pending) {
+       s.pending = true;
+       const api = window.logseq.api;
+       Promise.all([api.get_page(title), api.search(title, {'built-in?': true})])
+         .then(([page, r]) => { s.found = !!page && ((r && r.blocks) || []).some((b) => b.uuid === page.uuid); },
+               (e) => { s.error = String(e); })
+         .then(() => { s.pending = false; });
+     }
+     return false;
+   }")
+
+(defn wait-for-page-in-search-index!
+  "Waits until the app's search index returns page `page-name`, which
+  `goto-page` needs: Cmd K searches the index once for what was typed and
+  doesn't search again when the index changes. A new graph indexes the pages
+  it comes with (Library, Contents, ...) only in a full build the app defers
+  until a second after the graph loads and the editor is idle, so a search
+  typed sooner shows no row for them. Pages a test creates are indexed as
+  they are created. Throws at the bound, saying what it waited for."
+  [page-name]
+  (util/wait-for-page-fn! (format "the search index returns page %s" (pr-str page-name))
+                          page-in-search-index-js page-name))
+
 (defn goto-page
   [page-name]
   (assert (string? page-name) page-name)
