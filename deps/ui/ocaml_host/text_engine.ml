@@ -675,7 +675,7 @@ let rec contains_shaped_inline store id =
   || match math_image_source store id with
      | Some (_, false) -> true
      | _ when inline_container_kind kind || kind = "row" ->
-         List.exists (contains_shaped_inline store) (Lui_store.child_ids store id)
+         Lui_store.exists_child store id (contains_shaped_inline store)
      | _ -> false
 
 let is_title_flow store id =
