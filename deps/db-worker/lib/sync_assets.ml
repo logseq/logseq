@@ -154,12 +154,12 @@ type upload_retry_timer =
   }
 
 let upload_retry_batches = Hashtbl.create 4
-let initial_upload_retry_delay_ms = 2_000.
-let max_upload_retry_delay_ms = 300_000.
+let initial_asset_retry_delay_ms = 2_000.
+let max_asset_retry_delay_ms = 300_000.
 
-let upload_retry_delay failures =
-  min max_upload_retry_delay_ms
-    (initial_upload_retry_delay_ms
+let asset_retry_delay failures =
+  min max_asset_retry_delay_ms
+    (initial_asset_retry_delay_ms
      *. (2. ** float_of_int (failures - 1)))
 
 let upload_retry_key repo graph_id asset_uuid asset_type checksum : upload_retry_key =
@@ -171,7 +171,7 @@ let remaining_ms started_at delay now =
   max 0 (int_of_float (ceil (delay -. Time.diff_monotonic_ms started_at now)))
 
 let retry_remaining state now =
-  remaining_ms state.last_failure (upload_retry_delay state.failures) now
+  remaining_ms state.last_failure (asset_retry_delay state.failures) now
 
 let upload_retry_active key =
   Sync_state.with_graph_access (fun () ->
@@ -617,6 +617,25 @@ let download_target_changed () =
     ~data:[ Wire.Keyword "graph-changed", Wire.Bool true ]
 
 (* download-remote-asset! *)
+(* The UI has one progress entry per asset. Only the request that last
+   published progress may clear it, even after its metadata is removed. *)
+let pending_downloads = Hashtbl.create 16
+let download_progress_owners = Hashtbl.create 16
+
+let download_progress ~repo ~asset_uuid ~current ~emit =
+  let key = repo, asset_uuid and owner = ref () in
+  fun loaded total ->
+    Sync_state.with_graph_access (fun () ->
+        if loaded = total then begin
+          if Option.exists (( == ) owner) (Hashtbl.find_opt download_progress_owners key) then begin
+            Hashtbl.remove download_progress_owners key;
+            emit loaded total
+          end
+        end else if current () then begin
+          Hashtbl.replace download_progress_owners key owner;
+          emit loaded total
+        end)
+
 let download_remote_asset_impl repo graph_id asset_uuid asset_type
     : bool Db_worker_effect.t =
   let source = Sync_state.with_graph_access (fun () -> Worker_state.datascript_conn repo) in
@@ -632,10 +651,13 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
       let is_current () =
         download_source_is_current repo source && Sync_util.get_graph_id repo = Some gid
       in
-      let notify loaded total =
-        Sync_state.with_graph_access (fun () ->
-            if is_current () then notify_asset_progress repo asset_uuid "download" loaded total)
-      in
+      let key = repo, gid, asset_uuid, at in
+      let reservation = Sync_state.with_graph_access (fun () ->
+          Hashtbl.find_opt pending_downloads key) in
+      let notify = download_progress ~repo ~asset_uuid
+          ~current:(fun () -> is_current () &&
+              Option.equal ( == ) reservation (Hashtbl.find_opt pending_downloads key))
+          ~emit:(notify_asset_progress repo asset_uuid "download") in
       (* Some encrypted graphs also have raw attachments. The graph stores
          the plaintext digest, so even a JSON file needs no format guess. *)
       let rec verify_and_write key payload =
@@ -759,41 +781,37 @@ let exn_data_field name e =
       Option.bind (Wire.get "data" (Wire.Map fields)) (Wire.get name)
   | _ -> None
 
-let pending_downloads = Hashtbl.create 16
-
 type download_retry =
-  { failures : int
+  { checksum : string option
+  ; failures : int
   ; last_failure : Time.monotonic_ms
   }
 
+type download_timer =
+  { handle : Timers.timer
+  ; started_at : Time.monotonic_ms
+  ; delay : int
+  }
+
 type download_retry_batch =
-  { mutable timer : Timers.timer option
+  { mutable timer : download_timer option
   ; mutable running : bool
   }
 
 let download_retries = Hashtbl.create 16
 let download_retry_batches = Hashtbl.create 4
-let initial_download_retry_delay_ms = 2_000.
-let max_download_retry_delay_ms = 300_000.
 
-let download_retry_delay failures =
-  min max_download_retry_delay_ms
-    (initial_download_retry_delay_ms
-     *. (2. ** float_of_int (failures - 1)))
+let download_checksum source asset_uuid asset_type =
+  Option.bind source (fun conn -> current_asset_checksum (Conn.db conn) asset_uuid asset_type)
 
-let download_retry_remaining_unlocked key =
+let download_retry_remaining_unlocked ((repo, _, asset_uuid, asset_type) as key) =
   match Hashtbl.find_opt download_retries key with
-  | Some state ->
-      let elapsed =
-        Time.diff_monotonic_ms state.last_failure (Time.monotonic_now ())
-      in
-      let remaining = download_retry_delay state.failures -. elapsed in
-      if remaining > 0. then Some (max 1 (int_of_float (ceil remaining)))
-      else None
-  | None -> None
-
-let download_retry_remaining key =
-  Sync_state.with_graph_access (fun () -> download_retry_remaining_unlocked key)
+  | Some state when state.checksum =
+      download_checksum (Worker_state.datascript_conn repo) asset_uuid asset_type ->
+      let delay = remaining_ms state.last_failure (asset_retry_delay state.failures)
+          (Time.monotonic_now ()) in
+      if delay > 0 then Some delay else None
+  | _ -> None
 
 let download_retry_batch_state_unlocked repo graph_id =
   let key = repo, graph_id in
@@ -817,19 +835,18 @@ let clear_download_retry key =
       if not (graph_has_download_retries_unlocked repo graph_id) then
         match Hashtbl.find_opt download_retry_batches (repo, graph_id) with
         | Some ({ timer = Some timer; _ } as state) ->
-            Timers.clear timer;
+            Timers.clear timer.handle;
             state.timer <- None
         | _ -> ())
 
-let note_download_failure key =
-  Sync_state.with_graph_access (fun () ->
-      let failures =
-        match Hashtbl.find_opt download_retries key with
-        | Some state -> state.failures + 1
-        | None -> 1
-      in
-      Hashtbl.replace download_retries key
-        { failures; last_failure = Time.monotonic_now () })
+let note_download_failure key checksum =
+  let failures =
+    match Hashtbl.find_opt download_retries key with
+    | Some state when state.checksum = checksum -> state.failures + 1
+    | _ -> 1
+  in
+  Hashtbl.replace download_retries key
+    { checksum; failures; last_failure = Time.monotonic_now () }
 
 let download_retry_cooldown_error () =
   err "rtc.exception/download-asset-failed" "download asset failed"
@@ -876,31 +893,50 @@ let stop_download_retries repo =
            if Graph_dir.same_repo batch_repo repo then
              match state.timer with
              | Some timer ->
-                 Timers.clear timer;
+                 Timers.clear timer.handle;
                  state.timer <- None
              | None -> ())
         download_retry_batches)
 
 (* A view request can race the download initiated by RTC replay. Reserve
    the download before checking storage so both callers share one result. *)
-let rec ensure_download_retry_batch repo graph_id =
+let rec ensure_download_retry_batch ?changed repo graph_id =
   Sync_state.with_graph_access (fun () ->
       if download_retry_sync_active_unlocked repo graph_id then
         let state = download_retry_batch_state_unlocked repo graph_id in
-        if (not state.running) && state.timer = None then
-          match next_download_retry_delay_unlocked repo graph_id with
+        if not state.running then
+          let next =
+            match changed, state.timer with
+            | Some key, Some _ when Hashtbl.mem download_retries key ->
+                Some (Option.value ~default:0 (download_retry_remaining_unlocked key))
+            | _ -> next_download_retry_delay_unlocked repo graph_id
+          in
+          match next with
           | Some retry_delay_ms ->
               let delay_ms =
                 match Sync_auth.asset_denial_remaining_ms graph_id with
                 | Some auth_delay_ms -> max retry_delay_ms auth_delay_ms
                 | None -> retry_delay_ms
               in
-              let timer =
-                Timers.set_timeout delay_ms (fun () ->
-                    Sync_state.with_graph_access (fun () -> state.timer <- None);
-                    start_download_retry_batch repo graph_id)
-              in
-              state.timer <- Some timer
+              let started_at = Time.monotonic_now () in
+              (match state.timer with
+               | Some t when remaining_ms t.started_at (float_of_int t.delay) started_at <= delay_ms -> ()
+               | previous ->
+                   Option.iter (fun t -> Timers.clear t.handle) previous;
+                   let slot = ref None in
+                   let handle = Timers.set_timeout delay_ms (fun () ->
+                       let active = Sync_state.with_graph_access (fun () ->
+                           match state.timer with
+                           | Some t when Option.exists (( == ) t) !slot ->
+                               state.timer <- None;
+                               true
+                           | _ -> false)
+                       in
+                       if active then start_download_retry_batch repo graph_id)
+                   in
+                   let timer = { handle; started_at; delay = delay_ms } in
+                   slot := Some timer;
+                   state.timer <- Some timer)
           | None -> ())
 
 and start_download_retry_batch repo graph_id =
@@ -963,38 +999,47 @@ and start_download_retry_batch repo graph_id =
 
 and download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
   let key = repo, graph_id, asset_uuid, asset_type in
-  let current_task =
+  let task, start =
     Sync_state.with_graph_access (fun () ->
         let source = Worker_state.datascript_conn repo in
+        let checksum = download_checksum source asset_uuid asset_type in
         match Hashtbl.find_opt pending_downloads key with
-        | Some (existing, task) when Option.equal ( == ) source existing -> Some task
-        | _ -> None)
-  in
-  (* Retry state belongs to a failed download generation. A live reservation
-     is newer work and must win over that stale cooldown. *)
-  match current_task, download_retry_remaining key with
-  | Some task, _ -> task
-  | None, Some _ ->
-      ensure_download_retry_batch repo graph_id;
-      Db_worker_effect.error (download_retry_cooldown_error ())
-  | None, None ->
-  let source, task, start =
-    Sync_state.with_graph_access (fun () ->
-        let source = Worker_state.datascript_conn repo in
-        match Hashtbl.find_opt pending_downloads key with
-        | Some (existing, task) when Option.equal ( == ) source existing -> source, task, None
+        | Some (existing, revision, task)
+          when Option.equal ( == ) source existing && revision = checksum -> task, None
+        | _ when Option.is_some (download_retry_remaining_unlocked key) ->
+            ensure_download_retry_batch ~changed:key repo graph_id;
+            Db_worker_effect.error (download_retry_cooldown_error ()), None
         | _ ->
             let task, resolver = Db_worker_effect.wait () in
-            Hashtbl.replace pending_downloads key (source, task);
-            source, task, Some resolver)
+            Hashtbl.replace pending_downloads key (source, checksum, task);
+            task, Some (source, checksum, resolver))
   in
-  Option.iter (fun resolver ->
+  Option.iter (fun (source, checksum, resolver) ->
+    let owns_request () =
+      match Hashtbl.find_opt pending_downloads key with
+      | Some (_, _, active) when active == task -> download_source_is_current repo source
+      | _ -> false
+    in
+    let current () =
+      owns_request () && download_checksum source asset_uuid asset_type = checksum
+    in
+    let schedule_retry () =
+      if owns_request () then begin
+        (* Charge only the attempted revision. A replacement is due now,
+           even when browser replay never starts a second request. *)
+        note_download_failure key checksum;
+        ensure_download_retry_batch ~changed:key repo graph_id
+      end
+    in
     let download =
       Db_worker_effect.pure () >>= fun () ->
       Asset_store.exists ~repo ~name:(asset_file_name asset_uuid asset_type)
       >>= fun exists ->
       Sync_state.with_graph_access (fun () ->
-          if not (download_source_is_current repo source) then Db_worker_effect.error (download_target_changed ())
+          if not (current ()) then begin
+            schedule_retry ();
+            Db_worker_effect.error (download_target_changed ())
+          end
           else if exists then begin
             clear_download_retry key;
             Db_worker_effect.pure false
@@ -1002,21 +1047,20 @@ and download_remote_asset_if_missing repo graph_id asset_uuid asset_type =
             Db_worker_effect.catch
               (download_remote_asset repo (Some graph_id) asset_uuid (Some asset_type)
                >>= fun written ->
-               clear_download_retry key;
+               Sync_state.with_graph_access (fun () -> if current () then clear_download_retry key);
                Db_worker_effect.pure written)
               (fun e ->
                  (match exn_data_field "status" e, exn_data_field "graph-changed" e with
                   | Some (Wire.Int (401 | 403)), _ | _, Some (Wire.Bool true) -> ()
                   | _ ->
-                      note_download_failure key;
-                      ensure_download_retry_batch repo graph_id);
+                      Sync_state.with_graph_access schedule_retry);
                  Db_worker_effect.error e))
     in
     let download =
       Db_worker_effect.finally download (fun () ->
           Sync_state.with_graph_access (fun () ->
               match Hashtbl.find_opt pending_downloads key with
-              | Some (_, current) when current == task -> Hashtbl.remove pending_downloads key
+              | Some (_, _, current) when current == task -> Hashtbl.remove pending_downloads key
               | _ -> ());
           Db_worker_effect.pure ())
     in
