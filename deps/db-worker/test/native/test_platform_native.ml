@@ -687,10 +687,19 @@ let test_transit_wire_writer_matches_tree_encoding () =
           [ Wire.Float 0.0, Wire.String "zero"
           ; Wire.Float (-0.0), Wire.String "negative-zero"
           ; keyword "color", keyword "color"
+          ; keyword "escaped", Wire.String "quote\" slash\\ controls\n\t\x00\x1f\x7f unicode-中文"
+          ; keyword "all-bytes", Wire.String (String.init 256 Char.chr)
           ; keyword "long/cache-key", Wire.Int 1
           ; keyword "long/cache-key", Wire.Int 2 ]
       ; Wire.Map [ composite_key, Wire.Set [ repeated; keyword "shared/tag" ] ]
       ; Wire.List [ Wire.Tagged ("point", Wire.Array [ Wire.Int 1; Wire.Int 2 ]) ]
+      ; Wire.Array
+          [ Wire.Map [ keyword "key/repeated", Wire.Int 1 ]
+          ; Wire.Map [ keyword "key/repeated", Wire.Int 2 ] ]
+      ; Wire.Array
+          (List.init 1950 (fun index ->
+               Wire.Map
+                 [ keyword (Printf.sprintf "key/cache-%d" index), Wire.Int index ]))
       ]
   in
   List.iter
