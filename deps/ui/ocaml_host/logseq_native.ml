@@ -7732,14 +7732,17 @@ let () =
         enqueue (Mouse_button_up button);
         Option.iter (fun (key : Sdl.Event.key) ->
           enqueue (Key_up { key with keymod = Sdl.get_mod_state () })) modifier;
+        host_req_repaint := true;
         Some input_reply
     | Type text ->
         enqueue (Text_input text);
+        host_req_repaint := true;
         Some input_reply
     | Drop_files paths ->
         enqueue Drop_begin;
         List.iter (fun path -> enqueue (Drop_file path)) paths;
         enqueue Drop_complete;
+        host_req_repaint := true;
         Some input_reply
     | Keypress (name, modifiers) ->
         let scancode = Sdl3.Categories.Keyboard.Scancode.get_from_name name in
@@ -7747,10 +7750,12 @@ let () =
         let key = test_key scancode modifiers in
         enqueue (Key_down key);
         enqueue (Key_up { key with keymod = Sdl.get_mod_state () });
+        host_req_repaint := true;
         Some input_reply
     | Scroll (x, y, dx, dy, count) ->
         enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
         for _ = 1 to count do enqueue (Mouse_wheel (dx, dy)) done;
+        host_req_repaint := true;
         Some input_reply
     | Drag (x1, y1, x2, y2, steps, hold_ms) ->
         let backing = !backing_scale in
