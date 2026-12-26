@@ -5103,6 +5103,25 @@ let run_views ~registry ~profile ~finish =
     let first = "logseq_db_Delete fixture" and last = "logseq_db_Last fixture" in
     let state = ref { Model.initial with repos = [first;last] } in
     let mode = ref `Pending and requests = ref [] and unlink_done = ref None in
+    let rimraf_calls = ref [] in
+    let window = Stub_dom.window () in
+    let previous_thread : Js.Json.t = Stub_dom.get_field window "workerThread" in
+    let previous_revoke : Js.Json.t = Stub_dom.get_field Stub_dom.global "revokeObjectURL" in
+    let worker_thread = Js.Json.object_ (Js.Dict.empty ()) in
+    Stub_dom.set_field worker_thread "rimraf" (fun (path : string) ->
+      rimraf_calls := !rimraf_calls @ [path];
+      Js.Promise.resolve ());
+    Stub_dom.set_field window "workerThread" worker_thread;
+    Stub_dom.set_field Stub_dom.global "revokeObjectURL" (fun (_ : string) -> ());
+    let asset_key = Asset_store.cache_key first "delayed-asset.png" in
+    let other_asset_key = Asset_store.cache_key last "delayed-asset.png" in
+    let previous_asset_url = Hashtbl.find_opt Asset_store.url_cache asset_key in
+    let previous_other_asset_url = Hashtbl.find_opt Asset_store.url_cache other_asset_key in
+    let restore_cache_key key original =
+      match original with
+      | Some url -> Hashtbl.replace Asset_store.url_cache key url
+      | None -> Hashtbl.remove Asset_store.url_cache key
+    in
     Runtime.read_model := (fun () -> !state);
     Runtime.app_send := (fun action -> state := Update.update !state action; true);
     Graphs_ops.on_repos_changed := (fun () -> ());
@@ -5131,6 +5150,18 @@ let run_views ~registry ~profile ~finish =
           toast.toast_text = I18n.t "graph/delete-local-error" && toast.toast_kind = "error")
         (!state).toasts in
     let open Promise_ext in
+    let wait_ms ms =
+      Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore (Js.Global.setTimeout ~f:(fun () ->
+          let value = () in
+          resolve value [@u]) ms))
+    in
+    let rec wait_until remaining predicate =
+      if predicate () || remaining = 0 then Js.Promise.resolve ()
+      else
+        let* () = wait_ms 10 in
+        wait_until (remaining - 1) predicate
+    in
     ignore (
       let deletion = Graphs_ops.delete_graph first in
       let* () = Js.Promise.resolve () in
@@ -5146,6 +5177,9 @@ let run_views ~registry ~profile ~finish =
           [Wire.String first; Wire.Map [Wire.kw "broadcast?", Wire.Bool true]]]
          && (!state).repos = [last] && success_text "Delete fixture"
          && Graphs_meta.uuid_of first = None);
+      check "Successful graph deletion removes the initiating graph assets"
+        (!rimraf_calls = ["/Delete fixture/assets"]);
+      rimraf_calls := [];
       let rec failures = function
         | [] -> Js.Promise.resolve ()
         | failure :: rest ->
@@ -5156,6 +5190,7 @@ let run_views ~registry ~profile ~finish =
               ((!state).repos = [last] && Graphs_meta.uuid_of last = Some last
                && not (success_text "Last fixture"));
             check "Failed graph deletion reports failure" (delete_error_visible ());
+            check "Failed graph deletion never removes graph assets" (!rimraf_calls = []);
             failures rest
       in
       let* () = failures [`Error;`Reject] in
@@ -5171,6 +5206,23 @@ let run_views ~registry ~profile ~finish =
         ((!state).repos = [first]
          && redirect_success_text "Last fixture" "Delete fixture"
          && not (delete_error_visible ()));
+      rimraf_calls := [];
+      Graphs_meta.remember_uuid first first;
+      state := { !state with repos = [first]; repo = None; toasts = [] };
+      Hashtbl.replace Asset_store.url_cache asset_key "blob:deleted-graph";
+      Hashtbl.replace Asset_store.url_cache other_asset_key "blob:other-graph";
+      Worker_events.dispatch "local-graph-gone"
+        (Wire.Map [ Wire.kw "repo", Wire.String first ]);
+      let* () = wait_until 50 (fun () -> Graphs_meta.uuid_of first = None) in
+      check "A stale local-graph-gone notification invalidates only that graph's object URLs"
+        (Hashtbl.find_opt Asset_store.url_cache asset_key = None
+         && Hashtbl.find_opt Asset_store.url_cache other_asset_key = Some "blob:other-graph");
+      check "A stale local-graph-gone notification never removes recreated graph assets"
+        (!rimraf_calls = []);
+      Stub_dom.set_field window "workerThread" previous_thread;
+      Stub_dom.set_field Stub_dom.global "revokeObjectURL" previous_revoke;
+      restore_cache_key asset_key previous_asset_url;
+      restore_cache_key other_asset_key previous_other_asset_url;
       Runtime.worker := previous_worker;
       Runtime.read_model := previous_model;
       Runtime.app_send := previous_send;

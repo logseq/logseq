@@ -8,6 +8,14 @@ type pfs = Platform.pfs
 
 external window_pfs : pfs Js.Undefined.t = "pfs" [@@mel.scope "window"]
 
+type worker_thread
+
+external window_worker_thread : worker_thread Js.Undefined.t = "workerThread"
+  [@@mel.scope "window"]
+
+external worker_rimraf : worker_thread -> string -> unit Js.Promise.t = "rimraf"
+  [@@mel.send]
+
 type pfs_stat_result = {
   type_ : string [@mel.as "type"];
 }
@@ -243,8 +251,8 @@ let backup_entries ~repo =
         in
         collect ""
 
-(* (repo,name) -> object URL, cached so re-renders reuse it; revoked in
-   delete_asset *)
+(* (repo,name) -> object URL, cached so re-renders reuse it; revoked when
+   the rendered asset is invalidated or its file is deleted. *)
 
 external make_url : Webapi.Blob.t -> string = "createObjectURL"
   [@@mel.scope "URL"]
@@ -267,6 +275,63 @@ let delete_asset ~repo ~name =
              Ui_services.log_error
                ("asset delete failed", asset_path repo name, e);
              Js.Promise.resolve ())
+
+let clear_repo_urls ~repo =
+  let prefix = repo ^ "|" in
+  let n = String.length prefix in
+  let keys =
+    Hashtbl.fold
+      (fun key url acc ->
+        if String.length key >= n && String.sub key 0 n = prefix then (key, url) :: acc
+        else acc)
+      url_cache []
+  in
+  List.iter
+    (fun (key, url) ->
+      Hashtbl.remove url_cache key;
+      Webapi.Url.revokeObjectURL url)
+    keys
+
+let is_enoent error path =
+  match Js.Json.decodeString (error_value error) with
+  | Some message -> message = "ENOENT: " ^ path
+  | None -> false
+
+(* Only a plainly-owned, single graph directory may be recursively removed.
+   LightningFS normalizes POSIX dot segments and repeated slashes, so
+   "/./assets", "/../assets", and "//assets" all mean the shared root-level
+   "/assets" rather than a graph-owned directory. Slashes are already invalid
+   in graph names; rejecting them here is defense in depth for existing or
+   malformed repo ids. *)
+let graph_owned_assets_dir repo =
+  let graph = strip_db_prefix repo in
+  if
+    graph = "" || graph = "." || graph = ".." || String.contains graph '/'
+    || String.contains graph '\\'
+  then None
+  else Some (assets_dir repo)
+
+(* Browser-only graph cleanup. Desktop-backed graph files keep their
+   existing platform lifetime. Recursive removal stays in the worker, which
+   owns LightningFS and already waits for pending asset writes before
+   unsafe-unlink-db returns. *)
+let delete_graph_assets ~repo =
+  if Lui_web_desktop.available () then Js.Promise.resolve ()
+  else
+    match Js.Undefined.toOption window_worker_thread with
+    | None -> Js.Promise.resolve ()
+    | Some worker ->
+        clear_repo_urls ~repo;
+        (match graph_owned_assets_dir repo with
+         | None ->
+             Ui_services.log_error_message
+               ("Refusing to remove unsafe graph asset path: " ^ assets_dir repo);
+             Js.Promise.resolve ()
+         | Some path ->
+             worker_rimraf worker path
+             |> Js.Promise.catch (fun error ->
+                    if is_enoent error path then Js.Promise.resolve ()
+                    else Js.Promise.reject (Failure "Could not remove graph assets")))
 
 let sha256_hex (u8 : Js.Typed_array.Uint8Array.t) : string Js.Promise.t =
   let* dig = subtle_digest crypto_subtle "SHA-256" (u8_buffer u8) in

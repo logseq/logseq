@@ -477,15 +477,17 @@ let start_drag ~scope ~side ~uuid ~start_x =
 (* ---------- action menu + delete ---------- *)
 
 let delete_asset uuid =
-  (* cljs delete-asset-of-block!: the block IS the asset here — delete
-     both the pfs file and the block *)
+  (* Leave file lifetime to graph cleanup so undo can restore the image.
+     Invalidate the object URL so live references cannot reuse a deleted
+     asset's stale rendering; undo resolves a fresh URL from the retained
+     asset file. *)
   let ext =
     match S.find uuid with
     | Some b -> Option.value b.Model.block_asset_type ~default:""
     | None -> ""
   in
   if ext <> "" then
-    ignore (A.delete_asset ~repo:(repo ()) ~name:(uuid ^ "." ^ ext));
+    A.clear_url ~repo:(repo ()) ~name:(uuid ^ "." ^ ext);
   ignore
     (let* () =
        Outliner_ops.apply_and_refresh

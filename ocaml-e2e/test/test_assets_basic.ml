@@ -4,6 +4,9 @@ open Fest.Promise
 
 let env = Fixtures.shared_open_page ()
 
+external random_uuid : unit -> string = "randomUUID"
+  [@@mel.scope "crypto"]
+
 let asset_path rel =
   Node.Path.normalize (Node.Path.join2 "../" rel)
 
@@ -263,6 +266,10 @@ let () =
     let container =
       Playwright.locator_first (Pw.q env "#main-content-container .asset-container")
     in
+    let* (asset_uuid : string) =
+      Pw.eval_js env
+        "document.querySelector('#main-content-container .asset-container button[id^=asset-menu-btn-]')?.id.replace('asset-menu-btn-', '')"
+    in
     let* () = Playwright.hover container in
     let* () =
       Pw.click_l
@@ -283,4 +290,121 @@ let () =
       Pw.click_l (Playwright.locator_first (Util.get_by_text env "Delete image" true))
     in
     let* () = E2e_assert.have_count env img_q 0 in
+    let* () = Block.undo env in
+    let* () = E2e_assert.have_count env img_q 1 in
+    let* _ =
+      Playwright.wait_for_function page
+        "document.querySelector('#main-content-container .asset-container img')?.naturalWidth > 0"
+    in
+    let* () = Block.redo env in
+    let* () = E2e_assert.have_count env img_q 0 in
+    let* () = Block.undo env in
+    let* () = E2e_assert.have_count env img_q 1 in
+    let* _ =
+      Playwright.wait_for_function page
+        "document.querySelector('#main-content-container .asset-container img')?.naturalWidth > 0"
+    in
+    let* (asset_file_exists : bool) =
+      Pw.eval_js_arg env
+        {|async uuid => {
+          const repo = (await logseq.api.get_current_graph()).url;
+          const graph = repo.replace(/^logseq_db_/, '');
+          try {
+            const stat = await pfs.stat('/' + graph + '/assets/' + uuid + '.png');
+            return stat.type === 'file';
+          } catch (_) {
+            return false;
+          }
+        }|}
+        asset_uuid
+    in
+    Fest.equal asset_file_exists true Fest.expect;
+    let* () = Pw.refresh env in
+    let* () = E2e_assert.have_count env img_q 1 in
+    let* _ =
+      Playwright.wait_for_function page
+        "document.querySelector('#main-content-container .asset-container img')?.naturalWidth > 0"
+    in
     Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "local-graph-delete-removes-retained-asset-test" (fun () ->
+    let* context, _browser = Fixtures.shared_new_context () in
+    let* page = Fixtures.context_open_page context in
+    let env = Env.make page in
+    let graph_name = "asset-cleanup-" ^ random_uuid () in
+    let* () = Graph.new_graph env graph_name ~enable_sync:false () in
+    let* () = Fixtures.new_logseq_page env in
+    let file = asset_path_abs "resources/icons/logseq.png" in
+    let chooser_handler (fc : Playwright.file_chooser) =
+      ignore (Playwright.file_chooser_set_files fc [| file |])
+    in
+    Playwright.on_event page "filechooser" chooser_handler;
+    let* () = Block.new_block env "image retained for graph deletion" in
+    let* () = Util.input_command env "Upload an asset" in
+    let* () = E2e_assert.have_count env img_q 1 in
+    Playwright.off_event page "filechooser" chooser_handler;
+    let* () = Util.double_esc env in
+    let container =
+      Playwright.locator_first (Pw.q env "#main-content-container .asset-container")
+    in
+    let* (asset_uuid : string) =
+      Pw.eval_js env
+        "document.querySelector('#main-content-container .asset-container button[id^=asset-menu-btn-]')?.id.replace('asset-menu-btn-', '')"
+    in
+    let* () = Playwright.hover container in
+    let* () =
+      Pw.click_l
+        (Playwright.locator_first
+           (Pw.q env "#main-content-container .asset-container button[id^=asset-menu-btn-]"))
+    in
+    let* () =
+      Pw.click_l (Playwright.locator_first (Util.get_by_text env "Delete image" true))
+    in
+    let* () =
+      Pw.click_l (Playwright.locator_first (Util.get_by_text env "Delete image" true))
+    in
+    let* () = E2e_assert.have_count env img_q 0 in
+    let* (asset_file_exists_before_graph_delete : bool) =
+      Pw.eval_js_arg env
+        {|async key => {
+          const sep = key.indexOf('|');
+          const graph = key.slice(0, sep);
+          const uuid = key.slice(sep + 1);
+          try {
+            const stat = await pfs.stat('/' + graph + '/assets/' + uuid + '.png');
+            return stat.type === 'file';
+          } catch (_) {
+            return false;
+          }
+        }|}
+        (graph_name ^ "|" ^ asset_uuid)
+    in
+    Fest.equal asset_file_exists_before_graph_delete true Fest.expect;
+    let* () = Graph.remove_local_graph env graph_name in
+    let card =
+      Pw.q env (Printf.sprintf "div[data-testid='logseq_db_%s']" graph_name)
+    in
+    let* () = E2e_assert.have_count_l card 0 in
+    let* (assets_state : string) =
+      Pw.eval_js_arg env
+        {|async key => {
+          const sep = key.indexOf('|');
+          const graph = key.slice(0, sep);
+          const uuid = key.slice(sep + 1);
+          try {
+            const file = await pfs.stat('/' + graph + '/assets/' + uuid + '.png');
+            return file.type === 'file' ? 'file-present' : 'unexpected';
+          } catch (_) {}
+          try {
+            await pfs.stat('/' + graph + '/assets');
+            return 'assets-dir-present';
+          } catch (_) {
+            return 'missing';
+          }
+        }|}
+        (graph_name ^ "|" ^ asset_uuid)
+    in
+    Fest.equal assets_state "missing" Fest.expect;
+    let* () = Playwright.page_close page in
+    Js.Promise.resolve ())
