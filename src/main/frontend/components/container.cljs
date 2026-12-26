@@ -483,8 +483,21 @@
         db-restoring? (rfx/use-sub [:db/restoring?])
         page? (= :page route-name)
         home? (= :home route-name)
-        native-titlebar? (rfx/use-sub [:electron/user-cfgs :window/native-titlebar?])
+        user-cfgs (rfx/use-sub [:electron/user-cfgs])
+        desktop-env (rfx/use-sub [:electron/desktop-env])
+        csd-rounding-mode (rfx/use-sub [:electron/csd-rounding-mode])
+        native-titlebar? (:window/native-titlebar? user-cfgs)
+        platform-style (when (util/electron?) (state/platform-style user-cfgs desktop-env))
+        fullscreen? (rfx/use-sub [:electron/window-fullscreen?])
         window-controls? (and (util/electron?) (not util/mac?) (not native-titlebar?))
+        button-layout (window-controls/resolve-button-layout
+                       {:platform-style platform-style
+                        :desktop-env desktop-env})
+        control-widths (window-controls/controls-widths
+                        {:window-controls? window-controls?
+                         :platform-style platform-style
+                         :fullscreen? fullscreen?
+                         :button-layout button-layout})
         edit? (state/editing?)
         default-home (app-left-sidebar/use-default-home-if-valid)
         logged? (user-handler/logged-in?)
@@ -522,6 +535,18 @@
             (.removeEventListener js/window "keydown" keydown-handler)
             (.removeEventListener js/window "keyup" keyup-handler))))
      [])
+    (hooks/use-effect!
+     (fn []
+       (let [^js style (.-style js/document.documentElement)]
+         (if window-controls?
+           (do
+             (.setProperty style "--ls-window-controls-left-width" (str (:left control-widths) "px"))
+             (.setProperty style "--ls-window-controls-right-width" (str (:right control-widths) "px")))
+           (do
+             (.removeProperty style "--ls-window-controls-left-width")
+             (.removeProperty style "--ls-window-controls-right-width"))))
+       nil)
+     [window-controls? (:left control-widths) (:right control-widths)])
     (theme/container
      {:t t
       :theme theme
@@ -537,6 +562,10 @@
       :sidebar-blocks-len (count right-sidebar-blocks)
       :system-theme? system-theme?
       :preferred-language preferred-language
+      :platform-style platform-style
+      :native-titlebar? native-titlebar?
+      :csd-rounding-mode csd-rounding-mode
+      :desktop-env desktop-env
       :on-click (fn [e]
                   (editor-format/unhighlight-blocks!)
                   (util/fix-open-external-with-shift! e))}
@@ -547,6 +576,8 @@
                  :ls-right-sidebar-open sidebar-open?
                  :ls-wide-mode wide-mode?
                  :ls-window-controls window-controls?
+                 :ls-window-controls-left (pos? (:left control-widths))
+                 :ls-window-controls-right (pos? (:right control-widths))
                  :ls-fold-button-on-right fold-button-on-right?
                  :ls-hl-colored ls-block-hl-colored?}])
        :on-pointer-up (fn []
@@ -592,7 +623,10 @@
                  :show-action-bar? show-action-bar?}))]
 
        (when window-controls?
-         (window-controls/container))
+         (window-controls/container
+          {:platform-style platform-style
+           :button-layout button-layout
+           :window-control-icons (:window-control-icons desktop-env)}))
 
        (right-sidebar/sidebar)
 

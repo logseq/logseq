@@ -151,7 +151,7 @@
       :ui/sidebar-width                      "40%"
       :ui/left-sidebar-open?                 (boolean (storage/get :ls-left-sidebar-open?))
       :ui/theme                              (or (storage/get :ui/theme) "light")
-      :ui/system-theme?                      ((fnil identity (or util/mac? util/win32? false)) (storage/get :ui/system-theme?))
+      :ui/system-theme?                      ((fnil identity (or util/mac? util/win32? (and util/linux? (util/electron?)) false)) (storage/get :ui/system-theme?))
       :ui/custom-theme                       (or (storage/get :ui/custom-theme) {:light {:mode "light"} :dark {:mode "dark"}})
       :ui/wide-mode?                         (storage/get :ui/wide-mode)
       :ui/radix-color                        (storage/get :ui/radix-color)
@@ -247,6 +247,9 @@
       :electron/server                       nil
       :electron/window-maximized?            false
       :electron/window-fullscreen?           false
+      :electron/window-focused?              true
+      :electron/desktop-env                  nil
+      :electron/csd-rounding-mode            :none
 
       ;; assets
       :assets/alias-enabled?                 (or (storage/get :assets/alias-enabled?) false)
@@ -1346,25 +1349,60 @@ should be done through this fn in order to get global config and config defaults
     (set-edit-content! edit-input-id content true new-pos)
     (set-editor-last-pos! new-pos)))
 
+(defn platform-style
+  "Returns the active Linux platform style id (e.g. \"adwaita\") or nil.
+  Explicit `:window/adwaita-style?` overrides profile auto-detection."
+  [user-cfgs desktop-env]
+  (let [configured (:window/adwaita-style? user-cfgs)
+        profile-style (:style-id desktop-env)]
+    (cond
+      (not util/linux?) nil
+      (false? configured) nil
+      (true? configured) (or profile-style "adwaita")
+      (and (nil? configured) (:auto-enable? desktop-env)) profile-style
+      :else nil)))
+
+(defn- apply-effective-theme!
+  [mode system-theme?]
+  (when (mobile-util/native-platform?)
+    (if (= mode "light")
+      (util/set-theme-light)
+      (util/set-theme-dark))
+    (mobile-util/set-native-interface-style! mode system-theme?))
+  (set-state! :ui/theme mode))
+
 (defn set-theme-mode!
   ([mode] (set-theme-mode! mode (:ui/system-theme? (rfx/snapshot))))
   ([mode system-theme?]
-   (when (mobile-util/native-platform?)
-     (if (= mode "light")
-       (util/set-theme-light)
-       (util/set-theme-dark)))
-   (when (mobile-util/native-platform?)
-     (mobile-util/set-native-interface-style! mode system-theme?))
-   (set-state! :ui/theme mode)
-   (storage/set :ui/theme mode)))
+   (apply-effective-theme! mode system-theme?)
+   (storage/set :ui/theme mode)
+   (when (util/electron?)
+     (ipc/ipc :setNativeThemeSource (if system-theme? "system" mode)))))
 
 (defn sync-system-theme!
-  []
-  (when (:ui/system-theme? (rfx/snapshot))
-    (let [system-dark? (.-matches (js/window.matchMedia "(prefers-color-scheme: dark)"))]
-      (set-theme-mode! (if system-dark? "dark" "light") true)
-      (set-state! :ui/system-theme? true)
-      (storage/set :ui/system-theme? true))))
+  ([] (sync-system-theme! nil))
+  ([dark-override?]
+   (when (:ui/system-theme? (rfx/snapshot))
+     (let [system-dark? (if (boolean? dark-override?)
+                          dark-override?
+                          (.-matches (js/window.matchMedia "(prefers-color-scheme: dark)")))]
+       (apply-effective-theme! (if system-dark? "dark" "light") true)))))
+
+(defn apply-external-theme-mode!
+  "Applies a theme-mode change broadcast from another Electron window without
+  re-writing storage or calling :setNativeThemeSource again."
+  [{:keys [source shouldUseDarkColors]}]
+  (when (contains? #{"system" "light" "dark"} source)
+    (let [system-theme? (= source "system")
+          effective-mode (if system-theme?
+                           (if (boolean? shouldUseDarkColors)
+                             (if shouldUseDarkColors "dark" "light")
+                             (if (.-matches (js/window.matchMedia "(prefers-color-scheme: dark)"))
+                               "dark"
+                               "light"))
+                           source)]
+      (set-state! :ui/system-theme? system-theme?)
+      (apply-effective-theme! effective-mode system-theme?))))
 
 (defn use-theme-mode!
   [theme-mode]
@@ -1372,7 +1410,11 @@ should be done through this fn in order to get global config and config defaults
     (do
       (set-state! :ui/system-theme? true)
       (storage/set :ui/system-theme? true)
-      (sync-system-theme!))
+      (if (util/electron?)
+        (-> (ipc/ipc :setNativeThemeSource "system")
+            (p/then #(sync-system-theme! (when (boolean? %) %)))
+            (p/catch (fn [_] (sync-system-theme!))))
+        (sync-system-theme!)))
     (do
       (set-state! :ui/system-theme? false)
       (storage/set :ui/system-theme? false)
