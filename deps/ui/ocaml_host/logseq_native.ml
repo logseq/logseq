@@ -3069,13 +3069,23 @@ let () =
       Host_interaction.rect_approaches_viewport
         ~width:(float !win_w *. !scale_cell)
         ~height:(float !win_h *. !scale_cell) r);
+  let viewport_rect_cache = ref None in
+  let viewport_rect () =
+    let width = float !win_w *. !scale_cell and height = float !win_h *. !scale_cell in
+    match !viewport_rect_cache with
+    | Some (cached_width, cached_height, cached) when cached_width = width && cached_height = height -> cached
+    | _ ->
+      let cached = Lui_scene.rect 0. 0. width height in
+      viewport_rect_cache := Some (width, height, cached);
+      cached
+  in
   let visible_rect_in_viewport id =
+    let viewport = viewport_rect () in
     match shifted_layout_rect id with
-    | Some rect when Lui_focus.chain_visible store id && not (Ui.hidden ui store id) ->
+    | Some rect when Lui_scene.rect_overlaps rect viewport
+        && Lui_focus.chain_visible store id && not (Ui.hidden ui store id) ->
         let clipped = clip_scroll_frame id
-          (Lui_scene.rect_intersect rect
-            (Lui_scene.rect 0. 0. (float !win_w *. !scale_cell)
-              (float !win_h *. !scale_cell))) in
+          (Lui_scene.rect_intersect rect viewport) in
         if Lui_scene.rect_empty clipped then None else Some clipped
     | _ -> None
   in
