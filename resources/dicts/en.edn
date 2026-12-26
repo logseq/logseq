@@ -2144,6 +2144,7 @@
  :sidebar.left/recent-pages "Recent"
  :sidebar.left/recent-pages-empty "No recent pages yet"
 
+ :split.search/create-page "Create page “{1}”"
  :split.search/placeholder "Search pages, blocks, or plugins"
  :split.search/title "New split"
 

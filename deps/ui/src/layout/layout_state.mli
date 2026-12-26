@@ -49,7 +49,6 @@ val finish_split : t -> L.id -> L.payload option -> unit
 val edit_when_shown : string option ref
 val open_beside : ?edit:bool -> string -> unit
 val open_split : t -> L.payload -> unit
-val open_tool : t -> L.payload -> unit
 val joinable : L.t -> L.id -> bool
 val join_workspace : ?move:Pane_driver.move -> ?index:int -> t -> L.id -> unit
 val separate_workspace : t -> L.id -> unit

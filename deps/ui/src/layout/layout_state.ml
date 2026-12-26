@@ -348,13 +348,16 @@ let nav_hash_of_payload payload =
   | L.Screen screen -> Some ("#/" ^ L.screen_path screen)
   | _ -> None
 
+let route_hash ~initial st =
+  Option.bind (current_payload st) (function
+    | L.Home when initial -> None (* let the graph resolve its configured home *)
+    | payload -> Option.map Runtime.nav_hash (nav_hash_of_payload payload))
+
 let current_hash ?(initial = false) st =
   let layout = Runtime.signal_get st.layout in
   let focused = L.find_leaf_in layout (main_leaf_id layout) in
   if not initial && Option.exists (fun (leaf : L.leaf) -> Core_plugins.owns_pane leaf.payload) focused
-  then None else Option.bind (current_payload st) (function
-    | L.Home when initial -> None (* let the graph resolve its configured home *)
-    | payload -> Option.map Runtime.nav_hash (nav_hash_of_payload payload))
+  then None else route_hash ~initial st
 
 (* Compare against the requested hash. A different tab may still be
    loading while the committed route already matches the incoming tab. *)
@@ -496,7 +499,10 @@ let restore_visit st leaf_id =
   let layout = Runtime.signal_get st.layout in
   if restores_itself layout leaf_id then begin
     anchor_leaf st leaf_id;
-    if leaf_id = main_leaf_id layout then follow_main_leaf st
+    (* History and workspace restoration explicitly select a document
+       even when the focused tool itself has no URL. *)
+    if leaf_id = main_leaf_id layout || leaf_id = route_owner_id layout then
+      Option.iter Ui_services.nav_set_hash (route_hash ~initial:false st)
   end else match current_payload st, current_hash st, Runtime.route () with
     | Some (L.Page name | L.Anchored_page (name, _)), Some hash, Model.Page displayed
       when name = displayed ->
@@ -746,13 +752,6 @@ let open_in_new_workspace st payload =
   else before_navigation st (fun () ->
   apply ~save:flush_persist st (fun l -> L.open_workspace l payload);
   follow_main_leaf st)
-
-(* Tools prefer a split beside the focused document. A surface that cannot
-   split (for example Settings) hosts the tool in its own workspace instead. *)
-let open_tool st payload =
-  let w = L.active (Runtime.signal_get st.layout) in
-  if st.enabled && can_split w then open_split st payload
-  else open_in_new_workspace st payload
 
 let new_workspace st =
   if st.enabled then before_navigation st (fun () ->

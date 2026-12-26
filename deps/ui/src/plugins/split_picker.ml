@@ -3,7 +3,7 @@ open Lui_elements
 module L = Layout_model
 module C = Core_plugins
 
-type target = Document of L.payload | Launch of (unit -> L.payload)
+type target = Document of L.payload | Create of string | Launch of (unit -> L.payload)
 type choice = { title : string; icon : string; target : target }
 
 let extension_panes : (unit -> (string * string) list) ref = ref (fun () -> [])
@@ -55,11 +55,35 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
     timer := None in
   Signal.on_dispose ctx.ui_scope invalidate;
   let choices model q results =
-    plugins model (String.trim q) @ Result.value results ~default:[] in
+    let title = String.trim q in
+    let create = match results with
+      | Ok rows when title <> "" && not (List.exists (function
+          | { target = Document (L.Page _); title = name; _ } ->
+              Fuzzy.lowercase name = Fuzzy.lowercase title
+          | _ -> false) rows) ->
+          [{ title = I18n.t1 "split.search/create-page" title;
+             icon = "plus"; target = Create title }]
+      | _ -> [] in
+    plugins model title @ Result.value results ~default:[] @ create in
   let current () = choices (Runtime.model ()) (Runtime.signal_get query) (Runtime.signal_get results) in
   let select item =
     invalidate ();
     match item.target with
+    | Create title ->
+        let request = !generation in
+        Signal.set results (Error "ui/loading");
+        let open Js.Promise in
+        ignore (Sdk_util.create_page_for_repo ~origin:User_edit repo title
+          |> then_ (fun created ->
+            if request = !generation && Runtime.repo () = repo then
+              (match created with
+               | Some (uuid, _) -> choose (L.Page uuid)
+               | None -> Runtime.signal_set results (Error "search/select-error"));
+            resolve ())
+          |> catch (fun error ->
+            Ui_services.log_error ("Split page creation failed", error);
+            if request = !generation then Runtime.signal_set results (Error "search/select-error");
+            resolve ()))
     | Document (L.Block uuid) ->
         let request = !generation in
         let invoke name args = Subs_state.task_of_promise (Runtime.invoke name args) in

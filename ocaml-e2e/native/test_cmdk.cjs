@@ -586,6 +586,23 @@ test('native-split-selects-in-any-pane', () => withHost(async fixture => {
   assert.ok(await find('nav-back'));
 }, { prepare }));
 
+test('native-split-create-page', () => withHost(async fixture => {
+  const send = (op, args) => request(fixture, op, args);
+  await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  await send('click', { target: { identifier: 'split-add' } });
+  const input = await splitInput(send);
+  const title = 'New workspace reading notes';
+  await send('type', { text: title });
+  await waitFor('create page choice', 5000, async () => (await send('tree', { visible: true })).nodes
+    .some(n => n.identifier?.startsWith('split-result-') && (n.label?.includes(title) || n.text?.includes(title))));
+  await send('key', { key: 'Return' });
+  await waitFor('new page in chosen split', 6000, async () => {
+    const { nodes } = await send('tree', { visible: true });
+    return nodes.some(n => n.identifier === 'leaf-2') &&
+      paneTitle(nodes, input.identifier.slice('split-search-'.length)) === title;
+  });
+}));
+
 test('native-split-same-page-twice', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const visible = async () => (await send('tree', { visible: true })).nodes;
@@ -942,7 +959,20 @@ for (const [scenario, title] of [
     await send('wait');
     const nodes = await tree();
     assert.ok(nodes.some(n => n.identifier === 'chats-' + id + '-history'));
-    if (scenario === 'split') assert.equal(paneTitle(nodes, 2), 'Contents');
+    if (scenario === 'split') {
+      assert.equal(paneTitle(nodes, 2), 'Contents');
+      await click('ws-new');
+      await send('navigate', { path: '#/graphs' });
+      const at = route => waitFor(route, 5000, async () => (await send('state')).route === route);
+      await at('/graphs');
+      await click('ws-1');
+      await at('/all-pages');
+      await click('pane-3-back');
+      await at('/journals');
+      await click('pane-3-forward');
+      await at('/all-pages');
+      assert.ok((await tree()).some(n => n.identifier === 'chats-' + id + '-history'));
+    }
     if (scenario === 'close') {
       const opened = nodes.find(n => /^leaf-\d+$/.test(n.identifier) && n.identifier !== 'leaf-' + id);
       assert.ok(opened && opened.identifier !== 'leaf-2');
