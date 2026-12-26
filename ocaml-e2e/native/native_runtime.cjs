@@ -105,6 +105,27 @@ async function stop(running, { group = false } = {}) {
   if (!running.status) {
     throw new Error(`Native process ${running.child.pid} did not exit during fixture cleanup`);
   }
+  if (group) {
+    // running.done only observes the direct host child. Worker processes in
+    // the fixture process group can still be exiting (and flushing mirror
+    // files) when recursive cleanup starts, which intermittently makes rm see
+    // a directory entry reappear and fail with ENOTEMPTY on macOS.
+    const deadline = performance.now() + 2000;
+    for (;;) {
+      let exists = true;
+      try {
+        process.kill(-running.child.pid, 0);
+      } catch (error) {
+        if (error.code === 'ESRCH') exists = false;
+        else if (error.code !== 'EPERM') throw error;
+      }
+      if (!exists) break;
+      if (performance.now() >= deadline) {
+        throw new Error(`Native process group ${running.child.pid} did not empty during fixture cleanup`);
+      }
+      await delay(25);
+    }
+  }
 }
 
 async function waitFor(description, deadlineMs, read) {

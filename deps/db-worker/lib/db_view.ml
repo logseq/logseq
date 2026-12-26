@@ -21,16 +21,47 @@ let rec list_take_while p l =
 
 module Int_set = Db_reference.IdSet
 
-(* clojure.string/includes? equivalent *)
+(* clojure.string/includes? equivalent. Native strings are bytes, so the
+   search is byte-oriented. Keep short needles on the allocation-free scan;
+   long adversarial needles use KMP because destructive titles can make the
+   naive scan quadratic. *)
 let contains_substring haystack needle =
   let lh = String.length haystack and ln = String.length needle in
   if ln = 0 then true
   else if ln > lh then false
-  else begin
+  else if ln < 32 || lh < 256 then begin
     let rec go i =
-      i + ln <= lh && (String.sub haystack i ln = needle || go (i + 1))
+      if i + ln > lh then false
+      else begin
+        let rec same j =
+          j >= ln || (haystack.[i + j] = needle.[j] && same (j + 1))
+        in
+        same 0 || go (i + 1)
+      end
     in
     go 0
+  end
+  else begin
+    (* failure.(i) is the fallback prefix length for the match ending at i. *)
+    let failure = Array.make ln 0 in
+    let rec build i len =
+      if i < ln then
+        if needle.[i] = needle.[len] then begin
+          failure.(i) <- len + 1;
+          build (i + 1) (len + 1)
+        end
+        else if len = 0 then build (i + 1) 0
+        else build i failure.(len - 1)
+    in
+    build 1 0;
+    let rec scan i j =
+      if j = ln then true
+      else if i = lh then false
+      else if haystack.[i] = needle.[j] then scan (i + 1) (j + 1)
+      else if j = 0 then scan (i + 1) 0
+      else scan i failure.(j - 1)
+    in
+    scan 0 0
   end
 
 (* cljs distinct — first occurrence kept, order preserved *)
@@ -755,11 +786,44 @@ let unlinked_reference_query db (id : entity_id) =
       | Some matched ->
           mentions (String.sub text offset (matched.offset - offset)) || loop matched.last in
     mentions text && loop 0 in
-  let eligible (e : entity) =
-    not (Ldb.built_in e)
-    && Ldb.value e "block/link" = None
-    && not (List.exists (fun id -> Int_set.mem id page_ids) (Ldb.ref_ids e "block/refs"))
-    && not (List.exists (fun id -> Int_set.mem id page_ids) (Ldb.ref_ids e "block/page"))
+  let has_truthy_attr eid attr =
+    match Seq.uncons (datoms db Eavt ~e:eid ~a:attr ()) with
+    | Some (d, _) -> Ldb.truthy (Some d.v)
+    | None -> false
+  in
+  let has_any_attr eid attr =
+    match Seq.uncons (datoms db Eavt ~e:eid ~a:attr ()) with
+    | Some _ -> true
+    | None -> false
+  in
+  let linked_or_paged_ids_cache = ref None in
+  let linked_or_paged_ids () =
+    match !linked_or_paged_ids_cache with
+    | Some ids -> ids
+    | None ->
+        let ids =
+          Int_set.fold
+            (fun page_id ids ->
+               let add_reverse attr ids =
+                 Seq.fold_left (fun ids (d : datom) -> Int_set.add d.e ids) ids
+                   (datoms db Avet ~a:attr ~v:(Ref page_id) ())
+               in
+               add_reverse "block/page" (add_reverse "block/refs" ids))
+            page_ids Int_set.empty
+        in
+        linked_or_paged_ids_cache := Some ids;
+        ids
+  in
+  (* Search candidates can number in the hundreds or thousands. Keep the
+     eligibility filter at datom level: materializing every candidate entity
+     is a storage seek per candidate even when an explicit reference makes
+     the answer false. Reverse-link membership is shared across candidates
+     and built lazily so pages with many inbound links do not pay for it when
+     exact search has no matching candidate. *)
+  let eligible eid =
+    not (has_truthy_attr eid "logseq.property/built-in?")
+    && not (has_any_attr eid "block/link")
+    && not (Int_set.mem eid (linked_or_paged_ids ()))
   in
   let matches eid title = not (Int_set.mem eid page_ids) && mentions_outside_refs title in
   titles, matches, eligible
@@ -772,7 +836,7 @@ let get_unlinked_references db (id : entity_id) : entity list =
       match d.v with
       | String title when matches d.e title ->
           (match Ldb.ent_of_id db d.e with
-           | Some e when eligible e -> Some e
+           | Some e when eligible d.e -> Some e
            | _ -> None)
       | _ -> None)
     |> List.of_seq

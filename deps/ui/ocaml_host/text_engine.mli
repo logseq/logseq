@@ -1,14 +1,6 @@
 module Lui_text = Host_platform.Text
 module Int_tbl : Hashtbl.S with type key = int
 val scene_text_params : Lui_scene.text_params
-type glyph_key = {
-  gk_font : Lui_text.font;
-  gk_id : int;
-  gk_sub : int;
-  gk_shade : int;
-  gk_scale : int;
-  gk_coverage : Host_platform.display_coverage;
-}
 type slot = {
   sl_x : int;
   sl_y : int;

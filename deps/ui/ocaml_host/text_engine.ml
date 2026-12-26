@@ -35,14 +35,6 @@ let scene_text_params =
     | None -> { default_text_params with gamma_ratios = gamma_ratios 2.2 }
 
 (* Cache key for one rasterized glyph in an atlas. *)
-type glyph_key = {
-  gk_font : Lui_text.font;
-  gk_id : int;
-  gk_sub : int;   (* quantized subpixel origin slot *)
-  gk_shade : int; (* quantized ink luminance, 0..8 *)
-  gk_scale : int; (* device scale, thousandths *)
-  gk_coverage : Host_platform.display_coverage;
-}
 
 (* Atlas position plus the bitmap's draw offsets — everything the
    glyph record needs, so a cached glyph never re-rasterizes. *)

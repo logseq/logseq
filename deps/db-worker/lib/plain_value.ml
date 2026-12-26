@@ -412,52 +412,79 @@ let entity_forward_map ?(properties : attr list option)
         | Some ps -> ps = [] || List.mem a ps
         | None -> true)
   in
-  let all_datoms = match all_datoms with
-    | Some ds -> ds
-    | None -> List.of_seq (datoms db Eavt ~e:e.id ()) in
-  let find_attr attr =
-    List.find_map (fun (d : datom) -> if d.a = attr then Some d.v else None) all_datoms
+  let iter_datoms f =
+    match all_datoms with
+    | Some ds -> List.iter f ds
+    | None -> Seq.iter f (datoms db Eavt ~e:e.id ())
   in
-  let raw_title =
-    let from_title =
-      if find_attr "block/journal-day" <> None then Ldb.raw_title db e
-      else find_attr "block/title"
-    in
-    match from_title with
-    | Some t -> Some t
-    | None -> find_attr "block/name"
-  in
-  let datoms = List.filter (fun (d : datom) -> keep d.a) all_datoms in
   let value_to_plain = Option.value value_to_plain ~default:(attribute_value_to_plain db) in
-  let many_acc : (string, Wire.t list) Hashtbl.t = Hashtbl.create 4 in
-  let singles =
-    List.fold_left
-      (fun acc (d : datom) ->
+  (* Stream the bounded entity slice once. Materializing it first costs one
+     list node per datom and forces three additional passes over wide hostile
+     entities; the output contract only needs grouped values, distinct attrs
+     for derived keys, and the first stored title. *)
+  let groups = Hashtbl.create 16 in
+  let own_attrs = Hashtbl.create 16 in
+  let stored_title = ref None in
+  let stored_name = ref None in
+  let is_journal = ref false in
+  let filtered_index = ref 0 in
+  iter_datoms
+    (fun (d : datom) ->
+      if d.a = "block/title" && !stored_title = None then stored_title := Some d.v;
+      if d.a = "block/name" && !stored_name = None then stored_name := Some d.v;
+      if d.a = "block/journal-day" then is_journal := true;
+      if not (Hashtbl.mem own_attrs d.a) then Hashtbl.add own_attrs d.a ();
+      if keep d.a then begin
+        let index = !filtered_index in
+        incr filtered_index;
         let v' = value_to_plain d.a d.v in
-        if Ldb.many_attr db d.a then begin
-          let prev =
-            match Hashtbl.find_opt many_acc d.a with Some xs -> xs | None -> []
-          in
-          Hashtbl.replace many_acc d.a (v' :: prev);
-          acc
-        end else
-          assoc d.a v' acc)
-      [ field "db/id" (Wire.Int e.id) ]
-      datoms
+        match Hashtbl.find_opt groups d.a with
+        | Some (values_rev, last_index) ->
+            values_rev := v' :: !values_rev;
+            last_index := index
+        | None -> Hashtbl.add groups d.a (ref [ v' ], ref index)
+      end);
+  let raw_title =
+    match (if !is_journal then Ldb.raw_title db e else !stored_title) with
+    | None -> !stored_name
+    | Some _ as title -> title
   in
   let m =
-    Hashtbl.fold
-      (fun a rev_xs acc -> field a (Wire.Array (List.rev rev_xs)) :: acc)
-      many_acc singles
+    (* Group each entity's datoms by attribute in one pass. The previous
+       assoc/append representation did O(n^2) list work for wide entities and
+       repeated cardinality-many values. Keep the same output ordering as the
+       assoc implementation: attributes are ordered by their last datom, with
+       the most recently touched attribute first and db/id last. *)
+    let ordered_groups =
+      Hashtbl.fold (fun a group acc -> (a, group) :: acc) groups []
+      |> List.sort (fun (_, (_, a_index)) (_, (_, b_index)) ->
+             compare !a_index !b_index)
+    in
+    let base =
+      if Hashtbl.mem groups "db/id" then []
+      else [ field "db/id" (Wire.Int e.id) ]
+    in
+    List.fold_left
+      (fun acc (a, (values_rev, _)) ->
+        let value =
+          if Ldb.many_attr db a then
+            Wire.Array (List.rev !values_rev)
+          else
+            match !values_rev with
+            | v' :: _ -> v'
+            | [] -> Wire.Nil
+        in
+        field a value :: acc)
+      base
+      ordered_groups
   in
   let m =
     if include_derived then
       (* cljs computes own-property-keys over all of the entity's datoms,
          not the properties/exclude-attrs filtered `datoms` binding. *)
       let own_property_keys =
-        all_datoms
-        |> List.map (fun (d : datom) -> d.a)
-        |> List.sort_uniq compare
+        Hashtbl.fold (fun a () acc -> a :: acc) own_attrs []
+        |> List.sort compare
         |> List.filter db_property_pred
         |> List.map Wire.keyword
       in
@@ -468,8 +495,7 @@ let entity_forward_map ?(properties : attr list option)
   let m =
     match raw_title with
     | Some v ->
-        let stored = List.find_map (fun (d : datom) ->
-          if d.a = "block/title" then Some d.v else None) all_datoms in
+        let stored = !stored_title in
         let display_title = display_title ?resolved db e ~stored v in
         let m =
           match display_title with
@@ -481,7 +507,7 @@ let entity_forward_map ?(properties : attr list option)
   in
   let m =
     match
-      if include_derived && find_attr "logseq.property/order-list-type" <> None
+      if include_derived && Hashtbl.mem own_attrs "logseq.property/order-list-type"
       then order_list_type e
       else None
     with

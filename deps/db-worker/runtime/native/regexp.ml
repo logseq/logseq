@@ -94,15 +94,18 @@ let replace t ~f s =
 
 let replace_all t ~f s =
   let b = Buffer.create (String.length s) in
+  let matched = ref false in
   let rec loop pos =
     match Re.exec_opt ~pos t s with
-    | None -> Buffer.add_string b (String.sub s pos (String.length s - pos))
+    | None ->
+        if !matched then Buffer.add_substring b s pos (String.length s - pos)
     | Some g ->
+        matched := true;
         let m = re_match_of_group g in
         let match_ =
           match m.groups with [||] -> "" | xs -> Option.value ~default:"" xs.(0)
         in
-        Buffer.add_string b (String.sub s pos (m.offset - pos));
+        Buffer.add_substring b s pos (m.offset - pos);
         Buffer.add_string b (f ~match_ ~groups:m.groups ~offset:m.offset ~input:s);
         (* empty match: emit one char and advance, as JS /g does *)
         if m.last = m.offset && m.last < String.length s then begin
@@ -111,4 +114,4 @@ let replace_all t ~f s =
         end else if m.last > m.offset then loop m.last
   in
   loop 0;
-  Buffer.contents b
+  if !matched then Buffer.contents b else s
