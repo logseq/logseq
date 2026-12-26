@@ -421,8 +421,14 @@ let dismiss_previews matches w =
         | Some a, Some b ->
             Some (if a == s.a && b == s.b then n else Split { s with a; b })
   in
-  match strip w.root with
-  | None -> w
+  let minimized = List.filter (fun m -> not (matches m.pane)) w.minimized in
+  let w = if List.length minimized = List.length w.minimized then w else { w with minimized } in
+  let result = match strip w.root with
+  | None ->
+      let leaf, minimized = match w.minimized with
+        | m :: rest -> m.pane, rest
+        | [] -> mk_leaf w.focus Home, [] in
+      { w with root = Leaf leaf; focus = leaf.leaf_id; minimized; route_owner = None }
   | Some root when root == w.root -> w
   | Some root ->
       let rec previous last = function
@@ -432,7 +438,11 @@ let dismiss_previews matches w =
         | l :: rest -> previous (if matches l then last else l.leaf_id) rest
       in
       let focus = previous (List.hd (leaves root)).leaf_id (leaves w.root) in
-      { w with root; focus }
+      { w with root; focus } in
+  match result.route_owner with
+  | Some id when not (List.exists (fun leaf -> leaf.leaf_id = id) (workspace_leaves result)) ->
+      { result with route_owner = None }
+  | _ -> result
 
 (* Balanced ratio targets for every horizontal split on the path from
    the root to [leaf_id], outermost first: each split's ratio becomes

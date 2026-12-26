@@ -35,6 +35,31 @@ test('packed starters compile and activate without a repo path mapping', async t
   `)
   execFileSync(tsc, ['--noEmit', '--skipLibCheck', '--module', 'esnext', '--moduleResolution', 'bundler',
     '--target', 'es2022', 'legacy.ts'], { cwd, stdio: 'inherit' })
+  for (const path of ['dist/quickjs/LSPlugin.workspace.js', 'dist/quickjs/LSPlugin.workspace', 'src/LSPlugin.workspace.ts']) {
+    assert.throws(() => execFileSync(process.execPath, ['-e', `require.resolve('@logseq/libs/` + path + `')`],
+      { cwd, stdio: 'pipe' }), /ERR_PACKAGE_PATH_NOT_EXPORTED/)
+  }
+  for (const code of ['USAGE', 'UNKNOWN_RECIPE', 'CREATE_FAILED'])
+    assert.ok(describe.diagnostics.includes(code))
+  assert.throws(() => cli('new', 'unknown', 'one'), /UNKNOWN_RECIPE/)
+  assert.throws(() => cli('bad-command'), /USAGE/)
+  const guide = readFileSync(join(libs, 'README.quickjs.md'), 'utf8')
+  const capability = guide.match(/type QuickjsCapability =\s+([^\n]+)/)[1]
+  writeFileSync(join(cwd, 'async.ts'), `
+    import type { QuickjsCapability } from '@logseq/libs/quickjs'
+    type Documented = ${capability}
+    type Matches<T extends never> = T
+    type Check = Matches<Exclude<QuickjsCapability, Documented> | Exclude<Documented, QuickjsCapability>>
+    import { logseq, ui } from '@logseq/libs/quickjs'
+    const view = async () => ui.text('Ready')
+    void logseq.ready(async () => {
+      await logseq.Workspace.registerSidebar('notes', view)
+      await logseq.UI.pane({ key: 'notes', title: 'Notes' }, view)
+      await logseq.UI.paneFactory({ key: 'review', title: 'Review' }, () => view)
+    })
+  `)
+  execFileSync(tsc, ['--noEmit', '--strict', '--lib', 'es2022', '--module', 'esnext',
+    '--moduleResolution', 'bundler', '--target', 'es2022', 'async.ts'], { cwd, stdio: 'inherit' })
   for (const target of [...Object.keys(describe.recipes), 'guide']) {
     const recipe = target === 'guide' ? 'counter' : target
     cli('new', recipe, target)

@@ -114,12 +114,13 @@ for (const [failure, canvas] of [
     } }));
 }
 
-function restoredPanes(count, source, { split = false, legacy = false } = {}) {
+function restoredPanes(count, source, { split = false, legacy = false, reads = false } = {}) {
   return async dir => {
     const entry = join(dir, 'desk.ts');
     writeFileSync(entry, "import { logseq, ui } from '@logseq/libs/quickjs'\n" + source);
     await install(dir, entry, {
-      id: 'desk', name: 'Desk', version: '1.0.0', main: 'main.mjs', capabilities: ['editor-command'],
+      id: 'desk', name: 'Desk', version: '1.0.0', main: 'main.mjs',
+      capabilities: reads ? ['editor-command', 'editor-read'] : ['editor-command'],
     });
     if (legacy) writeFileSync(join(dir, '.logseq/plugins/desk/main.mjs'), source);
     const workspaces = Array.from({ length: count }, (_, index) => {
@@ -307,3 +308,47 @@ test('an oversized opening fails locally and leaves the next pane usable', () =>
       })
     })
   `) }));
+
+test('a queued successful reveal supersedes an earlier failure', () =>
+  withHost(async fixture => {
+    const { send, until, click } = controls(fixture);
+    const shown = text => until(text, tree => tree.some(n => n.text === text));
+    await shown('View 1.1');
+    await click('ws-3');
+    await shown('View 2.1');
+    for (const identifier of ['ws-1', 'ws-3', 'ws-1'])
+      await send('click', { target: { identifier } });
+    await shown('View 1.3');
+    await click('ws-3');
+    await shown('View 2.3');
+  }, { prepare: restoredPanes(2, `
+    void logseq.ready(() => {
+      let created = 0
+      return logseq.UI.paneFactory({ key: 'tasks', title: 'Tasks' }, () => {
+        const id = ++created
+        let render = 0
+        return async () => {
+          if (++render === 2 && id === 1) {
+            for (let i = 0; i < 145; i++)
+              await logseq.Editor.getEditingBlockContent().catch(() => {})
+            throw Error('failed reveal')
+          }
+          return ui.text('View ' + id + '.' + render)
+        }
+      })
+    })
+  `, { reads: true }) }));
+
+test('dismissing the last split search survives restart', () =>
+  withHost(async fixture => {
+    const { send, until, click } = controls(fixture);
+    const hasSearch = tree => tree.some(n => n.identifier?.startsWith('split-search-'));
+    await click('split-add');
+    await until('picker', hasSearch);
+    await click('pane-2-close');
+    await send('key', { key: 'Escape' });
+    await until('dismissed picker', tree => !hasSearch(tree));
+    await fixture.restart();
+    await waitFor('restored graph', 15000, async () => (await send('state')).phase === 'ready');
+    assert.equal(hasSearch((await send('tree', { visible: true })).nodes), false);
+  }));

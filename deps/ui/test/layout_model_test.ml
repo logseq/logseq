@@ -536,3 +536,23 @@ let () =
     (List.mem b keys && not (List.mem b (L.stable_pane_ids minimized)));
   check "restoring a pane restores the same key sequence"
     (L.stable_pane_ids (L.restore_leaf minimized b) = keys)
+
+let () =
+  let base = L.of_page (pg "document") in
+  let doc = focus_of base in
+  let picker = Core_plugins.picker in
+  let split = L.split_leaf base doc L.H picker in
+  let strip = L.dismiss_previews (fun leaf -> leaf.payload = picker) in
+  let saved layout =
+    let w = strip (L.active layout) in
+    L.active (Option.get (L.deserialize (L.serialize { layout with workspaces = [w] }))) in
+  let orphan = L.set_route_owner (L.close_leaf_real split doc) (Some doc) in
+  let w = saved orphan in
+  check "a picker alone becomes Home with a valid focus and no dangling owner"
+    ((single_leaf w).payload = L.Home && (single_leaf w).leaf_id = w.focus && w.route_owner = None);
+  let restored = saved (L.minimize_leaf split doc) in
+  check "a minimized document replaces the last preview"
+    ((single_leaf restored).leaf_id = doc && restored.minimized = []);
+  let hidden = saved (L.minimize_leaf split (focus_of split)) in
+  check "minimized previews never enter the persisted workspace"
+    (hidden.minimized = [] && (single_leaf hidden).leaf_id = doc)

@@ -241,10 +241,11 @@ let load_package pkg =
        lsp-enabled?: enable/install/autoload all defer activation to
        the restart the features pane offers. *)
     Ui_task.resolve (Ok ())
-  else match check_host ~version:Version.app manifest with
+  else begin
+  pkg.attempted_stamp <- package_stamp pkg;
+  match check_host ~version:Version.app manifest with
   | Error reason ->
     let error = error_name reason in
-    pkg.attempted_stamp <- package_stamp pkg;
     pkg.load_error <- Some error;
     Ui_task.resolve (Error error)
   | Ok _ when not (valid_combination manifest.capabilities) ->
@@ -253,7 +254,6 @@ let load_package pkg =
   | Ok manifest ->
     match manifest.kind with
     | Theme { entry } -> (
-        pkg.attempted_stamp <- package_stamp pkg;
         match validate_theme_package pkg entry with
         | Error error ->
             pkg.load_error <- Some error;
@@ -279,7 +279,6 @@ let load_package pkg =
             Ui_task.resolve (Ok ()))
     | Headless | Webview _ ->
     let main_path = Filename.concat pkg.dir manifest.main in
-    pkg.attempted_stamp <- package_stamp pkg;
     if not (Sys.file_exists main_path) then begin
       pkg.load_error <- Some "manifest:missing-main";
       Ui_task.resolve (Error "manifest:missing-main")
@@ -322,6 +321,7 @@ let load_package pkg =
                     (match result with
                      | Ok plugin -> Ok (Read (plugin, manifest))
                      | Error error -> Error (Plugin_protocol.error_name error)))))
+  end
 
 let unload_package pkg =
   (* deliberate lifecycle unload: forget the instance so the manager does

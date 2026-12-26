@@ -15,6 +15,8 @@
       "types": "./dist/quickjs/LSPlugin.quickjs.d.ts",
       "default": "./dist/quickjs/LSPlugin.quickjs.mjs"
     },
+    "./dist/quickjs/*": null,
+    "./src/LSPlugin.workspace*": null,
     "./dist/*.d.ts": "./dist/*.d.ts",
     "./dist/*": {
       "types": "./dist/*.d.ts",

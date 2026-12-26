@@ -392,7 +392,8 @@ let load_read_plugin = Plugin_runner.start_read
 let unload_read_plugin = Plugin_runner.close
 
 type command_plugin = { id : string; generation : int; runner : Plugin_runner.t;
-  failed_panes : (string, int) Hashtbl.t }
+  failed_panes : (string, int) Hashtbl.t;
+  pending_reveals : (string, unit ref) Hashtbl.t }
 let command_plugins : (string, command_plugin option ref) Hashtbl.t = Hashtbl.create 8
 let command_generation = ref 0
 
@@ -441,7 +442,7 @@ let load_command_plugin ~renderers ~id ~grants ~source =
                   if not reserved then begin
                     Plugin_runner.close runner; Error Plugin_protocol.Cancelled
                   end else begin
-                    let plugin = { id=key; generation; runner; failed_panes=Hashtbl.create 4 } in
+                    let plugin = { id=key; generation; runner; failed_panes=Hashtbl.create 4; pending_reveals=Hashtbl.create 4 } in
                     slot := Some plugin;
                     !Plugin_broker.macro_change_hook ();
                     Ok plugin
@@ -1126,6 +1127,10 @@ let send_pane_event plugin (slot, key, event) =
   if (match event with `Visibility _ -> Hashtbl.mem plugin.failed_panes key | _ -> false)
   then () else
   let id = plugin.id in
+  let ticket = ref () in
+  (match event with
+   | `Open | `Visibility true -> Hashtbl.replace plugin.pending_reveals key ticket
+   | `Close | `Visibility false -> Hashtbl.remove plugin.pending_reveals key);
   let fields = match event with
     | `Visibility visible -> ["opened", Json.Bool true; "visible", Bool visible]
     | `Open | `Close ->
@@ -1134,7 +1139,11 @@ let send_pane_event plugin (slot, key, event) =
   let args = Json.Object (("key", Json.String key) :: fields) in
   let services, reads = Plugin_read_services.capture ~id:(Result.get_ok (Plugin_protocol.plugin_id id)) in
   ignore (Ui_task.bind (invoke_surface_event ~id ~slot ~args services reads) (fun _ ->
-    if (event = `Open || event = `Visibility true) && Plugin_runner.current plugin.runner then begin
+    (* Older callbacks can finish after the host has queued another hide or reveal. *)
+    if Plugin_runner.current plugin.runner &&
+       Option.fold ~none:false ~some:(fun current -> current == ticket)
+         (Hashtbl.find_opt plugin.pending_reveals key) then begin
+      Hashtbl.remove plugin.pending_reveals key;
       (* A close or graph switch can retire the opening while creation is pending. *)
       match List.find_opt (fun (d, _) -> Plugin_protocol.surface_key d = key)
               (Plugin_runner.surfaces plugin.runner) with

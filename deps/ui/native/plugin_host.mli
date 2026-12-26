@@ -106,6 +106,7 @@ type command_plugin = {
   generation : int;
   runner : Plugin_runner.t;
   failed_panes : (string, int) Hashtbl.t;
+  pending_reveals : (string, unit ref) Hashtbl.t;
 }
 val has_packages : (unit -> bool) ref
 val has_installed_plugins : unit -> bool

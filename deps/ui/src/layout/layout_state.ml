@@ -201,6 +201,9 @@ let apply ?(save = persist) st (f : L.t -> L.t) =
     else match L.find_leaf w.focus w.root with
       | Some leaf when Core_plugins.owns_pane leaf.payload ->
           let owner = match route_target before with Some _ as id -> id | None -> w.route_owner in
+          let owner = Option.bind owner (fun id ->
+            if List.exists (fun (l : L.leaf) -> l.leaf_id = id) (L.workspace_leaves w)
+            then Some id else None) in
           L.set_route_owner after owner
       | _ -> L.set_route_owner after None in
   Runtime.signal_set st.layout layout;
@@ -213,7 +216,7 @@ let restore st repo =
     match Ui_services.storage_get (storage_key repo) with
     | Some text -> (
         match L.deserialize text with
-        | Some l -> l
+        | Some l -> without_pickers l
         | None -> L.empty ())
     | None -> L.empty ()
   in

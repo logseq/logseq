@@ -903,6 +903,12 @@ let surface_descriptor value =
       match Json.get "key" value, Json.get "title" value with
       | Some (Json.String key), Some (Json.String title)
         when valid_surface_key key && String.length title >= 1 && String.length title <= 128 -> (
+          let* action_slot = match Json.get "actionSlot" value with
+            | None -> Ok None
+            | Some (Json.Number n) when Json.get "instanceSlot" value = None &&
+                Float.is_integer n && n >= 1. && n <= float max_callback_slots ->
+                Ok (Some (int_of_float n))
+            | _ -> Error Invalid_request in
           match Json.get "kind" value with
           | Some (Json.String (("pane" | "sidebar") as kind)) when
               List.for_all (fun key -> Json.get key value = None) ["width"; "height"; "chrome"] ->
@@ -913,7 +919,7 @@ let surface_descriptor value =
                     n >= 1. && n <= float max_callback_slots -> Ok (Some (int_of_float n))
                 | _ -> Error Invalid_request in
               let* pane_dispatcher = match Json.get "instanceVersion" value, instance_slot with
-                | None, _ -> Ok None
+                | None, _ -> Ok action_slot
                 | Some (Json.Number 2.), Some _ -> Ok instance_slot
                 | _ -> Error Invalid_request in
               let* agent_open = match Json.get "agentOpen" value with
@@ -939,7 +945,7 @@ let surface_descriptor value =
               match fraction "width", fraction "height", chrome with
               | Ok width, Ok height, Ok chrome ->
                   Ok { surface_key = key; surface_title = title; surface_kind = Popup_surface;
-                       instance_slot = None; pane_dispatcher = None; opening = None; agent_open = false;
+                       instance_slot = None; pane_dispatcher = action_slot; opening = None; agent_open = false;
                        surface_chrome = chrome; surface_width = width; surface_height = height }
               | Error error, _, _ | _, Error error, _ | _, _, Error error -> Error error)
           | _ -> Error Invalid_request)
@@ -948,6 +954,13 @@ let surface_descriptor value =
 
 let surface_instance_slot d = d.instance_slot
 let surface_pane_dispatcher d = d.pane_dispatcher
+let surface_event d ~slot ~args =
+  match d.pane_dispatcher with
+  | None -> slot, args
+  | Some dispatcher ->
+      dispatcher, Json.Object [
+        "key", Json.String d.surface_key;
+        "action", Json.Number (float_of_int slot); "args", args ]
 let surface_opening d = d.opening
 let surface_agent_open d = d.agent_open
 let open_pane d ~leaf ~token =
@@ -1757,7 +1770,7 @@ let reply_value = function
           "version", Json.Number 1.;
           "granted", Json.Bool (List.mem Editor_command capabilities);
           "operations", Json.Array (Array.map (fun op -> Json.String op)
-            [|"UI.pane"; "UI.paneFactory"; "UI.paneFactory.v2"; "Workspace.registerSidebar"; "Workspace.registerLayout";
+            [|"UI.pane"; "UI.paneFactory"; "UI.paneFactory.v2"; "UI.surfaceActions"; "Workspace.registerSidebar"; "Workspace.registerLayout";
               "Workspace.registerTabBadge"; "Flashcards.registerAnswerFooter"|])];
         "grantedCapabilities", Json.Array (Array.of_list
           (List.map (fun capability -> Json.String (capability_name capability)) normalized_capabilities))]

@@ -156,6 +156,16 @@ let cases = [
     {|export async function run(host){
       await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceVersion:2}); return [];
     }|} (Error Invalid_request);
+  case "shared surfaces require a live dispatcher"
+    {|export async function run(host){
+      await host.registerSurface({kind:"sidebar",key:"notes",title:"Notes",actionSlot:17}); return [];
+    }|} (Error Invalid_request);
+  case "factories cannot install a second dispatcher"
+    {|export async function run(host){
+      const {slot} = await host.allocateCallback(() => []);
+      await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceSlot:slot,actionSlot:slot});
+      return [];
+    }|} (Error Invalid_request);
   case "unsupported pane event versions fail registration"
     {|export async function run(host){
       const {slot} = await host.allocateCallback(() => []);

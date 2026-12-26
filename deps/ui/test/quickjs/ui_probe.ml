@@ -819,8 +819,12 @@ let run path =
     | _ -> failwith "unexpected child kinds" in
 
   let services, reads, writes = Plugin_read_services.capture_editor ~id in
-  let fire slot args =
-    match task (Plugin_host.invoke_surface_event ~writes ~id:"ui-probe" ~slot ~args services reads) with
+  let invoke key slot args =
+    let descriptor = (surface_of key).Plugin_host.surface_descriptor in
+    let slot, args = Plugin_protocol.surface_event descriptor ~slot ~args in
+    Plugin_host.invoke_surface_event ~writes ~id:"ui-probe" ~slot ~args services reads in
+  let fire ?(key = "main") slot args =
+    match task (invoke key slot args) with
     | Ok _ -> ()
     | Error error -> failwith ("event: " ^ error_name error) in
 
@@ -829,7 +833,7 @@ let run path =
   let review_slot = match (sidebar_children ()).(1) with
     | Plugin_ui.Button b -> b.on_press
     | _ -> failwith "missing sidebar button" in
-  fire review_slot Json.Null;
+  fire ~key:"reading" review_slot Json.Null;
   check "sidebar event publishes a new tree"
     (text_is "Reviews: 1" (sidebar_children ()).(0));
   fire press_slot Json.Null;
@@ -945,7 +949,7 @@ let run path =
   (* rapid user-driven events must queue and all land: a burst of presses
      exercises the busy/queued flush path that kills runtimes on device *)
   let burst = List.init 8 (fun _ ->
-    observe (Plugin_host.invoke_surface_event ~id:"ui-probe" ~slot:press_slot ~args:Json.Null services reads)) in
+    observe (invoke "main" press_slot Json.Null)) in
   List.iter (fun pending -> ignore (await pending)) burst;
   spin (fun () -> text_is "count:20 text:g:testgraph enabled:false label:set" (tree_of ()));
   check "burst of rapid presses all land" (text_is "count:20 text:g:testgraph enabled:false label:set" (tree_of ()));
@@ -1113,10 +1117,7 @@ let run path =
    | None -> ()
    | Some error -> failwith ("network probe server: " ^ error));
 
-  (* Layout-switch regression: toggling between two layouts of 128 replaced
-     controls allocates 128 slots and drops the other 128 in the same
-     invocation. Releases must travel as one bounded request, and the dropped
-     slots must really come back once the panel returns to its bare shape. *)
+  (* Adding 256 buttons must stay within a single invocation's host call budget. *)
   let churn_node () =
     match (surface_of "churn").Plugin_host.surface_tree with
     | Some node -> node
@@ -1133,21 +1134,21 @@ let run path =
     | Plugin_ui.Column column -> Array.length column.children
     | _ -> -1 in
   let callbacks_before = Plugin_runner.callback_count runner.Plugin_host.runner in
-  fire churn_slot Json.Null;
-  check "flat layout has header plus 128 controls" (churn_children () = 129);
+  fire ~key:"churn" churn_slot Json.Null;
+  check "flat layout has header plus 256 controls" (churn_children () = 257);
   check "first layout switch keeps the runtime open"
     (Plugin_runner.current runner.Plugin_host.runner
      && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
-  check "flat layout allocated its controls"
-    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before + 128);
-  fire churn_slot Json.Null;
+  check "flat layout uses one dispatcher"
+    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before);
+  fire ~key:"churn" churn_slot Json.Null;
   check "nested layout wraps the controls" (churn_children () = 2);
   check "second layout switch keeps the runtime open"
     (Plugin_runner.current runner.Plugin_host.runner
      && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
-  check "nested layout reclaimed the flat controls"
-    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before + 128);
-  fire churn_slot Json.Null;
+  check "nested layout keeps the dispatcher"
+    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before);
+  fire ~key:"churn" churn_slot Json.Null;
   check "bare layout restored" (churn_children () = 1);
   check "obsolete layout slots reclaimed"
     (Plugin_runner.callback_count runner.Plugin_host.runner <= callbacks_before);

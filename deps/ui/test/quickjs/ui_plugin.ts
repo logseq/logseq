@@ -176,7 +176,7 @@ void logseq.ready(async () => {
         `count:${count.value} text:${text.value} enabled:${String(settings.enabled)} label:${String(settings.label)} event:${events.value}`
       ),
       ui.button({
-        label: 'increment',
+        label: 'increment', actionKey: 'increment',
         onPress: () => {
           count.value += 1
         },
@@ -208,7 +208,7 @@ void logseq.ready(async () => {
         ui.text({ content: 'Su', size: 10 }),
       ]),
       ui.button({
-        label: 'navigate',
+        label: 'navigate', actionKey: 'navigate',
         icon: 'calendar',
         variant: 'ghost',
         children: [ui.text({ content: 'nav', align: 'center' })],
@@ -252,18 +252,13 @@ void logseq.ready(async () => {
     await logseq.Settings.all()
   }
 
-  /* Layout-switch regression: a panel that toggles between two layouts of 128
-     replaced controls must hand the obsolete slots back in one bounded release
-     request. One allocation per control plus the tree push plus one release
-     stays inside the 256-call host budget; a release call per old slot would
-     retire the runtime with Resource_limit. */
   const layout = logseq.state<'bare' | 'flat' | 'nested'>('bare')
   const flat = () =>
-    Array.from({ length: 128 }, (_, index) =>
+    Array.from({ length: 256 }, (_, index) =>
       ui.button({ label: 'flat ' + String(index), onPress: () => {} })
     )
   const nested = () =>
-    Array.from({ length: 128 }, (_, index) =>
+    Array.from({ length: 256 }, (_, index) =>
       ui.button({ label: 'nested ' + String(index), onPress: () => {} })
     )
   await logseq.UI.popup({ key: 'churn', title: 'Churn probe' }, () => {
@@ -275,7 +270,7 @@ void logseq.ready(async () => {
           : []
     return ui.column([
       ui.button({
-        label: 'switch layout',
+        label: 'switch layout', actionKey: 'switch layout',
         onPress: () => {
           layout.value =
             layout.value === 'bare'

@@ -31,6 +31,12 @@ test('one factory slot routes accepted actions and discards stale events', async
       const field = logseq.state('')
       return () => ui.input({ value: field, onChange: ({ value }) => { field.value = value } })
     }
+    if (id === ':5') {
+      const rows = logseq.state(['Alpha', 'Beta', 'Gamma'])
+      return () => ui.column(rows.value.map(name => ui.button({ label: 'Delete', onPress() {
+        rows.value = rows.value.filter(row => row !== name)
+      } })))
+    }
     if (id === ':3') return () => ui.column(Array.from({ length: 3 }, () =>
       ui.column(Array.from({ length: 400 }, () => ui.button({ label: 'Large', onPress() {} })))))
     return () => ui.button({ label: 'Click ' + n.value, onPress: args => {
@@ -71,6 +77,11 @@ test('one factory slot routes accepted actions and discards stale events', async
   await press(':2', slot(':2'))
   assert.equal(calls.length, 4)
   assert.deepEqual(calls.at(-1), [':2', { value: 'x' }])
+  await open(':5')
+  const first = trees.get(':5').children[0].onPress.slot
+  await press(':5', first)
+  await press(':5', first)
+  assert.equal(trees.get(':5').children.length, 2)
   await open(':4')
   const action = trees.get(':4').onChange.slot
   for (const value of ['r', 're', 'red']) {

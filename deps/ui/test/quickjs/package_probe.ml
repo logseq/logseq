@@ -238,6 +238,16 @@ let run command_source read_source url_base =
   check "restoring requested access leaves running permissions alone"
     ((pending ()).running = Some ("0.0.1", [Plugin_protocol.Editor_command]));
   check "restore manifest" (task (Plugin_packages.check_reload ()) = []);
+  write_file manifest_path (manifest ~caps:["graph-write"] ());
+  check "invalid capability combination unloads the running command"
+    (List.length (task (Plugin_packages.check_reload ())) = 1 &&
+     not (loaded ()) && not (List.mem "lifecycle-echo" (portable_command_keys ())));
+  check "unchanged invalid grants are attempted once"
+    (task (Plugin_packages.check_reload ()) = [] && not (loaded ()));
+  write_file manifest_path (manifest ());
+  check "restoring the exact manifest reloads its command"
+    (task (Plugin_packages.check_reload ()) = [] && loaded () &&
+     List.mem "lifecycle-echo" (portable_command_keys ()));
   let swapped = replace_first command_source "lifecycle-echo" "lifecycle-echO2" in
   check "rewrite actually differs" (swapped <> command_source);
   write_file main_path swapped;

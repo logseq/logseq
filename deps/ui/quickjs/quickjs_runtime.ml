@@ -244,9 +244,9 @@ let serve t call request operation payload =
       | _ -> Error Invalid_request
     else match decode_request ~operation payload with
       | Ok (Register_surface descriptor) as result ->
-          (match surface_instance_slot descriptor with
-           | Some slot when not (native_has_callback t.handle slot) -> Error Invalid_request
-           | _ -> result)
+          let bound = Option.fold ~none:true ~some:(native_has_callback t.handle) in
+          if bound (surface_instance_slot descriptor) && bound (surface_pane_dispatcher descriptor)
+          then result else Error Invalid_request
       | result -> result
   in
   let task = match decoded with

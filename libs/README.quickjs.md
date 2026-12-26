@@ -59,7 +59,7 @@ interface PortablePluginInfo {
 }
 
 type QuickjsCapability =
-  'editor_read' | 'editor_command' | 'graph_read' | 'db_query' | 'graph_write' | 'network'
+  'editor_read' | 'editor_command' | 'graph_read' | 'db_query' | 'graph_write' | 'assets' | 'network'
 ```
 
 Use `workspace?.operations.includes('UI.paneFactory')` to detect host
@@ -253,7 +253,12 @@ Switching tabs or minimizing keeps existing state. With `UI.paneFactory.v2`
 in `workspace.operations`, the SDK uses one callback per factory. Hiding a
 pane releases its tree and handlers. Showing it rebuilds from the latest
 state. Only closing it calls the registered disposers during normal use.
-A view can bind up to 1,024 actions. Rebuild older bundles with the current
+On hosts advertising `UI.surfaceActions`, shared panes, popups and sidebars
+also dispatch actions through one callback per surface. A view can bind up to
+1,024 actions. A successful refresh retires unkeyed button presses from the
+previous tree. To allow repeated presses across refreshes, give the button
+a unique `actionKey` such as `"increment:" + row.id`. Use a stable target ID
+and an action name. A removed target loses its pending presses. Rebuild older bundles with the current
 SDK to opt in automatically. Unversioned factories keep their original
 open/close events and per-control callbacks. Older hosts also use that path.
 

@@ -346,6 +346,7 @@ export interface UiSurfaceDescriptor {
   readonly chrome?: 'framed' | 'frameless'
 }
 
+export type UiView = () => UiTree | Promise<UiTree>
 export type UiEventHandler = (args: Data) => unknown
 export interface UiKeyEvent {
   readonly key: string
@@ -1167,6 +1168,7 @@ async function serializeUiTree(
       if (pending.actions.size >= 1024)
         throw new RangeError('A pane can have at most 1024 actions. Render fewer rows at once.')
       const key = slotKey(path)
+      if (pending.fields.has(key)) throw new RangeError('Duplicate button actionKey in one surface.')
       const slot = panelBindings.get(path[0])?.pane?.fields.get(key) ?? ++nextPaneAction
       pending.fields.set(key, slot)
       pending.actions.set(slot, node as UiEventHandler)
@@ -1200,11 +1202,15 @@ async function serializeUiTree(
       /* Optional props authored as undefined are omitted, matching data(). */
       const value = (node as { [key: string]: unknown })[key]
       if (value === undefined) continue
-      const child = [...path, key]
-      // A new button can replace an old row at the same list position.
-      if ('actions' in pending && key === 'onPress') {
-        const label = (node as UiProps).label
-        if (typeof label === 'string') child.push(label)
+      if (key === 'actionKey' && (node as UiProps).type === 'button') continue
+      let child = [...path, key]
+      // Only an explicit target can keep a press live across list edits.
+      // Continuous input events retain their path.
+      if (key === 'onPress') {
+        const target = (node as UiProps).actionKey
+        child = typeof target === 'string'
+          ? [path[0], 'button', target]
+          : [path[0], 'press', String(++nextPaneAction)]
       }
       out[key] = await serializeUiTree(value, depth + 1, child, pending, reads)
     }
@@ -1263,6 +1269,10 @@ async function publishTree(
     const tree = await serializeUiTree(await result, 0, [surface], pending, reads)
     await call((host) => host.setUiTree(surface, tree))
     if (!('actions' in pending)) commitHandlers(surface, pending)
+    else if (!reactive) {
+      const binding = panelBindings.get(surface)
+      if (binding) binding.pane = pending
+    }
     if (reactive) {
       const pane = 'actions' in pending ? pending : undefined
       panelBindings.set(surface, { build, reads: asyncView ? null : reads, pane })
@@ -1445,11 +1455,16 @@ export const ui = surface({
   button(props: {
     label: unknown
     onPress: UiEventHandler
+    /** Unique within this surface. Combine the action name with its target ID. */
+    actionKey?: string
     variant?: ButtonVariant | StateRef<ButtonVariant>
     icon?: unknown
     children?: unknown[]
   }): UiTree {
-    checkedKeys(props as UiProps, ['label', 'onPress', 'variant', 'icon', 'children'])
+    checkedKeys(props as UiProps, ['label', 'onPress', 'actionKey', 'variant', 'icon', 'children'])
+    if (props.actionKey !== undefined &&
+        (typeof props.actionKey !== 'string' || !props.actionKey || bytes(props.actionKey) > 256))
+      failure('Invalid_request')
     if (typeof props.onPress !== 'function') failure('Invalid_request')
     /* state refs unwrap at serialization time, so only validate plain
        strings here; resolved values are still validated host-side */
@@ -2079,19 +2094,31 @@ async function registerSurface(
     failure('Invalid_request')
   const surface = surfaceDescriptor(descriptor, kind)
   const key = surface.key
-  await call((host) => host.registerSurface(surface))
-  await publishTree(key, view, true)
+  const dispatched = info?.workspace?.operations.includes('UI.surfaceActions') ?? false
+  const actionSlot = dispatched ? await allocateUiCallback(async event => {
+    if (!event || typeof event !== 'object' || Array.isArray(event) ||
+        event.key !== key || typeof event.action !== 'number') failure('Invalid_request')
+    await panelBindings.get(key)?.pane?.actions.get(event.action)?.(event.args)
+  }) : undefined
+  try {
+    const registration = actionSlot === undefined ? surface : { ...surface, actionSlot }
+    await call(host => host.registerSurface(registration))
+  } catch (error) {
+    if (actionSlot !== undefined) releaseSlots([Promise.resolve(actionSlot)])
+    throw error
+  }
+  await publishTree(key, view, true, dispatched)
 }
 
 async function registerPaneFactory(
   descriptor: PaneDescriptor,
-  create: (instance: PaneInstance) => () => UiTree
+  create: (instance: PaneInstance) => UiView
 ): Promise<void> {
   const surface = surfaceDescriptor(descriptor, 'pane')
   if (typeof create !== 'function') failure('Invalid_request')
   const dispatched = info?.workspace?.operations.includes('UI.paneFactory.v2') ?? false
   // The factory closure outlives its visible tree, subscriptions and handlers.
-  const instances = new Map<string, { build: () => UiTree; handlers: Set<() => void> }>()
+  const instances = new Map<string, { build: UiView; handlers: Set<() => void> }>()
   const instanceSlot = await allocateUiCallback(async event => {
     if (!event || typeof event !== 'object' || Array.isArray(event) ||
         typeof event.key !== 'string' || !/^:[0-9]+$/.test(event.key)) failure('Invalid_request')
@@ -2173,7 +2200,7 @@ export const logseq = surface({
   Workspace: surface({
     /** Supply ordered built-in sections or replace the entire sidebar content
      * with a reactive view. The host keeps the window controls and resize handle. */
-    registerSidebar(key: string, provider: SidebarProvider | (() => UiTree | Promise<UiTree>)): Promise<void> {
+    registerSidebar(key: string, provider: SidebarProvider | UiView): Promise<void> {
       // Activation needs both the descriptor and the first tree. A view can
       // yield between host calls even when its registration is fire-and-forget.
       if (typeof provider === 'function')
@@ -2674,7 +2701,8 @@ export const logseq = surface({
     },
     async setTree(key: string, tree: UiTree): Promise<void> {
       const surface = surfaceKey(key)
-      await publishTree(surface, () => tree)
+      const binding = panelBindings.get(surface)
+      await publishTree(surface, () => tree, false, !!binding?.pane)
     },
     /* a popup surface floats anchored below the toolbar — visibility toggles when any toolbar item
        of the owning plugin is pressed, mirroring the original
@@ -2689,14 +2717,14 @@ export const logseq = surface({
      * openings of this surface share its reactive state. */
     pane(
       descriptor: PaneDescriptor,
-      view: () => UiTree
+      view: UiView
     ): Promise<void> {
       return track(registerSurface(descriptor, view, 'pane'))
     },
     /** Create state once per opening. Switching tabs does not close the pane. */
     paneFactory(
       descriptor: PaneDescriptor,
-      create: (instance: PaneInstance) => () => UiTree
+      create: (instance: PaneInstance) => UiView
     ): Promise<void> {
       return track(registerPaneFactory(descriptor, create))
     },

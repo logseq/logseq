@@ -21,7 +21,8 @@ const contract = {
     'path', 'image', 'media', 'math', 'richText', 'dropTarget', 'dragSource', 'block',
   ],
   diagnostics: ['INVALID_MANIFEST', 'INVALID_ID', 'INVALID_VERSION', 'INVALID_ENTRY',
-    'INVALID_SOURCE', 'WRONG_SDK', 'MISSING_UI_GRANT', 'EXTRA_GRANTS', 'INVALID_BUNDLE'],
+    'INVALID_SOURCE', 'WRONG_SDK', 'MISSING_UI_GRANT', 'EXTRA_GRANTS', 'INVALID_BUNDLE',
+    'UNKNOWN_RECIPE', 'CREATE_FAILED', 'USAGE'],
 
 }
 const [command, target, id] = process.argv.slice(2)
