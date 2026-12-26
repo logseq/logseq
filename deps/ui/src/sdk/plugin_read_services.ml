@@ -347,12 +347,16 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             let* chain = parents editor.uuid in
             if List.mem uuid chain then stop Unsupported;
             Js.Promise.resolve () in
+      let ensure_mutable_target block =
+        if Wire.get block "logseq.property/type" <> None
+          || Wire.get block "logseq.property/built-in?" = Some (Wire.Bool true)
+        then stop Permission_denied in
       let property_value = function
         | Text_value text -> Wire.String text, "default"
         | Number_value number -> Wire.Float number, "number"
         | Checkbox_value flag -> Wire.Bool flag, "checkbox" in
       let property_ident key =
-        property_prefix id ^ property_key_value key in
+        property_name id (property_key_value key) in
       let property_plan requests =
         let expected = Hashtbl.create max_calls in
         let keys = ref [] and count = ref 0 in
@@ -370,6 +374,21 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
         let* existing = Sdk_util.get_many_for_repo repo (List.map (fun (_, ident) -> Wire.kw ident) keys) in
         guard ();
         if List.length existing <> List.length keys then stop Runtime_failure;
+        List.iter (fun ((key, _), existing) ->
+          let raw_key = property_key_value key in
+          if String.contains raw_key '/' then
+            match existing with
+            | None -> stop Invalid_request
+            | Some property ->
+                let ident = match Wire.get property "db/ident" with
+                  | Some (Wire.Keyword key) -> key
+                  | _ -> stop Invalid_request in
+                let plugin_owned = String.starts_with ~prefix:(property_prefix id) ident in
+                let other_plugin_owned =
+                  String.starts_with ~prefix:"plugin.property." ident && not plugin_owned in
+                let private_property = Wire.get property "logseq.property/public?" = Some (Wire.Bool false) in
+                if other_plugin_owned || (not plugin_owned && private_property)
+                then stop Permission_denied) (List.combine keys existing);
         let schemas = Hashtbl.create (List.length keys) in
         let definitions = List.filter_map (fun ((key, ident), existing) ->
           Hashtbl.add schemas ident existing;
@@ -383,6 +402,7 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
           | Some property_type, Some property ->
               let compatible = match property_type, Wire.get property "logseq.property/type" with
                 | "default", Some (Wire.Keyword ("string" | "url" | "json")) -> true
+                | "number", Some (Wire.Keyword "datetime") -> true
                 | _, declared -> declared = Some (Wire.kw property_type) in
               if not compatible || Wire.get property "db/cardinality" <> Some (Wire.kw "db.cardinality/one")
               then stop Unsupported;
@@ -394,8 +414,16 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             | None when Hashtbl.find schemas ident = None -> None
             | None -> Some (Wire.Array [Wire.kw "remove-block-property";
                 Wire.Array [Wire.Uuid uuid; Wire.kw ident]])
-            | Some value -> Some (Wire.Array [Wire.kw "set-block-property";
-                Wire.Array [Wire.Uuid uuid; Wire.kw ident; fst (property_value value)]])) changes) requests in
+            | Some value ->
+                let wire = match Hashtbl.find schemas ident, value with
+                  | Some property, Number_value number
+                    when Wire.get property "logseq.property/type" = Some (Wire.kw "datetime") ->
+                      if Float.floor number <> number || Float.abs number > 8640000000000000.
+                      then stop Invalid_request
+                      else Wire.Int64 (Int64.of_float number)
+                  | _ -> fst (property_value value) in
+                Some (Wire.Array [Wire.kw "set-block-property";
+                  Wire.Array [Wire.Uuid uuid; Wire.kw ident; wire]])) changes) requests in
         Js.Promise.resolve (definitions, assignments) in
       let property_ops uuid changes =
         let* definitions, assignments = property_plan [uuid, changes] in
@@ -501,7 +529,7 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
         guard ();
         if block = Wire.Nil then stop Invalid_request;
         Js.Promise.resolve block in
-      let property identity =
+      let property ?(allow_public=false) identity =
         let* block = match identity with
           | Page_name key -> Sdk_util.get_by_id_for_repo repo (Wire.kw (property_name id key))
           | _ -> let* block, _ = get identity in Js.Promise.resolve block in
@@ -510,7 +538,12 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
         let ident = match Wire.get block "db/ident" with
           | Some (Wire.Keyword key) -> key
           | _ -> stop Invalid_request in
-        if not (String.starts_with ~prefix:(property_prefix id) ident) then stop Permission_denied;
+        let plugin_owned = String.starts_with ~prefix:(property_prefix id) ident in
+        let other_plugin_owned =
+          String.starts_with ~prefix:"plugin.property." ident && not plugin_owned in
+        let private_property = Wire.get block "logseq.property/public?" = Some (Wire.Bool false) in
+        if other_plugin_owned || (not plugin_owned && (private_property || not allow_public))
+        then stop Permission_denied;
         Js.Promise.resolve (block, ident) in
       let editable_tag identity =
         let* block = tag identity in
@@ -574,8 +607,10 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
         | Block_tag (target, identity, add) ->
             let* block, block_uuid = get target in
             let* cls = tag identity in
+            let task_class = Wire.get cls "db/ident" = Some (Wire.Keyword "logseq.class/Task") in
             if Wire.get cls "logseq.property/built-in?" = Some (Wire.Bool true)
               && Wire.get cls "logseq.property/public?" <> Some (Wire.Bool true)
+              && not task_class
             then stop Unsupported;
             let tid = eid cls in
             let* () = if not add then Js.Promise.resolve () else
@@ -620,15 +655,20 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             Js.Promise.resolve ([op "upsert-property"
               [Wire.kw ident; property_schema_wire schema; options]], Defined ident)
         | Assign_property {target; key; values; reset; entity_id} ->
-            let* _, block_uuid = get target in
+            let* target_block, block_uuid = get target in
+            ensure_mutable_target target_block;
             let name = property_key_value key in
-            let* prop, ident = property (Page_name name) in
+            let* prop, ident = property ~allow_public:true (Page_name name) in
             let many = Wire.get prop "db/cardinality" = Some (Wire.kw "db.cardinality/many") in
             if not many && List.length values <> 1 then stop Invalid_request;
             let convert value = match Wire.get prop "logseq.property/type", value with
-              | Some (Wire.Keyword "node"), Number_value n when entity_id && Float.floor n = n
-                  && n > 0. && n <= 2147483647. -> Wire.Int (int_of_float n)
+              | Some (Wire.Keyword ("node" | "default" | "url")), Number_value n
+                  when entity_id && Float.floor n = n && n > 0. && n <= 2147483647. ->
+                  Wire.Int (int_of_float n)
               | _, _ when entity_id -> stop Invalid_request
+              | Some (Wire.Keyword "datetime"), Number_value n
+                  when Float.floor n = n && Float.abs n <= 8640000000000000. ->
+                  Wire.Int64 (Int64.of_float n)
               | Some (Wire.Keyword ("default" | "string" | "url" | "json")), Text_value _
               | Some (Wire.Keyword "number"), Number_value _
               | Some (Wire.Keyword "checkbox"), Checkbox_value _ -> fst (property_value value)
@@ -689,7 +729,8 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             let* ops, _ = created_plan target sibling [uuid, block, properties] in
             Js.Promise.resolve (ops, Created_block uuid)
         | Patch_block_properties (identity, properties) ->
-            let* _, uuid = get identity in
+            let* block, uuid = get identity in
+            ensure_mutable_target block;
             let* ops = property_ops uuid properties in
             Js.Promise.resolve (ops, Applied)
         | Update_block (identity, text, properties) ->
@@ -697,6 +738,7 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             if Option.fold ~none:false ~some:(fun editor -> editor.Editor_state.uuid = uuid)
                  (Editor_state.editing ()) || Option.is_some (Wire.get block "block/name")
             then stop Unsupported;
+            ensure_mutable_target block;
             let* parsed = Title_refs.parse ~origin_repo:repo text in
             let* properties = property_ops uuid properties in
             Js.Promise.resolve (Wire.Array [Wire.kw "save-block"; Wire.Array [Wire.Map (
@@ -704,10 +746,12 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
                Wire.kw "block/title", Wire.String parsed.Title_refs.title]
               @ Title_refs.kvs_of_parsed parsed); Wire.Map []]] :: properties, Applied)
         | Upsert_block_property (identity, key, value) ->
-            let* _, uuid = get identity in
+            let* block, uuid = get identity in
+            ensure_mutable_target block;
             let* ops = property_ops uuid [key, Some value] in Js.Promise.resolve (ops, Applied)
         | Remove_block_property (identity, key) ->
-            let* _, uuid = get identity in
+            let* block, uuid = get identity in
+            ensure_mutable_target block;
             let* ops = property_ops uuid [key, None] in Js.Promise.resolve (ops, Applied)
         | Remove_block identity ->
             let* block, uuid = get identity in

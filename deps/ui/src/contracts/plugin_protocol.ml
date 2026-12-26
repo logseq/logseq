@@ -1188,10 +1188,24 @@ let decode_identity ~page = function
 
 let property_key key =
   if String.length key > 64 then Error Resource_limit
-  else if String.length key = 0 || not (String.for_all (function
-    | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '-' -> true
-    | _ -> false) key) then Error Invalid_request
-  else Ok key
+  else
+    let simple =
+      String.length key > 0 && String.for_all (function
+        | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '-' -> true
+        | _ -> false) key in
+    let namespaced =
+      let trimmed = if String.starts_with ~prefix:":" key then String.sub key 1 (String.length key - 1) else key in
+      match String.split_on_char '/' trimmed with
+      | [namespace; name] ->
+          let valid_part part =
+            String.length part > 0 && String.for_all (fun ch ->
+              let code = Char.code ch in
+              code > 32 && code <> 127 && ch <> '/' && ch <> ':') part in
+          valid_part namespace && valid_part name
+      | _ -> false in
+    if simple then Ok key
+    else if namespaced then Ok (if String.starts_with ~prefix:":" key then String.sub key 1 (String.length key - 1) else key)
+    else Error Invalid_request
 
 let property_key_value key = key
 let insertion_position options = options.position
