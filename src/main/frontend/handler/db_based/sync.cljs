@@ -45,6 +45,7 @@
 
 (declare coerce-http-response)
 (declare <sync-auth-state-to-db-worker!)
+(declare <add-created-graph-to-remote-graphs!)
 
 (defn fetch-json
   [url opts {:keys [response-schema error-schema] :or {error-schema :error}}]
@@ -428,8 +429,10 @@
     (do
       (state/set-state! :rtc/uploading? true)
       (-> (p/let [_ (<sync-auth-state-to-db-worker!)
-                  _ (state/<invoke-db-worker :thread-api/db-sync-upload-graph repo)
+                  uploaded (state/<invoke-db-worker :thread-api/db-sync-upload-graph repo)
                   _ (<get-remote-graphs)
+                  _ (when (:graph-id uploaded)
+                      (<add-created-graph-to-remote-graphs! uploaded))
                   _ (state/set-state! :rtc/uploading? false)
                   _ (<rtc-start! repo)]
             true)
@@ -453,17 +456,31 @@
                          :updated-at now})))
 
 (defn- <add-created-graph-to-remote-graphs!
-  "The remote graph list can lag behind graph creation, so the list fetched right
-  after create may lack the new graph and `<rtc-start!` would skip sync. Adds the
-  graph from the create result, unless the list already has it."
+  "The remote graph list can lag behind graph create and upload, so the list fetched
+  right after may lack the graph, or still list an uploaded graph as not ready, and
+  `<rtc-start!` would skip sync. Adds the graph from the create or upload result
+  unless the list has it, and marks a listed graph ready when the result says it is."
   [created]
-  (let [graphs (state/get-rtc-graphs)]
-    (if (some #(= (:graph-id created) (:GraphUUID %)) graphs)
+  (let [graphs (state/get-rtc-graphs)
+        listed (some #(when (= (:graph-id created) (:GraphUUID %)) %) graphs)
+        entry (cond
+                (nil? listed)
+                (created-graph-entry created)
+
+                (and (true? (:graph-ready-for-use? created))
+                     (false? (:graph-ready-for-use? listed)))
+                (assoc listed :graph-ready-for-use? true)
+
+                :else
+                listed)]
+    (if (= entry listed)
       (p/resolved nil)
-      (let [entry (created-graph-entry created)]
+      (do
         (log/info :db-sync/add-created-graph-to-remote-graphs
-                  {:repo (:url entry) :graph-id (:GraphUUID entry)})
-        (state/set-state! :rtc/graphs (into [entry] graphs))
+                  {:repo (:url entry) :graph-id (:GraphUUID entry) :listed? (some? listed)})
+        (state/set-state! :rtc/graphs (if listed
+                                        (replace {listed entry} graphs)
+                                        (into [entry] graphs)))
         (repo-handler/refresh-repos!)))))
 
 (defn <rtc-create-graph-and-start-sync!

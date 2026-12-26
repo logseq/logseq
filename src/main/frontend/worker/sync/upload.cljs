@@ -362,8 +362,8 @@
                            {:repo repo :base base}))
       (if-let [source-conn (worker-state/get-datascript-conn repo)]
         (p/let [graph-e2ee? (normalize-graph-e2ee? (sync-crypt/graph-e2ee? repo))
-                {:keys [graph-id]} (create-remote-graph! repo {:graph-e2ee? graph-e2ee?
-                                                               :graph-ready-for-use? false})]
+                {:keys [graph-id] :as created} (create-remote-graph! repo {:graph-e2ee? graph-e2ee?
+                                                                           :graph-ready-for-use? false})]
           (p/let [aes-key (when graph-e2ee?
                             (sync-crypt/<ensure-graph-aes-key repo graph-id))
                   _ (when (and graph-e2ee? (nil? aes-key))
@@ -386,7 +386,11 @@
                             (client-op/add-all-exists-asset-as-ops repo)
                             (update-progress {:sub-type :upload-completed
                                               :message "Graph upload finished!"})
-                            {:graph-id graph-id})
+                            ;; The server marks the graph ready for use when it accepts
+                            ;; the batch sent with finished=true, the one that brought
+                            ;; `loaded` to `total-rows`.
+                            (assoc created :graph-ready-for-use? (and (pos? loaded)
+                                                                      (= loaded total-rows))))
                           (let [max-addr (apply max (map first rows))
                                 rows* (normalize-snapshot-rows rows)
                                 loaded' (+ loaded (count rows*))

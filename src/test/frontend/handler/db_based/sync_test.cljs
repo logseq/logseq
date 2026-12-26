@@ -431,6 +431,138 @@
                             (reset! state/state state-prev)
                             (done)))))))
 
+(defn- <run-upload-graph-with-remote-lists!
+  "Runs `<rtc-upload-graph!` for logseq_db_demo through the real
+  `<get-remote-graphs` and `<rtc-start!`. The worker's upload resolves to
+  `uploaded`, and each `GET /graphs` answers with the next of `remote-lists`.
+  Resolves to what happened."
+  [uploaded remote-lists]
+  (let [worker-calls (atom [])
+        list-calls (atom 0)
+        repo-refreshes (atom 0)]
+    (p/with-redefs [db-sync/http-base (fn [] "http://base")
+                    user-handler/task--ensure-id&access-token (fn [resolve _reject]
+                                                                (resolve true))
+                    user-handler/user-uuid (fn [] "user-1")
+                    db-sync/fetch-json (fn [url opts _]
+                                         (is (= "http://base/graphs" url))
+                                         (is (= "GET" (:method opts)))
+                                         (let [graphs (nth remote-lists @list-calls (last remote-lists))]
+                                           (swap! list-calls inc)
+                                           (p/resolved {:graphs graphs
+                                                        :user-rsa-keys-exists? true})))
+                    repo-handler/refresh-repos! (fn []
+                                                  (swap! repo-refreshes inc)
+                                                  (p/resolved nil))
+                    state/<invoke-db-worker (fn [& args]
+                                              (swap! worker-calls conj (vec args))
+                                              (p/resolved
+                                               (if (= :thread-api/db-sync-upload-graph (first args))
+                                                 uploaded
+                                                 :ok)))]
+      (p/let [_ (db-sync/<rtc-upload-graph! "logseq_db_demo" true)]
+        {:graphs-after-upload (state/get-rtc-graphs)
+         :should-start? (#'db-sync/should-start-rtc? "logseq_db_demo")
+         :worker-ops (mapv first @worker-calls)
+         :list-calls @list-calls
+         :repo-refreshes @repo-refreshes}))))
+
+(def ^:private uploaded-new-graph
+  "What the worker's upload resolves to once the last snapshot batch is accepted"
+  {:graph-id "graph-new"
+   :graph-name "demo"
+   :schema-version "65"
+   :graph-e2ee? true
+   :graph-ready-for-use? true})
+
+(def ^:private upload-worker-ops
+  [:thread-api/sync-app-state
+   :thread-api/db-sync-upload-graph
+   :thread-api/sync-app-state
+   :thread-api/db-sync-start])
+
+(deftest rtc-upload-graph-starts-sync-when-remote-list-lacks-graph-test
+  (async done
+         (let [worker-prev @state/*db-worker
+               state-prev @state/state]
+           (reset! state/*db-worker :worker)
+           (swap! state/state assoc :rtc/uploading? false :rtc/graphs [])
+           (-> (<run-upload-graph-with-remote-lists!
+                uploaded-new-graph
+                ;; The list after upload lacks the uploaded graph
+                [[listed-other-graph]])
+               (p/then (fn [{:keys [graphs-after-upload should-start? worker-ops list-calls repo-refreshes]}]
+                         (let [new-graphs (filter #(= "graph-new" (:GraphUUID %)) graphs-after-upload)]
+                           (is (= 1 list-calls) "upload refetches the list once")
+                           (is (true? should-start?))
+                           (is (= upload-worker-ops worker-ops) "sync starts and isn't stopped")
+                           (is (= ["graph-new" "graph-other"] (mapv :GraphUUID graphs-after-upload))
+                               "exactly one entry for the uploaded graph, the listed graphs are kept")
+                           (is (= (dissoc (#'db-sync/remote-graph-entry listed-new-graph)
+                                          :created-at :updated-at)
+                                  (dissoc (first new-graphs) :created-at :updated-at))
+                               "the entry from the upload result has the shape the list gives it")
+                           (is (= 2 repo-refreshes) "repos are refreshed after the entry is added"))))
+               (p/catch (fn [e]
+                          (is false (str e))))
+               (p/finally (fn []
+                            (reset! state/*db-worker worker-prev)
+                            (reset! state/state state-prev)
+                            (done)))))))
+
+(deftest rtc-upload-graph-marks-listed-graph-ready-for-use-test
+  (async done
+         (let [worker-prev @state/*db-worker
+               state-prev @state/state]
+           (reset! state/*db-worker :worker)
+           (swap! state/state assoc :rtc/uploading? false :rtc/graphs [])
+           (-> (<run-upload-graph-with-remote-lists!
+                uploaded-new-graph
+                ;; The list after upload has the graph but still says it isn't ready
+                [[(assoc listed-new-graph :graph-ready-for-use? false) listed-other-graph]])
+               (p/then (fn [{:keys [graphs-after-upload should-start? worker-ops repo-refreshes]}]
+                         (is (true? should-start?))
+                         (is (= upload-worker-ops worker-ops) "sync starts and isn't stopped")
+                         (is (= ["graph-new" "graph-other"] (mapv :GraphUUID graphs-after-upload))
+                             "exactly one entry for the uploaded graph")
+                         (is (= (#'db-sync/remote-graph-entry listed-new-graph)
+                                (first graphs-after-upload))
+                             "the listed entry is kept, now ready for use")
+                         (is (true? (:graph-ready-for-use? (second graphs-after-upload)))
+                             "other graphs are unchanged")
+                         (is (= 2 repo-refreshes) "repos are refreshed after the flag is set")))
+               (p/catch (fn [e]
+                          (is false (str e))))
+               (p/finally (fn []
+                            (reset! state/*db-worker worker-prev)
+                            (reset! state/state state-prev)
+                            (done)))))))
+
+(deftest rtc-upload-graph-keeps-listed-graph-without-duplicate-test
+  (async done
+         (let [worker-prev @state/*db-worker
+               state-prev @state/state]
+           (reset! state/*db-worker :worker)
+           (swap! state/state assoc :rtc/uploading? false :rtc/graphs [])
+           (-> (<run-upload-graph-with-remote-lists!
+                uploaded-new-graph
+                ;; The list after upload already has the graph, ready for use
+                [[listed-new-graph listed-other-graph]])
+               (p/then (fn [{:keys [graphs-after-upload should-start? worker-ops repo-refreshes]}]
+                         (is (true? should-start?))
+                         (is (= upload-worker-ops worker-ops))
+                         (is (= [(#'db-sync/remote-graph-entry listed-new-graph)
+                                 (#'db-sync/remote-graph-entry listed-other-graph)]
+                                graphs-after-upload)
+                             "the listed entries are kept as the server gave them")
+                         (is (= 1 repo-refreshes) "only the list refresh refreshes repos")))
+               (p/catch (fn [e]
+                          (is false (str e))))
+               (p/finally (fn []
+                            (reset! state/*db-worker worker-prev)
+                            (reset! state/state state-prev)
+                            (done)))))))
+
 (deftest rtc-start-skips-while-graph-upload-is-active-test
   (async done
          (let [worker-prev @state/*db-worker

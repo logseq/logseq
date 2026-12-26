@@ -1,8 +1,15 @@
 (ns frontend.worker.sync.upload-test
   (:require [cljs.test :refer [async deftest is]]
+            [datascript.core :as d]
+            [frontend.worker-common.util :as worker-util]
+            [frontend.worker.state :as worker-state]
+            [frontend.worker.sync.apply-txs :as sync-apply]
+            [frontend.worker.sync.client-op :as client-op]
             [frontend.worker.sync.crypt :as sync-crypt]
+            [frontend.worker.sync.temp-sqlite :as sync-temp-sqlite]
             [frontend.worker.sync.util :as sync-util]
             [frontend.worker.sync.upload :as sync-upload]
+            [logseq.db-sync.checksum :as sync-checksum]
             [promesa.core :as p]
             [clojure.string :as string]))
 
@@ -187,6 +194,68 @@
                                :graph-e2ee? false
                                :graph-ready-for-use? false}
                               created))))
+             (p/catch (fn [error]
+                        (is false (str "unexpected error: " error))))
+             (p/finally done))))
+
+(defn- <upload-graph-with-kvs-rows!
+  "Runs `upload-graph!` for repo-1 with stubbed graph create and snapshot I/O.
+  The snapshot has `kvs-rows`. Resolves to the upload result and the snapshot
+  upload URLs."
+  [kvs-rows]
+  (let [upload-urls (atom [])]
+    (p/with-redefs [sync-upload/http-base-url (fn [] "https://sync.example.test")
+                    worker-state/get-datascript-conn (fn [_repo] (d/create-conn))
+                    worker-util/post-message (fn [& _] nil)
+                    sync-crypt/graph-e2ee? (fn [_repo] false)
+                    sync-upload/create-remote-graph! (fn [_repo _opts]
+                                                       (p/resolved {:graph-id "graph-1"
+                                                                    :graph-name "repo-1"
+                                                                    :schema-version "65"
+                                                                    :graph-e2ee? false
+                                                                    :graph-ready-for-use? false}))
+                    sync-checksum/recompute-checksum (fn [_db] "checksum-1")
+                    client-op/update-local-checksum (fn [& _] nil)
+                    sync-upload/<prepare-upload-temp-sqlite! (fn [& _] (p/resolved {:db :temp-db}))
+                    sync-upload/count-kvs-rows (fn [_db] (count kvs-rows))
+                    sync-upload/fetch-kvs-rows (fn [_db last-addr _limit]
+                                                 (clj->js (filterv #(> (first %) last-addr) kvs-rows)))
+                    sync-upload/<snapshot-upload-body (fn [rows]
+                                                        (p/resolved {:body rows :encoding nil}))
+                    sync-util/fetch-json (fn [url _request _opts]
+                                           (swap! upload-urls conj url)
+                                           (p/resolved {:ok true :count 1}))
+                    sync-apply/clear-pending-txs! (fn [_repo] nil)
+                    client-op/reset-local-tx (fn [_repo] nil)
+                    client-op/add-all-exists-asset-as-ops (fn [_repo] nil)
+                    sync-temp-sqlite/cleanup-temp-sqlite! (fn [_temp] nil)]
+      (p/let [result (sync-upload/upload-graph! "repo-1")]
+        {:result result
+         :upload-urls @upload-urls}))))
+
+(deftest upload-graph-returns-uploaded-graph-ready-for-use-test
+  (async done
+         (-> (<upload-graph-with-kvs-rows! [[1 "a" nil] [2 "b" nil]])
+             (p/then (fn [{:keys [result upload-urls]}]
+                       (is (string/includes? (last upload-urls) "finished=true")
+                           "the last snapshot batch is sent as finished")
+                       (is (= {:graph-id "graph-1"
+                               :graph-name "repo-1"
+                               :schema-version "65"
+                               :graph-e2ee? false
+                               :graph-ready-for-use? true}
+                              result)
+                           "the created graph, now ready for use")))
+             (p/catch (fn [error]
+                        (is false (str "unexpected error: " error))))
+             (p/finally done))))
+
+(deftest upload-graph-without-snapshot-rows-is-not-ready-for-use-test
+  (async done
+         (-> (<upload-graph-with-kvs-rows! [])
+             (p/then (fn [{:keys [result upload-urls]}]
+                       (is (empty? upload-urls) "no batch is sent as finished")
+                       (is (false? (:graph-ready-for-use? result)))))
              (p/catch (fn [error]
                         (is false (str "unexpected error: " error))))
              (p/finally done))))
