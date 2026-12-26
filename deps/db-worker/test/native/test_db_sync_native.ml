@@ -5455,6 +5455,81 @@ let test_process_asset_ops_backs_off_missing_file_without_blocking_later_ops
            check "broadcasts after delayed retry" (!broadcast_count = 3);
            Sync_assets.clear_upload_retries repo)))
 
+let transact_test_asset conn asset_uuid checksum =
+  ignore
+    (Datascript.transact_conn conn
+       [ Datascript.Entity
+           { db_id = None
+           ; attrs =
+               [ "block/uuid", One_value (Uuid asset_uuid)
+               ; "block/title", One_value (String (asset_uuid ^ ".png"))
+               ; "logseq.property.asset/type", One_value (String "png")
+               ; "logseq.property.asset/checksum", One_value (String checksum) ] } ])
+
+let test_upload_retry_timer_replacement () =
+  preserve_state (fun () ->
+      let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
+      let old_uuid = fresh_uuid () and new_uuid = fresh_uuid () in
+      transact_test_asset conn old_uuid "old";
+      transact_test_asset conn new_uuid "new";
+      with_datascript_conns conn (Some ops) (fun () ->
+          let client = mk_client () in
+          let calls = ref [] and timers = Queue.create () in
+          Sync_assets.upload_remote_asset_fn :=
+            (fun _ _ uuid _ _ ->
+               calls := uuid :: !calls;
+               Db_worker_effect.error (Failure "upload failed"));
+          Native_test_hooks.install_timers
+            ~set_timeout:(fun delay callback ->
+              let handle = { Native_test_hooks.cancelled = false } in
+              Queue.push (delay, callback, handle) timers;
+              handle)
+            ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+          Fun.protect
+            ~finally:(fun () ->
+              Sync_assets.clear_upload_retries test_repo;
+              Native_test_hooks.restore_timers ())
+            (fun () ->
+              let process () =
+                await_unit (Sync_assets.process_asset_ops test_repo client
+                  ~current_client:(fun _ -> Some client) ~broadcast_rtc_state:ignore)
+              in
+              let add uuid t =
+                Sync_client_op.add_asset_ops test_repo
+                  [ Wire.Array [ kw "update-asset"; Wire.Int t
+                               ; wire_map [ "block-uuid", Wire.Uuid uuid ] ] ];
+                process ()
+              in
+              let key = Sync_assets.upload_retry_key test_repo "graph-1" old_uuid "png" "old" in
+              for _ = 1 to 9 do Sync_assets.note_upload_failure key done;
+              add old_uuid 10;
+              let delay, stale, first = Queue.pop timers in
+              check "old failure backs off" (delay > 250_000 && delay <= 300_000);
+              incr client.conn_gen;
+              process ();
+              check "reconnect replaces the old timer" first.cancelled;
+              let _, superseded, second = Queue.pop timers in
+              add new_uuid 11;
+              check "earlier deadline cancels long backoff" second.cancelled;
+              let delay, retry, _ = Queue.pop timers in
+              check "new failure retries promptly" (delay > 0 && delay <= 2_000);
+              Unix.sleepf 2.1;
+              stale ();
+              superseded ();
+              await_task !(client.Sync_state.asset_queue);
+              check "cancelled callbacks do not run" (!calls = [new_uuid]);
+              let held, release = Db_worker_effect.wait () in
+              client.asset_queue := held;
+              retry ();
+              incr client.conn_gen;
+              Db_worker_effect.wakeup release ();
+              await_task !(client.Sync_state.asset_queue);
+              check "retry queued before reconnect does not upload" (!calls = [new_uuid]);
+              process ();
+              check "current generation retries only the due asset" (!calls = [new_uuid; new_uuid]);
+              let delay, _, _ = Queue.pop timers in
+              check "repeated failure extends backoff" (delay > 2_000 && delay <= 4_000))))
+
 let test_process_asset_op_recovers_missing_file_from_remote scenario () =
   preserve_state (fun () ->
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
@@ -22366,6 +22441,9 @@ let () =
             "process-asset-ops-backs-off-missing-file-without-blocking-later-ops"
             `Quick
             test_process_asset_ops_backs_off_missing_file_without_blocking_later_ops
+        ; Alcotest.test_case
+            "asset-upload-retry-timer-replacement" `Quick
+            test_upload_retry_timer_replacement
         ; Alcotest.test_case
             "process-asset-op-recovers-missing-file-from-remote"
             `Quick

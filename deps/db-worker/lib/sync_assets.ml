@@ -145,8 +145,12 @@ type upload_retry_key = string * string * string * string * string
 
 let upload_retries = Hashtbl.create 16
 
-type upload_retry_batch =
-  { mutable timer : Timers.timer option
+type upload_retry_timer =
+  { handle : Timers.timer
+  ; client : Sync_state.client
+  ; generation : int
+  ; started_at : Time.monotonic_ms
+  ; delay : int
   }
 
 let upload_retry_batches = Hashtbl.create 4
@@ -161,104 +165,90 @@ let upload_retry_delay failures =
 let upload_retry_key repo graph_id asset_uuid asset_type checksum : upload_retry_key =
   (repo, graph_id, asset_uuid, asset_type, checksum)
 
-let upload_retry_remaining_unlocked key now =
-  match Hashtbl.find_opt upload_retries key with
-  | Some state when state.credential <> Sync_util.auth_token () ->
-      Hashtbl.remove upload_retries key;
-      None
-  | Some state ->
-      let elapsed = Time.diff_monotonic_ms state.last_failure now in
-      let remaining = upload_retry_delay state.failures -. elapsed in
-      if remaining > 0. then Some (max 1 (int_of_float (ceil remaining)))
-      else Some 0
-  | None -> None
+let retry_asset (repo, _, uuid, _, _) = repo, uuid
+
+let remaining_ms started_at delay now =
+  max 0 (int_of_float (ceil (delay -. Time.diff_monotonic_ms started_at now)))
+
+let retry_remaining state now =
+  remaining_ms state.last_failure (upload_retry_delay state.failures) now
 
 let upload_retry_active key =
   Sync_state.with_graph_access (fun () ->
-      match upload_retry_remaining_unlocked key (Time.monotonic_now ()) with
-      | Some remaining -> remaining > 0
+      let asset = retry_asset key in
+      match Hashtbl.find_opt upload_retries asset with
+      | Some (revision, state) when revision = key && state.credential = Sync_util.auth_token () ->
+          retry_remaining state (Time.monotonic_now ()) > 0
+      | Some _ -> Hashtbl.remove upload_retries asset; false
       | None -> false)
 
 let next_upload_retry_delay_unlocked repo graph_id =
-  let now = Time.monotonic_now () in
+  let now = Time.monotonic_now () and credential = Sync_util.auth_token () in
   Hashtbl.fold
-    (fun ((retry_repo, retry_graph_id, _, _, _) as key) _ soonest ->
-       if retry_repo <> repo || retry_graph_id <> graph_id then soonest
+    (fun (r, _) ((_, graph, _, _, _), state) soonest ->
+       if r <> repo || graph <> graph_id || state.credential <> credential then soonest
        else
-         match upload_retry_remaining_unlocked key now with
-         | Some delay ->
-             (match soonest with
-              | Some current -> Some (min current delay)
-              | None -> Some delay)
-         | None -> soonest)
+         let delay = retry_remaining state now in
+         Some (Option.fold ~none:delay ~some:(min delay) soonest))
     upload_retries None
 
-let upload_retry_batch_state_unlocked repo graph_id =
-  let key = repo, graph_id in
-  match Hashtbl.find_opt upload_retry_batches key with
-  | Some state -> state
-  | None ->
-      let state = { timer = None } in
-      Hashtbl.replace upload_retry_batches key state;
-      state
-
 let clear_upload_retry_timers repo =
-  Hashtbl.iter
-    (fun (retry_repo, _) state ->
-       if retry_repo = repo then
-         match state.timer with
-         | Some timer ->
-             Timers.clear timer;
-             state.timer <- None
-         | None -> ())
+  Hashtbl.filter_map_inplace
+    (fun (r, _) timer ->
+       if r <> repo then Some timer
+       else (Timers.clear timer.handle; None))
     upload_retry_batches
-
-let clear_superseded_upload_retries repo asset_uuid retry_key =
-  Sync_state.with_graph_access (fun () ->
-      let stale =
-        Hashtbl.fold
-          (fun ((retry_repo, _, retry_uuid, _, _) as key) _ stale ->
-             if retry_repo = repo && retry_uuid = asset_uuid && key <> retry_key
-             then key :: stale
-             else stale)
-          upload_retries []
-      in
-      List.iter (Hashtbl.remove upload_retries) stale)
 
 let note_upload_failure key =
   Sync_state.with_graph_access (fun () ->
+      let asset = retry_asset key in
       let failures =
-        match Hashtbl.find_opt upload_retries key with
-        | Some state -> state.failures + 1
-        | None -> 1
+        match Hashtbl.find_opt upload_retries asset with
+        | Some (revision, state) when revision = key -> state.failures + 1
+        | _ -> 1
       in
-      Hashtbl.replace upload_retries key
-        { failures
-        ; last_failure = Time.monotonic_now ()
-        ; credential = Sync_util.auth_token () })
+      Hashtbl.replace upload_retries asset
+        (key, { failures; last_failure = Time.monotonic_now (); credential = Sync_util.auth_token () }))
 
 let clear_upload_retries_for_asset repo asset_uuid =
-  Sync_state.with_graph_access (fun () ->
-      clear_upload_retry_timers repo;
-      let stale =
-        Hashtbl.fold
-          (fun ((retry_repo, _, retry_uuid, _, _) as key) _ stale ->
-             if retry_repo = repo && retry_uuid = asset_uuid then key :: stale
-             else stale)
-          upload_retries []
-      in
-      List.iter (Hashtbl.remove upload_retries) stale)
+  Sync_state.with_graph_access (fun () -> Hashtbl.remove upload_retries (repo, asset_uuid))
 
 let clear_upload_retries repo =
   Sync_state.with_graph_access (fun () ->
       clear_upload_retry_timers repo;
-      let stale =
-        Hashtbl.fold
-          (fun ((retry_repo, _, _, _, _) as key) _ stale ->
-             if retry_repo = repo then key :: stale else stale)
-          upload_retries []
-      in
-      List.iter (Hashtbl.remove upload_retries) stale)
+      Hashtbl.filter_map_inplace
+        (fun (r, _) state -> if r = repo then None else Some state)
+        upload_retries)
+
+let schedule_upload_retry repo graph_id (client : Sync_state.client) generation retry =
+  let key = repo, graph_id in
+  let previous = Hashtbl.find_opt upload_retry_batches key in
+  let cancel () =
+    Option.iter (fun timer -> Timers.clear timer.handle) previous;
+    Hashtbl.remove upload_retry_batches key
+  in
+  match next_upload_retry_delay_unlocked repo graph_id with
+  | None -> cancel ()
+  | Some delay ->
+      let delay = Option.fold ~none:delay ~some:(max delay) (Sync_auth.asset_denial_remaining_ms graph_id) in
+      let started_at = Time.monotonic_now () in
+      match previous with
+      | Some t when t.client == client && t.generation = generation
+                    && remaining_ms t.started_at (float_of_int t.delay) started_at <= delay -> ()
+      | _ ->
+          cancel ();
+          let slot = ref None in
+          let handle = Timers.set_timeout delay (fun () ->
+              Sync_state.with_graph_access (fun () ->
+                  match Hashtbl.find_opt upload_retry_batches key with
+                  | Some timer when Option.exists (( == ) timer) !slot ->
+                      Hashtbl.remove upload_retry_batches key;
+                      retry ()
+                  | _ -> ()))
+          in
+          let timer = { handle; client; generation; started_at; delay } in
+          slot := Some timer;
+          Hashtbl.replace upload_retry_batches key timer
 
 let broadcast kind data =
   Broadcast.to_clients ~kind
@@ -1026,18 +1016,18 @@ let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op
                             [ ("persist-op?", Bool true) ]);
                        complete ())
              in
-             clear_superseded_upload_retries repo asset_uuid retry_key;
              if upload_retry_active retry_key then Db_worker_effect.pure ()
              else
              Db_worker_effect.catch
                (!upload_remote_asset_fn repo (Some graph_id) asset_uuid (Some at) (Some cs)
                 >>= acknowledge_upload)
                (fun e ->
+                  Sync_state.with_graph_access (fun () ->
+                      if Option.is_some (matching_asset ()) then note_upload_failure retry_key);
                   match e with
                   | Dispatcher.Exn_info (_, kvs) ->
                       (match Wire.get "type" (Wire.Map kvs) with
                        | Some (Wire.Keyword "rtc.exception/read-asset-failed") ->
-                           note_upload_failure retry_key;
                            let keep_missing () =
                              (match current_client repo with
                               | Some client -> broadcast_rtc_state client
@@ -1059,7 +1049,6 @@ let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op
                                   A rebase can change the revision without replacing the queue row. *)
                                if restored && published () then complete () else keep_missing ())
                        | Some (Wire.Keyword "rtc.exception/upload-asset-failed") ->
-                           note_upload_failure retry_key;
                            Db_worker_effect.pure ()
                        | _ ->
                            Worker_log.error "db-sync/asset-upload-failed"
@@ -1078,6 +1067,7 @@ let rec process_asset_ops repo (client : Sync_state.client)
   let asset_ops = Sync_client_op.queued_asset_ops db in
   match (client.Sync_state.graph_id, asset_ops) with
   | Some graph_id, _ :: _ ->
+      let generation = !(client.conn_gen) in
       let queue = ref asset_ops in
       let rec worker () : unit Db_worker_effect.t =
         let next =
@@ -1098,37 +1088,18 @@ let rec process_asset_ops repo (client : Sync_state.client)
       in
       let n = min 10 (List.length asset_ops) in
       Db_worker_effect.all (List.init n (fun _ -> worker ())) >>= fun _ ->
-      (match client.Sync_state.graph_id with
-       | Some graph_id ->
-           let generation = !(client.conn_gen) in
-           Sync_state.with_graph_access (fun () ->
-               let state = upload_retry_batch_state_unlocked repo graph_id in
-               match state.timer, next_upload_retry_delay_unlocked repo graph_id with
-               | None, Some retry_delay ->
-                   let delay =
-                     match Sync_auth.asset_denial_remaining_ms graph_id with
-                     | Some auth_delay -> max retry_delay auth_delay
-                     | None -> retry_delay
-                   in
-                   (* Keep the graph lock across registration: native timer
-                      callbacks start on their own thread and immediately take
-                      the same lock, so they cannot clear the slot before it is
-                      populated here. *)
-                   let timer =
-                     Timers.set_timeout delay (fun () ->
-                         Sync_state.with_graph_access (fun () -> state.timer <- None);
-                         let current =
-                           match current_client repo with
-                           | Some current -> current == client && !(client.conn_gen) = generation
-                           | None -> false
-                         in
-                         if current then
-                           Sync_state.enqueue client.Sync_state.asset_queue (fun () ->
-                               process_asset_ops repo client ~current_client ~broadcast_rtc_state))
-                   in
-                   state.timer <- Some timer
-               | _ -> ())
-       | None -> ());
+      let current () =
+        !(client.conn_gen) = generation && Option.exists (( == ) client) (current_client repo)
+      in
+      Sync_state.with_graph_access (fun () ->
+          if current () then
+            schedule_upload_retry repo graph_id client generation (fun () ->
+                if current () then
+                  Sync_state.enqueue client.Sync_state.asset_queue (fun () ->
+                      Sync_state.with_graph_access (fun () ->
+                          if current () then
+                            process_asset_ops repo client ~current_client ~broadcast_rtc_state
+                          else Db_worker_effect.pure ()))));
       Db_worker_effect.pure ()
   | _ -> Db_worker_effect.pure ()
 

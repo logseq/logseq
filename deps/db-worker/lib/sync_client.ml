@@ -478,6 +478,7 @@ let stop_current () =
         | Some client ->
             Sync_state.db_sync_client := None;
             Sync_assets.stop_download_retries client.repo;
+            Sync_assets.clear_upload_retry_timers client.repo;
             Some client
         | None -> None)
   in
