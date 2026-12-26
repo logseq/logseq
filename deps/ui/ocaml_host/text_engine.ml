@@ -121,7 +121,6 @@ type t = {
   layouts : Lui_text.Cache.t;
   font_cache : font_cache;
   editing_layouts : (int * Lui_text.Cache.t) Int_tbl.t;
-  static_layouts : Lui_text.Cache.t Int_tbl.t;
   mutable layout_revision : int;
   flow_bodies : (int * int * int * flow_body option) Int_tbl.t;
   flow_candidates : unit Int_tbl.t;
@@ -152,9 +151,9 @@ type t = {
 let create_with_coverage ~coverage ~scene ~scale ~store =
   { scene; scale; store; coverage;
     slot_buckets = Hashtbl.create 32; slot_total = 0; last_slot_bucket = None;
-    layouts = Lui_text.Cache.create ~max_bytes:2048 ~max_total_bytes:(512 * 1024) 4096;
+    layouts = Lui_text.Cache.create ~max_total_layout_bytes:(64 * 1024 * 1024) 2048;
     font_cache = {fonts=Int_tbl.create 64; font_specs=Int_tbl.create 64; font_metrics=Int_tbl.create 64; last_font=None; font_stamp=None};
-    editing_layouts = Int_tbl.create 4; static_layouts = Int_tbl.create 4;
+    editing_layouts = Int_tbl.create 4;
     layout_revision = -1;
     flow_bodies = Int_tbl.create 64; flow_candidates = Int_tbl.create 64;
     flow_candidates_synced = false; flow_candidate_updates = [];
@@ -196,13 +195,12 @@ let editable_text store id =
     | None -> false
 
 (* Editing shapes belong to the current node version, including its caret
-   prefixes and wrap offers. Static mounted text is node-scoped too: a
-   shared source-byte history cannot model the much larger shaped-layout
-   memory and can evict the current viewport when several long labels are
-   visible. Node lifetime bounds the working set without retaining caption
-   history after unmount; four entries cover the intrinsic, measurement,
-   and snapped paint widths used for one stable node. Node zero and other
-   synthetic callers still use the shared caption cache. *)
+   prefixes and wrap offers. Static text is safe to share across nodes: the
+   cache key already contains the immutable source string, font, width, line
+   height, caret mode, and span signature. A single measured-layout budget is
+   essential for hostile long content because shaped glyph/caret arrays can be
+   two orders of magnitude larger than their source text; per-node caches
+   otherwise multiply that memory by the number of mounted rows. *)
 let synced_incremental t store =
   match t.synced_store with
   | Some previous ->
@@ -228,18 +226,15 @@ let clear_node_caches t =
   Int_tbl.reset t.flow_candidates;
   t.flow_candidates_synced <- false;
   t.flow_candidate_updates <- [];
-  Int_tbl.reset t.editing_layouts;
-  Int_tbl.reset t.static_layouts
+  Int_tbl.reset t.editing_layouts
 
 let note_batch t store (batch : Lui_protocol.patch_batch) =
   if not (synced_incremental t store) then
     clear_node_caches t
   else begin
     let invalidate_flow_root id =
-      if Int_tbl.mem t.flow_bodies id then begin
-        Int_tbl.remove t.flow_bodies id;
-        Option.iter Lui_text.Cache.clear (Int_tbl.find_opt t.static_layouts id)
-      end
+      if Int_tbl.mem t.flow_bodies id then
+        Int_tbl.remove t.flow_bodies id
     in
     let rec invalidate_flow_ancestors id =
       invalidate_flow_root id;
@@ -254,8 +249,7 @@ let note_batch t store (batch : Lui_protocol.patch_batch) =
       Int_tbl.remove t.flow_placements id;
       Int_tbl.remove t.flow_bodies id;
       Int_tbl.remove t.flow_candidates id;
-      Int_tbl.remove t.editing_layouts id;
-      Int_tbl.remove t.static_layouts id
+      Int_tbl.remove t.editing_layouts id
     in
     let drop_subtree id =
       if Lui_store.mem store id then
@@ -379,17 +373,14 @@ let finish_batch t store =
     t.font_cache.last_font <- None;
     t.font_cache.font_stamp <- Some (store, rev, theme)
 
-let layout_cache ?(text_len = max_int) t id =
+let layout_cache t id =
   let store = t.store () in
   let store_revision = Lui_store.revision store in
   if store_revision <> t.layout_revision then begin
     t.layout_revision <- store_revision;
     Int_tbl.filter_map_inplace (fun node cached ->
       if Lui_store.mem store node && editable_text store node then Some cached else None)
-      t.editing_layouts;
-    Int_tbl.filter_map_inplace (fun node cache ->
-      if Lui_store.mem store node && not (editable_text store node) then Some cache else None)
-      t.static_layouts
+      t.editing_layouts
   end;
   if editable_text store id then
     let node_revision = Lui_store.node_revision (Option.get (Lui_store.find_opt store id)) in
@@ -404,14 +395,7 @@ let layout_cache ?(text_len = max_int) t id =
       let cache = Lui_text.Cache.create 32 in
       Int_tbl.add t.editing_layouts id (node_revision,cache);
       cache
-  else if text_len <= 512 || not (Lui_store.mem store id) then t.layouts
-  else
-    match Int_tbl.find t.static_layouts id with
-    | cache -> cache
-    | exception Not_found ->
-      let cache = Lui_text.Cache.create ~max_bytes:max_int ~max_total_bytes:max_int 4 in
-      Int_tbl.add t.static_layouts id cache;
-      cache
+  else t.layouts
 
 (* ---- font + text prop plumbing ---- *)
 
@@ -1247,7 +1231,7 @@ let flow_body t id =
         | "text",_,_ when Lui_store.string_prop store node "white-space"=Some "nowrap" ->
           Option.map (fun text ->
             let font=cached_font t store node in
-            let layout=Lui_text.Cache.layout (layout_cache ~text_len:(String.length text) t node) font text
+            let layout=Lui_text.Cache.layout (layout_cache t node) font text
               ~caret_units:false ?line_height:(cached_line_height t store node) in
             let border=Option.value (num_prop store node "border-width") ~default:0. in
             layout.lay_width+.padding.tp_pad_left+.padding.tp_pad_right+.2.*.border,
@@ -1350,8 +1334,6 @@ let flow_body t id =
      | Some (_, _, _, Some old), Some current ->
        if flow_input_equal old current then
          current.title_layout <- old.title_layout
-       else
-         Option.iter Lui_text.Cache.clear (Int_tbl.find_opt t.static_layouts id)
      | _ -> ());
     Int_tbl.replace t.flow_bodies id (revision, store_revision, theme_gen, body);
     body
@@ -1388,8 +1370,7 @@ let shaped_flow_detail t id offered =
     let line_height = cached_line_height t store id in
     let font = cached_font t store id in
     let max_lines = Option.map int_of_float (num_prop store id "line-clamp") in
-    let text_len = match body.flow_spans with s :: _ -> String.length s.Lui_text.text | [] -> 0 in
-    let layout=Lui_text.Cache.layout_spans (layout_cache ~text_len t id) ~width
+    let layout=Lui_text.Cache.layout_spans (layout_cache t id) ~width
       ?line_height:(if title then None else line_height)
       ?max_lines font body.flow_spans in
     let layout =
@@ -1659,7 +1640,7 @@ let layout_string t store id ~width ~display_only s =
   if display_only && String.length s > 2048 && is_code_editor store id then
     Lui_text.layout ~caret_units:false ~width ?line_height font s
   else
-    Lui_text.Cache.layout (layout_cache ~text_len:(String.length s) t id) ~width ?line_height
+    Lui_text.Cache.layout (layout_cache t id) ~width ?line_height
       ~caret_units:(not display_only) font s
 
 let text_layout ?(display_only = false) t id (r : Lui_scene.rect) s =

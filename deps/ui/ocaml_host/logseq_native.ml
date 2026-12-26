@@ -8438,9 +8438,8 @@ let () =
       ; "subtree_snapshots", Obj.repr Native_embed.subtree_cache
       ; "parsed_attributes", Obj.repr Native_embed.attrs_parse_cache
       ; "pending_batches", Obj.repr Native_embed.pending_batches
-      ; "caption_layouts", Obj.repr text_engine.Text_engine.layouts
       ; "editing_layouts", Obj.repr text_engine.editing_layouts
-      ; "static_layouts", Obj.repr text_engine.static_layouts
+      ; "static_layout_cache", Obj.repr text_engine.layouts
       ; "glyph_slots", Obj.repr text_engine.slot_buckets
       ; "metric_layouts", Obj.repr metrics_text_engine.layouts
       ; "icon_sources", Obj.repr Host_icons.svgs
@@ -8493,9 +8492,8 @@ let () =
           [ "store_nodes",`Int (Lui_store.node_count store)
           ; "shallow_snapshots",`Int (Hashtbl.length Native_embed.shallow_cache)
           ; "subtree_snapshots",`Int (Hashtbl.length Native_embed.subtree_cache)
-          ; "caption_layouts",`Int (Host_platform.Text.Cache.length text_engine.layouts)
           ; "editing_nodes",`Int (Text_engine.Int_tbl.length text_engine.editing_layouts)
-          ; "static_nodes",`Int (Text_engine.Int_tbl.length text_engine.static_layouts)
+          ; "static_layout_entries",`Int (Host_platform.Text.Cache.length text_engine.layouts)
           ; "page_signals",`Int (Hashtbl.length Subs_state.page_items)
           ; "journal_signals",`Int (Hashtbl.length Subs_state.journal_items)
           ; "property_areas",`Int (Hashtbl.length Properties_state.areas)
@@ -9140,7 +9138,6 @@ let () =
                   ready) then begin
               if not editing then begin
                 Host_platform.Text.Cache.clear text_engine.layouts;
-                Text_engine.Int_tbl.reset text_engine.static_layouts;
                 Text_engine.Int_tbl.reset text_engine.flow_bodies;
                 Text_engine.Int_tbl.reset measure_memo;
                 Lui_layout.discard_mirror (Option.get !layout_engine);
