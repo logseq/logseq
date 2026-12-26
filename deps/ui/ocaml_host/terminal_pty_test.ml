@@ -30,13 +30,15 @@ let run ~exit =
     if Sys.win32 then
       T.input_text session "set /a result=17*31\recho VT-%result%\r"
     else
-      T.input_text session "result=$((17*31)); echo VT-$result\r";
+      (* A fast write can echo before the first prompt. Give the computed
+         marker its own row even when the prompt arrives after that echo. *)
+      T.input_text session "result=$((17*31)); echo; echo VT-$result\r";
     let frame = await_result "VT-527" in
     assert (frame.cols = 96 && frame.rows = 28);
     T.reconcile [session];
     T.start session;
     T.resize session ~cols:84 ~rows:30 ~cell_width:8 ~cell_height:18;
-    T.input_text session (if Sys.win32 then "echo AGAIN-%result%\r" else "echo AGAIN-$result\r");
+    T.input_text session (if Sys.win32 then "echo AGAIN-%result%\r" else "echo; echo AGAIN-$result\r");
     let resized = await_result "AGAIN-527" in
     assert (resized.cols = 84 && resized.rows = 30);
     if exit then begin
