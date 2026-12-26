@@ -355,35 +355,32 @@ let json_option encode = function None -> `Null | Some value -> encode value
 let json_int value = `Int value
 let json_string value = `String value
 
-let data_attrs store id =
-  match Lui_store.string_prop store id "data-attrs" with
-  | Some attrs -> Lui_protocol.data_attrs_decode attrs
-  | None -> []
-
 (* The wrapper has the same key. Only the pressable row is a click target. *)
-let cmdk_item_key attrs =
-  if List.assoc_opt "data-cmdk-item" attrs = Some "true"
-  then List.assoc_opt "data-item-key" attrs
+let cmdk_item_key store id =
+  if Lui_query.data_attr store id "data-cmdk-item" = Some "true"
+  then Lui_query.data_attr store id "data-item-key"
   else None
 
+let string_prop_equals store id name value =
+  Lui_store.string_prop store id name = Some value
+
+let rec matches_loop store id = function
+  | [] -> true
+  | Id value :: rest -> id = value && matches_loop store id rest
+  | Kind value :: rest -> Lui_store.kind store id = value && matches_loop store id rest
+  | Identifier value :: rest ->
+    string_prop_equals store id "accessibility-identifier" value && matches_loop store id rest
+  | Label value :: rest ->
+    string_prop_equals store id "accessibility-label" value && matches_loop store id rest
+  | Text value :: rest ->
+    string_prop_equals store id "text" value && matches_loop store id rest
+  | Parent_block_uuid value :: rest ->
+    Lui_query.data_attr store id "data-parentblockid" = Some value && matches_loop store id rest
+  | Cmdk_item_key value :: rest ->
+    cmdk_item_key store id = Some value && matches_loop store id rest
+
 let matches store target id =
-  if target = [] then true
-  else begin
-  let prop name value = Lui_store.string_prop store id name = Some value in
-  let rec loop = function
-    | [] -> true
-    | Id value :: rest -> id = value && loop rest
-    | Kind value :: rest -> Lui_store.kind store id = value && loop rest
-    | Identifier value :: rest -> prop "accessibility-identifier" value && loop rest
-    | Label value :: rest -> prop "accessibility-label" value && loop rest
-    | Text value :: rest -> prop "text" value && loop rest
-    | Parent_block_uuid value :: rest ->
-      List.assoc_opt "data-parentblockid" (data_attrs store id) = Some value && loop rest
-    | Cmdk_item_key value :: rest ->
-      cmdk_item_key (data_attrs store id) = Some value && loop rest
-  in
-  loop target
-  end
+  target = [] || matches_loop store id target
 
 let utf8_prefix max_bytes value =
   if String.length value <= max_bytes then value

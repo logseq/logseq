@@ -2152,7 +2152,10 @@ let () =
     | None -> Rects.zero
   in
   let shifted_layout_rect id =
-    Option.bind !host_cell (fun host -> Lui_host.presented_rect host id) in
+    match !host_cell with
+    | None -> None
+    | Some host -> Lui_host.presented_rect host id
+  in
   let shifted_rect id = Option.value ~default:Rects.zero (shifted_layout_rect id) in
   let walk_visible_frames ?after visit =
     let host = Option.get !host_cell in
