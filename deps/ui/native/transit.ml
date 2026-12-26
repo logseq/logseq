@@ -893,27 +893,26 @@ let rec parse_wire_value context parser =
 
 and parse_wire_plain_array context parser =
   (* The opening bracket is already consumed. *)
-  let rec loop acc allow_empty =
-    json_skip_ws parser;
-    if json_peek parser = ']' then begin
-      if not allow_empty then json_error parser "trailing comma in array";
-      parser.jp_pos <- parser.jp_pos + 1;
-      Wire.Array (List.rev acc)
-    end
-    else begin
+  json_skip_ws parser;
+  if json_peek parser = ']' then begin
+    parser.jp_pos <- parser.jp_pos + 1;
+    Wire.Array []
+  end
+  else begin
+    let[@tail_mod_cons] rec elements () =
       let value = parse_wire_value context parser in
       json_skip_ws parser;
       match json_peek parser with
       | ',' ->
           parser.jp_pos <- parser.jp_pos + 1;
-          loop (value :: acc) false
+          value :: elements ()
       | ']' ->
           parser.jp_pos <- parser.jp_pos + 1;
-          Wire.Array (List.rev (value :: acc))
+          [ value ]
       | _ -> json_error parser "expected array separator"
-    end
-  in
-  loop [] true
+    in
+    Wire.Array (elements ())
+  end
 
 and parse_wire_map_key_value context parser =
   json_skip_ws parser;
@@ -922,37 +921,32 @@ and parse_wire_map_key_value context parser =
 
 and parse_wire_string_key_map context parser =
   (* The array marker [^ ] is already consumed. *)
-  let rec loop acc =
+  let[@tail_mod_cons] rec entries () =
+    let key = parse_wire_map_key_value context parser in
     json_skip_ws parser;
-    if json_peek parser = ']' then json_error parser "trailing comma in Transit map"
-    else begin
-      let key = parse_wire_map_key_value context parser in
-      json_skip_ws parser;
-      json_expect parser ',';
-      let value = parse_wire_value context parser in
-      json_skip_ws parser;
-      match json_peek parser with
-      | ',' ->
-          parser.jp_pos <- parser.jp_pos + 1;
-          loop ((key, value) :: acc)
-      | ']' ->
-          parser.jp_pos <- parser.jp_pos + 1;
-          Wire.Map (List.rev ((key, value) :: acc))
-      | _ -> json_error parser "expected map separator"
-    end
+    json_expect parser ',';
+    let value = parse_wire_value context parser in
+    json_skip_ws parser;
+    match json_peek parser with
+    | ',' ->
+        parser.jp_pos <- parser.jp_pos + 1;
+        (key, value) :: entries ()
+    | ']' ->
+        parser.jp_pos <- parser.jp_pos + 1;
+        [ key, value ]
+    | _ -> json_error parser "expected map separator"
   in
-  loop []
+  Wire.Map (entries ())
 
 and parse_wire_flat_map context parser =
   (* Used by ~#cmap: keys are regular transit values. *)
-  let rec loop acc allow_empty =
-    json_skip_ws parser;
-    if json_peek parser = ']' then begin
-      if not allow_empty then json_error parser "trailing comma in cmap";
-      parser.jp_pos <- parser.jp_pos + 1;
-      Wire.Map (List.rev acc)
-    end
-    else begin
+  json_skip_ws parser;
+  if json_peek parser = ']' then begin
+    parser.jp_pos <- parser.jp_pos + 1;
+    Wire.Map []
+  end
+  else begin
+    let[@tail_mod_cons] rec entries () =
       let key = parse_wire_value context parser in
       json_skip_ws parser;
       json_expect parser ',';
@@ -961,14 +955,14 @@ and parse_wire_flat_map context parser =
       match json_peek parser with
       | ',' ->
           parser.jp_pos <- parser.jp_pos + 1;
-          loop ((key, value) :: acc) false
+          (key, value) :: entries ()
       | ']' ->
           parser.jp_pos <- parser.jp_pos + 1;
-          Wire.Map (List.rev ((key, value) :: acc))
+          [ key, value ]
       | _ -> json_error parser "expected cmap separator"
-    end
-  in
-  loop [] true
+    in
+    Wire.Map (entries ())
+  end
 
 and parse_wire_tagged_array_value context parser tag =
   json_skip_ws parser;
@@ -1090,30 +1084,33 @@ and parse_wire_object context parser =
         else begin
           restore_read_context context snapshot;
           parser.jp_pos <- object_start;
-          parse_wire_object_entries context parser []
+          parse_wire_object_entries context parser
         end
     | None ->
         restore_read_context context snapshot;
         parser.jp_pos <- object_start;
-        parse_wire_object_entries context parser []
+        parse_wire_object_entries context parser
   end
 
-and parse_wire_object_entries context parser acc =
-  let key = parse_json_string parser in
-  json_skip_ws parser;
-  json_expect parser ':';
-  let key = decode_wire_map_key context key in
-  let value = parse_wire_value context parser in
-  json_skip_ws parser;
-  match json_peek parser with
-  | ',' ->
-      parser.jp_pos <- parser.jp_pos + 1;
-      json_skip_ws parser;
-      parse_wire_object_entries context parser ((key, value) :: acc)
-  | '}' ->
-      parser.jp_pos <- parser.jp_pos + 1;
-      Wire.Map (List.rev ((key, value) :: acc))
-  | _ -> json_error parser "expected object separator"
+and parse_wire_object_entries context parser =
+  let[@tail_mod_cons] rec entries () =
+    let key = parse_json_string parser in
+    json_skip_ws parser;
+    json_expect parser ':';
+    let key = decode_wire_map_key context key in
+    let value = parse_wire_value context parser in
+    json_skip_ws parser;
+    match json_peek parser with
+    | ',' ->
+        parser.jp_pos <- parser.jp_pos + 1;
+        json_skip_ws parser;
+        (key, value) :: entries ()
+    | '}' ->
+        parser.jp_pos <- parser.jp_pos + 1;
+        [ key, value ]
+    | _ -> json_error parser "expected object separator"
+  in
+  Wire.Map (entries ())
 
 let wire_of_direct_string text =
   protect_decode (fun () ->
