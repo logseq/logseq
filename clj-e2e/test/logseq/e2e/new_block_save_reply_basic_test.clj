@@ -6,6 +6,9 @@
   A menu the user opened in the new block meanwhile (\"#\" for tags, \"/\"
   for commands) stays open when that reply comes. The app tidies up after
   the save only while its editor is still on the block Enter was pressed in.
+  Wherever the caret is in the block (at its start, Enter inserts the new
+  block above it), the new block's editor shows on that broadcast, without
+  the reply, and what's typed there is kept once the reply comes.
   These tests hold the worker's replies to outliner ops, as a busy worker
   would be late with them, so the window stays open for as long as the test
   needs."
@@ -270,3 +273,129 @@
           (k/esc)
           (util/wait-for-page-fn! "the commands menu closed" (str "(ref) => !(" menu-js ")(ref).open") "commands")
           (util/exit-edit))))))
+
+(def ^:private page-blocks-js
+  "The ids of the page's blocks, in the order they show."
+  "() => Array.from(document.querySelectorAll('.ls-page-blocks .ls-block[blockid]'))
+           .map((b) => b.getAttribute('blockid'))")
+
+(def ^:private editor-next-to-js
+  "Whether the editor shows, focused, on a block that wasn't on the page
+  before (`before`), right `side` (\"above\" or \"below\") of the block
+  `id`, with `value` as its text and the caret at its start. Returns that
+  block's id, or false."
+  (str "({id, side, before, value}) => {
+          const e = (" editor-js ")();
+          const t = document.querySelector('.editor-wrapper textarea');
+          const ids = (" page-blocks-js ")();
+          const i = ids.indexOf(id);
+          const next = i < 0 ? undefined : ids[side === 'above' ? i - 1 : i + 1];
+          return !!e && e.focused && t.getClientRects().length > 0
+                 && e.id === next && !before.includes(e.id)
+                 && e.value === value && t.selectionStart === 0 && t.selectionEnd === 0
+                 && e.id;
+        }"))
+
+(defn- page-titles
+  "The titles of the page's blocks, in order, as the UI's db has them."
+  []
+  (util/page-value "start reading the page's blocks"
+                   "() => { window.__e2eTree = undefined;
+                            const titles = [];
+                            const walk = (b) => { titles.push(b.title ?? null); (b.children || []).forEach(walk); };
+                            window.logseq.api.get_current_page_blocks_tree().then(
+                              (bs) => { (bs || []).forEach(walk); window.__e2eTree = { titles }; },
+                              (e) => { window.__e2eTree = { error: String(e) }; }); }"
+                   nil)
+  (util/wait-for-page-fn! "the page's blocks read" "() => window.__e2eTree !== undefined" nil)
+  (let [{:strs [titles error]} (util/page-value "the page's blocks" "() => window.__e2eTree" nil)]
+    (when error
+      (throw (ex-info (str "reading the page's blocks failed: " error) {})))
+    titles))
+
+(defn- caret-to!
+  "Puts the caret at `pos` in the block being edited, with the keyboard."
+  [pos]
+  (util/move-cursor-to-start)
+  (dotimes [_ pos] (k/arrow-right))
+  (util/wait-for-page-fn! (str "the caret at " pos)
+                          "(pos) => { const e = document.querySelector('.editor-wrapper textarea');
+                                      return !!e && e.selectionStart === pos && e.selectionEnd === pos; }"
+                          pos))
+
+(defn- enter-with-held-reply-edits-at-once!
+  "The block being edited holds `text`. Puts the caret at `pos` in it, holds
+  the db worker's reply to Enter's save and presses Enter. With the reply
+  still held, the editor shows on the block it's on when the reply is fast:
+  a new block right `side` (\"above\" or \"below\") of the block Enter was
+  pressed in, with `new-text` and the caret at its start. Typing \"typed\"
+  lands there. Then the reply is let through: the editor stays, the block
+  Enter was pressed in holds `saved-text`, and the page's blocks are
+  `titles`, what was typed in each, nothing lost or twice."
+  [{:keys [text pos side new-text saved-text titles]}]
+  (let [saved-id (b/editing-block-id)
+        before (util/page-value "the page's blocks" page-blocks-js nil)]
+    (is (= text (get (util/page-value "the editor" editor-js nil) "value"))
+        "the block Enter is pressed in holds the text")
+    (caret-to! pos)
+    (let [{:strs [sent]} (replies)]
+      (util/page-value "mark what's sent from here on, and hold the db worker's replies"
+                       "() => { const s = window.__e2eReplies; s.mark = s.seq; s.hold = true; }" nil)
+      (k/enter)
+      ;; the reply stays held until it's let through below: an editor that
+      ;; shows here shows without it
+      (util/wait-for-page-fn! (format "the editor, with the reply held: on a new block %s the one Enter was pressed in, its text %s, the caret at its start"
+                                      side (pr-str new-text))
+                              (str "(arg) => !!(" editor-next-to-js ")(arg)")
+                              {"id" saved-id "side" side "before" before "value" new-text})
+      (let [new-id (b/editing-block-id)
+            {:strs [delivered] sent' "sent"} (replies)]
+        (is (> sent' sent) "Enter's save was sent to the db worker")
+        (is (< delivered sent') "the editor shows before the worker's reply to Enter's save")
+        (util/press-seq "typed" {:delay 20})
+        (util/wait-for-page-fn! "what's typed in the new block's editor"
+                                (str "({id, value}) => { const e = (" editor-js ")();
+                                                         return !!e && e.id === id && e.value === value && e.focused; }")
+                                {"id" new-id "value" (str "typed" new-text)})
+        (let [{:strs [sent delivered]} (replies)]
+          (is (< delivered sent) "typed before the worker's reply to Enter's save"))
+        (util/page-value "release the held replies"
+                         "() => { setTimeout(() => window.__e2eReplies.release(), 0); }" nil)
+        (wait-for-quiet!)
+        (is (= {"id" new-id "value" (str "typed" new-text) "focused" true}
+               (util/page-value "the editor" editor-js nil))
+            "the new block is still edited once the late reply is in, its text what was typed")
+        (util/exit-edit)
+        (wait-for-quiet!)
+        (is (= saved-text (db-title saved-id)) "Enter saved the block it was pressed in")
+        (is (= (str "typed" new-text) (db-title new-id)) "what was typed is saved in the new block")
+        (is (= titles (page-titles)) "the page's blocks, nothing lost or twice")))))
+
+(deftest enter-at-the-start-with-the-save-reply-held-edits-the-new-block-above-at-once
+  (testing "Enter at the start of a block after another: the new block above is edited at once"
+    (b/new-block "left right")
+    (enter-with-held-reply-edits-at-once! {:text "left right" :pos 0 :side "above" :new-text ""
+                                           :saved-text "left right"
+                                           :titles ["" "typed" "left right"]})))
+
+(deftest enter-at-the-start-of-the-first-block-with-the-save-reply-held-edits-the-new-block-above-at-once
+  (testing "Enter at the start of the page's first block: the new first block is edited at once"
+    (b/open-last-block)
+    (b/save-block "left right")
+    (enter-with-held-reply-edits-at-once! {:text "left right" :pos 0 :side "above" :new-text ""
+                                           :saved-text "left right"
+                                           :titles ["typed" "left right"]})))
+
+(deftest enter-in-the-middle-with-the-save-reply-held-edits-the-new-block-below-at-once
+  (testing "Enter in the middle of a block: the new block below, with the text after the caret, is edited at once"
+    (b/new-block "left right")
+    (enter-with-held-reply-edits-at-once! {:text "left right" :pos 4 :side "below" :new-text "right"
+                                           :saved-text "left"
+                                           :titles ["" "left" "typedright"]})))
+
+(deftest enter-at-the-end-with-the-save-reply-held-edits-the-new-block-below-at-once
+  (testing "Enter at the end of a block: the new empty block below is edited at once"
+    (b/new-block "left right")
+    (enter-with-held-reply-edits-at-once! {:text "left right" :pos 10 :side "below" :new-text ""
+                                           :saved-text "left right"
+                                           :titles ["" "left right" "typed"]})))
