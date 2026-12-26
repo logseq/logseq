@@ -1152,7 +1152,9 @@ let reference_disclosure ~registry ~profile =
   let root = Test_check.block "reference-root" "Reference root" ~children:[child;empty] in
   let blank = Test_check.block "reference-blank" "" in
   let child = {child with Model.block_children = child.Model.block_children @ [blank]} in
-  let root = {root with Model.block_children = [child;empty]; block_tags = ["Reference tag"]} in
+  let journal = {(Test_check.block "reference-journal" "Dec 24th, 2026") with
+    Model.block_is_page = true; block_tag_idents = ["logseq.class/Journal"]} in
+  let root = {root with Model.block_children = [child;empty;journal]; block_tags = ["Reference tag"]} in
   Fun.protect ~finally:(fun () ->
     Editor_state.st := previous_editor; Editor_state.field_sigs_opt := previous_fields;
     Settings_state.st := previous_settings;
@@ -1180,6 +1182,8 @@ let reference_disclosure ~registry ~profile =
           (nodes session) in
       check "Linked-reference roots and children advertise editability"
         (editable "reference-root" && editable child_id);
+      check "Journal page rows do not advertise editability"
+        (not (editable "reference-journal"));
       let content_columns = List.filter (fun node ->
         class_has node "block-content-or-editor-inner") (nodes session) in
       check "A single reference tag mounts one interactive chip"
@@ -7193,6 +7197,13 @@ let run_views ~registry ~profile ~finish =
     trigger_pending:=false;fire ();
     check "resolved anchor geometry places the tooltip below its button"
       (Option.map (fun t -> t.Tooltip.tip_x,t.tip_y) (shown ())=Some (116.,132.));
+    fire ();
+    check "placement waits for the trigger measurement refreshed after the anchor read"
+      (Option.map (fun t -> t.Tooltip.tip_visible) (shown ())=Some false
+       && List.length !pending=1);
+    trigger_pending:=false;fire ();
+    check "the refreshed trigger measurement completes placement"
+      (Option.map (fun t -> t.Tooltip.tip_visible) (shown ())=Some true);
     Tooltip.hide ();pending:=[];
     trigger_pending:=true;move (Some button);fire ();Tooltip.hide ();
     trigger_pending:=false;fire ();
@@ -7259,6 +7270,17 @@ let run_views ~registry ~profile ~finish =
          | Keymap_data.Shortcut row -> Some (Keymap_data.command_id row.title)
          | Keymap_data.Category _ -> None)
   in
+  let localized_command_label id =
+    Keymap_data.items
+    |> List.find_map (function
+         | Keymap_data.Shortcut row
+           when Keymap_data.command_id row.title = id ->
+             Some (Settings_shortcuts.keymap_label row)
+         | _ -> None)
+  in
+  check "Tab shortcut commands use localized names"
+    (List.map localized_command_label ["tabs/new";"tabs/next";"tabs/prev"]
+     = [Some "New tab";Some "Next tab";Some "Previous tab"]);
   check "Keymap catalog omits toggle-document-mode (master has no category row)"
     (not (List.mem "ui/toggle-document-mode" catalog_ids));
   check "Keymap catalog omits goto-plugins (master has no category row)"
@@ -7735,7 +7757,7 @@ let run_views ~registry ~profile ~finish =
       check ("a closed block menu cannot consume another menu's " ^ key)
         (not !consumed)) ["ArrowDown";"Enter"];
     check "block-menu listeners cannot focus or activate foreign menu items" (!foreign_actions=0);
-    let cm : Popups_state.cm = {epoch=0;cx=0.;cy=0.;atop=0.;flip=false;block_id="context-fixture";occurrence_id=None;occurrence_type=None;scope="main";
+    let cm : Popups_state.cm = {epoch=0;cx=0.;cy=0.;atop=0.;abot=0.;flip=false;block_id="context-fixture";occurrence_id=None;occurrence_type=None;scope="main";
       multi=false;entries=[Ci_item ("Action",None,"fixture-action")];
       sub_open=(-1);sub_xy=(0.,0.);sub_focus_first=false;highlighted=None;tag=None;ref_target=None;link_target=None;
       math_tex=None} in

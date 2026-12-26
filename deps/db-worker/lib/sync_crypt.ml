@@ -717,8 +717,13 @@ let get_user_rsa_key_pair_from_idb_impl base user_id =
   match base, user_id with
   | Some b, Some u ->
       bind (get_item (user_rsa_key_pair_idb_key b u)) (fun pair_w ->
-          let pair = transit_read_value pair_w in
-          pure (if user_rsa_key_pair_valid pair then Some pair else None))
+          (* Cached key material is external persisted state. An unreadable
+             entry is a cache miss; the server fetch below overwrites it. *)
+          let pair = try Some (transit_read_value pair_w) with _ -> None in
+          pure
+            (match pair with
+             | Some pair when user_rsa_key_pair_valid pair -> Some pair
+             | _ -> None))
   | _ -> pure None
 
 let get_user_rsa_key_pair_from_idb_fn :
@@ -1246,8 +1251,13 @@ let upsert_graph_encrypted_aes_key_fn : (string -> string -> string -> Wire.t t)
 let load_user_rsa_key_material_impl base (user_id : string) (graph_id : string option) :
     (Wire.t * Wire.t) t =
   let ui_password_ref : string option ref = ref None in
+  (* Transport failures can happen before any cached key pair is loaded. They
+     are not evidence that the cache is corrupt, so only refresh the cache
+     after a pair was successfully loaded and then failed validation/decrypt. *)
+  let key_pair_loaded = ref false in
   let load_once () =
     bind (!ensure_user_rsa_key_pair_raw_fn base Wire.Nil) (fun pair ->
+        key_pair_loaded := true;
         (match Wire.get "public-key" pair, Wire.get "encrypted-private-key" pair with
          | Some (Wire.String _), Some (Wire.String _) -> ()
          | _ ->
@@ -1276,6 +1286,7 @@ let load_user_rsa_key_material_impl base (user_id : string) (graph_id : string o
   bind
     (catch (load_once ()) (fun err ->
          if not (user_rsa_key_cache_retryable_error err) then error err
+         else if not !key_pair_loaded then error err
          else
            catch
              (bind (!clear_user_rsa_key_pair_cache_fn (Some base) (Some user_id))

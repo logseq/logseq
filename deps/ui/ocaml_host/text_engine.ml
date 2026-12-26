@@ -35,12 +35,12 @@ let scene_text_params =
 
 (* Cache key for one rasterized glyph in an atlas. *)
 type glyph_key = {
-  gk_font : Lui_text.font;
-  gk_id : int;
-  gk_sub : int;   (* quantized subpixel origin slot *)
-  gk_shade : int; (* quantized ink luminance, 0..8 *)
-  gk_scale : int; (* device scale, thousandths *)
-  gk_coverage : Host_platform.display_coverage;
+  mutable gk_font : Lui_text.font;
+  mutable gk_id : int;
+  mutable gk_sub : int;   (* quantized subpixel origin slot *)
+  mutable gk_shade : int; (* quantized ink luminance, 0..8 *)
+  mutable gk_scale : int; (* device scale, thousandths *)
+  mutable gk_coverage : Host_platform.display_coverage;
 }
 
 (* Atlas position plus the bitmap's draw offsets — everything the
@@ -105,6 +105,7 @@ type t = {
   store : unit -> Lui_store.t;
   coverage : unit -> Host_platform.display_coverage;
   slots : (glyph_key, slot option) Hashtbl.t;
+  mutable glyph_probe : glyph_key option;
   layouts : Lui_text.Cache.t;
   font_cache : font_cache;
   editing_layouts : (int, int * Lui_text.Cache.t) Hashtbl.t;
@@ -131,7 +132,8 @@ type t = {
 
 let create_with_coverage ~coverage ~scene ~scale ~store =
   { scene; scale; store; coverage;
-    slots = Hashtbl.create 512; layouts = Lui_text.Cache.create ~max_bytes:4096 384;
+    slots = Hashtbl.create 512; glyph_probe = None;
+    layouts = Lui_text.Cache.create ~max_bytes:4096 384;
     font_cache = {fonts=Hashtbl.create 64; font_metrics=Hashtbl.create 64; font_stamp=None};
     editing_layouts = Hashtbl.create 4; static_layouts = Hashtbl.create 4;
     layout_revision = -1;
@@ -548,14 +550,27 @@ let atlas_put ~colored atlas b =
 (* Rasterize + upload each glyph for its position, shade, scale and coverage. *)
 let slot_of t run_font gid sub shade scale scene =
   let coverage = t.coverage () in
-  let key =
-    { gk_font = run_font; gk_id = gid; gk_sub = sub;
-      gk_shade = shade; gk_scale = int_of_float (scale *. 1024.);
-      gk_coverage = coverage }
+  let scale_key = int_of_float (scale *. 1024.) in
+  let probe =
+    match t.glyph_probe with
+    | Some probe -> probe
+    | None ->
+        let probe =
+          { gk_font = run_font; gk_id = 0; gk_sub = 0; gk_shade = 0;
+            gk_scale = 0; gk_coverage = coverage }
+        in
+        t.glyph_probe <- Some probe;
+        probe
   in
-  match Hashtbl.find_opt t.slots key with
-  | Some s -> s
-  | None ->
+  probe.gk_font <- run_font;
+  probe.gk_id <- gid;
+  probe.gk_sub <- sub;
+  probe.gk_shade <- shade;
+  probe.gk_scale <- scale_key;
+  probe.gk_coverage <- coverage;
+  match Hashtbl.find t.slots probe with
+  | s -> s
+  | exception Not_found ->
     let n = Lui_text.subpixel_positions ~scale run_font in
     let dx = if n <= 1 then 0. else float sub /. float n in
     let slot =
@@ -579,7 +594,11 @@ let slot_of t run_font gid sub shade scale scene =
          | None -> None)
       | _ -> None
     in
-    Hashtbl.replace t.slots key slot;
+    let stored_key =
+      { gk_font = run_font; gk_id = gid; gk_sub = sub; gk_shade = shade;
+        gk_scale = scale_key; gk_coverage = coverage }
+    in
+    Hashtbl.replace t.slots stored_key slot;
     slot
 
 (* ---- paint hook ---- *)

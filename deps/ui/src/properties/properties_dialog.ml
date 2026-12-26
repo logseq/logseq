@@ -39,7 +39,7 @@ type phase =
   | Node_tags of W.t (* property entity *)
   | Value_edit of W.t (* property entity *)
 
-type placement = Centered | Point of float * float
+type placement = Centered
   | Anchor_rect of (float * float * float * float) | Trigger of string | Dialog_trigger of string
 
 (* one open dialog at a time (cljs treats it as the single active
@@ -1025,7 +1025,7 @@ let host ~in_dialog : t =
   let s = state_signal context.Lui_ui.ui_scheduler in
   let owns = function
     | Dialog_trigger _ -> in_dialog
-    | Centered | Point _ | Anchor_rect _ | Trigger _ -> not in_dialog in
+    | Centered | Anchor_rect _ | Trigger _ -> not in_dialog in
   (reactive ~equal:(==)
      (fun dopt ->
         match dopt with
@@ -1034,14 +1034,12 @@ let host ~in_dialog : t =
         | Some d -> with_phase d (fun phase ->
             match d.d_placement with
             | Trigger key | Dialog_trigger key -> trigger_popover key d phase
-            | (Point _ | Anchor_rect _) as placement ->
-                let target = match placement with
-                  | Point (x, y) -> At (x, y)
-                  | Anchor_rect rect ->
-                      let x, y, width, height = Properties_popup.virtual_anchor_rect rect in
-                      Anchor {side = `below; source = Rect {x; y; width; height};
-                        align = `start; offset = 0.; align_offset = 0.}
-                  | Centered | Trigger _ | Dialog_trigger _ -> assert false in
+            | Anchor_rect rect ->
+                let x, y, width, height = Properties_popup.virtual_anchor_rect rect in
+                let target =
+                  Anchor {side = `below; source = Rect {x; y; width; height};
+                    align = `start; offset = 0.; align_offset = 0.}
+                in
                 Ui_components.with_props
                   [Ui_components.Prop.font_size "14px";
                    Ui_components.Prop.line_height "20px";
@@ -1097,8 +1095,8 @@ let open_at ?(on_close = fun () -> ()) ~remove ~phase placement target =
   current_on_close := on_close;
   publish (Some d)
 
-let open_dialog ?on_close ?(remove = false) ?(phase = Prop_select) ?anchor target =
-  open_at ?on_close ~remove ~phase (match anchor with Some (x,y) -> Point (x,y) | None -> Centered) target
+let open_dialog ?on_close ?(remove = false) ?(phase = Prop_select) target =
+  open_at ?on_close ~remove ~phase Centered target
 
 (* Trigger-owned dialogs render outside their button row and anchor to
    this accessibility identifier, so panel reconciliation cannot unmount
@@ -1309,9 +1307,30 @@ let open_for_block_with_property ?context_revision ?scope ?view_parent ?on_close
             (".ls-block[data-blockid='" ^ uuid ^ "']")
         with
         | Some _ ->
-            measure_anchor ("ls-block-" ^ uuid)
-              ~ok:(fun (rx, ry, _rw, rh) ->
-                if valid () then open_now (Point (rx +. 24., ry +. rh +. 4.)))
+            let anchor_id =
+              match Editor_state.editing () with
+              | Some e when e.Editor_state.uuid = uuid -> "editor-edit-block-" ^ uuid
+              | _ -> "ls-block-" ^ uuid
+            in
+            measure_anchor anchor_id
+              ~ok:(fun (rx, ry, rw, rh) ->
+                (* Prefer the whole invocation block while either side leaves
+                   usable collision-free space. Only when the block consumes the
+                   viewport does that anchor collapse the picker; then fall back
+                   to its final text line so the picker remains usable. *)
+                let collision_padding = 8. in
+                let collision_free_height =
+                  Float.max (ry -. collision_padding)
+                    (Ui_services.dom_viewport_height () -. (ry +. rh) -. collision_padding)
+                in
+                let edge_height = Float.min rh 24. in
+                let rect =
+                  if collision_free_height < 120. && rh > edge_height then
+                    (rx, ry +. rh -. edge_height, rw, edge_height)
+                  else
+                    (rx, ry, rw, rh)
+                in
+                if valid () then open_now (Anchor_rect rect))
               ~fallback:(fun () -> if valid () then open_now Centered)
         | None -> open_now Centered)
     | other -> open_now other
