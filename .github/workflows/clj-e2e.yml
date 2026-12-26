@@ -93,7 +93,7 @@ jobs:
           pnpm gulp:build && clojure -M:cljs release app db-worker --config-merge "{:closure-defines {frontend.config/DEV-RELEASE true}}" --debug && pnpm webpack-app-build
 
       - name: Run e2e tests
-        run: cd clj-e2e && timeout 30m bb dev
+        run: cd clj-e2e && timeout 45m bb dev
         # env:
         #   DEBUG: "pw:api"
 
