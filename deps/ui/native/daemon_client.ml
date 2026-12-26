@@ -1316,24 +1316,13 @@ let trim_bounds s start stop =
   done;
   (!first, !last)
 
-let has_prefix_in s start stop prefix =
-  let len = String.length prefix in
-  if stop - start < len then false
-  else begin
-    let i = ref 0 in
-    while !i < len && s.[start + !i] = prefix.[!i] do
-      incr i
-    done;
-    !i = len
-  end
-
 (* SSE: lines "data: {json}"; payload is a transit string carrying
    [<kw> ...]. *)
 let sse_thread ~host ~port ~path ~state ~on_ready ~emit =
   http_get_stream ~host ~port ~path ~state ~on_ready
     ~on_line:(fun line ->
       let line_start, line_stop = trim_bounds line 0 (String.length line) in
-      if line_stop - line_start > 5 && has_prefix_in line line_start line_stop "data:" then
+      if line_stop - line_start > 5 && Str_util.starts_at line line_start "data:" then
         let data_start, data_stop = trim_bounds line (line_start + 5) line_stop in
         let data = String.sub line data_start (data_stop - data_start) in
         (match (try Some (Js.Json.parseExn data) with _ -> None) with
