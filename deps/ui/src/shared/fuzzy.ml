@@ -193,23 +193,13 @@ let str_len_distance s1 s2 =
 
 let starts_with s prefix =
   let n = String.length prefix in
-  let rec loop i =
-    if i = n then true
-    else if String.get s i <> String.get prefix i then false
-    else loop (i + 1)
-  in
-  String.length s >= n && loop 0
+  String.length s >= n && String.sub s 0 n = prefix
 
 let index_of s sub =
   let n = String.length s and m = String.length sub in
-  let rec matches i j =
-    if j = m then true
-    else if String.get s (i + j) <> String.get sub j then false
-    else matches i (j + 1)
-  in
   let rec scan i =
     if i + m > n then None
-    else if matches i 0 then Some i
+    else if String.sub s i m = sub then Some i
     else scan (i + 1)
   in
   if m = 0 then Some 0 else scan 0
