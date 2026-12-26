@@ -1305,7 +1305,7 @@ let post_ordered_invoke t base_url name args =
   end
 
 let trim_bounds s start stop =
-  let space c = c = ' ' || c = '\t' || c = '\r' || c = '\n' in
+  let space c = c = ' ' || c = '\t' || c = '\r' || c = '\n' || c = '\012' in
   let last = ref stop in
   while !last > start && space s.[!last - 1] do
     decr last
