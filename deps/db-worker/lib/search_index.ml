@@ -609,15 +609,6 @@ let find_non_overlap_term_match (text_lc : U16.t) (term : string)
    coordinates, while snippets and highlights are sliced from the original
    string. Only match endpoints are needed, so scan the original UTF-16 units once
    and fill just those endpoints instead of dense boundary arrays. *)
-let rec remap_lowercase_boundary_matches starts ends index = function
-  | [] -> []
-  | m :: rest ->
-      let idx = starts.(index) and mend = ends.(index) in
-      if idx < 0 || mend < 0 then
-        invalid_arg "Missing lowercase boundary mapping";
-      { m with idx; len = mend - idx; mend }
-      :: remap_lowercase_boundary_matches starts ends (index + 1) rest
-
 let map_lowercase_boundaries text lower_len matches =
   let lowercase_len_cache = Hashtbl.create 31 in
   let items = Array.of_list matches in
@@ -631,13 +622,7 @@ let map_lowercase_boundaries text lower_len matches =
   let original_pos = ref 0 in
   let lower_pos = ref 0 in
   while !original_pos < n do
-    let scalar_len =
-      if !original_pos + 1 < n && original.(!original_pos) >= 0xD800
-         && original.(!original_pos) <= 0xDBFF
-         && original.(!original_pos + 1) >= 0xDC00
-         && original.(!original_pos + 1) <= 0xDFFF
-      then 2 else 1
-    in
+    let scalar_len = Worker_text.scalar_width original !original_pos in
     let cp =
       if scalar_len = 2 then
         0x10000 + ((original.(!original_pos) - 0xD800) lsl 10)
@@ -676,7 +661,12 @@ let map_lowercase_boundaries text lower_len matches =
   done;
   if !lower_pos <> lower_len then
     invalid_arg "Inconsistent UTF-16 length after lowercasing";
-  remap_lowercase_boundary_matches starts ends 0 matches
+  List.mapi
+    (fun index m ->
+       let idx = starts.(index) and mend = ends.(index) in
+       if idx < 0 || mend < 0 then invalid_arg "Missing lowercase boundary mapping";
+       { m with idx; len = mend - idx; mend })
+    matches
 
 let ascii_only s =
   let rec loop i =
