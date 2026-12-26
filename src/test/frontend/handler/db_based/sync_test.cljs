@@ -4,7 +4,9 @@
             [frontend.config :as config]
             [frontend.db :as db]
             [frontend.flows :as flows]
+            [frontend.context.i18n :refer [t]]
             [frontend.handler.db-based.sync :as db-sync]
+            [frontend.handler.notification :as notification]
             [frontend.persist-db :as persist-db]
             [frontend.handler.repo :as repo-handler]
             [frontend.handler.user :as user-handler]
@@ -163,6 +165,7 @@
            (-> (p/with-redefs [db-sync/http-base (fn [] "http://base")
                                user-handler/task--ensure-id&access-token (fn [resolve _reject]
                                                                            (resolve true))
+                               user-handler/user-uuid (fn [] "user-1")
                                state/<invoke-db-worker (fn [& args]
                                                          (swap! upload-calls conj args)
                                                          (p/resolved :ok))
@@ -179,8 +182,10 @@
                                 (mapv first @upload-calls)))
                          (is (= "refresh-token-1"
                                 (:auth/refresh-token (second (first @upload-calls)))))
-                         (is (= [:thread-api/db-sync-upload-graph "logseq_db_demo"]
-                                (second @upload-calls)))
+                         (is (= [:thread-api/db-sync-upload-graph "logseq_db_demo"
+                                 {:pending-remote-graph {:user-id "user-1" :window-ms 30000}}]
+                                (second @upload-calls))
+                             "the worker gets the user and window the graph is pending for")
                          (is (= 1 @refresh-calls))
                          (is (= ["logseq_db_demo"] @start-calls))))
                (p/catch (fn [e]
@@ -437,12 +442,13 @@
 (defn- <run-upload-graph-with-remote-lists!
   "Runs `<rtc-upload-graph!` for logseq_db_demo through the real
   `<get-remote-graphs` and `<rtc-start!`. The worker's upload resolves to
-  `uploaded`, and each `GET /graphs` answers with the next of `remote-lists`.
-  Resolves to what happened."
+  `uploaded`, or gives `(uploaded)` when it's a fn, and each `GET /graphs`
+  answers with the next of `remote-lists`. Resolves to what happened."
   [uploaded remote-lists]
   (let [worker-calls (atom [])
         list-calls (atom 0)
-        repo-refreshes (atom 0)]
+        repo-refreshes (atom 0)
+        notifications (atom [])]
     (p/with-redefs [db-sync/http-base (fn [] "http://base")
                     user-handler/task--ensure-id&access-token (fn [resolve _reject]
                                                                 (resolve true))
@@ -459,16 +465,22 @@
                                                   (p/resolved nil))
                     state/<invoke-db-worker (fn [& args]
                                               (swap! worker-calls conj (vec args))
-                                              (p/resolved
-                                               (if (= :thread-api/db-sync-upload-graph (first args))
-                                                 uploaded
-                                                 :ok)))]
-      (p/let [_ (db-sync/<rtc-upload-graph! "logseq_db_demo" true)]
-        {:graphs-after-upload (state/get-rtc-graphs)
+                                              (if (= :thread-api/db-sync-upload-graph (first args))
+                                                (if (fn? uploaded) (uploaded) (p/resolved uploaded))
+                                                (p/resolved :ok)))
+                    notification/show! (fn [& args]
+                                         (swap! notifications conj (vec args)))]
+      (p/let [{upload-error :error} (-> (db-sync/<rtc-upload-graph! "logseq_db_demo" true)
+                                        (p/then (constantly nil))
+                                        ;; a handler returning an error rejects with it
+                                        (p/catch (fn [error] {:error error})))]
+        {:upload-error upload-error
+         :graphs-after-upload (state/get-rtc-graphs)
          :should-start? (#'db-sync/should-start-rtc? "logseq_db_demo")
          :worker-ops (mapv first @worker-calls)
          :list-calls @list-calls
-         :repo-refreshes @repo-refreshes}))))
+         :repo-refreshes @repo-refreshes
+         :notifications @notifications}))))
 
 (def ^:private uploaded-new-graph
   "What the worker's upload resolves to once the last snapshot batch is accepted"
@@ -561,6 +573,85 @@
                          (is (= 1 repo-refreshes) "only the list refresh refreshes repos")
                          (is (empty? (:rtc/pending-remote-graphs @state/state))
                              "the list already has the graph ready, so it isn't pending")))
+               (p/catch (fn [e]
+                          (is false (str e))))
+               (p/finally (fn []
+                            (reset! state/*db-worker worker-prev)
+                            (reset! state/state state-prev)
+                            (done)))))))
+
+(defn- <worker-call-failing-with
+  "What `state/<invoke-db-worker` gives for a worker call that failed with `error`,
+  as the browser's wrapped worker does: it reads the worker's transit answer, the
+  error, in a `p/let`, which rejects with it"
+  [error]
+  (p/let [answer (p/resolved (ldb/write-transit-str error))]
+    (ldb/read-transit-str answer)))
+
+(def ^:private aes-key-retry-gave-up
+  (ex-info "graph aes-key still forbidden after create"
+           {:code :db-sync/pending-graph-aes-key-forbidden
+            :graph-id "graph-new"
+            :attempts 11
+            :elapsed-ms 28950
+            :status 403
+            :url "http://base/e2ee/graphs/graph-new/aes-key"}))
+
+(deftest rtc-upload-graph-shows-upload-failed-when-aes-key-retry-gives-up-test
+  (async done
+         (let [worker-prev @state/*db-worker
+               state-prev @state/state]
+           (reset! state/*db-worker :worker)
+           (swap! state/state assoc :rtc/uploading? false :rtc/graphs [] :rtc/pending-remote-graphs {})
+           (-> (<run-upload-graph-with-remote-lists! #(<worker-call-failing-with aes-key-retry-gave-up)
+                                                     [[listed-other-graph]])
+               (p/then (fn [{:keys [upload-error graphs-after-upload should-start? worker-ops notifications]}]
+                         (is (= [[(t :sync/something-wrong) :error]] notifications)
+                             "the user is told the upload failed")
+                         (is (= :db-sync/pending-graph-aes-key-forbidden (:code (ex-data upload-error)))
+                             "the upload still fails as before")
+                         (is (= [:thread-api/sync-app-state :thread-api/db-sync-upload-graph] worker-ops)
+                             "nothing more is started")
+                         (is (empty? graphs-after-upload))
+                         (is (false? should-start?))
+                         (is (false? (:rtc/uploading? @state/state)))
+                         (is (empty? (:rtc/pending-remote-graphs @state/state)))))
+               (p/catch (fn [e]
+                          (is false (str e))))
+               (p/finally (fn []
+                            (reset! state/*db-worker worker-prev)
+                            (reset! state/state state-prev)
+                            (done)))))))
+
+(deftest rtc-upload-graph-other-failures-show-nothing-as-before-test
+  (async done
+         (let [worker-prev @state/*db-worker
+               state-prev @state/state
+               failures [;; a 403 that isn't a pending graph's
+                         (ex-info "db-sync request failed"
+                                  {:status 403
+                                   :url "http://base/e2ee/graphs/graph-new/aes-key"
+                                   :body {:error "forbidden"}})
+                         (ex-info "db-sync request failed"
+                                  {:status 500
+                                   :url "http://base/graphs"
+                                   :body {:error "failed"}})
+                         (ex-info "remote graph already exists; delete it before uploading again"
+                                  {:code :db-sync/graph-already-exists})]]
+           (reset! state/*db-worker :worker)
+           (-> (reduce (fn [acc failure]
+                         (p/let [outcomes acc
+                                 _ (swap! state/state assoc :rtc/uploading? false :rtc/graphs [])
+                                 outcome (<run-upload-graph-with-remote-lists! #(<worker-call-failing-with failure)
+                                                                               [[listed-other-graph]])]
+                           (conj outcomes [failure outcome])))
+                       (p/resolved [])
+                       failures)
+               (p/then (fn [outcomes]
+                         (doseq [[failure {:keys [upload-error notifications]}] outcomes]
+                           (is (= (ex-data failure) (ex-data upload-error))
+                               (str "the upload fails as before: " (ex-message failure)))
+                           (is (empty? notifications) (ex-message failure)))))
                (p/catch (fn [e]
                           (is false (str e))))
                (p/finally (fn []

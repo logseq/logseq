@@ -499,6 +499,12 @@
                          {:type :db-sync/invalid-member
                           :graph-uuid graph-uuid}))))
 
+(defn- aes-key-retry-gave-up?
+  "The upload stopped because the server kept refusing the aes-key of the graph it
+  just created for the whole pending window."
+  [error]
+  (= :db-sync/pending-graph-aes-key-forbidden (:code (ex-data error))))
+
 (defn <rtc-upload-graph!
   [repo _graph-e2ee?]
   (if-let [operation (active-graph-operation)]
@@ -507,7 +513,16 @@
       (state/set-state! :rtc/uploading? true)
       (-> (p/let [_ (<sync-auth-state-to-db-worker!)
                   user-id (user-handler/user-uuid)
-                  uploaded (state/<invoke-db-worker :thread-api/db-sync-upload-graph repo)
+                  ;; The worker creates the graph before this client can remember
+                  ;; it as pending, so the worker gets the pending user and window
+                  uploaded (-> (state/<invoke-db-worker :thread-api/db-sync-upload-graph repo
+                                                        {:pending-remote-graph
+                                                         {:user-id user-id
+                                                          :window-ms pending-remote-graph-window-ms}})
+                               (p/catch (fn [error]
+                                          (when (aes-key-retry-gave-up? error)
+                                            (notification/show! (t :sync/something-wrong) :error))
+                                          (throw error))))
                   _ (<get-remote-graphs)
                   _ (when (:graph-id uploaded)
                       (<add-created-graph-to-remote-graphs! uploaded user-id))
