@@ -264,7 +264,7 @@ let close server client =
 let write_idle_timeout = 10.
 
 let reply client now fields =
-  let buffer = Buffer.create 4096 in
+  let buffer = Buffer.create 65536 in
   Yojson.Safe.to_buffer buffer (`Assoc (("v", `Int 1) :: fields));
   Buffer.add_char buffer '\n';
   client.stage <- Writing (Buffer.contents buffer, 0);
@@ -361,6 +361,8 @@ let cmdk_item_key attrs =
   else None
 
 let matches store target id =
+  if target = [] then true
+  else begin
   let prop name value = Lui_store.string_prop store id name = Some value in
   let rec loop = function
     | [] -> true
@@ -375,6 +377,7 @@ let matches store target id =
       cmdk_item_key (data_attrs store id) = Some value && loop rest
   in
   loop target
+  end
 
 let utf8_prefix max_bytes value =
   if String.length value <= max_bytes then value
@@ -386,33 +389,38 @@ let utf8_prefix max_bytes value =
     String.sub value 0 !stop
   end
 
+let bounded_string_prop store id max_string_bytes name =
+  json_option json_string
+    (Option.map
+       (fun value ->
+          match max_string_bytes with
+          | None -> value
+          | Some limit -> utf8_prefix limit value)
+       (Lui_store.string_prop store id name))
+
 let tree store ~visible_rect ~focused ~frame target visible max_string_bytes include_data_attrs =
   let nodes = ref [] in
   Lui_store.iter_preorder store (fun id ->
     if matches store target id then begin
       let rect = visible_rect id in
       if not visible || Option.is_some rect then begin
-        let prop name =
-          json_option json_string
-            (Option.map
-               (fun value ->
-                  match max_string_bytes with
-                  | None -> value
-                  | Some limit -> utf8_prefix limit value)
-               (Lui_store.string_prop store id name))
+        let parent_block_uuid = Lui_query.data_attr store id "data-parentblockid" in
+        let cmdk_key =
+          if Lui_query.data_attr store id "data-cmdk-item" = Some "true"
+          then Lui_query.data_attr store id "data-item-key"
+          else None
         in
-        let attrs = data_attrs store id in
         nodes := `Assoc [
           "id", `Int id;
           "parent", json_option json_int (Lui_store.parent store id);
           "kind", `String (Lui_store.kind store id);
-          "identifier", prop "accessibility-identifier";
-          "label", prop "accessibility-label";
-          "text", prop "text";
-          "parentBlockUuid", json_option json_string (List.assoc_opt "data-parentblockid" attrs);
-          "cmdkItemKey", json_option json_string (cmdk_item_key attrs);
-          "key", prop "key";
-          "dataAttrs", (if include_data_attrs then prop "data-attrs" else `Null);
+          "identifier", bounded_string_prop store id max_string_bytes "accessibility-identifier";
+          "label", bounded_string_prop store id max_string_bytes "accessibility-label";
+          "text", bounded_string_prop store id max_string_bytes "text";
+          "parentBlockUuid", json_option json_string parent_block_uuid;
+          "cmdkItemKey", json_option json_string cmdk_key;
+          "key", bounded_string_prop store id max_string_bytes "key";
+          "dataAttrs", (if include_data_attrs then bounded_string_prop store id max_string_bytes "data-attrs" else `Null);
           "focused", `Bool (focused = id);
           "rect", json_option (fun (r : Lui_scene.rect) ->
             `Assoc ["x", `Float r.x; "y", `Float r.y; "width", `Float r.w; "height", `Float r.h])
