@@ -1469,7 +1469,7 @@ let test_flush_pending_honors_stop_upload_debug_flag () =
                 tx_id ];
           (* cljs with-redefs [sync-apply/prepare-upload-tx-entries ...] *)
           Sync_apply.prepare_upload_tx_entries_fn :=
-            (fun ?repo:_repo ?server_db:_server_db _conn _pending ->
+            (fun ?repo:_repo ?server_db:_server_db ?deferred:_deferred _conn _pending ->
                incr prepare_calls;
                ([], [], []));
           ignore (Sync_apply.set_upload_stopped test_repo true);
@@ -3235,7 +3235,7 @@ let test_prepare_upload_drops_deep_missing_refs () =
 let test_flush_missing_dependency ~removed () =
   preserve_state (fun () ->
       Sync_deps.graph_e2ee := Some (fun _ -> false);
-      let conn, ops, _p, child1, _c2, _c3 = setup_parent_child () in
+      let conn, ops, _p, child1, child2, _c3 = setup_parent_child () in
       mark_graph_remote conn;
       with_datascript_conns conn (Some ops) (fun () ->
           let display = Option.get (Worker_state.datascript_conn test_repo) in
@@ -3252,6 +3252,8 @@ let test_flush_missing_dependency ~removed () =
           let title = Printf.sprintf "kept [[%s]]" missing_uuid in
           let waiting = List.init 50 (fun _ -> fresh_uuid ()) in
           let tx_id = List.hd waiting in
+          let newer = fresh_uuid () in
+          let edited = block_uuid_lookup (entity_block_uuid child2) in
           (* Model the pending overlay state behind a dependency wait: the
              target is present in the display graph, but its create has not
              reached the confirmed server base yet. persist-op? false keeps
@@ -3270,19 +3272,26 @@ let test_flush_missing_dependency ~removed () =
           check "fixture target is visible in the display graph"
             (ent_by_block_uuid (Datascript.db display) missing_uuid <> None);
           seed_client_op_txs test_repo
-            (List.map (fun tx_id -> seed_tx ~created_at:1 ~outliner_op:"save-block" tx_id
+            (List.mapi (fun i id ->
+               let uuid = if i = 0 && not removed then entity_block_uuid child2 else Wire.Uuid missing_uuid in
+               let target = block_uuid_lookup uuid in
+               seed_tx ~created_at:1 ~outliner_op:"save-block" id
                 ~forward_ops:
                   [ Wire.Array
                       [ kw "save-block"
                       ; Wire.Array
                           [ wire_map
-                              [ "block/uuid", Wire.Uuid missing_uuid
+                              [ "block/uuid", uuid
                               ; "block/title", Wire.String title ]
                           ; Wire.Nil ] ] ]
                 ~tx_data_v:
                   (tx_data
-                     [ db_add missing_ref "block/title" (Wire.String title)
-                     ; db_add missing_ref "block/refs" missing_ref ])) waiting);
+                     [ db_add target "block/title" (Wire.String title)
+                     ; db_add target "block/refs" missing_ref ])) waiting);
+          if not removed then
+            seed_client_op_txs test_repo
+              [ seed_tx ~created_at:2 ~outliner_op:"save-block" newer
+                  ~tx_data_v:(tx_data [ db_add edited "block/title" (Wire.String "newer") ]) ];
           ignore
             (Db_transact.transact display
                [ db_add (block_uuid_lookup (entity_block_uuid child1))
@@ -3291,7 +3300,7 @@ let test_flush_missing_dependency ~removed () =
           let tail_id =
             match
               List.filter
-                (fun (row : Sync_client_op.pending_tx_row) -> not (List.mem row.tx_id waiting))
+                (fun (row : Sync_client_op.pending_tx_row) -> row.tx_id <> newer && not (List.mem row.tx_id waiting))
                 (Sync_apply.pending_tx_rows test_repo ())
             with
             | [ row ] -> row.tx_id
@@ -3307,6 +3316,8 @@ let test_flush_missing_dependency ~removed () =
             (List.mem tx_id (Sync_client_op.get_pending_local_tx_ids test_repo ()));
           check "missing dependency is not terminal"
             (Sync_client_op.get_failed_local_tx_count test_repo = 0);
+          check "a later save cannot overtake a deferred save on the same block"
+            (not (List.mem newer (sent_tx_ids ())));
           check "dependency wait does not block an independent upload"
             (List.mem tail_id (sent_tx_ids ()));
           Sync_apply.finish_upload_request client;
@@ -3338,7 +3349,13 @@ let test_flush_missing_dependency ~removed () =
                ; Add (Entity_id server_eid, "block/updated-at", Int64 1L) ]);
           flush ();
           check "dependency creation retries the upload"
-            (List.mem tx_id (sent_tx_ids ()))
+            (List.mem tx_id (sent_tx_ids ()));
+          Sync_apply.finish_upload_request client;
+          ignore (Sync_apply.mark_pending_txs_false ~rebuild:false test_repo (sent_tx_ids ()));
+          sent := [];
+          flush ();
+          check "the newer save follows the confirmed earlier batch"
+            (List.mem newer (sent_tx_ids ()))
           end))
 
 (* b96e0400c1: retractEntity on a property entity derives per-value

@@ -2133,7 +2133,14 @@ let unacknowledged_items receipts tx_id =
                 Hashtbl.replace counts item (count - 1);
                 false)
 
-let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
+type deferred_uploads =
+  { mutable written : SSet.t
+  ; mutable batch_count : int }
+
+let deferred_uploads () = { written = SSet.empty; batch_count = 0 }
+
+let prepare_upload_tx_entries ?repo ?server_db ?(deferred = deferred_uploads ())
+    (conn : conn option)
     (pending : Sync_client_op.pending_tx_row list) :
     Wire.t list * string list * Wire.t list =
   upload_refs_reconcile_failure := None;
@@ -2192,10 +2199,21 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
       | Some repo -> Sync_client_op.acknowledged_upload_fragments repo) in
   (* A rebase can rewrite the pending transactions. Each pass computes
      UUID additions and parent edges from the current payloads. *)
+  let previous_deferred = deferred.written in
+  let written_blocks (entry : Sync_client_op.pending_tx_row) =
+    match conn with
+    | None -> []
+    | Some c ->
+        let items = tx_items_of entry.tx in
+        let temp_id_uuid = tx_temp_id_uuid items in
+        List.filter_map (tx_item_entity_block_uuid ~temp_id_uuid (Conn.db c)) items
+  in
   let run_pass
       ~(strict : bool)
       ~(deduplicate_failures : bool)
       (pending : Sync_client_op.pending_tx_row list) =
+    deferred.written <- previous_deferred;
+    deferred.batch_count <- 0;
     created_delta := SSet.empty;
     Hashtbl.reset cycle_kept;
     missing_entity_tx_ids := [];
@@ -2350,7 +2368,13 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
     let rec prepare_prefix prepared = function
       | [] -> List.rev prepared
       | entry :: rest -> (
-          match prepare_entry entry with
+          let result =
+            if not (SSet.is_empty deferred.written)
+               && List.exists (fun uuid -> SSet.mem uuid deferred.written) (written_blocks entry)
+            then Upload_entry_backoff_deferred
+            else prepare_entry entry
+          in
+          match result with
           | Upload_entry_failed ->
               (* A prepared create can give this edit a usable rebase
                  target once its journal receipt has been applied. *)
@@ -2371,7 +2395,12 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                           (tx_item_ref_block_uuids item))
                       (tx_items_of entry.tx)
               then List.rev prepared
-              else prepare_prefix prepared rest
+              else begin
+                deferred.batch_count <- deferred.batch_count + 1;
+                deferred.written <- List.fold_left (fun acc uuid -> SSet.add uuid acc)
+                    deferred.written (written_blocks entry);
+                prepare_prefix prepared rest
+              end
           | Upload_entry_ready items ->
               let wire =
                 Wire.Map
@@ -2690,14 +2719,14 @@ let upload_pending_batch ~repair repo (client : Sync_state.client) (conn : conn)
       Worker_log.info "db-sync/upload-batch-prepare"
         [ "repo", repo
         ; "pending", string_of_int (List.length batch) ];
+      let deferred = deferred_uploads () in
       let rec prepare offset batch =
-        let result = !prepare_upload_tx_entries_fn ~repo
+        let result = !prepare_upload_tx_entries_fn ~repo ~deferred
             ?server_db:(Option.map Conn.db (Sync_state.server_conn repo))
             (Some conn) batch in
         match result with
         | [], [], [] when List.length batch = limit
-                          && List.for_all (fun (e : Sync_client_op.pending_tx_row) ->
-                               Hashtbl.mem upload_prepare_failures (Some repo, e.tx_id)) batch ->
+                          && deferred.batch_count = limit ->
             let offset = offset + limit in
             (match Sync_client_op.get_pending_tx_rows repo ~limit ~offset () with
              | [] -> result
