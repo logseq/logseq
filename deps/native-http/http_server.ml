@@ -325,8 +325,11 @@ let write (res : res) (data : string) : unit =
   Mutex.lock res.res_mu;
   (try
      if not res.res_ended then
-       if res.res_chunked then
-         res_send_raw res (Printf.sprintf "%x\r\n%s\r\n" (String.length data) data)
+       if res.res_chunked then begin
+         res_send_raw res (Printf.sprintf "%x\r\n" (String.length data));
+         res_send_raw res data;
+         res_send_raw res "\r\n"
+       end
        else res_send_raw res data
    with exn ->
      Mutex.unlock res.res_mu;

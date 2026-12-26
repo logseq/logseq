@@ -200,19 +200,114 @@ let parse_argv () : cli_opts =
 
 (* ---- event encoding + SSE ---- *)
 
-(* encode-event-type/payload — OCaml callers always pass strings
-   already (kind names and transit payloads). *)
-let encode_event_type (t : string) : string = t
-let encode_event_payload (p : string) : string = p
+let json_hex_digit n = Char.chr (if n < 10 then n + 48 else n + 87)
+
+let json_escape_widths =
+  Array.init 256 (fun code ->
+      match Char.chr code with
+      | '"' | '\\' | '\b' | '\012' | '\n' | '\r' | '\t' -> 2
+      | '\x00' .. '\x1F' | '\x7F' -> 6
+      | _ -> 1)
+
+let json_escaped_length s =
+  let acc = ref 0 in
+  for i = 0 to String.length s - 1 do
+    acc :=
+      !acc
+      + Array.unsafe_get json_escape_widths
+          (Char.code (String.unsafe_get s i))
+  done;
+  !acc
+
+let blit_string_at src out pos =
+  let len = String.length src in
+  Bytes.blit_string src 0 out pos len;
+  pos + len
+
+let blit_json_escaped s out pos =
+  let len = String.length s in
+  let start = ref 0 in
+  let pos = ref pos in
+  let flush stop =
+    let n = stop - !start in
+    if n > 0 then Bytes.blit_string s !start out !pos n;
+    pos := !pos + n
+  in
+  let rec loop i =
+    if i < len then begin
+      (match s.[i] with
+       | '"' ->
+           flush i;
+           pos := blit_string_at "\\\"" out !pos;
+           start := i + 1
+       | '\\' ->
+           flush i;
+           pos := blit_string_at "\\\\" out !pos;
+           start := i + 1
+       | '\b' ->
+           flush i;
+           pos := blit_string_at "\\b" out !pos;
+           start := i + 1
+       | '\012' ->
+           flush i;
+           pos := blit_string_at "\\f" out !pos;
+           start := i + 1
+       | '\n' ->
+           flush i;
+           pos := blit_string_at "\\n" out !pos;
+           start := i + 1
+       | '\r' ->
+           flush i;
+           pos := blit_string_at "\\r" out !pos;
+           start := i + 1
+       | '\t' ->
+           flush i;
+           pos := blit_string_at "\\t" out !pos;
+           start := i + 1
+       | '\x00' .. '\x1F' | '\x7F' as c ->
+           flush i;
+           let code = Char.code c in
+           Bytes.set out !pos '\\';
+           Bytes.set out (!pos + 1) 'u';
+           Bytes.set out (!pos + 2) '0';
+           Bytes.set out (!pos + 3) '0';
+           Bytes.set out (!pos + 4) (json_hex_digit (code lsr 4));
+           Bytes.set out (!pos + 5) (json_hex_digit (code land 0xf));
+           pos := !pos + 6;
+           start := i + 1
+       | _ -> ());
+      loop (i + 1)
+    end
+  in
+  loop 0;
+  flush len;
+  !pos
+
+let sse_event_message type_ payload =
+  let prefix = "data: {\"type\":\"" in
+  let middle = "\",\"payload\":\"" in
+  let suffix = "\"}\n\n" in
+  let type_len = json_escaped_length type_ in
+  let payload_len = json_escaped_length payload in
+  let total =
+    String.length prefix + type_len + String.length middle + payload_len
+    + String.length suffix
+  in
+  let out = Bytes.create total in
+  let blit_json s escaped_len out pos =
+    if escaped_len = String.length s then blit_string_at s out pos
+    else blit_json_escaped s out pos
+  in
+  let pos = blit_string_at prefix out 0 in
+  let pos = blit_json type_ type_len out pos in
+  let pos = blit_string_at middle out pos in
+  let pos = blit_json payload payload_len out pos in
+  let pos = blit_string_at suffix out pos in
+  if pos <> total then invalid_arg "sse_event_message length mismatch";
+  Bytes.unsafe_to_string out
 
 let handle_event (type_ : string) (payload : string) : unit =
-  let event =
-    Json.stringify
-      (smap
-         [ "type", Wire.String (encode_event_type type_)
-         ; "payload", Wire.String (encode_event_payload payload) ])
-  in
-  let message = "data: " ^ event ^ "\n\n" in
+  let message = sse_event_message type_ payload in
   List.iter
     (fun sink ->
        try sink.write message
