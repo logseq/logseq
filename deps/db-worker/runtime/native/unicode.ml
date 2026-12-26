@@ -25,6 +25,12 @@ let ascii_case_data =
       let u = Uchar.of_int cp in
       (Uucp.Case.Map.to_lower u, Uucp.Case.is_case_ignorable u, Uucp.Case.is_cased u))
 
+let rec buffer_add_uchars output = function
+  | [] -> ()
+  | u :: rest ->
+      Buffer.add_utf_8_uchar output u;
+      buffer_add_uchars output rest
+
 (* Unicode Final_Sigma ignores case-ignorable characters on either side. *)
 let lowercase s =
   let len = String.length s in
@@ -81,7 +87,7 @@ let lowercase s =
              if final_sigma then Buffer.add_utf_8_uchar output (Uchar.of_int 0x03C2)
              else (match mapped with
                | `Self -> Buffer.add_utf_8_uchar output u
-               | `Uchars mapped -> List.iter (Buffer.add_utf_8_uchar output) mapped));
+               | `Uchars mapped -> buffer_add_uchars output mapped));
         loop (i + width)
           (if case_ignorable then preceding else cased)
       end
