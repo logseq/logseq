@@ -27,8 +27,10 @@ npx logseq-plugin check reading-list --built
 
 Use `sidebar` for search over sample notes, `layout` for a compact tab
 strip, `independent-panes` for separate counters or `workspace-controls`
-for native tab badges and review controls. Each starter exports `run` and
-uses just `editor-command`. The JSON from `describe` lists the starter
+for native tab badges and review controls. `workspace-tabs` follows the
+app's real tabs. `reading-queue` displays graph data in two widgets and
+adds `graph-read` and `db-query` to the usual `editor-command`. Each
+starter exports `run`. The JSON from `describe` lists the starter
 effects, controls and diagnostic codes. The check reads files without
 running plugin code. It validates starter fields. With `--built` it also checks the module
 size, syntax, imports and named `run` export without evaluating the code.
@@ -204,6 +206,66 @@ still need their separate grants. The command slice requires a noncomposing,
 collapsed editor selection; delayed UI commits retain the plugin/editor lease.
 See [the command migration notes](../docs/api-migrations.md).
 
+## Discover operations
+
+Run `npx logseq-plugin describe Workspace.onChanged` for a signature,
+lifetime, grants and starter. Combine operations with
+`npx logseq-plugin permissions Workspace.addSidebarWidget DB.watchQuery`.
+Check conditional grants in `describe` before requesting access. For
+example, workspace titles require both `editor-read` and `graph-read`.
+The generated starter stores the operations in `logseq.operations` in
+`tsconfig.json`. Keep this list current and use plain JSON. `check`
+compares it with the manifest. It does not infer operations from your
+code. The host checks actual calls.
+
+The build joins the public declarations to the operation metadata in
+`scripts/build-quickjs-catalog.mjs`. Missing and repeated entries fail the
+build. The published `dist/quickjs/operations.md` and `operations.json`
+describe the same installed API. Import `Operation`, `OperationMap` and
+`RequiredGrants` as types from `@logseq/libs/quickjs/operations`. Check
+`linkedOnly` before generating code for an installed package. For example,
+use `UI.paneFactory` for a native pane. `Workspace.registerPane` belongs
+to the linked registry.
+
+## Follow the workspace
+
+`await logseq.Workspace.snapshot()` returns ordered tabs. Each has an
+`active` flag and panes with `focused` and `minimized` flags. Subscribe
+with `const stop = await logseq.Workspace.onChanged(render)` to receive
+the initial snapshot and subsequent changes. Call `stop()` to detach.
+Store view state locally and let the app persist the workspace.
+
+Use the opaque IDs from the current snapshot. `activateTab`, `closeTab`
+and `moveTab(id, before?)` operate on tabs. Omitting `before` appends.
+`newTab(activeTabId)` opens Home. `focusPane` and `closePane` work in the
+active tab. `split(focusedPaneId)` opens the app's split picker. Refresh
+after a stale ID or focus change. The last tab and last pane cannot be
+closed with these commands. The layout must be enabled and ready.
+
+Use `Workspace.addSidebarWidget`, `App.registerToolbarItem` and
+`Flashcards.addReviewWidget` during activation for additive contributions.
+Give each surface a distinct key within the package. Widgets coexist
+with sidebar replacements and other packages. A review widget gets no
+card data or grading authority. The host owns scheduling, undo and
+interval visibility. Unloading the package removes its contributions.
+
+## Watch a bounded projection
+
+See [reading-queue](examples/reading-queue/index.ts). Await
+`logseq.DB.watchQuery({ query, inputs, limit }, onChange)` and retain the
+returned function. Call `await stop()` to release the window. Each row
+must be a tuple whose first field is a unique string or numeric ID. Use
+a stable query order. The initial update has `reset: true`. Clear old
+state on reset, remove `removed` IDs, upsert `rows`, and replace your ID
+order only when `order` is non-null. A missed revision or a transaction
+marked truncated causes a full refresh. Unchanged results are silent.
+
+The default window holds 64 rows. Each package may watch up to 16
+windows of at most 128 rows each. Keep projections narrow enough for
+the 64 KiB bridge budget. The worker still runs the query and returns
+its result to the host before windowing. The delta reduces traffic from
+the host into QuickJS. Use selective queries even with a small limit.
+
 ## Workspace panes
 
 Register a pane during activation to make it searchable in the split picker.
@@ -253,6 +315,14 @@ Switching tabs or minimizing keeps existing state. With `UI.paneFactory.v2`
 in `workspace.operations`, the SDK uses one callback per factory. Hiding a
 pane releases its tree and handlers. Showing it rebuilds from the latest
 state. Only closing it calls the registered disposers during normal use.
+On hosts advertising `UI.paneFactory.v3`, `instance.paneId` identifies
+the corresponding workspace pane. `instance.onViewChange(listener)`
+immediately sends the current view and returns a disposer. Size starts
+as `null` and becomes a width and height in logical pixels. A visible
+sibling can lose focus without being hidden. A hidden pane keeps its
+state and reports a null size. Register cleanup with `instance.onClose`
+for each opening.
+
 On hosts advertising `UI.surfaceActions`, shared panes, popups and sidebars
 also dispatch actions through one callback per surface. A view can bind up to
 1,024 actions. A successful refresh retires unkeyed button presses from the

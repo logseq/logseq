@@ -86,6 +86,9 @@ for (const [failure, canvas] of [
   test('a failed layout can be retried independently of its sidebar · ' + failure,
     () => withHost(async fixture => {
       const { send, until, click, manager } = controls(fixture);
+      await until('provider mounted', tree => tree.some(n => n.text === 'Study progress') &&
+        tree.some(n => n.text === 'Study notes'));
+      await send('wait');
       await click('split-add');
       await until('split search', tree => tree.some(n => n.identifier?.startsWith('split-search-')));
       await send('key', { key: 'Escape' });
@@ -96,12 +99,14 @@ for (const [failure, canvas] of [
       await until('recovered layout', tree => tree.some(n => n.label === 'Use built-in · Workspace layout') &&
         tree.some(n => n.label === 'Use built-in · Left sidebar'));
       assert.ok(await until('sidebar stays mounted', tree => tree.find(n => n.text === 'Study notes')));
+      await until('widget beside replacement', tree => tree.some(n => n.text === 'Study progress'));
     }, { prepare: async dir => {
       const entry = join(dir, 'desk.ts');
       writeFileSync(entry, `
         import { logseq, ui } from '@logseq/libs/quickjs'
         void logseq.ready(async () => {
           await logseq.Workspace.registerSidebar('notes', () => ui.text('Study notes'))
+          await logseq.Workspace.addSidebarWidget('progress', () => ui.text('Study progress'))
           await logseq.Workspace.registerLayout('compact', {
             tabs: ({ count }) => ({ first: 0, count, limit: 160, showNew: true, showMore: false }),
             arrange: ({ shares }) => shares.map((_, i) => [i * 400, 396]),
@@ -355,3 +360,41 @@ test('dismissing the last split search survives restart', () =>
     await waitFor('restored graph', 15000, async () => (await send('state')).phase === 'ready');
     assert.equal(hasSearch((await send('tree', { visible: true })).nodes), false);
   }));
+
+test('visible siblings receive focus and content size changes independently', () =>
+  withHost(async fixture => {
+    const { send, until } = controls(fixture);
+    const panel = (name, focus) => until(name + ' ' + focus, tree =>
+      tree.find(n => n.text?.startsWith(name + ' ' + focus + ' ')));
+    const active = await panel('2', 'active');
+    const other = await panel('4', 'blurred');
+    const focus = await until('focus request', tree => tree.find(n => n.label === 'Focus 4'));
+    await send('click', { target: { id: focus.id } });
+    await panel('2', 'blurred');
+    await panel('4', 'active');
+    const close = await until('close request', tree => tree.find(n => n.label === 'Close 2'));
+    await send('click', { target: { id: close.id } });
+    await until('surviving pane grows', tree => tree.some(n => n.text?.startsWith('4 active ') &&
+      Number(n.text.split(' ')[2]) > Number(other.text.split(' ')[2])));
+    assert.ok(Number(active.text.split(' ')[2]) > 0);
+  }, { prepare: restoredPanes(2, `
+    void logseq.ready(() => logseq.UI.paneFactory({ key: 'tasks', title: 'Tasks' }, instance => {
+      const frame = logseq.state(null)
+      instance.onViewChange(v => { frame.value = v })
+      let id
+      return async () => {
+        if (!id) {
+          const {tabs} = await logseq.Workspace.snapshot()
+          const pane = tabs[0].panes.find(p => p.id === instance.paneId)
+          if (pane.title !== undefined) throw Error('Unexpected title without read grants')
+          id = pane.focused ? '2' : '4'
+        }
+        const status = frame.value
+        return ui.column([
+          ui.text(status.size ? id + (status.focused ? ' active ' : ' blurred ') + status.size.width : 'Loading'),
+          ui.button({label: 'Focus ' + id, onPress: () => logseq.Workspace.focusPane(instance.paneId)}),
+          ui.button({label: 'Close ' + id, onPress: () => logseq.Workspace.closePane(instance.paneId)}),
+        ])
+      }
+    }))
+  `, { split: true }) }));

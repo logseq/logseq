@@ -6,6 +6,7 @@ type portable_surface = {
 }
 
 let retry_pane ~id:_ ~key:_ = ()
+let workspace_changed () = ()
 let sync_panes ~repo:_ _ = ()
 let portable_surfaces () : portable_surface list = []
 let invoke_surface_event ?writes:(_ : Plugin_broker.write_services option) ~id:(_ : string)

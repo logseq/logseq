@@ -12,6 +12,8 @@ type t = {
   mutable persisted_layout : L.t;
 }
 val st_ref : t option ref
+val workspace_token : unit -> string
+val workspace_key : int -> string
 val editing_scope : int -> string
 val owns_editor : Model.route -> bool
 val owns_selection : Model.route -> bool

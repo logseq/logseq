@@ -107,6 +107,8 @@ val navigation_hook : (Plugin_protocol.navigation_target -> unit) option ref
 val asset_services_hook : (unit -> asset_services option) ref
 val network_services_hook : (unit -> network_services option) ref
 val ui_action_services_hook : (unit -> ui_action_services option) ref
+val workspace_hook : (titles:bool -> string -> string -> string ->
+  (Json.t, Plugin_protocol.error) result) option ref
 val host_info_hook : (unit -> Json.t) option ref
 val chrome_wired : bool ref
 val sync_panes : t -> session -> repo:string option -> (string * int * bool) list Lazy.t -> (int * string * [ `Open | `Close | `Visibility of bool ]) list

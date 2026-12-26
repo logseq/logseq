@@ -208,3 +208,96 @@ test('sidebar change at the same position updates the button and preserves searc
       main: 'main.mjs', capabilities: ['editor-command'] });
     writeFileSync(join(dir, 'state/ui-state.json'), JSON.stringify({ 'ls-left-sidebar-open?': 'true' }));
   } }));
+
+test('workspace tabs follow host actions and coexist with another sidebar widget', () =>
+  withHost(async fixture => {
+    const send = (op, fields = {}) => request(fixture, op, fields);
+    const nodes = async () => (await send('tree', { visible: true })).nodes;
+    const until = (description, predicate) => waitFor(description, 8000, async () => predicate(await nodes()));
+    const tabs = count => until(count + ' real tabs', tree =>
+      tree.filter(n => /^ws-\d+$/.test(n.identifier)).length === (count === 1 ? 0 : count) &&
+      tree.filter(n => /^nav-\d+-\d+$/.test(n.identifier)).length === count);
+    const click = async label => {
+      const n = await until(label, tree => tree.find(n => n.label === label || n.identifier === label));
+      await send('click', { target: { id: n.id } });
+    };
+    await tabs(1);
+    await until('second widget', tree => tree.some(n => n.text === 'Reading queue'));
+    await click('New tab');
+    await tabs(2);
+    await click('Check workspace');
+    await until('stale tab rejected', tree => tree.some(n => n.text === 'Request rejected'));
+    await tabs(2);
+    await send('key', { key: 'w', modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl'] });
+    await tabs(1);
+    await fixture.restart();
+    await tabs(1);
+    await until('second widget after restart', tree => tree.some(n => n.text === 'Reading queue'));
+  }, { prepare: async dir => {
+    await prepareExample(dir, 'workspace-tabs');
+    const entry = join(dir, 'extra.ts');
+    writeFileSync(entry, `
+      import {logseq, ui} from '@logseq/libs/quickjs'
+      void logseq.ready(() => {
+        const state = logseq.state('Reading queue')
+        const ws = logseq.Workspace
+        return ws.addSidebarWidget('queue', () => ui.column([
+          ui.text(state.value),
+          ui.button({label: 'Check workspace', onPress: async () => {
+            const [a, b] = (await ws.snapshot()).tabs
+            await ws.moveTab(b.id, a.id)
+            if ((await ws.snapshot()).tabs[0].id !== b.id) throw Error('Move failed')
+            await ws.activateTab(a.id)
+            await ws.newTab(a.id)
+            const temp = (await ws.snapshot()).tabs.find(t => t.active)
+            await ws.closeTab(temp.id)
+            try { await ws.activateTab(temp.id) }
+            catch (error) { state.value = error.message === 'Invalid_request' ? 'Request rejected' : error.message }
+          }}),
+        ]))
+      })
+    `);
+    await install(dir, entry, { id: 'extra', name: 'Extra', version: '1.0.0', main: 'main.mjs',
+      capabilities: ['editor-command'] });
+  } }));
+
+test('workspace IDs expire on a graph switch even when both graphs have a single tab', () =>
+  withHost(async fixture => {
+    const send = (op, fields = {}) => request(fixture, op, fields);
+    const find = text => waitFor(text, 15000, async () =>
+      (await send('tree', { visible: true })).nodes.find(n => n.text === text || n.label === text));
+    const click = async text => send('click', { target: { id: (await find(text)).id } });
+    await find('Saved workspace');
+    await send('navigate', { path: '#/graphs' });
+    await click('Create a new graph');
+    await send('wait');
+    await send('type', { text: 'SDKGraph' });
+    await click('Submit');
+    await waitFor('second graph', 15000, async () => (await send('state')).repo === 'logseq_db_SDKGraph');
+    await find('Workspace changed');
+    await click('Use previous tab');
+    await find('Previous tab expired');
+  }, { prepare: async dir => {
+    const entry = join(dir, 'workspace.ts');
+    writeFileSync(entry, `
+      import {logseq, ui} from '@logseq/libs/quickjs'
+      void logseq.ready(async () => {
+        const ws = logseq.Workspace
+        const status = logseq.state('Saved workspace')
+        const first = (await ws.snapshot()).tabs[0].id
+        await ws.onChanged(({tabs}) => {
+          if (tabs[0].id !== first) status.value = 'Workspace changed'
+        })
+        await ws.addSidebarWidget('check', () => ui.column([
+          ui.text(status.value),
+          ui.button({label: 'Use previous tab', onPress: async () => {
+            try { await ws.activateTab(first) }
+            catch (e) { status.value = e.message === 'Invalid_request' ? 'Previous tab expired' : e.message }
+          }}),
+        ]))
+      })
+    `);
+    await install(dir, entry, { id: 'check', name: 'Check', version: '1.0.0', main: 'main.mjs',
+      capabilities: ['editor-command'] });
+    writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({ 'ls-left-sidebar-open?': 'true' }));
+  } }));

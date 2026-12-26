@@ -459,6 +459,61 @@ let plugin_navigation_hook (target : Plugin_protocol.navigation_target) =
   | Navigate_block (Page_name _) | Navigate_page (Entity_id _)
   | Navigate_block (Entity_id _) -> ()
 
+let workspace_request ~titles op id before =
+  let module L = Layout_model in
+  let module S = Layout_state in
+  match !S.st_ref with
+  | Some st when st.enabled && not st.restore_pending && st.repo = (Runtime.model ()).repo &&
+                 st.repo <> None && S.workspace_token () <> "" ->
+      let key = S.workspace_key in
+      let layout = Runtime.signal_get st.layout in
+      let active = L.active layout in
+      let tab id = List.find_opt (fun (w : L.workspace) -> key w.ws_id = id) layout.workspaces in
+      let pane id = List.find_opt (fun (l : L.leaf) -> key l.leaf_id = id) (L.workspace_leaves active) in
+      let snapshot () =
+        let open Json in
+        let describe (w : L.workspace) =
+          let item (l : L.leaf) =
+            let minimized = List.exists (fun m -> m.L.pane.leaf_id = l.leaf_id) w.minimized in
+            let label = if titles then
+              ["title", String (Ui_unicode.truncate_utf16 (Pane_content.payload_title None l.payload) 128)]
+              else [] in
+            Object (["id", String (key l.leaf_id); "minimized", Bool minimized;
+              "focused", Bool (l.leaf_id = w.focus)] @ label) in
+          Object ["id", String (key w.ws_id); "active", Bool (w.ws_id = layout.active_ws);
+            "panes", Array (Array.of_list (List.map item (L.workspace_leaves w)))] in
+        Object ["tabs", Array (Array.of_list (List.map describe layout.workspaces))] in
+      let apply f = f (); Ok Json.Null in
+      let invalid = Error Plugin_protocol.Invalid_request in
+      (match op with
+       | "snapshot" -> Ok (snapshot ())
+       | "newTab" when id = key layout.active_ws -> apply (fun () -> S.open_in_new_workspace st L.Home)
+       | "split" when id = key active.focus && S.can_split active -> apply (fun () -> S.pick_split st)
+       | "activateTab" | "moveTab" | "closeTab" ->
+           (match tab id with
+            | None -> invalid
+            | Some w ->
+                (match op with
+                 | "activateTab" -> apply (fun () -> S.switch_workspace st w.ws_id)
+                 | "closeTab" when List.length layout.workspaces > 1 ->
+                     apply (fun () -> S.close_workspace st w.ws_id)
+                 | "moveTab" when before = "" -> apply (fun () -> S.reorder_workspace st w.ws_id (-1))
+                 | "moveTab" -> (match tab before with
+                     | Some dest when dest.ws_id <> w.ws_id ->
+                         apply (fun () -> S.reorder_workspace st w.ws_id dest.ws_id)
+                     | _ -> invalid)
+                 | _ -> invalid))
+       | "focusPane" | "closePane" ->
+           (match pane id with
+            | Some l when op = "closePane" && List.length (L.workspace_leaves active) > 1 ->
+                apply (fun () -> S.close_leaf st l.leaf_id)
+            | Some l when op = "focusPane" ->
+                apply (fun () -> if L.find_leaf l.leaf_id active.root = None
+                  then S.restore_leaf st l.leaf_id else S.focus st l.leaf_id)
+            | _ -> invalid)
+       | _ -> invalid)
+  | _ -> Error Plugin_protocol.Unsupported
+
 let plugin_host_info () =
   let model = Runtime.model () in
   Json.Object
@@ -492,6 +547,7 @@ let plugin_host_info () =
 let () =
   Plugin_broker.navigation_hook := Some plugin_navigation_hook;
   Plugin_broker.host_info_hook := Some plugin_host_info;
+  Plugin_broker.workspace_hook := Some workspace_request;
   (* toolbar contributions render in plugins_toolbar and shortcut chords
      dispatch through the global key handler — both consumers are live *)
   Plugin_broker.chrome_wired := true

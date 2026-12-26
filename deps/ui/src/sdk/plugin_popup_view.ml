@@ -8,7 +8,35 @@ open Lui_elements
    inner key is the tree structural fingerprint — a re-render that only
    changes values updates reactive props in place (a focused input keeps
    focus), while a shape change remounts just this panel. *)
-let surface_panel ?(fill = false) ?(frameless = false) surface_s =
+let observe_pane scope leaf emit =
+  let dimensions = ref None and last = ref None and timer = ref None in
+  let st = Layout_state.get () in
+  let flush () =
+    timer := None;
+    let layout = Runtime.signal_get st.Layout_state.layout in
+    let w = Layout_model.active layout in
+    match !dimensions, Layout_model.find_leaf leaf w.root with
+    | Some (width, height), Some _ ->
+        let focused = w.focus = leaf in
+        let frame = Some (width, height, focused) in
+        if frame <> !last then begin
+          last := frame;
+          emit (Json.Object ["width", Json.Number width; "height", Json.Number height;
+                             "focused", Json.Bool focused])
+        end
+    | _ -> () in
+  let schedule () =
+    if !timer = None && not (Signal.scope_is_disposed scope) then
+      timer := Some (Ui_services.timers_timeout flush 16) in
+  let subscription = Signal.subscribe (Signal.value st.layout) (fun _ -> schedule ()) in
+  Signal.on_dispose scope (fun () ->
+    Signal.dispose_subscription subscription;
+    Option.iter Ui_services.timers_clear_timeout !timer);
+  fun (frame : frame) ->
+    let size = Some (Float.round frame.width, Float.round frame.height) in
+    if !dimensions <> size then (dimensions := size; schedule ())
+
+let surface_panel ?scope ?(fill = false) ?(frameless = false) surface_s =
   let surface = Signal.get surface_s in
   let key = surface.Plugin_host.surface_id ^ "/" ^
     Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor in
@@ -25,7 +53,14 @@ let surface_panel ?(fill = false) ?(frameless = false) surface_s =
         ignore
           (Plugin_host.invoke_surface_event ~writes ~id:surface.Plugin_host.surface_id
              ~slot ~args services reads) in
-  column ~key:("plugin-surface-" ^ key) ~corner_radius:(if sidebar then 0 else 6) ~margin_bottom:(if fill then 0 else 8)
+  let on_frame =
+    let d = surface.surface_descriptor in
+    match scope, Plugin_protocol.surface_opening d with
+    | Some scope, Some (_, leaf) when Plugin_protocol.surface_observes_frame d ->
+        (* Action IDs are positive. Zero carries only the host's frame notification. *)
+        Some (observe_pane scope leaf (fun args -> dispatch ~slot:0 ~args))
+    | _ -> None in
+  column ?on_frame ~key:("plugin-surface-" ^ key) ~corner_radius:(if sidebar then 0 else 6) ~margin_bottom:(if fill then 0 else 8)
     ?grow:(if fill then Some 1. else None)
     ?min_width:(if fill then Some 0 else None)
     ?min_height:(if fill then Some 0 else None)
@@ -75,6 +110,16 @@ let surfaces kind =
       Some (surface.surface_id ^ "/" ^ Plugin_protocol.surface_key descriptor, surface)
     else None)
 
+let widgets kind = scoped (fun ctx ->
+  let items () =
+    surfaces kind
+    |> List.filter (fun (_, s) -> Option.is_some s.Plugin_host.surface_tree)
+    |> List.sort (fun (a, _) (b, _) -> String.compare a b) in
+  keyed ~source:(reactive (fun _ -> items ()) (Plugin_host.dirty_value ctx.ui_scheduler))
+    ~key:fst ~cmp:String.compare ~mount:(fun pair ->
+      scoped (fun child ->
+        surface_panel ~frameless:true (Logseq_el.own child (Signal.map snd pair)))))
+
 let destinations () =
   List.filter_map (fun (key, surface) ->
     let descriptor = surface.Plugin_host.surface_descriptor in
@@ -109,7 +154,7 @@ let embedded kind ~leaf ~key ~unavailable = scoped (fun ctx ->
                 ; Ui_components.button ~variant:`outline ~text:(I18n.t "ui/retry")
                     ~on_press:(fun _ -> Plugin_host.retry_pane ~id:entry.surface_id ~key) [] ]
           | Some _ -> scoped (fun child ->
-            surface_panel ~fill:true ~frameless:true
+            surface_panel ~scope:child.ui_scope ~fill:true ~frameless:true
               (Logseq_el.own child (Signal.map Option.get item)))) ])
 
 let pane ~leaf = embedded Plugin_protocol.Pane_surface ~leaf:(Some leaf)

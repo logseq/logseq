@@ -81,6 +81,8 @@ let send_event instance kind args =
   let name =
     match kind with
     | Plugin_protocol.Event_graph_changed -> "graph"
+    | Event_query_changed -> "query"
+    | Event_workspace_changed -> "workspace"
     | Event_theme_changed -> "theme"
     | Event_settings_changed -> "settings"
     | Event_key -> "key"

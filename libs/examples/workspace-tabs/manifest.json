@@ -1,0 +1,7 @@
+{
+  "id": "workspace-tabs",
+  "name": "Workspace tabs",
+  "version": "1.0.0",
+  "main": "main.mjs",
+  "capabilities": ["editor-command"]
+}

@@ -57,6 +57,13 @@ type network_services = {
   network_cancel_stream : plugin_id -> int -> bool;
 }
 type t = { identity : unit ref }
+type query_window = {
+  query_spec : query;
+  query_limit : int;
+  query_revision : int;
+  rows : (Json.t * Json.t) list;
+}
+
 type session = {
   broker : t;
   plugin : plugin_id;
@@ -68,6 +75,7 @@ type session = {
   mutable providers : (workspace_slot * (string * callback_id)) list;
   mutable chrome : (chrome_descriptor * callback_id) list;
   mutable events : (event_kind * callback_id) list;
+  query_windows : (int, query_window) Hashtbl.t;
   mutable pane_repo : string option;
   mutable next_opening : int;
   hidden_panes : (string, unit) Hashtbl.t;
@@ -158,6 +166,7 @@ let ui_action_services_hook : (unit -> ui_action_services option) ref = ref (fun
 (* Host projection: graph identity and user preferences plugins are
    allowed to see. The shell installs this with its live state; requests
    fail closed with Unsupported before that. *)
+let workspace_hook = ref None
 let host_info_hook = ref None
 
 (* Set by the shell once it actually renders/consumes chrome
@@ -171,7 +180,7 @@ let open_session ?(renderers = []) broker plugin capabilities =
   let session =
     { broker; plugin; capabilities; closed = false; invocations = [];
       registering = true; commands = []; providers = []; chrome = []; surfaces = []; pane_repo = None; next_opening = 0; hidden_panes = Hashtbl.create 4;
-      macro_trees = []; renderers;
+      query_windows = Hashtbl.create 4; macro_trees = []; renderers;
       settings_schema = []; settings_values = !settings_load_hook plugin; events = [] }
   in
   live_sessions := session :: !live_sessions;
@@ -190,7 +199,7 @@ let activate_commands t session =
   if session.closed then Error Cancelled
   else if not session.registering then Error Invalid_request
   else if List.exists (fun (d, tree) ->
-    (surface_kind d = Sidebar_surface || surface_kind d = Pane_surface) &&
+    (surface_kind d <> Popup_surface) &&
     surface_instance_slot d = None && Option.is_none tree) session.surfaces then Error Invalid_request
   else begin
     session.registering <- false;
@@ -343,7 +352,9 @@ let required_capabilities = function
            | Tag_property _ | Property_choices _ | Property_classes _ | Delete_property _) ->
       [Graph_read; Graph_write]
   | Mutate _ -> [Graph_write]
+  | Query_window _ | Release_window _ | Subscribe_event (Event_query_changed, _)
   | Datascript_query _ | Simple_query _ -> [Graph_read; Db_query]
+  | Workspace_request _ | Subscribe_event (Event_workspace_changed, _)
   | Register_editor_command _ | Register_chrome _ | Register_workspace _ -> [Editor_command]
   | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
   | Subscribe_event (Event_link_hover, _) -> [Graph_read]
@@ -1051,11 +1062,57 @@ let release_macro_slot plugin key =
       !macro_change_hook ()
 
 
+(* Keep the bounded projection on the host. Only rows whose contents changed
+   cross into QuickJS. A stale receiver gets a complete replacement window. *)
+let query_delta session id revision limit spec value =
+  let open Json in
+  let rec collect rows i acc =
+    if i = min limit (Array.length rows) then Ok (List.rev acc)
+    else match rows.(i) with
+      | Array fields when Array.length fields > 0 ->
+          let key = fields.(0) in
+          (match key with
+           | (String _ | Number _) when not (List.mem_assoc key acc) ->
+               collect rows (i + 1) ((key, rows.(i)) :: acc)
+           | _ -> Error Invalid_request)
+      | _ -> Error Invalid_request in
+  let compute rows =
+    let previous = Hashtbl.find_opt session.query_windows id in
+    let reset, old, version = match previous with
+      | Some w when revision = w.query_revision && w.query_spec = spec && w.query_limit = limit ->
+          false, w.rows, w.query_revision
+      | Some w -> true, [], w.query_revision
+      | None -> true, [], 0 in
+    if not reset && old = rows then Ok (Query_result Null)
+    else if previous = None && Hashtbl.length session.query_windows >= 16 then Error Invalid_request
+    else
+      let keys = List.map fst rows in
+      let changed = List.filter_map (fun (key, row) ->
+        if List.assoc_opt key old = Some row then None else Some row) rows in
+      let removed = List.filter_map (fun (key, _) ->
+        if List.mem_assoc key rows then None else Some key) old in
+      let order = if reset || keys <> List.map fst old then Array (Array.of_list keys) else Null in
+      let query_revision = version + 1 in
+      let delta = Object [
+        "revision", Number (float_of_int query_revision); "reset", Bool reset;
+        "rows", Array (Array.of_list changed); "removed", Array (Array.of_list removed);
+        "order", order ] in
+      Result.map (fun () ->
+        Hashtbl.replace session.query_windows id
+          { query_spec = spec; query_limit = limit; query_revision; rows };
+        Query_result delta) (Result.map_error (fun _ -> Invalid_request) (validate_value delta)) in
+  match value with
+  | Array rows -> Result.bind (collect rows 0 []) compute
+  | _ -> Error Invalid_request
+
 let service t invocation request =
   let map task f = Ui_task.bind task (fun result -> Ui_task.resolve (Result.map f result)) in
   match request with
   | Get_editing_context ->
       map (invocation.services.get_editing_context ()) (fun value -> Editing_context value)
+  | Release_window id ->
+      Hashtbl.remove invocation.session.query_windows id;
+      Ui_task.resolve (Ok (Query_result Json.Null))
   | Get_plugin_info -> Ui_task.resolve (Ok (Plugin_info
         (invocation.session.plugin, invocation.session.capabilities)))
   | Mutate mutation ->
@@ -1276,6 +1333,12 @@ let service t invocation request =
   | Navigate_forward ->
       !Cmdk_state.nav_fwd_hook ();
       Ui_task.resolve (Ok Navigation_accepted)
+  | Workspace_request (op, id, before) ->
+      let caps = invocation.session.capabilities in
+      let titles = List.mem Graph_read caps && List.mem Editor_read caps in
+      Ui_task.resolve (match !workspace_hook with
+        | Some request -> Result.map (fun v -> Host_info v) (request ~titles op id before)
+        | None -> Error Unsupported)
   | Get_host_info -> (
       match !host_info_hook with
       | Some project -> Ui_task.resolve (Ok (Host_info (project ())))
@@ -1366,6 +1429,9 @@ let service t invocation request =
               map (reads.page_properties identity) (fun value -> Page_properties value)
           | Get_today_page -> map (reads.today_page ()) (fun value -> Page value)
           | Get_all_pages -> map (reads.all_pages ()) (fun value -> Entity_list value)
+          | Query_window (id, revision, limit, spec) ->
+              Ui_task.bind (reads.query spec) (fun result ->
+                Ui_task.resolve (Result.bind result (query_delta invocation.session id revision limit spec)))
           | Datascript_query query -> map (reads.query query) (fun value -> Query_result value)
           | Schema_read request -> map (reads.schema_read request) (fun value -> Query_result value)
           | Simple_query query -> map (reads.simple_query query) (fun value -> Query_result value)
@@ -1373,11 +1439,11 @@ let service t invocation request =
               invocation.diagnostic_bytes <- invocation.diagnostic_bytes + String.length text;
               if invocation.diagnostic_bytes > 8192 then Ui_task.resolve (Error Resource_limit)
               else map (reads.log level text) (fun () -> Logged)
-          | Get_editing_context | Get_plugin_info | Register_editor_command _ | Mutate _
+          | Release_window _ | Get_editing_context | Get_plugin_info | Register_editor_command _ | Mutate _
           | Allocate_callback _ | Register_surface _ | Set_ui_tree _
           | Register_settings_schema _ | Get_settings | Update_setting _
           | Navigate _ | Navigate_backward | Navigate_forward
-          | Get_host_info | Register_chrome _ | Register_workspace _
+          | Workspace_request _ | Get_host_info | Register_chrome _ | Register_workspace _
           | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _
           | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _
           | Write_clipboard_text _ | Show_toast _
@@ -1485,6 +1551,7 @@ let close_session t session =
     List.iter (fun (d, _) ->
       Hashtbl.remove ui_tree_generations (plugin_id_value session.plugin, surface_key d)) session.surfaces;
     session.surfaces <- [];
+    Hashtbl.clear session.query_windows;
     session.macro_trees <- [];
     session.commands <- [];
     if session.renderers <> [] then !macro_change_hook ();

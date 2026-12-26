@@ -5,6 +5,7 @@ type portable_surface = {
   surface_failed : bool;
 }
 val retry_pane : id:string -> key:string -> unit
+val workspace_changed : unit -> unit
 val sync_panes : repo:string option -> (string * int * bool) list Lazy.t -> unit
 val portable_surfaces : unit -> portable_surface list
 val invoke_surface_event :

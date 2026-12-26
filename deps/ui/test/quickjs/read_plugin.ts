@@ -23,7 +23,9 @@ const connected = logseq.ready(async (info) => {
     )
     check(logseq.baseInfo === info, 'shared metadata snapshot')
     check(info.workspace?.version === 1 && !info.workspace.granted &&
-      info.workspace.operations.includes('UI.paneFactory') &&
+      ['UI.paneFactory', 'UI.paneFactory.v3', 'Workspace.snapshot', 'Workspace.onChanged',
+        'Workspace.addSidebarWidget', 'Flashcards.addReviewWidget', 'DB.watchQuery']
+        .every(op => info.workspace!.operations.includes(op)) &&
       Object.isFrozen(info.workspace) && Object.isFrozen(info.workspace.operations),
       'workspace support is discoverable independently of grants')
     check(

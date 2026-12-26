@@ -421,24 +421,24 @@ let has_subscription runner kind =
     (Plugin_broker.events runner.broker runner.session)
 
 let fire_event ?writes runner kind ~args services reads =
-  (* fire-and-forget fan-out to the plugin's own subscriptions of this
-     kind. Graph edges are a continuous signal — one is always followed
-     by another data change — so they drop under contention instead of
-     queueing; settings/theme edges are rare state transitions and rely
-     on invoke_event's FIFO queue so they never drop *)
+  (* Transaction and settings events preserve FIFO order. Advisory edges
+     use the newest read context and retain any pending projection reset. *)
   List.iter (fun (subscribed, callback) ->
     if subscribed = kind then begin
       let slot = Plugin_protocol.callback_slot callback in
-      let contended = runner.busy || runner.queued_events <> [] in
-      (* graph edges coalesce instead of dropping: at most one queued
-         entry per subscription — the signal is advisory and the latest
-         state matters, never the count. Dropping outright (the previous
-         behavior) could lose the FINAL edge of a burst, leaving the
-         panel stale until an unrelated later edit *)
-      let already_queued =
-        kind = Event_graph_changed
-        && List.exists (fun (queued_slot, _, _, _, _, _) -> queued_slot = slot) runner.queued_events in
-      if not (contended && kind = Event_graph_changed && already_queued) then
+      let refresh = kind = Event_graph_changed || kind = Event_workspace_changed
+                    || kind = Event_query_changed in
+      let replaced = ref false in
+      if refresh then
+        runner.queued_events <- List.map (fun ((queued, prior, _, _, _, resolve) as entry) ->
+          if queued <> slot then entry
+          else begin
+            replaced := true;
+            let payload = if kind = Event_query_changed && Json.get "reset" prior = Some (Json.Bool true)
+              then prior else args in
+            (slot, payload, writes, services, reads, resolve)
+          end) runner.queued_events;
+      if not !replaced then
         ignore (invoke_event ?writes runner ~slot ~args services reads)
     end)
     (Plugin_broker.events runner.broker runner.session)

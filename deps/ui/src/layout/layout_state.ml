@@ -37,6 +37,9 @@ type t = {
 }
 
 let st_ref : t option ref = ref None
+let workspace_epoch = ref ""
+let workspace_token () = !workspace_epoch
+let workspace_key n = !workspace_epoch ^ "/" ^ string_of_int n
 let model_signal : Model.t Signal.signal option ref = ref None
 
 (* ---------- persistence ---------- *)
@@ -908,6 +911,7 @@ let init (ms : Model.t Signal.signal) : t =
              let enabled = Core_plugins.enabled Layout m in
              match m.Model.repo with
              | Some repo when st.repo <> Some repo || st.enabled <> enabled ->
+                 workspace_epoch := Ui_services.env_random_uuid ();
                  let same_graph = st.repo = Some repo in
                  if st.enabled && same_graph then capture_and_flush_scrolls st;
                  st.enabled <- enabled;

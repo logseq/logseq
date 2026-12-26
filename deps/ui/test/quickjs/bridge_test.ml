@@ -50,6 +50,15 @@ let case ?(grants = capabilities) ?(change = None_pending) ?(repeat = false) nam
   { name; source; grants; change; repeat; expected }
 
 let cases = [
+  case ~grants:[Graph_read] "query projections require query authority"
+    {|export async function run(host) { await host.queryWindow([1,0,10,"[:find ?e :where [?e :block/uuid]]",[]]); return []; }|}
+    (Error Permission_denied);
+  case ~grants:[Graph_read;Db_query] "query windows are bounded"
+    {|export async function run(host) { await host.queryWindow([1,0,129,"[:find ?e :where [?e :block/uuid]]",[]]); return []; }|}
+    (Error Invalid_request);
+  case ~grants:[Graph_read] "workspace operations require the UI grant"
+    {|export async function run(host) { await host.workspace("snapshot","",""); return []; }|}
+    (Error Permission_denied);
   case ~grants:[Graph_read] "DB subscriptions require query authority"
     {|export async function run(host) { await host.subscribeEvent("db", () => []); return []; }|}
     (Error Permission_denied);
@@ -169,7 +178,7 @@ let cases = [
   case "unsupported pane event versions fail registration"
     {|export async function run(host){
       const {slot} = await host.allocateCallback(() => []);
-      await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceSlot:slot,instanceVersion:3});
+      await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceSlot:slot,instanceVersion:4});
       return [];
     }|} (Error Invalid_request);
   case "only pane descriptors can opt into agent navigation"

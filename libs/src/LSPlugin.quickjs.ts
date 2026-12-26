@@ -275,6 +275,7 @@ export interface QuickjsHost {
     identity: Identity
   ): Promise<BlockEntity | null>
   datascriptQuery(query: string, inputs: Data[]): Promise<Data>
+  queryWindow(request: Data[]): Promise<Data>
   querySimple(request: Data): Promise<Data>
   log(level: LogLevel, text: string): Promise<void>
   registerEditorCommand(
@@ -299,6 +300,7 @@ export interface QuickjsHost {
   navigateBack(): Promise<void>
   navigateForward(): Promise<void>
   getHostInfo(): Promise<Data>
+  workspace(op: string, id: string, before: string): Promise<Data>
   registerWorkspaceProvider<K extends keyof WorkspaceRequests>(
     kind: K, key: string, project: (request: WorkspaceRequests[K]) => unknown
   ): Promise<void>
@@ -326,9 +328,18 @@ export interface PaneDescriptor {
   /** Allow a scoped caller to discover and open this pane. */
   readonly agentOpen?: boolean
 }
+export interface PaneView {
+  readonly visible: boolean
+  readonly focused: boolean
+  /** The native content area, in logical pixels. Null until the first frame. */
+  readonly size: { readonly width: number; readonly height: number } | null
+}
 export interface PaneInstance {
   /** Opaque and unique within this plugin activation. */
   readonly id: string
+  /** Workspace pane ID for this opening on v3 hosts. */
+  readonly paneId?: string
+  onViewChange(listener: (view: PaneView) => void): () => void
   onClose(dispose: () => void): void
 }
 
@@ -1818,8 +1829,10 @@ function navigationTarget(target: unknown): Record<string, unknown> {
    registration per kind: the host dedupes per plugin+kind, so repeated
    onXxx calls must not re-subscribe. Events are advisory edges — the
    payload is intentionally thin and plugins re-read the world. */
-type EventKind = 'db' | 'settings' | 'theme' | 'graph' | 'key' | 'network' | 'link-hover' | 'macro-render' | 'external-model'
+type EventKind = 'query' | 'workspace' | 'db' | 'settings' | 'theme' | 'graph' | 'key' | 'network' | 'link-hover' | 'macro-render' | 'external-model'
 const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => unknown)[]> = {
+  query: [],
+  workspace: [],
   db: [],
   settings: [],
   theme: [],
@@ -1831,6 +1844,8 @@ const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => un
   'external-model': [],
 }
 const eventSubscribed: Record<EventKind, boolean> = {
+  query: false,
+  workspace: false,
   db: false,
   settings: false,
   theme: false,
@@ -2043,7 +2058,7 @@ function ensureNetworkEvents(): Promise<void> {
   return networkEventsReady
 }
 
-type SurfaceKind = 'popup' | 'pane' | 'sidebar'
+type SurfaceKind = 'popup' | 'pane' | 'sidebar' | 'sidebar-widget' | 'review-widget'
 
 function surfaceDescriptor(
   descriptor: UiSurfaceDescriptor, kind: SurfaceKind
@@ -2118,14 +2133,28 @@ async function registerPaneFactory(
   if (typeof create !== 'function') failure('Invalid_request')
   const dispatched = info?.workspace?.operations.includes('UI.paneFactory.v2') ?? false
   // The factory closure outlives its visible tree, subscriptions and handlers.
-  const instances = new Map<string, { build: UiView; handlers: Set<() => void> }>()
+  const frames = info?.workspace?.operations.includes('UI.paneFactory.v3') ?? false
+  const instances = new Map<string, {
+    build: UiView
+    handlers: Set<() => void>
+    update: (visible: boolean, frame?: Data) => void
+  }>()
+  const disposeAll = async (handlers: Set<() => void>) => {
+    for (const dispose of handlers) {
+      try { await dispose() } catch (error) { diagnostic('error', [error]) }
+    }
+    handlers.clear()
+  }
   const instanceSlot = await allocateUiCallback(async event => {
     if (!event || typeof event !== 'object' || Array.isArray(event) ||
         typeof event.key !== 'string' || !/^:[0-9]+$/.test(event.key)) failure('Invalid_request')
     const id = event.key
     const instance = instances.get(id)
     if (dispatched && typeof event.action === 'number') {
-      if (instance) await panelBindings.get(id)?.pane?.actions.get(event.action)?.(event.args)
+      if (instance && panelBindings.has(id)) {
+        if (frames && event.action === 0) instance.update(true, event.args)
+        else await panelBindings.get(id)?.pane?.actions.get(event.action)?.(event.args)
+      }
       return
     }
     if (typeof event.opened !== 'boolean') failure('Invalid_request')
@@ -2137,28 +2166,60 @@ async function registerPaneFactory(
     if (!event.opened) {
       unmount()
       instances.delete(id)
-      instance?.handlers.forEach(dispose => dispose())
+      if (instance) await disposeAll(instance.handlers)
       return
     }
     const resume = typeof event.visible === 'boolean'
     if (resume) {
       if (!instance) return
-      if (!event.visible) return unmount()
+      if (!event.visible) {
+        unmount()
+        instance.update(false)
+        return
+      }
     } else if (instance && panelBindings.has(id)) failure('Invalid_request')
     const handlers = instance?.handlers ?? new Set<() => void>()
     try {
-      const build = instance ? instance.build : create({ id, onClose: dispose => { handlers.add(dispose) } })
-      if (typeof build !== 'function') failure('Invalid_request')
-      await publishTree(id, build, true, dispatched)
-      instances.set(id, { build, handlers })
+      let opening = instance
+      if (!opening) {
+        const listeners = new Set<(view: PaneView) => void>()
+        let current: PaneView = { visible: true, focused: false, size: null }
+        const build = create({
+          id,
+          paneId: typeof event.paneId === 'string' ? event.paneId : undefined,
+          onClose: dispose => { handlers.add(dispose) },
+          onViewChange(listener) {
+            if (!frames) failure('Unsupported')
+            listener(current)
+            listeners.add(listener)
+            return () => { listeners.delete(listener) }
+          },
+        })
+        if (typeof build !== 'function') failure('Invalid_request')
+        opening = { build, handlers, update(visible, frame) {
+          if (frame && typeof frame === 'object' && !Array.isArray(frame) &&
+              typeof frame.focused === 'boolean' && typeof frame.width === 'number' &&
+              typeof frame.height === 'number') {
+            current = { visible, focused: frame.focused, size: { width: frame.width, height: frame.height } }
+          } else {
+            if (visible === current.visible) return
+            current = { visible, focused: false, size: null }
+          }
+          for (const listener of listeners) {
+            try { listener(current) } catch (error) { diagnostic('error', [error]) }
+          }
+        } }
+      } else opening.update(true)
+      await publishTree(id, opening.build, true, dispatched)
+      instances.set(id, opening)
     } catch (error) {
       // Retry a failed reveal with the original state and disposers.
-      if (!instance) handlers.forEach(dispose => dispose())
+      if (!instance) await disposeAll(handlers)
       throw error
     }
   })
   try {
-    const registration = { ...surface, instanceSlot, ...(dispatched ? { instanceVersion: 2 } : {}) }
+    const registration = { ...surface, instanceSlot, ...(dispatched ? { instanceVersion: frames ? 3 : 2 } : {}) }
     await call(host => host.registerSurface(registration))
   } catch (error) {
     releaseSlots([Promise.resolve(instanceSlot)])
@@ -2190,6 +2251,111 @@ function subscribeDB(handler: (event: DBChange) => unknown): () => void {
   return () => { dbListeners.delete(listener) }
 }
 
+export type QueryKey = string | number
+export type QueryRow = [QueryKey, ...Data[]]
+export interface QueryUpdate<Row extends QueryRow = QueryRow> {
+  readonly revision: number
+  readonly reset: boolean
+  readonly rows: readonly Row[]
+  readonly removed: readonly Row[0][]
+  readonly order: readonly Row[0][] | null
+}
+
+let nextQuery = 0
+const queryObservers = new Set<(reset: boolean) => Promise<void>>()
+let querySubscription: Promise<void> | undefined
+
+async function watchQuery<Row extends QueryRow = QueryRow>(
+  options: { query: string; inputs?: Data[]; limit?: number },
+  onChange: (update: QueryUpdate<Row>) => unknown
+): Promise<() => Promise<void>> {
+  const { query, limit = 64 } = options
+  const inputs = data(options.inputs ?? [])
+  if (!query || typeof query !== 'string' || !Array.isArray(inputs) ||
+      !Number.isInteger(limit) || limit < 1 || limit > 128 || typeof onChange !== 'function')
+    failure('Invalid_request')
+  if (!querySubscription) querySubscription = onHostEvent('query', async event => {
+    for (const notify of [...queryObservers]) {
+      if (!queryObservers.has(notify)) continue
+      try { await notify(event.reset === true) }
+      catch (error) { diagnostic('error', [error]) }
+    }
+  }).catch(error => { querySubscription = undefined; throw error })
+  await querySubscription
+  const id = ++nextQuery
+  let revision = 0
+  let disposed = false
+  const refresh = async (reset: boolean) => {
+    const delta = await call(host => host.queryWindow([id, reset ? 0 : revision, limit, query, inputs]))
+    if (disposed || delta === null) return
+    const update = delta as unknown as QueryUpdate<Row>
+    await onChange(update)
+    revision = update.revision
+  }
+  const stop = async () => {
+    if (disposed) return
+    disposed = true
+    queryObservers.delete(refresh)
+    await call(host => host.queryWindow([id]))
+  }
+  try {
+    await refresh(true)
+    queryObservers.add(refresh)
+    return stop
+  } catch (error) {
+    await stop()
+    throw error
+  }
+}
+
+export interface WorkspacePane {
+  readonly id: string
+  readonly title?: string
+  readonly focused: boolean
+  readonly minimized: boolean
+}
+export interface WorkspaceSnapshot {
+  readonly tabs: readonly {
+    readonly id: string
+    readonly active: boolean
+    readonly panes: readonly WorkspacePane[]
+  }[]
+}
+
+async function workspaceCommand(op: string, id: string, before = ''): Promise<void> {
+  if (typeof id !== 'string' || !id || typeof before !== 'string') failure('Invalid_request')
+  await call(host => host.workspace(op, id, before))
+}
+
+async function workspaceSnapshot(): Promise<WorkspaceSnapshot> {
+  const result = await call(host => host.workspace('snapshot', '', ''))
+  return result as unknown as WorkspaceSnapshot
+}
+
+const workspaceObservers = new Set<(snapshot: WorkspaceSnapshot) => unknown>()
+let workspaceSubscription: Promise<void> | undefined
+async function observeWorkspace(fn: (snapshot: WorkspaceSnapshot) => unknown): Promise<() => void> {
+  if (typeof fn !== 'function') failure('Invalid_request')
+  if (!workspaceSubscription) workspaceSubscription = onHostEvent('workspace', async () => {
+    if (!workspaceObservers.size) return
+    const snapshot = await workspaceSnapshot()
+    for (const observer of workspaceObservers) {
+      try { await observer(snapshot) } catch (error) { diagnostic('error', [error]) }
+    }
+  }).catch(error => { workspaceSubscription = undefined; throw error })
+  await workspaceSubscription
+  let previous: string | undefined
+  const notify = async (snapshot: WorkspaceSnapshot) => {
+    const key = JSON.stringify(snapshot)
+    if (key === previous) return
+    await fn(snapshot)
+    previous = key
+  }
+  await notify(await workspaceSnapshot())
+  workspaceObservers.add(notify)
+  return () => { workspaceObservers.delete(notify) }
+}
+
 export const logseq = surface({
   ready,
   provideModel,
@@ -2198,6 +2364,19 @@ export const logseq = surface({
     return info
   },
   Workspace: surface({
+    snapshot: workspaceSnapshot,
+    /** Delivers an initial snapshot. Dispose when the owning view closes. */
+    onChanged: observeWorkspace,
+    activateTab: (id: string) => workspaceCommand('activateTab', id),
+    closeTab: (id: string) => workspaceCommand('closeTab', id),
+    moveTab: (id: string, before?: string) => workspaceCommand('moveTab', id, before),
+    newTab: (activeTabId: string) => workspaceCommand('newTab', activeTabId),
+    focusPane: (id: string) => workspaceCommand('focusPane', id),
+    closePane: (id: string) => workspaceCommand('closePane', id),
+    split: (focusedPaneId: string) => workspaceCommand('split', focusedPaneId),
+    addSidebarWidget(key: string, view: UiView): Promise<void> {
+      return track(registerSurface({ key, title: key }, view, 'sidebar-widget'))
+    },
     /** Supply ordered built-in sections or replace the entire sidebar content
      * with a reactive view. The host keeps the window controls and resize handle. */
     registerSidebar(key: string, provider: SidebarProvider | UiView): Promise<void> {
@@ -2227,6 +2406,9 @@ export const logseq = surface({
     },
   }),
   Flashcards: surface({
+    addReviewWidget(key: string, view: UiView): Promise<void> {
+      return track(registerSurface({ key, title: key }, view, 'review-widget'))
+    },
     /** Reorder the native controls without access to the card or its schedule. */
     registerAnswerFooter(key: string, present: (footer: AnswerFooter) => FooterPresentation): Promise<void> {
       if (typeof present !== 'function') failure('Invalid_request')
@@ -2571,6 +2753,7 @@ export const logseq = surface({
     },
   }),
   DB: surface({
+    watchQuery,
     onChanged: subscribeDB,
     onBlockChanged(uuid: string, callback: (
       block: BlockEntity, txData: IDatom[], txMeta?: TransactionMeta

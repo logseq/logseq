@@ -4,6 +4,9 @@ import { join } from 'node:path'
 import { parse } from 'acorn'
 
 const recipes = {
+  'workspace-tabs': { source: 'workspace-tabs', entry: ['Workspace.addSidebarWidget', 'Workspace.onChanged',
+    'Workspace.activateTab', 'Workspace.closeTab', 'Workspace.moveTab', 'Workspace.newTab', 'Workspace.split'], effect: 'show live workspace tabs' },
+  'reading-queue': { source: 'reading-queue', entry: ['Workspace.addSidebarWidget', 'Flashcards.addReviewWidget', 'DB.watchQuery'], effect: 'observe and display a reading list' },
   'independent-panes': { source: 'independent-panes', entry: 'UI.paneFactory', effect: 'add pane with per-opening state' },
   'workspace-controls': { source: 'workspace-controls', entry: ['Workspace.registerTabBadge', 'Flashcards.registerAnswerFooter'], effect: 'label tabs and reorder review buttons' },
   counter: { source: 'counter', entry: 'UI.pane', effect: 'add pane' },
@@ -14,18 +17,21 @@ const contract = {
   version: 1, runtime: 'quickjs', module: '@logseq/libs/quickjs',
   recipes, capabilities: ['editor-command'],
   availability: 'logseq.baseInfo.workspace',
-  controls: [
-    'actionCard', 'shortcutDock', 'tabList', 'sidebar', 'text', 'button', 'searchField',
-    'input', 'checkbox', 'link', 'column', 'row', 'grid', 'circle', 'slider', 'overlay',
-    'align', 'hoverable', 'scroll', 'divider', 'spacer', 'progress', 'canvas', 'positioned',
-    'path', 'image', 'media', 'math', 'richText', 'dropTarget', 'dragSource', 'block',
-  ],
   diagnostics: ['INVALID_MANIFEST', 'INVALID_ID', 'INVALID_VERSION', 'INVALID_ENTRY',
     'INVALID_SOURCE', 'WRONG_SDK', 'MISSING_UI_GRANT', 'EXTRA_GRANTS', 'INVALID_BUNDLE',
-    'UNKNOWN_RECIPE', 'CREATE_FAILED', 'USAGE'],
+    'UNKNOWN_RECIPE', 'CREATE_FAILED', 'USAGE', 'UNKNOWN_OPERATION', 'MISSING_GRANT'],
 
 }
 const [command, target, id] = process.argv.slice(2)
+function catalog() {
+  return JSON.parse(readFileSync(new URL('../dist/quickjs/operations.json', import.meta.url), 'utf8'))
+}
+function grants(operations, names) {
+  return [...new Set(names.flatMap(name => {
+    if (!Object.hasOwn(operations, name)) fail('UNKNOWN_OPERATION', 'Unknown installed SDK operation ' + name)
+    return operations[name].grants
+  }))]
+}
 const write = (file, content) => writeFileSync(file, content, { flag: 'wx' })
 function fail(code, message) {
   process.stderr.write(JSON.stringify({ code, message }) + '\n')
@@ -104,7 +110,17 @@ function checkBundle(bundle) {
   }
 }
 if (command === 'describe') {
-  process.stdout.write(JSON.stringify(contract, null, 2) + '\n')
+  const schema = catalog()
+  if (target && !Object.hasOwn(schema.operations, target))
+    fail('UNKNOWN_OPERATION', 'Unknown installed SDK operation ' + target)
+  for (const recipe of Object.values(recipes))
+    recipe.capabilities = grants(schema.operations, [recipe.entry].flat())
+  const result = target ? schema.operations[target] : { ...contract, ...schema }
+  process.stdout.write(JSON.stringify(result, null, 2) + '\n')
+} else if (command === 'permissions') {
+  if (!target) fail('USAGE', 'Use permissions OPERATION [OPERATION ...].')
+  const capabilities = grants(catalog().operations, process.argv.slice(3))
+  process.stdout.write(JSON.stringify({ capabilities }) + '\n')
 } else if (command === 'new') {
   if (!Object.hasOwn(recipes, target)) fail('UNKNOWN_RECIPE', 'Choose one of ' + Object.keys(recipes).join(', '))
   checkId(id)
@@ -114,9 +130,9 @@ if (command === 'describe') {
   catch { fail('CREATE_FAILED', 'Choose an unused directory name in a writable location.') }
   write(join(id, 'index.ts'), source + "\nexport { activate as run } from '@logseq/libs/quickjs'\n")
   write(join(id, 'manifest.json'), JSON.stringify({
-    id, name: id, version: '0.1.0', main: 'main.mjs', capabilities: contract.capabilities,
+    id, name: id, version: '0.1.0', main: 'main.mjs', capabilities: grants(catalog().operations, [recipe.entry].flat()),
   }, null, 2) + '\n')
-  write(join(id, 'tsconfig.json'), JSON.stringify({ compilerOptions: {
+  write(join(id, 'tsconfig.json'), JSON.stringify({ logseq: { operations: [recipe.entry].flat() }, compilerOptions: {
     strict: true, noEmit: true, moduleResolution: 'bundler', module: 'ESNext',
     target: 'ES2022', lib: ['ES2022'], types: [],
   }, include: ['index.ts'] }, null, 2) + '\n')
@@ -145,11 +161,22 @@ if (command === 'describe') {
   try { source = readFileSync(join(dir, 'index.ts'), 'utf8') }
   catch { fail('INVALID_SOURCE', 'Run check on the starter directory containing index.ts.') }
   if (!source.includes(contract.module)) fail('WRONG_SDK', 'Import from @logseq/libs/quickjs.')
-  if (!Array.isArray(manifest.capabilities) || !manifest.capabilities.includes('editor-command'))
+  // Starter operations are explicit. Never guess grants from imports, comments or aliases.
+  let uses
+  try { uses = JSON.parse(readFileSync(join(dir, 'tsconfig.json'), 'utf8')).logseq?.operations }
+  catch (error) {
+    if (error.code !== 'ENOENT') fail('INVALID_SOURCE', 'Expected a valid starter tsconfig.json.')
+  }
+  if (uses !== undefined && (!Array.isArray(uses) || !uses.length || uses.some(name => typeof name !== 'string')))
+    fail('INVALID_SOURCE', 'Expected an array of SDK operation names in logseq.operations.')
+  const requested = uses ? grants(catalog().operations, uses) : contract.capabilities
+  if (!Array.isArray(manifest.capabilities) ||
+      (requested.includes('editor-command') && !manifest.capabilities.includes('editor-command')))
     fail('MISSING_UI_GRANT', 'Workspace contributions require editor-command. Review the manifest before applying.')
-  const extra = manifest.capabilities.filter(name => !contract.capabilities.includes(name))
-  if (extra.length || manifest.capabilities.length !== 1)
-    fail('EXTRA_GRANTS', 'Keep only editor-command in this UI starter. Remove duplicate or unused grants.')
+  const missing = requested.filter(name => !manifest.capabilities.includes(name))
+  if (missing.length) fail('MISSING_GRANT', 'Review required capabilities ' + missing.join(', '))
+  if (manifest.capabilities.length !== requested.length || manifest.capabilities.some(name => !requested.includes(name)))
+    fail('EXTRA_GRANTS', 'Remove duplicate or unused starter grants.')
   if (id === '--built') {
     let bundle
     try { bundle = readFileSync(join(dir, manifest.main)) }
@@ -160,5 +187,5 @@ if (command === 'describe') {
   } else if (id) fail('USAGE', 'Use check DIRECTORY [--built].')
   process.stdout.write(JSON.stringify({ id: manifest.id, runtime: contract.runtime, capabilities: manifest.capabilities }) + '\n')
 } else {
-  fail('USAGE', 'logseq-plugin describe | new <recipe> <id> | check [directory] [--built]')
+  fail('USAGE', 'logseq-plugin describe [operation] | permissions operation... | new <recipe> <id> | check [directory] [--built]')
 }

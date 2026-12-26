@@ -64,7 +64,7 @@ type log_level = Log_debug | Log_info | Log_warn | Log_error
 type settings_type = Settings_boolean | Settings_number | Settings_string | Settings_enum of string list
 type settings_entry
 type surface_chrome = Framed | Frameless
-type surface_kind = Popup_surface | Pane_surface | Sidebar_surface
+type surface_kind = Popup_surface | Pane_surface | Sidebar_surface | Sidebar_widget | Review_widget
 type surface_descriptor
 type network_capability =
   { network_domains : string list
@@ -90,7 +90,7 @@ type popup_anchor =
   ; anchor_width : float
   ; anchor_height : float
   }
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render | Event_db_changed | Event_external_model
+type event_kind = Event_query_changed | Event_workspace_changed | Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render | Event_db_changed | Event_external_model
 type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
@@ -125,6 +125,8 @@ type request =
   | Get_block_children of identity
   | Schema_read of schema_read
   | Mutate of mutation
+  | Query_window of int * int * int * query
+  | Release_window of int
   | Datascript_query of query
   | Simple_query of query
   | Log of log_level * string
@@ -143,6 +145,7 @@ type request =
   | Navigate_backward
   | Navigate_forward
   | Get_host_info
+  | Workspace_request of string * string * string
   | Register_workspace of workspace_slot * string * callback_id
   | Register_chrome of chrome_descriptor * callback_id
   | Subscribe_event of event_kind * callback_id
@@ -272,6 +275,7 @@ val surface_descriptor : Json.t -> (surface_descriptor, error) result
 val surface_instance_slot : surface_descriptor -> int option
 val surface_event : surface_descriptor -> slot:int -> args:Json.t -> int * Json.t
 val surface_pane_dispatcher : surface_descriptor -> int option
+val surface_observes_frame : surface_descriptor -> bool
 val surface_opening : surface_descriptor -> (string * int) option
 val surface_agent_open : surface_descriptor -> bool
 val open_pane : surface_descriptor -> leaf:int -> token:int -> surface_descriptor

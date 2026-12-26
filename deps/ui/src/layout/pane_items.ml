@@ -259,7 +259,9 @@ let init st =
         Plugin_host.sync_panes ~repo:st.repo panes in
       let changes = Signal.subscribe ~emit_initial:true layout (fun model ->
         ensure_loads st model;
+        Plugin_host.workspace_changed ();
         sync_panes ()) in
+      let titles = Signal.subscribe (Signal.value st.gen) (fun _ -> Plugin_host.workspace_changed ()) in
       let plugins = Signal.subscribe (Plugin_host.dirty_value (Signal.signal_owner layout))
         (fun _ -> sync_panes ()) in
       let sync = Runtime.on_sync (fun affected ->
@@ -275,6 +277,7 @@ let init st =
           documents) in
       subscription := Some (st, fun () ->
         Signal.dispose_subscription plugins;
+        Signal.dispose_subscription titles;
         Signal.dispose_subscription changes;
         Runtime.off_sync sync;
         Hashtbl.iter (fun id _ -> remove id) (Hashtbl.copy documents))

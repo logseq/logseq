@@ -194,6 +194,7 @@ let rec card_view ~scope ~show_due st b phase =
             ; (* remount per card+phase so clozes take the right initial
                  revealed state (cloze_reveal_all is read at mount) *)
               keyed_card ~scope st b'
+            ; Plugin_popup_view.widgets Review_widget
             ]
         ]
     ; Ui_components.with_props [Ui_components.Prop.padding_bottom 8]

@@ -114,6 +114,37 @@ let run command_source read_source url_base =
   Plugin_packages.write_active_theme_pref None;
   let command_source = read_file command_source in
 
+  let contribute id broken =
+    let main_text = Printf.sprintf {|export async function run(host) {
+      await host.registerSurface({key:"notes", title:"Notes", kind:"sidebar-widget"});
+      await host.setUiTree("notes", {type:"text", content:"Notes"});
+      await host.registerSurface({key:"review", title:"Study", kind:"review-widget"});
+      %s
+      return [];
+    }|} (if broken then "" else
+       {|await host.setUiTree("review", {type:"text", content:"Study"});|}) in
+    ignore (Result.get_ok (Plugin_packages.install_files ~theme_text:None
+      ~manifest_text:(manifest ~id ~caps:["editor-command"] ()) ~main_text));
+    ignore (Plugin_packages.scan ());
+    task (Plugin_packages.load_package (Option.get (Plugin_packages.find id))) in
+  let count id =
+    Plugin_host.portable_surfaces ()
+    |> List.filter (fun s -> s.Plugin_host.surface_id = id && s.surface_tree <> None)
+    |> List.length in
+  let a = "widget-a" and b = "widget-b" and faulty = "widget-faulty" in
+  check "independent widget owners" (contribute a false = Ok () && contribute b false = Ok ());
+  check "incomplete activation rolls back only its own widgets"
+    (Result.is_error (contribute faulty true) && count faulty = 0 && count a = 2 && count b = 2);
+  Plugin_packages.uninstall faulty;
+  Plugin_packages.set_disabled a true;
+  check "first widget owner disabled" (count a = 0 && count b = 2);
+  Plugin_packages.set_disabled a false;
+  spin (fun () -> count a = 2);
+  Plugin_packages.uninstall b;
+  check "removing second widget owner preserves first" (count a = 2 && count b = 0);
+  Plugin_packages.uninstall a;
+  check "no widgets left behind" (count a = 0);
+
   (* install validation failures *)
   check "invalid json rejected"
     (error_is "manifest:invalid-json"

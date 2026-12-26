@@ -15,6 +15,9 @@
       "types": "./dist/quickjs/LSPlugin.quickjs.d.ts",
       "default": "./dist/quickjs/LSPlugin.quickjs.mjs"
     },
+    "./quickjs/operations": {
+      "types": "./dist/quickjs/operations.d.ts"
+    },
     "./dist/quickjs/*": null,
     "./src/LSPlugin.workspace*": null,
     "./dist/*.d.ts": "./dist/*.d.ts",
@@ -29,7 +32,7 @@
   },
   "scripts": {
     "prepack": "npm run build",
-    "build:quickjs-sdk": "tsc -p tsconfig.quickjs.publish.json && node -e \"require('node:fs').renameSync('dist/quickjs/LSPlugin.quickjs.js', 'dist/quickjs/LSPlugin.quickjs.mjs')\"",
+    "build:quickjs-sdk": "tsc -p tsconfig.quickjs.publish.json && node -e \"require('node:fs').renameSync('dist/quickjs/LSPlugin.quickjs.js', 'dist/quickjs/LSPlugin.quickjs.mjs')\" && node scripts/build-quickjs-catalog.mjs",
     "test:quickjs": "node --experimental-transform-types --test scripts/test-quickjs-*.mjs",
     "build:quickjs": "webpack --config webpack.config.quickjs.js",
     "typecheck:quickjs": "tsc -p tsconfig.quickjs.json",

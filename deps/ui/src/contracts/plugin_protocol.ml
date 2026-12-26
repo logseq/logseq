@@ -78,13 +78,14 @@ type settings_entry = {
   settings_default : Json.t option;
 }
 type surface_chrome = Framed | Frameless
-type surface_kind = Popup_surface | Pane_surface | Sidebar_surface
+type surface_kind = Popup_surface | Pane_surface | Sidebar_surface | Sidebar_widget | Review_widget
 type surface_descriptor = {
   surface_kind : surface_kind;
   instance_slot : int option;
   (* V2 factories use the same callback for lifecycle and scoped actions.
      Children retain the dispatcher but are never themselves factories. *)
   pane_dispatcher : int option;
+  observe_frame : bool;
   opening : (string * int) option;
   agent_open : bool;
   surface_key : string;
@@ -129,7 +130,7 @@ type popup_anchor = {
   anchor_width : float;
   anchor_height : float;
 }
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render | Event_db_changed | Event_external_model
+type event_kind = Event_query_changed | Event_workspace_changed | Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render | Event_db_changed | Event_external_model
 
 type bullet_threading_config =
   { threading_enabled : bool
@@ -161,6 +162,8 @@ type request =
   | Get_block_children of identity
   | Schema_read of schema_read
   | Mutate of mutation
+  | Query_window of int * int * int * query
+  | Release_window of int
   | Datascript_query of query
   | Simple_query of query
   | Log of log_level * string
@@ -179,6 +182,7 @@ type request =
   | Navigate_backward
   | Navigate_forward
   | Get_host_info
+  | Workspace_request of string * string * string
   | Register_workspace of workspace_slot * string * callback_id
   | Register_chrome of chrome_descriptor * callback_id
   | Subscribe_event of event_kind * callback_id
@@ -320,6 +324,8 @@ let host_methods = [
   host_method "updateSetting" 40 2;
   host_method "navigate" 41 1;
   host_method "getHostInfo" 43 0;
+  host_method "workspace" 66 3;
+  host_method "queryWindow" 67 1;
   host_method ~callback_argument:1 "registerChrome" 44 2;
   host_method ~callback_argument:1 "subscribeEvent" 45 2;
   host_method "setSurfaceVisible" 46 2;
@@ -910,9 +916,13 @@ let surface_descriptor value =
                 Ok (Some (int_of_float n))
             | _ -> Error Invalid_request in
           match Json.get "kind" value with
-          | Some (Json.String (("pane" | "sidebar") as kind)) when
+          | Some (Json.String (("pane" | "sidebar" | "sidebar-widget" | "review-widget") as kind)) when
               List.for_all (fun key -> Json.get key value = None) ["width"; "height"; "chrome"] ->
-              let surface_kind = if kind = "pane" then Pane_surface else Sidebar_surface in
+              let surface_kind = match kind with
+                | "pane" -> Pane_surface
+                | "sidebar" -> Sidebar_surface
+                | "sidebar-widget" -> Sidebar_widget
+                | _ -> Review_widget in
               let* instance_slot = match Json.get "instanceSlot" value with
                 | None -> Ok None
                 | Some (Json.Number n) when kind = "pane" && Float.is_integer n &&
@@ -920,7 +930,7 @@ let surface_descriptor value =
                 | _ -> Error Invalid_request in
               let* pane_dispatcher = match Json.get "instanceVersion" value, instance_slot with
                 | None, _ -> Ok action_slot
-                | Some (Json.Number 2.), Some _ -> Ok instance_slot
+                | Some (Json.Number (2. | 3.)), Some _ -> Ok instance_slot
                 | _ -> Error Invalid_request in
               let* agent_open = match Json.get "agentOpen" value with
                 | None -> Ok false
@@ -928,6 +938,7 @@ let surface_descriptor value =
                 | _ -> Error Invalid_request in
               Ok { surface_key = key; surface_title = title; surface_kind;
                    instance_slot; pane_dispatcher; opening = None; agent_open;
+                   observe_frame = (Json.get "instanceVersion" value = Some (Json.Number 3.));
                    surface_chrome = Frameless; surface_width = None; surface_height = None }
           | Some (Json.String "popup") when Json.get "instanceVersion" value = None -> (
               let fraction name =
@@ -945,7 +956,7 @@ let surface_descriptor value =
               match fraction "width", fraction "height", chrome with
               | Ok width, Ok height, Ok chrome ->
                   Ok { surface_key = key; surface_title = title; surface_kind = Popup_surface;
-                       instance_slot = None; pane_dispatcher = action_slot; opening = None; agent_open = false;
+                       instance_slot = None; observe_frame = false; pane_dispatcher = action_slot; opening = None; agent_open = false;
                        surface_chrome = chrome; surface_width = width; surface_height = height }
               | Error error, _, _ | _, Error error, _ | _, _, Error error -> Error error)
           | _ -> Error Invalid_request)
@@ -962,6 +973,7 @@ let surface_event d ~slot ~args =
         "key", Json.String d.surface_key;
         "action", Json.Number (float_of_int slot); "args", args ]
 let surface_opening d = d.opening
+let surface_observes_frame d = d.observe_frame
 let surface_agent_open d = d.agent_open
 let open_pane d ~leaf ~token =
   { d with opening = Some (d.surface_key, leaf); surface_key = ":" ^ string_of_int token;
@@ -1412,6 +1424,8 @@ let event_kind_of_string = function
   | "settings" -> Ok Event_settings_changed
   | "theme" -> Ok Event_theme_changed
   | "db" -> Ok Event_db_changed
+  | "query" -> Ok Event_query_changed
+  | "workspace" -> Ok Event_workspace_changed
   | "graph" -> Ok Event_graph_changed
   | "key" -> Ok Event_key
   | "network" -> Ok Event_network
@@ -1621,6 +1635,17 @@ let decode_request ~operation value =
         | _ -> Error Invalid_request in
       let* properties = property_set properties in
       Ok (Mutate (Insert_page_block (identity, text, edge, properties)))
+  | 67, Json.Array [|Json.Array [|Json.Number id|]|]
+      when Float.is_integer id && id >= 1. && id <= 1e9 ->
+      Ok (Release_window (int_of_float id))
+  | 67, Json.Array [|Json.Array [|Json.Number id; Json.Number revision; Json.Number limit;
+      Json.String text; Json.Array inputs|]|]
+      when Float.is_integer id && id >= 1. && id <= 1e9 &&
+           Float.is_integer revision && revision >= 0. && revision <= 1e9 &&
+           Float.is_integer limit && limit > 0. && limit <= 128. ->
+      let* q = query ~text ~inputs in
+      Ok (Query_window (int_of_float id, int_of_float revision, int_of_float limit, q))
+  | 67, _ -> Error Invalid_request
   | 7, Json.Array [|Json.String text; Json.Array inputs|] ->
       let* query = query ~text ~inputs in Ok (Datascript_query query)
   | 60, Json.Array [|Json.Object fields|] -> (
@@ -1742,6 +1767,15 @@ let decode_request ~operation value =
   | 40, Json.Array [|Json.String key; value|] when valid_settings_key key ->
       let* () = validate_value value in Ok (Update_setting (key, value))
   | 43, Json.Array [||] -> Ok Get_host_info
+  | 66, Json.Array [|Json.String op; Json.String id; Json.String before|]
+      when String.length id <= 96 && String.length before <= 96 &&
+           (op = "moveTab" || before = "") &&
+           (match op with
+            | "snapshot" -> id = ""
+            | "activateTab" | "closeTab" | "moveTab" | "focusPane" | "closePane"
+            | "split" | "newTab" -> id <> ""
+            | _ -> false) -> Ok (Workspace_request (op, id, before))
+  | 66, _ -> Error Invalid_request
   | 48, Json.Array [||] -> Ok Navigate_backward
   | 49, Json.Array [||] -> Ok Navigate_forward
   | 41, Json.Array [|target|] ->
@@ -1770,7 +1804,10 @@ let reply_value = function
           "version", Json.Number 1.;
           "granted", Json.Bool (List.mem Editor_command capabilities);
           "operations", Json.Array (Array.map (fun op -> Json.String op)
-            [|"UI.pane"; "UI.paneFactory"; "UI.paneFactory.v2"; "UI.surfaceActions"; "Workspace.registerSidebar"; "Workspace.registerLayout";
+            [|"UI.pane"; "UI.paneFactory"; "UI.paneFactory.v2"; "UI.paneFactory.v3"; "UI.surfaceActions"; "Workspace.snapshot"; "Workspace.onChanged";
+              "Workspace.activateTab"; "Workspace.closeTab"; "Workspace.moveTab"; "Workspace.focusPane";
+              "Workspace.closePane"; "Workspace.newTab"; "Workspace.split"; "Workspace.addSidebarWidget";
+              "Flashcards.addReviewWidget"; "DB.watchQuery"; "Workspace.registerSidebar"; "Workspace.registerLayout";
               "Workspace.registerTabBadge"; "Flashcards.registerAnswerFooter"|])];
         "grantedCapabilities", Json.Array (Array.of_list
           (List.map (fun capability -> Json.String (capability_name capability)) normalized_capabilities))]

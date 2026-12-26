@@ -1151,7 +1151,8 @@ let contents ms groups : t =
     (scroll ~key:"ls-contents" ~grow:1. ~min_height:0 ~orientation:`vertical
        ~accessibility_identifier:"left-sidebar-scroll"
        ~style_class:"sidebar-contents-container"
-       [ column ~key:"ls-groups" ~gap:12 ~min_width:0
+       [ Plugin_popup_view.widgets Sidebar_widget
+       ; column ~key:"ls-groups" ~gap:12 ~min_width:0
            (List.map (function
               | `Favorites -> favorites_group st
               | `Recents -> recents_group st) groups) ])))
@@ -1164,7 +1165,9 @@ let panel ms st ~graph =
   Lui_elements.scoped (fun context ->
     reactive (fun _ ->
       match Workspace_sdk.Sidebar.content () with
-      | `Surface key -> Plugin_popup_view.sidebar ~key
+      | `Surface key ->
+          column ~grow:1. ~min_height:0
+            [ Plugin_popup_view.widgets Sidebar_widget; Plugin_popup_view.sidebar ~key ]
       | `Sections (header, body) ->
           let slots =
             match header with
@@ -1176,7 +1179,7 @@ let panel ms st ~graph =
                     | `Navigation -> nav_group ms st) header)] in
           Ui_components.with_props [Ui_components.Prop.position `relative]
             (column ~key:"ls-wrap" ~grow:1. ~min_height:0 ~margin_top:4 ~style_class:"wrap"
-              (slots @ if body = [] then [] else [contents ms body])))
+              (slots @ [contents ms body])))
       (Workspace_sdk.Sidebar.revision context))
 
 let menus (ms : Model.t Signal.signal) : t =

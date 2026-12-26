@@ -575,10 +575,44 @@ let fire_theme_mode_changed mode =
   fire_event Plugin_protocol.Event_theme_changed
     (Json.Object ["mode", Json.String mode])
 
-(* Unlike the advisory graph event, each DB notification corresponds to a
-   transaction. Capture subscribers before deferring and keep the report on
-   its originating graph, even if a navigation happens before delivery. *)
+let subscribed kind =
+  let found = ref false in
+  Plugin_runner.iter_instances (fun _ runner ->
+    if Plugin_runner.current runner && Plugin_runner.has_subscription runner kind then found := true);
+  !found
+
+let query_edge = ref None
+let notify_queries repo reset =
+  if subscribed Plugin_protocol.Event_query_changed then match !query_edge with
+  | Some (pending_repo, previous) when pending_repo = repo ->
+      query_edge := Some (repo, previous || reset)
+  | _ ->
+      query_edge := Some (repo, reset);
+      ignore (Host.set_timeout (fun () ->
+        match !query_edge with
+        | Some (pending_repo, reset) when pending_repo = repo ->
+            query_edge := None;
+            if (Runtime.model ()).repo = Some repo then
+              Plugin_runner.iter_instances (fun id runner ->
+                let kind = Plugin_protocol.Event_query_changed in
+                if Plugin_runner.current runner && Plugin_runner.has_subscription runner kind then
+                  match Plugin_protocol.plugin_id id with
+                  | Error _ -> ()
+                  | Ok pid ->
+                      let services, reads = Plugin_read_services.capture ~id:pid in
+                      Plugin_runner.fire_event runner kind ~args:(Json.Object ["reset", Json.Bool reset]) services reads)
+        | _ -> ()) 0)
+
+(* DB subscribers receive each transaction on its originating graph. Query
+   observers only need a coalesced invalidation for their latest projection. *)
 let fire_db_hooks payload =
+  (match Wire.map_get_string payload "repo" with
+   | Some repo when (Runtime.model ()).repo = Some repo ->
+       let reset = match Wire.get payload "tx-data" with
+         | Some (Wire.Array datoms) -> List.length datoms > 512
+         | _ -> true in
+       notify_queries repo reset
+   | _ -> ());
   let kind = Plugin_protocol.Event_db_changed in
   let recipients = ref [] in
   Plugin_runner.iter_instances (fun id runner ->
@@ -606,6 +640,7 @@ let fire_db_hooks payload =
               "txMeta", Sdk_convert.json_of_wire meta] in
             (match Plugin_protocol.validate_value value with Ok () -> Some value | Error _ -> None)
         | _ -> None in
+      if report = None then notify_queries repo true;
       let args = Option.value report ~default:(Json.Object [
         "blocks", Json.Array [||]; "deletedBlockUuids", Json.Array [||];
         "txData", Json.Array [||]; "truncated", Json.Bool true]) in
@@ -620,6 +655,15 @@ let fire_db_hooks payload =
                   Plugin_runner.fire_event ~writes runner kind ~args services reads)
             subscribers) 0)
   | _ -> ()
+
+let workspace_pending = ref false
+let workspace_changed () =
+  if not !workspace_pending && subscribed Plugin_protocol.Event_workspace_changed then begin
+    workspace_pending := true;
+    ignore (Host.set_timeout (fun () ->
+      workspace_pending := false;
+      fire_event Plugin_protocol.Event_workspace_changed (Json.Object [])) 16)
+  end
 
 let fire_graph_changed () =
   fire_event Plugin_protocol.Event_graph_changed (Json.Object [])
@@ -1135,7 +1179,14 @@ let send_pane_event plugin (slot, key, event) =
     | `Visibility visible -> ["opened", Json.Bool true; "visible", Bool visible]
     | `Open | `Close ->
         Hashtbl.remove plugin.failed_panes key;
-        ["opened", Json.Bool (event = `Open)] in
+        let pane = if event = `Close then None else
+          List.find_map (fun (d, _) ->
+            if Plugin_protocol.surface_key d = key then Plugin_protocol.surface_opening d
+            else None) (Plugin_runner.surfaces plugin.runner) in
+        ("opened", Json.Bool (event = `Open)) ::
+          (match pane with
+           | Some (_, leaf) -> ["paneId", Json.String (Layout_state.workspace_key leaf)]
+           | None -> []) in
   let args = Json.Object (("key", Json.String key) :: fields) in
   let services, reads = Plugin_read_services.capture ~id:(Result.get_ok (Plugin_protocol.plugin_id id)) in
   ignore (Ui_task.bind (invoke_surface_event ~id ~slot ~args services reads) (fun _ ->
@@ -1159,7 +1210,12 @@ let retry_pane ~id ~key =
     Option.iter (fun slot -> send_pane_event plugin (slot, key, `Open); bump ())
       (Hashtbl.find_opt plugin.failed_panes key)) (surface_instance id)
 
+let observed_repo = ref None
 let sync_panes ~repo openings =
+  if repo <> !observed_repo then begin
+    observed_repo := repo;
+    Option.iter (fun graph -> notify_queries graph true) repo
+  end;
   let send (plugin, events) =
     List.iter (fun event ->
       if Plugin_runner.current plugin.runner then send_pane_event plugin event) events in

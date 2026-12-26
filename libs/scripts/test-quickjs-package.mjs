@@ -20,6 +20,17 @@ test('packed starters compile and activate without a repo path mapping', async t
   const cli = (...args) => execFileSync(process.execPath, [join(installed, 'scripts/quickjs.mjs'), ...args],
     { cwd, encoding: 'utf8', stdio: 'pipe' })
   const describe = JSON.parse(cli('describe'))
+  assert.deepEqual(JSON.parse(cli('describe', 'Workspace.snapshot')), describe.operations['Workspace.snapshot'])
+  assert.deepEqual(JSON.parse(cli('permissions', 'Workspace.addSidebarWidget', 'DB.watchQuery')).capabilities,
+    ['editor-command', 'graph-read', 'db-query'])
+  assert.throws(() => cli('describe', 'Workspace.registerPane'), /UNKNOWN_OPERATION/)
+  assert.throws(() => cli('permissions', 'DB.unknown'), /UNKNOWN_OPERATION/)
+  assert.ok(describe.linkedOnly.includes('Workspace.registerPane'))
+  const manual = readFileSync(join(installed, 'dist/quickjs/operations.md'), 'utf8')
+  for (const [name, entry] of Object.entries(describe.operations)) {
+    assert.ok(manual.includes('## ' + name + '\n'))
+    if (entry.example) assert.ok(describe.recipes[entry.example])
+  }
   const controls = execFileSync(process.execPath, ['--input-type=module', '-e', `
     import { ui } from '@logseq/libs/quickjs'
     process.stdout.write(JSON.stringify(Object.keys(ui)))
@@ -46,6 +57,11 @@ test('packed starters compile and activate without a repo path mapping', async t
   const guide = readFileSync(join(libs, 'README.quickjs.md'), 'utf8')
   const capability = guide.match(/type QuickjsCapability =\s+([^\n]+)/)[1]
   writeFileSync(join(cwd, 'async.ts'), `
+    import type { Operation, OperationMap, RequiredGrants } from '@logseq/libs/quickjs/operations'
+    const read: OperationMap['Workspace.snapshot'] = () => Promise.resolve({tabs: []})
+    const query: RequiredGrants['DB.watchQuery'] = ['graph-read', 'db-query']
+    // @ts-expect-error The linked registry is private.
+    const internal: Operation = 'Workspace.registerPane'
     import type { QuickjsCapability } from '@logseq/libs/quickjs'
     type Documented = ${capability}
     type Matches<T extends never> = T
@@ -86,11 +102,16 @@ test('packed starters compile and activate without a repo path mapping', async t
     // Run each package in a fresh process. The SDK owns globalThis.logseq.
     const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
       import { run } from '${pathToFileURL(join(dir, 'main.mjs'))}'
-      let surfaces = [], n = 0
+      let surfaces = [], n = 0, keys = new Set()
       await run({
         getPluginInfo: async () => ({ id: 'demo', runtime: 'quickjs', grantedCapabilities: ['editor_command'] }),
+        subscribeEvent: async () => {},
+        workspace: async () => ({ tabs: [] }),
+        queryWindow: async () => ({ revision: 1, order: [], rows: [], removed: [], reset: true }),
         allocateCallback: async () => ({ slot: ++n }),
-        registerSurface: async ({kind, agentOpen}) => {
+        registerSurface: async ({kind, agentOpen, key}) => {
+          if (keys.has(key)) throw new Error('Duplicate surface key ' + key)
+          keys.add(key)
           if (agentOpen) throw new Error('Starter unexpectedly enables navigation')
           surfaces.push(kind)
         },
@@ -100,6 +121,8 @@ test('packed starters compile and activate without a repo path mapping', async t
       process.stdout.write(JSON.stringify(surfaces))
     `], { cwd, encoding: 'utf8' })
     const expected = { counter: ['pane'], 'independent-panes': ['pane'],
+      'workspace-tabs': ['sidebar-widget'],
+      'reading-queue': ['sidebar-widget', 'review-widget'],
       'workspace-controls': ['workspace.tab', 'flashcards.answer.footer'] }
     assert.deepEqual(JSON.parse(result), expected[recipe] ?? [recipe])
     const valid = JSON.parse(readFileSync(manifest, 'utf8'))
@@ -108,7 +131,7 @@ test('packed starters compile and activate without a repo path mapping', async t
     writeFileSync(manifest, JSON.stringify({ ...valid, minHostVersion: 'next' }))
     assert.throws(() => cli('check', target), /INVALID_VERSION/)
     writeFileSync(manifest, JSON.stringify({ ...valid, capabilities: ['editor-command', 'graph-read'] }))
-    assert.throws(() => cli('check', target), /EXTRA_GRANTS/)
+    assert.throws(() => cli('check', target), recipe === 'reading-queue' ? /MISSING_GRANT/ : /EXTRA_GRANTS/)
     writeFileSync(manifest, JSON.stringify(valid))
     writeFileSync(join(dir, 'main.mjs'), "throw Error('never execute'); /* export {run} */ export {}")
     assert.throws(() => cli('check', target, '--built'), /must export run/)
