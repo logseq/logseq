@@ -107,7 +107,11 @@ let route_leaf_in layout =
   let routable (leaf : L.leaf) = not (Core_plugins.owns_pane leaf.payload) in
   match List.find_opt (fun (leaf : L.leaf) -> leaf.leaf_id = main && routable leaf) leaves with
   | Some _ as leaf -> leaf
-  | None -> List.find_opt routable leaves
+  | None ->
+      let owner = (L.active layout).route_owner in
+      match List.find_opt (fun (leaf : L.leaf) -> Some leaf.leaf_id = owner && routable leaf) leaves with
+      | Some _ as leaf -> leaf
+      | None -> List.find_opt routable leaves
 
 let route_target layout =
   Option.map (fun (leaf : L.leaf) -> leaf.leaf_id) (route_leaf_in layout)
@@ -189,7 +193,17 @@ let capture_and_flush_scrolls st =
 
 let apply ?(save = persist) st (f : L.t -> L.t) =
   capture_scrolls st;
-  Runtime.signal_set st.layout (f (Runtime.signal_get st.layout));
+  let before = Runtime.signal_get st.layout in
+  let after = f before in
+  let w = L.active after in
+  let layout =
+    if before.active_ws <> after.active_ws then after
+    else match L.find_leaf w.focus w.root with
+      | Some leaf when Core_plugins.owns_pane leaf.payload ->
+          let owner = match route_target before with Some _ as id -> id | None -> w.route_owner in
+          L.set_route_owner after owner
+      | _ -> L.set_route_owner after None in
+  Runtime.signal_set st.layout layout;
   save st
 
 let restore st repo =
@@ -290,6 +304,25 @@ let owns_selection route =
   | _ -> false
 
 let single_pane layout = L.leaf_count layout = 1
+
+(* Only an explicit route request may bring a document back into view.
+   Boot or background refresh must leave tool-only workspaces alone. *)
+let ensure_route_target st route =
+  let layout = Runtime.signal_get st.layout in
+  match payload_of_route route with
+  | Some payload when st.enabled && route_target layout = None ->
+      let w = L.active layout in
+      let documents = List.filter (fun (m : L.minimized) ->
+        not (Core_plugins.owns_pane m.pane.payload)) w.minimized in
+      let previous = List.find_opt (fun (m : L.minimized) ->
+        Some m.pane.leaf_id = w.route_owner) documents in
+      apply ~save:flush_persist st (fun current ->
+        match previous, documents with
+        | Some m, _ | _, m :: _ ->
+            let id = m.pane.leaf_id in
+            L.navigate (L.restore_leaf current id) id payload
+        | None, [] -> L.split_leaf current (main_leaf_id current) L.H payload)
+  | _ -> ()
 
 let sync_pane_from_route st route =
   st.last_synced_route <- Some route;

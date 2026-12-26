@@ -93,6 +93,7 @@ type workspace = {
   ws_id : id;
   opener : id option;
   root : node;
+  route_owner : id option; (* document behind a focused tool *)
   focus : id; (* leaf_id of the focused leaf *)
   minimized : minimized list; (* oldest first *)
   floating : floating list;
@@ -115,13 +116,13 @@ let mk_leaf leaf_id payload =
 
 let empty () =
   let ws =
-    { ws_id = 1; opener = None; root = Leaf (mk_leaf 2 Home); focus = 2; minimized = []; floating = []; tiled = false }
+    { ws_id = 1; opener = None; route_owner = None; root = Leaf (mk_leaf 2 Home); focus = 2; minimized = []; floating = []; tiled = false }
   in
   { workspaces = [ ws ]; active_ws = 1; next_id = 3; next_z = 1 }
 
 let of_page payload =
   let ws =
-    { ws_id = 1; opener = None; root = Leaf (mk_leaf 2 payload); focus = 2; minimized = []; floating = []; tiled = false }
+    { ws_id = 1; opener = None; route_owner = None; root = Leaf (mk_leaf 2 payload); focus = 2; minimized = []; floating = []; tiled = false }
   in
   { workspaces = [ ws ]; active_ws = 1; next_id = 3; next_z = 1 }
 
@@ -511,6 +512,10 @@ let close_leaf_real st leaf_id =
       map_active st (fun w -> { w with root = Leaf leaf; focus = leaf.leaf_id }))
   | `node _, _ -> close_leaf st leaf_id
 
+let set_route_owner st route_owner =
+  if (active st).route_owner = route_owner then st
+  else map_active st (fun w -> { w with route_owner })
+
 let focus_leaf st leaf_id =
   map_active st (fun w ->
       match find_leaf leaf_id w.root with
@@ -697,7 +702,7 @@ let resize_floating st flo_id ~w ~h =
 let open_workspace st payload =
   let ws_id = st.next_id and leaf_id = st.next_id + 1 in
   let opener = Some st.active_ws in
-  let ws = { ws_id; opener; root = Leaf (mk_leaf leaf_id payload);
+  let ws = { ws_id; opener; route_owner = None; root = Leaf (mk_leaf leaf_id payload);
              focus = leaf_id; minimized = []; floating = []; tiled = false } in
   (* A child can itself open a tab between two earlier siblings. *)
   let after = List.fold_left (fun last w ->
@@ -716,7 +721,7 @@ let new_workspace st =
   let cur = active st in
   let source = Option.value (find_leaf cur.focus cur.root) ~default:(List.hd (leaves cur.root)) in
   let ws_id = st.next_id and leaf_id = st.next_id + 1 in
-  let ws = { ws_id; opener = None; focus = leaf_id; minimized = []; floating = []; tiled = false;
+  let ws = { ws_id; opener = None; route_owner = None; focus = leaf_id; minimized = []; floating = []; tiled = false;
              root = Leaf { source with leaf_id; back = []; fwd = [] } } in
   { st with workspaces = st.workspaces @ [ ws ]; active_ws = ws_id; next_id = leaf_id + 1 }
 
@@ -796,7 +801,7 @@ let extract_leaf ?before st leaf_id =
   | None -> st
   | Some leaf ->
       let ws_id, rest = fresh rest in
-      let ws = { ws_id; opener = None; root = Leaf leaf; focus = leaf_id;
+      let ws = { ws_id; opener = None; route_owner = None; root = Leaf leaf; focus = leaf_id;
                  minimized = []; floating = []; tiled = true } in
       let after_source = List.concat_map (fun w ->
         if w.ws_id = source.ws_id then [ w; ws ] else [ w ]) rest.workspaces in
@@ -814,6 +819,7 @@ let separate_workspace st ws_id =
             List.mapi
               (fun i leaf ->
                 { ws_id = (if i = 0 then source.ws_id else st.next_id + i - 1)
+                ; route_owner = None
                 ; opener = (if i = 0 then source.opener else None)
                 ; root = Leaf leaf
                 ; focus = leaf.leaf_id
@@ -947,6 +953,7 @@ let serialize st =
             add "}}"
       in
       ser_node w.root;
+      Option.iter (fun id -> add (Printf.sprintf {|,"routeOwner":%d|} id)) w.route_owner;
       Option.iter (fun id -> add (Printf.sprintf {|,"opener":%d|} id)) w.opener;
       if w.minimized <> [] then begin
         add {|,"minimized":[|};
@@ -1111,6 +1118,7 @@ let deserialize text =
                     Some
                       { ws_id
                       ; opener = Option.bind (get "opener" j) as_int
+                      ; route_owner = Option.bind (get "routeOwner" j) as_int
                       ; root
                       ; focus =
                           Option.value

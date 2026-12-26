@@ -50,6 +50,7 @@ type workspace = {
   ws_id : id;
   opener : id option;
   root : node;
+  route_owner : id option; (* document behind a focused tool *)
   focus : id;
   minimized : minimized list;
   floating : floating list;
@@ -65,6 +66,7 @@ val fresh : t -> id * t
 val empty : unit -> t
 val of_page : payload -> t
 val active : t -> workspace
+val set_route_owner : t -> id option -> t
 val find_leaf : id -> node -> leaf option
 val find_leaf_in : t -> id -> leaf option
 val leaves : node -> leaf list

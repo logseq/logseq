@@ -23,6 +23,7 @@ val payload_uuid : L.payload -> string option
 val layout_uuids : L.t -> string list
 val entity_key_hit : string list -> Wire.t -> bool
 val shows : t -> Model.route -> bool
+val ensure_route_target : t -> Model.route -> unit
 val sync_pane_from_route : t -> Model.route -> unit
 type scroll_restore_context = Fresh_route_commit | Stored_position
 val route_committed : ?context:scroll_restore_context -> t -> Model.route -> unit

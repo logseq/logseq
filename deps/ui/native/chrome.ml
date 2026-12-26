@@ -644,6 +644,14 @@ let shell_contents (ms : Model.t Signal.signal) : t =
   let sessions = Signal.subscribe ~emit_initial:true
     (Logseq_el.own context (Signal.cutoff ( = ) terminal_ids)) Terminal_pane.reconcile in
   Signal.on_dispose context.ui_scope (fun () -> Signal.dispose_subscription sessions);
+  let chat_graph = Logseq_el.own context (Signal.cutoff ( = )
+    (Logseq_el.own context (Signal.map (fun (m : Model.t) ->
+       if Core_plugins.enabled Chats m then m.repo else None) ms))) in
+  let chats = Signal.subscribe ~emit_initial:true
+    (Logseq_el.own context (Signal.map2 (fun repo current -> repo, current)
+       chat_graph (Signal.value layout.layout)))
+    (fun (repo, current) -> Chats_pane.reconcile repo current) in
+  Signal.on_dispose context.ui_scope (fun () -> Signal.dispose_subscription chats);
   let pdf_tab = Logseq_el.own context (Signal.map (fun layout ->
     if Pdf.popout_mode () then None else
     match Layout_model.leaves (Layout_model.active layout).root with

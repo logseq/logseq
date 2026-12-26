@@ -6,7 +6,27 @@ module C = Chats_client
 type panel = Chat | History of G.thread list | Account | Access
 type phase = Idle | Loading | Signing_in | Signing_out | Streaming | Saving | Unsaved of G.turn
 
-let shutdown = C.shutdown
+(* A tab switch unmounts the view. Retain only conversation data, never
+   the view scope, an in-flight request or its access grant. *)
+type conversation_state = {
+  mutable draft : string;
+  mutable thread : G.thread option;
+  mutable messages : G.message list;
+  mutable note : (string * string) option;
+}
+
+let conversations = Hashtbl.create 4
+
+let reconcile repo layout =
+  let module L = Layout_model in
+  Hashtbl.filter_map_inplace (fun (graph, id) value ->
+    let live (leaf : L.leaf) = leaf.leaf_id = id && leaf.payload = Core_plugins.chats in
+    if Some graph = repo && List.exists (fun (w : L.workspace) ->
+      List.exists live (L.workspace_leaves w) ||
+      List.exists (fun (f : L.floating) -> live f.flo_leaf) w.floating) layout.L.workspaces
+    then Some value else None) conversations
+
+let shutdown () = Hashtbl.clear conversations; C.shutdown ()
 let tr = I18n.t
 let usage () = Ui_services.env_open_url "https://chatgpt.com/settings/usage"
 let chrome_icon = Ui_navigation.toolbar_button
@@ -26,8 +46,14 @@ let conversation leaf_id repo ctx ~frame =
   let id suffix = Printf.sprintf "chats-%d-%s" leaf_id suffix in
   let alive = ref true and cancel = ref ignore in
   let current () = !alive && Runtime.repo () = repo && Core_plugins.enabled Chats (Runtime.model ()) in
-  let draft = state "" and note = state None and problem = state "" in
-  let thread = state None and messages = state [] and pending = state None in
+  let saved = match Hashtbl.find_opt conversations (repo, leaf_id) with
+    | Some saved -> saved
+    | None ->
+        let saved = {draft = ""; note = None; thread = None; messages = []} in
+        Hashtbl.add conversations (repo, leaf_id) saved;
+        saved in
+  let draft = state saved.draft and note = state saved.note and problem = state "" in
+  let thread = state saved.thread and messages = state saved.messages and pending = state None in
   let preview = state "" and panel = state Chat and phase = state Idle in
   let model = state (List.nth_opt !C.models 0) in
   let ps = Signal.value phase and ms = Signal.value model in
@@ -48,7 +74,14 @@ let conversation leaf_id repo ctx ~frame =
     set preview "";
     set phase Idle
   in
-  Signal.on_dispose ctx.ui_scope (fun () -> alive := false; !cancel (); revoke ());
+  Signal.on_dispose ctx.ui_scope (fun () ->
+    alive := false;
+    saved.draft <- Option.value (get pending) ~default:(get draft);
+    saved.thread <- get thread;
+    saved.messages <- get messages;
+    saved.note <- get note;
+    !cancel ();
+    revoke ());
   C.observe ctx.ui_scope (fun () ->
     if !C.models = [] then revoke ();
     if not (List.exists (fun m -> Some m = get model) !C.models)

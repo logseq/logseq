@@ -915,6 +915,67 @@ test('native-core-plugin-toggles-and-search', () => withHost(async fixture => {
   assert.ok(!await has('cards-modal'));
 }));
 
+for (const [scenario, title] of [
+  ['split', 'tool focus keeps navigation in the last active document'],
+  ['minimize', 'tool-only navigation restores the minimized document'],
+  ['close', 'tool-only navigation opens a new document after closing the last one'],
+]) {
+  test(title, () => withHost(async fixture => {
+    const send = (op, args) => request(fixture, op, args);
+    const tree = async () => (await send('tree', { visible: true })).nodes;
+    const click = async identifier => {
+      await waitFor(identifier, 8000, async () => (await tree()).some(n => n.identifier === identifier));
+      await send('click', { target: { identifier } });
+    };
+    await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+    await click('split-add');
+    const id = await splitQuery(send, 'Chats');
+    await send('key', { key: 'Return' });
+    await waitFor('Chats pane', 6000, async () => (await tree()).some(n => n.identifier === 'chats-' + id + '-history'));
+    if (scenario !== 'split') {
+      await click('pane-2-' + scenario);
+      await waitFor('hidden document', 5000, async () =>
+        !(await tree()).some(n => n.identifier === 'leaf-2'));
+    }
+    await send('navigate', { path: '#/all-pages' });
+    await waitFor('pages route', 6000, async () => (await send('state')).route === '/all-pages');
+    await send('wait');
+    const nodes = await tree();
+    assert.ok(nodes.some(n => n.identifier === 'chats-' + id + '-history'));
+    if (scenario === 'split') assert.equal(paneTitle(nodes, 2), 'Contents');
+    if (scenario === 'close') {
+      const opened = nodes.find(n => /^leaf-\d+$/.test(n.identifier) && n.identifier !== 'leaf-' + id);
+      assert.ok(opened && opened.identifier !== 'leaf-2');
+      assert.equal(paneTitle(nodes, opened.identifier.slice(5)), 'Pages');
+    } else {
+      assert.equal(paneTitle(nodes, scenario === 'minimize' ? 2 : 3), 'Pages');
+    }
+  }, { prepare: scenario === 'split' ? prepare : undefined }));
+}
+
+test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGENT_E2E !== '1' },
+  () => withHost(async fixture => {
+    const send = (op, args) => request(fixture, op, args);
+    const node = identifier => waitFor(identifier, 8000, async () =>
+      (await send('tree', { visible: true })).nodes.find(n => n.identifier === identifier));
+    const click = async identifier => send('click', { target: { id: (await node(identifier)).id } });
+    await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+    await click('split-add');
+    const id = await splitQuery(send, 'Chats');
+    await send('key', { key: 'Return' });
+    const draft = 'chats-' + id + '-draft';
+    await click('chats-' + id + '-signin');
+    await click(draft);
+    await send('type', { text: 'Unsent question' });
+    assert.equal((await node(draft)).text, 'Unsent question');
+    await click('ws-new');
+    await send('wait');
+    const other = (await send('tree', { visible: true })).nodes;
+    assert.ok(!other.some(n => n.identifier === draft || n.text === 'Unsent question'));
+    await click('ws-1');
+    assert.equal((await node(draft)).text, 'Unsent question');
+  }));
+
 test('native-chats-opens-without-sign-in-or-graph-writes', () => withHost(async fixture => {
   const send = (op, args) => request(fixture, op, args);
   const nodes = async () => (await send('tree', { visible: true })).nodes;
