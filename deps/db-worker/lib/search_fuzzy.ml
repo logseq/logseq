@@ -633,12 +633,7 @@ type unit_cursor = {
   mutable units_read : int;
 }
 
-(* Native strings are UTF-8 bytes, while Melange strings already index
-   UTF-16 units. Build the probe through the platform Unicode abstraction so
-   this detects the representation without depending on literal encoding. *)
-let native_utf8_strings =
-  let probe = Unicode.of_utf16_units [| 0x4E2D |] in
-  String.length probe <> Unicode.js_length probe
+let native_utf8_strings = Sys.backend_type <> Other "Melange"
 
 let make_unit_cursor text =
   {
