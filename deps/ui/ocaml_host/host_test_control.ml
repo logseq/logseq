@@ -6,7 +6,7 @@ type selector = Id of int | Kind of string | Identifier of string
 
 type command =
   | Tree of selector list * bool * int option * bool
-  | State of bool
+  | State of bool * int option
   | Click of selector list * int * string list
   | Type of string
   | Keypress of string * string list
@@ -141,7 +141,10 @@ let parse line =
         | None | Some (`Bool true) -> true
         | Some (`Bool false) -> false
         | Some _ -> invalid "Expected a boolean includeBlocks field" in
-      State include_blocks
+      let max_string_bytes = match field "maxStringBytes" with
+        | None -> None
+        | Some value -> Some (nonnegative value) in
+      State (include_blocks, max_string_bytes)
   | "click" | "activate" ->
       let target = selectors (required "target") in
       if target = [] then invalid "A click requires a selector";
@@ -422,11 +425,20 @@ let page ~include_blocks (page : Model.page) =
      ; "title", `String page.page_title ]
      @ if include_blocks then [ "blocks", `List (List.map block page.page_blocks) ] else [])
 
-let state (model : Model.t) ~include_blocks ~route ~frame ~selected_text =
-  let editing = json_option (fun (e : Editor_state.editing) -> `Assoc [
-    "uuid", `String e.uuid; "scope", `String e.scope;
-    "text", `String e.buffer; "caret", `Int e.model.caret;
-    "anchor", json_option json_int e.model.anchor]) (Editor_state.editing ()) in
+let state (model : Model.t) ~include_blocks ~max_string_bytes ~route ~frame ~selected_text =
+  let bounded value =
+    match max_string_bytes with
+    | None -> value
+    | Some limit -> utf8_prefix limit value
+  in
+  let editing = json_option (fun (e : Editor_state.editing) ->
+    let text = bounded e.buffer in
+    `Assoc [
+      "uuid", `String e.uuid; "scope", `String e.scope;
+      "text", `String text; "textBytes", `Int (String.length e.buffer);
+      "textTruncated", `Bool (text <> e.buffer);
+      "caret", `Int e.model.caret;
+      "anchor", json_option json_int e.model.anchor]) (Editor_state.editing ()) in
   let phase = match model.phase with Booting -> "booting" | Ready -> "ready" | Failed _ -> "failed" in
   let journals_status = match model.Model.journals_status with
     | Model.Journal_pending -> "pending"
@@ -447,6 +459,8 @@ let state (model : Model.t) ~include_blocks ~route ~frame ~selected_text =
     "journalsStatus", `String journals_status;
     "leftSidebarOpen", `Bool model.left_sidebar_open;
     "rightSidebarOpen", `Bool model.right_sidebar_open;
-    "selectedText", json_option json_string selected_text;
+    "selectedText", json_option (fun value -> `String (bounded value)) selected_text;
+    "selectedTextBytes", json_option (fun value -> `Int (String.length value)) selected_text;
+    "selectedTextTruncated", json_option (fun value -> `Bool (bounded value <> value)) selected_text;
     "selected", `List (List.map json_string (Editor_state.String_set.elements (Editor_state.selected ())));
     "editing", editing]

@@ -7654,10 +7654,11 @@ let () =
     | Tree (target, visible, max_string_bytes, include_data_attrs) ->
         Some (tree store ~visible_rect:visible_rect_in_viewport
           ~focused:(Ui.focused ui) ~frame:!frame target visible max_string_bytes include_data_attrs)
-    | State include_blocks ->
+    | State (include_blocks, max_string_bytes) ->
         Native_embed.with_entry_lock (fun () ->
           let app = Option.get !Native_embed.current_app in
-          Some (state (Lui_app.model app) ~include_blocks ~route:(Router.route_path ()) ~frame:!frame
+          Some (state (Lui_app.model app) ~include_blocks ~max_string_bytes
+                  ~route:(Router.route_path ()) ~frame:!frame
                   ~selected_text:(selected_text ())))
     | Click (target, mouse_button, modifiers) ->
         let matching = Lui_store.preorder store |> List.filter_map (fun id ->
