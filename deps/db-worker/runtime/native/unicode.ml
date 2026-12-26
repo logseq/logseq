@@ -31,68 +31,68 @@ let rec buffer_add_uchars output = function
       Buffer.add_utf_8_uchar output u;
       buffer_add_uchars output rest
 
+let rec ascii_only s len i =
+  i = len || (Char.code s.[i] < 0x80 && ascii_only s len (i + 1))
+
+let rec followed_by_cased s len i =
+  if i >= len then false
+  else
+    let decoded = String.get_utf_8_uchar s i in
+    let u = Uchar.utf_decode_uchar decoded in
+    if Uucp.Case.is_case_ignorable u then
+      followed_by_cased s len (i + Uchar.utf_decode_length decoded)
+    else Uucp.Case.is_cased u
+
+let lowercase_buffer_at buf s len i =
+  match !buf with
+  | Some output -> output
+  | None ->
+      let output = Buffer.create len in
+      (* Every scalar before the first change is valid and case-maps to
+         itself, so its source bytes are already the lowercase output. *)
+      Buffer.add_substring output s 0 i;
+      buf := Some output;
+      output
+
 (* Unicode Final_Sigma ignores case-ignorable characters on either side. *)
 let lowercase s =
   let len = String.length s in
-  let rec ascii_only i = i = len || (Char.code s.[i] < 0x80 && ascii_only (i + 1)) in
-  if ascii_only 0 then String.lowercase_ascii s
+  if ascii_only s len 0 then String.lowercase_ascii s
   else begin
-    let rec followed_by_cased i =
-      if i >= len then false
-      else
-        let decoded = String.get_utf_8_uchar s i in
-        let u = Uchar.utf_decode_uchar decoded in
-        if Uucp.Case.is_case_ignorable u then
-          followed_by_cased (i + Uchar.utf_decode_length decoded)
-        else Uucp.Case.is_cased u
-    in
     let buf = ref None in
-    let buffer_at i =
-      match !buf with
-      | Some output -> output
-      | None ->
-          let output = Buffer.create len in
-          (* Every scalar before the first change is valid and case-maps to
-             itself, so its source bytes are already the lowercase output. *)
-          Buffer.add_substring output s 0 i;
-          buf := Some output;
-          output
-    in
-    let rec loop i preceding =
-      if i >= len then
-        match !buf with
-        | Some output -> Buffer.contents output
-        | None -> s
-      else begin
-        let decoded = String.get_utf_8_uchar s i in
-        let width = Uchar.utf_decode_length decoded in
-        let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-        let u = Uchar.utf_decode_uchar decoded in
-        let final_sigma =
-          cp = 0x03A3 && preceding && not (followed_by_cased (i + width))
-        in
-        let mapped, case_ignorable, cased =
-          if cp < 0x80 then ascii_case_data.(cp)
-          else
-            (Uucp.Case.Map.to_lower u, Uucp.Case.is_case_ignorable u, Uucp.Case.is_cased u)
-        in
-        let changed =
-          final_sigma || not (Uchar.utf_decode_is_valid decoded)
-          || (match mapped with `Self -> false | `Uchars _ -> true)
-        in
-        (match !buf, changed with
-         | None, false -> ()
-         | _ ->
-             let output = buffer_at i in
-             if final_sigma then Buffer.add_utf_8_uchar output (Uchar.of_int 0x03C2)
-             else (match mapped with
-               | `Self -> Buffer.add_utf_8_uchar output u
-               | `Uchars mapped -> buffer_add_uchars output mapped));
-        loop (i + width)
-          (if case_ignorable then preceding else cased)
-      end
-    in
-    loop 0 false
+    let i = ref 0 in
+    let preceding = ref false in
+    while !i < len do
+      let decoded = String.get_utf_8_uchar s !i in
+      let width = Uchar.utf_decode_length decoded in
+      let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+      let u = Uchar.utf_decode_uchar decoded in
+      let final_sigma =
+        cp = 0x03A3 && !preceding && not (followed_by_cased s len (!i + width))
+      in
+      let mapped, case_ignorable, cased =
+        if cp < 0x80 then ascii_case_data.(cp)
+        else
+          (Uucp.Case.Map.to_lower u, Uucp.Case.is_case_ignorable u, Uucp.Case.is_cased u)
+      in
+      let changed =
+        final_sigma || not (Uchar.utf_decode_is_valid decoded)
+        || (match mapped with `Self -> false | `Uchars _ -> true)
+      in
+      (match !buf, changed with
+       | None, false -> ()
+       | _ ->
+           let output = lowercase_buffer_at buf s len !i in
+           if final_sigma then Buffer.add_utf_8_uchar output (Uchar.of_int 0x03C2)
+           else (match mapped with
+             | `Self -> Buffer.add_utf_8_uchar output u
+             | `Uchars mapped -> buffer_add_uchars output mapped));
+      i := !i + width;
+      preceding := if case_ignorable then !preceding else cased
+    done;
+    match !buf with
+    | Some output -> Buffer.contents output
+    | None -> s
   end
 
 (* String.prototype.toUpperCase — per-codepoint full simple case mapping. *)
