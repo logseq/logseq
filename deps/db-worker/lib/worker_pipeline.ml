@@ -1220,11 +1220,15 @@ let reference_attrs_cached (db : db) : string list =
 
 let reference_owner_ids_at (db : db) (attrs : string list)
     (target_id : entity_id) : entity_id list =
-  List.concat_map
+  let owner_ids = ref Db_reference.IdSet.empty in
+  List.iter
     (fun attr ->
-      List.map (fun (d : datom) -> d.e)
-        (List.of_seq (datoms db Avet ~a:attr ~v:(Ref target_id) ())))
-    attrs
+      Seq.iter
+        (fun (d : datom) ->
+          owner_ids := Db_reference.IdSet.add d.e !owner_ids)
+        (datoms db Avet ~a:attr ~v:(Ref target_id) ()))
+    attrs;
+  Db_reference.IdSet.elements !owner_ids
 
 let projected_reference_owner_ids (report : tx_report) : entity_id list =
   let db_before = report.db_before and db_after = report.db_after in
