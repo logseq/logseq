@@ -497,6 +497,43 @@ let test_nested_transactions_keep_outer_writes_after_inner_rollback () =
       check "inner rollback keeps outer writes"
         (rows_as_strings rows = [ [ "1" ]; [ "3" ] ]))
 
+let test_transactions_are_exclusive_across_threads () =
+  let db, _ = open_test_db "db.sqlite" in
+  Fun.protect
+    ~finally:(fun () -> Sqlite.close db)
+    (fun () ->
+      Sqlite.exec db ~sql:"create table tx_log (value integer)" ~bind:[||];
+      let first_started = Atomic.make false in
+      let first_open = Atomic.make false in
+      let second_entered_while_first_open = Atomic.make false in
+      let first_error = Atomic.make None in
+      let second_error = Atomic.make None in
+      let first = Thread.create (fun () ->
+        try
+          Sqlite.transaction db (fun () ->
+            Atomic.set first_open true;
+            Atomic.set first_started true;
+            Unix.sleepf 0.15;
+            Atomic.set first_open false)
+        with exn -> Atomic.set first_error (Some (Printexc.to_string exn))) () in
+      let deadline = Unix.gettimeofday () +. 2. in
+      while not (Atomic.get first_started) && Unix.gettimeofday () < deadline do
+        Unix.sleepf 0.005
+      done;
+      if not (Atomic.get first_started) then failwith "first transaction did not start";
+      let second = Thread.create (fun () ->
+        try
+          Sqlite.transaction db (fun () ->
+            if Atomic.get first_open then
+              Atomic.set second_entered_while_first_open true)
+        with exn -> Atomic.set second_error (Some (Printexc.to_string exn))) () in
+      Thread.join first;
+      Thread.join second;
+      check "transaction threads completed"
+        (Atomic.get first_error = None && Atomic.get second_error = None);
+      check "a concurrent transaction waits for the open transaction"
+        (not (Atomic.get second_entered_while_first_open)))
+
 (* (deftest sqlite-backup-db-creates-importable-copy ...) *)
 let test_sqlite_backup_db_creates_importable_copy () =
   let dir = Filename.temp_dir "platform-node-backup" "" in
@@ -612,6 +649,36 @@ let test_remove_vfs_clears_graph_resources () =
           check "db.sqlite removed" (not (Sys.file_exists db_path));
           check "nested asset removed" (not (Sys.file_exists nested))))
 
+
+let test_transit_wire_writer_matches_tree_encoding () =
+  let keyword name = Wire.Keyword name in
+  let repeated = Wire.String "shared-cache-token" in
+  let composite_key = Wire.Array [ keyword "key/first"; repeated ] in
+  let value =
+    Wire.Array
+      [ Wire.Map
+          [ Wire.Float 0.0, Wire.String "zero"
+          ; Wire.Float (-0.0), Wire.String "negative-zero"
+          ; keyword "color", keyword "color"
+          ; keyword "long/cache-key", Wire.Int 1
+          ; keyword "long/cache-key", Wire.Int 2 ]
+      ; Wire.Map [ composite_key, Wire.Set [ repeated; keyword "shared/tag" ] ]
+      ; Wire.List [ Wire.Tagged ("point", Wire.Array [ Wire.Int 1; Wire.Int 2 ]) ]
+      ]
+  in
+  List.iter
+    (fun mode ->
+      let transit_mode =
+        match mode with Wire.Normal -> Transit_core.Json.Normal | Wire.Verbose -> Transit_core.Json.Verbose
+      in
+      let expected =
+        Transit_native.Transit.Json.to_string ~mode:transit_mode
+          (Wire_transit.to_transit value)
+      in
+      let actual = Wire_transit.to_string ~mode value in
+      Alcotest.(check string) "wire writer matches tree writer" expected actual)
+    [ Wire.Normal; Wire.Verbose ]
+
 let cases =
   List.map
     (fun (n, f) -> Alcotest.test_case n `Quick f)
@@ -644,6 +711,8 @@ let cases =
     , test_transaction_rolls_back_when_callback_throws
     ; "nested-transactions-keep-outer-writes-after-inner-rollback"
     , test_nested_transactions_keep_outer_writes_after_inner_rollback
+    ; "transactions-are-exclusive-across-threads"
+    , test_transactions_are_exclusive_across_threads
     ; "sqlite-backup-db-creates-importable-copy"
     , test_sqlite_backup_db_creates_importable_copy
     ; "storage-list-graphs-ignores-backup-root"
@@ -652,6 +721,8 @@ let cases =
     , test_asset_path_uses_encoded_graph_dir
     ; "remove-vfs-clears-graph-resources"
     , test_remove_vfs_clears_graph_resources
+    ; "transit-wire-writer-matches-tree-encoding"
+    , test_transit_wire_writer_matches_tree_encoding
     ; "kv-update-preserves-unreadable-state"
     , test_kv_update_preserves_unreadable_state
     ; "kv-write-waits-for-sqlite-lock-and-serializes-writers"

@@ -34,6 +34,7 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       build: ${{ steps.meta.outputs.build }}
+      build_time: ${{ steps.meta.outputs.build_time }}
       channel: ${{ steps.meta.outputs.channel }}
       lui: ${{ steps.meta.outputs.lui }}
       pins: ${{ steps.meta.outputs.pins }}
@@ -90,11 +91,13 @@ jobs:
           version=$(node -p 'require("./resources/package.json").version')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           build=$(date +%s)
+          build_time=$(date -u -d "@$build" +%Y-%m-%dT%H:%M:%SZ)
           lui=$(sed -n 's/.*lui\.git#\([0-9a-f]\{40\}\).*/\1/p' deps/ui/scripts/install-opam-deps.sh | head -1)
           test -n "$lui"
           {
             echo "lui=$lui"
             echo "build=$build"
+            echo "build_time=$build_time"
             echo "tag=native-$TARGET-$version-$build"
             if [[ "$TARGET" == non-release ]]; then TARGET=beta; fi
             echo "channel=$TARGET"
@@ -113,6 +116,7 @@ jobs:
     timeout-minutes: 150
     env:
       LOGSEQ_NATIVE_BUILD: ${{ needs.prepare.outputs.build }}
+      LOGSEQ_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
       LOGSEQ_NATIVE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       TAG: ${{ needs.prepare.outputs.tag }}
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'

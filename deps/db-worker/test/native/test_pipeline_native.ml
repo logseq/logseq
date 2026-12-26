@@ -5240,6 +5240,94 @@ let test_preferred_date_format_updates_all_journal_headings_test () =
             (Ldb.journal_title_of_day 20261118
                Date_time_util.default_journal_title_formatter)))
 
+let test_cli_lookup_named_live_page_namespaces_and_recycled_ancestors () =
+  let selector = Wire.Array [ Wire.Keyword "db/id"; Wire.Keyword "block/name" ] in
+  let lookup_ids db name =
+    match Endpoint_cli.lookup_named db "live-page" name selector with
+    | Wire.Array rows ->
+        List.filter_map
+          (fun row ->
+            match Wire.get "db/id" row with
+            | Some (Wire.Int id) -> Some id
+            | _ -> None)
+          rows
+    | _ -> []
+  in
+  let conn = Db_test_util.create_pipeline_conn () in
+  let _t, nested_uuid =
+    Outliner_page.create_bang conn "Projects/Alpha"
+      ~opts:(fun () ->
+        Outliner_page.create (db_of conn) "Projects/Alpha"
+          ~split_namespace:true ())
+      ()
+  in
+  let nested_alpha =
+    Option.get
+      (entity (db_of conn)
+         (Lookup_ref ("block/uuid", Uuid (Option.get nested_uuid))))
+  in
+  let projects =
+    Option.get (Ldb.ref_ent nested_alpha "block/parent")
+  in
+  let _t, root_uuid =
+    Outliner_page.create_bang conn "Alpha"
+      ~opts:(fun () -> Outliner_page.create (db_of conn) "Alpha" ())
+      ()
+  in
+  let root_alpha =
+    Option.get
+      (entity (db_of conn)
+         (Lookup_ref ("block/uuid", Uuid (Option.get root_uuid))))
+  in
+  check "namespace path resolves to nested page"
+    (lookup_ids (db_of conn) "Projects/Alpha" = [ nested_alpha.id ]);
+  check "bare name prefers root page over earlier nested page"
+    (lookup_ids (db_of conn) "Alpha" = [ root_alpha.id ]);
+  ignore
+    (transact conn
+       (Outliner_recycle.recycle_page_tx_data (db_of conn) projects ()));
+  check "recycled ancestor excludes namespace path"
+    (lookup_ids (db_of conn) "Projects/Alpha" = []);
+  check "recycled ancestor still resolves live root page by bare name"
+    (lookup_ids (db_of conn) "Alpha" = [ root_alpha.id ]);
+  let conn2 = Db_test_util.create_pipeline_conn () in
+  let _t, orphan_uuid =
+    Outliner_page.create_bang conn2 "Projects/Alpha"
+      ~opts:(fun () ->
+        Outliner_page.create (db_of conn2) "Projects/Alpha"
+          ~split_namespace:true ())
+      ()
+  in
+  let orphan_alpha =
+    Option.get
+      (entity (db_of conn2)
+         (Lookup_ref ("block/uuid", Uuid (Option.get orphan_uuid))))
+  in
+  let projects2 =
+    Option.get (Ldb.ref_ent orphan_alpha "block/parent")
+  in
+  ignore
+    (transact conn2
+       (Outliner_recycle.recycle_page_tx_data (db_of conn2) projects2 ()));
+  check "child under recycled ancestor is rejected by bare name when no live sibling exists"
+    (lookup_ids (db_of conn2) "Alpha" = []);
+  check "child under recycled ancestor is rejected by namespace path"
+    (lookup_ids (db_of conn2) "Projects/Alpha" = []);
+  let _t, live_nested_uuid =
+    Outliner_page.create_bang conn2 "Work/Alpha"
+      ~opts:(fun () ->
+        Outliner_page.create (db_of conn2) "Work/Alpha"
+          ~split_namespace:true ())
+      ()
+  in
+  let live_nested_alpha =
+    Option.get
+      (entity (db_of conn2)
+         (Lookup_ref ("block/uuid", Uuid (Option.get live_nested_uuid))))
+  in
+  check "bare name finds live nested page when another ancestor is recycled"
+    (lookup_ids (db_of conn2) "Alpha" = [ live_nested_alpha.id ])
+
 let cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "page-to-block-repoints-descendants" `Quick test_page_to_block_repoints_descendants;
     Alcotest.test_case "nested-insert-keeps-parent-revision-test" `Quick test_nested_insert_keeps_parent_revision_test;
@@ -5329,4 +5417,5 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "converting-namespaced-page-to-property-is-refused-before-write-test" `Quick test_converting_namespaced_page_to_property_is_refused_before_write_test;
     Alcotest.test_case "converting-plain-page-to-property-still-works-with-pipeline-test" `Quick test_converting_plain_page_to_property_still_works_with_pipeline_test;
     Alcotest.test_case "user-page-is-created-only-by-a-tx-that-references-it-test" `Quick test_user_page_is_created_only_by_a_tx_that_references_it_test;
-    Alcotest.test_case "preferred-date-format-updates-all-journal-headings-test" `Quick test_preferred_date_format_updates_all_journal_headings_test ]
+    Alcotest.test_case "preferred-date-format-updates-all-journal-headings-test" `Quick test_preferred_date_format_updates_all_journal_headings_test;
+    Alcotest.test_case "cli-lookup-named-live-page-namespaces-and-recycled-ancestors" `Quick test_cli_lookup_named_live_page_namespaces_and_recycled_ancestors ]

@@ -149,14 +149,15 @@ let info_btn st =
              Ui_components.popover_card ~key:"i-opts" ~anchor:`below
                ~anchor_alignment:`start
                ~on_dismiss:(fun _ -> Cards_state.close_info st)
-               (List.map
-                  (fun (_, label_key, _, _) ->
-                    let desc_key = label_key ^ "-desc" in
-                    column ~key:("info-" ^ label_key) ~padding:16
-                      [ text ~font_weight:500
-                          ~value:(t_ label_key) []
-                      ; text ~value:(t_ desc_key) [] ])
-                  ratings))
+               [ column ~key:"rating-descs" ~padding:16 ~max_width:512 ~gap:8
+                   (List.map
+                      (fun (_, label_key, _, _) ->
+                        let desc_key = label_key ^ "-desc" in
+                        column ~key:("info-" ^ label_key)
+                          [ text ~font_weight:500
+                              ~value:(t_ label_key) []
+                          ; text ~value:(t_ desc_key) [] ])
+                      ratings) ])
          (Signal.value st.Cards_state.info_open)
      ]))
 

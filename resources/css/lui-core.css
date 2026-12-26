@@ -381,6 +381,15 @@ blockquote {
   justify-content: center;
 }
 
+/* Top-level chrome is keyboard-operable chrome, not sidebar content:
+   keep the neutral button surface while restoring a visible focus indicator.
+   :focus-visible excludes ordinary mouse/touch activation. */
+:is(.cp__leading-toolbar, .cp__header) :is(.lui-button, .lui-toggle-button):focus-visible,
+.cp__sidebar-help-btn:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
 /* The left toggle stays fixed outside the header as the sidebar slides. */
 #left-menu .lui-button-icon,
 .cp__header .lui-button[data-size="icon"] .lui-button-icon {
