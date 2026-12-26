@@ -1121,7 +1121,24 @@ let test_collapse_expand_blocks_op () =
   collapse_op false;
   check "collapse-expand-blocks-op expanded"
     (Ldb.value (entity_by_uuid_exn conn block_uuid) "block/collapsed?"
-     = Some (Bool false))
+     = Some (Bool false));
+  let missing_uuid = "7eedc7c8-2a8b-468c-8684-54e89af77f31" in
+  apply_ops conn
+    [ Wire.List
+        [ Wire.Keyword "collapse-expand-blocks"
+        ; Wire.List
+            [ Wire.List
+                [ Wire.Map
+                    [ Wire.Keyword "block/uuid", Wire.Uuid missing_uuid
+                    ; Wire.Keyword "block/collapsed?", Wire.Bool true ]
+                ; Wire.Map
+                    [ Wire.Keyword "block/uuid", Wire.Uuid block_uuid
+                    ; Wire.Keyword "block/collapsed?", Wire.Bool true ] ]
+            ; Wire.Map [] ] ] ];
+  check "collapse-expand-blocks-op ignores missing blocks"
+    (Datascript.entity (db_of conn) (Lookup_ref ("block/uuid", Uuid missing_uuid)) = None
+     && Ldb.value (entity_by_uuid_exn conn block_uuid) "block/collapsed?"
+        = Some (Bool true))
 
 (* (deftest resolve-indent-outdent-parent-original-test ...) *)
 let test_resolve_indent_outdent_parent_original () =

@@ -681,9 +681,19 @@ let apply_op ?(orphan_cleanup = Outliner_core.Immediate) ?(prepared = false)
              (block_map_of_wire opts'));
       None
   | "collapse-expand-blocks", [ blocks; opts ] ->
+      let live_block_map m =
+        match Block_map.uuid_attr m "block/uuid" with
+        | Some uuid -> entity_of_uuid (db ()) uuid <> None
+        | None -> (
+            match Block_map.ref_attr m "db/id" with
+            | Some r -> entity (db ()) r <> None
+            | None -> false)
+      in
       let tx_ops =
         List.filter_map
-          (fun w -> Some (Block_map.to_tx_op (db ()) (block_map_of_wire w)))
+          (fun w ->
+             let m = block_map_of_wire w in
+             if live_block_map m then Some (Block_map.to_tx_op (db ()) m) else None)
           (get_block_ids blocks)
       in
       ignore (Db_tx.transact ~tx_meta:(Ds_wire.tx_meta_of_transit opts) conn tx_ops);
