@@ -9,6 +9,8 @@
             [frontend.worker.sync.crypt :as sync-crypt]
             [frontend.worker.sync.util :as sync-util]
             [frontend.worker.ui-request :as ui-request]
+            [lambdaisland.glogi :as log]
+            [logseq.common.util :as common-util]
             [logseq.db :as ldb]
             [promesa.core :as p]))
 
@@ -1101,3 +1103,288 @@
              (p/catch (fn [e]
                         (is false (str e))
                         (done))))))
+
+(def ^:private pending-graph-created-at 1000000)
+
+(defn- pending-graph
+  "The pending record `upload-graph!` passes for `graph-id`, created now and bound
+  to user-1"
+  [graph-id]
+  {:graph-id graph-id
+   :user-id "user-1"
+   :added-at pending-graph-created-at
+   :window-ms 30000})
+
+(defn- <ensure-graph-aes-key-against-server!
+  "Runs `<ensure-graph-aes-key` for the e2ee graph `graph-id` with no cached key, as
+  `user` (the token's sub, from `*user`), against a server whose answers come from
+  `(respond method path n)` for the n-th request to `method path`: `[status body]`,
+  or nil for the default (the user's keys, no aes-key for the graph yet, and the
+  key upload accepted). The clock (`common-util/time-ms`) starts at
+  `pending-graph-created-at`, each request takes 100 ms, and a retry delay moves
+  the clock instead of sleeping. Resolves to the result or error, the requests,
+  the retry delays, the elapsed time and the log messages."
+  [{:keys [graph-id *user pending-remote-graph respond]}]
+  (let [fetch-prev js/fetch
+        state-prev @worker-state/*state
+        *now (atom pending-graph-created-at)
+        *requests (atom [])
+        *delays (atom [])
+        *logs (atom [])
+        aes-key-path (str "/e2ee/graphs/" graph-id "/aes-key")
+        default-response (fn [method path]
+                           (cond
+                             (= ["GET" "/e2ee/user-keys"] [method path])
+                             [200 "{\"public-key\":\"public-key\",\"encrypted-private-key\":\"encrypted-private-key\"}"]
+
+                             (= ["GET" aes-key-path] [method path])
+                             [200 "{\"encrypted-aes-key\":null}"]
+
+                             (= ["POST" aes-key-path] [method path])
+                             [200 "{\"encrypted-aes-key\":\"encrypted-aes-key\"}"]
+
+                             :else
+                             [404 "{\"error\":\"not found\"}"]))]
+    (reset! worker-state/*state (assoc state-prev :auth/id-token "token"))
+    (set! js/fetch
+          (fn [url ^js opts]
+            (let [method (.-method opts)
+                  path (string/replace url "https://example.com" "")
+                  n (inc (count (filter #{[method path]} @*requests)))
+                  [status body] (or (respond method path n)
+                                    (default-response method path))]
+              (swap! *requests conj [method path])
+              (swap! *now + 100)
+              (js/Promise.resolve
+               #js {:ok (< status 300)
+                    :status status
+                    :text (fn [] (js/Promise.resolve body))}))))
+    (-> (p/with-redefs [sync-crypt/graph-e2ee? (fn [_repo] true)
+                        sync-crypt/e2ee-base (fn [] "https://example.com")
+                        worker-state/get-id-token (fn [] "token")
+                        worker-util/parse-jwt (fn [_] {:sub @*user})
+                        sync-crypt/<decrypt-private-key (fn [_] (p/resolved :private-key))
+                        crypt/<import-public-key (fn [_] (p/resolved :public-key))
+                        crypt/<generate-aes-key (fn [] (p/resolved :generated-aes-key))
+                        crypt/<encrypt-aes-key (fn [_public-key _aes-key] (p/resolved :encrypted))
+                        ldb/write-transit-str (fn [_] "encrypted-aes-key")
+                        ldb/read-transit-str (fn [value] value)
+                        platform/current (fn [] {:runtime :test})
+                        platform/kv-get (fn [_platform _k] (p/resolved nil))
+                        platform/kv-set! (fn [_platform _k _value] (p/resolved nil))
+                        common-util/time-ms (fn [] @*now)
+                        sync-crypt/<pending-graph-aes-key-retry-delay (fn [delay-ms]
+                                                                         (swap! *delays conj delay-ms)
+                                                                         (swap! *now + delay-ms)
+                                                                         (p/resolved nil))
+                        log/log (fn
+                                  ([_name level message] (swap! *logs conj [level message]))
+                                  ([_name level message _exception] (swap! *logs conj [level message])))]
+          (-> (sync-crypt/<ensure-graph-aes-key "repo-1" graph-id pending-remote-graph)
+              (p/then (fn [result] {:result result}))
+              (p/catch (fn [error] {:error error}))))
+        (p/then (fn [outcome]
+                  (assoc outcome
+                         :requests @*requests
+                         :aes-key-gets (count (filter #{["GET" aes-key-path]} @*requests))
+                         :delays @*delays
+                         :elapsed-ms (- @*now pending-graph-created-at)
+                         :logs @*logs)))
+        (p/finally (fn []
+                     (set! js/fetch fetch-prev)
+                     (reset! worker-state/*state state-prev))))))
+
+(defn- logged
+  [logs k]
+  (keep (fn [[level message]] (when-let [data (get message k)] [level data])) logs))
+
+(def ^:private forbidden [403 "{\"error\":\"forbidden\"}"])
+
+(defn- <run-cases
+  "Runs `(<f case)` for each case one after another (the runs share `js/fetch` and
+  redefs), resolving to `[case outcome]` pairs"
+  [cases <f]
+  (reduce (fn [acc case']
+            (p/let [outcomes acc
+                    outcome (<f case')]
+              (conj outcomes [case' outcome])))
+          (p/resolved [])
+          cases))
+
+(defn- aes-key-get-403s
+  "Answers the first `n` GET aes-key requests for `graph-id` with 403"
+  [graph-id n]
+  (fn [method path i]
+    (when (and (= ["GET" (str "/e2ee/graphs/" graph-id "/aes-key")] [method path])
+               (<= i n))
+      forbidden)))
+
+(defn- not-retried?
+  "The outcome of a request that failed with the server's error, as it did before
+  the pending retry: one GET aes-key at most, no retry delay, no retry log"
+  [{:keys [error aes-key-gets delays logs]} status]
+  (and (= "db-sync request failed" (ex-message error))
+       (= status (:status (ex-data error)))
+       (nil? (:code (ex-data error)))
+       (<= aes-key-gets 1)
+       (empty? delays)
+       (empty? (logged logs :db-sync/retry-pending-graph-aes-key))
+       (empty? (logged logs :db-sync/give-up-pending-graph-aes-key))))
+
+(deftest pending-graph-aes-key-403-is-retried-until-it-succeeds-test
+  (async done
+         (let [graph-id (str (random-uuid))]
+           (-> (<ensure-graph-aes-key-against-server!
+                {:graph-id graph-id
+                 :*user (atom "user-1")
+                 :pending-remote-graph (pending-graph graph-id)
+                 :respond (aes-key-get-403s graph-id 2)})
+               (p/then (fn [{:keys [result error requests aes-key-gets delays logs]}]
+                         (is (nil? error) (str error))
+                         (is (= :generated-aes-key result)
+                             "the graph gets its aes-key once the server lets the creator read it")
+                         (is (= 3 aes-key-gets) "two 403s, then the GET succeeds")
+                         (is (= ["POST" (str "/e2ee/graphs/" graph-id "/aes-key")] (last requests))
+                             "the new key is uploaded as before")
+                         (is (= [250 500] delays) "the delay doubles")
+                         (is (= [[:info {:graph-id graph-id :attempt 1 :elapsed-ms 200 :retry-in-ms 250}]
+                                 [:info {:graph-id graph-id :attempt 2 :elapsed-ms 550 :retry-in-ms 500}]]
+                                (logged logs :db-sync/retry-pending-graph-aes-key)))
+                         (is (empty? (logged logs :db-sync/give-up-pending-graph-aes-key)))))
+               (p/finally done)))))
+
+(deftest pending-graph-aes-key-403-gives-up-at-the-end-of-the-pending-window-test
+  (async done
+         (let [graph-id (str (random-uuid))]
+           (-> (<ensure-graph-aes-key-against-server!
+                {:graph-id graph-id
+                 :*user (atom "user-1")
+                 :pending-remote-graph (pending-graph graph-id)
+                 :respond (aes-key-get-403s graph-id 1000)})
+               (p/then (fn [{:keys [result error requests aes-key-gets delays elapsed-ms logs]}]
+                         (is (nil? result))
+                         (is (= "graph aes-key still forbidden after create" (ex-message error)))
+                         (is (= {:code :db-sync/pending-graph-aes-key-forbidden
+                                 :graph-id graph-id
+                                 :attempts 11
+                                 :elapsed-ms 28950
+                                 :status 403
+                                 :url (str "https://example.com/e2ee/graphs/" graph-id "/aes-key")}
+                                (ex-data error))
+                             "the error the app surfaces as the upload failing")
+                         (is (= 403 (:status (ex-data (ex-cause error)))) "the server's last 403 is the cause")
+                         (is (= [250 500 1000 2000 4000 4000 4000 4000 4000 4000] delays)
+                             "the delay doubles up to 4 s")
+                         (is (= 11 aes-key-gets))
+                         (is (< 25000 elapsed-ms 30000) "gives up within the 30 s pending window")
+                         (is (not-any? #{["POST" (str "/e2ee/graphs/" graph-id "/aes-key")]} requests)
+                             "no key is uploaded")
+                         (is (= [[:error {:graph-id graph-id :attempts 11 :elapsed-ms 28950 :window-ms 30000}]]
+                                (logged logs :db-sync/give-up-pending-graph-aes-key)))
+                         (is (= 10 (count (logged logs :db-sync/retry-pending-graph-aes-key))))))
+               (p/finally done)))))
+
+(deftest aes-key-403-for-a-graph-that-is-not-pending-fails-at-once-test
+  (async done
+         (let [graph-id (str (random-uuid))
+               cases {:no-pending-graph nil
+                      :another-graph-pending (pending-graph (str (random-uuid)))
+                      :pending-window-over (assoc (pending-graph graph-id)
+                                                  :added-at (- pending-graph-created-at 31000))}]
+           (-> (<run-cases cases
+                            (fn [[_case-name pending]]
+                              (<ensure-graph-aes-key-against-server!
+                               {:graph-id graph-id
+                                :*user (atom "user-1")
+                                :pending-remote-graph pending
+                                :respond (aes-key-get-403s graph-id 1000)})))
+               (p/then (fn [outcomes]
+                         (doseq [[[case-name] outcome] outcomes]
+                           (is (not-retried? outcome 403) (str case-name))
+                           (is (= 1 (:aes-key-gets outcome)) (str case-name)))))
+               (p/finally done)))))
+
+(deftest pending-graph-aes-key-error-other-than-403-fails-at-once-test
+  (async done
+         (let [graph-id (str (random-uuid))]
+           (-> (<run-cases [401 404 500 503]
+                            (fn [status]
+                              (<ensure-graph-aes-key-against-server!
+                               {:graph-id graph-id
+                                :*user (atom "user-1")
+                                :pending-remote-graph (pending-graph graph-id)
+                                :respond (fn [method path _n]
+                                           (when (= ["GET" (str "/e2ee/graphs/" graph-id "/aes-key")]
+                                                    [method path])
+                                             [status "{\"error\":\"failed\"}"]))})))
+               (p/then (fn [outcomes]
+                         (doseq [[status outcome] outcomes]
+                           (is (not-retried? outcome status) (str status))
+                           (is (= 1 (:aes-key-gets outcome)) (str status)))))
+               (p/finally done)))))
+
+(deftest pending-graph-403-on-another-endpoint-fails-at-once-test
+  (async done
+         (let [graph-id (str (random-uuid))
+               aes-key-path (str "/e2ee/graphs/" graph-id "/aes-key")
+               cases {;; the key upload that follows the GET
+                      ["POST" aes-key-path] 1
+                      ;; the user's keys, fetched before the GET
+                      ["GET" "/e2ee/user-keys"] 0}]
+           (-> (<run-cases cases
+                            (fn [[endpoint _aes-key-gets]]
+                              (<ensure-graph-aes-key-against-server!
+                               {:graph-id graph-id
+                                :*user (atom "user-1")
+                                :pending-remote-graph (pending-graph graph-id)
+                                :respond (fn [method path _n]
+                                           (when (= endpoint [method path])
+                                             forbidden))})))
+               (p/then (fn [outcomes]
+                         (doseq [[[endpoint aes-key-gets] outcome] outcomes]
+                           (is (not-retried? outcome 403) (str endpoint))
+                           (is (= aes-key-gets (:aes-key-gets outcome)) (str endpoint))
+                           (is (string/ends-with? (:url (ex-data (:error outcome))) (second endpoint))
+                               (str endpoint)))))
+               (p/finally done)))))
+
+(deftest pending-graph-of-another-user-is-not-retried-test
+  (async done
+         (let [graph-id (str (random-uuid))]
+           (-> (<run-cases {;; user-2 is logged in, the pending graph is user-1's
+                             :another-user (pending-graph graph-id)
+                             ;; the app had no user when the upload started
+                             :pending-without-user (assoc (pending-graph graph-id) :user-id nil)}
+                            (fn [[_case-name pending]]
+                              (<ensure-graph-aes-key-against-server!
+                               {:graph-id graph-id
+                                :*user (atom (if (:user-id pending) "user-2" "user-1"))
+                                :pending-remote-graph pending
+                                :respond (aes-key-get-403s graph-id 1000)})))
+               (p/then (fn [outcomes]
+                         (doseq [[[case-name] outcome] outcomes]
+                           (is (not-retried? outcome 403) (str case-name))
+                           (is (= 1 (:aes-key-gets outcome)) (str case-name)))))
+               (p/finally done)))))
+
+(deftest pending-graph-aes-key-retry-stops-when-the-user-changes-test
+  (async done
+         (let [graph-id (str (random-uuid))
+               *user (atom "user-1")]
+           (-> (<ensure-graph-aes-key-against-server!
+                {:graph-id graph-id
+                 :*user *user
+                 :pending-remote-graph (pending-graph graph-id)
+                 :respond (fn [method path n]
+                            (when (= ["GET" (str "/e2ee/graphs/" graph-id "/aes-key")] [method path])
+                              ;; user-2 logs in while the second GET is in flight
+                              (when (= 2 n) (reset! *user "user-2"))
+                              forbidden))})
+               (p/then (fn [{:keys [error aes-key-gets delays logs]}]
+                         (is (= "db-sync request failed" (ex-message error)))
+                         (is (= 403 (:status (ex-data error))))
+                         (is (nil? (:code (ex-data error))) "the 403 isn't user-2's upload failing")
+                         (is (= 2 aes-key-gets))
+                         (is (= [250] delays))
+                         (is (empty? (logged logs :db-sync/give-up-pending-graph-aes-key)))))
+               (p/finally done)))))

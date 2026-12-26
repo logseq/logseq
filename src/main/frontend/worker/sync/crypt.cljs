@@ -10,6 +10,7 @@
             [frontend.worker.sync.const :as sync-const]
             [frontend.worker.ui-request :as ui-request]
             [lambdaisland.glogi :as log]
+            [logseq.common.util :as common-util]
             [logseq.db :as ldb]
             [promesa.core :as p]
             [frontend.worker.sync.util :refer [fail-fast fetch-json coerce-http-request] :as sync-util]))
@@ -476,16 +477,83 @@
               {:method "GET"}
               {:response-schema :e2ee/user-public-key}))
 
+(def ^:private pending-graph-aes-key-first-retry-delay-ms 250)
+(def ^:private pending-graph-aes-key-max-retry-delay-ms 4000)
+
+(defn- <pending-graph-aes-key-retry-delay
+  [delay-ms]
+  (p/delay delay-ms))
+
+(defn- pending-graph-aes-key-forbidden?
+  "The server's access check lags behind graph create, so `GET aes-key` can answer
+  403 right after it. True only for such a 403 for `pending-remote-graph`, the graph
+  this client just created or uploaded, while the user it's bound to is logged in."
+  [error graph-id {pending-graph-id :graph-id :keys [user-id added-at window-ms]}]
+  (and (= 403 (:status (ex-data error)))
+       (some? graph-id)
+       (= graph-id pending-graph-id)
+       (number? added-at)
+       (number? window-ms)
+       (some? user-id)
+       (= user-id (get-user-uuid))))
+
 (defn- <fetch-graph-encrypted-aes-key-raw
-  [base graph-id]
-  (fetch-json (str base "/e2ee/graphs/" graph-id "/aes-key")
-              {:method "GET"}
-              {:response-schema :e2ee/graph-aes-key}))
+  "`pending-remote-graph` is nil, or the graph this client just created or uploaded:
+  `{:graph-id :user-id :added-at :window-ms}`. A 403 for that graph is retried with
+  backoff until `window-ms` after `added-at`; every other error fails at once."
+  ([base graph-id]
+   (<fetch-graph-encrypted-aes-key-raw base graph-id nil))
+  ([base graph-id pending-remote-graph]
+   (let [url (str base "/e2ee/graphs/" graph-id "/aes-key")]
+     (letfn [(<attempt [attempt delay-ms]
+               (p/catch
+                (fetch-json url
+                            {:method "GET"}
+                            {:response-schema :e2ee/graph-aes-key})
+                (fn [error]
+                  (if-not (pending-graph-aes-key-forbidden? error graph-id pending-remote-graph)
+                    (throw error)
+                    (let [{:keys [added-at window-ms]} pending-remote-graph
+                          elapsed-ms (- (common-util/time-ms) added-at)]
+                      (cond
+                        ;; The window was over by the first 403: the graph isn't pending
+                        (and (= 1 attempt) (>= elapsed-ms window-ms))
+                        (throw error)
+
+                        (< (+ elapsed-ms delay-ms) window-ms)
+                        (do
+                          (log/info :db-sync/retry-pending-graph-aes-key
+                                    {:graph-id graph-id
+                                     :attempt attempt
+                                     :elapsed-ms elapsed-ms
+                                     :retry-in-ms delay-ms})
+                          (p/do!
+                           (<pending-graph-aes-key-retry-delay delay-ms)
+                           (<attempt (inc attempt)
+                                     (min (* 2 delay-ms)
+                                          pending-graph-aes-key-max-retry-delay-ms))))
+
+                        :else
+                        (do
+                          (log/error :db-sync/give-up-pending-graph-aes-key
+                                     {:graph-id graph-id
+                                      :attempts attempt
+                                      :elapsed-ms elapsed-ms
+                                      :window-ms window-ms})
+                          (throw (ex-info "graph aes-key still forbidden after create"
+                                          {:code :db-sync/pending-graph-aes-key-forbidden
+                                           :graph-id graph-id
+                                           :attempts attempt
+                                           :elapsed-ms elapsed-ms
+                                           :status 403
+                                           :url url}
+                                          error)))))))))]
+       (<attempt 1 pending-graph-aes-key-first-retry-delay-ms)))))
 
 (defn- <fetch-graph-encrypted-aes-key
-  [base graph-id]
+  [base graph-id & [pending-remote-graph]]
   (when graph-id
-    (p/let [resp (<fetch-graph-encrypted-aes-key-raw base graph-id)]
+    (p/let [resp (<fetch-graph-encrypted-aes-key-raw base graph-id pending-remote-graph)]
       (when-let [encrypted-aes-key (:encrypted-aes-key resp)]
         (ldb/read-transit-str encrypted-aes-key)))))
 
@@ -543,7 +611,8 @@
           nil)))))
 
 (defn <ensure-graph-aes-key
-  [repo graph-id]
+  "`pending-remote-graph`: see `<fetch-graph-encrypted-aes-key-raw`."
+  [repo graph-id & [pending-remote-graph]]
   (if-not (graph-e2ee? repo)
     (p/resolved nil)
     (if-let [cached (get @*graph->aes-key graph-id)]
@@ -556,7 +625,7 @@
                   local-encrypted (when graph-id
                                     (<get-item (graph-encrypted-aes-key-idb-key graph-id)))
                   remote-encrypted (when (and (nil? local-encrypted) graph-id)
-                                     (<fetch-graph-encrypted-aes-key base graph-id))
+                                     (<fetch-graph-encrypted-aes-key base graph-id pending-remote-graph))
                   encrypted-aes-key (or local-encrypted remote-encrypted)
                   aes-key (if encrypted-aes-key
                             (-> (crypt/<decrypt-aes-key private-key encrypted-aes-key)
