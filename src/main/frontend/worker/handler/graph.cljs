@@ -34,11 +34,6 @@
   [db page-block-uuid]
   (first (favorite-blocks db page-block-uuid)))
 
-(defn- entity->plain-map
-  [db entity]
-  (some-> (worker-plain/entity-forward-map db entity {})
-          worker-plain/with-explicit-ref-fields-recursive))
-
 (def-thread-api :thread-api/get-favorite-pages
   [repo]
   (when-let [conn (worker-state/get-datascript-conn repo)]
@@ -48,7 +43,7 @@
              (keep :block/link)
              ;; Show each page once even if several favorite blocks link to it
              (common-util/distinct-by :db/id)
-             (keep #(entity->plain-map db %))
+             (keep #(worker-plain/entity->plain-map db %))
              (remove ldb/recycled?)
              vec)))))
 
@@ -65,7 +60,7 @@
            distinct
            (take 20)
            (keep #(some->> (d/entity db %)
-                           (entity->plain-map db)))
+                           (worker-plain/entity->plain-map db)))
            (filter ldb/page?)
            (remove ldb/hidden?)
            (remove (fn [entity]
