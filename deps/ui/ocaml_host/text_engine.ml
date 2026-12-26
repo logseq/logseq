@@ -1659,7 +1659,8 @@ let layout_string t store id ~width ~display_only s =
   if display_only && String.length s > 2048 && is_code_editor store id then
     Lui_text.layout ~caret_units:false ~width ?line_height font s
   else
-    Lui_text.Cache.layout (layout_cache ~text_len:(String.length s) t id) ~width ?line_height font s
+    Lui_text.Cache.layout (layout_cache ~text_len:(String.length s) t id) ~width ?line_height
+      ~caret_units:(not display_only) font s
 
 let text_layout ?(display_only = false) t id (r : Lui_scene.rect) s =
   match flow_surface t id r with
