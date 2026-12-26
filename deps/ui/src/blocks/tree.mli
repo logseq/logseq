@@ -32,6 +32,7 @@ val tag_chip :
   key:string ->
   owner_uuid:string ->
   tag:string -> tuuid:string -> ident:string -> dbid:int -> Lui_elements.t
+val tags_el : string -> Model.block -> Lui_elements.t
 val guide_line_left : width:int -> float -> float
 (** Left inset of a guide line centered on the given offset. *)
 val property_guide : ?fold_width:int -> library:bool -> flat:bool -> Model.block -> Lui_elements.t

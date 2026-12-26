@@ -236,12 +236,23 @@ let collect_journals request pages =
    trees and reference views before publishing the days that own them. *)
 let prepare_journals ~current route pages =
   let pages = List.filter (fun page -> not page.Model.page_outline_pending) pages in
+  let page_areas =
+    Js.Promise.all (Array.of_list (List.map Properties_state.prepare_page_area pages)) in
   let views = !prepare_views ~current route pages in
+  let blocks = List.concat_map (fun p -> p.Model.page_blocks) pages in
+  if blocks <> [] then
+    ignore
+      (Outliner_ops.prefetch_anchor_refs_for ~current (repo ()) blocks
+       |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()));
   let height = Ui_services.dom_viewport_height () in
   let rows, _ = Outliner_projection.initial_journal_window ~height pages in
   let visible_query_rows = int_of_float (ceil (2. *. height /. 33.)) in
   let* () = Outliner_ops.prime_rows ~current ~visible_query_rows rows in
-  views
+  let* publish_areas = page_areas in
+  let* publish_views = views in
+  Js.Promise.resolve (fun () ->
+    Array.iter (fun publish -> publish ()) publish_areas;
+    publish_views ())
 
 let journal_summaries w =
   match w with
@@ -443,8 +454,11 @@ let load_more_journals () : unit Js.Promise.t =
         changes the position of every later date during a fling. *)
      let* loaded, collapsed = collect_journals request fresh in
      let current () = journal_current request in
-     let* publish_views = journal_await request
-         (prepare_journals ~current origin.reload_route loaded) in
+     let loaded_blocks = List.concat_map (fun page -> page.Model.page_blocks) loaded in
+     let areas_p = Properties_state.prime_block_tree_areas ~current loaded_blocks in
+     let views_p = prepare_journals ~current origin.reload_route loaded in
+     let* publish_views = journal_await request views_p in
+     let* () = journal_await request areas_p in
      journals_has_more := List.length pages >= journals_chunk;
      journals_loading_more := false;
      journals_loading_origin := None;
@@ -455,8 +469,6 @@ let load_more_journals () : unit Js.Promise.t =
         publish_journals request (!Runtime.current_journals @ loaded)) in
       if Runtime.reload_result_current result then begin
         let still_current () = Runtime.reload_result_current result in
-        Properties_state.prime_tree_in_background ~current:still_current
-          (List.concat_map (fun page -> page.Model.page_blocks) loaded);
         maybe_fill_journals ~current:still_current ()
       end
     end;
@@ -900,34 +912,30 @@ let navigate ?boot_config ?sidebar_page requested =
   let page route summary =
     let initial_viewport = Ui_services.env_paints_caret () in
     let properties = Properties_state.prepare_page_area summary in
-    let defer_footer = initial_viewport && not summary.Model.page_is_tag
-        && not summary.Model.page_is_property in
-    let views = if defer_footer then None else
-        Some (!prepare_views ~current ~linked_references:(not initial_viewport) route [summary]) in
+    let views =
+      if initial_viewport && not summary.Model.page_is_tag
+         && not summary.Model.page_is_property
+      then !prepare_views ~current route []
+      else !prepare_views ~current ~linked_references:(not initial_viewport) route [summary] in
     let* page = hydrate_page ~current ~source_repo ~publish_collapsed
         ~initial_viewport ~prime_queries:(not initial_viewport) summary in
     if not (current ()) then Js.Promise.resolve () else
     let height = Ui_services.dom_viewport_height () in
-    let counts, footer_visible, query_rows =
+    let counts, query_rows =
       if initial_viewport then
-        let rows, footer_visible = Outliner_projection.initial_page_window
+        let rows, _ = Outliner_projection.initial_page_window
             ~collapsed:!collapsed ~height page in
-        Views_db.Journal_refs.prime_page source_repo rows, footer_visible, rows
-      else Js.Promise.resolve (), false, [] in
-    let views = match views with
-      | Some views -> views
-      | None ->
-          (* The footer mounts its own reference view when scrolled into view. *)
-          let pages = if footer_visible then [page] else [] in
-          !prepare_views ~current route pages in
-    let* () = counts in
-    let* publish_properties = properties in
-    let* publish_views = views in
-    let* () =
+        Views_db.Journal_refs.prime_page source_repo rows, rows
+      else Js.Promise.resolve (), [] in
+    let queries =
       if initial_viewport && query_rows <> [] && current () then
         let visible_query_rows = int_of_float (ceil (2. *. height /. 33.)) in
         Outliner_ops.prime_query_rows ~current ~collapsed:!collapsed ~visible_query_rows query_rows
       else Js.Promise.resolve () in
+    let* () = counts in
+    let* publish_properties = properties in
+    let* publish_views = views in
+    let* () = queries in
     if not (current ()) then Js.Promise.resolve () else
     commit route (Some (Action.Page_loaded page)) (fun () ->
         publish_properties ();
@@ -1002,12 +1010,19 @@ let navigate ?boot_config ?sidebar_page requested =
        | ref_v when sidebar_page <> None ->
            load_page ?info:(Option.join sidebar_page) requested ref_v
        | Wire.Uuid uuid as ref_v ->
-           let* info = Runtime.invoke2 "thread-api/get-block-page-info"
-                        (Wire.String source_repo) ref_v in
+           let block_page =
+             Runtime.invoke2 "thread-api/get-block-page-info"
+               (Wire.String source_repo) ref_v
+           in
+           let route_info = page_info ref_v in
+           let* info = block_page in
            if not (current ()) then Js.Promise.resolve () else
            (match Wire.map_get_uuid info "block/uuid" with
             | Some page_uuid when page_uuid <> uuid -> zoom uuid
-            | _ -> load_page requested ref_v)
+            | _ ->
+                let* route_info = route_info in
+                if not (current ()) then Js.Promise.resolve ()
+                else load_page ~info:route_info requested ref_v)
        | ref_v -> load_page requested ref_v)
    | Model.Page_block (page_lookup, route_name) ->
        let* resolved =

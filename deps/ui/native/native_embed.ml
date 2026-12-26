@@ -362,6 +362,153 @@ let collect_subtree (root : int) : Js.Json.t list =
            Hashtbl.replace subtree_cache root els;
            els)
 
+let string_contains s sub =
+  let n = String.length s and m = String.length sub in
+  let rec scan i =
+    if i + m > n then false
+    else
+      let rec eq j =
+        if j = m then true
+        else if String.unsafe_get s (i + j) = String.unsafe_get sub j then eq (j + 1)
+        else false
+      in
+      if eq 0 then true else scan (i + 1)
+  in
+  m = 0 || scan 0
+
+let node_dom_id (rt : Lui_runtime.application) node : string =
+  let props =
+    match Hashtbl.find_opt rt.Lui_runtime.runtime_extension_properties node with
+    | Some p -> p
+    | None -> Lui_protocol.String_map.empty
+  in
+  let attr_id =
+    match ext_prop_string props "attrs" with
+    | Some json when string_contains json "\"id\"" -> (
+        let parsed =
+          match Hashtbl.find_opt attrs_parse_cache node with
+          | Some (raw, parsed) when raw = json -> parsed
+          | _ ->
+              let parsed =
+                try Js.Json.parseExn json with _ -> Js.Json.JObject []
+              in
+              Hashtbl.replace attrs_parse_cache node (json, parsed);
+              parsed
+        in
+        match parsed with
+        | Js.Json.JObject kvs -> Option.bind (List.assoc_opt "id" kvs) Js.Json.decodeString
+        | _ -> None)
+    | Some _ -> None
+    | None -> (
+        match std_prop_string rt node Lui_protocol.DataAttrs with
+        | Some raw when string_contains raw "id\x1f" ->
+            List.assoc_opt "id" (Lui_protocol.data_attrs_decode raw)
+        | _ -> None)
+  in
+  match attr_id with
+  | Some id -> id
+  | None -> (
+      match ext_prop_string props "accessibility-identifier" with
+      | Some id -> id
+      | None ->
+          Option.value
+            (std_prop_string rt node Lui_protocol.AccessibilityIdentifier)
+            ~default:"")
+
+let node_dom_class (rt : Lui_runtime.application) node : string =
+  let props =
+    match Hashtbl.find_opt rt.Lui_runtime.runtime_extension_properties node with
+    | Some p -> p
+    | None -> Lui_protocol.String_map.empty
+  in
+  match ext_prop_string props "style-class" with
+  | Some cls -> cls
+  | None ->
+      Option.value (std_prop_string rt node Lui_protocol.StyleClass) ~default:""
+
+let has_class_token (cls : string) (target : string) : bool =
+  let n = String.length cls and m = String.length target in
+  if m = 0 || m > n then false
+  else
+    let is_ws c = c = ' ' || c = '\t' || c = '\n' || c = '\r' in
+    let rec scan i =
+      if i >= n then false
+      else if is_ws cls.[i] then scan (i + 1)
+      else
+        let rec end_tok j =
+          if j >= n || is_ws cls.[j] then j else end_tok (j + 1)
+        in
+        let j = end_tok i in
+        if j - i = m then
+          let rec eq k =
+            if k = m then true
+            else if cls.[i + k] = target.[k] then eq (k + 1)
+            else false
+          in
+          if eq 0 then true else scan (j + 1)
+        else scan (j + 1)
+    in
+    scan 0
+
+let node_by_id (target : string) : Js.Json.t option =
+  if target = "" then None
+  else
+    match !current_app with
+    | None -> None
+    | Some app ->
+        let rt = Lui_app.runtime app in
+        invalidate_stale_snapshots rt;
+        let rec find node =
+          if node_dom_id rt node = target then Some (ext_snapshot rt node)
+          else
+            match Hashtbl.find_opt rt.Lui_runtime.runtime_children node with
+            | Some kids when Lui_sequence.length kids > 0 ->
+                Lui_sequence.fold_left
+                  (fun found k -> match found with Some _ -> found | None -> find k)
+                  None kids
+            | _ -> None
+        in
+        find (Lui_app.root_node app)
+
+let nodes_by_simple_selector (ids : string list) (classes : string list) ~all
+    : Js.Json.t list =
+  match !current_app with
+  | None -> []
+  | Some app ->
+      let rt = Lui_app.runtime app in
+      invalidate_stale_snapshots rt;
+      let matches node =
+        (ids <> [] &&
+         let id = node_dom_id rt node in
+         id <> "" && List.mem id ids)
+        || (classes <> [] &&
+            let cls = node_dom_class rt node in
+            cls <> "" && List.exists (has_class_token cls) classes)
+      in
+      if not all then
+        let rec find node =
+          if matches node then Some (ext_snapshot rt node)
+          else
+            match Hashtbl.find_opt rt.Lui_runtime.runtime_children node with
+            | Some kids when Lui_sequence.length kids > 0 ->
+                Lui_sequence.fold_left
+                  (fun found k -> match found with Some _ -> found | None -> find k)
+                  None kids
+            | _ -> None
+        in
+        Option.to_list (find (Lui_app.root_node app))
+      else
+        let rec collect node acc =
+          let acc =
+            match Hashtbl.find_opt rt.Lui_runtime.runtime_children node with
+            | Some kids when Lui_sequence.length kids > 0 ->
+                Lui_sequence.fold_right collect kids acc
+            | _ -> acc
+          in
+          if matches node then ext_snapshot rt node :: acc else acc
+        in
+        collect (Lui_app.root_node app) []
+
 let collect_elements () : Js.Json.t list =
   match !current_app with
   | None -> []
@@ -642,6 +789,8 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
   in
   current_app := Some app;
   Dom_ext.doc_elements_provider := collect_elements;
+  Dom_ext.node_by_id_provider := Some (collect_elements, node_by_id);
+  Dom_ext.simple_selector_provider := Some (collect_elements, nodes_by_simple_selector);
   Dom_ext.node_alive_provider := (fun id ->
     match !current_app with
     | Some app -> Lui_runtime.node_live (Lui_app.runtime app) id

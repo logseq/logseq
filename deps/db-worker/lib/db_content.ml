@@ -198,87 +198,22 @@ let id_or_tag_ref_re =
   Regexp.compile
     "(#?)\\[\\[([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\]\\]"
 
-let title_ref_replacement id_to_title ~match_ ~groups ~offset:_ ~input:_ =
-  (* spec regexp groups: groups.(0) is the whole match, captures start at 1 *)
-  let hash_prefix = match groups.(1) with Some s -> s | None -> "" in
-  let id = match groups.(2) with Some s -> s | None -> "" in
-  match List.assoc_opt id id_to_title with
-  | Some ref_title ->
-      if hash_prefix = "#" && not (String.contains ref_title ' ') then
-        "#" ^ ref_title
-      else hash_prefix ^ page_ref ref_title
-  | None -> match_
-
-let replace_title_refs_once content id_to_title =
-  Regexp.replace_all id_or_tag_ref_re
-    ~f:(title_ref_replacement id_to_title)
-    content
-
 let ref_to_title_entry replace_block_refs (ref_ : entity) =
   match Ldb.value ref_ "block/uuid", Ldb.string_value ref_ "block/title" with
   | Some (Uuid u), Some t when replace_block_refs || Ldb.is_page ref_ ->
       Some (u, t)
   | _ -> None
 
-let uuid_of (e : entity) =
-  match Ldb.value e "block/uuid" with Some (Uuid u) -> Some u | _ -> None
-
 (* cljs db-content/title-has-id-ref? *)
 let title_has_id_ref (title : string option) : bool =
   match title with
-  | Some t -> Regexp.test id_ref_re t
+  | Some t -> String.contains t '[' && Regexp.test id_ref_re t
   | None -> false
-
-(* cljs db-content/title-ref-entities — id refs are self-contained in the
-   title, so their targets resolve directly without relying on :block/refs
-   being up to date. *)
-let title_ref_entities (ent : entity) : entity list =
-  match Ldb.string_value ent "block/title" with
-  | None -> []
-  | Some title ->
-      List.filter_map
-        (fun u ->
-          Datascript.entity ent.db (Lookup_ref ("block/uuid", Uuid u)))
-        (get_matched_ids title)
-
-let block_ref_id_to_title (ent : entity) max_depth replace_block_refs =
-  let seen = Hashtbl.create 64 in
-  let rec loop frontier id_to_title_rev depth =
-    if depth >= max_depth || frontier = [] then List.rev id_to_title_rev
-    else begin
-      let new_refs =
-        List.filter
-          (fun (e : entity) ->
-            match uuid_of e with
-            | Some u -> not (Hashtbl.mem seen u)
-            | None -> false)
-          frontier
-      in
-      List.iter
-        (fun (e : entity) ->
-           match uuid_of e with
-           | Some u -> Hashtbl.replace seen u ()
-           | None -> ())
-        new_refs;
-      let id_to_title_rev =
-        List.fold_left
-          (fun a x -> x :: a)
-          id_to_title_rev
-          (List.filter_map (ref_to_title_entry replace_block_refs) new_refs)
-      in
-      let next =
-        List.concat_map
-          (fun e -> Ldb.ref_ents e "block/refs" @ title_ref_entities e)
-          new_refs
-      in
-      loop next id_to_title_rev (depth + 1)
-    end
-  in
-  loop (Ldb.ref_ents ent "block/refs" @ title_ref_entities ent) [] 0
 
 (* db-content/recur-replace-uuid-in-block-title *)
 let recur_replace_uuid_in_block_title ?(max_depth = 10)
-    ?(replace_block_refs = true) ?(title : string option) (ent : entity) :
+    ?(replace_block_refs = true) ?(resolved : (string, string option) Hashtbl.t option)
+    ?(title : string option) (ent : entity) :
     string option =
   (* cljs callers may (assoc block :block/title t) first — `title` stands in
      for that override. *)
@@ -288,14 +223,41 @@ let recur_replace_uuid_in_block_title ?(max_depth = 10)
     | None -> Ldb.string_value ent "block/title"
   in
   match title with
-  | Some title when Regexp.test id_ref_re title ->
-      let id_to_title =
-        block_ref_id_to_title ent max_depth replace_block_refs
+  | Some title when String.contains title '[' && Regexp.test id_ref_re title ->
+      let resolved =
+        match resolved with Some tbl -> tbl | None -> Hashtbl.create 8
+      in
+      let lookup_title id =
+        match Hashtbl.find_opt resolved id with
+        | Some hit -> hit
+        | None ->
+            let value =
+              match Datascript.entity ent.db (Lookup_ref ("block/uuid", Uuid id)) with
+              | Some ref_ -> Option.map snd (ref_to_title_entry replace_block_refs ref_)
+              | None -> None
+            in
+            Hashtbl.replace resolved id value;
+            value
+      in
+      let replace_once content =
+        Regexp.replace_all id_or_tag_ref_re
+          ~f:(fun ~match_ ~groups ~offset:_ ~input:_ ->
+            let hash_prefix = match groups.(1) with Some s -> s | None -> "" in
+            let id = match groups.(2) with Some s -> s | None -> "" in
+            match lookup_title id with
+            | Some ref_title ->
+                if hash_prefix = "#" && not (String.contains ref_title ' ') then
+                  "#" ^ ref_title
+                else hash_prefix ^ page_ref ref_title
+            | None -> match_)
+          content
       in
       let rec loop result depth =
-        if depth >= max_depth || not (Regexp.test id_ref_re result) then result
+        if depth >= max_depth
+           || not (String.contains result '[' && Regexp.test id_ref_re result)
+        then result
         else begin
-          let next = replace_title_refs_once result id_to_title in
+          let next = replace_once result in
           if next = result then result else loop next (depth + 1)
         end
       in

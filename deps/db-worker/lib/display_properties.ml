@@ -21,15 +21,24 @@ let entity_tagged_with (e : entity) (tag_ident : string) : bool =
 (* display-property-value — worker-plain/attribute-value->plain *)
 let display_property_value = Plain_value.attribute_value_to_plain
 
+let tag_ids_from_datoms (all_datoms : datom list) : entity_id list =
+  List.filter_map (fun (d : datom) ->
+    if d.a = "block/tags" then
+      match d.v with Ref id -> Some id | _ -> None
+    else None) all_datoms
+
 (* display-properties-for-block — {ident -> value}; cardinality many
    collects into a set. The enable-bidirectional? patch applies only to
    Tag-tagged non-built-in blocks. *)
-let display_properties_for_block ?cache db (block : entity) : (Wire.t * Wire.t) list =
+let display_properties_for_block ?cache ?all_datoms db (block : entity) : (Wire.t * Wire.t) list =
   let display_property_value = match cache with
     | None -> display_property_value db
     | Some cache -> Render_snapshot.property_value_to_plain ~cache db in
+  let all_datoms = match all_datoms with
+    | Some ds -> ds
+    | None -> List.of_seq (datoms db Eavt ~e:block.id ()) in
   let props =
-    List.of_seq (datoms db Eavt ~e:block.id ())
+    all_datoms
     |> List.fold_left
          (fun acc (d : datom) ->
            if Plain_value.db_property_pred d.a then
@@ -42,8 +51,11 @@ let display_properties_for_block ?cache db (block : entity) : (Wire.t * Wire.t) 
            else acc)
          []
   in
+  let is_tag = match cache with
+    | Some cache -> Render_snapshot.class_entity ~cache db (tag_ids_from_datoms all_datoms)
+    | None -> entity_tagged_with block "logseq.class/Tag" in
   if
-    entity_tagged_with block "logseq.class/Tag" && not (Ldb.built_in block)
+    is_tag && not (Ldb.built_in block)
   then
     match Plain_value.map_get "logseq.property.class/enable-bidirectional?" props with
     | None ->
@@ -222,15 +234,23 @@ let block_class_properties ?cache db (block : entity) :
 
 (* block-property-keys — own direct property idents ++ class property
    idents, in encounter order *)
-let block_property_keys ?cache db (block : entity) : attr list =
+let block_property_keys ?cache ?all_datoms db (block : entity) : attr list =
+  let all_datoms = match all_datoms with
+    | Some ds -> ds
+    | None -> List.of_seq (datoms db Eavt ~e:block.id ()) in
   let own_keys =
-    List.of_seq (datoms db Eavt ~e:block.id ())
+    all_datoms
     |> List.filter_map (fun (d : datom) ->
            if Plain_value.db_property_pred d.a then Some d.a else None)
     |> List.sort_uniq String.compare
   in
   let class_keys =
-    (block_class_properties ?cache db block).classes_properties
+    let cp = match cache with
+      | Some cache ->
+          Render_snapshot.classes_properties_of ~cache db
+            (tag_ids_from_datoms all_datoms) block.id
+      | None -> block_class_properties db block in
+    cp.classes_properties
     |> List.filter_map Ldb.ident_of
   in
   let seen = Hashtbl.create 15 in

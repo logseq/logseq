@@ -378,40 +378,75 @@ let on_stream_restored () =
   invalidate_all (hooks_or_fail ());
   schedule_reload ()
 
+let local_default_views : (string, unit) Hashtbl.t = Hashtbl.create 16
+
+let note_local_default_view (uuid : string) =
+  if Hashtbl.length local_default_views >= 64 then Hashtbl.reset local_default_views;
+  Hashtbl.replace local_default_views uuid ()
+
+let is_local_default_view_echo (delta : Wire.t) : bool =
+  let viewing_views_page =
+    match !Subs_state.current_page with
+    | Some p -> p.Model.page_title = "$$$views"
+    | None -> false
+  in
+  if viewing_views_page || Hashtbl.length local_default_views = 0 then false
+  else
+    match Page_delta.parse delta with
+    | Some parsed when Page_delta.SSet.is_empty parsed.deleted ->
+        let matched =
+          Page_delta.SMap.fold
+            (fun u _ acc -> if Hashtbl.mem local_default_views u then u :: acc else acc)
+            parsed.canon []
+        in
+        if matched = [] then false
+        else (
+          List.iter (Hashtbl.remove local_default_views) matched;
+          true)
+    | _ -> false
+
 (* "sync-db-changes" entry point — the worker broadcast lands here from
    Worker_events.dispatch with the whole tx report *)
 let on_db_changes (payload : Wire.t) =
   Ui_services.perf_mark "worker:sync-db-changes";
   let h = hooks_or_fail () in
-  (match Wire.get payload "delta" with
-   | Some delta ->
-       pending_deltas := delta :: !pending_deltas;
-       (* A tag icon edit changes references to nodes outside the delta. *)
-       let affected_keys =
-         match Wire.get delta "affected-keys" with
-         | Some keys -> Wire.elems keys
-         | None -> []
-       in
-       if affected_keys = []
-          || List.mem (Wire.Array [Wire.Keyword "attr"; Wire.Keyword "file/content"])
-               affected_keys then
-         Subs_state.mark_graph_config_dirty ();
-       let icon_changed =
-         List.mem (Wire.Array [Wire.Keyword "attr"; Wire.Keyword "logseq.property/icon"])
-           affected_keys
-       in
-       if icon_changed then h.invalidate_pull_caches ()
-       else h.invalidate_pull_uuids (Page_delta.delta_uuids delta)
-   | None -> invalidate_all h);
-  (match
-     Option.bind (Wire.get payload "tx-meta")
-       (fun tm -> Wire.get tm "outliner-op")
-   with
-   | Some (Wire.Keyword "apply-template")
-   | Some (Wire.String "apply-template") ->
-       pending_apply_template := true
-   | _ -> ());
-  (* cljs pipeline.cljs publish-plugin-hook! — fire plugin db hooks for
-     the tx report before the UI reloads *)
-  h.fire_db_hooks payload;
-  schedule_reload ()
+  match Wire.get payload "delta" with
+  | Some delta
+    when !pending_deltas = [] && not !pending_unknown_delta
+         && is_local_default_view_echo delta ->
+      h.invalidate_pull_uuids (Page_delta.delta_uuids delta);
+      Option.iter Page_delta.note_applied (Wire.map_get_int delta "rev");
+      h.fire_db_hooks payload
+  | delta_opt ->
+      (match delta_opt with
+       | Some delta ->
+           pending_deltas := delta :: !pending_deltas;
+           (* A tag icon edit changes references to nodes outside the delta. *)
+           let affected_keys =
+             match Wire.get delta "affected-keys" with
+             | Some keys -> Wire.elems keys
+             | None -> []
+           in
+           if affected_keys = []
+              || List.mem (Wire.Array [Wire.Keyword "attr"; Wire.Keyword "file/content"])
+                   affected_keys then
+             Subs_state.mark_graph_config_dirty ();
+           let icon_changed =
+             List.mem (Wire.Array [Wire.Keyword "attr"; Wire.Keyword "logseq.property/icon"])
+               affected_keys
+           in
+           if icon_changed then h.invalidate_pull_caches ()
+           else h.invalidate_pull_uuids (Page_delta.delta_uuids delta)
+       | None -> invalidate_all h);
+      (match
+         Option.bind (Wire.get payload "tx-meta")
+           (fun tm -> Wire.get tm "outliner-op")
+       with
+       | Some (Wire.Keyword "apply-template")
+       | Some (Wire.String "apply-template") ->
+           pending_apply_template := true
+       | _ -> ());
+      (* cljs pipeline.cljs publish-plugin-hook! — fire plugin db hooks for
+         the tx report before the UI reloads *)
+      h.fire_db_hooks payload;
+      schedule_reload ()

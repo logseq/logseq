@@ -48,6 +48,10 @@ val request_pdf_export :
   ref
 val doc_elements_provider : (unit -> Js.Json.t list) ref
 val subtree_elements_provider : (int -> Js.Json.t list) ref
+val node_by_id_provider :
+  ((unit -> Js.Json.t list) * (string -> Js.Json.t option)) option ref
+val simple_selector_provider :
+  ((unit -> Js.Json.t list) * (string list -> string list -> all:bool -> Js.Json.t list)) option ref
 val node_alive_provider : (int -> bool) ref
 val node_snapshot_provider : (int -> Js.Json.t option) ref
 val query_selector : element -> string -> element option

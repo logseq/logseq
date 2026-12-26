@@ -5,6 +5,7 @@ type db =
   ; mutable tx_depth : int
   ; mutable savepoint_seq : int
   ; mu : Mutex.t
+  ; stmts : (string, Sqlite3.stmt) Hashtbl.t
   }
 
 (* conn-level mutex: worker invokes serialize on the global invoke mutex,
@@ -51,7 +52,7 @@ let check rc context =
 let open_db ~path =
   let handle = Sqlite3.db_open path in
   { handle; filename = path; tx_depth = 0; savepoint_seq = 0
-  ; mu = Mutex.create () }
+  ; mu = Mutex.create (); stmts = Hashtbl.create 16 }
 
 let prepare_pool ~name:_ = Db_worker_effect.pure ()
 
@@ -78,7 +79,10 @@ let open_db_pool ~name ~path =
       db
 
 let close t =
-  ignore (Sqlite3.db_close t.handle);
+  with_lock t (fun () ->
+    Hashtbl.iter (fun _ stmt -> ignore (Sqlite3.finalize stmt)) t.stmts;
+    Hashtbl.clear t.stmts;
+    ignore (Sqlite3.db_close t.handle));
   let empty_names = ref [] in
   Hashtbl.iter
     (fun name by_path ->
@@ -89,50 +93,71 @@ let close t =
     pool_conns;
   List.iter (Hashtbl.remove pool_conns) !empty_names
 
+let stmt_cache_limit = 64
+
+let with_stmt t sql f =
+  match Hashtbl.find_opt t.stmts sql with
+  | Some stmt -> (
+      try
+        let r = f stmt in
+        ignore (Sqlite3.reset stmt);
+        ignore (Sqlite3.clear_bindings stmt);
+        r
+      with exn ->
+        Hashtbl.remove t.stmts sql;
+        ignore (Sqlite3.finalize stmt);
+        raise exn)
+  | None ->
+      let stmt = Sqlite3.prepare t.handle sql in
+      if Hashtbl.length t.stmts < stmt_cache_limit then begin
+        Hashtbl.replace t.stmts sql stmt;
+        try
+          let r = f stmt in
+          ignore (Sqlite3.reset stmt);
+          ignore (Sqlite3.clear_bindings stmt);
+          r
+        with exn ->
+          Hashtbl.remove t.stmts sql;
+          ignore (Sqlite3.finalize stmt);
+          raise exn
+      end else
+        Fun.protect
+          ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
+          (fun () -> f stmt)
+
 let exec t ~sql ~bind =
   with_lock t (fun () ->
   if Array.length bind = 0 then begin
     check (Sqlite3.exec t.handle sql) sql
-  end else begin
-    let stmt = Sqlite3.prepare t.handle sql in
-    (try
-       Array.iteri (fun i b -> check (Sqlite3.bind stmt (i + 1) (data_of_bind b)) sql) bind;
-       let rec loop () =
-         match Sqlite3.step stmt with
-         | Sqlite3.Rc.DONE -> ()
-         | Sqlite3.Rc.ROW -> loop ()
-         | rc -> raise (Sqlite_error (sql ^ ": " ^ Sqlite3.Rc.to_string rc))
-       in
-       loop ()
-     with exn ->
-       ignore (Sqlite3.finalize stmt);
-       raise exn);
-    ignore (Sqlite3.finalize stmt)
-  end)
+  end else
+    with_stmt t sql (fun stmt ->
+      Array.iteri (fun i b -> check (Sqlite3.bind stmt (i + 1) (data_of_bind b)) sql) bind;
+      let rec loop () =
+        match Sqlite3.step stmt with
+        | Sqlite3.Rc.DONE -> ()
+        | Sqlite3.Rc.ROW -> loop ()
+        | rc -> raise (Sqlite_error (sql ^ ": " ^ Sqlite3.Rc.to_string rc))
+      in
+      loop ()))
 
 let query t ~sql ~bind =
   with_lock t (fun () ->
-  let stmt = Sqlite3.prepare t.handle sql in
-  let rows = ref [] in
-  (try
-     Array.iteri (fun i b -> check (Sqlite3.bind stmt (i + 1) (data_of_bind b)) sql) bind;
-     let ncols = Sqlite3.column_count stmt in
-     let rec loop () =
-       match Sqlite3.step stmt with
-       | Sqlite3.Rc.DONE -> ()
-       | Sqlite3.Rc.ROW ->
-           let row = Array.init ncols (fun i -> bind_of_data (Sqlite3.column stmt i)) in
-           rows := row :: !rows;
-           loop ()
-       | Sqlite3.Rc.ERROR -> raise (Sqlite_error (Sqlite3.errmsg t.handle))
-       | rc -> raise (Sqlite_error (sql ^ ": " ^ Sqlite3.Rc.to_string rc))
-     in
-     loop ()
-   with exn ->
-     ignore (Sqlite3.finalize stmt);
-     raise exn);
-  ignore (Sqlite3.finalize stmt);
-  List.rev !rows)
+  with_stmt t sql (fun stmt ->
+    let rows = ref [] in
+    Array.iteri (fun i b -> check (Sqlite3.bind stmt (i + 1) (data_of_bind b)) sql) bind;
+    let ncols = Sqlite3.column_count stmt in
+    let rec loop () =
+      match Sqlite3.step stmt with
+      | Sqlite3.Rc.DONE -> ()
+      | Sqlite3.Rc.ROW ->
+          let row = Array.init ncols (fun i -> bind_of_data (Sqlite3.column stmt i)) in
+          rows := row :: !rows;
+          loop ()
+      | Sqlite3.Rc.ERROR -> raise (Sqlite_error (Sqlite3.errmsg t.handle))
+      | rc -> raise (Sqlite_error (sql ^ ": " ^ Sqlite3.Rc.to_string rc))
+    in
+    loop ();
+    List.rev !rows))
 
 (* cljs platform/node.cljs with-transaction: BEGIN at depth 0,
    SAVEPOINT __logseq_tx_N when nested. Whole-transaction atomicity still

@@ -18,23 +18,27 @@ let assoc k v pairs = (Wire.keyword k, v) :: List.remove_assoc (Wire.keyword k) 
 
 (* entity-plus/get-block-title: db-graph entities expose titles with
    stored page id-refs rewritten recursively; raw-title remains stored. *)
-let display_title db (e : entity) ~stored fallback =
+let display_title ?resolved ?is_journal db (e : entity) ~stored fallback =
   (* A literal stored title equal to the raw title renders identically
      across graph types, including already formatted journal titles. *)
   match stored, fallback with
   | Some (String text), String raw
     when text = raw && not (Db_content.title_has_id_ref (Some text)) ->
       Some text
-  | _ when Sqlite_util.db_based_graph db && not (Ldb.is_journal e) ->
-    (match stored with
-    | Some (String title) ->
-        Db_content.recur_replace_uuid_in_block_title
-          ~replace_block_refs:false ~title e
-    | _ ->
-        (match fallback with
-         | String s -> Some s
-         | _ -> Db_content.block_title e))
-  | _ -> Db_content.block_title e
+  | _ ->
+      let is_journal =
+        match is_journal with Some b -> b | None -> Ldb.is_journal e
+      in
+      if Sqlite_util.db_based_graph db && not is_journal then
+        match stored with
+        | Some (String title) ->
+            Db_content.recur_replace_uuid_in_block_title
+              ~replace_block_refs:false ?resolved ~title e
+        | _ ->
+            (match fallback with
+             | String s -> Some s
+             | _ -> Db_content.block_title e)
+      else Db_content.block_title e
 
 (* class-extends-summaries — ancestor class idents for renderer card
    detection (Card + structured children) *)
@@ -49,71 +53,133 @@ let class_extends_summaries (e : entity) : Wire.t list =
       (Db_class.get_class_extends e)
 
 (* ref-value->summary *)
-let ref_value_summary db (eid : entity_id) : Wire.t =
-  match Ldb.ent_of_id db eid with
-  | None -> Wire.Map [ field "db/id" (Wire.Int eid) ]
-  | Some e ->
-      let raw_title = Ldb.raw_title db e in
-      (* Read the summary fields in one bounded entity slice. Never
-         retain unrelated attributes such as large block/refs sets. *)
-      let fields =
-        fold_datoms (fun acc (d : datom) ->
-          match d.a with
-          | "block/title" | "block/uuid" | "block/name" | "block/journal-day"
-          | "db/ident" | "logseq.property/value" | "logseq.property/icon"
-          | "logseq.property.class/hide-from-node"
-          | "logseq.property/choice-checkbox-state" | "logseq.property.asset/type"
-          | "logseq.property.asset/width" | "logseq.property.asset/height"
-          | "logseq.property.asset/resize-metadata" | "logseq.property.asset/external-url" ->
-              d :: acc
-          | _ -> acc) [] db Eavt ~e:e.id ()
-        |> List.rev
-      in
-      let get attr = List.find_map (fun (d : datom) ->
-        if String.equal attr d.a then Some d.v else None) fields in
-      let tag_idents =
-        List.filter_map
-          (fun id ->
+let ref_value_summary ?resolved ?ident_of db (eid : entity_id) : Wire.t =
+  let has_any = ref false in
+  let tag_vals = ref [] in
+  (* Read the summary fields and tags in one bounded entity slice. Never
+     retain unrelated attributes such as large block/refs sets. *)
+  let fields =
+    fold_datoms (fun acc (d : datom) ->
+      has_any := true;
+      match d.a with
+      | "block/tags" ->
+          tag_vals := d.v :: !tag_vals;
+          acc
+      | "block/title" | "block/uuid" | "block/name" | "block/journal-day"
+      | "db/ident" | "logseq.property/value" | "logseq.property/icon"
+      | "logseq.property.class/hide-from-node"
+      | "logseq.property/choice-checkbox-state" | "logseq.property.asset/type"
+      | "logseq.property.asset/width" | "logseq.property.asset/height"
+      | "logseq.property.asset/resize-metadata" | "logseq.property.asset/external-url" ->
+          d :: acc
+      | _ -> acc) [] db Eavt ~e:eid ()
+    |> List.rev
+  in
+  if not !has_any then Wire.Map [ field "db/id" (Wire.Int eid) ]
+  else
+    let ident_of =
+      match ident_of with
+      | Some f -> f
+      | None ->
+          fun id ->
             match Ldb.ent_of_id db id with
-            | Some t -> (match Ldb.ident_of t with Some i -> Some (Wire.keyword i) | None -> None)
-            | None -> None)
-          (Ldb.ref_ids e "block/tags")
-      in
-      let m = [ field "db/id" (Wire.Int e.id) ] in
-      let m = match tag_idents with
-        | [] -> m
-        | ts -> field "block/tags" (Wire.Array ts) :: m
-      in
-      let add m attr =
-        match get attr with
-        | Some value -> field attr (Ds_wire.transit_of_value value) :: m
+            | Some t -> Ldb.ident_of t
+            | None -> None
+    in
+    let get attr = List.find_map (fun (d : datom) ->
+      if String.equal attr d.a then Some d.v else None) fields in
+    let is_journal = ref false in
+    let is_class = ref false in
+    let tag_idents =
+      List.filter_map
+        (fun v ->
+          match v with
+          | Ref id ->
+              (match ident_of id with
+               | Some i ->
+                   if String.equal i "logseq.class/Journal" then is_journal := true
+                   else if String.equal i "logseq.class/Tag" then is_class := true;
+                   Some (Wire.keyword i)
+               | None -> None)
+          | Keyword i ->
+              if String.equal i "logseq.class/Journal" then is_journal := true
+              else if String.equal i "logseq.class/Tag" then is_class := true;
+              None
+          | _ -> None)
+        (List.rev !tag_vals)
+    in
+    let stored_title = get "block/title" in
+    let raw_title =
+      if !is_journal then
+        match get "block/journal-day" with
+        | Some (Int64 n) ->
+            Option.map
+              (fun day -> String (Ldb.journal_title_of_day day (Ldb.journal_title_format db)))
+              (Datascript.Util.int64_to_int n)
+        | _ -> None
+      else stored_title
+    in
+    let m = [ field "db/id" (Wire.Int eid) ] in
+    let m = match tag_idents with
+      | [] -> m
+      | ts -> field "block/tags" (Wire.Array ts) :: m
+    in
+    let add m attr =
+      match get attr with
+      | Some value -> field attr (Ds_wire.transit_of_value value) :: m
+      | None -> m
+    in
+    let m = add m "block/uuid" in
+    let entity_opt = ref None in
+    let get_entity () =
+      match !entity_opt with
+      | Some _ as cached -> cached
+      | None ->
+          let e = Ldb.ent_of_id db eid in
+          entity_opt := e;
+          e
+    in
+    let m =
+      match raw_title with
+      | Some v ->
+          let resolved_title =
+            match stored_title, v with
+            | Some (String text), String raw
+              when text = raw && not (Db_content.title_has_id_ref (Some text)) ->
+                Some text
+            | _ ->
+                (match get_entity () with
+                 | Some e ->
+                     display_title ?resolved ~is_journal:!is_journal db e
+                       ~stored:stored_title v
+                 | None -> None)
+          in
+          let m = match resolved_title with
+            | Some title -> field "block/title" (Wire.String title) :: m
+            | None -> m
+          in
+          field "block/raw-title" (Ds_wire.transit_of_value v) :: m
+      | None -> m
+    in
+    let m = List.fold_left add m
+      [ "block/name"; "block/journal-day"; "logseq.property/icon"
+      ; "logseq.property.class/hide-from-node"
+      ; "logseq.property/choice-checkbox-state"; "logseq.property/value"
+      ; "logseq.property.asset/type"; "logseq.property.asset/width"
+      ; "logseq.property.asset/height"; "logseq.property.asset/resize-metadata"
+      ; "logseq.property.asset/external-url"; "db/ident" ]
+    in
+    let m =
+      if not !is_class then m
+      else
+        match get_entity () with
+        | Some e ->
+            (match class_extends_summaries e with
+             | [] -> m
+             | xs -> assoc "logseq.property.class/extends" (Wire.Array xs) m)
         | None -> m
-      in
-      let m = add m "block/uuid" in
-      let m =
-        match raw_title with
-        | Some v ->
-            let m = match display_title db e ~stored:(get "block/title") v with
-              | Some title -> field "block/title" (Wire.String title) :: m
-              | None -> m
-            in
-            field "block/raw-title" (Ds_wire.transit_of_value v) :: m
-        | None -> m
-      in
-      let m = List.fold_left add m
-        [ "block/name"; "block/journal-day"; "logseq.property/icon"
-        ; "logseq.property.class/hide-from-node"
-        ; "logseq.property/choice-checkbox-state"; "logseq.property/value"
-        ; "logseq.property.asset/type"; "logseq.property.asset/width"
-        ; "logseq.property.asset/height"; "logseq.property.asset/resize-metadata"
-        ; "logseq.property.asset/external-url"; "db/ident" ]
-      in
-      let m =
-        match class_extends_summaries e with
-        | [] -> m
-        | xs -> assoc "logseq.property.class/extends" (Wire.Array xs) m
-      in
-      Wire.Map (List.rev m)
+    in
+    Wire.Map (List.rev m)
 
 (* node-property-target-id — resolves a :node property value to the id of
    the node it targets. :node values are often stored as hidden property
@@ -311,8 +377,11 @@ let ns_of a =
 
 let includes s sub =
   let n = String.length s and m = String.length sub in
+  let rec match_at i j =
+    j = m || (Char.equal (String.unsafe_get s (i + j)) (String.unsafe_get sub j) && match_at i (j + 1))
+  in
   let rec loop i =
-    i + m <= n && (String.sub s i m = sub || loop (i + 1))
+    i + m <= n && (match_at i 0 || loop (i + 1))
   in
   m = 0 || loop 0
 
@@ -327,6 +396,7 @@ let db_property_pred (a : attr) : bool =
 (* entity-forward-map *)
 let entity_forward_map ?(properties : attr list option)
     ?(exclude_attrs : attr list option) ?(include_derived : bool option) ?value_to_plain
+    ?(all_datoms : datom list option) ?resolved
     db (e : entity) : Wire.t =
   incr entity_forward_map_calls;
   let include_derived = Option.value include_derived ~default:true in
@@ -342,26 +412,43 @@ let entity_forward_map ?(properties : attr list option)
         | Some ps -> ps = [] || List.mem a ps
         | None -> true)
   in
-  let raw_title =
-    match Ldb.raw_title db e with
-    | Some t -> Some t
-    | None -> Ldb.value e "block/name"
+  let all_datoms = match all_datoms with
+    | Some ds -> ds
+    | None -> List.of_seq (datoms db Eavt ~e:e.id ()) in
+  let find_attr attr =
+    List.find_map (fun (d : datom) -> if d.a = attr then Some d.v else None) all_datoms
   in
-  let all_datoms = List.of_seq (datoms db Eavt ~e:e.id ()) in
+  let raw_title =
+    let from_title =
+      if find_attr "block/journal-day" <> None then Ldb.raw_title db e
+      else find_attr "block/title"
+    in
+    match from_title with
+    | Some t -> Some t
+    | None -> find_attr "block/name"
+  in
   let datoms = List.filter (fun (d : datom) -> keep d.a) all_datoms in
   let value_to_plain = Option.value value_to_plain ~default:(attribute_value_to_plain db) in
-  let m =
+  let many_acc : (string, Wire.t list) Hashtbl.t = Hashtbl.create 4 in
+  let singles =
     List.fold_left
       (fun acc (d : datom) ->
         let v' = value_to_plain d.a d.v in
-        if Ldb.many_attr db d.a then
-          match map_get d.a acc with
-          | Some (Wire.Array xs) -> assoc d.a (Wire.Array (xs @ [ v' ])) acc
-          | _ -> assoc d.a (Wire.Array [ v' ]) acc
-        else
+        if Ldb.many_attr db d.a then begin
+          let prev =
+            match Hashtbl.find_opt many_acc d.a with Some xs -> xs | None -> []
+          in
+          Hashtbl.replace many_acc d.a (v' :: prev);
+          acc
+        end else
           assoc d.a v' acc)
       [ field "db/id" (Wire.Int e.id) ]
       datoms
+  in
+  let m =
+    Hashtbl.fold
+      (fun a rev_xs acc -> field a (Wire.Array (List.rev rev_xs)) :: acc)
+      many_acc singles
   in
   let m =
     if include_derived then
@@ -383,7 +470,7 @@ let entity_forward_map ?(properties : attr list option)
     | Some v ->
         let stored = List.find_map (fun (d : datom) ->
           if d.a = "block/title" then Some d.v else None) all_datoms in
-        let display_title = display_title db e ~stored v in
+        let display_title = display_title ?resolved db e ~stored v in
         let m =
           match display_title with
           | Some title -> assoc "block/title" (Wire.String title) m
@@ -393,7 +480,11 @@ let entity_forward_map ?(properties : attr list option)
     | None -> m
   in
   let m =
-    match if include_derived then order_list_type e else None with
+    match
+      if include_derived && find_attr "logseq.property/order-list-type" <> None
+      then order_list_type e
+      else None
+    with
     | Some lt ->
         let idx =
           match order_list_index e lt with

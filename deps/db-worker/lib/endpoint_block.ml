@@ -329,6 +329,8 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
                let child_map_base =
                  Plain_value.entity_forward_map db child
                    ~include_derived:(not opts.gb_include_property_block)
+                   ~resolved:cache.Render_snapshot.title_refs_pages
+                   ~value_to_plain:(Render_snapshot.property_value_to_plain ~cache db)
                in
                let child_map =
                  match opts.gb_render_data with
@@ -361,10 +363,13 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
              large pages. *)
           render_data_block_map db block
         else
+          let all_datoms = List.of_seq (datoms db Eavt ~e:block.id ()) in
           let forward =
             Plain_value.entity_forward_map db block
+              ~all_datoms
               ~properties:opts.gb_properties
               ~include_derived:(not opts.gb_include_property_block)
+              ~resolved:cache.Render_snapshot.title_refs_pages
               ~value_to_plain:(Render_snapshot.property_value_to_plain ~cache db)
           in
           let merged =
@@ -383,7 +388,7 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
               Wire.Map
                 (Plain_value.assoc "block/properties"
                    (Wire.Map
-                      (Display_properties.display_properties_for_block ~cache db
+                      (Display_properties.display_properties_for_block ~cache ~all_datoms db
                          block))
                    (Wire.as_map merged))
             else merged
@@ -394,7 +399,7 @@ let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
               (Plain_value.assoc "block.temp/property-keys"
                  (Wire.Array
                     (List.map Wire.keyword
-                       (Display_properties.block_property_keys ~cache db block)))
+                       (Display_properties.block_property_keys ~cache ~all_datoms db block)))
                  (Wire.as_map merged))
       in
       let block_map =
