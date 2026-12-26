@@ -539,6 +539,93 @@
                      (state/set-state! :editor/pending-new-block nil)
                      (set! (.-document js/globalThis) previous-document))))))
 
+(deftest-async late-save-reply-leaves-the-menu-opened-in-the-new-block
+  (let [current-block {:db/id 1
+                       :block/uuid (random-uuid)
+                       :block/title "first"}
+        next-block {:db/id 2
+                    :block/uuid (random-uuid)
+                    :block/title ""}
+        other-block {:db/id 3
+                     :block/uuid (random-uuid)
+                     :block/title "other"}
+        input #js {:value "first"}
+        previous-document (.-document js/globalThis)
+        ;; Enter in `current-block`, being edited; `before-reply` runs on the
+        ;; queued edit fn's id once the save is sent, then the db worker's reply
+        ;; comes. Returns the editor's action then.
+        enter! (fn [before-reply]
+                 (let [result-promise (p/deferred)
+                       insert-config (atom nil)]
+                   (state/set-state! :editor/block current-block)
+                   (state/set-editor-action! nil)
+                   (p/with-redefs [state/get-edit-input-id (constantly "edit-block-current")
+                                   gdom/getElement (constantly input)
+                                   util/get-selection-start (constantly 5)
+                                   util/get-selection-end (constantly 5)
+                                   db/entity (fn [lookup-ref]
+                                               (case lookup-ref
+                                                 [:block/uuid (:block/uuid current-block)] current-block
+                                                 [:block/uuid (:block/uuid next-block)] next-block
+                                                 current-block))
+                                   editor/get-state (constantly {:block current-block
+                                                                 :value "first"
+                                                                 :config {}
+                                                                 :node input
+                                                                 :block-container #js {}})
+                                   editor/insert-new-block-aux! (fn [config _block _value]
+                                                                  (reset! insert-config config)
+                                                                  [result-promise true next-block])
+                                   editor/get-new-container-id (constantly nil)
+                                   ;; what state/set-editing! does, which needs the DOM
+                                   editor/edit-block! (fn [block _pos _opts]
+                                                        (swap! (:editor/session @state/state) inc)
+                                                        (state/set-state! :editor/block block)
+                                                        (p/resolved nil))]
+                     (let [inserted (editor/insert-new-block! nil nil)]
+                       (p/do!
+                        (before-reply (:editor/edit-block-fn-id @insert-config))
+                        (p/resolve! result-promise true)
+                        inserted
+                        (state/get-editor-action))))))
+        ;; the transaction's broadcast: the new block is edited
+        edit-new-block! (fn [fn-id]
+                          (p/do!
+                           ((take-edit-block-fn! fn-id))
+                           (is (= (:block/uuid next-block) (:block/uuid (state/get-edit-block))))))]
+    (state/set-editing-block-id! [:unknown-container (:block/uuid current-block)])
+    (set! (.-document js/globalThis)
+          #js {:activeElement input
+               :getElementById (fn [_id] input)})
+    (-> (p/let [tag-menu (enter! (fn [fn-id]
+                                   (p/do!
+                                    (edit-new-block! fn-id)
+                                    (state/set-editor-action! :page-search-hashtag))))
+                command-menu (enter! (fn [fn-id]
+                                       (p/do!
+                                        (edit-new-block! fn-id)
+                                        (state/set-editor-action! :commands))))
+                other-block-menu (enter! (fn [fn-id]
+                                           (p/do!
+                                            (edit-new-block! fn-id)
+                                            (editor/edit-block! other-block 0 {})
+                                            (state/set-editor-action! :page-search))))
+                ;; the reply before the broadcast: the new block isn't edited yet
+                still-in-saved-block (enter! (fn [_fn-id]
+                                               (state/set-editor-action! :commands)))]
+          (is (= :page-search-hashtag tag-menu)
+              "\"#\" typed into the new block before the reply: its tag menu stays open")
+          (is (= :commands command-menu)
+              "\"/\" typed into the new block before the reply: its command menu stays open")
+          (is (= :page-search other-block-menu)
+              "another block edited before the reply: its menu stays open")
+          (is (nil? still-in-saved-block)
+              "the editor still in the edit Enter was pressed in when the reply comes: cleared, as before"))
+        (p/finally (fn []
+                     (state/set-state! :editor/edit-block-fn nil)
+                     (state/set-state! :editor/pending-new-block nil)
+                     (set! (.-document js/globalThis) previous-document))))))
+
 (deftest tagged-enter-callback-does-not-block-delete-focus
   (let [enter-tx-id (random-uuid)
         edit-calls (atom [])]

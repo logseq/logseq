@@ -564,12 +564,20 @@
               config (assoc config
                             :right-sibling right-sibling
                             :editor/edit-block-fn-id edit-block-fn-id)
+              ;; the edit Enter is pressed in
+              session (state/get-edit-session)
               [result-promise sibling? next-block] (insert-fn config block'' value)
               edit-block-f #(edit-pending-new-block! next-block sibling?)]
           (-> (p/do!
                (state/queue-edit-block-fn! edit-block-fn-id edit-block-f)
                result-promise
-               (clear-when-saved!))
+               ;; Only while the editor is still in that edit. The new block is
+               ;; edited on the transaction's broadcast, which comes before the
+               ;; db worker's reply, late when the worker is busy: a menu the
+               ;; user opened there meanwhile ("#", "/") stays open.
+               (when (and (= session (state/get-edit-session))
+                          (= block-id (:block/uuid (state/get-edit-block))))
+                 (clear-when-saved!)))
               (p/catch (fn [e]
                          (state/remove-edit-block-fn! edit-block-fn-id)
                          (throw e)))))))
