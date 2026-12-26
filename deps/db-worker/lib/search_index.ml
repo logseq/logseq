@@ -2532,6 +2532,27 @@ let rec take n = function
    appending FF (never a UTF-8 byte) bounds even a non-ASCII prefix.
    Recheck the live spelling: folded keys share the same index and the
    listener can still be catching up to a rename or visibility change. *)
+(* A spelling hit can be stale, hidden, duplicated or accent-folded. Only
+   verified rows count towards the limit. Each query supplies a total order. *)
+let verified_prefix_batches ~limit ~batch_size ~fetch ~verify ~rank_window =
+  let rec collect offset size remaining acc =
+    let rows = fetch ~offset ~size in
+    let hits =
+      if rank_window then List.filter_map verify rows
+      else List.to_seq rows |> Seq.filter_map verify |> Seq.take remaining |> List.of_seq
+    in
+    let acc = List.rev_append hits acc in
+    let remaining = remaining - List.length hits in
+    if remaining <= 0 || List.length rows < size then List.rev acc
+    else collect (offset + size) (size * 2) remaining acc
+  in
+  collect 0 batch_size limit []
+
+let prefix_batch db sql query ~offset ~size =
+  exec_rows db ~sql
+    ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int size);
+             Sqlite.Integer (Int64.of_int offset) |]
+
 let navigation_hits ?accept graph_db search_db ~q ~opts =
   let key = navigation_key opts.opt_remove_accents in
   let prefix = key q in
@@ -2576,17 +2597,19 @@ let navigation_hits ?accept graph_db search_db ~q ~opts =
     in
     let exact = List.filter_map verify exact in
     let range = "name > ?1 AND name < CAST(?1 || x'ff' AS TEXT)" in
+    let select = "SELECT name, kind, id FROM navigation WHERE " ^ range in
+    let sql, batch_size =
+      match accept with
+      | None -> select ^ " ORDER BY length(name), name, kind, id LIMIT ?2 OFFSET ?3", 32
+      | Some _ ->
+          (* Cmd-K ranks a bounded window of the name index by length. *)
+          "SELECT name, kind, id FROM (" ^ select
+          ^ " ORDER BY name, kind, id LIMIT ?2 OFFSET ?3)"
+          ^ " ORDER BY length(name), name, kind, id", 128
+    in
     let prefixes =
-      (match accept with
-       | None -> rows range "length(name), name, kind, id LIMIT 32"
-       | Some _ ->
-           (* Bound the index range before sorting by length. Refill
-              from up to four batches of spellings after verification. *)
-           Sqlite.query search_db ~bind:[| Sqlite.Text prefix |]
-             ~sql:("SELECT name, kind, id FROM (SELECT name, kind, id FROM navigation WHERE "
-                   ^ range ^ " ORDER BY name, kind, id LIMIT 128)"
-                   ^ " ORDER BY length(name), name, kind, id"))
-      |> List.to_seq |> Seq.filter_map verify |> Seq.take 32 |> List.of_seq
+      verified_prefix_batches ~limit:32 ~batch_size
+        ~fetch:(prefix_batch search_db sql prefix) ~verify ~rank_window:false
       |> List.stable_sort (fun (_, _, _, a) (_, _, _, b) -> compare b.keyword_score a.keyword_score) in
     exact @ prefixes
 
@@ -2658,19 +2681,9 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
                    | _ -> None))
       | _ -> None
     in
-    (* Folded keys, hidden pages and stale names can consume the entire
-       picker limit. Grow the window only when live matches fall short. *)
-    let rec collect offset size remaining acc =
-      let rows = exec_rows search_db ~sql:(sql ^ " LIMIT ?2 OFFSET ?3")
-          ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int size);
-                   Sqlite.Integer (Int64.of_int offset) |] in
-      let hits = List.filter_map verify rows in
-      let acc = List.rev_append hits acc in
-      let remaining = remaining - List.length hits in
-      if remaining <= 0 || List.length rows < size then List.rev acc
-      else collect (offset + size) (size * 2) remaining acc
-    in
-    (if candidate_limit > 0 then collect 0 candidate_limit limit []
+    (if candidate_limit > 0 then
+       verified_prefix_batches ~limit ~batch_size:candidate_limit ~verify ~rank_window:true
+         ~fetch:(prefix_batch search_db (sql ^ " LIMIT ?2 OFFSET ?3") query)
      else exec_rows search_db ~sql ~bind:[| Sqlite.Text query |] |> List.filter_map verify)
     |> List.stable_sort (fun a b -> compare b.keyword_score a.keyword_score)
     |> take limit
