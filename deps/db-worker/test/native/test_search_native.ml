@@ -1235,6 +1235,32 @@ let test_search_blocks_ranks_page_prefixes_before_candidate_limit () =
          [ "Qz Próject Z" ] (result_titles rows) Fun.id)
     [ "qz project"; "qz" ]
 
+let test_page_only_short_prefix_across_batches () =
+  let pages_and_blocks =
+    List.init 600 (fun i ->
+        let title = Printf.sprintf "資料 %d" i in
+        T.{ page = { default_page with pg_title = Some title }; blocks = [] })
+  in
+  let conn = T.create_conn_with_blocks ~pages_and_blocks () in
+  let target = "星空" in
+  ignore (transact_conn_string conn
+    (Printf.sprintf
+       "[{:block/uuid #uuid \"%s\" :block/title \"%s\" :block/name \"%s\" :block/tags [:logseq.class/Page]}]"
+       (test_uuid_string 5501) target target));
+  let sdb = open_search_db () in
+  let _ = index_conn_blocks conn sdb in
+  let storage = Datascript.memory_storage () in
+  ignore (Datascript.store ~storage (Datascript.db conn));
+  let restored = Option.get (Datascript.restore_conn storage) in
+  let search q =
+    run_search restored sdb q
+      ~opts:(opts ~page_only:true ~limit:1 ~search_limit:1 ~enable_snippet:false ()) ()
+    |> outcome_rows |> result_titles
+  in
+  check_list "short page prefix skips unrelated non-ASCII pages" [] (search "雪") Fun.id;
+  check_list "short page prefix finds the matching page" [target] (search "星") Fun.id;
+  Sqlite.close sdb
+
 let test_combine_results_large_result_benchmark () =
   (* 2500 blocks "Result n", one page "Result 42" (page boost) *)
   let n = 2500 in
@@ -3104,6 +3130,7 @@ let () =
   test_search_blocks_skips_direct_page_scan_after_exact_title ();
   test_palette_alias_opens_canonical_page ();
   test_search_blocks_ranks_page_prefixes_before_candidate_limit ();
+  test_page_only_short_prefix_across_batches ();
   test_combine_results_large_result_benchmark ();
   test_search_blocks_applies_final_limit ();
   test_search_blocks_can_return_matched_count ();

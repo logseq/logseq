@@ -2607,7 +2607,9 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
           ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int candidate_limit) |]
       else exec_rows search_db ~sql ~bind:[| Sqlite.Text query |]
     in
-    let read = Ev.batch_reader graph_db in
+    (* Short queries scan all non-ASCII titles, so this batch cannot
+       retain every page. *)
+    let read = Ev.batch_reader ~max_entries:256 graph_db in
     rows
     |> List.filter_map (function
            | [| Sqlite.Text id |] ->
