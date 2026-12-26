@@ -13,22 +13,54 @@ let page_ref_without_nested_re = Regexp.compile "\\[\\[([^\\[\\]]+)\\]\\]"
 
 let page_ref s = "[[" ^ s ^ "]]"
 
+let lowercase_hex_digit c = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+
+let rec uuid_body_chars_at s start i =
+  i = 36
+  ||
+  let c = s.[start + i] in
+  (match i with
+   | 8 | 13 | 18 | 23 -> c = '-'
+   | _ -> lowercase_hex_digit c)
+  && uuid_body_chars_at s start (i + 1)
+
+let uuid_body_at s start =
+  start + 36 <= String.length s && uuid_body_chars_at s start 0
+
+let exact_uuid s = String.length s = 36 && uuid_body_at s 0
+
+let id_ref_at s start =
+  start + 40 <= String.length s
+  && s.[start] = '['
+  && s.[start + 1] = '['
+  && uuid_body_at s (start + 2)
+  && s.[start + 38] = ']'
+  && s.[start + 39] = ']'
+
+let find_id_ref s pos =
+  let n = String.length s in
+  let rec loop i =
+    if i + 40 > n then None
+    else if id_ref_at s i then Some (i, i + 40)
+    else loop (i + 1)
+  in
+  if pos >= n then None else loop pos
+
 (* cljs get-matched-ids — distinct uuids captured by id-ref-pattern. *)
 let get_matched_ids (content : string) : string list =
+  let seen = Hashtbl.create 8 in
   let rec loop pos acc =
-    match Regexp.exec ~pos id_ref_re content with
+    match find_id_ref content pos with
     | None -> List.rev acc
-    | Some m ->
-        let uuid =
-          match m.Regexp.groups.(1) with
-          | Some u -> u
-          | None -> ""
-        in
-        loop m.Regexp.last (uuid :: acc)
+    | Some (start, stop) ->
+        let uuid = String.sub content (start + 2) 36 in
+        if Hashtbl.mem seen uuid then loop stop acc
+        else begin
+          Hashtbl.add seen uuid ();
+          loop stop (uuid :: acc)
+        end
   in
-  List.fold_left
-    (fun acc u -> if u <> "" && not (List.mem u acc) then acc @ [ u ] else acc)
-    [] (loop 0 [])
+  loop 0 []
 
 (* Match the editor's Title_refs.is_name_end. A display title can be
    edited again, so shortening #[[tag]]next would change the tag. *)
@@ -93,39 +125,6 @@ type title_ref_rewrite =
   ; tr_tagged : string
   ; tr_untagged : string
   }
-
-let lowercase_hex_digit c = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
-
-let uuid_body_at s start =
-  let rec loop i =
-    i = 36
-    ||
-    let c = s.[start + i] in
-    (match i with
-     | 8 | 13 | 18 | 23 -> c = '-'
-     | _ -> lowercase_hex_digit c)
-    && loop (i + 1)
-  in
-  start + 36 <= String.length s && loop 0
-
-let exact_uuid s = String.length s = 36 && uuid_body_at s 0
-
-let id_ref_at s start =
-  start + 40 <= String.length s
-  && s.[start] = '['
-  && s.[start + 1] = '['
-  && uuid_body_at s (start + 2)
-  && s.[start + 38] = ']'
-  && s.[start + 39] = ']'
-
-let find_id_ref s pos =
-  let n = String.length s in
-  let rec loop i =
-    if i + 40 > n then None
-    else if id_ref_at s i then Some (i, i + 40)
-    else loop (i + 1)
-  in
-  if pos >= n then None else loop pos
 
 let simple_title_rewrite (rewrite : title_ref_rewrite) =
   (* Replacement markup can create new references, and adjacent references can
