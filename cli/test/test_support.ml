@@ -327,7 +327,7 @@ let run_cli_p ?(env = [||]) args =
       child_on_close child "close" (fun[@u] code ->
           (resolve { code; stdout = !stdout; stderr = !stderr } [@u])))
 
-let invoke_server response_for_body =
+let invoke_server_with_response respond =
   create_server (fun[@u] req res ->
       let body = ref "" in
       req_set_encoding req "utf8";
@@ -341,12 +341,16 @@ let invoke_server response_for_body =
               | Some m -> Js.Global.decodeURIComponent m
               | None -> ""
             in
-            try write_transit res 200 (response_for_body method_ !body)
+            try respond res method_ !body
             with exn ->
               write_transit res 400
                 ("[\"^ \",\"~:message\","
                  ^ Js.Json.stringify (Js.Json.string (Printexc.to_string exn))
                  ^ "]")))
+
+let invoke_server response_for_body =
+  invoke_server_with_response (fun res method_ body ->
+      write_transit res 200 (response_for_body method_ body))
 
 let oauth_server () =
   create_server (fun[@u] req res ->

@@ -6495,25 +6495,29 @@ let () =
       let sqlite_path = Node.Path.join [| root; "input.sqlite" |] in
       mkdir_p graph_dir;
       write_file sqlite_path "sqlite";
-      let output =
-        run_cli_lifecycle
-          [|
-            "--root-dir";
-            root;
-            "--graph";
-            "demo";
-            "graph";
-            "import";
-            "--type";
-            "sqlite";
-            "--input";
-            sqlite_path;
-          |]
+      let check_existing graph =
+        let output =
+          run_cli_lifecycle
+            [|
+              "--root-dir";
+              root;
+              "--graph";
+              graph;
+              "graph";
+              "import";
+              "--type";
+              "sqlite";
+              "--input";
+              sqlite_path;
+            |]
+        in
+        expect_int "existing sqlite import exit" 1 output.exit_code;
+        expect_named_contains "existing sqlite import code"
+          (stdout_text "existing sqlite import stdout" output)
+          "graph-exists"
       in
-      expect_int "existing sqlite import exit" 1 output.exit_code;
-      expect_named_contains "existing sqlite import code"
-        (stdout_text "existing sqlite import stdout" output)
-        "graph-exists";
+      check_existing "demo";
+      check_existing "logseq_db_demo";
       remove_tree root);
 
   test "CLI parity errors are printed to stdout with non-zero exit" (fun () ->
