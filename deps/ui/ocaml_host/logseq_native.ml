@@ -1347,6 +1347,7 @@ let () =
                    minor_heap_size = max gc.minor_heap_size (1024 * 1024) };
   let allocation_profile = ref None in
   let allocation_done = ref false in
+  let allocation_trigger_mtime = ref 0. in
   let allocation_census = ref None in
   let allocation_samples = Hashtbl.create 32 in
   let allocation_mutex = Mutex.create () in
@@ -1414,6 +1415,7 @@ let () =
     | _ -> () in
   let start_allocation now =
     capture_started := now;
+    census_done := false;
     allocation_profile := Some (Gc.Memprof.start ~sampling_rate:0.0001 ~callstack_size:12
       {Gc.Memprof.alloc_minor=sample_allocation; alloc_major=sample_allocation;
        promote=(fun allocation -> Some allocation);
@@ -8221,14 +8223,22 @@ let () =
      | None -> ());
     let t0 = perf_s () in
     let allocation_requested = match allocation_path,allocation_trigger with
-      | None,_ -> false
-      | Some _,Some path -> not !allocation_done && Sys.file_exists path
-      | Some _,None -> t0 -. allocation_started >= allocation_delay in
-    (match allocation_path with
-     | Some _ when allocation_requested && not !allocation_done && !allocation_profile = None ->
+      | None,_ -> None
+      | Some _,Some path ->
+        if Sys.file_exists path then begin
+          let mtime = (Unix.stat path).st_mtime in
+          if mtime <> !allocation_trigger_mtime then Some mtime else None
+        end else None
+      | Some _,None ->
+        if not !allocation_done && t0 -. allocation_started >= allocation_delay
+        then Some 0. else None in
+    (match allocation_path,allocation_requested with
+     | Some _,Some trigger_mtime when !allocation_profile = None ->
+       allocation_trigger_mtime := trigger_mtime;
+       allocation_done := false;
        start_allocation t0
-     | Some _ when !allocation_profile <> None && not !allocation_done
-         && (not allocation_requested || t0 -. !capture_started >= allocation_duration) ->
+     | Some _,_ when !allocation_profile <> None && not !allocation_done
+         && t0 -. !capture_started >= allocation_duration ->
        finish_allocation ()
      | _ -> ());
     (match !previous_loop with
