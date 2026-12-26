@@ -332,15 +332,8 @@ let graph_store_durability_tests () =
       readable_during_commit ()
     end
     else
-      match storage.storage_restore "7654321" with
-      | Some _ -> commit_in_progress ()
-      | None -> false
-      | exception e ->
-          if string_contains (Printexc.to_string e) "commit in progress" then begin
-            Thread.yield ();
-            readable_during_commit ()
-          end
-          else false
+      (* A serialized SQLite read may finish after the writer commits. *)
+      storage.storage_restore "7654321" = Some node
   in
   let observed = readable_during_commit () in
   Thread.join writer;
