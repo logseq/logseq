@@ -872,6 +872,13 @@ let () =
   check "equal-length queries still match" (String_scan.index_of title title = Some 0);
   check "capitalize whole scalars in journal titles"
     (Date_time_util.capitalize_all "中文  éCOLE 𐐨" = "中文  École 𐐀");
+  check "page titles compose across an ASCII prefix and adjacent Hangul jamo"
+    (Unicode.nfc "Cafe\u{301} 각" = "Café 각");
+  check "search distinguishes canonical and compatibility normalization"
+    (Unicode.nfc "Ａﬁ" = "Ａﬁ" && Unicode.nfkc "Ａﬁ" = "Afi"
+     && Unicode.nfd "é각" = "e\u{301}각");
+  check "malformed input after stable text still produces replacement characters"
+    (Unicode.nfkc "Notes中\xff" = "Notes中\u{fffd}");
   check "page keys apply contextual final sigma"
     (Unicode.lowercase "ΟΣ ΟΣΑ ΌΣ́" = "ος οσα ός́");
   check "page lookup validates legacy sigma keys against the stored title"

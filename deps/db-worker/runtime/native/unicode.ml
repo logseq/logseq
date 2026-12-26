@@ -8,6 +8,10 @@ let normalization_may_change s =
   let len = String.length s in
   let rec scan previous i =
     if i >= len then false
+    (* Adjacent ASCII bytes cannot compose. Keep the last one for a
+       combining mark or other non-ASCII scalar at the boundary. *)
+    else if previous < 0x80 && Char.code s.[i] < 0x80 then
+      scan (Char.code s.[i]) (i + 1)
     else begin
       let decoded = String.get_utf_8_uchar s i in
       if not (Uchar.utf_decode_is_valid decoded) then true
