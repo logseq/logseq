@@ -862,6 +862,11 @@ let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = fals
             let scope, root = Outliner_projection.displayed_block ~scope link in
             scope, Option.get root.block_uuid
         | _ -> scope, uuid in
+  if (match S.find uuid with
+      | Some b -> Model.journal_entity b
+      | None -> false)
+  then ()
+  else
   let click, read_hit = match !S.click_point with
     | (Some (u, ms, x, y, read_hit) as point) when u = uuid && Ui_services.time_now () -. ms < 1500. ->
         if !S.click_point == point then S.click_point := None;

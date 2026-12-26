@@ -100,11 +100,21 @@ let string_setting w key fallback =
   | Some (Wire.String value) -> value
   | Some _ -> invalid_arg (key ^ " must be a string")
 
+let parse_decimal_int value =
+  let trimmed = String.trim value in
+  if trimmed = "" || not (String.for_all (function '0' .. '9' -> true | _ -> false) trimmed)
+  then None
+  else int_of_string_opt trimmed
+
 let int_setting w key fallback =
   match Wire.get w key with
   | None -> fallback
   | Some (Wire.Int value) -> value
   | Some (Wire.Int64 value) -> Int64.to_int value
+  | Some (Wire.String value) -> (
+      match parse_decimal_int value with
+      | Some parsed -> parsed
+      | None -> invalid_arg (key ^ " must be an integer"))
   | Some _ -> invalid_arg (key ^ " must be an integer")
 
 let bool_setting w key fallback =

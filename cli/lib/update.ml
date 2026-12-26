@@ -509,10 +509,19 @@ let resolve_property_assignments invoke_config repo assignments =
     match Vec.pop_front remaining with
     | None -> pure (Ok acc)
     | Some (assignment, rest) ->
-        bind (resolve_property_ident invoke_config repo assignment.Property.key)
+        let need_type = Add.value_contains_string assignment.Property.value in
+        bind
+          (Add.resolve_property_ident_and_type ~selector:property_selector
+             invoke_config repo ~need_type assignment.Property.key)
           (function
           | Error err -> pure (Error err)
-          | Ok ident -> loop (Vec.push_back acc (ident, assignment.value)) rest)
+          | Ok (ident, property_type) ->
+              bind
+                (Add.resolve_property_value_refs ~property_type invoke_config
+                   repo assignment.value)
+                (function
+                | Error err -> pure (Error err)
+                | Ok value -> loop (Vec.push_back acc (ident, value)) rest))
   in
   loop Vec.empty assignments
 

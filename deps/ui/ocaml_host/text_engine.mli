@@ -1,12 +1,12 @@
 module Lui_text = Host_platform.Text
 val scene_text_params : Lui_scene.text_params
 type glyph_key = {
-  gk_font : Lui_text.font;
-  gk_id : int;
-  gk_sub : int;
-  gk_shade : int;
-  gk_scale : int;
-  gk_coverage : Host_platform.display_coverage;
+  mutable gk_font : Lui_text.font;
+  mutable gk_id : int;
+  mutable gk_sub : int;
+  mutable gk_shade : int;
+  mutable gk_scale : int;
+  mutable gk_coverage : Host_platform.display_coverage;
 }
 type slot = {
   sl_x : int;
@@ -64,6 +64,7 @@ type t = {
   store : unit -> Lui_store.t;
   coverage : unit -> Host_platform.display_coverage;
   slots : (glyph_key, slot option) Hashtbl.t;
+  mutable glyph_probe : glyph_key option;
   layouts : Lui_text.Cache.t;
   font_cache : font_cache;
   editing_layouts : (int, int * Lui_text.Cache.t) Hashtbl.t;

@@ -967,9 +967,7 @@ let cm_popover (st : S.t) : t =
        "ui__dropdown-menu-content ls-context-menu-content"
        ^
        (match v.S.cm with
-        | Some m ->
-            (if m.S.tag <> None then " ls-tag-menu" else "")
-            ^ (if m.S.flip then " ls-anchor-top" else "")
+        | Some m -> if m.S.tag <> None then " ls-tag-menu" else ""
         | _ -> ""))
    (Ui_parts.int_prop P.WidthValue
            ~value:(reactive (fun (v : S.view) ->
@@ -992,33 +990,13 @@ let cm_popover (st : S.t) : t =
                 (fun (v : S.view) ->
                   match v.S.cm with
                   | Some m ->
-                      (* cljs popup-show! centers the menu on the pointer's
-                         client x. LUI's At target is the positioner's left
-                         edge, so translate the fixed menu width here rather
-                         than relying on the web-only ls-anchor-cx transform. *)
-                      let w = if m.S.tag <> None then 240. else 280. in
-                      let left =
-                        Float.max 5.
-                          (Float.min (m.S.cx -. (w /. 2.))
-                             (Ui_services.dom_viewport_width () -. w -. 5.))
-                      in
-                      At (left, m.S.cy)
+                      let height = Float.max 1. (m.S.abot -. m.S.atop) in
+                      Anchor { side = (if m.S.flip then `above else `below)
+                             ; source = Rect { x = m.S.cx -. 0.5; y = m.S.atop
+                                             ; width = 1.; height }
+                             ; align = `center; offset = 0.; align_offset = 0. }
                   | None -> At (0., 0.))
                 vs)
-        ~available_height_signal:
-          (Logseq_el.own context
-             (Signal.map
-                (fun (v : S.view) ->
-                  match v.S.cm with
-                  | Some m ->
-                      (* a flipped menu grows upward from the anchor's
-                         top edge; a below menu fills down to the
-                         viewport edge *)
-                      if m.S.flip then Float.max 0. (m.S.atop -. 5.)
-                      else
-                        available_below m.S.cy
-                  | None -> 0.)
-                vs))
               ~data_attrs:[ ("data-keep-selection", "") ]
               ~on_dismiss:(fun _ -> close_cm st)
               [ box ~key:"cm-wrap" ~min_height:0

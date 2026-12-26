@@ -22,10 +22,6 @@ let rec of_transit (v : T.value) : Wire.t =
   | T.Set xs -> Wire.Set (List.map of_transit xs)
   | T.Tagged (tag, rep) -> Wire.Tagged (tag, of_transit rep)
 
-let to_transit = Wire_transit.to_transit
-
 let of_string s = of_transit (Transit_native.Transit.Json.of_string s)
 
-let to_string ?(mode = Wire.Normal) t =
-  let mode = match mode with Wire.Normal -> T.Normal | Wire.Verbose -> T.Verbose in
-  Transit_native.Transit.Json.to_string ~mode (to_transit t)
+let to_string = Wire_transit.to_string
