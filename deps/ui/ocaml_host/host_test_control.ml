@@ -16,7 +16,7 @@ type command =
   | Drop_files of string list
   | Rtc of bool
   | Export_pdf of string list * string option
-  | Invoke of string * Wire.t list * float
+  | Invoke of string * Wire.t list * float * bool * bool
   | Wait of int option * string option * float
 
 exception Request_error of string * string
@@ -201,7 +201,16 @@ let parse line =
         | None -> 10000
         | Some value -> nonnegative value in
       if timeout_ms < 1 || timeout_ms > 120000 then invalid "timeoutMs must be 1 through 120000";
-      Invoke (string (required "name"), args, float timeout_ms /. 1000.)
+      let optional_bool name default =
+        match field name with
+        | None -> default
+        | Some (`Bool value) -> value
+        | Some _ -> invalid ("Expected a boolean " ^ name ^ " field")
+      in
+      Invoke
+        ( string (required "name"), args, float timeout_ms /. 1000.
+        , optional_bool "includeWire" true
+        , optional_bool "includeTransit" true )
   | "wait" ->
       let timeout = Option.fold ~none:5000 ~some:nonnegative (field "timeoutMs") in
       if timeout < 1 || timeout > 10000 then invalid "timeoutMs must be 1 through 10000";
@@ -306,7 +315,7 @@ let tick server ~now ~run ~expire =
                 let cmd = parse (Buffer.contents buffer) in
                 let timeout = match cmd with
                   | Wait (_, _, timeout) -> timeout
-                  | Invoke (_, _, timeout) -> timeout
+                  | Invoke (_, _, timeout, _, _) -> timeout
                   | Drag (_, _, _, _, steps, hold_ms) ->
                       (* press hold + one move per frame at the fastest paint
                          cadence, plus slack for a busy host *)
