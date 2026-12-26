@@ -39,23 +39,65 @@ let tag_ends_at s stop =
   | '<' | '>' | '"' | '\'' | '`' | ',' | ';' | '|' | '^' -> true
   | _ -> false
 
-(* Literal replacement. Display titles can leave tagged occurrences intact. *)
+(* Literal replacement. Display titles can leave tagged occurrences intact.
+   KMP keeps long adversarial titles linear; the previous substring-equality
+   scan allocated a copy of the pattern at every byte position. *)
 let replace_all ?(skip_tagged = false) ?(require_tag_end = false) s ~pattern ~replacement =
   let n = String.length s and m = String.length pattern in
-  let b = Buffer.create n in
-  let rec loop i =
-    if i + m <= n && String.sub s i m = pattern
-       && (not require_tag_end || tag_ends_at s (i + m))
-       && not (skip_tagged && i > 0 && s.[i - 1] = '#') then begin
-      Buffer.add_string b replacement;
-      loop (i + m)
-    end else if i < n then begin
-      Buffer.add_char b s.[i];
-      loop (i + 1)
-    end
-  in
-  loop 0;
-  Buffer.contents b
+  if m = 0 || m > n then s
+  else
+    let failure = Array.make m 0 in
+    let rec build i len =
+      if i < m then
+        if pattern.[i] = pattern.[len] then begin
+          failure.(i) <- len + 1;
+          build (i + 1) (len + 1)
+        end
+        else if len = 0 then build (i + 1) 0
+        else build i failure.(len - 1)
+    in
+    build 1 0;
+    let output = ref None in
+    let copied_from = ref 0 in
+    let accepted start =
+      (not require_tag_end || tag_ends_at s (start + m))
+      && not (skip_tagged && start > 0 && s.[start - 1] = '#')
+    in
+    let pos = ref 0 and matched = ref 0 in
+    while !pos < n do
+      while !matched > 0 && pattern.[!matched] <> s.[!pos] do
+        matched := failure.(!matched - 1)
+      done;
+      if pattern.[!matched] = s.[!pos] then incr matched;
+      if !matched = m then begin
+        let start = !pos + 1 - m in
+        if accepted start then begin
+          let b =
+            match !output with
+            | Some b -> b
+            | None ->
+                let b = Buffer.create n in
+                output := Some b;
+                b
+          in
+          Buffer.add_substring b s !copied_from (start - !copied_from);
+          Buffer.add_string b replacement;
+          copied_from := start + m;
+          pos := start + m;
+          matched := 0
+        end
+        else begin
+          matched := failure.(m - 1);
+          incr pos
+        end
+      end
+      else incr pos
+    done;
+    match !output with
+    | None -> s
+    | Some b ->
+        Buffer.add_substring b s !copied_from (n - !copied_from);
+        Buffer.contents b
 
 (* sort-refs — "nested pages first": descending by
    [(title-contains-page-ref?), title]. *)

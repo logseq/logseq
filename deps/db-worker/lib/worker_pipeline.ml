@@ -373,22 +373,10 @@ let fix_page_tags (report : tx_report) : tx_op list =
 (* ---------- fix-inline-built-in-page-classes ---------- *)
 
 let contains_sub (s : string) (sub : string) : bool =
-  let n = String.length s and m = String.length sub in
-  let rec go i = i + m <= n && (String.sub s i m = sub || go (i + 1)) in
-  go 0
+  Common_util.str_includes s sub
 
 let replace_sub_all (s : string) (sub : string) : string =
-  let n = String.length s and m = String.length sub in
-  let b = Buffer.create n in
-  let rec go i =
-    if i + m <= n && String.sub s i m = sub then go (i + m)
-    else if i < n then begin
-      Buffer.add_char b s.[i];
-      go (i + 1)
-    end
-  in
-  go 0;
-  Buffer.contents b
+  Common_util.str_replace_all s sub ""
 
 (* cljs remove-inline-page-class-from-title *)
 let remove_inline_page_class_from_title (block : entity) (page_tag : entity)
