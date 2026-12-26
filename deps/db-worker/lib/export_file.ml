@@ -58,20 +58,29 @@ let split_lines s = if s = "" then [] else String.split_on_char '\n' s
 let decorate_file_format_content db (block : entity) (content : string) : string =
   let status = Markdown_file_format.task_status_marker db block in
   let tag_tokens = Markdown_file_format.tag_tokens block in
-  match split_lines content with
-  | [] -> Markdown_file_format.decorate_block_content ~status ~tag_tokens (Some "")
-  | first :: rest ->
-      (* A task's marker is separate from its title. Status-only blocks can
-         already contain the marker as part of the rendered content. *)
-      let literal_title =
-        match status with
-        | Some marker when Markdown_file_format.content_has_status_marker first marker ->
-            Markdown_file_format.task_object db block
-        | _ -> false
-      in
-      String.concat "\n"
-        (Markdown_file_format.decorate_block_content ~literal_title ~status ~tag_tokens (Some first)
-         :: rest)
+  let newline = String.index_opt content '\n' in
+  let first_end = Option.value newline ~default:(String.length content) in
+  let first = String.sub content 0 first_end in
+  (* A task's marker is separate from its title. Status-only blocks can
+     already contain the marker as part of the rendered content. *)
+  let literal_title =
+    match status with
+    | Some marker when Markdown_file_format.content_has_status_marker first marker ->
+        Markdown_file_format.task_object db block
+    | _ -> false
+  in
+  let decorated =
+    Markdown_file_format.decorate_block_content ~literal_title ~status ~tag_tokens (Some first)
+  in
+  match newline with
+  | None -> decorated
+  | Some newline ->
+      let suffix_len = String.length content - newline in
+      let decorated_len = String.length decorated in
+      let output = Bytes.create (decorated_len + suffix_len) in
+      Bytes.blit_string decorated 0 output 0 decorated_len;
+      Bytes.blit_string content newline output decorated_len suffix_len;
+      Bytes.unsafe_to_string output
 
 (* ---------- db-property predicates ---------- *)
 
@@ -562,7 +571,27 @@ and block_title_content db (b : entity) (ctx : context) : string option =
 (* ---------- formatting ---------- *)
 
 and indented_block_content content spaces =
-  String.concat ("\n" ^ spaces) (split_lines content)
+  let len = String.length content in
+  let newline_count = ref 0 in
+  for i = 0 to len - 1 do
+    if content.[i] = '\n' then incr newline_count
+  done;
+  if !newline_count = 0 || spaces = "" then content
+  else begin
+    let spaces_len = String.length spaces in
+    let output = Bytes.create (len + (!newline_count * spaces_len)) in
+    let out_pos = ref 0 in
+    for i = 0 to len - 1 do
+      let c = content.[i] in
+      Bytes.set output !out_pos c;
+      incr out_pos;
+      if c = '\n' then begin
+        Bytes.blit_string spaces 0 output !out_pos spaces_len;
+        out_pos := !out_pos + spaces_len
+      end
+    done;
+    Bytes.unsafe_to_string output
+  end
 
 and bounded_heading_level (heading : value option) level =
   match heading with
