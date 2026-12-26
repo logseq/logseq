@@ -23,6 +23,8 @@ val result_count : int -> string
 val library_move_label : int -> string
 val no_group_value : string -> string
 val selected_count : int -> string
+val exported_files : int -> string
+val exported_files_missing : saved:int -> missing:int -> string
 val total : int -> string
 val operator_text : string -> string
 val timestamp_options : unit -> (string * string) list

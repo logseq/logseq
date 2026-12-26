@@ -188,6 +188,9 @@ let library_move_label count =
 
 let no_group_value prop = tf "view.table/no-group-value" [ prop ]
 let selected_count n = tf "view.table/selected-count" [ string_of_int n ]
+let exported_files n = tf "asset/export-files-success" [ string_of_int n ]
+let exported_files_missing ~saved ~missing =
+  tf "asset/export-files-missing" [ string_of_int saved; string_of_int missing ]
 let total n = tf "view.table/total-count" [ string_of_int n ]
 let operator_text = function
   | "is" -> t "view.filter/operator-is"

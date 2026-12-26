@@ -1542,6 +1542,31 @@ let copy_selected inst s current =
       Ui_task.resolve ()))
     (fun _ -> if current () then Toast.error (I.t "view/error"); Ui_task.resolve ()))
 
+(* Rows outside the loaded window have no block to inspect. The export itself
+   loads the full selection. *)
+let selection_has_files (s : V.vstate) =
+  Hashtbl.to_seq s.V.blocks
+  |> Seq.exists (fun (uuid, block) ->
+    V.table_row_selected s uuid && Asset_export_plan.row_files block <> [])
+
+let export_selected_files inst s current =
+  let open Promise_ext in
+  let files = Asset_export_plan.files
+      (List.map (Hashtbl.find s.V.blocks) (selected_row_uuids s)) in
+  if files <> [] then
+    ignore ((let* outcome = Asset_export.save ~repo:(Runtime.repo ()) files in
+      (match outcome with
+       | Asset_export.Cancelled -> ()
+       | Asset_export.Inside_graph -> Toast.warning (I.t "asset/export-inside-graph")
+       | Asset_export.Saved { saved; missing } ->
+           if missing = 0 then Toast.success (I.exported_files saved)
+           else Toast.warning (I.exported_files_missing ~saved ~missing);
+           if current () then V.update inst V.table_clear_selection);
+      Js.Promise.resolve ()) |> Js.Promise.catch (fun error ->
+        Ui_services.log_error ("Asset export failed", error);
+        Toast.error (I.t "asset/export-files-failed");
+        Js.Promise.resolve ()))
+
 (* Selected table rows share one property workflow target. *)
 let property_target s =
   match selected_row_uuids s with
@@ -1638,6 +1663,9 @@ let action_bar ?header_inset ?(select_all = false) inst : t =
                       (fun () -> with_full_selection inst ~scope set_tags_dlg)
                   ; action ~label:(I.t "ui/copy") ~text:(I.t "ui/copy")
                       (fun () -> with_full_selection ~include_parents:true inst ~scope (copy_selected inst))
+                  ; if_ ~test:(reactive selection_has_files isig)
+                      (action ~label:(I.t "asset/export-files") ~text:(I.t "asset/export-files")
+                        (fun () -> with_full_selection inst ~scope (export_selected_files inst)))
                   ; property_action ~remove:false (Printf.sprintf "table-%d-set-property" inst.V.id)
                   ; property_action ~remove:true (Printf.sprintf "table-%d-unset-property" inst.V.id)
                   ; action ~label:(I.t "ui/delete") ~icon:(`app "trash") ~width:29

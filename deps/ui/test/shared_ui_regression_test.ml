@@ -2592,6 +2592,31 @@ let run_views ~registry ~profile ~finish =
      && file "clip.MP4" "mp4" = "clip.MP4"
      && file "My paper" "pdf" = "My paper"
      && file "" "zip" = "id.zip");
+  let asset ?url uuid title ext = Wire.Map
+    ([ Wire.kw "block/uuid", Wire.Uuid uuid; Wire.kw "block/title", Wire.String title
+     ; Wire.kw "logseq.property.asset/type", Wire.String ext ]
+     @ Option.fold ~none:[] ~some:(fun url ->
+         ["logseq.property.asset/external-url" |> Wire.kw, Wire.String url]) url) in
+  let line fields = Wire.Map ((Wire.kw "block/uuid", Wire.Uuid "line") :: fields) in
+  let names n rows = List.map (fun file ->
+    file.Asset_export_plan.stored, Asset_export_plan.file_name file n)
+    (Asset_export_plan.files rows) in
+  check "Exported files use the title and the stored extension"
+    (names 1 [asset "a" "Annual report" "pdf"; asset "b" "scan.PDF" "pdf"; asset "c" "" "png"
+             ; asset "d" "Q1/Q2: totals?" "docx"; asset "e" ({js|中😀|js}) "txt"]
+     = ["a.pdf", "Annual report.pdf"; "b.pdf", "scan.PDF"; "c.png", "c.png"
+       ; "d.docx", "Q1_Q2_ totals_.docx"; "e.txt", {js|中😀.txt|js}]);
+  check "Repeated export names are numbered before the extension"
+    (names 2 [asset "a" "scan.pdf" "pdf"] = ["a.pdf", "scan (2).pdf"]);
+  check "Export skips linked assets and plain rows, and copies a repeated file once"
+    (names 1 [asset ~url:"https://example.com/a.pdf" "a" "Linked" "pdf"; line []
+             ; asset "b" "Kept" "pdf"; asset "b" "Kept" "pdf"] = ["b.pdf", "Kept.pdf"]);
+  check "Export follows user properties but not structural references"
+    (names 1 [line [ Wire.kw "user.property/file-1", asset "a" "One" "pdf"
+                   ; Wire.kw "user.property/files-2", Wire.Array [asset "b" "Two" "txt"]
+                   ; Wire.kw "block/parent", asset "c" "Parent" "pdf"
+                   ; Wire.kw "logseq.property/asset", asset "d" "Annotated" "pdf" ]]
+     = ["a.pdf", "One.pdf"; "b.txt", "Two.txt"]);
   reference_group_spacing ~registry ~profile;
   reference_group_disclosure ~registry ~profile;
   settings_config ~registry ~profile ~finish:(fun () ->

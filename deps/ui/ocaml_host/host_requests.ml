@@ -1464,6 +1464,14 @@ let download_destination name =
   | Some dir -> Some (Filename.concat dir (Filename.basename name))
   | None -> Lui_shell.save_dialog ~default_name:name ()
 
+let export_folder () =
+  match !test_download_dir with
+  | Some dir -> Some dir
+  | None ->
+      match Lui_shell.open_dialog ~dirs:true ~files:false ~multi:false ~filters:[] () with
+      | Some (folder :: _) -> Some folder
+      | Some [] | None -> None
+
 let save_download ~binary parsed =
   let name = Option.value (jstr_opt "name" parsed) ~default:"download" in
   match download_destination name with
@@ -2394,7 +2402,8 @@ let drain () =
            (Printf.sprintf "hostreq %.0fms %s" (dt *. 1000.)
               (name_of req)))
     (Bridge.take_requests ());
-  Graph_download.drain ~choose:download_destination
+  Graph_download.drain ~choose:download_destination;
+  Asset_export.drain ~choose:export_folder
 
 let drain_dom_focus ?(keyboard_focus = false) () =
   let focus_request req =
