@@ -1324,10 +1324,7 @@ let sse_thread ~host ~port ~path ~state ~on_ready ~emit =
       let line_start, line_stop = trim_bounds line 0 (String.length line) in
       if line_stop - line_start > 5 && Str_util.starts_at line line_start "data:" then
         let data_start, data_stop = trim_bounds line (line_start + 5) line_stop in
-        let data =
-          if data_start = 0 && data_stop = String.length line then line
-          else String.sub line data_start (data_stop - data_start)
-        in
+        let data = String.sub line data_start (data_stop - data_start) in
         (match (try Some (Js.Json.parseExn data) with _ -> None) with
          | Some j -> (
              match
