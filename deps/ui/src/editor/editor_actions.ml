@@ -14,13 +14,31 @@ let ( let* ) p f = Js.Promise.then_ f p
 
 (* ---- buffer + focus ---- *)
 
+(* A browser code editor exposes the body. Raw source blocks also own
+   a declaration, delimiters and any text following the fence. *)
+let code_document block =
+  let title = block.Model.block_title in
+  if Ops.is_source_block block then title, Fun.id
+  else
+    match Str_util.src_block_with_save title with
+    | Some (_, original, save, _) ->
+        original, (fun body -> if original = body then title else save body)
+    | None -> title, Fun.id
+
+let code_source uuid body =
+  match S.find uuid with
+  | Some block ->
+      let _, save = code_document block in
+      save body
+  | None -> body
+
 let live_buffer uuid =
   (* code-fence blocks edit inside a mounted CodeMirror — its doc, not
      the block model, holds the live value. For the logseq-editor
      surface e.buffer is authoritative: it always mirrors
      e.model.source *)
   match !(S.code_buffer_of) uuid with
-  | Some v -> v
+  | Some v -> code_source uuid v
   | None -> (
       match S.editing () with
       | Some e when e.uuid = uuid -> e.buffer
@@ -1201,16 +1219,30 @@ let rec exit_edit_impl mode =
 let exit_edit ~select = exit_edit_impl (if select then `Select else `Commit)
 
 let exit_editing_session (expected : S.editing) after =
-  match S.editing () with
-  | Some current when current.S.epoch == expected.S.epoch
-                      && current.S.uuid = expected.S.uuid
-                      && current.S.scope = expected.S.scope ->
-      let already_pending = S.structure_pending () in
-      exit_edit ~select:false;
-      if already_pending || S.structure_pending ()
-      then enqueue_after_structure after
-      else after ()
-  | _ -> after ()
+  let rec exit () =
+    match S.editing () with
+    | Some current when current.S.epoch == expected.S.epoch
+                        && current.S.uuid = expected.S.uuid
+                        && current.S.scope = expected.S.scope ->
+        if S.structure_pending () then enqueue_after_structure exit
+        else if initial_click_pending current.S.uuid then
+          (* Replay the continuation with the exit, once the click lands. *)
+          S.pending_focus_actions :=
+            S.make_focus_action S.Focus_action_control (fun () ->
+                exit ();
+                S.Focus_replay_consumed)
+            :: !S.pending_focus_actions
+        else begin
+          exit_edit ~select:false;
+          (* A clean editor may have exited synchronously even though its
+             structure promise is still settling. *)
+          if S.structure_pending () && S.editing () <> None
+          then enqueue_after_structure after
+          else after ()
+        end
+    | _ -> after ()
+  in
+  exit ()
 
 let () = Dialogs_state.set_editing_exit_hook exit_editing_session
 

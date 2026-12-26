@@ -2852,6 +2852,57 @@ let test_comment_current_context (h : host) =
   check "comment creation leaves the original block editor"
     (S.editing () = None);
   reset_editor ();
+  stage_page h [ Test_check.block "code" "before" ];
+  install_worker ~repo:h.repo { h with base_handler };
+  events := [];
+  set_editing ~uuid:"code" ~buffer:"before" ~caret:0 ~base:"before";
+  let previous = !S.code_buffer_of in
+  Fun.protect ~finally:(fun () -> S.code_buffer_of := previous) (fun () ->
+      S.code_buffer_of := (function "code" -> Some "after" | _ -> None);
+      Comments.add_comment ());
+  check "comment waits for the live code edit to commit" (not (List.mem "ensure" !events));
+  let* () = h.wait_ms 450 in
+  check "comment opens after the live code edit" (!events = [ "save"; "ensure" ]);
+  reset_editor ();
+  let source = "#+BEGIN_SRC clojure :results\n#+END_SRC" in
+  let raw = Test_check.block "source" source in
+  let body, save = Editor_actions.code_document raw in
+  check "syncing an unfocused source sends only its body and round trips once"
+    (body = "" && save body = source);
+  let literal, write = Editor_actions.code_document
+      { raw with Model.block_display_type = Some "code" } in
+  check "a code block containing literal fences keeps them in its document"
+    (literal = source && write "new" = "new");
+  stage_page h [ raw ];
+  set_editing ~uuid:"source" ~buffer:source ~caret:0 ~base:source;
+  install_worker ~repo:h.repo { h with base_handler };
+  events := [];
+  Fun.protect ~finally:(fun () -> S.code_buffer_of := previous) (fun () ->
+      S.code_buffer_of := (function "source" -> Some "" | _ -> None);
+      check "an empty source body preserves the declaration"
+        (Editor_actions.live_buffer "source" = source);
+      check "editing the body keeps the source declaration and terminator"
+        (Editor_actions.code_source "source" "中文😀" =
+           "#+BEGIN_SRC clojure :results\n中文😀\n#+END_SRC");
+      Comments.add_comment ());
+  let* () = h.wait_ms 50 in
+  check "comment on an empty source opens its own thread without changing the block"
+    (!events = [ "ensure" ] && !ops = []);
+  reset_editor ();
+  stage_page h [ Test_check.block "pending" "unchanged" ];
+  install_worker ~repo:h.repo { h with base_handler };
+  events := [];
+  set_editing ~uuid:"pending" ~buffer:"unchanged" ~caret:0 ~base:"unchanged";
+  Editor_actions.request_focus "pending" 0;
+  let focus = Option.get !S.pending_focus in
+  focus.S.focus_click <- Some (1., 2., 3.);
+  Comments.add_comment ();
+  check "comment waits for click focus" (!events = []);
+  focus.S.focus_click <- None;
+  Editor_actions.drain_pending_focus_actions ();
+  let* () = h.wait_ms 40 in
+  check "focus replay opens one thread without a redundant save" (!events = [ "ensure" ]);
+  reset_editor ();
   stage_page h [ Test_check.block "blank" "" ];
   install_worker ~repo:h.repo h;
   set_editing ~uuid:"blank" ~buffer:"" ~caret:0 ~base:"";
