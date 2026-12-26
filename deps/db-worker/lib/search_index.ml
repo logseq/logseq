@@ -262,6 +262,10 @@ let add_blocks_fts_triggers (db : Sqlite.db) =
 
 let pre_fuzzy_search_db_version = 7
 let pre_navigation_version = 6
+let fts_id_keyed_search_db_version = 4
+
+let needs_navigation_backfill version =
+  version = fts_id_keyed_search_db_version || version = pre_navigation_version
 
 let search_index_version (db : Sqlite.db) : int =
   match Sqlite.query db ~sql:"PRAGMA user_version" ~bind:[||] with
@@ -2591,41 +2595,58 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
   let prefix = Fz.search_normalize remove_accents (Ldb.page_name_sanity_lc q) in
   if is_blank prefix || limit <= 0 then []
   else
-    let indexed_prefix = Fz.search_normalize true prefix in
+    let lookup_prefix = navigation_key remove_accents q in
     let sql, query =
-      if has_trigram indexed_prefix then
-        "select id from blocks_fts where id = page and title match ?",
-        fts_phrase_input indexed_prefix
+      if lookup_prefix = "" || needs_navigation_backfill (search_index_version search_db) then
+        (* An empty navigation key would scan every page. The complete
+           blocks index also serves queries until navigation backfill commits. *)
+        let indexed = Fz.search_normalize true prefix in
+        if has_trigram indexed then
+          "SELECT id FROM blocks_fts WHERE id = page AND title MATCH ?1 ORDER BY length(title), id",
+          fts_phrase_input indexed
+        else
+          "SELECT id FROM blocks WHERE id = page AND (title LIKE ?1 ESCAPE '\\' OR title GLOB '*[^ -~]*') ORDER BY length(title), id",
+          "%" ^ like_escape indexed ^ "%"
       else
-        (* Trigrams need three code points and LIKE only folds ASCII. *)
-        "select id from blocks where id = page and (title like ? escape '\\' or title glob '*[^ -~]*')",
-        "%" ^ like_escape indexed_prefix ^ "%"
+        (* Keys trim boundary whitespace. Probe the wider range, then
+           verify the untrimmed spelling against the current graph. *)
+        "SELECT id FROM navigation WHERE kind = 0 AND name >= ?1 AND name < CAST(?1 || x'ff' AS TEXT) "
+        ^ "GROUP BY id ORDER BY length(MIN(name)), MIN(name), id",
+        lookup_prefix
     in
-    let rows =
-      if candidate_limit > 0 then
-        exec_rows search_db ~sql:(sql ^ " order by length(title) limit ?")
-          ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int candidate_limit) |]
-      else exec_rows search_db ~sql ~bind:[| Sqlite.Text query |]
-    in
-    (* Short queries scan all non-ASCII titles, so this batch cannot
+    (* Short prefix ranges can still contain many pages, so this batch cannot
        retain every page. *)
     let read = Ev.batch_reader ~max_entries:256 graph_db in
-    rows
-    |> List.filter_map (function
-           | [| Sqlite.Text id |] ->
-               Option.bind
-                 (find_datom graph_db Avet ~a:"block/uuid" ~v:(Uuid id) ())
-                 (fun entity_datom ->
-                    Option.bind (read entity_datom.e) (fun page ->
-                        match Ev.string_value page "block/name", Ev.title page with
-                        | Some name, Some title
-                          when Ev.is_page page && not (hidden_entity page)
-                               && String.starts_with ~prefix
-                                    (Fz.search_normalize remove_accents name) ->
-                            Some (result_of_row ~id ~page:id ~title
-                                    ~keyword_score:(Fz.score q title) ())
-                        | _ -> None))
-           | _ -> None)
+    let verify = function
+      | [| Sqlite.Text id |] ->
+          Option.bind
+            (find_datom graph_db Avet ~a:"block/uuid" ~v:(Uuid id) ())
+            (fun entity_datom ->
+               Option.bind (read entity_datom.e) (fun page ->
+                   match Ev.string_value page "block/name", Ev.title page with
+                   | Some name, Some title
+                     when Ev.is_page page && not (hidden_entity page)
+                          && String.starts_with ~prefix
+                               (Fz.search_normalize remove_accents name) ->
+                       Some (result_of_row ~id ~page:id ~title
+                               ~keyword_score:(Fz.score q title) ())
+                   | _ -> None))
+      | _ -> None
+    in
+    (* Folded keys, hidden pages and stale names can consume the entire
+       picker limit. Grow the window only when live matches fall short. *)
+    let rec collect offset size remaining acc =
+      let rows = exec_rows search_db ~sql:(sql ^ " LIMIT ?2 OFFSET ?3")
+          ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int size);
+                   Sqlite.Integer (Int64.of_int offset) |] in
+      let hits = List.filter_map verify rows in
+      let acc = List.rev_append hits acc in
+      let remaining = remaining - List.length hits in
+      if remaining <= 0 || List.length rows < size then List.rev acc
+      else collect (offset + size) (size * 2) remaining acc
+    in
+    (if candidate_limit > 0 then collect 0 candidate_limit limit []
+     else exec_rows search_db ~sql ~bind:[| Sqlite.Text query |] |> List.filter_map verify)
     |> List.stable_sort (fun a b -> compare b.keyword_score a.keyword_score)
     |> take limit
 

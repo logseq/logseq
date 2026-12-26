@@ -5960,7 +5960,7 @@ let test_search_upsert_and_fallback () =
       let conn =
         create_conn_with_blocks
           ~pages_and_blocks:
-            [ { page = { default_page with pg_title = Some "searchpage" }
+            [ { page = { default_page with pg_title = Some "s_page" }
               ; blocks =
                   [ { default_block with b_title = Some "searchable block" } ] } ]
           ()
@@ -5969,7 +5969,7 @@ let test_search_upsert_and_fallback () =
       let block =
         Option.get (find_block_by_content (db_of conn) "searchable block")
       in
-      let page = find_page (db_of conn) "searchpage" in
+      let page = find_page (db_of conn) "s_page" in
       let block_map =
         Wire.Map
           [ kw "id", Wire.String (uuid_of block)
@@ -5981,7 +5981,24 @@ let test_search_upsert_and_fallback () =
         api "search-blocks"
           [ Wire.String repo; Wire.String "searchable"; Wire.Map [] ]
       in
-      check "search-blocks result" (result <> Wire.Nil))
+      check "search-blocks result" (result <> Wire.Nil);
+      let id = uuid_of page in
+      let upsert extra =
+        let item = Wire.Map
+          ([ kw "id", Wire.String id; kw "page", Wire.String id
+           ; kw "title", Wire.String "s_page" ] @ extra) in
+        ignore (api "search-upsert-blocks" [Wire.String repo; Wire.Array [item]])
+      in
+      upsert [kw "navigation-names", Wire.Array [Wire.String "s_page"]];
+      upsert [];
+      let matches = api "search-blocks"
+          [ Wire.String repo; Wire.String "s_"
+          ; Wire.Map [kw "page-only?", Wire.Bool true; kw "enable-snippet?", Wire.Bool false] ]
+      in
+      check "page upsert without names retains its literal prefix"
+        (List.exists (function
+             | Wire.Map m -> wire_get "block/title" m = Some (Wire.String "s_page")
+             | _ -> false) (wire_array_items matches)))
 
 let edn_wire (s : string) : Wire.t =
   Ds_wire.transit_of_value (Edn_util.value_of_edn (Edn_parser.of_edn_string s))

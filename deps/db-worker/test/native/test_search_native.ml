@@ -947,6 +947,24 @@ let test_node_picker_ranks_multiword () =
       check_eq ("multiword rank " ^ q) expected (List.hd (result_titles rows)))
       ["blue sky", "Blue sky"; "project plan", "Project plan overview"])
 
+let test_page_prefix_keeps_whitespace_prefixed_pages () =
+  let conn = T.create_conn () in
+  let uuid = test_uuid_string 10701 in
+  ignore
+    (transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid \"%s\" :block/title \"\u{00a0}Alpha\" :block/name \"\u{00a0}alpha\" :block/tags [:logseq.class/Page]}]"
+          uuid));
+  let sdb = open_search_db () in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      ignore (index_conn_blocks conn sdb);
+      let rows =
+        Search_index.page_name_prefix_results (Datascript.db conn) sdb
+          ~q:"\u{00a0}a" ~limit:5 ~remove_accents:true ~candidate_limit:0
+      in
+      check_list "page prefix keeps a whitespace-prefixed page" [ "\u{00a0}Alpha" ]
+        (List.filter_map (fun row -> row.Search_index.title) rows) Fun.id)
+
 let test_highlight_unicode_case_expansion_offsets () =
   let terms = [ "i"; "\u{0307}" ] in
   check "both terms contribute to vector ranking on a single scalar"
@@ -1234,6 +1252,62 @@ let test_search_blocks_ranks_page_prefixes_before_candidate_limit () =
        check_list ("page prefix ranked first for " ^ query)
          [ "Qz Próject Z" ] (result_titles rows) Fun.id)
     [ "qz project"; "qz" ]
+
+let test_partial_navigation_page_prefix () =
+  let conn, sdb = graph_with_blocks [] in
+  let page title id =
+    ignore (transact_conn_string conn (Printf.sprintf
+      "[{:block/uuid #uuid \"%s\" :block/title \"%s\" :block/name \"%s\" :block/tags [:logseq.class/Page]}]"
+      (test_uuid_string id) title title))
+  in
+  page "_notes" 5601;
+  page "_other" 5602;
+  ignore (index_conn_blocks conn sdb);
+  let check_pages label =
+    let opts = opts ~page_only:true ~enable_snippet:false () in
+    let titles = run_search conn sdb "_" ~opts () |> outcome_rows |> result_titles in
+    check_list label ["_notes"; "_other"] (List.sort String.compare titles) Fun.id
+  in
+  List.iter (fun version ->
+      Sqlite.exec sdb ~sql:(Printf.sprintf
+        "PRAGMA user_version = %d; DELETE FROM navigation" version) ~bind:[||];
+      check_pages (Printf.sprintf "page prefix before v%d backfill" version);
+      Search_index.insert_names sdb (test_uuid_string 5602) ["_other"];
+      check_pages (Printf.sprintf "page prefix during v%d backfill" version))
+    [4; 6];
+  Search_index.backfill_navigation sdb (Datascript.db conn) ~after:0L ~last:Int64.max_int;
+  Sqlite.exec sdb ~sql:"PRAGMA user_version = 8" ~bind:[||];
+  check_pages "page prefix after backfill";
+  Sqlite.close sdb
+
+let test_page_prefix_normalization_order () =
+  let conn, sdb = graph_with_blocks [] in
+  let name = "\u{00a8}alpha" in
+  ignore (transact_conn_string conn (Printf.sprintf
+    "[{:block/uuid #uuid \"%s\" :block/title \"%s\" :block/name \"%s\" :block/tags [:logseq.class/Page]}]"
+    (test_uuid_string 5603) name name));
+  ignore (index_conn_blocks conn sdb);
+  let rows = Search_index.page_name_prefix_results (Datascript.db conn) sdb
+      ~q:"\u{00a8}a" ~limit:1 ~remove_accents:false ~candidate_limit:0 in
+  check_list "navigation preserves whitespace introduced by normalization"
+    [name] (List.filter_map (fun row -> row.Search_index.title) rows) Fun.id;
+  Sqlite.close sdb
+
+let test_picker_prefix_rejects_folded_spellings_before_limit () =
+  let titles = "e_target" :: List.init 40 (Printf.sprintf "é_%02d") in
+  let pages_and_blocks =
+    List.map (fun title ->
+        T.{ page = { default_page with pg_title = Some title }; blocks = [] }) titles
+  in
+  let conn = T.create_conn_with_blocks ~pages_and_blocks () in
+  let sdb = open_search_db () in
+  ignore (index_conn_blocks conn sdb);
+  let opts = { (opts ~page_only:true ~limit:1 ~search_limit:1 ~enable_snippet:false ())
+               with opt_node_picker = true; opt_remove_accents = false } in
+  let rows = run_search conn sdb "e_" ~opts () |> outcome_rows in
+  check_list "folded-only spellings do not crowd out a picker prefix"
+    ["e_target"] (result_titles rows) Fun.id;
+  Sqlite.close sdb
 
 let test_page_only_short_prefix_across_batches () =
   let pages_and_blocks =
@@ -3097,6 +3171,7 @@ let () =
   test_node_picker_scope_and_reference ();
   test_node_picker_large_scope ();
   test_node_picker_ranks_multiword ();
+  test_page_prefix_keeps_whitespace_prefixed_pages ();
   test_highlight_unicode_case_expansion_offsets ();
   test_search_blocks_preserves_mixed_chinese_preview ();
   test_ensure_highlighted_snippet_adds_marker ();
@@ -3131,6 +3206,9 @@ let () =
   test_palette_alias_opens_canonical_page ();
   test_search_blocks_ranks_page_prefixes_before_candidate_limit ();
   test_page_only_short_prefix_across_batches ();
+  test_partial_navigation_page_prefix ();
+  test_page_prefix_normalization_order ();
+  test_picker_prefix_rejects_folded_spellings_before_limit ();
   test_combine_results_large_result_benchmark ();
   test_search_blocks_applies_final_limit ();
   test_search_blocks_can_return_matched_count ();
