@@ -2,8 +2,10 @@
   "Uploading an asset into the empty block being edited turns that block into
   the asset. The upload's transaction is in the UI's db before the db
   worker's reply to it comes back, and only then does the app edit the block
-  again, from the asset's title: meanwhile the block's editor still shows the
-  blank text from before the upload. These tests hold the worker's replies to
+  again, from the asset's title, should it still be edited: meanwhile the
+  block's editor still shows the blank text from before the upload. A block
+  the user left meanwhile (Esc, another block) isn't edited again: the user
+  isn't brought back to it. These tests hold the worker's replies to
   outliner ops, as a busy worker would be late with them, so that window is
   open for as long as the test needs, and check that neither the asset's
   title nor text typed into the block while the upload is on its way is
@@ -33,14 +35,29 @@
   `holdLookup` is true, until `releaseLookup()`, as a busy worker would be
   late with it. Its transaction (the outliner ops with the asset's checksum)
   isn't sent to the worker while `holdInsert` is true, until
-  `releaseInsert()`: what's sent meanwhile, the worker has before it."
+  `releaseInsert()`: what's sent meanwhile, the worker has before it.
+  Every message to and from a worker is noted too, by animation frame
+  (`frame`, `busy`), and every request still waiting for its reply
+  (`pending`, numbered): `wait-for-quiet!` waits on them."
   "(() => {
      const s = window.__e2eReplies = { hold: false, sent: 0, delivered: 0, held: [],
                                        holdLookup: false, lookupHeld: [],
-                                       holdInsert: false, insertHeld: [] };
+                                       holdInsert: false, insertHeld: [],
+                                       frame: 0, busy: 0, seq: 0, mark: 0, pending: new Map() };
+     const tick = () => {
+       s.frame++;
+       for (const n of s.pending.values()) if (n > s.mark) { s.busy = s.frame; break; }
+       requestAnimationFrame(tick);
+     };
+     requestAnimationFrame(tick);
      const ids = new Set();
      const lookupIds = new Set();
      const post = Worker.prototype.postMessage;
+     const send = function (m, rest) {
+       if (m && m.id) s.pending.set(m.id, ++s.seq);
+       s.busy = s.frame;
+       return post.call(this, m, ...rest);
+     };
      Worker.prototype.postMessage = function (m, ...rest) {
        try {
          if (m && m.type === 'APPLY') {
@@ -50,7 +67,7 @@
              ids.add(m.id);
              s.sent++;
              if (upload && s.holdInsert) {
-               s.insertHeld.push(() => post.call(this, m, ...rest));
+               s.insertHeld.push(() => send.call(this, m, rest));
                return;
              }
            } else if (upload && args.includes('thread-api/q\"')) {
@@ -58,7 +75,7 @@
            }
          }
        } catch (e) {}
-       return post.call(this, m, ...rest);
+       return send.call(this, m, rest);
      };
      const add = Worker.prototype.addEventListener;
      Worker.prototype.addEventListener = function (type, fn, opts) {
@@ -66,17 +83,18 @@
        const self = this;
        return add.call(this, type, function (ev) {
          const id = ev.data && ev.data.id;
+         const call = () => { s.pending.delete(id); s.busy = s.frame; fn.call(self, ev); };
          if (id && lookupIds.has(id)) {
-           const deliver = () => { lookupIds.delete(id); fn.call(self, ev); };
+           const deliver = () => { lookupIds.delete(id); call(); };
            if (s.holdLookup) s.lookupHeld.push(deliver); else deliver();
            return;
          }
-         if (!id || !ids.has(id)) return fn.call(self, ev);
-         const deliver = () => { if (ids.delete(id)) s.delivered++; fn.call(self, ev); };
+         if (!id || !ids.has(id)) return call();
+         const deliver = () => { if (ids.delete(id)) s.delivered++; call(); };
          if (s.hold) s.held.push(deliver); else deliver();
        }, opts);
      };
-     s.release = () => { s.hold = false; for (const deliver of s.held.splice(0)) deliver(); };
+     s.release = () => { s.hold = false; s.mark = s.seq; for (const deliver of s.held.splice(0)) deliver(); };
      s.releaseLookup = () => { s.holdLookup = false; for (const deliver of s.lookupHeld.splice(0)) deliver(); };
      s.releaseInsert = () => { s.holdInsert = false; for (const send of s.insertHeld.splice(0)) send(); };
      s.releaseAll = () => { s.releaseInsert(); s.releaseLookup(); s.release(); };
@@ -260,6 +278,19 @@
                           settled-js {"id" id "edited" (boolean edited?)})
   (db-title id))
 
+(defn- wait-for-quiet!
+  "Waits until every request the app sent a worker since the held replies
+  were let through has its reply, and three animation frames have passed
+  with no message to or from a worker: what the app does once an upload is
+  done, editing the block again included (one round trip to the db worker
+  at most, then a frame to render), is done by then."
+  []
+  (util/wait-for-page-fn! "the app quiet: no request to a worker on its way, three frames since the last message"
+                          "() => { const s = window.__e2eReplies;
+                                   for (const n of s.pending.values()) if (n > s.mark) return false;
+                                   return s.frame - s.busy >= 3; }"
+                          nil))
+
 (defn- wait-for-title!
   "Waits until the block's title in the UI's db is `title`, and every outliner
   op the app sent has its reply, but for the upload's transaction, held."
@@ -283,17 +314,41 @@
        {"id" id "title" title})
       "the block shows the asset with that title"))
 
-(deftest esc-before-the-upload-is-done-keeps-the-asset-title
+(deftest esc-before-the-upload-is-done-keeps-the-asset-title-and-leaves-the-block
   (testing "Esc once the upload is in the UI's db, before the worker's reply to it"
     (let [id (upload-in-flight!)]
       (esc! (replies-sent))
       (is (= asset-title (release-and-settle! id))
           "the editor's blank text from before the upload isn't saved over the asset's title")
-      (is (util/wait-for-page-fn "the app editing the block again, from the asset's title"
-                                 "({id, title}) => { const e = document.querySelector('.editor-wrapper textarea');
-                                                     return !!e && e.id === 'edit-block-' + id && e.value === title; }"
-                                 {"id" id "title" asset-title})
-          "the app edits the block again, from the asset's title, as when the reply is on time")
+      (wait-for-quiet!)
+      (is (nil? (util/page-value "the editor" editor-js nil))
+          "the app doesn't edit the block again: Esc left it, and the upload doesn't bring the user back")
+      (assert-asset-shows! id asset-title))))
+
+(deftest still-editing-when-the-upload-is-done-edits-the-block-again-from-the-asset-title
+  (testing "nothing typed, the block still edited when the worker's reply to the upload comes"
+    (let [id (upload-in-flight!)]
+      (is (= asset-title (release-and-settle! id :edited? true))
+          "the asset keeps its title")
+      (is (= {"id" id "value" asset-title} (util/page-value "the editor" editor-js nil))
+          "the app edits the block again, from the asset's title: its editor no longer shows the blank text from before the upload")
+      (assert-asset-shows! id asset-title))))
+
+(deftest another-block-edited-before-the-upload-is-done-stays-edited
+  (testing "another block clicked into once the upload is in the UI's db, before the worker's reply to it"
+    (b/new-block "other")
+    (let [other (b/editing-block-id)
+          id (upload-in-flight!)]
+      (w/click (format ".ls-block[blockid=\"%s\"] .block-content" other))
+      (util/wait-for-page-fn! "the other block edited"
+                              "(id) => { const e = document.querySelector('.editor-wrapper textarea');
+                                         return !!e && e.id === 'edit-block-' + id; }"
+                              other)
+      (is (= asset-title (release-and-settle! id))
+          "the editor's blank text from before the upload isn't saved over the asset's title")
+      (wait-for-quiet!)
+      (is (= {"id" other "value" "other"} (util/page-value "the editor" editor-js nil))
+          "the editor stays on the other block: the upload doesn't bring the user back")
       (assert-asset-shows! id asset-title))))
 
 (deftest text-typed-then-esc-before-the-upload-is-done-is-saved
@@ -391,7 +446,7 @@
                               id)
       (is (= (str asset-title " hello") (db-title id))
           "the upload's transaction has the text saved meanwhile, after the asset's title")
-      (is (= (str asset-title " hello") (release-and-settle! id :edited? true))
+      (is (= (str asset-title " hello") (release-and-settle! id))
           "it's the block's title once the upload is done")
       (assert-asset-shows! id (str asset-title " hello")))))
 
@@ -415,7 +470,7 @@
                               id)
       (util/page-value "let the upload's transaction go"
                        "() => { setTimeout(() => window.__e2eReplies.releaseInsert(), 0); }" nil)
-      (is (= (str asset-title " hello") (release-and-settle! id :edited? true))
+      (is (= (str asset-title " hello") (release-and-settle! id))
           "the text saved before the upload's transaction stays, after the asset's title")
       (assert-asset-shows! id (str asset-title " hello")))))
 
