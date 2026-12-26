@@ -548,18 +548,21 @@ let replace_inline_tag content name replacement =
       else match_)
     content
 
+(* db-content/replace-tags-with-id-refs, without the final whole-content trim.
+   Line-oriented callers use this to avoid stripping indentation inside blocks. *)
+let replace_tags_with_id_refs_no_trim (content : string)
+    (tags : (attr * value) list list) : string =
+  List.fold_left
+    (fun content tag ->
+      match ref_map_uuid tag, ref_map_string tag "block/title" with
+      | Some u, Some t -> replace_inline_tag content t (page_ref u)
+      | _ -> content)
+    content (sort_ref_maps tags)
+
 (* db-content/replace-tags-with-id-refs *)
 let replace_tags_with_id_refs (content : string) (tags : (attr * value) list list)
     : string =
-  Unicode.trim
-    (List.fold_left
-       (fun content tag ->
-         match ref_map_uuid tag, ref_map_string tag "block/title" with
-         | Some u, Some t ->
-             replace_inline_tag content t (page_ref u)
-         | _ -> content)
-       content
-       (sort_ref_maps tags))
+  Unicode.trim (replace_tags_with_id_refs_no_trim content tags)
 
 (* db-content/replace-tag-refs-with-page-refs — extracted-ref-map version
    for the import pipeline. *)

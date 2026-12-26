@@ -724,6 +724,37 @@ let test_code_block_markdown_list_lines_do_not_consume_block_db_ids_test () =
         "Code List" "pages/Code List.md"
         "- ```clojure\n  - not an outline block\n  (+ 1 2)\n  ```\n- after code")
 
+let test_status_code_block_lines_do_not_consume_ordered_block_test () =
+  with_mirror_fs (fun () ->
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:
+            [ pb "Status Code List"
+                ~children:
+                  [ blk "- foo"
+                      ~tags:[ "logseq.class/Code-block"; "logseq.class/Task" ]
+                      ~properties:
+                        [ "logseq.property.node/display-type", Kw "code"
+                        ; "logseq.property/status",
+                          Kw "logseq.property/status.todo" ]
+                      ()
+                  ; blk "foo"
+                      ~properties:
+                        [ "logseq.property/order-list-type", Str "number" ]
+                      () ]
+                () ]
+          ~properties:
+            [ "logseq.property/order-list-type",
+              Db_test_util.{ default_property with p_type = "default" } ]
+          ~pre_txs:(status_ontology_pre_txs
+                    @ hidden_built_in_property_pre_txs)
+          ()
+      in
+      check_mirrored_content
+        "status code list lines do not consume ordered block" conn
+        "Status Code List" "pages/Status Code List.md"
+        "- TODO ```\n  - foo\n  ```\n1. foo")
+
 (* (deftest property-value-lines-do-not-render-db-id-comments-test ...) *)
 let test_property_value_lines_do_not_render_db_id_comments_test () =
   with_mirror_fs (fun () ->
@@ -907,6 +938,74 @@ let test_page_mirror_preserves_markdown_semantic_block_formatting_test () =
         "Formats" "pages/Formats.md"
         "- ## Heading block\n- > quote line 1\n  > quote line 2\n- ```clojure\n  (println \"hi\")\n  (+ 1 2)\n  ```")
 
+let test_page_mirror_retains_unencoded_backlog_status_property_test () =
+  with_mirror_fs (fun () ->
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:
+            [ pb "Backlog Tasks"
+                ~children:
+                  [ blk "backlog task" ~tags:[ "logseq.class/Task" ]
+                      ~properties:
+                        [ "logseq.property/status",
+                          Kw "logseq.property/status.backlog" ]
+                      () ]
+                () ]
+          ~pre_txs:
+            (status_closed_value_decl "logseq.property/status.backlog" "Backlog"
+             :: status_ontology_pre_txs)
+          ()
+      in
+      let db = db_of conn in
+      let page = page_by_title db "Backlog Tasks" in
+      ignore (mirror_page db page ());
+      let content =
+        Option.value ~default:""
+          (read_file_opt (page_path "pages/Backlog Tasks.md"))
+      in
+      check "backlog task does not emit a lossy marker"
+        (not (contains_sub content "- BACKLOG"));
+      check "unencoded backlog status remains a mirror property"
+        (contains_sub content "* Status:: Backlog"))
+
+let test_page_mirror_keeps_tags_outside_code_and_math_fences_test () =
+  with_mirror_fs (fun () ->
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:
+            [ pb "Tagged Fences"
+                ~children:
+                  [ blk "print(\"hi\")"
+                      ~tags:[ "logseq.class/Code-block"; "Example" ]
+                      ~properties:
+                        [ "logseq.property.node/display-type", Kw "code"
+                        ; "logseq.property.code/lang", Str "python" ]
+                      ()
+                  ; blk "x + y"
+                      ~tags:[ "Formula" ]
+                      ~properties:
+                        [ "logseq.property.node/display-type", Kw "math" ]
+                      () ]
+                () ]
+          ()
+      in
+      let db = db_of conn in
+      let page = page_by_title db "Tagged Fences" in
+      ignore (mirror_page db page ());
+      let content =
+        Option.value ~default:""
+          (read_file_opt (page_path "pages/Tagged Fences.md"))
+      in
+      check "code fence info string is not corrupted by a tag"
+        (contains_sub content "```python\n  print(\"hi\")\n  ```"
+         && not (contains_sub content "```python #Example"));
+      check "math opening fence is not corrupted by a tag"
+        (contains_sub content "$$\n  x + y\n  $$"
+         && not (contains_sub content "$$ #Formula"));
+      check "fenced block tags remain represented as properties"
+        (contains_sub content "* tags:: [[Example]]"
+         && contains_sub content "* tags:: [[Formula]]"))
+
 (* (deftest page-mirror-emits-todo-for-task-with-default-status-test ...) *)
 let test_page_mirror_emits_todo_for_task_with_default_status_test () =
   with_mirror_fs (fun () ->
@@ -950,6 +1049,27 @@ let test_page_mirror_emits_todo_for_task_with_default_status_test () =
         (Some
              (page_marker (uuid_of page) ^ "\n\n"
               ^ "- TODO default todo\n- DOING doing task\n- DONE done task\n- CANCELED canceled task")))
+
+(* A literal leading marker in the title is part of the block content. The
+   mirror must keep exactly one semantic status marker before it, not drop the
+   literal text or add another decoration while rewriting the generated line. *)
+let test_page_mirror_marker_prefixed_task_title_test () =
+  with_mirror_fs (fun () ->
+      let conn =
+        conn_with_blocks
+          ~pages_and_blocks:
+            [ pb "Tasks"
+                ~children:
+                  [ blk "TODO review" ~tags:[ "logseq.class/Task" ]
+                      ~properties:
+                        [ "logseq.property/status",
+                          Kw "logseq.property/status.todo" ]
+                      () ]
+                () ]
+          ~pre_txs:status_ontology_pre_txs ()
+      in
+      check_mirrored_content "marker-prefixed task title" conn "Tasks"
+        "pages/Tasks.md" "- TODO TODO review")
 
 (* (deftest page-mirror-skips-empty-placeholder-status-test ...) *)
 let test_page_mirror_skips_empty_placeholder_status_test () =
@@ -1028,7 +1148,7 @@ let test_page_mirror_does_not_treat_numbered_content_lines_as_blocks_test () =
       in
       check_mirrored_content "numbered content lines are not blocks" conn
         "Numbered Content" "pages/Numbered Content.md"
-        "- intro #Project\n  1. continuation\n- ``` #Snippet\n  1. code line\n  ```\n- TODO second #Next")
+        "- intro #Project\n  1. continuation\n- ```\n  1. code line\n  ```\n  * tags:: [[Snippet]]\n- TODO second #Next")
 
 (* (deftest page-mirror-renders-embedded-node-content-and-tags-test ...) *)
 let test_incremental_page_embed () =
@@ -2635,6 +2755,9 @@ let cases : unit Alcotest.test_case list =
       `Quick
       test_code_block_markdown_list_lines_do_not_consume_block_db_ids_test
   ; Alcotest.test_case
+      "status-code-block-lines-do-not-consume-ordered-block-test" `Quick
+      test_status_code_block_lines_do_not_consume_ordered_block_test
+  ; Alcotest.test_case
       "property-value-lines-do-not-render-db-id-comments-test" `Quick
       test_property_value_lines_do_not_render_db_id_comments_test
   ; Alcotest.test_case "enabled-electron-edit-writes-page-mirror-test" `Quick
@@ -2654,8 +2777,16 @@ let cases : unit Alcotest.test_case list =
       "page-mirror-preserves-markdown-semantic-block-formatting-test" `Quick
       test_page_mirror_preserves_markdown_semantic_block_formatting_test
   ; Alcotest.test_case
+      "page-mirror-retains-unencoded-backlog-status-property-test" `Quick
+      test_page_mirror_retains_unencoded_backlog_status_property_test
+  ; Alcotest.test_case
+      "page-mirror-keeps-tags-outside-code-and-math-fences-test" `Quick
+      test_page_mirror_keeps_tags_outside_code_and_math_fences_test
+  ; Alcotest.test_case
       "page-mirror-emits-todo-for-task-with-default-status-test" `Quick
       test_page_mirror_emits_todo_for_task_with_default_status_test
+  ; Alcotest.test_case "page-mirror-marker-prefixed-task-title-test" `Quick
+      test_page_mirror_marker_prefixed_task_title_test
   ; Alcotest.test_case "page-mirror-skips-empty-placeholder-status-test"
       `Quick test_page_mirror_skips_empty_placeholder_status_test
   ; Alcotest.test_case

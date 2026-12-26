@@ -421,136 +421,7 @@ let write_text_atomic path content = File_sys.write_text_atomic path content
 
 let delete_file path = File_sys.remove path
 
-(* ---------- content decoration ---------- *)
-
-type ref_target = { title : string; tag : bool }
-
-let content_ref_targets (title : string) : ref_target list =
-  let page_ref_targets =
-    find_all_groups ref_or_tag_re title
-    |> List.filter_map (fun m ->
-           let page_title = group_str m 2 in
-           if not (Ldb.is_uuid_string page_title) then
-             Some { title = page_title; tag = group_str m 1 = "#" }
-           else None)
-  in
-  let tag_targets =
-    find_all_groups simple_hashtag_re title
-    |> List.filter_map (fun m ->
-           let t = group_str m 2 in
-           if not (Ldb.is_uuid_string t) then Some { title = t; tag = true }
-           else None)
-  in
-  let seen = Hashtbl.create 8 in
-  List.filter
-    (fun (r : ref_target) ->
-       if Hashtbl.mem seen (r.title, r.tag) then false
-       else begin
-         Hashtbl.add seen (r.title, r.tag) ();
-         true
-       end)
-    (page_ref_targets @ tag_targets)
-
-let status_marker_content (content : string) : string option =
-  let c = Unicode.trim content in
-  if c = "" then None
-  else
-    Some
-      (Unicode.uppercase c
-       |> replace_all_const whitespace_re "-")
-
-(* status value -> marker (cljs status-marker) *)
-let status_marker db (v : value) : string option =
-  match v with
-  | Keyword k -> status_marker_content k
-  | Ref id ->
-      (match Ldb.ent_of_id db id with
-       | Some status ->
-           (match Ldb.string_value status "block/title" with
-            | Some c -> status_marker_content c
-            | None ->
-                (match Ldb.value status "logseq.property/value" with
-                 | Some (String c) -> status_marker_content c
-                 | Some (Int64 n) -> status_marker_content (Int64.to_string n)
-                 | _ -> None))
-       | None -> None)
-  | _ -> None
-
-let simple_tag_token title = Regexp.test simple_tag_token_re title
-
-let token_title token =
-  if
-    String.length token >= 5
-    && String.sub token 0 3 = "#[["
-    && String.sub token (String.length token - 2) 2 = "]]"
-  then String.sub token 3 (String.length token - 5)
-  else if String.length token >= 1 && token.[0] = '#' then
-    String.sub token 1 (String.length token - 1)
-  else token
-
-let tag_token (tag : entity) : string option =
-  let title =
-    match Ldb.string_value tag "block/title" with
-    | Some t -> Some t
-    | None -> Ldb.string_value tag "block/name"
-  in
-  match title with
-  | Some title when Unicode.trim title <> "" ->
-      Some
-        (if simple_tag_token title then "#" ^ title
-         else "#[[" ^ title ^ "]]")
-  | _ -> None
-
-let built_in_tag (tag : entity) : bool =
-  Ldb.built_in tag
-  ||
-  match Ldb.value tag "db/ident" with
-  | Some (Keyword k) ->
-      (match String.index_opt k '/' with
-       | Some i -> String.sub k 0 i = "logseq.class"
-       | None -> false)
-  | _ -> false
-
-let mirror_tag_tokens (block : entity) : string list =
-  Ldb.ref_ents block "block/tags"
-  |> List.filter (fun t -> not (built_in_tag t))
-  |> List.filter_map tag_token
-  |> List.sort compare
-
 let id_property_line block_uuid = "id:: " ^ block_uuid
-
-let content_has_status_marker content marker =
-  content = marker
-  || (String.length content > String.length marker
-      && String.sub content 0 (String.length marker + 1) = marker ^ " ")
-
-let content_tag_titles content : (string, unit) Hashtbl.t =
-  let titles = Hashtbl.create 8 in
-  content_ref_targets content
-  |> List.iter (fun r ->
-         if r.tag then
-           Hashtbl.replace titles (Unicode.lowercase r.title) ());
-  titles
-
-let decorate_block_content ~status ~tag_tokens content : string =
-  let content = Option.value ~default:"" content in
-  let content =
-    match status with
-    | Some m when not (content_has_status_marker content m) ->
-        if str_blank content then m else m ^ " " ^ content
-    | _ -> content
-  in
-  let existing = content_tag_titles content in
-  let tokens' =
-    List.filter
-      (fun token ->
-         not
-           (Hashtbl.mem existing (Unicode.lowercase (token_title token))))
-      tag_tokens
-  in
-  match tokens' with
-  | [] -> content
-  | _ -> content ^ " " ^ String.concat " " tokens'
 
 (* ---------- block line infos ---------- *)
 
@@ -605,23 +476,29 @@ let rendered_line_matches_block (info : block_line_info option) (content : strin
   | Some info ->
       let content' = normalize_rendered_match_text content in
       let fragment' = normalize_rendered_match_text info.first_line_fragment in
-      if info.code_block then code_fence_block_line content
-      else if str_blank fragment' then str_blank content
+      if info.code_block then
+        code_fence_block_line content
+        ||
+        (match info.status with
+         | Some marker
+           when String.length content > String.length marker
+                && String.sub content 0 (String.length marker + 1) = marker ^ " " ->
+             code_fence_block_line
+               (Unicode.trim
+                  (String.sub content (String.length marker + 1)
+                     (String.length content - String.length marker - 1)))
+         | _ -> false)
+      else if str_blank fragment' then
+        str_blank content
+        || normalize_rendered_match_text
+             (Markdown_file_format.decorate_block_content ~status:info.status
+                ~tag_tokens:info.tag_tokens (Some ""))
+           = content'
       else Ns_util.str_contains content' fragment'
 
-(* db/class-instance? — class via tags incl. transitive class/extends. *)
+(* db/class-instance? — class via tags including transitive class/extends. *)
 let class_instance (cls : entity) (obj : entity) : bool =
-  let tags = Ldb.ref_ents obj "block/tags" in
-  if List.exists (fun (t : entity) -> t.id = cls.id) tags then true
-  else begin
-    let is_class e = Ldb.has_tag e "logseq.class/Tag" in
-    let parents =
-      List.filter is_class tags
-      |> List.concat_map Db_class.get_class_extends
-      |> List.map (fun e -> e.id)
-    in
-    List.exists (fun id -> id = cls.id) parents
-  end
+  Db_class.class_instance cls obj
 
 let code_block (block : entity) : bool =
   (match Ldb.value block "logseq.property.node/display-type" with
@@ -634,42 +511,10 @@ let code_block (block : entity) : bool =
             | _ -> false)
 
 let block_line_info db (block : entity) marker : block_line_info =
-  let has_status_datoms =
-    Datascript.datoms db Datascript.Eavt ~e:block.id
-      ~a:"logseq.property/status" ()
-    |> Seq.take 1 |> List.of_seq
-    |> fun l -> l <> []
-  in
-  let is_task =
-    match entity db (Ident "logseq.class/Task") with
-    | Some task -> class_instance task block
-    | None -> false
-  in
-  let status =
-    if has_status_datoms || is_task then
-      (* cljs lookup-kv-with-default-value: a missing status datom falls
-         back to the property's :logseq.property/default-value. *)
-      let status_value =
-        match Ldb.value block "logseq.property/status" with
-        | Some _ as v -> v
-        | None ->
-            (match entity db (Ident "logseq.property/status") with
-             | Some prop ->
-                 (match Ldb.value prop "logseq.property/default-value" with
-                  | Some (Keyword k) ->
-                      Option.map
-                        (fun (e : entity) -> Ref e.id)
-                        (entity db (Ident k))
-                  | v -> v)
-             | None -> None)
-      in
-      Option.bind status_value (status_marker db)
-    else None
-  in
   { first_line_fragment = block_first_line_fragment block
   ; code_block = code_block block
-  ; status
-  ; tag_tokens = mirror_tag_tokens block
+  ; status = Markdown_file_format.task_status_marker db block
+  ; tag_tokens = Markdown_file_format.tag_tokens block
   ; marker }
 
 let rendered_block_line_infos db (page : entity) : block_line_info list =
@@ -716,13 +561,12 @@ let rec decorate_rendered_content content line_infos ~initial_lines : string lis
                         "" :: out
                       else out
                     in
-                    let content =
-                      decorate_block_content ~status:info.status ~tag_tokens:info.tag_tokens
-                        (Some title) in
+                    (* Export_file has already added the status and tags. A second
+                       leading marker can be literal title text. *)
                     let line = spaces ^ info.marker
-                      ^ (if str_blank content then "" else " " ^ content) in
+                      ^ (if str_blank title then "" else " " ^ title) in
                     loop more rest_infos (line :: out') true None
-                      (info.code_block && code_fence_block_line title)
+                      info.code_block
                 | _ ->
                     loop more infos (line :: out) seen_block property_indent
                       false)
