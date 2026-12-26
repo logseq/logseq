@@ -1201,16 +1201,30 @@ let rec exit_edit_impl mode =
 let exit_edit ~select = exit_edit_impl (if select then `Select else `Commit)
 
 let exit_editing_session (expected : S.editing) after =
-  match S.editing () with
-  | Some current when current.S.epoch == expected.S.epoch
-                      && current.S.uuid = expected.S.uuid
-                      && current.S.scope = expected.S.scope ->
-      let already_pending = S.structure_pending () in
-      exit_edit ~select:false;
-      if already_pending || S.structure_pending ()
-      then enqueue_after_structure after
-      else after ()
-  | _ -> after ()
+  let rec exit () =
+    match S.editing () with
+    | Some current when current.S.epoch == expected.S.epoch
+                        && current.S.uuid = expected.S.uuid
+                        && current.S.scope = expected.S.scope ->
+        if S.structure_pending () then enqueue_after_structure exit
+        else if initial_click_pending current.S.uuid then
+          (* Replay the continuation with the exit, once the click lands. *)
+          S.pending_focus_actions :=
+            S.make_focus_action S.Focus_action_control (fun () ->
+                exit ();
+                S.Focus_replay_consumed)
+            :: !S.pending_focus_actions
+        else begin
+          exit_edit ~select:false;
+          (* A clean editor may have exited synchronously even though its
+             structure promise is still settling. *)
+          if S.structure_pending () && S.editing () <> None
+          then enqueue_after_structure after
+          else after ()
+        end
+    | _ -> after ()
+  in
+  exit ()
 
 let () = Dialogs_state.set_editing_exit_hook exit_editing_session
 
