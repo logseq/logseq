@@ -2847,6 +2847,22 @@ let () =
      && title_of db 3 = None
      && title_of db 4 = Some "downloaded")
 
+let () =
+  let repo = "sync-publication-" ^ Uuid_gen.uuid () and name = "image.png" in
+  let dir = Filename.dirname (Asset_store.path ~repo ~name) in
+  Fun.protect ~finally:(fun () -> await (File_sys.remove (Filename.dirname dir)))
+    (fun () ->
+      let publish payload = await (Asset_store.write_bytes_if_absent ~repo ~name payload) in
+      let binary = String.init 65536 (fun i -> Char.chr (i mod 256)) in
+      let left = "a" ^ binary and right = "b" ^ binary in
+      let other = Domain.spawn (fun () -> publish right) in
+      let won = publish left in
+      check "only one concurrent asset writer wins" (Domain.join other <> won);
+      check "a later download leaves the winning asset intact"
+        (not (publish "new") &&
+         await (Asset_store.read_bytes ~repo ~name) = (if won then left else right));
+      check "no temporary asset remains" (await (File_sys.readdir dir) = [name]))
+
 (* ---- summary ---- *)
 
 let () =

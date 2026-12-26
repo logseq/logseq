@@ -281,7 +281,7 @@ let asset_writes = Hashtbl.create 4
 
 let write_asset_bytes repo asset_id asset_type payload =
   let name = asset_file_name asset_id asset_type in
-  let write = Asset_store.write_bytes ~repo ~name payload in
+  let write = Asset_store.write_bytes_if_absent ~repo ~name payload in
   if not (Db_worker_effect.is_pending write) then write
   else begin
     let path = Asset_store.path ~repo ~name:"" in
@@ -304,7 +304,7 @@ let rec after_asset_writes repo f =
       | [] -> f ()
       | writes ->
           Db_worker_effect.all (List.map (fun write ->
-              Db_worker_effect.catch write (fun _ -> Db_worker_effect.pure ())) writes)
+              Db_worker_effect.catch write (fun _ -> Db_worker_effect.pure false)) writes)
           >>= fun _ -> after_asset_writes repo f)
 
 let http_base () : string option =
@@ -640,11 +640,6 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
          the plaintext digest, so even a JSON file needs no format guess. *)
       let rec verify_and_write key payload =
         Crypto.sha256_hex payload >>= fun digest ->
-        (* Local bytes can arrive before their checksum is indexed. *)
-        Sync_state.with_graph_access (fun () ->
-            if is_current () then Asset_store.exists ~repo ~name:(asset_file_name asset_uuid at)
-            else Db_worker_effect.error (download_target_changed ()))
-        >>= fun exists ->
         let write = Sync_state.with_graph_access (fun () ->
             if not (is_current ()) then raise (download_target_changed ());
             match current_asset_checksum (Conn.db conn) asset_uuid at with
@@ -652,9 +647,7 @@ let download_remote_asset_impl repo graph_id asset_uuid asset_type
                 raise (err "rtc.exception/download-asset-failed"
                          "asset no longer has a verifiable remote file")
             | Some expected when expected = digest ->
-                if exists then Some (Db_worker_effect.pure false)
-                else Some (Db_worker_effect.map (fun () -> true)
-                             (write_asset_bytes repo asset_uuid at payload))
+                Some (write_asset_bytes repo asset_uuid at payload)
             | Some _ -> None)
         in
         match write, key with

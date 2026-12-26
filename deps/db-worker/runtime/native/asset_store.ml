@@ -31,3 +31,23 @@ let write_bytes ~repo ~name bytes =
 let exists ~repo ~name = File_sys.exists (path ~repo ~name)
 
 let delete ~repo ~name = File_sys.remove (path ~repo ~name)
+
+let write_bytes_if_absent ~repo ~name payload =
+  let dest = path ~repo ~name in
+  let dir = Filename.dirname dest in
+  Db_worker_effect.bind (File_sys.mkdir_p dir) (fun () ->
+      try
+        (* Publish a complete file in one operation. A competing link must
+           never replace a local edit or an earlier download. *)
+        let tmp, oc = Filename.open_temp_file ~mode:[Open_binary] ~temp_dir:dir ".asset-" ".tmp" in
+        let created =
+          Fun.protect ~finally:(fun () -> close_out_noerr oc; Sys.remove tmp)
+            (fun () ->
+              output_string oc payload;
+              close_out oc;
+              match Unix.link tmp dest with
+              | () -> true
+              | exception Unix.Unix_error (Unix.EEXIST, _, _) -> false)
+        in
+        Db_worker_effect.pure created
+      with exn -> Db_worker_effect.error exn)

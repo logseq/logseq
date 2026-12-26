@@ -507,9 +507,18 @@ let pfs_handle () = Js.Nullable.toOption window_pfs
 external pfs_mkdir : pfs -> string -> unit Js.Promise.t = "mkdir"
   [@@mel.send]
 
-external pfs_write_file :
+external pfs_write_unlocked :
   pfs -> string -> Js.Typed_array.Uint8Array.t -> unit Js.Promise.t =
   "writeFile" [@@mel.send]
+
+external request_asset_lock :
+  string -> (Js.Json.t -> unit Js.Promise.t [@u]) -> unit Js.Promise.t =
+  "request" [@@mel.scope "navigator.locks"]
+
+(* Coordinate uploads with the worker's create-only sync downloads. *)
+let pfs_write_file pfs path payload =
+  request_asset_lock ("logseq-asset:" ^ Filename.basename path)
+    (fun [@u] _ -> pfs_write_unlocked pfs path payload)
 
 type subtle
 
@@ -532,25 +541,20 @@ let sha256_hex (u8 : Js.Typed_array.Uint8Array.t) =
   done;
   Js.Promise.resolve (Buffer.contents b)
 
-(* lightning-fs mkdir has no recursive flag — create each path segment,
-   ignoring EEXIST-style rejections *)
-let pfs_ensure_dir pfs path =
-  let segs =
-    List.filter (fun s -> s <> "") (String.split_on_char '/' path)
-  in
-  let* _ =
-    List.fold_left
-      (fun acc seg ->
-        let* prefix = acc in
-        let p = prefix ^ "/" ^ seg in
-        let* () =
-          pfs_mkdir pfs p
-          |> Js.Promise.catch (fun _ -> Js.Promise.resolve ())
-        in
-        Js.Promise.resolve p)
-      (Js.Promise.resolve "") segs
-  in
-  Js.Promise.resolve ()
+type pfs_stat = { kind : string [@mel.as "type"] }
+external pfs_stat : pfs -> string -> pfs_stat Js.Promise.t = "stat" [@@mel.send]
+
+let rec pfs_ensure_dir pfs path =
+  if path = "" || path = "/" || path = "." then Js.Promise.resolve ()
+  else
+    let check () =
+      let* stat = pfs_stat pfs path in
+      if stat.kind = "dir" then Js.Promise.resolve ()
+      else Js.Promise.reject (Failure (path ^ ": not a directory"))
+    in
+    check () |> Js.Promise.catch (fun _ ->
+        let* () = pfs_ensure_dir pfs (Filename.dirname path) in
+        pfs_mkdir pfs path |> Js.Promise.catch (fun _ -> check ()))
 
 (* asset_store.ml browser_path — pfs paths strip one logseq_db_ prefix *)
 let strip_db_prefix repo =
