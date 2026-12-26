@@ -572,10 +572,9 @@ let positioned_property_meta ~(cache : batch_cache) (db : db)
 (* the property's ui-position comes straight from its meta, so a
    property positions at exactly one slot — one direct-value lookup
    instead of a seek per candidate position *)
-let render_positioned_property ~(cache : batch_cache) db
-    ~(tag_ids : entity_id list) ~(class_page : bool)
-    ~(direct_value : attr -> value option) (block_id : entity_id)
-    (property_id : string) (allow_empty_block_below : bool) : string option =
+let render_positioned_property ~(cache : batch_cache) db ~(class_page : bool)
+    ~(direct_value : attr -> value option) (property_id : string)
+    (allow_empty_block_below : bool) : string option =
   match positioned_property_meta ~cache db property_id with
   | None -> None
   | Some (_, property_position, public_, hide, hide_empty, default_) ->
@@ -619,8 +618,7 @@ let block_positioned_property_idents_by_position ~(cache : batch_cache)
   let grouped =
     List.filter_map
       (fun property_id ->
-        render_positioned_property ~cache ~tag_ids ~class_page ~direct_value db
-          block_id property_id
+        render_positioned_property ~cache ~class_page ~direct_value db property_id
           (List.mem property_id classes_property_ids_set)
         |> Option.map (fun pos -> (pos, property_id)))
       property_ids
