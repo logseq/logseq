@@ -7432,9 +7432,19 @@ let () = with_test_entry (fun () ->
     (Hashtbl.mem Native_embed.attrs_parse_cache id);
   check "A live extension lost its DOM mutation overlay"
     (Hashtbl.mem Dom_ext.overlays id);
+  check "Extension selectors read current class and id"
+    (Native_embed.node_dom_class rt id = "updated-class"
+     && Native_embed.node_dom_id rt id = "cache-lifetime");
+  Lui_runtime.set_extension_prop rt id "accessibility-identifier" (StringValue "fallback-id");
+  Lui_runtime.set_extension_prop rt id "attrs" (StringValue {|{"id":"row-id"}|});
+  ignore (Lui_app.flush app);
+  check "Changed extension id wins over the accessibility identifier"
+    (Native_embed.node_dom_id rt id = "row-id");
   Lui_runtime.remove_extension_prop rt id "attrs";
   ignore (Lui_app.flush app);
   Native_embed.invalidate_stale_snapshots rt;
+  check "Removing extension attributes restores the accessibility identifier"
+    (Native_embed.node_dom_id rt id = "fallback-id");
   check "Removed attributes remain in the parsed snapshot cache"
     (not (Hashtbl.mem Native_embed.attrs_parse_cache id));
   ignore (Lui_app.dispose app);
@@ -7510,6 +7520,13 @@ let () = with_test_entry (fun () ->
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
     let rt=Lui_app.runtime app in
     let root=Lui_app.root_node app in
+    Native_embed.invalidate_stale_snapshots rt;
+    let before_classes = Gc.allocated_bytes () in
+    let missing = Native_embed.node_by_id "absent-id" in
+    let matches = Native_embed.nodes_by_simple_selector [] ["absent-class"] ~all:true in
+    let class_bytes = Gc.allocated_bytes () -. before_classes in
+    check "Missing selectors must not build snapshots of every standard row"
+      (missing = None && matches = [] && class_bytes < 500000.);
     ignore (Native_embed.collect_subtree root);
     let target=List.find (fun id -> Lui_store.string_prop store id "text"=Some "snapshot row 0")
       (Lui_store.preorder store) in
@@ -7532,7 +7549,13 @@ let () = with_test_entry (fun () ->
     ignore (Lui_app.flush app);
     let updated=Native_embed.ext_snapshot rt target in
     check "A changed attribute returned stale parsed data"
-      (Dom_ext.el_attr updated "data-owner"=Some "updated"));
+      (Dom_ext.el_attr updated "data-owner"=Some "updated");
+    Lui_runtime.set_prop rt target AccessibilityIdentifier (StringValue "row-id");
+    Lui_runtime.set_prop rt target StyleClass (StringValue "updated-row");
+    ignore (Lui_app.flush app);
+    check "Selectors must see changed attributes and classes"
+      (Option.is_some (Native_embed.node_by_id "row-id")
+       && List.length (Native_embed.nodes_by_simple_selector [] ["updated-row"] ~all:true) = 1));
   print_endline "native per-node snapshot reuse: OK")
 
 let () = with_test_entry (fun () ->
