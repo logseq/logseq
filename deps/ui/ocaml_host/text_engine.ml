@@ -1248,7 +1248,7 @@ let flow_body t id =
           Option.map (fun text ->
             let font=cached_font t store node in
             let layout=Lui_text.Cache.layout (layout_cache ~text_len:(String.length text) t node) font text
-              ?line_height:(cached_line_height t store node) in
+              ~caret_units:false ?line_height:(cached_line_height t store node) in
             let border=Option.value (num_prop store node "border-width") ~default:0. in
             layout.lay_width+.padding.tp_pad_left+.padding.tp_pad_right+.2.*.border,
             layout.lay_height+.padding.tp_pad_top+.padding.tp_pad_bottom+.2.*.border)
@@ -1657,9 +1657,10 @@ let flow_press_rect t ~rect_of id visible =
 let layout_string t store id ~width ~display_only s =
   let font = cached_font t store id and line_height = cached_line_height t store id in
   if display_only && String.length s > 2048 && is_code_editor store id then
-    Lui_text.layout ~breaks:[||] ~width ?line_height font s
+    Lui_text.layout ~caret_units:false ~width ?line_height font s
   else
-    Lui_text.Cache.layout (layout_cache ~text_len:(String.length s) t id) ~width ?line_height font s
+    Lui_text.Cache.layout (layout_cache ~text_len:(String.length s) t id) ~width ?line_height
+      ~caret_units:(not display_only) font s
 
 let text_layout ?(display_only = false) t id (r : Lui_scene.rect) s =
   match flow_surface t id r with
@@ -1973,7 +1974,7 @@ let text_ops ?ink_at ?positioned t id (r : Lui_scene.rect) fg s =
   let tp = text_placement_of store id in
   let layout, x0, y0 = match positioned with
     | Some placement -> placement
-    | None -> text_layout t id r s in
+    | None -> text_layout ~display_only:true t id r s in
   let w' = Float.max 0. (r.w -. ((tp.tp_pad_left +. tp.tp_pad_right) *. scale)) in
   let lines =
     if Lui_store.string_prop store id "text-overflow" = Some "ellipsis"
@@ -2054,7 +2055,7 @@ let measure store id ~scale =
     in
     if text = "" then (0., 0.)
     else
-      let layout = Lui_text.layout ?line_height:(line_height_of store id) (font_of store id) text in
+      let layout = Lui_text.layout ~caret_units:false ?line_height:(line_height_of store id) (font_of store id) text in
       let w,h=layout.lay_width,layout.lay_height in
       pad_size store id ~scale (w *. scale, h *. scale)
 
@@ -2931,7 +2932,11 @@ let control_text_ops t ~ui ~color_of id region foreground text =
     in
     let gutter = paint_gutter ~folding g display in
     let glyphs =
-      paint_text ?composition ?folding (shift region) ink
+      if ink = display then
+        paint_text ?composition ?folding
+          ~positioned:(g.shaped, g.origin_x -. t.input_pan, g.origin_y -. t.input_pan_y)
+          (shift region) ink
+      else paint_text ?composition ?folding (shift region) ink
     in
     let selection_ink =
       if code || selected_regions = [] then []

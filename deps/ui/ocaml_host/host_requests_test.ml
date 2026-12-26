@@ -3162,6 +3162,12 @@ let () =
   let _,measured_height = Text_engine.measure_text ~width:rect.w engine 1 text in
   check "No-wrap measurement disagreed with painted text"
     (abs_float (measured_height -. single.lay_height *. 2.) < 0.01);
+  let label = "Measure and paint" in
+  ignore (Text_engine.measure_text ~width:rect.w engine 1 label);
+  let hits, misses = Lui_text.Cache.stats engine.layouts in
+  ignore (Text_engine.text_ops engine 1 rect (Lui_scene.color 0 0 0 255) label);
+  check "No-wrap painting reuses the measured display layout"
+    (Lui_text.Cache.stats engine.layouts = (hits + 1, misses));
   Lui_store.apply_op store (SetProp (1, TextOverflow, StringValue "ellipsis"));
   scene.glyphs <- [];
   ignore (Text_engine.text_ops engine 1 rect (Lui_scene.color 0 0 0 255) text);
