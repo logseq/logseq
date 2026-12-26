@@ -1,8 +1,8 @@
 pin-depends: [
   ["melange-edn-core.0.5.0" "git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b"]
   ["melange-edn-melange.0.5.0" "git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b"]
-  ["melange-transit-core.0.1.2" "git+https://github.com/logseq/melange-transit.git#85f9eac0073f733d2aa6841c14fd3f47d38acd4d"]
-  ["melange-transit-melange.0.1.2" "git+https://github.com/logseq/melange-transit.git#85f9eac0073f733d2aa6841c14fd3f47d38acd4d"]
+  ["melange-transit-core.0.1.2" "git+https://github.com/logseq/melange-transit.git#550d5e0608179b8c7d1e58a0e703620db048f65a"]
+  ["melange-transit-melange.0.1.2" "git+https://github.com/logseq/melange-transit.git#550d5e0608179b8c7d1e58a0e703620db048f65a"]
   ["stm_spec_melange.dev" "git+https://github.com/logseq/stm_spec.git#bc6c139c2126f4a8413c6ec5a5506d18463836a5"]
   ["humanize.dev" "git+https://github.com/rcmerci/humanize.git#main"]
   ["rrbvec.dev" "git+https://github.com/logseq/rrbvec.git#main"]
