@@ -11,6 +11,10 @@ async function prepareExample(dir, name) {
   const manifest = name === 'vertical-sidebar' ? require(join(example, 'manifest.json')) :
     { id: name, name, version: '1.0.0', main: 'main.mjs', capabilities: ['editor-command'] };
   await install(dir, join(example, 'index.ts'), manifest);
+  openSidebar(dir);
+}
+
+function openSidebar(dir) {
   writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({
     'system-theme?': 'false', theme: JSON.stringify('light'),
     'ls-left-sidebar-open?': 'true', 'ls-left-sidebar-width-px': '240',
@@ -222,7 +226,26 @@ test('workspace tabs follow host actions and coexist with another sidebar widget
       await send('click', { target: { id: n.id } });
     };
     await tabs(1);
-    await until('second widget', tree => tree.some(n => n.text === 'Reading queue'));
+    await until('second widget', tree => tree.some(n => n.text === 'Ready to check'));
+    const before = await nodes();
+    const rect = label => before.find(n => n.label === label || n.text === label).rect;
+    const heading = rect('Tabs');
+    const row = before.find(n => /^nav-\d+-\d+$/.test(n.identifier));
+    assert.equal(row.rect.height, 28);
+    assert.equal(rect('Check workspace').height, 28);
+    for (const section of ['Favorites', 'Recent']) {
+      assert.equal(heading.height, rect(section).height);
+      assert.equal(heading.x, rect(section).x);
+    }
+    for (const action of ['New tab', 'Split']) {
+      assert.equal(rect(action).y, heading.y);
+      assert.equal(rect(action).height, heading.height);
+      assert.equal(rect(action).width, 28);
+    }
+    await click('Tabs');
+    await until('tabs folded', tree => !tree.some(n => /^nav-\d+-\d+$/.test(n.identifier)));
+    await click('Tabs');
+    await tabs(1);
     await click('New tab');
     await tabs(2);
     await click('Check workspace');
@@ -232,16 +255,44 @@ test('workspace tabs follow host actions and coexist with another sidebar widget
     await tabs(1);
     await fixture.restart();
     await tabs(1);
-    await until('second widget after restart', tree => tree.some(n => n.text === 'Reading queue'));
+    await until('second widget after restart', tree => tree.some(n => n.text === 'Ready to check'));
+    await click('Split');
+    await until('split search', tree => tree.some(n => n.identifier?.startsWith('split-search-') && n.focused));
+    await send('key', { key: 'Escape' });
+    await until('split dismissed', tree => !tree.some(n => n.identifier?.startsWith('split-search-')));
+    await tabs(1);
   }, { prepare: async dir => {
-    await prepareExample(dir, 'workspace-tabs');
+    openSidebar(dir);
+    const probe = join(dir, 'heading.ts');
+    writeFileSync(probe, `
+      import {logseq, ui} from '@logseq/libs/quickjs'
+      void logseq.ready(async () => {
+        const ws = logseq.Workspace
+        const items = logseq.state([])
+        await ws.onChanged(({ tabs }) => { items.value = tabs })
+        await ws.addSidebarWidget('probe', () => {
+          const active = items.value.find(t => t.active)
+          return ui.tabList({
+            heading: 'Tabs',
+            headingActions: [
+              { label: 'New tab', icon: 'plus', onPress: () => ws.newTab(active.id) },
+              { label: 'Split', icon: 'layout-columns', onPress: () => ws.split(active.panes.find(p => p.focused).id) },
+            ],
+            items: items.value.map(t => ({ id: t.id, label: t.id })),
+            onSelect: ws.activateTab,
+          })
+        })
+      })
+    `);
+    await install(dir, probe, { id: 'heading', name: 'Heading', version: '1.0.0', main: 'main.mjs',
+      capabilities: ['editor-command'] });
     const entry = join(dir, 'extra.ts');
     writeFileSync(entry, `
       import {logseq, ui} from '@logseq/libs/quickjs'
       void logseq.ready(() => {
-        const state = logseq.state('Reading queue')
+        const state = logseq.state('Ready to check')
         const ws = logseq.Workspace
-        return ws.addSidebarWidget('queue', () => ui.column([
+        return ws.addSidebarWidget('status', () => ui.column([
           ui.text(state.value),
           ui.button({label: 'Check workspace', onPress: async () => {
             const [a, b] = (await ws.snapshot()).tabs

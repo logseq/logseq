@@ -4,9 +4,6 @@ import { join } from 'node:path'
 import { parse } from 'acorn'
 
 const recipes = {
-  'workspace-tabs': { source: 'workspace-tabs', entry: ['Workspace.addSidebarWidget', 'Workspace.onChanged',
-    'Workspace.activateTab', 'Workspace.closeTab', 'Workspace.moveTab', 'Workspace.newTab', 'Workspace.split'], effect: 'show live workspace tabs' },
-  'reading-queue': { source: 'reading-queue', entry: ['Workspace.addSidebarWidget', 'Flashcards.addReviewWidget', 'DB.watchQuery'], effect: 'observe and display a reading list' },
   'independent-panes': { source: 'independent-panes', entry: 'UI.paneFactory', effect: 'add pane with per-opening state' },
   'workspace-controls': { source: 'workspace-controls', entry: ['Workspace.registerTabBadge', 'Flashcards.registerAnswerFooter'], effect: 'label tabs and reorder review buttons' },
   counter: { source: 'counter', entry: 'UI.pane', effect: 'add pane' },

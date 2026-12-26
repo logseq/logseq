@@ -105,6 +105,17 @@ let () =
   let navigation kind items props =
     obj (["type", str kind; "items", Json.Array items; "onSelect", cb 3.] @ props) in
   let tabs items = navigation "tab-list" items ["onClose", cb 4.; "onReorder", cb 5.] in
+  let action = obj ["icon", str "plus"; "label", str "New"; "onPress", cb 6.] in
+  let group actions = navigation "tab-list" [||]
+    ["heading", str "Tabs"; "headingActions", Json.Array actions] in
+  (match Plugin_ui.decode (group [|action|]) with
+   | Ok node when Plugin_ui.callbacks node = [3; 6] -> incr pass_count
+   | _ -> failwith "heading actions must be registered with the broker");
+  check_decode "heading actions require a heading"
+    (navigation "tab-list" [||] ["headingActions", Json.Array [|action|]]) false;
+  check_decode "heading actions require a callback"
+    (group [|obj ["icon", str "plus"; "label", str "New"]|]) false;
+  check_decode "heading action limit" (group (Array.make 4 action)) false;
   check_decode "dock shortcuts" (navigation "shortcut-dock" [|item "x"|] []) true;
   check_decode "dock rejects tab actions" (navigation "shortcut-dock" [||] ["onClose", cb 2.]) false;
   check_decode "tab identity independent of label" (tabs [|item "x"; item "y"|]) true;

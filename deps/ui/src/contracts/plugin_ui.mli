@@ -32,12 +32,14 @@ type path_command =
       y : float;
     }
 type navigation_item = { id : string; label : string; icon : string option }
+type navigation_action = { action_label : string; action_icon : string; action_slot : callback_ref }
 type navigation_kind = Shortcut_dock | Tab_list
 type navigation = {
   kind : navigation_kind;
   items : navigation_item list;
   selected : string option;
   heading : string option;
+  heading_actions : navigation_action list;
   empty_label : string option;
   on_select : callback_ref;
   on_close : callback_ref option;

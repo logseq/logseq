@@ -121,8 +121,6 @@ test('packed starters compile and activate without a repo path mapping', async t
       process.stdout.write(JSON.stringify(surfaces))
     `], { cwd, encoding: 'utf8' })
     const expected = { counter: ['pane'], 'independent-panes': ['pane'],
-      'workspace-tabs': ['sidebar-widget'],
-      'reading-queue': ['sidebar-widget', 'review-widget'],
       'workspace-controls': ['workspace.tab', 'flashcards.answer.footer'] }
     assert.deepEqual(JSON.parse(result), expected[recipe] ?? [recipe])
     const valid = JSON.parse(readFileSync(manifest, 'utf8'))
@@ -131,7 +129,7 @@ test('packed starters compile and activate without a repo path mapping', async t
     writeFileSync(manifest, JSON.stringify({ ...valid, minHostVersion: 'next' }))
     assert.throws(() => cli('check', target), /INVALID_VERSION/)
     writeFileSync(manifest, JSON.stringify({ ...valid, capabilities: ['editor-command', 'graph-read'] }))
-    assert.throws(() => cli('check', target), recipe === 'reading-queue' ? /MISSING_GRANT/ : /EXTRA_GRANTS/)
+    assert.throws(() => cli('check', target), /EXTRA_GRANTS/)
     writeFileSync(manifest, JSON.stringify(valid))
     writeFileSync(join(dir, 'main.mjs'), "throw Error('never execute'); /* export {run} */ export {}")
     assert.throws(() => cli('check', target, '--built'), /must export run/)
@@ -156,6 +154,12 @@ test('packed starters compile and activate without a repo path mapping', async t
         writeFileSync(join(dir, 'main.mjs'), source)
         cli('check', target, '--built')
       }
+    }
+    if (target === 'guide') {
+      writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify({
+        logseq: { operations: ['Workspace.addSidebarWidget', 'DB.watchQuery'] },
+      }))
+      assert.throws(() => cli('check', target), /MISSING_GRANT/)
     }
     const invalid = { ...valid, capabilities: [] }
     writeFileSync(manifest, JSON.stringify(invalid))

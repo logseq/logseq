@@ -155,7 +155,12 @@ let rec fingerprint node buffer =
   | Navigation nav ->
       chr (match nav.kind with Shortcut_dock -> 'J' | Tab_list -> 'W');
       chr (if Option.is_some nav.on_close then '+' else '-');
-      chr (if Option.is_some nav.on_reorder then '+' else '-')
+      chr (if Option.is_some nav.on_reorder then '+' else '-');
+      chr (if Option.is_some nav.heading then '+' else '-');
+      List.iter (fun action ->
+        num (String.length action.action_label); chr ':'; str action.action_label;
+        num (String.length action.action_icon); chr ':'; str action.action_icon) nav.heading_actions;
+      chr ';'
   | Text { style; _ } ->
       chr 'T';
       opt flt style.size; chr ',';
@@ -875,15 +880,16 @@ let content_sized_button children elem =
   else elem
 
 
-let render_button ~label ~variant ~icon ~on_press children =
+let render_button ?(sidebar = false) ~label ~variant ~icon ~on_press children =
   let text = if children = [] && icon = None then label else "" in
   let icon = Option.map (fun name -> `app name) icon in
   let standard variant =
-    Ui_components.button ~text ~label ~variant ?icon ~text_alignment:`center
+    let size = if sidebar then `sm else `default in
+    Ui_components.button ~text ~label ~variant ~size ?icon ~text_alignment:`center
       ?padding:(if children = [] then None else Some 0) ~on_press children in
   match variant with
   | Plugin_ui.Toned tone -> Ui_components.toned_button ~tone ~text ~label ?icon ~on_press children
-  | Default -> standard `default
+  | Default -> standard (if sidebar then `ghost else `default)
   | Primary -> standard `primary
   | Secondary -> standard `secondary
   | Outline -> standard `outline
@@ -1165,7 +1171,7 @@ let render_input ~search ~text_signal ~placeholder ?placeholder_signal ~on_input
       ~clear_label:(I18n.t "view/clear-search") ()
   else Ui_components.input ~text_signal ~placeholder ?placeholder_signal ~on_input ?on_submit []
 
-let render_navigation dispatch nav =
+let render_navigation ?(sidebar = false) dispatch nav =
   let current () = Signal.get nav in
   let initial : Plugin_ui.navigation = current () in
   let action slot id = dispatch ~slot ~args:(json_string "id" id) in
@@ -1176,14 +1182,17 @@ let render_navigation dispatch nav =
     Option.iter (fun slot -> dispatch ~slot ~args:(Json.Object
       ["id", Json.String id; "targetId", Json.String target])) (current ()).on_reorder)
       initial.on_reorder in
-  Ui_navigation.view ~nav ~on_select ?on_close ?on_reorder
+  let on_action index =
+    Option.iter (fun action -> dispatch ~slot:action.Plugin_ui.action_slot ~args:Json.Null)
+      (List.nth_opt (current ()).heading_actions index) in
+  Ui_navigation.view ~sidebar ~nav ~on_select ?on_close ?on_reorder ~on_action
     ~close_label:(I18n.t "ui/close-tab") ()
 
 let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
   let open Plugin_ui in
   let render_children children =
-    if not sidebar then
-      List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
+    if not sidebar || path <> [] then
+      List.mapi (fun index child -> render_signaled ~sidebar dispatch tree_s (path @ [Child_index index]) child)
         (Array.to_list children)
     else
       let items = function
@@ -1220,14 +1229,14 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
           match at_path tree path with
           | Some (Navigation nav) -> nav
           | _ -> initial) tree_s) in
-        render_navigation dispatch nav)
+        render_navigation ~sidebar dispatch nav)
   | Button { label; variant; icon; children; _ } ->
       let render label =
         content_sized_button children
-          (render_button ~label ~variant ~icon
+          (render_button ~sidebar ~label ~variant ~icon
             ~on_press:(fun () ->
               fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
-            (List.mapi (fun index child -> render_signaled dispatch tree_s (path @ [Child_index index]) child)
+            (List.mapi (fun index child -> render_signaled ~sidebar dispatch tree_s (path @ [Child_index index]) child)
                (Array.to_list children))) in
       scoped (fun ctx ->
         let current = Logseq_el.own ctx (Signal.map (fun tree ->
@@ -1312,7 +1321,7 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
       overlay ~alignment:(overlay_align_of alignment) ?grow ?min_width ?min_height
         (List.mapi
            (fun index child ->
-             let rendered = render_signaled dispatch tree_s (path @ [Child_index index]) child in
+             let rendered = render_signaled ~sidebar dispatch tree_s (path @ [Child_index index]) child in
              if index = 0 then rendered
              else
                match child with
@@ -1320,7 +1329,7 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
                | _ -> rendered)
            (Array.to_list children))
   | Aligned { child; _ } ->
-      render_signaled dispatch tree_s (path @ [Child_index 0]) child
+      render_signaled ~sidebar dispatch tree_s (path @ [Child_index 0]) child
   | Hoverable { child; opacity; _ } ->
       box
         ~opacity:(reactive (fun tree -> match at_path tree path with
@@ -1331,7 +1340,7 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
         ~on_pointer_leave:(fun () ->
           fire (function Hoverable hoverable -> Some hoverable.on_hover | _ -> None)
             (json_bool "hovered" false))
-        [render_signaled dispatch tree_s (path @ [Child_index 0]) child]
+        [render_signaled ~sidebar dispatch tree_s (path @ [Child_index 0]) child]
   | Column { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       with_panel_shadow shadow
@@ -1594,7 +1603,7 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
                       positioned_canvas_node_signal ?on_frame key x_signal y_signal
                         (reactive
                            (fun zoom ->
-                             render_signaled dispatch tree_s (path @ [Canvas_key key]) (scale_node zoom child))
+                             render_signaled ~sidebar dispatch tree_s (path @ [Canvas_key key]) (scale_node zoom child))
                            zoom_s))
                 | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
                     Lui_elements.scoped (fun child_ctx ->
@@ -1612,11 +1621,11 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
             canvas_container ?plugin_cursor ~key ~wheel_key:key ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
         | None, None -> canvas_container ?plugin_cursor ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered)
   | Rich_text { runs } ->
-      render_inline_runs (render_signaled dispatch tree_s path) runs
+      render_inline_runs (render_signaled ~sidebar dispatch tree_s path) runs
   | Drop_target target ->
-      render_drop_target (fun child -> render_signaled dispatch tree_s (path @ [Child_index 0]) child) target
+      render_drop_target (fun child -> render_signaled ~sidebar dispatch tree_s (path @ [Child_index 0]) child) target
   | Drag_source source ->
-      render_drag_source dispatch (fun child -> render_signaled dispatch tree_s (path @ [Child_index 0]) child) source
+      render_drag_source dispatch (fun child -> render_signaled ~sidebar dispatch tree_s (path @ [Child_index 0]) child) source
   | Block { uuid; editable } ->
       (* the embed is host state, not tree data: it survives structural
          remounts of sibling content keyed only by position in the tree *)

@@ -75,3 +75,14 @@ test('view observers, query windows and workspace observers have independent lif
   assert.deepEqual(revisions, [[1, true], [2, false], [3, true]])
   assert.deepEqual(reads, [[1, 0], [1, 1], [1, 0], [1]])
 })
+
+test('tab headings accept up to three labeled icon actions', () => {
+  const props = { items: [], onSelect() {}, heading: 'Tabs' }
+  const action = { icon: 'plus', label: 'New tab', onPress() {} }
+  const group = { ...props, headingActions: [action] }
+  assert.doesNotThrow(() => ui.tabList(group))
+  assert.throws(() => ui.tabList({ ...group, heading: '' }), /headingActions/)
+  assert.throws(() => ui.tabList({ ...group, headingActions: Array(4).fill(action) }), /headingActions/)
+  for (const invalid of [{ label: '' }, { icon: 'bad icon' }, { onPress: 0 }])
+    assert.throws(() => ui.tabList({ ...props, headingActions: [{ ...action, ...invalid }] }), /heading action/)
+})

@@ -489,6 +489,8 @@ export type TabListProps = ShortcutDockProps & {
   selected?: string
   /** Displayed as supplied. Include a count here if useful. */
   heading?: string
+  /** Up to three icon buttons beside the collapsible heading. Labels are also tooltips. */
+  headingActions?: readonly { label: string; icon: string; onPress: () => unknown }[]
   emptyLabel?: string
   onClose?: (id: string) => unknown
   /** Move id to the position occupied by targetId before the move. */
@@ -1389,7 +1391,7 @@ function stack(kind: 'row' | 'column', props: RowProps | UiTree[], children?: Ui
 function navigation(kind: 'tab-list' | 'shortcut-dock', props: TabListProps): UiTree {
   const tabs = kind === 'tab-list'
   checkedKeys(props, tabs
-    ? ['items', 'onSelect', 'selected', 'heading', 'emptyLabel', 'onClose', 'onReorder']
+    ? ['items', 'onSelect', 'selected', 'heading', 'headingActions', 'emptyLabel', 'onClose', 'onReorder']
     : ['items', 'onSelect'])
   if (!Array.isArray(props.items)) throw new TypeError(kind + '.items must be an array')
   if (props.items.length > 512) throw new PluginError('Resource_limit', kind + ' accepts at most 512 items')
@@ -1401,6 +1403,17 @@ function navigation(kind: 'tab-list' | 'shortcut-dock', props: TabListProps): Ui
   for (const key of ['selected', 'heading', 'emptyLabel'] as const) {
     if (props[key] !== undefined && typeof props[key] !== 'string')
       throw new TypeError(kind + '.' + key + ' must be a string')
+  }
+  if (props.headingActions !== undefined) {
+    if (!props.heading || !Array.isArray(props.headingActions) || props.headingActions.length > 3)
+      throw new TypeError('tab-list.headingActions requires a heading and at most three actions')
+    for (const action of props.headingActions) {
+      if (!action || typeof action.label !== 'string' || !action.label ||
+          typeof action.icon !== 'string' || !/^[a-z0-9-]{1,64}$/.test(action.icon) ||
+          typeof action.onPress !== 'function')
+        throw new TypeError('A heading action requires a label, icon and onPress')
+      checkedKeys(action, ['label', 'icon', 'onPress'])
+    }
   }
   const ids = new Set<string>()
   const items = props.items.map((item, index) => {

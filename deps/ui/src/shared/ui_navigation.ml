@@ -18,8 +18,10 @@ let row_style ~active =
   ; line_height "1rem"; foreground (if active then strong else text_color)
   ; hover_foreground strong; hover_background (if active then current else hover) ]
 
-let tab_height = 34
-let gap = 2
+let row_height = 28
+let padding = 8
+let icon_size = 14
+let icon_gap = 6
 let transition value = if Ui_services.env_reduced_motion () then "opacity 0ms" else value
 
 let field_background = Ui_components.row_hover
@@ -81,7 +83,85 @@ let dock ~items ~on_select =
              [reactive shortcut item]) in
          Ui_parts.int_prop Lui_protocol.WidthValue ~value:(reactive width item) control)]
 
-let tabs ctx ~items ~selected ~on_select ~on_close ~on_reorder ~close_label =
+let sidebar_focus element =
+  if Ui_services.env_native_block_controls () then
+    Ui_components.with_props
+      [Ui_components.Prop.focus_shadow focus]
+      element
+  else element
+
+let disclosure_triangle progress =
+  let angle = progress *. Float.pi /. 2. in
+  let c = cos angle and s = sin angle in
+  let point x y = (8. +. c *. x -. s *. y, 8. +. s *. x +. c *. y) in
+  let x, y = point (-2.) (-3.) and u, v = point 3. 0. and a, b = point (-2.) 3. in
+  [fill_path ~color:"var(--ls-left-sidebar-caret-color)"
+     ~commands:[Move_to (x, y); Line_to (u, v); Line_to (a, b); Close]]
+
+let sidebar_group ctx ~key ~class_ ~label ~collapsed ~toggle ~items_sig ~actions contents =
+  let caret, body =
+    if Ui_services.env_css_animations () then
+      (paint ~width:16 ~height:16 ~style_class:"sidebar-caret"
+         ~ops:(disclosure_triangle 0.) [],
+       Ui_parts.class_signal collapsed
+         (fun c -> "bd ls-foldable-content" ^ if c then " is-collapsed" else "")
+         (box ~key:(key ^ "-bd") ~inert:(reactive Fun.id collapsed)
+            [ box ~min_width:0 ~min_height:0 contents ]))
+    else
+      let progress = Ui_effect.transition_progress ctx ~duration_ms:150
+        ~target:(fun closed -> if closed then 0. else 1.) collapsed in
+      let height pages fraction =
+        if fraction = 0. then 0
+        else
+          let rows = max 1 (List.length pages) in
+          Float.to_int (Float.round (float (row_height * rows) *. fraction)) in
+      (* A positive fraction can still round to zero, leaving the list unclipped. *)
+      let visible pages fraction = height pages fraction > 0 in
+      (paint ~width:16 ~height:16 ~ops:(reactive disclosure_triangle progress) [],
+       if_ ~test:(reactive visible items_sig progress)
+         (Ui_parts.int_prop Lui_protocol.MaxHeight ~value:(reactive height items_sig progress)
+            (Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+               (box ~key:(key ^ "-bd") ~style_class:"bd"
+                  ~inert:(reactive Fun.id collapsed) contents))))
+  in
+  let cls_sig =
+    Signal.map2
+      (fun ps collapsed ->
+        "sidebar-content-group " ^ class_
+        ^ (if ps = [] then "" else " has-children")
+        ^ if collapsed then "" else " is-expand")
+      items_sig
+      collapsed
+    |> Signal.own_signal ctx.Lui_ui.ui_scope
+  in
+  let has_actions = actions <> [] in
+  let toggle_button =
+    sidebar_focus (with_props
+      [ Prop.padding_left padding; Prop.padding_right padding
+      ; Prop.hover_background hover; Prop.hover_foreground strong ]
+      (button ~key:(key ^ "-hd") ~variant:`ghost ~text:"" ~label:(reactive Fun.id label)
+         ~main:`start ~cross:`center ~gap:2 ~height:row_height ~corner_radius:6
+         ?grow:(if has_actions then Some 1. else None) ~min_width:0 ~border_width:0 ~padding:0
+         ~background:"var(--left-sidebar-bg-color)"
+         ~foreground:heading ?style_class:(if has_actions then None else Some "hd")
+         ~data_attrs:(reactive (fun c ->
+           ["aria-expanded", string_of_bool (not c); "data-tooltip", ""]) collapsed)
+         ~on_press:toggle
+         [ with_props [Prop.overflow `hidden]
+             (text ~font_size:"0.75rem" ~line_height:"1rem" ~font_weight:500
+                ~white_space:`nowrap ~text_overflow:`ellipsis ~min_width:0 ~value:(reactive Fun.id label) [])
+         ; caret ])) in
+  let header = with_props [Prop.position `sticky; Prop.inset_top (-4.); Prop.z_index 2]
+    (if has_actions then
+       row ~style_class:"hd" ~cross:`center ~background:"var(--left-sidebar-bg-color)" (toggle_button :: actions)
+     else toggle_button) in
+  Ui_parts.class_signal cls_sig Fun.id
+    (box ~key [column ~key:(key ^ "-inner") ~style_class:"sidebar-content-group-inner" [header; body]])
+
+let tabs ctx ~sidebar ~items ~selected ~on_select ~on_close ~on_reorder ~close_label =
+  let tab_height, gap, pad, spacing, point_size, radius =
+    if sidebar then row_height, 0, padding, icon_gap, icon_size, 6
+    else 34, 2, 9, 9, 16, 8 in
   let scheduler = ctx.Lui_ui.ui_scheduler in
   let group = fresh_id "nav" ^ "-" in
   let preview = Signal.state scheduler None in
@@ -145,16 +225,17 @@ let tabs ctx ~items ~selected ~on_select ~on_close ~on_reorder ~close_label =
           (button ~text:"" ~label:(reactive label entry)
              ~selected:(reactive active selected) ~variant:`ghost
              ~background:"transparent" ~border_width:0 ~height:tab_height
-             ~padding_horizontal:9 ~padding_vertical:0 ~gap:9 ~min_width:0 ~grow:1.
-             ~corner_radius:8 ~main:`start ~cross:`center ~on_navigate:navigate
+             ~padding_horizontal:pad ~padding_vertical:0 ~gap:spacing ~min_width:0 ~grow:1.
+             ~corner_radius:radius ~main:`start ~cross:`center ~on_navigate:navigate
              ~accessibility_identifier:(reactive (fun i -> group ^ string_of_int i) index)
              ~on_press:(fun () -> on_select id)
              [ if_ ~test:(reactive (fun (_, (it : Plugin_ui.navigation_item)) -> Option.is_some it.icon) entry)
                  (icon ~name:(reactive (fun (_, (it : Plugin_ui.navigation_item)) ->
-                   `app (Option.value ~default:"world" it.icon)) entry) ~point_size:16 [])
+                   `app (Option.value ~default:"world" it.icon)) entry) ~point_size [])
              ; text ~value:(reactive label entry) ~min_width:0 ~grow:1.
                  ~font_size ~font_weight:500 ~white_space:`nowrap
-                 ~truncate:true ~text_overflow:`ellipsis ~foreground:text_color [] ]) in
+                 ~truncate:true ~text_overflow:`ellipsis
+                 ~foreground:(reactive (fun sel -> if active sel then strong else text_color) selected) [] ]) in
       let target =
         match on_reorder with
         | None -> select
@@ -177,7 +258,7 @@ let tabs ctx ~items ~selected ~on_select ~on_close ~on_reorder ~close_label =
                     ~height:22 ~min_width:0 ~min_height:0 ~corner_radius:6 ~border_width:0
                     ~background:"transparent" ~foreground:heading ~on_press:(fun () -> close action) [])]] in
       with_props [Prop.position `relative; Prop.hover_background hover]
-        (row ~min_width:0 ~height:tab_height ~corner_radius:8 ~cross:`center
+        (row ~min_width:0 ~height:tab_height ~corner_radius:radius ~cross:`center
           ~background:(reactive (fun sel -> if active sel then current else "transparent") selected)
           ~on_pointer_enter:(fun () -> Signal.set hovered true)
           ~on_pointer_leave:(fun () -> Signal.set hovered false)
@@ -188,25 +269,42 @@ let tabs ctx ~items ~selected ~on_select ~on_close ~on_reorder ~close_label =
     [keyed ~source:(reactive (List.mapi (fun i item -> i, item)) items)
        ~key:(fun (_, (it : Plugin_ui.navigation_item)) -> it.id) ~cmp:String.compare ~mount]
 
-let view ~(nav : Plugin_ui.navigation Signal.signal) ~on_select ?on_close ?on_reorder ~close_label () =
+let view ~sidebar ~(nav : Plugin_ui.navigation Signal.signal) ~on_select ?on_close ?on_reorder
+    ~on_action ~close_label () =
   scoped (fun ctx ->
-    let derive f =
-      Signal.own_signal ctx.ui_scope (Signal.map f nav) in
+    let derive f = Signal.own_signal ctx.ui_scope (Signal.map f nav) in
     let items = derive (fun n -> n.items) in
-    match (Signal.get nav).kind with
+    let initial = Signal.get nav in
+    match initial.kind with
     | Shortcut_dock -> dock ~items ~on_select
     | Tab_list ->
         let selected = derive (fun n -> n.selected) in
-        column ~gap:6 ~min_width:0
-          [reactive (fun (n : Plugin_ui.navigation) ->
-             match n.heading with
-             | None -> box []
-             | Some title ->
-                 row ~height:21 ~padding_horizontal:9 ~cross:`center
-                   [text ~value:title ~font_size:"0.75rem" ~font_weight:600 ~foreground:heading
-                      ~min_width:0 ~white_space:`nowrap ~truncate:true ~text_overflow:`ellipsis []]) nav;
-           tabs ctx ~items ~selected ~on_select ~on_close ~on_reorder ~close_label;
-           reactive (fun (n : Plugin_ui.navigation) ->
-             match n.items, n.empty_label with
-             | [], Some label -> text ~value:label ~font_size ~foreground:heading ~padding:9 []
-             | _ -> box []) nav])
+        let body = [
+          tabs ctx ~sidebar ~items ~selected ~on_select ~on_close ~on_reorder ~close_label;
+          reactive (fun (n : Plugin_ui.navigation) ->
+            match n.items, n.empty_label with
+            | [], Some label ->
+                with_props [Prop.padding_left padding; Prop.padding_top 4; Prop.padding_bottom 8]
+                  (text ~value:label ~font_size:"0.75rem" ~foreground:text_color [])
+            | _ -> box []) nav ] in
+        match initial.heading with
+        | None -> column ~min_width:0 body
+        | Some _ ->
+            let label = derive (fun n -> Option.get n.heading) in
+            let key = fresh_id "nav-group" in
+            let collapsed = Signal.state ctx.ui_scheduler false in
+            let actions = List.mapi (fun i (a : Plugin_ui.navigation_action) ->
+              let key = key ^ "-action-" ^ string_of_int i in
+              toolbar_button ~key ~accessibility_identifier:key ~label:a.action_label
+                ~icon:a.action_icon (fun () -> on_action i)) initial.heading_actions in
+            if sidebar then
+              sidebar_group ctx ~key ~class_:"plugin-navigation" ~label
+                ~collapsed:(Signal.value collapsed)
+                ~toggle:(fun () -> Signal.set collapsed (not (Signal.get_state collapsed)))
+                ~items_sig:items ~actions body
+            else
+              column ~gap:6 ~min_width:0
+                (row ~cross:`center ~padding_horizontal:9 ~min_height:21
+                   (text ~value:(reactive Fun.id label) ~font_size:"0.75rem" ~font_weight:600
+                      ~foreground:heading ~grow:1. ~min_width:0 ~white_space:`nowrap
+                      ~truncate:true ~text_overflow:`ellipsis [] :: actions) :: body))

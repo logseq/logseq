@@ -66,12 +66,14 @@ type path_command =
     }
 
 type navigation_item = { id : string; label : string; icon : string option }
+type navigation_action = { action_label : string; action_icon : string; action_slot : callback_ref }
 type navigation_kind = Shortcut_dock | Tab_list
 type navigation = {
   kind : navigation_kind;
   items : navigation_item list;
   selected : string option;
   heading : string option;
+  heading_actions : navigation_action list;
   empty_label : string option;
   on_select : callback_ref;
   on_close : callback_ref option;
@@ -473,6 +475,10 @@ let decode_path_commands budget json =
           | _ -> Error (Invalid_field "commands")))
   | _ -> Error (Invalid_field "commands")
 
+let navigation_icon name =
+  name <> "" && String.length name <= 64 &&
+  String.for_all (function 'a' .. 'z' | '0' .. '9' | '-' -> true | _ -> false) name
+
 let decode_navigation budget kind obj =
   let ( let* ) = Result.bind in
   let optional key fields =
@@ -489,6 +495,23 @@ let decode_navigation budget kind obj =
   let* selected = optional "selected" obj in
   let* heading = optional "heading" obj in
   let* empty_label = optional "emptyLabel" obj in
+  let* heading_actions = match List.assoc_opt "headingActions" obj, heading with
+    | None, _ -> Ok []
+    | Some (Json.Array actions), Some title when title <> "" && Array.length actions <= 3 ->
+        let rec decode i acc =
+          if i = Array.length actions then Ok (List.rev acc)
+          else match actions.(i) with
+            | Json.Object fields ->
+                let* slot = get_callback "onPress" fields in
+                (match unknown_keys ["icon"; "label"; "onPress"] fields,
+                       get_string "icon" fields, get_string "label" fields, slot with
+                 | [], Some action_icon, Some action_label, Some action_slot
+                   when navigation_icon action_icon && action_label <> "" ->
+                     decode (i + 1) ({action_icon; action_label; action_slot} :: acc)
+                 | _ -> Error (Invalid_field "headingActions"))
+            | _ -> Error (Invalid_field "headingActions") in
+        decode 0 []
+    | _ -> Error (Invalid_field "headingActions") in
   match List.assoc_opt "items" obj with
   | Some (Json.Array items) ->
       let n = Array.length items in
@@ -497,7 +520,7 @@ let decode_navigation budget kind obj =
         let seen = Hashtbl.create n in
         let rec loop index acc =
           if index = n then Ok (Navigation {kind; items = List.rev acc; selected;
-            heading; empty_label; on_select; on_close; on_reorder})
+            heading; heading_actions; empty_label; on_select; on_close; on_reorder})
           else match items.(index) with
           | Json.Object fields ->
               let* icon = optional "icon" fields in
@@ -507,8 +530,7 @@ let decode_navigation budget kind obj =
                | [], Some id, Some label when id <> "" && label <> ""
                    && String.length id <= 256 && not (Hashtbl.mem seen id) ->
                    (match icon with
-                    | Some name when name = "" || String.length name > 64
-                        || not (String.for_all (function 'a' .. 'z' | '0' .. '9' | '-' -> true | _ -> false) name) ->
+                    | Some name when not (navigation_icon name) ->
                         Error (Invalid_field "icon")
                     | _ ->
                         Hashtbl.add seen id ();
@@ -772,7 +794,7 @@ and decode_kind budget depth kind obj =
   | "shortcut-dock" ->
       finish ["items"; "onSelect"] (decode_navigation budget Shortcut_dock obj)
   | "tab-list" ->
-      finish ["items"; "onSelect"; "selected"; "heading"; "emptyLabel"; "onClose"; "onReorder"]
+      finish ["items"; "onSelect"; "selected"; "heading"; "headingActions"; "emptyLabel"; "onClose"; "onReorder"]
         (decode_navigation budget Tab_list obj)
   | "button" ->
       finish [ "label"; "onPress"; "variant"; "icon"; "children" ]
@@ -1188,7 +1210,9 @@ let rec callbacks node =
       @ option_callbacks source.on_drop
       @ option_callbacks source.on_drag_cancel
       @ callbacks source.source_child
-  | Navigation nav -> nav.on_select :: (option_callbacks nav.on_close @ option_callbacks nav.on_reorder)
+  | Navigation nav ->
+      nav.on_select :: (option_callbacks nav.on_close @ option_callbacks nav.on_reorder
+        @ List.map (fun action -> action.action_slot) nav.heading_actions)
   | Button button -> [ button.on_press ]
   | Slider slider -> [ slider.on_change ]
   | Text_input input ->

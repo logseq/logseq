@@ -40,7 +40,9 @@ let surface_panel ?scope ?(fill = false) ?(frameless = false) surface_s =
   let surface = Signal.get surface_s in
   let key = surface.Plugin_host.surface_id ^ "/" ^
     Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor in
-  let sidebar = Plugin_protocol.surface_kind surface.surface_descriptor = Plugin_protocol.Sidebar_surface in
+  let sidebar = match Plugin_protocol.surface_kind surface.surface_descriptor with
+    | Sidebar_surface | Sidebar_widget -> true
+    | _ -> false in
   let fingerprint = if sidebar then Plugin_surface_view.sidebar_fingerprint
     else Plugin_surface_view.fingerprint_string in
   let dispatch ~slot ~args =
@@ -60,7 +62,7 @@ let surface_panel ?scope ?(fill = false) ?(frameless = false) surface_s =
         (* Action IDs are positive. Zero carries only the host's frame notification. *)
         Some (observe_pane scope leaf (fun args -> dispatch ~slot:0 ~args))
     | _ -> None in
-  column ?on_frame ~key:("plugin-surface-" ^ key) ~corner_radius:(if sidebar then 0 else 6) ~margin_bottom:(if fill then 0 else 8)
+  column ?on_frame ~key:("plugin-surface-" ^ key) ~corner_radius:(if sidebar then 0 else 6) ~margin_bottom:(if fill then 0 else if sidebar then 12 else 8)
     ?grow:(if fill then Some 1. else None)
     ?min_width:(if fill then Some 0 else None)
     ?min_height:(if fill then Some 0 else None)

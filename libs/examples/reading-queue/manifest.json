@@ -1,7 +1,0 @@
-{
-  "id": "reading-queue",
-  "name": "Reading queue",
-  "version": "1.0.0",
-  "main": "main.mjs",
-  "capabilities": ["editor-command", "graph-read", "db-query"]
-}

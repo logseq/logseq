@@ -27,9 +27,7 @@ npx logseq-plugin check reading-list --built
 
 Use `sidebar` for search over sample notes, `layout` for a compact tab
 strip, `independent-panes` for separate counters or `workspace-controls`
-for native tab badges and review controls. `workspace-tabs` follows the
-app's real tabs. `reading-queue` displays graph data in two widgets and
-adds `graph-read` and `db-query` to the usual `editor-command`. Each
+for native tab badges and review controls. Each
 starter exports `run`. The JSON from `describe` lists the starter
 effects, controls and diagnostic codes. The check reads files without
 running plugin code. It validates starter fields. With `--built` it also checks the module
@@ -251,8 +249,7 @@ interval visibility. Unloading the package removes its contributions.
 
 ## Watch a bounded projection
 
-See [reading-queue](examples/reading-queue/index.ts). Await
-`logseq.DB.watchQuery({ query, inputs, limit }, onChange)` and retain the
+Await `logseq.DB.watchQuery({ query, inputs, limit }, onChange)` and retain the
 returned function. Call `await stop()` to release the window. Each row
 must be a tuple whose first field is a unique string or numeric ID. Use
 a stable query order. The initial update has `reset: true`. Clear old
@@ -522,7 +519,13 @@ when generating a plugin from a short description.
 | Read details or grade a card | `ui.actionCard({ title, body, actions })` | Title hierarchy, single action emphasis or a two-column action grid |
 
 Use `ui.column([...])` to combine a list with a detail card. The optional
-`heading` on a list can include a count. A shortcut with no icon displays
+`heading` on a list can include a count. In the sidebar, a heading makes
+the list collapsible like Favorites and Recent. Use `headingActions` for
+up to three icon buttons beside it, such as
+`[{ icon: 'plus', label: 'New tab', onPress: createTab }]`.
+The host uses the label for the tooltip and accessibility. Sidebar
+buttons default to a compact 28 px height and a quiet background.
+A shortcut with no icon displays
 its label. Keep search mounted during
 empty states. For example, change `items` to an empty array and provide
 `emptyLabel`. Keep the selected ID in plugin state and pass its string value
