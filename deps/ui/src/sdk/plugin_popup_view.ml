@@ -74,26 +74,39 @@ let surfaces kind =
     else None)
 
 let destinations () =
-  List.map (fun (key, surface) ->
-    key, Plugin_protocol.surface_title surface.Plugin_host.surface_descriptor)
+  List.filter_map (fun (key, surface) ->
+    let descriptor = surface.Plugin_host.surface_descriptor in
+    if Plugin_protocol.surface_opening descriptor <> None then None
+    else Some (key, Plugin_protocol.surface_title descriptor))
     (surfaces Plugin_protocol.Pane_surface)
   |> List.sort compare
 
-let embedded kind ~key ~unavailable = scoped (fun ctx ->
-  let surface = Logseq_el.own ctx (Signal.map (fun _ -> List.assoc_opt key (surfaces kind))
+let embedded kind ~leaf ~key ~unavailable = scoped (fun ctx ->
+  let lookup () =
+    let entries = surfaces kind in
+    match List.assoc_opt key entries with
+    | Some surface when Plugin_protocol.surface_instance_slot surface.Plugin_host.surface_descriptor <> None ->
+        List.find_map (fun (_, child) ->
+          match Plugin_protocol.surface_opening child.Plugin_host.surface_descriptor with
+          | Some (parent, id) when Some id = leaf && child.surface_id ^ "/" ^ parent = key -> Some child
+          | _ -> None) entries
+    | entry -> entry in
+  let surface = Logseq_el.own ctx (Signal.map (fun _ -> lookup ())
     (Plugin_host.dirty_value ctx.Lui_ui.ui_scheduler)) in
   column ~grow:1. ~min_width:0 ~min_height:0
     [ keyed ~source:(reactive (fun entry -> [entry]) surface)
-        ~key:Option.is_some ~cmp:Bool.compare ~mount:(fun item ->
+        ~key:(Option.map (fun entry ->
+          Plugin_protocol.surface_key entry.Plugin_host.surface_descriptor))
+        ~cmp:(Option.compare String.compare) ~mount:(fun item ->
           if Option.is_none (Signal.get item) then unavailable ()
           else scoped (fun child ->
             surface_panel ~fill:true ~frameless:true
               (Logseq_el.own child (Signal.map Option.get item)))) ])
 
-let pane = embedded Plugin_protocol.Pane_surface
+let pane ~leaf = embedded Plugin_protocol.Pane_surface ~leaf:(Some leaf)
 let sidebar ~key =
   Ui_components.with_props [Ui_components.Prop.overflow `hidden]
-    (embedded Plugin_protocol.Sidebar_surface ~key ~unavailable:(fun () -> Logseq_el.nothing))
+    (embedded Plugin_protocol.Sidebar_surface ~leaf:None ~key ~unavailable:(fun () -> Logseq_el.nothing))
 
 let overlay ctx =
   let visible_s = Plugin_host.popup_visible_value ctx.Lui_ui.ui_scheduler in

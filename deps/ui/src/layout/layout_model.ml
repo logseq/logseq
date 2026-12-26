@@ -377,26 +377,61 @@ let balanced_split s a b =
   let ca = h_cols a and cb = h_cols b in
   Split { s with a; b; ratio = float ca /. float (ca + cb) }
 
-let insert_leaf st leaf_id dir ratio right =
-  let split_id, st = fresh st in
-  let rec insert = function
-    | Leaf l as a when l.leaf_id = leaf_id ->
-        Split { split_id; dir; ratio; a; b = Leaf right }
-    | Leaf _ as node -> node
-    | Split s as node ->
-        let a = insert s.a and b = insert s.b in
-        if a == s.a && b == s.b then node
-        else if s.dir = H && dir = H then balanced_split s a b
-        else Split { s with a; b }
-  in
-  map_active st (fun w -> { w with root = insert w.root; focus = right.leaf_id })
+let rec edit_split ~balance id edit = function
+  | Leaf l when l.leaf_id = id -> edit l
+  | Leaf _ as node -> node
+  | Split s as node ->
+      let visit = edit_split ~balance id edit in
+      let a = visit s.a and b = visit s.b in
+      if a == s.a && b == s.b then node
+      else if balance && s.dir = H then balanced_split s a b
+      else Split { s with a; b }
 
-let split_leaf ?(initial_ratio = 0.5) st leaf_id dir payload =
+let insert_leaf ~balance st leaf_id dir ratio right =
+  let split_id, st = fresh st in
+  let insert l = Split { split_id; dir; ratio; a = Leaf l; b = Leaf right } in
+  map_active st (fun w ->
+    { w with root = edit_split ~balance:(balance && dir = H) leaf_id insert w.root;
+             focus = right.leaf_id })
+
+let split_leaf ?(initial_ratio = 0.5) ?(balance = true) st leaf_id dir payload =
   match find_leaf leaf_id (active st).root with
   | None -> st
   | Some _ ->
       let id, st = fresh st in
-      insert_leaf st leaf_id dir initial_ratio (mk_leaf id payload)
+      insert_leaf ~balance st leaf_id dir initial_ratio (mk_leaf id payload)
+
+(* A preview only divides its source leaf. On acceptance rebalance the
+   same ancestors as a direct split, preserving leaf IDs and visits. *)
+let accept_split st id payload =
+  map_active st (fun w ->
+    let root = edit_split ~balance:true id (fun l -> Leaf { l with payload }) w.root in
+    if root == w.root then w else { w with root; focus = id })
+
+(* Keep the current siblings, including edits or scrolls made while the
+   picker was visible. A normal close would redistribute all their shares. *)
+let dismiss_previews matches w =
+  let rec strip = function
+    | Leaf l when matches l -> None
+    | Leaf _ as n -> Some n
+    | Split s as n ->
+        match strip s.a, strip s.b with
+        | None, x | x, None -> x
+        | Some a, Some b ->
+            Some (if a == s.a && b == s.b then n else Split { s with a; b })
+  in
+  match strip w.root with
+  | None -> w
+  | Some root when root == w.root -> w
+  | Some root ->
+      let rec previous last = function
+        | [] -> w.focus
+        | l :: _ when l.leaf_id = w.focus ->
+            if matches l then last else w.focus
+        | l :: rest -> previous (if matches l then last else l.leaf_id) rest
+      in
+      let focus = previous (List.hd (leaves root)).leaf_id (leaves w.root) in
+      { w with root; focus }
 
 (* Balanced ratio targets for every horizontal split on the path from
    the root to [leaf_id], outermost first: each split's ratio becomes

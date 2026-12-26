@@ -33,7 +33,7 @@ module.exports = (env = {}) => {
     },
     resolve: {
       extensions: ['.ts', '.tsx', '.js'],
-      alias: { '@logseq/libs$': sdk },
+      alias: { '@logseq/libs/quickjs$': sdk, '@logseq/libs$': sdk },
     },
     optimization: { splitChunks: false, runtimeChunk: false },
     plugins: [new webpack.optimize.LimitChunkCountPlugin({ maxChunks: 1 })],

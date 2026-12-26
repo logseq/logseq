@@ -214,6 +214,13 @@ let run command_source read_source url_base =
         String.sub text 0 i ^ target
         ^ String.sub text (i + plen) (String.length text - i - plen)
   in
+  let future = replace_first (manifest ()) "{"
+    {|{"minHostVersion":"9999.0.0",|} in
+  check "incompatible update cannot replace a running package"
+    (error_is "manifest:version-not-supported"
+       (Plugin_packages.install_files ~theme_text:None ~manifest_text:future ~main_text:"throw 0")
+     && loaded () && read_file main_path = command_source
+     && List.mem "lifecycle-echo" (portable_command_keys ()));
   let swapped = replace_first command_source "lifecycle-echo" "lifecycle-echO2" in
   check "rewrite actually differs" (swapped <> command_source);
   write_file main_path swapped;

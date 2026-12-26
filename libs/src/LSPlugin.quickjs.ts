@@ -114,7 +114,8 @@ export interface QuickjsConsole {
 }
 
 declare global {
-  const console: QuickjsConsole
+  interface Console extends QuickjsConsole {}
+  var console: Console
 }
 
 const capabilityNames = [
@@ -143,6 +144,11 @@ export interface PortablePluginInfo {
   readonly id: string
   readonly runtime: 'quickjs'
   readonly grantedCapabilities: readonly QuickjsCapability[]
+  readonly workspace?: {
+    readonly version: number
+    readonly operations: readonly string[]
+    readonly granted: boolean
+  }
 }
 
 export interface PortablePageMetadata {
@@ -168,6 +174,32 @@ export interface DBChange {
   txData: IDatom[]
   txMeta?: TransactionMeta
   truncated?: boolean
+}
+
+export interface WorkspaceTab {
+  readonly id: number
+  readonly index: number
+  readonly active: boolean
+  readonly split: boolean
+  readonly closable: boolean
+}
+export type Rating = 'again' | 'hard' | 'good' | 'easy'
+export interface AnswerFooter {
+  readonly ratings: readonly Rating[]
+  readonly split: boolean
+}
+export interface FooterPresentation {
+  readonly ratings: readonly Rating[]
+  readonly showIntervals: boolean
+}
+
+type WorkspaceRequests = {
+  layout: {
+    [K in keyof LayoutProvider]: { method: K; input: Parameters<LayoutProvider[K]>[0] }
+  }[keyof LayoutProvider]
+  sidebar: { method: 'sections'; input: Record<string, never> }
+  'workspace.tab': { method: 'badge'; input: WorkspaceTab }
+  'flashcards.answer.footer': { method: 'ratings'; input: AnswerFooter }
 }
 
 export interface QuickjsHost {
@@ -266,9 +298,9 @@ export interface QuickjsHost {
   navigateBack(): Promise<void>
   navigateForward(): Promise<void>
   getHostInfo(): Promise<Data>
-  registerWorkspaceProvider(kind: 'layout' | 'sidebar', key: string, project: (request: {
-    [K in keyof LayoutProvider]: { method: K; input: Parameters<LayoutProvider[K]>[0] }
-  }[keyof LayoutProvider]) => unknown): Promise<void>
+  registerWorkspaceProvider<K extends keyof WorkspaceRequests>(
+    kind: K, key: string, project: (request: WorkspaceRequests[K]) => unknown
+  ): Promise<void>
   registerChrome(descriptor: Data, fn: unknown): Promise<void>
   subscribeEvent(name: string, fn: unknown): Promise<void>
   networkFetch(request: Data): Promise<Data>
@@ -285,6 +317,18 @@ export interface SettingSchemaEntry {
   readonly description?: string
   readonly default?: boolean | number | string
   readonly choices?: readonly string[]
+}
+
+export interface PaneDescriptor {
+  readonly key: string
+  readonly title: string
+  /** Allow a scoped caller to discover and open this pane. */
+  readonly agentOpen?: boolean
+}
+export interface PaneInstance {
+  /** Opaque and unique within this plugin activation. */
+  readonly id: string
+  onClose(dispose: () => void): void
 }
 
 export interface UiSurfaceDescriptor {
@@ -778,7 +822,18 @@ function pluginInfo(value: PortablePluginInfo): Readonly<PortablePluginInfo> {
   ) {
     failure('Invalid_request')
   }
+  const workspace = value.workspace
+  if (workspace !== undefined && (
+    !Number.isSafeInteger(workspace?.version) || workspace.version < 1 ||
+    !Array.isArray(workspace.operations) ||
+    workspace.operations.some(name => typeof name !== 'string') ||
+    workspace.granted !== grants.includes('editor_command')
+  )) failure('Invalid_request')
   return surface({
+    ...(workspace && { workspace: Object.freeze({
+      version: workspace.version, granted: workspace.granted,
+      operations: Object.freeze([...workspace.operations]),
+    }) }),
     id: value.id,
     runtime: value.runtime,
     grantedCapabilities: Object.freeze([...grants]),
@@ -1088,15 +1143,18 @@ async function serializeUiTree(
   node: unknown,
   depth: number,
   path: string[],
-  pending: Map<string, UiEventHandler>
+  pending: Map<string, UiEventHandler>,
+  reads: Set<object>
 ): Promise<Data> {
   if (depth > 64) failure('Resource_limit')
   if (
     node !== null &&
     typeof node === 'object' &&
     stateRefs.has(node as object)
-  )
-    return await serializeUiTree((node as StateRef<unknown>).value, depth, path, pending)
+  ) {
+    reads.add(node)
+    return serializeUiTree((node as StateRef<unknown>).value, depth, path, pending, reads)
+  }
   if (typeof node === 'function')
     return { slot: await slotFor(path, node as UiEventHandler, pending) }
   if (node === null || typeof node === 'boolean') return node as Data
@@ -1112,7 +1170,7 @@ async function serializeUiTree(
     if (node.length > 512) failure('Resource_limit')
     const out: Data[] = []
     for (let index = 0; index < node.length; index++)
-      out.push(await serializeUiTree(node[index], depth + 1, [...path, String(index)], pending))
+      out.push(await serializeUiTree(node[index], depth + 1, [...path, String(index)], pending, reads))
     return out
   }
   if (typeof node === 'object') {
@@ -1125,7 +1183,7 @@ async function serializeUiTree(
       /* Optional props authored as undefined are omitted, matching data(). */
       const value = (node as { [key: string]: unknown })[key]
       if (value === undefined) continue
-      out[key] = await serializeUiTree(value, depth + 1, [...path, key], pending)
+      out[key] = await serializeUiTree(value, depth + 1, [...path, key], pending, reads)
     }
     return out
   }
@@ -1140,25 +1198,17 @@ export interface StateRef<T> {
   value: T
 }
 
-const panelBindings = new Map<string, () => unknown>()
+type Binding = { build: () => unknown; reads: Set<object> | null }
+const panelBindings = new Map<string, Binding>()
+const dirtySurfaces = new Set<string>()
+let currentReads: Set<object> | undefined
+let revision = 0
+const stateRefs = new WeakMap<object, number>()
 let renderQueued = false
-/* Set when a state write lands during a pass: the pass re-runs instead of a
-   second pass racing it. Two passes in flight could deliver an older tree after
-   a newer one and leave the host showing stale content. */
-let renderDirty = false
-/* A state write outside a host invocation has no turn to serialize in: the
-   runtime only executes while the host drives it. Remember the write and push
-   it at the end of the next invocation instead of dropping the render. */
-let renderDeferred = false
 
 function scheduleRender(): void {
-  if (panelBindings.size === 0) return
-  if (!activeHost) {
-    renderDeferred = true
-    return
-  }
-  renderDirty = true
-  if (renderQueued) return
+  // Writes outside a host invocation remain queued until the next turn.
+  if (!activeHost || renderQueued || !dirtySurfaces.size) return
   renderQueued = true
   track(Promise.resolve().then(runRender))
 }
@@ -1168,13 +1218,34 @@ function scheduleRender(): void {
    initial, explicit and reactive updates share one cleanup path. */
 async function publishTree(
   surface: string,
-  build: () => unknown | Promise<unknown>
+  build: () => unknown,
+  reactive = false
 ): Promise<void> {
   const pending = new Map<string, UiEventHandler>()
+  const reads = new Set<object>()
+  const started = revision
   try {
-    const tree = await serializeUiTree(await build(), 0, [surface], pending)
+    let result: unknown
+    currentReads = reads
+    try {
+      result = build()
+    } finally {
+      currentReads = undefined
+    }
+    // Reads after an await cannot be attributed to a single concurrent view.
+    const asyncView = typeof (result as PromiseLike<unknown> | null)?.then === 'function'
+    const tree = await serializeUiTree(await result, 0, [surface], pending, reads)
     await call((host) => host.setUiTree(surface, tree))
     commitHandlers(surface, pending)
+    if (reactive) {
+      panelBindings.set(surface, { build, reads: asyncView ? null : reads })
+      // A write can land before the first binding exists, or while the next
+      // tree is switching to a previously unread state ref.
+      if (revision !== started && (asyncView || [...reads].some(ref => stateRefs.get(ref)! > started))) {
+        dirtySurfaces.add(surface)
+        scheduleRender()
+      }
+    }
   } catch (error) {
     rollbackHandlers(surface, pending)
     throw error
@@ -1183,36 +1254,40 @@ async function publishTree(
 
 /* One pass at a time, repeated until the tree stops changing. */
 async function runRender(): Promise<void> {
-  while (renderDirty) {
-    renderDirty = false
-    for (const [key, view] of panelBindings) {
-      try {
-        await publishTree(key, view)
-      } catch (error) {
-        /* A rejected render (malformed tree, host-side rejection) must be
-           visible: the surface keeps showing the previous tree. */
-        diagnostic('error', [error instanceof Error ? error : String(error)])
-      }
+  while (dirtySurfaces.size) {
+    const key = dirtySurfaces.values().next().value!
+    dirtySurfaces.delete(key)
+    const binding = panelBindings.get(key)!
+    try {
+      await publishTree(key, binding.build, true)
+    } catch (error) {
+      // Keep the accepted tree. A later write can repair a failed branch.
+      binding.reads = null
+      diagnostic('error', [error instanceof Error ? error : String(error)])
     }
   }
   renderQueued = false
 }
 
-const stateRefs = new WeakSet<object>()
 
 export function state<T>(initial: T): StateRef<T> {
   let current = initial
   const ref = {
     get value() {
+      currentReads?.add(ref)
       return current
     },
     set value(next: T) {
       if (Object.is(next, current)) return
       current = next
+      stateRefs.set(ref, ++revision)
+      for (const [key, binding] of panelBindings) {
+        if (!binding.reads || binding.reads.has(ref)) dirtySurfaces.add(key)
+      }
       scheduleRender()
     },
   }
-  stateRefs.add(ref)
+  stateRefs.set(ref, revision)
   return ref
 }
 
@@ -1369,7 +1444,7 @@ export const ui = surface({
   input(props: {
     value?: unknown
     placeholder?: unknown
-    onChange: UiEventHandler
+    onChange: (event: { value: string }) => unknown
     onSubmit?: UiEventHandler
   }): UiTree {
     checkedKeys(props as UiProps, ['value', 'placeholder', 'onChange', 'onSubmit'])
@@ -1928,7 +2003,8 @@ function surfaceDescriptor(
   descriptor: UiSurfaceDescriptor, kind: SurfaceKind
 ): UiSurfaceDescriptor {
   const copy = data(descriptor)
-  const allowedKeys = kind === 'popup' ? ['key', 'title', 'width', 'height', 'chrome'] : ['key', 'title']
+  const allowedKeys = kind === 'popup' ? ['key', 'title', 'width', 'height', 'chrome']
+    : kind === 'pane' ? ['key', 'title', 'agentOpen'] : ['key', 'title']
   if (
     !copy ||
     typeof copy !== 'object' ||
@@ -1936,6 +2012,7 @@ function surfaceDescriptor(
     Object.keys(copy).some((key) => !allowedKeys.includes(key)) ||
     typeof copy.key !== 'string' ||
     typeof copy.title !== 'string' ||
+    (copy.agentOpen !== undefined && typeof copy.agentOpen !== 'boolean') ||
     !/^[a-zA-Z0-9_.-]+$/.test(copy.key) ||
     !copy.title.length ||
     (copy.width !== undefined &&
@@ -1955,6 +2032,7 @@ function surfaceDescriptor(
     height?: number
     chrome?: string
   }
+  if (typeof copy.agentOpen === 'boolean') Object.assign(surface, { agentOpen: copy.agentOpen })
   if (typeof copy.width === 'number') surface.width = copy.width
   if (typeof copy.height === 'number') surface.height = copy.height
   if (typeof copy.chrome === 'string') surface.chrome = copy.chrome
@@ -1971,8 +2049,48 @@ async function registerSurface(
   const surface = surfaceDescriptor(descriptor, kind)
   const key = surface.key
   await call((host) => host.registerSurface(surface))
-  await publishTree(key, view)
-  panelBindings.set(key, view)
+  await publishTree(key, view, true)
+}
+
+async function registerPaneFactory(
+  descriptor: PaneDescriptor,
+  create: (instance: PaneInstance) => () => UiTree
+): Promise<void> {
+  const surface = surfaceDescriptor(descriptor, 'pane')
+  if (typeof create !== 'function') failure('Invalid_request')
+  const cleanups = new Map<string, Set<() => void>>()
+  const instanceSlot = await allocateUiCallback(async event => {
+    if (!event || typeof event !== 'object' || Array.isArray(event) ||
+        typeof event.key !== 'string' || !/^:[0-9]+$/.test(event.key) ||
+        typeof event.opened !== 'boolean') failure('Invalid_request')
+    const id = event.key
+    const close = () => {
+      const handlers = cleanups.get(id)
+      cleanups.delete(id)
+      panelBindings.delete(id)
+      dirtySurfaces.delete(id)
+      commitHandlers(id, new Map())
+      handlers?.forEach(dispose => dispose())
+    }
+    if (!event.opened) return close()
+    if (cleanups.has(id)) failure('Invalid_request')
+    const handlers = new Set<() => void>()
+    cleanups.set(id, handlers)
+    try {
+      const build = create({ id, onClose: dispose => { handlers.add(dispose) } })
+      if (typeof build !== 'function') failure('Invalid_request')
+      await publishTree(id, build, true)
+    } catch (error) {
+      close()
+      throw error
+    }
+  })
+  try {
+    await call(host => host.registerSurface({ ...surface, instanceSlot } as UiSurfaceDescriptor))
+  } catch (error) {
+    releaseSlots([Promise.resolve(instanceSlot)])
+    throw error
+  }
 }
 
 function graphSchema<T>(method: string, ...args: unknown[]): Promise<T> {
@@ -2016,6 +2134,12 @@ export const logseq = surface({
         return track(registerSurface({ key, title: key }, provider, 'sidebar'))
       return call((host) => host.registerWorkspaceProvider('sidebar', surfaceKey(key), () => provider))
     },
+    /** Add a short label to each visible tab. The host handles focus, drag and close. */
+    registerTabBadge(key: string, badge: (tab: WorkspaceTab) => string | null): Promise<void> {
+      if (typeof badge !== 'function') failure('Invalid_request')
+      return call(host => host.registerWorkspaceProvider('workspace.tab', surfaceKey(key),
+        ({ input }) => ({ badge: badge(input) })))
+    },
     registerLayout(key: string, provider: LayoutProvider): Promise<void> {
       if (!provider || typeof provider.tabs !== 'function' ||
           typeof provider.arrange !== 'function' || typeof provider.canvas !== 'function')
@@ -2027,6 +2151,14 @@ export const logseq = surface({
           case 'canvas': return provider.canvas(request.input)
         }
       }))
+    },
+  }),
+  Flashcards: surface({
+    /** Reorder the native controls without access to the card or its schedule. */
+    registerAnswerFooter(key: string, present: (footer: AnswerFooter) => FooterPresentation): Promise<void> {
+      if (typeof present !== 'function') failure('Invalid_request')
+      return call(host => host.registerWorkspaceProvider('flashcards.answer.footer', surfaceKey(key),
+        ({ input }) => present(input)))
     },
   }),
   Editor: surface({
@@ -2510,10 +2642,17 @@ export const logseq = surface({
     /** Add a searchable, restorable destination to the workspace. All
      * openings of this surface share its reactive state. */
     async pane(
-      descriptor: Pick<UiSurfaceDescriptor, 'key' | 'title'>,
+      descriptor: PaneDescriptor,
       view: () => UiTree
     ): Promise<void> {
       return registerSurface(descriptor, view, 'pane')
+    },
+    /** Create state once per opening. Switching tabs does not close the pane. */
+    paneFactory(
+      descriptor: PaneDescriptor,
+      create: (instance: PaneInstance) => () => UiTree
+    ): Promise<void> {
+      return track(registerPaneFactory(descriptor, create))
     },
     /* plugin-controlled popup visibility: close after selection, open
        from a command, etc. Toolbar toggling stays host-driven. */
@@ -2736,10 +2875,7 @@ async function withHost<T>(
   activeHost = host
   try {
     const result = await action()
-    if (renderDeferred) {
-      renderDeferred = false
-      scheduleRender()
-    }
+    scheduleRender()
     await drainHostContinuations()
     return result
   } finally {

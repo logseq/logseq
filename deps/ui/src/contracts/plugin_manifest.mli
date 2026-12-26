@@ -37,5 +37,6 @@ val valid_id : string -> bool
 val valid_main : string -> bool
 val capability_to_string : Plugin_protocol.capability -> string
 val validate : Json.t -> (t, error) result
+val check_host : version:string -> t -> (t, error) result
 val load_mode : t -> [> `commands | `read_only ]
 val renderers : t -> string list

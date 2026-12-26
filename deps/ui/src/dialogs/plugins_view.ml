@@ -623,6 +623,28 @@ let portable_setting_control ~id entry value : t =
               | _ -> write (Json.String text_value))
             [] ]
 
+let access_label = function
+  | Plugin_protocol.Editor_command -> t "plugin/access-editor-command"
+  | Editor_read -> t "plugin/access-editor-read"
+  | Graph_read -> t "plugin/access-graph-read"
+  | Graph_write -> t "plugin/access-graph-write"
+  | Db_query -> t "plugin/access-db-query"
+  | Assets -> t "plugin/access-assets"
+  | Network _ -> t "plugin/access-network"
+
+let workspace_control key slot (provider : Workspace_providers.contribution) =
+  let open Workspace_providers in
+  let message, action = match provider.status with
+    | Active -> I18n.tf "plugin/workspace-active" [slot], t "plugin/workspace-reset"
+    | Standby -> I18n.tf "plugin/workspace-standby" [slot], t "plugin/workspace-use"
+    | Rejected method_ ->
+        I18n.tf "plugin/workspace-rejected" [slot; method_], t "ui/retry" in
+  row ~key ~gap:8 ~cross:`center
+    [ column ~key:"summary" ~grow:1. [paragraph ~font_size:"0.8125rem" ~value:message []]
+    ; Ui_components.button ~key:"select" ~text:action ~label:(I18n.tf "plugin/workspace-action" [action; slot])
+        ~variant:`outline ~size:`sm ~height:26 ~padding_horizontal:8
+        ~on_press:(fun _ -> provider.select ()) [] ]
+
 (* Installed portable package card: one card per package in the native
    store, themes included — themes never have a QuickJS instance, so the
    runner-based enumeration alone made them invisible here. Disable and
@@ -645,6 +667,10 @@ let portable_package_card ~key (info : Package_host.info) : t =
   let status =
     (match info.error with
      | Some error ->
+         let error = match error, info.minimum_host with
+           | "manifest:version-not-supported", Some required ->
+               I18n.tf "plugin/minimum-host" [required; Version.app]
+           | _ -> error in
          [ text ~key:"err" ~font_size:"0.75rem" ~foreground:"hsl(var(--destructive))"
              ~value:error [] ]
      | None -> [])
@@ -699,12 +725,27 @@ let portable_package_card ~key (info : Package_host.info) : t =
            else
              [ Ui_components.with_props [ Ui_components.Prop.opacity 0.7 ]
                  (paragraph ~key:"desc" ~font_size:"0.75rem" ~value:info.description []) ])
+        @ (match info.capabilities with
+           | [] -> []
+           | capabilities ->
+               [ paragraph ~key:"capabilities" ~font_size:"0.75rem"
+                   ~value:(I18n.tf "plugin/requested-access" [String.concat ", " (List.map access_label capabilities)]) [] ])
         @ status
+        @ List.filter_map Fun.id
+          [ Option.map (workspace_control "layout" (t "settings.core-plugins/layout"))
+              (Workspace_providers.Layout.contribution id)
+          ; Option.map (workspace_control "sidebar" (t "settings.core-plugins/left-sidebar"))
+              (Workspace_providers.Sidebar.contribution id)
+          ; Option.map (workspace_control "tab" (t "plugin/workspace-tab"))
+              (Workspace_providers.Tab.contribution id)
+          ; Option.map (workspace_control "footer" (t "plugin/workspace-footer"))
+              (Workspace_providers.Answer_footer.contribution id) ]
         @ settings))
 
 let portable_section ~key ~search ~cat : t =
+  scoped (fun context ->
   reactive
-    (fun _dirty ->
+    (fun _dirty _layout _sidebar _tab _footer ->
       let packages =
         Package_host.list ()
         |> List.filter (fun (info : Package_host.info) ->
@@ -724,6 +765,10 @@ let portable_section ~key ~search ~cat : t =
                portable_package_card ~key:("pp-" ^ string_of_int i) info)
                infos))
     (Plugin_host.dirty_value (Signal.scheduler ()))
+    (Workspace_providers.Layout.revision context)
+    (Workspace_providers.Sidebar.revision context)
+    (Workspace_providers.Tab.revision context)
+    (Workspace_providers.Answer_footer.revision context))
 
 let installed_panel ~key ~search ~cat ~search_st ~cat_st =
   let plugins =

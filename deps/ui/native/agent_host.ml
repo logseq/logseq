@@ -92,6 +92,14 @@ let snapshot () =
       | _ -> None in
     { id = leaf.leaf_id; kind = pane_kind leaf.payload; document } in
   let panes = List.map convert (L.leaves ws.root) in
+  let plugin_panes = Plugin_host.portable_surfaces () |> List.filter_map (fun surface ->
+    let d = surface.Plugin_host.surface_descriptor in
+    if not (Plugin_protocol.surface_agent_open d) then None else
+    let key = surface.surface_id ^ "/" ^ Plugin_protocol.surface_key d in
+    let existing = List.find_map (fun (leaf : L.leaf) ->
+      if leaf.payload = L.Plugin ("logseq.sdk-pane", Some key) then Some leaf.leaf_id else None)
+      (L.leaves ws.root) in
+    Some (key, existing)) |> List.sort compare in
   let owner = match Editor_state.selection_scope () with
     | "main" -> route
     | scope -> Layout_state.pane_of_scope scope in
@@ -105,7 +113,7 @@ let snapshot () =
     | Dark -> "dark" | Light -> "light" in
   { window = Lazy.force window; generation = !generation; repo;
     workspace = ws.ws_id; focus = ws.focus; panes; selection;
-    revision = model.context_revision; enabled;
+    revision = model.context_revision; enabled; plugin_panes;
     platform = (if Platform.is_mac () then "macOS" else if Sys.win32 then "Windows" else "Linux");
     theme; locale = Ui_services.doc_preferred_lang (); version = Version.app;
     layout = st.enabled }
@@ -124,7 +132,7 @@ let start ~principal ~source ~permissions ~root ~once =
   session
 
 let implemented =
-  [Discover; Context; Panes; Focus; Page; Block; Search; Pages; Tags; Properties; Open_page; Open_block; Insert; Move; Upsert]
+  [Discover; Context; Panes; Focus; Plugin_actions; Open_plugin; Page; Block; Search; Pages; Tags; Properties; Open_page; Open_block; Insert; Move; Upsert]
 
 let focus_pane s id =
   if Option.is_none (find_pane s id) then reject Missing;
@@ -134,13 +142,7 @@ let focus_pane s id =
   if binding s <> binding current || current.focus <> id then reject Conflict;
   `Assoc ["workspaceId", `Int current.workspace; "paneId", `Int current.focus]
 
-let navigate s session op args guard =
-  let pane = J.Util.(args |> member "paneId" |> to_int) in
-  let split = J.Util.(args |> member "split" |> to_bool) in
-  let uuid = J.Util.(args |> member "uuid" |> to_string) in
-  let payload, kind = if op = Open_page then L.Page uuid, "checkPage"
-    else L.Block uuid, "checkBlock" in
-  let* _ = Agent_graph.check_target ~repo:s.repo ~root:session.access.root ~kind uuid in
+let navigate_to s ~pane ~split payload guard =
   if guard () <> s then reject Stale;
   let st = layout_state () in
   let origin = Runtime.signal_get st.layout in
@@ -156,7 +158,6 @@ let navigate s session op args guard =
       try
         if guard () <> s then reject Stale;
         Layout_state.commit st change;
-        (* Publish the layout while the prepared document is still held by Pane_items. *)
         Runtime.flush_now ();
         resolve ()
       with exn -> fail exn)) in
@@ -165,6 +166,15 @@ let navigate s session op args guard =
   | Some leaf when leaf.payload = payload ->
       Js.Promise.resolve (`Assoc ["workspaceId",`Int actual.ws_id; "paneId",`Int actual.focus])
   | _ -> reject Conflict
+
+let navigate s session op args guard =
+  let pane = J.Util.(args |> member "paneId" |> to_int) in
+  let split = J.Util.(args |> member "split" |> to_bool) in
+  let uuid = J.Util.(args |> member "uuid" |> to_string) in
+  let payload, kind = if op = Open_page then L.Page uuid, "checkPage"
+    else L.Block uuid, "checkBlock" in
+  let* _ = Agent_graph.check_target ~repo:s.repo ~root:session.access.root ~kind uuid in
+  navigate_to s ~pane ~split payload guard
 
 let approval_ms = 120_000
 
@@ -266,13 +276,21 @@ let execute ~select ~read_state ~focus ~valid session name args =
             else Js.Promise.resolve [] in
           Js.Promise.resolve (describe_context ~selection g s)
       | Panes -> Js.Promise.resolve (panes g s)
+      | Plugin_actions -> Js.Promise.resolve (plugin_actions s)
+      | Open_plugin ->
+          let key = J.Util.(args |> member "target" |> to_string) in
+          (match List.assoc_opt key s.plugin_panes with
+           | None -> reject Denied
+           | Some (Some id) -> Js.Promise.resolve (focus s id)
+           | Some None ->
+               navigate_to s ~pane:g.source.id ~split:true (L.Plugin ("logseq.sdk-pane", Some key)) guard)
       | Focus -> Js.Promise.resolve (focus s J.Util.(args |> member "paneId" |> to_int))
       | Page | Block | Search | Pages | Tags | Properties ->
           Agent_graph.query ~repo:s.repo ~root:g.root ~expired:(fun () -> not (valid ())) tool args
       | Open_page | Open_block -> navigate s session tool.op args guard
       | Insert | Upsert | Move -> mutate session s guard tool args in
     (match tool.op with
-     | Open_page | Open_block | Focus ->
+     | Open_page | Open_block | Focus | Open_plugin ->
          let after = read_state () in
          if binding after <> g.binding || not (Atomic.get g.live) then reject Stale;
          g.context <- None

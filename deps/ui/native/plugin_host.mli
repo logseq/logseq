@@ -156,6 +156,7 @@ type portable_surface = {
   surface_descriptor : Plugin_protocol.surface_descriptor;
   surface_tree : Plugin_ui.node option;
 }
+val sync_panes : repo:string option -> (string * int) list Lazy.t -> unit
 val portable_surfaces : unit -> portable_surface list
 val invoke_surface_event :
   ?writes:Plugin_broker.write_services ->

@@ -10,7 +10,7 @@ let initial =
   {window="window"; generation=1; repo="/not-for-disclosure/private"; workspace=1; focus=3;
    panes=[{id=2; kind="page"; document=Some source}; {id=3; kind="chats"; document=None}];
    selection=2,[selected]; revision=7; enabled=["layout";"chats"]; platform="macOS";
-   theme="dark"; locale="en"; version="1"; layout=true}
+   theme="dark"; locale="en"; version="1"; layout=true; plugin_panes=[]}
 
 let session ?(principal=Chats 3) ?(once=false) ?(root=Whole_graph) permissions =
   let access = grant ~principal ~source:2 ~permissions ~root initial in
@@ -78,6 +78,28 @@ let () =
     `Assoc ["workspaceId",`Int 1; "paneId",`Int pane]) nav "focusPane" args in
   assert (member "paneId" result = `Int 2);
   expect "staleContext" (run ~read_state:(fun () -> !state) nav "focusPane" args);
+  let target = "study/queue" in
+  let visible = { initial with plugin_panes = [target, Some 4];
+    panes = initial.panes @ [{id=4; kind="plugin"; document=None}] } in
+  let read_state () = visible in
+  let plugin_session = session [App_read;Navigate] in
+  let args = ["context", run ~read_state plugin_session "listCapabilities" [] |> member "context"] in
+  let actions = run ~read_state plugin_session "listPluginActions" args |> member "actions" |> to_list in
+  assert (List.map (member "target") actions = [`String target]);
+  expect "denied" (run ~read_state (session [App_read]) "listPluginActions" args);
+  expect "denied" (run ~read_state plugin_session "openPluginPane" (("target",`String "other/queue")::args));
+  let args = ("target",`String target)::args in
+  expect "cancelled" (run ~read_state ~valid:(fun () -> false) plugin_session "openPluginPane" args);
+  expect "unsupported" (run plugin_session "openPluginPane" args);
+  let switched = session [App_read;Navigate] in
+  let ctx = run ~read_state switched "listCapabilities" [] |> member "context" in
+  expect "staleContext" (run ~read_state:(fun () -> {visible with repo="other-graph"})
+    switched "openPluginPane" ["context",ctx; "target",`String target]);
+  assert (not (Atomic.get switched.access.live));
+  let result = run ~read_state ~focus:(fun _ id ->
+    `Assoc ["workspaceId",`Int 1; "paneId",`Int id]) plugin_session "openPluginPane" args in
+  assert (member "paneId" result = `Int 4);
+  expect "staleContext" (run ~read_state plugin_session "openPluginPane" args);
   revoke nav.access;
   expect "denied" (run nav "listCapabilities" []);
   print_endline "agent grants, source vs focus, revocation, exact inputs and context invalidation: OK"

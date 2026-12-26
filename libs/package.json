@@ -6,7 +6,22 @@
   "main": "dist/lsplugin.user.js",
   "typings": "index.d.ts",
   "private": false,
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./dist/lsplugin.user.js"
+    },
+    "./quickjs": {
+      "types": "./dist/quickjs/LSPlugin.quickjs.d.ts",
+      "default": "./dist/quickjs/LSPlugin.quickjs.mjs"
+    },
+    "./*": "./*"
+  },
+  "bin": { "logseq-plugin": "scripts/quickjs.mjs" },
   "scripts": {
+    "prepack": "npm run build:quickjs-sdk",
+    "build:quickjs-sdk": "tsc -p tsconfig.quickjs.publish.json && node -e \"require('node:fs').renameSync('dist/quickjs/LSPlugin.quickjs.js', 'dist/quickjs/LSPlugin.quickjs.mjs')\"",
+    "test:quickjs": "node --experimental-transform-types --test scripts/test-quickjs-*.mjs",
     "build:quickjs": "webpack --config webpack.config.quickjs.js",
     "typecheck:quickjs": "tsc -p tsconfig.quickjs.json",
     "build:user": "webpack --mode production",
@@ -14,7 +29,7 @@
     "build:core": "webpack --config webpack.config.core.js --mode production",
     "dev:core": "pnpm build:core -- --mode development --watch",
     "generate:schema": "node scripts/extract-sdk-schema.js",
-    "build": "tsc && rm dist/*.js && pnpm build:user",
+    "build": "tsc && rm dist/*.js && pnpm build:user && pnpm build:quickjs-sdk",
     "lint": "prettier --check \"src/**/*.{ts, js}\"",
     "fix": "prettier --write \"src/**/*.{ts, js}\"",
     "build:docs": "typedoc src/LSPlugin.user.ts",

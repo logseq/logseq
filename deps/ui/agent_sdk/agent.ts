@@ -22,6 +22,16 @@ export interface Operations {
     input: { context: string; paneId: number }
     output: { workspaceId: number; paneId: number }
   }
+  /** List enabled plugin panes that explicitly allow navigation. */
+  listPluginActions: {
+    input: { context: string }
+    output: { actions: Array<{ target: string; effect: "openPane" }>; truncated: boolean }
+  }
+  /** Focus an open plugin pane or add it beside the source pane. */
+  openPluginPane: {
+    input: { context: string; target: string }
+    output: { workspaceId: number; paneId: number }
+  }
   /** Read the page and its descendants in outline order. */
   getPage: {
     input: { context: string; uuid: string }

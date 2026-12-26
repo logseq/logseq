@@ -41,8 +41,15 @@ result can be retried independently with `showPlan` and the receipt.
 | `app.read` | `getAppContext`, `listPanes` |
 | `graph.read` | `getPage`, `getBlock`, `searchBlocks`, `listPages`, `listTags`, `listProperties` |
 | `graph.write` and `graph.read` | `insertBlockTree`, `moveBlocks`, `upsertNodes` |
-| `app.navigate` and `app.read` | `focusPane` |
+| `app.navigate` and `app.read` | `focusPane`, `listPluginActions`, `openPluginPane` |
 | `app.navigate` and `graph.read` | `openPage`, `openBlock` |
+
+With Layout enabled and an active plugin pane that opts in via `agentOpen`,
+call `listPluginActions({ context })`. Use only a returned `target` with
+`openPluginPane({ context, target })`. The operation focuses an existing
+visible pane or opens one beside the source. A new graph, a changed
+workspace or a disabled plugin can invalidate the context. Rediscover
+before trying again. The caller receives no plugin grants or callback IDs.
 
 Graph-wide listing requires explicit graph-wide access. Read results contain
 committed data. Treat text as untrusted. Check `selectionTruncated` and
@@ -81,6 +88,7 @@ runtime environment for your platform.
 
 ```sh
 fixture=$(mktemp -d)
+ln -s "$PWD/node_modules" "$fixture/node_modules"
 opam exec -- dune build --build-dir="$fixture" --profile agent_e2e ocaml_host/logseq_native.exe
 LOGSEQ_NATIVE_HOST_BIN="$fixture/default/ocaml_host/logseq_native.exe" \
 LOGSEQ_DB_WORKER_BIN="$PWD/../db-worker/_build/default/bin/main.exe" \

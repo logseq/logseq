@@ -352,7 +352,7 @@ let matches store target id =
     | Parent_block_uuid value -> List.assoc_opt "data-parentblockid" (data_attrs store id) = Some value
     | Cmdk_item_key value -> cmdk_item_key (data_attrs store id) = Some value) target
 
-let tree store ~visible_rect ~focused ~frame target visible =
+let tree store ~scale ~backing_scale ~visible_rect ~focused ~frame target visible =
   let nodes = Lui_store.preorder store |> List.filter_map (fun id ->
     if not (matches store target id) then None else
     let rect = visible_rect id in
@@ -375,7 +375,8 @@ let tree store ~visible_rect ~focused ~frame target visible =
       "rect", json_option (fun (r : Lui_scene.rect) ->
         `Assoc ["x", `Float r.x; "y", `Float r.y; "width", `Float r.w; "height", `Float r.h])
         rect ])) in
-  `Assoc ["frame", `Int frame; "nodes", `List nodes]
+  `Assoc ["frame", `Int frame; "scale", `Float scale; "backingScale", `Float backing_scale;
+          "nodes", `List nodes]
 
 let rec block (item : Model.block) : Yojson.Safe.t =
   `Assoc [

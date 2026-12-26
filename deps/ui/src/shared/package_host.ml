@@ -10,6 +10,8 @@ type info = {
   id : string;
   name : string;
   version : string;
+  minimum_host : string option;
+  capabilities : Plugin_protocol.capability list;
   description : string;
   author : string;
   is_theme : bool;

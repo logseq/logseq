@@ -148,6 +148,14 @@ let cases = [
     {|export async function run(host){
       await host.registerEditorCommand({key:"test",label:"Test"},()=>[]); return [];
     }|} (Error Permission_denied);
+  case "a pane factory requires a live callback"
+    {|export async function run(host){
+      await host.registerSurface({kind:"pane",key:"notes",title:"Notes",instanceSlot:17}); return [];
+    }|} (Error Invalid_request);
+  case "only pane descriptors can opt into agent navigation"
+    {|export async function run(host){
+      await host.registerSurface({kind:"sidebar",key:"notes",title:"Notes",agentOpen:true}); return [];
+    }|} (Error Invalid_request);
   case "callback slots cannot be supplied by JavaScript"
     {|export async function run(host){
       await host.registerEditorCommand({key:"test",label:"Test"},1); return [];
@@ -285,6 +293,20 @@ let network_probe () =
            ; "capabilities", Json.Array (Array.of_list (List.map (fun name -> Json.String name) capabilities)) ]
          @ network ))
   in
+  let compatible version =
+    Result.bind (manifest_with [] ["minHostVersion", Json.String version])
+      (Plugin_manifest.check_host ~version:"2.10.3") in
+  List.iter (fun required ->
+    if Result.is_error (compatible required) then failwith ("compatible version rejected: " ^ required))
+    ["2.9.99"; "2.10"; "2.10.3"];
+  List.iter (fun required ->
+    if compatible required <> Error (Plugin_manifest.Version_not_supported required) then
+      failwith ("future version accepted: " ^ required))
+    ["2.10.4"; "2.11"; "9999.0.0"];
+  List.iter (fun required ->
+    if compatible required <> Error (Plugin_manifest.Invalid_field "minHostVersion") then
+      failwith ("invalid minimum accepted: " ^ required))
+    ["2..3"; "x.y"; "-1.0"; "2.0.3.4"];
   (match manifest_with [ "network" ]
      [ "network", Json.Object [ "domains", Json.Array [| Json.String "API.EXAMPLE.com" |] ] ] with
    | Ok manifest when manifest.Plugin_manifest.capabilities = [network_grant [ "api.example.com" ]] -> ()

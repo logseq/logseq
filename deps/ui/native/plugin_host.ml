@@ -1117,6 +1117,20 @@ let invoke_surface_event ?writes ~id ~slot ~args services reads =
               resolve result; Ui_task.resolve ()))
             (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
 
+let sync_panes ~repo openings =
+  let send (id, runner, events) =
+    List.iter (fun (slot, args) ->
+      if Plugin_runner.current runner then begin
+        let plugin = Result.get_ok (Plugin_protocol.plugin_id id) in
+        let services, reads = Plugin_read_services.capture ~id:plugin in
+        ignore (invoke_surface_event ~id ~slot ~args services reads)
+      end) events in
+  Hashtbl.fold (fun id entry acc -> match !entry with
+    | Some p when Plugin_runner.current p.runner ->
+        let events = Plugin_runner.sync_panes p.runner ~repo openings in
+        if events = [] then acc else (id, p.runner, events) :: acc
+    | _ -> acc) command_plugins [] |> List.iter send
+
 let () =
   Plugin_renderer_hooks.dispatch_macro_hook := (fun plugin ~slot ~args ->
     let id = Plugin_protocol.plugin_id_value plugin in

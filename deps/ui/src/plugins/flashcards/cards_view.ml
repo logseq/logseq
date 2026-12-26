@@ -148,11 +148,15 @@ let info_btn st =
      ]))
 
 let rating_buttons st actions show_due =
+  let order, show_due = Workspace_sdk.Answer_footer.presentation ~actions ~show_due in
+  let ratings = List.mapi (fun i id ->
+    let action = List.find (fun (name, _, _, _) -> name = id) (Cards_state.ratings ()) in
+    id, (i, action)) actions in
   row ~key:"ratings" ~style_class:"ls-ratings" ~grow:1. ~min_width:0
     ~main:`center ~cross:`center ~gap:(if show_due then 32 else 14) ~flex_wrap:`wrap
-    (List.mapi (fun i id ->
-       let action = List.find (fun (name, _, _, _) -> name = id) (Cards_state.ratings ()) in
-       rating_btn ~show_due st i action) actions @ [ info_btn st ])
+    (List.map (fun id ->
+       let i, action = List.assoc id ratings in
+       rating_btn ~show_due st i action) order @ [ info_btn st ])
 
 (* cljs phase-locked option map: :init/:show-cloze hide children,
    :show-answer shows them (plus ignore-block-collapsed? — Decode drops
@@ -201,10 +205,11 @@ let rec card_view ~scope ~show_due st b phase =
                action_button ~key:"answers" ~id:"card-answers" ~label ~shortcut:"S"
                  ~tone:Plugin_ui.Accent (fun _ -> Cards_state.advance_phase st)
              | None ->
-               let ratings = rating_buttons st view.actions in
-               match show_due with
-               | None -> ratings true
-               | Some visible -> reactive ratings visible ])
+               Lui_elements.scoped (fun context ->
+                 let revision = Workspace_sdk.Answer_footer.revision context in
+                 match show_due with
+                 | None -> reactive (fun _ -> rating_buttons st view.actions true) revision
+                 | Some visible -> reactive (fun _ due -> rating_buttons st view.actions due) revision visible) ])
     ]
 
 (* the card subtree keyed on (eid, phase) — a fresh mount re-reads

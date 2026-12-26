@@ -13,6 +13,7 @@
     "forceConsistentCasingInFileNames": true,
     "types": [],
     "paths": {
+      "@logseq/libs/quickjs": ["./src/LSPlugin.quickjs.ts"],
       "@logseq/libs": ["./src/LSPlugin.quickjs.ts"]
     }
   },

@@ -11,7 +11,7 @@ void logseq.ready(async () => {
       ui.text({ content: 'Reading desk', size: 20, weight: 600 }),
       ui.input({
         value: query, placeholder: 'Filter pages',
-        onChange: event => { query.value = (event as { value: string }).value },
+        onChange: event => { query.value = event.value },
       }),
       ui.text({ content: `Pinned pages · ${matches.length}`, weight: 600 }),
       ...matches.map(title => ui.button({

@@ -85,19 +85,25 @@ test('vertical sidebar preserves search, tab identity and keyboard focus', () =>
     await until('reopen closed tab', tree => tabs(tree)[0]?.label === 'GitHub' && tabs(tree).length === 5);
   }, { prepare: dir => prepareExample(dir, 'vertical-sidebar') }));
 
-function sidebar(fixture) {
+async function sidebar(fixture) {
+  const { scale, bounds } = await waitFor('plugin sidebar', 8000, async () => {
+    const { scale, nodes } = await request(fixture, 'tree', { visible: true });
+    const region = nodes.find(n => n.identifier?.startsWith('sbi-plugin-'));
+    return region && { scale, bounds: region.rect };
+  });
+  const right = bounds.x + bounds.width;
   const nodes = async () => (await request(fixture, 'tree', { visible: true })).nodes;
   const find = (label, predicate) => waitFor(label, 8000, async () =>
-    (await nodes()).find(n => n.rect.x < 240 && predicate(n)));
+    (await nodes()).find(n => n.rect.x >= bounds.x && n.rect.x < right && predicate(n)));
   const text = value => find(value, n => n.text === value);
   const button = label => find(label, n => n.kind === 'button' && n.label === label);
   const click = node => request(fixture, 'click', { target: { id: node.id } });
-  return { nodes, find, text, button, click };
+  return { find, text, button, click, right, scale };
 }
 
 test('search results preserve the field across empty and populated states', () =>
   withHost(async fixture => {
-    const { find, text, button, click } = sidebar(fixture);
+    const { find, text, button, click } = await sidebar(fixture);
     const input = await find('search', n => n.kind === 'search-field');
     await click(await button('Reading list'));
     await text('Bird migration, navigation and memory.');
@@ -114,13 +120,13 @@ test('search results preserve the field across empty and populated states', () =
 
 test('review card actions fit the sidebar and keep their state across theme changes', () =>
   withHost(async fixture => {
-    const { text, button, click } = sidebar(fixture);
+    const { text, button, click, right, scale } = await sidebar(fixture);
     const press = async label => click(await button(label));
     await press('Reveal answer');
     const answer = await text('Uranus. Its axis tilts by about 98 degrees.');
     const [again, hard, good, easy] = await Promise.all(['Again', 'Hard', 'Good', 'Easy'].map(button));
     for (const { rect } of [again, hard, good, easy]) {
-      assert.ok(rect.width >= 44 && rect.height >= 24 && rect.x + rect.width <= 240);
+      assert.ok(rect.width >= 44 * scale && rect.height >= 24 * scale && rect.x + rect.width <= right);
     }
     assert.equal(again.rect.y, hard.rect.y);
     assert.equal(good.rect.y, easy.rect.y);
@@ -142,13 +148,18 @@ test('review card actions fit the sidebar and keep their state across theme chan
 
 test('large sidebar wraps shortcuts and retains the scrolled row on theme changes', () =>
   withHost(async fixture => {
-    const { button, find, click } = sidebar(fixture);
+    const { button, find, click, right, scale } = await sidebar(fixture);
     const first = await button('Shortcut tab-0');
     const last = await button('Shortcut tab-9');
     assert.ok(last.rect.y > first.rect.y);
-    assert.ok(last.rect.x + last.rect.width <= 240 && last.rect.width >= 36);
+    assert.ok(last.rect.x + last.rect.width <= right && last.rect.width >= 36 * scale);
     const before = await button('Document 5');
-    await request(fixture, 'scroll', { x: 110, y: before.rect.y + 8, dy: -3 });
+    // Scroll uses SDL window coordinates. Tree rectangles are drawable pixels.
+    const { backingScale } = await request(fixture, 'tree', { visible: true });
+    await request(fixture, 'scroll', {
+      x: (before.rect.x + before.rect.width / 2) / backingScale,
+      y: (before.rect.y + before.rect.height / 2) / backingScale, dy: -3,
+    });
     const row = await find('scrolled document', n =>
       n.kind === 'button' && n.label === 'Document 5' && n.rect.y < before.rect.y);
     await click(row);

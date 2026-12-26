@@ -81,6 +81,9 @@ type surface_chrome = Framed | Frameless
 type surface_kind = Popup_surface | Pane_surface | Sidebar_surface
 type surface_descriptor = {
   surface_kind : surface_kind;
+  instance_slot : int option;
+  opening : (string * int) option;
+  agent_open : bool;
   surface_key : string;
   surface_title : string;
   surface_chrome : surface_chrome;
@@ -131,6 +134,8 @@ type bullet_threading_config =
   ; threading_color : string option
   }
 
+type workspace_slot = [ `Layout | `Sidebar | `Tab | `Answer_footer ]
+
 type request =
   | Get_editing_context
   | Get_plugin_info
@@ -171,7 +176,7 @@ type request =
   | Navigate_backward
   | Navigate_forward
   | Get_host_info
-  | Register_workspace of [ `Layout | `Sidebar ] * string * callback_id
+  | Register_workspace of workspace_slot * string * callback_id
   | Register_chrome of chrome_descriptor * callback_id
   | Subscribe_event of event_kind * callback_id
   | Write_asset of string * asset_encoding * string
@@ -883,6 +888,11 @@ let valid_surface_key key =
   in
   String.length key >= 1 && String.length key <= 64 && String.for_all valid key
 
+let valid_opening_key key =
+  let length = String.length key in
+  length >= 2 && length <= 20 && key.[0] = ':' && key.[1] <> '0' &&
+  String.for_all (function '0'..'9' -> true | _ -> false) (String.sub key 1 (length - 1))
+
 let surface_descriptor value =
   let* () = validate_value value in
   match value with
@@ -894,7 +904,17 @@ let surface_descriptor value =
           | Some (Json.String (("pane" | "sidebar") as kind)) when
               List.for_all (fun key -> Json.get key value = None) ["width"; "height"; "chrome"] ->
               let surface_kind = if kind = "pane" then Pane_surface else Sidebar_surface in
+              let* instance_slot = match Json.get "instanceSlot" value with
+                | None -> Ok None
+                | Some (Json.Number n) when kind = "pane" && Float.is_integer n &&
+                    n >= 1. && n <= float max_callback_slots -> Ok (Some (int_of_float n))
+                | _ -> Error Invalid_request in
+              let* agent_open = match Json.get "agentOpen" value with
+                | None -> Ok false
+                | Some (Json.Bool enabled) when kind = "pane" -> Ok enabled
+                | _ -> Error Invalid_request in
               Ok { surface_key = key; surface_title = title; surface_kind;
+                   instance_slot; opening = None; agent_open;
                    surface_chrome = Frameless; surface_width = None; surface_height = None }
           | Some (Json.String "popup") -> (
               let fraction name =
@@ -912,11 +932,19 @@ let surface_descriptor value =
               match fraction "width", fraction "height", chrome with
               | Ok width, Ok height, Ok chrome ->
                   Ok { surface_key = key; surface_title = title; surface_kind = Popup_surface;
+                       instance_slot = None; opening = None; agent_open = false;
                        surface_chrome = chrome; surface_width = width; surface_height = height }
               | Error error, _, _ | _, Error error, _ | _, _, Error error -> Error error)
           | _ -> Error Invalid_request)
       | _ -> Error Invalid_request)
   | _ -> Error Invalid_request
+
+let surface_instance_slot d = d.instance_slot
+let surface_opening d = d.opening
+let surface_agent_open d = d.agent_open
+let open_pane d ~leaf ~token =
+  { d with opening = Some (d.surface_key, leaf); surface_key = ":" ^ string_of_int token;
+           instance_slot = None; agent_open = false }
 
 let surface_kind descriptor = descriptor.surface_kind
 let surface_key descriptor = descriptor.surface_key
@@ -1644,7 +1672,7 @@ let decode_request ~operation value =
         | _ -> Error Invalid_request)
   | 36, Json.Array [|descriptor|] ->
       Result.map (fun descriptor -> Register_surface descriptor) (surface_descriptor descriptor)
-  | 37, Json.Array [|Json.String key; tree|] when valid_surface_key key ->
+  | 37, Json.Array [|Json.String key; tree|] when valid_surface_key key || valid_opening_key key ->
       Ok (Set_ui_tree (key, tree))
   | 46, Json.Array [|Json.String key; Json.Bool visible|] when valid_surface_key key ->
       Ok (Set_surface_visible (key, visible))
@@ -1717,6 +1745,12 @@ let reply_value = function
   | Plugin_info (id, capabilities) ->
       let normalized_capabilities = List.sort_uniq Stdlib.compare capabilities in
       Json.Object ["id", Json.String id; "runtime", Json.String "quickjs";
+        "workspace", Json.Object [
+          "version", Json.Number 1.;
+          "granted", Json.Bool (List.mem Editor_command capabilities);
+          "operations", Json.Array (Array.map (fun op -> Json.String op)
+            [|"UI.pane"; "UI.paneFactory"; "Workspace.registerSidebar"; "Workspace.registerLayout";
+              "Workspace.registerTabBadge"; "Flashcards.registerAnswerFooter"|])];
         "grantedCapabilities", Json.Array (Array.of_list
           (List.map (fun capability -> Json.String (capability_name capability)) normalized_capabilities))]
   | Editing_state (Some context) -> editing_context_value context

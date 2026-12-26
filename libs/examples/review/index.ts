@@ -1,4 +1,4 @@
-import { logseq, ui } from '@logseq/libs'
+import { logseq, ui } from '@logseq/libs/quickjs'
 
 const cards = [
   { question: 'Which planet rotates on its side?', answer: 'Uranus. Its axis tilts by about 98 degrees.' },

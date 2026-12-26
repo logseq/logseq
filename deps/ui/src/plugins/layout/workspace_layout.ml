@@ -625,6 +625,8 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
   let key = Printf.sprintf "ws-%d" w.ws_id in
   let label = workspace_label w in
   let paired = is_split w in
+  let badge = Workspace_sdk.Tab.badge ~id:w.ws_id ~index:(window.first + index)
+      ~active ~paired ~closable in
   Lui_elements.scoped (fun context ->
     let hover = Logseq_el.own context
       (Signal.map (( = ) (Some w.ws_id)) (Signal.value hovered_tab)) in
@@ -684,6 +686,11 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
              [ (if not paired then Logseq_el.nothing else
                   icon ~key:"pair" ~name:(`app "layout-columns") ~point_size:12
                     ~foreground:"hsl(var(--muted-foreground))" [])
+             ; (match badge with
+                | None -> Logseq_el.nothing
+                | Some value ->
+                    text ~key:"badge" ~value ~font_size:"0.6875rem" ~max_width:48
+                      ~margin_right:4 ~truncate:true ~foreground:Ui_components.control_secondary [])
              ; text ~key:"t" ~value:(Pane_content.truncate_title label) ~grow:1.
                  ~font_size:"0.75rem" ~line_height:"1.125rem" ~white_space:`nowrap
                  ~truncate:true ~min_width:0 ~text_overflow:`ellipsis
@@ -801,7 +808,7 @@ let render_tab_strip ctx : t =
           else Logseq_el.nothing) (Signal.value menu) ] in
     row ~key:"ws-strip" ~height:32 ~min_height:32 ~cross:`center ~min_width:0
       ~grow:1. ~width:0 ~on_frame:gestures.measure ~style_class:"ls-tab-strip"
-      [ reactive (fun (layout, window) _gen on_journals ->
+      [ reactive (fun (layout, window) _gen on_journals _tabs ->
           let closable = List.length layout.L.workspaces > 1 in
           let active = L.active layout in
           let solitary_journals =
@@ -818,7 +825,7 @@ let render_tab_strip ctx : t =
           in
           row ~key:"ws-items" ~cross:`center ~gap:tab_gap ~padding_horizontal:strip_padding ~min_width:0
             items)
-          window (Signal.value st.Layout_state.gen) journals ])
+          window (Signal.value st.Layout_state.gen) journals (Workspace_sdk.Tab.revision context) ])
 
 let render_canvas ctx canvas : t =
   let st = ctx.Layout_plugin.state in

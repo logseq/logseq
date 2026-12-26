@@ -8,6 +8,38 @@ This inventory describes the QuickJS SDK on this branch. It is not a promise tha
 the legacy plugin API works everywhere, or that a QuickJS Web/WASM or mobile
 host has shipped.
 
+## Build a native plugin outside this repository
+
+Run `npm pack` in `libs` on this branch. In a new npm project install that
+local tarball, then generate a starter. The package root serves legacy iframe
+plugins. Native entries use named imports from `@logseq/libs/quickjs`.
+
+```sh
+npm install /absolute/path/to/logseq-libs-0.3.6.tgz
+npm install -D typescript esbuild
+npx logseq-plugin describe
+npx logseq-plugin new counter reading-list
+npx logseq-plugin check reading-list
+npx tsc -p reading-list
+npx esbuild reading-list/index.ts --bundle --format=esm --platform=neutral --target=es2022 --outfile=reading-list/main.mjs
+npx logseq-plugin check reading-list --built
+```
+
+Use `sidebar` for search over sample notes, `layout` for a compact tab
+strip, `independent-panes` for separate counters or `workspace-controls`
+for native tab badges and review controls. Each starter exports `run` and
+uses just `editor-command`. The JSON from `describe` lists the starter
+effects, controls and diagnostic codes. The check reads files without
+running plugin code. It checks the starter conventions and optional bundle
+size. TypeScript checks callback shapes. The native host validates the
+manifest, activation, grants and every submitted tree.
+
+Preview with the disposable profile below before installing. To apply,
+copy only `manifest.json` and `main.mjs` to `~/.logseq/plugins/reading-list/`
+and enable the package in Plugins. Review its access first. Set
+`minHostVersion` to a numeric `major.minor` or `major.minor.patch` when a
+plugin needs a newer application. Incompatible packages fail before execution.
+
 ## Discover session grants
 
 After `logseq.ready`, the callback argument and `logseq.baseInfo` refer to the
@@ -18,13 +50,21 @@ interface PortablePluginInfo {
   readonly id: string
   readonly runtime: 'quickjs'
   readonly grantedCapabilities: readonly QuickjsCapability[]
+  readonly workspace?: {
+    readonly version: number
+    readonly granted: boolean
+    readonly operations: readonly string[]
+  }
 }
 
 type QuickjsCapability =
   'editor_read' | 'editor_command' | 'graph_read' | 'db_query' | 'graph_write' | 'network'
 ```
 
-For example, in a plugin using the QuickJS SDK entry:
+Use `workspace?.operations.includes('UI.paneFactory')` to detect host
+support. Check `workspace?.granted` separately for the session grant.
+The graph's core plugin switches still determine which features are visible.
+A host without this field has no advertised workspace contract.
 
 ```ts
 logseq.ready(async ({ grantedCapabilities }) => {
@@ -169,7 +209,7 @@ Register a pane during activation to make it searchable in the split picker.
 Use a stable key so saved workspaces can find it after a restart.
 
 ```ts
-import { logseq, ui } from '@logseq/libs'
+import { logseq, ui } from '@logseq/libs/quickjs'
 
 void logseq.ready(async () => {
   const count = logseq.state(0)
@@ -184,9 +224,46 @@ void logseq.ready(async () => {
 
 The host owns the pane title, size, drag handle and navigation controls.
 Each plugin ID and surface key identifies one reactive tree shared by all
-openings. Register distinct keys for independent views. A pane and popup
-cannot share a key. Popup visibility and anchor operations reject pane keys.
-The existing broker checks grants on every data operation.
+openings when using `UI.pane`. A pane and popup cannot share a key.
+Popup visibility and anchor operations reject pane keys.
+
+### Give each opening its own state
+
+```ts
+import { logseq, ui } from '@logseq/libs/quickjs'
+
+void logseq.ready(() =>
+  logseq.UI.paneFactory({ key: 'notes', title: 'Notes' }, ({ onClose }) => {
+    const query = logseq.state('')
+    return () => ui.searchField({
+      value: query, placeholder: 'Filter notes',
+      onChange: ({ value }) => { query.value = value },
+    })
+  })
+)
+```
+
+Create state inside the factory for a private filter. Move it outside for
+shared state. Use `onClose(dispose)` for per-opening subscriptions. The
+opening ID is transient. Closing releases its handlers and tree. Unloading
+the package destroys its runtime. Synchronous views refresh when a state
+reference they read changes. Async views can read after an await, so any
+state change can refresh them. Keep view functions free of side effects.
+
+Setting `agentOpen: true` on either pane descriptor permits discovery and
+navigation for [authorized callers](../deps/ui/agent_sdk/README.md). It
+grants no access to the plugin's own callbacks, credentials or graph data.
+
+### Customize native tabs and reviews
+
+See [workspace-controls](examples/workspace-controls/index.ts).
+`Workspace.registerTabBadge` receives a tab ID, zero-based index, active,
+split and closable flags. Return `null` or a label up to 24 UTF-8 bytes.
+`Flashcards.registerAnswerFooter` receives rating IDs and the split flag.
+Return each rating exactly once plus `showIntervals`. The host always hides
+intervals in split view and owns grading, shortcuts, focus and undo.
+Both callbacks run synchronously with a 5 ms budget. Neither receives
+document text or card contents.
 
 ### Replace the workspace layout or left sidebar
 
@@ -196,8 +273,16 @@ recent successful activation takes precedence. Disabling or unloading it
 restores the previous provider, then the built-in. The graph's Core plugins
 switches control whether each slot is shown.
 
+In Plugins, choose **Use built-in** to revert one slot, **Use plugin** to
+switch providers, or **Retry** to try a failed callback again. Selections
+last for the current session. Disable the package to keep it off across
+restarts. Invalid or slow callbacks fall back to the next working provider
+for that slot. A failed activation never installs new providers. Keep a
+copy of the original bundle before overwriting a local package. A reload
+starts a fresh runtime and cannot restore unsaved plugin state.
+
 ```ts
-import { logseq } from '@logseq/libs'
+import { logseq } from '@logseq/libs/quickjs'
 
 void logseq.ready(async () => {
   await logseq.Workspace.registerSidebar('reading', {
@@ -238,7 +323,7 @@ below the window controls. The host keeps the resize handle, hide/show
 behavior and narrow-window overlay. The plugin controls the content.
 
 ```ts
-import { logseq, ui } from '@logseq/libs'
+import { logseq, ui } from '@logseq/libs/quickjs'
 
 void logseq.ready(async () => {
   const count = logseq.state(0)
@@ -266,7 +351,7 @@ keyboard navigation, focus and drag feedback. This example filters a small
 set of tabs and lets the user bring a shortcut back into view.
 
 ```ts
-import { logseq, ui } from '@logseq/libs'
+import { logseq, ui } from '@logseq/libs/quickjs'
 
 void logseq.ready(async () => {
   const sites = [
@@ -371,13 +456,15 @@ within the list, nonempty and at most 256 UTF-8 bytes. Use lowercase app
 icon names such as `book-2`. A list accepts at most 512 items and counts
 toward the overall UI budget. Filter large result sets in the plugin.
 
-### Preview a sidebar
+### Preview a starter on disposable data
 
 On macOS with Cocoa, FFmpeg and the native build prerequisites installed,
 run the following from the repository root. The preview type-checks one
 entry point, builds it with the public SDK, starts a disposable Demo profile
 with the editor command grant and captures the same mounted view in light
 and dark modes. It writes `light.png` and `dark.png` to the output directory.
+For bundled starter directories it also verifies a restart and disables the
+package in that disposable profile.
 
 ```sh
 (cd deps/db-worker && opam exec -- dune build bin/main.exe)
@@ -385,6 +472,9 @@ and dark modes. It writes `light.png` and `dark.png` to the output directory.
 export LOGSEQ_NATIVE_HOST_BIN="$PWD/deps/ui/_build/default/ocaml_host/logseq_native.exe"
 export LOGSEQ_DB_WORKER_BIN="$PWD/deps/db-worker/_build/default/bin/main.exe"
 node ocaml-e2e/native/plugin_preview.cjs libs/examples/search-results/index.ts /tmp/notes-preview
+# Use the already bundled external starter with its original index.ts
+node ocaml-e2e/native/plugin_preview.cjs /absolute/path/to/reading-list /tmp/counter-preview counter
+# Choose sidebar or layout as the final argument for the corresponding starter
 node --test ocaml-e2e/native/test_plugin_navigation.cjs
 ```
 
@@ -622,7 +712,7 @@ pnpm --dir libs run build:quickjs \
   --env output=/absolute/path/to/plugin.mjs
 ```
 
-The build aliases `@logseq/libs` to the QuickJS SDK. Its types live in
+The repository bundler resolves both `@logseq/libs/quickjs` and existing `@logseq/libs` imports to the same SDK instance. Its types live in
 `libs/src/LSPlugin.quickjs.ts`; legacy DOM-oriented global declarations are not
 the type contract for this target. Building a bundle does not install or launch
 it, and does not establish Web/WASM/mobile runtime support.

@@ -10,6 +10,43 @@ let fields patch = Wire.Map (List.map (fun (k,v) -> Wire.kw k,v) patch)
 let pane = lazy (P.describe "logseq.flashcards")
 let grade block rating = P.patch (Lazy.force pane) ~now ~action:rating block |> fields
 
+let contributions () =
+  let open Workspace_providers in
+  let invoke () = S.Tab.badge ~id:3 ~index:0 ~active:true ~paired:false ~closable:true in
+  let badge value _ = Some (Json.Object ["badge", String value]) in
+  let remove_a = Tab.install "first/badge" (badge "A") in
+  let remove_b = Tab.install "second/badge" (badge "B") in
+  let select id = (Option.get (Tab.contribution id)).select () in
+  check (invoke () = Some "B") "latest tab provider";
+  select "first";
+  check (invoke () = Some "A") "explicit provider selection";
+  select "first";
+  check (invoke () = None) "reset tab badge to built-in";
+  select "second";
+  remove_b ();
+  check (invoke () = Some "A") "provider fallback after unload";
+  let attempts = ref 0 in
+  let remove_bad = Tab.install "broken/badge" (fun _ ->
+    incr attempts; if !attempts = 1 then None else badge "fixed" ()) in
+  check (invoke () = Some "A" && invoke () = Some "A" && !attempts = 1) "failed slot must stay inactive";
+  check ((Option.get (Tab.contribution "broken")).status = Rejected "badge") "missing slot error";
+  select "broken";
+  check (invoke () = Some "fixed") "slot retry";
+  remove_bad (); remove_a ();
+  check (invoke () = None && Tab.contribution "broken" = None) "unload must clear status";
+  let actions = ["again"; "hard"; "good"; "easy"] in
+  let present order _ = Some (Json.Object [
+    "ratings", Array (Array.of_list (List.map (fun name -> Json.String name) order));
+    "showIntervals", Bool true]) in
+  let reversed = List.rev actions in
+  let remove = Answer_footer.install "study/ratings" (present reversed) in
+  let run show_due = S.Answer_footer.presentation ~actions ~show_due in
+  check (run false = (reversed, false) && run true = (reversed, true)) "preserve split interval policy";
+  let invalid = Answer_footer.install "invalid/ratings" (present ["easy"; "easy"]) in
+  check (run true = (reversed, true)) "invalid rating order must fall back";
+  invalid (); remove ();
+  check (run true = (actions, true)) "restore native controls"
+
 let regressions () =
   let tabs = L.tabs ~count:1000 ~active:980 ~width:(Some 1200) ~previous:0 in
   check (tabs.first + tabs.count = 981 && tabs.show_more && tabs.show_new) "active tab";
@@ -77,5 +114,6 @@ let benchmarks () =
     (fun () -> grade card "good")
 
 let () =
+  contributions ();
   regressions ();
   if Sys.getenv_opt "LOGSEQ_WORKSPACE_BENCH" = Some "1" then benchmarks ()

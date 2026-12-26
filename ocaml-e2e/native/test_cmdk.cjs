@@ -7,16 +7,16 @@ const { request, waitFor, withHost } = require('./native_runtime.cjs');
 
 let captureDir;
 
-function prepare(dir, nested = false) {
+function prepare(dir, nested = false, ratio = 0.5, focus = 3) {
   // The saved split has Contents on the left and focus on the right journal.
   const pane = (id, payload) => ({ leaf: { id, payload, scroll: 0, back: [], fwd: [] } });
   const contents = pane(2, ['page', 'Contents']);
   const left = nested ? { split: { id: 6, dir: 'h', ratio: 0.5,
     a: contents, b: pane(5, ['page', 'Task']) } } : contents;
-  const root = { split: { id: 4, dir: 'h', ratio: 0.5, a: left, b: pane(3, ['home']) } };
+  const root = { split: { id: 4, dir: 'h', ratio, a: left, b: pane(3, ['home']) } };
   const layout = {
     version: 2, active_ws: 1, next_id: nested ? 7 : 5, next_z: 1, strip: [],
-    workspaces: [{ ws_id: 1, focus: 3, zoomed: 0, root, floating: [] }],
+    workspaces: [{ ws_id: 1, focus, zoomed: 0, root, floating: [] }],
   };
   writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({
     'ls-layout-state-v2-logseq_db_Demo': JSON.stringify(layout),
@@ -639,6 +639,31 @@ test('native-split-nested-widths', () => withHost(async fixture => {
   return { LOGSEQ_WIDTH: '1600' };
 } }));
 
+test('native split search leaves focus and proportions intact on cancel and restart', () =>
+  withHost(async fixture => {
+    const send = (op, fields = {}) => request(fixture, op, fields)
+    const widths = async () => (await send('tree', { visible: true })).nodes
+      .filter(n => /^leaf-\d+$/.test(n.identifier)).sort((a, b) => a.rect.x - b.rect.x)
+      .map(n => n.rect.width)
+    const restored = () => waitFor('original split and focus', 10000, async () => {
+      const panes = await widths()
+      return panes.length === 2 && panes[0] > 2 * panes[1] &&
+        (await send('state')).route === '/page/Contents' && panes
+    })
+    const before = await restored()
+    await send('click', { target: { identifier: 'split-add' } })
+    await splitInput(send)
+    await send('key', { key: 'Escape' })
+    assert.deepEqual(await restored(), before)
+    await send('click', { target: { identifier: 'split-add' } })
+    await splitInput(send)
+    await fixture.restart()
+    assert.deepEqual(await restored(), before)
+  }, { prepare: dir => {
+    prepare(dir, false, 0.7, 2)
+    return { LOGSEQ_WIDTH: '1320' }
+  } }))
+
 test('native-split-repeat-right', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const visible = async () => (await send('tree', { visible: true })).nodes;
@@ -755,19 +780,21 @@ test('native workspace providers switch without remounting open panes', () => wi
     await send('key', { key: 'Escape' });
   };
   const mounted = custom => waitFor('workspace provider', 8000, async () => {
-    const tree = await nodes();
+    const { nodes: tree, scale } = await send('tree', { visible: true });
     const left = tree.find(n => n.identifier === 'leaf-2');
     const right = tree.find(n => n.identifier === 'leaf-3');
     if (!left || !right || tree.some(n => n.identifier === 'graph-selector') === custom) return false;
     if (tree.some(n => n.identifier === 'sbi-plugin-workspace-probe/reading') !== custom) return false;
     const delta = left.rect.width - right.rect.width;
-    if (custom ? delta < 50 : Math.abs(delta) > 1) return false;
+    if (custom ? delta < 50 * scale : Math.abs(delta) > scale) return false;
     return [left.id, right.id];
   });
   await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
   if (!(await send('state')).leftSidebarOpen) await click('left-menu');
   const ids = await mounted(true);
-  const input = (await nodes()).find(n => n.kind === 'input' && n.rect.x < 240);
+  const tree = await nodes();
+  const sidebar = tree.find(n => n.identifier === 'sbi-plugin-workspace-probe/reading').rect;
+  const input = tree.find(n => n.kind === 'input' && n.rect.x < sidebar.x + sidebar.width);
   assert.ok(input);
   await send('click', { target: { id: input.id } });
   for (const text of 'ab') {

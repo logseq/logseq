@@ -16,6 +16,7 @@ type snapshot = {
   selection : int * string list;
   revision : int;
   enabled : string list;
+  plugin_panes : (string * int option) list;
   platform : string;
   theme : string;
   locale : string;
@@ -88,6 +89,7 @@ let available ~implemented g s =
     List.mem tool.op implemented && List.for_all (allows g) tool.permissions &&
     (match tool.op with
      | Focus | Open_page | Open_block -> s.layout
+     | Plugin_actions | Open_plugin -> s.layout && s.plugin_panes <> []
      | Pages | Tags | Properties -> g.root = Whole_graph
      | _ -> true)) tools
 
@@ -120,6 +122,11 @@ let panes g s =
                          "documentId", document g p; "focused", `Bool (p.id = s.focus)] in
   `Assoc ["panes", `List (List.map row (List.take max_rows s.panes));
           "truncated", `Bool (List.length s.panes > max_rows)]
+
+let plugin_actions s =
+  let row (key, _) = `Assoc ["target", `String key; "effect", `String "openPane"] in
+  `Assoc ["actions", `List (List.map row (List.take max_rows s.plugin_panes));
+          "truncated", `Bool (List.length s.plugin_panes > max_rows)]
 
 let authorize ~implemented g s name args =
   check g s;

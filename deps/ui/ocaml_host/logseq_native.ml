@@ -7694,7 +7694,8 @@ let () =
     let input_reply = `Assoc ["frame", `Int !frame] in
     function
     | Tree (target, visible) ->
-        Some (tree store ~visible_rect:visible_rect_in_viewport
+        Some (tree store ~scale:!scale_cell ~backing_scale:!backing_scale
+          ~visible_rect:visible_rect_in_viewport
           ~focused:(Ui.focused ui) ~frame:!frame target visible)
     | State ->
         Native_embed.with_entry_lock (fun () ->

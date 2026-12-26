@@ -77,6 +77,7 @@ let close runner =
 let current runner = not runner.closed && Plugin_broker.session_current runner.broker runner.session
 let invoking runner = current runner && runner.busy
 let commands runner = Plugin_broker.commands runner.broker runner.session
+let sync_panes runner = Plugin_broker.sync_panes runner.broker runner.session
 let surfaces runner = Plugin_broker.surfaces runner.broker runner.session
 let chrome runner = Plugin_broker.chrome runner.broker runner.session
 let settings_snapshot runner = Plugin_broker.settings_snapshot runner.broker runner.session

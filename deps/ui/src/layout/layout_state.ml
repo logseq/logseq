@@ -44,10 +44,14 @@ let model_signal : Model.t Signal.signal option ref = ref None
 let structural_fingerprint layout =
   L.serialize (L.without_scrolls layout)
 
+let without_pickers (layout : L.t) =
+  let strip = L.dismiss_previews (fun leaf -> leaf.payload = Core_plugins.picker) in
+  { layout with workspaces = List.map strip layout.workspaces }
+
 let persist_now st =
   match st.repo with
   | Some repo when st.enabled && not st.restore_pending ->
-      let layout = Runtime.signal_get st.layout in
+      let layout = without_pickers (Runtime.signal_get st.layout) in
       Ui_services.storage_set (storage_key repo) (L.serialize layout);
       st.persisted_layout <- layout
   | _ -> ()
@@ -164,7 +168,7 @@ let capture_and_flush_scrolls st =
                  structural_fingerprint latest <> baseline
                in
                let current_structural_edit =
-                 structural_fingerprint captured <> baseline
+                 structural_fingerprint (without_pickers captured) <> baseline
                in
                if external_structural_edit || not current_structural_edit then begin
                  (* Another browser tab owns the newest structure, or this tab
@@ -539,7 +543,7 @@ let split_trigger = "#split-add"
 
 let open_split st payload =
   let w = L.active (Runtime.signal_get st.layout) in
-  if st.enabled && can_split w then arrange st (fun l -> L.split_leaf l w.focus L.H payload)
+  if st.enabled && can_split w then arrange st (fun l -> L.split_leaf ~balance:(payload <> Core_plugins.picker) l w.focus L.H payload)
 
 (* A new row to edit once its pane shows it. *)
 let edit_when_shown : string option ref = ref None
@@ -564,8 +568,13 @@ let finish_split st id destination =
     match L.find_leaf_in layout id with
     | Some leaf when leaf.payload = Core_plugins.picker ->
         (match destination with
-         | Some payload -> L.replace_payload (L.focus_leaf layout id) id payload
-         | None -> L.close_leaf_real layout id)
+         | Some payload -> L.accept_split layout id payload
+         | None ->
+             let dismiss (w : L.workspace) =
+               if w.ws_id = layout.active_ws then
+                 L.dismiss_previews (fun leaf -> leaf.leaf_id = id) w
+               else w in
+             { layout with workspaces = List.map dismiss layout.workspaces })
     | _ -> layout in
   match destination with
   | Some _ -> commit st change
@@ -608,8 +617,11 @@ let shift_leaf st id offset =
 
 let close_leaf st leaf_id =
   let layout = Runtime.signal_get st.layout in
-  if List.length (L.workspace_leaves (L.active layout)) > 1 then
-    arrange ~focus:main_focus st (fun l -> L.close_leaf_real l leaf_id)
+  match L.find_leaf leaf_id (L.active layout).root with
+  | Some leaf when leaf.payload = Core_plugins.picker -> finish_split st leaf_id None
+  | _ when List.length (L.workspace_leaves (L.active layout)) > 1 ->
+      arrange ~focus:main_focus st (fun l -> L.close_leaf_real l leaf_id)
+  | _ -> ()
 
 let reveal_pane id =
   Option.iter (fun (el : Ui_services.el) -> el.scroll_into_view_nearest ())

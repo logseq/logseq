@@ -15,14 +15,15 @@ async function listen(server) {
   return server.address().port;
 }
 
-async function withApi(run, { mcp = false } = {}) {
+async function withApi(run, { mcp = false, setup } = {}) {
   const server = createServer();
   const port = await listen(server);
   server.close();
   await once(server, 'close');
   const token = randomUUID();
   const called = new Set();
-  function prepare(dir) {
+  async function prepare(dir) {
+    await setup?.(dir);
     const config = join(dir, 'configs.edn');
     writeFileSync(config, `{:server/host "127.0.0.1" :server/port ${port}
       :server/tokens [{:name "test" :value "${token}"}] :server/mcp-enabled? ${mcp} :server/autostart true}`, { mode: 0o600 });
@@ -334,7 +335,7 @@ test('native HTTP API uses a real graph', () => withApi(async ({ fixture, api, s
   assert.equal(called.size, 98);
 }));
 
-test('Flashcards only shows review intervals when the pane is alone', () => withApi(async ({ api, fixture }) => {
+async function reviewIntervals({ api, fixture }, custom) {
   const page = await api('Editor.createPage', 'Recall practice', {}, { redirect: false });
   const [tag] = await api('Editor.getTagsByName', 'Card');
   const { blocks: [card] } = await api('cli.insertBlockTree', {
@@ -361,15 +362,34 @@ test('Flashcards only shows review intervals when the pane is alone', () => with
       return tree.some(n => n.identifier === 'single-pane') === single &&
         tree.some(n => n.identifier === 'card-good') && tree;
     });
+    const x = rating => rows.find(n => n.identifier === 'card-' + rating).rect.x;
+    assert.equal(x('good') < x('again'), custom, 'native rating order');
     return rows.filter(n => /^\d+ (minute|day)s?$/.test(n.text)).length;
   };
+  if (custom) {
+    const nodes = await visible();
+    const tab = nodes.find(n => n.identifier === 'ws-1');
+    assert.ok(tab && nodes.some(n => n.text === '1' && n.rect.x >= tab.rect.x &&
+      n.rect.x < tab.rect.x + tab.rect.width && n.rect.y < tab.rect.y + tab.rect.height), 'tab badge');
+  }
   await click('pane-2-minimize');
   assert.equal(await ratings(true), 4);
   await click('pane-thumb-2');
   assert.equal(await ratings(false), 0);
   await click('pane-2-close');
   assert.equal(await ratings(true), 4);
-}));
+  await click('card-good');
+}
+
+test('Flashcards only shows review intervals when the pane is alone', () =>
+  withApi(ctx => reviewIntervals(ctx, false)));
+
+test('SDK tab badge and answer footer preserve native review intervals', () => withApi(async ctx => {
+  await reviewIntervals(ctx, true);
+}, { setup: dir => require('./plugin_preview.cjs').install(dir,
+  join(__dirname, '../../libs/examples/workspace-controls/index.ts'), {
+    id: 'controls', version: '1.0.0', name: 'Controls', main: 'main.mjs', capabilities: ['editor-command'],
+  }) }));
 
 test('Editor.createPage redirect controls navigation', () => withApi(async ({ api, state }) => {
   const initial = (await state()).route;

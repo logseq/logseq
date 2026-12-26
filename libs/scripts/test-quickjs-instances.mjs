@@ -1,0 +1,41 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { activate, logseq, ui } from '../src/LSPlugin.quickjs.ts'
+
+test('pane filters are disposable even if the initial render fails', async () => {
+  const query = new Map()
+  const shown = new Map()
+  const shared = logseq.state('all')
+  const closed = []
+  let dispatch
+  const host = {
+    getPluginInfo: async () => ({ id: 'test', runtime: 'quickjs', grantedCapabilities: ['editor_command'] }),
+    allocateCallback: async callback => {
+      dispatch = args => callback(host, args)
+      return { slot: 1 }
+    },
+    registerSurface: async descriptor => assert.equal(descriptor.instanceSlot, 1),
+    setUiTree: async (key, tree) => {
+      if (key === ':3') throw new Error('rejected tree')
+      shown.set(key, tree.content)
+    },
+  }
+  void logseq.ready(() => logseq.UI.paneFactory({ key: 'filters', title: 'Filters' }, ({ id, onClose }) => {
+    const filter = logseq.state('')
+    query.set(id, filter)
+    onClose(() => { closed.push(id) })
+    return () => ui.text(shared.value + '/' + filter.value)
+  }))
+  await activate(host)
+  await dispatch({ key: ':1', opened: true })
+  query.get(':1').value = 'red'
+  await dispatch({ key: ':2', opened: true })
+  assert.deepEqual([...shown.values()], ['all/red', 'all/'])
+  await dispatch({ key: ':1', opened: false })
+  query.get(':1').value = 'blue'
+  shared.value = 'today'
+  await dispatch({ key: ':1', opened: false })
+  assert.deepEqual([...shown.values()], ['all/red', 'today/'])
+  await assert.rejects(dispatch({ key: ':3', opened: true }), /rejected tree/)
+  assert.deepEqual(closed, [':1', ':3'])
+})

@@ -245,7 +245,17 @@ let init st =
       Layout_state.prepare := prepare st;
       let layout = Signal.value st.Layout_state.layout in
       scheduler_ref := Some (Signal.signal_owner layout);
-      let changes = Signal.subscribe ~emit_initial:true layout (ensure_loads st) in
+      let sync_panes () =
+        let panes = lazy (List.concat_map (fun (w : L.workspace) ->
+          List.filter_map (fun (l : L.leaf) -> match l.payload with
+            | L.Plugin ("logseq.sdk-pane", Some key) -> Some (key, l.leaf_id)
+            | _ -> None) (L.workspace_leaves w)) (Signal.get layout).workspaces) in
+        Plugin_host.sync_panes ~repo:st.repo panes in
+      let changes = Signal.subscribe ~emit_initial:true layout (fun model ->
+        ensure_loads st model;
+        sync_panes ()) in
+      let plugins = Signal.subscribe (Plugin_host.dirty_value (Signal.signal_owner layout))
+        (fun _ -> sync_panes ()) in
       let sync = Runtime.on_sync (fun affected ->
         if Hashtbl.length documents > 0 then
         let hits = Pane_document.affected_by affected in
@@ -258,6 +268,7 @@ let init st =
             | Loading_item | Refresh_pending -> doc.state <- Refresh_pending)
           documents) in
       subscription := Some (st, fun () ->
+        Signal.dispose_subscription plugins;
         Signal.dispose_subscription changes;
         Runtime.off_sync sync;
         Hashtbl.iter (fun id _ -> remove id) (Hashtbl.copy documents))

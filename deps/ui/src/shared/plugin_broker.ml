@@ -65,9 +65,11 @@ type session = {
   mutable invocations : invocation list;
   mutable registering : bool;
   mutable commands : (command_descriptor * callback_id) list;
-  mutable providers : ([ `Layout | `Sidebar ] * (string * callback_id)) list;
+  mutable providers : (workspace_slot * (string * callback_id)) list;
   mutable chrome : (chrome_descriptor * callback_id) list;
   mutable events : (event_kind * callback_id) list;
+  mutable pane_repo : string option;
+  mutable next_opening : int;
   mutable surfaces : (surface_descriptor * Plugin_ui.node option) list;
   mutable macro_trees : (string * Plugin_ui.node) list;
   renderers : string list;
@@ -167,7 +169,7 @@ let require_owner t session =
 let open_session ?(renderers = []) broker plugin capabilities =
   let session =
     { broker; plugin; capabilities; closed = false; invocations = [];
-      registering = true; commands = []; providers = []; chrome = []; surfaces = [];
+      registering = true; commands = []; providers = []; chrome = []; surfaces = []; pane_repo = None; next_opening = 0;
       macro_trees = []; renderers;
       settings_schema = []; settings_values = !settings_load_hook plugin; events = [] }
   in
@@ -937,6 +939,49 @@ let ui_tree_generations : (string * string, int) Hashtbl.t = Hashtbl.create 32
    that older resolution under the same generation number. *)
 let ui_tree_generation_clock = ref 0
 
+(* Only a live layout can create an instance key. Normal surface registration
+   excludes ":" so an old callback can never target a later opening. *)
+let sync_panes t session ~repo openings =
+  let entries = surfaces t session in
+  let factories = List.filter_map (fun (d, _) ->
+    Option.map (fun slot -> surface_key d, (d, slot)) (surface_instance_slot d)) entries in
+  if factories = [] then [] else
+  let events = ref [] in
+  let emit slot d opened =
+    let args = Json.Object ["key", String (surface_key d); "opened", Bool opened] in
+    events := (slot, args) :: !events in
+  let plugin = plugin_id_value session.plugin in
+  let openings = Lazy.force openings in
+  let pending = Hashtbl.create 8 in
+  List.iter (fun address -> Hashtbl.replace pending address ()) openings;
+  let kept = List.filter (fun (d, _) ->
+    match surface_opening d with
+    | None -> true
+    | Some (key, id) ->
+        let address = plugin ^ "/" ^ key, id in
+        if session.pane_repo = repo && Hashtbl.mem pending address then begin
+          Hashtbl.remove pending address;
+          true
+        end else begin
+          emit (snd (List.assoc key factories)) d false;
+          Hashtbl.remove ui_tree_generations (plugin, surface_key d);
+          false
+        end) entries in
+  session.pane_repo <- repo;
+  let by_name = List.map (fun (key, factory) -> plugin ^ "/" ^ key, factory) factories in
+  let added = List.filter_map (fun ((name, leaf) as address) ->
+    if not (Hashtbl.mem pending address) then None else
+    match List.assoc_opt name by_name with
+    | None -> None
+    | Some (d, slot) ->
+        Hashtbl.remove pending address;
+        session.next_opening <- session.next_opening + 1;
+        let child = open_pane d ~leaf ~token:session.next_opening in
+        emit slot child true;
+        Some (child, None)) openings in
+  if !events <> [] then session.surfaces <- kept @ added;
+  List.rev !events
+
 let bump_ui_tree_generation session key =
   let lease = Plugin_protocol.plugin_id_value session.plugin, key in
   incr ui_tree_generation_clock;
@@ -1016,7 +1061,7 @@ let service t invocation request =
         else if not (valid_surface_key key) ||
                 (match kind with
                  | `Sidebar -> has_sidebar session
-                 | `Layout -> List.mem_assoc `Layout session.providers)
+                 | `Layout | `Tab | `Answer_footer -> List.mem_assoc kind session.providers)
         then Error Invalid_request
         else begin
           session.providers <- (kind, (key, callback)) :: session.providers;
@@ -1412,6 +1457,9 @@ let close_session t session =
   if not session.closed then begin
     session.closed <- true;
     live_sessions := List.filter (fun live -> live != session) !live_sessions;
+    List.iter (fun (d, _) ->
+      Hashtbl.remove ui_tree_generations (plugin_id_value session.plugin, surface_key d)) session.surfaces;
+    session.surfaces <- [];
     session.macro_trees <- [];
     session.commands <- [];
     if session.renderers <> [] then !macro_change_hook ();

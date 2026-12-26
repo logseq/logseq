@@ -1,4 +1,4 @@
-import { logseq, ui } from '@logseq/libs'
+import { logseq, ui } from '@logseq/libs/quickjs'
 
 const notes = [
   { id: 'p1', icon: 'file', label: 'Field notes', body: 'A notebook for the spring migration.' },

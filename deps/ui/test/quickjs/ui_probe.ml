@@ -936,7 +936,7 @@ let run path =
         | Drop_target node -> contains_canvas node.target_child
         | Drag_source node -> contains_canvas node.source_child
         | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Circle _
-        | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> false
+        | Navigation _ | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> false
       in
       let has_canvas = contains_canvas tree in
       let plugin = Plugin_protocol.plugin_id_value plugin in

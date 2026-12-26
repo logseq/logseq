@@ -68,6 +68,38 @@ module Layout = struct
         mode
 end
 
+(* Slot projections see identifiers and presentation state only. Host-owned
+   controls retain their native event handlers, labels and shortcuts. *)
+module Tab = struct
+  include Workspace_providers.Tab
+
+  let badge ~id ~index ~active ~paired ~closable =
+    resolve ~linked:(fun () -> None) "badge" (fun _ callback ->
+      let result = Workspace_providers.project callback "badge"
+        ["id", int id; "index", int index; "active", Bool active;
+         "split", Bool paired; "closable", Bool closable] in
+      match member "badge" result with
+      | J.Null -> None
+      | J.String value when value <> "" && String.length value <= 24 &&
+          not (String.exists (fun c -> Char.code c < 32) value) -> Some value
+      | _ -> invalid_arg "Expected a short tab badge")
+end
+
+module Answer_footer = struct
+  include Workspace_providers.Answer_footer
+
+  let presentation ~actions ~show_due =
+    resolve ~linked:(fun () -> actions, show_due) "ratings" (fun _ callback ->
+      let result = Workspace_providers.project callback "ratings"
+        ["ratings", Array (Array.of_list (List.map (fun id -> J.String id) actions));
+         "split", Bool (not show_due)] in
+      let order = list string (member "ratings" result) in
+      if List.sort String.compare actions <> List.sort String.compare order then
+        invalid_arg "Expected each rating exactly once";
+      let intervals = boolean (member "showIntervals" result) in
+      order, show_due && intervals)
+end
+
 module Sidebar = struct
   let revision = Workspace_providers.Sidebar.revision
   let sections result =

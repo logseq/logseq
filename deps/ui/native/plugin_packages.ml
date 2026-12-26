@@ -243,11 +243,16 @@ let load_package pkg =
        lsp-enabled?: enable/install/autoload all defer activation to
        the restart the features pane offers. *)
     Ui_task.resolve (Ok ())
-  else if not (valid_combination manifest.capabilities) then begin
+  else match check_host ~version:Version.app manifest with
+  | Error reason ->
+    let error = error_name reason in
+    pkg.attempted_stamp <- main_stamp pkg;
+    pkg.load_error <- Some error;
+    Ui_task.resolve (Error error)
+  | Ok _ when not (valid_combination manifest.capabilities) ->
     pkg.load_error <- Some "manifest:graph-write-requires-editor-command";
     Ui_task.resolve (Error "manifest:graph-write-requires-editor-command")
-  end
-  else
+  | Ok manifest ->
     match manifest.kind with
     | Theme { entry } -> (
         pkg.attempted_stamp <- main_stamp pkg;
@@ -367,6 +372,8 @@ let scan () =
                    Hashtbl.replace present manifest.id ();
                    match Hashtbl.find_opt packages manifest.id with
                    | Some pkg ->
+                       if pkg.manifest.min_host_version <> manifest.min_host_version then
+                         pkg.attempted_stamp <- None;
                        pkg.manifest <- manifest;
                        pkg.dir <- dir
                    | None ->
@@ -547,11 +554,14 @@ let set_disabled id disabled =
    integrity checks). The id directory is replaced atomically enough for
    a plugin store: previous runtime is unloaded first, then files are
    rewritten. *)
+let install_manifest json =
+  Result.bind (Plugin_manifest.validate json) (Plugin_manifest.check_host ~version:Version.app)
+
 let install_files ~theme_text ~manifest_text ~main_text =
   match
     (try
        let json = Sdk_json.of_js (Js.Json.parseExn manifest_text) in
-       Plugin_manifest.validate json
+       install_manifest json
      with _ -> Error Plugin_manifest.(Invalid_field "json"))
   with
   | Error error -> Error (Plugin_manifest.error_name error)
@@ -625,7 +635,7 @@ let install_from_url base_url =
         (match
            (try
               let json = Sdk_json.of_js (Js.Json.parseExn response.Fetch.Response.body) in
-              Plugin_manifest.validate json
+              install_manifest json
             with _ -> Error Plugin_manifest.(Invalid_field "json"))
          with
          | Error error -> resolve (Error (Plugin_manifest.error_name error))
@@ -744,6 +754,8 @@ let package_infos () =
          { Package_host.id = pkg.manifest.id
          ; name = pkg.manifest.name
          ; version = pkg.manifest.version
+         ; minimum_host = pkg.manifest.min_host_version
+         ; capabilities = pkg.manifest.capabilities
          ; description = Option.value ~default:"" pkg.manifest.description
          ; author = Option.value ~default:"" pkg.manifest.author
          ; is_theme = (match pkg.manifest.kind with Theme _ -> true | Headless | Webview _ -> false)

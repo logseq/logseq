@@ -211,9 +211,13 @@ let serve t call request operation payload =
       | _ -> Error Invalid_request
     else if operation = register_workspace_op then
       match payload with
-      | Json.Array [|Json.String (("layout" | "sidebar") as name); Json.String key; Json.Number slot|]
+      | Json.Array [|Json.String (("layout" | "sidebar" | "workspace.tab" | "flashcards.answer.footer") as name); Json.String key; Json.Number slot|]
         when valid_slot slot ->
-          let kind = if name = "layout" then `Layout else `Sidebar in
+          let kind = match name with
+            | "layout" -> `Layout
+            | "sidebar" -> `Sidebar
+            | "workspace.tab" -> `Tab
+            | _ -> `Answer_footer in
           Result.map (fun callback -> Register_workspace (kind, key, callback))
             (command_callback_id ~owner:t.owner ~slot:(int_of_float slot))
       | _ -> Error Invalid_request
@@ -238,7 +242,12 @@ let serve t call request operation payload =
           | Ok callback -> Ok (Allocate_callback callback)
           | Error error -> Error error)
       | _ -> Error Invalid_request
-    else decode_request ~operation payload
+    else match decode_request ~operation payload with
+      | Ok (Register_surface descriptor) as result ->
+          (match surface_instance_slot descriptor with
+           | Some slot when not (native_has_callback t.handle slot) -> Error Invalid_request
+           | _ -> result)
+      | result -> result
   in
   let task = match decoded with
     | Ok decoded -> Plugin_broker.dispatch t.broker t.session call.invocation decoded

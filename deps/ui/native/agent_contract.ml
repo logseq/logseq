@@ -4,7 +4,7 @@ module J = Yojson.Safe
 
 type permission = App_read | Graph_read | Graph_write | Navigate
 type operation =
-  | Discover | Context | Panes | Focus
+  | Discover | Context | Panes | Focus | Plugin_actions | Open_plugin
   | Page | Block | Search | Pages | Tags | Properties
   | Open_page | Open_block
   | Insert | Upsert | Move
@@ -138,6 +138,12 @@ let tools =
      (Fields ["panes", Array (max_rows, pane_shape); "truncated", Flag]);
    tool Focus "focusPane" "Focus a visible pane in this workspace." [App_read; Navigate]
      ["paneId", id] pane_result;
+   tool Plugin_actions "listPluginActions" "List enabled plugin panes that explicitly allow navigation."
+     [App_read; Navigate] []
+     (Fields ["actions", Array (max_rows, Fields ["target", Text 193; "effect", Choice ["openPane"]]);
+              "truncated", Flag]);
+   tool Open_plugin "openPluginPane" "Focus an open plugin pane or add it beside the source pane."
+     [App_read; Navigate] ["target", Text 193] pane_result;
    read Page "getPage" "Read the page and its descendants in outline order." ["uuid", Uuid];
    read Block "getBlock" "Read a block and its descendants in outline order." ["uuid", Uuid];
    read Search "searchBlocks" "Find blocks by text in the granted scope." ["query", Text 256];

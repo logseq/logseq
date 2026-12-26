@@ -101,6 +101,8 @@ type bullet_threading_config =
   ; threading_color : string option
   }
 
+type workspace_slot = [ `Layout | `Sidebar | `Tab | `Answer_footer ]
+
 type request =
   | Get_editing_context
   | Get_plugin_info
@@ -141,7 +143,7 @@ type request =
   | Navigate_backward
   | Navigate_forward
   | Get_host_info
-  | Register_workspace of [ `Layout | `Sidebar ] * string * callback_id
+  | Register_workspace of workspace_slot * string * callback_id
   | Register_chrome of chrome_descriptor * callback_id
   | Subscribe_event of event_kind * callback_id
   | Write_asset of string * asset_encoding * string
@@ -267,6 +269,10 @@ val valid_asset_path : string -> bool
 val valid_asset_dir : string -> bool
 val max_asset_bytes : int
 val surface_descriptor : Json.t -> (surface_descriptor, error) result
+val surface_instance_slot : surface_descriptor -> int option
+val surface_opening : surface_descriptor -> (string * int) option
+val surface_agent_open : surface_descriptor -> bool
+val open_pane : surface_descriptor -> leaf:int -> token:int -> surface_descriptor
 val surface_kind : surface_descriptor -> surface_kind
 val surface_key : surface_descriptor -> string
 val surface_chrome_of : surface_descriptor -> surface_chrome

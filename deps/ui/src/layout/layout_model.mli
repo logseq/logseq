@@ -87,7 +87,9 @@ val go_back : t -> id -> t
 val go_fwd : t -> id -> t
 val can_back : t -> id -> bool
 val can_fwd : t -> id -> bool
-val split_leaf : ?initial_ratio:float -> t -> id -> direction -> payload -> t
+val accept_split : t -> id -> payload -> t
+val dismiss_previews : (leaf -> bool) -> workspace -> workspace
+val split_leaf : ?initial_ratio:float -> ?balance:bool -> t -> id -> direction -> payload -> t
 val h_path_targets : id -> node -> (int * float) list
 val close_leaf_real : t -> id -> t
 val focus_leaf : t -> id -> t

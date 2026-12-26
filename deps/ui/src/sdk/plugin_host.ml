@@ -4,6 +4,7 @@ type portable_surface = {
   surface_tree : Plugin_ui.node option;
 }
 
+let sync_panes ~repo:_ _ = ()
 let portable_surfaces () : portable_surface list = []
 let invoke_surface_event ?writes:(_ : Plugin_broker.write_services option) ~id:(_ : string)
     ~slot:(_ : int) ~args:(_ : Json.t) (_ : Plugin_broker.services) (_ : Plugin_broker.read_services) =

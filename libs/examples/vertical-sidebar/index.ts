@@ -1,4 +1,4 @@
-import { logseq, ui } from '@logseq/libs'
+import { logseq, ui } from '@logseq/libs/quickjs'
 
 type Site = { id: string; label: string; icon: string; url: string }
 
