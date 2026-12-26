@@ -2595,6 +2595,11 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
        normalized form as [prefix]. Use its ordered primary key to scan only
        the prefix range; the old FTS/LIKE probes were substring searches that
        could materialize and verify many non-prefix pages for short queries. *)
+    (* Navigation keys trim boundary whitespace, while page-prefix matching
+       verifies the untrimmed canonical name. Use the trimmed prefix only as
+       the index probe: it is a superset of possible matches for names with
+       boundary whitespace, and verification below keeps exact semantics. *)
+    let lookup_prefix = Unicode.trim prefix in
     let range = "name >= ?1 AND name < CAST(?1 || x'ff' AS TEXT)" in
     let sql =
       "SELECT id, MIN(name) AS nav_name FROM navigation WHERE kind = 0 AND " ^ range
@@ -2603,10 +2608,10 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
     let rows =
       if candidate_limit > 0 then
         exec_rows search_db ~sql:(sql ^ " ORDER BY length(nav_name), nav_name, id LIMIT ?")
-          ~bind:[| Sqlite.Text prefix; Sqlite.Integer (Int64.of_int candidate_limit) |]
+          ~bind:[| Sqlite.Text lookup_prefix; Sqlite.Integer (Int64.of_int candidate_limit) |]
       else
         exec_rows search_db ~sql:(sql ^ " ORDER BY length(nav_name), nav_name, id")
-          ~bind:[| Sqlite.Text prefix |]
+          ~bind:[| Sqlite.Text lookup_prefix |]
     in
     (* Short prefix ranges can still contain many pages, so this batch cannot
        retain every page. *)

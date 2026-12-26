@@ -947,6 +947,24 @@ let test_node_picker_ranks_multiword () =
       check_eq ("multiword rank " ^ q) expected (List.hd (result_titles rows)))
       ["blue sky", "Blue sky"; "project plan", "Project plan overview"])
 
+let test_page_prefix_keeps_whitespace_prefixed_pages () =
+  let conn = T.create_conn () in
+  let uuid = test_uuid_string 10701 in
+  ignore
+    (transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid \"%s\" :block/title \"\u{00a0}Alpha\" :block/name \"\u{00a0}alpha\" :block/tags [:logseq.class/Page]}]"
+          uuid));
+  let sdb = open_search_db () in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      ignore (index_conn_blocks conn sdb);
+      let rows =
+        Search_index.page_name_prefix_results (Datascript.db conn) sdb
+          ~q:"\u{00a0}a" ~limit:5 ~remove_accents:true ~candidate_limit:0
+      in
+      check_list "page prefix keeps a whitespace-prefixed page" [ "\u{00a0}Alpha" ]
+        (List.filter_map (fun row -> row.Search_index.title) rows) Fun.id)
+
 let test_highlight_unicode_case_expansion_offsets () =
   let terms = [ "i"; "\u{0307}" ] in
   check "both terms contribute to vector ranking on a single scalar"
@@ -3097,6 +3115,7 @@ let () =
   test_node_picker_scope_and_reference ();
   test_node_picker_large_scope ();
   test_node_picker_ranks_multiword ();
+  test_page_prefix_keeps_whitespace_prefixed_pages ();
   test_highlight_unicode_case_expansion_offsets ();
   test_search_blocks_preserves_mixed_chinese_preview ();
   test_ensure_highlighted_snippet_adds_marker ();
