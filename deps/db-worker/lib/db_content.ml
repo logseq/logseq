@@ -373,8 +373,15 @@ let replace_title_refs_once content lookup_title =
      leftmost matches, so overlapping candidates inside that reference are
      never visited. *)
   let n = String.length content in
-  let output = ref None in
-  let copied_from = ref 0 in
+  let replacement_len tagged ref_title =
+    let title_len = String.length ref_title in
+    if tagged && not (String.contains ref_title ' ') then title_len + 1
+    else title_len + (if tagged then 5 else 4)
+  in
+  (* The only caller resolves through a memoized pure lookup. Size first and
+     write second so expanding titles do not repeatedly copy a growing buffer. *)
+  let output_len = ref n in
+  let changed = ref false in
   let pos = ref 0 in
   while !pos < n do
     match find_id_ref content !pos with
@@ -384,34 +391,54 @@ let replace_title_refs_once content lookup_title =
         (match lookup_title (String.sub content (start + 2) 36) with
          | None -> ()
          | Some ref_title ->
+             changed := true;
              let replacement_start = if tagged then start - 1 else start in
-             let b =
-               match !output with
-               | Some b -> b
-               | None ->
-                   let b = Buffer.create n in
-                   output := Some b;
-                   b
-             in
-             Buffer.add_substring b content !copied_from
-               (replacement_start - !copied_from);
-             if tagged && not (String.contains ref_title ' ') then begin
-               Buffer.add_char b '#';
-               Buffer.add_string b ref_title
-             end else begin
-               if tagged then Buffer.add_char b '#';
-               Buffer.add_string b "[[";
-               Buffer.add_string b ref_title;
-               Buffer.add_string b "]]"
-             end;
-             copied_from := stop);
+             output_len :=
+               !output_len - (stop - replacement_start)
+               + replacement_len tagged ref_title);
         pos := stop
   done;
-  match !output with
-  | None -> content
-  | Some b ->
-      Buffer.add_substring b content !copied_from (n - !copied_from);
-      Buffer.contents b
+  if not !changed then content
+  else begin
+    let out = Bytes.create !output_len in
+    let copied_from = ref 0 in
+    let out_pos = ref 0 in
+    pos := 0;
+    while !pos < n do
+      match find_id_ref content !pos with
+      | None -> pos := n
+      | Some (start, stop) ->
+          let tagged = start > 0 && content.[start - 1] = '#' in
+          (match lookup_title (String.sub content (start + 2) 36) with
+           | None -> ()
+           | Some ref_title ->
+               let replacement_start = if tagged then start - 1 else start in
+               let copy_len = replacement_start - !copied_from in
+               Bytes.blit_string content !copied_from out !out_pos copy_len;
+               out_pos := !out_pos + copy_len;
+               if tagged && not (String.contains ref_title ' ') then begin
+                 Bytes.set out !out_pos '#';
+                 incr out_pos;
+                 Bytes.blit_string ref_title 0 out !out_pos (String.length ref_title);
+                 out_pos := !out_pos + String.length ref_title
+               end else begin
+                 if tagged then begin
+                   Bytes.set out !out_pos '#';
+                   incr out_pos
+                 end;
+                 Bytes.blit_string "[[" 0 out !out_pos 2;
+                 out_pos := !out_pos + 2;
+                 Bytes.blit_string ref_title 0 out !out_pos (String.length ref_title);
+                 out_pos := !out_pos + String.length ref_title;
+                 Bytes.blit_string "]]" 0 out !out_pos 2;
+                 out_pos := !out_pos + 2
+               end;
+               copied_from := stop);
+          pos := stop
+    done;
+    Bytes.blit_string content !copied_from out !out_pos (n - !copied_from);
+    Bytes.unsafe_to_string out
+  end
 
 let ref_to_title_entry replace_block_refs (ref_ : entity) =
   match Ldb.value ref_ "block/uuid", Ldb.string_value ref_ "block/title" with
