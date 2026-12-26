@@ -609,7 +609,7 @@ let find_non_overlap_term_match (text_lc : U16.t) (term : string)
    coordinates, while snippets and highlights are sliced from the original
    string. Build monotone boundary maps so a match overlapping part of an
    expanded scalar covers that scalar in original coordinates. *)
-let lowercase_boundary_maps (text : string) (lower_len : int)
+let lowercase_boundary_maps_fallback (text : string) (lower_len : int)
     : int array * int array =
   let lowercase_len_cache = Hashtbl.create 31 in
   let original = U16.of_string text in
@@ -659,6 +659,80 @@ let lowercase_boundary_maps (text : string) (lower_len : int)
   in
   loop 0 0;
   start_map, end_map
+
+
+exception Malformed_utf8_boundary_input
+
+let rec fill_lowercase_boundary_positions index starts ends lower_pos lower_end
+    original_pos original_end = function
+  | [] -> ()
+  | m :: rest ->
+      if m.idx >= lower_pos && m.idx <= lower_end then
+        starts.(index) <-
+          (if m.idx = lower_end then original_end else original_pos);
+      if m.mend >= lower_pos && m.mend <= lower_end then
+        ends.(index) <-
+          (if m.mend = lower_pos then original_pos else original_end);
+      fill_lowercase_boundary_positions (index + 1) starts ends lower_pos lower_end
+        original_pos original_end rest
+
+let rec remap_lowercase_boundary_matches starts ends index = function
+  | [] -> []
+  | m :: rest ->
+      let idx = starts.(index) and mend = ends.(index) in
+      if idx < 0 || mend < 0 then
+        invalid_arg "Missing lowercase boundary mapping";
+      { m with idx; len = mend - idx; mend }
+      :: remap_lowercase_boundary_matches starts ends (index + 1) rest
+
+(* Only match endpoints are needed, not a dense map for every lowercase
+   position. Scan the original UTF-8 once and fill just those endpoints. *)
+let map_lowercase_boundaries text lower_len matches =
+  let lowercase_len_cache = Hashtbl.create 31 in
+  let count = List.length matches in
+  let starts = Array.make count (-1) in
+  let ends = Array.make count (-1) in
+  try
+    let len = String.length text in
+    let byte_pos = ref 0 in
+    let original_pos = ref 0 in
+    let lower_pos = ref 0 in
+    while !byte_pos < len do
+      let decoded = String.get_utf_8_uchar text !byte_pos in
+      if not (Uchar.utf_decode_is_valid decoded) then
+        raise Malformed_utf8_boundary_input;
+      let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
+      let byte_len = Uchar.utf_decode_length decoded in
+      let scalar_len = if cp <= 0xFFFF then 1 else 2 in
+      let mapped_len =
+        if cp < 0x80 then 1
+        else
+          match Hashtbl.find_opt lowercase_len_cache cp with
+          | Some n -> n
+          | None ->
+              let scalar = String.sub text !byte_pos byte_len in
+              let n = Unicode.js_length (Unicode.lowercase scalar) in
+              Hashtbl.add lowercase_len_cache cp n;
+              n
+      in
+      let lower_end = !lower_pos + mapped_len in
+      let original_end = !original_pos + scalar_len in
+      fill_lowercase_boundary_positions 0 starts ends !lower_pos lower_end
+        !original_pos original_end matches;
+      byte_pos := !byte_pos + byte_len;
+      original_pos := original_end;
+      lower_pos := lower_end
+    done;
+    if !lower_pos <> lower_len then
+      invalid_arg "Inconsistent UTF-16 length after lowercasing";
+    remap_lowercase_boundary_matches starts ends 0 matches
+  with Malformed_utf8_boundary_input ->
+    let start_map, end_map = lowercase_boundary_maps_fallback text lower_len in
+    List.map
+      (fun m ->
+        let idx = start_map.(m.idx) and mend = end_map.(m.mend) in
+        { m with idx; len = mend - idx; mend })
+      matches
 
 let ascii_only s =
   let rec loop i =
@@ -757,12 +831,7 @@ let find_matches text terms =
     in
     if matches = [] || Unicode.js_length text = Array.length text_lc then matches
     else
-      let start_map, end_map = lowercase_boundary_maps text (Array.length text_lc) in
-      List.map
-        (fun m ->
-          let idx = start_map.(m.idx) and mend = end_map.(m.mend) in
-          { m with idx; len = mend - idx; mend })
-        matches
+      map_lowercase_boundaries text (Array.length text_lc) matches
 
 (* Only the final splices share a range. Window selection and scoring need
    every term, even when two lowercase hits cover one original scalar. *)
