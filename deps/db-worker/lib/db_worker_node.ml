@@ -203,19 +203,19 @@ let parse_argv () : cli_opts =
 let json_hex_digit n = Char.chr (if n < 10 then n + 48 else n + 87)
 
 let json_escape_widths =
-  Array.init 256 (fun code ->
+  Array.init 128 (fun code ->
       match Char.chr code with
       | '"' | '\\' | '\b' | '\012' | '\n' | '\r' | '\t' -> 2
       | '\x00' .. '\x1F' | '\x7F' -> 6
       | _ -> 1)
 
+let json_escape_width code =
+  if code > 127 then 1 else Array.unsafe_get json_escape_widths code
+
 let json_escaped_length s =
   let acc = ref 0 in
   for i = 0 to String.length s - 1 do
-    acc :=
-      !acc
-      + Array.unsafe_get json_escape_widths
-          (Char.code (String.unsafe_get s i))
+    acc := !acc + json_escape_width (Char.code (String.unsafe_get s i))
   done;
   !acc
 

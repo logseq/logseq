@@ -326,9 +326,14 @@ let write (res : res) (data : string) : unit =
   (try
      if not res.res_ended then
        if res.res_chunked then begin
-         res_send_raw res (Printf.sprintf "%x\r\n" (String.length data));
-         res_send_raw res data;
-         res_send_raw res "\r\n"
+         let len = String.length data in
+         if len <= 16384 then
+           res_send_raw res (Printf.sprintf "%x\r\n%s\r\n" len data)
+         else begin
+           res_send_raw res (Printf.sprintf "%x\r\n" len);
+           res_send_raw res data;
+           res_send_raw res "\r\n"
+         end
        end
        else res_send_raw res data
    with exn ->
