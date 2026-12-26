@@ -484,6 +484,7 @@
                                            nil)))))
                   (.on app' "before-quit" (fn [_e]
                                             (reset! win/*quitting? true)
+                                            (win/cancel-desktop-env-refresh!)
                                             (desktop-env/stop-appearance-watcher!)
                                             (-> (handler/stop-all-db-workers!)
                                                 (p/finally
@@ -530,6 +531,7 @@
 
       (.on app "window-all-closed" (fn []
                                      (logger/debug "window-all-closed" "Quitting...")
+                                     (win/cancel-desktop-env-refresh!)
                                      (desktop-env/stop-appearance-watcher!)
                                      (-> (handler/stop-all-db-workers!)
                                          (p/finally

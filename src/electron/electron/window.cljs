@@ -19,6 +19,7 @@
 
 (defonce *quitting? (atom false))
 (defonce ^:private *last-desktop-env (atom nil))
+(defonce ^:private *desktop-env-req-seq (atom 0))
 (defonce ^:private *desktop-env-refresh-timer (atom nil))
 
 (def MAIN_WINDOW_ENTRY (if dev?
@@ -120,26 +121,37 @@
 
 (defn note-desktop-env!
   [env]
+  (swap! *desktop-env-req-seq inc)
   (reset! *last-desktop-env env)
   env)
 
 (defn broadcast-desktop-env-update!
+  ([]
+   (when linux?
+     (broadcast-desktop-env-update! desktop-env/<detect-desktop-env! get-all-windows)))
+  ([detect-fn get-windows-fn]
+   (let [req-id (swap! *desktop-env-req-seq inc)]
+     (-> (p/let [env (detect-fn)]
+           (when (and (= req-id @*desktop-env-req-seq)
+                      (not= env @*last-desktop-env))
+             (reset! *last-desktop-env env)
+             (let [payload (clj->js env)]
+               (doseq [^js w (get-windows-fn)]
+                 (when (and w (not (.isDestroyed w)))
+                   (.send (.-webContents w) "desktop-env-updated" payload))))))
+         (p/catch (fn [_] nil))))))
+
+(defn cancel-desktop-env-refresh!
   []
-  (when linux?
-    (-> (p/let [env (desktop-env/<detect-desktop-env!)]
-          (when (not= env @*last-desktop-env)
-            (reset! *last-desktop-env env)
-            (let [payload (clj->js env)]
-              (doseq [^js w (get-all-windows)]
-                (when (and w (not (.isDestroyed w)))
-                  (.send (.-webContents w) "desktop-env-updated" payload))))))
-        (p/catch (fn [_] nil)))))
+  (when-let [t @*desktop-env-refresh-timer]
+    (js/clearTimeout t)
+    (reset! *desktop-env-refresh-timer nil))
+  nil)
 
 (defn schedule-desktop-env-refresh!
   []
   (when linux?
-    (when-let [t @*desktop-env-refresh-timer]
-      (js/clearTimeout t))
+    (cancel-desktop-env-refresh!)
     (reset! *desktop-env-refresh-timer
             (js/setTimeout
              (fn []

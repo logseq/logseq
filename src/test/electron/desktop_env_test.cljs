@@ -320,7 +320,9 @@
                               ["org.gnome.desktop.interface" "accent-color"] "'teal'"
                               nil)))
           stub-icons {:close "data:image/svg+xml;utf8,%3Csvg%3E%3C%2Fsvg%3E"}
-          stub-portal (fn []
+          seen-namespaces (atom [])
+          stub-portal (fn [namespaces]
+                        (swap! seen-namespaces conj namespaces)
                         (p/resolved
                          "({'org.gnome.desktop.interface': {'icon-theme': <'Adwaita'>}, 'org.gnome.desktop.wm.preferences': {'button-layout': <'appmenu:minimize,close'>}, 'org.freedesktop.appearance': {'contrast': <uint32 1>, 'color-scheme': <uint32 0>, 'reduced-motion': <uint32 1>, 'accent-color': <(0.1294, 0.5647, 0.6431)>}},)"))]
       (-> (p/let [gnome-info (desktop-env/<detect-desktop-env!
@@ -340,7 +342,7 @@
                                  {:xdg-current-desktop "GNOME"
                                   :xdg-session-type "x11"}
                                  (fn [_ _] (p/resolved nil))
-                                 (fn [] (p/resolved nil))
+                                 (fn [_] (p/resolved nil))
                                  (fn [_] {})
                                  "42.11.16")
                   kde-info (desktop-env/<detect-desktop-env!
@@ -356,7 +358,7 @@
                                       {:xdg-current-desktop "GNOME"
                                        :xdg-session-type "wayland"}
                                       (fn [_ _] (p/resolved nil))
-                                      (fn []
+                                      (fn [_]
                                         (p/resolved
                                          "({'org.gnome.desktop.interface': {'enable-animations': <false>}, 'org.freedesktop.appearance': {'contrast': <uint32 0>}},)"))
                                       (fn [_] {})
@@ -369,9 +371,11 @@
                                            (if (= [schema key] ["org.gnome.desktop.interface" "enable-animations"])
                                              (p/resolved "false\n")
                                              (p/resolved nil)))
-                                         (fn [] (p/resolved nil))
+                                         (fn [_] (p/resolved nil))
                                          (fn [_] {})
                                          "42.11.16")]
+            (is (= [(get-in desktop-env/desktop-profiles [:gnome :portal-namespaces])]
+                   @seen-namespaces))
             (is (= {:desktop-family :gnome
                     :gnome? true
                     :style-id "adwaita"
@@ -420,3 +424,77 @@
             (is (true? (:reduced-motion? gnome48-portal-off)))
             (is (true? (:reduced-motion? gnome48-gsettings-off))))
           (p/finally done)))))
+
+(deftest consume-stdout-lines-test
+  (testing "buffers partial lines across chunks until newline arrives"
+    (let [[lines1 buf1] (desktop-env/consume-stdout-lines
+                         ""
+                         "org.freedesktop.portal.Settings.Setting")
+          [lines2 buf2] (desktop-env/consume-stdout-lines
+                         buf1
+                         "Changed ('org.freedesktop.appearance', 'accent-color', <1>)\nnext-part")]
+      (is (= [] lines1))
+      (is (= "org.freedesktop.portal.Settings.Setting" buf1))
+      (is (= ["org.freedesktop.portal.Settings.SettingChanged ('org.freedesktop.appearance', 'accent-color', <1>)"]
+             lines2))
+      (is (true? (desktop-env/portal-setting-changed-line? (first lines2))))
+      (is (= "next-part" buf2))))
+
+  (testing "caps partial remainder buffer length when stream has no newlines"
+    (let [huge (apply str (repeat 70000 "x"))
+          [lines buf] (desktop-env/consume-stdout-lines "" huge)]
+      (is (= [] lines))
+      (is (= 65536 (count buf))))))
+
+(defn- fake-watcher-proc
+  []
+  (let [proc-handlers (atom {})
+        stdout-handlers (atom {})
+        killed? (atom false)
+        proc #js {:killed false
+                  :stdout #js {:on (fn [event f]
+                                     (swap! stdout-handlers assoc event f))}
+                  :on (fn [event f]
+                        (swap! proc-handlers assoc event f))}]
+    (set! (.-kill proc)
+          (fn [_sig]
+            (reset! killed? true)
+            (set! (.-killed proc) true)))
+    {:proc proc
+     :killed? killed?
+     :emit-stdout! (fn [chunk]
+                     (when-let [f (get @stdout-handlers "data")]
+                       (f chunk)))
+     :emit-proc! (fn [event & args]
+                   (when-let [f (get @proc-handlers event)]
+                     (apply f args)))}))
+
+(deftest appearance-watcher-lifecycle-test
+  (testing "buffers split stdout chunks and ignores stale error from replaced process"
+    (async done
+      (let [changes (atom 0)
+            p1 (fake-watcher-proc)
+            p2 (fake-watcher-proc)
+            env {:xdg-current-desktop "GNOME" :xdg-session-type "wayland"}]
+        (desktop-env/start-appearance-watcher! "linux" env #(swap! changes inc) #(:proc p1))
+        (desktop-env/start-appearance-watcher! "linux" env #(swap! changes inc) #(:proc p2))
+        (is (true? @(:killed? p1)))
+        ;; Stale error from p1 must NOT kill p2
+        ((:emit-proc! p1) "error" (js/Error. "stale"))
+        (is (false? @(:killed? p2)))
+        ;; Split SettingChanged signal across two chunks on p2
+        ((:emit-stdout! p2) "org.freedesktop.portal.Settings.Setting")
+        ((:emit-stdout! p2) "Changed ('org.freedesktop.appearance', 'color-scheme', <uint32 1>)\n")
+        (js/setTimeout
+         (fn []
+           (is (= 1 @changes))
+           ;; Trigger another pending debounce, then exit before it fires: timer must be cancelled
+           ((:emit-stdout! p2) "SettingChanged ('org.freedesktop.appearance', 'accent-color', <1>)\n")
+           ((:emit-proc! p2) "exit" 0 nil)
+           (js/setTimeout
+            (fn []
+              (is (= 1 @changes))
+              (desktop-env/stop-appearance-watcher!)
+              (done))
+            220))
+         220)))))

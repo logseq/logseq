@@ -117,3 +117,13 @@
                                             :desktop-env sample-env
                                             :theme "light"
                                             :accent-color nil}))))))
+
+(deftest normalize-desktop-env-test
+  (testing "converts string :desktop-family from IPC JSON payloads back to keyword"
+    (is (= {:desktop-family :gnome :gnome? true :session-type "wayland"}
+           (ui/normalize-desktop-env {:desktop-family "gnome"
+                                      :gnome? true
+                                      :session-type "wayland"})))
+    (is (= {:desktop-family :kde :gnome? false}
+           (ui/normalize-desktop-env {:desktop-family :kde :gnome? false})))
+    (is (nil? (ui/normalize-desktop-env nil)))))

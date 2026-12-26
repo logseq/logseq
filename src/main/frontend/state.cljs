@@ -1410,9 +1410,11 @@ should be done through this fn in order to get global config and config defaults
     (do
       (set-state! :ui/system-theme? true)
       (storage/set :ui/system-theme? true)
-      (when (util/electron?)
-        (ipc/ipc :setNativeThemeSource "system"))
-      (sync-system-theme!))
+      (if (util/electron?)
+        (-> (ipc/ipc :setNativeThemeSource "system")
+            (p/then #(sync-system-theme! (when (boolean? %) %)))
+            (p/catch (fn [_] (sync-system-theme!))))
+        (sync-system-theme!)))
     (do
       (set-state! :ui/system-theme? false)
       (storage/set :ui/system-theme? false)

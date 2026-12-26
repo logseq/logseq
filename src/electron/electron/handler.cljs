@@ -391,26 +391,28 @@
 (defmethod handle :getAppBaseInfo [^js win [_ _opts]]
   (p/let [desktop-env (desktop-env/<detect-desktop-env!)]
     (win/note-desktop-env! desktop-env)
-    {:isFullScreen (.isFullScreen win)
-     :isMaximized (.isMaximized win)
-     :isFocused (.isFocused win)
-     :csdRoundingMode (or (aget win "__lsCsdRoundingMode") "none")
-     :platform (.-platform js/process)
-     :arch (.-arch js/process)
-     :shouldUseDarkColors (.-shouldUseDarkColors nativeTheme)
-     :desktopEnv desktop-env}))
+    (when (and win (not (.isDestroyed win)))
+      {:isFullScreen (.isFullScreen win)
+       :isMaximized (.isMaximized win)
+       :isFocused (.isFocused win)
+       :csdRoundingMode (or (aget win "__lsCsdRoundingMode") "none")
+       :platform (.-platform js/process)
+       :arch (.-arch js/process)
+       :shouldUseDarkColors (.-shouldUseDarkColors nativeTheme)
+       :desktopEnv desktop-env})))
 
 (defmethod handle :setNativeThemeSource [sender-win [_ source]]
   (when (contains? #{"system" "light" "dark"} source)
     (set! (.-themeSource nativeTheme) source)
-    (let [payload #js {:source source
-                       :shouldUseDarkColors (.-shouldUseDarkColors nativeTheme)}]
+    (let [should-use-dark? (.-shouldUseDarkColors nativeTheme)
+          payload #js {:source source
+                       :shouldUseDarkColors should-use-dark?}]
       (doseq [^js w (win/get-all-windows)]
         (when (and w
                    (not= w sender-win)
                    (not (.isDestroyed w)))
-          (.send (.-webContents w) "theme-mode-updated" payload)))))
-  nil)
+          (.send (.-webContents w) "theme-mode-updated" payload)))
+      should-use-dark?)))
 
 (defmethod handle :getAssetsFiles [^js win [_ {:keys [exts]}]]
   (when-let [graph-path (state/get-window-graph-path win)]

@@ -890,8 +890,8 @@
         csd-rounding-mode (rfx/use-sub [:electron/csd-rounding-mode])
         native-titlebar? (:window/native-titlebar? user-cfgs)
         needs-relaunch? (and (not native-titlebar?)
-                             (not (:native-csd-rounded-shadow? desktop-env))
-                             (or (= :css-transparent csd-rounding-mode)
+                             (or (:native-csd-rounded-shadow? desktop-env)
+                                 (= :css-transparent csd-rounding-mode)
                                  (= "wayland" (:session-type desktop-env))
                                  (= :gnome (:desktop-family desktop-env))
                                  (:gnome? desktop-env)))
@@ -907,8 +907,8 @@
         (if-not needs-relaunch?
           (apply!)
           (when (js/confirm (t :ui/relaunch-confirm))
-            (apply!)
-            (js/logseq.api.relaunch))))
+            (-> (apply!)
+                (p/finally (fn [] (js/logseq.api.relaunch)))))))
      [:span.text-sm.opacity-50 (t :settings.general/adwaita-style-desc)])))
 
 (hsx/defc settings-general

@@ -724,7 +724,7 @@
                          #(find-window-control-icons {:icon-theme %})
                          (some-> js/process .-versions .-electron)))
   ([platform env-map gsettings-get-fn]
-   (<detect-desktop-env! platform env-map gsettings-get-fn (fn [] (p/resolved nil)) (fn [_] {}) nil))
+   (<detect-desktop-env! platform env-map gsettings-get-fn (fn [_] (p/resolved nil)) (fn [_] {}) nil))
   ([platform env-map gsettings-get-fn portal-read-fn]
    (<detect-desktop-env! platform env-map gsettings-get-fn portal-read-fn (fn [_] {}) nil))
   ([platform env-map gsettings-get-fn portal-read-fn load-icons-fn]
@@ -752,7 +752,7 @@
                     :accent-color nil
                     :high-contrast? false
                     :reduced-motion? false})
-       (p/let [portal-raw (portal-read-fn)
+       (p/let [portal-raw (portal-read-fn (:portal-namespaces profile))
                portal (parse-portal-appearance portal-raw)
                [layout-fallback icon-theme-fallback ui-font-fallback mono-font-fallback accent-fallback enable-animations-fallback]
                (p/all [(if (:button-layout-raw portal)
@@ -804,17 +804,33 @@
           :high-contrast? (= 1 (:contrast portal))
           :reduced-motion? reduced-motion?})))))
 
+(def ^:private max-watcher-line-buffer-bytes 65536)
+
+(defn consume-stdout-lines
+  "Appends `chunk` to `buffer`, returning `[complete-lines next-buffer]`.
+  Caps `next-buffer` length to avoid unbounded memory growth on streams
+  without newlines."
+  [buffer chunk]
+  (let [combined (str (or buffer "") (or chunk ""))
+        parts (string/split combined #"\r?\n" -1)
+        complete (vec (butlast parts))
+        remainder (peek parts)
+        bounded (if (> (count remainder) max-watcher-line-buffer-bytes)
+                  (subs remainder (- (count remainder) max-watcher-line-buffer-bytes))
+                  remainder)]
+    [complete bounded]))
+
 (defn portal-setting-changed-line?
-  "Returns true when a `gdbus monitor` stdout chunk reports a Portal
+  "Returns true when a `gdbus monitor` stdout line reports a Portal
   SettingChanged signal relevant to desktop appearance or window layout."
-  ([chunk]
+  ([line]
    (portal-setting-changed-line?
-    chunk
+    line
     (get-in desktop-profiles [:gnome :watch-portal-namespaces])))
-  ([chunk watch-namespaces]
-   (and (string? chunk)
-        (string/includes? chunk "SettingChanged")
-        (boolean (some #(string/includes? chunk %) watch-namespaces)))))
+  ([line watch-namespaces]
+   (and (string? line)
+        (string/includes? line "SettingChanged")
+        (boolean (some #(string/includes? line %) watch-namespaces)))))
 
 (defonce ^:private *watcher-state (atom nil))
 
@@ -840,30 +856,39 @@
   ([on-change-fn]
    (start-appearance-watcher! (.-platform js/process) (current-env-map) on-change-fn))
   ([platform env-map on-change-fn]
+   (start-appearance-watcher!
+    platform
+    env-map
+    on-change-fn
+    (fn []
+      (.spawn child-process
+              (resolve-system-cmd "gdbus")
+              #js ["monitor" "--session"
+                   "--dest" "org.freedesktop.portal.Desktop"
+                   "--object-path" "/org/freedesktop/portal/desktop"]
+              #js {:stdio #js ["ignore" "pipe" "ignore"]
+                   :windowsHide true}))))
+  ([platform env-map on-change-fn spawn-fn]
    (stop-appearance-watcher!)
    (let [profile (desktop-profile (desktop-family platform env-map))
          watch-namespaces (:watch-portal-namespaces profile)]
      (if-not (and (fn? on-change-fn) (seq watch-namespaces))
        (fn [] nil)
        (let [timer (atom nil)
+             line-buf (atom "")
+             clear-timer! (fn []
+                            (when @timer
+                              (js/clearTimeout @timer)
+                              (reset! timer nil)))
              schedule-change! (fn []
-                                (when @timer
-                                  (js/clearTimeout @timer))
+                                (clear-timer!)
                                 (reset! timer
                                         (js/setTimeout
                                          (fn []
                                            (reset! timer nil)
                                            (on-change-fn))
                                          watcher-debounce-ms)))
-             proc (try
-                    (.spawn child-process
-                            (resolve-system-cmd "gdbus")
-                            #js ["monitor" "--session"
-                                 "--dest" "org.freedesktop.portal.Desktop"
-                                 "--object-path" "/org/freedesktop/portal/desktop"]
-                            #js {:stdio #js ["ignore" "pipe" "ignore"]
-                                 :windowsHide true})
-                    (catch :default _ nil))]
+             proc (try (spawn-fn) (catch :default _ nil))]
          (if-not proc
            (fn [] nil)
            (do
@@ -871,10 +896,17 @@
              (when-let [^js stdout (.-stdout ^js proc)]
                (.on stdout "data"
                     (fn [chunk]
-                      (when (portal-setting-changed-line? (str chunk) watch-namespaces)
-                        (schedule-change!)))))
-             (.on ^js proc "error" (fn [_] (stop-appearance-watcher!)))
-             (.on ^js proc "exit" (fn [_ _]
-                                    (when (= proc (:proc @*watcher-state))
-                                      (reset! *watcher-state nil))))
+                      (let [[lines next-buf] (consume-stdout-lines @line-buf (str chunk))]
+                        (reset! line-buf next-buf)
+                        (when (some #(portal-setting-changed-line? % watch-namespaces) lines)
+                          (schedule-change!))))))
+             (.on ^js proc "error"
+                  (fn [_]
+                    (when (= proc (:proc @*watcher-state))
+                      (stop-appearance-watcher!))))
+             (.on ^js proc "exit"
+                  (fn [_ _]
+                    (clear-timer!)
+                    (when (= proc (:proc @*watcher-state))
+                      (reset! *watcher-state nil))))
              stop-appearance-watcher!)))))))
