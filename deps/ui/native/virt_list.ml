@@ -361,18 +361,41 @@ let table_window_overscan = 2
 
 let recycled_rows (ctx : Lui_ui.ui_context) ~row_height ~rows ~count ~render_live =
   let height n = int_of_float (float n *. row_height) in
-  (* Consecutive indices form a ring. When the viewport moves by one row
-     only its outgoing slot changes, including when scrolling backwards. *)
+  (* Keep each visible index bound to a stable slot id even when the band
+     grows (e.g. a page header scrolling offscreen). Indices that leave the
+     band return their slots to the pool; entering indices reuse them. *)
+  let active = Hashtbl.create 32 in
+  let free_slots = ref [] in
+  let next_slot = ref 0 in
   let slots = Signal.own_signal ctx.ui_scope (Signal.map (fun rows ->
-    let size = List.length rows in
-    List.map (fun (index, item) -> index mod size, item) rows) rows) in
+    let present = Hashtbl.create (max 16 (List.length rows * 2)) in
+    List.iter (fun (index, _) -> Hashtbl.replace present index ()) rows;
+    Hashtbl.filter_map_inplace (fun index slot ->
+      if Hashtbl.mem present index then Some slot
+      else begin
+        free_slots := slot :: !free_slots;
+        None
+      end) active;
+    List.map (fun (index, item) ->
+      let slot = match Hashtbl.find_opt active index with
+        | Some s -> s
+        | None ->
+            let s = match !free_slots with
+              | s :: rest -> free_slots := rest; s
+              | [] -> let s = !next_slot in incr next_slot; s
+            in
+            Hashtbl.replace active index s;
+            s
+      in
+      slot, item) rows) rows) in
        [ Ui_parts.int_prop Lui_protocol.HeightValue
            ~value:(reactive (function
              | (first, _) :: _ -> height first
              | [] -> 0) rows) (box ~shrink:0. [])
        ; keyed ~source:slots ~cmp:Int.compare ~key:fst
            ~mount:(fun slot -> Lui_elements.scoped (fun ctx ->
-             let item = Signal.own_signal ctx.ui_scope (Signal.map snd slot) in
+             let item = Signal.own_signal ctx.ui_scope
+               (Signal.cutoff ( == ) (Signal.own_signal ctx.ui_scope (Signal.map snd slot))) in
              (render_live item)))
        ; Ui_parts.int_prop Lui_protocol.HeightValue
            ~value:(reactive (fun rows count ->
@@ -394,9 +417,11 @@ let table ~initial_rows ~key_of:_ ~row_height ~items ~on_end ~render_live ~rende
     (* Keep revealed editors mounted when the user scrolls back left. *)
     let extent = Signal.state ctx.ui_scheduler (if table_windows_supported () then 0 else max_int) in
     let render_live = render_live (Signal.value extent) in
-    let rows = own (Signal.map2 (fun (first, stop) data ->
-      List.init (max 0 (min (Array.length data) stop - first))
-        (fun i -> first+i, data.(first+i))) (Signal.value band) data) in
+    let rows = own (Signal.cutoff
+      (List.equal (fun (i1, a) (i2, b) -> i1 = i2 && a == b))
+      (own (Signal.map2 (fun (first, stop) data ->
+        List.init (max 0 (min (Array.length data) stop - first))
+          (fun i -> first+i, data.(first+i))) (Signal.value band) data))) in
     let row_height = float row_height in
     let node = Lui_elements.mount ctx ?parent
       (column ~shrink:0. ~min_width:0
@@ -420,9 +445,20 @@ let table ~initial_rows ~key_of:_ ~row_height ~items ~on_end ~render_live ~rende
       let first, stop as visible = span ~y ~height in
       if not (row_gap visible) then wider
       else begin
+        let prev_start, prev_stop = Signal.get_state band in
         let available = max 0. (height -. max 0. y) in
-        let size = int_of_float (ceil (available /. row_height)) + 2 * table_window_overscan + 1 in
-        let start = max 0 (min (Signal.get count - size) (first - table_window_overscan)) in
+        let size =
+          if first = 0 then
+            int_of_float (ceil (available /. row_height)) + table_window_overscan
+          else
+            int_of_float (ceil (available /. row_height)) + 2 * table_window_overscan + 1
+        in
+        let lead =
+          if prev_stop = 0 then table_window_overscan
+          else if first < prev_start then table_window_overscan + 1
+          else max 0 (table_window_overscan - 1)
+        in
+        let start = max 0 (min (Signal.get count - size) (first - lead)) in
         Signal.set band (start, max stop (start + size));
         true
       end in

@@ -46,31 +46,42 @@ let substring_finder s =
         Hashtbl.replace searches pat (i, found);
         found
 
-(* Keep the bracket marker for web themes and for editable native blocks,
-   where accessibility uses it to recognize a single link. Native table
-   captions have no block editor and need only the text and its ink. *)
-let reference_brackets =
-  let pair style_class =
-    let make value =
-      text ?style_class ~foreground:"muted-foreground"
-        ?data_attrs:(if Platform.desktop then None
-                     else Some [ "style", "opacity:0.3;display:inline-flex" ])
-        ~value [] in
-    make "[[", make "]]" in
-  let marked = pair (Some "bracket") and plain = pair None in
-  fun context ~table ->
-    if table && Lui_ui.host context = Lui_protocol.GenericHost then plain else marked
-
 let show_brackets model =
   match Wire.get model.Model.graph_config "ui/show-brackets?" with
   | Some (Wire.Bool show) -> show
   | _ -> true
 
-let bracket_if_shown model_source bracket =
-  if_ ~test:(reactive
-    (fun model -> show_brackets model)
-    model_source)
-    bracket
+let show_brackets_cache = ref None
+
+let show_brackets_signals model_source =
+  match !show_brackets_cache with
+  | Some (src, sigs) when src == model_source -> sigs
+  | _ ->
+      let show = Signal.cutoff Bool.equal (Signal.map show_brackets model_source) in
+      let sigs =
+        ( Signal.map (fun b -> if b then "[[" else "") show
+        , Signal.map (fun b -> if b then "]]" else "") show )
+      in
+      show_brackets_cache := Some (model_source, sigs);
+      sigs
+
+(* Keep the bracket marker for web themes and for editable native blocks,
+   where accessibility uses it to recognize a single link. Native table
+   captions have no block editor and need only the text and its ink. *)
+let reference_brackets context ~table model_source =
+  let open_s, close_s = show_brackets_signals model_source in
+  let style_class =
+    if table && Lui_ui.host context = Lui_protocol.GenericHost then None
+    else Some "bracket"
+  in
+  let data_attrs =
+    if Platform.desktop then None
+    else Some [ "style", "opacity:0.3;display:inline-flex" ]
+  in
+  let make value_signal =
+    text ?style_class ~foreground:"muted-foreground" ?data_attrs ~value_signal []
+  in
+  make open_s, make close_s
 
 let native_inline_parent context = function
   | Some parent ->
@@ -115,7 +126,7 @@ let reference_icon (icon : Node_icon.t) =
     ; Ui_components.Prop.margin_right (if icon.icon_kind = "emoji" then 3 else 2) ]
     (Node_icon_view.el ~size:14. icon)
 
-let page_link ~(tag : bool) ?label ?uuid_sig ?node_icon ?(preview = false) name : t =
+let page_link_inner ~(tag : bool) ?label ?uuid ?uuid_sig ?node_icon ?(preview = false) name : t =
  Lui_elements.scoped (fun context ->
   let name = String.trim name in
   (* SwiftUI Link activation also comes from keyboard/accessibility actions,
@@ -172,14 +183,21 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?node_icon ?(preview = false) name 
         (reference_hover
          @ if native then [] else [ Ui_components.Prop.position `relative ])
   in
-  (match uuid_sig with
-  | None ->
+  (match uuid, uuid_sig with
+  | Some u, _ ->
+      hover
+        (link ~url:(url (if u = "" then name else u))
+           ?target:link_target ~style_class:cls ?text:label_text
+           ~foreground:fg
+           ~data_attrs:(tag_style @ if u = "" then base else ("data-uuid", u) :: base)
+           label_children)
+  | None, None ->
       (* cljs anchors carry the label as a bare text child *)
       hover
         (link ~url:(url name) ?target:link_target ~style_class:cls
            ~data_attrs:(base @ tag_style)
            ~foreground:fg ?text:label_text label_children)
-  | Some u_sig ->
+  | None, Some u_sig ->
       (* cljs sets :data-uuid on the anchor once the page entity resolves;
          attrs apply is replace-semantic so emit the whole set *)
       hover
@@ -193,6 +211,9 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?node_icon ?(preview = false) name 
                @ if u = "" then base else ("data-uuid", u) :: base)
              u_sig)
            label_children)))
+
+let page_link ~tag ?label ?uuid_sig ?node_icon ?preview name : t =
+  page_link_inner ~tag ?label ?uuid_sig ?node_icon ?preview name
 
 (* ---- pull memoization ----
    Every [[name]]/uuid anchor used to fire its own thread-api/pull per
@@ -419,6 +440,71 @@ let first_line title =
   | Some i -> String.sub title 0 i
   | None -> title
 
+(* Coalesce reference-metadata misses from the same mount/scroll batch into a
+   single thread-api/pull-many (keeping thread-api/pull for single misses) and
+   publish all resolved signals together so scrolling does not trigger N+1 RPCs
+   or per-row layout storms. *)
+type pending_ref_pull = {
+  by_key : (string, Wire.t * (Wire.t -> unit) list ref) Hashtbl.t;
+  mutable scheduled : bool;
+}
+
+let pending_ref_pulls : (string, pending_ref_pull) Hashtbl.t = Hashtbl.create 4
+
+let queue_ref_meta_pull ~repo ~key ~ref_wire on_result =
+  let batch =
+    match Hashtbl.find_opt pending_ref_pulls repo with
+    | Some b -> b
+    | None ->
+        let b = { by_key = Hashtbl.create 16; scheduled = false } in
+        Hashtbl.replace pending_ref_pulls repo b;
+        b
+  in
+  (match Hashtbl.find_opt batch.by_key key with
+   | Some (_, waiters) -> waiters := on_result :: !waiters
+   | None ->
+       let waiters = ref [ on_result ] in
+       Hashtbl.replace batch.by_key key (ref_wire, waiters));
+  if not batch.scheduled then begin
+    batch.scheduled <- true;
+    !Runtime.schedule_flush (fun () ->
+      batch.scheduled <- false;
+      let items =
+        Hashtbl.fold
+          (fun _ (rw, waiters) acc -> (rw, List.rev !waiters) :: acc)
+          batch.by_key []
+      in
+      Hashtbl.clear batch.by_key;
+      match items with
+      | [] -> ()
+      | [ (rw, waiters) ] ->
+          ignore
+            (let* w =
+               Runtime.invoke3 "thread-api/pull" (Wire.String repo)
+                 ref_meta_pattern rw
+             in
+             Runtime.publish_together (fun () ->
+                 List.iter (fun cb -> cb w) waiters);
+             Js.Promise.resolve ())
+      | many ->
+          ignore
+            (let* w =
+               Runtime.invoke3 "thread-api/pull-many" (Wire.String repo)
+                 ref_meta_pattern (Wire.Array (List.map fst many))
+             in
+             let results = Wire.elems w in
+             Runtime.publish_together (fun () ->
+                 let rec deliver items results =
+                   match items, results with
+                   | (_, waiters) :: is, r :: rs ->
+                       List.iter (fun cb -> cb r) waiters;
+                       deliver is rs
+                   | _ -> ()
+                 in
+                 deliver many results);
+             Js.Promise.resolve ()))
+  end
+
 (* resolved-meta signal behind [c_uuid_meta]: initialized synchronously
    on a cache hit (plain set — the mount's own flush publishes it), the
    pull fills + publishes on a miss *)
@@ -438,24 +524,20 @@ let uuid_meta_state context uuid ~fallback ?(miss = None) () =
                if !sync then Signal.set st m
                else Runtime.signal_set st m
            | None -> ());
-          (let* w =
-            Runtime.invoke3 "thread-api/pull" (Wire.String repo)
-              ref_meta_pattern
-              (Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ])
-          in
-          (match ref_meta_of_wire w with
-           | Some meta when String.trim meta.title <> "" ->
-               Hashtbl.replace cache.c_uuid_meta uuid meta;
-               Hashtbl.remove minted_meta uuid;
-               Runtime.signal_set st meta
-           | _ -> (
-               (* keep the minted title when the pull can't confirm —
-                  a deleted entity falls back to the caller's miss *)
-               match miss, minted with
-               | Some m, None -> Runtime.signal_set st m
-               | _ -> ()));
-          Js.Promise.resolve ())
-          |> ignore);
+          queue_ref_meta_pull ~repo ~key:("u:" ^ uuid)
+            ~ref_wire:(Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ])
+            (fun w ->
+              match ref_meta_of_wire w with
+              | Some meta when String.trim meta.title <> "" ->
+                  Hashtbl.replace cache.c_uuid_meta uuid meta;
+                  Hashtbl.remove minted_meta uuid;
+                  Runtime.signal_set st meta
+              | _ -> (
+                  (* keep the minted title when the pull can't confirm —
+                     a deleted entity falls back to the caller's miss *)
+                  match miss, minted with
+                  | Some m, None -> Runtime.signal_set st m
+                  | _ -> ())));
   sync := false;
   st
 
@@ -492,20 +574,15 @@ let name_uuid_state context name =
            | _ -> ());
           if not !seeded then
             let generation = !name_generation in
-            ignore
-              ((let* w =
-                  Runtime.invoke3 "thread-api/pull" (Wire.String repo)
-                    ref_meta_pattern
-                    (Wire.Array
-                       [ Wire.Keyword "block/name"; Wire.String key ])
-                in
-                (match Wire.map_get_uuid w "block/uuid" with
-                 | Some u ->
-                     Hashtbl.replace cache.c_name_uuid key u;
-                     Option.iter (Hashtbl.replace cache.c_uuid_meta u) (ref_meta_of_wire w);
-                     resolve u
-                 | None -> if w = Wire.Nil then remember_missing cache generation key);
-                Js.Promise.resolve ())));
+            queue_ref_meta_pull ~repo ~key:("n:" ^ key)
+              ~ref_wire:(Wire.Array [ Wire.Keyword "block/name"; Wire.String key ])
+              (fun w ->
+                match Wire.map_get_uuid w "block/uuid" with
+                | Some u ->
+                    Hashtbl.replace cache.c_name_uuid key u;
+                    Option.iter (Hashtbl.replace cache.c_uuid_meta u) (ref_meta_of_wire w);
+                    resolve u
+                | None -> if w = Wire.Nil then remember_missing cache generation key));
   let st = Signal.state context.Lui_ui.ui_scheduler !initial in
   state := Some st;
   st
@@ -1265,6 +1342,8 @@ type video_macro =
   }
 
 let video_macros s =
+  if not (String.contains s '{') then []
+  else
   let n = String.length s in
   let find = substring_finder s in
   let rec scan i acc =
@@ -2624,30 +2703,59 @@ and page_ref ?(tag = false) ?label ~refs ~self ?(table = false) name =
   else
     (* cljs data-ref is the resolved entity uuid, not the written name *)
     Lui_elements.custom (fun context parent ->
-    let st = name_uuid_state context name in
-    let uuid_sig = (Signal.value st) in
-    if tag then
-      Lui_elements.mount context ?parent (page_link ~tag:true ~uuid_sig ~preview:true name)
-    else
-      let model_source = Runtime.model_signal () in
-      let left, right = reference_brackets context ~table in
-      let children =
-        [ bracket_if_shown model_source left
-        ; reactive (fun uuid ->
-            let cache = repo_cache (Runtime.repo ()) in
-            let node_icon = Option.bind (Hashtbl.find_opt cache.c_uuid_meta uuid)
-              (fun meta -> meta.node_icon) in
-            page_link ~tag:false ?label ~uuid_sig ?node_icon ~preview:true name) uuid_sig
-        ; bracket_if_shown model_source right ]
-      in
-      Lui_elements.mount context ?parent
-        (if native_inline_parent context parent then D.fragment children
-         else
-           D.el ~tag:"span" ~style_class:"page-reference"
-             ~attrs_signal_v:
-               (Logseq_el.attrs_signal uuid_sig
-                  (fun u -> [ ("data-ref", if u = "" then name else u) ]))
-             children))
+    let cached =
+      match Runtime.repo () with
+      | "" -> None
+      | repo ->
+          let cache = repo_cache repo in
+          match Hashtbl.find_opt cache.c_name_uuid (String.lowercase_ascii name) with
+          | Some u when u <> "" ->
+              let icon =
+                Option.bind (Hashtbl.find_opt cache.c_uuid_meta u) (fun m -> m.node_icon) in
+              Some (u, icon)
+          | _ -> None
+    in
+    match cached with
+    | Some (uuid, node_icon) ->
+        if tag then
+          Lui_elements.mount context ?parent (page_link_inner ~tag:true ~uuid ~preview:true name)
+        else
+          let left, right = reference_brackets context ~table (Runtime.model_signal ()) in
+          let children =
+            [ left
+            ; page_link_inner ~tag:false ?label ~uuid ?node_icon ~preview:true name
+            ; right ]
+          in
+          Lui_elements.mount context ?parent
+            (if native_inline_parent context parent then D.fragment children
+             else
+               D.el ~tag:"span" ~style_class:"page-reference"
+                 ~attrs:[ ("data-ref", uuid) ]
+                 children)
+    | None ->
+        let st = name_uuid_state context name in
+        let uuid_sig = (Signal.value st) in
+        if tag then
+          Lui_elements.mount context ?parent (page_link ~tag:true ~uuid_sig ~preview:true name)
+        else
+          let left, right = reference_brackets context ~table (Runtime.model_signal ()) in
+          let children =
+            [ left
+            ; reactive (fun uuid ->
+                let cache = repo_cache (Runtime.repo ()) in
+                let node_icon = Option.bind (Hashtbl.find_opt cache.c_uuid_meta uuid)
+                  (fun meta -> meta.node_icon) in
+                page_link ~tag:false ?label ~uuid_sig ?node_icon ~preview:true name) uuid_sig
+            ; right ]
+          in
+          Lui_elements.mount context ?parent
+            (if native_inline_parent context parent then D.fragment children
+             else
+               D.el ~tag:"span" ~style_class:"page-reference"
+                 ~attrs_signal_v:
+                   (Logseq_el.attrs_signal uuid_sig
+                      (fun u -> [ ("data-ref", if u = "" then name else u) ]))
+                 children))
 
 (* [[uuid]] — resolved via thread-api/pull.  cljs drops the
    .page-reference chrome when the uuid does not resolve: the row is just
@@ -2655,19 +2763,21 @@ and page_ref ?(tag = false) ?label ~refs ~self ?(table = false) name =
    pages render their title as plain text; block titles are re-parsed
    with the ref chain extended. *)
 and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
- Lui_elements.scoped (fun context ->
-  let st =
-    uuid_meta_state context uuid ~fallback:(plain_ref_meta "" true false)
-      ~miss:(Some (plain_ref_meta uuid true false)) ()
-  in
-  let alias_label = label in
-  let model_source = Runtime.model_signal () in
-  (* Seed both the enclosing block and the target even when the chain is
-     empty; otherwise a nested target's self-reference expands once before
-     being suppressed. *)
-  let child_refs = self :: uuid :: refs in
-  (reactive
-    (fun { title; is_page; is_math; node_icon; asset; hl_page } ->
+  Lui_elements.custom (fun context parent ->
+    let alias_label = label in
+    let model_source = Runtime.model_signal () in
+    (* Seed both the enclosing block and the target even when the chain is
+       empty; otherwise a nested target's self-reference expands once before
+       being suppressed. *)
+    let child_refs = self :: uuid :: refs in
+    let native = Lui_ui.host context = Lui_protocol.GenericHost in
+    let link_target = if native then None else Some `self_ in
+    let link_props =
+      if native then reference_hover
+      else Ui_components.Prop.position `relative :: reference_hover
+    in
+    let inline_parent = native_inline_parent context parent in
+    let render_meta { title; is_page; is_math; node_icon; asset; hl_page } =
       match asset with
       | Some b when b.Model.block_asset_type <> None ->
           (match !inline_asset_renderer with
@@ -2686,7 +2796,7 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
       else if title = uuid then
         Ui_components.with_props
           [ Ui_components.Prop.position `relative ]
-          (link ~url:"#" ~target:`self_
+          (link ~url:"#" ?target:link_target
              ~style_class:"page-ref broken"
              ~data_attrs:[ ("data-uuid", uuid); ("tabindex", "0")
                          ; ("draggable", "true") ]
@@ -2702,77 +2812,116 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
                       ~value:("P" ^ string_of_int p ^ " ") [] ] ]
           | None -> []
         in
+        let prefix = List.map reference_icon (Option.to_list node_icon) @ hl_prefix in
+        let link_text, link_children =
+          match prefix, alias_label with
+          | [], Some (Ref_label_plain label) -> Some label, []
+          | [], None when is_page -> Some title, []
+          | _, Some (Ref_label_plain label) -> None, prefix @ [ text ~value:label [] ]
+          | _, Some (Ref_label_rich content) -> None, prefix @ [ content ]
+          | _, None when is_page -> None, prefix @ [ text ~value:title [] ]
+          | _, None ->
+              let content value =
+                row ~display:`contents
+                  (if is_math then [ katex_el ~block:false ~display:false value ]
+                   else inline_content ~in_label:true ~refs:child_refs ~self:uuid ~table
+                     ~query_function:None value) in
+              let body =
+                if not (String.contains title '\n') then [content title]
+                else
+                  let full model =
+                    Wire.get model.Model.graph_config "ui/show-full-blocks?" = Some (Wire.Bool true) in
+                  [ reactive ~equal:(fun a b -> full a = full b)
+                      (fun model -> content (if full model then title else first_line title))
+                      model_source ]
+              in
+              None, prefix @ body
+        in
         let reference_link =
-          Ui_components.with_props
-               (Ui_components.Prop.position `relative :: reference_hover)
-               (link ~url:"#" ~target:`self_
-                  ~style_class:"preview-ref-link page-ref"
-                  ~foreground:
-                    "var(--lx-accent-11, var(--ls-link-text-color))"
-                  ~data_attrs:([ ("data-uuid", uuid); ("tabindex", "0")
-                               ; ("draggable", "true")
-                               ; ("data-ref", data_ref) ]
-                               @ if Option.is_some hl_page then ["data-pdf-annotation", "true"] else [])
-                  (List.map reference_icon (Option.to_list node_icon) @ hl_prefix
-                   @
-                   match alias_label with
-                   | Some (Ref_label_plain label) -> [ text ~value:label [] ]
-                   | Some (Ref_label_rich content) -> [content]
-                   | None when is_page -> [ text ~value:title [] ]
-                   | None ->
-                       let content value =
-                         row ~display:`contents
-                           (if is_math then [ katex_el ~block:false ~display:false value ]
-                            else inline_content ~in_label:true ~refs:child_refs ~self:uuid ~table
-                              ~query_function:None value) in
-                       if not (String.contains title '\n') then [content title]
-                       else
-                         let full model =
-                           Wire.get model.Model.graph_config "ui/show-full-blocks?" = Some (Wire.Bool true) in
-                         [ reactive ~equal:(fun a b -> full a = full b)
-                             (fun model -> content (if full model then title else first_line title))
-                             model_source ]))
+          Ui_components.with_props link_props
+            (link ~url:"#" ?target:link_target
+               ~style_class:"preview-ref-link page-ref"
+               ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
+               ~data_attrs:([ ("data-uuid", uuid); ("tabindex", "0")
+                            ; ("draggable", "true")
+                            ; ("data-ref", data_ref) ]
+                            @ if Option.is_some hl_page then ["data-pdf-annotation", "true"] else [])
+               ?text:link_text link_children)
         in
-        let left, right = reference_brackets context ~table in
-        let children =
-          [ bracket_if_shown model_source left
-          ; reference_link
-          ; bracket_if_shown model_source right ]
-        in
-        Lui_elements.custom (fun context parent ->
-          Lui_elements.mount context ?parent
-            (if native_inline_parent context parent then D.fragment children
-             else
-               D.el ~tag:"span" ~style_class:"page-reference"
-                 ~attrs:
-                   [ ("data-ref", data_ref)
-                   ; ("style", "border-radius:4px;transition:background 0.15s")
-                   ]
-                 children)))
-    (Signal.value st)))
+        let left, right = reference_brackets context ~table model_source in
+        let children = [ left; reference_link; right ] in
+        if inline_parent then D.fragment children
+        else
+          D.el ~tag:"span" ~style_class:"page-reference"
+            ~attrs:
+              [ ("data-ref", data_ref)
+              ; ("style", "border-radius:4px;transition:background 0.15s")
+              ]
+            children
+    in
+    let cached =
+      match Runtime.repo () with
+      | "" -> None
+      | repo -> Hashtbl.find_opt (repo_cache repo).c_uuid_meta uuid
+    in
+    let view =
+      match cached with
+      | Some meta -> render_meta meta
+      | None ->
+          let st =
+            uuid_meta_state context uuid ~fallback:(plain_ref_meta "" true false)
+              ~miss:(Some (plain_ref_meta uuid true false)) ()
+          in
+          reactive render_meta (Signal.value st)
+    in
+    Lui_elements.mount context ?parent view)
 
 (* Table titles display resolved tags as text, like master, while
    inline tags in blocks remain links. *)
 and resolved_tag_ref ~refs ~self ?(table = false) ?(preview = false) uuid : t =
  Lui_elements.scoped (fun context ->
   ignore (refs, self);
-  let st =
-    uuid_meta_state context uuid ~fallback:(plain_ref_meta uuid false false) ()
+  let cached =
+    match Runtime.repo () with
+    | "" -> None
+    | repo -> Hashtbl.find_opt (repo_cache repo).c_uuid_meta uuid
   in
-  let title_sig = (Signal.value st) in
-  if table then
-    text ~value:(reactive (fun meta -> "#" ^ meta.title) title_sig) []
-  else Ui_components.tag_link_appearance ~in_block:true (Ui_components.with_props
-     [ Ui_components.Prop.position `relative ]
-     (link ~url:"#" ~target:`self_ ~style_class:(if preview then "preview-ref-link tag" else "tag")
-    ~data_attrs:
-      (reactive
-         (fun { title = n; _ } ->
-           [ ("data-uuid", uuid); ("tabindex", "0")
-           ; ("data-ref", String.lowercase_ascii n) ])
-         title_sig)
-    [ text ~value:(reactive (fun meta -> "#" ^ meta.title) title_sig)
-        ~foreground:Ui_components.tag_link_foreground [] ])))
+  let native = Lui_ui.host context = Lui_protocol.GenericHost in
+  let link_target = if native then None else Some `self_ in
+  let wrap_tag el =
+    Ui_components.tag_link_appearance ~in_block:true
+      (if native then el else Ui_components.with_props [ Ui_components.Prop.position `relative ] el)
+  in
+  match cached with
+  | Some { title = n; _ } ->
+      if table then text ~value:("#" ^ n) []
+      else
+        wrap_tag
+          (link ~url:"#" ?target:link_target
+             ~style_class:(if preview then "preview-ref-link tag" else "tag")
+             ~foreground:Ui_components.tag_link_foreground
+             ~data_attrs:[ ("data-uuid", uuid); ("tabindex", "0")
+                         ; ("data-ref", String.lowercase_ascii n) ]
+             ~text:("#" ^ n) [])
+  | None ->
+      let st =
+        uuid_meta_state context uuid ~fallback:(plain_ref_meta uuid false false) ()
+      in
+      let title_sig = (Signal.value st) in
+      if table then
+        text ~value:(reactive (fun meta -> "#" ^ meta.title) title_sig) []
+      else
+        wrap_tag
+          (link ~url:"#" ?target:link_target
+             ~style_class:(if preview then "preview-ref-link tag" else "tag")
+             ~data_attrs:
+               (reactive
+                  (fun { title = n; _ } ->
+                    [ ("data-uuid", uuid); ("tabindex", "0")
+                    ; ("data-ref", String.lowercase_ascii n) ])
+                  title_sig)
+             [ text ~value:(reactive (fun meta -> "#" ^ meta.title) title_sig)
+                 ~foreground:Ui_components.tag_link_foreground [] ]))
 
 and macro_warning_el value =
   (* cljs emits div.warning: a block box even inside inline title flow.

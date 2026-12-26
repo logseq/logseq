@@ -833,6 +833,16 @@ let test_palette_same_block_terms () =
       check "literal callers still require adjacency"
         (not (List.mem "15 pending page" (search false))))
 
+let test_palette_utf16_boundaries () =
+  let conn, sdb = graph_with_blocks ["😀xalpha beta"; "😀：alpha beta"] in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      let opts = { (opts ~enable_snippet:false ()) with opt_exact_built_in_properties = true } in
+      List.iter (fun query ->
+          let titles = run_search conn sdb query ~opts () |> outcome_rows |> result_titles in
+          check_list ("Cmd-K ranks a full-width separator after an emoji for " ^ query)
+            ["😀：alpha beta"; "😀xalpha beta"] titles Fun.id)
+        ["alpha beta"; "beta alpha"; "alpha alp beta"])
+
 let test_palette_overflow_intersection_and_fuzzy_alias_rank () =
   let conn, sdb = graph_with_blocks [] in
   let page = Option.get (Ldb.get_page (Datascript.db conn) (String "P")) in
@@ -3056,6 +3066,7 @@ let () =
   if Array.length Sys.argv = 2 && List.mem Sys.argv.(1) ["--baseline"; "--baseline-rows"]
   then (Baseline.run ~export:(Sys.argv.(1) = "--baseline-rows"); exit 0);
   test_palette_same_block_terms ();
+  test_palette_utf16_boundaries ();
   test_palette_overflow_intersection_and_fuzzy_alias_rank ();
   test_node_picker_scope_and_reference ();
   test_node_picker_large_scope ();

@@ -32,10 +32,21 @@ let entity_tagged_with ?cache (e : entity) (tag_ident : string) : bool =
 (* display-property-value — worker-plain/attribute-value->plain *)
 let display_property_value = Plain_value.attribute_value_to_plain
 
+let tag_ids_from_datoms (all_datoms : datom list) : entity_id list =
+  List.filter_map (fun (d : datom) ->
+    if d.a = "block/tags" then
+      Db_reference.entid d.v
+    else None) all_datoms
+
+let plain_property_datoms ?cache ?all_datoms db id =
+  match all_datoms with
+  | Some ds -> List.filter (fun (d : datom) -> Plain_value.db_property_pred d.a) ds
+  | None -> Render_snapshot.direct_plain_property_datoms ?cache db id
+
 (* display-properties-for-block — {ident -> value}; cardinality many
    collects into a set. The enable-bidirectional? patch applies only to
    Tag-tagged non-built-in blocks. *)
-let display_properties_for_block ?cache db (block : entity) : (Wire.t * Wire.t) list =
+let display_properties_for_block ?cache ?all_datoms db (block : entity) : (Wire.t * Wire.t) list =
   let display_property_value = match cache with
     | None -> display_property_value db
     | Some cache -> Render_snapshot.property_value_to_plain ~cache db in
@@ -52,7 +63,7 @@ let display_properties_for_block ?cache db (block : entity) : (Wire.t * Wire.t) 
              | _ -> Plain_value.assoc d.a (Wire.Set [ v ]) acc
            else Plain_value.assoc d.a v acc)
          []
-         (Render_snapshot.direct_plain_property_datoms ?cache db block.id)
+         (plain_property_datoms ?cache ?all_datoms db block.id)
   in
   let props =
     List.map
@@ -61,9 +72,12 @@ let display_properties_for_block ?cache db (block : entity) : (Wire.t * Wire.t) 
         | pair -> pair)
       props
   in
-  if
-    entity_tagged_with ?cache block "logseq.class/Tag" && not (Ldb.built_in block)
-  then
+  let is_tag =
+    match all_datoms, cache with
+    | Some ds, Some cache -> Render_snapshot.class_entity ~cache db (tag_ids_from_datoms ds)
+    | _ -> entity_tagged_with ?cache block "logseq.class/Tag"
+  in
+  if is_tag && not (Ldb.built_in block) then
     match Plain_value.map_get "logseq.property.class/enable-bidirectional?" props with
     | None ->
         Plain_value.assoc "logseq.property.class/enable-bidirectional?"
@@ -244,14 +258,18 @@ let block_class_properties ?cache db (block : entity) :
 
 (* block-property-keys — own direct property idents ++ class property
    idents, in encounter order *)
-let block_property_keys ?cache db (block : entity) : attr list =
+let block_property_keys ?cache ?all_datoms db (block : entity) : attr list =
   let own_keys =
-    Render_snapshot.direct_plain_property_datoms ?cache db block.id
+    plain_property_datoms ?cache ?all_datoms db block.id
     |> List.map (fun (d : datom) -> d.a)
     |> List.sort_uniq String.compare
   in
   let class_keys =
-    (block_class_properties ?cache db block).classes_properties
+    let cp = match all_datoms, cache with
+      | Some ds, Some cache ->
+          Render_snapshot.classes_properties_of ~cache db (tag_ids_from_datoms ds) block.id
+      | _ -> block_class_properties ?cache db block in
+    cp.classes_properties
     |> List.filter_map Ldb.ident_of
   in
   let seen = Hashtbl.create 15 in
