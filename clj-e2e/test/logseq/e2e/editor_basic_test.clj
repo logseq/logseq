@@ -364,41 +364,83 @@
       window.logseq.api.push_state('all-journals', null, null);
     })();"))
 
+(def ^:private journals-scan-mark-js
+  "Page code for `scroll-journals-to-text!`: binds `scroller`, the list's
+  scroll container (throws without one), and `mark(ms)`, which notes a
+  scroll in `window.__e2eJournalScan`, settled once `ms` and then two frames
+  have passed: the scan's pacing (the list mounts the journals for a scroll
+  position in a frame or two)."
+  "const mark = (ms) => {
+     const scan = { settled: false };
+     window.__e2eJournalScan = scan;
+     setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => { scan.settled = true; })), ms);
+   };
+   const scroller = document.querySelector('#main-content-container');
+   if (!scroller) throw new Error('Expected main content scroller');")
+
+(def ^:private journals-scan-top-js
+  (str "() => { " journals-scan-mark-js "
+          scroller.scrollTop = 0;
+          mark(0);
+        }"))
+
+(def ^:private journals-scan-find-or-scroll-js
+  "True after centering the mounted journal that shows `text`; else scrolls
+  the list on a step and returns false."
+  (str "(text) => { " journals-scan-mark-js "
+          const item = [...document.querySelectorAll('#journals .journal-item')]
+            .find((journal) => journal.textContent.includes(text));
+          if (item) {
+            item.scrollIntoView({ block: 'center' });
+            mark(0);
+            return true;
+          }
+          scroller.scrollTop += Math.max(280, Math.floor(scroller.clientHeight * 0.7));
+          mark(80);
+          return false;
+        }"))
+
+(def ^:private journals-scan-settled-js
+  "Whether the last scroll has settled and, with `pages` true, every mounted
+  journal has rendered its page."
+  "(pages) => {
+     const scan = window.__e2eJournalScan;
+     return !!scan && scan.settled
+       && (!pages || [...document.querySelectorAll('#journals .journal-item')]
+                       .every((journal) => !!journal.querySelector('.cp__page-inner-wrap')));
+   }")
+
 (defn- scroll-journals-to-text!
+  "Scrolls the journals list down from the top until a mounted journal shows
+  `text`, and centers it. After a reload, a journal the list mounts is
+  empty, with no height, until the db worker has sent its page (`page-aux`),
+  and a fixed 80 ms step could pass it by. So after each step this also
+  waits for every mounted journal to have rendered its page. A long journal
+  then shows its blocks a frame at a time, but at its full height, so it
+  stays mounted while the scan looks again. Each step is a `util/page-value`
+  call or a `util/wait-for-page-fn!` wait, whose bound no frozen renderer
+  can hold (see `util/wait-for-page-fn`): such a renderer fails the step at
+  its bound, with an `E2E-WAIT-TIMEOUT` line naming it."
   [text]
-  (w/eval-js
-   (format
-    "(async () => {
-      const text = %s;
-      const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      const scrollContainer = document.querySelector('#main-content-container');
+  (util/page-value "journals scan: scroll the list to the top" journals-scan-top-js nil)
+  (loop [step 1]
+    (util/wait-for-page-fn!
+     (format "journals scan for %s, step %d: the list settled, every mounted journal rendered its page"
+             (pr-str text) step)
+     journals-scan-settled-js true :poll-ms 16)
+    (cond
+      (util/page-value (format "journals scan for %s, step %d: center the journal showing it, else scroll on"
+                               (pr-str text) step)
+                       journals-scan-find-or-scroll-js text)
+      (do (util/wait-for-page-fn! (format "journals scan: the list settled on the journal showing %s" (pr-str text))
+                                  journals-scan-settled-js false :poll-ms 16)
+          true)
 
-      if (!scrollContainer) {
-        throw new Error('Expected main content scroller');
-      }
+      (< step 240)
+      (recur (inc step))
 
-      const findText = () => Array.from(document.querySelectorAll('#journals .journal-item'))
-        .find((item) => item.textContent.includes(text));
-
-      scrollContainer.scrollTop = 0;
-      await nextFrame();
-
-      for (let i = 0; i < 240; i++) {
-        const item = findText();
-        if (item) {
-          item.scrollIntoView({ block: 'center' });
-          await nextFrame();
-          return true;
-        }
-
-        scrollContainer.scrollTop += Math.max(280, Math.floor(scrollContainer.clientHeight * 0.7));
-        await delay(80);
-      }
-
-      throw new Error(`Could not find mounted journal text ${text}`);
-    })();"
-    (json/write-value-as-string text))))
+      :else
+      (throw (ex-info (str "Could not find mounted journal text " text) {:text text})))))
 
 (defn- journals-layout-metrics
   []
