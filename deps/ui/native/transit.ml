@@ -457,13 +457,15 @@ let decode_cache_tag_ref context text =
 let min_transit_int64 = -2_147_483_648L
 let max_transit_int64 = 2_147_483_647L
 
+let wire_of_int64 value =
+  if Int64.compare value min_transit_int64 >= 0
+     && Int64.compare value max_transit_int64 <= 0
+  then Wire.Int (Int64.to_int value)
+  else Wire.Int64 value
+
 let transit_int_wire text =
   match Int64.of_string_opt text with
-  | Some value
-    when Int64.compare value min_transit_int64 >= 0
-         && Int64.compare value max_transit_int64 <= 0 ->
-      Wire.Int (Int64.to_int value)
-  | Some value -> Wire.Int64 value
+  | Some value -> wire_of_int64 value
   | None -> decode_error ("invalid Transit integer: " ^ text)
 
 let number_wire value =
@@ -524,7 +526,7 @@ let decode_tagged_wire_string ?(cache_token = true) context text =
 let rec wire_of_yojson context = function
   | `Null -> Wire.Nil
   | `Bool value -> Wire.Bool value
-  | `Int value -> number_wire (Float.of_int value)
+  | `Int value -> wire_of_int64 (Int64.of_int value)
   | `Intlit value -> transit_int_wire value
   | `Float value -> number_wire value
   | `String text -> decode_tagged_wire_string context text
