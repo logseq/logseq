@@ -362,14 +362,19 @@ let cmdk_item_key attrs =
 
 let matches store target id =
   let prop name value = Lui_store.string_prop store id name = Some value in
-  List.for_all (function
-    | Id value -> id = value
-    | Kind value -> Lui_store.kind store id = value
-    | Identifier value -> prop "accessibility-identifier" value
-    | Label value -> prop "accessibility-label" value
-    | Text value -> prop "text" value
-    | Parent_block_uuid value -> List.assoc_opt "data-parentblockid" (data_attrs store id) = Some value
-    | Cmdk_item_key value -> cmdk_item_key (data_attrs store id) = Some value) target
+  let rec loop = function
+    | [] -> true
+    | Id value :: rest -> id = value && loop rest
+    | Kind value :: rest -> Lui_store.kind store id = value && loop rest
+    | Identifier value :: rest -> prop "accessibility-identifier" value && loop rest
+    | Label value :: rest -> prop "accessibility-label" value && loop rest
+    | Text value :: rest -> prop "text" value && loop rest
+    | Parent_block_uuid value :: rest ->
+      List.assoc_opt "data-parentblockid" (data_attrs store id) = Some value && loop rest
+    | Cmdk_item_key value :: rest ->
+      cmdk_item_key (data_attrs store id) = Some value && loop rest
+  in
+  loop target
 
 let utf8_prefix max_bytes value =
   if String.length value <= max_bytes then value
@@ -382,36 +387,39 @@ let utf8_prefix max_bytes value =
   end
 
 let tree store ~visible_rect ~focused ~frame target visible max_string_bytes include_data_attrs =
-  let nodes = Lui_store.preorder store |> List.filter_map (fun id ->
-    if not (matches store target id) then None else
-    let rect = visible_rect id in
-    if visible && Option.is_none rect then None else
-    let prop name =
-      json_option json_string
-        (Option.map
-           (fun value ->
-              match max_string_bytes with
-              | None -> value
-              | Some limit -> utf8_prefix limit value)
-           (Lui_store.string_prop store id name))
-    in
-    let attrs = data_attrs store id in
-    Some (`Assoc [
-      "id", `Int id;
-      "parent", json_option json_int (Lui_store.parent store id);
-      "kind", `String (Lui_store.kind store id);
-      "identifier", prop "accessibility-identifier";
-      "label", prop "accessibility-label";
-      "text", prop "text";
-      "parentBlockUuid", json_option json_string (List.assoc_opt "data-parentblockid" attrs);
-      "cmdkItemKey", json_option json_string (cmdk_item_key attrs);
-      "key", prop "key";
-      "dataAttrs", (if include_data_attrs then prop "data-attrs" else `Null);
-      "focused", `Bool (focused = id);
-      "rect", json_option (fun (r : Lui_scene.rect) ->
-        `Assoc ["x", `Float r.x; "y", `Float r.y; "width", `Float r.w; "height", `Float r.h])
-        rect ])) in
-  `Assoc ["frame", `Int frame; "nodes", `List nodes]
+  let nodes = ref [] in
+  Lui_store.iter_preorder store (fun id ->
+    if matches store target id then begin
+      let rect = visible_rect id in
+      if not visible || Option.is_some rect then begin
+        let prop name =
+          json_option json_string
+            (Option.map
+               (fun value ->
+                  match max_string_bytes with
+                  | None -> value
+                  | Some limit -> utf8_prefix limit value)
+               (Lui_store.string_prop store id name))
+        in
+        let attrs = data_attrs store id in
+        nodes := `Assoc [
+          "id", `Int id;
+          "parent", json_option json_int (Lui_store.parent store id);
+          "kind", `String (Lui_store.kind store id);
+          "identifier", prop "accessibility-identifier";
+          "label", prop "accessibility-label";
+          "text", prop "text";
+          "parentBlockUuid", json_option json_string (List.assoc_opt "data-parentblockid" attrs);
+          "cmdkItemKey", json_option json_string (cmdk_item_key attrs);
+          "key", prop "key";
+          "dataAttrs", (if include_data_attrs then prop "data-attrs" else `Null);
+          "focused", `Bool (focused = id);
+          "rect", json_option (fun (r : Lui_scene.rect) ->
+            `Assoc ["x", `Float r.x; "y", `Float r.y; "width", `Float r.w; "height", `Float r.h])
+            rect ] :: !nodes
+      end
+    end);
+  `Assoc ["frame", `Int frame; "nodes", `List (List.rev !nodes)]
 
 let rec block (item : Model.block) : Yojson.Safe.t =
   `Assoc [
