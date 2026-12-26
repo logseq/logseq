@@ -213,9 +213,9 @@
    }")
 
 (defn copy-block-ref
-  "Copy with no text selected in the editor: the app saves the block, then
-  writes a ref to it to the clipboard, after the save. Waits for the
-  clipboard to hold that ref, as a paste reads the clipboard as it is then.
+  "Copy with no text selected in the editor: the app writes a ref to the
+  block to the clipboard, then saves the block. Waits for the clipboard to
+  hold that ref, as a paste reads the clipboard as it is then.
   Returns the ref."
   []
   (let [id (editing-block-id)
