@@ -338,21 +338,21 @@ let graph_owned_assets_dir repo =
    owns LightningFS and already waits for pending asset writes before
    unsafe-unlink-db returns. *)
 let delete_graph_assets ~repo =
-  if Lui_web_desktop.available () then unit_promise ()
+  if Lui_web_desktop.available () then Js.Promise.resolve ()
   else
     match Js.Undefined.toOption window_worker_thread with
-    | None -> unit_promise ()
+    | None -> Js.Promise.resolve ()
     | Some worker ->
         clear_repo_urls ~repo;
         (match graph_owned_assets_dir repo with
          | None ->
              Ui_services.log_error_message
                ("Refusing to remove unsafe graph asset path: " ^ assets_dir repo);
-             unit_promise ()
+             Js.Promise.resolve ()
          | Some path ->
              worker_rimraf worker path
              |> Js.Promise.catch (fun error ->
-                    if is_enoent error path then unit_promise ()
+                    if is_enoent error path then Js.Promise.resolve ()
                     else Js.Promise.reject (Failure "Could not remove graph assets")))
 
 let sha256_hex (u8 : Js.Typed_array.Uint8Array.t) : string Js.Promise.t =
