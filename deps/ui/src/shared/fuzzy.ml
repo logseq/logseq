@@ -128,36 +128,21 @@ let lowercase s =
 
 let strip_combining s =
   let n = String.length s in
-  let rec has_combining i =
-    if i >= n then false
-    else if Char.code s.[i] = 0xCC && i + 1 < n then begin
-      let c2 = Char.code s.[i + 1] in
-      if c2 >= 0x80 && c2 <= 0xBF then true
-      else has_combining (i + 1)
-    end
-    else has_combining (i + 1)
+  let rec next_mark i =
+    if i + 1 >= n then n
+    else if Char.code s.[i] = 0xCC && Char.code s.[i + 1] land 0xC0 = 0x80 then i
+    else next_mark (i + 1)
   in
-  if not (has_combining 0) then s
-  else begin
+  let first = next_mark 0 in
+  if first = n then s
+  else
     let b = Buffer.create n in
-    let i = ref 0 in
-    while !i < n do
-      let c = Char.code s.[!i] in
-      if c = 0xCC && !i + 1 < n then
-        (* U+0300–U+036F encode as 0xCC 0x80–0xBF *)
-        let c2 = Char.code s.[!i + 1] in
-        if c2 >= 0x80 && c2 <= 0xBF then i := !i + 2
-        else begin
-          Buffer.add_char b s.[!i];
-          incr i
-        end
-      else begin
-        Buffer.add_char b s.[!i];
-        incr i
-      end
-    done;
-    Buffer.contents b
-  end
+    let rec copy start mark =
+      Buffer.add_substring b s start (mark - start);
+      if mark = n then Buffer.contents b
+      else copy (mark + 2) (next_mark (mark + 2))
+    in
+    copy 0 first
 
 let clean_str s =
   let s = lowercase s in
