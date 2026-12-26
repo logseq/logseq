@@ -44,6 +44,7 @@
 
 (declare coerce-http-response)
 (declare <sync-auth-state-to-db-worker!)
+(declare <get-remote-graphs)
 
 (defn fetch-json
   [url opts {:keys [response-schema error-schema] :or {error-schema :error}}]
@@ -119,10 +120,11 @@
                               repo graph-uuid email))))
 
 (defn- should-start-rtc?
-  [repo]
+  [repo graph-uuid]
   (and (not (true? (:rtc/uploading? (state/get-state))))
        (let [graph (remote-graph repo)]
-         (and (some? graph)
+         (and (some? graph-uuid)
+              (= graph-uuid (some-> (:GraphUUID graph) str))
               (not= false (:graph-ready-for-use? graph))))))
 
 (defn- normalize-graph-e2ee?
@@ -227,18 +229,43 @@
           payload (sync-app-state-payload)]
     (state/<invoke-db-worker :thread-api/sync-app-state payload)))
 
+(defonce ^:private *remote-graphs-request (atom nil))
+
+(defn- <prepare-rtc-graph!
+  [repo session current?]
+  (when (and session (current?) (not (state/get-state :rtc/uploading?)))
+    (if-let [graph (remote-graph repo)]
+      ;; The worker can open a closed database on start, but cannot query it yet.
+      (some-> (:GraphUUID graph) str)
+      (-> (p/let [graph-uuid (<get-rtc-graph-uuid repo)
+                  _ (when (and graph-uuid (current?) (not (remote-graph repo))
+                               (not (state/get-state :rtc/uploading?)))
+                      ;; Only startup joins an existing request. Mutations need a fresh list.
+                      (let [pending @*remote-graphs-request]
+                        (if (= session (:session pending))
+                          (:request pending)
+                          (<get-remote-graphs))))]
+            graph-uuid)
+          (p/catch (fn [error]
+                     (p/let [_ (when (current?) (<rtc-stop!))]
+                       (throw error))))))))
+
 (defn <rtc-start!
   [repo & {:keys [_stop-before-start?] :as _opts}]
-  (p/let [_ (<wait-for-db-worker-ready!)]
-    (if (should-start-rtc? repo)
-      (do
-        (log/info :db-sync/start {:repo repo})
-        (p/let [_ (<sync-auth-state-to-db-worker!)]
-          (state/<invoke-db-worker :thread-api/db-sync-start repo)))
-      (do
-        (log/info :db-sync/skip-start {:repo repo :reason :graph-not-in-remote-list
-                                       :remote-graphs-loading? (:rtc/loading-graphs? (state/get-state))})
-        (<rtc-stop!)))))
+  (let [session (state/get-state :auth/graph-session)
+        current? #(and (= repo (state/get-current-repo))
+                       (= session (state/get-state :auth/graph-session)))]
+    (p/let [_ (<wait-for-db-worker-ready!)
+            graph-uuid (<prepare-rtc-graph! repo session current?)]
+      (when (current?)
+        (if (should-start-rtc? repo graph-uuid)
+          (p/let [_ (<sync-auth-state-to-db-worker!)]
+            (when (and (current?) (should-start-rtc? repo graph-uuid))
+              (log/info :db-sync/start {:repo repo})
+              (state/<invoke-db-worker :thread-api/db-sync-start repo)))
+          (do
+            (log/info :db-sync/skip-start {:repo repo :reason :graph-not-ready})
+            (<rtc-stop!)))))))
 
 (defonce ^:private debounced-update-presence
   (util/debounce
@@ -376,32 +403,48 @@
              (dissoc graph :graph-id :graph-name :schema-version :role :invited-by :graph-ready-for-use?))))
         graphs))
 
+(defn- <fetch-remote-graphs
+  [base session token]
+  (let [current? #(and (= session (state/get-state :auth/graph-session))
+                       (identical? token (:token @*remote-graphs-request)))]
+    (-> (p/let [_ (user-handler/<ensure-id&access-token!)
+                resp (when (current?)
+                       (fetch-json (str base "/graphs")
+                                   {:method "GET"}
+                                   {:response-schema :graphs/list}))]
+          (when (current?)
+            (p/let [_ (<ensure-user-rsa-keys-on-server!
+                       {:server-rsa-keys-exists? (:user-rsa-keys-exists? resp)})]
+              resp)))
+        (p/handle
+         (fn [resp error]
+           (cond
+             (not= session (state/get-state :auth/graph-session)) []
+             ;; A new refresh owns the list, even if the old request failed.
+             (not (current?)) (or (:request @*remote-graphs-request) (state/get-rtc-graphs))
+             error (throw error)
+             :else
+             (let [graphs (remote-graph-list (:graphs resp))]
+               (state/set-state! :rtc/graphs graphs)
+               (repo-handler/refresh-repos!)
+               graphs)))))))
+
 (defn <get-remote-graphs
   []
   (let [base (http-base)
-        session (state/get-state :auth/graph-session)
-        current-session? #(= session (state/get-state :auth/graph-session))]
+        session (state/get-state :auth/graph-session)]
     (if (and base session)
-      (do
+      (let [token (js-obj)
+            request (-> (<fetch-remote-graphs base session token)
+                        (p/finally
+                          (fn []
+                            (when (identical? token (:token @*remote-graphs-request))
+                              (reset! *remote-graphs-request nil)
+                              (when (= session (state/get-state :auth/graph-session))
+                                (state/set-state! :rtc/loading-graphs? false))))))]
+        (reset! *remote-graphs-request {:session session :request request :token token})
         (state/set-state! :rtc/loading-graphs? true)
-        (-> (p/let [_ (user-handler/<ensure-id&access-token!)
-                    resp (when (current-session?)
-                           (fetch-json (str base "/graphs")
-                                       {:method "GET"}
-                                       {:response-schema :graphs/list}))
-                    _ (when (current-session?)
-                        (<ensure-user-rsa-keys-on-server! {:server-rsa-keys-exists?
-                                                           (:user-rsa-keys-exists? resp)}))]
-              (if (current-session?)
-                (let [graphs (remote-graph-list (:graphs resp))]
-                  (state/set-state! :rtc/graphs graphs)
-                  (repo-handler/refresh-repos!)
-                  graphs)
-                []))
-            (p/finally
-              (fn []
-                (when (current-session?)
-                  (state/set-state! :rtc/loading-graphs? false))))))
+        request)
       (p/resolved []))))
 
 (def ^:private personal-access-tokens-path "/api/v1/personal-access-tokens")

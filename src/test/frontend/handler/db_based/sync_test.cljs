@@ -396,6 +396,153 @@
                           (is false (str e))
                           (finish-async-test! done)))))))
 
+(defn- run-rtc-start-test!
+  [done check!]
+  (let [previous-state (state/get-state)
+        worker-prev @state/*db-worker
+        repo (str config/db-version-prefix "demo")
+        calls (atom [])
+        local-id (atom "graph-1")
+        requests (atom 0)
+        response (atom nil)
+        result {:graphs [{:graph-id "graph-1" :graph-name "demo"}]}
+        start! #(db-sync/<rtc-start! repo)
+        during-fetch! (fn [change!]
+                        (let [pending (p/deferred)
+                              _ (reset! response pending)
+                              startup (start!)]
+                          (p/let [_ (p/delay 0)]
+                            (change!)
+                            (p/resolve! pending result)
+                            startup)))
+        reset-graph! (fn []
+                       (reset! calls [])
+                       (state/swap-state! assoc :git/current-repo repo :rtc/graphs []
+                                          :rtc/uploading? false))]
+    (state/set-auth-id-token "account-a")
+    (reset! state/*db-worker :worker)
+    (reset-graph!)
+    (-> (p/with-redefs [db-sync/http-base (constantly "https://sync.example.com")
+                        user-handler/<ensure-id&access-token! #(p/resolved true)
+                        repo-handler/refresh-repos! (fn [] nil)
+                        db-sync/fetch-json (fn [& _] (swap! requests inc) @response)
+                        state/<invoke-db-worker (fn [op & _]
+                                                  (swap! calls conj op)
+                                                  (p/resolved @local-id))]
+          (check! {:calls calls :requests requests :response response :result result
+                   :local-id local-id :start! start! :reset-graph! reset-graph!
+                   :during-fetch! during-fetch!}))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally (fn []
+                     (reset! state/*db-worker worker-prev)
+                     (state/replace-state! previous-state)
+                     (finish-async-test! done))))))
+
+(deftest rtc-start-awaits-remote-graphs-test
+  (async done
+    (run-rtc-start-test!
+     done
+     (fn [{:keys [calls requests response result local-id start! reset-graph!]}]
+       (p/do!
+        ;; Wait for the actual request, even when a refresh was already running.
+        (let [_ (reset! response (p/deferred))
+              refresh (db-sync/<get-remote-graphs)
+              startup (start!)]
+          (p/let [_ (p/delay 0)]
+            (is (= [:thread-api/get-rtc-graph-uuid] @calls))
+            (is (= 1 @requests))
+            (p/resolve! @response result)
+            (p/all [refresh startup])))
+        (is (= [:thread-api/get-rtc-graph-uuid :thread-api/sync-app-state
+                :thread-api/db-sync-start] @calls))
+        (is (false? (state/get-state :rtc/loading-graphs?)))
+
+        (reset-graph!)
+        (reset! response (p/resolved {:graphs []}))
+        (start!)
+        (is (= [:thread-api/get-rtc-graph-uuid :thread-api/db-sync-stop] @calls))
+        (is (= 2 @requests))
+
+        ;; Local-only graphs never contact the server.
+        (reset-graph!)
+        (reset! local-id nil)
+        (start!)
+        (is (= 2 @requests))
+        (is (= [:thread-api/get-rtc-graph-uuid :thread-api/db-sync-stop] @calls))
+        (reset! local-id "graph-1")
+
+        ;; A graph with the same name can have a different identity.
+        (reset-graph!)
+        (reset! response (p/resolved {:graphs [{:graph-id "other-id" :graph-name "demo"}]}))
+        (start!)
+        (is (= [:thread-api/get-rtc-graph-uuid :thread-api/db-sync-stop] @calls)))))))
+
+(deftest rtc-start-follows-newest-refresh-test
+  (async done
+    (run-rtc-start-test!
+     done
+     (fn [{:keys [calls response result start! reset-graph!]}]
+       (p/do!
+        (reset-graph!)
+        (let [first-response (p/deferred)
+              latest-response (p/deferred)
+              _ (reset! response first-response)
+              startup (start!)]
+          (p/let [_ (p/delay 0)]
+            (let [_ (reset! response latest-response)
+                  refresh (db-sync/<get-remote-graphs)]
+              (p/resolve! first-response {:graphs []})
+              (p/let [_ (p/delay 0)]
+                (is (= [:thread-api/get-rtc-graph-uuid] @calls))
+                (is (true? (state/get-state :rtc/loading-graphs?)))
+                (p/resolve! latest-response result)
+                (p/all [refresh startup])))))
+        (is (= :thread-api/db-sync-start (last @calls)))
+
+        ;; A late error from a superseded request cannot stop a newer connection.
+        (reset-graph!)
+        (let [first-response (p/deferred)
+              _ (reset! response first-response)
+              startup (start!)]
+          (p/let [_ (p/delay 0)
+                  _ (reset! response result)
+                  _ (db-sync/<get-remote-graphs)]
+            (p/reject! first-response (js/Error. "obsolete"))
+            (p/catch startup (fn [error] (is false (str error))))))
+        (is (= [:thread-api/get-rtc-graph-uuid :thread-api/sync-app-state
+                :thread-api/db-sync-start] @calls)))))))
+
+(deftest rtc-start-ignores-stale-results-test
+  (async done
+    (run-rtc-start-test!
+     done
+     (fn [{:keys [calls during-fetch! reset-graph!]}]
+       (p/do!
+        (during-fetch! #(state/set-state! :git/current-repo "other"))
+        (is (= [:thread-api/get-rtc-graph-uuid] @calls))
+        (reset-graph!)
+        (during-fetch! #(state/set-auth-id-token "account-b"))
+        (is (= [:thread-api/get-rtc-graph-uuid] @calls))
+        (is (empty? (state/get-rtc-graphs))))))))
+
+(deftest rtc-start-retries-after-fetch-failure-test
+  (async done
+    (run-rtc-start-test!
+     done
+     (fn [{:keys [calls response result start!]}]
+       (p/do!
+        (let [failure (js/Error. "offline")]
+          (reset! response (p/deferred))
+          (let [startup (start!)]
+            (p/let [_ (p/delay 0)]
+              (p/reject! @response failure)
+              (p/catch startup (fn [error] (is (= failure error)))))))
+        (is (false? (state/get-state :rtc/loading-graphs?)))
+        (is (= [:thread-api/get-rtc-graph-uuid :thread-api/db-sync-stop] @calls))
+        (reset! response (p/resolved result))
+        (start!)
+        (is (= :thread-api/db-sync-start (last @calls))))))))
+
 (deftest rtc-start-skips-while-graph-upload-is-active-test
   (async done
          (let [worker-prev @state/*db-worker
@@ -403,9 +550,11 @@
                calls (atom [])]
            (reset! state/*db-worker :worker)
            (state/swap-state! assoc
+                  :git/current-repo "demo-graph"
+                  :auth/graph-session ["user-1" (js-obj)]
                   :rtc/uploading? true
                   :rtc/loading-graphs? false)
-           (-> (p/with-redefs [state/get-rtc-graphs (fn [] [{:url "demo-graph"}])
+           (-> (p/with-redefs [state/get-rtc-graphs (fn [] [{:url "demo-graph" :GraphUUID "graph-1"}])
                                state/<invoke-db-worker (fn [& args]
                                                          (swap! calls conj args)
                                                          (p/resolved :ok))]
@@ -428,9 +577,12 @@
                calls (atom [])]
            (reset! state/*db-worker :worker)
            (state/swap-state! assoc
+                  :git/current-repo "demo-graph"
+                  :auth/graph-session ["user-1" (js-obj)]
                   :rtc/uploading? false
                   :rtc/loading-graphs? false)
            (-> (p/with-redefs [state/get-rtc-graphs (fn [] [{:url "demo-graph"
+                                                             :GraphUUID "graph-1"
                                                              :graph-ready-for-use? false}])
                                state/<invoke-db-worker (fn [& args]
                                                          (swap! calls conj args)
@@ -455,6 +607,7 @@
            (reset! state/*db-worker :worker)
            (state/replace-state! (assoc state-prev
                                       :git/current-repo "demo-graph"
+                                      :auth/graph-session ["user-1" (js-obj)]
                                       :auth/id-token "id-token"
                                       :auth/access-token "access-token"
                                       :auth/refresh-token "refresh-token"
@@ -464,6 +617,7 @@
                                       :rtc/loading-graphs? false))
            (-> (p/with-redefs [user-handler/<ensure-id&access-token! (fn [] (p/resolved true))
                                state/get-rtc-graphs (fn [] [{:url "demo-graph"
+                                                             :GraphUUID "graph-1"
                                                              :graph-ready-for-use? true}])
                                state/<invoke-db-worker (fn [& args]
                                                          (swap! calls conj args)
