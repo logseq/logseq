@@ -167,6 +167,7 @@ let connect ~url ~on_event =
           in
           let frag = Buffer.create 256 in
           let frag_kind = ref `Text in
+          let dispatched = ref false in
           let websocket_handler wsd =
             ws.wsd <- Some wsd;
             ws.state <- 1;
@@ -183,6 +184,7 @@ let connect ~url ~on_event =
             in
             { Httpun_ws.Websocket_connection.frame =
                 (fun ~opcode ~is_fin ~len:_ payload ->
+                   dispatched := true;
                    match opcode with
                    | `Text | `Binary | `Continuation ->
                        (match opcode with
@@ -199,7 +201,36 @@ let connect ~url ~on_event =
                              read_payload ())
                        in
                        read_payload ()
-                   | `Connection_close | `Ping | `Pong | `Other _ ->
+                   | `Ping ->
+                       (* RFC 6455 requires a pong carrying the ping's
+                          application data. Control payloads are small, but
+                          reads can still be split by the transport. *)
+                       let pong_payload = Buffer.create 8 in
+                       let rec read_payload () =
+                         Httpun_ws.Payload.schedule_read
+                           payload
+                           ~on_eof:(fun () ->
+                             let len = Buffer.length pong_payload in
+                             if len = 0 then Httpun_ws.Wsd.send_pong wsd
+                             else
+                               let s = Buffer.contents pong_payload in
+                               let payload =
+                                 Bigstringaf.of_string ~off:0 ~len s
+                               in
+                               Httpun_ws.Wsd.send_pong
+                                 ~application_data:
+                                   { Httpun_ws.IOVec.buffer = payload
+                                   ; off = 0
+                                   ; len }
+                                 wsd)
+                           ~on_read:(fun b ~off ~len ->
+                             Buffer.add_string
+                               pong_payload
+                               (Bigstringaf.substring b ~off ~len);
+                             read_payload ())
+                       in
+                       read_payload ()
+                   | `Connection_close | `Pong | `Other _ ->
                        Httpun_ws.Payload.schedule_read payload
                          ~on_eof:(fun () -> ())
                          ~on_read:(fun _ ~off:_ ~len:_ -> ()))
@@ -209,8 +240,19 @@ let connect ~url ~on_event =
                    emit_close 1000)
             }
           in
+          let module Client = struct
+            include Httpun_ws.Client_connection
+
+            (* httpun-ws advances one queued frame per read decision. Drain
+               synchronous deliveries before waiting for more socket input. *)
+            let rec next_read_operation conn =
+              dispatched := false;
+              match Httpun_ws.Client_connection.next_read_operation conn with
+              | `Read when !dispatched -> next_read_operation conn
+              | operation -> operation
+          end in
           let conn =
-            Httpun_ws.Client_connection.connect
+            Client.connect
               ~nonce ~headers ~sha1 ~error_handler ~websocket_handler target
           in
           let cmd_src =
@@ -224,7 +266,7 @@ let connect ~url ~on_event =
           (* Finish teardown even when a peer never answers the close frame. *)
           (try
              Eio.Fiber.first
-               (fun () -> Net_eio.pump (module Httpun_ws.Client_connection) conn flow)
+               (fun () -> Net_eio.pump (module Client) conn flow)
                (fun () ->
                   Eio.Promise.await commands_done;
                   Eio.Time.sleep clock close_timeout_s)
