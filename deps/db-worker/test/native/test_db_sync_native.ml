@@ -3230,26 +3230,47 @@ let test_prepare_upload_drops_deep_missing_refs () =
           | _ -> Alcotest.fail "expected one tx entry"))
 
 (* A strict missing-ref failure is a dependency wait, not a payload that
-   benefits from immediate re-sanitization. Retry it when the exact missing
-   dependency appears; unchanged input otherwise backs off. *)
-let test_prepare_upload_deduplicates_unchanged_missing_ref_failures () =
+   benefits from immediate re-sanitization. Actual flush processing must keep
+   the row pending so the exact missing dependency can arrive later. *)
+let test_flush_missing_dependency ~removed () =
   preserve_state (fun () ->
+      Sync_deps.graph_e2ee := Some (fun _ -> false);
       let conn, ops, _p, child1, _c2, _c3 = setup_parent_child () in
-      let server_conn = Datascript.conn_from_db (Datascript.db conn) in
-      let db = Datascript.db conn in
-      let page =
-        match Ldb.value child1 "block/page" with
-        | Some (Ref id) -> Option.get (Ldb.ent_of_id db id)
-        | _ -> failwith "child has no block/page"
-      in
-      let page_ref = block_uuid_lookup (entity_block_uuid page) in
-      let missing_uuid = fresh_uuid () in
-      let missing_ref = block_uuid_lookup (Wire.Uuid missing_uuid) in
-      let title = Printf.sprintf "kept [[%s]]" missing_uuid in
-      let tx_id = fresh_uuid () in
+      mark_graph_remote conn;
       with_datascript_conns conn (Some ops) (fun () ->
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          let confirmed = Option.get (Sync_state.server_conn test_repo) in
+          let client, sent = sent_client () in
+          Hashtbl.replace Sync_apply.repo_latest_remote_tx test_repo 0;
+          let page_id =
+            match Ldb.value child1 "block/page" with
+            | Some (Ref id) -> id
+            | _ -> failwith "child has no block/page"
+          in
+          let missing_uuid = fresh_uuid () in
+          let missing_ref = block_uuid_lookup (Wire.Uuid missing_uuid) in
+          let title = Printf.sprintf "kept [[%s]]" missing_uuid in
+          let waiting = List.init 50 (fun _ -> fresh_uuid ()) in
+          let tx_id = List.hd waiting in
+          (* Model the pending overlay state behind a dependency wait: the
+             target is present in the display graph, but its create has not
+             reached the confirmed server base yet. persist-op? false keeps
+             this fixture setup out of the outbox. *)
+          let phantom_id = (Datascript.db display).max_eid + 1 in
+          ignore
+            (Datascript.transact_conn
+               ~tx_meta:[ "persist-op?", Bool false ] display
+               [ Add (Entity_id phantom_id, "block/uuid", Uuid missing_uuid)
+               ; Add (Entity_id phantom_id, "block/title", String "pending dependency")
+               ; Add (Entity_id phantom_id, "block/page", Ref page_id)
+               ; Add (Entity_id phantom_id, "block/parent", Ref page_id)
+               ; Add (Entity_id phantom_id, "block/order", String "a0")
+               ; Add (Entity_id phantom_id, "block/created-at", Int64 1L)
+               ; Add (Entity_id phantom_id, "block/updated-at", Int64 1L) ]);
+          check "fixture target is visible in the display graph"
+            (ent_by_block_uuid (Datascript.db display) missing_uuid <> None);
           seed_client_op_txs test_repo
-            [ seed_tx ~created_at:1 ~outliner_op:"save-block" tx_id
+            (List.map (fun tx_id -> seed_tx ~created_at:1 ~outliner_op:"save-block" tx_id
                 ~forward_ops:
                   [ Wire.Array
                       [ kw "save-block"
@@ -3261,45 +3282,64 @@ let test_prepare_upload_deduplicates_unchanged_missing_ref_failures () =
                 ~tx_data_v:
                   (tx_data
                      [ db_add missing_ref "block/title" (Wire.String title)
-                     ; db_add missing_ref "block/refs" missing_ref ]) ];
-          let prepare () =
-            Sync_apply.prepare_upload_tx_entries ~repo:test_repo
-              ~server_db:(Datascript.db server_conn) (Some conn)
-              (Sync_apply.pending_tx_rows test_repo ())
-          in
-          let _, first_drop_ids, _ = prepare () in
-          check "first failure is reported" (List.mem tx_id first_drop_ids);
-          let _, second_drop_ids, _ = prepare () in
-          check "unchanged failure is not retried"
-            (not (List.mem tx_id second_drop_ids));
+                     ; db_add missing_ref "block/refs" missing_ref ])) waiting);
           ignore
-            (Db_transact.transact server_conn
+            (Db_transact.transact display
                [ db_add (block_uuid_lookup (entity_block_uuid child1))
-                   "block/title" (Wire.String "unrelated server edit") ]
-               [ "outliner-op", Keyword "transact" ]);
-          let _, unrelated_drop_ids, _ = prepare () in
-          check "unrelated server advancement remains backed off"
-            (not (List.mem tx_id unrelated_drop_ids));
+                   "block/title" (Wire.String "independent tail") ]
+               [ "outliner-op", Keyword "save-block" ]);
+          let tail_id =
+            match
+              List.filter
+                (fun (row : Sync_client_op.pending_tx_row) -> not (List.mem row.tx_id waiting))
+                (Sync_apply.pending_tx_rows test_repo ())
+            with
+            | [ row ] -> row.tx_id
+            | _ -> failwith "expected one independent tail row"
+          in
+          let flush () = await_unit (Sync_apply.flush_pending test_repo client) in
+          let sent_tx_ids () =
+            List.filter_map (wire_get_str "tx-id")
+              (List.concat_map payload_txs !sent)
+          in
+          flush ();
+          check "missing dependency waits in the outbox"
+            (List.mem tx_id (Sync_client_op.get_pending_local_tx_ids test_repo ()));
+          check "missing dependency is not terminal"
+            (Sync_client_op.get_failed_local_tx_count test_repo = 0);
+          check "dependency wait does not block an independent upload"
+            (List.mem tail_id (sent_tx_ids ()));
+          Sync_apply.finish_upload_request client;
           ignore
-            (Db_transact.transact server_conn
-               [ db_add (Wire.String "created-block") "block/uuid"
-                   (Wire.Uuid missing_uuid)
-               ; db_add (Wire.String "created-block") "block/title"
-                   (Wire.String "created dependency")
-               ; db_add (Wire.String "created-block") "block/page" page_ref
-               ; db_add (Wire.String "created-block") "block/parent" page_ref
-               ; db_add (Wire.String "created-block") "block/order"
-                   (Wire.String "a0")
-               ; db_add (Wire.String "created-block") "block/created-at"
-                   (Wire.Int 1)
-               ; db_add (Wire.String "created-block") "block/updated-at"
-                   (Wire.Int 1) ]
-               [ "outliner-op", Keyword "transact" ]);
-          let advanced_entries, _, _ = prepare () in
-          check "dependency creation retries the failure"
-            (List.exists
-               (fun entry -> wire_get_str "tx-id" entry = Some tx_id)
-               advanced_entries)))
+            (Sync_apply.mark_pending_txs_false ~rebuild:false test_repo
+               [ tail_id ]);
+          sent := [];
+          flush ();
+          check "unchanged missing dependency does not upload"
+            (not (List.mem tx_id (sent_tx_ids ())));
+          check "unchanged missing dependency remains pending"
+            (List.mem tx_id (Sync_client_op.get_pending_local_tx_ids test_repo ()));
+          if removed then begin
+            ignore (Datascript.transact_conn ~tx_meta:[ "persist-op?", Bool false ] display
+                      [ RetractEntity (Entity_id phantom_id) ]);
+            flush ();
+            check "a removed target no longer waits on confirmation"
+              (not (List.mem tx_id (Sync_client_op.get_pending_local_tx_ids test_repo ())))
+          end else begin
+          let server_eid = (Datascript.db confirmed).max_eid + 1 in
+          ignore
+            (Datascript.transact_conn confirmed
+               [ Add (Entity_id server_eid, "block/uuid", Uuid missing_uuid)
+               ; Add (Entity_id server_eid, "block/title", String "created dependency")
+               ; Add (Entity_id server_eid, "block/page", Ref page_id)
+               ; Add (Entity_id server_eid, "block/parent", Ref page_id)
+               ; Add (Entity_id server_eid, "block/order", String "a0")
+               ; Add (Entity_id server_eid, "block/created-at", Int64 1L)
+               ; Add (Entity_id server_eid, "block/updated-at", Int64 1L) ]);
+          flush ();
+          check "dependency creation retries the upload"
+            (List.mem tx_id (sent_tx_ids ()))
+          end))
 
 (* b96e0400c1: retractEntity on a property entity derives per-value
    db/retract ops for every datom carrying its ident — otherwise the
@@ -22977,9 +23017,11 @@ let () =
         ; Alcotest.test_case "prepare-upload-drops-deep-missing-refs-test"
             `Quick test_prepare_upload_drops_deep_missing_refs
         ; Alcotest.test_case
-            "prepare-upload-deduplicates-unchanged-missing-ref-failures-test"
+            "flush-keeps-missing-ref-upload-pending-until-dependency-arrives-test"
             `Quick
-            test_prepare_upload_deduplicates_unchanged_missing_ref_failures
+            (test_flush_missing_dependency ~removed:false)
+        ; Alcotest.test_case "flush-rechecks-removed-dependency" `Quick
+            (test_flush_missing_dependency ~removed:true)
         ; Alcotest.test_case
             "sanitize-tx-derives-property-value-retracts-test" `Quick
             test_sanitize_tx_derives_property_value_retracts

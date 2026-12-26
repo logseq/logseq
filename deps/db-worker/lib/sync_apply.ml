@@ -94,11 +94,12 @@ let upload_prepare_retry_delay_ms failures =
   let shift = min 5 (failures - 1) in
   min 30_000. (250. *. float_of_int (1 lsl shift))
 
-let upload_prepare_backoff_active key ~input_hash ~refs_available =
+let upload_prepare_backoff_active key ~input_hash ~refs_available ~visible =
   match Hashtbl.find_opt upload_prepare_failures key with
   | Some state when state.upf_input_hash = input_hash ->
       if state.upf_missing_refs <> []
-         && List.for_all refs_available state.upf_missing_refs
+         && (List.for_all refs_available state.upf_missing_refs
+             || not (List.for_all visible state.upf_missing_refs))
       then false
       else
         Time.diff_monotonic_ms state.upf_last_failure (Time.monotonic_now ())
@@ -2234,12 +2235,15 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                       Outliner_op.entity_of_uuid (Conn.db c) u <> None))
            | None -> fun _ -> false
          in
+         let visible uuid =
+           Option.exists (fun c -> Option.is_some (Outliner_op.entity_of_uuid (Conn.db c) uuid)) conn
+         in
          let backoff_key = (repo, e.tx_id) in
          let tx_data =
            if deduplicate_failures
               && Hashtbl.mem upload_prepare_failures backoff_key
               && upload_prepare_backoff_active backoff_key
-                   ~input_hash:(input_hash ()) ~refs_available:uuid_exists
+                   ~input_hash:(input_hash ()) ~refs_available:uuid_exists ~visible
            then `Backoff_deferred
            else
            match conn with
@@ -2284,7 +2288,12 @@ let prepare_upload_tx_entries ?repo ?server_db (conn : conn option)
                    ; "tx-id", e.tx_id
                    ; "error", error
                    ; "tx-items", String.sub items_str 0 (min 4096 (String.length items_str)) ];
-                 `Failed)
+                 (* An edit can be visible locally before its dependency is
+                    confirmed. Only defer while that dependency still exists. *)
+                 if strict && Option.is_some srv_db && missing_refs <> []
+                    && List.for_all visible missing_refs
+                 then `Backoff_deferred
+                 else `Failed)
            | None -> `Ready ([], original)
          in
          match tx_data with
@@ -2669,7 +2678,8 @@ let send_tx_batch (client : Sync_state.client)
 (* cljs <upload-pending-batch! *)
 let upload_pending_batch ~repair repo (client : Sync_state.client) (conn : conn)
     ws (local_tx : int option) : unit Db_worker_effect.t =
-  match pending_tx_rows repo ~limit:50 () with
+  let limit = 50 in
+  match pending_tx_rows repo ~limit () with
   | [] -> Db_worker_effect.pure ()
   | _ when confirmed_base_mismatch repo -> repair repo client
   | batch ->
@@ -2680,11 +2690,21 @@ let upload_pending_batch ~repair repo (client : Sync_state.client) (conn : conn)
       Worker_log.info "db-sync/upload-batch-prepare"
         [ "repo", repo
         ; "pending", string_of_int (List.length batch) ];
-      let tx_entries, drop_tx_ids, drop_txs =
-        !prepare_upload_tx_entries_fn ~repo
-          ?server_db:(Option.map Conn.db (Sync_state.server_conn repo))
-          (Some conn) batch
+      let rec prepare offset batch =
+        let result = !prepare_upload_tx_entries_fn ~repo
+            ?server_db:(Option.map Conn.db (Sync_state.server_conn repo))
+            (Some conn) batch in
+        match result with
+        | [], [], [] when List.length batch = limit
+                          && List.for_all (fun (e : Sync_client_op.pending_tx_row) ->
+                               Hashtbl.mem upload_prepare_failures (Some repo, e.tx_id)) batch ->
+            let offset = offset + limit in
+            (match Sync_client_op.get_pending_tx_rows repo ~limit ~offset () with
+             | [] -> result
+             | next -> prepare offset next)
+        | _ -> result
       in
+      let tx_entries, drop_tx_ids, drop_txs = prepare 0 batch in
       (match !upload_refs_reconcile_failure with
        | Some (tx_id, stage, error) ->
            Sync_util.set_last_sync_error client
