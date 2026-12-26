@@ -12024,7 +12024,8 @@ let () = with_test_entry (fun () ->
               "logseq.property/icon",map ["id",Wire.String icon]] in
             let prop = map ["db/ident",Wire.Keyword ident;"logseq.property/type",Wire.Keyword "default";
               "property/closed-values",Wire.Array [choice]] in
-            Properties_dialog.open_dialog ~anchor:(20.,20.) ~phase:(Properties_dialog.Value_edit prop)
+            Properties_dialog.open_at ~remove:false ~phase:(Properties_dialog.Value_edit prop)
+              (Properties_dialog.Anchor_rect (20.,20.,1.,1.))
               {uuid="row-a";uuids=["row-a"];db_id=Some 123;is_tag=false;title=""};
             refresh ();Host.drain ();refresh ();
             expect (title^" shortcut choice is missing its icon")

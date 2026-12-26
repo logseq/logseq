@@ -94,6 +94,7 @@ type cm = {
   cx : float;
   cy : float;
   atop : float;
+  abot : float;
   flip : bool;
   block_id : string;
   occurrence_id : string option;
