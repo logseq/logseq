@@ -821,6 +821,15 @@ let sqlite_transaction_cases =
             sqlite_check_reusable db)) ]
 
 let () =
+  let title = String.make 256 'a' in
+  let query = String.make 100_000 'a' in
+  let before = Gc.allocated_bytes () in
+  let found = String_scan.contains title query in
+  let index = String_scan.index_of title query in
+  let allocated = Gc.allocated_bytes () -. before in
+  check "oversized queries skip the substring failure table"
+    (not found && index = None && allocated < 4096.);
+  check "equal-length queries still match" (String_scan.index_of title title = Some 0);
   check "capitalize whole scalars in journal titles"
     (Date_time_util.capitalize_all "中文  éCOLE 𐐨" = "中文  École 𐐀");
   check "page keys apply contextual final sigma"

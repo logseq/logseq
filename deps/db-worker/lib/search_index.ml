@@ -755,7 +755,7 @@ let count_byte_substring (text : string) (needle : string) : int =
   else
     let rec loop i count =
       if i + n > len then count
-      else if Ns_util.string_eq_at text needle i n 0 then loop (i + n) (count + 1)
+      else if String_scan.match_bytes text i needle 0 n then loop (i + n) (count + 1)
       else loop (i + 1) count
     in
     loop 0 0
@@ -773,7 +773,7 @@ let strip_highlight_markers (s : string) : string =
       let n = String.length src and m = String.length pattern in
       let b = Buffer.create n in
       let rec go i =
-        if i + m <= n && Ns_util.string_eq_at src pattern i m 0 then go (i + m)
+        if String_scan.match_at src i pattern then go (i + m)
         else if i < n then begin
           Buffer.add_char b src.[i]; go (i + 1)
         end
