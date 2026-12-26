@@ -174,12 +174,12 @@ let write_text_atomic path contents =
   if is_browser () then unsupported "write_text_atomic"
   else
     wrap (fun () ->
-        (* cljs write-text-atomic!: ensure-dir + .<base>.tmp-<uuid> + rename *)
+        (* Do not append temporary suffixes to a full-length filename. *)
         let path = expand_home path in
         let dir = Filename.dirname path in
         let tmp =
           Filename.concat dir
-            ("." ^ Filename.basename path ^ ".tmp-" ^ Uuid_gen.uuid ())
+            (".tmp-" ^ Uuid_gen.uuid ())
         in
         Fs_ext.mkdirSync dir [%mel.obj { recursive = true }];
         Node.Fs.writeFileAsUtf8Sync tmp contents;

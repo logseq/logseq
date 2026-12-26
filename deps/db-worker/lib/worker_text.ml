@@ -68,7 +68,7 @@ let utf8_length text =
     in
     loop 0 0
 
-let truncate_utf8 ~max_bytes text =
+let truncate_utf8 ?(max_units = max_int) ~max_bytes text =
   let units = Unicode.utf16_units text in
   let rec loop i remaining =
     if i = Array.length units then text
@@ -78,7 +78,7 @@ let truncate_utf8 ~max_bytes text =
         if width = 2 then 4
         else if units.(i) < 0x80 then 1
         else if units.(i) < 0x800 then 2 else 3 in
-      if bytes > remaining then Unicode.js_sub text 0 i
+      if bytes > remaining || i + width > max_units then Unicode.js_sub text 0 i
       else loop (i + width) (remaining - bytes)
   in
   loop 0 max_bytes
