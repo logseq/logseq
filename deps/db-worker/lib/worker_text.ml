@@ -71,54 +71,21 @@ let utf8_length text =
 let truncate_utf8 ?(max_units = max_int) ~max_bytes text =
   if Sys.backend_type <> Other "Melange" then begin
     let length = String.length text in
-    let truncated = ref false in
-    let pos = ref 0 in
-    let remaining = ref max_bytes in
-    let units_used = ref 0 in
-    while (not !truncated) && !pos < length do
-      let decoded = String.get_utf_8_uchar text !pos in
-      let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-      let bytes =
-        if cp < 0x80 then 1
-        else if cp < 0x800 then 2
-        else if cp < 0x10000 then 3
-        else 4
-      in
-      let unit_width = if cp < 0x10000 then 1 else 2 in
-      if bytes > !remaining || !units_used + unit_width > max_units then
-        truncated := true
-      else begin
-        pos := !pos + Uchar.utf_decode_length decoded;
-        remaining := !remaining - bytes;
-        units_used := !units_used + unit_width
-      end
-    done;
-    if not !truncated then text
-    else begin
-      let output = Buffer.create (max 0 (min max_bytes length)) in
-      pos := 0;
-      remaining := max_bytes;
-      units_used := 0;
-      while !pos < length do
-        let decoded = String.get_utf_8_uchar text !pos in
+    let rec scan pos units remaining valid =
+      if pos = length then text
+      else
+        let decoded = String.get_utf_8_uchar text pos in
         let scalar = Uchar.utf_decode_uchar decoded in
-        let cp = Uchar.to_int scalar in
-        let bytes =
-          if cp < 0x80 then 1
-          else if cp < 0x800 then 2
-          else if cp < 0x10000 then 3
-          else 4
-        in
-        let unit_width = if cp < 0x10000 then 1 else 2 in
-        if bytes <= !remaining && !units_used + unit_width <= max_units then begin
-          Buffer.add_utf_8_uchar output scalar;
-          pos := !pos + Uchar.utf_decode_length decoded;
-          remaining := !remaining - bytes;
-          units_used := !units_used + unit_width
-        end else pos := length
-      done;
-      Buffer.contents output
-    end
+        let width = if Uchar.to_int scalar > 0xffff then 2 else 1 in
+        let bytes = Uchar.utf_8_byte_length scalar in
+        if bytes > remaining || units + width > max_units then
+          (* A malformed prefix is normalized by the original UTF-16 slice. *)
+          if valid then String.sub text 0 pos else Unicode.js_sub (String.sub text 0 pos) 0 units
+        else
+          scan (pos + Uchar.utf_decode_length decoded) (units + width)
+            (remaining - bytes) (valid && Uchar.utf_decode_is_valid decoded)
+    in
+    scan 0 0 max_bytes true
   end else begin
     let units = Unicode.utf16_units text in
     let rec loop i remaining =
