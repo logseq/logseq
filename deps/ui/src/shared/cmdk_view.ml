@@ -780,24 +780,25 @@ let sidebar ~commit_query instance : t =
 
 (* -- delegated event handlers -------------------------------------------- *)
 
-let restore_focus_after_close st target selection =
-  (* The host dialog restore pass focuses the search trigger after close.
-     Wait out that pass before reclaiming focus for the logical editor. *)
-  ignore (Ui_services.timers_timeout (fun () ->
-    ignore (Ui_services.timers_timeout (fun () ->
-      if not (S.get st).S.open_ then
-        match target with
+let restore_focus_after_close st (before : S.view) =
+  (* Wait for the host trigger restore. A new palette invalidates the
+     request even if it closes again before the second tick. *)
+  let ticket = Ui_effect.issue st.S.req in
+  Ui_services.timers_later ~ms:0 (fun () ->
+    Ui_services.timers_later ~ms:0 (fun () ->
+      if Ui_effect.is_current st.S.req ticket && not (S.get st).S.open_
+         && Option.exists (fun current -> current ()) before.return_current then
+        match before.restore_edit_at_open with
         | Some target -> st.S.svs.Svs.restore_editing target
         | None ->
-            Option.iter (fun restore -> restore ()) selection;
-            Ui_services.dom_focus_body ()) 0)) 0)
+            Option.iter (fun restore -> restore ()) before.restore_selection_at_open;
+            Ui_services.dom_focus_body ()))
 
 let close_as_cancel st =
-  if (S.get st).S.open_ then begin
-    let target = (S.get st).S.restore_edit_at_open in
-    let selection = (S.get st).S.restore_selection_at_open in
+  let before = S.get st in
+  if before.S.open_ then begin
     S.close st;
-    restore_focus_after_close st target selection
+    restore_focus_after_close st before
   end
 
 let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
@@ -826,10 +827,8 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
     in
     match key with
     | "Escape" ->
-        let target = v.S.restore_edit_at_open in
-        let selection = v.S.restore_selection_at_open in
         if S.clear_or_close st then (
-          if not (S.get st).S.open_ then restore_focus_after_close st target selection;
+          if not (S.get st).S.open_ then restore_focus_after_close st v;
           { Svs.prevent = true; stop = true })
         else no
     | "Tab" when not v.S.sidebar

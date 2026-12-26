@@ -185,6 +185,7 @@ type view =
                     but only items associated with [input] may activate *)
   ; move_mode : bool
   ; editing_at_open : string option
+  ; return_current : (unit -> bool) option
   ; restore_edit_at_open : Svs.editor_target option
   ; restore_selection_at_open : Svs.selection_target option
   ; groups : group list
@@ -223,6 +224,7 @@ type t =
 let initial_view =
   { open_ = false; input = ""; results_query = ""; move_mode = false; groups = []
   ; editing_at_open = None
+  ; return_current = None
   ; restore_edit_at_open = None
   ; restore_selection_at_open = None
   ; filter_results = None
@@ -327,6 +329,12 @@ let decorate (v : view) : view =
 (* Runtime.signal_set: publish plus a flush so the view updates outside
    the LUI event loop (async callbacks, timers) *)
 let set st v =
+  let v =
+    if v.sidebar || not v.open_ then { v with return_current = None }
+    else if not (get st).open_ then
+      { v with return_current = Some (st.svs.Svs.capture_focus_return ()) }
+    else v
+  in
   Signal.set st.vs (decorate v);
   Ui_services.request_flush ()
 

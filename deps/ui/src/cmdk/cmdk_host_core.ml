@@ -243,6 +243,7 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; editing_uuid = Editor_state.editing_uuid
   ; editing_target =
       (fun () -> Option.map editing_target_of (Editor_state.editing ()))
+  ; capture_focus_return = Dialogs_state.capture_focus_return
   ; restore_editing =
       (fun target ->
         match target.Svs.target_reopen with

@@ -8795,6 +8795,42 @@ let run_views ~registry ~profile ~finish =
     check "Palette Escape restores the edit session captured when it opened"
       (!restored_edits = [target]
        && not (Cmdk_state.get search_st).open_);
+    let cancel_edit () =
+      restored_edits := [];
+      open_search pages;
+      Cmdk_state.set search_st {(Cmdk_state.get search_st) with
+        restore_edit_at_open=Some target};
+      escape () in
+    let read = !Runtime.read_model in
+    cancel_edit ();
+    Fun.protect ~finally:(fun () -> Runtime.read_model := read) (fun () ->
+      Runtime.read_model := (fun () -> {(read ()) with repo=Some "replacement-graph"});
+      drain ();
+      check "Palette cancellation respects a graph switch" (!restored_edits = []));
+    let scheduler = Signal.signal_owner (Signal.value search_st.Cmdk_state.vs) in
+    let old_editor = !Editor_state.st and old_dialogs = !Dialogs_state.st in
+    Fun.protect ~finally:(fun () ->
+      Editor_state.st := old_editor; Dialogs_state.st := old_dialogs) (fun () ->
+      Editor_state.st := Some (Signal.state scheduler Editor_state.initial);
+      Dialogs_state.st := Some (Signal.state scheduler Dialogs_state.initial);
+      cancel_edit ();
+      let newer = Editor_state.mk_editing ~uuid:"block-under-edit" ~scope:"main"
+          ~buffer:"new" ~base:"new" () in
+      Editor_state.st := Some (Signal.state scheduler
+        {Editor_state.initial with editing = Some newer});
+      drain ();
+      check "Palette cancellation leaves a newer editor in the same block alone"
+        (!restored_edits = []);
+      cancel_edit ();
+      Dialogs_state.st := Some (Signal.state scheduler
+        {Dialogs_state.initial with order = [Dialogs_state.Confirm]});
+      drain ();
+      check "Palette cancellation respects a newer dialog" (!restored_edits = []));
+    cancel_edit ();
+    Cmdk_state.set search_st {Cmdk_state.initial_view with open_=true};
+    Cmdk_state.close search_st;
+    drain ();
+    check "Reopening and closing the palette cancels the old return" (!restored_edits = []);
     let selection () = incr restored_selections in
     restored_selections := 0;
     open_search pages;
