@@ -187,6 +187,8 @@
       :editor/in-composition?                false
       :editor/content                        (atom {})
       :editor/block                          (atom nil)
+      ;; one more for each edit begun (`set-editing!`): which edit it is
+      :editor/session                        (atom 0)
       :editor/set-timestamp-block            (atom nil) ;; click rendered block timestamp-cp to set timestamp
       :editor/last-input-time                (atom {})
       :editor/document-mode?                 document-mode?
@@ -1015,6 +1017,12 @@ should be done through this fn in order to get global config and config defaults
 (defn get-edit-block
   []
   @(get @state :editor/block))
+
+(defn get-edit-session
+  "Which edit of a block the editor is in: each edit begun, which shows the
+  block's text from the db, is a new one."
+  []
+  @(:editor/session @state))
 
 (defn editing?
   []
@@ -1991,6 +1999,7 @@ should be done through this fn in order to get global config and config defaults
         ;; Editing a just-captured block clears its flash highlight.
         (when (contains? @(:capture/highlighted-uuids @state) (:block/uuid block))
           (clear-captured-uuids!))
+        (swap! (:editor/session @state) inc)
         (set-state! :editor/block-refs #{})
         (set-state! :editor/block block)
         (if property-block
