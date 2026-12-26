@@ -784,6 +784,7 @@
         uploads @#'editor/*asset-uploads
         input-id (str "edit-block-" id)
         input #js {:value ""}
+        session (atom 1)
         sent (atom [])]
     ;; the upload's tx is in the db: the block has the asset's title and checksum
     (d/transact! (db/get-db test-helper/test-db false)
@@ -793,10 +794,12 @@
       (with-redefs [state/get-editor-action (constantly nil)
                     state/get-edit-block (constantly block)
                     state/get-edit-input-id (constantly input-id)
+                    state/get-edit-session (fn [] @session)
                     gdom/getElement (fn [id] (when (= input-id id) input))
                     editor/save-block-aux! (fn [_block value _opts] (swap! sent conj value) nil)]
         (editor/save-current-block!)
         (is (empty? @sent) "the editor's blank text from before the upload isn't saved over the title")
+        (is (= 1 (get-in @uploads [id :session])) "the block's edit, since the upload came in, is noted")
         (editor/save-current-block! {:force? true})
         (is (= ["zlib"] @sent) "nor when forced")
 
@@ -804,6 +807,24 @@
         (set! (.-value input) "hello")
         (editor/save-current-block!)
         (is (= ["zlib hello"] @sent) "text typed since the upload began goes after the title")
+
+        ;; Esc, and the block edited again: this edit shows the db's text
+        (reset! sent [])
+        (reset! session 2)
+        (set! (.-value input) "zlib")
+        (editor/save-current-block!)
+        (is (empty? @sent) "an edit begun since the upload came in: its title isn't taken for text typed")
+        (editor/save-current-block! {:force? true})
+        (is (= ["zlib"] @sent) "nor when forced")
+        (reset! sent [])
+        (set! (.-value input) "zlib more")
+        (editor/save-current-block!)
+        (is (= ["zlib more"] @sent) "what's typed into it is saved as it is")
+        (reset! sent [])
+        (set! (.-value input) "")
+        (editor/save-current-block!)
+        (is (= [""] @sent) "even its title taken away")
+        (is (= 1 (get-in @uploads [id :session])) "the edit noted stays the one the upload came in to")
 
         (reset! sent [])
         (set! (.-value input) "")
@@ -820,7 +841,8 @@
 
 (deftest edit-uploaded-asset-block-keeps-text-typed-meanwhile
   (let [id #uuid "5d0f3c8e-6a52-4a8f-9a0e-1f7f8d1c2b3a"
-        block {:block/uuid id}
+        block {:block/uuid id
+               :logseq.property.asset/checksum "c1"}
         uploads @#'editor/*asset-uploads
         input-id (str "edit-block-" id)
         input #js {:value "" :selectionStart 0}
@@ -828,14 +850,15 @@
         edited (atom [])
         set-content (atom [])
         saved (atom 0)
-        edit-after-upload! (fn []
-                             (reset! uploads {id {:title "zlib" :checksum "c1"}})
+        edit-after-upload! (fn [& [upload]]
+                             (reset! uploads {id (merge {:title "zlib" :checksum "c1"} upload)})
                              (reset! edited [])
                              (reset! set-content [])
                              (reset! saved 0)
                              (#'editor/edit-uploaded-asset-block! block))]
     (try
       (with-redefs [state/get-edit-input-id (fn [] @*editing)
+                    state/get-edit-session (constantly 2)
                     gdom/getElement (fn [id] (when (= input-id id) input))
                     editor/edit-block! (fn [b pos & _] (swap! edited conj [(:block/uuid b) pos]) nil)
                     state/set-edit-content! (fn [& args] (swap! set-content conj (vec args)))
@@ -856,6 +879,16 @@
         (set! (.-selectionStart input) 2)
         (edit-after-upload!)
         (is (= [[input-id "zlib hello" true 7]] @set-content) "the caret stays where it was in what was typed")
+
+        ;; Esc once the upload came in, and the block edited again
+        (set! (.-value input) "zlib more")
+        (set! (.-selectionStart input) 9)
+        (edit-after-upload! {:session 1})
+        (is (and (empty? @edited) (empty? @set-content) (zero? @saved))
+            "an edit begun since the upload came in already shows its title: left as it is")
+        (is (= "zlib more" (.-value input)))
+        (edit-after-upload! {:session 2})
+        (is (= [[input-id "zlib zlib more" true 14]] @set-content) "the edit it came in to, though, is from before it")
 
         (reset! *editing (str "edit-block-" (random-uuid)))
         (edit-after-upload!)
@@ -899,6 +932,59 @@
           (p/catch #(is (nil? %)))
           (p/finally (fn []
                        (reset! uploads {})
+                       (done)))))))
+
+(deftest db-based-save-assets-notes-the-edit-the-upload-came-in-to
+  (async done
+    (let [edit-id #uuid "3e1d6c2a-9b7f-4c55-8a1e-2f6b9d0c4e7a"
+          uploads @#'editor/*asset-uploads
+          session-ref (:editor/session @state/state)
+          watch-key [::editor/asset-upload edit-id]
+          in-db? (atom false)
+          noted (atom [])]
+      (-> (p/with-redefs [assets-handler/ensure-assets-dir! (fn [_repo]
+                                                              (p/resolved ["/tmp/repo" "assets"]))
+                          model/get-today-journal-title (constantly "Today")
+                          model/get-journal-page (constantly {:block/uuid #uuid "f43caf78-18c4-4724-99d2-b2f61f697a0e"})
+                          state/get-edit-block (constantly {:block/uuid edit-id
+                                                            :block/title ""})
+                          state/get-edit-content (constantly "")
+                          editor/new-asset-block (fn [_repo _file opts]
+                                                   (p/resolved {:block/uuid (:block/uuid opts)
+                                                                :block/title "zlib"
+                                                                :logseq.property.asset/checksum "c1"}))
+                          outliner-op/insert-blocks! (fn [_blocks _target _opts]
+                                                       ;; Esc, and the block edited again, before the upload is in the db
+                                                       (swap! session-ref inc)
+                                                       (swap! noted conj (get-in @uploads [edit-id :session] :none))
+                                                       ;; it comes in
+                                                       (reset! in-db? true)
+                                                       (let [then @session-ref]
+                                                         ;; Esc, and the block edited again
+                                                         (swap! session-ref inc)
+                                                         (swap! noted conj (= then (get-in @uploads [edit-id :session])))
+                                                         (swap! session-ref inc)
+                                                         (swap! noted conj (= then (get-in @uploads [edit-id :session])))))
+                          db/entity (fn [lookup]
+                                      (when (= lookup [:block/uuid edit-id])
+                                        (cond-> {:block/uuid edit-id}
+                                          @in-db? (assoc :logseq.property.asset/checksum "c1"))))
+                          editor/edit-block! (fn [_block _pos & _] nil)]
+            (p/let [_ (editor/db-based-save-assets! "repo" [#js {:name "zlib.pdf"}])
+                    done-uploads @uploads]
+              ;; were edits still watched, this one would be noted
+              (reset! uploads {edit-id {:title "zlib" :checksum "c1"}})
+              (swap! session-ref inc)
+              [done-uploads @uploads]))
+          (p/then (fn [[done-uploads after]]
+                    (is (= [:none true true] @noted)
+                        "the edit noted is the one the block had when the upload came into the db")
+                    (is (= {} done-uploads))
+                    (is (= {edit-id {:title "zlib" :checksum "c1"}} after) "edits are no more watched once done")))
+          (p/catch #(is (nil? %)))
+          (p/finally (fn []
+                       (reset! uploads {})
+                       (remove-watch session-ref watch-key)
                        (done)))))))
 
 (deftest block-default-collapsed-respects-ignore-block-collapsed-flag
