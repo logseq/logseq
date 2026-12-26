@@ -1191,6 +1191,17 @@ let () =
       Fest.expect |> Fest.equal (contains actual (marked "target" ^ {js| 中文内容|js})) true;
       Fest.expect |> Fest.equal (contains actual {js|中|js}) true;
       Fest.expect |> Fest.equal (contains actual {js|ï|js}) false);
+  Fest.test "title references preserve UTF-16 boundaries and unresolved tags" (fun () ->
+      let id = "11111111-1111-1111-1111-111111111111" in
+      let missing = "[[22222222-2222-2222-2222-222222222222]]" in
+      let link = "[[" ^ id ^ "]]" in
+      let input = {js|🚀#|js} ^ link ^ link ^ missing ^ {js|尾|js} in
+      let title = {js|🌳中文|js} in
+      let expected = {js|🚀#🌳中文[[🌳中文]]|js} ^ missing ^ {js|尾|js} in
+      let refs = [id, title] in
+      Fest.expect |> Fest.equal
+        (Db_content.replace_title_refs_once input (fun uuid -> List.assoc_opt uuid refs)) expected;
+      Fest.expect |> Fest.equal (Search_index.replace_title_refs_once input refs) expected);
   Fest.test "fuzzy search distinguishes Chinese text and counts astral characters" (fun () ->
       Fest.expect |> Fest.equal (Search_fuzzy.utf16_length {js|中文😀|js}) 4;
       Fest.expect |> Fest.equal

@@ -434,6 +434,15 @@ let test_recur_replace_uuid_in_block_title () =
   let missing_uuid = "99999999-9999-9999-9999-999999999999" in
   let missing_ref = Page_ref.to_page_ref missing_uuid in
   let b =
+    content_entity
+      ~block_title:("🚀#" ^ id_ref_a ^ id_ref_b ^ missing_ref ^ "#" ^ id_ref_c ^ "尾")
+      ~block_refs:[ uuid_a; uuid_b; uuid_c ]
+      ~entities:[ uuid_a, "标签", []; uuid_b, "🌳", []; uuid_c, "a b", [] ]
+  in
+  check "recur-replace preserves adjacent tags, unresolved refs and Unicode spans"
+    (Db_content.recur_replace_uuid_in_block_title b
+     = Some ("🚀#标签[[🌳]]" ^ missing_ref ^ "#[[a b]]尾"));
+  let b =
     content_entity ~block_title:(missing_ref ^ " " ^ id_ref_a)
       ~block_refs:[ uuid_a ]
       ~entities:[ uuid_a, "Direct Page", [] ]
