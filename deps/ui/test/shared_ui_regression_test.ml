@@ -1152,7 +1152,9 @@ let reference_disclosure ~registry ~profile =
   let root = Test_check.block "reference-root" "Reference root" ~children:[child;empty] in
   let blank = Test_check.block "reference-blank" "" in
   let child = {child with Model.block_children = child.Model.block_children @ [blank]} in
-  let root = {root with Model.block_children = [child;empty]; block_tags = ["Reference tag"]} in
+  let journal = {(Test_check.block "reference-journal" "Dec 24th, 2026") with
+    Model.block_is_page = true; block_tag_idents = ["logseq.class/Journal"]} in
+  let root = {root with Model.block_children = [child;empty;journal]; block_tags = ["Reference tag"]} in
   Fun.protect ~finally:(fun () ->
     Editor_state.st := previous_editor; Editor_state.field_sigs_opt := previous_fields;
     Settings_state.st := previous_settings;
@@ -1180,6 +1182,8 @@ let reference_disclosure ~registry ~profile =
           (nodes session) in
       check "Linked-reference roots and children advertise editability"
         (editable "reference-root" && editable child_id);
+      check "Journal page rows do not advertise editability"
+        (not (editable "reference-journal"));
       let content_columns = List.filter (fun node ->
         class_has node "block-content-or-editor-inner") (nodes session) in
       check "A single reference tag mounts one interactive chip"

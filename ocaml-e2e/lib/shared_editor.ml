@@ -113,11 +113,11 @@ let delete_joins_next_block_at_end (d : E2e_driver.t) =
 let indent_outdent_nested_structure (d : E2e_driver.t) =
   fresh_page d (fun () ->
       let* () = d.new_blocks [ "parent"; "child" ] in
-      let* () = d.press_key "Tab" in
+      let* () = d.indent () in
       let* () = d.press_key "Enter" in
       let* () = d.input_text "grandchild" in
-      let* () = d.press_key "Tab" in
-      let* () = d.press_key "Shift+Tab" in
+      let* () = d.indent () in
+      let* () = d.outdent () in
       let* () = d.exit_edit () in
       let expected =
         [ E2e_driver.node "parent"
