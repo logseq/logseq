@@ -607,7 +607,7 @@ let find_non_overlap_term_match (text_lc : U16.t) (term : string)
 (* Unicode case mappings can change UTF-16 length: for example, U+0130
    lowercases to "i" plus U+0307. Matching is performed in lowercased
    coordinates, while snippets and highlights are sliced from the original
-   string. Only match endpoints are needed, so scan the original UTF-8 once
+   string. Only match endpoints are needed, so scan the original UTF-16 units once
    and fill just those endpoints instead of dense boundary arrays. *)
 let rec remap_lowercase_boundary_matches starts ends index = function
   | [] -> []
@@ -626,24 +626,31 @@ let map_lowercase_boundaries text lower_len matches =
   let ends = Array.make count (-1) in
   let start_index = ref 0 in
   let end_index = ref 0 in
-  let len = String.length text in
-  let byte_pos = ref 0 in
+  let original = U16.of_string text in
+  let n = Array.length original in
   let original_pos = ref 0 in
   let lower_pos = ref 0 in
-  while !byte_pos < len do
-    let decoded = String.get_utf_8_uchar text !byte_pos in
-    let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-    let byte_len = Uchar.utf_decode_length decoded in
-    let scalar_len = if cp <= 0xFFFF then 1 else 2 in
+  while !original_pos < n do
+    let scalar_len =
+      if !original_pos + 1 < n && original.(!original_pos) >= 0xD800
+         && original.(!original_pos) <= 0xDBFF
+         && original.(!original_pos + 1) >= 0xDC00
+         && original.(!original_pos + 1) <= 0xDFFF
+      then 2 else 1
+    in
+    let cp =
+      if scalar_len = 2 then
+        0x10000 + ((original.(!original_pos) - 0xD800) lsl 10)
+        + (original.(!original_pos + 1) - 0xDC00)
+      else original.(!original_pos)
+    in
     let mapped_len =
       if cp < 0x80 then 1
       else
         match Hashtbl.find_opt lowercase_len_cache cp with
         | Some n -> n
         | None ->
-            (* Invalid input decodes as U+FFFD here, just as it does when
-               converting the whole string to UTF-16 or lowercasing it. *)
-            let scalar = String.sub text !byte_pos byte_len in
+            let scalar = U16.sub_string original !original_pos scalar_len in
             let n = Unicode.js_length (Unicode.lowercase scalar) in
             Hashtbl.add lowercase_len_cache cp n;
             n
@@ -664,7 +671,6 @@ let map_lowercase_boundaries text lower_len matches =
         (if m.mend = !lower_pos then !original_pos else original_end);
       incr end_index
     done;
-    byte_pos := !byte_pos + byte_len;
     original_pos := original_end;
     lower_pos := lower_end
   done;
