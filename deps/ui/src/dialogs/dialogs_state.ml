@@ -156,6 +156,23 @@ let same_editing_session (a : Editor_state.editing) (b : Editor_state.editing) =
   && a.Editor_state.uuid = b.Editor_state.uuid
   && a.Editor_state.scope = b.Editor_state.scope
 
+let focus_return_current ~order ~context ~editing =
+  let layers = if ready () then (value ()).order else [] in
+  layers = order && return_context_current context
+  && match Editor_state.editing () with
+     | None -> true
+     | Some current -> Option.exists (same_editing_session current) editing
+
+let capture_focus_return () =
+  let order = if ready () then (value ()).order else [] in
+  let context = Runtime.repo (), Runtime.route () in
+  let editing = Editor_state.editing () in
+  let selection = Editor_state.selection_snapshot () in
+  fun () ->
+    focus_return_current ~order ~context ~editing
+    && (not (Editor_state.selection_active ())
+        || Editor_state.selection_snapshot () = selection)
+
 let has_layer (d : t) =
   d.dialogs <> [] || Option.is_some d.confirm
   || Option.is_some d.prompt || Option.is_some d.ui_request
@@ -229,14 +246,8 @@ let set ?(dismiss = true) f =
   in
   let schedule_editing_restore (editing, return_context) =
     Ui_services.timers_later ~ms:0 (fun () ->
-        let superseded =
-          match Editor_state.editing () with
-          | Some current when same_editing_session current editing -> false
-          | Some _ -> true
-          | None -> false
-        in
-        if (value ()).order = next.order && not superseded
-           && return_context_current return_context
+        if focus_return_current ~order:next.order ~context:return_context
+             ~editing:(Some editing)
         then !editing_restore_hook editing)
   in
   let after_overlay_exit () =

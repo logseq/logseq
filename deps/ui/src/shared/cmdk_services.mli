@@ -101,6 +101,7 @@ type t = {
   editor_ready : unit -> bool;
   editing_uuid : unit -> string option;
   editing_target : unit -> editor_target option;
+  capture_focus_return : unit -> (unit -> bool);
   restore_editing : editor_target -> unit;
   editing : unit -> bool;
   selection_target : unit -> selection_target option;
