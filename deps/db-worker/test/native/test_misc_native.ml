@@ -2022,6 +2022,85 @@ let test_repeated_task_with_deadline_and_missing_temporal_property () =
      | Some (Keyword "logseq.property/status.todo") -> true
      | _ -> false)
 
+let test_repeated_task_uses_default_day_unit () =
+  with_now fixed_now_ms (fun () ->
+      let conn = Sqlite_export.create_conn () in
+      let deadline = civil_ms 2026 6 10 0 0 in
+      let expected_next_deadline = Int64.add fixed_now_ms (Int64.mul 2L day_ms) in
+      ignore
+        (Datascript.transact_conn_string conn
+           (Printf.sprintf
+              "[{:block/uuid #uuid \"dddd0000-0000-4000-8000-000000000021\"
+                 :block/title \"Regression Sandbox\" :block/name \"regression sandbox\"}
+                {:block/uuid #uuid \"dddd0000-0000-4000-8000-000000000023\"
+                 :logseq.property/value 2}
+                {:block/uuid #uuid \"dddd0000-0000-4000-8000-000000000022\"
+                 :block/title \"Default unit recurring item\"
+                 :block/parent [:block/uuid #uuid \"dddd0000-0000-4000-8000-000000000021\"]
+                 :block/page [:block/uuid #uuid \"dddd0000-0000-4000-8000-000000000021\"]
+                 :logseq.property.repeat/repeated? true
+                 :logseq.property.repeat/temporal-property :logseq.property/deadline
+                 :logseq.property.repeat/recur-frequency [:block/uuid #uuid \"dddd0000-0000-4000-8000-000000000023\"]
+                 :logseq.property.repeat/repeat-type :logseq.property.repeat/repeat-type.dotted-plus
+                 :logseq.property/deadline %Ld
+                 :logseq.property/status :logseq.property/status.todo}]"
+              deadline));
+      let db = db_of conn in
+      let block =
+        Option.get
+          (Db_test_util.find_block_by_content db "Default unit recurring item")
+      in
+      let report =
+        Datascript.transact_conn_string conn
+          (Printf.sprintf
+             "[[:db/add %d :logseq.property/status :logseq.property/status.done]]"
+             block.id)
+      in
+      let commands_tx = Commands.run_commands report.db_after report.tx_data in
+      check "repeated-task: default day unit advances deadline"
+        (tx_add_value commands_tx block.id "logseq.property/deadline"
+         = Some (Int64 expected_next_deadline));
+      check "repeated-task: status reset to todo"
+        (match tx_add_value commands_tx block.id "logseq.property/status" with
+         | Some (Keyword "logseq.property/status.todo") -> true
+         | _ -> false))
+
+let test_non_repeating_done_generates_no_reschedule () =
+  let conn = Sqlite_export.create_conn () in
+  let deadline = civil_ms 2026 6 10 0 0 in
+  ignore
+    (Datascript.transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid \"dddd0000-0000-4000-8000-000000000031\"
+             :block/title \"Regression Sandbox\" :block/name \"regression sandbox\"}
+            {:block/uuid #uuid \"dddd0000-0000-4000-8000-000000000032\"
+             :block/title \"Plain item\"
+             :block/parent [:block/uuid #uuid \"dddd0000-0000-4000-8000-000000000031\"]
+             :block/page [:block/uuid #uuid \"dddd0000-0000-4000-8000-000000000031\"]
+             :logseq.property/deadline %Ld
+             :logseq.property/status :logseq.property/status.todo}]"
+          deadline));
+  let db = db_of conn in
+  let block = Option.get (Db_test_util.find_block_by_content db "Plain item") in
+  let report =
+    Datascript.transact_conn_string conn
+      (Printf.sprintf
+         "[[:db/add %d :logseq.property/status :logseq.property/status.done]]"
+         block.id)
+  in
+  let commands_tx = Commands.run_commands report.db_after report.tx_data in
+  check "non-repeating task: deadline unchanged"
+    (tx_add_value commands_tx block.id "logseq.property/deadline" = None);
+  check "non-repeating task: status not reopened"
+    (tx_add_value commands_tx block.id "logseq.property/status" = None);
+  check "non-repeating task: done persisted"
+    (match entity (Datascript.db conn) (Entity_id block.id) with
+     | Some e -> (
+         match Ldb.ref_ent e "logseq.property/status" with
+         | Some status -> Ldb.ident_of status = Some "logseq.property/status.done"
+         | None -> false)
+     | None -> false)
+
 (* (deftest repeated-task-monthly-deadline-from-31st-test) *)
 let test_repeated_task_monthly_deadline_from_31st () =
   (* "monthly `++` deadline set on the 31st reschedules to the 31st" —
@@ -2436,6 +2515,10 @@ let commands_cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "repeated-task-with-deadline-and-missing-temporal-property-test"
       `Quick test_repeated_task_with_deadline_and_missing_temporal_property
+  ; Alcotest.test_case "repeated-task-uses-default-day-unit-test" `Quick
+      test_repeated_task_uses_default_day_unit
+  ; Alcotest.test_case "non-repeating-done-generates-no-reschedule-test"
+      `Quick test_non_repeating_done_generates_no_reschedule
   ; Alcotest.test_case "repeated-task-monthly-deadline-from-31st-test"
       `Quick test_repeated_task_monthly_deadline_from_31st
   ; Alcotest.test_case
