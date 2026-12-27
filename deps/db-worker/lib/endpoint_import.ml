@@ -645,7 +645,8 @@ let read_scan_txs sqlite =
   |> List.map (fun row ->
        let text index =
          match row.(index) with
-         | Sqlite.Text s | Sqlite.Blob s -> s
+         | Sqlite.Text s -> s
+         | Sqlite.Blob s -> Sqlite.blob_to_string s
          | _ -> raise Scan_cache_invalid
        in
        let txs_meta = scan_tx_meta_of_wire (Transit_codec.of_string (text 0)) in

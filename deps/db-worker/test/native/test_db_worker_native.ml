@@ -189,7 +189,7 @@ let kvs_wire_rows_of_conn conn =
     (fun () ->
       Graph_store.create_kvs_table db;
       ignore
-        (Datascript.store ~storage:(Graph_store.storage db)
+        (Datascript.store ~storage:(Graph_store.storage ~compressed:false db)
            (Datascript.Conn.db conn));
       List.map
         (fun (row : Sqlite.row) ->

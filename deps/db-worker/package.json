@@ -3,6 +3,7 @@
   "private": true,
   "description": "npm dependencies for running melange-emitted node tests (see test/dune).",
   "dependencies": {
+    "@hpcc-js/wasm-zstd": "1.19.1",
     "@isomorphic-git/lightning-fs": "4.10.3",
     "@sqlite.org/sqlite-wasm": "3.51.2-build9",
     "comlink": "4.4.2",

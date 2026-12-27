@@ -26,7 +26,7 @@
   [^Object db]
   (let [schema (let [stmt (.prepare db "select content from kvs where addr = ?")
                      content (.-content (.get stmt 0))]
-                 (sqlite-util/read-transit-str content))
+                 (sqlite-util/read-node-content content))
         stmt (.prepare db "select addr, addresses from kvs")
         result (->> (.all ^Object stmt)
                     bean/->clj

@@ -1,4 +1,4 @@
-(* Dual backend: node:sqlite DatabaseSync (Node >= 22) and browser
+(* Dual backend: node:sqlite DatabaseSync (Node >= 22.20) and browser
    OPFS via @sqlite.org/sqlite-wasm oo1 OpfsSAHPoolDb. *)
 module Database = struct
   type t
@@ -9,7 +9,8 @@ module Database = struct
   external close : t -> unit = "close" [@@mel.send]
   external prepare : t -> string -> stmt = "prepare" [@@mel.send]
   external stmt_run : stmt -> Js.Json.t array -> unit = "run" [@@mel.send] [@@mel.variadic]
-  external stmt_all : stmt -> Js.Json.t array -> Js.Json.t Js.Dict.t array = "all"
+  external return_arrays : stmt -> bool -> unit = "setReturnArrays" [@@mel.send]
+  external stmt_all : stmt -> Js.Json.t array -> Js.Json.t array array = "all"
     [@@mel.send] [@@mel.variadic]
 end
 
@@ -121,7 +122,7 @@ module Opfs_nav = struct
 end
 
 type handle =
-  | Node_db of Database.t
+  | Node_db of Database.t * (string, Database.stmt) Hashtbl.t
   | Opfs_db of Opfs.handle
 
 type db =
@@ -132,26 +133,39 @@ type db =
   ; mutable closed : bool
   }
 
+type blob = U8a.U8.t
+
 type bind =
   | Null
   | Integer of int64
   | Float of float
   | Text of string
-  | Blob of string
+  | Blob of blob
 
 type row = bind array
 
 exception Sqlite_error of string
+
+(* SQLite JS values also include Uint8Array, which Js.Json cannot express.
+   The drivers only return typed arrays for BLOBs. Guard the conversion
+   before classifying the remaining scalar values as JSON. *)
+external blob_value : U8a.U8.t -> Js.Json.t = "%identity"
+external blob_bytes : Js.Json.t -> U8a.U8.t = "%identity"
+external is_view : Js.Json.t -> bool = "isView" [@@mel.scope "ArrayBuffer"]
+
+let blob s = Blob (U8a.of_string s)
+let blob_to_string = U8a.to_string
 
 let json_of_bind = function
   | Null -> Js.Json.null
   | Integer n -> Js.Json.number (Int64.to_float n)
   | Float f -> Js.Json.number f
   | Text s -> Js.Json.string s
-  | Blob s -> Js.Json.string s
+  | Blob s -> blob_value s
 
 let bind_of_json j =
-  match Js.Json.classify j with
+  if is_view j then Blob (blob_bytes j)
+  else match Js.Json.classify j with
   | Js.Json.JSONNull -> Null
   | Js.Json.JSONFalse -> Integer 0L
   | Js.Json.JSONTrue -> Integer 1L
@@ -171,6 +185,89 @@ let is_node () =
   match Js.Undefined.toOption global_process with
   | None -> false
   | Some _ -> true
+
+module Zstd = struct
+  type wasm
+  type encoder
+  type decoder
+  type bytes = U8a.U8.t
+
+  external load : unit -> wasm Js.Promise.t = "load"
+    [@@mel.module "@hpcc-js/wasm-zstd"] [@@mel.scope "Zstd"]
+  external compress : wasm -> bytes -> int -> bytes = "compress" [@@mel.send]
+  external decompress : wasm -> bytes -> bytes = "decompress" [@@mel.send]
+  external node_compress : bytes -> < params : int Js.Dict.t > Js.t -> bytes
+    = "zstdCompressSync" [@@mel.module "node:zlib"]
+  external node_decompress : bytes -> < maxOutputLength : int > Js.t -> bytes
+    = "zstdDecompressSync" [@@mel.module "node:zlib"]
+  external level_key : int = "ZSTD_c_compressionLevel"
+    [@@mel.module "node:zlib"] [@@mel.scope "constants"]
+  external encoder : unit -> encoder = "TextEncoder" [@@mel.new]
+  external decoder : string -> < fatal : bool > Js.t -> decoder = "TextDecoder" [@@mel.new]
+  external encode : encoder -> string -> bytes = "encode" [@@mel.send]
+  external decode : decoder -> bytes -> string = "decode" [@@mel.send]
+
+  let wasm = ref None
+  let max_bytes = 16 * 1024 * 1024
+  let utf8 = encoder ()
+  let strict_utf8 = decoder "utf-8" [%obj { fatal = true }]
+  let level = 3
+  let options = lazy (
+    let params = Js.Dict.empty () in
+    Js.Dict.set params (string_of_int level_key) level;
+    [%obj { params }])
+
+  let pack text =
+    let raw = encode utf8 text in
+    let size = U8a.u8a_length raw in
+    if size < 128 || size > max_bytes then Text text
+    else
+      let frame =
+        match !wasm with
+        | Some codec -> compress codec raw level
+        | None -> node_compress raw (Lazy.force options)
+      in
+      if U8a.u8a_length frame < size then Blob frame else Text text
+
+  (* One-shot Zstd encoders store the original size in the header.
+     Check it before the wasm decoder allocates its output. No dictionaries. *)
+  let frame_size s =
+    let invalid () = raise (Sqlite_error "Invalid compressed graph content") in
+    let byte i = U8a.u8a_get s i in
+    if U8a.u8a_length s < 9 || byte 0 <> 0x28 || byte 1 <> 0xb5
+       || byte 2 <> 0x2f || byte 3 <> 0xfd then invalid ();
+    let flags = byte 4 in
+    if flags land 0x0b <> 0 then invalid ();
+    let single = flags land 0x20 <> 0 in
+    let pos = if single then 5 else 6 in
+    let size =
+      match flags lsr 6 with
+      | 0 when single -> byte pos
+      | 1 -> 256 + byte pos + (byte (pos + 1) lsl 8)
+      | 2 when U8a.u8a_length s >= pos + 4 ->
+          byte pos lor (byte (pos + 1) lsl 8) lor (byte (pos + 2) lsl 16) lor (byte (pos + 3) lsl 24)
+      | _ -> invalid ()
+    in
+    if size <= 0 || size > max_bytes then invalid ();
+    size
+
+  let unpack frame =
+    let size = frame_size frame in
+    let raw =
+      match !wasm with
+      | Some codec -> decompress codec frame
+      | None -> node_decompress frame [%obj { maxOutputLength = size }]
+    in
+    if U8a.u8a_length raw <> size then raise (Sqlite_error "Incorrect graph content length");
+    decode strict_utf8 raw
+end
+
+let pack_content texts = Array.map Zstd.pack texts
+
+let unpack_content = function
+  | Text s -> s
+  | Blob frame -> Zstd.unpack frame
+  | _ -> raise (Sqlite_error "Missing graph content")
 
 (* --- OPFS pool lifecycle --- *)
 
@@ -210,7 +307,9 @@ let ensure_sqlite3 () =
   match !sqlite3_ref with
   | Some sqlite3 -> Db_worker_effect.pure sqlite3
   | None ->
-      (* cljs sqlite-init! taps module stdout/stderr into the log. *)
+      let open Db_worker_effect.Infix in
+      task_of_promise (Zstd.load ()) >>= fun codec ->
+      Zstd.wasm := Some codec;
       Db_worker_effect.bind
         (task_of_promise
            (Opfs.init_module
@@ -236,7 +335,7 @@ let init () =
 let open_db ~path =
   if is_node () then
     try
-      { handle = Node_db (Database.create path)
+      { handle = Node_db (Database.create path, Hashtbl.create 16)
       ; filename = path
       ; tx_depth = 0
       ; savepoint_seq = 0
@@ -321,7 +420,7 @@ let open_db_pool ~name ~path =
 let close t =
   t.closed <- true;
   match t.handle with
-  | Node_db d -> Database.close d
+  | Node_db (d, statements) -> Hashtbl.clear statements; Database.close d
   | Opfs_db d -> Opfs.close d
 
 let bind_args bind = Array.map json_of_bind bind
@@ -329,7 +428,7 @@ let bind_args bind = Array.map json_of_bind bind
 let exec t ~sql ~bind =
   try
     match t.handle with
-    | Node_db d ->
+    | Node_db (d, _) ->
         if Array.length bind = 0 then Database.exec d sql
         else Database.stmt_run (Database.prepare d sql) (bind_args bind)
     | Opfs_db d ->
@@ -347,18 +446,25 @@ let exec t ~sql ~bind =
 
 let query t ~sql ~bind =
   try
-    match t.handle with
-    | Node_db d ->
-        let stmt = Database.prepare d sql in
-        let rows = Database.stmt_all stmt (bind_args bind) in
-        Array.map
-          (fun row ->
-             let fields = Js.Dict.entries row in
-             Array.map (fun (_k, v) -> bind_of_json v) fields)
-          rows
-        |> Array.to_list
-    | Opfs_db d ->
-        let rows =
+    let rows =
+      match t.handle with
+      | Node_db (d, statements) ->
+          (* Use the same positional rows as sqlite-wasm. Reuse prepared
+             lookups across index reads and bound dynamic query shapes. *)
+          let stmt =
+            match Hashtbl.find_opt statements sql with
+            | Some stmt -> stmt
+            | None ->
+                let stmt = Database.prepare d sql in
+                Database.return_arrays stmt true;
+                if Array.length bind > 0 then begin
+                  if Hashtbl.length statements >= 64 then Hashtbl.clear statements;
+                  Hashtbl.add statements sql stmt
+                end;
+                stmt
+          in
+          Database.stmt_all stmt (bind_args bind)
+      | Opfs_db d ->
           Opfs.exec_query d
             [%obj
               { sql
@@ -366,9 +472,8 @@ let query t ~sql ~bind =
               ; rowMode = "array"
               ; returnValue = "resultRows"
               }]
-        in
-        rows |> Array.to_list
-        |> List.map (fun row -> Array.map bind_of_json row)
+    in
+    Array.to_list (Array.map (Array.map bind_of_json) rows)
   with Js.Exn.Error e -> raise (Sqlite_error (js_error_message e))
 
 (* cljs platform/node.cljs with-transaction: BEGIN at depth 0,

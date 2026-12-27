@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@hpcc-js/wasm-zstd':
+        specifier: 1.19.1
+        version: 1.19.1
       '@isomorphic-git/lightning-fs':
         specifier: 4.10.3
         version: 4.10.3
@@ -29,6 +32,9 @@ importers:
         version: 8.3.2
 
 packages:
+
+  '@hpcc-js/wasm-zstd@1.19.1':
+    resolution: {integrity: sha512-aOyYT8SqrxLj7sdt1/9iFcecFiuwH9jWKgEHLlpALfffqMkK2hSWP3PRpd2W1a7CXQkkdbWDPQccv9+nQoiV2w==}
 
   '@isomorphic-git/idb-keyval@3.3.2':
     resolution: {integrity: sha512-r8/AdpiS0/WJCNR/t/gsgL+M8NMVj/ek7s60uz3LmpCaTF2mEVlZJlB01ZzalgYzRLXwSPC92o+pdzjM7PN/pA==}
@@ -536,6 +542,8 @@ packages:
     resolution: {integrity: sha512-Lhz8TLaYnxq/2ObqHDql8dX8CJi97oHxrjUcYtzKbbykPtVW9WB+poxI+NM2UIzsMgNCZTIf0AQwsjK5yMAqZw==}
 
 snapshots:
+
+  '@hpcc-js/wasm-zstd@1.19.1': {}
 
   '@isomorphic-git/idb-keyval@3.3.2': {}
 

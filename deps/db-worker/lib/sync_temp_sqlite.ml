@@ -61,7 +61,7 @@ let create_temp_sqlite_conn graph_id (schema : Datascript.schema)
     (datoms : Datascript.datom list)
     : (Sqlite.db * Datascript.conn) Db_worker_effect.t =
   create_temp_sqlite_db graph_id >>= fun db ->
-  let storage = Graph_store.storage db in
+  let storage = Graph_store.storage ~compressed:false db in
   let conn = Datascript.conn_from_datoms datoms ~schema ~storage in
   Db_worker_effect.pure (db, conn)
 

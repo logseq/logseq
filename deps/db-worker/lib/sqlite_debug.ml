@@ -25,7 +25,7 @@ let find_missing_addresses (db : Sqlite.db) : int64 list =
     with
     | row :: _ ->
         (match row.(0) with
-         | Sqlite.Text s | Sqlite.Blob s -> Transit_codec.of_string s
+         | (Sqlite.Text _ | Sqlite.Blob _) as value -> Transit_codec.of_string (Sqlite.unpack_content value)
          | _ -> Wire.Nil)
     | [] -> Wire.Nil
   in
@@ -51,17 +51,13 @@ let find_missing_addresses (db : Sqlite.db) : int64 list =
       (match bind_to_int64 row.(0) with
        | Some addr -> existing := Int64_set.add addr !existing
        | None -> ());
-      match row.(1) with
-      | Sqlite.Text json | Sqlite.Blob json ->
-          (match Json.parse json with
-           | Wire.Array xs ->
-               List.iter
-                 (fun x ->
-                   match wire_to_int64 x with
-                   | Some n -> add n
-                   | None -> ())
-                 xs
-           | _ -> ())
+      let children = function
+        | Sqlite.Text json -> Some json
+        | Sqlite.Blob bytes -> Some (Sqlite.blob_to_string bytes)
+        | _ -> None
+      in
+      match Option.map Json.parse (children row.(1)) with
+      | Some (Wire.Array xs) -> List.iter (fun x -> Option.iter add (wire_to_int64 x)) xs
       | _ -> ())
     rows;
   Int64_set.elements (Int64_set.diff !used !existing)

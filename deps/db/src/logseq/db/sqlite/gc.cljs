@@ -60,7 +60,7 @@
   [^object db]
   (let [schema (let [^object stmt (.prepare db "select content from kvs where addr = ?")
                      content (.-content (.get ^object stmt 0))]
-                 (sqlite-util/read-transit-str content))
+                 (sqlite-util/read-node-content content))
         internal-addrs (set [0 1 (:eavt schema) (:avet schema) (:aevt schema)])
         non-refed-addrs (let [^object stmt (.prepare db get-non-refed-addrs-sql)]
                           (->> (.all stmt)
@@ -73,7 +73,7 @@
   [^object db]
   (let [schema (let [^object stmt (.prepare db "select content from kvs where addr = ?")
                      content (.-content (.get ^object stmt 0))]
-                 (sqlite-util/read-transit-str content))
+                 (sqlite-util/read-node-content content))
         set-addresses #{(:eavt schema) (:avet schema) (:aevt schema)}
         internal-addresses (conj set-addresses 0 1)
         parent->children (let [^object stmt (.prepare db "select addr, addresses from kvs")]

@@ -183,7 +183,7 @@ let last_insert_rowid db =
 let insert_new_document db (doc : doc) payload =
   exec db
     "INSERT INTO vec_items (embedding, page, vector_title) VALUES (?1, ?2, ?3)"
-    [| Sqlite.Blob payload
+    [| Sqlite.blob payload
      ; Sqlite.Text doc.page
      ; (match doc.vector_title with Some title -> Sqlite.Text title | None -> Sqlite.Null) |];
   let rowid = last_insert_rowid db in
@@ -193,7 +193,7 @@ let insert_new_document db (doc : doc) payload =
 let update_existing_document db rowid (doc : doc) payload =
   exec db
     "UPDATE vec_items SET embedding = ?1, page = ?2, vector_title = ?3 WHERE rowid = ?4"
-    [| Sqlite.Blob payload
+    [| Sqlite.blob payload
      ; Sqlite.Text doc.page
      ; (match doc.vector_title with Some title -> Sqlite.Text title | None -> Sqlite.Null)
      ; Sqlite.Integer rowid |]
@@ -278,7 +278,7 @@ let query index ~embedding ~limit ~page =
            ; vector_score = 1.0 /. (1.0 +. bind_float row.(2))
            ; vector_title = bind_opt_text row.(3)
            })
-        (query_rows index.db sql [| Sqlite.Blob payload |])
+        (query_rows index.db sql [| Sqlite.blob payload |])
     in
     match page with
     | None -> take limit (rows_for_topk limit)

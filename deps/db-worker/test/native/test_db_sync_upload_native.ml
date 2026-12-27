@@ -85,6 +85,8 @@ let test_snapshot_upload_excludes_local_block_revisions () =
          source_conn ~aes_key:Wire.Nil
          ~update_progress:(fun _ -> ()))
   in
+  check "upload staging contains only ordinary Transit text"
+    (Sqlite.query sql ~sql:"select addr from kvs where typeof(content) <> 'text'" ~bind:[||] = []);
   let conn =
     match Datascript.restore_conn (Graph_store.storage sql) with
     | Some c -> c
@@ -106,8 +108,46 @@ let test_snapshot_upload_excludes_local_block_revisions () =
        (fun (d : datom) -> d.a <> "block/tx-id")
        (List.of_seq (Datascript.datoms db Eavt ())))
 
+let test_local_compression_preserves_snapshot_wire () =
+  let sql = Sqlite.open_db ~path:":memory:" in
+  Fun.protect ~finally:(fun () -> Sqlite.close sql) (fun () ->
+      Graph_store.create_kvs_table sql;
+      let title = String.make 2048 'x' ^ "中文🌏" in
+      let content = Transit_codec.to_string (Wire.Array [Wire.String title]) in
+      let expected = [0, content, Some "[2,3]"; 1, "[]", None] in
+      Sqlite.exec sql
+        ~sql:"insert into kvs values (0, ?, '[2,3]'), (1, '[]', null)"
+        ~bind:[| Sqlite.Text content |];
+      let send () =
+        let rows = Sync_upload.fetch_kvs_rows sql (-1) 500 in
+        check "all raw Transit rows and addresses preserved" (rows = expected);
+        let received = ref None in
+        let auth_fetch _ headers body =
+          check "Transit content type" (List.assoc "content-type" headers = "application/transit+json");
+          check "gzip encoding" (List.assoc "content-encoding" headers = "gzip");
+          let bytes = await_task (Compression.gzip_decode body) in
+          let state = Db_sync_snapshot.framed_state () in
+          let decoded = Db_sync_snapshot.parse_framed_chunk state bytes in
+          check "server reads every row" (decoded = List.map Sync_upload.row_to_wire expected);
+          received := Some bytes;
+          Db_worker_effect.pure ()
+        in
+        await_task (Sync_upload.upload_snapshot_rows_batches
+            [List.map Sync_upload.row_to_wire rows] ~endpoint:"/snapshot/upload"
+            ~first_batch:true ~receipt:"receipt" ~attempt:1 ~auth_fetch);
+        Option.get !received
+      in
+      let before = send () in
+      Graph_store.migrate sql;
+      check "one compressed row"
+        (Sqlite.query sql ~sql:"select addr from kvs where typeof(content)='blob'" ~bind:[||]
+         = [[|Sqlite.Integer 0L|]]);
+      check "identical framed snapshot after migration" (send () = before))
+
 let cases =
-  [ Alcotest.test_case
+  [ Alcotest.test_case "local compression preserves snapshot wire" `Quick
+      test_local_compression_preserves_snapshot_wire
+  ; Alcotest.test_case
       "graph-id->uuid-rejects-an-id-that-is-not-a-uuid-test" `Quick
       test_graph_id_uuid_rejects_an_id_that_is_not_a_uuid
   ; Alcotest.test_case

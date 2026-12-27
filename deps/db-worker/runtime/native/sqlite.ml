@@ -55,16 +55,30 @@ let with_lock t f =
   recursive_lock t.mu;
   Fun.protect ~finally:(fun () -> recursive_unlock t.mu) f
 
+type blob = string
+
 type bind =
   | Null
   | Integer of int64
   | Float of float
   | Text of string
-  | Blob of string
+  | Blob of blob
 
 type row = bind array
 
 exception Sqlite_error of string
+
+let blob bytes = Blob bytes
+let blob_to_string bytes = bytes
+
+let pack_content texts =
+  Datascript_sqlite.compress_content texts
+  |> Array.mapi (fun i -> function None -> Text texts.(i) | Some frame -> Blob frame)
+
+let unpack_content = function
+  | Text s -> s
+  | Blob frame -> Datascript_sqlite.decompress_content frame
+  | _ -> raise (Sqlite_error "Missing graph content")
 
 let data_of_bind = function
   | Null -> Sqlite3.Data.NULL
