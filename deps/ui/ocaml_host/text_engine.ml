@@ -229,6 +229,7 @@ let enforce_editing_layout_cap t =
     let oldest =
       Int_tbl.fold
         (fun node entry acc ->
+          if node = t.input_node then acc else
           match acc with
           | None -> Some (node, entry.last_used)
           | Some (_, used) when entry.last_used < used ->
@@ -241,27 +242,15 @@ let enforce_editing_layout_cap t =
     | None -> ()
   end
 
-let set_editing_input t id entry =
-  let active_input = id = t.input_node && id <> 0 in
+let set_editing_input entry active_input =
   if entry.active_input <> active_input then begin
     entry.cache <- editing_layout_cache active_input;
     entry.active_input <- active_input
-  end;
-  if active_input then
-    Int_tbl.iter
-      (fun other entry ->
-        if other <> id && entry.active_input then begin
-          entry.cache <- editing_layout_cache false;
-          entry.active_input <- false
-        end)
-      t.editing_layouts
+  end
 
 let demote_editing_input t id =
   match Int_tbl.find t.editing_layouts id with
-  | entry when entry.active_input ->
-    entry.cache <- editing_layout_cache false;
-    entry.active_input <- false
-  | _ -> ()
+  | entry -> set_editing_input entry false
   | exception Not_found -> ()
 
 let synced_incremental t store =
@@ -447,24 +436,23 @@ let layout_cache t id =
   end;
   if editable_text store id then
     let node_revision = Lui_store.node_revision (Option.get (Lui_store.find_opt store id)) in
+    let active_input = id = t.input_node && id <> 0 in
     match Int_tbl.find t.editing_layouts id with
     | entry ->
       touch_editing_layout t entry;
-      set_editing_input t id entry;
+      set_editing_input entry active_input;
       if entry.node_revision <> node_revision then begin
         Lui_text.Cache.clear entry.cache;
         entry.node_revision <- node_revision
       end;
       entry.cache
     | exception Not_found ->
-      let active_input = id = t.input_node && id <> 0 in
       let entry =
         { cache = editing_layout_cache active_input;
           node_revision; last_used = 0; active_input }
       in
       touch_editing_layout t entry;
       Int_tbl.add t.editing_layouts id entry;
-      set_editing_input t id entry;
       enforce_editing_layout_cap t;
       entry.cache
   else t.layouts
