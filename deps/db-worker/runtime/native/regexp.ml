@@ -22,43 +22,34 @@ let translate s =
     in
     (d s.[i] lsl 12) + (d s.[i + 1] lsl 8) + (d s.[i + 2] lsl 4) + d s.[i + 3]
   in
-  let add_codepoint cp =
-    if cp < 0x80 then begin
-      let c = Char.chr cp in
-      if String.contains "[]\\^$.|?*+(){}" c then Buffer.add_char b '\\';
-      Buffer.add_char b c
-    end else begin
-      (* UTF-8 encode *)
-      if cp < 0x800 then begin
-        Buffer.add_char b (Char.chr (0xC0 lor (cp lsr 6)));
-        Buffer.add_char b (Char.chr (0x80 lor (cp land 0x3F)))
-      end else if cp < 0x10000 then begin
-        Buffer.add_char b (Char.chr (0xE0 lor (cp lsr 12)));
-        Buffer.add_char b (Char.chr (0x80 lor ((cp lsr 6) land 0x3F)));
-        Buffer.add_char b (Char.chr (0x80 lor (cp land 0x3F)))
-      end else begin
-        Buffer.add_char b (Char.chr (0xF0 lor (cp lsr 18)));
-        Buffer.add_char b (Char.chr (0x80 lor ((cp lsr 12) land 0x3F)));
-        Buffer.add_char b (Char.chr (0x80 lor ((cp lsr 6) land 0x3F)));
-        Buffer.add_char b (Char.chr (0x80 lor (cp land 0x3F)))
-      end
-    end
+  let escape_at i =
+    if i + 5 < n && s.[i] = '\\' && s.[i + 1] = 'u'
+       && is_hex s.[i + 2] && is_hex s.[i + 3]
+       && is_hex s.[i + 4] && is_hex s.[i + 5]
+    then Some (hex_val (i + 2))
+    else None
   in
   let rec loop i =
-    if i < n then begin
-      if
-        s.[i] = '\\' && i + 5 < n
-        && s.[i + 1] = 'u'
-        && is_hex s.[i + 2] && is_hex s.[i + 3] && is_hex s.[i + 4]
-        && is_hex s.[i + 5]
-      then begin
-        add_codepoint (hex_val (i + 2));
-        loop (i + 6)
-      end else begin
-        Buffer.add_char b s.[i];
-        loop (i + 1)
-      end
-    end
+    if i < n then
+      match escape_at i with
+      | Some first ->
+          let second =
+            if first >= 0xd800 && first <= 0xdbff then escape_at (i + 6)
+            else None
+          in
+          let scalar =
+            match Moji.Utf16.scalar ~first ~second with
+            | Ok scalar -> scalar
+            | Error _ -> invalid_arg "Regexp.compile: unpaired surrogate"
+          in
+          if first < 0x80 && String.contains "[]\\^$.|?*+(){}" (Char.chr first)
+          then Buffer.add_char b '\\';
+          Buffer.add_string b (Moji.Utf8.to_string (Moji.of_scalar scalar));
+          loop (i + if Option.is_some second then 12 else 6)
+      | None ->
+          let width = if s.[i] = '\\' && i + 1 < n then 2 else 1 in
+          Buffer.add_substring b s i width;
+          loop (i + width)
   in
   loop 0;
   Buffer.contents b
