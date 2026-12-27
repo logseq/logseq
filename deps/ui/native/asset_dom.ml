@@ -1631,15 +1631,13 @@ let image_menu uuid (b : Model.block) ~source ~file ~image_node =
       ~desc:(I18n.t "asset/confirm-delete-image-desc")
       ~destructive:true ~confirm_label:(I18n.t "asset/delete")
       ~on_confirm:(fun () -> if Runtime.repo () = repo then delete_asset uuid) () in
-  Lui_elements.box ~width:32 ~height:32 ~corner_radius:4
-    ~background:"var(--ls-primary-background-color)"
-    [ Lui_elements.menu_trigger ~accessibility_identifier:("asset-menu-btn-" ^ uuid)
-        ~label:(I18n.t "ui/show-more") ~icon:(`app "dots-vertical")
-        (Ui_components.dropdown_menu ~min_width:192
-          ([Ui_components.submenu ~icon:(`app "layout-align-left") ~text:(I18n.t "asset/align") (List.map align ["left"; "center"; "right"]);
-            item "copy" "asset/copy" (fun () -> copy_image (image_node ()) source)]
-           @ open_source @ [Menu_item.separator ~key:"separator" ();
-             item ~variant:`destructive "trash" "asset/delete" confirm_delete])) ]
+  Lui_elements.menu_trigger ~accessibility_identifier:("asset-menu-btn-" ^ uuid)
+    ~label:(I18n.t "ui/show-more") ~icon:(`app "dots-vertical")
+    (Ui_components.dropdown_menu ~min_width:192
+      ([Ui_components.submenu ~icon:(`app "layout-align-left") ~text:(I18n.t "asset/align") (List.map align ["left"; "center"; "right"]);
+        item "copy" "asset/copy" (fun () -> copy_image (image_node ()) source)]
+       @ open_source @ [Menu_item.separator ~key:"separator" ();
+         item ~variant:`destructive "trash" "asset/delete" confirm_delete]))
 
 let resizable_image context uuid b ~width_state ~drag ~trigger ~action_menu =
   let open Lui_elements in
@@ -1707,19 +1705,30 @@ let resizable_image context uuid b ~width_state ~drag ~trigger ~action_menu =
              ~border_color:"#e5e7eb" ~border_width:1 ~corner_radius:3 []) ] in
     overlay_child ~x:(reactive grip_x (Signal.value drag) width_s) ~y:(reactive grip_y width_s) grip in
   let preview = Ui_parts.int_prop Lui_protocol.WidthValue ~value:(reactive frame_width (Signal.value drag) width_s)
-    (overlay ~on_pointer_enter:(fun _ -> Runtime.signal_set hovered true)
-       ~on_pointer_leave:(fun _ -> Runtime.signal_set hovered false)
-       [trigger; handle `Left; handle `Right]) in
+    (overlay [trigger; handle `Left; handle `Right]) in
+  let size = 24 in
+  let menu =
+    (* The native icon trigger has an intrinsic width of 32. Center its
+       glyph and clip both paint and hit testing to the compact frame. *)
+    Ui_components.with_props [Ui_components.Prop.overflow `hidden] @@
+    column ~main:`center ~cross:`center ~width:size ~height:size ~corner_radius:5
+      ~background:"var(--ls-primary-background-color)"
+      ~opacity:(reactive (fun hover -> if hover then 1. else 0.) (Signal.value hovered))
+      [action_menu] in
   let children =
-    if width < 64 || image_height b width < 48 then [preview; action_menu]
-    else [Ui_components.with_props [Ui_components.Prop.position `relative] @@
-      box [preview; Ui_components.with_props
-        [Ui_components.Prop.position `absolute; Ui_components.Prop.inset_top 4.;
-         Ui_components.Prop.inset_right 4.] action_menu]] in
+    if width < 64 || image_height b width < 48 then [preview; menu]
+    else [preview; Ui_components.with_props
+      [Ui_components.Prop.position `absolute; Ui_components.Prop.inset_top 4.;
+       Ui_components.Prop.inset_right 4.] menu] in
+  let asset = Ui_components.with_props [Ui_components.Prop.position `relative] @@
+    row ~cross:`center ~gap:4
+      ~on_pointer_enter:(fun () -> Runtime.signal_set hovered true)
+      ~on_pointer_leave:(fun () -> Runtime.signal_set hovered false)
+      children in
   Ui_parts.float_prop Lui_protocol.InsetLeft
     ~value:(reactive offset (Signal.value drag) width_s)
     (Ui_components.with_props [Ui_components.Prop.position `relative] @@
-     row ~main ~cross:`center ~gap:4 children)
+     row ~main ~cross:`center [asset])
 
 let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
  Lui_elements.custom (fun context parent ->

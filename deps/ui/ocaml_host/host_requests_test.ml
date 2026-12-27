@@ -6740,8 +6740,6 @@ let () = with_test_entry (fun () ->
     let image = rect live_image in
     let caption = rect (List.find (named title) (nodes ())) in
     check "Image title sits below its preview" (caption.y >= image.y +. image.h);
-    check (Printf.sprintf "Image action button hit area %.1fx%.1f" button.w button.h)
-      (button.w >= 24. && button.h >= 24.);
     let dispatch input =
       Lui_window.Ui.handle ui store rects input
       |> List.iter (function Lui_window.Dispatch event -> ignore (Lui_app.dispatch_event app event) | _ -> ());
@@ -6750,14 +6748,33 @@ let () = with_test_entry (fun () ->
     let menu () = Lui_window.Ui.open_menu ui in
     let visible key = List.exists (fun id -> named (I18n.t key) id && Lui_query.is_desc store id (menu ())) (nodes ()) in
     check "Image actions start closed" (menu () = 0);
-    let frame = rect (Option.get (Lui_store.parent store trigger)) in
-    check "The image menu trigger fits the visible square"
-      (button.x = frame.x && button.y = frame.y && button.w = frame.w && button.h = frame.h);
+    let wrapper = Option.get (Lui_store.parent store trigger) in
+    let frame = rect wrapper in
+    check "The image menu icon is centered in its frame"
+      (button.x +. button.w /. 2. = frame.x +. frame.w /. 2. &&
+       button.y +. button.h /. 2. = frame.y +. frame.h /. 2.);
     let x = button.x +. button.w /. 2. and y = button.y +. button.h /. 2. in
+    let opacity () = Lui_store.float_prop store wrapper "opacity" in
+    check "Image actions start hidden" (opacity () = Some 0.);
+    check "Compact image action frame" (frame.w = 24. && frame.h = 24.);
+    let hover_image () = dispatch (Move (image.x +. image.w /. 2., image.y +. image.h /. 2.)) in
+    hover_image ();
+    check "Hovering the image reveals actions" (opacity () = Some 1.);
+    dispatch (Move (x,y));
+    check "Moving onto the trigger keeps actions visible" (opacity () = Some 1.);
+    check "Image beside the button stays clickable"
+      (not (List.mem trigger (Lui_window.hit_path store rects ~x:(frame.x -. 2.) ~y)));
+    dispatch (Move (image.x +. image.w +. 40., y));
+    check "Empty row space hides image actions" (opacity () = Some 0.);
+    dispatch (Move (x,y));
+    check "Entering through the trigger reveals actions" (opacity () = Some 1.);
     dispatch (Button_down (x,y,Left,1,Lui_window.Input.mods_none));
     dispatch (Button_up (x,y,Left,Lui_window.Input.mods_none));
     check "Click opens image actions" (menu () <> 0);
+    dispatch (Move (image.x +. image.w +. 40., y));
+    check "Moving off the preview keeps the menu open" (menu () <> 0);
     press Escape;
+    check "Closing the menu off the preview hides the trigger" (opacity () = Some 0.);
     press Return;
     check "Enter opens image actions" (menu () <> 0);
     List.iter (fun key -> check ("Image menu opens with " ^ key) (visible key))
