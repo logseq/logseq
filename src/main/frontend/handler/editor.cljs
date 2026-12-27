@@ -1368,6 +1368,25 @@
                     (after-selecting-edit-block! select!))))
       (select!))))
 
+(defn- select-edit-block-once-saved!
+  "Saves the block being edited, then, the editor still in that `edit`,
+   leaves it and selects the block, `element`. The editor closes without
+   saving: text typed while the save was on its way is saved first, and so
+   on until the editor has nothing new."
+  [edit element]
+  (let [value (some-> (state/get-input) (gobj/get "value"))]
+    (p/do!
+     (save-current-block!)
+     ;; not if the editor has left this edit meanwhile (Esc, another block
+     ;; edited): that editor isn't this key's to close
+     (when (= edit (current-edit))
+       (if (= value (some-> (state/get-input) (gobj/get "value")))
+         (do
+           (util/scroll-to-block element)
+           (state/exit-editing-and-set-selected-blocks! [element])
+           ::selected)
+         (select-edit-block-once-saved! edit element))))))
+
 (defn- select-block-up-down
   [direction]
   (cond
@@ -1376,16 +1395,7 @@
     (when-let [element (state/get-editor-block-container)]
       (when element
         (let [edit (current-edit)]
-          (selecting-edit-block!
-           edit
-           (p/do!
-            (save-current-block!)
-            ;; not if the editor has left this edit meanwhile (Esc, another
-            ;; block edited): that editor isn't this key's to close
-            (when (= edit (current-edit))
-              (util/scroll-to-block element)
-              (state/exit-editing-and-set-selected-blocks! [element])
-              ::selected))))))
+          (selecting-edit-block! edit (select-edit-block-once-saved! edit element)))))
 
     ;; when selection and one block selected, select next block
     (and (state/selection?) (== 1 (count (state/get-selection-blocks))))
