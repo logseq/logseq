@@ -30,18 +30,27 @@ let utf16_units s =
       int_of_float (Js.String.charCodeAt ~index s))
 
 let of_utf16_units units =
-  let n = Array.length units in
-  let high u = u >= 0xD800 && u <= 0xDBFF in
-  let low u = u >= 0xDC00 && u <= 0xDFFF in
-  units
-  |> Array.mapi (fun i u ->
-         let paired =
-           (high u && i + 1 < n && low units.(i + 1))
-           || (low u && i > 0 && high units.(i - 1)) in
-         Js.String.fromCharCode
-           (if (high u || low u) && not paired then 0xFFFD else u))
-  |> Array.to_list
-  |> String.concat ""
+  Moji.Utf16.of_units_lossy units |> Moji.Utf16.to_js_string
+
+let lowercase_source_range s =
+  Unicode_common.lowercase_source_range (Moji.Utf16.of_js_string_lossy s)
 
 (* JS subs on UTF-16 units. *)
 let js_sub s start end_ = Js.String.substring ~start ~end_ s
+
+let decode_utf8 s =
+  match Moji.Utf8.decode (Bytes.of_string s) with
+  | Ok text -> Moji.Utf16.to_js_string text
+  | Error _ -> invalid_arg "invalid UTF-8 payload"
+
+let utf8_length s =
+  Moji.Utf16.of_js_string_lossy s |> Moji.measure Bytes |> Moji.length_to_int
+
+let truncate_utf8 ?max_units ~max_bytes s =
+  let clipped =
+    Moji.Utf16.of_js_string_lossy s
+    |> Unicode_common.truncate_utf8 ?max_units ~max_bytes
+    |> Moji.Utf16.to_js_string
+  in
+  (* Keep raw JS units, including unpaired surrogates. *)
+  String.sub s 0 (String.length clipped)

@@ -99,40 +99,12 @@ module U16 = struct
         in
         scan ()
 
-  let sub_string_utf8 (text : string) total start len =
-    let start = min total (max 0 start) in
-    let len = max 0 (min len (total - start)) in
-    if len = 0 then ""
-    else begin
-      let end_ = start + len in
-      let byte_len = String.length text in
-      let buf = Buffer.create (min byte_len (len * 4)) in
-      let replacement = Uchar.of_int 0xFFFD in
-      let rec scan byte_pos unit_pos =
-        if byte_pos < byte_len && unit_pos < end_ then begin
-          let decoded = String.get_utf_8_uchar text byte_pos in
-          let uchar = Uchar.utf_decode_uchar decoded in
-          let cp = Uchar.to_int uchar in
-          let byte_next = byte_pos + Uchar.utf_decode_length decoded in
-          let width = if cp > 0xFFFF then 2 else 1 in
-          let unit_end = unit_pos + width in
-          if unit_end > start then begin
-            if unit_pos >= start && unit_end <= end_ then
-              Buffer.add_utf_8_uchar buf uchar
-            else begin
-              let overlap_start = max start unit_pos in
-              let overlap_end = min end_ unit_end in
-              for _ = overlap_start to overlap_end - 1 do
-                Buffer.add_utf_8_uchar buf replacement
-              done
-            end
-          end;
-          scan byte_next unit_end
-        end
-      in
-      scan 0 0;
-      Buffer.contents buf
-    end
+  (* Only materialize the snippet, even for long native titles. Preserve
+     split surrogate units until to_string applies the replacement policy. *)
+  let sub_utf8 text total start len =
+    let cursor = Worker_text.make_unit_cursor text in
+    for _ = 1 to start do ignore (Worker_text.next_unit cursor) done;
+    Array.init (min len (total - start)) (fun _ -> Worker_text.next_unit cursor)
 
   let ends_with_utf8 (text : string) (suffix : t) : bool =
     let m = Array.length suffix in
@@ -150,8 +122,6 @@ module U16 = struct
       let total = scan () in
       total >= m && ring_eq_at ring suffix total m 0
     end
-
-  let char_at (u : t) i = u.(i)
 end
 
 let is_blank (s : string) : bool =
@@ -518,7 +488,7 @@ let query_to_terms (q : string) : string list =
   |> List.filter (fun t ->
          not (List.mem (Unicode.lowercase t) query_boolean_operators))
 
-type term_match = { term : string; idx : int; len : int; mend : int }
+type term_match = { term : string; idx : int; mend : int }
 
 (* Search snippets and fuzzy verification revisit the same titles on every
    keystroke. Keep small byte-bounded caches of UTF-16 unit arrays so long
@@ -544,83 +514,6 @@ let lowercase_units text =
 
 let overlap_match (a : term_match) (b : term_match) =
   a.idx < b.mend && b.idx < a.mend
-
-(* works on UTF-16 units; term measured in units too *)
-let find_non_overlap_term_match (text_lc : U16.t) (term : string)
-    (term_u : U16.t) (selected : term_match list) : term_match option =
-  let rec loop from =
-    match U16.index_of text_lc term_u from with
-    | None -> None
-    | Some idx ->
-        let m = { term; idx; len = Array.length term_u; mend = idx + Array.length term_u } in
-        if List.exists (overlap_match m) selected then loop (idx + 1)
-        else Some m
-  in
-  loop 0
-
-(* Unicode case mappings can change UTF-16 length: for example, U+0130
-   lowercases to "i" plus U+0307. Matching is performed in lowercased
-   coordinates, while snippets and highlights are sliced from the original
-   string. Only match endpoints are needed, so scan the original UTF-16 units once
-   and fill just those endpoints instead of dense boundary arrays. *)
-let map_lowercase_boundaries text lower_len matches =
-  let lowercase_len_cache = Hashtbl.create 31 in
-  let items = Array.of_list matches in
-  let count = Array.length items in
-  let starts = Array.make count (-1) in
-  let ends = Array.make count (-1) in
-  let start_index = ref 0 in
-  let end_index = ref 0 in
-  let original = U16.of_string text in
-  let n = Array.length original in
-  let original_pos = ref 0 in
-  let lower_pos = ref 0 in
-  while !original_pos < n do
-    let scalar_len = Worker_text.scalar_width original !original_pos in
-    let cp =
-      if scalar_len = 2 then
-        0x10000 + ((original.(!original_pos) - 0xD800) lsl 10)
-        + (original.(!original_pos + 1) - 0xDC00)
-      else original.(!original_pos)
-    in
-    let mapped_len =
-      if cp < 0x80 then 1
-      else
-        match Hashtbl.find_opt lowercase_len_cache cp with
-        | Some n -> n
-        | None ->
-            let scalar = U16.sub_string original !original_pos scalar_len in
-            let n = Unicode.js_length (Unicode.lowercase scalar) in
-            Hashtbl.add lowercase_len_cache cp n;
-            n
-    in
-    let lower_end = !lower_pos + mapped_len in
-    let original_end = !original_pos + scalar_len in
-    (* Match positions are sorted and non-overlapping, so each endpoint is
-       examined once across the whole text scan. *)
-    while !start_index < count && items.(!start_index).idx <= lower_end do
-      let m = items.(!start_index) in
-      starts.(!start_index) <-
-        (if m.idx = lower_end then original_end else !original_pos);
-      incr start_index
-    done;
-    while !end_index < count && items.(!end_index).mend <= lower_end do
-      let m = items.(!end_index) in
-      ends.(!end_index) <-
-        (if m.mend = !lower_pos then !original_pos else original_end);
-      incr end_index
-    done;
-    original_pos := original_end;
-    lower_pos := lower_end
-  done;
-  if !lower_pos <> lower_len then
-    invalid_arg "Inconsistent UTF-16 length after lowercasing";
-  List.mapi
-    (fun index m ->
-       let idx = starts.(index) and mend = ends.(index) in
-       if idx < 0 || mend < 0 then invalid_arg "Missing lowercase boundary mapping";
-       { m with idx; len = mend - idx; mend })
-    matches
 
 let ascii_only s =
   let rec loop i =
@@ -648,78 +541,55 @@ let index_of_ascii_lowercase text term from =
     in
     if from >= n then None else loop (max 0 from)
 
-(* ASCII case mapping is total, length-preserving, and uses one UTF-16 unit
-   per byte. Scan it in place rather than materializing a lowercased copy and
-   UTF-16 array for every long result title. *)
-let find_non_overlap_ascii_term_match text term selected =
-  (* Compatibility characters such as U+212A KELVIN SIGN lowercase to ASCII,
-     so test the lowercased term rather than rejecting every non-ASCII input. *)
-  let lowered = Unicode.lowercase term in
-  if not (ascii_only lowered) then None
-  else
-    let rec loop from =
-      match index_of_ascii_lowercase text lowered from with
-      | None -> None
-      | Some idx ->
-          let len = String.length lowered in
-          let m = { term; idx; len; mend = idx + len } in
-          if List.exists (overlap_match m) selected then loop (idx + 1)
-          else Some m
-    in
-    loop 0
-
 let lowercase_contains text needle =
   if ascii_only text then
     let lowered = Unicode.lowercase needle in
     ascii_only lowered && index_of_ascii_lowercase text lowered 0 <> None
   else Ns_util.str_contains (Unicode.lowercase text) needle
 
-let select_matches_ascii text terms =
-  let with_order = List.mapi (fun i t -> (i, t)) terms in
-  let sorted =
-    List.stable_sort
-      (fun (i1, t1) (i2, t2) ->
-        let l1 = Fz.utf16_length t1 and l2 = Fz.utf16_length t2 in
-        if l1 <> l2 then compare l2 l1 else compare i1 i2)
-      with_order
+(* Prefer longer terms. Ties keep query order, even when casing expands a term. *)
+let select_matches ~needle terms =
+  let select selected term =
+    let len, index_of = needle (Unicode.lowercase term) in
+    let rec loop from =
+      match index_of from with
+      | None -> selected
+      | Some idx ->
+          let m = { term; idx; mend = idx + len } in
+          if List.exists (overlap_match m) selected then loop (idx + 1)
+          else m :: selected
+    in
+    loop 0
   in
-  List.fold_left
-    (fun sel (_, term) ->
-       match find_non_overlap_ascii_term_match text term sel with
-       | Some m -> m :: sel
-       | None -> sel)
-    [] sorted
+  List.stable_sort (fun a b -> compare (Fz.utf16_length b) (Fz.utf16_length a)) terms
+  |> List.fold_left select []
 
-let select_matches text_lc terms =
-  let with_order = List.mapi (fun i t -> (i, t)) terms in
-  let sorted =
-    List.stable_sort
-      (fun (i1, t1) (i2, t2) ->
-        let l1 = Fz.utf16_length t1 and l2 = Fz.utf16_length t2 in
-        if l1 <> l2 then compare l2 l1 else compare i1 i2)
-      with_order
-  in
-  List.fold_left
-    (fun sel (_, term) ->
-       match find_non_overlap_term_match text_lc term
-               (U16.of_string (Unicode.lowercase term)) sel with
-       | Some m -> m :: sel
-       | None -> sel)
-    [] sorted
+let select_unicode_matches text_lc terms =
+  select_matches terms ~needle:(fun lowered ->
+      let units = U16.of_string lowered in
+      Array.length units, U16.index_of text_lc units)
 
 let find_matches text terms =
+  (* Order before projection: distinct hits can cover the same source scalar. *)
+  let by_position = List.stable_sort (fun a b -> compare a.idx b.idx) in
   if ascii_only text then
-    select_matches_ascii text terms
-    |> List.stable_sort (fun a b -> compare a.idx b.idx)
+    (* Scan ASCII titles in place. A non-ASCII term like K can lowercase to ASCII. *)
+    select_matches terms ~needle:(fun lowered ->
+        String.length lowered, index_of_ascii_lowercase text lowered)
+    |> by_position
   else
     let text_lc = lowercase_units text in
-    let matches =
-      select_matches text_lc terms
-      |> List.stable_sort (fun a b -> compare a.idx b.idx)
-    in
-    if matches = [] || Unicode.js_length text = Array.length text_lc then matches
+    let hits = select_unicode_matches text_lc terms |> by_position in
+    if hits = [] || Unicode.js_length text = Array.length text_lc then hits
     else
-      map_lowercase_boundaries text (Array.length text_lc) matches
+      let source_range = Unicode.lowercase_source_range text in
+      (* A JS query may match just one surrogate. Moji projects scalar boundaries. *)
+      let splits_pair i = i > 0 && Worker_text.scalar_width text_lc (i - 1) = 2 in
+      List.map (fun m ->
+          let first = if splits_pair m.idx then m.idx - 1 else m.idx in
+          let last = if splits_pair m.mend then m.mend + 1 else m.mend in
+          let idx, mend = source_range (first, last) in
+          { m with idx; mend }) hits
 
 (* Only the final splices share a range. Window selection and scoring need
    every term, even when two lowercase hits cover one original scalar. *)
@@ -729,55 +599,19 @@ let highlight_ranges matches =
       match ranges with
       | prev :: rest when overlap_match prev m ->
           let mend = max prev.mend m.mend in
-          { prev with mend; len = mend - prev.idx } :: rest
+          { prev with mend } :: rest
       | _ -> m :: ranges)
     [] matches
 
-let find_break_before (s : U16.t) (start : int) (e : int) : int option =
-  let rec loop i =
-    if i < start then None
-    else if List.mem (U16.char_at s i) query_break_units then Some i
-    else loop (i - 1)
+let snippet_window slice idx window_len =
+  let before = min idx (window_len / 2) in
+  let units = slice (idx - before) (before + window_len) in
+  let rec after_break i =
+    if i < 0 then 0
+    else if List.mem units.(i) query_break_units then i + 1
+    else after_break (i - 1)
   in
-  loop (e - 1)
-
-let snippet_window (text : U16.t) (idx : int) (match_len : int) (window_len : int) : string =
-  let text_len = Array.length text in
-  let window_start = max 0 (idx - (window_len / 2)) in
-  let min_end = min text_len (idx + match_len) in
-  let window_end = min text_len (max min_end (window_start + window_len)) in
-  let break_idx = find_break_before text window_start idx in
-  let snippet_start =
-    min window_end
-      (max window_start (match break_idx with Some b -> b + 1 | None -> window_start))
-  in
-  let snippet_end = min text_len (snippet_start + window_len) in
-  U16.sub_string text snippet_start (snippet_end - snippet_start)
-
-(* Search snippets are bounded even when titles are not. Decode only the
-   candidate window on native UTF-8 strings instead of materializing the whole
-   title as a UTF-16 array before cutting a few hundred units out of it. *)
-let snippet_window_utf8 text text_len idx match_len window_len =
-  let window_start = max 0 (idx - (window_len / 2)) in
-  let min_end = min text_len (idx + match_len) in
-  let window_end = min text_len (max min_end (window_start + window_len)) in
-  let window =
-    U16.of_string
-      (U16.sub_string_utf8 text text_len window_start (window_end - window_start))
-  in
-  let relative_idx = idx - window_start in
-  let break_idx = find_break_before window 0 relative_idx in
-  let relative_start =
-    min (window_end - window_start)
-      (max 0 (match break_idx with Some b -> b + 1 | None -> 0))
-  in
-  let snippet_start = window_start + relative_start in
-  let snippet_end = min text_len (snippet_start + window_len) in
-  U16.sub_string_utf8 text text_len snippet_start (snippet_end - snippet_start)
-
-let blit_units src src_pos dst dst_pos len =
-  Array.blit src src_pos dst dst_pos len;
-  dst_pos + len
+  U16.sub_string units (after_break (before - 1)) window_len
 
 let highlight_terms_u (text_u : U16.t) (terms : string list) (max_len : int) : string =
   let clipped =
@@ -794,21 +628,18 @@ let highlight_terms_u (text_u : U16.t) (terms : string list) (max_len : int) : s
     let marker_len = Array.length hl_start_u + Array.length hl_end_u in
     let out_len = Array.length clipped + (List.length ranges * marker_len) in
     let out = Array.make out_len 0 in
-    let input_pos = ref 0 in
-    let output_pos = ref 0 in
-    let remaining = ref ranges in
-    while !remaining <> [] do
-      match !remaining with
-      | [] -> ()
-      | m :: rest ->
-          output_pos := blit_units clipped !input_pos out !output_pos (m.idx - !input_pos);
-          output_pos := blit_units hl_start_u 0 out !output_pos (Array.length hl_start_u);
-          output_pos := blit_units clipped m.idx out !output_pos m.len;
-          output_pos := blit_units hl_end_u 0 out !output_pos (Array.length hl_end_u);
-          input_pos := m.idx + m.len;
-          remaining := rest
-    done;
-    output_pos := blit_units clipped !input_pos out !output_pos (Array.length clipped - !input_pos);
+    let input_pos = ref 0 and output_pos = ref 0 in
+    let emit units start len =
+      Array.blit units start out !output_pos len;
+      output_pos := !output_pos + len
+    in
+    List.iter (fun m ->
+        emit clipped !input_pos (m.idx - !input_pos);
+        emit hl_start_u 0 (Array.length hl_start_u);
+        emit clipped m.idx (m.mend - m.idx);
+        emit hl_end_u 0 (Array.length hl_end_u);
+        input_pos := m.mend) ranges;
+    emit clipped !input_pos (Array.length clipped - !input_pos);
     if !output_pos <> out_len then invalid_arg "Inconsistent highlight output length";
     U16.to_string out
   end
@@ -831,24 +662,9 @@ let enough_highlighted (text : string) (num : int) : bool =
   let count = count_byte_substring text snippet_highlight_start in
   if num <= 0 then count > 0 else count >= num
 
-let strip_highlight_markers (s : string) : string =
-  if not (Ns_util.str_contains s snippet_highlight_start)
-     && not (Ns_util.str_contains s snippet_highlight_end)
-  then s
-  else begin
-    let rep_all (src : string) ~(pattern : string) =
-      let n = String.length src and m = String.length pattern in
-      let b = Buffer.create n in
-      let rec go i =
-        if String_scan.match_at src i pattern then go (i + m)
-        else if i < n then begin
-          Buffer.add_char b src.[i]; go (i + 1)
-        end
-      in
-      go 0; Buffer.contents b
-    in
-    rep_all (rep_all s ~pattern:snippet_highlight_start) ~pattern:snippet_highlight_end
-  end
+let strip_highlight_markers s =
+  Db_content.replace_all s ~pattern:snippet_highlight_start ~replacement:""
+  |> Db_content.replace_all ~pattern:snippet_highlight_end ~replacement:""
 
 let keep_result_tail (result : string) ends_with : bool =
   let plain = U16.of_string (strip_highlight_markers result) in
@@ -899,15 +715,16 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
         in
         (match text', matches with
          | Some text_s, (m1 :: _ as ms) ->
-             let text_len, slice, window, ends_with =
+             let text_len, units, ends_with =
                if Worker_text.native_utf8_strings then
                  let len = Unicode.js_length text_s in
-                 len, U16.sub_string_utf8 text_s len, snippet_window_utf8 text_s len,
-                 U16.ends_with_utf8 text_s
+                 len, U16.sub_utf8 text_s len, U16.ends_with_utf8 text_s
                else
-                 let units = U16.of_string text_s in
-                 U16.length units, U16.sub_string units, snippet_window units, U16.ends_with units
+                 let text = U16.of_string text_s in
+                 U16.length text, U16.sub_u text, U16.ends_with text
              in
+             let window = snippet_window units in
+             let slice start len = U16.to_string (units start len) in
              let prefix = slice 0 (min snippet_prefix_length text_len) in
              let merged_window_len =
                max 0 (max_snippet_length - snippet_prefix_length - Array.length ellipsis_u)
@@ -933,7 +750,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
              let result =
                if not use_window then highlight_terms text_s terms max_snippet_length
                else if use_merge then
-                 let snip = window m1.idx m1.len merged_window_len in
+                 let snip = window m1.idx merged_window_len in
                  prefix ^ snippet_ellipsis
                  ^ highlight_terms snip match_terms merged_window_len
                else begin
@@ -943,7 +760,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                  if prefix_full_hit then
                    let snip2 =
                      match m2 with
-                     | Some m -> window m.idx m.len split_window_len
+                     | Some m -> window m.idx split_window_len
                      | None -> ""
                    in
                    let hp =
@@ -962,7 +779,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                    in
                    let snip2 =
                      match m2 with
-                     | Some m -> window m.idx m.len cross_window_len
+                     | Some m -> window m.idx cross_window_len
                      | None -> ""
                    in
                    let hp =
@@ -971,10 +788,10 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                    in
                    hp ^ snippet_ellipsis ^ highlight_terms snip2 term2 cross_window_len
                  else
-                   let snip1 = window m1.idx m1.len split_window_len in
+                   let snip1 = window m1.idx split_window_len in
                    let snip2 =
                      match m2 with
-                     | Some m -> window m.idx m.len split_window_len
+                     | Some m -> window m.idx split_window_len
                      | None -> ""
                    in
                    prefix ^ snippet_ellipsis
@@ -1011,26 +828,14 @@ let whitespace_re = Regexp.compile "\\s"
 let dangling_boolean_operator (s : string) = Regexp.test dangling_bool_re s
 let non_word_re = Regexp.compile "[^\\w\\s]"
 
-let str_replace_literal src ~pattern ~replacement =
-  let n = String.length src and m = String.length pattern in
-  let b = Buffer.create n in
-  let rec go i =
-    if i + m <= n && String.sub src i m = pattern then begin
-      Buffer.add_string b replacement; go (i + m)
-    end else if i < n then begin
-      Buffer.add_char b src.[i]; go (i + 1)
-    end
-  in
-  go 0; Buffer.contents b
-
 let get_match_input (q : string) : string =
   let match_input =
     q
-    |> fun s -> str_replace_literal s ~pattern:" and " ~replacement:" AND "
-    |> fun s -> str_replace_literal s ~pattern:" & " ~replacement:" AND "
-    |> fun s -> str_replace_literal s ~pattern:" or " ~replacement:" OR "
-    |> fun s -> str_replace_literal s ~pattern:" | " ~replacement:" OR "
-    |> fun s -> str_replace_literal s ~pattern:" not " ~replacement:" NOT "
+    |> Db_content.replace_all ~pattern:" and " ~replacement:" AND "
+    |> Db_content.replace_all ~pattern:" & " ~replacement:" AND "
+    |> Db_content.replace_all ~pattern:" or " ~replacement:" OR "
+    |> Db_content.replace_all ~pattern:" | " ~replacement:" OR "
+    |> Db_content.replace_all ~pattern:" not " ~replacement:" NOT "
   in
   if dangling_boolean_operator match_input then fts_phrase_input match_input
   else if
@@ -1052,7 +857,7 @@ let get_match_input (q : string) : string =
     && not (List.exists (Ns_util.str_contains match_input) [ "AND"; "OR"; "NOT" ])
   then fts_phrase_input match_input
   else if q <> match_input then
-    str_replace_literal match_input ~pattern:"," ~replacement:""
+    Db_content.replace_all match_input ~pattern:"," ~replacement:""
   else match_input
 
 (* ---- result record ---- *)
@@ -1432,18 +1237,7 @@ let title_ref_replacement id_to_title ~match_ ~groups ~offset:_ ~input:_ =
   | Some ref_title ->
       if hash_prefix = "#" && not (String.contains ref_title ' ') then
         "#" ^ ref_title
-      else if Sys.backend_type = Other "Melange" then
-        (* Melange concatenates JS strings directly but copies Bytes through a numeric array. *)
-        hash_prefix ^ "[[" ^ ref_title ^ "]]"
-      else begin
-        let prefix = if hash_prefix = "#" then "#[[" else "[[" in
-        let prefix_len = String.length prefix and title_len = String.length ref_title in
-        let out = Bytes.create (prefix_len + title_len + 2) in
-        Bytes.blit_string prefix 0 out 0 prefix_len;
-        Bytes.blit_string ref_title 0 out prefix_len title_len;
-        Bytes.blit_string "]]" 0 out (prefix_len + title_len) 2;
-        Bytes.unsafe_to_string out
-      end
+      else hash_prefix ^ Db_content.page_ref ref_title
   | None -> match_
 
 let replace_title_refs_once content id_to_title =
@@ -1754,7 +1548,7 @@ let reciprocal_rank_fusion ?(weights = []) (result_lists : result list list) : r
 let matched_term_set (text : string option) (terms : string list) : string list =
   match text with
   | Some t when not (is_blank t) ->
-      select_matches (U16.of_string (Unicode.lowercase t)) terms
+      select_unicode_matches (lowercase_units t) terms
       |> List.map (fun m -> Unicode.lowercase m.term)
       |> List.sort_uniq compare
   | _ -> []

@@ -138,15 +138,16 @@ let payload_title item payload =
    counting double — fixed-width clipping rather than measurement *)
 let truncate_title title =
   let length = String.length title in
-  let rec loop offset columns cut =
+  let rec loop offset columns cut positions =
     if columns > 40 then String.sub title 0 cut ^ {js|…|js}
     else if offset = length then title
     else
-      let next = Edit_model.next_caret_off Editor_state.edit_units title offset in
+      let next, rest = Option.get (Seq.uncons positions) in
       let width = if Char.code title.[offset] < 0x80 then 1 else 2 in
-      loop next (columns + width) (if columns < 26 then next else cut)
+      loop next (columns + width) (if columns < 26 then next else cut) rest
   in
-  if length < 21 then title else loop 0 0 0
+  if length < 21 then title
+  else loop 0 0 0 (Seq.drop 1 (Edit_model.caret_positions Editor_state.edit_units title 0))
 
 (* ---------- pane body ---------- *)
 

@@ -53,7 +53,6 @@ external encode_utf8 :
   [@@mel.send]
 
 let utf8_bytes text = encode_utf8 (text_encoder ()) text
-let utf16_length = String.length
 
 external upload_source : Js.Typed_array.Uint8Array.t -> Fetch.bufferSource
   = "%identity"

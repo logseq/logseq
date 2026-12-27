@@ -1,3 +1,5 @@
+(copy_files ../unicode_common.ml)
+
 (library
  (name logseq_db_worker_platform_melange)
  (implements logseq_db_worker_platform_spec)
@@ -9,6 +11,7 @@
   datascript-ocaml-melange.storage
   melange-transit-melange
   melange-fetch
+  moji-melange
   melange.js
   melange.node
   rrbvec))

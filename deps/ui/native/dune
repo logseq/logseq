@@ -692,6 +692,7 @@
   (names ghostty_stubs)
   (extra_deps Headers) (flags (:standard -IHeaders)))
  (libraries
+   moji
    lui
    lui.plugin_terminal
    lui.plugin_fetch
