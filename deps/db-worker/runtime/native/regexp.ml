@@ -29,41 +29,86 @@ let translate s =
     then Some (hex_val (i + 2))
     else None
   in
-  let add_literal ~in_class ~next literal =
-    if not in_class && String.length literal > 1 && next < n
-       && String.contains "?*+{" s.[next]
-    then Buffer.add_string b ("(?:" ^ literal ^ ")")
-    else Buffer.add_string b literal
+  let literal i =
+    match escape_at i with
+    | Some first ->
+        let second =
+          if first >= 0xd800 && first <= 0xdbff then escape_at (i + 6)
+          else None
+        in
+        let scalar =
+          match Moji.Utf16.scalar ~first ~second with
+          | Ok scalar -> scalar
+          | Error _ -> invalid_arg "Regexp.compile: unpaired surrogate"
+        in
+        let text = Moji.Utf8.to_string (Moji.of_scalar scalar) in
+        let quoted =
+          if first < 0x80 && String.contains "[]\\^$.|?*+(){}-" text.[0]
+          then "\\" ^ text else text
+        in
+        quoted, i + (if Option.is_some second then 12 else 6)
+    | None ->
+        let width =
+          if s.[i] = '\\' && i + 1 < n then 2
+          else Uchar.utf_decode_length (String.get_utf_8_uchar s i)
+        in
+        String.sub s i width, i + width
   in
-  let rec loop in_class i =
-    if i < n then
-      match escape_at i with
-      | Some first ->
-          let second =
-            if first >= 0xd800 && first <= 0xdbff then escape_at (i + 6)
-            else None
+  let multibyte text = Char.code text.[0] >= 0x80 in
+  let character_class start =
+    let negated = start + 1 < n && s.[start + 1] = '^' in
+    let first = start + if negated then 2 else 1 in
+    let ascii = Buffer.create 16 in
+    let rec members i literals =
+      if i >= n then raise Re.Pcre.Parse_error;
+      match s.[i] with
+      | ']' when i > first ->
+          let body = Buffer.contents ascii in
+          let cls = (if negated then "[^" else "[") ^ body ^ "]" in
+          (match literals with
+           | [] -> Buffer.add_string b cls
+           | _ when negated -> raise Re.Pcre.Not_supported
+           | _ ->
+               let alternatives = if body = "" then literals else cls :: literals in
+               Buffer.add_string b ("(?:" ^ String.concat "|" alternatives ^ ")"));
+          i + 1
+      | '[' when i + 1 < n && (s.[i + 1] = ':' || s.[i + 1] = '.') ->
+          let stop =
+            match String.index_from_opt s (i + 2) ']' with
+            | Some j -> j + 1
+            | None -> raise Re.Pcre.Parse_error
           in
-          let scalar =
-            match Moji.Utf16.scalar ~first ~second with
-            | Ok scalar -> scalar
-            | Error _ -> invalid_arg "Regexp.compile: unpaired surrogate"
-          in
-          if first < 0x80 && String.contains "[]\\^$.|?*+(){}" (Char.chr first)
-          then Buffer.add_char b '\\';
-          let next = i + if Option.is_some second then 12 else 6 in
-          add_literal ~in_class ~next (Moji.Utf8.to_string (Moji.of_scalar scalar));
-          loop in_class next
-      | None when Char.code s.[i] >= 0x80 ->
-          let width = Uchar.utf_decode_length (String.get_utf_8_uchar s i) in
-          add_literal ~in_class ~next:(i + width) (String.sub s i width);
-          loop in_class (i + width)
-      | None ->
-          let width = if s.[i] = '\\' && i + 1 < n then 2 else 1 in
-          Buffer.add_substring b s i width;
-          let in_class = match s.[i] with '[' -> true | ']' -> false | _ -> in_class in
-          loop in_class (i + width)
+          Buffer.add_substring ascii s i (stop - i);
+          members stop literals
+      | _ ->
+          let text, next = literal i in
+          if multibyte text then begin
+            if (next + 1 < n && s.[next] = '-' && s.[next + 1] <> ']')
+               || (i > first + 1 && s.[i - 1] = '-') then raise Re.Pcre.Not_supported;
+            members next (text :: literals)
+          end else begin
+            Buffer.add_string ascii text;
+            members next literals
+          end
+    in
+    members first []
   in
-  loop false 0;
+  let rec loop i =
+    if i < n then match s.[i] with
+    | '[' -> loop (character_class i)
+    | '.' ->
+        (* Re consumes bytes. A wildcard must consume the complete UTF-8 sequence. *)
+        Buffer.add_string b
+          "(?:[\000-\009\011\012\014-\127]|[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3})";
+        loop (i + 1)
+    | _ ->
+        let text, next = literal i in
+        if multibyte text && next < n && String.contains "?*+{" s.[next]
+        then Buffer.add_string b ("(?:" ^ text ^ ")")
+        else Buffer.add_string b text;
+        loop next
+  in
+  loop 0;
   Buffer.contents b
 
 (* cljs re-pattern is case-sensitive; (?i) maps to CASELESS. *)
