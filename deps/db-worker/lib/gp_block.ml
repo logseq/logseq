@@ -257,6 +257,35 @@ let paragraph_block (block : value) : bool =
 let timestamp_block (block : value) : bool =
   match block with Vector (String "Timestamp" :: _) -> true | _ -> false
 
+(* Mldoc groups "#Red、#Blue" as one Tag and can append punctuation to a
+   bracketed link. Split bare names, keeping the link itself intact. *)
+let split_bare_tags = function
+  | Vector [String "Tag"; Vector [Vector [String ("Link" | "Nested_link"); _] as link;
+                                   Vector [String "Plain"; String punctuation]]]
+    when String_scan.starts_with punctuation Common_util.ideographic_comma ->
+      Vector [String "Tag"; Vector [link]]
+  | Vector [String "Tag"; Vector [Vector [String "Plain"; String text]]]
+    when String_scan.contains text Common_util.ideographic_comma ->
+      let comma = Common_util.ideographic_comma in
+      let n = String.length text in
+      let rec scan start i acc =
+        if i < n && not (String_scan.match_at text i comma) then scan start (i + 1) acc
+        else
+          let acc =
+            if start = i || (start <> 0 && text.[start] <> '#') then acc
+            else
+              let name_start = if start = 0 then 0 else start + 1 in
+              if name_start = i then acc
+              else
+                let name = String.sub text name_start (i - name_start) in
+                Vector [String "Tag"; Vector [Vector [String "Plain"; String name]]] :: acc
+          in
+          if i = n then Vector (List.rev acc)
+          else let next = i + String.length comma in scan next next acc
+      in
+      scan 0 0 []
+  | node -> node
+
 (* gp-block/get-tag *)
 let get_tag (block : value) : string option =
   match block with
@@ -279,6 +308,39 @@ let get_tag (block : value) : string option =
     in
     Some (String.concat "" parts)
   | _ -> None
+
+(* Only rewrite source spans that mldoc classified as tags. Its fast
+   parser returns plain nodes without byte positions for simple text. *)
+let map_tag_tokens title rewrite =
+  let fields = Gp_mldoc.default_config_map "markdown" in
+  let config = Json.stringify
+    (Gp_mldoc.wire_obj (("inline_type_with_pos", Wire.Bool true) :: fields)) in
+  let source = Gp_utf8.encode title in
+  let output = Buffer.create (String.length title) in
+  let copied = ref 0 and cursor = ref 0 in
+  let tag start stop =
+    Buffer.add_substring output title !copied (start - !copied);
+    Buffer.add_string output (rewrite (String.sub title start (stop - start)));
+    copied := stop
+  in
+  Gp_mldoc.inline_to_edn title config
+  |> List.iter (function
+    | Vector [Vector (String "Tag" :: _); (Map _ as pos)] ->
+        let offset key = source.offset (Option.get (Clj_value.map_get_int pos key)) in
+        tag (offset "start_pos") (offset "end_pos")
+    | Vector [String "Break_Line"] -> incr cursor
+    | node ->
+        match get_tag node with
+        | Some name ->
+            let token = "#" ^ name in
+            let stop = !cursor + String.length token in
+            if String_scan.match_at title !cursor token then tag !cursor stop;
+            cursor := stop
+        | None ->
+            Option.iter (fun text -> cursor := !cursor + String.length text)
+              (Gp_mldoc.inline_ast_to_source node));
+  Buffer.add_substring output title !copied (String.length title - !copied);
+  Buffer.contents output
 
 (* gp-block/inline-nodes->plain-text — tree-seq over sequential nodes,
    collecting the second element of Plain/Spaces/Verbatim/Code nodes. *)
@@ -874,6 +936,7 @@ let with_page_refs_and_tags (block : Block_map.t) db (date_formatter : string op
       ignore
         (prewalk
            (fun form ->
+             let form = split_bare_tags form in
              let is_custom_query =
                match form with
                | Vector (String "Custom" :: String "query" :: _) -> true
