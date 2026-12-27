@@ -392,8 +392,8 @@ let drag_width ~centered ~side ~start_x ~x ~start_w =
   in
   max 60. (start_w +. dx)
 
-let start_drag ~scope ~side ~uuid ~start_x =
-  match B.query_selector ("#asset-resize-" ^ uuid) with
+let start_drag ~scope ~side ~instance ~uuid ~start_x =
+  match B.query_selector ("#asset-resize-" ^ instance) with
   | None -> ()
   | Some box -> (
       match B.el_query box ".lui-image", Runtime.capture_reload_origin () with
@@ -407,13 +407,13 @@ let start_drag ~scope ~side ~uuid ~start_x =
              column gets width only — its height stays auto so the action
              bar below the image is not clipped. *)
           let width_only =
-            match B.query_selector ("#asset-col-" ^ uuid) with
+            match B.query_selector ("#asset-col-" ^ instance) with
             | Some el -> [ el ]
             | None -> []
           in
           let sized =
             [ box; frame ]
-            @ (match B.query_selector ("#asset-row-" ^ uuid) with
+            @ (match B.query_selector ("#asset-row-" ^ instance) with
                | Some el -> [ el ]
                | None -> [])
           in
@@ -521,11 +521,12 @@ let alignment_menu_items uuid align_v =
   ; item "right" (I18n.t "asset/align-right") (align_v = Some "right")
   ]
 
-let menu_items uuid (b : Model.block) : Views_popup.menu_item list =
+let menu_items ~allow_delete uuid (b : Model.block) : Views_popup.menu_item list =
   [ Views_popup.MSub
       ( (I18n.t "asset/align")
       , alignment_menu_items uuid b.Model.block_asset_align )
-  ; Views_popup.MSep
+  ] @ if not allow_delete then [] else
+  [ Views_popup.MSep
   ; Views_popup.MItem
       ( (I18n.t "asset/delete")
       , fun () ->
@@ -538,17 +539,18 @@ let menu_items uuid (b : Model.block) : Views_popup.menu_item list =
 
 (* ---------- render ---------- *)
 
-let action_bar uuid b : t =
+let action_bar ~instance ~allow_delete uuid b : t =
+  let identifier = "asset-menu-btn-" ^ instance in
   box ~key:("aab-" ^ uuid)
     [ Ui_components.icon_button ~key:("aabbtn-" ^ uuid) ~variant:`ghost ~size:`icon
         ~label:(I18n.t "ui/show-more")
-        ~accessibility_identifier:("asset-menu-btn-" ^ uuid)
+        ~accessibility_identifier:identifier
         ~icon:(`app "dots-vertical")
         ~on_press:(fun _ ->
-          match Ui_services.dom_query ("#asset-menu-btn-" ^ uuid) with
+          match Ui_services.dom_by_id identifier with
           | Some el ->
               Views_popup.show_menu ~anchor:el
-                (menu_items uuid b)
+                (menu_items ~allow_delete uuid b)
           | None -> ())
         [] ]
 
@@ -636,14 +638,14 @@ let retry_pending () =
       ready_sigs
 
 (* record asset/width+height once the img decodes — cljs measure-image! *)
-let measure_on_load uuid (b : Model.block) =
+let measure_on_load ~instance uuid (b : Model.block) =
   if Ui_services.env_publishing () then () else
   match b.Model.block_asset_width, b.Model.block_asset_height with
   | Some _, Some _ -> ()
   | _ -> (
-      (* #asset-img-<uuid> ids the .lui-image wrapper; the pixels img
+      (* #asset-img-<instance> ids the .lui-image wrapper; the pixels img
          inside carries the natural size *)
-      match B.query_selector ("#asset-img-" ^ uuid ^ " .lui-image-pixels")
+      match B.query_selector ("#asset-img-" ^ instance ^ " .lui-image-pixels")
       with
       | Some img when B.el_nat_width img > 0. && B.el_nat_height img > 0. ->
           ignore
@@ -664,18 +666,18 @@ let cached_file_url file =
   | Some url when url <> "" -> Some url
   | _ -> None
 
-let asset_img uuid (b : Model.block) url : t =
+let asset_img ~instance uuid (b : Model.block) url : t =
   (* title tooltip is dropped — alt covers the same text; no tooltip
-     prop exists on image. #asset-img-<uuid> ids the .lui-image wrapper —
+     prop exists on image. #asset-img-<instance> ids the .lui-image wrapper —
      the lightbox and measure paths reach the inner .lui-image-pixels *)
   let w, h = img_dims b in
   Ui_components.with_props [Ui_components.Prop.image_fit `fit] @@
   image ~key:("acimg-" ^ uuid)
-    ~accessibility_identifier:("asset-img-" ^ uuid)
+    ~accessibility_identifier:("asset-img-" ^ instance)
     ~url ~alt:b.Model.block_title ~loading:`lazy_
     ~referrer_policy:`no_referrer ~width:w ~height:h
     ~corner_radius:4 ~background:Render_inline.image_backdrop
-    ~on_load:(fun _ -> measure_on_load uuid b)
+    ~on_load:(fun _ -> measure_on_load ~instance uuid b)
     []
 
 let lightbox_trigger uuid child : t =
@@ -692,7 +694,7 @@ let lightbox_trigger uuid child : t =
   register_press context node on_press;
   node)
 
-let resize_handle ~scope ~hovered ~height uuid side : t =
+let resize_handle ~instance ~scope ~hovered ~height uuid side : t =
   let cls, alignment = match side with
     | `Left -> "handle-left image-resize", `leading
     | `Right -> "handle-right image-resize", `trailing
@@ -705,14 +707,20 @@ let resize_handle ~scope ~hovered ~height uuid side : t =
        ~data_attrs:[("style", "cursor:col-resize;user-select:none;touch-action:none")]
        ~on_pointer_down:(fun ev -> match ev with
          | d ->
-             start_drag ~scope ~side ~uuid ~start_x:d.Lui_protocol.x) [])
+             start_drag ~scope ~side ~instance ~uuid ~start_x:d.Lui_protocol.x) [])
 
-let asset_container uuid (b : Model.block) : t =
+let image_block ?reference uuid (b : Model.block) : t =
   let ext = Option.value b.Model.block_asset_type ~default:"" in
   let file = uuid ^ "." ^ ext in
   Lui_elements.scoped (fun context ->
     let hovered = Signal.state context.Lui_ui.ui_scheduler false in
     let hover value = Runtime.signal_set hovered value in
+    (* Repeated references share the stored asset, but each menu and drag
+       gesture must target its own mounted image. *)
+    let instance = match reference with
+      | None -> uuid
+      | Some _ -> "ref-" ^ Ui_services.env_random_uuid () in
+    let controls = not (Ui_services.env_publishing ()) && reference <> Some Render_inline.Preview in
     let w, h = img_dims b in
     let ready = ready_for uuid ext context in
     let main =
@@ -728,29 +736,29 @@ let asset_container uuid (b : Model.block) : t =
     (box ~key:("ac-" ^ uuid) ~style_class:"asset-container"
        [ row ~key:("acw-" ^ uuid) ~main
            [ column ~key:("aci-" ^ uuid) ~width:w
-               ~accessibility_identifier:("asset-col-" ^ uuid)
+               ~accessibility_identifier:("asset-col-" ^ instance)
                ([ reactive (fun r ->
                      match r, cached_file_url file with
                      | true, Some url ->
                        row ~width:w ~height:h
-                         ~accessibility_identifier:("asset-row-" ^ uuid)
+                         ~accessibility_identifier:("asset-row-" ^ instance)
                        [ overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
-                         ~accessibility_identifier:("asset-resize-" ^ uuid)
+                         ~accessibility_identifier:("asset-resize-" ^ instance)
                          ~style_class:"ls-resize-image"
                          ~on_pointer_enter:(fun _ -> hover true)
                          ~on_pointer_leave:(fun _ -> hover false)
-                         (lightbox_trigger uuid (asset_img uuid b url)
-                          :: if Ui_services.env_publishing () then [] else
+                         (lightbox_trigger uuid (asset_img ~instance uuid b url)
+                          :: if not controls then [] else
                             let height = max 30 (h * 15 / 100) in
-                            List.map (resize_handle ~scope:context.ui_scope
+                            List.map (resize_handle ~instance ~scope:context.ui_scope
                               ~hovered:(Signal.value hovered) ~height uuid)
                               [`Left; `Right]) ]
                      | _ -> box ~key:"acph" ~width:w ~height:h ~corner_radius:4
                             ~background:Render_inline.image_backdrop [])
                    (Signal.value (ready))
-               ] @ (if Ui_services.env_publishing () then [] else [ action_bar uuid b ])) ] ]))
+               ] @ (if controls then [ action_bar ~instance ~allow_delete:(Option.is_none reference) uuid b ] else [])) ] ]))
 
-let image_block = asset_container
+let asset_container uuid b = image_block uuid b
 
 let mime_of_ext ext =
   match ext with
@@ -893,6 +901,7 @@ let pdf_block ?(captioned = false) uuid (b : Model.block) : t =
   (* cljs a.asset-ref.is-pdf — the click opens the in-app pdf viewer (not
      a navigation), and data-href/data-url have no readers, so this is a
      pressable label, not a link *)
+  Ui_components.with_props [Ui_components.Prop.cursor `pointer] @@
   (Ui_parts.pressable ~on_press:(fun _ ->
        let url = Runtime.signal_get st in
        Pdf_assets.open_pdf_file ~original_path:href
@@ -1096,4 +1105,8 @@ let install () =
     B.query_selector (Printf.sprintf "#markdown-img-%d .lui-image-pixels" node)
     |> Option.map (fun img -> int_of_float (B.el_nat_width img), int_of_float (B.el_nat_height img)));
   Render_inline.inline_asset_renderer :=
-    Some (fun uuid b -> content_view uuid b)
+    Some (fun reference uuid b ->
+      match b.Model.block_asset_type with
+      | Some ext when is_image ext ->
+          Render_inline.image_reference reference ~title:b.block_title (image_block ~reference uuid b)
+      | _ -> content_view uuid b)

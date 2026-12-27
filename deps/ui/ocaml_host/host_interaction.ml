@@ -782,14 +782,13 @@ let overlay_cached cache ~key (scene : Lui_scene.t) draw =
     ops
 
 let pointer_cursor ?(shift=false) ui store rects node =
-  let shift_target id kind =
+  let shift_target id =
     match Lui_store.string_prop store id "style-class" with
     | Some classes ->
       let tokens = String.split_on_char ' ' classes in
       let class_is cls = List.mem cls tokens in
       class_is "journal-title" || class_is "page-title" || class_is "ls-page-title"
       || class_is "block-ref" || class_is "page-ref"
-      || (kind = "link" && class_is "tag")
       || (class_is "bullet-container" && class_is "cursor")
     | None -> false
   in
@@ -800,7 +799,7 @@ let pointer_cursor ?(shift=false) ui store rects node =
       if (match Lui_store.string_prop store id "style-class" with
           | Some ("image-resize" | "ls-table-resize-handle") -> true
           | _ -> false) then "col-resize"
-      else if shift && shift_target id kind then "e-resize"
+      else if shift && (kind = "link" || shift_target id) then "e-resize"
       else if kind = "row" && Lui_query.data_attr store id "role" = Some "separator"
               && Lui_query.data_attr store id "aria-orientation" = Some "vertical" then "col-resize"
       else
@@ -814,7 +813,7 @@ let pointer_cursor ?(shift=false) ui store rects node =
            || kind = "textarea" || kind = "input"
            || kind = "search-field" || kind = "secure-field"
         then "text"
-        else if kind = "link" || (kind = "row" && shift_target id kind) then "pointer"
+        else if kind = "link" || (kind = "row" && shift_target id) then "pointer"
         else if kind = "button" || kind = "menu-item"
                 || kind = "toggle" || kind = "checkbox"
         then "default"

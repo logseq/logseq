@@ -186,7 +186,7 @@ let page_link_inner ~(tag : bool) ?label ?uuid ?uuid_sig ?node_icon ?(preview = 
   (match uuid, uuid_sig with
   | Some u, _ ->
       hover
-        (link ~url:(url (if u = "" then name else u))
+        (link ~cross:`center ~url:(url (if u = "" then name else u))
            ?target:link_target ~style_class:cls ?text:label_text
            ~foreground:fg
            ~data_attrs:(tag_style @ if u = "" then base else ("data-uuid", u) :: base)
@@ -194,14 +194,14 @@ let page_link_inner ~(tag : bool) ?label ?uuid ?uuid_sig ?node_icon ?(preview = 
   | None, None ->
       (* cljs anchors carry the label as a bare text child *)
       hover
-        (link ~url:(url name) ?target:link_target ~style_class:cls
+        (link ~cross:`center ~url:(url name) ?target:link_target ~style_class:cls
            ~data_attrs:(base @ tag_style)
            ~foreground:fg ?text:label_text label_children)
   | None, Some u_sig ->
       (* cljs sets :data-uuid on the anchor once the page entity resolves;
          attrs apply is replace-semantic so emit the whole set *)
       hover
-        (link ~url:(reactive (fun uuid -> url (if uuid = "" then name else uuid)) u_sig)
+        (link ~cross:`center ~url:(reactive (fun uuid -> url (if uuid = "" then name else uuid)) u_sig)
            ?target:link_target ~style_class:cls ?text:label_text
            ~foreground:fg
            ~data_attrs:
@@ -280,8 +280,21 @@ let is_inline_media = function
   | "mp4" | "webm" | "mov" | "flv" | "avi" | "mkv" -> true
   | _ -> false
 
+type asset_reference = Preview | Inline_reference | Standalone_reference
+
+let image_reference kind ~title preview =
+  (* Keep the caption outside the lightbox target so a full-width image
+     still leaves a click target for editing its containing block. *)
+  match kind with
+  | Standalone_reference ->
+      column ~gap:4
+        [ preview
+        ; text ~value:title ~min_height:24 ~font_size:"0.75rem"
+            ~foreground:"var(--ls-secondary-text-color)" [] ]
+  | Inline_reference | Preview -> preview
+
 (* Installed by the platform asset view, which depends on the editor. *)
-let inline_asset_renderer : (string -> Model.block -> t) option ref = ref None
+let inline_asset_renderer : (asset_reference -> string -> Model.block -> t) option ref = ref None
 
 type pull_cache =
   { c_name_uuid : (string, string) Hashtbl.t
@@ -778,6 +791,7 @@ let pdf_link_el ~src ~alt : t =
     | Some open_new when primary && m land 2 <> 0 -> open_new ~src
     | _ -> !pdf_link_press ~src
   in
+  Ui_components.with_props [Ui_components.Prop.cursor `pointer] @@
   Ui_parts.pressable ~on_press:activate
     (text ~style_class:"is-pdf" ~value:alt ~on_pointer_down:note_press [])
 
@@ -2534,8 +2548,9 @@ let media_preview_dimensions title =
   else None
 
 let rec parse ?(refs = []) ?(self = "") ?(table = false) ?query_function
-    ?(display_math_row = `Inline) ?(hard_breaks = false) ?(source_offsets = false) ?highlight s =
-  let pieces = parse_phrasing ~refs ~self ~table ~query_function ?highlight s in
+    ?(display_math_row = `Inline) ?(hard_breaks = false) ?(source_offsets = false)
+    ?(editable_assets = false) ?highlight s =
+  let pieces = parse_phrasing ~editable_assets ~refs ~self ~table ~query_function ?highlight s in
   if not Platform.desktop || display_math_row = `Inline then
     List.map (render_phrasing ~display_math_row:false) pieces
   else
@@ -2547,7 +2562,8 @@ and inline_content ~in_label ~refs ~self ~table ~query_function source =
   parse_phrasing ~in_label ~refs ~self ~table ~query_function source
   |> List.map (render_phrasing ~display_math_row:false)
 
-and parse_phrasing ?(in_label = false) ~refs ~self ~table ~query_function ?highlight s =
+and parse_phrasing ?(in_label = false) ?(editable_assets = false)
+    ~refs ~self ~table ~query_function ?highlight s =
   let find = substring_finder s in
   let els = ref [] in
   let buf = Buffer.create 64 in
@@ -2567,7 +2583,7 @@ and parse_phrasing ?(in_label = false) ~refs ~self ~table ~query_function ?highl
       flush i;
       ())
     else
-      match try_match ~in_label ~find ~refs ~self ~table ~query_function s i with
+      match try_match ~editable_assets ~in_label ~find ~refs ~self ~table ~query_function s i with
       | Some (e, len, spec) ->
           flush i;
           (match spec with
@@ -2584,7 +2600,7 @@ and parse_phrasing ?(in_label = false) ~refs ~self ~table ~query_function ?highl
   go 0;
   List.rev !els
 
-and try_match ~in_label ~find ~refs ~self ~table ~query_function s i :
+and try_match ~editable_assets ~in_label ~find ~refs ~self ~table ~query_function s i :
     (phrasing * int * run_spec) option =
   match Str_util.source_fence_at s i with
   | Some fence ->
@@ -2608,11 +2624,11 @@ and try_match ~in_label ~find ~refs ~self ~table ~query_function s i :
       | '\n' -> Some (Hard_break i, 1, Rs_plain)
       | _ ->
           Option.map (fun (element, len, spec) -> Inline element, len, spec)
-            (try_inline ~find ~refs ~self ~table ~query_function s i)
+            (try_inline ~editable_assets ~find ~refs ~self ~table ~query_function s i)
 
-and try_inline ~find ~refs ~self ~table ~query_function s i =
+and try_inline ~editable_assets ~find ~refs ~self ~table ~query_function s i =
   match s.[i] with
-  | '[' -> try_bracket ~find ~refs ~self ~table ~query_function s i
+  | '[' -> try_bracket ~editable_assets ~find ~refs ~self ~table ~query_function s i
   | '#' -> try_hash ~refs ~self ~table s i
   | '!' -> try_image s i
   | 'h' -> try_url s i
@@ -2620,13 +2636,17 @@ and try_inline ~find ~refs ~self ~table ~query_function s i =
   | _ -> None
 
 (* [[page]] / [label]([[page]]) / [label](url) *)
-and try_bracket ~find ~refs ~self ~table ~query_function s i =
+and try_bracket ~editable_assets ~find ~refs ~self ~table ~query_function s i =
+  let asset_reference stop =
+    if not editable_assets then Preview
+    else if i = 0 && stop = String.length s then Standalone_reference
+    else Inline_reference in
   if Str_util.starts_at s i "[[" then
     match find (i + 2) "]]" with
     | j when j > i + 2 ->
         let inner = sub s (i + 2) (j - i - 2) in
         Some
-          ( page_ref ~refs ~self ~table inner
+          ( page_ref ~asset_reference:(asset_reference (j + 2)) ~refs ~self ~table inner
           , j + 2 - i
           , Rs_atomic (String.trim inner, "ed-page-ref") )
     | _ -> None
@@ -2678,7 +2698,7 @@ and try_bracket ~find ~refs ~self ~table ~query_function s i =
                                  (List.map (render_phrasing ~display_math_row:false) pieces)))
                  in
                  Some
-                   ( page_ref ?label:alias_label ~refs ~self ~table target
+                   ( page_ref ~asset_reference:(asset_reference (k + 1)) ?label:alias_label ~refs ~self ~table target
                    , k + 1 - i
                    , Rs_page_alias
                        (Option.value raw_label ~default:target,
@@ -2700,12 +2720,12 @@ and try_bracket ~find ~refs ~self ~table ~query_function s i =
 (* span.page-reference[data-ref] with bracket spans around a.page-ref;
    uuid targets resolve via thread-api/pull and re-parse the resolved
    title (cljs page-reference/page-reference-content). *)
-and page_ref ?(tag = false) ?label ~refs ~self ?(table = false) name =
+and page_ref ?(tag = false) ?(asset_reference = Preview) ?label ~refs ~self ?(table = false) name =
   let name = String.trim name in
   if Wire.is_uuid_string name then
     if List.mem name refs then text []
     else if tag then resolved_tag_ref ~refs ~self name
-    else resolved_ref ?label ~refs ~self ~table name
+    else resolved_ref ~asset_reference ?label ~refs ~self ~table name
   else
     (* cljs data-ref is the resolved entity uuid, not the written name *)
     Lui_elements.custom (fun context parent ->
@@ -2768,7 +2788,7 @@ and page_ref ?(tag = false) ?label ~refs ~self ?(table = false) name =
    a bare a.page-ref.broken holding the literal [[uuid]] text.  Resolved
    pages render their title as plain text; block titles are re-parsed
    with the ref chain extended. *)
-and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
+and resolved_ref ~asset_reference ?label ~refs ~self ?(table = false) uuid : t =
   Lui_elements.custom (fun context parent ->
     let alias_label = label in
     let model_source = Runtime.model_signal () in
@@ -2787,7 +2807,7 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
       match asset with
       | Some b when b.Model.block_asset_type <> None ->
           (match !inline_asset_renderer with
-           | Some render -> render uuid b
+           | Some render -> render asset_reference uuid b
            | None -> invalid_arg "Inline asset renderer is not installed")
       | _ ->
       (* data-ref/data-uuid/tabindex/draggable are delegated-event +
@@ -2845,7 +2865,7 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
         in
         let reference_link =
           Ui_components.with_props link_props
-            (link ~url:"#" ?target:link_target
+            (link ~cross:`center ~url:"#" ?target:link_target
                ~style_class:"preview-ref-link page-ref"
                ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
                ~data_attrs:([ ("data-uuid", uuid); ("tabindex", "0")
@@ -3409,7 +3429,7 @@ and plain_text ?(refs = []) ?(self = "") ?(allow_newlines = false) s =
     if i >= n then Some s
     else if allow_newlines && s.[i] = '\n' then go (i + 1)
     else
-      match try_match ~in_label:false ~find ~refs ~self ~table:false ~query_function:None s i with
+      match try_match ~editable_assets:false ~in_label:false ~find ~refs ~self ~table:false ~query_function:None s i with
       | Some _ -> None
       | None -> go (i + 1)
   in
@@ -3489,7 +3509,7 @@ let match_tokens s : span_tok list =
   let rec go i acc =
     if i >= n then List.rev acc
     else
-      match try_match ~in_label:false ~find ~refs:[] ~self:"" ~table:false ~query_function:None s i with
+      match try_match ~editable_assets:false ~in_label:false ~find ~refs:[] ~self:"" ~table:false ~query_function:None s i with
       | Some (_, len, tok_spec) ->
           go (i + len) ({ tok_start = i; tok_stop = i + len; tok_spec } :: acc)
       | None -> go (i + 1) acc

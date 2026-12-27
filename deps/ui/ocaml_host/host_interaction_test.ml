@@ -1174,6 +1174,8 @@ let () =
       CreateNode (4,Row); CreateNode (5,Box); CreateNode (6,Box);
       CreateNode (7,Link); CreateNode (8,Box); CreateNode (9,Box);
       CreateNode (10,Link); CreateNode (11,Box);
+      CreateNode (12,Link); CreateNode (13,Text);
+      SetProp (12,StyleClass,StringValue "external-link");
       SetProp (2,StyleClass,StringValue "page-ref");
       SetProp (4,StyleClass,StringValue "bullet-container cursor");
       SetProp (5,StyleClass,StringValue "bullet-container");
@@ -1185,7 +1187,7 @@ let () =
       InsertChild (1,2,0); InsertChild (2,3,0); InsertChild (1,4,1);
       InsertChild (1,5,2); InsertChild (1,6,3); InsertChild (1,7,4);
       InsertChild (1,8,5); InsertChild (1,9,6); InsertChild (1,10,7);
-      InsertChild (1,11,8) ];
+      InsertChild (1,11,8); InsertChild (1,12,9); InsertChild (12,13,0) ];
   let ui=Lui_window.Ui.create () in
   let cursor ?(shift=false) id=Host_interaction.pointer_cursor ~shift ui store rects id in
   let failures=ref [] in
@@ -1194,7 +1196,7 @@ let () =
     expect (name ^ " lost its Shift sidebar cursor") (cursor ~shift:true id="e-resize");
     expect (name ^ " keeps its Shift cursor after release") (cursor id<>"e-resize"))
     [2,"page-ref";4,"bullet";6,"main page title";7,"tag";8,"page title";
-     9,"journal title";10,"block ref"];
+     9,"journal title";10,"block ref";12,"external link";13,"external link label"];
   expect "Clickable bullets should show the hand cursor" (cursor 4="pointer");
   expect "Link labels should inherit the hand cursor" (cursor 3="pointer");
   expect "Block refs should show the hand cursor" (cursor 10="pointer");

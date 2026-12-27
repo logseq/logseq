@@ -1609,7 +1609,7 @@ let show_asset_in_folder uuid =
   Option.bind (Editor_state.find uuid) (Editor_state.local_asset_file uuid)
   |> Option.iter (fun file -> show_image_file (Asset_store.asset_path (Runtime.repo ()) file))
 
-let image_menu uuid (b : Model.block) ~source ~file ~image_node =
+let image_menu ~allow_delete uuid (b : Model.block) ~source ~file ~image_node =
   let repo = Runtime.repo () in
   let item ?variant icon key action =
     Ui_components.dropdown_menu_item ~key ~icon:(`app icon) ~text:(I18n.t key) ?variant
@@ -1636,8 +1636,11 @@ let image_menu uuid (b : Model.block) ~source ~file ~image_node =
     (Ui_components.dropdown_menu ~min_width:192
       ([Ui_components.submenu ~icon:(`app "layout-align-left") ~text:(I18n.t "asset/align") (List.map align ["left"; "center"; "right"]);
         item "copy" "asset/copy" (fun () -> copy_image (image_node ()) source)]
-       @ open_source @ [Menu_item.separator ~key:"separator" ();
-         item ~variant:`destructive "trash" "asset/delete" confirm_delete]))
+       @ open_source
+       @ if allow_delete then
+           [ Menu_item.separator ~key:"separator" ()
+           ; item ~variant:`destructive "trash" "asset/delete" confirm_delete ]
+         else []))
 
 let resizable_image context uuid b ~width_state ~drag ~trigger ~action_menu =
   let open Lui_elements in
@@ -1780,7 +1783,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
            | Some asset -> asset.Model.pdf_block_uuid = Some uuid
            | None -> false
          in
-         Ui_components.with_props Render_inline.reference_hover @@
+         Ui_components.with_props (Ui_components.Prop.cursor `pointer :: Render_inline.reference_hover) @@
          Lui_elements.text ~value:b.block_title
            ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
            ~background:(reactive (fun asset ->
@@ -1849,8 +1852,14 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
              | "Enter" | " " -> open_ ()
              | _ -> ()
            in
+           let tiny = width < 32 || height < 32 in
+           let filename () =
+             Lui_elements.text ~key:("asset-lb-name-" ^ uuid)
+               ~value:(if b.block_title = "" then file else b.block_title)
+               ~font_size:"0.8125rem"
+               ~foreground:"var(--lx-gray-11, var(--rx-gray-11))" [] in
            let container =
-             if width < 32 || height < 32 then
+             if tiny then
                Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
                  ~min_height:32 ~cross:`center ~gap:8
                  ~on_navigation_key:open_key
@@ -1861,20 +1870,20 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
                      ~border_color:"var(--lx-gray-06, var(--rx-gray-06))"
                      ~corner_radius:6
                      [ image_node ] ]
-                  @ if image_mode <> `Inline then [] else
-                    [Lui_elements.text ~key:("asset-lb-name-" ^ uuid)
-                      ~value:(if b.block_title = "" then file else b.block_title)
-                      ~font_size:"0.8125rem"
-                      ~foreground:"var(--lx-gray-11, var(--rx-gray-11))" []])
+                  @ if image_mode = `Reference Render_inline.Preview then [filename ()] else [])
              else
                Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
                  ~on_navigation_key:open_key
                  [ image_node ]
            in
-           let preview = Ui_parts.pressable ~on_press:(fun _ -> open_ ()) container in
-           if image_mode <> `Editable then preview else
-           let menu = image_menu uuid b ~source ~file ~image_node:mounted_image in
-           resizable_image context uuid b ~width_state ~drag ~trigger:preview ~action_menu:menu
+           let lightbox_target child = Ui_parts.pressable ~on_press:(fun _ -> open_ ()) child in
+           let preview = lightbox_target container in
+           if image_mode = `Read_only || image_mode = `Reference Render_inline.Preview then preview else
+           let menu = image_menu ~allow_delete:(image_mode = `Editable) uuid b ~source ~file ~image_node:mounted_image in
+           let image = resizable_image context uuid b ~width_state ~drag ~trigger:preview ~action_menu:menu in
+           if tiny && image_mode = `Reference Render_inline.Inline_reference then
+             Lui_elements.row ~cross:`center ~gap:8 [image; lightbox_target (filename ())]
+           else image
          end
          else if audio_extension ext || video_extension ext then
            let source = media_playback_source source in
@@ -1916,12 +1925,18 @@ let asset_view ~image_mode uuid (b : Model.block) : Lui_elements.t =
 let block_view = asset_view ~image_mode:`Editable
 let content_view = asset_view ~image_mode:`Read_only
 
+let reference_view kind uuid (b : Model.block) =
+  let preview = asset_view ~image_mode:(`Reference kind) uuid b in
+  if Option.exists is_image b.block_asset_type then
+    Render_inline.image_reference kind ~title:b.block_title preview
+  else preview
+
 let installed = ref false
 
 let install () =
   if not !installed then begin
     installed := true;
-    Render_inline.inline_asset_renderer := Some (asset_view ~image_mode:`Inline);
+    Render_inline.inline_asset_renderer := Some reference_view;
     Editor_actions.upload_file_snapshots := upload_file_snapshots;
     (* "upload" is dispatched by the shared editor command dispatcher —
        Editor_cmds calls pick_files through the installed host *)

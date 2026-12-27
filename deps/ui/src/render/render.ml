@@ -123,7 +123,7 @@ let heading_typography_props tag =
 
 let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     ?(video_macros = [])
-    ?(wrap_attrs = []) ?(prefix : t option = None) ?(source_offsets = false)
+    ?(wrap_attrs = []) ?(prefix : t option = None) ?(source_offsets = false) ?(editable_assets = false)
     ?query_function ?highlight ?parsed s : t =
   let plain_text s =
     match highlight, parsed with
@@ -140,7 +140,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     match parsed with
     | Some children -> children
     | None ->
-        Render_inline.parse ~self ?query_function ~display_math_row ~hard_breaks ~source_offsets ?highlight s
+        Render_inline.parse ~self ?query_function ~display_math_row ~hard_breaks ~source_offsets ~editable_assets ?highlight s
   in
   if tag = "div" then
     (* cljs uses div.block-title-wrap.has-video-embed for video titles —
@@ -620,7 +620,7 @@ let block_els ~self ~wrap_attrs ~prefix s : t list =
 
 (* content for a (possibly quoted) body — headings nest inside quote *)
 let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = [])
-    ?(prefix : t option = None) ?(source_offsets = false) ?highlight s =
+    ?(prefix : t option = None) ?(source_offsets = false) ?(editable_assets = false) ?highlight s =
   let rest, lvl =
     match heading with
     | Some lvl when lvl >= 1 && lvl <= 6 -> (s, Some lvl)
@@ -672,7 +672,7 @@ let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = 
             ~style_class:"block-title-wrap" ~attrs:wrap_attrs
             ((match prefix with Some p -> [ p ] | None -> [])
              @ [ text ~key:"btw-empty-line" ~value:{js|​|js} [] ])
-        else wrap ~self ?query_function ~wrap_attrs ~prefix ~source_offsets ?highlight rest
+        else wrap ~self ?query_function ~wrap_attrs ~prefix ~source_offsets ~editable_assets ?highlight rest
 
 
 (* @@html:<fragment> whole-title — parsed into real elements so the e2e
@@ -874,7 +874,7 @@ let rec title ?heading ?(is_cards = false)
                deprecation .warning inside .block-title-wrap like cljs *)
             let tail = if is_cards then [ practice_el ~eid:card_eid ] else [] in
             content ?heading ~self ?query_function ~wrap_attrs ~prefix ?highlight
-              ~source_offsets:(source_offsets && editable && Option.is_none prefix) s :: tail))
+              ~editable_assets:editable ~source_offsets:(source_offsets && editable && Option.is_none prefix) s :: tail))
 
 (* display-type/heading aware variant — the block model carries
    logseq.property.node/display-type + logseq.property/heading.
