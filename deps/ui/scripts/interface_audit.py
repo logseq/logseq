@@ -32,7 +32,7 @@ AUDIT = ROOT / "_build" / "interface-audit"
 REFERENCE_OBJECT_MARKERS = (".objs", ".eobjs", ".mobjs")
 PRODUCTION_OBJECT_DIRS = (
     "src/.logseq_ui.objs/melange",
-    "src/contracts/.logseq_ui_contracts.objs/melange",
+    "src/contracts/web/.logseq_ui_contracts_web.objs/melange",
     "src/shared/web/.logseq_ui_shared_web.objs/melange",
     "subs/.logseq_subs.objs/melange",
     "web/.logseq_ui_web_services.objs/melange",

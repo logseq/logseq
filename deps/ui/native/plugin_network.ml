@@ -13,12 +13,12 @@ let emit_event = ref (fun (_ : string) (_ : Json.t) -> ())
 let stream_cancelled_hook = ref (fun (_ : string) (_ : int) -> ())
 
 let response_header_wire_bytes (name, value) =
-  String.length name + utf8_byte_length value + 4
+  String.length name + String.length value + 4
 
 let valid_response_header (name, value) =
   name <> "" && valid_utf8 name && valid_utf8 value
   && String.length name <= max_network_header_name_bytes
-  && utf8_byte_length value <= max_network_header_value_bytes
+  && String.length value <= max_network_header_value_bytes
 
 let valid_response_headers headers =
   let wire_bytes =
@@ -52,7 +52,7 @@ let valid_response_status status = status >= 100 && status <= 599
 
 let response_of_lui response body_cap =
   if not (valid_utf8 response.Lui_plugin_fetch.body) then Error Runtime_failure
-  else if utf8_byte_length response.Lui_plugin_fetch.body > body_cap then Error Resource_limit
+  else if String.length response.Lui_plugin_fetch.body > body_cap then Error Resource_limit
   else
     let headers = response_headers_for_wire response.Lui_plugin_fetch.headers in
     if not (valid_response_status response.Lui_plugin_fetch.status)
@@ -186,100 +186,29 @@ let cancel_plugin plugin =
   Mutex.unlock streams_lock
 
 let utf8_prefix text cap =
-  let length = String.length text in
-  let cap = min cap length in
-  let rec scan index finish =
-    if index >= cap then finish
-    else
-      let code = Char.code text.[index] in
-      let width =
-        if code < 0x80 then 1
-        else if code < 0xe0 then 2
-        else if code < 0xf0 then 3
-        else 4
-      in
-      if index + width <= cap then scan (index + width) (index + width) else finish
-  in
-  String.sub text 0 (scan 0 0)
+  let max_bytes = Result.get_ok (Moji.length_of_int Bytes cap) in
+  Moji.truncate ~max_bytes text
 
-let utf8_chunks text size =
-  let length = String.length text in
-  let rec loop start acc =
-    if start >= length then List.rev acc
-    else
-      let piece = utf8_prefix (String.sub text start (length - start)) size in
-      let stop = start + String.length piece in
-      if stop = start then List.rev acc else loop stop (piece :: acc)
+let emit_chunks text emit_chunk =
+  let data = Moji.Utf8.to_string text in
+  let start = ref 0 and stop = ref 0 in
+  let flush () =
+    if !stop > !start then emit_chunk (String.sub data !start (!stop - !start));
+    start := !stop
   in
-  loop 0 []
+  if String.length data <= max_network_stream_chunk_bytes then begin
+    if data <> "" then emit_chunk data
+  end else begin
+    Moji.iter (fun scalar ->
+      let width = Uchar.utf_8_byte_length scalar in
+      if !stop - !start + width > max_network_stream_chunk_bytes then flush ();
+      stop := !stop + width) text;
+    flush ()
+  end
 
 let transport_error_text error =
   let text = if error = "" then "network request failed" else error in
-  if utf8_byte_length text > 512 then utf8_prefix text 512 else text
-
-
-type utf8_scan =
-  | Utf8_complete
-  | Utf8_incomplete of int
-  | Utf8_invalid
-
-(* Incremental UTF-8 validation. The scanner returns the byte index at
-   which a well-formed prefix ends when the final scalar is split across
-   transport chunks; malformed input is distinguished from that ordinary
-   streaming condition. *)
-let scan_utf8 text =
-  let length = String.length text in
-  let byte index = Char.code text.[index] in
-  let continuation index =
-    let code = byte index in
-    code >= 0x80 && code <= 0xbf
-  in
-  let rec loop index =
-    if index >= length then Utf8_complete
-    else
-      let code = byte index in
-      if code < 0x80 then loop (index + 1)
-      else if code >= 0xc2 && code <= 0xdf then
-        if index + 2 > length then Utf8_incomplete index
-        else if continuation (index + 1) then loop (index + 2)
-        else Utf8_invalid
-      else if code = 0xe0 then
-        if index + 3 > length then Utf8_incomplete index
-        else if byte (index + 1) >= 0xa0 && byte (index + 1) <= 0xbf
-                && continuation (index + 2)
-        then loop (index + 3)
-        else Utf8_invalid
-      else if (code >= 0xe1 && code <= 0xec) || (code >= 0xee && code <= 0xef) then
-        if index + 3 > length then Utf8_incomplete index
-        else if continuation (index + 1) && continuation (index + 2) then loop (index + 3)
-        else Utf8_invalid
-      else if code = 0xed then
-        if index + 3 > length then Utf8_incomplete index
-        else if byte (index + 1) >= 0x80 && byte (index + 1) <= 0x9f
-                && continuation (index + 2)
-        then loop (index + 3)
-        else Utf8_invalid
-      else if code = 0xf0 then
-        if index + 4 > length then Utf8_incomplete index
-        else if byte (index + 1) >= 0x90 && byte (index + 1) <= 0xbf
-                && continuation (index + 2) && continuation (index + 3)
-        then loop (index + 4)
-        else Utf8_invalid
-      else if code >= 0xf1 && code <= 0xf3 then
-        if index + 4 > length then Utf8_incomplete index
-        else if continuation (index + 1) && continuation (index + 2)
-                && continuation (index + 3)
-        then loop (index + 4)
-        else Utf8_invalid
-      else if code = 0xf4 then
-        if index + 4 > length then Utf8_incomplete index
-        else if byte (index + 1) >= 0x80 && byte (index + 1) <= 0x8f
-                && continuation (index + 2) && continuation (index + 3)
-        then loop (index + 4)
-        else Utf8_invalid
-      else Utf8_invalid
-  in
-  loop 0
+  utf8_prefix (Moji.Utf8.of_string_lossy text) 512 |> Moji.Utf8.to_string
 
 let status_of_header_block raw =
   match String.split_on_char '\n' raw with
@@ -304,6 +233,7 @@ let run_stream_progressive stream request =
   let chunk_events = ref 0 in
   let wire_chunks = ref 0 in
   let wire_bytes = ref 0 in
+  let decoder = Moji.Utf8.Decoder.create () in
   let pending = Buffer.create 4096 in
   let first_body_flush = ref false in
   let debug = debug_enabled () in
@@ -317,17 +247,13 @@ let run_stream_progressive stream request =
   in
   let fail text = Mutex.protect state_lock (fun () -> fail_locked text) in
   let emit_body_text_locked text =
-    if text <> "" && not !failed && not !truncated then begin
-      let remaining = max_network_stream_bytes - !body_bytes in
-      let allowed = utf8_prefix text remaining in
-      body_bytes := !body_bytes + String.length allowed;
-      List.iter
-        (fun chunk ->
-          incr chunk_events;
-          emit stream "chunk" [ "chunk", Json.String chunk ])
-        (utf8_chunks allowed max_network_stream_chunk_bytes);
-      if String.length text > String.length allowed then truncated := true
-    end
+    let allowed = utf8_prefix text (max_network_stream_bytes - !body_bytes) in
+    let size = String.length (Moji.Utf8.to_string allowed) in
+    body_bytes := !body_bytes + size;
+    emit_chunks allowed (fun chunk ->
+      incr chunk_events;
+      emit stream "chunk" [ "chunk", Json.String chunk ]);
+    if size < String.length (Moji.Utf8.to_string text) then truncated := true
   in
   (* Socket reads are a transport segmentation, not the plugin wire
      segmentation. Deliver the first bytes immediately (progressive
@@ -335,27 +261,19 @@ let run_stream_progressive stream request =
      the documented event-chunk size. Small long-lived streams still get a
      time-based flush: SSE events are often far below 8 KiB and must not
      starve while the response remains open. *)
-  let rec flush_pending_locked ~final =
-    if not !failed && not !truncated then begin
-      let data = Buffer.contents pending in
+  let flush_pending_locked () =
+    if not !failed && not !truncated && Buffer.length pending > 0 then begin
+      let data = Buffer.to_bytes pending in
       Buffer.clear pending;
-      if data <> "" then begin
-        match scan_utf8 data with
-        | Utf8_invalid -> fail_locked "response body is not valid UTF-8"
-        | Utf8_complete -> emit_body_text_locked data
-        | Utf8_incomplete cut ->
-            if final then fail_locked "response body is not valid UTF-8"
-            else begin
-              if cut > 0 then emit_body_text_locked (String.sub data 0 cut);
-              Buffer.add_string pending (String.sub data cut (String.length data - cut))
-            end
-      end
+      match Moji.Utf8.Decoder.feed decoder data with
+      | Error _ -> fail_locked "response body is not valid UTF-8"
+      | Ok text -> emit_body_text_locked text
     end
   in
   let flush_timer_fire () =
     Mutex.protect state_lock (fun () ->
       flush_timer := None;
-      flush_pending_locked ~final:false)
+      flush_pending_locked ())
   in
   let cancel_flush_timer () =
     let timer = Mutex.protect state_lock (fun () ->
@@ -367,14 +285,11 @@ let run_stream_progressive stream request =
   in
   let flush_terminal ~clean_eof =
     Mutex.protect state_lock (fun () ->
-      if clean_eof then flush_pending_locked ~final:true
-      else begin
-        (* A timeout/aborted transfer can end inside a multibyte scalar.
-           Preserve every complete scalar already received rather than
-           discarding the batch with the transport failure. *)
-        flush_pending_locked ~final:false;
-        Buffer.clear pending
-      end)
+      flush_pending_locked ();
+      if clean_eof && not !failed && not !truncated then
+        match Moji.Utf8.Decoder.finish decoder with
+        | Ok () -> ()
+        | Error _ -> fail_locked "response body is not valid UTF-8")
   in
   let ensure_not_cancelled () =
     if not (stream_not_cancelled stream) then raise Stream_cancelled
@@ -406,7 +321,7 @@ let run_stream_progressive stream request =
         Buffer.add_string pending wire_chunk;
         if (not !first_body_flush) || Buffer.length pending >= max_network_stream_chunk_bytes then begin
           first_body_flush := true;
-          flush_pending_locked ~final:false
+          flush_pending_locked ()
         end else if !flush_timer = None then
           flush_timer := Some (Host.set_timeout flush_timer_fire 50)
       end)
@@ -460,11 +375,11 @@ let run_stream_buffered ~allow_private stream request =
       emit stream "error" [ "error", Json.String (transport_error_text error) ];
       remove_stream stream
   | Ok response ->
-      if not (valid_utf8 response.Lui_plugin_fetch.body) then begin
+      match Moji.Utf8.of_string response.Lui_plugin_fetch.body with
+      | Error _ ->
         emit stream "error" [ "error", Json.String "response body is not valid UTF-8" ];
         remove_stream stream
-      end
-      else
+      | Ok text ->
         let headers = response_headers_for_wire response.Lui_plugin_fetch.headers in
         if not (valid_response_status response.Lui_plugin_fetch.status)
            || not (valid_response_headers headers)
@@ -473,22 +388,16 @@ let run_stream_buffered ~allow_private stream request =
           remove_stream stream
         end
         else begin
-          let truncated = utf8_byte_length response.Lui_plugin_fetch.body > max_network_stream_bytes in
-          let body =
-            if truncated then utf8_prefix response.Lui_plugin_fetch.body max_network_stream_bytes
-            else response.Lui_plugin_fetch.body
-          in
+          let truncated = String.length response.Lui_plugin_fetch.body > max_network_stream_bytes in
+          let body = utf8_prefix text max_network_stream_bytes in
           emit stream "response"
             [ "status", Json.Number (float_of_int response.Lui_plugin_fetch.status)
             ; "headers", network_headers_value headers
             ];
-        List.iter
-          (fun chunk -> emit stream "chunk" [ "chunk", Json.String chunk ])
-          (utf8_chunks body max_network_stream_chunk_bytes);
-        emit stream "done" [ "truncated", Json.Bool truncated ];
-        remove_stream stream
-      end
-
+          emit_chunks body (fun chunk -> emit stream "chunk" [ "chunk", Json.String chunk ]);
+          emit stream "done" [ "truncated", Json.Bool truncated ];
+          remove_stream stream
+        end
 
 let run_stream ~allow_private stream request =
   if Plugin_stream_transport.available () then run_stream_progressive stream request

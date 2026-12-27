@@ -1,0 +1,8 @@
+(copy_files ../*.ml)
+(copy_files ../*.mli)
+
+(library
+ (name logseq_ui_contracts_web)
+ (wrapped false)
+ (modes melange)
+ (libraries lui moji-melange))
