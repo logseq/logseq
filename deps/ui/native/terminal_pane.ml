@@ -83,9 +83,9 @@ let shell_command () =
     [| Sys.getenv "COMSPEC"; "/d" |], Sys.getenv "USERPROFILE"
   else
     let shell = Option.value (Sys.getenv_opt "SHELL") ~default:"/bin/sh" in
-    (* The Unix LUI backend calls execvp, inheriting the process environment.
-       Set TERM only in the child without changing the desktop host. *)
-    [| "/usr/bin/env"; "TERM=xterm-256color"; shell; "-l" |], Sys.getenv "HOME"
+    let home = Sys.getenv "HOME" in
+    (* The PTY changes directory but execvp inherits the desktop host's PWD. *)
+    [| "/usr/bin/env"; "TERM=xterm-256color"; "PWD=" ^ home; shell; "-l" |], home
 
 let spawn id =
   let ghost = Ghostty.create ~cols:initial_cols ~rows:initial_rows in

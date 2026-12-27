@@ -1052,6 +1052,27 @@ test('switching between single and split tabs keeps the header still', () =>
     }
   }, { prepare }));
 
+test('native-split-terminal-starts-in-home', { skip: process.platform === 'win32' }, () =>
+  withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+    await send('click', { target: { identifier: 'split-add' } });
+    await splitQuery(send, 'Terminal');
+    await send('key', { key: 'Return' });
+    const home = require('node:path').dirname(fixture.socketPath);
+    const output = join(home, 'shell-start.json');
+    await waitFor('shell launch', 5000, () => existsSync(output));
+    assert.deepEqual(JSON.parse(readFileSync(output, 'utf8')), [home, home, home]);
+  }, { prepare(dir) {
+    // Capture the inherited PWD before an interactive shell can correct it.
+    const shell = join(dir, 'login.cjs');
+    writeFileSync(shell, `#!/usr/bin/env node
+require('node:fs').writeFileSync(__dirname + '/shell-start.json',
+  JSON.stringify([process.cwd(), process.env.PWD, process.env.HOME]));
+`, { mode: 0o700 });
+    return { SHELL: shell, PWD: join(dir, 'removed-directory') };
+  } }));
+
 test('native-split-terminal-keeps-session-while-minimized', () =>
   withHost(async fixture => {
     const send = (op, fields) => request(fixture, op, fields);
