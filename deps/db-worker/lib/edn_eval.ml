@@ -270,7 +270,20 @@ let elems_of_rt = function
       List.filter_map (function Some v -> Some (V v) | None -> None) vs
   | V Nil -> []
   | V (String s) ->
-      List.init (String.length s) (fun i -> V (String (String.make 1 s.[i])))
+      (* Sequence strings into valid Unicode scalar strings via UTF-16 units so
+         native UTF-8 text is never split into raw byte fragments. Native
+         strings cannot encode lone surrogates, so astral surrogate pairs stay
+         together as one scalar element on both native and Melange. *)
+      let units = Unicode.utf16_units s in
+      let count = Array.length units in
+      let rec go i acc =
+        if i >= count then List.rev acc
+        else
+          let width = Worker_text.scalar_width units i in
+          let ch = Unicode.of_utf16_units (Array.sub units i width) in
+          go (i + width) (V (String ch) :: acc)
+      in
+      go 0 []
   | _ -> eval_error "value is not seqable"
 
 let seq_coll xs =

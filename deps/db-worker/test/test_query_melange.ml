@@ -115,4 +115,29 @@ let () =
       |> Fest.deep_equal (Dispatcher.registered "thread-api/task-spent-time") true;
       Fest.expect
       |> Fest.deep_equal (Dispatcher.registered "thread-api/resolve-query-inputs")
-           true)
+           true);
+
+  Fest.test "result transform sort over Unicode strings" (fun () ->
+      let eval expr rows =
+        Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil) expr rows
+      in
+      Fest.expect
+      |> Fest.deep_equal
+           (eval "(fn [rows] (sort compare (first rows)))"
+              [ Wire.String {js|Café|js} ])
+           (Wire.Array
+              [ Wire.String "C"; Wire.String "a"; Wire.String "f"
+              ; Wire.String {js|é|js} ]);
+      Fest.expect
+      |> Fest.deep_equal
+           (eval "(fn [rows] (sort (fn [a b] (compare b a)) (first rows)))"
+              [ Wire.String {js|Café|js} ])
+           (Wire.Array
+              [ Wire.String {js|é|js}; Wire.String "f"; Wire.String "a"
+              ; Wire.String "C" ]);
+      Fest.expect
+      |> Fest.deep_equal
+           (eval "(fn [rows] (sort compare (first rows)))"
+              [ Wire.String {js|x😀A|js} ])
+           (Wire.Array
+              [ Wire.String "A"; Wire.String "x"; Wire.String {js|😀|js} ]))

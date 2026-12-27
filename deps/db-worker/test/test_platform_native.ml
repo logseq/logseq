@@ -370,7 +370,20 @@ let () =
     check "sort-by with fractional float comparator keeps sub-unit ordering"
       (eval "(fn [xs] (sort-by identity (fn [a b] (- b a)) xs))"
          [ Wire.Float 0.1; Wire.Float 0.5; Wire.Float 0.3 ]
-       = Wire.Array [ Wire.Float 0.5; Wire.Float 0.3; Wire.Float 0.1 ]));
+       = Wire.Array [ Wire.Float 0.5; Wire.Float 0.3; Wire.Float 0.1 ]);
+    check "sort with comparator preserves BMP Unicode characters on native"
+      (eval "(fn [rows] (sort compare (first rows)))" [ Wire.String "Café" ]
+       = Wire.Array
+           (List.map (fun s -> Wire.String s) [ "C"; "a"; "f"; "é" ]));
+    check "sort with reverse comparator preserves BMP Unicode characters on native"
+      (eval "(fn [rows] (sort (fn [a b] (compare b a)) (first rows)))"
+         [ Wire.String "Café" ]
+       = Wire.Array
+           (List.map (fun s -> Wire.String s) [ "é"; "f"; "a"; "C" ]));
+    check "sort with comparator keeps astral surrogate pairs intact on native"
+      (eval "(fn [rows] (sort compare (first rows)))" [ Wire.String "x😀A" ]
+       = Wire.Array
+           (List.map (fun s -> Wire.String s) [ "A"; "x"; "😀" ])));
   test "HTTP streaming" (fun () ->
     with_server ~headers:"Content-Length: 6\r\n" [0., "abc"; 0.4, "def"] (fun url ->
       let started = Unix.gettimeofday () in
