@@ -135,8 +135,8 @@
       var cluster = compounds.find(function (s) { return text.startsWith(s, i); });
       i += cluster ? cluster.length : String.fromCodePoint(cp).length;
       var metric = metrics[cp];
-      if (metric) total += metric[4];
-      else if (cp < 128 || has(node, "cjk_fallback")) total += node.width;
+      if (!cluster && metric) total += metric[4];
+      else if (!cluster && (cp < 128 || has(node, "cjk_fallback"))) total += node.width;
       else {
         /* Reserve a full em for a system-font grapheme missing from KaTeX. */
         total += 1;
