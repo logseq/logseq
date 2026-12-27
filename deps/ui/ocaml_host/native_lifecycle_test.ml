@@ -618,7 +618,7 @@ let () =
 
 let () =
   let previous = !Host.host_op and revision = Version.revision () in
-  let writes = Queue.create () in
+  let writes = Queue.create () and links = Queue.create () in
   let run rev expected =
     let store = Lui_store.create () in
     let backend = Lui_protocol.{backend_profile=profile MacOS GenericHost;
@@ -634,11 +634,20 @@ let () =
         ignore (Lui_app.start app); ignore (Lui_app.flush app);
         let id = match Lui_store.find_identifier store "hm-copy-version" with
           | Some id -> id | None -> failwith "Missing Help version copy control" in
+        (match Lui_store.find_identifier store "hm-revision" with
+         | None -> check "Only builds without a revision omit the link" (rev = "")
+         | Some link ->
+             check "Activate the revision separately" (Lui_app.dispatch_event app (Press link));
+             ignore (Lui_app.flush app);
+             Host.drain ();
+             check "Open the matching commit without copying"
+               (rev <> "" && Queue.take links = "https://github.com/logseq/logseq/commit/" ^ rev
+                && Queue.is_empty writes));
         check "Activate the Help copy button" (Lui_app.dispatch_event app (Press id));
         ignore (Lui_app.flush app);
         Host.drain ());
       check "Keep the copy icon until the clipboard confirms" (icon "copy" && not (icon "check"));
-      check "Copy sends one clipboard request" (Queue.length writes = 1);
+      check "Copy sends one clipboard request without navigating" (Queue.length writes = 1 && Queue.is_empty links);
       let payload = Queue.take writes in
       let field key = Yojson.Safe.Util.(payload |> member key |> to_string) in
       check "Copy only the displayed build details" (field "text" = expected);
@@ -648,7 +657,8 @@ let () =
       check "Show the checkmark only after confirmation" (icon "check" && not (icon "copy"))) in
   Fun.protect ~finally:(fun () -> Host.host_op := previous; Version.set_revision revision) (fun () ->
     Host.set_host_op (fun name payload ->
-      if name = "clipboard-write" then Queue.add (Yojson.Safe.from_string payload) writes);
+      if name = "clipboard-write" then Queue.add (Yojson.Safe.from_string payload) writes
+      else if name = "open-url" then Queue.add payload links);
     let version = "Logseq " ^ Version.app in
     run "123abc456" (version ^ "\nRevision: 123abc456");
     run "" version);

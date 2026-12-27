@@ -7,10 +7,11 @@ let open_shortcuts () = Dialogs_state.open_ "shortcuts"
 let build_details () = scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
   let version = I18n.tf "help/version" [Version.app] in
-  let label, height, lines = match Version.revision () with
-    | "" -> t "help/copy-version", 40, [version]
-    | rev -> t "help/copy-version-and-revision", 52, [version; I18n.tf "help/revision" [rev]] in
-  let payload = String.concat "\n" lines in
+  let revision = Version.revision () in
+  let label, revision_line = match revision with
+    | "" -> t "help/copy-version", None
+    | rev -> t "help/copy-version-and-revision", Some (I18n.tf "help/revision" [rev]) in
+  let payload = String.concat "\n" (version :: Option.to_list revision_line) in
   let copied = Signal.state ctx.ui_scheduler false in
   let request = Ui_effect.request () in
   let copy () =
@@ -25,19 +26,27 @@ let build_details () = scoped (fun ctx ->
           if current () then Runtime.signal_set copied false))
       end)
       ~error:(fun _ -> if current () then Toast.error (t "help/copy-version-error")) in
-  Ui_components.with_props
-    [Ui_components.Prop.hover_background "var(--ls-tertiary-background-color, var(--rx-gray-05))"]
-    (Ui_components.button ~key:"hm-ft" ~accessibility_identifier:"hm-copy-version"
-       ~text:"" ~label:(String.concat " " (label :: lines)) ~tooltip:label ~variant:`ghost ~on_press:copy
-       ~min_width:0 ~height ~min_height:height
-       ~main:`start ~cross:`center ~gap:12 ~padding_horizontal:12 ~corner_radius:7
-       [icon ~point_size:18
-          ~foreground:(reactive (fun ok -> if ok then "var(--rx-green-11)" else Ui_components.control_secondary)
-            (Signal.value copied))
-          ~name:(reactive (fun ok -> Icons.name_ref (if ok then "check" else "copy")) (Signal.value copied)) [];
-        column ~min_width:0 ~grow:1. ~gap:2
-          (List.map (fun value -> text ~value ~font_size:"12px" ~font_weight:400 ~line_height:"16px"
-             ~foreground:Ui_components.control_secondary ~text_alignment:`start ~truncate:true []) lines)]))
+  let action id ~label ~tooltip ~on_press icon_el value =
+    Ui_components.with_props
+      [Ui_components.Prop.hover_background "var(--ls-tertiary-background-color, var(--rx-gray-05))"]
+      (Ui_components.button ~key:id ~accessibility_identifier:id
+         ~text:"" ~label ~tooltip ~variant:`ghost ~on_press
+         ~min_width:0 ~height:32 ~min_height:32 ~main:`start ~cross:`center
+         ~gap:12 ~padding_horizontal:12 ~corner_radius:7
+         [icon_el; text ~value ~font_size:"12px" ~font_weight:400 ~line_height:"16px"
+            ~foreground:Ui_components.control_secondary ~text_alignment:`start ~truncate:true []]) in
+  let copy_icon = icon ~point_size:18
+      ~foreground:(reactive (fun ok -> if ok then "var(--rx-green-11)" else Ui_components.control_secondary)
+        (Signal.value copied))
+      ~name:(reactive (fun ok -> Icons.name_ref (if ok then "check" else "copy")) (Signal.value copied)) [] in
+  let copy_button = action "hm-copy-version" ~label:(label ^ " " ^ payload)
+      ~tooltip:label ~on_press:copy copy_icon version in
+  column ~key:"hm-ft" ~min_width:0
+    (copy_button :: Option.to_list (Option.map (fun line ->
+       let url = "https://github.com/logseq/logseq/commit/" ^ revision in
+       action "hm-revision" ~label:line ~tooltip:url ~on_press:(fun () -> Ui_services.env_open_url url)
+         (icon ~point_size:18 ~name:(`app "arrow-up-right") ~foreground:Ui_components.control_secondary [])
+         line) revision_line)))
 
 let resources ?open_handbook ~shortcuts () =
   let bug_report () =

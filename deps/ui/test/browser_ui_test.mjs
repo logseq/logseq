@@ -477,7 +477,7 @@ test('Help copies the displayed version and revision without navigating', () => 
   openHelp();
   const version = '#hm-copy-version';
   browser('wait', '--fn', "!!document.querySelector('#hm-copy-version')");
-  const lines = evaluate("document.querySelector('#hm-copy-version').innerText.split('\\n').filter(Boolean)");
+  const lines = evaluate("Array.from(document.querySelectorAll('#hm-copy-version, #hm-revision'), el => el.innerText.trim())");
   assert.ok(lines.length === 1 || lines.length === 2);
   assert.match(lines[0], /^Logseq .+/);
   if (lines.length > 1) assert.match(lines[1], /^Revision: .+/);
