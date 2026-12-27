@@ -202,6 +202,12 @@ Single PR on one branch, lands in phases of working software:
   10. Native browser pane + shortcut.
   11. Native terminal pane (mlrex term stack) + shortcut.
 
+## Alternatives considered
+
+### Keep secondary documents in the right sidebar
+
+Sharing a single narrow column leaves long documents competing for height. Independent panes let each document retain its own scroll position and usable viewport.
+
 ## Acceptance criteria
 
 Layout model:

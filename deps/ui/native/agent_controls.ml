@@ -15,7 +15,7 @@ let pane_name id =
       match Layout_model.find_leaf_in (Runtime.signal_get st.layout) id with
       | Some leaf ->
           let title = Pane_content.payload_title None leaf.payload in
-          label ^ " · " ^ Ui_unicode.truncate_utf16 title 38
+          label ^ " · " ^ Ui_unicode.truncate_utf16 title (Ui_unicode.utf16_budget 38)
       | None -> label
 
 let checkbox ~key ~label state =
