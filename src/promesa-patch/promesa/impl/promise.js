@@ -327,7 +327,6 @@ goog.scope(function() {
 
     const state = p[STATE];
     const value = p[VALUE];
-    let task, rvalue, rcause;
 
     // console.log(":: process:",
     //             "uid:", goog.getUid(p),
@@ -336,7 +335,13 @@ goog.scope(function() {
     //             "value:", fmtValue(p[VALUE]));
 
     while (p[QUEUE].length) {
-      task = p[QUEUE].shift();
+      // LOGSEQ PATCH (funcool/promesa#173, see the header): the outcome
+      // (rvalue/rcause) is local to each task. 11.0.678 declared
+      // `let task, rvalue, rcause;` once, above this loop, so the error of
+      // one throwing task was kept for every later task of this drain and
+      // rejected them with it.
+      const task = p[QUEUE].shift();
+      let rvalue, rcause;
 
       // console.log(":: process-task:",
       //             "deferred-uid:", task.deferred ? goog.getUid(task.deferred) : null,
