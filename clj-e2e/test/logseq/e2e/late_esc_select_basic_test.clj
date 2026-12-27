@@ -1,7 +1,8 @@
 (ns logseq.e2e.late-esc-select-basic-test
   "Esc in the editor saves the block and, once that save has landed,
   selects it. Should the user move on meanwhile (edit another block,
-  select blocks, go to another page, open a dialog or the search), that
+  select blocks, go to another page, open a dialog or the search, even if
+  they close it again), that
   select, late, is left out: it would take them from where they went, and
   close the editor of a block they're typing in, losing what's typed. The
   editor, still in the block's edit, leaves it then, as Esc asks, text
@@ -380,6 +381,34 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Nothing done meanwhile: the select, as ever
+
+(def ^:private focus-cancel-js
+  "Focuses the open dialog's Cancel button; returns whether there's one."
+  "() => { const b = [...document.querySelectorAll('[role=dialog] button')]
+                       .find((b) => b.textContent.trim() === 'Cancel');
+           if (b) b.focus();
+           return !!b && document.activeElement === b; }")
+
+(deftest esc-then-a-dialog-opened-and-closed-leaves-the-editor-selecting-nothing
+  ;; by keys only: an Esc or a click outside would be the editor's own
+  ;; (Esc selects, a click leaves), the dialog opened meanwhile or not
+  (testing "Esc in block B, its save's reply held; a dialog opened (Ctrl/Cmd+M) and closed with its Cancel button (focus, Space); then the reply"
+    (let [[_a b] (blocks! ["alpha" "beta"])]
+      (typed-then-held! b "beta" " edited" "Escape")
+      (k/press "ControlOrMeta+m" {:delay 10})
+      (util/wait-for-page-fn! "a dialog open" "() => !!document.querySelector('[role=dialog]')" nil)
+      (frames! 5)
+      (is (util/page-value "focus the dialog's Cancel button" focus-cancel-js nil)
+          "the dialog's Cancel button has the focus")
+      (k/press "Space" {:delay 10})
+      (util/wait-for-page-fn! "no dialog open" "() => !document.querySelector('[role=dialog]')" nil)
+      (frames! 10)
+      (is (= {"editor" b "selected" []} (select-keys (ui-state) ["editor" "selected"]))
+          "the dialog closed, block B is still in its edit, nothing selected")
+      (release-and-settle!)
+      (is (ui-is? "no editor, nothing selected" {"editor" nil "selected" []})
+          (format "the reply in, the editor leaves block B's edit, selecting nothing (%s)" (pr-str (ui-state))))
+      (is (= "beta edited" (db-title b)) "block B's text is saved"))))
 
 (deftest esc-and-nothing-else-selects-the-block-once-the-reply-is-in
   (testing "Esc in block B, its save's reply held; nothing else; then the reply"

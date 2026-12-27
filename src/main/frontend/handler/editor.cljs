@@ -4362,21 +4362,24 @@
    moved on, so that select, late, would take them from where they went
    (and close an editor they type in): editing another block, or the same
    block anew, other blocks selected, another page (route), a dialog or
-   the search opened. The block an arrow key pressed before the Esc moves
-   to once that save lands (`*moved-once-saved`) is the Esc's, as the
-   arrow came first; so is a dialog the Esc's caller opens itself
-   (`opens-dialog?`)."
+   the search opened, even if closed again. The block an arrow key pressed
+   before the Esc moves to once that save lands (`*moved-once-saved`) is
+   the Esc's, as the arrow came first; so is a dialog the Esc's caller
+   opens itself (`opens-dialog?`)."
   [opens-dialog?]
   (let [edit (current-edit)
         route (state/get-route-match)
         selected (set (state/get-selection-block-ids))
-        dialog (open-dialog)]
+        dialog (open-dialog)
+        opened (shui-dialog/opened-count)]
     (fn []
       (let [now (current-edit)]
         (not (and (or (= edit now) (= [edit now] @*moved-once-saved))
                   (identical? route (state/get-route-match))
                   (= selected (set (state/get-selection-block-ids)))
-                  (or opens-dialog? (= dialog (open-dialog)))))))))
+                  (or opens-dialog?
+                      (and (= dialog (open-dialog))
+                           (= opened (shui-dialog/opened-count))))))))))
 
 (defn escape-editing
   "Leaves the editor once the block's save has landed, selecting the block

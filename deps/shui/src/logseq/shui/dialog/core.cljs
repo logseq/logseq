@@ -111,6 +111,11 @@
   []
   (some-> (last @*modals) (:id)))
 
+(defn opened-count
+  "How many modals have been opened so far: each `open!` takes the next id."
+  []
+  @*id)
+
 (defn escape-for?
   "Whether an Escape keydown is for the modal `id`: not one a popup consumed
   (that closes only the popup), and only while `id` is the topmost modal (an

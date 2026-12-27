@@ -518,6 +518,24 @@
              "the save landed with the search open: nothing selected, the editor left")
          (shui-dialog/detach-modal! ::search))))))
 
+(deftest-async esc-whose-save-lands-after-a-dialog-opened-and-closed-leaves-the-editor-selecting-nothing
+  (let [save (p/deferred)]
+    (with-editor
+      [save]
+      (fn [{:keys [edit! type! leave! did editing]}]
+        (p/do!
+         (edit! "b3")
+         (type! " edited")
+         (leave! #(editor/escape-editing {:select? true}))
+         ;; a dialog opened, then closed (by keys only: no Esc, no click)
+         (shui-dialog/open! "a dialog" {:id ::closed})
+         (shui-dialog/detach-modal! ::closed)
+         (p/resolve! save true)
+         (p/delay 0)
+         (is (= [[:save "b3"] [:clear]] (did))
+             "the save landed, a dialog opened since: nothing selected, the editor left")
+         (is (nil? (editing)) "no block edited"))))))
+
 (deftest-async esc-that-opens-a-dialog-itself-selects-the-block-once-its-save-lands
   ;; Cmd+K: Esc, then the search, on the same key
   (let [save (p/deferred)]
