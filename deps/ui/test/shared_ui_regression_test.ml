@@ -2852,6 +2852,8 @@ let run_views ~registry ~profile ~finish =
   ignore (Lui_app.dispose local_image.S.app);
   check "relative PDF names remain literal"
     (Pdf_assets.inline_asset_name "../assets/Reference%20Guide.pdf" = "Reference%20Guide.pdf");
+  check "relative PDF dot segments preserve literal Unicode paths"
+    (Pdf_assets.inline_asset_name {js|./课程/./😀%20.pdf|js} = {js|课程/😀%20.pdf|js});
   check "inline PDF URLs decode complete UTF-8 components once"
     (Pdf_assets.inline_asset_name "file:///assets/%E4%B8%AD%F0%9F%98%80%2520.pdf"
      = {js|中😀%20.pdf|js});
