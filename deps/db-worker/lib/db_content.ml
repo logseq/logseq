@@ -564,6 +564,8 @@ let sort_ref_maps (refs : (attr * value) list list) : (attr * value) list list =
       if n1 <> n2 then compare n2 n1 else compare t2 t1)
     refs
 
+let tag_space = Regexp.compile "\\s"
+
 (* db-content/replace-tag-ref *)
 let replace_tag_ref ?(caseless = true) (content : string) (page_name : string)
     (id : string) : string =
@@ -571,21 +573,23 @@ let replace_tag_ref ?(caseless = true) (content : string) (page_name : string)
   let wrapped_id = page_ref id in
   let page_name' = "#" ^ page in
   let r = "#" ^ wrapped_id in
-  (* Do not consume the ideographic comma on the right. It also opens the
-     next match when the same tag occurs twice in a list. *)
+  (* Leave the right separator for the next match in repeated tag lists.
+     Both runtimes need this check, and native Re has no lookahead. *)
   let comma = Common_util.ideographic_comma in
+  let rec ends_at i =
+    i = String.length content || String_scan.match_at content i comma
+    || match content.[i] with
+       | ')' -> true
+       | ',' | '.' -> ends_at (i + 1)
+       | _ -> Regexp.test tag_space (String.sub content i 1)
+  in
   let re = Regexp.compile ~caseless
-    ("(^|\\s|\\(|" ^ comma ^ ")(" ^ Common_util.escape_regex_chars page_name'
-     ^ ")([,\\.\\)]*($|\\s|\\)))?")
+    ("(^|\\s|\\(|" ^ comma ^ ")" ^ Common_util.escape_regex_chars page_name')
   in
   Regexp.replace_all re
-    ~f:(fun ~match_ ~groups ~offset ~input ->
-      (* JS can omit an optional capture when it would match an empty
-         string at the end of the title. *)
-      let stop = offset + String.length match_ in
-      if stop = String.length input || Option.is_some groups.(3)
-         || String_scan.match_at input stop comma then
-        Option.value ~default:"" groups.(1) ^ r ^ Option.value ~default:"" groups.(3)
+    ~f:(fun ~match_ ~groups ~offset ~input:_ ->
+      if ends_at (offset + String.length match_) then
+        Option.value ~default:"" groups.(1) ^ r
       else match_)
     content
 

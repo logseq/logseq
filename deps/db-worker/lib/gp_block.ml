@@ -268,14 +268,16 @@ let split_bare_tags = function
         if i < n && not (String_scan.match_at text i comma) then scan start (i + 1) acc
         else
           let acc =
-            if start = i then acc
+            if start = i || (start <> 0 && text.[start] <> '#') then acc
             else
-              let name = String.sub text start (i - start) in
-              Vector [String "Tag"; Vector [Vector [String "Plain"; String name]]] :: acc
+              let name_start = if start = 0 then 0 else start + 1 in
+              if name_start = i then acc
+              else
+                let name = String.sub text name_start (i - name_start) in
+                Vector [String "Tag"; Vector [Vector [String "Plain"; String name]]] :: acc
           in
-          let next = i + String.length comma in
-          if next < n && text.[next] = '#' then scan (next + 1) (next + 1) acc
-          else Vector (List.rev acc)
+          if i = n then Vector (List.rev acc)
+          else let next = i + String.length comma in scan next next acc
       in
       scan 0 0 []
   | node -> node

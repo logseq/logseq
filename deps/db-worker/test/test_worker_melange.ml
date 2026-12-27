@@ -1240,6 +1240,7 @@ let () =
       Fest.expect |> Fest.equal (replace "#Red") "#[[id]]";
       Fest.expect |> Fest.equal (replace "#Blue #Red") "#Blue #[[id]]";
       Fest.expect |> Fest.equal (replace {js|🚀 #Red、#Red|js}) {js|🚀 #[[id]]、#[[id]]|js};
+      Fest.expect |> Fest.equal (replace {js|#Red、#Red #Red|js}) {js|#[[id]]、#[[id]] #[[id]]|js};
       Fest.expect |> Fest.equal (replace "#Reddish") "#Reddish");
   Fest.test "title references preserve UTF-16 boundaries and unresolved tags" (fun () ->
       let id = "11111111-1111-1111-1111-111111111111" in
