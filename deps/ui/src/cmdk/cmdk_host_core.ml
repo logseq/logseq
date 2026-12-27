@@ -132,7 +132,6 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; on_page_loaded = Runtime.on_page_loaded
   ; journals_target = (fun () -> env.task_of (Router.go_to_journals_target ()))
   ; resolve_route = Router.resolve
-  ; jump_to_anchor = Router.jump_to_anchor
   ; set_input_value =
       (fun v ->
         match Ui_services.dom_query (root ^ " .cp__cmdk-search-input") with

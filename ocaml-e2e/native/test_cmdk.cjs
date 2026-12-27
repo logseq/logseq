@@ -5,6 +5,7 @@ const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { request, waitFor, withHost } = require('./native_runtime.cjs');
 
+const mod = process.platform === 'darwin' ? 'Meta' : 'Ctrl';
 let captureDir;
 
 function prepare(dir, nested = false, ratio = 0.5, focus = 3) {
@@ -92,7 +93,7 @@ test('native-search-enter-after-restoring-split', () => withHost(async fixture =
   const send = (op, fields = {}) => request(fixture, op, fields);
   const visible = async () => (await send('tree', { visible: true })).nodes;
   const shortcut = async key => {
-    await send('key', { key, modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl'] });
+    await send('key', { key, modifiers: [mod] });
     await send('wait');
   };
   const journal = await focusContents(send);
@@ -140,7 +141,7 @@ test('native-workspace-number', () => withHost(async fixture => {
   await send('click', { target: { id: note.id } });
   await waitFor('journal editor', 5000, async () => (await send('state')).editing);
   for (const digit of '123456789') {
-    await send('key', { key: digit, modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl'] });
+    await send('key', { key: digit, modifiers: [mod] });
     await send('wait');
     assert.equal(await active(), digit === '9' ? 'ws-10' : 'ws-' + digit, 'mod+' + digit);
   }
@@ -158,7 +159,7 @@ test('native-workspace-number', () => withHost(async fixture => {
 
 test('native workspace tabs keep independent destinations and history', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
-  const shortcut = key => send('key', { key, modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl'] });
+  const shortcut = key => send('key', { key, modifiers: [mod] });
   const click = identifier => send('click', { target: { identifier } });
   const tabs = async () => (await send('tree', { visible: true })).nodes
     .filter(node => /^ws-\d+$/.test(node.identifier));
@@ -603,12 +604,12 @@ test('native-split-selects-in-any-pane', () => withHost(async fixture => {
     await key('Escape');
     assert.equal(await find('sb-cpy'), undefined);
   }
-  await send('key', { key: 'Left', modifiers: ['Meta', 'Alt'] });
+  await send('key', { key: 'Left', modifiers: [mod, 'Alt'] });
   await waitFor('left pane', 5000, async () => (await send('state')).page?.title === 'Contents');
   await key('Down');
   const snapshot = await send('state');
   assert.deepEqual(snapshot.selected, [snapshot.page.blocks[0].uuid]);
-  await send('key', { key: 'K', modifiers: ['Meta'] });
+  await send('key', { key: 'K', modifiers: [mod] });
   await send('wait', { cmdkQuery: '' });
   for (const arrow of ['Down', 'Right', 'Up', 'Left', 'End', 'Home', 'PageUp', 'PageDown']) {
     await key(arrow);
@@ -803,7 +804,7 @@ test('native-journal-first-input', () => withHost(async fixture => {
   const before = (await send('state')).editing;
   assert.equal(before?.text, 'Keep this');
   assert.equal(before.caret, 8);
-  await send('key', { key: 'k', modifiers: ['Meta'] });
+  await send('key', { key: 'k', modifiers: [mod] });
   await send('wait', { cmdkQuery: '' });
   await send('key', { key: 'Escape' });
   await waitFor('journal editor restored', 5000, async () => {
@@ -965,6 +966,43 @@ test('native-core-plugin-toggles-and-search', () => withHost(async fixture => {
     (await visible()).some(n => n.text === 'Time to create a card!'));
   assert.ok(!await has('cards-modal'));
 }));
+
+for (const action of ['minimize', 'close']) {
+  test('tool-only search reopens the current page after ' + action, () => withHost(async fixture => {
+    const send = (op, args) => request(fixture, op, args);
+    const tree = async () => (await send('tree', { visible: true })).nodes;
+    const click = identifier => send('click', { target: { identifier } });
+    const search = async () => {
+      await send('key', { key: 'k', modifiers: [mod] });
+      await send('wait');
+      await send('type', { text: 'Contents' });
+      await send('wait', { cmdkQuery: 'Contents' });
+      await send('key', { key: 'Return' });
+      await send('wait');
+    };
+    await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+    await search();
+    const route = await waitFor('Contents', 8000, async () => {
+      const state = await send('state');
+      return state.page?.title === 'Contents' && state.route;
+    });
+    await click('split-add');
+    const id = await splitQuery(send, 'Chats');
+    await send('key', { key: 'Return' });
+    const chats = 'chats-' + id + '-history';
+    await waitFor('Chats', 6000, async () => (await tree()).some(n => n.identifier === chats));
+    await click('pane-2-' + action);
+    await waitFor('hidden document', 5000, async () => !(await tree()).some(n => n.identifier === 'leaf-2'));
+    assert.equal((await send('state')).route, route);
+    await search();
+    await waitFor('visible Contents beside Chats', 5000, async () => {
+      const nodes = await tree();
+      return nodes.some(n => n.identifier === chats) && nodes.some(n =>
+        /^leaf-\d+$/.test(n.identifier) && paneTitle(nodes, n.identifier.slice(5)) === 'Contents');
+    });
+    assert.equal((await send('state')).route, route);
+  }));
+}
 
 for (const [scenario, title] of [
   ['split', 'tool focus keeps navigation in the last active document'],

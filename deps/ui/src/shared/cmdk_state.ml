@@ -1475,8 +1475,9 @@ let goto_page ?anchor st _repo uuid =
     | Some anchor -> hash ^ (if String.contains hash '?' then "&" else "?")
         ^ "anchor=" ^ anchor
     | None -> hash in
-  if Ui_services.nav_hash () = hash then
-    Option.iter st.svs.Svs.jump_to_anchor anchor
+  (* An identical hash emits no change. Resolve it to reveal a hidden
+     document and let the router handle its anchor once. *)
+  if Ui_services.nav_hash () = hash then st.svs.Svs.resolve_route ()
   else Ui_services.nav_set_hash hash
 
 let goto_today_journal st repo =

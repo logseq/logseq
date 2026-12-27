@@ -75,7 +75,6 @@ type t = {
   on_page_loaded : string -> (unit -> unit) -> unit;
   journals_target : unit -> string Ui_task.t;
   resolve_route : unit -> unit;
-  jump_to_anchor : string -> unit;
   set_input_value : string -> unit;
   focus_search_input : unit -> unit;
   focus_input_init : string -> unit;
