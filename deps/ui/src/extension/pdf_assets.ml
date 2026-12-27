@@ -75,12 +75,12 @@ let in_repo_assets_full_filename url =
   | None -> url
 
 let inline_asset_name src =
-  match List.find_opt (fun prefix -> String.starts_with ~prefix src)
-          ["../assets/"; "./assets/"; "/assets/"; "assets/"] with
-  | None -> src
-  | Some prefix ->
-      let n = String.length prefix in
-      String.sub src n (String.length src - n)
+  (* Relative names already start inside the asset store. Only an explicit
+     graph root can consume a directory named "assets". *)
+  let parts = String.split_on_char '/' src |> List.filter ((<>) ".") in
+  match parts with
+  | ("" | "..") :: "assets" :: rest -> String.concat "/" rest
+  | _ -> String.concat "/" parts
 
 (* cljs pdf-assets/inflate-asset *)
 let inflate_asset ~original_path ~href ~block_uuid ~block_db_id
