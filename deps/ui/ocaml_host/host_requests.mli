@@ -73,6 +73,7 @@ val flush_pending_focus : unit -> unit
 val windows_clipboard_paths : unit -> string list
 val linux_clipboard_paths : unit -> string list
 val clipboard_image : unit -> Js.Json.t option
+val open_confirmed_path : string -> In_channel.t option
 val prepare_confirmed_clipboard_file :
   repo:string -> string -> Asset_dom.prepared_asset option Js.Promise.t
 val open_linux_picked_file : string -> Unix.file_descr option

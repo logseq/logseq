@@ -26,6 +26,9 @@ external published_state : string option = "logseq_state"
 
 let publishing () = published_db <> None
 let desktop = false
+external webview_host : Js.Json.t option = "luiDesktop"
+  [@@mel.scope "globalThis"] [@@mel.return nullable]
+let supports_chats () = Option.is_none webview_host
 let global_config_contents () = Js.Promise.resolve None
 
 let measure_text_width : string -> string -> string array -> float option =

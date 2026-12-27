@@ -8714,8 +8714,24 @@ let test_core_plugins () =
   let module C = Core_plugins in
   let module L = Layout_model in
   let off key = { Model.initial with graph_config = Wire.Map [Wire.kw key, Wire.Bool false] } in
+  let file : Chats_client.file =
+    {filename="log.txt"; mime="text/plain"; data=""; size=600 * 1024} in
+  let prompt = [{Chats_graph.role=User; text={js|中😀|js}}] in
+  check "Chats counts UTF-8 text against the prompt budget separately from images"
+    (not (Chats_client.text_fits prompt [file])
+     && Chats_client.text_fits prompt [{file with size=400 * 1024}]
+     && Chats_client.text_fits prompt [{file with mime="image/png"}]
+     && not (Chats_client.text_fits (prompt @ [{Chats_graph.role=User; text=String.make (512 * 1024 - 6) 'x'}]) []));
   check "Web exposes only the built-ins it can render"
-    (List.map (fun (p : C.plugin) -> p.id) (C.available ()) = [C.Layout; C.Left_sidebar; C.Flashcards]);
+    (List.map (fun (p : C.plugin) -> p.id) (C.available ()) = [C.Layout; C.Left_sidebar; C.Flashcards; C.Chats]);
+  check "Chats can be disabled on web" (not (C.enabled Chats (off "feature/enable-chats?")));
+  check "Chat history preserves Unicode text and provider separators"
+    (Chats_graph.strip (Chats_graph.prefix "Claude") {js|Claude · 中😀|js} = Some {js|中😀|js});
+  check "Chat drafts trim Unicode spaces without changing emoji"
+    (Ui_unicode.trim_js_whitespace {js|　👩‍💻 |js} = {js|👩‍💻|js});
+  check "Truncating a chat label keeps graphemes intact"
+    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true {js|a👩‍💻中|js} (Ui_unicode.utf16_budget 3) = "a");
+
   let disabled = { (off "feature/enable-left-sidebar?") with left_sidebar_open = true } in
   check "Sidebar can be disabled independently and remembers its open state"
     (not (C.enabled Left_sidebar disabled) && not (Model.sidebar_visible disabled)

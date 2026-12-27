@@ -1,3 +1,4 @@
+val trim_js_whitespace : String.t -> String.t
 val utf16_units : String.t -> int array
 val trim_left_js_whitespace : String.t -> String.t
 val drop_js_whitespace : String.t -> String.t

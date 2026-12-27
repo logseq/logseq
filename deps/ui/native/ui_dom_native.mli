@@ -37,3 +37,4 @@ val el_of : Js.Json.t -> Ui_services.el
 val ev_of : Js.Json.t -> Ui_services.ev
 val mime_clipboard_data : ?files:Js.Json.t list -> (string * string) list -> Js.Json.t
 val tokens : Js.Json.t Element_handles.t
+val file_of_json : Js.Json.t -> Ui_services.file

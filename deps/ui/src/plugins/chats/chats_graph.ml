@@ -10,12 +10,14 @@ type turn = {
   fresh : bool;
   question : string;
   answer : string;
+  provider : string;
   question_id : string;
   answer_id : string;
 }
 
-let prefix = "ChatGPT · "
-let role_label = function User -> "**You**\n" | Assistant -> "**ChatGPT**\n"
+let providers = ["ChatGPT"; "Claude"; "Ollama"]
+let prefix provider = provider ^ {js| · |js}
+let role_label provider = function User -> "**You**\n" | Assistant -> "**" ^ provider ^ "**\n"
 let strip label s =
   if String.starts_with ~prefix:label s then
     Some (String.sub s (String.length label) (String.length s - String.length label))
@@ -40,25 +42,25 @@ let history repo =
   | Some uuid ->
       let* items = children repo uuid in
       Js.Promise.resolve (List.filter_map (fun (uuid, s) ->
-        Option.map (fun title -> { uuid; title }) (strip prefix s)) items)
+        Option.map (fun title -> { uuid; title }) (List.find_map (fun provider -> strip (prefix provider) s) providers)) items)
 
 let messages repo thread =
   let* rows = children repo thread.uuid in
   let parse (_, s) =
     List.find_map (fun role ->
-      Option.map (fun text -> { role; text }) (strip (role_label role) s))
+      Option.map (fun text -> { role; text }) (List.find_map (fun provider -> strip (role_label provider role) s) providers))
       [User; Assistant] in
   Js.Promise.resolve (List.filter_map parse rows)
 
-let turn thread question answer =
+let turn ?(provider="ChatGPT") thread question answer =
   let fresh = Option.is_none thread in
   let thread = match thread with
     | Some t -> t
     | None ->
         let first = List.hd (String.split_on_char '\n' question) in
-        { uuid = Ui_services.env_random_uuid (); title = Ui_unicode.truncate_utf16 first (Ui_unicode.utf16_budget 64) }
+        { uuid = Ui_services.env_random_uuid (); title = Ui_unicode.truncate_utf16 ~preserve_graphemes:true first (Ui_unicode.utf16_budget 64) }
   in
-  { thread; fresh; question; answer;
+  { thread; fresh; question; answer; provider;
     question_id = Ui_services.env_random_uuid (); answer_id = Ui_services.env_random_uuid () }
 
 let save repo ~current t =
@@ -83,11 +85,11 @@ let save repo ~current t =
     let block id title =
       Wire.Map [Wire.kw "block/uuid", Wire.Uuid id; Wire.kw "block/title", Wire.String title] in
     let parent = if present then [] else
-        [Outliner_ops.insert_blocks [block t.thread.uuid (prefix ^ t.thread.title)]
+        [Outliner_ops.insert_blocks [block t.thread.uuid (prefix t.provider ^ t.thread.title)]
            root ~sibling:false] in
     let pair = Outliner_ops.insert_blocks ~bottom:true
-        [block t.question_id (role_label User ^ t.question);
-         block t.answer_id (role_label Assistant ^ t.answer)]
+        [block t.question_id (role_label t.provider User ^ t.question);
+         block t.answer_id (role_label t.provider Assistant ^ t.answer)]
         t.thread.uuid ~sibling:false in
     let* _ = Sdk_util.apply_ops_for_repo ~origin:User_edit ~resolve_refs:false
       ~before_commit:ensure_current repo (parent @ [pair]) (Wire.Map []) in

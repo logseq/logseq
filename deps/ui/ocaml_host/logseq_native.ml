@@ -1336,6 +1336,14 @@ type clipboard_asset = Clipboard_file of string | Clipboard_png of string
 external read_clipboard_assets : unit -> clipboard_asset list
   = "logseq_native_clipboard_assets"
 
+let chat_paths paths =
+  List.filter_map (fun path ->
+    match Unix.stat path with
+    | stat when stat.Unix.st_kind = Unix.S_REG ->
+        Some (Js.Json.JObject ["path", JString path; "name", JString (Filename.basename path);
+                               "size", JNumber (float stat.st_size)])
+    | _ | exception Unix.Unix_error _ -> None) paths
+
 let clipboard_files () =
   let open Js.Json in
   read_clipboard_assets ()
@@ -2147,6 +2155,12 @@ let () =
                ; follow_redirects = false
                ; max_redirects = 0
                })
+    | None when Lui_query.data_attr store id "data-chat-attachment" = Some "true" ->
+        (match String.split_on_char ',' url with
+         | [("data:image/png;base64" | "data:image/jpeg;base64" |
+             "data:image/gif;base64" | "data:image/webp;base64"); data] ->
+             Lui_resource_loaders.Bytes (Bytes.of_string (Transit.base64_decode data))
+         | _ -> Lui_resource_loaders.Bytes Bytes.empty)
     | None -> Host_images.source_of_url url
   in
   let images = Host_images.create ~source:plugin_image_source ~pixel_scale:(fun () -> !scale_cell)
@@ -4271,6 +4285,33 @@ let () =
   let captured_pointer = ref None in
   let pointer_capture_enabled node =
     Lui_store.bool_prop store node "pointer-capture" in
+  let rec chat_target node =
+    if node = 0 then None else
+    match Lui_query.data_attr store node "data-chat-pane" with
+    | Some id -> int_of_string_opt id
+    | None -> Option.bind (Lui_store.parent store node) chat_target
+  in
+  let paste_to_chat () =
+    let focus = Ui.focused ui in
+    match chat_target focus with
+    | Some id when Lui_store.string_prop store focus "accessibility-identifier"
+                   <> Some (Printf.sprintf "chats-%d-draft" id) -> false
+    | None -> false
+    | Some id ->
+        let paths = if Sys.win32 then Host_requests.windows_clipboard_paths ()
+          else if Host_platform.platform_code = 4 then Host_requests.linux_clipboard_paths ()
+          else [] in
+        match paths with
+        | _ :: _ ->
+            Host.enqueue (fun () ->
+              Chats_host.confirm_paths id ~open_file:Host_requests.open_confirmed_path paths);
+            true
+        | [] ->
+            let files = if Host_platform.is_macos then clipboard_files ()
+              else Option.to_list (Host_requests.clipboard_image ()) in
+            if files <> [] then Host.enqueue (fun () -> Chats_host.deliver id files);
+            files <> []
+  in
   let rec apply_action = function
     | Dispatch ev ->
       (* LUI pointer details are window-space logical positions. Plugin
@@ -4418,7 +4459,7 @@ let () =
          warn "dispatch rejected event: %s" msg)
     | Clipboard_write s -> ignore (Lui_shell.clipboard_write s)
     | Paste_request ->
-      (match Lui_shell.clipboard_read () with
+      if not (paste_to_chat ()) then (match Lui_shell.clipboard_read () with
        | Some s ->
          apply_actions (handle_input (Input.Paste s))
        | None -> ())
@@ -6657,11 +6698,17 @@ let () =
            | Sdl.Event.Drop_complete ->
                let paths = List.rev !dropped_files in
                dropped_files := [];
+               let x, y = Ui.pointer ui in
+               let path = hit_path ~spatial:(spatial_index ()) store rects
+                 ~x:(x *. !scale_cell) ~y:(y *. !scale_cell) in
                if paths <> [] then
-                 Native_embed.enqueue_platform_event "file-drop"
+                 (match List.find_map (fun node -> Option.bind
+                    (Lui_query.data_attr store node "data-chat-pane") int_of_string_opt) path with
+                 | Some id -> Host.enqueue (fun () -> Chats_host.deliver id (chat_paths paths))
+                 | None -> Native_embed.enqueue_platform_event "file-drop"
                    (Js.Json.JObject
                      [ "paths", Js.Json.JArray
-                         (Array.of_list (List.map (fun path -> Js.Json.JString path) paths)) ])
+                         (Array.of_list (List.map (fun path -> Js.Json.JString path) paths)) ]))
            | _ -> ());
         (match event.kind with
          | Sdl.Event.User code when code = Bridge.wakeup_event_code ->

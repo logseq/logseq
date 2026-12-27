@@ -11,6 +11,7 @@ external published_state : string option = "logseq_state"
   [@@mel.scope "globalThis"] [@@mel.return nullable]
 val publishing : unit -> bool
 val desktop : bool
+val supports_chats : unit -> bool
 val global_config_contents : unit -> 'a option Js.Promise.t
 val text_width :
   font_family:string -> font_size:string -> string list -> float option

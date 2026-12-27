@@ -26,7 +26,8 @@ let catalog =
 
 let supported = function
   | Layout | Left_sidebar | Flashcards -> true
-  | Chats | Browser | Terminal -> Platform.desktop
+  | Chats -> Platform.supports_chats ()
+  | Browser | Terminal -> Platform.desktop
 
 let available () = List.filter (fun p -> supported p.id) catalog
 

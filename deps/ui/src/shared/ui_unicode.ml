@@ -10,6 +10,9 @@ let truncate_utf16 ?(preserve_graphemes = false) s max_units =
   |> Moji.truncate ~preserve_graphemes ~max_units
   |> Ui_text.to_string
 
+let trim_js_whitespace s =
+  Ui_text.of_string_lossy s |> Moji.Space.trim Ecmascript |> Ui_text.to_string
+
 let trim_left_js_whitespace s =
   Ui_text.of_string_lossy s |> Moji.Space.trim ~side:`Left Ecmascript |> Ui_text.to_string
 
