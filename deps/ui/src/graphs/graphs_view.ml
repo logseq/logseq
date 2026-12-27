@@ -40,6 +40,7 @@ let open_folder_item repo =
   else []
 
 let selector ~remove (ms : Model.t Signal.signal) : t = Lui_elements.scoped (fun ctx ->
+  if Ui_services.env_native_drag () then ignore (Graphs_ops.refresh ~notify:false ());
   let query = Signal.state ctx.Lui_ui.ui_scheduler "" in
   let chosen = Signal.state ctx.Lui_ui.ui_scheduler 0 in
   let candidates model query =
@@ -360,8 +361,9 @@ let view (ms : Model.t Signal.signal) : t =
         | Some _ as time -> time | None -> Graphs_meta.created_at repo in
       List.stable_sort (fun a b -> compare (date b) (date a)) repos
   in
-  (* Repos usually arrive via Action.Repos_loaded at boot. *)
-  if (Graphs_ops.repos ()) = [] then ignore (Graphs_ops.refresh ());
+  (* Other desktop windows can add or remove graphs after boot. *)
+  if Ui_services.env_native_drag () || Graphs_ops.repos () = [] then
+    ignore (Graphs_ops.refresh ~notify:false ());
   (* Master refreshes the cloud list on mount and when the account session changes. *)
   let session = ref (Rtc_flows.graph_session ()) in
   let auth = Rtc_flows.auth_signal ctx in

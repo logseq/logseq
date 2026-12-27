@@ -457,6 +457,18 @@ let set_workers (current : Yojson.Safe.t) (workers : Yojson.Safe.t list)
   | `Assoc kvs -> `Assoc (("workers", `List workers) :: List.remove_assoc "workers" kvs)
   | _ -> current
 
+let new_available_state current =
+  `Assoc
+    [ "generation", `String (new_id ())
+    ; "phase", `String "available"
+    ; "workers", `List []
+    ; "owner", Option.value (jget current "owner") ~default:`Null ]
+
+let has_database (ctx : ctx) =
+  match Unix.lstat (Filename.concat ctx.graph_dir "db.sqlite") with
+  | { st_kind = Unix.S_REG; st_size; _ } -> st_size > 0
+  | _ | exception Unix.Unix_error (Unix.ENOENT, _, _) -> false
+
 let require_available (ctx : ctx) (current : Yojson.Safe.t)
     (generation : string option) : unit =
   (match generation, jstr current "generation" with
@@ -1642,6 +1654,17 @@ let admit ~storage ~repo ~owner ?ticket ?generation () : runtime E.t =
     in
     with_lease ctx "admit" ?check_waiting (fun () ->
         let current = state ctx in
+        (* A missing graph may have been probed before its database arrived.
+           Only an unpinned open can discover it. Publish the new generation
+           with the worker registration after acquiring ownership. *)
+        let current =
+          if ticket = None && generation = None
+             && jstr current "phase" = Some "absent"
+             && state_workers current = [] && not (jhas current "deletion")
+             && has_database ctx
+          then new_available_state current
+          else current
+        in
         require_available ctx current generation;
         ignore (retire_graph ctx current);
         let record =
@@ -1837,17 +1860,7 @@ let create_graph ~storage ~repo : unit E.t =
           let handle = acquire_ownership ctx in
           (try
              mkdir_p ctx.graph_dir;
-             let next =
-               `Assoc
-                 [ "generation", `String (new_id ())
-                 ; "phase", `String "available"
-                 ; "workers", `List []
-                 ; "owner",
-                   (match jget current "owner" with
-                    | Some o -> o
-                    | None -> `Null) ]
-             in
-             write_json ctx.state_file next
+             write_json ctx.state_file (new_available_state current)
            with exn -> release handle; raise exn);
           release handle
         end);

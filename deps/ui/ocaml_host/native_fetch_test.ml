@@ -897,6 +897,8 @@ let test_all_graphs_follows_auth_session () =
       Runtime.worker := Some
         { Worker_client.invoke_fn = (fun endpoint _ ->
             match endpoint with
+            | "thread-api/list-db" ->
+                Js.Promise.resolve (Wire.Array [Wire.Map [Wire.kw "name", Wire.String "logseq_db_Local"]])
             | "thread-api/db-sync-list-remote-graphs" ->
                 Js.Promise.resolve (Wire.Array
                   [Wire.Map [Wire.kw "graph-name", Wire.String !name;
@@ -1066,9 +1068,11 @@ let test_all_graphs_upload_availability () =
       Runtime.read_model := (fun () -> model);
       Runtime.worker := Some
         { Worker_client.invoke_fn = (fun endpoint _ ->
-            if endpoint = "thread-api/db-sync-list-remote-graphs" then
-              Js.Promise.resolve (Wire.Array [])
-            else Js.Promise.reject (Failure "Unexpected worker endpoint"))
+            match endpoint with
+            | "thread-api/list-db" ->
+                Js.Promise.resolve (Wire.Array [Wire.Map [Wire.kw "name", Wire.String repo]])
+            | "thread-api/db-sync-list-remote-graphs" -> Js.Promise.resolve (Wire.Array [])
+            | _ -> Js.Promise.reject (Failure "Unexpected worker endpoint"))
         ; on_message = (fun _ _ -> ())
         ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
       let store = Lui_store.create () in
