@@ -128,4 +128,4 @@ external crypto_digest :
   -> Js.Typed_array.ArrayBuffer.t Js.Promise.t = "digest" [@@mel.send]
 val pfs_ensure_dir : pfs -> string -> unit Js.Promise.t
 val sha256_hex : Js.Typed_array.Uint8Array.t -> string Js.Promise.t
-val strip_db_prefix : string -> string
+val pfs_asset_path : string -> string -> string Js.Promise.t

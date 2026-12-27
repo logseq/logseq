@@ -5526,8 +5526,9 @@ let create_whiteboard_asset ext =
            let* checksum = Platform.sha256_hex empty in
            Hashtbl.replace Runtime.whiteboard_cover_hints uuid cover_uuid;
            created := Some (uuid, cover_uuid, checksum);
-           let dir = "/" ^ Platform.strip_db_prefix upload.upload_repo ^ "/assets" in
-           let* () = Platform.pfs_ensure_dir pfs dir in
+           let* scene = Platform.pfs_asset_path upload.upload_repo (uuid ^ "." ^ ext) in
+           let* cover = Platform.pfs_asset_path upload.upload_repo (cover_uuid ^ ".png") in
+           let* () = Platform.pfs_ensure_dir pfs (Filename.dirname scene) in
            (* write the empty scene/cover only for a freshly generated
               uuid — when the empty editing block is reused it may already
               be a saved whiteboard (slash typed inside it), and an empty
@@ -5536,8 +5537,8 @@ let create_whiteboard_asset ext =
            let* () =
              if upload.upload_empty then Js.Promise.resolve ()
              else
-               let* () = Platform.pfs_write_file pfs (dir ^ "/" ^ uuid ^ "." ^ ext) empty in
-               Platform.pfs_write_file pfs (dir ^ "/" ^ cover_uuid ^ ".png") empty
+               let* () = Platform.pfs_write_file pfs scene empty in
+               Platform.pfs_write_file pfs cover empty
            in
            (* the cover is a real asset block (child of the whiteboard, hidden
               in the tree) so the png syncs through the asset checksum
@@ -5623,10 +5624,10 @@ let save_one_asset upload pfs ~first
   let u8 = u8_of_binary bin in
   let* checksum = Platform.sha256_hex u8 in
   check_asset_upload upload;
-  let dir = "/" ^ Platform.strip_db_prefix repo ^ "/assets" in
-  let* () = Platform.pfs_ensure_dir pfs dir in
+  let* path = Platform.pfs_asset_path repo (uuid ^ "." ^ ext) in
+  let* () = Platform.pfs_ensure_dir pfs (Filename.dirname path) in
   check_asset_upload upload;
-  let* () = Platform.pfs_write_file pfs (dir ^ "/" ^ uuid ^ "." ^ ext) u8 in
+  let* () = Platform.pfs_write_file pfs path u8 in
   Js.Promise.resolve (Some (asset_block_map ~uuid ~title:(file_title name) ~ext ~size ~checksum))
 
 let upload_web_file_snapshots files =

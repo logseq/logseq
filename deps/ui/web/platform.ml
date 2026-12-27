@@ -558,10 +558,7 @@ let rec pfs_ensure_dir pfs path =
         let* () = pfs_ensure_dir pfs (Filename.dirname path) in
         pfs_mkdir pfs path |> Js.Promise.catch (fun _ -> check ()))
 
-(* asset_store.ml browser_path — pfs paths strip one logseq_db_ prefix *)
-let strip_db_prefix repo =
-  let prefix = "logseq_db_" in
-  let n = String.length prefix in
-  if String.length repo >= n && String.sub repo 0 n = prefix then
-    String.sub repo n (String.length repo - n)
-  else repo
+let pfs_asset_path repo name =
+  match Browser_asset_path.file repo name with
+  | Some path -> Js.Promise.resolve path
+  | None -> Js.Promise.reject (Invalid_argument "Unsafe browser asset path")

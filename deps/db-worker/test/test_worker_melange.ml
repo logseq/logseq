@@ -447,10 +447,15 @@ let () =
     let previous_process = browser_process and previous_pfs = browser_pfs in
     let removed = ref [] in
     let root = "/Delete fixture/assets" in
+    let touched = ref [] in
+    let record path = touched := path :: !touched in
     let remove path = removed := path :: !removed; Js.Promise.resolve () in
     set_browser_process browser_global Js.Undefined.empty;
     set_browser_pfs browser_global (Js.Undefined.return [%mel.obj {
-      lstat = (fun path -> Js.Promise.resolve
+      readFile = (fun path -> record path; Js.Promise.reject (Failure "orphan"));
+      writeFile = (fun path _ -> record path; Js.Promise.resolve ());
+      stat = (fun path -> record path; Js.Promise.resolve (Js.Dict.fromList ["type", "dir"]));
+      lstat = (fun path -> record path; Js.Promise.resolve
           (Js.Dict.fromList ["type", if Filename.basename path = "x.png" then "file" else "dir"]));
       readdir = (fun path ->
         if path = root then Js.Promise.resolve [|"nested"|]
@@ -463,13 +468,24 @@ let () =
       Asset_store.remove_graph_files ~repo:"logseq_db_." >>= fun () ->
       Asset_store.remove_graph_files ~repo:"logseq_db_.." >>= fun () ->
       Asset_store.remove_graph_files ~repo:"logseq_db_other/.." >>= fun () ->
-      Fest.equal (Asset_store.path ~repo:"logseq_db_A B" ~name:"x.png")
-        "/A%20B/assets/x.png" Fest.expect;
-      Asset_store.remove_graph_files ~repo:"logseq_db_A%20B" >>= fun () ->
-      let encoded = Asset_store.path ~repo:{js|logseq_db_中|js} ~name:"x.png" in
-      let alias = Filename.basename (Filename.dirname (Filename.dirname encoded)) in
-      Fest.equal (String.starts_with ~prefix:"%" alias) true Fest.expect;
-      Asset_store.remove_graph_files ~repo:("logseq_db_" ^ alias) >>= fun () ->
+      let repo = "logseq_db_A%20B" and name = "x.png" in
+      let rejected task =
+        outcome_of_task (Db_worker_effect.map ignore task) >>= fun error ->
+        Fest.equal (Option.is_some error) true Fest.expect;
+        Db_worker_effect.pure ()
+      in
+      rejected (Asset_store.read_bytes ~repo ~name) >>= fun () ->
+      rejected (Asset_store.write_bytes ~repo ~name "data") >>= fun () ->
+      rejected (Asset_store.write_bytes_if_absent ~repo ~name "data") >>= fun () ->
+      rejected (Asset_store.exists ~repo ~name) >>= fun () ->
+      rejected (Asset_store.delete ~repo ~name) >>= fun () ->
+      Asset_store.remove_graph_files ~repo >>= fun () ->
+      Asset_store.remove_graph_files ~repo:"logseq_db_%4E2D" >>= fun () ->
+      Fest.equal (!touched = [] && !removed = []) true Fest.expect;
+      Asset_store.write_bytes ~repo:"logseq_db_A B" ~name "data" >>= fun () ->
+      Fest.equal (List.hd !touched) "/A B/assets/x.png" Fest.expect;
+      Fest.equal (Asset_store.path ~repo:{js|logseq_db_中|js} ~name)
+        {js|/中/assets/x.png|js} Fest.expect;
       Asset_store.remove_graph_files ~repo:"logseq_db_Delete fixture" >>= fun () ->
       Fest.equal (!removed = [root; root ^ "/nested"; root ^ "/nested/x.png"]) true Fest.expect;
       Db_worker_effect.pure ()

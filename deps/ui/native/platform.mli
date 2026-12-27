@@ -170,7 +170,7 @@ val pfs_ensure_dir : pfs -> string -> unit Js.Promise.t
 val pfs_write_file :
   pfs -> string -> Js.Typed_array.Uint8Array.t -> unit Js.Promise.t
 val sha256_hex : Js.Typed_array.Uint8Array.t -> string Js.Promise.t
-val strip_db_prefix : string -> string
+val pfs_asset_path : string -> string -> string Js.Promise.t
 val dispatch : string -> Js.Json.t -> unit
 val get_attribute : Js.Json.t -> string -> string option
 val text_width_hook : (font_family:string -> font_size:string -> string list -> float option) ref

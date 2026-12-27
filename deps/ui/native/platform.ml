@@ -618,13 +618,14 @@ let sha256_hex (u8 : Js.Typed_array.Uint8Array.t) =
 
 (* ---------- misc web leftovers ---------- *)
 
-(* asset_store.ml browser_path — pfs paths strip one logseq_db_ prefix *)
-let strip_db_prefix repo =
+let pfs_asset_path repo name =
   let prefix = "logseq_db_" in
   let n = String.length prefix in
-  if String.length repo >= n && String.sub repo 0 n = prefix then
-    String.sub repo n (String.length repo - n)
-  else repo
+  let graph =
+    if String.starts_with ~prefix repo then String.sub repo n (String.length repo - n)
+    else repo
+  in
+  Js.Promise.resolve ("/" ^ graph ^ "/assets/" ^ name)
 
 (* CustomEvent dispatch on document — cross-area comms; native: call
    the registered listeners directly. *)

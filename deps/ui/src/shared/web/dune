@@ -7,3 +7,11 @@
  (modes melange)
  (libraries moji-melange lui logseq_ui_contracts_web)
  (preprocess (pps lui.ppx)))
+
+; UI uploads and the worker must enforce the same LightningFS boundaries.
+(rule
+ (target browser_asset_path.ml)
+ (deps (universe))
+ (action
+  (with-stdout-to %{target}
+   (run sh -c "cat \"$DUNE_SOURCEROOT/../db-worker/runtime/melange/browser_asset_path.ml\""))))
