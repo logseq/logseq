@@ -31,7 +31,9 @@ type drag_gesture = {
   mutable gesture_timer : int option;
 }
 type drag_runtime = { mutable drag_gesture_state : drag_gesture option; }
+val sidebar_fingerprint : Plugin_ui.node -> string
 val render_signaled :
+  ?sidebar:bool ->
   (slot:Plugin_ui.callback_ref -> args:Json.t -> unit) ->
   Plugin_ui.node Signal.signal ->
   path_segment list -> Plugin_ui.node -> Lui_elements.t

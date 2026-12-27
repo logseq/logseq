@@ -336,7 +336,6 @@ Use only when the meaning depends on the shell surface itself.
 |---|---|
 | `header` | Header-only actions and labels |
 | `sidebar.left` | Left sidebar shell affordances |
-| `sidebar.right` | Right sidebar shell affordances |
 | `context-menu` | Context menu-only affordances |
 | `window` | Window chrome actions |
 
@@ -359,7 +358,6 @@ Examples:
 ```clojure
 :header/go-back
 :sidebar.left/favorites
-:sidebar.right/close
 :context-menu/set-icon
 :window/minimize
 ```
@@ -402,7 +400,7 @@ Choose the first matching branch and stop.
    namespace. If multiple product domains seem possible, apply `Product domain
    conflict rules` and then stop.
 4. Is the text owned by a shell surface? Use `header`, `sidebar.left`,
-   `sidebar.right`, `context-menu`, or `window`.
+   `context-menu`, or `window`.
 5. Is the text runtime-exclusive? Use `mobile`, `electron`, or `web`.
 
 If none fits, define a new product domain only when the feature has a clear,

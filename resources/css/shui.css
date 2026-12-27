@@ -10,7 +10,6 @@ html[data-theme=light] {
   --input: var(--rx-gray-05-hsl);
   --secondary: 240 4.8% 95.9%;
   /* Native equivalent of brightness(0.8) on the hovered glyph. */
-  --ls-sidebar-panel-icon-hover-foreground: #0c1222;
   --kbd-glow-top: transparent;
   --kbd-glow-bottom: rgba(0, 0, 0, 0.10);
 }
@@ -25,9 +24,6 @@ html[data-theme=dark] {
   --card-foreground: 0 0% 95%;
   --secondary: 0 0% 20%;
   --secondary-foreground: 0 0% 98%;
-  /* Native equivalents of brightness(0.8) outside the glyph hover area. */
-  --ls-sidebar-panel-action-foreground: #656565;
-  --ls-sidebar-panel-action-hover-foreground: #c8c8c8;
   --border: 0 0% 16%;
   --muted: 0 0% 15%;
   --popover: 0 0% 7%;
@@ -88,13 +84,12 @@ html[data-theme=dark] {
   background-color: #161616;
 
   body {
-    --ls-sidebar-panel-background: var(--lx-gray-03, var(--ls-secondary-background-color, var(--rx-gray-03)));
+    --ls-panel-background: var(--lx-gray-03, var(--ls-secondary-background-color, var(--rx-gray-03)));
   }
 
   &[data-color=logseq] {
     --lx-calendar-today-background: hsl(196 100% 15%);
     --ls-menu-muted: 192 100% 13%;
-    --ls-sidebar-panel-action-hover-background: var(--rx-logseq-01);
 
     @apply bg-[#002b36];
 
@@ -110,11 +105,6 @@ html[data-theme=dark] {
       background-color: var(--lx-gray-03, var(--ls-secondary-background-color));
     }
 
-    .cp__right-sidebar-inner {
-      .references-blocks-item {
-        background-color: var(--lx-gray-04, var(--ls-tertiary-background-color));
-      }
-    }
 
     .cp__themes-installed {
       .it.is-active, .it:hover {

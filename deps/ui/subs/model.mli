@@ -212,7 +212,6 @@ type t = {
   repos : string list;
   theme_dark : bool;
   left_sidebar_open : bool;
-  right_sidebar_open : bool;
   editing_title : bool;
   title_edit_click : (float * float) option;
   page_menu : (float * float * float * bool * string option) option;
@@ -220,7 +219,6 @@ type t = {
   toasts : toast list;
   toast_next : int;
   unlinked_open : bool;
-  help_open : bool;
   unlinked_blocks : block list;
   rtc : rtc option;
   index_build : index_build;
@@ -228,6 +226,8 @@ type t = {
   rtc_uploading : bool;
   data_gen : int;
 }
+val sidebar_enabled : t -> bool
+val sidebar_visible : t -> bool
 val flashcards_enabled : t -> bool
 val initial : t
 val empty_block : uuid:string -> title:string -> is_page:bool -> block

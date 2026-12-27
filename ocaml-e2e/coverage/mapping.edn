@@ -12,14 +12,8 @@
   "test_plugins_marketplace/install-plugin-from-marketplace"
   "logseq.e2e.reference-basic-test/page-self-mentions-are-excluded-from-references"
   "test_lui_parity/page-self-mentions-are-excluded-from-references"
-  "logseq.e2e.right-sidebar-basic-test/contents-open-as-page-navigates-to-contents"
-  "test_right_sidebar/contents-open-as-page-navigates-to-contents"
-  "logseq.e2e.right-sidebar-basic-test/right-sidebar-topbar-uses-dark-neutral-background"
-  "test_right_sidebar/right-sidebar-topbar-uses-dark-neutral-background"
-  "logseq.e2e.right-sidebar-basic-test/right-sidebar-uses-only-content-scrollbar"
-  "test_right_sidebar/right-sidebar-uses-only-content-scrollbar"
   "logseq.e2e.right-sidebar-basic-test/same-block-updates-in-main-and-right-sidebar"
-  "test_right_sidebar/same-block-updates-in-main-and-right-sidebar"
+  "test_split_panes/same-block-updates-in-both-panes"
   "logseq.e2e.settings-basic-test/preferred-date-format-survives-reload-test"
   "test_lui_parity/preferred-date-format-survives-reload-test"}
  :merges {}
@@ -27,7 +21,15 @@
  {"logseq.e2e.graph-navigation-basic-test/graph-time-travel-playback-test"
   "Graph view is intentionally removed from the LUI surface."
   "logseq.e2e.graph-navigation-basic-test/graph-view-mode-settings-test"
-  "Graph view is intentionally removed from the LUI surface."}
+  "Graph view is intentionally removed from the LUI surface."
+  "logseq.e2e.editor-basic-test/shift-open-page-in-sidebar"
+  "Split panes replace the right sidebar."
+  "logseq.e2e.right-sidebar-basic-test/contents-open-as-page-navigates-to-contents"
+  "Split panes replace the right sidebar."
+  "logseq.e2e.right-sidebar-basic-test/right-sidebar-topbar-uses-dark-neutral-background"
+  "Split panes replace the right sidebar."
+  "logseq.e2e.right-sidebar-basic-test/right-sidebar-uses-only-content-scrollbar"
+  "Split panes replace the right sidebar."}
  :lanes
  {:rtc ["logseq.e2e.rtc-basic-test"
         "logseq.e2e.rtc-extra-test"
@@ -37,9 +39,7 @@
            "logseq.e2e.editor-basic-test/main-scrollbar-track-uses-main-background-test"
            "logseq.e2e.editor-basic-test/mixed-height-virtual-page-keeps-blocks-separated-test"
            "logseq.e2e.editor-basic-test/multiline-heading-keeps-bullet-on-first-line"
-           "logseq.e2e.editor-basic-test/notification-appears-at-top-right-test"
-           "logseq.e2e.right-sidebar-basic-test/right-sidebar-topbar-uses-dark-neutral-background"
-           "logseq.e2e.right-sidebar-basic-test/right-sidebar-uses-only-content-scrollbar"]
+           "logseq.e2e.editor-basic-test/notification-appears-at-top-right-test"]
   :web-only ["logseq.e2e.editor-basic-test/block-context-menu-clickable-controls-use-pointer-test"
              "logseq.e2e.editor-basic-test/block-context-menu-color-hover-shows-ring-test"
              "logseq.e2e.editor-basic-test/journals-list-does-not-nest-virtualized-scrollers-in-long-journal"

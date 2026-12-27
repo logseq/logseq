@@ -865,6 +865,7 @@ typedef struct {
   int repainting;
   void *titlebar_down;
   double titlebar_down_x, titlebar_down_y;
+  double webview_x, webview_y;
 } LogseqWindowState;
 
 static void *logseq_get_window_data(SDL_Window *window, const char *key) {
@@ -1859,7 +1860,6 @@ enum {
   kMenuNewWindow,
   kMenuAlwaysOnTop,
   kMenuSettings,
-  kMenuToggleRightSidebar,
   kMenuToggleWideMode,
   kMenuKeyboardShortcuts,
   kMenuZoomIn,
@@ -2036,7 +2036,6 @@ CAMLprim value logseq_native_install_menus(value workspace) {
        windows. Adding another static item duplicates it and never changes to
        Exit Full Screen. */
     menu_add_item(view, "Toggle Left Sidebar", "", 0, kMenuToggleSidebar);
-    menu_add_item(view, "Toggle Right Sidebar", "", 0, kMenuToggleRightSidebar);
     menu_add_item(view, "Toggle Wide Mode", "", 0, kMenuToggleWideMode);
     menu_add_sep(view);
     menu_add_item(view, "Zoom In", "=", modCmd, kMenuZoomIn);
@@ -2185,6 +2184,11 @@ static void logseq_note_webview_press(SDL_Window *window, id cocoa, id event) {
   for (id view = hit; view; view = send(view, sel_registerName("superview"))) {
     if (((BOOL (*)(id, SEL, Class))objc_msgSend)(
         view, sel_registerName("isKindOfClass:"), webview)) {
+      LogseqWindowState *state = logseq_get_window_data(window, logseq_window_key);
+      int height;
+      SDL_GetWindowSize(window, NULL, &height);
+      state->webview_x = point.x;
+      state->webview_y = height - point.y;
       /* AppKit owns this press. Queue only a notification, in order
          with any title keystrokes SDL has already received. */
       SDL_Event notice = {0};
@@ -2197,6 +2201,19 @@ static void logseq_note_webview_press(SDL_Window *window, id cocoa, id event) {
   }
 }
 
+void *logseq_pane_window(int window_id) {
+  return logseq_cocoa_window(SDL_GetWindowFromID(window_id));
+}
+
+bool logseq_notify_pane_drop(int window_id) {
+  SDL_Event notice = {0};
+  notice.type = SDL_EVENT_USER;
+  notice.user.windowID = window_id;
+  notice.user.code = 0x4c535044; /* LSPD: pane drop */
+  return SDL_PushEvent(&notice);
+}
+
+extern void logseq_install_pane_drop(void *window, int window_id, Class cls);
 static IMP logseq_window_send_event_parent;
 static void logseq_window_send_event(id self, SEL selector, id event) {
   long type = ((long (*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
@@ -2261,6 +2278,7 @@ static void logseq_install_window_dragging(SDL_Window *window) {
   }
   ((void (*)(id, SEL, int))objc_msgSend)(
       cocoa, sel_registerName("setMovableByWindowBackground:"), 0);
+  logseq_install_pane_drop(cocoa, SDL_GetWindowID(window), objc_getClass("SDL3Window"));
   /* Window Server can begin native titlebar tracking before sendEvent:.
      Opt out before the gesture; only our explicit drag handoff may move it. */
   ((void (*)(id, SEL, int))objc_msgSend)(cocoa, sel_registerName("setMovable:"), 0);
@@ -9234,5 +9252,82 @@ CAMLprim value logseq_native_decode_platform(value encoded_v, value limit_v) {
   CAMLreturn(result_v);
 #else
   caml_failwith("Platform image decoding is unsupported on this platform");
+#endif
+}
+
+/* Pictures of moving panes: premultiplied RGBA, tightly packed. */
+CAMLprim value logseq_native_halve_image(value source_v, value w_v, value h_v) {
+  CAMLparam1(source_v);
+  CAMLlocal1(result);
+  const long w = Long_val(w_v), h = Long_val(h_v), hw = w / 2, hh = h / 2;
+  if (hw <= 0 || hh <= 0 || caml_string_length(source_v) < (size_t)(w * h * 4))
+    caml_invalid_argument("Cannot halve this image");
+  result = caml_alloc_string(hw * hh * 4);
+  const unsigned char *source = Bytes_val(source_v);
+  unsigned char *out = Bytes_val(result);
+  for (long y = 0; y < hh; y++) {
+    const unsigned char *a = source + 2 * y * w * 4, *b = a + w * 4;
+    for (long x = 0; x < hw * 4; x++) {
+      long i = (x / 4) * 8 + x % 4;
+      *out++ = (unsigned char)((a[i] + a[i + 4] + b[i] + b[i + 4] + 2) >> 2);
+    }
+  }
+  CAMLreturn(result);
+}
+
+/* Bilinear affine copy. Pixels outside the source are transparent, which
+   also smooths the edges. */
+CAMLprim value logseq_native_warp_image(value target_v, value source_v, value matrix_v) {
+  CAMLparam3(target_v, source_v, matrix_v);
+  const long tw = Long_val(Field(target_v, 1)), th = Long_val(Field(target_v, 2));
+  const long sw = Long_val(Field(source_v, 1)), sh = Long_val(Field(source_v, 2));
+  if (caml_string_length(Field(target_v, 0)) < (size_t)(tw * th * 4)
+      || caml_string_length(Field(source_v, 0)) < (size_t)(sw * sh * 4)
+      || Wosize_val(matrix_v) < 6 * Double_wosize)
+    caml_invalid_argument("Cannot copy this image");
+  unsigned char *target = Bytes_val(Field(target_v, 0));
+  const uint32_t *source = (const uint32_t *)Bytes_val(Field(source_v, 0));
+  const double a = Double_field(matrix_v, 0), b = Double_field(matrix_v, 1), c = Double_field(matrix_v, 2);
+  const double d = Double_field(matrix_v, 3), e = Double_field(matrix_v, 4), f = Double_field(matrix_v, 5);
+  for (long y = 0; y < th; y++) {
+    uint32_t *row = (uint32_t *)(target + y * tw * 4);
+    double u = (a * 0.5 + b * (y + 0.5) + c - 0.5) * 256., v = (d * 0.5 + e * (y + 0.5) + f - 0.5) * 256.;
+    const double du = a * 256., dv = d * 256.;
+    for (long x = 0; x < tw; x++, u += du, v += dv) {
+      if (u < -256. || v < -256. || u >= sw * 256. || v >= sh * 256.) { row[x] = 0; continue; }
+      const long iu = (long)(u + 256.) - 256, iv = (long)(v + 256.) - 256;
+      const long sx = iu >> 8, sy = iv >> 8;
+      const uint32_t fx = iu & 255, fy = iv & 255;
+      const bool left = sx >= 0, right = sx + 1 < sw, top = sy >= 0, bottom = sy + 1 < sh;
+      const uint32_t p00 = left && top ? source[sy * sw + sx] : 0;
+      const uint32_t p10 = right && top ? source[sy * sw + sx + 1] : 0;
+      const uint32_t p01 = left && bottom ? source[(sy + 1) * sw + sx] : 0;
+      const uint32_t p11 = right && bottom ? source[(sy + 1) * sw + sx + 1] : 0;
+      /* Two channels at a time. */
+#define MIX(p, q, t) (((p) * (256 - (t)) + (q) * (t)) >> 8)
+      const uint32_t even = 0x00ff00ff;
+      const uint32_t t0 = MIX(p00 & even, p10 & even, fx) & even;
+      const uint32_t t1 = MIX((p00 >> 8) & even, (p10 >> 8) & even, fx) & even;
+      const uint32_t b0 = MIX(p01 & even, p11 & even, fx) & even;
+      const uint32_t b1 = MIX((p01 >> 8) & even, (p11 >> 8) & even, fx) & even;
+      row[x] = (MIX(t0, b0, fy) & even) | ((MIX(t1, b1, fy) & even) << 8);
+#undef MIX
+    }
+  }
+  CAMLreturn(Val_unit);
+}
+
+CAMLprim value logseq_webview_press_point(value id_v) {
+  CAMLparam1(id_v);
+  CAMLlocal1(point);
+#if defined(__APPLE__)
+  SDL_Window *window = SDL_GetWindowFromID(Int_val(id_v));
+  LogseqWindowState *state = logseq_get_window_data(window, logseq_window_key);
+  point = caml_alloc_tuple(2);
+  Store_field(point, 0, caml_copy_double(state->webview_x));
+  Store_field(point, 1, caml_copy_double(state->webview_y));
+  CAMLreturn(point);
+#else
+  caml_failwith("WebKit press requires a Cocoa window");
 #endif
 }

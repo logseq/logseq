@@ -1064,9 +1064,9 @@ let () =
   Host_interaction.advance_frame ui host ~now:601. ~reduced_motion:false;
   apply [SetProp (1,ProgressValue,FloatValue 1.)];
   step 601.15;
-  expect "The right sidebar does not animate toward its collapsed endpoint" (value ()>0.75 && value ()<1.);
+  expect "A trailing pane does not animate toward its collapsed endpoint" (value ()>0.75 && value ()<1.);
   step 601.31;
-  expect "The right sidebar does not reach its collapsed endpoint" (value ()=1.);
+  expect "A trailing pane does not reach its collapsed endpoint" (value ()=1.);
   (* Pointer resize mirrors the direct value before the application echoes it. *)
   Lui_store.apply_op store (SetProp (1,ProgressValue,FloatValue 0.6));
   apply [SetProp (1,ProgressValue,FloatValue 0.6)];

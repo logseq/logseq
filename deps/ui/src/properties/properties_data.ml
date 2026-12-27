@@ -333,24 +333,22 @@ let hide_empty_option () =
   W.Keyword "state-hide-empty-properties?", W.Bool (hide_empty_properties (Runtime.model ()))
 
 (* opts map for get-display-properties. *)
-let display_opts ~page_title ~tag_dialog ~sidebar =
+let display_opts ~page_title ~tag_dialog =
   W.Map
     [ (W.Keyword "gallery-view?", W.Bool false)
     ; (W.Keyword "page-title?", W.Bool page_title)
-    ; (W.Keyword "sidebar-properties?", W.Bool sidebar)
     ; (W.Keyword "tag-dialog?", W.Bool tag_dialog)
     ; (W.Keyword "publishing?", W.Bool (Ui_services.env_publishing ()))
     ; hide_empty_option ()
     ]
 
-let display_props ?(page_title = false) ?(tag_dialog = false)
-    ?(sidebar = false) ~show_hidden block_ref =
+let display_props ?(page_title = false) ?(tag_dialog = false) ~show_hidden block_ref =
   invoke "get-display-properties"
     [ repo ()
     ; W.Map
         [ (W.Keyword "block", block_ref)
         ; ( W.Keyword "opts"
-          , display_opts ~page_title ~tag_dialog ~sidebar )
+          , display_opts ~page_title ~tag_dialog )
         ; ( W.Keyword "show-empty-and-hidden-properties?"
           , W.Bool show_hidden )
         ]

@@ -142,13 +142,29 @@ let parse_capabilities json =
       loop [] [] 0
   | Some _ -> Error (Invalid_field "capabilities")
 
-(* semver-ish "x.y.z" (or "x.y") of digits and dots only; exact version
-   policy (minimum host comparison) is the host's decision, the manifest
-   only guarantees a parseable shape. *)
+(* Package labels can contain prerelease tags. Host requirements are numeric. *)
 let valid_version s =
   s <> ""
   && String.length s <= 64
   && String.for_all (fun c -> (c >= '0' && c <= '9') || c = '.' || c = '-' || (c >= 'a' && c <= 'z')) s
+
+let host_release text =
+  let component s =
+    if s <> "" && String.length s <= 9 && String.for_all (function '0'..'9' -> true | _ -> false) s
+    then int_of_string_opt s else None in
+  match List.map component (String.split_on_char '.' text) with
+  | [Some a; Some b] -> Some (a, b, 0)
+  | [Some a; Some b; Some c] -> Some (a, b, c)
+  | _ -> None
+
+let check_host ~version manifest =
+  match manifest.min_host_version with
+  | None -> Ok manifest
+  | Some minimum ->
+      match host_release minimum, host_release version with
+      | Some required, Some host when host >= required -> Ok manifest
+      | None, _ -> Error (Invalid_field "minHostVersion")
+      | _ -> Error (Version_not_supported minimum)
 
 let valid_ext s =
   let n = String.length s in

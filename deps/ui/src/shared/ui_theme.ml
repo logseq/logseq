@@ -344,6 +344,24 @@ let semantic_color_var name = List.assoc_opt name semantic_color_vars
 let application_foreground =
   "var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))))"
 
+let application_background = "var(--ls-primary-background-color, hsl(var(--background)))"
+
+let gray_token step =
+  Printf.sprintf "var(--lx-gray-%02d, var(--rx-gray-%02d))" step step
+
+(* Keep ANSI black and bright white distinct even on themes where the
+   default text is gray-12. Ghostty owns explicit RGB and extended colors. *)
+let terminal_palette mode ~resolve =
+  let gray step = resolve (gray_token step) in
+  let black, white = match mode with
+    | Light -> gray 12, gray 10
+    | Dark -> gray 10, gray 12 in
+  let hues step = List.map (fun name ->
+      resolve (Printf.sprintf "var(--rx-%s-%d)" name step))
+      ["red"; "green"; "amber"; "blue"; "purple"; "cyan"] in
+  Array.of_list ([black] @ hues 11 @ [gray 11; resolve "muted-foreground"]
+                 @ hues 12 @ [white])
+
 let faded_link_opacity = 0.8
 
 (* canonical-only tokens: elevation/overlay, status colors, component
@@ -501,11 +519,9 @@ let checkbox_vars = function
   | Light -> ["--lx-checkbox-border", "var(--lx-gray-12, var(--ls-primary-text-color))"]
   | Dark -> ["--lx-checkbox-border", "var(--lx-gray-11, var(--ls-primary-text-color))"]
 
-let workspace_vars = function
-  | Light -> ["--lx-active-tab-border", "#000000";
-              "--lx-active-tab-bg", "var(--lx-gray-03, var(--ls-tertiary-background-color))"]
-  | Dark -> ["--lx-active-tab-border", "hsl(var(--primary))";
-             "--lx-active-tab-bg", "var(--lx-accent-03, var(--ls-tertiary-background-color))"]
+let workspace_vars =
+  ["--lx-active-tab-border", gray_token 6;
+   "--lx-active-tab-bg", gray_token 5]
 
 let property_vars = function
   | Light -> ["--lx-property-overdue-fg", "var(--rx-yellow-08)"]
@@ -564,7 +580,7 @@ let base_snapshot mode =
   ; vars =
       List.filter (fun (name, _) -> not (stylesheet_owned_var name))
         (ls_vars @ lui_vars c @ canonical_vars c cs
-           typography e @ cmdk_vars mode @ checkbox_vars mode @ workspace_vars mode @ property_vars mode @ handbook_vars mode)
+           typography e @ cmdk_vars mode @ checkbox_vars mode @ workspace_vars @ property_vars mode @ handbook_vars mode)
   ; palette_overrides = []
   }
 

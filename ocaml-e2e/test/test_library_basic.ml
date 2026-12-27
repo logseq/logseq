@@ -19,12 +19,12 @@ let visit env page =
     (Option.get (Api.get_string page "title")) [%mel.obj {timeout = 5000.}]
 
 let library env =
+  let* () = Panes.close_all env in
   let* page = get_page env "Library" in
   let* () = visit env page in
   Pw.wait_for env "#library-add-pages"
 
 let main = "#left-container .page-blocks-inner "
-let sidebar = ".cp__right-sidebar "
 let title name = ".block-title-wrap:text-is('" ^ name ^ "')"
 let row env name = Pw.wait_for env (main ^ title name)
 let type_title env name =
@@ -139,14 +139,14 @@ let () =
     let* notes = create env "Notes" in
     let* () = visit env notes in
     let* root = get_page env "Library" in
-    let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.str (uuid root) |] in
-    let sidebar_draft key =
-      let* () = Pw.click env (sidebar ^ title "Anchor") in
+    let* { Panes.side; main = _ } = Panes.open_beside env (uuid root) in
+    let pane_draft key =
+      let* () = Pw.click env (side ^ title "Anchor") in
       let* () = Pw.press_all env ["End"; "Enter"] in
-      let* () = Pw.wait_for env (sidebar ^ "[data-testid='block editor']:focus:not(#edit-block-" ^ uuid anchor ^ ")") in
-      discard sidebar key in
-    let* () = sidebar_draft "Enter" in
-    sidebar_draft "Escape");
+      let* () = Pw.wait_for env (side ^ "[data-testid='block editor']:focus:not(#edit-block-" ^ uuid anchor ^ ")") in
+      discard side key in
+    let* () = pane_draft "Enter" in
+    pane_draft "Escape");
 
   test "library-backspace-removes-only-the-new-blank-page" (fun env ->
     let* () = library env in
@@ -169,8 +169,8 @@ let () =
     let* () = discard_blank "#left-container " in
     let* notes = create env "Notes" in
     let* () = visit env notes in
-    let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.str (uuid root) |] in
-    let* () = discard_blank sidebar in
+    let* { Panes.side; main = _ } = Panes.open_beside env (uuid root) in
+    let* () = discard_blank side in
     let* () = library env in
     let* () = row env "Anchor" in
     E2e_assert.have_count env (main ^ ".ls-block[id^=ls-block-]") 1);
@@ -526,27 +526,28 @@ let () =
     let* () = visit env page in
     row env {js|阅读笔记|js});
 
-  test "library-paste-respects-the-sidebar-and-keeps-nested-content" (fun env ->
+  test "library-paste-respects-the-pane-and-keeps-nested-content" (fun env ->
     let* notes = create env "Paste notes" in
     let* _ = append env notes "Plain block" in
     let* () = library env in
     let* () = add env "Paste anchor" in
-    let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.str (uuid notes) |] in
-    let* () = Pw.click env (sidebar ^ title "Plain block") in
+    let* { Panes.side; main = _ } = Panes.open_beside env (uuid notes) in
+    let* () = Pw.click env (side ^ title "Plain block") in
     let* () = paste env "- Plain first\n- Plain last" in
-    let* () = Pw.wait_for env (sidebar ^ title "Plain first") in
+    let* () = Pw.wait_for env (side ^ title "Plain first") in
     let* () = Pw.press_all env ["Escape"; "Escape"] in
     let* ordinary = get_page env "Plain first" in
     Fest.equal (Api.get_string ordinary "uuid") None Fest.expect;
     let* root = get_page env "Library" in
+    let* () = Panes.close_all env in
     let* () = visit env notes in
-    let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.str (uuid root) |] in
-    let* () = Pw.click env (sidebar ^ title "Paste anchor") in
+    let* { Panes.side; main = _ } = Panes.open_beside env (uuid root) in
+    let* () = Pw.click env (side ^ title "Paste anchor") in
     let* () = paste env "- Pasted parent\n  - Nested note\n- Pasted sibling" in
-    let* () = Pw.wait_for env (sidebar ^ title "Pasted parent") in
+    let* () = Pw.wait_for env (side ^ title "Pasted parent") in
     let* () = Pw.press_all env ["Escape"; "Escape"] in
-    let* () = Pw.wait_for env (sidebar ^ title "Pasted sibling") in
-    let* () = E2e_assert.have_count env (sidebar ^ title "Nested note") 0 in
+    let* () = Pw.wait_for env (side ^ title "Pasted sibling") in
+    let* () = E2e_assert.have_count env (side ^ title "Nested note") 0 in
     let* () = library env in
     let* () = row env "Pasted parent" in
     let* () = row env "Pasted sibling" in
@@ -555,34 +556,35 @@ let () =
     let* () = visit env page in
     row env "Nested note");
 
-  test "sidebar-enter-uses-the-owner-of-the-editing-outline" (fun env ->
-    let* notes = create env "Sidebar notes" in
+  test "pane-enter-uses-the-owner-of-the-editing-outline" (fun env ->
+    let* notes = create env "Pane notes" in
     let* block = append env notes "Regular note" in
     let* () = library env in
     let* () = add env "Library sibling" in
-    let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.str (uuid notes) |] in
-    let* () = Pw.click env (sidebar ^ "#block-content-" ^ uuid block) in
+    let* { Panes.side; main = library_pane } = Panes.open_beside env (uuid notes) in
+    let* () = Pw.click env (side ^ "#block-content-" ^ uuid block) in
     let* () = Pw.press_all env ["End"; "Enter"] in
     let* () = type_title env "Another note" in
     let* () = Pw.press_all env ["Escape"; "Escape"] in
-    let* () = Pw.wait_for env (sidebar ^ title "Another note") in
+    let* () = Pw.wait_for env (side ^ title "Another note") in
     let* note = get_page env "Another note" in
     Fest.equal (Api.get_string note "uuid") None Fest.expect;
-    let* () = E2e_assert.have_count env (main ^ title "Another note") 0 in
-    let* () = Pw.click env (sidebar ^ title "Regular note") in
+    let* () = E2e_assert.have_count env (library_pane ^ title "Another note") 0 in
+    let* () = Pw.click env (side ^ title "Regular note") in
     let* () = Pw.press_all env ["End"; "Delete"] in
-    let* () = E2e_assert.have_count env (sidebar ^ title "Another note") 0 in
+    let* () = E2e_assert.have_count env (side ^ title "Another note") 0 in
     let* () = Pw.press_all env ["Escape"; "Escape"] in
-    let* () = Pw.wait_for env ~timeout:5000. (sidebar ^ title "Regular noteAnother note") in
+    let* () = Pw.wait_for env ~timeout:5000. (side ^ title "Regular noteAnother note") in
     let* () = Block.undo env in
-    let* () = Pw.wait_for env (sidebar ^ title "Another note") in
+    let* () = Pw.wait_for env (side ^ title "Another note") in
     let* () = Pw.press_all env ["Escape"; "Escape"] in
     let* root = get_page env "Library" in
+    let* () = Panes.close_all env in
     let* () = visit env notes in
-    let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.str (uuid root) |] in
-    let* () = Pw.click env (sidebar ^ title "Library sibling") in
+    let* { Panes.side; main = _ } = Panes.open_beside env (uuid root) in
+    let* () = Pw.click env (side ^ title "Library sibling") in
     let* () = Pw.press_all env ["End"; "Enter"] in
-    let* () = type_title env "New sidebar page" in
+    let* () = type_title env "New pane page" in
     let* () = Pw.press_all env ["Escape"; "Escape"] in
     let* () = library env in
-    row env "New sidebar page")
+    row env "New pane page")

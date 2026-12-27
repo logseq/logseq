@@ -46,13 +46,8 @@ async function once(i) {
   }
   mark('05_refresh_test_env', t() - t0);
 
-  // new_logseq_page (fixture :each): maybe close right sidebar, strip virtualized param, create page via cmdk
+  // new_logseq_page (fixture :each): strip virtualized param, create page via cmdk
   t0 = t();
-  const rightOpen = await page.locator('.cp__right-sidebar.open').isVisible();
-  if (rightOpen) {
-    await page.click('.toggle-right-sidebar');
-    await page.waitForSelector('.cp__right-sidebar.open', { state: 'hidden' });
-  }
   await page.evaluate("(() => { const url = new URL(location.href); url.searchParams.delete('virtualized'); history.replaceState(null, '', url.pathname + url.search + url.hash); })()");
   // create_page: search -> 'Create page called X'
   const pname = `bench-${Date.now()}-${i}`;

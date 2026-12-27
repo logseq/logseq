@@ -1,5 +1,11 @@
 (* Unix-socket test transport. The host loop owns all requests and replies. *)
 
+external control_gesture : int -> float -> float -> bool * bool
+  = "logseq_native_test_control_gesture"
+
+external webview_drop : int -> float -> float -> string option -> bool
+  = "logseq_native_test_webview_drop"
+
 type selector = Id of int | Kind of string | Identifier of string
               | Label of string | Text of string | Parent_block_uuid of string
               | Cmdk_item_key of string
@@ -9,10 +15,14 @@ type command =
   | State of bool * int option
   | Click of selector list * int * string list
   | Type of string
+  | Preedit of string * int
+  | Input_area
+  | Webview_drop of int * int * string option
   | Keypress of string * string list
   | Navigate of string
   | Scroll of float * float * float * float * int
-  | Drag of float * float * float * float * int * int
+  | Drag of { x1 : float; y1 : float; x2 : float; y2 : float;
+              steps : int; hold_ms : int; escape : bool }
   | Drop_files of string list
   | Rtc of bool
   | Export_pdf of string list * string option
@@ -154,6 +164,10 @@ let parse line =
         | Some _ -> invalid "Expected a mouse button number of 1 through 3" in
       Click (target, button, modifiers ())
   | "type" -> Type (string (required "text"))
+  | "preedit" -> Preedit (string (required "text"), nonnegative (required "cursor"))
+  | "inputArea" -> Input_area
+  | "webviewDrop" -> Webview_drop (nonnegative (required "x"), nonnegative (required "y"),
+                                   Option.map string (field "text"))
   | "key" ->
       Keypress (string (required "key"), modifiers ())
   | "navigate" -> Navigate (string (required "path"))
@@ -177,7 +191,11 @@ let parse line =
       let count name default = match field name with
         | None -> default | Some (`Int i) when i >= 1 -> i
         | Some _ -> invalid ("Expected a positive integer " ^ name) in
-      Drag (num "x1", num "y1", num "x2", num "y2", count "steps" 24, count "holdMs" 400)
+      let escape = match field "escape" with
+        | None -> false | Some (`Bool value) -> value
+        | Some _ -> invalid "Expected a boolean escape field" in
+      Drag { x1 = num "x1"; y1 = num "y1"; x2 = num "x2"; y2 = num "y2";
+             steps = count "steps" 24; hold_ms = count "holdMs" 400; escape }
   | "drop-files" ->
       (match required "paths" with
        | `List (_ :: _ as paths) -> Drop_files (List.map string paths)
@@ -316,7 +334,7 @@ let tick server ~now ~run ~expire =
                 let timeout = match cmd with
                   | Wait (_, _, timeout) -> timeout
                   | Invoke (_, _, timeout, _, _) -> timeout
-                  | Drag (_, _, _, _, steps, hold_ms) ->
+                  | Drag { steps; hold_ms; _ } ->
                       (* press hold + one move per frame at the fastest paint
                          cadence, plus slack for a busy host *)
                       float_of_int hold_ms /. 1000. +. (float_of_int steps /. 30.) +. 2.
@@ -410,7 +428,7 @@ let bounded_string_prop store id max_string_bytes name =
           | Some limit -> utf8_prefix limit value)
        (Lui_store.string_prop store id name))
 
-let tree store ~visible_rect ~focused ~frame target visible max_string_bytes include_data_attrs =
+let tree store ~scale ~backing_scale ~visible_rect ~focused ~frame target visible max_string_bytes include_data_attrs =
   let nodes = ref [] in
   Lui_store.iter_preorder store (fun id ->
     if matches store target id then begin
@@ -429,6 +447,7 @@ let tree store ~visible_rect ~focused ~frame target visible max_string_bytes inc
           "identifier", bounded_string_prop store id max_string_bytes "accessibility-identifier";
           "label", bounded_string_prop store id max_string_bytes "accessibility-label";
           "text", bounded_string_prop store id max_string_bytes "text";
+          "transition", bounded_string_prop store id max_string_bytes "transition";
           "parentBlockUuid", json_option json_string parent_block_uuid;
           "cmdkItemKey", json_option json_string cmdk_key;
           "key", bounded_string_prop store id max_string_bytes "key";
@@ -439,7 +458,8 @@ let tree store ~visible_rect ~focused ~frame target visible max_string_bytes inc
             rect ] :: !nodes
       end
     end);
-  `Assoc ["frame", `Int frame; "nodes", `List (List.rev !nodes)]
+  `Assoc ["frame", `Int frame; "scale", `Float scale; "backingScale", `Float backing_scale;
+          "nodes", `List (List.rev !nodes)]
 
 let rec block (item : Model.block) : Yojson.Safe.t =
   `Assoc [
@@ -481,12 +501,12 @@ let state (model : Model.t) ~include_blocks ~max_string_bytes ~route ~frame ~sel
   `Assoc [
     "frame", `Int frame; "phase", `String phase;
     "repo", json_option json_string model.repo; "route", `String route;
+    "routeAnchor", json_option json_string (Ui_services.nav_hash_query_param "anchor");
     "rtc", rtc;
     "page", json_option (page ~include_blocks) model.route_page;
     "journals", `List (List.map (page ~include_blocks) model.journals);
     "journalsStatus", `String journals_status;
-    "leftSidebarOpen", `Bool model.left_sidebar_open;
-    "rightSidebarOpen", `Bool model.right_sidebar_open;
+    "leftSidebarOpen", `Bool (Model.sidebar_visible model);
     "selectedText", json_option (fun value -> `String (bounded value)) selected_text;
     "selectedTextBytes", json_option (fun value -> `Int (String.length value)) selected_text;
     "selectedTextTruncated", json_option (fun value -> `Bool (bounded value <> value)) selected_text;

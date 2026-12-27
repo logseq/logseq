@@ -26,6 +26,8 @@ depends: [
   "melange-transit-melange"
   "melange-transit-native"
   "melange-webapi"
+  "mirage-crypto-rng"
+  "mldoc"
   "mtime"
   "ocaml-signal"
   "ptime"

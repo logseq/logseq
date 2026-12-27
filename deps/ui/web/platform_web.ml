@@ -33,10 +33,16 @@ let body_rm_data : string -> unit =
 let reduced_motion : unit -> bool =
   [%mel.raw "function () { return window.matchMedia('(prefers-reduced-motion: reduce)').matches }"]
 
-let prefers_dark : unit -> bool =
-  [%mel.raw
-    "function () { return window.matchMedia('(prefers-color-scheme: \
-     dark)').matches }"]
+type media_query
+external match_media : string -> media_query = "matchMedia" [@@mel.scope "window"]
+external matches : media_query -> bool = "matches" [@@mel.get]
+external listen_media : media_query -> string -> (Js.Json.t -> unit) -> unit =
+  "addEventListener" [@@mel.send]
+
+let dark_scheme = lazy (match_media "(prefers-color-scheme: dark)")
+let prefers_dark () = matches (Lazy.force dark_scheme)
+let on_appearance_change apply =
+  listen_media (Lazy.force dark_scheme) "change" (fun _ -> apply (prefers_dark ()))
 
 external add_document_listener : string -> (Js.Json.t -> unit) -> unit =
   "addEventListener" [@@mel.scope "document"]

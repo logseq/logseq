@@ -529,13 +529,7 @@ let () =
       Native_embed.platform_event
         (Printf.sprintf "window-size\n{\"width\":%g,\"height\":%g}" width height) in
     let pump () = ignore (Native_embed.pump ()) in
-    List.iter (fun right_open ->
-      let app = Option.get !mounted in
-      Native_embed.with_entry_lock (fun () ->
-        if (Lui_app.model app).Model.right_sidebar_open <> right_open then
-          ignore (Lui_app.send app Action.Toggle_right_sidebar);
-        Runtime.signal_set st.right_fraction 0.3;
-        Runtime.signal_set st.left_width 288.);
+    Native_embed.with_entry_lock (fun () -> Runtime.signal_set st.left_width 288.);
       let initial = Signal.get (Signal.value st.left_width) in
       List.iter (fun (width,height) ->
         let count = List.length !observed in
@@ -549,8 +543,7 @@ let () =
           (Signal.get (Signal.value st.viewport_w) = width);
         expect "Native window resizing changed the left sidebar pixel width"
           (abs_float (Signal.get (Signal.value st.left_width) -. initial) < 0.0001))
-        [1000.,700.; 1600.,1000.; 1600.,800.; 1600.,800.; 1440.,900.])
-      [false;true];
+        [1000.,700.; 1600.,1000.; 1600.,800.; 1600.,800.; 1440.,900.];
     observed := [];
     List.iter (fun (w,h) -> resize w h) [1200.,800.; 1000.,700.; 1440.,900.];
     pump ();
@@ -622,6 +615,54 @@ let () =
     check "Disposal must reject pending writes rather than deliver late success"
       (match !seen with ("disposed",Error Ui_task.Cancelled)::_ -> List.length !seen=4 | _ -> false));
   print_endline "native clipboard identity and terminal lifecycle: OK"
+
+let () =
+  let previous = !Host.host_op and revision = Version.revision () in
+  let writes = Queue.create () and links = Queue.create () in
+  let run rev expected =
+    let store = Lui_store.create () in
+    let backend = Lui_protocol.{backend_profile=profile MacOS GenericHost;
+      apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+    Version.set_revision rev;
+    let app = Lui_app.create backend () (fun () _ -> ())
+      (fun _ _ _ -> Help_view.resources ~shortcuts:true ()) in
+    let entry = Native_embed.with_entry_lock in
+    let icon name = List.exists (fun id ->
+      Lui_store.string_prop store id "name" = Some ("app:" ^ name)) (Lui_store.preorder store) in
+    Fun.protect ~finally:(fun () -> entry (fun () -> ignore (Lui_app.dispose app))) (fun () ->
+      entry (fun () ->
+        ignore (Lui_app.start app); ignore (Lui_app.flush app);
+        let id = match Lui_store.find_identifier store "hm-copy-version" with
+          | Some id -> id | None -> failwith "Missing Help version copy control" in
+        (match Lui_store.find_identifier store "hm-revision" with
+         | None -> check "Only builds without a revision omit the link" (rev = "")
+         | Some link ->
+             check "Activate the revision separately" (Lui_app.dispatch_event app (Press link));
+             ignore (Lui_app.flush app);
+             Host.drain ();
+             check "Open the matching commit without copying"
+               (rev <> "" && Queue.take links = "https://github.com/logseq/logseq/commit/" ^ rev
+                && Queue.is_empty writes));
+        check "Activate the Help copy button" (Lui_app.dispatch_event app (Press id));
+        ignore (Lui_app.flush app);
+        Host.drain ());
+      check "Keep the copy icon until the clipboard confirms" (icon "copy" && not (icon "check"));
+      check "Copy sends one clipboard request without navigating" (Queue.length writes = 1 && Queue.is_empty links);
+      let payload = Queue.take writes in
+      let field key = Yojson.Safe.Util.(payload |> member key |> to_string) in
+      check "Copy only the displayed build details" (field "text" = expected);
+      Native_embed.platform_event ("clipboard-write-result\n" ^ Yojson.Safe.to_string
+        (`Assoc ["request-id",`String (field "request-id"); "ok",`Bool true]));
+      entry (fun () -> Host.drain (); ignore (Lui_app.flush app));
+      check "Show the checkmark only after confirmation" (icon "check" && not (icon "copy"))) in
+  Fun.protect ~finally:(fun () -> Host.host_op := previous; Version.set_revision revision) (fun () ->
+    Host.set_host_op (fun name payload ->
+      if name = "clipboard-write" then Queue.add (Yojson.Safe.from_string payload) writes
+      else if name = "open-url" then Queue.add payload links);
+    let version = "Logseq " ^ Version.app in
+    run "123abc456" (version ^ "\nRevision: 123abc456");
+    run "" version);
+  print_endline "native Help copies version and optional revision: OK"
 
 let () = Native_embed.with_entry_lock (fun () ->
   let module S = Editor_state in
@@ -879,10 +920,19 @@ let test_image_resize ~align ~start_width ~minimum = Native_embed.with_entry_loc
       Lui_layout.sync ~width:800. ~height:600. layout store;
       (Option.get (Lui_layout.rect layout id)).Lui_scene.x in
     let resizing () = Lui_query.data_attr store image "data-asset-resizing" = Some "true" in
-    let overlay = Option.get (Lui_store.parent store left) in
+    let module W = Lui_window in
+    let ui = W.Ui.create () and rects = W.Rects.create () in
+    ignore (W.Ui.store_changed ui store);
+    Lui_layout.sync ~width:800. ~height:600. layout store;
+    List.iter (fun id -> Option.iter (Hashtbl.replace rects id) (Lui_layout.rect layout id)) nodes;
+    W.Ui.set_content_rect ui (W.Rects.get rects);
+    let hover x y =
+      W.Ui.handle ui store rects (W.Input.Move (x, y))
+      |> List.iter (function W.Dispatch event -> dispatch event | _ -> ()) in
+    let preview = W.Rects.get rects image in
     let visible id = Lui_store.float_prop store id "opacity" = Some 1. in
     check "Handles are hidden until hover" (not (visible left || visible right));
-    dispatch (PointerEnter overlay);
+    hover (preview.x +. preview.w /. 2.) (preview.y +. preview.h /. 2.);
     check "Hover reveals both handles" (visible left && visible right);
     let left_x = position left and right_x = position right in
     dispatch (PointerDown (left, point left_x));
@@ -893,7 +943,7 @@ let test_image_resize ~align ~start_width ~minimum = Native_embed.with_entry_loc
         check "The opposite grip stays in place" (position right = right_x);
       check "The mounted image stays in live resize mode" (resizing () && !writes = []))
       [-4.; -20.; -8.; 0.];
-    dispatch (PointerLeave overlay);
+    hover (-1.) (-1.);
     check "Handles remain visible during capture" (visible left && visible right);
     dispatch (PointerMove (left, point (left_x +. 180.)));
     check "Left drag previews the minimum width without saving" (size minimum (minimum / 2) && !writes = []);

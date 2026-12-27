@@ -71,6 +71,7 @@ val lazy_rows :
   ?on_end:(unit -> unit) ->
   ?on_scroll_target:(Lui_ui.ui_context -> string -> (unit -> unit) -> unit) ->
   ?initial_rows:int ->
+  ?editor_key:('a -> string) ->
   active_key:string option Signal.signal option ->
   key:('a -> string) ->
   cmp:(string -> string -> int) ->

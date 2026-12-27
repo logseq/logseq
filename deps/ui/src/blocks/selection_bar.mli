@@ -6,5 +6,5 @@ type parent_state =
   | Invalid of string
   | Unsupported_scope of string
   | Ready of string
-val view : model:Model.t Signal.signal -> unit -> Lui_elements.t
+val view : ?panes:bool -> model:Model.t Signal.signal -> unit -> Lui_elements.t
 val child_layer_open : unit -> bool

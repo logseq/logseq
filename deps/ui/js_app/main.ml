@@ -85,19 +85,13 @@ let install_pdf_shortcuts () =
             | "pdf/find" -> Option.iter Pdf_toolbar.toggle_finder !Pdf_toolbar.cur
             | _ -> assert false)
 
-let install_sidebar_cursor () =
-  let set held = Web_dom.body_set_data "sidebar-shift" (string_of_bool held) in
-  let update ev =
-    if Web_dom.ev_key ev = "Shift" then set (Web_dom.ev_shift ev)
-  in
-  Web_dom.el_listen Web_dom.document_el "keydown" update true;
-  Web_dom.el_listen Web_dom.document_el "keyup" update true;
-  add_window_listener "blur" (fun _ -> set false)
-
 let main root =
   Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files;
+  Platform_web.on_appearance_change (fun dark ->
+    if Ui_services.theme_mode () = "system" then
+      Settings_view.apply_theme_dom (if dark then "dark" else "light"));
   Keyboard_capture.install ();
-  install_sidebar_cursor ();
+  Pane_driver_web.install ();
   install_error_reporting ();
   let registry = Lui_extension.registry () in
   Logseq_emoji.register registry;
@@ -263,6 +257,8 @@ let main root =
       | None -> None);
   Plugins_view.webview_section_hook := Some Webview_launcher.section;
   Page.webview_view_hook := Some Webview_view.view;
+  Split_picker.extension_panes := (fun () ->
+    Webview_host.all () |> List.map (fun (p : Webview_host.instance) -> p.id, p.name));
   Properties_view.install ();
   Editor_commands.install ();
   Editor_keys.install_once ();

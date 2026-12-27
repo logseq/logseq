@@ -267,7 +267,7 @@ let formatted_line store id =
 
 let is_flow_candidate store id =
   match Lui_store.string_prop store id "style-class" with
-  | Some ("ed-line" | "markdown-table-cell-text" | "property-value-title" | "block-title-wrap") -> true
+  | Some ("ed-line" | "chats-paragraph" | "markdown-table-cell-text" | "property-value-title" | "block-title-wrap") -> true
   | _ -> Lui_store.prop store id "line-clamp" <> None || formatted_line store id
 
 let clear_node_caches t =
@@ -1078,7 +1078,7 @@ let is_title_flow store id =
 
 let is_flow_root store id =
   match Lui_store.string_prop store id "style-class" with
-  | Some ("ed-line" | "markdown-table-cell-text" | "property-value-title") -> true
+  | Some ("ed-line" | "chats-paragraph" | "markdown-table-cell-text" | "property-value-title") -> true
   | Some "block-title-wrap" ->
       (inline_span_kind (Lui_store.kind store id) && contains_shaped_inline store id)
       || num_prop store id "line-clamp" <> None
@@ -2025,8 +2025,13 @@ let text_ops ?ink_at ?positioned t id (r : Lui_scene.rect) fg s =
     | None -> text_layout ~display_only:true t id r s in
   let w' = Float.max 0. (r.w -. ((tp.tp_pad_left +. tp.tp_pad_right) *. scale)) in
   let lines =
-    if Lui_store.string_prop store id "text-overflow" = Some "ellipsis"
-       && layout.lay_width *. scale > text_fit_width w' then
+    (* A single-line hint can exceed the width of a narrow sidebar.
+       Preserve the full editing layout for typed and composing text. *)
+    if layout.lay_width *. scale > text_fit_width w'
+       && (Lui_store.string_prop store id "text-overflow" = Some "ellipsis"
+           || (Lui_store.kind store id = "search-field"
+               && not (Option.exists ((<>) "") (Lui_store.string_prop store id "text"))
+               && Lui_store.string_prop store id "placeholder" = Some s)) then
       match Lui_text.truncate ~width:(w' /. scale) layout.lay_base s with
       | Some line -> [|line,layout.lay_lines.(0).ll_baseline|]
       | None -> [||]

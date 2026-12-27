@@ -3,7 +3,10 @@ module Http_server = Logseq_native_http.Http_server
 type stream =
   { stream_id : int
   ; close : unit -> unit
+  ; owner : string option
   }
+
+type scoped = { endpoint : Native_mcp_transport.t; live : bool Atomic.t }
 
 type t =
   { invoke : Native_api_dispatcher.invoke
@@ -13,12 +16,14 @@ type t =
   ; mutable transport : Native_mcp_transport.t option
   ; mutable bound_port : int option
   ; mutable config : Native_server_config.config
+  ; scoped : (string, scoped) Hashtbl.t
   ; mutable next_stream_id : int
   ; streams : (string, stream list) Hashtbl.t
   }
 
 let create ~lifecycle invoke =
   { invoke; lifecycle; lock = Mutex.create (); server = None; transport = None; bound_port = None
+  ; scoped = Hashtbl.create 4
   ; config = Native_server_config.default; next_stream_id = 0; streams = Hashtbl.create 8
   }
 
@@ -28,10 +33,43 @@ let current_config t =
   Mutex.unlock t.lock;
   config
 
+let drop_grants t keep =
+  let closed = Mutex.protect t.lock (fun () ->
+    let closed = ref [] in
+    Hashtbl.filter_map_inplace (fun hash grant ->
+      if keep hash then Some grant
+      else (Atomic.set grant.live false; None)) t.scoped;
+    Hashtbl.filter_map_inplace (fun _ streams ->
+      let remaining = List.filter (fun stream ->
+        match stream.owner with
+        | Some hash when not (keep hash) -> closed := stream :: !closed; false
+        | _ -> true) streams in
+      if remaining = [] then None else Some remaining) t.streams;
+    !closed) in
+  List.iter (fun stream -> stream.close ()) closed
+
+let fingerprint token = Digestif.SHA256.(to_raw_string (digest_string token))
+let scoped_prefix = "logseq_agent_"
+
+(* The server keeps only the fingerprint. Each grant has a separate MCP
+   registry, so even tools/list and session initialization are scoped. *)
+let register_agent t ~live ~requests server =
+  Mutex.protect t.lock (fun () ->
+    match t.bound_port with
+    | Some port when t.config.mcp_enabled && Atomic.get live &&
+                     List.mem t.config.host ["127.0.0.1"; "::1"; "localhost"] ->
+        let token = scoped_prefix ^ Native_server_config.random_hex 32 in
+        let hash = fingerprint token in
+        let endpoint = Native_mcp_transport.scoped ~requests ~server ~host:t.config.host ~port in
+        Hashtbl.add t.scoped hash { endpoint; live };
+        Ok (token, (fun () -> drop_grants t ((<>) hash)))
+    | _ -> Error "A running loopback MCP server is required")
+
 let update_config t config =
   Mutex.lock t.lock;
   t.config <- config;
-  Mutex.unlock t.lock
+  Mutex.unlock t.lock;
+  if not config.mcp_enabled then drop_grants t (fun _ -> false)
 
 let index_html config =
   Printf.sprintf
@@ -100,7 +138,7 @@ let remove_stream t session_id stream_id =
   else Hashtbl.replace t.streams session_id streams;
   Mutex.unlock t.lock
 
-let register_stream t req res session_id =
+let register_stream t req res session_id owner =
   Mutex.lock t.lock;
   t.next_stream_id <- t.next_stream_id + 1;
   let stream_id = t.next_stream_id in
@@ -108,12 +146,15 @@ let register_stream t req res session_id =
   let close () =
     try Http_server.res_end res with _ -> ()
   in
-  let stream = { stream_id; close } in
-  Mutex.lock t.lock;
-  let existing = Option.value (Hashtbl.find_opt t.streams session_id) ~default:[] in
-  Hashtbl.replace t.streams session_id (stream :: existing);
-  Mutex.unlock t.lock;
-  Http_server.on_close req (fun () -> remove_stream t session_id stream_id)
+  let stream = { stream_id; close; owner } in
+  let registered = Mutex.protect t.lock (fun () ->
+    if Option.fold ~none:true ~some:(Hashtbl.mem t.scoped) owner then begin
+      let existing = Option.value (Hashtbl.find_opt t.streams session_id) ~default:[] in
+      Hashtbl.replace t.streams session_id (stream :: existing);
+      true
+    end else false) in
+  if registered then Http_server.on_close req (fun () -> remove_stream t session_id stream_id)
+  else close ()
 
 let close_streams t session_id =
   Mutex.lock t.lock;
@@ -177,22 +218,32 @@ let route t req res =
   let config = current_config t in
   let method_ = String.uppercase_ascii (Http_server.req_method req) in
   let path = path_of_url (Http_server.req_url req) in
+  let owner = match Native_server_config.bearer_token
+    (Http_server.header_lookup (Http_server.req_headers req) "authorization") with
+    | Some value when String.starts_with ~prefix:scoped_prefix value -> Some (fingerprint value)
+    | _ -> None in
+  let endpoint = Mutex.protect t.lock (fun () ->
+    match owner with
+    | None -> t.transport
+    | Some hash ->
+        match Hashtbl.find_opt t.scoped hash with
+        | Some grant when Atomic.get grant.live -> Some grant.endpoint
+        | _ -> None) in
   if method_ = "OPTIONS" then
     write_empty res ~status:204 ~headers:preflight_headers
   else if path = "/" && method_ = "GET" then
     write_final res ~status:200
       ~headers:[ "Content-Type", "text/html; charset=utf-8" ]
       ~body:(index_html config)
-  else if not (authorized config req) then
+  else if (match owner with
+    | Some _ -> path <> "/mcp" || not config.mcp_enabled || Option.is_none endpoint
+    | None -> not (authorized config req)) then
     write_json_error ~status:401 res "Access Denied!"
   else if path = "/api" && method_ = "POST" then handle_api t req res
   else if path = "/mcp" && config.Native_server_config.mcp_enabled then
     match method_ with
     | "POST" -> (
-        Mutex.lock t.lock;
-        let transport = t.transport in
-        Mutex.unlock t.lock;
-        match transport with
+        match endpoint with
         | Some transport ->
             write_transport_response res
               (Native_mcp_transport.handle_post transport
@@ -200,10 +251,7 @@ let route t req res =
                  ~body:(Http_server.req_body req))
         | None -> write_json_error ~status:503 res "MCP server is not running")
     | "GET" -> (
-        Mutex.lock t.lock;
-        let transport = t.transport in
-        Mutex.unlock t.lock;
-        match transport with
+        match endpoint with
         | Some transport ->
             let response =
               Native_mcp_transport.handle_get transport
@@ -211,15 +259,12 @@ let route t req res =
             in
             (match response.body, request_session_id req with
              | Native_mcp_transport.Open_sse_stream, Some session_id when response.status = 200 ->
-                 register_stream t req res session_id
+                 register_stream t req res session_id owner
              | _ -> ());
             write_transport_response res response
         | None -> write_json_error ~status:503 res "MCP server is not running")
     | "DELETE" -> (
-        Mutex.lock t.lock;
-        let transport = t.transport in
-        Mutex.unlock t.lock;
-        match transport with
+        match endpoint with
         | Some transport ->
             let session_id = request_session_id req in
             let response =
@@ -267,6 +312,7 @@ and stop t =
   t.transport <- None;
   t.bound_port <- None;
   Mutex.unlock t.lock;
+  drop_grants t (fun _ -> false);
   match server with
   | Some server -> Http_server.close server
   | None -> ()

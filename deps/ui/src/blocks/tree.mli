@@ -6,8 +6,7 @@ type row_extras = {
 type row_setup =
   Lui_ui.ui_context -> Model.block Signal.signal -> Model.block Signal.signal * row_extras
 val reference_button :
-  ?accessibility_identifier:string -> uuid:string -> count:int -> expanded:bool Signal.state ->
-  open_in_sidebar:(string -> unit) -> unit -> Lui_elements.t
+  ?accessibility_identifier:string -> uuid:string -> count:int -> expanded:bool Signal.state ->  unit -> Lui_elements.t
 val reference_panel :
   uuid:string -> expanded:bool Signal.state -> Lui_elements.t -> Lui_elements.t
 val block_key : Model.block -> string

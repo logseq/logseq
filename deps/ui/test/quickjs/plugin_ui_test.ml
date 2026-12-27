@@ -91,6 +91,45 @@ let () =
     (obj ["type", str "math"]) false;
   check_decode "math unknown key rejected"
     (obj ["type", str "math"; "tex", str "x"; "html", str "evil"]) false;
+  List.iter (fun variant ->
+    check_decode ("action tone " ^ variant)
+      (obj ["type", str "button"; "label", str "Continue"; "onPress", cb 2.;
+            "variant", str variant]) true) ["secondary"; "accent"; "success"; "info"; "warning"; "danger"];
+  check_decode "arbitrary tone rejected"
+    (obj ["type", str "button"; "label", str "Continue"; "onPress", cb 2.;
+          "variant", str "#112233"]) false;
+  check_decode "search field requires change action" (obj ["type", str "search-field"]) false;
+  check_decode "search field accepts typed text and actions"
+    (obj ["type", str "search-field"; "value", str "中😀x"; "onChange", cb 1.; "onSubmit", cb 2.]) true;
+  let item id = obj ["id", str id; "label", str "A😀é中"; "icon", str "world"] in
+  let navigation kind items props =
+    obj (["type", str kind; "items", Json.Array items; "onSelect", cb 3.] @ props) in
+  let tabs items = navigation "tab-list" items ["onClose", cb 4.; "onReorder", cb 5.] in
+  let action = obj ["icon", str "plus"; "label", str "New"; "onPress", cb 6.] in
+  let group actions = navigation "tab-list" [||]
+    ["heading", str "Tabs"; "headingActions", Json.Array actions] in
+  (match Plugin_ui.decode (group [|action|]) with
+   | Ok node when Plugin_ui.callbacks node = [3; 6] -> incr pass_count
+   | _ -> failwith "heading actions must be registered with the broker");
+  check_decode "heading actions require a heading"
+    (navigation "tab-list" [||] ["headingActions", Json.Array [|action|]]) false;
+  check_decode "heading actions require a callback"
+    (group [|obj ["icon", str "plus"; "label", str "New"]|]) false;
+  check_decode "heading action limit" (group (Array.make 4 action)) false;
+  check_decode "dock shortcuts" (navigation "shortcut-dock" [|item "x"|] []) true;
+  check_decode "dock rejects tab actions" (navigation "shortcut-dock" [||] ["onClose", cb 2.]) false;
+  check_decode "tab identity independent of label" (tabs [|item "x"; item "y"|]) true;
+  check_decode "duplicate tab identity" (tabs [|item "x"; item "x"|]) false;
+  check_decode "invalid item id" (tabs [|item ""|]) false;
+  check_decode "tab items respect the tree budget"
+    (tabs (Array.init 513 (fun i -> item (string_of_int i)))) false;
+  check_decode "tab items reject arbitrary styles"
+    (tabs [|obj ["id", str "x"; "label", str "X"; "style", str "color"]|]) false;
+  check_decode "tab list rejects raw actions"
+    (navigation "tab-list" [||] ["onReorder", str "action"]) false;
+  (match Plugin_ui.decode (tabs [|item "one"|]) with
+   | Ok node when Plugin_ui.callbacks node = [3; 4; 5] -> incr pass_count
+   | _ -> failwith "tab actions must be registered with the broker");
   check_decode "text-input change required"
     (obj ["type", str "text-input"]) false;
   check_decode "text-input full"

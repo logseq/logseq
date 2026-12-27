@@ -34,6 +34,14 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     for (let i = lo; i < hi; i++) key('ArrowRight', {shiftKey: true});
     await pause(20);
   };
+  const openBeside = uuid => {
+    const link = document.createElement('a');
+    link.className = 'page-ref';
+    link.dataset.uuid = uuid;
+    document.body.append(link);
+    link.dispatchEvent(new MouseEvent('click', {shiftKey: true, bubbles: true, cancelable: true}));
+    link.remove();
+  };
   const fixture = async (titles, child = false) => {
     key('Escape');
     await pause(50);
@@ -275,7 +283,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       assert(!saved[':logseq.property.node/display-type'], {saved});
     }
   });
-  await test('Regression: Hide from node applies to direct sidebar blocks', async () => {
+  await test('Regression: Hide from node applies to blocks opened in a pane', async () => {
     const {blocks} = await fixture(['x', 'y']);
     key('Escape');
     const tag = await logseq.api.get_tag('logseq.class/Math-block');
@@ -284,8 +292,8 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       for (const [i, block] of blocks.entries()) {
         if (i) await logseq.api.upsert_block_property(tag.uuid, hidden, false, {});
         await logseq.api.add_block_tag(block.uuid, tag.uuid);
-        await logseq.api.open_in_right_sidebar(block.uuid);
-        const row = () => document.querySelector('#right-sidebar #ls-block-' + block.uuid);
+        openBeside(block.uuid);
+        const row = () => document.querySelector('.ls-pane[data-active="true"] #ls-block-' + block.uuid);
         await wait(() => row()?.querySelector('[data-node-type="math"]'));
         const chip = row().querySelector('.block-tag[data-tag-uuid="' + tag.uuid + '"]');
         assert(!!chip === (i === 1), {i, chip: chip?.textContent});
@@ -1569,14 +1577,15 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       if (held && !released) Reflect.apply(original, held.worker, [held.message, ...held.rest]);
     }
   });
-  await test('Review follow-up: Enter reopens the selected sidebar occurrence', async () => {
+  await test('Review follow-up: Enter reopens the selected pane occurrence', async () => {
     const {page, blocks} = await fixture(['shared occurrence']); key('Escape'); await pause(100);
-    await logseq.api.open_in_right_sidebar(page.uuid);
-    const selector = '[data-cid="sidebar"] #block-content-' + blocks[0].uuid;
+    openBeside(page.uuid);
+    const selector = '[data-cid^="pane-"] #block-content-' + blocks[0].uuid;
+    const inPane = () => input()?.closest('[data-cid]')?.dataset.cid.startsWith('pane-');
     await wait(() => document.querySelector(selector));
-    document.querySelector(selector).click(); await wait(() => input()?.closest('[data-cid]')?.dataset.cid === 'sidebar');
+    document.querySelector(selector).click(); await wait(inPane);
     key('Escape'); await pause(100); key('Enter'); await pause(300);
-    assert(input()?.closest('[data-cid]')?.dataset.cid === 'sidebar', {scope: input()?.closest('[data-cid]')?.dataset.cid});
+    assert(inPane(), {scope: input()?.closest('[data-cid]')?.dataset.cid});
   });
   await test('Review follow-up: vertical navigation does bounded fragment discovery', async () => {
     await fixture([Array.from({length: 500}, (_, i) => 'Line ' + i + ' **bold** and `code` https://example.com').join('\n')]);
@@ -1660,13 +1669,13 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     const titles = (await logseq.api.get_page_blocks_tree(page.uuid)).map(b => b.content);
     assert(titles.join('|') === 'internal original|external replacement', {titles});
   });
-  await test('Review: sidebar navigation and selection stay in their tree', async () => {
+  await test('Review: pane navigation and selection stay in their tree', async () => {
     await fixture(['main block']); key('Escape'); await pause(100);
-    const name = 'Sidebar review ' + crypto.randomUUID();
+    const name = 'Pane review ' + crypto.randomUUID();
     const page = await logseq.api.create_page(name, {}, {});
-    const first = await logseq.api.append_block_in_page(name, 'sidebar first', {});
-    const second = await logseq.api.append_block_in_page(name, 'sidebar second', {});
-    await logseq.api.open_in_right_sidebar(page.uuid);
+    const first = await logseq.api.append_block_in_page(name, 'pane first', {});
+    const second = await logseq.api.append_block_in_page(name, 'pane second', {});
+    openBeside(page.uuid);
     await wait(() => document.getElementById('block-content-' + first.uuid));
     const content = document.getElementById('block-content-' + first.uuid);
     content.scrollIntoView(); content.click(); await wait(() => input()?.id.endsWith(first.uuid));
@@ -1677,7 +1686,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     key('Escape'); await pause(100);
     const copied = new DataTransfer();
     document.body.dispatchEvent(new ClipboardEvent('copy', {clipboardData: copied, bubbles: true, cancelable: true}));
-    assert(copied.getData('text/plain') === '- sidebar first\n', {copied: copied.getData('text/plain')});
+    assert(copied.getData('text/plain') === '- pane first\n', {copied: copied.getData('text/plain')});
   });
   await test('Review: navigation resets selection to the current page tree', async () => {
     const {blocks} = await fixture(['old zoom']); key('Escape'); await pause(100);

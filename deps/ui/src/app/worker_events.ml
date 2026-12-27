@@ -274,16 +274,16 @@ let init () =
        | [ Wire.String repo; payload ] -> on_index_progress repo payload
        | _ -> ());
       Js.Promise.resolve Wire.Nil);
-  Runtime.on_navigate := (fun () ->
-      Editor_actions.flush_edit ();
-      Editor_actions.structure_owner := None;
-      Option.iter Editor_actions.retire_split !Editor_actions.active_split_batch;
+  Runtime.on_navigate := (fun destination ->
       Subs.clear_pending_deltas ();
-      (* a route change abandons the old page's selection/editor state —
-         leaving `selected` behind keeps the selection action bar visible
-         on the freshly loaded page *)
-      Editor_actions.cancel_pending_focus ();
-      if Editor_state.ready () then Editor_actions.clear_selection ~scope:"main" ());
+      if not (Option.exists Layout_state.owns_editor destination) then begin
+        Editor_actions.flush_edit ();
+        Editor_actions.structure_owner := None;
+        Option.iter Editor_actions.retire_split !Editor_actions.active_split_batch;
+        Editor_actions.cancel_pending_focus ();
+        if Editor_state.ready () && not (Option.exists Layout_state.owns_selection destination) then
+          Editor_actions.clear_selection ~scope:"main" ()
+      end);
   List.iter (fun event ->
     Ui_services.dom_on_document_event ~capture:true event
       (fun _ -> Editor_state.note_ui_input ()))

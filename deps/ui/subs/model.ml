@@ -301,7 +301,6 @@ type t =
   ; repos : string list
   ; theme_dark : bool
   ; left_sidebar_open : bool
-  ; right_sidebar_open : bool
   ; editing_title : bool
   ; title_edit_click : (float * float) option
   ; page_menu
@@ -309,13 +308,12 @@ type t =
         (* anchor cx/top/bottom, with_app_items, page uuid *)
     (* click position + with_app_items (toolbar dots vs page context
        menu) + the menu page uuid; uuid None = resolve from the current
-       route like cljs right-sidebar/get-current-page *)
+       route *)
   ; appearance : bool
     (* cljs :ui/toggle-appearance popup anchored to .toolbar-dots-btn *)
   ; toasts : toast list
   ; toast_next : int
   ; unlinked_open : bool
-  ; help_open : bool
   ; unlinked_blocks : block list
   ; rtc : rtc option
   ; index_build : index_build
@@ -328,6 +326,11 @@ type t =
                       reassigned — cheap revision for dyn ~equal so
                       block trees are never structurally compared *)
   }
+
+let sidebar_enabled model =
+  Wire.get model.graph_config "feature/enable-left-sidebar?" <> Some (Wire.Bool false)
+
+let sidebar_visible model = model.left_sidebar_open && sidebar_enabled model
 
 let flashcards_enabled model =
   Wire.get model.graph_config "feature/enable-flashcards?" <> Some (Wire.Bool false)
@@ -353,7 +356,6 @@ let initial =
       (match Platform.local_storage_get "ls-left-sidebar-open?" with
        | Some "true" -> true
        | _ -> false)
-  ; right_sidebar_open = false
   ; editing_title = false
   ; title_edit_click = None
   ; page_menu = None
@@ -361,7 +363,6 @@ let initial =
   ; toasts = []
   ; toast_next = 0
   ; unlinked_open = true
-  ; help_open = false
   ; unlinked_blocks = []
   ; rtc = None
   ; index_build =

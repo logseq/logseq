@@ -29,3 +29,6 @@ type patch =
 val empty_patch : patch
 val save_patch : ?path:string -> patch -> config
 val validate_auth_token : tokens:token list -> string option -> bool
+
+val bearer_token : string option -> string option
+val random_hex : int -> string
