@@ -38,6 +38,7 @@ let schema =
         ; Lui_extension.event_field "committed-url" Lui_extension.StringScalar true
         ; Lui_extension.event_field "can-back" Lui_extension.BoolScalar true
         ; Lui_extension.event_field "can-forward" Lui_extension.BoolScalar true
+        ; Lui_extension.event_field "presented" Lui_extension.BoolScalar true
         ; Lui_extension.event_field "loading" Lui_extension.BoolScalar true
         ; Lui_extension.event_field "error" Lui_extension.StringScalar false
         ]
@@ -45,10 +46,13 @@ let schema =
 
 let register registry = Lui_extension.register_component registry schema
 
+type address_edit = { value : string; invalid : bool }
+
 type navigation = {
   can_back : bool;
   can_forward : bool;
   loading : bool;
+  has_document : bool;
 }
 
 let ascii_whitespace value =
@@ -147,6 +151,7 @@ let browser_surface leaf_id repo target command_s navigation failure =
           { can_back = bool_field "can-back"
           ; can_forward = bool_field "can-forward"
           ; loading = bool_field "loading"
+          ; has_document = bool_field "presented"
           };
         (match kind with
          | "commit" when valid_http_url url ->
@@ -154,7 +159,8 @@ let browser_surface leaf_id repo target command_s navigation failure =
            Signal.set failure None;
            commit_url repo leaf_id url
          | "error" ->
-           Signal.set failure (Some (if valid_http_url url then url else Runtime.signal_get target));
+           let failed = if valid_http_url url then url else Runtime.signal_get target in
+           Signal.set failure (Some failed);
            Signal.set target (string_field "committed-url")
          | "stop" -> Signal.set target url
          | "navigate" -> Signal.set failure None
@@ -178,14 +184,19 @@ let view ~frame leaf_id initial =
     let command = Signal.state context.Lui_ui.ui_scheduler "0" in
     let navigation =
       Signal.state context.Lui_ui.ui_scheduler
-        { can_back = false; can_forward = false; loading = false }
+        { can_back = false; can_forward = false; loading = false; has_document = false }
     in
-    let error = Signal.state context.Lui_ui.ui_scheduler "" in
     let draft_s = Signal.value draft in
     let target_s = Signal.value target in
     let command_s = Signal.value command in
     let navigation_s = Signal.value navigation in
-    let error_s = Signal.value error in
+    let failure_s = Signal.value failure in
+    let message = Logseq_el.own context (Signal.map2 (fun edit failed ->
+      match edit, failed with
+      | Some { invalid = true; _ }, _ -> Some `Invalid
+      | Some { value; _ }, Some url when value <> url -> None
+      | _, Some url -> Some (`Load url)
+      | _, None -> None) draft_s failure_s) in
     let command_seq = ref 0 in
     let send_command action =
       incr command_seq;
@@ -193,22 +204,21 @@ let view ~frame leaf_id initial =
     in
     let navigate url =
       Signal.set failure None;
-      Signal.set error "";
       if Runtime.signal_get target = url then send_command "navigate"
       else Signal.set target url;
       !request_page_focus leaf_id
     in
     let submit () =
       let input = match Runtime.signal_get draft with
-        | Some value -> value
+        | Some edit -> edit.value
         | None -> Runtime.signal_get target in
       match normalize_url input with
       | Ok url -> navigate url
-      | Error _ -> Signal.set error (I18n.t "browser/invalid-url")
+      | Error _ -> Signal.set draft (Some { value = input; invalid = true })
     in
     let edit focused =
-      Signal.set draft (if focused then Some (Runtime.signal_get target) else None);
-      Signal.set error ""
+      let value = Option.value (Runtime.signal_get failure) ~default:(Runtime.signal_get target) in
+      Signal.set draft (if focused then Some { value; invalid = false } else None)
     in
     let surface () =
       browser_surface leaf_id
@@ -217,7 +227,8 @@ let view ~frame leaf_id initial =
     in
     let start =
       column ~key:"browser-start" ~grow:1. ~min_height:0 ~main:`center ~cross:`center
-        [ if_ ~test:(reactive Option.is_none (Signal.value failure))
+        [ if_ ~test:(reactive (fun nav failure -> not nav.has_document && failure = None)
+              navigation_s failure_s)
           (text ~key:"browser-start-copy" ~value:(I18n.t "browser/start") ~padding_horizontal:16
             ~foreground:"hsl(var(--muted-foreground))" ~font_size:"0.875rem" []) ]
     in
@@ -251,33 +262,36 @@ let view ~frame leaf_id initial =
               ~accessibility_identifier:(Printf.sprintf "browser-%d-address" leaf_id)
               ~label:(I18n.t "browser/address-label")
               ~placeholder:(I18n.t "browser/address-placeholder")
-              ~text:(reactive (fun edit url -> match edit with Some value -> value | None -> compact_url url) draft_s target_s)
-              ~on_input:(fun value ->
-                Signal.set draft (Some value);
-                if Runtime.signal_get error <> "" then Signal.set error "")
+              ~text:(reactive (fun edit url failed ->
+                match edit, url, failed with
+                | Some edit, _, _ -> edit.value
+                | None, "", Some attempted -> compact_url attempted
+                | None, _, _ -> compact_url url) draft_s target_s failure_s)
+              ~on_input:(fun value -> Signal.set draft (Some { value; invalid = false }))
               ~on_submit:submit [])])
           ]
     in
     frame (Some toolbar) (
     column ~key:(Printf.sprintf "browser-pane-%d" leaf_id) ~grow:1. ~min_height:0
       ~style_class:"cp__browser-pane"
-      [ if_ ~test:(reactive (fun message -> message <> "") error_s)
-          (text ~key:"browser-url-error" ~foreground:"hsl(var(--destructive))"
-             ~font_size:"0.75rem" ~padding_horizontal:8 ~padding_vertical:2
-             ~value:(reactive Fun.id error_s) [])
-      ; reactive (function
+      [ reactive ~equal:( = ) (function
           | None -> box ~display:`none []
-          | Some url ->
+          | Some `Invalid ->
+            text ~key:"browser-url-error" ~foreground:"hsl(var(--destructive))"
+              ~font_size:"0.75rem" ~padding_horizontal:8 ~padding_vertical:2
+              ~value:(I18n.t "browser/invalid-url") []
+          | Some (`Load url) ->
+            let destination = compact_url url ^ Uri.path (Uri.of_string url) in
             row ~cross:`center ~padding_horizontal:8 ~gap:6
               [ text ~grow:1. ~min_width:0 ~font_size:"0.8125rem"
                   ~foreground:"hsl(var(--destructive))"
-                  ~value:(I18n.t1 "browser/load-error" (compact_url url)) []
+                  ~white_space:`nowrap ~truncate:true ~text_overflow:`ellipsis
+                  ~value:(I18n.t1 "browser/load-error" destination) []
               ; Ui_components.button ~key:"retry" ~variant:`ghost ~size:`sm
                   ~text:(I18n.t "browser/retry")
                   ~accessibility_identifier:(Printf.sprintf "browser-%d-retry" leaf_id)
-                  ~on_press:(fun () -> navigate url) [] ]) (Signal.value failure)
-      ; reactive
-          ~equal:(fun a b -> (a = "") = (b = ""))
-          (fun url -> if url = "" then start else surface ())
-          target_s
+                  ~on_press:(fun () -> navigate url) [] ]) message
+      ; stack ~grow:1. ~min_height:0
+          [ start
+          ; if_ ~test:(reactive (fun url -> url <> "") target_s) (surface ()) ]
       ]))

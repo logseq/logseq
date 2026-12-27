@@ -1387,12 +1387,13 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
     return { LOGSEQ_NATIVE_WEBVIEW_DEBUG: '1' };
   } }));
 
-test('native-browser protects address edits during navigation and recovers from failure',
+test('native-browser-navigation-recovery',
   { skip: process.platform !== 'darwin' }, async t => {
-    let pending, stopping = false, cancelled = false;
+    let pending, failSlow = false, stopping = false, cancelled = false;
     let firstAttempt = true, retryAllowed = false;
     const server = createServer((req, res) => {
       if (req.url === '/slow') {
+        if (failSlow) return req.socket.destroy();
         pending = res;
         return;
       }
@@ -1402,7 +1403,7 @@ test('native-browser protects address edits during navigation and recovers from 
         return;
       }
       if (req.url === '/one' && firstAttempt) return req.socket.destroy();
-      if (req.url === '/retry' && !retryAllowed) return req.socket.destroy();
+      if (req.url.startsWith('/retry?') && !retryAllowed) return req.socket.destroy();
       res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
       res.end('<p>Browser fixture</p>');
     });
@@ -1427,11 +1428,20 @@ test('native-browser protects address edits during navigation and recovers from 
         return field?.text === new URL(origin).host && !field.focused;
       });
       const location = () => key('L', [mod]);
+      const invalidMessage = async () => (await nodes()).some(n => n.text === 'Enter a valid HTTP or HTTPS address.');
       const submit = async path => { await type(origin + path); await key('Return'); };
       const press = async name => {
         await waitFor(name, 5000, () => node(name));
         await send('click', { target: { identifier: control(name) } });
       };
+      await editing('');
+      await submit('/stop');
+      await waitFor('first page pending', 5000, () => stopping);
+      assert.ok((await nodes()).some(n => n.text === 'Drag selected text into a note to include its source.'));
+      await press('reload');
+      await waitFor('first load stopped', 5000, () => cancelled);
+      stopping = cancelled = false;
+      await press('address');
       await editing('');
       await type('unsubmitted');
       await key('Escape');
@@ -1443,6 +1453,16 @@ test('native-browser protects address edits during navigation and recovers from 
       await send('preedit', { text: '', cursor: 0 });
       await key('Return');
       await waitFor('first request failed', 5000, () => node('retry'));
+      await idle();
+      await location();
+      await editing(origin + '/one');
+      await type('not a url');
+      await key('Return');
+      await waitFor('only the invalid draft is actionable', 3000, async () =>
+        !(await node('retry')) && await invalidMessage());
+      await key('Escape');
+      await editing(origin + '/one');
+      await waitFor('cancel restores retry', 5000, () => node('retry'));
       firstAttempt = false;
       await press('retry');
       await waitFor('first commit', 5000, () => saved() === origin + '/one');
@@ -1466,6 +1486,27 @@ test('native-browser protects address edits during navigation and recovers from 
       await editing(draft);
       await key('Escape');
       await idle();
+      for (const fail of [true, false]) {
+        pending = undefined;
+        await location();
+        await submit('/slow');
+        await waitFor('reload before invalid draft', 5000, async () =>
+          pending && (await node('reload'))?.label === 'Stop loading');
+        await location();
+        await type('invalid draft');
+        await key('Return');
+        await waitFor('draft validation', 3000, invalidMessage);
+        failSlow = fail;
+        if (fail) pending.destroy();
+        else pending.end('<p>Finished loading</p>');
+        await waitFor('previous load settled', 5000, async () => (await node('reload'))?.label === 'Reload');
+        failSlow = false;
+        await editing('invalid draft');
+        assert.ok(await invalidMessage());
+        assert.equal(await node('retry'), undefined);
+        await key('Escape');
+        await idle();
+      }
       await location();
       await editing(origin + '/slow');
       await key('Tab', ['Shift']);
@@ -1500,15 +1541,30 @@ test('native-browser protects address edits during navigation and recovers from 
       assert.equal(saved(), origin + '/slow');
       await press('address');
       await location();
-      await submit('/retry');
+      const destination = '/retry?query=private#section';
+      await submit(destination);
       await waitFor('failed navigation', 5000, () => node('retry'));
       assert.equal(saved(), origin + '/slow');
+      assert.ok((await nodes()).some(n => n.text === 'Couldn’t open ' + new URL(origin).host + '/retry.'));
+      await location();
+      await editing(origin + destination);
+      const retryFocused = () => waitFor('focused Retry', 3000, async () => (await node('retry'))?.focused);
+      await key('Tab');
+      await retryFocused();
+      await key('Tab', ['Shift']);
+      await editing(origin + destination);
+      await key('Tab');
+      await retryFocused();
+      await key('Tab');
+      await idle();
+      await key('Tab', ['Shift']);
+      await retryFocused();
       retryAllowed = true;
-      await press('retry');
-      await waitFor('successful retry', 5000, () => saved() === origin + '/retry');
+      await key('Return');
+      await waitFor('successful retry', 5000, () => saved() === origin + destination);
       await idle();
       await location();
-      await editing(origin + '/retry');
+      await editing(origin + destination);
       pending = undefined;
       await submit('/slow');
       await waitFor('second pending request', 5000, () => pending);
