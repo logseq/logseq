@@ -25,8 +25,8 @@ let catalog =
       description = "settings.core-plugins/terminal-desc"; config = "feature/enable-terminal?" } ]
 
 let supported = function
-  | Layout | Left_sidebar | Flashcards -> true
-  | Chats | Browser | Terminal -> Platform.desktop
+  | Layout | Left_sidebar | Flashcards | Chats -> true
+  | Browser | Terminal -> Platform.desktop
 
 let available () = List.filter (fun p -> supported p.id) catalog
 

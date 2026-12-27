@@ -8715,7 +8715,15 @@ let test_core_plugins () =
   let module L = Layout_model in
   let off key = { Model.initial with graph_config = Wire.Map [Wire.kw key, Wire.Bool false] } in
   check "Web exposes only the built-ins it can render"
-    (List.map (fun (p : C.plugin) -> p.id) (C.available ()) = [C.Layout; C.Left_sidebar; C.Flashcards]);
+    (List.map (fun (p : C.plugin) -> p.id) (C.available ()) = [C.Layout; C.Left_sidebar; C.Flashcards; C.Chats]);
+  check "Chats can be disabled on web" (not (C.enabled Chats (off "feature/enable-chats?")));
+  check "Chat history preserves Unicode text and provider separators"
+    (Chats_graph.strip (Chats_graph.prefix "Claude") {js|Claude · 中😀|js} = Some {js|中😀|js});
+  check "Chat drafts trim Unicode spaces without changing emoji"
+    (Ui_unicode.trim_js_whitespace {js|　👩‍💻 |js} = {js|👩‍💻|js});
+  check "Truncating a chat label keeps graphemes intact"
+    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true {js|a👩‍💻中|js} 3 = "a");
+
   let disabled = { (off "feature/enable-left-sidebar?") with left_sidebar_open = true } in
   check "Sidebar can be disabled independently and remembers its open state"
     (not (C.enabled Left_sidebar disabled) && not (Model.sidebar_visible disabled)

@@ -103,6 +103,36 @@ The Web stylesheet vendored at `../../resources/css/lui.css` and icons under
 `platform/web/src/lui.css` source rather than its compiled `dist` stylesheet;
 the root `pnpm css:build` compiles it with app styles.
 
+## Chats
+
+Open Chats from the split picker. Native starts a local Node.js worker per
+provider. On the web, choose **Copy start command** and run it in the repository
+root on the same computer as the browser. For example, a local development tab
+at `http://localhost:3001` uses the following command.
+
+```sh
+node deps/ui/native/chats_server.mjs http://localhost:3001
+```
+
+Use the exact origin of a trusted Logseq tab. The service listens on
+`127.0.0.1:11439` and accepts HTTPS origins or local HTTP origins. Paste the
+terminal's pairing code into Chats. Keep the terminal open while chatting.
+Stopping the service invalidates its code. The browser keeps the code in memory.
+
+- **Claude Code** uses the installed CLI and its login flow. Set
+  `LOGSEQ_CLAUDE_BIN` to an absolute path for a nonstandard installation.
+  Disconnecting closes the Chats connection and leaves the CLI signed in.
+- **Anthropic API** uses `ANTHROPIC_API_KEY` in the environment of the native
+  app or local service. API usage is billed separately.
+- **Ollama** uses a local HTTP endpoint, initially `http://localhost:11434`.
+  Change the address under **Models and connections** before connecting.
+  Only local models are listed. Images require a vision model.
+
+Paste, drop or pick images, PDF files and UTF-8 text files. Attachments go to
+the selected provider for one turn. Only the prompt and completed reply are
+saved to the graph. Streaming previews and cancelled replies stay out of the
+graph. Graph tools require a separate grant in native ChatGPT sessions.
+
 ## macOS WebView desktop release
 
 The optional LUI desktop host loads the production Web frontend at

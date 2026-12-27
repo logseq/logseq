@@ -1072,6 +1072,17 @@ test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGEN
     const draft = 'chats-' + id + '-draft';
     await click('chats-' + id + '-signin');
     await click(draft);
+    const control = name => 'chats-' + id + '-' + name;
+    const pane = (await node(control('pane'))).rect;
+    const button = (await node(control('send'))).rect;
+    assert.equal(button.width, button.height);
+    const gap = pane.y + pane.height - button.y - button.height;
+    assert.ok(gap >= 0 && gap < 75, 'Composer stays at the bottom of an empty chat');
+    const file = join(require('node:path').dirname(fixture.socketPath), 'Trip.md');
+    writeFileSync(file, '中😀');
+    await send('drop-files', { paths: [file] });
+    await node(control('remove-0'));
+    await click(draft);
     await send('type', { text: 'Unsent question' });
     assert.equal((await node(draft)).text, 'Unsent question');
     await click('ws-new');
@@ -1080,6 +1091,10 @@ test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGEN
     assert.ok(!other.some(n => n.identifier === draft || n.text === 'Unsent question'));
     await click('ws-1');
     assert.equal((await node(draft)).text, 'Unsent question');
+    assert.equal((await node(control('send'))).rect.y, button.y);
+    await click(control('remove-0'));
+    await send('wait');
+    assert.ok(!(await send('tree', { visible: true })).nodes.some(n => n.identifier === control('remove-0')));
   }));
 
 test('native-chats-opens-without-sign-in-or-graph-writes', () => withHost(async fixture => {

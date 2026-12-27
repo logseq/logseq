@@ -573,7 +573,7 @@ let chat_save_probe () =
   let open Lui_protocol in
   let turn = Chats_graph.turn None "Follow up" "Saved reply" in
   let saved : Chats_pane.conversation_state =
-    {draft=""; note=None; thread=None; messages=[]; save=Some (turn, Js.Promise.reject (Failure "write failed"))} in
+    {draft=""; files=[]; model=None; note=None; thread=None; messages=[]; save=Some (turn, Js.Promise.reject (Failure "write failed"))} in
   let refresh = Runtime.hooks.refresh_after_ops and models = !Chats_client.models in
   let flush = !Runtime.app_flush and source = !Runtime.model_source in
   let gate, release, _ = Ui_task.pending () and committed = ref false in
@@ -589,10 +589,18 @@ let chat_save_probe () =
     ignore (Lui_app.start app);
     Runtime.flush_now ();
     app, store in
-  Chats_client.models := [{slug="fixture"; name="Fixture"}];
+  let fixture = {Chats_client.slug="fixture"; name="Fixture"; provider=ChatGPT; vision=true; pdf=true} in
+  saved.model <- Some fixture;
+  Chats_client.models := [fixture];
   Hashtbl.add Chats_pane.conversations (repo,42) saved;
   Runtime.hooks.refresh_after_ops <- (fun () -> committed := true; gate);
   let app, store = mount () in
+  Chats_client.models := [];
+  Chats_client.notify ();
+  Runtime.flush_now ();
+  check "a disconnected provider cannot hide local save recovery"
+    (Option.is_some (Lui_store.find_identifier store "chats-42-retry") &&
+     Option.is_some (Lui_store.find_identifier store "chats-42-discard"));
   let retry = Option.get (Lui_store.find_identifier store "chats-42-retry") in
   ignore (Lui_app.dispatch_event app (Press retry));
   Runtime.flush_now ();
@@ -608,6 +616,59 @@ let chat_save_probe () =
   ignore (Lui_app.dispose next);
   check "next prompt uses the committed thread"
     (saved.thread = Some turn.thread && saved.messages = promise (Chats_graph.messages repo turn.thread));
+  let module C = Chats_client in
+  let worker : C.worker = { provider=ChatGPT; write=ignore; pending=None } in
+  Hashtbl.add C.workers ChatGPT worker;
+  let writes = ref 0 in
+  Runtime.hooks.refresh_after_ops <- (fun () -> incr writes; Ui_task.resolve ());
+  C.models := [fixture];
+  saved.model <- Some fixture;
+  saved.draft <- "Next question";
+  let app, store = mount () in
+  let press suffix =
+    let button = Option.get (Lui_store.find_identifier store ("chats-42-" ^ suffix)) in
+    ignore (Lui_app.dispatch_event app (Press button));
+    Runtime.flush_now () in
+  let previous = saved.messages in
+  let read () = promise (Chats_graph.messages repo turn.thread) in
+  let emit event =
+    (Option.get worker.pending).receive event;
+    Runtime.flush_now () in
+  press "send";
+  emit (C.Delta "Streaming");
+  let visible = ref false in
+  Lui_store.iter_preorder store (fun id ->
+    if Lui_store.string_prop store id "text" = Some "Streaming" then visible := true);
+  check "the first delta renders before completion" !visible;
+  check "preview does not write message blocks" (read () = previous && !writes = 0);
+  press "stop";
+  check "cancel discards streamed output" (read () = previous && !writes = 0);
+  press "send";
+  emit (C.Delta "First ");
+  emit (C.Delta "second");
+  check "multiple deltas stay in memory" (read () = previous && !writes = 0);
+  emit (C.Complete "First second");
+  spin (fun () -> !writes > 0);
+  check "one transaction appends one question and one complete answer"
+    (read () = previous @ [{Chats_graph.role=User; text="Next question"};
+                           {Chats_graph.role=Assistant; text="First second"}] && !writes = 1);
+  ignore (Lui_app.dispose app);
+  Hashtbl.remove C.workers ChatGPT;
+  C.models := [];
+  saved.model <- None;
+  let second, store = mount () in
+  C.models := [fixture];
+  C.notify ();
+  Runtime.flush_now ();
+  let signin = Option.get (Lui_store.find_identifier store "chats-42-signin") in
+  let commands = ref [] in
+  Hashtbl.add C.workers ChatGPT {worker with write=(fun v -> commands := v :: !commands); pending=None};
+  ignore (Lui_app.dispatch_event second (Press signin));
+  Runtime.flush_now ();
+  check "a second pane can use an existing connection without a second login"
+    (!commands = [] && Option.is_some (Lui_store.find_identifier store "chats-42-draft"));
+  ignore (Lui_app.dispose second);
+  Hashtbl.remove C.workers ChatGPT;
   Hashtbl.remove Chats_pane.conversations (repo,42);
   Runtime.hooks.refresh_after_ops <- refresh;
   Runtime.app_flush := flush;
@@ -615,8 +676,19 @@ let chat_save_probe () =
   Chats_client.models := models
 
 let chat_preview_probe () =
-  let module S = Chats_markdown.Stream in
+  check "Chat history preserves Unicode text and provider separators"
+    (Chats_graph.strip (Chats_graph.prefix "Claude") {js|Claude · 中😀|js} = Some {js|中😀|js});
+  check "Chat drafts trim Unicode spaces without changing emoji"
+    (Ui_unicode.trim_js_whitespace {js|　👩‍💻 |js} = {js|👩‍💻|js});
+  check "Truncating a chat label keeps graphemes intact"
+    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true {js|a👩‍💻中|js} 3 = "a");
+  let module S = Chats_stream in
   let stream = S.create () in
+  check "publish the first text delta immediately" (S.append stream "Hello");
+  ignore (S.snapshot stream);
+  check "coalesce a burst of short deltas" (not (S.append stream " world"));
+  check "the next preview includes every delta" (S.snapshot stream = ["Hello world"]);
+  S.reset stream;
   let previous = ref [] and parsed = ref 0 in
   let publish () =
     let chunks = S.snapshot stream in
