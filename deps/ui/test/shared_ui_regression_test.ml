@@ -484,6 +484,7 @@ let settings_config ~registry ~profile ~finish =
       Sdk_config.published_config:=None;
       let config checked = Wire.Map [Wire.kw "ui/show-brackets?",Wire.Bool checked;
         Wire.kw "start-of-week",Wire.Int 2;Wire.kw "custom-fixture",Wire.String "retained"] in
+      let journal_reads = ref 0 in
       let files=Hashtbl.create 2 in
       List.iter (fun repo -> Hashtbl.add files repo (config false))
         ["settings-config-fixture";"second-settings-fixture"];
@@ -495,6 +496,7 @@ let settings_config ~registry ~profile ~finish =
         | "thread-api/get-file-content",[Wire.String repo;Wire.String "logseq/config.edn"] ->
             Js.Promise.resolve (Wire.String (Edn.to_string (Hashtbl.find files repo)))
         | "thread-api/pull",[Wire.String repo;Wire.String _;_] ->
+            incr journal_reads;
             ignore (Hashtbl.find files repo);
             Js.Promise.resolve Wire.Nil
         | "thread-api/transact",Wire.String repo::Wire.Array [file]::_ ->
@@ -507,7 +509,10 @@ let settings_config ~registry ~profile ~finish =
       let session=S.mount ~registry ~profile ~initial:!current
         ~reducer:(fun model action ->
           let updated=Update.update model action in current:=updated;updated)
-        ~view:(fun _ ms _ -> match owner with
+        ~view:(fun ctx ms _ ->
+          Settings_state.ensure ctx;
+          Settings_state.bind_journal_format ctx ms;
+          match owner with
           | "appearance" -> Settings_page.appearance_body ms
           | "page" -> Settings_page.view ms
           | _ -> Settings_page.modal_body ms) () in
@@ -521,7 +526,6 @@ let settings_config ~registry ~profile ~finish =
          | Action.Graph_config_loaded ("second-settings-fixture",_) -> !complete ()
          | _ -> ());
         changed);
-      if owner<>"appearance" then (Settings_state.set_tab "editor";S.flush session);
       let switch_for label =
         let rec descendant node =
           if node.M.kind="switch" then Some node else
@@ -531,6 +535,23 @@ let settings_config ~registry ~profile ~finish =
           | None -> containing (Hashtbl.find session.S.tree.M.nodes (Option.get node.M.parent)) in
         containing (List.find (fun node -> M.string_prop node "text"
           =Some (I18n.t label)) (nodes session)) in
+      if owner <> "appearance" then begin
+        Settings_state.set_tab "developer";
+        Settings_state.set (fun state -> {state with date_format = "yyyy-MM-dd"});
+        S.flush session;
+        let developer () = (switch_for "settings.advanced/developer-mode").M.id in
+        let mounted = developer () and reads = !journal_reads in
+        ignore (Lui_app.send session.S.app (Action.Repos_loaded ["settings-config-fixture"]));
+        S.flush session;
+        check (owner ^ " keeps the selected date format across same-graph updates")
+          ((Settings_state.value ()).date_format = "yyyy-MM-dd");
+        check (owner ^ " keeps developer controls mounted on same-graph data updates")
+          (developer () = mounted);
+        check (owner ^ " avoids reloading journal settings on same-graph data updates")
+          (!journal_reads = reads);
+        Settings_state.set_tab "editor";
+        S.flush session
+      end;
       let switch () = switch_for "settings.editor/show-brackets" in
       if owner <> "appearance" then
         check (owner ^ " shows the task history switch disabled by default")

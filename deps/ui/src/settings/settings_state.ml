@@ -198,7 +198,11 @@ let load_journal_format r =
           (Some u, Option.value f ~default:initial.date_format)
       | None -> (None, initial.date_format)
     in
-    if current () then set (fun s -> {s with journal_uuid = uuid; date_format = fmt});
+    if current () then begin
+      let s = value () in
+      if s.journal_uuid <> uuid || s.date_format <> fmt then
+        set (fun s -> {s with journal_uuid = uuid; date_format = fmt})
+    end;
     Js.Promise.resolve ())
     |> Js.Promise.catch (fun error ->
       if current () then Ui_services.log_error ("Journal format load failed", error);
@@ -207,14 +211,17 @@ let load_journal_format r =
 let bind_journal_format ctx model =
   let scope = ctx.Lui_ui.ui_scope in
   let cell = state () in
-  let graph = Signal.own_signal scope (Signal.map (fun m -> m.Model.repo) model) in
+  (* A model publication on the same graph must preserve the settings
+     pane's controls and any save already in flight. *)
+  let repo_signal = Signal.own_signal scope (Signal.map (fun m -> m.Model.repo) model) in
+  let graph = Signal.own_signal scope (Signal.cutoff ( = ) repo_signal) in
   let refresh () =
     if not (Ui_services.env_publishing ()) then
       Option.iter load_journal_format (Signal.get graph)
   in
   ignore (Signal.own scope (Signal.subscribe ~emit_initial:true graph (fun _ ->
-    Signal.set cell { (Signal.get_state cell) with journal_uuid = None;
-      date_format = initial.date_format; date_format_saving = false };
+    Signal.update cell (fun s -> {s with journal_uuid = None;
+      date_format = initial.date_format; date_format_saving = false });
     refresh ())));
   let watch = { Subs_state.w_all = false; w_tags = [];
     w_keys = [Subs_state.watch_key "attr" (Wire.Keyword "logseq.property.journal/title-format")] } in
