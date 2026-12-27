@@ -2864,6 +2864,23 @@ let run_views ~registry ~profile ~finish =
     ((pdf_key (prefix ^ {js|😀|js})).Model.pdf_key = prefix);
   check "PDF identity skips a partial emoji"
     ((pdf_key ({js|😀|js} ^ suffix)).Model.pdf_identity = suffix);
+  check "an interior assets directory belongs to the literal PDF filename"
+    (Pdf_assets.inline_asset_name "notes/assets/Reference%20Guide.pdf"
+     = "notes/assets/Reference%20Guide.pdf");
+  let previous = !Pdf_state.current and notify = !Pdf_state.open_request in
+  let highlight = !Pdf_state.ref_hl in
+  Fun.protect ~finally:(fun () ->
+      Pdf_state.current := previous;
+      Pdf_state.ref_hl := highlight;
+      Pdf_state.open_request := notify)
+    (fun () ->
+       let first = pdf_key (prefix ^ {js|😀|js}) in
+       let next = pdf_key (prefix ^ {js|😁|js}) in
+       Pdf_state.current := Some first;
+       Pdf_state.open_request := ignore;
+       Pdf_state.set_current (Some next);
+       check "two long PDF names with the same clipped label open different files"
+         (!Pdf_state.current = Some next));
   let pdf = Pdf_assets.inflate_asset ~original_path:file_pdf ~href:file_pdf
     ~block_uuid:None ~block_db_id:None ~block_external_url:None in
   check "Local PDF inflation uses the preview URL without changing its original identity"

@@ -75,14 +75,16 @@ let in_repo_assets_full_filename url =
   | None -> url
 
 let inline_asset_name src =
-  let path =
-    if String.starts_with ~prefix:"assets/" src then
-      String.sub src 7 (String.length src - 7)
-    else in_repo_assets_full_filename src
+  (* Relative Markdown destinations are literal archive paths. Only a URL
+     identifies an encoded component. Preserve interior assets directories. *)
+  let name =
+    if protocol_link src then decode_uri_component (in_repo_assets_full_filename src)
+    else
+      match String.split_on_char '/' src with
+      | ("" | ".." | ".") :: "assets" :: parts
+      | "assets" :: parts -> String.concat "/" parts
+      | _ -> src
   in
-  (* Relative Markdown paths are literal archive entry names. Only a
-     URL identifies the path as encoded. *)
-  let name = if protocol_link src then decode_uri_component path else path in
   if not (Str_util.valid_relative_path name) then invalid_arg "Invalid PDF asset path";
   name
 
