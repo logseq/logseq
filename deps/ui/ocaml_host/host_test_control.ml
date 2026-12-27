@@ -501,6 +501,7 @@ let state (model : Model.t) ~include_blocks ~max_string_bytes ~route ~frame ~sel
   `Assoc [
     "frame", `Int frame; "phase", `String phase;
     "repo", json_option json_string model.repo; "route", `String route;
+    "routeAnchor", json_option json_string (Ui_services.nav_hash_query_param "anchor");
     "rtc", rtc;
     "page", json_option (page ~include_blocks) model.route_page;
     "journals", `List (List.map (page ~include_blocks) model.journals);

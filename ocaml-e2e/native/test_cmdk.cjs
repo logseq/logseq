@@ -253,19 +253,23 @@ test('native tab history preserves search anchors and survives graph switches', 
   const at = async (path, repo) => {
     await waitFor(path, 10000, async () => {
       const current = await state();
-      return current.route === path && (!repo || current.repo === repo);
+      return current.route === path && (!repo || current.repo === repo)
+        && (path !== '/page/Task' || current.page?.title === 'Task');
     });
-    await send('wait');
+    // An unresolved block anchor can keep the host painting after the page has loaded.
+    if (path !== '/page/Task') await send('wait');
   };
   const navigate = async path => {
     await send('navigate', { path: '#' + path });
     await at(path.split('?')[0]);
+    const anchor = path.split('?anchor=')[1];
+    if (anchor) await waitFor(anchor, 5000, async () => (await state()).routeAnchor === anchor);
   };
   await waitFor('the first journal', 15000, async () => (await state()).journals.length);
   await navigate('/page/Task?anchor=ls-block-first');
   await navigate('/page/Task?anchor=ls-block-second');
   await click('nav-back');
-  await send('wait');
+  await waitFor('previous block on Task', 5000, async () => (await state()).routeAnchor === 'ls-block-first');
   assert.equal((await state()).route, '/page/Task', 'Back first reveals the preceding block on Task');
   await click('nav-back');
   await at('/journals');
