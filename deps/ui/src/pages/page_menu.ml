@@ -320,7 +320,7 @@ let global_items () =
         Sidebar_state.open_dialog "export-graph")
   ; icon_item "help" (I18n.t "nav/help") "help" (fun () ->
         close ();
-        Handbook.open_link "")
+        Handbook.open_help ())
   ; icon_item "import" (I18n.t "import/title") "file-upload" (fun () ->
         close ();
         Ui_services.nav_set_hash "#/import")

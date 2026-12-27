@@ -769,17 +769,21 @@ let open_in_new_workspace st payload =
   apply ~save:flush_persist st (fun l -> L.open_workspace l payload);
   follow_main_leaf st)
 
-let open_handbook key =
+let open_handbook destination =
   match !st_ref with
   | Some st when st.enabled && Option.is_some st.repo ->
       let w = L.active (Runtime.signal_get st.layout) in
-      let payload = if key = "" then Core_plugins.help else Core_plugins.handbook key in
+      let payload = match destination with
+        | None -> Core_plugins.help
+        | Some key -> Core_plugins.handbook key in
       (match List.find_opt (fun (leaf : L.leaf) -> Core_plugins.is_handbook leaf.payload)
                (L.workspace_leaves w) with
        | None -> if can_split w then open_split st payload else open_in_new_workspace st payload
        | Some leaf ->
            let id = leaf.leaf_id in
-           let visit l = if key = "" then l else L.navigate l id payload in
+           let visit l = match destination with
+             | None -> l
+             | Some _ -> L.navigate l id payload in
            if Option.is_none (L.find_leaf id w.root) then
              arrange ~move:(Pane_driver.Restore id) st (fun l -> visit (L.restore_leaf l id))
            else begin

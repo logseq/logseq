@@ -469,15 +469,17 @@ let pane ~key ~scroller ~visit ~loaded = Lui_elements.scoped (fun context ->
   panel ~workspace:(Some {scroller;visit;loaded}) ~loader:{default_loader with catalog=pane_catalog}
     ~close:ignore ~online:(state context None) ~key)
 
-let link_handler = ref (fun (_ : string) -> ())
-let open_link key = !link_handler key
+let link_handler = ref (fun (_ : string option) -> ())
+let open_help () = !link_handler None
+let open_link key = !link_handler (Some key)
 
 let host ?(open_pane=fun _ -> false) ?(loader=default_loader) ~controls () = Lui_elements.scoped (fun context ->
   let target=state context None and online=state context None in
   let close ()=Runtime.signal_set target None;Runtime.flush () in
   let alive=ref true and online_requested=ref false in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () -> alive:=false);
-  let show key=if not (open_pane key) then begin
+  let show destination=if not (open_pane destination) then begin
+    let key = Option.value destination ~default:"" in
     Runtime.signal_set target (Some key);Runtime.flush ();
     if not !online_requested then begin
       online_requested:=true;
@@ -488,6 +490,6 @@ let host ?(open_pane=fun _ -> false) ?(loader=default_loader) ~controls () = Lui
   link_handler := show;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     if !link_handler == show then link_handler := (fun _ -> ()));
-  Logseq_el.fragment [controls (fun () -> show "") close;
+  Logseq_el.fragment [controls (fun () -> show None) close;
     reactive (function None -> Logseq_el.fragment []
       | Some key -> panel ~workspace:None ~loader ~close ~online ~key) (Signal.value target)])

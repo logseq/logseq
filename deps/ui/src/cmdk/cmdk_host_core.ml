@@ -369,7 +369,7 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
         if Runtime.repo () = repo then Comments_ops.ensure_for ~on_ready:(fun _ -> ()) uuids)
   ; add_comment = Comments.add_comment
   ; toggle_left_sidebar = (fun () -> Runtime.send Action.Toggle_left_sidebar)
-  ; toggle_help = (fun () -> Handbook.open_link "")
+  ; toggle_help = Handbook.open_help
   ; rtc_start = Rtc_ops.start
   ; rtc_stop = Rtc_ops.stop
   ; export_graph_html = (fun () -> ignore (Exporter.export_html ()))

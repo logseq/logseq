@@ -1528,7 +1528,7 @@ let on_normal_key ev =
       in
       if default_enabled then begin
         ev.Ui_services.prevent_default ();
-        Handbook.open_link ""
+        Handbook.open_help ()
       end
   | _ -> (
       match shortcut_key ev with

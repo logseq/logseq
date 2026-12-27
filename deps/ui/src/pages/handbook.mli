@@ -7,6 +7,7 @@ type loader = {
 type pane = Dashboard | Topics of string | Topic of string
 type entry = { pane : pane; title : string; }
 type loading = Loading | Loaded of Data.t | Failed
+val open_help : unit -> unit
 val open_link : string -> unit
 val topic_title : string -> string option
 val pane :
@@ -14,7 +15,7 @@ val pane :
   scroller:(Lui_elements.t list -> Lui_elements.t) ->
   visit:(query:string -> string -> unit) -> loaded:(unit -> unit) -> Lui_elements.t
 val host :
-  ?open_pane:(string -> bool) ->
+  ?open_pane:(string option -> bool) ->
   ?loader:loader ->
   controls:((unit -> unit) -> (unit -> unit) -> Lui_elements.t) ->
   unit -> Lui_elements.general Lui_elements.el
