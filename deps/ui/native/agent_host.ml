@@ -202,13 +202,15 @@ let request_approval session plan guard =
     notify ();
     Runtime.flush ())
 
+let mutation_fingerprint name args =
+  let payload = J.Util.to_assoc args |> List.remove_assoc "context" in
+  Digestif.SHA256.(to_raw_string (digest_string (name ^ J.to_string (J.sort (`Assoc payload)))))
+
 let mutate session s guard tool args =
   let g = session.access and repo = s.repo in
   let root = g.root in
   let key = J.Util.(args |> member "key" |> to_string) in
-  let payload = J.Util.to_assoc args |> List.remove_assoc "context" in
-  let fingerprint = Digestif.SHA256.(to_raw_string (digest_string
-    (tool.name ^ J.to_string (J.sort (`Assoc payload))))) in
+  let fingerprint = mutation_fingerprint tool.name args in
   let finish entry result =
     Ledger.finish entry result;
     Js.Promise.resolve result in
@@ -220,7 +222,8 @@ let mutate session s guard tool args =
       let run () =
         let* value = M.reconcile ~repo ~root key plan in
         finish entry value in
-      run () |> Js.Promise.catch (fun exn -> Ledger.uncertain entry; Js.Promise.reject exn)
+      let fail exn = Ledger.uncertain entry; Js.Promise.reject exn in
+      (try run () |> Js.Promise.catch fail with exn -> fail exn)
   | Start entry ->
       let submitted = ref false in
       let run () =

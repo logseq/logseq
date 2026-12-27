@@ -39,8 +39,14 @@ let () =
     ["insertBlockTree","blocks"; "upsertNodes","nodes"; "moveBlocks","blockIds"];
   let plan : Agent_mutation.plan = {name="moveBlocks"; revision=7; destination=None;
     edits=[]; ops=[]; operation="move-blocks"} in
-  (try ignore (Agent_mutation.reconcile ~repo:initial.repo ~root:Whole_graph "move" plan);
-       assert false with Reject Conflict -> ());
+  let move = ["key", `String "move"; "targetId", `String source; "blockIds", `List [`String selected]] in
+  let fingerprint = A.mutation_fingerprint plan.name (`Assoc move) in
+  let acquire () = Agent_ledger.acquire writer.ledger ~key:"move" ~fingerprint in
+  let entry = match acquire () with Start entry -> entry | _ -> assert false in
+  Agent_ledger.committing entry plan;
+  Agent_ledger.uncertain entry;
+  expect "conflict" (run writer plan.name (context_arg writer @ move));
+  (match acquire () with Reconcile _ -> () | _ -> failwith "move reconciliation remained busy");
   let read = session [App_read] in
   let discover = run read "listCapabilities" [] in
   let names = discover |> member "operations" |> to_list |> List.map (fun v -> member "name" v |> to_string) in
