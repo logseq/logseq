@@ -7,7 +7,8 @@
             [wally.main :as w])
   (:import (com.microsoft.playwright Locator$GetByRoleOptions Locator$GetByTextOptions Page$GetByRoleOptions
                                      TimeoutError)
-           (com.microsoft.playwright.options AriaRole)))
+           (com.microsoft.playwright.options AriaRole)
+           (org.opentest4j AssertionFailedError)))
 
 (def ^:private page-in-search-index-js
   "Page function, with a page title: whether the app's search returns that
@@ -43,15 +44,39 @@
   (util/wait-for-page-fn! (format "the search index returns page %s" (pr-str page-name))
                           page-in-search-index-js page-name))
 
-(defn goto-page
+(def ^:private goto-page-attempts
+  "`goto-page`'s attempts: its search, and one more after Esc."
+  2)
+
+(defn- page-not-found-yet
+  "Runs `util/search-and-click` for `page-name`: nil when it clicked the
+  page's row, else the error that says the row isn't there yet. That is the
+  visibility assertion's failure (`AssertionFailedError`), as
+  `repeat-until-visible` gives up with, or a Playwright `TimeoutError`; any
+  other error is a real failure, and it propagates."
   [page-name]
-  (assert (string? page-name) page-name)
   (try
     (util/search-and-click page-name)
-    (catch TimeoutError _e
-      ;; try one more time
-      (k/esc)
-      (util/search-and-click page-name))))
+    nil
+    (catch AssertionFailedError e e)
+    (catch TimeoutError e e)))
+
+(defn goto-page
+  "Opens page `page-name` from search. An attempt that doesn't find its row
+  yet prints an `E2E-RETRY` line, and after Esc the next one searches again:
+  at most `goto-page-attempts`. When none finds it, this throws the last
+  attempt's error, as it is."
+  [page-name]
+  (assert (string? page-name) page-name)
+  (loop [attempt 1]
+    (when-let [e (page-not-found-yet page-name)]
+      (let [last? (= attempt goto-page-attempts)]
+        (util/print-retry! "goto-page" attempt goto-page-attempts page-name e
+                           (if last? "giving up" "retrying"))
+        (when last?
+          (throw e))
+        (k/esc)
+        (recur (inc attempt))))))
 
 (defn get-page-name
   []

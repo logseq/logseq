@@ -244,7 +244,10 @@
     (catch AssertionFailedError e e)
     (catch TimeoutError e e)))
 
-(defn- print-retry!
+(defn print-retry!
+  "Prints the greppable `E2E-RETRY` line for a failed attempt of a retrying
+  helper: its name, attempt n/N, the query, `verdict` (retrying, or giving
+  up), and the error's class and first message line."
   [helper attempt attempts q ^Throwable e verdict]
   (println (format "E2E-RETRY: %s attempt %d/%d failed, %s; query: %s; %s: %s"
                    helper attempt attempts verdict q (.getName (class e))
