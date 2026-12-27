@@ -143,9 +143,9 @@ let block_search_content (block : entity) : string option =
       | Some s -> s
       | None -> raw
     in
-    (* cljs (count content)/(subs content 0 n) are UTF-16 units, not bytes *)
     let content =
-      Search_index.utf16_truncate ~max_units:publish_search_max_length content
+      Worker_text.truncate_utf8 ~max_units:publish_search_max_length
+        ~max_bytes:max_int content
     in
     Some (Unicode.trim content)
   end
