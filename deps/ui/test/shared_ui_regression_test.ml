@@ -1081,7 +1081,10 @@ let page_disclosure ~registry ~profile =
       Editor_state.st := None; Editor_state.field_sigs_opt := None;
       let uuid = if is_tag then "disclosure-tag" else "disclosure-journal" in
       let page = {(Test_check.page []) with Model.page_uuid=Some uuid;
-        page_is_tag=is_tag} in
+        page_is_tag=is_tag; page_tags=["Topic"; "Hidden"];
+        page_tag_idents=["user.class/Topic"; "user.class/Hidden"];
+        page_tag_db_ids=[101; 102]; page_hidden_tag_ids=[102];
+        page_tag_uuids=["topic"; "hidden"]} in
       let session = S.mount ~registry ~profile ~initial:Model.initial
         ~reducer:(fun model () -> model)
         ~view:(fun context _ _ ->
@@ -1093,6 +1096,12 @@ let page_disclosure ~registry ~profile =
       let title_row () = List.find (fun node -> class_has node "is-page-title-row") (nodes session) in
       let control () = List.find (fun node -> M.string_prop node "accessibility-identifier"=Some ("control-" ^ uuid)) (nodes session) in
       let visible () = Hashtbl.find_opt (arrow ()).M.props "opacity"=Some (P.FloatValue 1.) in
+      let tags_visible () =
+        let tags = List.find (fun node -> class_has node "block-tags") (nodes session) in
+        let shows tag = List.exists (fun n -> M.string_prop n "text"=Some tag) (nodes session) in
+        Hashtbl.find_opt tags.M.props "opacity" <> Some (P.FloatValue 0.)
+        && shows "Topic" && not (shows "Hidden") in
+      check "Page tags respect Hide from node before title hover" (tags_visible ());
       check "Page disclosure is hidden before title hover" (not (visible ()));
       S.dispatch session (P.PointerEnter (title_row ()).M.id);
       check "Only collapsable page titles reveal their disclosure" (visible ()=is_tag);
@@ -1123,6 +1132,7 @@ let page_disclosure ~registry ~profile =
           (not (List.exists (fun node -> class_has node "ls-page-properties") (nodes session)))
       end;
       S.dispatch session (P.PointerLeave (title_row ()).M.id);
+      check "Assigned page tags stay visible after leaving the title" (tags_visible ());
       check "Page disclosure hides when the pointer leaves" (not (visible ()));
       ignore (Lui_app.dispose session.S.app);
       Hashtbl.remove Properties_state.areas (Properties_area.page_key uuid)) [false;true])
