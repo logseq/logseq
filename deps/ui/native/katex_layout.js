@@ -129,7 +129,8 @@
       return;
     }
     var text = node.text;
-    if (!text || text === "\u200b" || (text.length === 1 && node.width)) return;
+    if (!text || text === "\u200b") return;
+    if (text.length === 1 && node.width && !missing.has(text.codePointAt(0))) return;
     var metrics = (globalThis.logseqKatexFontMetrics || {})[metricFontOf(node)] || {};
     var total = 0;
     for (var i = 0; i < text.length;) {
@@ -145,12 +146,10 @@
         node.height = Math.max(node.height, fallbackMetric[1]);
         node.depth = Math.max(node.depth, fallbackMetric[0]);
         node.fallbackInk = true;
-        if (missing) {
-          for (var scalar of cluster || String.fromCodePoint(cp)) {
-            // KaTeX keys its internal font tables by the first UTF-16 unit.
-            var key = scalar.charCodeAt(0);
-            if (key >= 128 && !metrics[key]) missing.add(key);
-          }
+        for (var scalar of cluster || String.fromCodePoint(cp)) {
+          // KaTeX keys its internal font tables by the first UTF-16 unit.
+          var key = scalar.charCodeAt(0);
+          if (key >= 128 && !metrics[key]) missing.add(key);
         }
       }
     }
@@ -619,7 +618,7 @@
       katex.__setFontMetrics("Main-Regular", extended);
       try {
         tree = katex.__renderToDomTree(tex, options);
-        measureSymbols(tree, compounds);
+        measureSymbols(tree, compounds, missing);
       } finally {
         katex.__setFontMetrics("Main-Regular", main);
       }
