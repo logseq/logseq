@@ -143,3 +143,5 @@ let delete_asset ~(repo : string) ~(name : string) : unit Js.Promise.t =
   let path = asset_path repo name in
   (try Sys.remove path with _ -> ());
   Js.Promise.resolve ()
+
+let clear_repo_urls ~repo:_ = ()

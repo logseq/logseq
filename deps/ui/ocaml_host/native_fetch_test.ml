@@ -29,6 +29,8 @@ let test_native_graph_downloads () =
     Out_channel.with_open_bin source
       (fun out -> output_string out "live database");
     Graph_assets.restore (Asset_store.asset_dir graph) asset payload;
+    let retained = "deleted.png" in
+    Graph_assets.restore (Asset_store.asset_dir graph) retained "undo-only";
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model in
     Fun.protect ~finally:(fun () ->
       Runtime.worker := previous_worker;
@@ -37,10 +39,16 @@ let test_native_graph_downloads () =
       let snapshots = ref [] and fail = ref false in
       let invoke_fn name args =
         match name, args with
-        | "thread-api/backup-db-sqlite", [Wire.String repo; Wire.String path] when repo = graph ->
+        | "thread-api/backup-db-sqlite", Wire.String repo :: Wire.String path :: options when repo = graph ->
+            let fields = match options with
+              | [] -> []
+              | [opts] when Wire.get opts "asset-exclusions?" = Some (Wire.Bool true) ->
+                  [Wire.kw "excluded-assets", Wire.Array [Wire.String retained]]
+              | _ -> failwith "Invalid backup options"
+            in
             snapshots := path :: !snapshots;
             Out_channel.with_open_bin path (fun out -> output_string out data);
-            Js.Promise.resolve (if !fail then Wire.Nil else Wire.Map [Wire.kw "path", Wire.String path])
+            Js.Promise.resolve (if !fail then Wire.Nil else Wire.Map ((Wire.kw "path", Wire.String path) :: fields))
         | _ -> failwith ("Unexpected export request: " ^ name) in
       Runtime.worker := Some { Worker_client.invoke_fn; on_message = (fun _ _ -> ());
         dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
@@ -54,7 +62,7 @@ let test_native_graph_downloads () =
       let read path = In_channel.with_open_bin path In_channel.input_all in
       check "SQLite replaces the destination with the worker snapshot"
         (download Exporter.export_binary (Some db) = Ok () && read db = data);
-      check "Streamed ZIP matches the shared writer across chunks and nested UTF-8 names"
+      check "Streamed ZIP skips undo-only files and preserves chunked nested UTF-8 files"
         (download Exporter.export_zip (Some zip) = Ok ()
          && read zip = Zip.build ["db.sqlite", data; "assets/" ^ asset, payload]);
       let sqlite () = Graph_download.save ~graph ~filename:"test.sqlite" `Sqlite in

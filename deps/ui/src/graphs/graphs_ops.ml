@@ -14,6 +14,18 @@ let snapshot graph =
   | Wire.Binary data -> Js.Promise.resolve data
   | _ -> Js.Promise.reject (Failure "Could not export the database snapshot")
 
+let zip_options = Wire.Map [Wire.kw "asset-exclusions?", Wire.Bool true]
+
+let zip_asset_filter result =
+  let excluded = Hashtbl.create 16 in
+  (match Wire.get result "excluded-assets" with
+   | Some (Wire.Array files) ->
+       List.iter (function
+         | Wire.String file -> Hashtbl.replace excluded ("assets/" ^ file) ()
+         | _ -> failwith "Invalid ZIP asset exclusion") files
+   | _ -> failwith "Missing ZIP asset exclusions");
+  fun name -> not (Hashtbl.mem excluded name)
+
 type transfer = Downloading of string | Uploading of string
 
 let active_transfer = ref None
@@ -519,6 +531,7 @@ let finish_deleted_graph repo =
            Js.Promise.resolve ())
   in
   let* () = drained in
+  Asset_store.clear_repo_urls ~repo;
   Graphs_meta.drop repo;
   Runtime.send
     (Action.Repos_loaded (List.filter (fun r -> r <> repo) (repos ())));

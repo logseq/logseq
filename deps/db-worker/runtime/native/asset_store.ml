@@ -51,3 +51,5 @@ let write_bytes_if_absent ~repo ~name payload =
         in
         Db_worker_effect.pure created
       with exn -> Db_worker_effect.error exn)
+
+let remove_graph_files ~repo:_ = Db_worker_effect.pure ()

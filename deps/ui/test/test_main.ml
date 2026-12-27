@@ -6141,6 +6141,12 @@ let test_graphs_ops () =
     (Graphs_ops.invalid_name (cjk ^ {js|中|js}));
   check "the graph storage limit accounts for the pool's stripped prefix"
     (not (Graphs_ops.invalid_name ("notes-logseq_db_" ^ String.make 236 'x')));
+  check "new graph rejects a single dot path segment"
+    (Graphs_ops.invalid_name ".");
+  check "new graph rejects a parent directory path segment"
+    (Graphs_ops.invalid_name "..");
+  check "new graph still accepts dotted normal names"
+    (not (Graphs_ops.invalid_name "notes.v2"));
   let previous_send = !Runtime.app_send in
   let state = ref Model.initial in
   Fun.protect ~finally:(fun () -> Runtime.app_send := previous_send) (fun () ->
@@ -6192,6 +6198,17 @@ let test_rtc_error () =
   in
   check "RTC errors ignore unrelated download failures"
     (not (Rtc_error.report unrelated))
+
+let test_zip_asset_exclusions ~finish =
+  let allowed = Graphs_ops.zip_asset_filter
+      (Wire.Map [Wire.kw "excluded-assets", Wire.Array [Wire.String "deleted.png"]]) in
+  check "ZIP omits only the recorded asset, preserving imported and nested plugin files"
+    (not (allowed "assets/deleted.png") && allowed "assets/deleted.jpg"
+     && allowed "assets/boards/deleted.png" && allowed "assets/imported.png");
+  let restored = Graphs_ops.zip_asset_filter
+      (Wire.Map [Wire.kw "excluded-assets", Wire.Array []]) in
+  check "ZIP includes restored assets" (restored "assets/deleted.png");
+  finish ()
 
 (* frontend.handler.graph-test/resolve-startup-repo — startup selection is a
    stable navigation guard: deep links win, then this tab's graph, then the
@@ -8886,7 +8903,8 @@ let () =
     | stage :: rest -> stage ~finish:(fun () -> run_stages rest)
   in
   run_stages
-    [ test_startup_graph_resolution
+    [ test_zip_asset_exclusions
+    ; test_startup_graph_resolution
     ; test_graph_creation_and_open
     ; test_repo_config_restore_fallback
     ; test_config_mutation_recovery

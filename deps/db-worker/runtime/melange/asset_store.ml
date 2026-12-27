@@ -233,3 +233,53 @@ let delete ~repo ~name =
            task_of_promise (pfs_unlink pfs (browser_path ~repo ~name))))
       (fun _ -> Db_worker_effect.pure ())
   else File_sys.remove (path ~repo ~name)
+
+external pfs_children : pfs -> string -> string array Js.Promise.t = "readdir" [@@mel.send]
+external pfs_rmdir : pfs -> string -> unit Js.Promise.t = "rmdir" [@@mel.send]
+external file_kind : Js.Json.t -> string = "type" [@@mel.get]
+
+(* A literal graph name such as A%20B can also be the worker directory
+   for A B. Ownership is ambiguous even when their database locks differ. *)
+let encoded_graph_alias name =
+  (* %02X is a minimum width. A single Unicode unit may emit more digits. *)
+  let hex = function '0' .. '9' | 'a' .. 'f' | 'A' .. 'F' -> true | _ -> false in
+  let rec scan i =
+    i + 2 < String.length name
+    && ((name.[i] = '%' && hex name.[i + 1] && hex name.[i + 2]) || scan (i + 1))
+  in
+  scan 0
+
+let remove_graph_files ~repo =
+  let open Db_worker_effect.Infix in
+  (* Match the UI's literal LightningFS directory. Never normalize an unsafe
+     name or delete an encoded alias which might belong to a different graph. *)
+  let prefix = "logseq_db_" in
+  let graph =
+    if String.starts_with ~prefix repo then
+      String.sub repo (String.length prefix) (String.length repo - String.length prefix)
+    else repo
+  in
+  if not (is_browser ()) || graph = "" || graph = "." || graph = ".."
+     || encoded_graph_alias graph || String.contains graph '/' || String.contains graph '\\'
+  then Db_worker_effect.pure ()
+  else
+    browser_pfs () >>= fun pfs ->
+    let root = "/" ^ graph ^ "/assets" in
+    let rec remove path =
+      task_of_promise (pfs_lstat pfs path) >>= fun info ->
+      if file_kind info <> "dir" then task_of_promise (pfs_unlink pfs path)
+      else
+        task_of_promise (pfs_children pfs path) >>= fun names ->
+        let rec next i =
+          if i = Array.length names then task_of_promise (pfs_rmdir pfs path)
+          else remove (path ^ "/" ^ names.(i)) >>= fun () -> next (i + 1)
+        in
+        next 0
+    in
+    task_of_promise
+      (pfs_lstat pfs root
+       |> Js.Promise.then_ (fun _ -> Js.Promise.resolve true)
+       |> Js.Promise.catch (fun error ->
+            if promise_error_code error = Some "ENOENT" then Js.Promise.resolve false
+            else Js.Promise.reject (Failure "Cannot inspect graph assets")))
+    >>= fun exists -> if exists then remove root else Db_worker_effect.pure ()

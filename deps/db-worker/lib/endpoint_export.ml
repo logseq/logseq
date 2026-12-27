@@ -158,8 +158,7 @@ let repo_arg0 = repo_of
    snapshot. *)
 let checkpoint_before_export (db : Sqlite.db) = Sqlite.checkpoint db
 
-(* :thread-api/export-db-binary [repo] *)
-let export_db_binary args =
+let export_db_binary ~zip args =
   let repo = repo_arg0 args in
   (match Worker_state.sqlite_conn repo with
    | Some db -> checkpoint_before_export db
@@ -167,8 +166,16 @@ let export_db_binary args =
   Db_worker_effect.bind
     (Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo))
     (fun () ->
+      let snapshot =
+        if zip then Some (Asset_backup.current repo)
+        else None
+      in
       Db_worker_effect.map
-        (fun data -> Wire.Binary data)
+        (fun data ->
+          match snapshot with
+          | None -> Wire.Binary data
+          | Some db ->
+              Wire.Map [Wire.Keyword "database", Wire.Binary data; Asset_backup.exclusions repo db])
         (Sqlite.export_file ~name:(Graph_dir.pool_name repo)
            ~dir:(Endpoint_lifecycle.db_dir repo) ~path:"/db.sqlite"))
 
@@ -634,7 +641,8 @@ let init () =
   register_export_get_all_markdown_files ();
   register_export_get_blocks_data ();
   register_export_blocks_as_format ();
-  Dispatcher.register "thread-api/export-db-binary" export_db_binary;
+  Dispatcher.register "thread-api/export-db-binary" (export_db_binary ~zip:false);
+  Dispatcher.register "thread-api/export-zip-snapshot" (export_db_binary ~zip:true);
   register_export_client_ops_db_binary ();
   Dispatcher.register "thread-api/import-db-binary" import_db_binary;
   Dispatcher.register "thread-api/import-db-file" import_db_file;
