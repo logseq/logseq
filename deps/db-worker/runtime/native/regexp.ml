@@ -115,6 +115,7 @@ let translate s =
     let ascii = Buffer.create 16 in
     let scalar text = Uchar.to_int (Uchar.utf_decode_uchar (String.get_utf_8_uchar text 0)) in
     let includes_wide = ref false in
+    let is_set text = List.mem text ["\\w"; "\\W"; "\\s"; "\\S"; "\\d"; "\\D"] in
     let rec members i ranges =
       if i >= n then raise Re.Pcre.Parse_error;
       match s.[i] with
@@ -139,7 +140,8 @@ let translate s =
       | _ ->
           let text, next = literal i in
           if List.mem text ["\\W"; "\\D"; "\\S"] then includes_wide := true;
-          if next + 1 < n && s.[next] = '-' && s.[next + 1] <> ']' then begin
+          if next + 1 < n && s.[next] = '-' && s.[next + 1] <> ']'
+             && not (is_set text || is_set (fst (literal (next + 1)))) then begin
             let last, stop = literal (next + 1) in
             if multibyte last then begin
               let lo = scalar text and hi = scalar last in
