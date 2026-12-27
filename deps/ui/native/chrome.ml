@@ -689,8 +689,9 @@ let not_found_page : t =
 let shell_contents (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun context ->
   let st = Sidebar_state.ensure ms in
-  let inset = Host.titlebar_left_signal
+  let titlebar_left = Host.titlebar_left_signal
     ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
+  let inset = Logseq_el.own context (Signal.map (max 12) titlebar_left) in
   let layout = Layout_state.ensure ms in
   let pdf_tab = Logseq_el.own context (Signal.map (fun layout ->
     if Pdf.popout_mode () then None else

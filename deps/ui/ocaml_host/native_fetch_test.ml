@@ -1317,6 +1317,75 @@ let test_toolbar_graph_actions ~signed_in_at_mount =
         check "Quit removes the native slider and highlights"
           (slider () = None && Settings_state.Recent_blocks.is_empty (Settings_state.value ()).recent_blocks))))
 
+let test_invitation_dialog ~manager ~count =
+  let role = if manager then "manager" else "member" in
+  let token = "fixture.eyJzdWIiOiJmaXh0dXJlLW1lbWJlciJ9.fixture" in
+  let manager_index = if manager then 0 else 1 in
+  let members = List.init count (fun i ->
+    let id = if i = 0 then "fixture-member" else "person-" ^ string_of_int i in
+    let member_role = if i = manager_index then "manager" else "member" in
+    Printf.sprintf {|{"user-id":"%s","username":"%s","role":"%s","email":"%s@example.org"}|} id id member_role id) in
+  let respond _ _ _ =
+    200, "Content-Type: application/json\r\n", {|{"members":[|} ^ String.concat "," members ^ "]}" in
+  ignore (with_server respond (fun base ->
+    Native_embed.with_entry_lock (fun () ->
+      let tokens = !Platform.auth_tokens and worker = !Runtime.worker
+      and read_model = !Runtime.read_model and app_flush = !Runtime.app_flush
+      and session = !Rtc_flows.graph_session_state
+      and server = Ui_services.storage_get "sync-server-url" in
+      let model = {Model.initial with repo = Some "logseq_db_Shared"; phase = Model.Ready} in
+      let store = Lui_store.create () in
+      let backend =
+        { Lui_protocol.backend_profile = Lui_protocol.profile MacOS GenericHost
+        ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+      Fun.protect ~finally:(fun () ->
+        Platform.auth_tokens := tokens;
+        Runtime.worker := worker;
+        Runtime.read_model := read_model;
+        Runtime.app_flush := app_flush;
+        Rtc_flows.graph_session_state := session;
+        match server with
+        | None -> Ui_services.storage_remove "sync-server-url"
+        | Some url -> Ui_services.storage_set "sync-server-url" url) (fun () ->
+        Platform.auth_tokens := ["id-token", token];
+        Ui_services.storage_set "sync-server-url" base;
+        Runtime.read_model := (fun () -> model);
+        Runtime.worker := Some
+          { Worker_client.invoke_fn = (fun name _ ->
+              match name with
+              | "thread-api/ensure-id&access-token" ->
+                  Js.Promise.resolve (Wire.Map [Wire.kw "id-token", Wire.String token])
+              | "thread-api/get-rtc-graph-uuid" ->
+                  Js.Promise.resolve (Wire.Uuid "10000000-0000-4000-8000-000000000001")
+              | _ -> failwith ("Unexpected worker endpoint: " ^ name))
+          ; on_message = (fun _ _ -> ())
+          ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+        let app = Lui_app.create backend model (fun old () -> old)
+            (fun _ models _ -> Dialogs_view.dialog_view "rtc-collaborators" models) in
+        Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+          let flush () = ignore (Lui_app.flush app) in
+          Runtime.app_flush := flush;
+          ignore (Lui_app.start app);
+          let find prop value = List.find_opt (fun id ->
+            Lui_store.string_prop store id prop = Some value) (Lui_store.preorder store) in
+          let deadline = Unix.gettimeofday () +. 2. in
+          while find "text" "fixture-member" = None && Unix.gettimeofday () < deadline do
+            Host.drain (); flush (); Thread.delay 0.001
+          done;
+          check "Dialog loads the current member" (find "text" "fixture-member" <> None);
+          let layout = Lui_layout.create () in
+          Lui_layout.sync ~width:900. ~height:460. layout store;
+          let visible id =
+            match Lui_layout.rect layout id with
+            | Some rect ->
+                rect.h >= 30. && rect.y >= 0. && rect.y +. rect.h <= 460.
+            | None -> false in
+          List.iter (fun (prop, key) ->
+            let node = find prop (I18n.t key) in
+            check (role ^ " visibility of " ^ key)
+              (if manager then Option.fold ~none:false ~some:visible node else node = None))
+            ["placeholder", "collaboration/email-address"; "text", "collaboration/invite"])))))
+
 let test_collaborator_toolbar () =
   Native_embed.with_entry_lock (fun () ->
     let tokens = !Platform.auth_tokens
@@ -1493,6 +1562,9 @@ let () =
   test_all_graphs_refresh_button ();
   test_all_graphs_upload_availability ();
   test_collaborator_toolbar ();
+  test_invitation_dialog ~manager:true ~count:5;
+  test_invitation_dialog ~manager:true ~count:24;
+  test_invitation_dialog ~manager:false ~count:5;
   if Host_image.supports_publish_variants && not Host_platform.is_macos then
     test_publish_linear_png ();
   test_graph_upload_replaces_main_content ();

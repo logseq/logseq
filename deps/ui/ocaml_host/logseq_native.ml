@@ -1533,6 +1533,9 @@ let () =
   end;
   let mac_main_window = Host_platform.is_macos && not capture_window &&
     not Settings_window.is_child && not offscreen_test in
+  let keep_running_on_close = mac_main_window && not (Pdf.popout_mode ()) in
+  if keep_running_on_close then
+    sdl_ok (Sdl3.Sdl.Hint.set "SDL_QUIT_ON_LAST_WINDOW_CLOSE" "0");
   if Host_platform.is_macos then
     Keymap_data.quick_capture_support := Some Capture_service.supports_key;
   let width = Option.value width_override ~default:(if capture_window then 570 else if Settings_window.is_child then 820 else 1440)
@@ -4127,19 +4130,33 @@ let () =
     if editable then set_ime_rect (Rects.get rects id)
   in
   let quit = ref false in
-  let quit_preparing = ref false in
-  let quit_requested = ref false in
-  let request_quit () = quit_requested := true in
-  let prepare_quit () =
-    quit_requested := false;
-    if not !quit_preparing then begin
-      quit_preparing := true;
+  let close_preparing = ref false in
+  let close_request = ref None in
+  let request_quit () = close_request := Some `Quit in
+  let request_close () =
+    if !close_request = None then
+      close_request := Some (if keep_running_on_close then `Hide else `Quit)
+  in
+  let prepare_close () =
+    if not !close_preparing then begin
+      close_preparing := true;
       Host.enqueue (fun () ->
         ignore
           (Native_embed.prepare_window_close ()
-           |> Js.Promise.then_ (fun () -> quit := true; Js.Promise.resolve ())
+           |> Js.Promise.then_ (fun () ->
+                (* An explicit quit can supersede a close while saves drain. *)
+                (match !close_request with
+                 | Some `Quit -> quit := true
+                 (* Each workspace window has its own process. Let AppKit
+                    restore this window when the user opens the app again. *)
+                 | Some `Hide -> native_app_op 1
+                 | None -> assert false);
+                close_request := None;
+                close_preparing := false;
+                Js.Promise.resolve ())
            |> Js.Promise.catch (fun error ->
-                quit_preparing := false;
+                close_request := None;
+                close_preparing := false;
                 warn "Window close preparation failed: %s" (Printexc.to_string error);
                 if capture_window then begin
                   if not (Dialogs_state.is_open "quick-add") then
@@ -6451,11 +6468,11 @@ let () =
       let shortcut = Atomic.exchange capture_shortcut_requested false in
       (* Carbon consumes the chord before SDL. The foreground panel owns
          it even when blocks are selected and no editor has focus. *)
-      if shortcut && !capture_visible && !window_has_focus && opened && not !quit_preparing
+      if shortcut && !capture_visible && !window_has_focus && opened && not !close_preparing
          && Ui.open_menu ui = 0 && (current_ime ()).Lui_ime.marked_text = ""
          && Dialogs_state.is_top "quick-add"
       then Native_embed.with_entry_lock Editor_actions.quick_add_blocks_to_today
-      else if shortcut && !capture_visible && not !quit_preparing && opened then
+      else if shortcut && !capture_visible && not !close_preparing && opened then
         show_capture ()
     end
   in
@@ -6623,6 +6640,9 @@ let () =
             let converted = Native_window.input_of_event input_state e in
             if was_shift <> cursor_shift () then refresh_cursor ();
             match converted, event.kind with
+            | _, Sdl.Event.Window (Close_requested, _, _) ->
+                request_close ();
+                None
             | Some (Input.Move (x, y)), _ ->
                 Some (Input.Move (window_to_layout x, window_to_layout y))
             | Some (Input.Button_down (x, y, button, clicks, mods)), _ ->
@@ -6641,7 +6661,7 @@ let () =
             | converted, _ -> converted
         in
         let input =
-          if Atomic.get renderer_reload_pending || !quit_preparing then
+          if Atomic.get renderer_reload_pending || !close_preparing then
             match input with
             | Some (Input.Move _ | Input.Button_down _ | Input.Button_up _
                    | Input.Wheel _ | Input.Wheel_mods _ | Input.Key_down _
@@ -8299,7 +8319,7 @@ let () =
     (* A restored draft can already fill the panel. Keep the initial
        frame hidden until its drawable matches the measured content. *)
     let first_capture = capture_window && not offscreen_test && not !capture_visible
-      && not !quit_preparing && (!capture_dialog_seen ||
+      && not !close_preparing && (!capture_dialog_seen ||
         match (Runtime.model ()).Model.phase with Model.Failed _ -> true | _ -> false) in
     if capture_window && (metrics.layout_count > layout_before || first_capture) then begin
       (* A compositor can enforce tiling or ignore position requests.
@@ -8598,7 +8618,7 @@ let () =
     end;
     (* A close and the last text commit can arrive in one event batch.
        Only freeze input after all events already received have run. *)
-    if !quit_requested then prepare_quit ();
+    if Option.is_some !close_request then prepare_close ();
     metrics.event_ms <- (perf_s () -. events_started) *. 1000.;
     let had_events = metrics.event_count > events_before || metrics.key_downs > keys_before in
     if had_events then Renderer_metrics.record_phase metrics Events metrics.event_ms;
