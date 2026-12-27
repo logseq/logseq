@@ -12,5 +12,12 @@
 ; The SDK lives outside this Dune project. Recheck it on incremental builds.
 (rule
  (targets core_bundle.ml web_bundle.ml)
- (deps (alias melange) build.mjs entry.mjs (universe))
- (action (run node %{dep:build.mjs} %{project_root})))
+ (deps
+  build.mjs entry.mjs (universe)
+  (glob_files js/core_plugins/*.js)
+  (glob_files js/src/contracts/web/*.js)
+  (glob_files js/src/shared/web/*.js)
+  (glob_files js/node_modules/melange/*.js)
+  (glob_files js/node_modules/melange.js/*.js)
+  (glob_files js/node_modules/moji-melange/*.js))
+ (action (run sh -c "node \"$DUNE_SOURCEROOT/core_plugins/build.mjs\"")))
