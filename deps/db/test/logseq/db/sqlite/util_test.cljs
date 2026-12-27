@@ -18,3 +18,12 @@
              (ex-message (sqlite-util/read-transit-str
                           (sqlite-util/write-transit-str (js/Error. "Cannot write")))))
           "an error written next, its :message too, reads back with its message"))))
+
+(deftest write-transit-str-after-a-failed-write-whose-print-fails
+  (testing "Even when printing the value whose write failed fails too, a JS
+  object that holds itself, a write after it reads back as written"
+    (let [o #js {}]
+      (aset o "selfref" o)
+      (is (thrown? js/Error (sqlite-util/write-transit-str o)))
+      (is (= {"selfref" :test/value}
+             (sqlite-util/read-transit-str (sqlite-util/write-transit-str {"selfref" :test/value})))))))
