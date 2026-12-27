@@ -33,7 +33,9 @@ let finish_import ~nav_at_start repo =
   Toast.success (T.t "import/file-finished");
   Ui_services.timers_later ~ms:4000 (fun () ->
       ignore (Graphs_ops.refresh ());
-      if !Graphs_ops.nav_req = nav_at_start then ignore (Graphs_ops.navigate_journal repo))
+      if !Graphs_ops.nav_req = nav_at_start &&
+         not (Option.exists Editor_state.is_draft (Editor_state.editing ())) then
+        ignore (Graphs_ops.navigate_journal repo))
 
 
 type import_activity =
@@ -115,7 +117,7 @@ let ask_name_and_run ?(restored=false) ?default_value ?preview
 
 let import_sqlite_binary repo payload =
   let* result =
-    Editor_actions.after_pending_input (fun () ->
+    Editor_actions.after_pending_input ~dismiss_drafts:false (fun () ->
      Runtime.invoke3 "thread-api/import-db-binary"
        (Wire.String repo)
        (Wire.Binary payload) (Wire.Map [Wire.kw "fresh?", Wire.Bool true]))

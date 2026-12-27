@@ -82,7 +82,8 @@ let rec rich_inline catalog from navigate nodes = List.concat_map (function
         | 1 -> `h1 | 2 -> `h2 | 3 -> `h3 | 4 -> `h4 | 5 -> `h5 | 6 -> `h6
         | _ -> assert false in
       let identifier=Option.map section_id (List.assoc_opt "id" attrs) in
-      [heading ?accessibility_identifier:identifier ~level:heading_level ~margin:0 ~padding_vertical:padding
+      let attrs=match identifier with None -> [] | Some _ -> ["tabindex","-1"] in
+      [heading ?accessibility_identifier:identifier ~data_attrs:attrs ~level:heading_level ~margin:0 ~padding_vertical:padding
         ~font_size:size ~line_height:line ~font_weight:weight (content ())]
     | "ul" | "ol" ->
       let ordered=tag="ol" in
@@ -371,9 +372,11 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
             ~ok:(fun rects ->
               let _,top,_,_=rects.(0) and _,y,_,_=rects.(1) in
               if Signal.get_state contents_open then begin
-                collapse ();
                 Option.iter (fun scroller ->
-                  scroller.Ui_services.set_scroll_top (scroller.scroll_top () +. y -. top))
+                  let offset=scroller.Ui_services.scroll_top () +. y -. top in
+                  set contents_open false;commit ();
+                  Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id target);
+                  scroller.set_scroll_top offset)
                   (Ui_services.dom_by_id "handbook-scroll")
               end)
             ~error:(fun error -> Ui_services.log_error ("Handbook section",error)) in

@@ -93,7 +93,7 @@ let run ~check =
     check ("Handbook finds prose, features and shortcuts: " ^ query)
       (match keys (Handbook_data.search catalog query) with "1.start/_1.first_topic"::_ -> true | _ -> false))
     ["one bold";"introduction";"#card";"flashcards";
-     "Mod+Shift+P";"cmd-shift-p";"Ctrl+Shift+P";{js|⌘ ⇧ P|js}];
+     "Mod+Shift+P";"cmd-shift-p";"Ctrl+Shift+P";"Shift+Ctrl+P";{js|⇧⌘P|js};{js|⌘ ⇧ P|js}];
   check "Handbook excludes markup and respects a category filter"
     (Handbook_data.search catalog "<strong>"=[] &&
      Handbook_data.search ~within:"3.sync" catalog "one bold"=[]);

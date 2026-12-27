@@ -514,9 +514,11 @@ test('Handbook searches text and shortcuts, jumps between sections and confirms 
   browser('wait', '--fn', "document.activeElement.id === 'handbook-contents' && !document.querySelector('#handbook-jump-two')");
   for (const id of ['two', 'one']) {
     browser('click', '#handbook-contents');
-    browser('click', '#handbook-jump-' + id);
+    browser('focus', '#handbook-jump-' + id);
+    browser('press', 'Enter');
     browser('wait', '--fn', `Math.abs(document.querySelector('#handbook-section-${id}').getBoundingClientRect().top -
       document.querySelector('#handbook-scroll').getBoundingClientRect().top) < 2`);
+    assert.equal(evaluate('document.activeElement.id'), 'handbook-section-' + id);
   }
   clickInView('#handbook-practice');
   browser('wait', '--fn', "[...document.querySelectorAll('input')].some(input => input.value === 'Practice - Student')");

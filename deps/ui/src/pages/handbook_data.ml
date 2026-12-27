@@ -58,6 +58,8 @@ let shortcut value =
   value |> replace " " "" |> replace "+" "" |> replace "-" ""
   |> replace (Fuzzy.utf8_bytes {js|⌘|js}) "mod" |> replace (Fuzzy.utf8_bytes {js|⇧|js}) "shift"
   |> replace "command" "mod" |> replace "cmd" "mod" |> replace "ctrl" "mod"
+  |> replace "control" "mod" |> replace "mod" "mod+" |> replace "shift" "shift+"
+  |> String.split_on_char '+' |> List.sort String.compare |> String.concat "+"
 
 let parse source =
   let root_fields=fields (Edn.parse source) in
