@@ -18589,6 +18589,80 @@ let test_unapply_persisted_pending_at_split () =
           check "pending title replayed on display"
             (title_on display_db c2_u = Some "v1")))
 
+let test_pending_split_replay_failure () =
+  preserve_state (fun () ->
+      let initial, ops, _, c1, c2, _ = setup_parent_child () in
+      mark_graph_remote initial;
+      let storage = Datascript.memory_storage () in
+      let db = Conn.db initial in
+      ignore (Datascript.conn_from_datoms ~schema:(Datascript.schema db) ~storage
+                (List.of_seq (Datascript.datoms db Eavt ())));
+      let reopen () = Option.get (Datascript.restore_conn storage) in
+      let title conn child =
+        Ldb.value (Option.get (Ldb.ent_of_id (Conn.db conn) child.id)) "block/title"
+      in
+      let ref1 = block_uuid_lookup (entity_block_uuid c1) in
+      let ref2 = block_uuid_lookup (entity_block_uuid c2) in
+      let edit target text = db_add target "block/title" (Wire.String text) in
+      let conn = reopen () in
+      ignore (Db_transact.transact conn [ edit ref1 "lecture"; edit ref2 "notes" ] []);
+      Hashtbl.replace Sync_state.client_ops_conns test_repo ops;
+      Sync_client_op.update_local_tx test_repo 0;
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_state.drop_server_conn test_repo;
+          Hashtbl.remove Sync_state.client_ops_conns test_repo)
+        (fun () ->
+          seed_client_op_txs test_repo
+            [ seed_tx ~created_at:1 ~tx_data_v:(Wire.Array [edit ref1 "lecture"])
+                ~reversed_tx_data:(Wire.Array [edit ref1 "child 1"]) "first" ];
+          let split ?(reverse = [edit ref2 "child 2"]) extra =
+            seed_client_op_txs test_repo
+              [ seed_tx ~created_at:2 ~tx_data_v:(Wire.Array (edit ref2 "notes" :: extra))
+                  ~reversed_tx_data:(Wire.Array reverse) "second" ];
+            Worker_state.set_datascript_conn test_repo (reopen ());
+            Sync_replay.split_off_server_if_remote test_repo
+          in
+          let reject ?reverse extra expected =
+            let before = (Conn.db (reopen ())).max_tx in
+            let rejected =
+              try split ?reverse extra; false
+              with Failure msg -> msg = expected
+            in
+            let saved = reopen () in
+            check "storage revision unchanged" ((Conn.db saved).max_tx = before);
+            check "both edits survive storage reopen"
+              (title saved c1 = Some (String "lecture") && title saved c2 = Some (String "notes"));
+            check "partial projection rejected" rejected;
+            check "no partial server" (Sync_state.server_conn test_repo = None);
+            check "original view retained"
+              (title (Option.get (Worker_state.datascript_conn test_repo)) c2 = Some (String "notes"));
+            check "both rows remain pending"
+              (Sync_client_op.get_pending_local_tx_ids test_repo () = ["first"; "second"]);
+            check "migration can retry" (not (Sync_client_op.pending_unapply_done test_repo));
+            check "replay flag restored" (not !Sync_state.pending_replay)
+          in
+          let replay_error = "Cannot migrate graph: pending transaction second could not be replayed" in
+          reject [edit (block_uuid_lookup (Wire.Uuid (fresh_uuid ()))) "missing"] replay_error;
+          reject [db_retract ref1 "block/title" (Wire.String "lecture")] replay_error;
+          reject ~reverse:[Wire.Array [kw "db/add"]] []
+            "Cannot migrate graph: pending transactions could not be reversed";
+          split [];
+          check "complete replay commits the confirmed base"
+            (title (reopen ()) c2 = Some (String "child 2"));
+          check "checksum describes the durable base"
+            (Sync_client_op.get_local_checksum test_repo =
+             Some (Db_sync_checksum.recompute_checksum (Conn.db (reopen ()))));
+          check "completed split recorded" (Sync_client_op.pending_unapply_done test_repo);
+          check "projection includes both edits"
+            (let display = Option.get (Worker_state.datascript_conn test_repo) in
+             title display c1 = Some (String "lecture") && title display c2 = Some (String "notes"));
+          Sync_state.drop_server_conn test_repo;
+          Worker_state.set_datascript_conn test_repo (reopen ());
+          Sync_replay.split_off_server_if_remote test_repo;
+          check "reopening replays pending edits again"
+            (title (Option.get (Worker_state.datascript_conn test_repo)) c2 = Some (String "notes"))))
+
 (* once the pass ran, later splits skip it: under the display-conn
    model pending forward never persists on the durable conn, so a
    stale-looking reversed row must not touch confirmed state *)
@@ -23483,6 +23557,8 @@ let () =
         ; Alcotest.test_case
             "unapply-persisted-pending-at-split-test" `Quick
             test_unapply_persisted_pending_at_split
+        ; Alcotest.test_case
+            "pending-split-replay-failure" `Quick test_pending_split_replay_failure
         ; Alcotest.test_case
             "pending-unapply-done-skips-split-test" `Quick
             test_pending_unapply_done_skips_split

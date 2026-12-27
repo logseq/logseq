@@ -1432,7 +1432,7 @@ let pending_tx_unresolvable db ~created (items : Wire.t list) : bool =
     items
 
 let replay_pending_entry receipts repo (conn : conn)
-    (local_tx : Sync_client_op.pending_tx_row) : unit =
+    (local_tx : Sync_client_op.pending_tx_row) =
   let db = Conn.db conn in
   let unacknowledged = Sync_apply.unacknowledged_items receipts local_tx.tx_id in
   let items = unacknowledged ~required:[] (tx_items_of local_tx.tx)
@@ -1440,12 +1440,13 @@ let replay_pending_entry receipts repo (conn : conn)
   match normalize_tx_data_for_rebase (Wire.Array items) with
   | _ :: _ as tx_data ->
       let replay_created = tx_self_created tx_data in
-      if pending_tx_unresolvable db ~created:replay_created tx_data then
+      if pending_tx_unresolvable db ~created:replay_created tx_data then begin
         Worker_log.info "db-sync/replay-deferred"
           [ "repo", repo
           ; "tx-id", local_tx.tx_id
-          ; "outliner-op", Option.value local_tx.outliner_op ~default:"" ]
-      else
+          ; "outliner-op", Option.value local_tx.outliner_op ~default:"" ];
+        `Deferred
+      end else
         let tx_data =
           List.map (resolve_temp_id ~replay_created db) tx_data
           |> drop_cycle_parent_edges db
@@ -1463,14 +1464,15 @@ let replay_pending_entry receipts repo (conn : conn)
           ; "db-sync/replayed-tx-data?", Bool true ]
           @ migration_flags
         in
-        ignore (Db_transact.transact conn tx_data tx_meta)
-  | [] -> ()
+        ignore (Db_transact.transact conn tx_data tx_meta);
+        `Applied
+  | [] -> `Applied
 
 (* Replays the pending queue verbatim, in order. An entry that can't
    land whole on the current base defers — it stays pending and the
    upload-time rebase pass decides whether its ops still produce a tx.
    Nothing here marks entries failed, so a single pass suffices. *)
-let replay_pending_txs ?receipts ?tx_ids repo (conn : conn) : unit =
+let replay_pending_txs ?receipts ?tx_ids ?(require_complete = false) repo (conn : conn) : unit =
   let pending =
     match tx_ids with
     | Some ids -> Sync_client_op.get_pending_tx_rows_in repo ids
@@ -1488,13 +1490,20 @@ let replay_pending_txs ?receipts ?tx_ids repo (conn : conn) : unit =
     (try
        List.iter
          (fun (local_tx : Sync_client_op.pending_tx_row) ->
-            try replay_pending_entry receipts repo conn local_tx
-            with e ->
-              Worker_log.warn "db-sync/pending-replay-deferred"
-                [ "repo", repo
-                ; "tx-id", local_tx.tx_id
-                ; "outliner-op", Option.value local_tx.outliner_op ~default:""
-                ; "error", Printexc.to_string e ])
+            let outcome =
+              try replay_pending_entry receipts repo conn local_tx
+              with e ->
+                Worker_log.warn "db-sync/pending-replay-deferred"
+                  [ "repo", repo
+                  ; "tx-id", local_tx.tx_id
+                  ; "outliner-op", Option.value local_tx.outliner_op ~default:""
+                  ; "error", Printexc.to_string e ];
+                `Deferred
+            in
+            if require_complete && outcome = `Deferred then
+              failwith (Printf.sprintf
+                "Cannot migrate graph: pending transaction %s could not be replayed"
+                local_tx.tx_id))
          pending
      with e ->
        Sync_state.pending_replay := prev_replay;
@@ -1817,6 +1826,8 @@ let init () =
     (fun repo -> rebuild_display repo ~jump_tx_data:[])
 
 
+type unapply_result = { changed : bool; complete : bool }
+
 (* Pending entries may have their forward datoms persisted on the conn
    being split: pre-upgrade graphs wrote them under the old model, and a
    mid-session split still applies local ops directly to the only conn
@@ -1827,11 +1838,11 @@ let init () =
    reversed retracts miss absent datoms and re-adds of still-present
    originals dedup away. Per-row errors (e.g. a lookup-ref left dangling
    after a later row's un-apply) warn and move on to the next entry. *)
-let unapply_persisted_pending_txs repo (conn : conn) : unit =
-  if
-    Sync_state.has_client_ops_conn repo
-    && not (Sync_client_op.pending_unapply_done repo)
-  then begin
+let unapply_persisted_pending_txs repo (conn : conn) : unapply_result =
+  let changed = ref false in
+  let key = Datascript.listen conn "unapply-pending"
+      (fun report -> if report.tx_data <> [] then changed := true) in
+  Db_tx.with_temp_conn_cleanup conn key (fun () ->
     (* logseq.kv/* ident entities are graph bookkeeping (graph-uuid,
        graph-remote?, gc markers), not pending user data — pending rows
        can contain them (e.g. upload's identity write), and un-applying
@@ -2341,11 +2352,48 @@ let unapply_persisted_pending_txs repo (conn : conn) : unit =
     (* a skipped row keeps its phantom datoms on the conn — don't mark
        the pass done so the next open retries it (completed rows are
        idempotent: their phantom is already stripped) *)
-    if not !any_failed then Sync_client_op.mark_pending_unapply_done repo
-  end
+    { changed = !changed; complete = not !any_failed })
 
-(* Remote graphs keep two conns: the storage-backed conn registered at
-   open becomes the server conn holding only confirmed state (restored
+(* A legacy graph can hold its only complete view on disk. Prove the
+   pending queue can rebuild that view before publishing a new root.
+   Ordinary projection rebuilds may still defer rows to upload rebase. *)
+let prepare_pending_split repo conn =
+  let original = Conn.db conn in
+  let staged = display_conn_from_server original in
+  let { changed; complete } = unapply_persisted_pending_txs repo staged in
+  let durable = Option.is_some original.storage_ref in
+  if durable && not complete then
+    failwith "Cannot migrate graph: pending transactions could not be reversed";
+  let base = Conn.db staged in
+  let display = display_conn_from_server base in
+  try
+    replay_pending_txs ~require_complete:(durable && changed) repo display;
+    let server =
+      if not changed then conn
+      else begin
+        let checksum = Db_sync_checksum.recompute_checksum base in
+        (* Binding storage publishes the staged indexes and an empty tail
+           in one graph transaction. Only then advance client metadata. *)
+        let publish () =
+          Datascript.conn_from_db { base with storage_ref = original.storage_ref }
+        in
+        let server =
+          match Worker_state.sqlite_conn repo with
+          | Some db when durable -> Sync_journal_store.with_durable_write db publish
+          | _ -> publish ()
+        in
+        Sync_client_op.update_local_checksum repo checksum base.max_tx;
+        server
+      end
+    in
+    if complete then Sync_client_op.mark_pending_unapply_done repo;
+    server, display
+  with exn ->
+    Db_tx.release_flags display;
+    raise exn
+
+(* Remote graphs keep two conns: the storage-backed server conn
+   holds only confirmed state (restored
    snapshot + remote txs + acked local txs); datascript_conn becomes a
    storage-less display projection replaying the pending queue forward.
    The commit listener moves to the display conn — server-conn transacts
@@ -2375,30 +2423,38 @@ let split_off_server_if_remote ?(unapply_pending = true) ?(listen = true) repo :
            onto the display conn so local ops keep feeding it; the
            server conn must not take its writes *)
         let had_pipeline = Outliner_db_pipeline.has_listener conn in
+        let migrate =
+          unapply_pending && Sync_state.has_client_ops_conn repo
+          && not (Sync_client_op.pending_unapply_done repo)
+        in
+        let server, display =
+          if migrate then prepare_pending_split repo conn
+          else conn, display_conn_from_server db
+        in
         Datascript.unlisten conn "listen-db-changes!";
         Datascript.unlisten conn "pipeline-updates";
         (try
-           Sync_state.set_server_conn repo conn;
-           Db_listener.listen_db_checksum repo conn;
+           Sync_state.set_server_conn repo server;
+           Db_listener.listen_db_checksum repo server;
            (* the pre-split local view still carries ancestors a pending
               op's deleted target pointed at — the upload-time rebase
               climbs this chain *)
            Sync_state.set_rebase_base_db repo db;
-           if unapply_pending then unapply_persisted_pending_txs repo conn;
-           let display = display_conn_from_server (Conn.db conn) in
            Worker_state.set_datascript_conn repo display;
            if listen then Db_listener.listen_db_changes repo display;
            if had_pipeline then Outliner_db_pipeline.add_listener display;
-           replay_pending_txs repo display
+           if not migrate then replay_pending_txs repo display;
+           if server != conn then Db_tx.release_flags conn
          with exn ->
            (* a throw mid-split must not leave server_conn registered
               with no display conn — a retry would early-return into
               the half-state with the commit listener detached *)
            Sync_state.drop_server_conn repo;
-           Datascript.unlisten conn "listen-db-sync-checksum";
-           Worker_state.set_datascript_conn repo conn;
-           Db_listener.listen_db_changes repo conn;
-           if had_pipeline then Outliner_db_pipeline.add_listener conn;
+           Db_tx.release_flags display;
+           Datascript.unlisten server "listen-db-sync-checksum";
+           Worker_state.set_datascript_conn repo server;
+           Db_listener.listen_db_changes repo server;
+           if had_pipeline then Outliner_db_pipeline.add_listener server;
            raise exn)
       end
 

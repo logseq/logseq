@@ -362,8 +362,20 @@ let invoke_transit ~(proxy : proxy) ~(method_str : string)
 
 let invoke_args ~(proxy : proxy) ~(method_str : string)
     ~(method_label : string) ~(args : Wire.t list) : string E.t =
-  invoke_transit ~proxy ~method_str ~method_label
-    ~args_transit:(Transit_codec.to_string (Wire.Array args))
+  (* Lifecycle RPCs have no HTTP caller to decode rejected handlers.
+     An encoded open failure must stop startup before publication. *)
+  E.bind
+    (invoke_transit ~proxy ~method_str ~method_label
+       ~args_transit:(Transit_codec.to_string (Wire.Array args)))
+    (fun result ->
+       match Transit_codec.of_string result with
+       | Wire.Tagged (("error" | "js/Error"), payload) ->
+           (match Wire.get "message" payload, Wire.get "data" payload with
+            | Some (Wire.String message), Some (Wire.Map data) ->
+                E.error (Dispatcher.Exn_info (message, data))
+            | Some (Wire.String message), _ -> E.error (Failure message)
+            | _ -> E.error (Failure ("Invalid error from " ^ method_str)))
+       | _ -> E.pure result)
 
 let invoke_binary ~(proxy : proxy) ~(method_str : string)
     ~(method_label : string) ~(repo : string) ~(payload : string) :
@@ -1157,16 +1169,18 @@ let start_daemon (opts : daemon_opts) : daemon E.t =
                  (match !proxy_cell with
                   | Some p ->
                       E.catch
-                        (E.map (fun _ -> ()) (close_bound_repo p repo))
-                        (fun _ -> E.pure ())
-                  | None -> E.pure ())
-                 (fun () ->
+                        (E.map (fun _ -> None) (close_bound_repo p repo))
+                        (fun exn -> E.pure (Some (Printexc.to_string exn)))
+                  | None -> E.pure None)
+                 (fun close_error ->
                     Db_worker_log.uninstall ();
-                    (try Graph_lifecycle.release_ownership admission_rt
-                     with _ -> ());
-                    (try
-                       Graph_lifecycle.abort_admission admission_rt
-                         (Some (Printexc.to_string error))
+                    let close_error =
+                      try Graph_lifecycle.release_ownership admission_rt; close_error
+                      with exn -> Some (Printexc.to_string exn)
+                    in
+                    (* A recorded error fences the next open as a failed
+                       close. Return the startup error to this caller only. *)
+                    (try Graph_lifecycle.abort_admission admission_rt close_error
                      with _ -> ());
                     E.error error)
              in

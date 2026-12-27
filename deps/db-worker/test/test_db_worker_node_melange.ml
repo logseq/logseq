@@ -1055,6 +1055,31 @@ let () =
        Fest.expect |> Fest.equal (contains_bold output "--log-level") true;
        reset_daemon_state ());
 
+  Fest.Promise.test "daemon rejects a serialized graph open failure before ready"
+    (fun () ->
+       let root_dir = create_tmp_dir "db-worker-open-error" in
+       let repo = "logseq_db_open_error_" ^ random_suffix () in
+       let message = "Pending transaction could not be replayed" in
+       let invoke method_str args =
+         if method_str = "thread-api/create-or-open-db" then
+           Db_worker_effect.pure
+             (Transit_codec.to_string (Dispatcher.encode_error method_str (Failure message)))
+         else nil_invokes method_str args
+       in
+       with_remote_invoke invoke (fun () ->
+           let attempt () =
+             start_daemon ~root_dir ~repo ~owner_source:"cli" ()
+             |> Js.Promise.then_ (fun d ->
+                    let* () = stop_daemon d in
+                    Js.Promise.reject (Failure "unexpected ready"))
+             |> Js.Promise.catch (fun e ->
+                    Fest.expect |> Fest.equal (exn_message (exn_of_rejection e)) message;
+                    Fest.expect |> Fest.equal !Db_worker_node.ready false;
+                    Js.Promise.resolve ())
+           in
+           let* () = attempt () in
+           attempt ()));
+
   (* ---- db-worker-node-start-daemon-uses-empty-datoms-when-create-empty-enabled ---- *)
   Fest.Promise.test
     "db-worker-node-start-daemon-uses-empty-datoms-when-create-empty-enabled"
