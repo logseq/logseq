@@ -69,14 +69,9 @@ let rec schema shape : J.t =
   | Nullable t -> `Assoc ["anyOf", `List [schema t; kind "null" []]]
 
 let within_limit s max =
-  let rec loop at left =
-    if at = String.length s then true
-    else if left = 0 then false
-    else
-      let scalar = String.get_utf_8_uchar s at in
-      Uchar.utf_decode_is_valid scalar &&
-      loop (at + Uchar.utf_decode_length scalar) (left - 1) in
-  loop 0 max
+  match Moji.Utf8.of_string s with
+  | Error _ -> false
+  | Ok text -> Moji.(length_to_int (measure Scalars text)) <= max
 
 let validate shape (json : J.t) =
   let rec check path shape value =
