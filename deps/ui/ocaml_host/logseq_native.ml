@@ -4300,11 +4300,15 @@ let () =
     | Some id -> int_of_string_opt id
     | None -> Option.bind (Lui_store.parent store node) chat_target
   in
-  let paste_to_chat () =
+  let chat_draft () =
     let focus = Ui.focused ui in
     match chat_target focus with
     | Some id when Lui_store.string_prop store focus "accessibility-identifier"
-                   <> Some (Printf.sprintf "chats-%d-draft" id) -> false
+                   <> Some (Printf.sprintf "chats-%d-draft" id) -> None
+    | target -> target
+  in
+  let paste_to_chat () =
+    match chat_draft () with
     | None -> false
     | Some id ->
         let paths = if Sys.win32 then Host_requests.windows_clipboard_paths ()
@@ -4470,7 +4474,10 @@ let () =
     | Paste_request ->
       if not (paste_to_chat ()) then (match Lui_shell.clipboard_read () with
        | Some s ->
-         apply_actions (handle_input (Input.Paste s))
+         (match Option.bind (chat_draft ()) (fun id ->
+           Option.map (fun file -> id, file) (Chats_draft.pasted s)) with
+          | Some (id, file) -> Host.enqueue (fun () -> Chats_host.deliver_files id [file])
+          | None -> apply_actions (handle_input (Input.Paste s)))
        | None -> ())
     | Resize_host _ ->
       let dw, dh = drawable () in

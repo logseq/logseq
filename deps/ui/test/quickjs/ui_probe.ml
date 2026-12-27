@@ -573,7 +573,9 @@ let chat_save_probe () =
   let open Lui_protocol in
   let turn = Chats_graph.turn None "Follow up" "Saved reply" in
   let saved : Chats_pane.conversation_state =
-    {draft=""; files=[]; model=None; note=None; thread=None; messages=[]; save=Some (turn, Js.Promise.reject (Failure "write failed"))} in
+    { (Chats_pane.empty_conversation ()) with
+      outgoing=Some {Chats_draft.empty with text=turn.question};
+      save=Some (turn, Js.Promise.reject (Failure "write failed")) } in
   let refresh = Runtime.hooks.refresh_after_ops and models = !Chats_client.models in
   let flush = !Runtime.app_flush and source = !Runtime.model_source in
   let gate, release, _ = Ui_task.pending () and committed = ref false in
@@ -619,17 +621,33 @@ let chat_save_probe () =
   check "next prompt uses the committed thread"
     (saved.thread = Some turn.thread && saved.messages = promise (Chats_graph.messages repo turn.thread));
   let module C = Chats_client in
-  let worker : C.worker = { provider=ChatGPT; write=ignore; pending=None } in
+  let sent = ref [] in
+  let worker : C.worker = { provider=ChatGPT; write=(fun line -> Option.iter (fun value ->
+    let data = Js.Json.parseExn value in
+    if C.str "type" data = "ask" then sent := data :: !sent) line); pending=None } in
   Hashtbl.add C.workers ChatGPT worker;
   let writes = ref 0 in
   Runtime.hooks.refresh_after_ops <- (fun () -> incr writes; Ui_task.resolve ());
   C.models := [fixture];
   saved.model <- Some fixture;
-  saved.draft <- "Next question";
+  saved.editor <- {Chats_draft.empty with text="Next question"};
   let app, store = mount () in
   let press suffix =
     let button = Option.get (Lui_store.find_identifier store ("chats-42-" ^ suffix)) in
     ignore (Lui_app.dispatch_event app (Press button));
+    Runtime.flush_now () in
+  let draft = Option.get (Lui_store.find_identifier store "chats-42-draft") in
+  let type_text text =
+    ignore (Lui_app.dispatch_event app (TextChanged (draft, text)));
+    Runtime.flush_now () in
+  let enter () =
+    ignore (Lui_app.dispatch_event app (Submit draft));
+    Runtime.flush_now () in
+  let value () = Lui_store.string_prop store draft "text" in
+  let complete answer =
+    let request = Option.get worker.pending in
+    C.handle worker (Some (C.obj ["id", C.number request.id; "type", Js.Json.string "complete";
+                                  "text", Js.Json.string answer]));
     Runtime.flush_now () in
   let previous = saved.messages in
   let read () = promise (Chats_graph.messages repo turn.thread) in
@@ -645,15 +663,42 @@ let chat_save_probe () =
   check "preview does not write message blocks" (read () = previous && !writes = 0);
   press "stop";
   check "cancel discards streamed output" (read () = previous && !writes = 0);
-  press "send";
+  check "stopping returns the interrupted question" (value () = Some "Next question");
+  enter ();
   emit (C.Delta "First ");
   emit (C.Delta "second");
   check "multiple deltas stay in memory" (read () = previous && !writes = 0);
-  emit (C.Complete "First second");
+  type_text "Follow up";
+  enter ();
+  press "edit-queue";
+  check "queued drafts can be edited" (value () = Some "Follow up");
+  type_text "Edited follow up";
+  enter ();
+  type_text "Another draft";
+  let write_gate, release_write, _ = Ui_task.pending () in
+  Runtime.hooks.refresh_after_ops <- (fun () -> incr writes; write_gate);
+  complete "First second";
   spin (fun () -> !writes > 0);
   check "one transaction appends one question and one complete answer"
     (read () = previous @ [{Chats_graph.role=User; text="Next question"};
                            {Chats_graph.role=Assistant; text="First second"}] && !writes = 1);
+  check "a queued turn waits for the save to finish" (worker.pending = None && List.length !sent = 2);
+  release_write ();
+  spin (fun () -> Option.is_some worker.pending);
+  Runtime.flush_now ();
+  let input = C.field "input" (List.hd !sent) |> Js.Json.decodeArray |> Option.get in
+  let prompts = Array.to_list input |> List.map (C.str "content") in
+  check "one follow-up includes the committed history"
+    (List.length !sent = 3 && List.take 2 (List.rev prompts) = ["Edited follow up"; "First second"]);
+  check "saving never clears a newer draft" (value () = Some "Another draft");
+  enter ();
+  type_text "Keep this draft";
+  press "stop";
+  check "stopping pauses the queue without overwriting the next draft"
+    (value () = Some "Keep this draft" && worker.pending = None &&
+     Option.is_some (Lui_store.find_identifier store "chats-42-edit-held-1"));
+  press "edit-held-1";
+  check "the paused follow-up can be restored" (value () = Some "Another draft");
   ignore (Lui_app.dispose app);
   Hashtbl.remove C.workers ChatGPT;
   C.models := [];
@@ -696,6 +741,15 @@ let chat_save_probe () =
   Chats_client.models := models
 
 let chat_preview_probe () =
+  let module D = Chats_draft in
+  let prefix = String.make (32 * 1024 - 7) 'x' in
+  check "short text pastes inline and 32 KiB becomes a UTF-8 attachment"
+    (D.pasted (prefix ^ "123456") = None &&
+     Option.map (fun (f:Ui_services.file) -> f.file_size)
+       (D.pasted (prefix ^ {js|中😀|js})) = Some 32768.);
+  check "native chat brackets preserve Unicode on both sides"
+    (Chats_picker.mention ~before:{js|中[😀|js} Closed {js|中[[page😀|js}
+     = Some (Mention {prefix={js|中|js}; suffix={js|😀|js}}, "page"));
   check "Chat history preserves Unicode text and provider separators"
     (Chats_graph.strip (Chats_graph.prefix "Claude") {js|Claude · 中😀|js} = Some {js|中😀|js});
   check "Chat drafts trim Unicode spaces without changing emoji"

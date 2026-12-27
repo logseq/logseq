@@ -8725,6 +8725,31 @@ let test_core_plugins () =
   let file : Chats_client.file =
     {filename="log.txt"; mime="text/plain"; data=""; size=600 * 1024} in
   let prompt = [{Chats_graph.role=User; text={js|中😀|js}}] in
+  let module D = Chats_draft in
+  let module P = Chats_picker in
+  let old = {js|中😀[ suffix|js} in
+  check "chat references preserve text after the cursor in a Unicode draft"
+    (P.mention ~before:old Closed {js|中😀[[notes suffix|js}
+     = Some (Mention {prefix={js|中😀|js};suffix=" suffix"}, "notes"));
+  check "only an open double bracket starts a chat reference"
+    (List.for_all (fun s -> P.mention ~before:"" Closed s = None)
+       ["@page"; "name@example.com"; "[one"; "[[closed]]"; "[[first\nsecond"]);
+  let paste_prefix = String.make (32 * 1024 - 7) 'x' in
+  check "chat paste threshold uses UTF-8 bytes including multibyte characters"
+    (D.pasted (paste_prefix ^ "123456") = None &&
+     Option.map (fun (f:Ui_services.file) -> f.file_size)
+       (D.pasted (paste_prefix ^ {js|中😀|js})) = Some 32768.);
+  let m : Chats_client.model =
+    {provider=Ollama; slug="text"; name="Text"; pdf=false; vision=false} in
+  let photo = {file with mime="image/jpeg"} in
+  check "model capabilities block incompatible attachments without losing the draft"
+    (D.validate [] m {D.empty with text="Question"; files=[photo]} = Error "chats/unsupported"
+     && D.supports {m with vision=true} photo
+     && not (D.supports {m with vision=true} {file with mime="application/pdf"}));
+  let messages = prompt @ [{Chats_graph.role=Assistant; text="reply"};{role=User; text="More"}] in
+  check "chat recall skips assistant messages"
+    (D.recall messages 0 = Some "More" && D.recall messages 1 = Some {js|中😀|js} &&
+     D.recall messages 2 = None);
   check "Chats counts UTF-8 text against the prompt budget separately from images"
     (not (Chats_client.text_fits prompt [file])
      && Chats_client.text_fits prompt [{file with size=400 * 1024}]

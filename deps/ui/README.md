@@ -136,6 +136,18 @@ the selected provider for one turn. Only the prompt and completed reply are
 saved to the graph. Streaming previews and cancelled replies stay out of the
 graph. Graph tools require a separate grant in native ChatGPT sessions.
 
+Type `[[` to find a page or block, then select a result to attach its text.
+Use **+** to include the current page, selected blocks or selected text.
+References appear as removable chips above the draft. Click a linked chip to
+revisit its source. Pasting at least 32 KiB of UTF-8 text creates a text
+attachment within the usual file and message limits.
+
+Press Up in an empty draft to recall earlier questions and Down to move
+forward. Enter sends a question or queues one follow-up while a reply is in
+progress. Shift+Enter inserts a line break. A queued question runs after the
+previous turn has been saved. Stopping or failing to save pauses the queue.
+Use the pencil to restore a draft or the cross to remove it.
+
 ## macOS WebView desktop release
 
 The optional LUI desktop host loads the production Web frontend at

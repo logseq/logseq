@@ -51,6 +51,14 @@ let search repo query =
       Wire.kw accents, Wire.Bool (Wire.get config accents <> Some (Wire.Bool false)) ] in
     Runtime.invoke "thread-api/search-blocks" [Wire.String repo; Wire.String query; options]
 
+let documents repo query =
+  let open Promise_ext in
+  let* rows = search repo query in
+  Js.Promise.resolve (Wire.elems rows |> List.filter_map (fun row ->
+    match document ~recent:(query = "") row with
+    | Some {title; target=Document payload; _} -> Some (title, payload)
+    | _ -> None))
+
 let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
   let state initial = Signal.state ctx.Lui_ui.ui_scheduler initial in
   let query = state "" and results = state Searching and cursor = state 0 in

@@ -77,9 +77,9 @@ let receivers : (int, Ui_services.file list -> unit) Hashtbl.t = Hashtbl.create 
 let listen scope id callback =
   Hashtbl.replace receivers id callback;
   Signal.on_dispose scope (fun () -> Hashtbl.remove receivers id)
-let deliver id files =
-  Option.iter (fun f -> f (List.map Ui_dom_native.file_of_json files); Runtime.flush ())
-    (Hashtbl.find_opt receivers id)
+let deliver_files id files =
+  Option.iter (fun f -> f files; Runtime.flush ()) (Hashtbl.find_opt receivers id)
+let deliver id files = deliver_files id (List.map Ui_dom_native.file_of_json files)
 
 (* Reuse the editor's checked file opener. Read only after the composer has
    validated the file types and aggregate size and the user has confirmed. *)

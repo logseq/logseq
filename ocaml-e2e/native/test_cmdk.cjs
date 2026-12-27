@@ -1120,6 +1120,22 @@ test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGEN
     await clear();
     assert.equal(await height(), single);
 
+    await click(control('model'));
+    await click(control('picker-search'));
+    await send('type', { text: 'fixt' });
+    await click(control('pick-0'));
+    await click(draft);
+    await send('type', { text: '@mail' });
+    assert.ok(!(await send('tree', { visible: true })).nodes.some(n => n.identifier === control('close-picker')));
+    await clear();
+    await send('type', { text: 'Draft [[page' });
+    await node(control('close-picker'));
+    await click(control('new'));
+    await send('wait');
+    assert.ok(!(await send('tree', { visible: true })).nodes.some(n => n.identifier === control('close-picker')));
+    assert.equal((await node(draft)).text, '');
+    await click(draft);
+
     const dir = require('node:path').dirname(fixture.socketPath);
     const file = join(dir, 'Trip.md'), image = join(dir, 'Lake.png');
     writeFileSync(file, '中😀');
@@ -1568,6 +1584,11 @@ test('native-agent-study-plan', { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, 
     await click(chat('draft'));
   };
   await selectNotes();
+  await click(chat('files'));
+  await click(chat('selection'));
+  await find(chat('source-0'));
+  await click(chat('forget-0'));
+  await selectNotes();
   await send('type', { text: question });
   await key('Return');
   await find('agent-approve-');
@@ -1583,6 +1604,11 @@ test('native-agent-study-plan', { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, 
     return rendered.filter(n => n.text === 'Recall without notes').length === 2 &&
       rendered.some(n => n.text === 'Study plan created');
   });
+  await click(chat('draft'));
+  await key('Up');
+  assert.equal((await find(chat('draft'))).text, question);
+  await key('Down');
+  assert.equal((await find(chat('draft'))).text, '');
   await send('navigate', { path: '#/page/Chats' });
   const page = await waitFor('saved pair', 10000, async () => {
     const { page } = await send('state');
