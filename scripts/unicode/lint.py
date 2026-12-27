@@ -14,21 +14,32 @@ def git(*args):
 
 
 def additions(base, tracked_only):
-    # Treat new files as entirely new, including local changes before git add.
-    diff = git("diff", "--no-renames", "--diff-filter=AMT", "--name-only", "-z", base, "--", "*.ml")
-    new = set()
-    if not tracked_only:
-        new = set(git("ls-files", "--others", "--exclude-standard", "-z", "--", "*.ml").split("\0"))
-    for name in sorted((set(diff.split("\0")) | new) - {""}):
+    # Include both paths in the patch so a move does not turn unchanged
+    # operations into additions. Git emits two names for each rename.
+    diff = git("diff", "--find-renames", "--diff-filter=AMRT", "--name-status", "-z",
+               base, "--", "*.ml")
+    fields = iter(diff.split("\0")[:-1])
+    for status in fields:
+        old = next(fields)
+        name = next(fields) if status.startswith("R") else old
         source = Path(name)
         if source.is_symlink() or not source.is_file():
             continue
-        if name in new:
+        if status == "A":
             yield name, None
             continue
-        patch = git("diff", "--no-ext-diff", "--no-renames", "-U0", base, "--", name)
+        paths = [old, name] if old != name else [name]
+        patch = git("--literal-pathspecs", "diff", "--no-ext-diff", "--find-renames",
+                    "-U0", base, "--", *paths)
         ranges = re.findall(r"^@@ -[0-9,]+ \+(\d+)(?:,(\d+))? @@", patch, re.M)
         yield name, [range(int(start), int(start) + int(count or 1)) for start, count in ranges]
+
+    if not tracked_only:
+        untracked = git("ls-files", "--others", "--exclude-standard", "-z", "--", "*.ml")
+        for name in untracked.split("\0")[:-1]:
+            source = Path(name)
+            if not source.is_symlink() and source.is_file():
+                yield name, None
 
 
 def run(binary, files):

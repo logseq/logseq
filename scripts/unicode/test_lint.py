@@ -57,19 +57,32 @@ let prefix title = (String.sub title 0 2 [@unicode.allow "Validated ASCII header
         self.file.write_text("let title = (")
         self.assertIn("sample.ml", self.lint(2, self.file.name))
 
-    def test_git_base(self):
-        def git(*args):
-            return subprocess.check_output(["git", *args], text=True, cwd=self.root).strip()
+    def git(self, *args):
+        return subprocess.check_output(["git", *args], text=True, cwd=self.root).strip()
 
-        git("init", "-q")
+    def test_renamed_file(self):
+        self.git("init", "-q")
+        self.file.write_text("let legacy title = String.sub title 0 5\n" + "let ok = ()\n" * 8)
+        self.git("add", self.file.name)
+        base = self.git("write-tree")
+        self.git("mv", self.file.name, "moved.ml")
+        self.lint(0, "--base", base, "--tracked-only")
+        with (self.root / "moved.ml").open("a") as moved:
+            moved.write("let key tag = String.lowercase_ascii tag\n")
+        report = self.lint(1, "--base", base)
+        self.assertIn("moved.ml:10:", report)
+        self.assertNotIn("unicode-cut", report)
+
+    def test_git_base(self):
+        self.git("init", "-q")
         old = "let old title = String.sub title 0 5\nlet f text = String.sub text 0\n  12\n"
         self.file.write_text(old)
-        git("add", "sample.ml")
-        base = git("write-tree")
+        self.git("add", "sample.ml")
+        base = self.git("write-tree")
         self.file.write_text(old + "let added = 1\n")
         self.lint(0, "--base", base)
         self.file.write_text(old.replace("12", "13"))
-        git("add", "sample.ml")
+        self.git("add", "sample.ml")
         (self.root / "new.ml").write_text("let bad tag = String.uppercase_ascii tag")
         report = self.lint(1, "--base", base)
         self.assertNotIn("sample.ml:1:", report)

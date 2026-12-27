@@ -54,7 +54,7 @@ The guards cover new OCaml operations and run examples against production adapte
 
 ### Implementation and evidence
 
-The implementation was exercised on macOS in an isolated worktree based on 355aaf4fe. Local tests used OCaml 5.5.2, Melange 7.0.1-55, Dune 3.24.2, Node 24 and Moji a682256998f51d977e37d91300de6091c6e5fde8. The workflow uses the repository's Node 22 setting. No production graph was opened or rewritten.
+The implementation was exercised on macOS in an isolated worktree based on 355aaf4fe. Local tests used OCaml 5.5.2, Melange 7.0.1-55, Dune 3.24.2, Node 24 and Moji a682256998f51d977e37d91300de6091c6e5fde8. The build and fast checks use Node 22. The worker and UI test step uses Node 24 for Web Locks. No production graph was opened or rewritten.
 
 | Milestone | Evidence | Outcome |
 | --- | --- | --- |
@@ -62,7 +62,7 @@ The implementation was exercised on macOS in an isolated worktree based on 355aa
 | UI title | Replay the real zoom reducer with an emoji, a combining sequence and a joined emoji across unit 48. Check an exact pair fit and ordinary ASCII. | Three failures before the fix. After moving the cutoff into Ui_unicode, 9,413 UI checks ran with zero failures and one expected failure. A malformed short title is sanitized without adding an ellipsis. Chromium also verified the title and unmodified block body. |
 | Worker limits | Build a published payload with 4,095 ASCII characters followed by an emoji and a trailing letter. Call getBlock and inspect with exact 65,000 and 65,001 byte charges including overhead. | Both tests failed before the fixes. Published excerpts now use Worker_text.truncate_utf8 with a 4,096 unit limit. Both tool paths charge Worker_text.utf8_length. |
 | Parser and transport | Native accepted a position inside a UTF-8 scalar and returned malformed packed input unchanged. | Both cases failed the new checks before the fix. Native checks continuation bytes in constant time on valid parser text and uses strict Moji.Utf8.of_string for packed data. Melange retains one Moji index per non-ASCII source. Out-of-range stops still clip to the end. All 467 native sync tests passed. |
-| Lint and CI | Run the AST checker against the original files as well as the diff. Test positive and negative syntax, multiline changes, staged and untracked files, pre-existing findings and parse failures. | It reported the original UI cut, the publish cut and both erroneous row charges. Four lint tests, the current diff, actionlint and six CI approval assertions passed. |
+| Lint and CI | Run the AST checker against the original files as well as the diff. Test positive and negative syntax, multiline changes, staged and untracked files, renames with and without edits, pre-existing findings and parse failures. | It reported the original UI cut, the publish cut and both erroneous row charges. Five lint tests, the current diff, actionlint and six CI approval assertions passed. |
 | Consumers | Run native search, 61 targeted DB tests, 207 Melange worker tests, 482 CLI tests, UI contracts, native Ghostty and lifecycle tests, and four Chromium tests. | All passed. Browser reload retained one UUID for École, école and decomposed École, and two stable tag UUIDs for #Étoile and #étoile on one block. Native paste also preserved both tag identities. |
 
 ### Local checks and rollout
