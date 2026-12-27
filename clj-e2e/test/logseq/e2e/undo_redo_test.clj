@@ -40,10 +40,11 @@
   puts the editor on a block. An Esc before that reply leaves the editor
   coming back afterwards, and a read before the blocks render sees the
   blocks before. Waits for both: the blocks reading `texts`, with the editor
-  on block `editing`. At the bound it prints the `E2E-WAIT-TIMEOUT` line, and
-  the caller's assertion fails on what it finds."
+  on block `editing`. At the bound it prints the `E2E-WAIT-TIMEOUT` line and
+  throws, failing the test: the blocks alone can read `texts` with the
+  editor not back, and the caller's text assertion would pass on that."
   [what texts editing]
-  (util/wait-for-page-fn
+  (util/wait-for-page-fn!
    (format "%s: the page's blocks %s, the editor on block %d" what (pr-str texts) editing)
    page-blocks-settled-js [texts (int editing)]))
 
