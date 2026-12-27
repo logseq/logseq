@@ -1078,10 +1078,23 @@ test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGEN
     assert.equal(button.width, button.height);
     const gap = pane.y + pane.height - button.y - button.height;
     assert.ok(gap >= 0 && gap < 75, 'Composer stays at the bottom of an empty chat');
-    const file = join(require('node:path').dirname(fixture.socketPath), 'Trip.md');
+    const add = (await node(control('files'))).rect;
+    const picker = (await node(control('model'))).rect;
+    assert.ok(picker.x >= add.x + add.width && picker.x < add.x + add.width + 16);
+    const dir = require('node:path').dirname(fixture.socketPath);
+    const file = join(dir, 'Trip.md'), image = join(dir, 'Lake.png');
     writeFileSync(file, '中😀');
-    await send('drop-files', { paths: [file] });
-    await node(control('remove-0'));
+    writeFileSync(image, Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+    await send('drop-files', { paths: [image, file] });
+    await node(control('remove-1'));
+    const remove = (await node(control('remove-0'))).rect;
+    const thumb = (await send('tree', { visible: true })).nodes.find(n => n.dataAttrs?.includes('data-chat-attachment')).rect;
+    assert.ok(remove.y >= thumb.y && remove.y - thumb.y <= 4);
+    const inset = thumb.x + thumb.width - remove.x - remove.width;
+    assert.ok(inset >= 0 && inset <= 4);
+    await click(control('remove-0'));
+    await node(control('file-0'));
     await click(draft);
     await send('type', { text: 'Unsent question' });
     assert.equal((await node(draft)).text, 'Unsent question');

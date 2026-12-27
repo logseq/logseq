@@ -284,7 +284,6 @@
  :chats/incomplete "回复中断，本轮未保存。请重新发送。"
  :chats/large "对话过长，请开始新对话或缩短消息。"
  :chats/limit "已达到模型服务用量上限。"
- :chats/local "Ollama · 本机"
  :chats/network "无法连接模型服务。请检查连接后重试。"
  :chats/new "新对话"
  :chats/no-models "未找到本地模型。请在 Ollama 中安装模型后重试。"

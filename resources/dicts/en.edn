@@ -287,7 +287,6 @@
  :chats/incomplete "The reply was interrupted. Nothing was saved. Send again to retry."
  :chats/large "This conversation is too long. Start a new chat or shorten the message."
  :chats/limit "The provider’s usage limit was reached."
- :chats/local "Ollama · Local"
  :chats/network "Couldn’t connect to the model service. Check the connection and try again."
  :chats/new "New chat"
  :chats/no-models "No local models found. Install a model in Ollama and try again."

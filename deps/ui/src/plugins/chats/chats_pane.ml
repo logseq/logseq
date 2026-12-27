@@ -402,6 +402,7 @@ let conversation leaf_id repo ctx ~frame =
                     ~accessibility_identifier:(id "attach")
                     (fun () -> set note (Some (Ui_unicode.truncate_utf16 ~preserve_graphemes:true (Model.navigation_title p) 18, attachment p))))
             (Runtime.model_signal ())) (Signal.value note) in
+  let disabled_signal = Logseq_el.own ctx (Signal.map ((<>) Idle) ps) in
   let file_row =
     reactive (fun items ->
       row ~gap:6 ~flex_wrap:`wrap (List.mapi (fun index (file:C.file) ->
@@ -409,17 +410,25 @@ let conversation leaf_id repo ctx ~frame =
         let remove () = if get phase = Idle then
           set files (List.filteri (fun i _ -> index <> i) (get files)) in
         let show () = if get phase = Idle then set panel (Preview file) in
-        row ~key ~gap:2 ~padding:3 ~corner_radius:10 ~cross:`center
-          ~background:Ui_navigation.field_background
-          [(if is_image file then
-             column ~on_press_detail:(fun _ -> show ())
-               [image ~data_attrs:["data-chat-attachment", "true"] ~width:64 ~height:46 ~url:(file_url file) ~corner_radius:7 ~loading:`lazy_
-                  ~alt:file.filename []]
-           else button ~icon:(`app "file-text") ("file-" ^ key)
-             (Ui_unicode.truncate_utf16 ~preserve_graphemes:true file.filename 19) show);
-           chrome_icon ~key:("remove-" ^ key) ~icon:"x" ~label:(tr "chats/remove-file")
-             ~disabled_signal:(reactive ((<>) Idle) ps)
-             ~accessibility_identifier:(id ("remove-" ^ key)) remove]) items))
+        let remove_key = "remove-" ^ key in
+        let label = tr "chats/remove-file" and accessibility_identifier = id remove_key in
+        if is_image file then
+          overlay ~key ~width:64 ~height:46 ~corner_radius:7
+            [column ~on_press_detail:(fun _ -> show ())
+               [image ~data_attrs:["data-chat-attachment", "true"] ~width:64 ~height:46
+                  ~url:(file_url file) ~corner_radius:7 ~loading:`lazy_ ~alt:file.filename []];
+             align `top_trailing
+               (Ui_components.icon_button ~key:remove_key ~label ~tooltip:label ~accessibility_identifier
+                  ~variant:`outline ~size:`icon ~icon:(`app "x") ~width:20 ~height:20
+                  ~min_width:20 ~min_height:20 ~padding:3 ~corner_radius:10 ~border_width:0
+                  ~margin_right:2 ~margin_top:2 ~disabled_signal ~on_press:remove [])]
+        else
+          row ~key ~gap:2 ~padding:3 ~corner_radius:10 ~cross:`center
+            ~background:Ui_navigation.field_background
+            [button ~icon:(`app "file-text") ("file-" ^ key)
+               (Ui_unicode.truncate_utf16 ~preserve_graphemes:true file.filename 19) show;
+             chrome_icon ~key:remove_key ~icon:"x" ~label ~disabled_signal
+               ~accessibility_identifier remove]) items))
       (Signal.value files) in
   let incompatible = Logseq_el.own ctx (Signal.map2 (fun m fs ->
     Option.exists (fun m -> not (List.for_all (supports m) fs)) m) ms (Signal.value files)) in
@@ -440,7 +449,7 @@ let conversation leaf_id repo ctx ~frame =
                 ~icon:(`app "settings") ~on_press:(fun _ -> set panel Account) []]))])
       ms (Signal.value connections) in
   let composer =
-    column ~shrink:0. ~gap:6
+    column ~shrink:0.
       [Ui_components.with_props [Ui_components.Prop.focus_within_border (Ui_theme.gray_token 9)]
        (column ~gap:5 ~padding:11 ~corner_radius:18 ~border_width:1 ~border_color:(Ui_theme.gray_token 6)
           ~background:Ui_theme.application_background
@@ -469,7 +478,7 @@ let conversation leaf_id repo ctx ~frame =
                       ~label:(tr "chats/discard") ~icon:"x" (fun () -> stop (); set problem "")]
                | Reading -> hint (tr "chats/reading")
                | _ -> hint (tr "chats/saving")) ps;
-              spacer ~grow:1. []; model_picker;
+              model_picker; spacer ~grow:1. [];
               Ui_components.icon_button ~size:`icon ~variant:`default ~width:34 ~height:34
                 ~min_width:34 ~max_width:34 ~min_height:34 ~max_height:34
                 ~corner_radius:17 ~icon:(`app "arrow-up") ~label:(tr "chats/send")
@@ -477,21 +486,15 @@ let conversation leaf_id repo ctx ~frame =
                 ~disabled_signal:(reactive (fun d p blocked -> Ui_unicode.trim_js_whitespace d = "" || p <> Idle || blocked)
                   (Signal.value draft) ps incompatible)
                 ~on_press:submit []]]);
-       row ~height:32 ~gap:6 ~cross:`center
-         [reactive (function
-            | Some (m:C.model) when m.provider = C.ChatGPT && Platform.desktop ->
-                reactive (fun _ ->
+       reactive (function
+         | Some (m:C.model) when m.provider = C.ChatGPT && Platform.desktop ->
+             row ~height:32 ~margin_top:6 ~cross:`center
+               [reactive (fun _ ->
                   let label = Option.value (H.label leaf_id) ~default:(tr "agent-access/access") in
                   button ~variant:(if grant () = None then `ghost else `secondary)
                     "access" label (fun () -> if get phase = Idle then set panel Access))
-                  (Signal.value access_version)
-            | _ -> spacer []) ms;
-          spacer ~grow:1. [];
-          reactive (function
-            | Some (m:C.model) -> hint (match m.provider with
-                | Claude -> "Claude Code" | Anthropic -> "Anthropic API"
-                | Ollama -> tr "chats/local" | ChatGPT -> "ChatGPT")
-            | None -> spacer []) ms]] in
+                  (Signal.value access_version)]
+         | _ -> spacer []) ms] in
   let measure (bounds:frame) =
     let next = bounds.width >= 680. && bounds.height >= 510. in
     if get wide <> next then begin
