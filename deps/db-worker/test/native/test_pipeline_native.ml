@@ -4301,6 +4301,7 @@ let test_cli_ideographic_comma_tags () =
   let uuid () = Common_uuid.new_block_id () in
   let first = uuid () and pair = uuid () and trailing = uuid () and repeated = uuid () in
   let prose = uuid () and separators = uuid () in
+  let nested = uuid () and quoted = uuid () and adjacent = uuid () in
   let mixed = uuid () and code = uuid () and ordinary = uuid () and bracketed = uuid () in
   with_transact_pipeline (fun () ->
       cli_apply conn
@@ -4312,6 +4313,9 @@ let test_cli_ideographic_comma_tags () =
             ; cli_block_wire code "`#Code、#Example`" []
             ; cli_block_wire mixed "#Red、#Blue `foo、#Red、bar`" []
             ; cli_block_wire ordinary "#Red #Blue" []
+            ; cli_block_wire nested "😀 #Red、#Blue **`foo、#Red、bar`**" []
+            ; cli_block_wire quoted "\"#Red、#Blue\"" []
+            ; cli_block_wire adjacent "#[[Red Sky]]、#Blue" []
             ; cli_block_wire prose "#Red、説明、#Blue" []
             ; cli_block_wire separators "#Red、#Blue #Blue" []
             ; cli_block_wire bracketed "#[[Red、Blue sky]]" [] ]
@@ -4336,6 +4340,11 @@ let test_cli_ideographic_comma_tags () =
       check_block mixed ["Blue"; "Red"] (fun tag ->
           tag "Red" ^ "、" ^ tag "Blue" ^ " `foo、#Red、bar`");
       check_block ordinary ["Blue"; "Red"] (fun tag -> tag "Red" ^ " " ^ tag "Blue");
+      check_block nested ["Blue"; "Red"] (fun tag ->
+          "😀 " ^ tag "Red" ^ "、" ^ tag "Blue" ^ " **`foo、#Red、bar`**");
+      check_block quoted ["Blue"; "Red"] (fun tag ->
+          "\"" ^ tag "Red" ^ "、" ^ tag "Blue" ^ "\"");
+      check_block adjacent ["Blue"; "Red Sky"] (fun tag -> tag "Red Sky" ^ "、" ^ tag "Blue");
       check_block prose ["Blue"; "Red"] (fun tag -> tag "Red" ^ "、説明、" ^ tag "Blue");
       check_block separators ["Blue"; "Red"] (fun tag ->
           tag "Red" ^ "、" ^ tag "Blue" ^ " " ^ tag "Blue");

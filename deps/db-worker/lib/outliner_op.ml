@@ -301,12 +301,17 @@ let resolve_input_refs conn parsed refs cached inline_ast =
             |> Option.value ~default:tag
         | _ -> tag) inline_tags
   in
-  let rewrite text =
-    let text = Db_content.title_ref_to_id_ref ~replace_tag:false text page_refs in
+  let rewrite_tags text =
     List.fold_left (fun text tag ->
         match input_ref_name tag, Outliner_core.uuid_of_value tag with
         | Some name, Some uuid -> Db_content.replace_tag_ref ~caseless:false text name uuid
         | _ -> text) text inline_tags
+  in
+  let rewrite text =
+    let text = Db_content.title_ref_to_id_ref ~replace_tag:false text page_refs in
+    if inline_tags <> [] && String_scan.contains text Common_util.ideographic_comma then
+      Gp_block.map_tag_tokens text rewrite_tags
+    else rewrite_tags text
   in
   let title =
     if (inline_tags <> [] || page_refs <> [])

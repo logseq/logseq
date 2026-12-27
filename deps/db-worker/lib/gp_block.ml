@@ -257,9 +257,13 @@ let paragraph_block (block : value) : bool =
 let timestamp_block (block : value) : bool =
   match block with Vector (String "Timestamp" :: _) -> true | _ -> false
 
-(* Mldoc returns a single plain Tag for "#Red、#Blue". Split only bare
-   tag nodes, leaving page names, code and the source text untouched. *)
+(* Mldoc groups "#Red、#Blue" as one Tag and can append punctuation to a
+   bracketed link. Split bare names, keeping the link itself intact. *)
 let split_bare_tags = function
+  | Vector [String "Tag"; Vector [Vector [String ("Link" | "Nested_link"); _] as link;
+                                   Vector [String "Plain"; String punctuation]]]
+    when String_scan.starts_with punctuation Common_util.ideographic_comma ->
+      Vector [String "Tag"; Vector [link]]
   | Vector [String "Tag"; Vector [Vector [String "Plain"; String text]]]
     when String_scan.contains text Common_util.ideographic_comma ->
       let comma = Common_util.ideographic_comma in
@@ -304,6 +308,39 @@ let get_tag (block : value) : string option =
     in
     Some (String.concat "" parts)
   | _ -> None
+
+(* Only rewrite source spans that mldoc classified as tags. Its fast
+   parser returns plain nodes without byte positions for simple text. *)
+let map_tag_tokens title rewrite =
+  let fields = Gp_mldoc.default_config_map "markdown" in
+  let config = Json.stringify
+    (Gp_mldoc.wire_obj (("inline_type_with_pos", Wire.Bool true) :: fields)) in
+  let source = Gp_utf8.encode title in
+  let output = Buffer.create (String.length title) in
+  let copied = ref 0 and cursor = ref 0 in
+  let tag start stop =
+    Buffer.add_substring output title !copied (start - !copied);
+    Buffer.add_string output (rewrite (String.sub title start (stop - start)));
+    copied := stop
+  in
+  Gp_mldoc.inline_to_edn title config
+  |> List.iter (function
+    | Vector [Vector (String "Tag" :: _); (Map _ as pos)] ->
+        let offset key = source.offset (Option.get (Clj_value.map_get_int pos key)) in
+        tag (offset "start_pos") (offset "end_pos")
+    | Vector [String "Break_Line"] -> incr cursor
+    | node ->
+        match get_tag node with
+        | Some name ->
+            let token = "#" ^ name in
+            let stop = !cursor + String.length token in
+            if String_scan.match_at title !cursor token then tag !cursor stop;
+            cursor := stop
+        | None ->
+            Option.iter (fun text -> cursor := !cursor + String.length text)
+              (Gp_mldoc.inline_ast_to_source node));
+  Buffer.add_substring output title !copied (String.length title - !copied);
+  Buffer.contents output
 
 (* gp-block/inline-nodes->plain-text — tree-seq over sequential nodes,
    collecting the second element of Plain/Spaces/Verbatim/Code nodes. *)
