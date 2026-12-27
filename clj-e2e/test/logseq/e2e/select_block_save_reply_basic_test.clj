@@ -522,6 +522,8 @@
   ;; the second, in the same edit still, does
   (testing "Shift+Up twice, the save's reply an error"
     (let [[_b1 _b2 b3] (select-key-pending! ["b1" "b2" "b3"] 2 " edited" up-up)]
+      ;; the worker has the text before its reply to the save comes
+      (util/wait-for-page-fn! "the reply to the save held" "() => window.__e2eReplies.held.length > 0" nil)
       (util/page-value "fail the first held reply, let the rest through"
                        "() => { setTimeout(() => window.__e2eReplies.failFirst(), 0); }" nil)
       (wait-for-quiet!)
