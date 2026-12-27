@@ -4809,11 +4809,11 @@ type arrow_nav_target =
 (* A source offset includes all earlier rows. Carry a grapheme column
    across blocks and resolve it in the converted destination title. *)
 let boundary_position ~up (m : Edit_model.t) =
-  let rec column off count =
-    if off >= m.caret then count
-    else column (Edit_model.next_caret_off m.units m.source off) (count + 1)
+  let goal =
+    Edit_model.caret_positions m.units m.source (fst (Edit_model.line_bounds m))
+    |> Seq.take_while (fun off -> off < m.caret)
+    |> Seq.length
   in
-  let goal = column (fst (Edit_model.line_bounds m)) 0 in
   let units = m.units in
   fun buffer ->
     let len = String.length buffer in
@@ -4821,11 +4821,9 @@ let boundary_position ~up (m : Edit_model.t) =
       if up then 1 + Option.value (String.rindex_opt buffer '\n') ~default:(-1), len
       else 0, Option.value (String.index_opt buffer '\n') ~default:len
     in
-    let rec advance off remaining =
-      if remaining = 0 || off >= hi then min off hi
-      else advance (Edit_model.next_caret_off units buffer off) (remaining - 1)
-    in
-    advance lo goal
+    match Seq.uncons (Seq.drop goal (Edit_model.caret_positions units buffer lo)) with
+    | Some (off, _) -> min off hi
+    | None -> hi
 
 (* Move through the rendered properties between the owner and its first
    child. Horizontal movement reaches here only at an empty selection on

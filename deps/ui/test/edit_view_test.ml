@@ -486,6 +486,13 @@ let test_u16 () =
   eqi "u16 emoji next" 3 (M.next_off M.U16 s2 1);
   eqi "u16 emoji prev" 1 (M.prev_off M.U16 s2 3);
   eqi "u16 emoji clamp" 1 (M.clamp_caret M.U16 s2 2);
+  let m = M.create ~units:M.U16 (js "😀가x") in
+  let m = M.select m ~anchor:2 ~focus:2 in
+  let selected = M.move m M.Right ~extend:true in
+  check "shift-right selects a decomposed Hangul syllable after an emoji"
+    (M.selection_range selected = Some (2, 4));
+  eqi "shift-left returns to the UTF-16 anchor" 2
+    (M.move selected M.Left ~extend:true).caret;
   (* a U16 model edits by code units — the é bug case: a precomposed é
      (1 code unit) must not be treated as 2 *)
   let m = M.create ~units:M.U16 (js "a\xc3\xa9b") in

@@ -4,6 +4,7 @@ val cp_len : units -> string -> int -> int
 val decode_cp : units -> string -> int -> int
 val prev_cp : units -> string -> int -> int
 val next_off : units -> string -> int -> int
+val caret_positions : ?backward:bool -> units -> string -> int -> int Seq.t
 val next_caret_off : units -> string -> int -> int
 val prev_off : units -> string -> int -> int
 val clamp_caret : units -> string -> int -> int
