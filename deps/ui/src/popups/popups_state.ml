@@ -1731,7 +1731,10 @@ let query_closed_kind kind q =
 ;;
 
 let query_closed ac q =
-  query_closed_kind ac.kind q || (bracketed_tag ac && S.contains q ']')
+  query_closed_kind ac.kind q
+  || (bracketed_tag ac && S.contains q ']')
+  (* An input event may insert the entire Org directive after the hash. *)
+  || (ac.kind = Tag_search && (q = " " || (not (bracketed_tag ac) && S.starts_with ~prefix:"+" q)))
 
 let title_tag_matches ac source =
   let tag = "#" ^ ac.query in
@@ -1751,7 +1754,7 @@ let update_title_tag t ac (before : Edit_model.t) (after : Edit_model.t) =
           && S.ends_with ~suffix:(S.sub before.source stop (S.length before.source - stop))
                after.source then begin
     let query = S.sub after.source start (next_stop - start) in
-    if query_closed ac query || query = " " || query = "+" then close_ac t
+    if query_closed ac query then close_ac t
     else ac_update t ac query
   end else if after.caret <= ac.tpos + delta then begin
     let shifted = { ac with tpos = ac.tpos + delta } in
@@ -1857,11 +1860,7 @@ let on_buffer_change ?before t ~deleted uuid =
               if qend > S.length v then close_ac t
               else
                 let q = S.sub v (ac.tpos + ac.tlen) qend in
-                (* "# " clears hashtag search (a space right after the
-                   trigger), and "#+" is an org directive, not a tag *)
-                if query_closed ac q
-                   || (ac.kind = Tag_search && (q = " " || q = "+"))
-                then close_ac t
+                if query_closed ac q then close_ac t
                 else ac_update t ac q
       | None when deleted -> ()
       | None ->
