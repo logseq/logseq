@@ -660,7 +660,6 @@ let measure_on_load uuid (b : Model.block) =
       | _ -> ())
 
 let cached_file_url file =
-  (* url_cache keys are repo|name — see Asset_store.cache_key *)
   match Hashtbl.find_opt A.url_cache (A.cache_key (repo ()) file) with
   | Some url when url <> "" -> Some url
   | _ -> None
@@ -753,11 +752,6 @@ let asset_container uuid (b : Model.block) : t =
 
 let image_block = asset_container
 
-(* resolved object URL for assets/<file> — shared by the pdf/media/
-   asset-ref branches (attrs_signal_v so the patch lands in place) *)
-let asset_url_sigs : (string, string Signal.state) Hashtbl.t =
-  Hashtbl.create 8
-
 let mime_of_ext ext =
   match ext with
   | "mp3" | "mpeg" -> "audio/mpeg"
@@ -773,41 +767,36 @@ let mime_of_ext ext =
   | "pdf" -> "application/pdf"
   | _ -> "application/octet-stream"
 
-(* plugin writes (scene/cover saves) rewrite asset files in place —
-   re-resolve the object url for any mounted sig whose file stem matches *)
-let () =
-  Asset_store.on_asset_written := (fun ~repo:r ~name ->
-    if r = repo () then
-      match String.index_opt name '.' with
-      | Some i when i > 0 ->
-          let stem = String.sub name 0 i in
-          (match Hashtbl.find_opt asset_url_sigs stem with
-           | Some st ->
-               let mime = mime_of_ext (String.sub name (i + 1) (String.length name - i - 1)) in
-               ignore
-                 ((let ( let* ) p f = Js.Promise.then_ f p in
-                   let* url = Asset_store.object_url ~repo:r ~name ~mime in
-                   Runtime.signal_set st url;
-                   Js.Promise.resolve ())
-                  |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
-           | None -> ())
-      | _ -> ())
+let refresh_media_url ~repo ~name ~mime state =
+  ignore
+    ((let* url = A.object_url ~repo ~name ~mime in
+      if Hashtbl.find_opt A.url_cache (A.cache_key repo name) = Some url then
+        Runtime.signal_set state url;
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
 
-let asset_url_sig ~mime uuid file context =
-  match Hashtbl.find_opt asset_url_sigs uuid with
-  | Some st -> st
+(* Plugin writes update a mounted preview in place. *)
+let () =
+  A.on_asset_written := (fun ~repo:r ~name ->
+    if r = repo () then
+      match Hashtbl.find_opt A.media_signals (A.cache_key r name) with
+      | None -> ()
+      | Some state ->
+          let ext = match String.rindex_opt name '.' with
+            | None -> ""
+            | Some i -> String.sub name (i + 1) (String.length name - i - 1) in
+          refresh_media_url ~repo:r ~name ~mime:(mime_of_ext ext) state)
+
+let asset_url_sig ~mime file context =
+  let repo = repo () in
+  let key = A.cache_key repo file in
+  match Hashtbl.find_opt A.media_signals key with
+  | Some state -> state
   | None ->
-      let st = Signal.state context.Lui_ui.ui_scheduler "" in
-      Hashtbl.replace asset_url_sigs uuid st;
-      ignore
-        ((let ( let* ) p f = Js.Promise.then_ f p in
-          let* url =
-            Asset_store.object_url ~repo:(repo ()) ~name:file ~mime
-          in
-          Runtime.signal_set st url;
-          Js.Promise.resolve ())
-         |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()));
-      st
+      let state = Signal.state context.Lui_ui.ui_scheduler "" in
+      Hashtbl.replace A.media_signals key state;
+      refresh_media_url ~repo ~name:file ~mime state;
+      state
 
 let audio_exts =
   [ "mp3"; "ogg"; "mpeg"; "wav"; "m4a"; "flac"; "wma"; "aac" ]
@@ -858,7 +847,7 @@ let file_block ?(captioned = false) uuid (b : Model.block) : t =
   let url =
     match external_url with
     | Some url -> Signal.constant context.Lui_ui.ui_scheduler url
-    | None -> Signal.value (asset_url_sig ~mime:(mime_of_ext ext) uuid file context)
+    | None -> Signal.value (asset_url_sig ~mime:(mime_of_ext ext) file context)
   in
   let src_attrs base =
     Logseq_el.attrs_signal url (fun u ->
@@ -900,7 +889,7 @@ let pdf_block ?(captioned = false) uuid (b : Model.block) : t =
  Lui_elements.scoped (fun context ->
   let file = uuid ^ ".pdf" in
   let href = "../assets/" ^ file in
-  let st = asset_url_sig ~mime:"application/pdf" uuid file context in
+  let st = asset_url_sig ~mime:"application/pdf" file context in
   (* cljs a.asset-ref.is-pdf — the click opens the in-app pdf viewer (not
      a navigation), and data-href/data-url have no readers, so this is a
      pressable label, not a link *)
@@ -961,7 +950,7 @@ let whiteboard_block uuid ext (b : Model.block) : t =
         match b.Model.block_cover with
         | Some cover_uuid ->
             let file = cover_uuid ^ ".png" in
-            let st = asset_url_sig ~mime:"image/png" cover_uuid file context in
+            let st = asset_url_sig ~mime:"image/png" file context in
             let status = Signal.state context.Lui_ui.ui_scheduler `loading in
             let combined =
               Signal.map2 (fun u s -> u, s) (Signal.value st) (Signal.value status)

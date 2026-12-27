@@ -2230,6 +2230,60 @@ let count_kvs_rows (db : Sqlite.db) =
   | [ [| Sqlite.Integer n |] ] -> Int64.to_int n
   | _ -> Alcotest.fail "expected a kvs row count"
 
+let test_backup_undo_assets () =
+  with_repo_env (fun () ->
+    let repo = "backup-undo-assets" in
+    let open Datascript in
+    let open_graph () =
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+      Option.get (Worker_state.datascript_conn repo)
+    in
+    let uuid = "0180a55d-0000-7000-0000-000000009911" in
+    let add conn ext =
+      ignore (transact_conn conn
+        [ Add (Temp_id "image", "block/uuid", Uuid uuid)
+        ; Add (Temp_id "image", "logseq.property.asset/type", String ext) ])
+    in
+    let remove conn =
+      ignore (transact_conn conn [RetractEntity (Lookup_ref ("block/uuid", Uuid uuid))])
+    in
+    let options = Wire.Map [Wire.Keyword "asset-exclusions?", Wire.Bool true] in
+    let excluded () =
+      let result = invoke "thread-api/export-db-binary" [Wire.String repo; options] in
+      Wire.get "excluded-assets" result
+    in
+    let conn = open_graph () in
+    add conn "png";
+    remove conn;
+    let deleted = Some (Wire.Array [Wire.String (uuid ^ ".png")]) in
+    check "deleted file is excluded" (excluded () = deleted);
+    ignore (invoke "thread-api/close-db" [Wire.String repo]);
+    let conn = open_graph () in
+    check "exclusion survives reopening" (excluded () = deleted);
+    add conn "png";
+    check "undo restores file to backup" (excluded () = Some (Wire.Array []));
+    let server = create_conn ~schema:(Db_schema.schema ()) () in
+    Sync_state.set_server_conn repo server;
+    Fun.protect ~finally:(fun () -> Sync_state.drop_server_conn repo) (fun () ->
+        let blocked () =
+          try ignore (excluded ()); false
+          with Failure message -> message = "Asset changes must finish syncing before ZIP export"
+        in
+        check "pending undo cannot leak a file into the confirmed snapshot" (blocked ());
+        add server "png";
+        check "confirmed restore includes the file" (excluded () = Some (Wire.Array []));
+        remove conn;
+        check "pending deletion cannot leave a broken backup" (blocked ());
+        add conn "png");
+    remove conn;
+    check "redo excludes file again" (excluded () = deleted);
+    add conn "jpg";
+    check "restoring a different extension does not expose the old file" (excluded () = deleted);
+    let dst = Filename.concat (Filename.temp_dir "backup-undo" "") "db.sqlite" in
+    let result = invoke "thread-api/backup-db-sqlite" [Wire.String repo; Wire.String dst; options] in
+    check "streamed backup applies the same exclusions"
+      (Wire.get "excluded-assets" result = deleted))
+
 let test_backup_compacts_snapshot () =
   with_repo_env (fun () ->
     let repo = "backup-gc-graph" in
@@ -2379,6 +2433,7 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "thread-api-export-client-ops-db-binary-supports-normalized-browser-client-ops-path-test"
       `Quick test_export_client_ops_normalized_path
+  ; Alcotest.test_case "backup-undo-assets" `Quick test_backup_undo_assets
   ; Alcotest.test_case "backup-db-sqlite-compacts-snapshot-test" `Quick
       test_backup_compacts_snapshot
   ; Alcotest.test_case "thread-api-db-core-registers-all-thread-apis-test"

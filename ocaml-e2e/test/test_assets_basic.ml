@@ -270,6 +270,42 @@ let () =
       Pw.eval_js env
         "document.querySelector('#main-content-container .asset-container button[id^=asset-menu-btn-]')?.id.replace('asset-menu-btn-', '')"
     in
+    let check_zip expected =
+      let* (included : bool) =
+        Pw.eval_js_arg env
+          {|async uuid => {
+            const original = window.showSaveFilePicker;
+            let bytes;
+            try {
+              window.showSaveFilePicker = async () => ({
+                createWritable: async () => ({
+                  write: async data => { bytes = data; }, close: async () => {}
+                })
+              });
+              await logseq.api.download_graph_pages();
+              if (!bytes) throw new Error("Missing ZIP download");
+              const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+              const names = [];
+              let offset = 0;
+              while (view.getUint32(offset, true) === 0x04034b50) {
+                const size = view.getUint32(offset + 18, true);
+                const length = view.getUint16(offset + 26, true);
+                const extra = view.getUint16(offset + 28, true);
+                const start = offset + 30;
+                names.push(new TextDecoder().decode(bytes.subarray(start, start + length)));
+                offset = start + length + extra + size;
+              }
+              if (!names.includes("db.sqlite")) throw new Error("Missing ZIP database");
+              return names.includes("assets/" + uuid + ".png");
+            } finally {
+              window.showSaveFilePicker = original;
+            }
+          }|}
+          asset_uuid
+      in
+      Fest.equal included expected Fest.expect;
+      Js.Promise.resolve ()
+    in
     let* () = Playwright.hover container in
     let* () =
       Pw.click_l
@@ -290,20 +326,24 @@ let () =
       Pw.click_l (Playwright.locator_first (Util.get_by_text env "Delete image" true))
     in
     let* () = E2e_assert.have_count env img_q 0 in
+    let* () = check_zip false in
     let* () = Block.undo env in
     let* () = E2e_assert.have_count env img_q 1 in
     let* _ =
       Playwright.wait_for_function page
         "document.querySelector('#main-content-container .asset-container img')?.naturalWidth > 0"
     in
+    let* () = check_zip true in
     let* () = Block.redo env in
     let* () = E2e_assert.have_count env img_q 0 in
+    let* () = check_zip false in
     let* () = Block.undo env in
     let* () = E2e_assert.have_count env img_q 1 in
     let* _ =
       Playwright.wait_for_function page
         "document.querySelector('#main-content-container .asset-container img')?.naturalWidth > 0"
     in
+    let* () = check_zip true in
     let* (asset_file_exists : bool) =
       Pw.eval_js_arg env
         {|async uuid => {
@@ -395,11 +435,14 @@ let () =
           try {
             const file = await pfs.stat('/' + graph + '/assets/' + uuid + '.png');
             return file.type === 'file' ? 'file-present' : 'unexpected';
-          } catch (_) {}
+          } catch (error) {
+            if (!String(error).includes("ENOENT")) throw error;
+          }
           try {
             await pfs.stat('/' + graph + '/assets');
             return 'assets-dir-present';
-          } catch (_) {
+          } catch (error) {
+            if (!String(error).includes("ENOENT")) throw error;
             return 'missing';
           }
         }|}

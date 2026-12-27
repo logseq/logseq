@@ -887,7 +887,23 @@ let open_admitted_db ?before_restore args =
            task)
   | _ -> invalid_arg "create-or-open-db expects (repo opts)"
 
+(* A newly created graph must never reuse an asset path while its previous
+   owner is still being deleted, even from another browser worker. *)
+let with_graph_lifetime args run =
+  match args with
+  | Wire.String repo :: _ when Runtime_env.kind () = Runtime_env.Browser_worker ->
+      (* The JS lock bridge turns rejected promises into strings. Preserve
+         typed failures such as Install_failed for the open recovery path. *)
+      let open Db_worker_effect in
+      bind (Navigator_locks.request ~name:("logseq-graph-lifetime:" ^ Graph_dir.pool_name repo)
+              (fun _ ->
+                 try catch (map (fun value -> Ok value) (run ())) (fun exn -> pure (Error exn))
+                 with exn -> pure (Error exn)))
+        (function Ok value -> pure value | Error exn -> error exn)
+  | _ -> run ()
+
 let create_or_open_db ?before_restore args =
+  with_graph_lifetime args (fun () ->
   match args with
   | Wire.String repo :: _ when storage_name_too_long repo ->
       (* OPFS can already contain longer names. Check without creating a pool
@@ -897,7 +913,7 @@ let create_or_open_db ?before_restore args =
           if exists then open_admitted_db ?before_restore args
           else Db_worker_effect.error (Failure storage_name_error))
       else Db_worker_effect.error (Failure storage_name_error)
-  | _ -> open_admitted_db ?before_restore args
+  | _ -> open_admitted_db ?before_restore args)
 
 (* cljs sync-crypt/cancel-ui-requests! {:reason <r> :repo repo} *)
 let cancel_ui_requests reason repo =
@@ -960,7 +976,7 @@ let wire_open_snapshot () =
    then delete the graph's storage file (node storage root). Internal
    replacement/import callers omit options; only an explicit user graph
    deletion asks for the local-graph-gone broadcast. *)
-let unsafe_unlink_db args =
+let unlink_graph_storage args =
   let args =
     match args with
     | Wire.Nil :: rest -> Wire.String "" :: rest
@@ -1009,6 +1025,14 @@ let unsafe_unlink_db args =
                    bind (File_sys.readdir dir) (fun entries ->
                        map (fun _ -> ())
                          (all (List.map (fun name -> File_sys.remove (Filename.concat dir name)) entries)))))
+          |> fun removed ->
+          Db_worker_effect.bind removed (fun () ->
+             if broadcast_deletion && Runtime_env.kind () = Runtime_env.Browser_worker then
+               Db_worker_effect.catch (Asset_store.remove_graph_files ~repo) (fun error ->
+                   (* The database is already gone. Still notify attached windows. *)
+                   prerr_endline ("Graph asset cleanup failed: " ^ Printexc.to_string error);
+                   Db_worker_effect.pure ())
+             else Db_worker_effect.pure ())
           |> Db_worker_effect.map (fun () ->
              if broadcast_deletion then
                Broadcast.to_clients ~kind:"local-graph-gone"
@@ -1022,6 +1046,9 @@ let unsafe_unlink_db args =
                Lifecycle_hooks.local_graph_deleted repo;
              Wire.nil)))
   | _ -> invalid_arg "unsafe-unlink-db expects repo"
+
+let unsafe_unlink_db args =
+  with_graph_lifetime args (fun () -> unlink_graph_storage args)
 
 let register_unsafe_unlink_db () =
   Dispatcher.register "thread-api/unsafe-unlink-db" unsafe_unlink_db
@@ -1159,8 +1186,13 @@ let register_backup_db_sqlite () =
                   (fun () ->
                      Graph_gc.gc_kvs_table ~full_gc:true snapshot_db;
                      Sqlite.exec snapshot_db ~sql:"VACUUM" ~bind:[||]);
-                Db_worker_effect.pure
-                  (Wire.Map [ Wire.Keyword "path", Wire.String dst ])
+                let fields = [ Wire.Keyword "path", Wire.String dst ] in
+                let fields =
+                  if Asset_backup.requested (List.nth_opt args 2) then
+                    Asset_backup.exclusions repo (Asset_backup.current repo) :: fields
+                  else fields
+                in
+                Db_worker_effect.pure (Wire.Map fields)
             | None -> Db_worker_effect.pure Wire.nil)))
 
 let init () =

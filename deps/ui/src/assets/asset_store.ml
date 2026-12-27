@@ -8,14 +8,6 @@ type pfs = Platform.pfs
 
 external window_pfs : pfs Js.Undefined.t = "pfs" [@@mel.scope "window"]
 
-type worker_thread
-
-external window_worker_thread : worker_thread Js.Undefined.t = "workerThread"
-  [@@mel.scope "window"]
-
-external worker_rimraf : worker_thread -> string -> unit Js.Promise.t = "rimraf"
-  [@@mel.send]
-
 type pfs_stat_result = {
   type_ : string [@mel.as "type"];
 }
@@ -139,9 +131,36 @@ let repo_dir repo = "/" ^ strip_db_prefix repo
 let assets_dir repo = repo_dir repo ^ "/assets"
 let asset_path repo name = assets_dir repo ^ "/" ^ name
 
-let url_cache : (string, string) Hashtbl.t = Hashtbl.create 17
+let cache_key repo name = repo, name
+let url_cache = Hashtbl.create 17
+let media_signals = Hashtbl.create 8
+let pending_reads = Hashtbl.create 8
 
-let cache_key repo name = repo ^ "|" ^ name
+let invalidate key =
+  Hashtbl.remove pending_reads key;
+  match Hashtbl.find_opt url_cache key with
+  | None -> ()
+  | Some url ->
+      Hashtbl.remove url_cache key;
+      Webapi.Url.revokeObjectURL url
+
+let clear_url ~repo ~name =
+  let key = cache_key repo name in
+  Hashtbl.remove media_signals key;
+  invalidate key
+
+let clear_repo_urls ~repo =
+  let clear table =
+    Hashtbl.filter_map_inplace
+      (fun (owner, _) value -> if owner = repo then None else Some value) table
+  in
+  clear media_signals;
+  clear pending_reads;
+  Hashtbl.filter_map_inplace
+    (fun (owner, _) url ->
+      if owner <> repo then Some url
+      else (Webapi.Url.revokeObjectURL url; None))
+    url_cache
 
 (* rewritten files must not keep serving their stale object URL —
    write_asset is the single funnel for asset writes, so invalidation
@@ -158,7 +177,7 @@ let write_asset ~repo ~name ~u8 =
          files can live in subdirectories (boards/x.ext) *)
       let* () = Platform.pfs_ensure_dir p (Filename.dirname (asset_path repo name)) in
       let* () = Platform.pfs_write_file p (asset_path repo name) u8 in
-      Hashtbl.remove url_cache (cache_key repo name);
+      invalidate (cache_key repo name);
       !on_asset_written ~repo ~name;
       Js.Promise.resolve ()
 
@@ -204,14 +223,15 @@ let read_asset ~repo ~name =
   | None -> Js.Promise.reject (Failure "window.pfs is not available")
   | Some p -> pfs_read p (asset_path repo name)
 
-let backup_entries ~repo =
+let backup_entries ~repo ~include_file =
   if Lui_web_desktop.available () then
     let* result = desktop_assets repo [] in
     match result with
     | Wire.Array entries ->
         Js.Promise.resolve (List.map (function
           | Wire.Array [Wire.String name; Wire.Binary data] -> name, data
-          | _ -> failwith "Invalid native asset entry") entries)
+          | _ -> failwith "Invalid native asset entry") entries
+          |> List.filter (fun (name, _) -> include_file name))
     | _ -> failwith "Invalid native assets"
   else match Js.Undefined.toOption window_pfs with
   | None -> Js.Promise.reject (Failure "window.pfs is not available")
@@ -239,7 +259,7 @@ let backup_entries ~repo =
           let* entries = Js.Promise.all (Array.map (fun name ->
               let child_rel = if rel = "" then name else rel ^ "/" ^ name in
               let* stat = pfs_stat p (asset_path repo child_rel) in
-              if stat.type_ = "file" then
+              if stat.type_ = "file" && include_file ("assets/" ^ child_rel) then
                 let* data = pfs_read p (asset_path repo child_rel) in
                 let payload = String.init (Js.Typed_array.Uint8Array.length data)
                     (fun i -> Char.chr (Js.Typed_array.Uint8Array.unsafe_get data i)) in
@@ -254,16 +274,11 @@ let backup_entries ~repo =
 (* (repo,name) -> object URL, cached so re-renders reuse it; revoked when
    the rendered asset is invalidated or its file is deleted. *)
 
+external finally : 'a Js.Promise.t -> (unit -> unit [@u]) -> 'a Js.Promise.t
+  = "finally" [@@mel.send]
+
 external make_url : Webapi.Blob.t -> string = "createObjectURL"
   [@@mel.scope "URL"]
-
-let clear_url ~repo ~name =
-  let k = cache_key repo name in
-  match Hashtbl.find_opt url_cache k with
-  | Some url ->
-      Hashtbl.remove url_cache k;
-      Webapi.Url.revokeObjectURL url
-  | None -> ()
 
 let delete_asset ~repo ~name =
   match Js.Undefined.toOption window_pfs with
@@ -275,63 +290,6 @@ let delete_asset ~repo ~name =
              Ui_services.log_error
                ("asset delete failed", asset_path repo name, e);
              Js.Promise.resolve ())
-
-let clear_repo_urls ~repo =
-  let prefix = repo ^ "|" in
-  let n = String.length prefix in
-  let keys =
-    Hashtbl.fold
-      (fun key url acc ->
-        if String.length key >= n && String.sub key 0 n = prefix then (key, url) :: acc
-        else acc)
-      url_cache []
-  in
-  List.iter
-    (fun (key, url) ->
-      Hashtbl.remove url_cache key;
-      Webapi.Url.revokeObjectURL url)
-    keys
-
-let is_enoent error path =
-  match Js.Json.decodeString (error_value error) with
-  | Some message -> message = "ENOENT: " ^ path
-  | None -> false
-
-(* Only a plainly-owned, single graph directory may be recursively removed.
-   LightningFS normalizes POSIX dot segments and repeated slashes, so
-   "/./assets", "/../assets", and "//assets" all mean the shared root-level
-   "/assets" rather than a graph-owned directory. Slashes are already invalid
-   in graph names; rejecting them here is defense in depth for existing or
-   malformed repo ids. *)
-let graph_owned_assets_dir repo =
-  let graph = strip_db_prefix repo in
-  if
-    graph = "" || graph = "." || graph = ".." || String.contains graph '/'
-    || String.contains graph '\\'
-  then None
-  else Some (assets_dir repo)
-
-(* Browser-only graph cleanup. Desktop-backed graph files keep their
-   existing platform lifetime. Recursive removal stays in the worker, which
-   owns LightningFS and already waits for pending asset writes before
-   unsafe-unlink-db returns. *)
-let delete_graph_assets ~repo =
-  if Lui_web_desktop.available () then Js.Promise.resolve ()
-  else
-    match Js.Undefined.toOption window_worker_thread with
-    | None -> Js.Promise.resolve ()
-    | Some worker ->
-        clear_repo_urls ~repo;
-        (match graph_owned_assets_dir repo with
-         | None ->
-             Ui_services.log_error_message
-               ("Refusing to remove unsafe graph asset path: " ^ assets_dir repo);
-             Js.Promise.resolve ()
-         | Some path ->
-             worker_rimraf worker path
-             |> Js.Promise.catch (fun error ->
-                    if is_enoent error path then Js.Promise.resolve ()
-                    else Js.Promise.reject (Failure "Could not remove graph assets")))
 
 let sha256_hex (u8 : Js.Typed_array.Uint8Array.t) : string Js.Promise.t =
   let* dig = subtle_digest crypto_subtle "SHA-256" (u8_buffer u8) in
@@ -356,12 +314,25 @@ let object_url ~repo ~name ~mime : string Js.Promise.t =
   match Hashtbl.find_opt url_cache k with
   | Some url -> Js.Promise.resolve url
   | None ->
-      let* u8 = read_asset ~repo ~name in
-      let blob =
-        Web_dom.make_blob [| u8 |]
-          (Web_dom.json_props
-             [ ("type", Js.Json.string mime) ])
-      in
-      let url = make_url blob in
-      Hashtbl.replace url_cache k url;
-      Js.Promise.resolve url
+      match Hashtbl.find_opt pending_reads k with
+      | Some (_, pending) -> pending
+      | None ->
+          (* A late read must not repopulate a deleted or rewritten file. *)
+          let token = ref () in
+          let current () =
+            match Hashtbl.find_opt pending_reads k with
+            | Some (id, _) -> id == token
+            | None -> false
+          in
+          let pending =
+            finally (let* u8 = read_asset ~repo ~name in
+             if not (current ()) then failwith "Asset read invalidated";
+             let blob = Web_dom.make_blob [| u8 |]
+                 (Web_dom.json_props [ "type", Js.Json.string mime ]) in
+             let url = make_url blob in
+             Hashtbl.replace url_cache k url;
+             Js.Promise.resolve url)
+              (fun [@u] () -> if current () then Hashtbl.remove pending_reads k)
+          in
+          Hashtbl.replace pending_reads k (token, pending);
+          pending

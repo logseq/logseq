@@ -1,6 +1,8 @@
 module T = I18n
 val repos : unit -> string list
 val snapshot : string -> string Js.Promise.t
+val zip_options : Wire.t
+val zip_asset_filter : Wire.t -> string -> bool
 type transfer = Downloading of string | Uploading of string
 val active_transfer : transfer option ref
 val transfer_signal :

@@ -13,3 +13,7 @@ val write_bytes : repo:string -> name:string -> string -> unit Db_worker_effect.
 val write_bytes_if_absent : repo:string -> name:string -> string -> bool Db_worker_effect.t
 val exists : repo:string -> name:string -> bool Db_worker_effect.t
 val delete : repo:string -> name:string -> unit Db_worker_effect.t
+
+(* Explicit browser graph deletion only, after the database unlink succeeds.
+   Native graph storage already owns its attachment directory. *)
+val remove_graph_files : repo:string -> unit Db_worker_effect.t

@@ -6199,32 +6199,16 @@ let test_rtc_error () =
   check "RTC errors ignore unrelated download failures"
     (not (Rtc_error.report unrelated))
 
-(* Regression coverage for graph asset cleanup path ownership: LightningFS
-   normalizes /. and /.. away, so exact dot graph names must never reach the
-   recursive worker removal. Ordinary graph-owned directories still do. *)
-let test_graph_asset_cleanup_dot_names ~finish =
-  let open Promise_ext in
-  let capture_worker_rimraf : (string -> unit) -> unit -> unit =
-    [%mel.raw {|function(record) {
-      const previous = window.workerThread;
-      window.workerThread = {
-        rimraf(path) { record(path); return Promise.resolve(); }
-      };
-      return () => { window.workerThread = previous; };
-    }|}]
-  in
-  let calls = ref [] in
-  let restore = capture_worker_rimraf (fun path -> calls := !calls @ [ path ]) in
-  ignore
-    (let* () = Asset_store.delete_graph_assets ~repo:"logseq_db_." in
-     let* () = Asset_store.delete_graph_assets ~repo:"logseq_db_.." in
-     let* () = Asset_store.delete_graph_assets ~repo:"logseq_db_normal" in
-     let* () = Asset_store.delete_graph_assets ~repo:"logseq_db_assets" in
-     restore ();
-     check "dot graph cleanup never removes the root assets directory"
-       (!calls = [ "/normal/assets"; "/assets/assets" ]);
-     finish ();
-     Js.Promise.resolve ())
+let test_zip_asset_exclusions ~finish =
+  let allowed = Graphs_ops.zip_asset_filter
+      (Wire.Map [Wire.kw "excluded-assets", Wire.Array [Wire.String "deleted.png"]]) in
+  check "ZIP omits only the recorded asset, preserving imported and nested plugin files"
+    (not (allowed "assets/deleted.png") && allowed "assets/deleted.jpg"
+     && allowed "assets/boards/deleted.png" && allowed "assets/imported.png");
+  let restored = Graphs_ops.zip_asset_filter
+      (Wire.Map [Wire.kw "excluded-assets", Wire.Array []]) in
+  check "ZIP includes restored assets" (restored "assets/deleted.png");
+  finish ()
 
 (* frontend.handler.graph-test/resolve-startup-repo — startup selection is a
    stable navigation guard: deep links win, then this tab's graph, then the
@@ -8919,7 +8903,7 @@ let () =
     | stage :: rest -> stage ~finish:(fun () -> run_stages rest)
   in
   run_stages
-    [ test_graph_asset_cleanup_dot_names
+    [ test_zip_asset_exclusions
     ; test_startup_graph_resolution
     ; test_graph_creation_and_open
     ; test_repo_config_restore_fallback

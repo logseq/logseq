@@ -167,8 +167,16 @@ let export_db_binary args =
   Db_worker_effect.bind
     (Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo))
     (fun () ->
+      let snapshot =
+        if Asset_backup.requested (arg args 1) then Some (Asset_backup.current repo)
+        else None
+      in
       Db_worker_effect.map
-        (fun data -> Wire.Binary data)
+        (fun data ->
+          match snapshot with
+          | None -> Wire.Binary data
+          | Some db ->
+              Wire.Map [Wire.Keyword "database", Wire.Binary data; Asset_backup.exclusions repo db])
         (Sqlite.export_file ~name:(Graph_dir.pool_name repo)
            ~dir:(Endpoint_lifecycle.db_dir repo) ~path:"/db.sqlite"))
 

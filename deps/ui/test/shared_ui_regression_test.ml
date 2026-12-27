@@ -5177,8 +5177,7 @@ let run_views ~registry ~profile ~finish =
           [Wire.String first; Wire.Map [Wire.kw "broadcast?", Wire.Bool true]]]
          && (!state).repos = [last] && success_text "Delete fixture"
          && Graphs_meta.uuid_of first = None);
-      check "Successful graph deletion removes the initiating graph assets"
-        (!rimraf_calls = ["/Delete fixture/assets"]);
+      check "Only the worker may remove assets during graph deletion" (!rimraf_calls = []);
       rimraf_calls := [];
       let rec failures = function
         | [] -> Js.Promise.resolve ()
@@ -5209,6 +5208,11 @@ let run_views ~registry ~profile ~finish =
       rimraf_calls := [];
       Graphs_meta.remember_uuid first first;
       state := { !state with repos = [first]; repo = None; toasts = [] };
+      let media_key = Asset_store.cache_key first "delayed-asset.mp4" in
+      let other_media_key = Asset_store.cache_key (first ^ "|other") "delayed-asset.mp4" in
+      let media = Signal.state (Signal.scheduler ()) "blob:media" in
+      Hashtbl.replace Asset_store.media_signals media_key media;
+      Hashtbl.replace Asset_store.media_signals other_media_key media;
       Hashtbl.replace Asset_store.url_cache asset_key "blob:deleted-graph";
       Hashtbl.replace Asset_store.url_cache other_asset_key "blob:other-graph";
       Worker_events.dispatch "local-graph-gone"
@@ -5217,6 +5221,10 @@ let run_views ~registry ~profile ~finish =
       check "A stale local-graph-gone notification invalidates only that graph's object URLs"
         (Hashtbl.find_opt Asset_store.url_cache asset_key = None
          && Hashtbl.find_opt Asset_store.url_cache other_asset_key = Some "blob:other-graph");
+      check "Deleting a graph evicts media signals without touching a similarly named graph"
+        (not (Hashtbl.mem Asset_store.media_signals media_key)
+         && Hashtbl.mem Asset_store.media_signals other_media_key);
+      Hashtbl.remove Asset_store.media_signals other_media_key;
       check "A stale local-graph-gone notification never removes recreated graph assets"
         (!rimraf_calls = []);
       Stub_dom.set_field window "workerThread" previous_thread;

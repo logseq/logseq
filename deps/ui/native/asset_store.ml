@@ -145,7 +145,3 @@ let delete_asset ~(repo : string) ~(name : string) : unit Js.Promise.t =
   Js.Promise.resolve ()
 
 let clear_repo_urls ~repo:_ = ()
-
-(* Native graph storage owns asset-file lifetime. Keep this a no-op so
-   browser LightningFS cleanup does not alter native graph deletion. *)
-let delete_graph_assets ~repo:_ = Js.Promise.resolve ()

@@ -413,6 +413,42 @@ let () =
         set_browser_pfs browser_global previous_pfs))
 
 let () =
+  Fest.Promise.test "browser graph cleanup removes only its owned asset tree" (fun () ->
+    let previous_process = browser_process and previous_pfs = browser_pfs in
+    let removed = ref [] in
+    let root = "/Delete fixture/assets" in
+    let remove path = removed := path :: !removed; Js.Promise.resolve () in
+    set_browser_process browser_global Js.Undefined.empty;
+    set_browser_pfs browser_global (Js.Undefined.return [%mel.obj {
+      lstat = (fun path -> Js.Promise.resolve
+          (Js.Dict.fromList ["type", if Filename.basename path = "x.png" then "file" else "dir"]));
+      readdir = (fun path ->
+        if path = root then Js.Promise.resolve [|"nested"|]
+        else if path = root ^ "/nested" then Js.Promise.resolve [|"x.png"|]
+        else failwith "Unexpected graph cleanup path");
+      unlink = remove;
+      rmdir = remove }]);
+    let open Db_worker_effect.Infix in
+    let run =
+      Asset_store.remove_graph_files ~repo:"logseq_db_." >>= fun () ->
+      Asset_store.remove_graph_files ~repo:"logseq_db_.." >>= fun () ->
+      Asset_store.remove_graph_files ~repo:"logseq_db_other/.." >>= fun () ->
+      Fest.equal (Asset_store.path ~repo:"logseq_db_A B" ~name:"x.png")
+        "/A%20B/assets/x.png" Fest.expect;
+      Asset_store.remove_graph_files ~repo:"logseq_db_A%20B" >>= fun () ->
+      let encoded = Asset_store.path ~repo:{js|logseq_db_中|js} ~name:"x.png" in
+      let alias = Filename.basename (Filename.dirname (Filename.dirname encoded)) in
+      Fest.equal (String.starts_with ~prefix:"%" alias) true Fest.expect;
+      Asset_store.remove_graph_files ~repo:("logseq_db_" ^ alias) >>= fun () ->
+      Asset_store.remove_graph_files ~repo:"logseq_db_Delete fixture" >>= fun () ->
+      Fest.equal (!removed = [root; root ^ "/nested"; root ^ "/nested/x.png"]) true Fest.expect;
+      Db_worker_effect.pure ()
+    in
+    promise_finally (promise_of_task run) (fun [@u] () ->
+        set_browser_process browser_global previous_process;
+        set_browser_pfs browser_global previous_pfs))
+
+let () =
   Fest.Promise.test "graph replacement waits for a browser asset write already in progress" (fun () ->
     Worker_core.init ();
     let repo = "logseq_db_asset-handoff" in
