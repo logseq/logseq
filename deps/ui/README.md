@@ -150,6 +150,19 @@ Only the combined question and final answer are saved. Stop keeps interrupted
 questions as drafts.
 Use the pencil to restore a draft or the cross to remove it.
 
+Long chats keep every saved question and answer in the graph. As the model's
+context fills, Chats asks the selected model to summarize older exchanges in
+the background. This can incur additional usage. A new message takes priority.
+If the history no longer fits, sending waits for a summary. Summaries stay in
+memory for the open conversation and model. They never receive graph tools,
+attachment data or reference payloads, only saved conversation text.
+
+Chats estimates UTF-8 text costs from reported input usage and reserves space
+for replies. Large ChatGPT and Anthropic API turns also use provider token
+counts. Ollama uses the running context length or the configured `num_ctx`,
+capped by the model's capacity. A cold model without a setting starts with
+a 4,096-token budget.
+
 ## macOS WebView desktop release
 
 The optional LUI desktop host loads the production Web frontend at

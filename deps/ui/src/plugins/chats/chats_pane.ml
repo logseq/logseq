@@ -4,6 +4,7 @@ module G = Chats_graph
 module C = Chats_client
 module H = Chats_host
 module D = Chats_draft
+module Context = Chats_context
 
 type panel = Chat | History of G.thread list | Account | Access | Preview of C.file
 type phase = Idle | Loading | Signing_in | Signing_out | Streaming | Saving | Unsaved of G.turn
@@ -88,6 +89,7 @@ let conversation leaf_id repo ctx ~frame =
   let publish () = cancel_timer (); set preview (Stream.snapshot stream) in
   let model = state (if Option.exists (fun m -> List.mem m !C.models) saved.model then saved.model else None) in
   let ps = Signal.value phase and ms = Signal.value model in
+  let context = Context.create () in
   let grant () = H.grant leaf_id in
   let access_version = state 0 in
   H.observe ctx.ui_scope (fun () ->
@@ -95,6 +97,7 @@ let conversation leaf_id repo ctx ~frame =
   let finish_turn () = H.finish leaf_id in
   let revoke () = H.revoke leaf_id in
   let choose (m:C.model) =
+    Context.bind context m;
     if m.provider <> C.ChatGPT then revoke ();
     set model (Some m); set panel Chat; set problem "" in
   let snapshot () = { D.text = get draft; files = get files; notes = get notes } in
@@ -107,7 +110,7 @@ let conversation leaf_id repo ctx ~frame =
       if snapshot () = D.empty && not (get reading || get resolving) then edit item else hold item) (get pending);
     set pending None in
   let stop () =
-    !cancel (); finish_turn ();
+    !cancel (); cancel := ignore; finish_turn ();
     interrupt ();
     saved.save <- None;
     clear_stream ();
@@ -115,6 +118,7 @@ let conversation leaf_id repo ctx ~frame =
     set phase Idle in
   Signal.on_dispose ctx.ui_scope (fun () ->
     alive := false;
+    Context.reset context;
     clear_stream ();
     if get phase = Streaming then interrupt ();
     saved.editor <- snapshot ();
@@ -128,7 +132,7 @@ let conversation leaf_id repo ctx ~frame =
   C.observe ctx.ui_scope (fun () ->
     set connections !C.models;
     if Option.exists (fun m -> not (List.mem m !C.models)) (get model)
-    then (revoke (); set model None));
+    then (Context.reset context; revoke (); set model None));
   let button ?(variant=`ghost) ?icon name label on_press =
     Ui_components.button ~key:name ~accessibility_identifier:(id name)
       ~text:label ?icon ~variant ~size:`sm ~corner_radius:9 ~on_press [] in
@@ -165,7 +169,8 @@ let conversation leaf_id repo ctx ~frame =
                                        { G.role = Assistant; text = turn.answer }]);
         set pending None; set preview [];
         set phase Idle;
-        Runtime.flush ()
+        Runtime.flush ();
+        Option.iter (fun m -> Context.prefetch context m (get messages)) (get model)
       end;
       Js.Promise.resolve ())
       (fun () ->
@@ -194,7 +199,8 @@ let conversation leaf_id repo ctx ~frame =
           timer := Some (Ui_services.timers_timeout (fun () ->
             timer := None;
             if current () then (publish (); Runtime.flush ())) 40)
-    | C.Complete answer ->
+    | C.Complete (answer, _) ->
+        cancel := ignore;
         finish_turn ();
         let question = Ui_unicode.trim_js_whitespace (Option.get (get pending)).text in
         clear_stream ();
@@ -212,9 +218,10 @@ let conversation leaf_id repo ctx ~frame =
       | ((Idle | Streaming) as status), Some m ->
           let item = if status = Streaming then D.steer (Option.get (get pending)) update else update in
           (* Check the combined request before interrupting a valid stream. *)
-          (match D.validate (get messages) m item with
+          (match Result.bind (D.validate m item)
+                   (Context.prepare context ~history:(get messages) ~grant:(grant ()) ~model:m ~files:item.files) with
            | Error reason -> set problem (tr reason)
-           | Ok input ->
+           | Ok request ->
                if status = Streaming then begin
                  (* Keep the grant for this message, never its previous approval. *)
                  !cancel (); Option.iter H.cancel_pending (grant ());
@@ -222,7 +229,7 @@ let conversation leaf_id repo ctx ~frame =
                end;
                edit D.empty;
                set pending (Some item);
-               start Streaming (C.ask ~grant:(grant ()) ~model:m ~files:item.files input))
+               start Streaming request)
       | _ -> () in
   let uploads = Queue.create () in
   let rec read_next () =
@@ -252,7 +259,7 @@ let conversation leaf_id repo ctx ~frame =
         ignore (Ui_task.catch (Ui_task.bind task (fun items ->
           if current () then begin
             let combined = get files @ Array.to_list items in
-            if C.text_fits (get messages) combined then set files combined
+            if C.text_fits [] combined then set files combined
             else set problem (tr "chats/text-large");
             read_next ()
           end;
@@ -299,6 +306,7 @@ let conversation leaf_id repo ctx ~frame =
             (fun () -> set resolving false; set problem (tr "chats/read-error"))
         end) in
   let select thread' items =
+    Context.reset context;
     close ();
     set thread thread'; set messages items; set panel Chat;
     edit D.empty; set paused []; set problem "" in

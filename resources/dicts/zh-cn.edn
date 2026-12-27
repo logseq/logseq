@@ -330,7 +330,7 @@
  :chats/steer "引导"
  :chats/stop "停止"
  :chats/storage "完整消息会保存到当前图谱的 Chats 页面。"
- :chats/text-large "对话历史、当前消息和文本附件合计不能超过 512 KiB。请缩短消息、移除文本附件或开始新对话。"
+ :chats/text-large "当前消息、引用和文本附件合计超过 512 KiB。请缩短消息或移除附件。"
  :chats/thinking "正在等待回复…"
  :chats/timeout "请求超时，请重试。"
  :chats/unsupported "此模型无法读取其中的附件。请切换模型或移除文件。"

@@ -778,6 +778,7 @@
 
 (rule (copy ../src/plugins/chats/chats_stream.ml chats_stream.ml))
 (rule (copy ../src/plugins/chats/chats_client.ml chats_client.ml))
+(rule (copy ../src/plugins/chats/chats_context.ml chats_context.ml))
 
 (rule (copy ../src/plugins/chats/chats_draft.ml chats_draft.ml))
 (rule (copy ../src/plugins/chats/chats_picker.ml chats_picker.ml))

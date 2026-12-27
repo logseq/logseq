@@ -8752,7 +8752,7 @@ let test_core_plugins () =
      Option.map (fun (f:Ui_services.file) -> f.file_size)
        (D.pasted (paste_prefix ^ {js|中😀|js})) = Some 32768.);
   let m : Chats_client.model =
-    {provider=Ollama; slug="text"; name="Text"; pdf=false; vision=false} in
+    {provider=Ollama; slug="text"; name="Text"; pdf=false; vision=false; window=4096} in
   let photo = {file with mime="image/jpeg"} in
   let note = D.citation None "Page" "Context" in
   let first = {D.text=" Original "; files=[photo]; notes=[note]} in
@@ -8762,11 +8762,11 @@ let test_core_plugins () =
   check "steering retains both sets of files and avoids duplicate references"
     (combined.text = "Original\n\nDetail" && combined.files = [photo;photo] && combined.notes = [note]);
   check "steering checks file and text budgets across both prompts"
-    (D.validate [] vision (D.steer first {update with files=List.init 8 (fun _ -> photo)}) = Error "chats/file-large"
-     && D.validate [] vision (D.steer first {update with files=[{photo with size=10 * 1024 * 1024}]}) = Error "chats/file-large"
-     && D.validate [] vision {combined with text=String.make Chats_client.text_limit 'a'} = Error "chats/text-large");
+    (D.validate vision (D.steer first {update with files=List.init 8 (fun _ -> photo)}) = Error "chats/file-large"
+     && D.validate vision (D.steer first {update with files=[{photo with size=10 * 1024 * 1024}]}) = Error "chats/file-large"
+     && D.validate vision {combined with text=String.make Chats_client.text_limit 'a'} = Error "chats/text-large");
   check "model capabilities block incompatible attachments without losing the draft"
-    (D.validate [] m {D.empty with text="Question"; files=[photo]} = Error "chats/unsupported"
+    (D.validate m {D.empty with text="Question"; files=[photo]} = Error "chats/unsupported"
      && D.supports {m with vision=true} photo
      && not (D.supports {m with vision=true} {file with mime="application/pdf"}));
   let messages = prompt @ [{Chats_graph.role=Assistant; text="reply"};{role=User; text="More"}] in
@@ -8778,6 +8778,30 @@ let test_core_plugins () =
      && Chats_client.text_fits prompt [{file with size=400 * 1024}]
      && Chats_client.text_fits prompt [{file with mime="image/png"}]
      && not (Chats_client.text_fits (prompt @ [{Chats_graph.role=User; text=String.make (512 * 1024 - 6) 'x'}]) []));
+  let module Context = Chats_context in
+  let ctx = Context.create () in
+  let large : Chats_graph.message list = [{role=User; text=String.make (500 * 1024) 'x'}] in
+  let history = List.concat (List.init 2 (fun _ ->
+    [{Chats_graph.role=User; text="Q"}; {role=Assistant; text=String.make 15000 'y'}])) in
+  let plan model history = Context.prepare ctx ~model ~history ~grant:None ~files:[] large in
+  check "a small model rejects oversized current input before interrupting a turn"
+    (plan m [] = Error "chats/large");
+  let big = {m with window=200000} in
+  check "old history can be compacted to fit the transport budget"
+    (not (Chats_client.text_fits (history @ large) []) && Result.is_ok (plan big history));
+  Context.measure ctx 300 600;
+  check "measured usage calibrates this model's UTF-8 estimate"
+    (Context.tokens ctx 300 = 200);
+  Context.bind ctx m;
+  check "changing models resets usage estimates" (Context.tokens ctx 300 = 100);
+  let mixed = String.concat "" (List.init 30 (fun _ -> {js|中😀é|js})) in
+  let chunks = Context.batches 32 [{Chats_graph.role=Assistant; text=mixed}] in
+  let label = "\nAssistant: " in
+  let body s = String.sub s (String.length label) (String.length s - String.length label) in
+  check "oversize transcript chunks preserve Unicode scalars and speaker labels"
+    (List.length chunks > 1 &&
+     List.for_all (fun s -> String.starts_with ~prefix:label s && Chats_client.size s <= 32) chunks &&
+     String.concat "" (List.map body chunks) = mixed);
   check "Web exposes only the built-ins it can render"
     (List.map (fun (p : C.plugin) -> p.id) (C.available ()) = [C.Layout; C.Left_sidebar; C.Flashcards; C.Chats]);
   check "Chats can be disabled on web" (not (C.enabled Chats (off "feature/enable-chats?")));

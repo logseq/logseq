@@ -86,11 +86,23 @@ function setup(t, { badNonce, noPlan, switched, refuse } = {}) {
       assert.equal(headers.Authorization, 'Bearer secret-original')
       return Response.json({ models: [{ slug: 'sample', visibility: 'list' }, { slug: 'hidden' }] })
     }
+    if (url === resource + '/responses/input_tokens') {
+      assert.equal(headers.Authorization, 'Bearer secret-new')
+      const request = JSON.parse(body)
+      assert.ok(request.instructions && request.input.length)
+      return Response.json({input_tokens: 1200})
+    }
     if (url === resource + '/responses') {
       assert.equal(headers.Authorization, 'Bearer secret-new')
       const request = JSON.parse(body)
       assert.equal(request.stream, true)
       assert.equal(request.store, false)
+      if (request.input[0].content === 'summarize') {
+        assert.equal(request.max_output_tokens, 512)
+        return new Response(packet({type:'response.completed', response:{
+          status:'completed', output:[message], usage:{input_tokens:1200}
+        }}))
+      }
       if (request.input[0].content === 'wait') return new Promise((_, reject) =>
         signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
       return new Response(delta + complete)
@@ -126,7 +138,7 @@ function setup(t, { badNonce, noPlan, switched, refuse } = {}) {
 test('login, scoped model list, refresh rotation, stop, next request and revoke', async t => {
   const { login, run, events } = setup(t)
   await login()
-  assert.deepEqual(events.at(-1).models, [{ slug: 'sample', name: 'sample' }])
+  assert.deepEqual(events.at(-1).models, [{ slug: 'sample', name: 'sample', contextWindow: 128000 }])
   const ask = (id, content) => run({ id, type: 'ask', model: 'sample', input: [{ role: 'user', content }] })
   await ask(2, 'test')
   assert.deepEqual(events.at(-1), { id: 2, type: 'complete', text: '**Done**' })
@@ -250,11 +262,75 @@ test('web pairing checks origin and code before connecting, and excludes graph t
   assert.equal((await once(ws, 'close'))[0], 1008)
 })
 
+test('Responses counts before generation and returns the measured input usage', async t => {
+  const {login, run, events, calls} = setup(t)
+  await login()
+  const ask = {type:'ask', model:'sample', input:[{role:'user', content:'summarize'}]}
+  await run({...ask, id:2, countLimit:1199})
+  assert.equal(events.at(-1).reason, 'context-overflow')
+  assert.ok(!calls.includes(resource + '/responses'))
+  await run({...ask, id:3, countLimit:1200, summary:512})
+  assert.deepEqual(events.at(-1), {id:3, type:'complete', text:'**Done**', inputTokens:1200})
+  assert.deepEqual(calls.slice(-2), [resource + '/responses/input_tokens', resource + '/responses'])
+})
+
+test('local context honors loaded and configured sizes within architecture limits', async t => {
+  const events = [], requests = []
+  const endpoint = 'http://127.0.0.1:11434'
+  const run = bridge(event => events.push(event))
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.endsWith('/api/ps')) return Response.json({models:[{model:'active', context_length:8192}]})
+    if (url.endsWith('/api/tags')) return Response.json({models:[{name:'active'}, {name:'cold'}, {name:'small'}]})
+    const body = JSON.parse(options.body)
+    if (url.endsWith('/api/show')) return Response.json(body.model === 'small'
+      ? {model_info:{'general.architecture':'test', 'test.context_length':2048}}
+      : {parameters:'temperature 0.5\nnum_ctx 16384'})
+    requests.push(body)
+    return Response.json({message:{content:'summary'}, done:true, prompt_eval_count:1234})
+  })
+  await run({id:1, type:'signin', provider:'ollama', endpoint})
+  assert.deepEqual(events.at(-1).models.map(m => m.contextWindow), [8192, 16384, 2048])
+  const ask = {type:'ask', provider:'ollama', model:'active', input, summary:256}
+  await run({...ask, id:2, files:[image]})
+  assert.equal(events.at(-1).reason, 'unsupported')
+  await run({...ask, id:3, tools:[{name:'test'}]})
+  assert.equal(events.at(-1).reason, 'unsupported')
+  await run({...ask, id:4})
+  assert.deepEqual(requests.map(r => r.options), [{num_predict:256}])
+  assert.deepEqual(events.at(-1), {id:4, type:'complete', text:'summary', inputTokens:1234})
+})
+
+test('Anthropic preflights the message payload and includes cached input in usage', async t => {
+  setEnv(t, 'ANTHROPIC_API_KEY', 'fixture-secret')
+  const events = [], requests = []
+  const run = bridge(event => events.push(event))
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.endsWith('/models')) return Response.json({data:[{id:'abc', display_name:'Claude', max_input_tokens:32000}]})
+    const body = JSON.parse(options.body)
+    requests.push(body)
+    if (url.endsWith('/messages/count_tokens')) return Response.json({input_tokens:123})
+    const usage = {input_tokens:23, cache_read_input_tokens:80, cache_creation_input_tokens:20}
+    return new Response(packet({type:'message_start', message:{usage}}) +
+      packet({type:'content_block_delta',delta:{type:'text_delta',text:'摘要'}}) +
+      packet({type:'message_delta',delta:{stop_reason:'end_turn'}}) + packet({type:'message_stop'}))
+  })
+  await run({id:1, type:'signin', provider:'anthropic'})
+  assert.equal(events.at(-1).models[0].contextWindow, 32000)
+  const ask = {type:'ask', provider:'anthropic', model:'abc', input}
+  await run({...ask, id:2, countLimit:122})
+  assert.equal(events.at(-1).reason, 'context-overflow')
+  assert.equal(requests.length, 1)
+  await run({...ask, id:3, countLimit:123, summary:256})
+  assert.deepEqual(requests[2], {...requests[1], stream:true, max_tokens:256})
+  assert.deepEqual(events.at(-1), {id:3, type:'complete', text:'摘要', inputTokens:123})
+})
+
 test('Ollama keeps files on one turn, excludes remote models, and requires completion', async t => {
   const requests = [], events = []
   const endpoint = 'http://127.0.0.1:11434'
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(options.redirect, 'error')
+    if (url === endpoint + '/api/ps') return Response.json({models:[]})
     if (url === endpoint + '/api/tags') return Response.json({models:[{name:'local'}, {name:'offsite'}]})
     const body = JSON.parse(options.body)
     if (url === endpoint + '/api/show') return Response.json(
