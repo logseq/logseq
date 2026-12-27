@@ -1,3 +1,7 @@
+(rule
+ (alias runtest)
+ (action (run python3 %{dep:dict_gen_test.py} %{exe:dict_gen.exe})))
+
 (executable
  (name dict_gen)
  (modes native))
