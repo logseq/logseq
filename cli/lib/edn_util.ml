@@ -247,8 +247,10 @@ let of_edn_string text =
   let text =
     if not (String.contains text '\\') then text
     else
+      (* A dispatch prefix starts a form, but # inside a token is data.
+         As in the reader, only LF terminates a comment. *)
       Js.String.unsafeReplaceBy0 text
-        ~regexp:[%re {|/;[^\n\r]*|#?"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]/g|}]
+        ~regexp:[%re {|/;[^\n]*|#?"(?:[^"\\]|\\[\s\S])*"|#[_']|[^'@^"()[\]{}; \n\r\t,][^"()[\]{}; \n\r\t,]*/g|}]
         ~f:(fun token _ _ ->
           if token.[0] <> '"' then token
           else
