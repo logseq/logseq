@@ -484,6 +484,7 @@ let settings_config ~registry ~profile ~finish =
       Sdk_config.published_config:=None;
       let config checked = Wire.Map [Wire.kw "ui/show-brackets?",Wire.Bool checked;
         Wire.kw "start-of-week",Wire.Int 2;Wire.kw "custom-fixture",Wire.String "retained"] in
+      let journal_reads = ref 0 in
       let files=Hashtbl.create 2 in
       List.iter (fun repo -> Hashtbl.add files repo (config false))
         ["settings-config-fixture";"second-settings-fixture"];
@@ -495,6 +496,7 @@ let settings_config ~registry ~profile ~finish =
         | "thread-api/get-file-content",[Wire.String repo;Wire.String "logseq/config.edn"] ->
             Js.Promise.resolve (Wire.String (Edn.to_string (Hashtbl.find files repo)))
         | "thread-api/pull",[Wire.String repo;Wire.String _;_] ->
+            incr journal_reads;
             ignore (Hashtbl.find files repo);
             Js.Promise.resolve Wire.Nil
         | "thread-api/transact",Wire.String repo::Wire.Array [file]::_ ->
@@ -507,7 +509,10 @@ let settings_config ~registry ~profile ~finish =
       let session=S.mount ~registry ~profile ~initial:!current
         ~reducer:(fun model action ->
           let updated=Update.update model action in current:=updated;updated)
-        ~view:(fun _ ms _ -> match owner with
+        ~view:(fun ctx ms _ ->
+          Settings_state.ensure ctx;
+          Settings_state.bind_journal_format ctx ms;
+          match owner with
           | "appearance" -> Settings_page.appearance_body ms
           | "page" -> Settings_page.view ms
           | _ -> Settings_page.modal_body ms) () in
@@ -521,7 +526,6 @@ let settings_config ~registry ~profile ~finish =
          | Action.Graph_config_loaded ("second-settings-fixture",_) -> !complete ()
          | _ -> ());
         changed);
-      if owner<>"appearance" then (Settings_state.set_tab "editor";S.flush session);
       let switch_for label =
         let rec descendant node =
           if node.M.kind="switch" then Some node else
@@ -531,6 +535,23 @@ let settings_config ~registry ~profile ~finish =
           | None -> containing (Hashtbl.find session.S.tree.M.nodes (Option.get node.M.parent)) in
         containing (List.find (fun node -> M.string_prop node "text"
           =Some (I18n.t label)) (nodes session)) in
+      if owner <> "appearance" then begin
+        Settings_state.set_tab "developer";
+        Settings_state.set (fun state -> {state with date_format = "yyyy-MM-dd"});
+        S.flush session;
+        let developer () = (switch_for "settings.advanced/developer-mode").M.id in
+        let mounted = developer () and reads = !journal_reads in
+        ignore (Lui_app.send session.S.app (Action.Repos_loaded ["settings-config-fixture"]));
+        S.flush session;
+        check (owner ^ " keeps the selected date format across same-graph updates")
+          ((Settings_state.value ()).date_format = "yyyy-MM-dd");
+        check (owner ^ " keeps developer controls mounted on same-graph data updates")
+          (developer () = mounted);
+        check (owner ^ " avoids reloading journal settings on same-graph data updates")
+          (!journal_reads = reads);
+        Settings_state.set_tab "editor";
+        S.flush session
+      end;
       let switch () = switch_for "settings.editor/show-brackets" in
       if owner <> "appearance" then
         check (owner ^ " shows the task history switch disabled by default")
@@ -5880,12 +5901,36 @@ let run_views ~registry ~profile ~finish =
         Wire.kw "block-below", Wire.Array [Wire.Map [
           Wire.kw "db/ident", Wire.kw "fixture/date";
           Wire.kw "logseq.property/type", Wire.kw "datetime"]]];
-      Wire.kw "fixture/date", Wire.Float (Dates.make ~year:2000 ~month:1 ~day:1 ())]) in
-    let date = mount (fun _ -> Properties_value.view ~hover:None ctx (List.hd area.below)) in
+      Wire.kw "fixture/date", Wire.Float (Dates.make ~year:2000 ~month:1 ~day:1 ~hours:14 ~minutes:30 ())]) in
+    let prior_settings = !Settings_state.st in
+    Settings_state.st := None;
+    let multi = Wire.Map [
+      Wire.kw "property-id", Wire.kw "fixture/dates";
+      Wire.kw "property", Wire.Map [
+        Wire.kw "db/ident", Wire.kw "fixture/dates";
+        Wire.kw "db/cardinality", Wire.kw "db.cardinality/many";
+        Wire.kw "logseq.property/type", Wire.kw "datetime"];
+      Wire.kw "value", Wire.Array [
+        Wire.Float (Dates.make ~year:2000 ~month:1 ~day:1 ());
+        Wire.Float (Dates.make ~year:2000 ~month:2 ~day:2 ())]] in
+    let date = mount (fun _ -> Lui_elements.column [
+      Properties_value.view ~hover:None ctx (List.hd area.below);
+      Properties_value.view ~hover:None ctx multi]) in
     check "Packed date rows render repeat styling without another owner read"
       (!reads = 0 && List.exists (fun n -> n.M.kind = "link" &&
         M.string_prop n "foreground" = Some "var(--lx-property-overdue-fg)") (nodes date));
+    List.iter (fun (date_format, expected) ->
+      Settings_state.set (fun settings -> {settings with date_format});
+      S.flush date;
+      check "Datetime follows the journal format and keeps the local time"
+        (List.exists (fun n -> n.M.kind = "link" && M.string_prop n "text" = Some expected) (nodes date)
+         && List.exists (fun n -> M.string_prop n "text" = Some "14:30") (nodes date)))
+      ["yyyy-MM-dd", "2000-01-01"; "EEEE, dd.MM.yyyy", "Saturday, 01.01.2000"];
+    check "Multiple datetime labels follow the same graph format"
+      (List.exists (fun n -> n.M.kind = "link" &&
+        M.string_prop n "text" = Some "Wednesday, 02.02.2000") (nodes date));
     ignore (Lui_app.dispose date.S.app);
+    Settings_state.st := prior_settings;
     ignore (Fake_worker.install (fun _ _ -> Wire.Nil));
     let check_icon_hover session =
       let button = List.find (fun n -> n.M.kind = "button") (nodes session) in
@@ -7652,7 +7697,7 @@ let run_views ~registry ~profile ~finish =
           ~feature:"all-pages" ~owner:Wire.Nil in
       let initial = { (Views_state.empty_vstate ()) with
         Views_state.view_uuid=view.vu; views=[view]; view_ent=Some view;
-        items_count=7;
+        items_count=7; loading=false;
         columns=[(Views_table.updated_column ()); (Views_table.created_column ())];
         sorting=[{Views_state.s_id="block/updated-at"; s_asc=false};
                  {Views_state.s_id="block/created-at"; s_asc=true}] } in
@@ -7678,7 +7723,7 @@ let run_views ~registry ~profile ~finish =
            (Lui_elements.column ~accessibility_identifier:"table-width-fixture" []);
          Views_table.row_stream inst
            [Views_table.created_column (); Views_table.updated_column ()] ["width-a"; "width-b"];
-         Views_table.table_el inst initial;
+         Views_view.body_el inst;
          Views_table.grouped_table ~group_key:"g0" inst ~rows:[];
          (Lui_elements.scoped (fun context ->
            let grouped = Views_state.make ~sched:context.Lui_ui.ui_scheduler
@@ -7865,6 +7910,19 @@ let run_views ~registry ~profile ~finish =
     (Hashtbl.find_opt handle.M.props "width"=Some (P.IntValue 4)
      && Hashtbl.find_opt handle.M.props "min-width"=Some (P.IntValue 4)
      && Hashtbl.find_opt handle.M.props "inset-right"=Some (P.FloatValue (-1.)));
+  let updated_id = Views_table.header_cell_id inst (Views_table.updated_column ()) in
+  let resize_handle = List.find (fun n ->
+    class_has n "ls-table-resize-handle"
+    && M.string_prop (parent n) "accessibility-identifier" = Some updated_id) (nodes sorting) in
+  let point x = P.{x; y=10.; button=0; modifiers=0; target_class=""} in
+  S.dispatch sorting (P.PointerDown (resize_handle.M.id, point 160.));
+  Views_state.update inst (fun state ->
+    {state with views=List.map (fun v -> {v with Views_wire.vsized=["block/created-at",160]}) state.views});
+  S.flush sorting;
+  S.dispatch sorting (P.PointerMove (resize_handle.M.id, point 192.));
+  check "An acknowledged column width does not cancel a drag on the next column"
+    (has_width (width_cell "width-a" "block/updated-at") 192);
+  S.dispatch sorting (P.PointerCancel (resize_handle.M.id, point 192.));
   let operator = List.find (fun n -> class_has n "query-clause"
     && M.string_prop n "text"=Some "AND") (nodes sorting) in
   check "Query groups expose a separate operator control before the wrapping filters"

@@ -172,7 +172,10 @@ let body_equal ~live_rows (a : V.vstate) (b : V.vstate) =
   && a.V.query_has_settings = b.V.query_has_settings
   && a.V.qsrc = b.V.qsrc
   && a.V.view_uuid = b.V.view_uuid
-  && a.V.views = b.V.views
+  (* Saving a column width refreshes the view catalog. Table widths are
+     bound to the live state, so keep the measured header and any new
+     pointer capture while that write comes back. *)
+  && (a.V.display_type = "table" || a.V.views = b.V.views)
   && a.V.asset_class = b.V.asset_class
 
 let body_eq = body_equal ~live_rows:false

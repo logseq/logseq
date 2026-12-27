@@ -178,31 +178,57 @@ let pull_journal repo =
          | None -> None)
      | _ -> None)
 
-let load () =
-  incr lifecycle_revision;
-  let r = repo () in
-  let current = capture_context () in
+(* The journal format belongs to the open graph, including when settings
+   are closed or edited from a separate window. *)
+let journal_request = ref 0
+
+let journal_context r =
+  incr journal_request;
+  let request = !journal_request in
   let cell = state () in
-  Signal.set cell { (value ()) with journal_uuid = None; date_format_saving = false };
-  let jour_p = pull_journal r in
+  fun () -> ready () && state () == cell && request = !journal_request && r = repo ()
+
+let load_journal_format r =
+  let current = journal_context r in
   ignore
-    (let* journal = jour_p in
+    ((let* journal = pull_journal r in
     let uuid, fmt =
       match journal with
       | Some (u, f) ->
-          (Some u, Option.value f ~default:"MMM do, yyyy")
-      | None -> (None, "MMM do, yyyy")
+          (Some u, Option.value f ~default:initial.date_format)
+      | None -> (None, initial.date_format)
     in
-    if current () then Runtime.signal_set cell
-      { (value ()) with
-        journal_uuid = uuid
-      ; date_format = fmt
-      };
+    if current () then begin
+      let s = value () in
+      if s.journal_uuid <> uuid || s.date_format <> fmt then
+        set (fun s -> {s with journal_uuid = uuid; date_format = fmt})
+    end;
     Js.Promise.resolve ())
+    |> Js.Promise.catch (fun error ->
+      if current () then Ui_services.log_error ("Journal format load failed", error);
+      Js.Promise.resolve ()))
 
-(* cljs settings-effect: body[data-settings-tab] + journal format refresh.
-   Uses Signal.set (no flush) — called during mount, the pending render
-   picks up the fresh value. *)
+let bind_journal_format ctx model =
+  let scope = ctx.Lui_ui.ui_scope in
+  let cell = state () in
+  (* A model publication on the same graph must preserve the settings
+     pane's controls and any save already in flight. *)
+  let repo_signal = Signal.own_signal scope (Signal.map (fun m -> m.Model.repo) model) in
+  let graph = Signal.own_signal scope (Signal.cutoff ( = ) repo_signal) in
+  let refresh () =
+    if not (Ui_services.env_publishing ()) then
+      Option.iter load_journal_format (Signal.get graph)
+  in
+  ignore (Signal.own scope (Signal.subscribe ~emit_initial:true graph (fun _ ->
+    Signal.update cell (fun s -> {s with journal_uuid = None;
+      date_format = initial.date_format; date_format_saving = false });
+    refresh ())));
+  let watch = { Subs_state.w_all = false; w_tags = [];
+    w_keys = [Subs_state.watch_key "attr" (Wire.Keyword "logseq.property.journal/title-format")] } in
+  let sub = Runtime.on_sync ~watch (fun _ ->
+    if ready () && state () == cell && not (value ()).date_format_saving then refresh ()) in
+  Signal.on_dispose scope (fun () -> Runtime.off_sync sub)
+
 let activate () =
   let tab =
     match !pending_tab with
@@ -210,7 +236,11 @@ let activate () =
     | None -> "general"
   in
   (Ui_services.dom_body ()).Ui_services.set_attr "data-settings-tab" tab;
-  if ready () then (Signal.set (state ()) { (value ()) with tab; query = ""; past = []; future = [] }; load ())
+  if ready () then begin
+    Signal.set (state ()) { (value ()) with tab; query = ""; past = []; future = [] };
+    if (value ()).journal_uuid = None then
+      Option.iter load_journal_format (Runtime.model ()).Model.repo
+  end
 
 let deactivate () =
   incr lifecycle_revision;
@@ -595,17 +625,19 @@ let set_date_format fmt =
   let current = capture_context () in
   match (value ()).journal_uuid with
   | Some uuid ->
+      let same_graph = journal_context (repo ()) in
+      let owns_save () = same_graph () && (current () || (value ()).journal_uuid = Some uuid) in
       set (fun s -> { s with date_format_saving = true });
       (let* _ = Sdk_util.apply_op_for_repo ~origin:User_edit (repo ()) "set-block-property"
            [ Wire.Uuid uuid
            ; Wire.Keyword "logseq.property.journal/title-format"
            ; Wire.String fmt
            ] in
-       let saved = current () in
-       if saved then set (fun s -> { s with date_format = fmt; date_format_saving = false });
+       let saved = current () && owns_save () in
+       if owns_save () then set (fun s -> { s with date_format = fmt; date_format_saving = false });
        Js.Promise.resolve saved)
       |> Js.Promise.catch (fun error ->
-          if current () then set (fun s -> { s with date_format_saving = false });
+          if owns_save () then set (fun s -> { s with date_format_saving = false });
           Ui_services.log_error ("Journal format save failed", error);
           Js.Promise.reject (Failure "Journal format save failed"))
   | None -> Js.Promise.reject (Failure "Journal settings have not loaded")
