@@ -98,7 +98,17 @@
    :rejected-type-error (fn [& _] (p/let [_ (p/delay 1)] (type-error)))
    ;; an ex-info whose data doesn't all write: a fn in it
    :unwritable-data (fn [& _] (throw (ex-info "the api threw" {:test/failure :unwritable-data
-                                                              :test/fn (fn [])})))
+                                                              :test/fn (fn [])
+                                                              :test/nested {:message "kept"
+                                                                            :debug (fn [])}})))
+   ;; a JS object that holds itself: neither its write nor its print ends
+   :cyclic-data (fn [& _] (let [o #js {:kept "yes"}]
+                            (set! (.-self o) o)
+                            (throw (ex-info "the api threw" {:test/failure :cyclic-data :test/obj o}))))
+   ;; data deeper than any bound, a fn at its bottom
+   :deep-data (fn [& _] (throw (ex-info "the api threw"
+                                        {:test/failure :deep-data
+                                         :test/deep (reduce (fn [m _] {:d m}) {:f (fn [])} (range 300))})))
    ;; a fn doesn't write to transit
    :unwritable-result (fn [& _] {:value (fn [])})
    ;; the same, its key the error's too: the error, written next, reads right

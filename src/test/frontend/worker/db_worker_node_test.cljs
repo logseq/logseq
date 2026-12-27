@@ -1675,6 +1675,12 @@
                     :thread-api/create-or-open-db (fn [_repo _opts] nil)
                     :thread-api/close-db (fn [_repo] nil)
                     :thread-api/test-throws (fn [_repo] (throw (notification "it threw")))
+                    ;; its payload's :message writes; a fn beside it doesn't
+                    :thread-api/test-throws-unwritable
+                    (fn [_repo]
+                      (throw (ex-info "internal failure"
+                                      {:type :notification
+                                       :payload {:message "it threw" :type :warning :debug (fn [])}})))
                     :thread-api/test-rejects (fn [_repo]
                                                (p/let [_ (p/delay 1)]
                                                  (throw (notification "it rejected"))))})
@@ -1694,11 +1700,16 @@
                                                                                   :repo repo
                                                                                   :log-level "error"})
                          threw (invoke-raw host port "thread-api/test-throws" [repo])
+                         threw-unwritable (invoke-raw host port "thread-api/test-throws-unwritable" [repo])
                          rejected (invoke-raw host port "thread-api/test-rejects" [repo])
                          _ (stop!)]
                    (is (= [400 {:ok false :error {:code "validation-error" :message "it threw"}}]
                           [(:status threw) (js->clj (js/JSON.parse (:body threw)) :keywordize-keys true)])
                        "an error thrown: an error response")
+                   (is (= [400 {:ok false :error {:code "validation-error" :message "it threw"}}]
+                          [(:status threw-unwritable)
+                           (js->clj (js/JSON.parse (:body threw-unwritable)) :keywordize-keys true)])
+                       "an error thrown, part of its payload not writing: the same response")
                    (let [{:keys [ok resultTransit]} (js->clj (js/JSON.parse (:body rejected)) :keywordize-keys true)
                          value (some-> resultTransit ldb/read-transit-str)]
                      (is (= [200 true] [(:status rejected) ok]) "an error rejected: answered as the call's value")

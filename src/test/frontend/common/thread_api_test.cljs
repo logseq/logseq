@@ -47,7 +47,21 @@
   (p/let [[_ e :as outcome] (invoke-outcome (:unwritable-data failing-apis))]
     (rejected-with-name "an ex-info whose data doesn't all write" outcome
                         :thread-api/test-call "the api threw" {:test/failure :unwritable-data})
-    (is (string? (:test/fn (ex-data e))) "what doesn't write, as text")))
+    (is (string? (:test/fn (ex-data e))) "what doesn't write, as text")
+    (is (= "kept" (get-in (ex-data e) [:test/nested :message]))
+        "what writes, nested in what doesn't, as it is")
+    (is (string? (get-in (ex-data e) [:test/nested :debug])) "what doesn't, nested, as text")))
+
+(deftest-async invoke-db-worker-rejects-for-data-cyclic-or-too-deep-to-write
+  ;; what of the error's data is cyclic, or deeper than the bound, as text,
+  ;; cut short: the call still rejects, at once, with the rest
+  (p/let [cyclic (invoke-outcome (:cyclic-data failing-apis))
+          deep (invoke-outcome (:deep-data failing-apis))]
+    (rejected-with-name "an ex-info with a cyclic JS object in its data" cyclic
+                        :thread-api/test-call "the api threw" {:test/failure :cyclic-data})
+    (is (string? (:test/obj (ex-data (second cyclic)))) "the cyclic object, as text")
+    (rejected-with-name "an ex-info with data too deep" deep
+                        :thread-api/test-call "the api threw" {:test/failure :deep-data})))
 
 (deftest-async invoke-db-worker-rejects-for-an-unknown-thread-api
   (p/let [outcome (invoke-outcome nil)]
