@@ -406,8 +406,7 @@ let decode_length = function
   | _ -> Error Invalid_length
 
 let valid_canvas_key s =
-  let n = String.length s in
-  n > 0 && n <= 128
+  s <> "" && Plugin_protocol.fits_bytes 128 s
   && not (String.exists (fun c -> Char.code c < 32 || Char.code c = 127) s)
 
 let valid_canvas_coordinate n =
