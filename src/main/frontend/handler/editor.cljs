@@ -1419,11 +1419,14 @@
    and as usable as ever, and saves the text committed then. However long
    that takes, nothing else waits on it. It's no longer to if, meanwhile,
    the editor has left that edit or its input is gone, or another such
-   click came since: the user, or that click, moved on."
+   click came since: the user, or that click, moved on. Nor if blocks were
+   selected (or unselected) meanwhile: the editor going to the block
+   clicked would take the user from them; the text is saved all the same."
   []
   (if-not (and (state/editor-in-composition?) (state/get-input))
     (do (save-current-block!) true)
     (let [edit (current-edit)
+          selected (set (state/get-selection-block-ids))
           click (reset! *click-into-another-block (random-uuid))]
       (p/do!
        (<editor-text-saveable edit state/editor-in-composition?)
@@ -1431,7 +1434,7 @@
                   (= click @*click-into-another-block)
                   (state/get-input))
          (save-current-block!)
-         true)))))
+         (= selected (set (state/get-selection-block-ids))))))))
 
 (defn- leave-edit-once-saved!
   "Saves the block being edited, then, the editor still in that `edit`,

@@ -2,7 +2,8 @@
   "Ways out of the editor that save the block being edited and leave once
   that save has landed (Esc, a click outside, following a link, zooming),
   while the save is on its way and the editor still open; and a click into
-  another block mid-IME-composition, which saves the block once it ends.
+  another block mid-IME-composition, which saves the block once it ends,
+  and goes no further should blocks have been selected meanwhile.
   Esc's select, once its save has landed, is left out should the user have
   moved on meanwhile: the editor, still in that edit, leaves it then"
   (:require [cljs.test :refer [is]]
@@ -361,6 +362,33 @@
              (is (= ["b3 edited你好"] (saved)) "with the text committed")
              (is (not (waiting-on-the-editor?)) "nothing left waiting")))))))
    (editor-clear!)))
+
+(deftest-async a-click-mid-composition-goes-no-further-once-blocks-are-selected-meanwhile
+  (let [*selected (atom [])]
+    (p/do!
+     (p/with-redefs [state/get-selection-block-ids #(deref *selected)]
+       (with-editor
+         []
+         (fn [{:keys [edit! type! did saved editing]}]
+           (p/do!
+            (edit! "b3")
+            (type! " edited")
+            (state/set-editor-in-composition! true)
+            (type! "你")
+            (let [click (editor/<save-to-edit-another-block!)]
+              (p/do!
+               (p/delay 10)
+               (is (= [] (did)) "mid-composition, nothing saved: the click waits")
+               ;; a block selected meanwhile (Ctrl/Cmd+click)
+               (reset! *selected [(random-uuid)])
+               (type! "好")
+               (state/set-editor-in-composition! false)
+               (p/let [go? click]
+                 (is (false? go?) "once it has ended, the click goes no further: the selection is the user's")
+                 (is (= [[:save "b3"]] (did)) "the block is saved all the same")
+                 (is (= ["b3 edited你好"] (saved)) "with the text committed")
+                 (is (= "b3" (editing)) "the editor is still on the block"))))))))
+     (editor-clear!))))
 
 (deftest-async a-click-mid-composition-goes-on-at-once-with-no-composition
   (with-editor

@@ -5,7 +5,8 @@
   the block's yet and nothing is saved mid-composition. Once it has ended
   (the browser commits it as the click takes the focus away, or the IME
   does), the block is saved with the text committed and the editor goes to
-  the block clicked. A composition that never ends holds nothing: the
+  the block clicked, unless the user has selected blocks meanwhile: that
+  selection stays theirs. A composition that never ends holds nothing: the
   editor stays usable, and the user can go elsewhere.
   The composition is either Chromium's own IME, driven over the DevTools
   protocol (`Input.imeSetComposition`), as in
@@ -335,6 +336,32 @@
         (is (= {"editor" c "value" "gamma"} (select-keys (ui-state) ["editor" "value"]))
             "the editor stays on the block clicked last")
         (is (= "alpha你好" (db-title a)) "the block composed in has the text committed")))))
+
+(deftest a-click-mid-composition-then-a-block-selected-keeps-that-selection-with-the-text-saved
+  ;; the selection, made since, is where the user is: the click, late,
+  ;; doesn't take them from it
+  (testing "a composition in block A, a click into block B, block C selected (Ctrl/Cmd+click), then the composition committed"
+    (let [[a b c] (blocks! ["alpha" "beta" "gamma"])]
+      (edit-at-end! a "alpha")
+      (let [n (count (ops-sent))]
+        (composing! a "alpha")
+        (w/click (block-content b))
+        (.click (w/-query (block-content c))
+                (doto (com.microsoft.playwright.Locator$ClickOptions.)
+                  (.setModifiers [com.microsoft.playwright.options.KeyboardModifier/CONTROLORMETA])))
+        (is (ui-is? (format "block %s selected" c) {"selected" [c]})
+            (format "the Ctrl/Cmd+click selects block C (%s)" (pr-str (ui-state))))
+        (waits-mid-composition! a "alphani" b n)
+        (is (commit! "你好") "the composition's textarea is still there to end it in")
+        (wait-for-quiet!)
+        (frames! 10)
+        (let [s (ui-state)]
+          (is (= {"selected" [c] "composing" false} (select-keys s ["selected" "composing"]))
+              (format "once the composition ends, block C is still selected (%s)" (pr-str s)))
+          (is (not= b (get s "editor")) (format "the editor doesn't go to block B (%s)" (pr-str s))))
+        (is (= "alpha你好" (db-title a)) "the block composed in has the text committed")
+        (is (= "beta" (db-title b)) "the block clicked is as it was")
+        (is (none-saved-with n "alphani") "nothing saved mid-composition")))))
 
 (deftest a-click-mid-composition-with-a-save-on-its-way-saves-both
   ;; the db worker busy: the block's save, for text typed before the
