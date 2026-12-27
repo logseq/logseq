@@ -72,7 +72,7 @@ if marker not in text:
 path.write_text(text.replace(marker, marker + compat, 1), encoding="utf-8")
 PY
 
-stdlib=$(opam var lib)/ocaml
+stdlib=$(opam var lib | tr -d '\r')/ocaml
 if command -v cygpath >/dev/null 2>&1; then
   stdlib=$(cygpath -u "$stdlib")
 fi
