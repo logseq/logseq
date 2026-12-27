@@ -23,12 +23,30 @@ let () =
     let primary_env = Env.make primary in
     let graph_name = Printf.sprintf "asset-events-%.0f" (Js.Date.now ()) in
     let* () = Graph.new_graph primary_env graph_name ~enable_sync:false () in
+    (* These notifications arrive as transient worker messages. They are not
+       persisted in the plugin settings store. Observe the receiving tab. *)
+    let* () = Playwright.add_init_script context
+      {|(() => {
+        window.assetEvents = [];
+        const post = Worker.prototype.postMessage;
+        const record = ({data}) => {
+          if (typeof data !== "string" || !data.startsWith('["~:')) return;
+          const [event, payload] = JSON.parse(data);
+          if (event === "~:rtc-asset-upload-download-progress" || event === "~:asset-file-write-finish")
+            window.assetEvents.push(payload);
+        };
+        Worker.prototype.postMessage = function (...args) {
+          this.addEventListener("message", record);
+          return post.apply(this, args);
+        };
+      })()|}
+    in
     let* secondary = Fixtures.context_open_page context in
     let run () =
       let* _ =
         Playwright.evaluate primary
-          {|(() => {
-            const repo = logseq.api.get_current_graph().url;
+          {|(async () => {
+            const repo = (await logseq.api.get_current_graph()).url;
             const channel = new BroadcastChannel('shared-service-common-channel-' + repo);
             const id = '00000000-0000-4000-8000-000000000123';
             for (const [direction, loaded] of [['upload', 0], ['upload', 68], ['download', 68]]) {
@@ -45,32 +63,27 @@ let () =
       in
       let* _ =
         Playwright.wait_for_function secondary
-          {|(() => {
-            const repo = logseq.api.get_current_graph().url;
-            const id = '00000000-0000-4000-8000-000000000123';
-            const progress = logseq.api.get_state_from_store('rtc/asset-upload-download-progress')?.[repo]?.[id];
-            const written = logseq.api.get_state_from_store('assets/asset-file-write-finish')?.[repo]?.[id];
-            return progress?.direction === 'download' && progress.loaded === 68 && progress.total === 68 && written === 12345;
-          })()|}
-      in
-      let* _ =
-        Playwright.evaluate secondary
           {|(async () => {
-            frontend.state.set_state_BANG_(cljs.core.keyword('search/index-build'), null);
-            const repo = logseq.api.get_current_graph().url;
-            await frontend.state._LT_invoke_db_worker(
-              cljs.core.keyword('thread-api/search-build-blocks-indice-in-worker'), repo, true);
+            const repo = (await logseq.api.get_current_graph()).url;
+            const id = '00000000-0000-4000-8000-000000000123';
+            const field = (row, key) => {
+              const index = row.indexOf('~:' + key);
+              return index === -1 ? undefined : row[index + 1];
+            };
+            const events = window.assetEvents.filter(e =>
+              field(e, 'repo') === repo && field(e, 'asset-id') === id);
+            return events.some(e => {
+              const p = field(e, 'progress');
+              return p && field(p, 'direction') === '~:download'
+                && field(p, 'loaded') === 68 && field(p, 'total') === 68;
+            }) && events.some(e => field(e, 'ts') === 12345);
           })()|}
       in
-      let* _ =
-        Playwright.wait_for_function secondary
-          {|(() => {
-            const state = logseq.api.get_state_from_store('search/index-build');
-            return state?.repo === logseq.api.get_current_graph().url &&
-              state.status === 'completed' && state.progress === 100 && !state['running?'];
-          })()|}
-      in
-      Js.Promise.resolve ()
+      let env = Env.make secondary in
+      let* _ = Util.cmdk_open env in
+      let* () = Util.fill_cmdk_search env "Rebuild search index" in
+      let* () = Pw.click_l (Playwright.locator_first (Util.get_by_text env "Rebuild search index" true)) in
+      E2e_assert.is_visible_l (Util.get_by_text env "Search indices rebuilt successfully!" true)
     in
     run ()
     |> Js.Promise.then_ (fun () -> Playwright.page_close secondary)
@@ -385,10 +398,9 @@ let () =
     Fixtures.validate_graph env)
 
 let () =
-  Fest.Promise.test "local-graph-delete-removes-retained-asset-test" (fun () ->
-    let* context, _browser = Fixtures.shared_new_context () in
-    let* page = Fixtures.context_open_page context in
-    let env = Env.make page in
+  Fest.Promise.test "local-graph-delete-removes-retained-asset-test"
+    (fun () -> Fixtures.with_page_open (fun env ->
+    let page = Env.page env in
     let graph_name = "asset-cleanup-" ^ random_uuid () in
     let* () = Graph.new_graph env graph_name ~enable_sync:false () in
     let* () = Fixtures.new_logseq_page env in
@@ -466,5 +478,4 @@ let () =
         (graph_name ^ "|" ^ asset_uuid)
     in
     Fest.equal assets_state "missing" Fest.expect;
-    let* () = Playwright.page_close page in
-    Js.Promise.resolve ())
+    Js.Promise.resolve ()))
