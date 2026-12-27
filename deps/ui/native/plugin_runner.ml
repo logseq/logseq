@@ -438,7 +438,10 @@ let fire_event ?writes runner kind ~args services reads =
               then prior else args in
             (slot, payload, writes, services, reads, resolve)
           end) runner.queued_events;
-      if not !replaced then
+      if kind = Event_channel && List.length runner.queued_events >= 128 then begin
+        crash runner Resource_limit;
+        close runner
+      end else if not !replaced then
         ignore (invoke_event ?writes runner ~slot ~args services reads)
     end)
     (Plugin_broker.events runner.broker runner.session)

@@ -104,7 +104,9 @@ type network_capability = {
   network_domains : string list;
   network_private : bool;
 }
-type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability
+type local_services = { commands : string list; sockets : string list; source_hash : string option }
+type channel_target = Command of string * string list | Socket of string | Interval of int
+type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability | Local_services of local_services
 type asset_encoding = Asset_utf8 | Asset_base64
 
 type network_request = {
@@ -130,7 +132,7 @@ type popup_anchor = {
   anchor_width : float;
   anchor_height : float;
 }
-type event_kind = Event_query_changed | Event_workspace_changed | Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render | Event_db_changed | Event_external_model
+type event_kind = Event_query_changed | Event_workspace_changed | Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_channel | Event_link_hover | Event_macro_render | Event_db_changed | Event_external_model
 
 type bullet_threading_config =
   { threading_enabled : bool
@@ -193,6 +195,10 @@ type request =
   | Network_fetch of network_request
   | Network_fetch_stream of network_request
   | Network_cancel_stream of int
+  | Channel_open of channel_target
+  | Channel_exec of string * string list
+  | Channel_write of int * bool * string
+  | Channel_close of int
   | Set_surface_anchor of string * popup_anchor option
   | Write_clipboard_text of string
   | Show_toast of string * string
@@ -334,6 +340,12 @@ let host_methods = [
   host_method "navigateForward" 49 0;
   host_method "exportSurfacePng" 54 2;
   host_method "exportSurfaceSvg" 55 2;
+  host_method "processSpawn" 68 2;
+  host_method "socketConnect" 69 1;
+  host_method "channelWrite" 70 3;
+  host_method "channelClose" 71 1;
+  host_method "processExec" 72 2;
+  host_method "channelTimer" 73 1;
   host_method "networkFetch" 56 1;
   host_method "networkFetchStream" 57 1;
   host_method "setSurfaceAnchor" 58 2;
@@ -1392,6 +1404,7 @@ let event_kind_of_string = function
   | "graph" -> Ok Event_graph_changed
   | "key" -> Ok Event_key
   | "network" -> Ok Event_network
+  | "channel" -> Ok Event_channel
   | "link-hover" -> Ok Event_link_hover
   | "macro-render" -> Ok Event_macro_render
   | "external-model" -> Ok Event_external_model
@@ -1555,6 +1568,27 @@ let decode_schema = function
        | _ -> Error Invalid_request)
   | _ -> Error Invalid_request
 
+let valid_command name =
+  name <> "" && String.length name <= 64
+  && String.for_all (function 'a'..'z' | 'A'..'Z' | '0'..'9' | '-' | '_' -> true | _ -> false) name
+
+(* Only canonical loopback URLs. Neither DNS nor a redirect can change the peer. *)
+let valid_socket_url url =
+  let prefix = "ws://127.0.0.1:" in
+  String.starts_with ~prefix url && String.length url <= 1024
+  && match String.index_from_opt url (String.length prefix) '/' with
+     | None -> false
+     | Some slash ->
+         let port = String.sub url (String.length prefix) (slash - String.length prefix) in
+         match int_of_string_opt port with
+         | Some n when n > 0 && n <= 65535 && string_of_int n = port ->
+             String.for_all (function
+               | 'a'..'z' | 'A'..'Z' | '0'..'9' | '.' | '_' | '-' | '/' -> true
+               | _ -> false) (String.sub url slash (String.length url - slash))
+         | _ -> false
+
+let valid_channel_id id = Float.is_integer id && id > 0. && id <= 2147483647.
+
 let decode_request ~operation value =
   if operation = 50 then decode_asset_write value
   else if operation = 51 || operation = 52 || operation = 53 then decode_asset_request operation value
@@ -1688,6 +1722,17 @@ let decode_request ~operation value =
   | 55, Json.Array [|Json.String key; Json.String filename|]
     when valid_surface_key key && valid_export_filename filename ->
       Ok (Export_surface_svg (key, filename))
+  | (68 | 72), Json.Array [|Json.String command; Json.Array args|]
+    when valid_command command && Array.length args <= 64
+         && Array.for_all (function Json.String s -> not (String.contains s '\000') | _ -> false) args ->
+      let args = Array.to_list (Array.map (function Json.String s -> s | _ -> assert false) args) in
+      Ok (if operation = 68 then Channel_open (Command (command, args)) else Channel_exec (command, args))
+  | 69, Json.Array [|Json.String url|] when valid_socket_url url -> Ok (Channel_open (Socket url))
+  | 70, Json.Array [|Json.Number id; Json.Bool binary; Json.String data|] when valid_channel_id id ->
+      Ok (Channel_write (int_of_float id, binary, data))
+  | 73, Json.Array [|Json.Number ms|] when Float.is_integer ms && ms >= 500. && ms <= 60000. ->
+      Ok (Channel_open (Interval (int_of_float ms)))
+  | 71, Json.Array [|Json.Number id|] when valid_channel_id (abs_float id) -> Ok (Channel_close (int_of_float id))
   | 56, Json.Array [|request|] ->
       Result.map (fun request -> Network_fetch request) (decode_network_request request)
   | 57, Json.Array [|request|] ->
@@ -1743,7 +1788,7 @@ let decode_request ~operation value =
       Ok (Navigate target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62 | 68 | 69 | 70 | 71 | 72 | 73), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function
@@ -1754,6 +1799,7 @@ let capability_name = function
   | Graph_write -> "graph_write"
   | Assets -> "assets"
   | Network _ -> "network"
+  | Local_services _ -> "local_services"
 
 let reply_value = function
   | Editing_context context -> editing_context_value context

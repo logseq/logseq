@@ -616,6 +616,7 @@ let access_label = function
   | Db_query -> t "plugin/access-db-query"
   | Assets -> t "plugin/access-assets"
   | Network _ -> t "plugin/access-network"
+  | Local_services grant -> I18n.tf "plugin/access-local-services" [ String.concat ", " (grant.commands @ grant.sockets) ]
 
 let workspace_control key slot (provider : Workspace_providers.contribution) =
   let open Workspace_providers in

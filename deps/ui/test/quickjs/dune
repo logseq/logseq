@@ -39,3 +39,9 @@
  (modules workspace_test)
  (modes native)
  (libraries logseq_ui_native unix threads.posix))
+
+(executable
+ (name local_services_probe)
+ (modules local_services_probe)
+ (modes native)
+ (libraries logseq_ui_native unix threads.posix))

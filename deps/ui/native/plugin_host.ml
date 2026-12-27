@@ -778,16 +778,25 @@ let () =
   Plugin_network.stream_cancelled_hook := (fun plugin_id stream_id ->
     Plugin_runner.iter_instances (fun id runner ->
       if id = plugin_id then Plugin_runner.drop_network_stream runner stream_id));
+  (* Channel events already run on the owner mailbox. Deliver directly to
+     the current runner so a scheduled broadcast cannot outlive its owner. *)
+  Plugin_local.install ~emit:(fun plugin_id args ->
+    Plugin_runner.iter_instances (fun id runner ->
+      if id = plugin_id && Plugin_runner.current runner
+         && Plugin_runner.has_subscription runner Plugin_protocol.Event_channel then
+        let pid = Result.get_ok (Plugin_protocol.plugin_id id) in
+        let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
+        Plugin_runner.fire_event ~writes runner Plugin_protocol.Event_channel ~args services reads));
   Plugin_network.install ~emit:(fun plugin_id args ->
     fire_event ~only:plugin_id Plugin_protocol.Event_network args)
-let cancel_network_streams runner =
+let cancel_plugin_io runner =
   let owner = ref None in
   Plugin_runner.iter_instances (fun id candidate ->
     if candidate == runner then owner := Some id);
-  Option.iter Plugin_network.cancel_plugin !owner
+  Option.iter (fun id -> Plugin_network.cancel_plugin id; Plugin_local.cancel_plugin id) !owner
 let () =
   Plugin_runner.close_hook_ref := (fun runner ->
-    cancel_network_streams runner;
+    cancel_plugin_io runner;
     bump ())
 let () = Runtime.graph_changed_hook := fire_graph_changed
 
