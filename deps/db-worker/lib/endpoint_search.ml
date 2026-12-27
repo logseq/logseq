@@ -25,7 +25,9 @@ module E = Db_worker_effect
 
 (* ---- constants (cljs defs at top of handler/search.cljs) ---- *)
 
-let search_db_version = 9
+(* Older Melange indexes used UTF-8 literal bytes as JS accent keys.
+   A navigation-only backfill would leave stale body and FTS rows. *)
+let search_db_version = if Worker_text.native_utf8_strings then 9 else 10
 
 (* fts-id-keyed-search-db-version — the last version whose blocks_fts
    rows have rowids unrelated to their blocks rows. Such an index moves
@@ -1058,7 +1060,7 @@ let search_build_blocks_indice_in_worker args : Wire.t E.t =
             let version = search_index_version search_db in
             if version = search_db_version && not force then
               E.pure (Wire.Int version)
-            else if Search_index.needs_search_backfill version
+            else if Worker_text.native_utf8_strings && Search_index.needs_search_backfill version
                     && not force then begin
               (* The index is complete, so search keeps working while it moves *)
               schedule_fts_rowid_migration repo search_db;

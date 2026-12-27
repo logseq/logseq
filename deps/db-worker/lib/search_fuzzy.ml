@@ -474,6 +474,9 @@ let accent_candidates =
   let buckets = Hashtbl.create 32 in
   List.iter
     (fun (key, replacement) ->
+       (* OCaml literals contain UTF-8 bytes even on Melange. *)
+       let key = Worker_text.decode_utf8 key in
+       let replacement = Worker_text.decode_utf8 replacement in
        let first = key.[0] in
        let candidates = Option.value (Hashtbl.find_opt buckets first) ~default:[] in
        Hashtbl.replace buckets first ((key, replacement) :: candidates))
