@@ -37,9 +37,9 @@ let safe_sanitize_file_name s =
             ()
         | _ -> Buffer.add_char b c)
     s;
-  let s = Buffer.contents b in
-  let n = min (String.length s) 255 in
-  let s = String.sub s 0 n |> String.trim in
+  let max_bytes = Result.get_ok (Moji.length_of_int Bytes 255) in
+  let s = Buffer.contents b |> Ui_text.of_string_lossy
+          |> Moji.truncate ~max_bytes |> Ui_text.to_string |> String.trim in
   let rec strip i = if i > 0 && s.[i - 1] = '.' then strip (i - 1) else i in
   String.sub s 0 (strip (String.length s))
 
@@ -113,12 +113,15 @@ let inflate_asset ~original_path ~href ~block_uuid ~block_db_id
       else filekey
     in
     let n = String.length key in
+    let max_units = Result.get_ok (Moji.length_of_int Units (max 0 (n - 15))) in
+    let start = Ui_text.of_string_lossy key |> Moji.truncate ~max_units
+                |> Ui_text.to_string |> String.length in
     Some
       { Model.pdf_key = key
       ; pdf_block_uuid = block_uuid
       ; pdf_block_db_id = block_db_id
       ; pdf_block_external_url = block_external_url
-      ; pdf_identity = String.sub key (max 0 (n - 15)) (min 15 n)
+      ; pdf_identity = String.sub key start (n - start)
       ; pdf_filename = filename
       ; pdf_url = Platform.media_url url
       ; pdf_original_path = original_path

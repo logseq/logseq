@@ -2872,18 +2872,6 @@ let pdf_file (target : string option) : bool =
 
 (* decode-file-url-pathname — decode one UTF-8 character at a time so
    malformed legacy percent escapes remain literal. *)
-let file_url_encoded_char_re =
-  Regexp.compile ~caseless:true
-    "%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-4](?:%[89ab][0-9a-f]){3}"
-
-let decode_file_url_pathname (pathname : string) : string =
-  Regexp.replace_all file_url_encoded_char_re
-    ~f:(fun ~match_:encoded ~groups:_ ~offset:_ ~input:_ ->
-      match Common_util.decode_uri_component encoded with
-      | Some decoded -> decoded
-      | None -> encoded)
-    pathname
-
 (* js/encodeURI (not encodeURIComponent): path separators and URL reserved
    punctuation stay intact; ? and # are encoded separately below. *)
 let encode_uri (s : string) : string =
@@ -2894,13 +2882,7 @@ let encode_uri (s : string) : string =
     | ';' | '/' | ':' | '@' | '&' | '=' | '+' | '$' | ',' -> true
     | _ -> false
   in
-  let buf = Buffer.create (String.length s) in
-  String.iter
-    (fun c ->
-      if unescaped c then Buffer.add_char buf c
-      else Buffer.add_string buf (Printf.sprintf "%%%02X" (Char.code c)))
-    s;
-  Buffer.contents buf
+  Uri_codec.encode ~unescaped s
 
 type file_url_resolution = { fu_path : string; fu_link : string }
 
@@ -2908,7 +2890,7 @@ let resolve_file_url (file_url : string) : file_url_resolution option =
   match Common_path.url_parse file_url with
   | None -> None
   | Some url ->
-    let pathname = decode_file_url_pathname url.pathname in
+    let pathname = Uri_codec.decode_escapes url.pathname in
     let pathname =
       if String.length pathname >= 3
          && pathname.[0] = '/' && pathname.[1] = '/' && pathname.[2] = '/'

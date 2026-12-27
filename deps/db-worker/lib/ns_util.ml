@@ -148,16 +148,6 @@ let valid_port (s : string) : bool =
      in
      loop 0 0
 
-(* every '%' must start a 2-hex percent-encoding (special-scheme hosts) *)
-let valid_pct (s : string) : bool =
-  let n = String.length s in
-  let rec go i =
-    if i >= n then true
-    else if s.[i] = '%' then i + 2 < n && is_hex s.[i + 1] && is_hex s.[i + 2] && go (i + 3)
-    else go (i + 1)
-  in
-  go 0
-
 type authority_kind = Special_authority | File_authority | Opaque_authority
 
 let digit_value c =
@@ -285,123 +275,14 @@ let is_forbidden_domain_char c =
   | '%' | '/' | ':' | '@' | '[' | ']' -> true
   | _ -> false
 
-let percent_decode_host (host : string) : string option =
-  if not (valid_pct host) then None
-  else
-    let n = String.length host in
-    let buf = Buffer.create n in
-    let hex_at i =
-      match digit_value host.[i] with
-      | Some digit when digit < 16 -> digit
-      | _ -> 0
-    in
-    let rec loop i =
-      if i >= n then Some (Buffer.contents buf)
-      else if host.[i] = '%' then begin
-        Buffer.add_char buf (Char.chr ((hex_at (i + 1) * 16) + hex_at (i + 2)));
-        loop (i + 3)
-      end else begin
-        Buffer.add_char buf host.[i];
-        loop (i + 1)
-      end
-    in
-    loop 0
-
-let continuation_byte (s : string) (i : int) : bool =
-  i < String.length s && Char.code s.[i] >= 0x80 && Char.code s.[i] <= 0xbf
-
-(* WHATWG host parsing UTF-8-decodes the percent-decoded domain without
-   replacement. Reject overlong forms, surrogates, truncation, and malformed
-   continuation bytes. *)
-let valid_utf8 (s : string) : bool =
-  let n = String.length s in
-  let rec loop i =
-    if i >= n then true
-    else
-      let c = Char.code s.[i] in
-      if c <= 0x7f then loop (i + 1)
-      else if c >= 0xc2 && c <= 0xdf then
-        continuation_byte s (i + 1) && loop (i + 2)
-      else if c = 0xe0 then
-        i + 2 < n
-        && Char.code s.[i + 1] >= 0xa0 && Char.code s.[i + 1] <= 0xbf
-        && continuation_byte s (i + 2)
-        && loop (i + 3)
-      else if c >= 0xe1 && c <= 0xec then
-        continuation_byte s (i + 1) && continuation_byte s (i + 2) && loop (i + 3)
-      else if c = 0xed then
-        i + 2 < n
-        && Char.code s.[i + 1] >= 0x80 && Char.code s.[i + 1] <= 0x9f
-        && continuation_byte s (i + 2)
-        && loop (i + 3)
-      else if c >= 0xee && c <= 0xef then
-        continuation_byte s (i + 1) && continuation_byte s (i + 2) && loop (i + 3)
-      else if c = 0xf0 then
-        i + 3 < n
-        && Char.code s.[i + 1] >= 0x90 && Char.code s.[i + 1] <= 0xbf
-        && continuation_byte s (i + 2) && continuation_byte s (i + 3)
-        && loop (i + 4)
-      else if c >= 0xf1 && c <= 0xf3 then
-        continuation_byte s (i + 1) && continuation_byte s (i + 2)
-        && continuation_byte s (i + 3) && loop (i + 4)
-      else if c = 0xf4 then
-        i + 3 < n
-        && Char.code s.[i + 1] >= 0x80 && Char.code s.[i + 1] <= 0x8f
-        && continuation_byte s (i + 2) && continuation_byte s (i + 3)
-        && loop (i + 4)
-      else false
-  in
-  loop 0
-
-(* Only percent-encoded bytes need UTF-8 validation. Raw input text is
-   already Unicode; on Melange it is represented as UTF-16 code units rather
-   than UTF-8 bytes. A multi-byte encoded codepoint is necessarily written as
-   consecutive percent bytes, so each contiguous percent run can be validated
-   independently. *)
-let valid_encoded_utf8_sequences (host : string) : bool =
-  let n = String.length host in
-  let rec scan i =
-    if i >= n then true
-    else if host.[i] <> '%' then scan (i + 1)
-    else
-      let payload = Buffer.create 8 in
-      let rec collect j =
-        if j + 2 < n && host.[j] = '%' then begin
-          let high =
-            match digit_value host.[j + 1] with
-            | Some digit when digit < 16 -> digit
-            | _ -> 0
-          in
-          let low =
-            match digit_value host.[j + 2] with
-            | Some digit when digit < 16 -> digit
-            | _ -> 0
-          in
-          Buffer.add_char payload (Char.chr ((high * 16) + low));
-          collect (j + 3)
-        end else j
-      in
-      let next = collect i in
-      valid_utf8 (Buffer.contents payload) && scan next
-  in
-  scan 0
-
-(* Native strings are byte sequences and can carry malformed UTF-8 through
-   importers; Melange strings are already JavaScript Unicode text. *)
-let valid_raw_host_text (host : string) : bool =
-  Sys.backend_type = Other "Melange" || valid_utf8 host
-
 (* Special-scheme and file hosts are percent-decoded and UTF-8 validated
    before host character and IPv4 validation. *)
 let valid_domain_host ~(ipv6 : bool) (host : string) : bool =
-  match percent_decode_host host with
+  match Uri_codec.decode_component host with
   | None -> false
   | Some decoded ->
-      valid_raw_host_text host
-      && valid_encoded_utf8_sequences host
-      && (ipv6
-          || (not (String.exists is_forbidden_domain_char decoded))
-             && valid_ipv4_host decoded)
+      ipv6
+      || (not (String.exists is_forbidden_domain_char decoded) && valid_ipv4_host decoded)
 
 (* authority = the part before the next / ? # (or \ for special/file schemes).
    Userinfo is permissive in `new URL`, so host validation starts after the

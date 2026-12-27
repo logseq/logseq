@@ -8434,7 +8434,7 @@ let test_pure_helpers () =
     (Icons.data_uri_of_svg "<svg a=\"b\">"
      = "data:image/svg+xml,%3Csvg%20a%3D%22b%22%3E");
   check "data uri utf8 + unreserved"
-    (Icons.encode_uri_component "é!~*'()"
+    (Icons.encode_uri_component {js|é!~*'()|js}
      = "%C3%A9!~*'()");
 
   (* Sdk_convert: object ordering + content/fullTitle aliasing *)

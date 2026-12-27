@@ -77,47 +77,26 @@ let browser_pfs () =
        | None ->
            Db_worker_effect.error (Failure "browser pfs is not available"))
 
-(* cljs graph-assets-dir computes url-to-path(memory:///<graph>/assets),
-   so the pfs path is js/URL-percent-encoded (a graph named "rtc 2" lives
-   at /rtc%202/…); asset-path then joins the file name unencoded.
-   <graph> strips one leading logseq_db_ prefix.
-   url_path_encode applies the WHATWG path percent-encode set: C0
-   controls, space, reserved bytes dquote hash lt gt question backquote
-   lbrace rbrace, DEL, and non-ASCII bytes; '%' stays raw. *)
-let db_version_prefix = "logseq_db_"
-
-let strip_db_prefix repo =
-  let trimmed = String.trim repo in
-  let n = String.length db_version_prefix in
-  if
-    String.length trimmed >= n
-    && String.sub trimmed 0 n = db_version_prefix
-  then String.trim (String.sub trimmed n (String.length trimmed - n))
-  else trimmed
-
-let url_path_encode (s : string) : string =
-  let needs_encode c =
-    let b = Char.code c in
-    b <= 0x20 || b >= 0x7f
-    ||
-    match c with
-    | '"' | '#' | '<' | '>' | '?' | '`' | '{' | '}' -> true
-    | _ -> false
-  in
-  if not (String.exists needs_encode s) then s
-  else begin
-    let buf = Buffer.create (String.length s) in
-    String.iter
-      (fun c ->
-        if needs_encode c then
-          Buffer.add_string buf (Printf.sprintf "%%%02X" (Char.code c))
-        else Buffer.add_char buf c)
-      s;
-    Buffer.contents buf
-  end
-
+(* Sync groups pending writes by URL path, not by a legacy disk alias. *)
 let browser_path ~repo ~name =
-  url_path_encode ("/" ^ strip_db_prefix repo ^ "/assets") ^ "/" ^ name
+  let graph = Browser_asset_path.graph_name repo in
+  Browser_asset_path.dir (Js.Global.encodeURIComponent graph) ^ "/" ^ name
+
+let resolve pfs ~repo ~name =
+  let graphs () =
+    Js.Promise.make (fun ~resolve ~reject ->
+      Db_worker_effect.on_any (Sqlite.list_graphs ())
+        (fun names -> resolve names [@u]) (fun e -> reject e [@u]))
+  in
+  let exists path =
+    pfs_lstat pfs path
+    |> Js.Promise.then_ (fun _ -> Js.Promise.resolve true)
+    |> Js.Promise.catch (fun e ->
+      if promise_error_code e = Some "ENOENT" then Js.Promise.resolve false
+      else Js.Promise.reject (Failure "Cannot inspect graph assets"))
+  in
+  Browser_asset_path.paths ~graphs ~exists repo name
+  |> Browser_asset_path.unique |> task_of_promise
 
 let base_dir () =
   match Runtime_env.env "LOGSEQ_WORKER_DB_DIR" with
@@ -159,18 +138,20 @@ let rec ensure_pfs_dir pfs dir =
 
 let read_bytes ~repo ~name =
   if is_browser () then
-    Db_worker_effect.bind (browser_pfs ()) (fun pfs ->
-        Db_worker_effect.map (fun payload -> U8a.to_string (U8a.of_buffer payload))
-          (task_of_promise (pfs_read pfs (browser_path ~repo ~name))))
+    let open Db_worker_effect.Infix in
+    browser_pfs () >>= fun pfs ->
+    resolve pfs ~repo ~name >>= fun file ->
+    Db_worker_effect.map (fun payload -> U8a.to_string (U8a.of_buffer payload))
+      (task_of_promise (pfs_read pfs file))
   else File_sys.read_binary (path ~repo ~name)
 
 (* LightningFS has no exclusive write flag. All browser asset writers,
    including UI uploads, hold the same Web Lock through the final write. *)
 let browser_write ~exclusive ~repo ~name payload =
   let open Db_worker_effect.Infix in
-  let file_path = browser_path ~repo ~name in
   Navigator_locks.request ~name:("logseq-asset:" ^ Filename.basename name) (fun _ ->
       browser_pfs () >>= fun pfs ->
+      resolve pfs ~repo ~name >>= fun file_path ->
       ensure_pfs_dir pfs (pfs_parent file_path) >>= fun () ->
       let available =
         if not exclusive then Db_worker_effect.pure true
@@ -219,18 +200,20 @@ let write_bytes_if_absent ~repo ~name payload =
 
 let exists ~repo ~name =
   if is_browser () then
+    let open Db_worker_effect.Infix in
+    browser_pfs () >>= fun pfs ->
+    resolve pfs ~repo ~name >>= fun file ->
     Db_worker_effect.catch
-      (Db_worker_effect.bind (browser_pfs ()) (fun pfs ->
-           Db_worker_effect.map (fun _ -> true)
-             (task_of_promise (pfs_stat pfs (browser_path ~repo ~name)))))
+      (Db_worker_effect.map (fun _ -> true) (task_of_promise (pfs_stat pfs file)))
       (fun _ -> Db_worker_effect.pure false)
   else File_sys.exists (path ~repo ~name)
 
 let delete ~repo ~name =
   if is_browser () then
-    Db_worker_effect.catch
-      (Db_worker_effect.bind (browser_pfs ()) (fun pfs ->
-           task_of_promise (pfs_unlink pfs (browser_path ~repo ~name))))
+    let open Db_worker_effect.Infix in
+    browser_pfs () >>= fun pfs ->
+    resolve pfs ~repo ~name >>= fun file ->
+    Db_worker_effect.catch (task_of_promise (pfs_unlink pfs file))
       (fun _ -> Db_worker_effect.pure ())
   else File_sys.remove (path ~repo ~name)
 

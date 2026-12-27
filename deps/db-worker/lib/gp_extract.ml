@@ -41,8 +41,7 @@ let make_valid_namespaces (title : string) : string =
 let tri_lb_title_parsing (file_name : string) : string =
   file_name
   |> decode_namespace_underlines
-  |> Regexp.replace_all Common_util.url_encoded_pattern
-       ~f:(fun ~match_ ~groups:_ ~offset:_ ~input:_ -> safe_url_decode match_)
+  |> Uri_codec.decode_escapes
   |> make_valid_namespaces
 
 let legacy_title_parsing (file_name_body : string) : string =

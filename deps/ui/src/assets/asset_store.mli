@@ -10,7 +10,6 @@ external subtle_digest
   -> string
   -> Js.Typed_array.ArrayBuffer.t
   -> Js.Typed_array.ArrayBuffer.t Js.Promise.t = "digest" [@@mel.send]
-type text_encoder
 val utf8_bytes : string -> Js.Typed_array.Uint8Array.t
 val upload_body : Js.Typed_array.Uint8Array.t -> Fetch.BodyInit.t
 type bitmap

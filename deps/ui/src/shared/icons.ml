@@ -110,6 +110,7 @@ let svg_of_children ?view_box ~size name kids =
    A-Z a-z 0-9 - _ . ! ~ * ' ( ), everything else percent-encodes its
    UTF-8 bytes with uppercase hex. *)
 let encode_uri_component s =
+  let s = Ui_text.of_string_lossy s |> Moji.Utf8.encode |> Bytes.unsafe_to_string in
   let unreserved c =
     match c with
     | 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9'

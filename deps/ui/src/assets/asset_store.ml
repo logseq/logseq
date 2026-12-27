@@ -44,15 +44,9 @@ external subtle_digest
 external u8_buffer : Js.Typed_array.Uint8Array.t -> Js.Typed_array.ArrayBuffer.t
   = "buffer" [@@mel.get]
 
-type text_encoder
-
-external text_encoder : unit -> text_encoder = "TextEncoder" [@@mel.new]
-
-external encode_utf8 :
-  text_encoder -> string -> Js.Typed_array.Uint8Array.t = "encode"
-  [@@mel.send]
-
-let utf8_bytes text = encode_utf8 (text_encoder ()) text
+let utf8_bytes text =
+  Ui_text.of_string_lossy text |> Moji.Utf8.encode |> Bytes.unsafe_to_string
+  |> Str_util.binary_to_u8
 
 external upload_source : Js.Typed_array.Uint8Array.t -> Fetch.bufferSource
   = "%identity"
@@ -116,19 +110,26 @@ let publish_image_variants ~mime data =
    Js.Promise.resolve (List.filter_map Fun.id (Array.to_list results)))
   |> Js.Promise.catch (fun _ -> Js.Promise.resolve [])
 
-let strip_db_prefix repo =
-  let prefix = "logseq_db_" in
-  let n = String.length prefix in
-  if
-    String.length repo >= n && String.sub repo 0 n = prefix
-  then String.sub repo n (String.length repo - n)
-  else repo
-
 (* Browser graphs have no local filesystem path. *)
 let sdk_graph_path repo = repo
-let repo_dir repo = "/" ^ strip_db_prefix repo
-let assets_dir repo = repo_dir repo ^ "/assets"
-let asset_path repo name = assets_dir repo ^ "/" ^ name
+let assets_dir repo = Browser_asset_path.dir (Browser_asset_path.graph_name repo)
+
+let paths p repo name =
+  let graphs () =
+    let* response = Runtime.invoke "thread-api/list-db" [] in
+    Js.Promise.resolve (List.map Browser_asset_path.graph_name (Decode.repos_of_list_db response))
+  in
+  let exists path =
+    pfs_stat p path
+    |> Js.Promise.then_ (fun _ -> Js.Promise.resolve true)
+    |> Js.Promise.catch (fun error ->
+      match Js.Json.decodeString (error_value error) with
+      | Some message when message = "ENOENT: " ^ path -> Js.Promise.resolve false
+      | _ -> Js.Promise.reject (Failure "Cannot inspect graph assets"))
+  in
+  Browser_asset_path.paths ~graphs ~exists repo name
+
+let resolve p repo name = Browser_asset_path.unique (paths p repo name)
 
 let cache_key repo name = repo, name
 let url_cache = Hashtbl.create 17
@@ -174,8 +175,9 @@ let write_asset ~repo ~name ~u8 =
   | Some p ->
       (* parent of the full path, not just the assets root: plugin asset
          files can live in subdirectories (boards/x.ext) *)
-      let* () = Platform.pfs_ensure_dir p (Filename.dirname (asset_path repo name)) in
-      let* () = Platform.pfs_write_file p (asset_path repo name) u8 in
+      let* file = resolve p repo name in
+      let* () = Platform.pfs_ensure_dir p (Filename.dirname file) in
+      let* () = Platform.pfs_write_file p file u8 in
       invalidate (cache_key repo name);
       !on_asset_written ~repo ~name;
       Js.Promise.resolve ()
@@ -209,8 +211,10 @@ let list_assets ~repo ~path =
   match Js.Undefined.toOption window_pfs with
   | None -> Js.Promise.reject (Failure "window.pfs is not available")
   | Some p ->
-      let dir = if path = "" then assets_dir repo else asset_path repo path in
-      pfs_readdir p dir
+      let* dirs = paths p repo path in
+      let* entries = Js.Promise.all (Array.of_list (List.map (pfs_readdir p) dirs)) in
+      Js.Promise.resolve (Array.to_list entries |> List.concat_map Array.to_list
+                          |> List.sort_uniq String.compare |> Array.of_list)
 
 let read_asset ~repo ~name =
   if Lui_web_desktop.available () then
@@ -220,7 +224,7 @@ let read_asset ~repo ~name =
     | _ -> failwith "Invalid native asset"
   else match Js.Undefined.toOption window_pfs with
   | None -> Js.Promise.reject (Failure "window.pfs is not available")
-  | Some p -> pfs_read p (asset_path repo name)
+  | Some p -> let* file = resolve p repo name in pfs_read p file
 
 let backup_entries ~repo ~include_file =
   if Lui_web_desktop.available () then
@@ -235,40 +239,48 @@ let backup_entries ~repo ~include_file =
   else match Js.Undefined.toOption window_pfs with
   | None -> Js.Promise.reject (Failure "window.pfs is not available")
   | Some p ->
-      let dir = assets_dir repo in
-      let* missing =
-        (let* stat = pfs_stat p dir in
-         if stat.type_ = "dir" then Js.Promise.resolve false
-         else Js.Promise.reject (Failure "Graph assets path is not a directory"))
-        |> Js.Promise.catch (fun error ->
-          match Js.Json.decodeString (error_value error) with
-          | Some message when message = "ENOENT: " ^ dir -> Js.Promise.resolve true
-          | _ ->
-              Ui_services.log_error ("Could not inspect graph assets", error);
-              Js.Promise.reject (Failure "Could not inspect graph assets"))
-      in
-      if missing then Js.Promise.resolve []
-      else
-        (* recursive walk: plugin asset files can live in subdirectories
-           (whiteboards/x.excalidraw) and must be included in backups *)
-        let rec collect rel =
-          let full = if rel = "" then dir else asset_path repo rel in
-          let* names = pfs_readdir p full in
-          Array.sort String.compare names;
-          let* entries = Js.Promise.all (Array.map (fun name ->
-              let child_rel = if rel = "" then name else rel ^ "/" ^ name in
-              let* stat = pfs_stat p (asset_path repo child_rel) in
-              if stat.type_ = "file" && include_file ("assets/" ^ child_rel) then
-                let* data = pfs_read p (asset_path repo child_rel) in
-                let payload = String.init (Js.Typed_array.Uint8Array.length data)
-                    (fun i -> Char.chr (Js.Typed_array.Uint8Array.unsafe_get data i)) in
-                Js.Promise.resolve ["assets/" ^ child_rel, payload]
-              else if stat.type_ = "dir" then collect child_rel
-              else Js.Promise.resolve []) names)
-          in
-          Js.Promise.resolve (List.concat (Array.to_list entries))
+      let* dirs = paths p repo "" in
+      let read_dir dir =
+        let* missing =
+          (let* stat = pfs_stat p dir in
+           if stat.type_ = "dir" then Js.Promise.resolve false
+           else Js.Promise.reject (Failure "Graph assets path is not a directory"))
+          |> Js.Promise.catch (fun error ->
+            match Js.Json.decodeString (error_value error) with
+            | Some message when message = "ENOENT: " ^ dir -> Js.Promise.resolve true
+            | _ ->
+                Ui_services.log_error ("Could not inspect graph assets", error);
+                Js.Promise.reject (Failure "Could not inspect graph assets"))
         in
-        collect ""
+        if missing then Js.Promise.resolve []
+        else
+          (* recursive walk: plugin asset files can live in subdirectories
+             (whiteboards/x.excalidraw) and must be included in backups *)
+          let rec collect rel =
+            let full = if rel = "" then dir else dir ^ "/" ^ rel in
+            let* names = pfs_readdir p full in
+            Array.sort String.compare names;
+            let* entries = Js.Promise.all (Array.map (fun name ->
+                let child_rel = if rel = "" then name else rel ^ "/" ^ name in
+                let* stat = pfs_stat p (dir ^ "/" ^ child_rel) in
+                if stat.type_ = "file" && include_file ("assets/" ^ child_rel) then
+                  let* data = pfs_read p (dir ^ "/" ^ child_rel) in
+                  let payload = String.init (Js.Typed_array.Uint8Array.length data)
+                      (fun i -> Char.chr (Js.Typed_array.Uint8Array.unsafe_get data i)) in
+                  Js.Promise.resolve ["assets/" ^ child_rel, payload]
+                else if stat.type_ = "dir" then collect child_rel
+                else Js.Promise.resolve []) names)
+            in
+            Js.Promise.resolve (List.concat (Array.to_list entries))
+          in
+          collect ""
+      in
+      let* entries = Js.Promise.all (Array.of_list (List.map read_dir dirs)) in
+      let entries = List.concat (Array.to_list entries) in
+      let names = List.map fst entries in
+      if List.length names <> List.length (List.sort_uniq String.compare names)
+      then Js.Promise.reject (Failure "Conflicting backup asset paths")
+      else Js.Promise.resolve entries
 
 (* (repo,name) -> object URL, cached so re-renders reuse it; revoked when
    the rendered asset is invalidated or its file is deleted. *)
@@ -284,10 +296,11 @@ let delete_asset ~repo ~name =
   | None -> Js.Promise.resolve ()
   | Some p ->
       clear_url ~repo ~name;
-      pfs_unlink p (asset_path repo name)
+      let* file = resolve p repo name in
+      pfs_unlink p file
       |> Js.Promise.catch (fun e ->
              Ui_services.log_error
-               ("asset delete failed", asset_path repo name, e);
+               ("asset delete failed", file, e);
              Js.Promise.resolve ())
 
 external response_buffer : Fetch.Response.t -> Js.arrayBuffer Js.Promise.t

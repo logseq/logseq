@@ -49,8 +49,7 @@ let split_ext (path : string) : string * string =
 let file_stem path = fst (split_ext path)
 let file_ext path = snd (split_ext path)
 
-(* shared inner loop of path-join-internal / uri-path-join-internal *)
-let path_join_impl ~(encode : bool) (segments : string list) : string =
+let path_join_internal (segments : string list) : string =
   let segments = List.filter (fun s -> Unicode.trim s <> "") segments in
   let segments =
     List.map
@@ -80,10 +79,7 @@ let path_join_impl ~(encode : bool) (segments : string list) : string =
   in
   (* cljs (remove string/blank? segments) *)
   let segments = List.filter (fun s -> String.trim s <> "") segments in
-  let parts =
-    List.concat_map split_fn segments
-    |> (if encode then List.map Common_util.encode_uri_component else Fun.id)
-  in
+  let parts = List.concat_map split_fn segments in
   let rec reduce acc = function
     | [] -> List.rev acc
     | segment :: rest ->
@@ -101,8 +97,13 @@ let path_join_impl ~(encode : bool) (segments : string list) : string =
   in
   join_fn (reduce [] parts)
 
-let path_join_internal segments = path_join_impl ~encode:false segments
-let uri_path_join_internal segments = path_join_impl ~encode:true segments
+let join_url_path pathname segments =
+  let encoded = List.map (fun segment ->
+    String.map (function '\\' -> '/' | c -> c) segment
+    |> String.split_on_char '/'
+    |> List.map Common_util.encode_uri_component
+    |> String.concat "/") segments in
+  path_join_internal (pathname :: encoded)
 
 (* Re.Pcre has no lookahead — capture the trailing / or end in group 2
    and re-emit it. *)
@@ -133,17 +134,7 @@ let url_path_encode (s : string) : string =
     | '"' | '#' | '<' | '>' | '?' | '`' | '{' | '}' -> true
     | _ -> false
   in
-  if not (String.exists needs_encode s) then s
-  else begin
-    let buf = Buffer.create (String.length s) in
-    String.iter
-      (fun c ->
-        if needs_encode c then
-          Buffer.add_string buf (Printf.sprintf "%%%02X" (Char.code c))
-        else Buffer.add_char buf c)
-      s;
-    Buffer.contents buf
-  end
+  Uri_codec.encode ~unescaped:(fun c -> not (needs_encode c)) s
 
 (* minimal js/URL for scheme://host/path forms *)
 type url_parts = { protocol : string; host : string; pathname : string }
@@ -222,7 +213,7 @@ let url_join (base_url : string) (segments : string list) : string =
     else base_url
   in
   let url =
-    match url_parse (safe_decode_uri_component base_url) with
+    match url_parse base_url with
     | Some u -> u
     | None ->
       Worker_log.error "Failed to construct URL in url-join"
@@ -241,7 +232,7 @@ let url_join (base_url : string) (segments : string list) : string =
     | h -> h
   in
   let encoded_new_path =
-    uri_path_join_internal (path :: segments) |> preserve_file_url_win_drive scheme
+    join_url_path path segments |> preserve_file_url_win_drive scheme
   in
   scheme ^ "//" ^ domain ^ encoded_new_path
 
@@ -264,16 +255,16 @@ let prepend_protocol (protocol : string) (path : string) : string =
 let path_normalize_internal (path : string) : string = path_join path []
 
 let url_normalize (origin_url : string) : string =
-  match url_parse (safe_decode_uri_component origin_url) with
+  match url_parse origin_url with
   | None ->
     Worker_log.error "Failed to construct URL in url-normalize"
       [ ("url", origin_url) ];
     origin_url
   | Some url ->
     let scheme = url.protocol in
-    let domain = match url.host with "" -> "/" | h -> h in
+    let domain = url.host in
     let encoded_new_path =
-      uri_path_join_internal [ url.pathname ] |> preserve_file_url_win_drive scheme
+      join_url_path url.pathname [] |> preserve_file_url_win_drive scheme
     in
     scheme ^ "//" ^ domain ^ encoded_new_path
 
@@ -285,14 +276,14 @@ let path_normalize (path : string) : string =
 (* path/url-to-path *)
 let url_to_path (original_url : string) : string =
   if is_file_url original_url then
-    let u = Common_util.str_replace_all (safe_decode_uri_component original_url) "assets://" "file://" in
+    let u = Common_util.str_replace_all original_url "assets://" "file://" in
     match url_parse u with
     | None ->
       Worker_log.error "Failed to construct URL in url-to-path"
         [ ("url", original_url) ];
       original_url
     | Some url ->
-      let path = url.pathname in
+      let path = preserve_file_url_win_drive url.protocol url.pathname in
       let host = url.host in
       let path =
         if starts_with path "///" then

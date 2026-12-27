@@ -82,36 +82,8 @@ let timestamp_ms (v : value) : int64 option =
 
 (* ---- uri ---- *)
 
-let hex_val c =
-  match c with
-  | '0' .. '9' -> Char.code c - Char.code '0'
-  | 'a' .. 'f' -> Char.code c - Char.code 'a' + 10
-  | 'A' .. 'F' -> Char.code c - Char.code 'A' + 10
-  | _ -> -1
+let decode_uri_component = Uri_codec.decode_component
 
-(* JS decodeURIComponent: percent-decodes %XX byte sequences (UTF-8). *)
-let decode_uri_component (s : string) : string option =
-  let n = String.length s in
-  let buf = Buffer.create n in
-  let ok = ref true in
-  let rec go i =
-    if i < n then
-      match s.[i] with
-      | '%' when i + 2 < n ->
-        let hi = hex_val s.[i + 1] and lo = hex_val s.[i + 2] in
-        if hi < 0 || lo < 0 then ok := false
-        else begin
-          Buffer.add_char buf (Char.chr ((hi lsl 4) lor lo));
-          go (i + 3)
-        end
-      | c ->
-        Buffer.add_char buf c;
-        go (i + 1)
-  in
-  (try go 0 with _ -> ok := false);
-  if !ok then Some (Buffer.contents buf) else None
-
-(* JS encodeURIComponent *)
 let encode_uri_component (s : string) : string =
   let unreserved c =
     match c with
@@ -119,13 +91,7 @@ let encode_uri_component (s : string) : string =
     | '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')' -> true
     | _ -> false
   in
-  let buf = Buffer.create (String.length s) in
-  String.iter
-    (fun c ->
-      if unreserved c then Buffer.add_char buf c
-      else Buffer.add_string buf (Printf.sprintf "%%%02X" (Char.code c)))
-    s;
-  Buffer.contents buf
+  Uri_codec.encode ~unescaped:unreserved s
 
 (* common-util/safe-decode-uri-component *)
 let safe_decode_uri_component (uri : string) : string =
@@ -429,9 +395,6 @@ let split_namespace_pages (title : string) : string list =
         loop (next :: acc) next rest
     in
     List.map Unicode.trim (loop [ first ] first others)
-
-(* cljs #"(?i)%[0-9a-f]{2}" *)
-let url_encoded_pattern = Regexp.compile ~caseless:true "%[0-9a-f]{2}"
 
 let page_name_sanity (s : string) : string = Ldb.page_name_sanity s
 let page_name_sanity_lc (s : string) : string = Ldb.page_name_sanity_lc s
