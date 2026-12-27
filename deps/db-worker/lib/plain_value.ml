@@ -463,7 +463,7 @@ let entity_forward_map ?(properties : attr list option)
   let iter_datoms f =
     match all_datoms with
     | Some ds -> List.iter f ds
-    | None -> Seq.iter f (datoms db Eavt ~e:e.id ())
+    | None -> fold_datoms (fun () d -> f d) () db Eavt ~e:e.id ()
   in
   let value_to_plain = Option.value value_to_plain ~default:(attribute_value_to_plain db) in
   (* Stream the bounded entity slice once. Materializing it first costs one
