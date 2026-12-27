@@ -322,6 +322,27 @@ let () =
       (Edn_eval.split_regex {js|中A|js} "^." 0 = [Datascript.String ""; Datascript.String "A"]
        && Edn_eval.split_regex {js|😀A|js} "(?=A)" 0 = [Datascript.String {js|😀|js}; Datascript.String "A"]);
     ());
+  Fest.test "file links round-trip UTF-8 across joins, import and export" (fun () ->
+    let name = {js|中😀+é.pdf|js} in
+    let encoded = Js.Global.encodeURIComponent name in
+    let url = "file:///%E5%9B%BE/" ^ encoded in
+    Fest.equal (Common_path.path_join "file:///%E5%9B%BE" [name]) url Fest.expect;
+    Fest.deep_equal (Common_path.filename url) (Some name) Fest.expect;
+    Fest.equal (Gp_extract.tri_lb_title_parsing encoded) name Fest.expect;
+    let file = Option.get (Gp_exporter.resolve_file_url ({js|file:///图/|js} ^ encoded)) in
+    Fest.equal file.fu_path ({js|/图/|js} ^ name) Fest.expect;
+    Fest.equal file.fu_link "file:///%E5%9B%BE/%E4%B8%AD%F0%9F%98%80+%C3%A9.pdf" Fest.expect);
+  Fest.test "browser asset paths reject unpaired surrogates before storage" (fun () ->
+    let path = Browser_asset_path.file in
+    Fest.equal (path {js|logseq_db_中|js} {js|docs/😀.pdf|js})
+      {js|/中/assets/docs/😀.pdf|js} Fest.expect;
+    List.iter (fun code ->
+      let lone = Js.String.fromCharCode code in
+      Fest.deep_equal (Browser_asset_path.directory ("logseq_db_" ^ lone)) None Fest.expect;
+      Fest.equal
+        (try ignore (path "logseq_db_G" ("docs/" ^ lone)); false
+         with Invalid_argument _ -> true) true Fest.expect)
+      [0xd800; 0xdc00]);
   Fest.test "Node graph keys preserve literal escapes and lookalike names" (fun () ->
       let path repo = Asset_store.path ~repo ~name:"file" in
       List.iter (fun (a, b) ->

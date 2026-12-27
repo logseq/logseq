@@ -21,6 +21,11 @@ let encoded_graph_alias name =
   in
   not (String.exists (fun c -> escaped (Char.code c)) name) && scan 0
 
+let valid_segment s =
+  s <> "" && s <> "." && s <> ".."
+  && not (String.exists (function '/' | '\\' | '\000' -> true | _ -> false) s)
+  && Result.is_ok (Moji.Utf16.of_js_string s)
+
 let directory repo =
   let prefix = "logseq_db_" in
   let graph =
@@ -28,8 +33,7 @@ let directory repo =
       String.sub repo (String.length prefix) (String.length repo - String.length prefix)
     else repo
   in
-  if graph = "" || graph = "." || graph = ".." || String.contains graph '/'
-     || String.contains graph '\\' || String.contains graph '\000' then None
+  if not (valid_segment graph) then None
   else
     (* The old directory may contain another graph's files even after its
        database has been removed. Keep it out of reads, backups and cleanup. *)
@@ -42,8 +46,6 @@ let root repo =
   | None -> invalid_arg "Invalid browser graph path"
 
 let file repo name =
-  if String.contains name '\\' || String.contains name '\000'
-     || List.exists (function "" | "." | ".." -> true | _ -> false)
-          (String.split_on_char '/' name)
+  if not (List.for_all valid_segment (String.split_on_char '/' name))
   then invalid_arg "Invalid browser asset path";
   root repo ^ "/" ^ name
