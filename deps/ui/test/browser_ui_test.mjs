@@ -583,7 +583,7 @@ test('Handbook preserves dashboard geometry, search focus and embedded media', (
   assertHandbookSearchPaint(paint(), handbookSearchPaintReference.light.focused);
   browser('fill', '#handbook-search', 'sync');
   browser('press', 'Tab');
-  assertHandbookSearchPaint(paint(), {...handbookSearchPaintReference.light.focused,shadows:[]});
+  assertHandbookSearchPaint(paint(), handbookSearchPaintReference.light.focused);
   browser('press', 'Enter');
   assertHandbookCleared(measure());
   for (const theme of ['dark','light']) {

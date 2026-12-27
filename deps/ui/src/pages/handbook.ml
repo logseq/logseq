@@ -340,18 +340,16 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
     let search ()=Ui_components.with_props [Prop.padding_bottom 6] (column ~min_width:0
       [Ui_components.with_props [Prop.position `relative;
          Prop.focus_within_background "var(--lx-handbook-search-focus-bg)";
-         Prop.focus_within_border "var(--ls-secondary-border-color, var(--rx-gray-06))"]
-        (row ~margin_horizontal:16 ~margin_top:6 ~margin_bottom:8
-          ~border_width:3 ~border_color:"var(--ls-primary-background-color)" ~corner_radius:8
+         Prop.focus_within_border "var(--lx-gray-10, var(--ls-secondary-text-color))"]
+        (row ~cross:`center ~margin_horizontal:16 ~margin_top:8 ~margin_bottom:10
+          ~border_width:1 ~border_color:"var(--ls-border-color)" ~corner_radius:10
           ~background:"var(--lx-handbook-search-bg)"
           [Ui_components.with_props
-             [Prop.position `absolute;Prop.inset_top 6.;Prop.inset_left 7.;Prop.opacity 0.9;
-              Prop.pointer_enabled false;Prop.line_height "24px"]
-             (box [Icons.icon ~size:12. "search"]);
-           Ui_components.with_props
-             [Prop.height_auto;Prop.focus_shadow "0 0 0 1px rgb(21 93 252)"]
-             (typography "16px" "16px" 500
-               (Ui_components.input ~grow:1. ~min_width:0 ~padding_horizontal:24 ~padding_vertical:7
+             [Prop.position `absolute;Prop.inset_left 10.;Prop.opacity 0.6;Prop.pointer_enabled false]
+             (box [Icons.icon ~size:16. "search"]);
+           Ui_components.with_props [Prop.focus_shadow "none"]
+             (typography "14px" "20px" 400
+               (Ui_components.input ~grow:1. ~min_width:0 ~height:34 ~padding_horizontal:34 ~padding_vertical:0
                  ~background:"transparent" ~border_width:0 ~corner_radius:0
                  ~foreground:"var(--lx-handbook-search-fg)"
                  ~placeholder:(t "help.handbook/search-placeholder") ~label:(t "help.handbook/search-placeholder")
@@ -363,15 +361,15 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
                    | Next -> move 1 | _ -> ())
                  ~on_submit:(fun _ -> Option.iter (fun (node:Data.node) -> open_topic node.key) (chosen ())) []));
            if_ ~test:(reactive (fun value -> String.trim value<>"") (Signal.value query))
-             (Ui_components.with_props [Prop.position `absolute;Prop.inset_top 7.;Prop.inset_right 6.;
-                Prop.opacity 0.5;Prop.hover_opacity 0.8]
+             (Ui_components.with_props [Prop.position `absolute;Prop.inset_right 5.;
+                Prop.opacity 0.6;Prop.hover_opacity 1.]
                (Ui_components.button ~text:"" ~variant:`ghost ~label:(t "help.handbook/clear-search")
-                 ~width:12 ~height:24 ~min_width:0 ~min_height:0 ~padding:0 ~gap:0
+                 ~width:24 ~height:24 ~min_width:0 ~min_height:0 ~padding:0 ~gap:0
                  ~background:"transparent" ~on_press:(fun _ ->
                    clear ();commit ();
                    let field=Option.get (Ui_services.dom_by_id "handbook-search") in
                    field.Ui_services.focus ())
-                 [Icons.icon ~size:12. "x"]))]);
+                 [Icons.icon ~size:14. "x"]))]);
        if_ ~test:(reactive (fun value -> String.trim value<>"") (Signal.value query))
          (column ~padding_horizontal:18
            [if_ ~test:(reactive (fun nodes -> nodes=[]) matches)

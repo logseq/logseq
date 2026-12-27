@@ -15716,6 +15716,16 @@ let () = with_test_entry (fun () ->
         check "Native Handbook obeys its viewport height cap"
           (abs_float (rect.h-.Float.round (619.2*.scale))<0.1);
         let body=Option.get (Lui_layout.rect layout (find "handbook-scroll")) in
+        let input=find "handbook-search" in
+        let group=Lui_store.parent_id store input in
+        let icon=List.find (fun id -> Lui_store.kind store id="icon")
+          (Lui_store.preorder ~root:group store) in
+        let center id=let r=Option.get (Lui_layout.rect layout id) in r.y+.r.h/.2. in
+        check "Native Handbook centers the search icon and field at every scale"
+          (abs_float (center icon -. center input) <= 0.5);
+        check "Handbook search uses only the group border for focus"
+          (Lui_store.string_prop store input "focus-shadow"=Some "none" &&
+           Option.is_some (Lui_store.string_prop store group "focus-within-border"));
         let header=Option.get (Lui_layout.rect layout (find "handbook-header")) in
         check "Native Handbook header shares the positioned panel origin"
           (header.x>=rect.x && header.x+.header.w<=rect.x+.rect.w &&
