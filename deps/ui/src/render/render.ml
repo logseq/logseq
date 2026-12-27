@@ -825,10 +825,10 @@ let checklist s =
   if String.contains s '[' && (String.contains s '\n' || List.mem s.[0] ['-'; '*'; '+'; ' '; '\t'])
   then scan 0 0 [] else None
 
-let checklist_el ~self ~editable ~source ~source_pos ?query_function ?highlight lines =
+let checklist_el ~self ~editable ~source ~source_pos ~render lines =
   let editable = editable && self <> "" && not (Ui_services.env_publishing ()) in
   let line = function
-    | `Paragraph body -> wrap ~self ?query_function ?highlight body
+    | `Paragraph body -> render body
     | `Item (index, checked, label) ->
         let on_toggle checked =
           (* A folded row renders only the first line. Always edit the full title. *)
@@ -839,12 +839,12 @@ let checklist_el ~self ~editable ~source ~source_pos ?query_function ?highlight 
               ^ Render_inline.sub full (mark + 1) (String.length full - mark - 1) in
             ignore (Editor_actions.commit_result self title)
         in
-        row ~cross:`center ~gap:6
+        [row ~cross:`center ~gap:6
           [ Ui_components.checkbox ~checked ~label
               ~disabled:(not editable) ~on_toggle []
-          ; column ~grow:1. ~min_width:0 [wrap ~self ?query_function ?highlight label] ]
+          ; column ~grow:1. ~min_width:0 (render label) ]]
   in
-  column ~cross:`stretch ~gap:2 (List.map line lines)
+  column ~cross:`stretch ~gap:2 (List.concat_map line lines)
 
 let admonition s =
   let prefix = "#+begin_" in
@@ -862,11 +862,11 @@ let admonition s =
            "caution", "alert-octagon"; "warning", "alert-triangle"; "pinned", "pin"])
   | _ -> None
 
-let admonition_el ~self ?query_function ?highlight (name, body) =
+let admonition_el ~render (name, body) =
   row ~cross:`center ~padding:8 ~margin_vertical:8 ~gap:16
     [ icon ~name:(`app name) ~point_size:22 ~foreground:"var(--lx-accent-11)" []
     ; box ~width:1 ~min_height:24 ~background:"var(--ls-border-color)" []
-    ; column ~grow:1. ~min_width:0 [wrap ~self ?query_function ?highlight body] ]
+    ; column ~grow:1. ~min_width:0 (render body) ]
 
 let body_el ~self ?query_function s : t option =
   if horizontal_rule s then Some (rule_el ~self)
@@ -918,10 +918,38 @@ let title ?heading ?(is_cards = false)
           if pos < note.source_start then pos else pos + note.source_stop - note.source_start)
           index notes
       in
-      let markup ~source_pos text plain =
-        match checklist text with
-        | Some lines -> checklist_el ~self ~editable ~source ~source_pos ?query_function ?highlight lines
-        | None -> plain ()
+      let with_notes elements =
+        elements
+        @ List.mapi (fun index {Str_util.name; body; _} ->
+            row ~key:("footnote-" ^ string_of_int index) ~display:`block
+              ~data_attrs:["data-footnote-definition", name]
+              (Render_inline.parse ~self ?query_function body
+               @ [Render_inline.footnote_anchor ~back:true name])) notes
+        @ practice ()
+      in
+      (* Nested paragraphs share the title renderer, but only the whole
+         title owns its heading, editor offsets and Practice control. *)
+      let inline s render =
+        let nested = render ~heading:None ~prefix:None ~wrap_attrs:[] ~source_offsets:false ~tail:[] in
+        let markup ~source_pos ~tail s plain =
+          match checklist s with
+          | Some lines ->
+              checklist_el ~self ~editable ~source ~source_pos ~render:nested lines :: tail
+          | None -> plain s
+        in
+        match src_block_with_save s with
+        | Some (lang, code, save_source, trailing) ->
+            let start = String.length s - String.length trailing in
+            code_block ~self ~editable ~save_source lang code
+            :: (if String.trim trailing = "" then []
+                else markup ~source_pos:(fun pos -> start + pos) ~tail:[] trailing nested)
+        | None ->
+            let tail = if notes = [] then practice () else [] in
+            match admonition s with
+            | Some block -> admonition_el ~render:nested block :: tail
+            | None ->
+                markup ~source_pos ~tail s
+                  (render ~heading ~prefix ~wrap_attrs ~source_offsets:(source_offsets && notes = []) ~tail)
       in
       let render s =
         if deprecated_quote s then
@@ -933,37 +961,19 @@ let title ?heading ?(is_cards = false)
         else
           match body_el ~self ?query_function s with
           | Some body -> [body]
-          | None ->
-              match src_block_with_save s with
-              | Some (lang, code, save_source, trailing) ->
-                  let start = String.length s - String.length trailing in
-                  code_block ~self ~editable ~save_source lang code
-                  :: (if String.trim trailing = "" then []
-                      else [markup ~source_pos:(fun pos -> start + pos) trailing
-                        (fun () -> content ~self ?query_function ?highlight trailing)])
-              | None ->
-                  let head = match admonition s with
-                    | Some block -> admonition_el ~self ?query_function ?highlight block
-                    | None ->
-                        markup ~source_pos s (fun () ->
-                          content ?heading ~self ?query_function ~wrap_attrs ~prefix ?highlight
-                            ~source_offsets:(source_offsets && notes = [] && editable && Option.is_none prefix) s)
-                  in
-                  head :: (if notes = [] then practice () else [])
+          | None -> (
+          inline s (fun ~heading ~prefix ~wrap_attrs ~source_offsets ~tail s ->
+            content ?heading ~self ?query_function ~wrap_attrs ~prefix ?highlight
+              ~source_offsets:(source_offsets && editable && Option.is_none prefix) s :: tail))
       in
       if notes = [] then render source
       else
-        (if body = "" then [] else
-         if src_block body <> None then
-           (* A fence exposed by removing definitions is a preview. *)
-           [content ?heading ~self ?query_function ~wrap_attrs ~prefix ?highlight body]
-         else render body)
-        @ List.mapi (fun index {Str_util.name; body; _} ->
-            row ~key:("footnote-" ^ string_of_int index) ~display:`block
-              ~data_attrs:["data-footnote-definition", name]
-              (Render_inline.parse ~self ?query_function body
-               @ [Render_inline.footnote_anchor ~back:true name])) notes
-        @ practice ()
+        with_notes
+          (if body = "" then []
+           else if src_block body <> None then
+             (* A fence exposed by removing definitions is a preview. *)
+             [content ?heading ~self ?query_function ~wrap_attrs ~prefix ?highlight body]
+           else render body)
 
 (* display-type/heading aware variant — the block model carries
    logseq.property.node/display-type + logseq.property/heading.
