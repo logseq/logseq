@@ -13699,6 +13699,65 @@ let test_encrypted_journal_text_replacement ~attr ~same_text ~add_first () =
           check "pending edit remains displayed"
             (Ldb.string_value pending_child "block/title" = Some "pending local edit")))
 
+let test_encrypted_offload_removal ~split () =
+  with_remote_upload (fun display confirmed server client _sent parent child sibling _c3 ->
+      let uuid = ent_block_uuid child in
+      let subject = block_uuid_lookup (Wire.Uuid uuid) in
+      let title = Wire.String (String.make 5021 't') in
+      let attr = Sync_large_title.large_title_object_attr in
+      let obj = Sync_large_title.large_title_object_wire (fresh_uuid ()) "txt" in
+      let install conn value =
+        ignore (Db_transact.transact conn
+          [ db_add subject "block/title" value; db_add subject attr obj
+          ; db_add subject "logseq.property/created-from-property" (Wire.Int parent.id)
+          ; db_add subject "block/closed-value-property" (Wire.Int parent.id)
+          ; db_add subject "logseq.property/value" (Wire.String "choice") ]
+          [ "rtc-tx?", Bool true; "persist-op?", Bool false ])
+      in
+      install server (Wire.String "");
+      install confirmed title;
+      install display title;
+      let sibling_ref = block_uuid_lookup (entity_block_uuid sibling) in
+      raw_transact_string display [ db_add sibling_ref "block/title" (Wire.String "pending edit") ];
+      let entry = wire_map [ "tx-data", Wire.Array [ db_retract subject "block/title" title ] ] in
+      let prepared = await_wire (Sync_apply.encrypt_tx_entry test_repo "graph-id"
+          (Wire.Binary (String.make 32 'k')) entry) in
+      let items = Option.get (Wire.get "tx-data" prepared) in
+      (* The last operation in a 500-item chunk can be the first half of
+         this pair. Both journal layouts must remove the hydrated value. *)
+      let chunks = if split then List.map (fun item -> Wire.Array [ item ]) (Wire.as_seq items)
+        else [ items ] in
+      let rows = List.mapi (fun i chunk ->
+          journal_uploaded_entry server (i + 1)
+            (wire_map [ "tx", Wire.String (Transit_codec.to_string chunk) ])) chunks in
+      let assert_removed conn label =
+        let block = Option.get (ent_by_block_uuid (Datascript.db conn) uuid) in
+        check (label ^ " no offload object to rehydrate") (Ldb.value block attr = None);
+        check (label ^ " no stale title") (Ldb.value block "block/title" = None)
+      in
+      assert_removed server "server";
+      List.iteri (fun i row ->
+          pull_journal client (i + 1) [ row ];
+          if split && i = 0 then begin
+            (* A reconnect resumes downloads from the confirmed snapshot. *)
+            let requested = ref false in
+            await_unit (Sync_large_title.rehydrate_large_titles test_repo
+              ~graph_id:client.graph_id ~tx_data:None ~conn:(Some display)
+              ~graph_e2ee:(fun () -> false)
+              ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
+              ~download_fn:(fun ~repo:_ ~graph_id:_ ~obj:_ ~aes_key:_ ->
+                requested := true;
+                Db_worker_effect.pure (String.make 5021 't')));
+            check "reconnect does not download a removed title" (not !requested)
+          end) rows;
+      assert_removed confirmed "confirmed";
+      assert_removed display "display";
+      let pending = Option.get (ent_by_block_uuid (Datascript.db display) (ent_block_uuid sibling)) in
+      check "unrelated pending edit survives" (Ldb.string_value pending "block/title" = Some "pending edit");
+      let key = Sync_apply.asserted_key_of_item (Datascript.db confirmed) subject "block/title" title in
+      check "pending rollback cannot restore the hydrated title"
+        (Sync_apply.SSet.mem key (Sync_state.remote_retracted test_repo)))
+
 let test_encrypted_upload_retracts_text_attributes_by_attr () =
   preserve_state (fun () ->
       let key = Wire.Binary (String.make 32 'k') in
@@ -22551,6 +22610,10 @@ let () =
             (test_encrypted_journal_text_replacement ~attr:"block/title" ~same_text:true ~add_first:true)
         ; Alcotest.test_case "encrypted-identical-text-retract-first" `Quick
             (test_encrypted_journal_text_replacement ~attr:"block/title" ~same_text:true ~add_first:false)
+        ; Alcotest.test_case "encrypted-offload-removal" `Quick
+            (test_encrypted_offload_removal ~split:false)
+        ; Alcotest.test_case "encrypted-offload-removal-split" `Quick
+            (test_encrypted_offload_removal ~split:true)
         ; Alcotest.test_case "encrypted-upload-retracts-text-attributes-by-attr" `Quick
             test_encrypted_upload_retracts_text_attributes_by_attr
         ; Alcotest.test_case "encrypted-changed-text-add-first" `Quick

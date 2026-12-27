@@ -2661,27 +2661,25 @@ let upload_aes_key repo (client : Sync_state.client) (tx_entries : Wire.t list)
     Db_worker_effect.pure aes_key
   else Db_worker_effect.pure Wire.Nil
 
-let encrypted_text_replacement_adds tx_data =
+(* A fresh ciphertext cannot match a stored value. Retract the attribute
+   only for a removal, never for the old half of a replacement. An offloaded
+   title is represented by both its placeholder and its object reference. *)
+let encrypted_text_retractions tx_data =
   let adds = Hashtbl.create 17 in
-  List.iter
-    (fun item ->
-       match item with
-       | Wire.Array (Wire.Keyword "db/add" :: e :: a :: _ :: _)
-       | Wire.List (Wire.Keyword "db/add" :: e :: a :: _ :: _) ->
-           if Sync_crypt.in_encrypt_attr_set a then Hashtbl.replace adds (e, a) ()
-       | _ -> ())
-    tx_data;
-  adds
-
-let attr_retract_for_encrypted_value replacement_adds (item : Wire.t) : Wire.t =
-  match item with
-  | Wire.Array (Wire.Keyword "db/retract" :: e :: a :: _ :: _)
-  | Wire.List (Wire.Keyword "db/retract" :: e :: a :: _ :: _) ->
-      if Sync_crypt.in_encrypt_attr_set a
-         && not (Hashtbl.mem replacement_adds (e, a))
-      then Wire.Array [ Wire.Keyword "db.fn/retractAttribute"; e; a ]
-      else item
-  | _ -> item
+  List.iter (fun item ->
+      let attr = tx_item_attr item in
+      if tx_item_add item && Sync_crypt.in_encrypt_attr_set attr then
+        Hashtbl.replace adds (tx_item_entity item, attr) ()) tx_data;
+  let retract e a = Wire.Array [ Wire.Keyword "db.fn/retractAttribute"; e; a ] in
+  List.concat_map (fun item ->
+      match item with
+      | Wire.Array (Wire.Keyword "db/retract" :: e :: a :: _ :: _)
+      | Wire.List (Wire.Keyword "db/retract" :: e :: a :: _ :: _)
+        when Sync_crypt.in_encrypt_attr_set a && not (Hashtbl.mem adds (e, a)) ->
+          if a = Wire.Keyword "block/title" || a = Wire.String "block/title" then
+            [ retract e a; retract e (Wire.Keyword Sync_large_title.large_title_object_attr) ]
+          else [ retract e a ]
+      | _ -> [ item ]) tx_data
 
 (* cljs <encrypt-tx-entry *)
 let encrypt_tx_entry repo graph_id aes_key
@@ -2692,16 +2690,6 @@ let encrypt_tx_entry repo graph_id aes_key
   in
   offload_large_titles repo graph_id tx_data aes_key
   >>= fun tx_data' ->
-  let tx_data' =
-    match aes_key with
-    | Wire.Nil -> tx_data'
-    | _ ->
-        (* Fresh AES-GCM ciphertext never matches the ciphertext already
-           stored on the server, even for the same plaintext. Exact-value
-           encrypted retracts would therefore become no-ops there. *)
-        let replacement_adds = encrypted_text_replacement_adds tx_data' in
-        List.map (attr_retract_for_encrypted_value replacement_adds) tx_data'
-  in
   (match aes_key with
    | Wire.Nil -> Db_worker_effect.pure tx_data'
    | _ ->
@@ -2710,7 +2698,7 @@ let encrypt_tx_entry repo graph_id aes_key
           | Wire.Binary b -> b
           | Wire.String s -> s
           | _ -> invalid_arg "encrypt_tx_data: aes-key is not binary")
-         tx_data')
+         (encrypted_text_retractions tx_data'))
   >>= fun tx_data'' ->
   Db_worker_effect.pure
     (Wire.Map
