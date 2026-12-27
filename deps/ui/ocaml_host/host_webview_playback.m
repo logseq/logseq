@@ -88,10 +88,8 @@ CAMLprim value logseq_webview_live_count(value unit) {
   _nextCheck = 0;
 }
 @end
-#endif
 
-CAMLprim value logseq_webview_track(value host) {
-#ifdef __APPLE__
+static WKWebView *newlyAttachedWebView(value host) {
   /* LUI synchronously appends a clip containing the new WKWebView. Bind it
      once, before the next view can be created or the player goes fullscreen. */
   NSWindow *window = (__bridge NSWindow *)(void *)Nativeint_val(host);
@@ -99,8 +97,99 @@ CAMLprim value logseq_webview_track(value host) {
   NSView *view = clip.subviews.firstObject;
   if (![view isKindOfClass:WKWebView.class])
     caml_failwith("Expected a newly attached WKWebView");
+  return (WKWebView *)view;
+}
+
+/* WebKit moves to the adjacent AppKit key view only when traversal
+   leaves the document. The toolbar itself is drawn by the host. */
+@interface LogseqBrowserToolbar : NSView
+@property(nonatomic) BOOL backward;
+@property(nonatomic, weak) WKWebView *web;
+@property(nonatomic) NSUInteger generation;
+@property(nonatomic) BOOL presented;
+@end
+
+@implementation LogseqBrowserToolbar
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)becomeFirstResponder {
+  self.backward = self.window.keyViewSelectionDirection == NSSelectingPrevious;
+  return YES;
+}
+@end
+#endif
+
+CAMLprim value logseq_browser_toolbar(value host) {
+#ifdef __APPLE__
+  WKWebView *web = newlyAttachedWebView(host);
+  LogseqBrowserToolbar *toolbar = [[LogseqBrowserToolbar alloc] initWithFrame:NSZeroRect];
+  [web.superview addSubview:toolbar];
+  toolbar.nextKeyView = web;
+  web.nextKeyView = toolbar;
+  toolbar.web = web;
+  toolbar.superview.layer.opacity = 0;
+  return caml_copy_nativeint((intnat)CFBridgingRetain(toolbar));
+#else
+  caml_failwith("WKWebView is only available on macOS");
+#endif
+}
+
+#ifdef __APPLE__
+static LogseqBrowserToolbar *browserToolbar(value token) {
+  return (__bridge LogseqBrowserToolbar *)(void *)Nativeint_val(token);
+}
+#endif
+
+CAMLprim value logseq_browser_toolbar_direction(value token) {
+#ifdef __APPLE__
+  LogseqBrowserToolbar *toolbar = browserToolbar(token);
+  if (toolbar.window.firstResponder == toolbar)
+    return Val_int(toolbar.backward ? -1 : 1);
+#endif
+  return Val_int(0);
+}
+
+CAMLprim value logseq_browser_present(value token) {
+#ifdef __APPLE__
+  LogseqBrowserToolbar *toolbar = browserToolbar(token);
+  if (toolbar.presented) return Val_unit;
+  NSUInteger generation = ++toolbar.generation;
+  /* A hidden WKWebView suspends animation frames. Keep its clip transparent
+     while WebKit paints the first document, including streaming responses. */
+  [toolbar.web callAsyncJavaScript:
+      @"return new Promise(resolve => {"
+       "  const ready = () => {"
+       "    if (document.readyState === 'loading' && !document.body?.firstChild) return;"
+       "    observer.disconnect();"
+       "    document.removeEventListener('DOMContentLoaded', ready);"
+       "    requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));"
+       "  };"
+       "  const observer = new MutationObserver(ready);"
+       "  observer.observe(document, {childList:true, subtree:true});"
+       "  document.addEventListener('DOMContentLoaded', ready);"
+       "  ready();"
+       "});"
+    arguments:@{} inFrame:nil inContentWorld:WKContentWorld.defaultClientWorld
+    completionHandler:^(id result, NSError *error) {
+      if (toolbar.generation != generation) return;
+      toolbar.superview.layer.opacity = 1;
+      toolbar.presented = YES;
+    }];
+#endif
+  return Val_unit;
+}
+
+CAMLprim value logseq_browser_presented(value token) {
+#ifdef __APPLE__
+  return Val_bool(browserToolbar(token).presented);
+#else
+  return Val_false;
+#endif
+}
+
+CAMLprim value logseq_webview_track(value host) {
+#ifdef __APPLE__
   LogseqPlaybackCheck *check = [LogseqPlaybackCheck new];
-  check.view = (WKWebView *)view;
+  check.view = newlyAttachedWebView(host);
   [observedViews addObject:check.view];
   [check observeVideo];
   return caml_copy_nativeint((intnat)CFBridgingRetain(check));

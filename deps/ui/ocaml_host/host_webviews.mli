@@ -8,6 +8,8 @@ type env = {
   corner : unit -> Lui_scene.rect;
 }
 type content = Embed of string option | Audio | Video | Browser
+type browser_toolbar
+val toolbar_direction : browser_toolbar -> int
 type playback_check
 type state = {
   id : int;
@@ -37,6 +39,8 @@ type state = {
   mutable browser_node : int option;
   mutable browser_request : [ `Idle | `Loading of string | `Stopped ];
   mutable browser_committed : string;
+  mutable browser_presented : bool;
+  mutable browser_toolbar : browser_toolbar option;
   mutable browser_command : string;
   mutable browser_min_width : float;
 }

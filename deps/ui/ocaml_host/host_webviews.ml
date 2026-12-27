@@ -20,6 +20,13 @@ type content = Embed of string option | Audio | Video | Browser
 
 type playback_check
 
+type browser_toolbar
+external attach_toolbar : Lui_webview.host_window -> browser_toolbar = "logseq_browser_toolbar"
+external release_toolbar : browser_toolbar -> unit = "logseq_webview_untrack"
+external toolbar_direction : browser_toolbar -> int = "logseq_browser_toolbar_direction"
+external present_browser : browser_toolbar -> unit = "logseq_browser_present"
+external browser_presented : browser_toolbar -> bool = "logseq_browser_presented"
+
 external track_playback : Lui_webview.host_window -> playback_check = "logseq_webview_track"
 external video_event : playback_check -> int = "logseq_webview_video_event"
 external pause_video : playback_check -> unit = "logseq_webview_pause"
@@ -55,6 +62,8 @@ type state = {
   mutable browser_node : int option;
   mutable browser_request : [ `Idle | `Loading of string | `Stopped ];
   mutable browser_committed : string;
+  mutable browser_presented : bool;
+  mutable browser_toolbar : browser_toolbar option;
   mutable browser_command : string;
   mutable browser_min_width : float;
 }
@@ -498,6 +507,9 @@ let close_view state =
     Host_video.release state.id;
     Option.iter untrack_playback state.playback_check;
     state.playback_check <- None;
+    Option.iter release_toolbar state.browser_toolbar;
+    state.browser_toolbar <- None;
+    state.browser_presented <- false;
     state.offscreen <- false;
     state.view <- None;
     state.image <- None;
@@ -689,9 +701,12 @@ let ensure t state source content ~local_path ~pin_host ~frame ~clipped =
          in
          if Host_platform.is_macos then begin
            try
-             if content <> Browser then state.playback_check <- Some (track_playback host);
+             if content = Browser then state.browser_toolbar <- Some (attach_toolbar host)
+             else state.playback_check <- Some (track_playback host);
              load view document
            with exn ->
+             Option.iter release_toolbar state.browser_toolbar;
+             state.browser_toolbar <- None;
              Option.iter untrack_playback state.playback_check;
              state.playback_check <- None;
              Lui_webview.destroy view;
@@ -910,6 +925,7 @@ let emit_browser_event state kind ?error view url =
       ; "can-back", `Bool (query Lui_webview.can_go_back)
       ; "can-forward", `Bool (query Lui_webview.can_go_forward)
       ; "loading", `Bool (state.browser_request <> `Stopped && query Lui_webview.is_loading)
+      ; "presented", `Bool state.browser_presented
       ; "committed-url", `String state.browser_committed ]
       @ match error with
         | Some message when message <> "" -> [ "error", `String message ]
@@ -973,7 +989,7 @@ let state_for t id content =
       ; local_media_committed = false; source_rejected = false
       ; cache_bypass_requested = false; load_generation = 0
       ; browser_token = None; browser_node = None
-      ; browser_request = `Idle; browser_committed = ""
+      ; browser_request = `Idle; browser_committed = ""; browser_presented = false; browser_toolbar = None
       ; browser_command = ""; browser_min_width = 0. }
     in
     Hashtbl.add t.states id state;
@@ -1289,6 +1305,9 @@ let commit_browser state view url =
   state.browser_committed <- url;
   state.source <- url;
   state.error <- "";
+  (match state.browser_toolbar with
+   | Some toolbar -> present_browser toolbar
+   | None -> state.browser_presented <- true);
   emit_browser_event state "commit" (Some view) url
 
 let drain_state state =
@@ -1396,6 +1415,10 @@ let pump t store =
       Hashtbl.fold
         (fun id state changed ->
           drain_state state;
+          if not state.browser_presented && Option.exists browser_presented state.browser_toolbar then begin
+            state.browser_presented <- true;
+            emit_browser_status state
+          end;
           if state.offscreen && Option.fold ~none:false ~some:playback_idle state.playback_check then begin
             log "webview release idle id=%d" id;
             close_view state

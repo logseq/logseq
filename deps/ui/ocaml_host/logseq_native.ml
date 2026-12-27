@@ -5261,7 +5261,12 @@ let () =
     in
     Option.exists focus_browser_control (next order)
   in
-  let browser_key input =
+  let before_page leaf =
+    match browser_control leaf "retry" with
+    | Some retry -> focus_browser_control retry
+    | None -> focus_address leaf
+  in
+  let browser_key ~injected input =
     match input with
     | Some (Input.Key_down (key, mods, _))
       when not mods.alt && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
@@ -5274,7 +5279,14 @@ let () =
       (match key, control with
        | Input.Other sc, _ when not mods.shift && dom_key sc = "l" &&
            (if Host_platform.is_macos then mods.meta && not mods.ctrl else mods.ctrl && not mods.meta) ->
-         Option.exists focus_address (match control with Some (leaf, _) -> Some leaf | None -> page)
+         (match control, page with
+          | Some (leaf, _), _ | _, Some leaf -> focus_address leaf
+          | None, None when focused = 0 && not (Host_webviews.has_keyboard_focus webviews) ->
+            Option.exists (fun st ->
+              let leaf = Layout_state.leaf_of_focus st in
+              Option.is_some (browser_control leaf "retry") && focus_address leaf)
+              !Layout_state.st_ref
+          | _ -> false)
        | _ when mods.meta || mods.ctrl -> false
        | Input.Escape, Some (leaf, "address") when not mods.shift ->
          if not (focus_page leaf) then begin
@@ -5283,10 +5295,15 @@ let () =
            apply_actions (Ui.store_changed ui store)
          end;
          true
-       | Input.Tab, None when mods.shift -> Option.exists focus_address page
+       | Input.Tab, None when mods.shift ->
+         (injected || not Host_platform.is_macos) && Option.exists before_page page
+       | Input.Tab, Some (leaf, "retry") ->
+         if mods.shift then focus_address leaf else focus_page leaf
        | Input.Tab, Some (leaf, "address") ->
          if mods.shift then focus_navigation_button leaf ~focused ~backwards:false
-         else focus_page leaf
+         else (match browser_control leaf "retry" with
+           | Some retry -> focus_browser_control retry
+           | None -> focus_page leaf)
        | Input.Tab, Some (leaf, ("back" | "forward" | "reload")) when not mods.shift ->
          focus_address leaf
        | (Input.Arrow_left | Arrow_right), Some (leaf, ("back" | "forward" | "reload"))
@@ -6955,7 +6972,7 @@ let () =
         let browser_handled = match event.kind with
           | Sdl.Event.Key_down key when key.repeat && Hashtbl.mem browser_keys key.scancode -> true
           | Sdl.Event.Key_down key ->
-            let handled = browser_key input in
+            let handled = browser_key ~injected input in
             if handled then Hashtbl.replace browser_keys key.scancode ()
             else Hashtbl.remove browser_keys key.scancode;
             handled
@@ -9146,6 +9163,15 @@ let () =
     apply_actions (Ui.tick_toasts ui store
       ~pointer_in_window:(toasts_mounted && Sdl.has_mouse_focus !win)
       ~now_ms:(perf_s () *. 1000.));
+    (match webviews.focused with
+     | Some { browser_token = Some (_, leaf); browser_toolbar = Some toolbar; _ }
+       when Host_platform.is_macos && !window_has_focus && Ui.focused ui = 0
+         && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0 ->
+       (match Host_webviews.toolbar_direction toolbar with
+        | -1 -> ignore (before_page leaf)
+        | 1 -> ignore (focus_address leaf)
+        | _ -> ())
+     | _ -> ());
     (* store_changed's dead-focus cleanup may have cleared Ui.focused
        for a remounted ed-sink with no batch pending to re-arm it *)
     let webview_focused = Host_webviews.has_keyboard_focus webviews in
