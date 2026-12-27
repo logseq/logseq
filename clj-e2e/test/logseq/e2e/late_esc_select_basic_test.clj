@@ -7,9 +7,9 @@
   editor, still in the block's edit, leaves it then, as Esc asks, text
   typed in it meanwhile saved first; another block's edit, or a new edit
   of the block, is left alone. The block's text is saved all the same.
-  With nothing done meanwhile, an arrow key pressed before the Esc that
-  moves on to the block below once the save lands, or the search Cmd+K
-  opens (an Esc too), it selects as it always has.
+  With nothing done meanwhile, an arrow key (or a few) pressed before the
+  Esc that moves on to the block below once the save lands, or the search
+  Cmd+K opens (an Esc too), it selects as it always has.
   These tests hold the db worker's replies to outliner ops, as a busy
   worker would be late with them, press Esc, do something else, then let
   the replies through: before the editor would save text typed meanwhile
@@ -452,3 +452,34 @@
       (is (ui-is? (format "no editor, block %s, moved to, selected" b) {"editor" nil "selected" [b]})
           (format "the reply in, the arrow moves to the block below and Esc selects it (%s)" (pr-str (ui-state))))
       (is (= "alpha edited" (db-title a)) "block A's text is saved"))))
+
+(defn- arrows-down-then-esc-select-the-block-moved-to!
+  "ArrowDown `n` times then Esc, at once, in block A, its save's reply
+  held: the first arrow moves to the block below once the save lands, the
+  others, queued on the same save, find the editor gone from A; then the
+  Esc selects the block moved to."
+  [n]
+  (let [[a b] (blocks! ["alpha" "beta" "gamma" "delta"])]
+    (edit-at-end! a "alpha")
+    (mark! true)
+    (util/press-seq " edited" {:delay 10})
+    (press-at-once! (concat (repeat n "{key: 'ArrowDown', code: 'ArrowDown', keyCode: 40}")
+                            ["{key: 'Escape', code: 'Escape'}"]))
+    (frames! 3)
+    (let [{:strs [sent delivered]} (replies)]
+      (is (< delivered sent) "the block's save was sent, its reply not in yet"))
+    (is (= a (get (ui-state) "editor"))
+        "while the save's reply is held, the editor is still on the block")
+    (frames! 10)
+    (release-and-settle!)
+    (is (ui-is? (format "no editor, block %s, moved to, selected" b) {"editor" nil "selected" [b]})
+        (format "the reply in, the arrows move to the block below and Esc selects it (%s)" (pr-str (ui-state))))
+    (is (= "alpha edited" (db-title a)) "block A's text is saved")))
+
+(deftest arrow-down-twice-then-esc-selects-the-block-moved-to-once-the-reply-is-in
+  (testing "ArrowDown twice then Esc at once in block A, its save's reply held; then the reply"
+    (arrows-down-then-esc-select-the-block-moved-to! 2)))
+
+(deftest arrow-down-three-times-then-esc-selects-the-block-moved-to-once-the-reply-is-in
+  (testing "ArrowDown three times then Esc at once in block A, its save's reply held; then the reply"
+    (arrows-down-then-esc-select-the-block-moved-to! 3)))

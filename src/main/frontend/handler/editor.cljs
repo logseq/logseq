@@ -1593,9 +1593,9 @@
               (swap! *saving #(when-not (identical? result (second %)) %)))))
 
 (defonce ^:private *moved-once-saved
-  ;; What the last `then` run once a save landed (an arrow key's move, see
-  ;; `save-edit-block-once!`) did: [the edit it was in, the edit it left
-  ;; the editor in] (`current-edit`)
+  ;; What the last `then` run once a save landed that moved the editor (an
+  ;; arrow key's move, see `save-edit-block-once!`) did: [the edit it was
+  ;; in, the edit it left the editor in] (`current-edit`)
   (atom nil))
 
 (defn- save-edit-block-once!
@@ -1618,7 +1618,12 @@
                      then (p/then (fn [_]
                                     (let [from (current-edit)]
                                       (p/catch (p/do! (then)
-                                                      (reset! *moved-once-saved [from (current-edit)]))
+                                                      ;; not an arrow queued after the one
+                                                      ;; that moved, which finds the editor
+                                                      ;; gone from its block: that move stands
+                                                      (let [to (current-edit)]
+                                                        (when (not= from to)
+                                                          (reset! *moved-once-saved [from to]))))
                                                (fn [e] (log/error :after-save-failed e)))))))]
      (if (= k saving-k)
        (let [result (and-then saving)]
