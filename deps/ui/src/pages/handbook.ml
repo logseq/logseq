@@ -58,32 +58,58 @@ let paragraph_attrs nodes =
 
 let section_id anchor = "handbook-section-" ^ anchor
 
+let video_url url =
+  List.exists (fun suffix -> String.ends_with ~suffix url) [".mp4";".webm";".mov"]
+
+let article_link catalog from navigate href children =
+  let url,follow=match Data.resolve catalog ~from href with
+    | Data.External url -> url,(fun () -> Ui_services.env_open_url url)
+    | Data.Internal key -> "logseq://handbook/" ^ key,(fun () -> navigate key) in
+  link ~url ~foreground:"var(--ls-link-text-color)" ~on_press:follow children
+
 let rec rich_inline catalog from navigate nodes = List.concat_map (function
   | Render_html.Text value -> [text ~value:(Render_html.decode_entities value) []]
+  | Render_html.Elem ("p",_,[Render_html.Elem ("img",_,_) as image]) ->
+      [column ~min_width:0 ~border_width:1 ~border_color:"var(--ls-border-color)"
+         ~padding:4 ~corner_radius:8 (rich_inline catalog from navigate [image])]
+  | Render_html.Elem ("p",_,[Render_html.Elem ("code",_,code)]) ->
+      [column ~min_width:0 ~background:"var(--ls-secondary-background-color)" ~corner_radius:8
+         ~padding_horizontal:12 ~padding_vertical:10
+         [text ~as_:`Code ~font_family:Bug_report.mono ~font_size:"14px" ~line_height:"22px"
+            ~white_space:`pre_wrap ~min_width:0 ~padding:0 ~background:"transparent"
+            ~foreground (rich_inline catalog from navigate code)]]
+  | Render_html.Elem ("p",_,[Render_html.Elem ("a",attrs,caption)])
+    when video_url (List.assoc "href" attrs) ->
+      [article_link catalog from navigate (List.assoc "href" attrs)
+         [row ~min_width:0 ~gap:8 ~cross:`center
+            [Icons.icon ~size:17. "player-play";
+             paragraph ~grow:1. ~min_width:0 ~margin:0 ~foreground:"var(--ls-link-text-color)"
+               ~font_size:"14px" ~line_height:"21px"
+               (rich_inline catalog from navigate caption)]]]
   | Render_html.Elem (tag,attrs,children) ->
     let content ()=rich_inline catalog from navigate children in
     match tag with
-    | "p" -> [paragraph ~data_attrs:(paragraph_attrs children) ~margin:0 ~font_size:"16px" ~line_height:"25.6px" (content ())]
+    | "p" -> [paragraph ~data_attrs:(paragraph_attrs children) ~margin:0 ~font_size:"16px" ~line_height:"26px" (content ())]
     | "strong" | "b" -> [text ~font_weight:700 (content ())]
     | "em" | "i" -> [text ~font_style:`italic (content ())]
-    | "code" -> [text ~as_:`Code ~font_family:Bug_report.mono ~font_size:"13.6px"
+    | "code" -> [text ~as_:`Code ~font_family:Bug_report.mono ~font_size:"14px"
         ~background:"var(--ls-secondary-background-color)" ~corner_radius:4 ~padding_horizontal:4 (content ())]
     | "pre" -> [text ~as_:`Pre ~white_space:`pre_wrap ~margin:0 (content ())]
     | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" ->
       let level=int_of_string (String.sub tag 1 1) in
-      let size,line,padding,weight=match level with
-        | 1 -> "24px","32px",4,700
-        | 2 -> "20px","28px",4,700
-        | 3 -> "18px","28px",4,600
-        | 4 -> "16px","24px",4,600
-        | 5 -> "14px","20px",2,600
-        | _ -> "12px","16px",2,600 in
+      let size,line,weight=match level with
+        | 1 -> "24px","32px",700
+        | 2 -> "20px","28px",700
+        | 3 -> "18px","28px",600
+        | 4 -> "16px","24px",600
+        | 5 -> "14px","20px",600
+        | _ -> "12px","16px",600 in
       let heading_level = match level with
         | 1 -> `h1 | 2 -> `h2 | 3 -> `h3 | 4 -> `h4 | 5 -> `h5 | 6 -> `h6
         | _ -> assert false in
       let identifier=Option.map section_id (List.assoc_opt "id" attrs) in
       let attrs=match identifier with None -> [] | Some _ -> ["tabindex","-1"] in
-      [heading ?accessibility_identifier:identifier ~data_attrs:attrs ~level:heading_level ~margin:0 ~padding_vertical:padding
+      [heading ?accessibility_identifier:identifier ~data_attrs:attrs ~level:heading_level ~margin:0 ~padding_vertical:0
         ~font_size:size ~line_height:line ~font_weight:weight (content ())]
     | "ul" | "ol" ->
       let ordered=tag="ol" in
@@ -94,26 +120,19 @@ let rec rich_inline catalog from navigate nodes = List.concat_map (function
           let number=match List.assoc_opt "value" attrs with
             | Some value when ordered -> int_of_string value | _ -> number in
           let marker=if ordered then string_of_int number ^ "." else {js|•|js} in
-          let marker=Ui_components.with_props
-            [Prop.position `absolute;Prop.inset_left (-19.2);Prop.inset_top 0.;Prop.width 19]
-            (text ~text_alignment:`center ~font_size:"16px" ~line_height:"24px" ~white_space:`nowrap ~value:marker []) in
-          let item=Ui_components.with_props [Prop.position `relative]
-            (row ~as_:`Li ~gap:0 ~margin:0 ~padding:0 ~cross:`start ~min_width:0
-              [marker;column ~grow:1. ~min_width:0 (rich_flow ~compact:true catalog from navigate children)]) in
+          let item=row ~as_:`Li ~gap:8 ~margin:0 ~padding:0 ~cross:`start ~min_width:0
+            [text ~min_width:16 ~text_alignment:`end_ ~font_weight:500
+               ~foreground:"var(--lx-gray-11)" ~font_size:"14px" ~line_height:"24px"
+               ~white_space:`nowrap ~value:marker [];
+             column ~grow:1. ~min_width:0 (rich_flow ~compact:true catalog from navigate children)] in
           number+1,item::items
         | _ -> invalid_arg "Handbook list children must be list items") (first,[]) children in
-      [column ~as_:(if ordered then `Ol else `Ul) ~gap:4 ~margin:0 ~margin_left:19
+      [column ~as_:(if ordered then `Ol else `Ul) ~gap:8 ~margin:0
         ~padding:0 ~min_width:0 (List.rev items)]
     | "div" | "blockquote" -> [column ~min_width:0 (rich_flow ~compact:false catalog from navigate children)]
     | "br" -> [text ~value:"\n" []]
     | "hr" -> [divider ~height:1 ~margin:0 ~background:"var(--ls-border-color)" []]
-    | "a" ->
-      let href=List.assoc "href" attrs in
-      (match Data.resolve catalog ~from href with
-       | Data.External url -> [link ~url ~foreground:"var(--ls-link-text-color)"
-           ~on_press:(fun _ -> Ui_services.env_open_url url) (content ())]
-       | Data.Internal key -> [link ~url:("logseq://handbook/" ^ key)
-           ~foreground:"var(--ls-link-text-color)" ~on_press:(fun _ -> navigate key) (content ())])
+    | "a" -> [article_link catalog from navigate (List.assoc "href" attrs) (content ())]
     | "img" -> [image ~url:(Data.asset_url (List.assoc "src" attrs))
         ~container_relative_frame:`horizontal ?label:(List.assoc_opt "alt" attrs) []]
     | "video" ->
@@ -133,31 +152,33 @@ and rich_flow ~compact catalog from navigate nodes =
     | Render_html.Text value when inline=[] && String.trim value="" -> inline,blocks
     | _ -> node::inline,blocks) ([],[]) nodes in
   let blocks=List.rev (flush inline blocks) in
-  (* CSS block margins collapse; resolve sibling spacing once for both hosts. *)
-  let margin = function
-    | `Block (Render_html.Elem (("p" | "pre"),_,_)) -> 12
-    | `Block (Render_html.Elem (("ul" | "ol"),_,_)) -> 4
-    | `Block (Render_html.Elem ("hr",_,_)) -> 16
-    | `Inline _ when not compact -> 12
-    | _ -> 0 in
+  let kind = function
+    | `Block (Render_html.Elem (("h1"|"h2"|"h3"|"h4"|"h5"|"h6"),_,_)) -> `Heading
+    | `Block (Render_html.Elem ("hr",_,_)) -> `Rule
+    | _ -> `Body in
+  let gap previous current = match previous,current with
+    | None,_ -> 0
+    | Some `Heading,_ -> 8
+    | _,`Heading -> 28
+    | Some `Rule,_ | _,`Rule -> 20
+    | _ -> if compact then 6 else 12 in
   let rec render previous = function
     | [] -> []
     | node::rest ->
-      let current=margin node in
-      let props=[Prop.margin_top (max previous current);
-        Prop.margin_bottom (if rest=[] then current else 0)] in
+      let current=kind node in
+      let props=[Prop.margin_top (gap previous current)] in
       let elements=match node with
         | `Block node -> rich_inline catalog from navigate [node]
         | `Inline nodes -> [paragraph ~data_attrs:(paragraph_attrs nodes) ~margin:0 ~font_size:"16px" ~line_height:"24px"
             (rich_inline catalog from navigate nodes)] in
-      List.map (Ui_components.with_props props) elements @ render current rest in
-  render 0 blocks
+      List.map (Ui_components.with_props props) elements @ render (Some current) rest in
+  render None blocks
 
 let rich_nodes catalog from navigate nodes = rich_flow ~compact:false catalog from navigate nodes
 
 let media url =
   let url=Data.asset_url url in
-  if List.exists (fun suffix -> String.ends_with ~suffix url) [".mp4";".webm";".mov"] then
+  if video_url url then
     Logseq_el.el ~tag:"video" ~attrs:["src",url;"controls","";"width","100%"] []
   else image ~url ~container_relative_frame:`horizontal []
 
@@ -380,7 +401,7 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
                   (Ui_services.dom_by_id "handbook-scroll")
               end)
             ~error:(fun error -> Ui_services.log_error ("Handbook section",error)) in
-        [column ~min_width:0 ~padding_horizontal:12
+        [column ~min_width:0 ~padding_horizontal:14 ~padding_vertical:4
           [Ui_components.button ~text:"" ~label:(t "help.handbook/on-this-page")
              ~accessibility_identifier:"handbook-contents" ~variant:`ghost ~size:`sm
              ~data_attrs:(reactive (fun open_ -> ["aria-expanded",string_of_bool open_]) expanded)
@@ -401,27 +422,27 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
     let detail key nodes =
       let node=Data.require catalog key in
       let navigate key=open_topic key in
-      Ui_components.with_props [Prop.padding_top 4;Prop.padding_bottom 20]
-        (column ~padding_horizontal:16 ~min_width:0
-        ([Ui_components.with_props [Prop.padding_bottom 4]
-           (heading ~level:`h1 ~font_size:"24px" ~line_height:"32px" ~font_weight:600 ~margin:0 ~padding_vertical:0 ~value:node.title [])] @
-         (match Importer.practice_graph key with
-          | None -> []
-          | Some start ->
-              [Ui_components.button ~variant:`secondary ~size:`sm
-                 ~accessibility_identifier:"handbook-practice"
-                 ~text:(t "help.handbook/practice") ~margin_bottom:8
-                 ~on_press:(fun _ -> close ();start ()) []]) @
+      let title=heading ~level:`h1 ~font_size:"24px" ~line_height:"32px" ~font_weight:600
+        ~margin:0 ~padding_vertical:0 ~value:node.title [] in
+      let practice=match Importer.practice_graph key with
+        | None -> []
+        | Some start ->
+            [row [Ui_components.button ~variant:`secondary ~size:`sm ~icon:(`app "database-plus")
+               ~accessibility_identifier:"handbook-practice" ~text:(t "help.handbook/practice")
+               ~on_press:(fun _ -> close ();start ()) []]] in
+      column ~padding_horizontal:20 ~padding_vertical:16 ~min_width:0 ~gap:16
+        ([title] @ practice @
          List.map media node.demos @
-         [Ui_components.with_props [Prop.padding_top 4] (typography "16px" "24px" 400
-           (column ~min_width:0 (rich_nodes catalog key navigate nodes)));
-          row ~main:`space_between ~margin_top:16
+         [typography "16px" "24px" 400
+           (column ~min_width:0 (rich_nodes catalog key navigate nodes));
+          divider ~height:1 ~margin_top:8 ~background:"var(--ls-border-color)" [];
+          row ~main:`space_between
             (List.map (fun (direction,label,icon) -> match Data.adjacent catalog key direction with
               | None -> spacer []
               | Some target -> Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~label:(t label)
                   ~on_press:(fun _ -> open_topic target.key)
                   [Icons.icon ~size:16. icon;text ~value:(t label) []])
-              [`Prev,"help.handbook/prev-chapter","arrow-left";`Next,"help.handbook/next-chapter","arrow-right"])])) in
+              [`Prev,"help.handbook/prev-chapter","arrow-left";`Next,"help.handbook/next-chapter","arrow-right"])]) in
     column ~grow:1. ~min_height:0 [reactive (fun entry ->
       let nodes=match entry.pane with
         | Topic key -> (match (Data.require catalog key).content with
