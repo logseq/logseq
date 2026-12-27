@@ -197,8 +197,6 @@ let normalize_tag_name value =
   in
   if value = "" then None else Some value
 
-let normalized_lookup_name value = String.lowercase_ascii (String.trim value)
-
 let strip_keyword_prefix value =
   if String.length value > 0 && value.[0] = ':' then
     String.sub value 1 (String.length value - 1)
@@ -1276,7 +1274,7 @@ let ident_of_entity value =
 
 let lookup_of_tag = function
   | Selector.Tag_id id -> Edn_util.int64 id
-  | Tag_name name -> Edn_util.string (normalized_lookup_name name)
+  | Tag_name name -> Edn_util.string (Cli_text.lookup_name name)
   | Tag_ident ident -> Edn_util.any ident
   | Tag_uuid uuid ->
       vector_vec (Vec.of_array [| kw "block/uuid"; Edn_util.uuid uuid |])
@@ -1434,7 +1432,7 @@ let upsert_id_type_mismatch entity_type id =
 let same_tag_name entity target_name =
   match name_of_entity entity with
   | Some current_name ->
-      String.equal current_name (normalized_lookup_name target_name)
+      String.equal current_name (Cli_text.lookup_name target_name)
   | None -> false
 
 let rename_conflict current_entity target =
@@ -2177,7 +2175,7 @@ let pull_created_page invoke_config repo name create_result =
           (vector_vec
              (Vec.of_array
                 [|
-                  kw "block/name"; Edn_util.string (normalized_lookup_name name);
+                  kw "block/name"; Edn_util.string (Cli_text.lookup_name name);
                 |]))
 
 let tag_schema_property_ops tag_uuid ~add_properties ~remove_properties

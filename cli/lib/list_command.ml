@@ -346,8 +346,6 @@ let kw value = Edn_util.keyword value
 let sym value = Edn_util.symbol value
 let vector_vec values = Edn_util.vector_vec values
 let list_vec values = Edn_util.list_vec values
-let normalized_lookup_name value = String.lowercase_ascii (String.trim value)
-
 let query_value query =
   Edn_util.any (Cli_primitive.datascript_query_to_edn query)
 
@@ -417,7 +415,7 @@ let pull_tag_by_name config repo name =
          (Vec.of_array
             [|
               query_value (class_query tag_selector "logseq.class/Tag");
-              Edn_util.string (normalized_lookup_name name);
+              Edn_util.string (Cli_text.lookup_name name);
             |]))
 
 let pull_tag_by_uuid config repo uuid =
@@ -440,7 +438,7 @@ let pull_property_by_name config repo name =
             [|
               query_value
                 (class_query property_selector "logseq.class/Property");
-              Edn_util.string (normalized_lookup_name name);
+              Edn_util.string (Cli_text.lookup_name name);
             |]))
 
 let pull_property_by_id config repo id =

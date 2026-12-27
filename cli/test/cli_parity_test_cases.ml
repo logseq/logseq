@@ -1365,6 +1365,9 @@ let () =
       in
       expect_int "ascii width" 5 (Display_width.width "Hello");
       expect_int "cjk width" 2 (Display_width.width cjk);
+      expect_equal "keep joined emoji in two columns"
+        ({js|👩‍💻|js} ^ Cli_platform.Symbols.ellipsis)
+        (Display_width.truncate {js|👩‍💻xy|js} 3);
       expect_int "combining width" 1
         (Display_width.width ("e" ^ combining_acute));
       expect_int "latin-1 code point width" 1 (Display_width.width o_umlaut);
@@ -7651,8 +7654,8 @@ let () =
       let edn_bytes_path = Node.Path.join [| root; "bytes.edn" |] in
       let sqlite_path = Node.Path.join [| root; "graph.sqlite" |] in
       let db_path = Node.Path.join [| root; "graph.db" |] in
-      let title = unicode_text [| 0x4e2d; 0x6587; 0x6807; 0x9898 |] in
-      let imported_title = unicode_text [| 0x5bfc; 0x5165; 0x4e2d; 0x6587 |] in
+      let title = {js|Â£中|js} in
+      let imported_title = {js|Â£中é😀x|js} in
       try
         ignore
           (expect_ok "write edn"
@@ -7662,7 +7665,7 @@ let () =
                    ~data:
                      (Edn_util.map
                         [
-                          (Edn_util.keyword "title", Edn_util.string "中文标题");
+                          (Edn_util.keyword "title", Edn_util.string title);
                           (Edn_util.keyword "count", Edn_util.int 2);
                         ]))));
         expect_named_contains "edn file preserves utf8" (read_file edn_path)
@@ -7675,7 +7678,8 @@ let () =
         in
         expect_equal "edn title" title
           (expect_some "title" (Edn_util.get_string edn_value "title"));
-        write_file edn_utf8_path ("{:title \"" ^ imported_title ^ "\"}");
+        write_file edn_utf8_path
+          ("{:title \"" ^ {js|Â£中|js} ^ {|\u00e9\ud83d\ude00x"}|});
         let edn_utf8_value =
           expect_ok "read utf8 edn"
             (effect_result "read utf8 edn"
