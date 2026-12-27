@@ -254,7 +254,7 @@ Files: `deps/ui/docs/component-migration.md`, `deps/ui/docs/gpui-plan.md`, `deps
 1. Replace the native-default decoration policy with shared visual ownership. *(done — `component-migration.md`, `gpui-plan.md`, `architecture.md` now describe the `Ui_theme` token snapshot + `Ui_components` recipes → typed props model; adapters only translate props, and decoration with no native channel stays adapter-side in `lui-overlay.css`/`logseq_ext.rs` hook classes)*
 2. Remove unused registrations and utility bundles after their consumers migrate. *(done — dead-registration audit of all 87 classes registered in `logseq_ext.rs`: every registration still has a live emitter or a CSS-side consumer, including dynamic families `ls-dialog-*`, `mode-*`, `block-drag-over-*`; `menu-links-wrapper` kept for its `lui-overlay.css` consumer. Zero removals)*
 3. Keep specialized widget registration separate from generic appearance. *(done — `ui__dialog-*`, `cp__theme-modes-*`, `ed-*`, `block-drag-*` widget chrome registrations stay; no generic appearance remains in `register_class_styles` beyond hook classes)*
-4. Check selector callers before deleting class names. *(done — unstyled-emitted-token audit: 162 tokens have neither a CSS rule nor a gpui registration; 65 e2e/test hooks, 12 imperative selector hooks, 5 dynamic-prefix-family members, 75 dead candidates, 5 extraction artifacts — classification in `003-assets/audit-unstyled-tokens.md`; no code deleted)*
+4. Check selector callers before deleting class names. *(done — unstyled-emitted-token audit: 162 tokens have neither a CSS rule nor a gpui registration; 65 e2e/test hooks, 12 imperative selector hooks, 5 dynamic-prefix-family members, 75 dead candidates, 5 extraction artifacts — classification in [the selector audit](../../../assets/003-shared-ui/audit-unstyled-tokens.md); no code deleted)*
 5. Extend `deps/ui/scripts/check-shared-boundaries.sh` only if an actual regression requires a narrow rule; do not impose a blanket CSS/Rust-style ban. *(done — no regression demanded a rule; script unchanged)*
 6. Record family-specific evidence and intentional backend differences. *(done — see "Family evidence" below)*
 
@@ -399,7 +399,7 @@ files audited:
   on the gpui host.
 
 Reference captures (web, 1280×900, deployed refactor/lui build):
-`003-assets/cmdk-web-light.png`, `003-assets/cmdk-web-dark.png`.
+[Light appearance](../../../assets/003-shared-ui/cmdk-web-light.png) and [dark appearance](../../../assets/003-shared-ui/cmdk-web-dark.png).
 GPUI baseline: gpui child report screenshots (cmdk/dialog/toast already
 verified renderable).
 
@@ -582,7 +582,7 @@ kind can adopt it.
 
 ## Task 5 leftovers (editor chrome batch)
 
-Blocked items per `review-editor-kit.md`, recorded for the LUI
+Blocked items per [the editor kit review](../../../assets/003-shared-ui/review-editor-kit.md), recorded for the LUI
 capability list:
 
 - **Accordion animation for foldables** — `.ls-foldable-title` /

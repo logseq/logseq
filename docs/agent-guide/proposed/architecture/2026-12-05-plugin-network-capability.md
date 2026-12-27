@@ -2,7 +2,11 @@
 
 Status: proposed, implemented as the host primitive for portable plugins.
 
-## Decision
+## Problem
+
+Portable plugins need to fetch remote data while the host enforces the destinations and resource limits granted to each plugin.
+
+## Proposal
 
 Portable plugins do not receive sockets, `XMLHttpRequest`, `fetch`, or any other
 ambient network primitive. Network access is a manifest capability named
@@ -157,6 +161,21 @@ resolution/connect-time enforcement that pins or validates the address libcurl
 actually uses; it must be added uniformly to both transports rather than only
 to the buffered path. Redirect following remains disabled, so redirect targets
 cannot be used to evade either the domain or private-network check.
+
+## Alternatives considered
+
+### Give plugins direct access to the host network stack
+
+Direct access would let requests skip the manifest checks and per-plugin budgets that the broker applies to both buffered and streaming requests.
+
+## Acceptance criteria
+
+- Reject inconsistent capability and domain declarations before activation.
+- Apply the same domain and private-network policy to both transports and retire stream registrations when requests finish.
+
+## Risks
+
+- The hostname classifier cannot reliably detect a public name resolving to a private address. The limits described in the security notes apply to both transports.
 
 ## Testing
 

@@ -56,7 +56,7 @@ let turn thread question answer =
     | Some t -> t
     | None ->
         let first = List.hd (String.split_on_char '\n' question) in
-        { uuid = Ui_services.env_random_uuid (); title = Ui_unicode.truncate_utf16 first 64 }
+        { uuid = Ui_services.env_random_uuid (); title = Ui_unicode.truncate_utf16 first (Ui_unicode.utf16_budget 64) }
   in
   { thread; fresh; question; answer;
     question_id = Ui_services.env_random_uuid (); answer_id = Ui_services.env_random_uuid () }

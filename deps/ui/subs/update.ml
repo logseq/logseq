@@ -24,7 +24,7 @@ let remove_level_spaces s =
 let format_block_route_title title =
   let content = remove_level_spaces title in
   let limit = 48 in
-  let truncated = Ui_unicode.truncate_utf16 ~preserve_graphemes:true content limit in
+  let truncated = Ui_unicode.truncate_utf16 ~preserve_graphemes:true content (Ui_unicode.utf16_budget limit) in
   if Ui_text.utf16_length content > limit then truncated ^ "..." else truncated
 
 let page_document_title (page : Model.page) =

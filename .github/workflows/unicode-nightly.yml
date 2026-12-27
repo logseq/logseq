@@ -1,0 +1,33 @@
+name: Unicode nightly
+
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extended:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refactor/lui
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: '5.5.2'
+          dune-cache: true
+          opam-pin: false
+      - run: bash scripts/unicode/install.sh
+      - name: Run 256 consecutive seeds and print the replay command on failure
+        run: |
+          day=$(( $(date -u +%s) / 86400 ))
+          seed=$(( day * 256 % 65536 ))
+          opam exec -- python3 scripts/unicode/test.py --extended --seed "$seed"

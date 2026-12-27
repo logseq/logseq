@@ -69,14 +69,7 @@ jobs:
           opam exec -- python3 scripts/unicode/test_lint.py
           opam exec -- python3 scripts/unicode/lint.py --tracked-only --base "$base"
       - name: Install the project's Unicode dependencies
-        run: |
-          source_url=$(sed -n 's/^moji_source=//p' deps/ui/scripts/install-opam-deps.sh)
-          test -n "$source_url"
-          grep -Fq "$source_url" deps/db-worker/dune-project
-          grep -Fq "$source_url" cli/dune-project
-          opam pin add -yn moji "$source_url"
-          opam pin add -yn moji-melange "$source_url"
-          opam install -y dune.3.24.2 ocamlfind melange.7.0.1-55 moji moji-melange
+        run: bash scripts/unicode/install.sh
       - name: Check Native and Melange text contracts
         run: opam exec -- python3 scripts/unicode/test.py
 
@@ -334,12 +327,13 @@ jobs:
         working-directory: deps/db-worker
         run: opam exec -- dune build @default test/native/test_db_native.exe test/native/test_db_sync_sim_native.exe
 
-      - name: Check Unicode in native publishing, search, import and class references
+      - name: Check native storage, editing, search and Unicode regressions
         if: matrix.suite == 'native'
         working-directory: deps/db-worker
         run: |
-          opam exec -- dune build test/native/test_search_native.exe
-          _build/default/test/native/test_db_native.exe test '^(misc-publish|outliner-core|gp-mldoc|gp-block)$'
+          opam exec -- dune build test/test_worker_native.exe test/native/test_search_native.exe
+          _build/default/test/test_worker_native.exe
+          _build/default/test/native/test_db_native.exe test '^(misc-publish|outliner-core|gp-mldoc|gp-block|markdown-mirror|db-worker)$'
           _build/default/test/native/test_search_native.exe
 
       - name: Configure Linux OCaml shared-object linking

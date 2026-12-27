@@ -30,7 +30,7 @@ let check_scalars scalars =
   let check_cut prefix budget =
     check "worker unit budget"
       (Worker_text.truncate_utf8 ~max_bytes:max_int ~max_units:budget text = prefix);
-    check "UI unit budget" (Ui_unicode.truncate_utf16 text budget = prefix)
+    check "UI unit budget" (Ui_unicode.truncate_utf16 text (Ui_unicode.utf16_budget budget) = prefix)
   in
   let rec loop prefix start units = function
     | [] ->
@@ -101,7 +101,41 @@ let () =
     ["d800"; "dc00"; "d800\\u0041"; "da00\\ud8"; "00gz"];
   List.iter (fun (raw, width) ->
       let cluster = host raw in
-      let clip = Ui_unicode.truncate_utf16 ~preserve_graphemes:true ("X" ^ cluster ^ "!") in
+      let clip n = Ui_unicode.truncate_utf16 ~preserve_graphemes:true ("X" ^ cluster ^ "!") (Ui_unicode.utf16_budget n) in
       for limit = 1 to width do check "never split display cluster" (clip limit = "X") done;
       check "exact cluster fit" (clip (width + 1) = "X" ^ cluster))
     ["😀", 2; "é", 2; "👩‍💻", 5; "🇨🇳", 4; "한", 3; "कि", 2]
+
+let () =
+  List.iter (fun (input, expected) ->
+      check "drop one leading host space" (Ui_unicode.drop_js_whitespace (host input) = host expected))
+    ["", ""; "😀", "😀"; "　😀", "😀"; "  中", " 中"; " é", "é"];
+  check "negative display budget" (invalid (fun () -> Ui_unicode.utf16_budget (-1)))
+
+let edits seed =
+  let open Unicode_edits in
+  let current = ref "" in
+  run ~target:"python3 scripts/unicode/test.py" ~seed ~steps:Cases.steps
+    (fun first last replacement expected caret ->
+      let text = !current in
+      let source = Gp_utf8.encode text in
+      let insert = host replacement in
+      let before = Gp_utf8.slice source 0 ~end_:first.bytes () in
+      let after = Gp_utf8.slice source last.bytes () in
+      check "selected range"
+        (Gp_utf8.slice source first.bytes ~end_:last.bytes () =
+         Unicode.js_sub text first.units last.units);
+      current := before ^ insert ^ after;
+      let revised = Ui_text.of_string_lossy !current in
+      check "exact edited text" (Moji.Utf8.encode revised = Bytes.of_string expected);
+      check "UTF-16 splice"
+        (Unicode.js_sub text 0 first.units ^ insert ^
+         Unicode.js_sub text last.units (Unicode.js_length text) = !current);
+      let open Moji in
+      let byte = offset_of_int Bytes caret.bytes |> Result.get_ok in
+      let unit = offset_of_int Units caret.units |> Result.get_ok in
+      check "UTF-8 to UTF-16 caret" (convert ~src:Bytes ~dst:Units revised byte = Ok unit);
+      check "UTF-16 to UTF-8 caret" (convert ~src:Units ~dst:Bytes revised unit = Ok byte));
+  Printf.printf "seed=%d %S\n" seed (Bytes.to_string (Moji.Utf8.encode (Ui_text.of_string_lossy !current)))
+
+let () = List.iter edits Cases.seeds
