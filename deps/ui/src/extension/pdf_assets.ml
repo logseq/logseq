@@ -80,13 +80,10 @@ let inline_asset_name src =
   let name =
     if protocol_link src then decode_uri_component (in_repo_assets_full_filename src)
     else
-      let parts =
-        match String.split_on_char '/' src with
-        | ("" | ".." | ".") :: "assets" :: parts
-        | "assets" :: parts -> parts
-        | parts -> parts
-      in
-      String.concat "/" (List.filter (( <> ) ".") parts)
+      match String.split_on_char '/' src |> List.filter (( <> ) ".") with
+      | ("" | "..") :: "assets" :: parts
+      | "assets" :: parts
+      | parts -> String.concat "/" parts
   in
   if not (Str_util.valid_relative_path name) then invalid_arg "Invalid PDF asset path";
   name
