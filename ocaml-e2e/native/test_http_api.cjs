@@ -775,3 +775,26 @@ test('scoped MCP reads, approval, replay, conflict and revocation', {
   await waitFor('second graph', 15000, async () => (await request(fixture, 'state', {})).repo === 'logseq_db_SecondGraph');
   assert.equal(await rpc('tools/list'), 401);
 }, { mcp: true }));
+
+test('native-reference-breadcrumbs', () => withApi(async ({ api, fixture }) => {
+  const page = await api('Editor.createPage', 'Reference target');
+  const journal = await api('Editor.getTodayPage');
+  const titles = ['12/11', 'First ancestor ' + 'long title '.repeat(30),
+    'Second ancestor ' + 'long title '.repeat(30)];
+  const blocks = titles.reduceRight((children, title) => [{ title, children }],
+    [{ title: 'See [[Reference target]]' }]);
+  await api('cli.insertBlockTree', { targetId: journal.uuid, blocks });
+  await api('App.pushState', 'page', { name: journal.uuid });
+  await api('App.pushState', 'page', { name: page.uuid });
+  const { nodes, backingScale } = await waitFor('linked reference path', 5000, async () => {
+    const tree = await request(fixture, 'tree', { visible: true });
+    return tree.nodes.some(n => n.text === titles[2]) && tree;
+  });
+  const crumbs = titles.map(title => nodes.find(n => n.text === title));
+  for (const { rect } of crumbs) {
+    assert.ok(rect.width <= 224 * backingScale && rect.height <= 24 * backingScale);
+  }
+  await request(fixture, 'click', { target: { id: crumbs[1].id } });
+  await waitFor('ancestor opens', 5000, async () =>
+    (await request(fixture, 'state')).route !== '/page/' + page.uuid);
+}));

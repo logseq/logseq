@@ -3,6 +3,9 @@
 external control_gesture : int -> float -> float -> bool * bool
   = "logseq_native_test_control_gesture"
 
+external webview_drop : int -> float -> float -> string option -> bool
+  = "logseq_native_test_webview_drop"
+
 type selector = Id of int | Kind of string | Identifier of string
               | Label of string | Text of string | Parent_block_uuid of string
               | Cmdk_item_key of string
@@ -12,6 +15,9 @@ type command =
   | State of bool * int option
   | Click of selector list * int * string list
   | Type of string
+  | Preedit of string * int
+  | Input_area
+  | Webview_drop of int * int * string option
   | Keypress of string * string list
   | Navigate of string
   | Scroll of float * float * float * float * int
@@ -158,6 +164,10 @@ let parse line =
         | Some _ -> invalid "Expected a mouse button number of 1 through 3" in
       Click (target, button, modifiers ())
   | "type" -> Type (string (required "text"))
+  | "preedit" -> Preedit (string (required "text"), nonnegative (required "cursor"))
+  | "inputArea" -> Input_area
+  | "webviewDrop" -> Webview_drop (nonnegative (required "x"), nonnegative (required "y"),
+                                   Option.map string (field "text"))
   | "key" ->
       Keypress (string (required "key"), modifiers ())
   | "navigate" -> Navigate (string (required "path"))

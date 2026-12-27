@@ -427,14 +427,7 @@ test('native-split-panes-move-by-their-handle', () => withHost(async fixture => 
 
 test('native-split-caret-is-painted', { skip: process.platform !== 'darwin' }, () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
-  const scene = join(captureDir, 'scene');
-  const pixels = async () => {
-    for (const suffix of ['', '.context', '.bgra']) rmSync(scene + suffix, { force: true });
-    process.kill(fixture.hostPid, 'SIGUSR1');
-    await waitFor('captured frame', 5000, () => existsSync(scene + '.bgra'));
-    await delay(50);
-    return readFileSync(scene + '.bgra');
-  };
+  const pixels = capturePixels(fixture);
   await focusContents(send);
   // Adding a pane runs the motion that hides the caret.
   await send('click', { target: { identifier: 'split-add' } });
@@ -584,6 +577,19 @@ test('native-split-selects-in-any-pane', () => withHost(async fixture => {
     await key('Escape');
     assert.equal(await find('sb-cpy'), undefined);
   }
+  await send('key', { key: 'Left', modifiers: ['Meta', 'Alt'] });
+  await waitFor('left pane', 5000, async () => (await send('state')).page?.title === 'Contents');
+  await key('Down');
+  const snapshot = await send('state');
+  assert.deepEqual(snapshot.selected, [snapshot.page.blocks[0].uuid]);
+  await send('key', { key: 'K', modifiers: ['Meta'] });
+  await send('wait', { cmdkQuery: '' });
+  for (const arrow of ['Down', 'Right', 'Up', 'Left', 'End', 'Home', 'PageUp', 'PageDown']) {
+    await key(arrow);
+    assert.deepEqual((await send('state')).selected, snapshot.selected);
+  }
+  await key('Escape');
+  await key('Escape');
   await click('pane-3-minimize');
   assert.ok(await find('nav-back'));
 }, { prepare }));
@@ -1118,7 +1124,11 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
     const server = require('node:http').createServer((req, res) => {
       hits.push(req.url);
       res.writeHead(200, { 'Content-Type': 'text/html' });
-      res.end('<p>Local browser fixture</p>');
+      res.end(`<style>body{margin:0;min-width:${req.url.startsWith('/one') ? 980 : 0}px}</style>
+        <p>Local browser fixture</p><script>
+        function report() { fetch('/width/' + location.pathname.slice(1) + '/' + innerWidth); }
+        addEventListener('resize', report); report();
+        </script>`);
     });
     await new Promise(done => server.listen(0, '127.0.0.1', done));
     try {
@@ -1139,6 +1149,8 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
       await send('key', { key: 'Return' });
       await waitFor('first document', 5000, () => hits.includes('/one'));
       await at('/one');
+      const width = path => Number(hits.filter(p => p.startsWith('/width/' + path + '/')).at(-1)?.split('/').pop());
+      await waitFor('fixed-width page fits', 5000, () => width('one') >= 979);
       const toolbar = await nodes();
       const close = toolbar.find(n => n.identifier === `pane-${id}-close`).rect;
       const field = (await address()).rect;
@@ -1154,12 +1166,21 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
       assert.ok((await address()).focused);
       await click(control('webview'));
       await waitFor('WebKit owns text input', 5000, async () => (await address())?.focused === false);
+      const route = (await send('state')).route;
+      for (const key of ['G', 'A', 'G', 'S', 'Down', 'Right']) await send('key', { key });
+      await send('wait');
+      assert.equal((await send('state')).route, route);
+      assert.ok(!(await nodes()).some(n => n.text === 'Shortcuts'));
       await click(control('address'));
       await waitFor('address bar regains focus', 5000, async () => (await address())?.focused);
       for (let i = 0; i < 3; i++) await send('key', { key: 'Backspace' });
       await send('type', { text: 'two' });
       await send('key', { key: 'Return' });
       await waitFor('second document', 5000, () => hits.includes('/two'));
+      const tree = await send('tree', { visible: true });
+      const viewport = tree.nodes.find(n => n.identifier === control('webview'));
+      await waitFor('responsive page returns to normal size', 5000, () =>
+        Math.abs(width('two') - viewport.rect.width / tree.backingScale) < 2);
       await click(control('back'));
       await at('/one');
       await click(control('forward'));
@@ -1168,6 +1189,33 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
       await waitFor('reload', 5000, () => hits.filter(p => p === '/two').length > 1);
       await fixture.restart();
       await at('/two');
+      await waitFor('restored page loaded', 5000, () => hits.filter(p => p === '/two').length > 2);
+      await click(control('webview'));
+      await waitFor('ready to drag', 5000, () => readFileSync(join(captureDir, 'host.log'), 'utf8').includes('url=' + origin + '/two'));
+      const drop = async (row, text) => {
+        const { x, y } = pointIn(row.rect);
+        const result = await send('webviewDrop', { x: Math.round(x), y: Math.round(y), text });
+        assert.ok(result.accepted);
+      };
+      const note = (await nodes()).find(n => n.parentBlockUuid);
+      await drop(note, 'Quotation from browser');
+      const quote = await waitFor('quoted text with source', 5000, async () => {
+        const blocks = (await send('state')).journals[0].blocks;
+        return blocks[0]?.title === 'Quotation from browser\n\n— ' + origin + '/two' &&
+          (await nodes()).find(n => n.text === 'Quotation from browser');
+      });
+      await click(control('webview'));
+      await drop(quote);
+      await waitFor('PNG stored under the asset block UUID', 5000, async () => {
+        const asset = (await send('state')).journals[0].blocks[1];
+        return asset && existsSync(join(captureDir, 'graphs', 'Demo', 'assets', asset.uuid + '.png'));
+      });
+      await click(control('address'));
+      const longQuery = '?q=' + 'logseq'.repeat(65);
+      await send('type', { text: longQuery });
+      await waitFor('full address is editable', 5000, async () => (await address())?.text.includes(longQuery));
+      assert.deepEqual((await address()).rect, field);
+      assert.deepEqual((await nodes()).find(n => n.identifier === `pane-${id}-close`).rect, close);
     } finally {
       server.closeAllConnections();
       server.close();
@@ -1245,4 +1293,127 @@ test('native-agent-study-plan', { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, 
   assert.equal(page.blocks.length, 1);
   assert.deepEqual(page.blocks[0].children.map(b => b.title),
     ['**You**\n' + question, '**ChatGPT**\n## Study plan created\n\nOpened beside the source.']);
+}));
+
+function capturePixels(fixture) {
+  const scene = join(captureDir, 'scene');
+  const pixels = async () => {
+    for (const suffix of ['', '.context', '.bgra']) rmSync(scene + suffix, { force: true });
+    process.kill(fixture.hostPid, 'SIGUSR1');
+    await waitFor('captured frame', 5000, () => existsSync(scene + '.bgra'));
+    await delay(50);
+    return readFileSync(scene + '.bgra');
+  };
+  return pixels;
+}
+
+const withTerminal = run => withHost(async fixture => {
+  const send = (op, fields) => request(fixture, op, fields);
+  await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  await send('click', { target: { identifier: 'split-add' } });
+  const id = await splitQuery(send, 'Terminal');
+  await send('key', { key: 'Return' });
+  const terminal = await waitFor('terminal', 5000, async () =>
+    (await send('tree', { visible: true })).nodes.find(n => n.identifier === 'terminal-' + id && n.focused));
+  await delay(1000);
+  await run({ fixture, send, terminal });
+}, { prepare: dir => {
+  captureDir = dir;
+  const shell = join(dir, 'echo.sh');
+  writeFileSync(shell, '#!/bin/sh\nstty raw -echo\nprintf "\\033[2;3H"\nexec tee "$0.raw"\n', { mode: 0o700 });
+  return { SHELL: shell, LUI_GPU: 'cocoa', LOGSEQ_NATIVE_TREEDUMP: '1', LOGSEQ_NATIVE_SCENE_CAPTURE: join(dir, 'scene') };
+} });
+
+test('native-split-terminal-ime', { skip: process.platform !== 'darwin' }, () =>
+  withTerminal(async ({ send, terminal }) => {
+    const area = () => send('inputArea');
+    const start = await area();
+    const { backingScale } = await send('tree');
+    assert.ok(Math.abs(start.y - terminal.rect.y / backingScale - 20) <= 1, JSON.stringify({ start, rect: terminal.rect }));
+    await send('type', { text: 'a中' });
+    const moved = await waitFor('three terminal cells', 3000, async () => {
+      const r = await area();
+      return r.x - start.x >= 21 && r.y === start.y && r;
+    });
+    await send('preedit', { text: 'zhong', cursor: 5 });
+    await waitFor('preedit follows caret', 3000, async () => (await area()).x > moved.x);
+    await send('preedit', { text: '', cursor: 0 });
+    await waitFor('cancellation restores caret', 3000, async () => (await area()).x === moved.x);
+    await send('type', { text: '\r\n' });
+    await waitFor('next row', 3000, async () => (await area()).y === start.y + 20);
+  }));
+
+test('native-split-terminal-cursor', { skip: process.platform !== 'darwin' }, () =>
+  withTerminal(async ({ fixture, send }) => {
+    const pixels = capturePixels(fixture);
+    await delay(1200);
+    const first = await pixels();
+    await waitFor('terminal blink', 3000, async () => !first.equals(await pixels()));
+    await waitFor('terminal blink return', 3000, async () => first.equals(await pixels()));
+    await send('type', { text: '\x1b[2 q' });
+    await delay(200);
+    const steady = await pixels();
+    await delay(550);
+    assert.ok(steady.equals(await pixels()), 'application requested steady cursor');
+  }));
+
+test('native-split-terminal-selection', { skip: process.platform !== 'darwin' }, () =>
+  withTerminal(async ({ send, terminal }) => {
+    const tree = () => send('tree', { visible: true });
+    const before = await send('inputArea');
+    const text = 'echo 中文';
+    const route = (await send('state')).route;
+    for (const key of ['G', 'A', 'G', 'S']) await send('key', { key });
+    await send('wait');
+    assert.equal((await send('state')).route, route);
+    assert.ok(!(await tree()).nodes.some(n => n.text === 'Shortcuts'));
+    await send('type', { text });
+    const after = await waitFor('echoed text', 3000, async () => {
+      const area = await send('inputArea');
+      return area.x > before.x && area;
+    });
+    const { backingScale: s, nodes } = await tree();
+    const x1 = (before.x + 2) * s, y1 = (before.y + 8) * s;
+    const drag = (x2, y2) => send('drag', { x1, y1, x2, y2, steps: 8 });
+    await drag((after.x - 2) * s, y1);
+    assert.equal((await send('state')).selectedText, text);
+    const note = nodes.find(n => n.parentBlockUuid && n.rect.x < terminal.rect.x);
+    assert.ok(note);
+    const { x, y } = pointIn(note.rect);
+    await drag(x, y);
+    await waitFor('plain terminal block', 5000, async () => (await tree()).nodes.some(n => n.text === text));
+    await send('click', {target: {identifier: terminal.identifier}});
+    await send('key', {key: 'Left', modifiers: ['Meta', 'Alt']});
+    await waitFor('focus leaves terminal', 3000, async () =>
+      (await tree()).nodes.some(n => n.identifier === terminal.identifier && !n.focused));
+    await send('key', {key: 'Right', modifiers: ['Meta', 'Alt']});
+    await waitFor('focus returns to terminal', 3000, async () =>
+      (await tree()).nodes.some(n => n.identifier === terminal.identifier && n.focused));
+    await send('key', { key: 'C', modifiers: ['Ctrl'] });
+    const raw = () => readFileSync(join(captureDir, 'echo.sh.raw'), 'utf8');
+    await waitFor('terminal received Ctrl+C', 3000, () => raw().endsWith('\x03'));
+    assert.equal(raw(), text + '\x03', 'pane shortcuts must not send escape sequences');
+  }));
+
+test('native-split-search-keeps-results', () => withHost(async fixture => {
+  const send = (op, args) => request(fixture, op, args);
+  const visible = async () => (await send('tree', { visible: true })).nodes;
+  await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  await send('click', { target: { identifier: 'split-add' } });
+  const field = await splitInput(send);
+  const title = 'Quiet workspace';
+  await send('type', { text: title });
+  const choice = nodes => nodes.find(n => n.identifier?.startsWith('split-result-') &&
+    (n.label?.includes(title) || n.text?.includes(title)));
+  await waitFor('first results', 5000, async () => choice(await visible()));
+  const suffix = ' notes';
+  await send('type', { text: suffix });
+  const during = await waitFor('input updated', 1000, async () => {
+    const nodes = await visible();
+    return nodes.some(n => n.identifier === field.identifier && n.text === title + suffix) && nodes;
+  });
+  assert.ok(choice(during), 'search results disappeared between keystrokes');
+  await send('key', { key: 'Return' });
+  await waitFor('only the latest query submitted', 6000, async () =>
+    paneTitle(await visible(), field.identifier.slice('split-search-'.length)) === title + suffix);
 }));

@@ -178,10 +178,11 @@ let pump_all () =
     (fun id session acc -> if pump_session session then id :: acc else acc)
     sessions []
 
-let frame id =
-  match Hashtbl.find_opt sessions id with
-  | Some session -> Option.bind session.ghost Ghostty.frame
-  | None -> None
+let ghost id = Option.bind (Hashtbl.find_opt sessions id) (fun session -> session.ghost)
+let frame id = Option.bind (ghost id) Ghostty.frame
+let select id selection = Option.iter (fun g -> Ghostty.select g selection) (ghost id)
+let selected id point = Option.exists (fun g -> Ghostty.selected g point) (ghost id)
+let selection_text id = Option.bind (ghost id) Ghostty.selection_text
 
 let mode_cursor_keys = 1
 let mode_focus_events = 1004

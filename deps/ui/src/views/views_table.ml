@@ -2732,14 +2732,19 @@ let breadcrumb_blocks ~refs ancestors =
 
 let result_breadcrumb_row ?(static = false) blocks : t =
   let crumb ~label uuid children =
-    if not static then
-        link ~url:("#/page/" ^ uuid) ~target:`self_
-          ~foreground:"var(--ls-primary-text-color)" ?text:label children
-    else
-      (* A configured query keeps the main journal in place. *)
-      box (match label with
-        | Some title -> [text ~value:title []]
-        | None -> children)
+    let children = match label with
+      | None -> children
+      | Some title ->
+          let title = String.map (function '\n' | '\r' -> ' ' | c -> c) title in
+          [text ~min_width:0 ~truncate:true ~value:title []] in
+    Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+      (if static then
+         (* A configured query keeps the main journal in place. *)
+         box ~min_width:0 ~max_width:224 ~shrink:1. children
+       else
+         link ~url:("#/page/" ^ uuid) ~target:`self_
+           ~min_width:0 ~max_width:224
+           ~foreground:"var(--ls-primary-text-color)" children)
   in
   let segment_icon name =
     Ui_components.with_props [Ui_components.Prop.opacity 0.7]
@@ -2762,7 +2767,7 @@ let result_breadcrumb_row ?(static = false) blocks : t =
   Ui_components.with_props
     [Ui_components.Prop.font_size "14px"; Ui_components.Prop.opacity 0.7;
      Ui_components.Prop.hover_opacity 1.]
-    (row ~margin_left:16 ~margin_top:8 ~gap:4 ~cross:`center ~min_height:21
+    (row ~min_width:0 ~margin_left:16 ~margin_top:8 ~gap:4 ~cross:`center ~min_height:21
       (List.concat (List.mapi (fun i el -> if i = 0 then [el] else [separator; el]) crumbs)))
 
 (* ---------- foldable groups ---------- *)

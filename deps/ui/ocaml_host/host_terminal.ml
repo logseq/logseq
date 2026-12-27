@@ -71,6 +71,16 @@ let cell_metrics =
 let node_sessions : (int, string) Hashtbl.t = Hashtbl.create 16
 let last_focused_terminal = ref None
 
+(* Cache local geometry from the painted grid. Reading a Ghostty frame
+   decodes the entire viewport, so never do it in the idle loop. *)
+let carets : (int, rect * bool) Hashtbl.t = Hashtbl.create 4
+
+let caret id (box : rect) =
+  if rect_empty box then None else
+  Option.map (fun ((r : rect), blink) ->
+    { r with x = box.x +. r.x; y = box.y +. r.y }, blink)
+    (Hashtbl.find_opt carets id)
+
 let register_node store node =
   let id = Lui_store.node_id node in
   match session_of_node store id with
@@ -88,7 +98,7 @@ let prune_unmounted store =
       (fun node _ acc -> if is_terminal store node then acc else node :: acc)
       node_sessions []
   in
-  List.iter (Hashtbl.remove node_sessions) stale
+  List.iter (fun id -> Hashtbl.remove node_sessions id; Hashtbl.remove carets id) stale
 
 let paper = Ui_theme.application_background
 
@@ -102,9 +112,10 @@ let apply_theme ghost =
   let ansi = Ui_theme.terminal_palette (if dark then Dark else Light) ~resolve:theme_rgb in
   Ghostty.set_theme ghost ~dark ~fg ~bg ~ansi
 
-let paint ~repaint:_ ctx store node frame_rect =
+let paint ~blink_on ~ime ~measure ctx store node frame_rect =
   let node_id = Lui_store.node_id node in
   register_node store node;
+  Hashtbl.remove carets node_id;
   let scale = ctx.Lui_paint.scale in
   let cell_width, cell_height = cell_metrics scale in
   let chunks = ref [] in
@@ -131,6 +142,7 @@ let paint ~repaint:_ ctx store node frame_rect =
           ccontinuous = false;
         });
         let cw = float cell_width and ch = float cell_height in
+        let selection = Option.get (Theme_vars.color_of "var(--ls-selection-background-color)") in
         Array.iter
           (fun row ->
              let row_y = frame_rect.y +. float row.Ghostty.y *. ch in
@@ -144,8 +156,9 @@ let paint ~repaint:_ ctx store node frame_rect =
                   in
                   let x = frame_rect.x +. float cell.Ghostty.x *. cw in
                   let cell_rect = rect x row_y cw ch in
-                  if background <> default_bg || cell.Ghostty.selected then
+                  if background <> default_bg then
                     emit (solid_fill cell_rect (rgb background));
+                  if cell.Ghostty.selected then emit (solid_fill cell_rect selection);
                   let invisible = cell.Ghostty.flags land Ghostty.flag_invisible <> 0 in
                   if cell.Ghostty.text <> "" && String.trim cell.Ghostty.text <> "" && not invisible then begin
                     let alpha = if cell.Ghostty.flags land Ghostty.flag_faint <> 0 then 155 else 255 in
@@ -170,12 +183,29 @@ let paint ~repaint:_ ctx store node frame_rect =
         if frame.Ghostty.cursor.visible then begin
           let cx = frame_rect.x +. float frame.Ghostty.cursor.x *. cw in
           let cy = frame_rect.y +. float frame.Ghostty.cursor.y *. ch in
+          let composing = Lui_ime.composing ime in
+          let blink = frame.cursor.blinking && not composing in
+          let cx = if not composing then cx else begin
+            let text = ime.Lui_ime.marked_text in
+            let offset = Text_engine.utf8_cursor text ime.cursor in
+            let dx, _ = measure node_id (String.sub text 0 offset) in
+            let width, _ = measure node_id text in
+            let left = Float.max frame_rect.x (Float.min cx (frame_rect.x +. frame_rect.w -. width)) in
+            let area = rect left cy width ch in
+            emit (solid_fill area (rgb default_bg));
+            emit_ops (ctx.Lui_paint.hooks.Lui_paint.text_ops node_id area (rgb default_fg) text);
+            emit (solid_fill (rect left (cy +. ch -. scale) width scale) (rgb default_fg));
+            Float.min (left +. dx) (frame_rect.x +. frame_rect.w -. scale)
+          end in
+          Hashtbl.replace carets node_id
+            (rect (cx -. frame_rect.x) (cy -. frame_rect.y) cw ch, blink);
           let cursor_color =
             match frame.Ghostty.cursor_color with
             | Some value -> rgb ~alpha:190 value
             | None -> rgb ~alpha:190 default_fg
           in
-          match frame.Ghostty.cursor.style with
+          if not blink || blink_on then
+          match (if composing then Ghostty.Bar else frame.Ghostty.cursor.style) with
           | Ghostty.Bar ->
             emit (solid_fill (rect cx cy (Float.max 1. (cw *. 0.12)) ch) cursor_color)
           | Ghostty.Underline ->
@@ -235,16 +265,61 @@ let handle_wheel store ~scale ~hit_path x y dy =
        Terminal_pane.scroll_rows session rows;
        true)
 
-let handle_input store ~scale ~rect_of:_ ~hit_path ~focused ~focus input =
+type gesture = Select of Ghostty.point | Carry of float * float | Expanded
+let gesture = ref None
+let cancel_drag () = gesture := None
+
+let selection_text store focused =
+  Option.bind (session_of_node store focused) Terminal_pane.selection_text
+
+let handle_input store ~scale ~rect_of ~hit_path ~focused ~drop ~focus input =
+  let cell node x y =
+    let box : rect = rect_of node in
+    let w, h = cell_metrics scale in
+    let index p origin size step =
+      let step = float step in
+      max 0 (min (int_of_float (size /. step) - 1)
+        (int_of_float ((p *. scale -. origin) /. step))) in
+    index x box.x box.w w, index y box.y box.h h
+  in
+  let drag ~release x y =
+    let current = !gesture in
+    if release then cancel_drag ();
+    match current with
+    | Some (node, session, action) when session_of_node store node = Some session ->
+        (match action with
+         | Select start ->
+             let last = cell node x y in
+             Terminal_pane.select session (if start = last then Clear else Range (start, last))
+         | Carry (sx, sy) when release ->
+             if Float.hypot (x -. sx) (y -. sy) < 4. then Terminal_pane.select session Clear
+             else Option.iter (drop ~x ~y) (Terminal_pane.selection_text session)
+         | _ -> ());
+        true, []
+    | _ -> cancel_drag (); false, []
+  in
   match input with
   | Lui_window.Input.Move (x, y) ->
     pointer_position := (x, y);
-    false, []
-  | Lui_window.Input.Button_down (x, y, _, _, _) ->
+    drag ~release:false x y
+  | Lui_window.Input.Button_up (x, y, Left, _) -> drag ~release:true x y
+  | Lui_window.Input.Button_down (x, y, button, clicks, _) ->
     pointer_position := (x, y);
     let path = hit_path ~x:(x *. scale) ~y:(y *. scale) in
     (match terminal_in_path store path with
-     | Some node -> true, focus node
+     | Some node ->
+         if button = Left then begin
+           Option.iter (fun session ->
+             let point = cell node x y in
+             let action =
+               if clicks >= 3 then (Terminal_pane.select session (Line point); Expanded)
+               else if clicks = 2 then (Terminal_pane.select session (Word point); Expanded)
+               else if Terminal_pane.selected session point then Carry (x, y)
+               else (Terminal_pane.select session Clear; Select point)
+             in
+             gesture := Some (node, session, action)) (session_of_node store node)
+         end;
+         true, focus node
      | None -> false, [])
   | Lui_window.Input.Wheel (_, dy) when dy <> 0. ->
     let x, y = !pointer_position in
@@ -255,11 +330,20 @@ let handle_input store ~scale ~rect_of:_ ~hit_path ~focused ~focus input =
   | _ ->
     match input, session_of_node store focused with
     | Lui_window.Input.Key_down (key, mods, _), Some session ->
-      if input_is_paste_shortcut key mods then begin
+      if key = Escape && !gesture <> None then (cancel_drag (); true, [])
+      else if input_is_paste_shortcut key mods then begin
+        Terminal_pane.select session Clear;
         clipboard_paste session;
         true, []
-      end else if input_is_copy_shortcut key mods then
+      end else if input_is_copy_shortcut key mods then begin
+        Option.iter (fun text -> ignore (Lui_shell.clipboard_write text))
+          (Terminal_pane.selection_text session);
         true, []
+      end else if key = Other 4 && mods.meta && not (mods.alt || mods.shift || mods.ctrl) then begin
+        Terminal_pane.select session All;
+        true, []
+      end else if mods.meta || (mods.ctrl && mods.alt && (key = Arrow_left || key = Arrow_right)) then
+        false, []
       else if mods.Lui_window.Input.shift && not (mods.ctrl || mods.alt || mods.meta)
               && (key = Lui_window.Input.Page_up || key = Lui_window.Input.Page_down) then begin
         let rows =
@@ -271,11 +355,13 @@ let handle_input store ~scale ~rect_of:_ ~hit_path ~focused ~focus input =
           (if key = Lui_window.Input.Page_up then rows else -rows);
         true, []
       end else begin
+        Terminal_pane.select session Clear;
         Terminal_pane.scroll_bottom session;
         Terminal_pane.input_key session key mods;
         true, []
       end
     | Lui_window.Input.Text_input text, Some session ->
+      Terminal_pane.select session Clear;
       Terminal_pane.scroll_bottom session;
       Terminal_pane.input_text session text;
       true, []

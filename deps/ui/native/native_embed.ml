@@ -1108,6 +1108,43 @@ let prepare_window_close () =
   (* The window can accept another annotation while editor saves drain. *)
   Pdf.await_writes ()
 
+(* Resolve the destination at mouse-up. A tool pane can own keyboard focus
+   while an unrelated document is still the active route. *)
+let enqueue_pane_drop ~pane ~target ~sibling content =
+  Host.enqueue (fun () ->
+    let open Layout_model in
+    let ( let* ) = Option.bind in
+    let destination =
+      let* st = !Layout_state.st_ref in
+      let* leaf = find_leaf_in (Runtime.signal_get st.layout) pane in
+      match leaf.payload with
+      | Home | Page _ | Anchored_page _ | Block _ when not (Ui_services.env_publishing ()) ->
+          Some st
+      | _ -> None in
+    Option.iter (fun st ->
+      Layout_state.focus st pane;
+      match content with
+      | `Png bytes ->
+          Option.iter (fun (upload : Editor_actions.asset_upload) ->
+            let upload = { upload with upload_target = target; upload_sibling = sibling;
+              upload_empty = false } in
+            Asset_dom.upload_png ~upload bytes)
+            (Editor_actions.capture_asset_upload ~drop_target:target ())
+      | `Text (text, source) when String.trim text <> "" ->
+          let title, props =
+            match source with
+            | Some url when String.starts_with ~prefix:"https://" url ||
+                            String.starts_with ~prefix:"http://" url ->
+                text ^ "\n\n— " ^ url,
+                [Wire.String "logseq.property.node/display-type", Wire.Keyword "quote"]
+            | _ -> text, [] in
+          let block = Wire.Map
+            ([Wire.String "block/uuid", Wire.Uuid (Platform.random_uuid ());
+              Wire.String "block/title", Wire.String title] @ props) in
+          ignore (Outliner_ops.apply_and_refresh ~opts:(Outliner_ops.op_opts "insert-blocks")
+            [Outliner_ops.insert_blocks ~bottom:(not sibling) [block] target ~sibling])
+      | `Text _ -> ()) destination)
+
 let enqueue_platform_event name payload =
   Host.enqueue (fun () -> Platform.emit_event name payload)
 

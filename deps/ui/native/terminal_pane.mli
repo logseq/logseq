@@ -27,3 +27,7 @@ val focus : string -> bool -> unit
 val scroll_rows : string -> int -> unit
 val scroll_bottom : string -> unit
 val resize : string -> cols:int -> rows:int -> cell_width:int -> cell_height:int -> unit
+
+val select : string -> Ghostty.selection -> unit
+val selected : string -> Ghostty.point -> bool
+val selection_text : string -> string option

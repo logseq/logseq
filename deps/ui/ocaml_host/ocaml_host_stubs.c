@@ -865,6 +865,7 @@ typedef struct {
   int repainting;
   void *titlebar_down;
   double titlebar_down_x, titlebar_down_y;
+  double webview_x, webview_y;
 } LogseqWindowState;
 
 static void *logseq_get_window_data(SDL_Window *window, const char *key) {
@@ -2183,6 +2184,11 @@ static void logseq_note_webview_press(SDL_Window *window, id cocoa, id event) {
   for (id view = hit; view; view = send(view, sel_registerName("superview"))) {
     if (((BOOL (*)(id, SEL, Class))objc_msgSend)(
         view, sel_registerName("isKindOfClass:"), webview)) {
+      LogseqWindowState *state = logseq_get_window_data(window, logseq_window_key);
+      int height;
+      SDL_GetWindowSize(window, NULL, &height);
+      state->webview_x = point.x;
+      state->webview_y = height - point.y;
       /* AppKit owns this press. Queue only a notification, in order
          with any title keystrokes SDL has already received. */
       SDL_Event notice = {0};
@@ -2195,6 +2201,19 @@ static void logseq_note_webview_press(SDL_Window *window, id cocoa, id event) {
   }
 }
 
+void *logseq_pane_window(int window_id) {
+  return logseq_cocoa_window(SDL_GetWindowFromID(window_id));
+}
+
+bool logseq_notify_pane_drop(int window_id) {
+  SDL_Event notice = {0};
+  notice.type = SDL_EVENT_USER;
+  notice.user.windowID = window_id;
+  notice.user.code = 0x4c535044; /* LSPD: pane drop */
+  return SDL_PushEvent(&notice);
+}
+
+extern void logseq_install_pane_drop(void *window, int window_id, Class cls);
 static IMP logseq_window_send_event_parent;
 static void logseq_window_send_event(id self, SEL selector, id event) {
   long type = ((long (*)(id, SEL))objc_msgSend)(event, sel_registerName("type"));
@@ -2259,6 +2278,7 @@ static void logseq_install_window_dragging(SDL_Window *window) {
   }
   ((void (*)(id, SEL, int))objc_msgSend)(
       cocoa, sel_registerName("setMovableByWindowBackground:"), 0);
+  logseq_install_pane_drop(cocoa, SDL_GetWindowID(window), objc_getClass("SDL3Window"));
   /* Window Server can begin native titlebar tracking before sendEvent:.
      Opt out before the gesture; only our explicit drag handoff may move it. */
   ((void (*)(id, SEL, int))objc_msgSend)(cocoa, sel_registerName("setMovable:"), 0);
@@ -9295,4 +9315,19 @@ CAMLprim value logseq_native_warp_image(value target_v, value source_v, value ma
     }
   }
   CAMLreturn(Val_unit);
+}
+
+CAMLprim value logseq_webview_press_point(value id_v) {
+  CAMLparam1(id_v);
+  CAMLlocal1(point);
+#if defined(__APPLE__)
+  SDL_Window *window = SDL_GetWindowFromID(Int_val(id_v));
+  LogseqWindowState *state = logseq_get_window_data(window, logseq_window_key);
+  point = caml_alloc_tuple(2);
+  Store_field(point, 0, caml_copy_double(state->webview_x));
+  Store_field(point, 1, caml_copy_double(state->webview_y));
+  CAMLreturn(point);
+#else
+  caml_failwith("WebKit press requires a Cocoa window");
+#endif
 }

@@ -95,3 +95,5 @@ val lightbox_zoomed_image_id : string
 val lightbox_image_id : string
 val close_video_fullscreen : unit -> unit
 val media_playback_source : string -> string
+
+val upload_png : upload:Editor_actions.asset_upload -> string -> unit

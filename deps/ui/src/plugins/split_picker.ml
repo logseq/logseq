@@ -5,7 +5,7 @@ module C = Core_plugins
 
 type target = Document of L.payload | Create of string | Launch of (unit -> L.payload)
 type choice = { title : string; icon : string; target : target }
-type results = Searching | Ready of choice list | Failed
+type results = Searching | Ready of string * choice list | Failed
 
 let result_label title =
   String.split_on_char '\n' title
@@ -61,19 +61,25 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
     Option.iter Ui_services.timers_clear_timeout !timer;
     timer := None in
   Signal.on_dispose ctx.ui_scope invalidate;
-  let choices model q results =
-    let title = String.trim q in
+  let choices model results =
+    let title = match results with Ready (q, _) -> q | _ -> "" in
     let documents = match results with
       | Searching | Failed -> []
-      | Ready rows when title <> "" && not (List.exists (function
+      | Ready (_, rows) when title <> "" && not (List.exists (function
           | { target = Document (L.Page _); title = name; _ } ->
               Fuzzy.lowercase name = Fuzzy.lowercase title
           | _ -> false) rows) ->
           rows @ [{ title = I18n.t1 "split.search/create-page" title;
              icon = "plus"; target = Create title }]
-      | Ready rows -> rows in
+      | Ready (_, rows) -> rows in
     plugins model title @ documents in
-  let current () = choices (Runtime.model ()) (Runtime.signal_get query) (Runtime.signal_get results) in
+  (* Keep the entire previous list mounted until the matching answer arrives.
+     Old results must never activate against a different input. *)
+  let current () =
+    match Runtime.signal_get results with
+    | Ready (q, _) as data when q = String.trim (Runtime.signal_get query) ->
+        choices (Runtime.model ()) data
+    | _ -> [] in
   let select item =
     invalidate ();
     match item.target with
@@ -117,13 +123,12 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
   let submit () =
     match List.nth_opt (current ()) (Runtime.signal_get cursor) with
     | Some item -> select item
-    | None -> pending := Runtime.signal_get results = Searching in
+    | None -> pending := Runtime.signal_get results <> Failed in
   let update raw =
     pending := false;
     invalidate ();
     Signal.set query raw;
     Signal.set cursor 0;
-    Signal.set results Searching;
     let q = String.trim raw and request = !generation in
     let publish value =
       if request = !generation && Runtime.repo () = repo then begin
@@ -137,7 +142,7 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
         let rows = match rows with
           | Wire.List xs | Wire.Array xs -> xs
           | _ -> failwith "Invalid split search result" in
-        publish (Ready (List.filter_map (document ~recent:(q = "")) rows
+        publish (Ready (q, List.filter_map (document ~recent:(q = "")) rows
                      |> List.take (if q = "" then 5 else 12)));
         resolve ()) |> catch (fun err ->
           Ui_services.log_error ("Split search failed", err);
@@ -169,10 +174,10 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
         ~on_input:update ~on_navigate:navigate
         ~on_submit:submit [])
     ; scroll ~grow:1. ~min_height:0
-        [ reactive ~equal:(fun (a, q, r, ps) (b, q2, r2, ps2) ->
-            a.Model.graph_config == b.Model.graph_config && q = q2 && r == r2 && ps = ps2)
-          (fun model q data _ ->
-            let rows = choices model q data in
+        [ reactive ~equal:(fun (a, r, ps) (b, r2, ps2) ->
+            a.Model.graph_config == b.Model.graph_config && r == r2 && ps = ps2)
+          (fun model data _ ->
+            let rows = choices model data in
             let notice = match data, rows with
               | Failed, _ -> [text ~value:(I18n.t "search/select-error") []]
               | Ready _, [] -> [text ~value:(I18n.t "search/no-result") []]
@@ -183,5 +188,6 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
               (Ui_components.button ~key ~accessibility_identifier:key
                 ~variant:`ghost ~main:`start ~text_alignment:`start ~height:36 ~min_width:0
                 ~background:(reactive (fun n -> if i = n then "var(--lx-gray-04)" else "transparent") (Signal.value cursor))
-                ~icon:(`app item.icon) ~text:(result_label item.title) ~on_press:(fun () -> select item) [])) rows @ notice))
-            (Runtime.model_signal ()) (Signal.value query) (Signal.value results) destinations ] ])
+                ~icon:(`app item.icon) ~text:(result_label item.title) ~on_press:(fun () ->
+                  Option.iter select (List.nth_opt (current ()) i)) [])) rows @ notice))
+            (Runtime.model_signal ()) (Signal.value results) destinations ] ])

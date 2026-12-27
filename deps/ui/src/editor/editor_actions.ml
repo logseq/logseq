@@ -2711,10 +2711,16 @@ let select_footer ~scope owner =
     !(S.scroll_key_into_view) owner
   end
 
+let navigation_scope () =
+  let scope = S.selection_scope () in
+  if scope = "main" || S.is_pane_scope scope then
+    Option.value (!S.focused_pane_scope ()) ~default:scope
+  else scope
+
 let initial_selection_available () =
   S.editing () = None
   &&
-  (let scope = S.selection_scope () in
+  (let scope = navigation_scope () in
    let st = S.selection_state () in
    S.String_set.is_empty st.S.selected
    && st.S.selected_footer = None
@@ -2724,7 +2730,8 @@ let initial_selection_available () =
 (* move selection up/down one block (single-block arrow nav in normal
    mode, plain move for shift-extend callers) *)
 let move_selection_focus up =
-  let scope = S.selection_scope () in
+  let scope = navigation_scope () in
+  if scope <> S.selection_scope () then clear_selection ~scope ();
   let uuids = match selected_uuids (), (S.value ()).selected_footer with
     | [], Some owner -> [owner]
     | uuids, _ -> uuids in

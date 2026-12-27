@@ -12,7 +12,16 @@ let () =
     assert (cells.(0).text = "H" && cells.(1).text = "i" && cells.(2).text = "中");
     assert (cells.(0).foreground = Some 0x010203);
     assert (cells.(0).flags land Ghostty.flag_bold <> 0);
-    assert (image.cursor.x = 4);
+    assert (image.cursor.x = 4 && image.cursor.blinking);
+    write "\027[2 q";
+    assert (not (frame ()).cursor.blinking);
+    write "\027[0 q";
+    assert (frame ()).cursor.blinking;
+    Ghostty.select term (Ghostty.Range ((0, 0), (3, 0)));
+    assert (Ghostty.selected term (1, 0));
+    assert (Ghostty.selection_text term = Some "Hi中");
+    Ghostty.select term Ghostty.Clear;
+    assert (Ghostty.selection_text term = None);
     let theme dark fg bg =
       Ghostty.set_theme term ~dark ~fg ~bg ~ansi:[|0; 0xb32222|];
       let next = frame () in

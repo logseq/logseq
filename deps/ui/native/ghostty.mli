@@ -67,3 +67,10 @@ val flag_inverse : int
 val flag_invisible : int
 val flag_strikethrough : int
 val flag_overline : int
+
+type point = int * int
+type selection = Clear | All | Word of point | Line of point | Range of point * point
+
+external select : t -> selection -> unit = "logseq_ghostty_select"
+external selected : t -> point -> bool = "logseq_ghostty_selected"
+external selection_text : t -> string option = "logseq_ghostty_selection_text"

@@ -55,6 +55,7 @@ type state = {
   mutable browser_node : int option;
   mutable browser_committed : string;
   mutable browser_command : string;
+  mutable browser_min_width : float;
 }
 
 type t = {
@@ -604,6 +605,31 @@ let load view = function
   | Lui_webview.File path -> Lui_webview.load_file view path
   | Lui_webview.Empty -> assert false
 
+(* A responsive page gets the pane's actual width. Scale only documents
+   that overflow at normal zoom. Remember the measured width so widening
+   the pane can undo our zoom without probing at two scales every frame. *)
+let fit_browser state view width =
+  let zoom () =
+    let factor = if state.browser_min_width <= width then 1.
+      else max 0.65 (width /. state.browser_min_width) in
+    if abs_float (Lui_webview.zoom view -. factor) > 0.001 then
+      Lui_webview.set_zoom view factor in
+  zoom ();
+  if width > 0. && state.browser_min_width <= width then begin
+    let generation = state.load_generation in
+    Lui_webview.call_async view
+      {|const root = document.scrollingElement || document.documentElement;
+        return root.scrollWidth > root.clientWidth + 1 ? root.scrollWidth : 0;|}
+      (fun result ->
+        if state.load_generation = generation && Option.exists ((==) view) state.view
+           && (Lui_webview.frame view).w = width then
+          match int_of_string_opt result with
+          | Some pixels when pixels > 0 ->
+              state.browser_min_width <- float_of_int pixels;
+              zoom ()
+          | _ -> ())
+  end
+
 let ensure t state source content ~local_path ~pin_host ~frame ~clipped =
   let source_changed = state.source <> source || state.content <> content in
   let element_fullscreen content = Platform.is_mac () && content = Video in
@@ -636,8 +662,11 @@ let ensure t state source content ~local_path ~pin_host ~frame ~clipped =
       reset_player state;
       log "webview reload id=%d src=%s" state.id source
     end;
+    let previous_width = (Lui_webview.frame view).w in
     Lui_webview.layout_webview_clipped view ~frame ~clip:clipped;
     Lui_webview.set_visible view true;
+    if content = Browser && previous_width <> frame.w && not source_changed then
+      fit_browser state view frame.w;
     if Lazy.force debug then begin
       let placed = Lui_webview.frame view in
       log "webview layout id=%d host=%.1f,%.1f %.1fx%.1f logical=%.1f,%.1f %.1fx%.1f"
@@ -700,6 +729,13 @@ let set_focus t target =
     t.focused <- target;
     if t.window_focused then apply_focus target true
   end
+
+(* AppKit clicks on a WKWebView bypass the SDL mouse event path. *)
+let focus_browser t node =
+  set_focus t (Hashtbl.to_seq_values t.states
+    |> Seq.find (fun state -> state.browser_node = Some node))
+
+let clear_focus t = set_focus t None
 
 let hide t state =
   state.input_frame <- None;
@@ -912,7 +948,7 @@ let state_for t id content =
       ; local_media_committed = false; source_rejected = false
       ; cache_bypass_requested = false; load_generation = 0
       ; browser_token = None; browser_node = None; browser_committed = ""
-      ; browser_command = "" }
+      ; browser_command = ""; browser_min_width = 0. }
     in
     Hashtbl.add t.states id state;
     state
@@ -1236,6 +1272,9 @@ let drain_state state =
             emit_browser_event state "error" ~error:message (Some view) url;
           log "webview load error id=%d url=%s error=%s" state.id url message
         | Lui_webview.Did_commit url when state.content = Browser ->
+          state.load_generation <- state.load_generation + 1;
+          state.browser_min_width <- 0.;
+          if Lui_webview.zoom view <> 1. then Lui_webview.set_zoom view 1.;
           let url = if url <> "" then url else Lui_webview.url view in
           state.browser_committed <- url;
           state.source <- url;
@@ -1250,6 +1289,7 @@ let drain_state state =
           log "webview finish id=%d url=%s" state.id url;
           if state.content = Browser then begin
             let url = if url <> "" then url else Lui_webview.url view in
+            fit_browser state view (Lui_webview.frame view).w;
             emit_browser_event state "finish" (Some view) url
           end;
           if macos_remote_video state then watch_video_mute state view;

@@ -308,6 +308,10 @@ let upload_sources ?upload sources =
     |> ignore
   | _ -> ()
 
+let upload_png ~upload bytes =
+  let read () = Js.Promise.resolve (Some (Bytes.of_string bytes)) in
+  upload_sources ~upload ["image.png", prepare_bytes read]
+
 let open_regular_file path =
   try
     if (Unix.stat path).st_kind <> Unix.S_REG then None

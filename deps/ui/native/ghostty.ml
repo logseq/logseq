@@ -184,3 +184,10 @@ let parse_frame data =
   end
 
 let frame t = parse_frame (frame_bytes t)
+
+type point = int * int
+type selection = Clear | All | Word of point | Line of point | Range of point * point
+
+external select : t -> selection -> unit = "logseq_ghostty_select"
+external selected : t -> point -> bool = "logseq_ghostty_selected"
+external selection_text : t -> string option = "logseq_ghostty_selection_text"

@@ -137,6 +137,8 @@ CAMLprim value logseq_ghostty_create(value vcols, value vrows) {
     CAMLreturn(result);
   }
 
+  bool blink = true;
+  ghostty_terminal_set(session->terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &blink);
   size_t scrollback_lines = 10000;
   ghostty_terminal_set(session->terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES,
                        &scrollback_lines);
@@ -236,6 +238,83 @@ CAMLprim value logseq_ghostty_scroll_bottom(value handle) {
     (void)ghostty_terminal_scroll_viewport(session->terminal, behavior);
   }
   CAMLreturn(Val_unit);
+}
+
+static GhosttyPoint viewport_point(value xy) {
+  return (GhosttyPoint){ .tag = GHOSTTY_POINT_TAG_VIEWPORT,
+    .value.coordinate = { .x = Int_val(Field(xy, 0)), .y = Int_val(Field(xy, 1)) } };
+}
+
+CAMLprim value logseq_ghostty_select(value handle, value action) {
+  GhosttyTerminal terminal = lsq_session(handle)->terminal;
+  GhosttySelection selection = {0};
+  GhosttyResult status;
+  if (Is_long(action)) {
+    if (Int_val(action) == 0) {
+      ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SELECTION, NULL);
+      return Val_unit;
+    }
+    status = ghostty_terminal_select_all(terminal, &selection);
+  } else {
+    GhosttyGridRef start = {0};
+    if (ghostty_terminal_grid_ref(terminal, viewport_point(Field(action, 0)), &start) != GHOSTTY_SUCCESS)
+      return Val_unit;
+    switch (Tag_val(action)) {
+      case 0: { /* Word */
+        GhosttyTerminalSelectWordOptions opts = GHOSTTY_INIT_SIZED(GhosttyTerminalSelectWordOptions);
+        opts.ref = start;
+        status = ghostty_terminal_select_word(terminal, &opts, &selection);
+        break;
+      }
+      case 1: { /* Line */
+        GhosttyTerminalSelectLineOptions opts = GHOSTTY_INIT_SIZED(GhosttyTerminalSelectLineOptions);
+        opts.ref = start;
+        status = ghostty_terminal_select_line(terminal, &opts, &selection);
+        break;
+      }
+      default: /* Range */
+        selection.start = start;
+        status = ghostty_terminal_grid_ref(terminal, viewport_point(Field(action, 1)), &selection.end);
+    }
+  }
+  ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SELECTION,
+                       status == GHOSTTY_SUCCESS ? &selection : NULL);
+  return Val_unit;
+}
+
+CAMLprim value logseq_ghostty_selected(value handle, value xy) {
+  GhosttyTerminal terminal = lsq_session(handle)->terminal;
+  GhosttySelection selection;
+  bool inside = false;
+  if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) == GHOSTTY_SUCCESS)
+    ghostty_terminal_selection_contains(terminal, &selection, viewport_point(xy), &inside);
+  return Val_bool(inside);
+}
+
+CAMLprim value logseq_ghostty_selection_text(value handle) {
+  CAMLparam1(handle);
+  CAMLlocal1(text);
+  GhosttyTerminal terminal = lsq_session(handle)->terminal;
+  GhosttySelection selection;
+  GhosttyFormatter formatter;
+  if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) != GHOSTTY_SUCCESS ||
+      ghostty_formatter_terminal_new(NULL, &formatter, terminal) != GHOSTTY_SUCCESS)
+    CAMLreturn(Val_none);
+  uint8_t *data = NULL;
+  size_t len = 0;
+  bool unwrap = true;
+  bool ok = ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection) == GHOSTTY_SUCCESS &&
+    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap) == GHOSTTY_SUCCESS &&
+    ghostty_formatter_format_alloc(formatter, NULL, &data, &len) == GHOSTTY_SUCCESS;
+  ghostty_formatter_free(formatter);
+  if (!ok) CAMLreturn(Val_none);
+  if (!len) {
+    ghostty_free(NULL, data, len);
+    CAMLreturn(Val_none);
+  }
+  text = caml_alloc_initialized_string(len, (const char *)data);
+  ghostty_free(NULL, data, len);
+  CAMLreturn(caml_alloc_some(text));
 }
 
 CAMLprim value logseq_ghostty_mode(value handle, value vmode) {

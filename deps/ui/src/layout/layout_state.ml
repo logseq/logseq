@@ -530,6 +530,8 @@ let focus_destination layout fallback =
   let id = main_leaf_id layout in
   match L.find_leaf_in layout id with
   | Some {payload = L.Terminal _; _} -> focus_control (Printf.sprintf "#terminal-%d" id)
+  | Some {payload = L.Browser _; _} when Option.is_some fallback ->
+      focus_control (Printf.sprintf "#browser-%d-address" id)
   | _ -> Option.iter focus_control fallback
 
 let reveal_workspace st =

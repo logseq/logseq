@@ -210,7 +210,9 @@ let view ~frame leaf_id initial =
               ~accessibility_identifier:(Printf.sprintf "browser-%d-reload" leaf_id)
               ~disabled_signal:(reactive (fun url -> url = "") target_s)
               (fun () -> send_command "reload")
-          ; Ui_components.with_props
+          ; Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+              (row ~grow:1. ~min_width:0 ~width:0 ~height:32 ~cross:`center ~padding_horizontal:2
+                [Ui_components.with_props
               [Ui_components.Prop.focus_shadow Ui_navigation.field_focus;
                Ui_components.Prop.focus_within_background Ui_navigation.field_active]
               (Ui_components.input ~key:"address" ~autofocus:(initial = "") ~grow:1. ~min_width:0 ~height:28
@@ -223,7 +225,7 @@ let view ~frame leaf_id initial =
               ~on_input:(fun value ->
                 Signal.set draft value;
                 if Runtime.signal_get error <> "" then Signal.set error "")
-              ~on_submit:submit [])
+              ~on_submit:submit [])])
           ]
     in
     frame (Some toolbar) (

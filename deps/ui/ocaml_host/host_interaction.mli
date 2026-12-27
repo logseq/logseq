@@ -33,6 +33,7 @@ val outliner_vertical_key_first :
   bool
 val logical_scroll_offset :
   current_scale:float -> pending_rescale:float option -> float -> float
+val in_active_pane : Lui_store.t -> int -> bool
 val navigation_pane :
   Lui_store.t ->
   overlay:int ->
