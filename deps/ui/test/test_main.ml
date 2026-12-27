@@ -5159,6 +5159,41 @@ let test_cards_state () =
           && Runtime.signal_get pane_cards.Cards_state.phase = "init"
           && Runtime.signal_get pane_cards.Cards_state.sel = -1))
 
+let test_shared_card_grade ~finish =
+  let saved = !model_stub and previous_worker = !Runtime.worker in
+  model_stub := {Model.initial with repo=Some "shared-review"};
+  let block = wmap ["db/id", Wire.Int 42; "block/title", Wire.String "Question";
+                    "block/uuid", Wire.Uuid "34284146-ab13-418f-95f2-ab3628b05131";
+                    "block/created-at", Wire.Int 1000] in
+  let writes = ref 0 in
+  ignore (Fake_worker.install (fun name _ -> match name with
+    | "thread-api/get-fsrs-due-card-block-ids" -> Wire.Array [Wire.Int 42]
+    | "thread-api/get-blocks" -> Wire.Array [wmap ["id", Wire.Int 42; "block", block]]
+    | "thread-api/pull" -> block
+    | "thread-api/apply-outliner-ops" -> incr writes; wmap []
+    | _ -> Wire.Array []));
+  let pane () = Cards_state.create (Signal.scheduler ()) in
+  let first = pane () and second = pane () in
+  List.iter Cards_state.start_all_cards [first; second];
+  let settle f = ignore (Js.Global.setTimeout ~f 0) in
+  settle (fun () ->
+    List.iter Cards_state.advance_phase [first; second];
+    Cards_state.rate first "good";
+    check "A pending grade disables ratings in both panes"
+      (Runtime.signal_get first.grading && Runtime.signal_get second.grading);
+    Cards_state.rate second "easy";
+    (* Re-enter the same deck before the asynchronous write completes. *)
+    Cards_state.start_all_cards first;
+    settle (fun () ->
+      check "Concurrent ratings write one schedule" (!writes = 1);
+      check "Both the reopened deck and its sibling finish the card"
+        (List.for_all (fun (st : Cards_state.t) ->
+           Runtime.signal_get st.pos = 1 && not (Runtime.signal_get st.grading)) [first; second]);
+      List.iter Cards_state.close [first; second];
+      Runtime.worker := previous_worker;
+      model_stub := saved;
+      finish ()))
+
 let test_cards_retry ~finish =
   let saved = !model_stub and previous_cards = !Cards_state.st_ref
   and previous_worker = !Runtime.worker in
@@ -8856,6 +8891,7 @@ let () =
     ; test_favorite_atomic_mutations
     ; test_sdk_search_page_filter
     ; test_cards_retry
+    ; test_shared_card_grade
     ; test_cmdk_filter_dispatch
     ; test_cmdk_enter_pending
     ; test_cmdk_block_reveal

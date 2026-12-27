@@ -63,17 +63,24 @@ let active st graph session =
   enabled () && Runtime.signal_get st.status <> Closed
   && repo () = graph && !(st.session) = session
 
+(* Mounted panes and the modal share in-flight ratings. Only due queues
+   drop a card when another session schedules it. *)
+type queue = { graph : string; review : t; practice : bool }
+let queues : queue list ref = ref []
+let pending_grades = Hashtbl.create 4
+
+let restart st =
+  queues := List.filter (fun q -> q.review != st) !queues;
+  incr st.session;
+  Runtime.signal_set st.grading false
+
 let accept_load st graph session =
   if not (enabled ()) || !(st.session) <> session then false
-  else if repo () <> graph then (Runtime.signal_set st.status Closed; false)
+  else if repo () <> graph then (restart st; Runtime.signal_set st.status Closed; false)
   else Runtime.signal_get st.status <> Closed
 
 let begin_load st =
   if Runtime.signal_get st.status <> Opening then Runtime.signal_set st.status Loading
-
-let restart st =
-  incr st.session;
-  Runtime.signal_set st.grading false
 
 let q repo query =
   Runtime.invoke2 "thread-api/q" (Wire.String repo)
@@ -222,6 +229,7 @@ let load_current st repo =
   match card_at (Runtime.signal_get st.cards) pos with
   | None -> Runtime.signal_set st.status Ready
   | Some eid ->
+      Runtime.signal_set st.grading (Hashtbl.mem pending_grades (repo, eid));
       begin_load st;
       (let blocks =
          Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
@@ -281,6 +289,7 @@ let load_current st repo =
 
 let load_cards ?(practice = false) st repo =
   restart st;
+  queues := { graph = repo; review = st; practice } :: !queues;
   let session = !(st.session) in
   begin_load st;
   Runtime.signal_set st.cur None;
@@ -348,34 +357,62 @@ let reload st =
 
 let refresh_due_count = ref (fun () -> ())
 
+let advance st graph =
+  Runtime.signal_set st.grading false;
+  set_phase st "init";
+  Runtime.signal_set st.pos (Runtime.signal_get st.pos + 1);
+  load_current st graph
+
+let set_pending graph eid pending =
+  if pending then Hashtbl.add pending_grades (graph, eid) ()
+  else Hashtbl.remove pending_grades (graph, eid);
+  List.iter (fun { graph = r; review; _ } ->
+    if r = graph && card_at (Runtime.signal_get review.cards)
+        (Runtime.signal_get review.pos) = Some eid then
+      Runtime.signal_set review.grading pending) !queues
+
+let complete_grade source session graph eid =
+  List.iter (fun { graph = r; review = st; practice } ->
+    let original = st == source && !(st.session) = session in
+    if r = graph && (original || not practice) then begin
+      let cards = Runtime.signal_get st.cards and pos = Runtime.signal_get st.pos in
+      if card_at cards pos = Some eid then advance st graph
+      else if Array.length cards = 0 && List.mem (Runtime.signal_get st.status) [Opening; Loading]
+      then load_cards st graph
+      else match Array.find_index ((=) eid) cards with
+        | Some i when i > pos ->
+            (* Keep the current question and all progress before it. *)
+            Runtime.signal_set st.cards
+              (Array.init (Array.length cards - 1) (fun j -> cards.(if j < i then j else j + 1)))
+        | _ -> ()
+    end) !queues
+
 (* cljs rate-card! -> repeat-card! -> set-block-properties! *)
 let rate st rating =
   let graph = repo () and session = !(st.session) in
   let pos = Runtime.signal_get st.pos in
-  let current () = active st graph session && Runtime.signal_get st.pos = pos in
-  if graph <> "" && current () && not (Runtime.signal_get st.grading) then
+  if graph <> "" && active st graph session && not (Runtime.signal_get st.grading) then
     let view = review_view false (Runtime.signal_get st.phase) in
     match card_at (Runtime.signal_get st.cards) pos with
     | Some eid when List.mem rating view.actions ->
-        Runtime.signal_set st.grading true;
+        set_pending graph eid true;
         (let* block = Pane.pull (descriptor ()) ~repo:graph eid in
          let* () =
-           if not (current ()) then Js.Promise.resolve ()
+           if not (enabled ()) || repo () <> graph then Js.Promise.resolve ()
            else
              let now = Int64.of_float (Ui_services.time_now ()) in
-             Pane.apply (descriptor ()) ~now ~action:rating block in
-         if current () then (
-           Runtime.signal_set st.grading false;
-           set_phase st "init";
-           Runtime.signal_set st.pos (pos + 1);
-           load_current st graph;
-           !refresh_due_count ());
+             let* () = Pane.apply (descriptor ()) ~now ~action:rating block in
+             if repo () = graph then (
+               complete_grade st session graph eid;
+               !refresh_due_count ());
+             Js.Promise.resolve () in
+         set_pending graph eid false;
          Js.Promise.resolve ())
         |> Js.Promise.catch (fun error ->
+          set_pending graph eid false;
           Ui_services.log_error ("Card grading failed", error);
-          if current () then (
-            Runtime.signal_set st.grading false;
-            Toast.error (I18n.t1 "ui/error-boundary-error" "cards-grade:failed"));
+          if repo () = graph then
+            Toast.error (I18n.t1 "ui/error-boundary-error" "cards-grade:failed");
           Js.Promise.resolve ())
         |> ignore
     | _ -> ()

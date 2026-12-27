@@ -356,18 +356,22 @@ test('split search previews multiline blocks without a loading row', () =>
     assert.equal((await api('Editor.getBlock', block.uuid)).title, title);
   }));
 
-async function reviewIntervals({ api, fixture }, custom) {
+async function reviewCard(api) {
   const page = await api('Editor.createPage', 'Recall practice', {}, { redirect: false });
   const [tag] = await api('Editor.getTagsByName', 'Card');
   const { blocks: [card] } = await api('cli.insertBlockTree', {
     targetId: page.uuid, blocks: [{ title: 'Question', children: [{ title: 'Answer' }] }],
   });
   await api('Editor.addBlockTag', card.uuid, tag.uuid);
+  return card;
+}
+
+async function openReview(fixture) {
   const send = (op, fields) => request(fixture, op, fields);
   const visible = async () => (await send('tree', { visible: true })).nodes;
   const click = async identifier => {
-    await waitFor(identifier, 5000, async () => (await visible()).some(n => n.identifier === identifier));
-    await send('click', { target: { identifier } });
+    const node = await waitFor(identifier, 5000, async () => (await visible()).find(n => n.identifier === identifier));
+    await send('click', { target: { id: node.id } });
   };
   await click('split-add');
   await waitFor('split search', 5000, async () =>
@@ -377,6 +381,32 @@ async function reviewIntervals({ api, fixture }, custom) {
     (await visible()).some(n => n.identifier?.startsWith('split-result-') && n.text === 'Flashcards'));
   await send('key', { key: 'Return' });
   await click('card-answers');
+  return { visible, click };
+}
+
+test('Flashcards panes grade a shared card once and allow deliberate practice', () =>
+  withApi(async ({ api, fixture }) => {
+    const card = await reviewCard(api);
+    const { visible, click } = await openReview(fixture);
+    await openReview(fixture);
+    const buttons = async name => (await visible()).filter(n => n.identifier === name);
+    await waitFor('two revealed cards', 5000, async () => (await buttons('card-good')).length === 2);
+    const reps = async () => {
+      const props = await api('Editor.getBlockProperties', card.uuid);
+      return props[':logseq.property.fsrs/state']?.reps;
+    };
+    await click('card-good');
+    await waitFor('both queues finished', 5000, async () => (await buttons('card-practice-again')).length === 2);
+    assert.equal(await reps(), 1);
+    await click('card-practice-again');
+    await click('card-answers');
+    await click('card-good');
+    await waitFor('practice grade', 5000, async () => (await reps()) === 2);
+  }));
+
+async function reviewIntervals({ api, fixture }, custom) {
+  await reviewCard(api);
+  const { visible, click } = await openReview(fixture);
   const ratings = async single => {
     const rows = await waitFor('revealed card in ' + (single ? 'single pane' : 'split'), 5000, async () => {
       const tree = await visible();
