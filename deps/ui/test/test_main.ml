@@ -833,11 +833,7 @@ let test_update_popups2 () =
   check "unlinked open toggles off" (not m8.unlinked_open);
   check "unlinked open toggles back"
     (Update.update m8 Action.Unlinked_toggle_open).unlinked_open;
-  let m11 = Update.update m8 Action.Help_toggle in
-  check "help open" m11.help_open;
-  check "help toggle back"
-    (not (Update.update m11 Action.Help_toggle).help_open);
-  let m12 = Update.update m11 Action.Toasts_clear in
+  let m12 = Update.update m8 Action.Toasts_clear in
   check "toasts cleared" (m12.toasts = []);
   (* Navigate_to resets all page-local UI state *)
   let dirty =

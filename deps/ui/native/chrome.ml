@@ -582,27 +582,8 @@ let overlays ?(quick_capture = false) (ms : Model.t Signal.signal) =
           else spacer ~key:"app-none" []) ms
     ]) ]))
 
-let help_menu_popup ~open_handbook () : t =
-  let close () = Runtime.send Action.Help_toggle; Runtime.flush () in
-  Help_view.help_menu ~close
-    ~open_handbook ~open_bug_report:(fun () -> Ui_services.nav_set_hash "#/bug-report") ()
-
-let help_area (ms : Model.t Signal.signal) : t =
-  Handbook.host ~controls:(fun open_handbook close_handbook -> Logseq_el.fragment
-    [ Ui_components.with_props
-            [Ui_components.Prop.position `fixed;Ui_components.Prop.inset_right 32.;
-             Ui_components.Prop.inset_bottom (float_of_int (16+performance_bar_height));
-             Ui_components.Prop.z_index 999]
-            (Help_view.help_trigger ~on_press:(fun () ->
-               close_handbook ();Runtime.send Action.Help_toggle;Runtime.flush ()) ())
-    ; reactive ~equal:(fun (a : Model.t) (b : Model.t) -> a.help_open = b.help_open) (fun (m : Model.t) ->
-          if m.help_open then
-            (* the dismiss catcher box is gone: the popover's own
-               on_dismiss fires on outside press (and, on web, outside
-               click on the positioner) *)
-            box ~key:"help-open" [ help_menu_popup ~open_handbook () ]
-          else spacer ~key:"help-closed" []) ms
-    ]) ()
+let help_area (_ms : Model.t Signal.signal) : t =
+  Handbook.host ~open_pane:Layout_state.open_handbook ~controls:(fun _ _ -> Logseq_el.nothing) ()
 
 (* cljs page.cljs not-found: replaces the whole app chrome. Rendered
    as a fixed overlay (remounting the whole app tree inside a dyn

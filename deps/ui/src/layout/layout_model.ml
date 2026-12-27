@@ -85,7 +85,7 @@ type floating = {
   z : int;
 }
 
-(* A pane that waits in the header, with the place and width to return to. *)
+(* A minimized pane, with the place and width to return to. *)
 type minimized = { column : int; share : float; pane : leaf }
 
 (* a workspace is one header tab: a full independent tiling layout *)
@@ -229,7 +229,7 @@ let rec map_leaf leaf_id f node =
 
 let update_leaf st leaf_id f =
   map_active st (fun w ->
-      (* leaves can live in the tree, in the header or in the floating layer *)
+      (* leaves can live in the tree, minimized or in the floating layer *)
       let root = map_leaf leaf_id f w.root in
       let floating =
         List.map

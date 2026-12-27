@@ -12,6 +12,9 @@ val name : id -> string
 val picker : Layout_model.payload
 val chats : Layout_model.payload
 val cards : Layout_model.payload
+val help : Layout_model.payload
+val handbook : string -> Layout_model.payload
+val is_handbook : Layout_model.payload -> bool
 val terminal_ids : Layout_model.t -> string list
 val owns_pane : Layout_model.payload -> bool
 val sdk_pane : string -> Layout_model.payload

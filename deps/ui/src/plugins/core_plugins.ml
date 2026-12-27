@@ -48,6 +48,11 @@ let picker = Layout_model.Plugin ("logseq.split-search", None)
 let chats = Layout_model.Plugin ("logseq.chats", None)
 let cards = Layout_model.Plugin ("logseq.flashcards", None)
 
+(* None is the Help menu. An empty Handbook path is the searchable index. *)
+let help = Layout_model.Plugin ("logseq.handbook", None)
+let handbook key = Layout_model.Plugin ("logseq.handbook", Some key)
+let is_handbook = function Layout_model.Plugin ("logseq.handbook", _) -> true | _ -> false
+
 let terminal_ids layout =
   let module L = Layout_model in
   let collect ids = function L.Terminal id -> id :: ids | _ -> ids in
@@ -62,4 +67,4 @@ let terminal_ids layout =
 let sdk_pane key = Layout_model.Plugin ("logseq.sdk-pane", Some key)
 let owns_pane = function
   | Layout_model.Plugin ("logseq.sdk-pane", Some _) -> true
-  | payload -> payload = chats || payload = picker || payload = cards || Layout_model.is_tool_payload payload
+  | payload -> is_handbook payload || payload = chats || payload = picker || payload = cards || Layout_model.is_tool_payload payload

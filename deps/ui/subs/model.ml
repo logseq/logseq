@@ -308,7 +308,6 @@ type t =
   ; toasts : toast list
   ; toast_next : int
   ; unlinked_open : bool
-  ; help_open : bool
   ; unlinked_blocks : block list
   ; rtc : rtc option
   ; index_build : index_build
@@ -358,7 +357,6 @@ let initial =
   ; toasts = []
   ; toast_next = 0
   ; unlinked_open = true
-  ; help_open = false
   ; unlinked_blocks = []
   ; rtc = None
   ; index_build =

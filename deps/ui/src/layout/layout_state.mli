@@ -78,6 +78,8 @@ val can_fwd : L.t -> bool
 val nav_back : t -> unit
 val nav_fwd : t -> unit
 val open_in_new_workspace : t -> L.payload -> unit
+val open_handbook : string -> bool
+val visit_handbook : t -> L.id -> query:string -> string -> unit
 val new_workspace : t -> unit
 val switch_workspace : t -> L.id -> unit
 val close_workspace : t -> L.id -> unit

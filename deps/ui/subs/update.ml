@@ -268,7 +268,6 @@ let update (model : t) (action : Action.t) : t =
   | Toasts_clear -> { model with toasts = [] }
   | Unlinked_toggle_open ->
       { model with unlinked_open = not model.unlinked_open }
-  | Help_toggle -> { model with help_open = not model.help_open }
   | Rtc_state rtc -> { model with rtc = Some rtc }
   | Rtc_state_clear -> { model with rtc = None }
   | Search_index_notice repo ->

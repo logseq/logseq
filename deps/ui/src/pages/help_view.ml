@@ -1,61 +1,40 @@
-(* The Help button, its menu, and the shortcut reference it opens. *)
-
 open Lui_elements
 
 let t = I18n.t
 
-let help_trigger ~on_press () =
-  let background="var(--lx-gray-02, var(--ls-secondary-background-color))" in
-  Ui_components.with_props
-    [Ui_components.Prop.opacity 0.7;Ui_components.Prop.hover_opacity 1.;
-     Ui_components.Prop.font_weight 700;
-     Ui_components.Prop.hover_background background;
-     Ui_components.Prop.hover_foreground "hsl(var(--foreground))";
-     Ui_components.Prop.pressed_opacity 1.]
-    (Ui_components.button ~text:"" ~key:"help" ~variant:`ghost ~label:(t "help/toggle-menu")
-      ~data_attrs:["data-tooltip", t "help.shortcuts/desc"]
-      ~accessibility_identifier:"help-menu-trigger" ~style_class:"cp__sidebar-help-btn"
-      ~width:32 ~height:32 ~min_width:32 ~min_height:32 ~padding:0 ~gap:0
-      ~main:`center ~cross:`center ~corner_radius:16 ~background
-      ~foreground:"hsl(var(--foreground))"
-      ~on_press:(fun _ -> on_press ())
-      [icon ~name:(Icons.name_ref "help-small") ~point_size:30 ~style_class:"ui__icon" []])
-
 let open_shortcuts () = Dialogs_state.open_ "shortcuts"
 
-let help_menu ~close ~open_handbook ~open_bug_report () =
-  let item key title icon_name action =
+let resources ?open_handbook ~shortcuts () =
+  let bug_report () =
+    match !Layout_state.st_ref with
+    | Some st when st.enabled -> Layout_state.open_in_new_workspace st (Layout_model.Screen Bug_report)
+    | _ -> Ui_services.nav_set_hash "#/bug-report" in
+  let item ?trailing key title icon_name action =
     Ui_components.with_props
-      [Ui_components.Prop.font_size "16px";Ui_components.Prop.line_height "24px";
+      [Ui_components.Prop.font_size "15px";Ui_components.Prop.line_height "22px";
        Ui_components.Prop.font_weight 400;Ui_components.Prop.foreground "var(--ls-primary-text-color)";
        Ui_components.Prop.hover_background "var(--ls-tertiary-background-color, var(--rx-gray-05))"]
       (Ui_components.button ~text:"" ~key ~variant:`ghost ~label:title
-        ~height:32 ~min_height:32 ~corner_radius:0 ~min_width:0
-        ~padding_horizontal:16 ~padding_vertical:4 ~main:`start ~cross:`center ~gap:8
-        ~on_press:(fun _ -> close ();action ())
-        [row ~opacity:0.4 [Icons.icon ~size:20. icon_name];text ~value:title []]) in
+        ~accessibility_identifier:key ~height:40 ~min_height:40 ~corner_radius:7 ~min_width:0
+        ~padding_horizontal:12 ~main:`start ~cross:`center ~gap:12
+        ~on_press:action
+        ([row ~opacity:0.68 [Icons.icon ~size:18. icon_name];
+          text ~value:title ~grow:1. ~min_width:0 ~truncate:true ~text_alignment:`start []] @
+         match trailing with
+         | None -> []
+         | Some name -> [row ~opacity:0.45 [Icons.icon ~size:15. name]])) in
   let external_item key label icon_name url =
-    item key (t label) icon_name (fun () -> Ui_services.env_open_url url) in
-  let separator key=divider ~key ~height:1 ~margin_vertical:8
+    item ~trailing:"arrow-up-right" key (t label) icon_name (fun () -> Ui_services.env_open_url url) in
+  let separator key=box ~key ~height:1 ~margin_vertical:8 ~margin_horizontal:12
     ~background:"hsl(var(--border))" [] in
-  Ui_components.with_props
-    [Ui_components.Prop.shadow "0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)"]
-    (popover ~key:"help-menu" ~style_class:"cp__sidebar-help-menu-popup"
-      ~accessibility_identifier:"help-menu"
-      ~data_attrs:["data-app-menu", "true"]
-      ~transition:Ui_components.popover_transition ~role:`dialog
-      ~target:(Anchor { side = `above; source = Target "help-menu-trigger";
-        align = `end_; offset = 8.; align_offset = 0. })
-      ~width:260 ~padding:0 ~border_width:1 ~border_color:"hsl(var(--border))"
-      ~corner_radius:8 ~background:"var(--ls-secondary-background-color, var(--rx-gray-03))"
-      ~on_dismiss:(fun _ -> close ())
-      [Ui_components.with_props [Ui_components.Prop.padding_top 12]
-        (column ~key:"hm-wrap"
-          [item "hm-handbook" (t "help/handbook") "book-2" open_handbook;
-           item "hm-shortcuts" (t "help.shortcuts/label") "command" open_shortcuts;
-           external_item "hm-docs" "help/docs" "help" "https://docs.logseq.com/";
+  column ~key:"help-resources" ~padding:12 ~min_width:0
+    [column ~key:"hm-wrap" ~accessibility_identifier:"help-resources" ~min_width:0
+       (Option.to_list (Option.map (item ~trailing:"chevron-right" "hm-handbook"
+          (t "help/handbook") "book-2") open_handbook) @
+        (if shortcuts then [item "hm-shortcuts" (t "help.shortcuts/label") "command" open_shortcuts] else []) @
+        [external_item "hm-docs" "help/docs" "book" "https://docs.logseq.com/";
            separator "hm-hr1";
-           item "hm-bug" (t "help/bug") "bug" open_bug_report;
+           item ~trailing:"chevron-right" "hm-bug" (t "help/bug") "bug" bug_report;
            external_item "hm-feature" "help/feature" "git-pull-request"
              "https://discuss.logseq.com/c/feedback/feature-requests/";
            external_item "hm-feedback" "help/submit-feedback" "messages" "https://discuss.logseq.com/c/feedback/13";
@@ -65,12 +44,12 @@ let help_menu ~close ~open_handbook ~open_bug_report () =
            separator "hm-hr3";
            external_item "hm-notes" "help/release-notes" "asterisk" "https://docs.logseq.com/#/page/changelog"]);
        Ui_components.with_props
-         [Ui_components.Prop.padding_left 44;Ui_components.Prop.padding_bottom 12;
+         [Ui_components.Prop.padding_left 42;Ui_components.Prop.padding_top 12;Ui_components.Prop.padding_bottom 12;
           Ui_components.Prop.font_size "12px";Ui_components.Prop.line_height "16px"]
-         (column ~key:"hm-ft" ~gap:4 ~opacity:0.3
+         (column ~key:"hm-ft" ~gap:4 ~opacity:0.55
            ([text ~value:("Logseq " ^ Version.app) []] @
             match Version.revision () with
-            | "" -> [] | revision -> [text ~value:(I18n.tf "help/revision" [revision]) []]))])
+            | "" -> [] | revision -> [text ~value:(I18n.tf "help/revision" [revision]) []]))]
 
 (* Shortcut reference shares rich rendering and the interactive Keymap with
    Settings; the enclosing dialog is its only scrolling surface. *)

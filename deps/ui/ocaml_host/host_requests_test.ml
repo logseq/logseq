@@ -15025,12 +15025,11 @@ let () = with_test_entry (fun () ->
   Logseq_codemirror.register registry;
   let backend={backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
-  let initial={Model.initial with phase=Model.Ready;repo=Some "shortcut-help-test";
-    help_open=true} in
+  let initial={Model.initial with phase=Model.Ready;repo=Some "shortcut-help-test"} in
   let app=Lui_app.create_with_extensions backend registry initial Update.apply
     (fun _ ms _ -> Ui_components.overlay_typography
       (Lui_elements.column ~foreground:"foreground"
-        [Help_view.shortcut_help ();Chrome.help_area ms])) in
+        [Help_view.shortcut_help ();Help_view.resources ~shortcuts:true ();Chrome.help_area ms])) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);Sidebar_state.st_ref:=previous_sidebar;
     Sidebar_state.model_signal:=previous_ms;Editor_state.extra_sources:=previous_sources;
@@ -15050,16 +15049,10 @@ let () = with_test_entry (fun () ->
       || List.exists has_label (Lui_store.child_ids store id) in
     let shortcut_entry ()=List.find (fun id -> Lui_store.bool_prop store id "press-enabled" && has_label id) (Lui_store.preorder store) in
     let send event=ignore (Lui_app.dispatch_event app event);ignore (Lui_app.flush app) in
-    let trigger=Option.get (Lui_store.find_identifier store "help-menu-trigger") in
-    check "Native floating Help must be a labelled standard button"
-      (Lui_store.kind store trigger="button" &&
-       Lui_store.string_prop store trigger "accessibility-label"=Some (I18n.t "help/toggle-menu"));
-    let popup=List.find (fun id -> Lui_store.kind store id="popover") (Lui_store.preorder store) in
-    check "Native Help menu must anchor to its live retained trigger"
-      (Lui_store.string_prop store popup "anchor-target"=Some "help-menu-trigger");
+    check "Native Help leaves the bottom corner free for panes"
+      (Lui_store.find_identifier store "help-menu-trigger"=None);
     send (Press (shortcut_entry ()));
-    check "Native Help shortcut action must open the dialog and close its popup"
-      (Dialogs_state.is_open "shortcuts" && not (Lui_app.model app).help_open);
+    check "Native Help shortcut action opens the dialog" (Dialogs_state.is_open "shortcuts");
     let ids=Lui_store.preorder store in
     check "Native shortcut help must include both real tables"
       (List.length (List.filter (fun id -> Lui_store.kind store id="table") ids)=2);
@@ -15657,7 +15650,7 @@ let () = with_test_entry (fun () ->
           expect "Window resizing must retain the open page menu" (popup ()=retained);
           Option.iter (fun id ->
             let r=W.Rects.get rects id in
-            let expected=Float.min 234. (height-.45.) in
+            let expected=Float.min 266. (height-.45.) in
             expect (Printf.sprintf "More must use live five-point viewport clearance: height=%.0f scale=%.0f actual=%.1f expected=%.1f"
               height scale (r.h/.scale) expected)
               (abs_float (r.y/.scale-.40.)<0.6 && abs_float (r.h/.scale-.expected)<0.6)) (popup ()))

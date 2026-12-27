@@ -1077,28 +1077,11 @@ let test_help () =
   Fun.protect ~finally:(fun () ->
     Runtime.read_model:=previous_read;
     Dialogs_state.close_named "shortcuts";
-    if (Signal.get ms).Model.help_open then send Action.Help_toggle;
     Runtime.flush ()) (fun () ->
-    let trigger=List.find (fun n -> M.string_prop n "accessibility-identifier"=Some "help-menu-trigger")
-      (M.all_nodes (tree ())) in
-    check "Floating Help is a labelled standard button"
-      (trigger.M.kind="button" && M.string_prop trigger "accessibility-label"=Some (I18n.t "help/toggle-menu"));
-    click_node trigger; Runtime.flush ();
-    check "The standard Help button opens its popup" (Signal.get ms).Model.help_open;
-    if (Signal.get ms).Model.help_open then (click_node trigger; Runtime.flush ());
-    check "The standard Help button closes its popup" (not (Signal.get ms).Model.help_open);
-    let open_shortcuts () =
-      send Action.Help_toggle;
-      let popup=List.find (fun n -> n.M.kind="popover" && has_tok n "cp__sidebar-help-menu-popup") (M.all_nodes (tree ())) in
-      check "Help menu uses its retained trigger instead of an empty parent anchor"
-        (M.string_prop popup "anchor-target"=Some "help-menu-trigger");
-      let target=List.find (fun n -> Hashtbl.find_opt n.M.props "press-enabled"=Some (Wv.BoolValue true)
-        && subtree_contains n (fun child -> M.string_prop child "text"=Some (I18n.t "help.shortcuts/label")))
-        (M.all_nodes (tree ())) in
-      click_node target; Runtime.flush () in
-    open_shortcuts ();
+    check "Help leaves the bottom corner free for minimized panes"
+      (find_where (fun n -> M.string_prop n "accessibility-identifier"=Some "help-menu-trigger")=[]);
+    Help_view.open_shortcuts ();Runtime.flush ();
     check "Help shortcut action opens the shortcuts dialog" (Dialogs_state.is_open "shortcuts");
-    check "Help shortcut action closes its popup" (not (Signal.get ms).Model.help_open);
     check "Shortcut help contains the trigger and Markdown tables"
       (List.length (find_where (fun n -> n.M.kind="table"))=2);
     has "text:\"Triggers\"";

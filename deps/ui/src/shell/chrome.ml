@@ -410,26 +410,25 @@ let main_content (ms : Model.t Signal.signal) : t =
                                      | None -> false)) )
                          ])
                        ms)
-                  [ reactive
-                     ~equal:Page.same_page_route
-                     (fun (m : Model.t) ->
-                       let style_class =
-                         match m.route with
+                  [ (* Page.region handles route changes. Rebuild its wrapper only when
+                       switching the actual layout, so route effects mount once. *)
+                    let plugin (m : Model.t) = match m.route with Model.Plugin_page _ -> true | _ -> false in
+                    reactive ~equal:(fun a b -> plugin a = plugin b)
+                     (fun model ->
+                       let style_class (m : Model.t) = match m.route with
                          | Model.Journals | Model.Home | Model.Plugin_page _ ->
                              "cp__content-wrap cp__content-wrap--flush"
-                         | _ -> "cp__content-wrap"
-                       in
-                       match m.route with
-                       | Model.Plugin_page _ ->
+                         | _ -> "cp__content-wrap" in
+                       Ui_parts.class_signal ms style_class @@
+                       if plugin model then
                            (* full-area webview plugin surfaces need
                               an unbroken flex column so the island
                               can grow to the viewport; other routes
                               keep the plain block wrapper *)
                            column ~key:"content-wrap" ~grow:1. ~min_height:0
-                             ~style_class
                              [ Page.region ms ]
-                       | _ ->
-                           box ~key:"content-wrap" ~style_class
+                       else
+                           box ~key:"content-wrap"
                              [ Page.region ms
                              ; (* pb-24 scroll breathing room as a
                                   typed spacer — keeps the
@@ -508,28 +507,8 @@ let overlays ?(quick_capture = false) (ms : Model.t Signal.signal) =
         ms
         ]))
 
-let help_menu_popup ~open_handbook : t =
- Lui_elements.scoped (fun _ ->
-  let close () = Runtime.send Action.Help_toggle; Runtime.flush () in
-  (Help_view.help_menu ~close
-    ~open_handbook ~open_bug_report:(fun () -> Ui_services.nav_set_hash "#/bug-report") ()))
-
-let help_area (ms : Model.t Signal.signal) : t =
-  Handbook.host ~controls:(fun open_handbook close_handbook -> Logseq_el.fragment
-    [ Ui_components.with_props
-        [ Ui_components.Prop.position `fixed
-        ; Ui_components.Prop.inset_bottom 16.
-        ; Ui_components.Prop.inset_right 32.
-        ; Ui_components.Prop.z_index 999 ]
-        (Help_view.help_trigger ~on_press:(fun () ->
-           close_handbook ();Runtime.send Action.Help_toggle;Runtime.flush ()) ())
-    ; reactive
-        ~equal:(fun (a : Model.t) (b : Model.t) -> a.help_open = b.help_open)
-        (fun (m : Model.t) ->
-          if m.help_open then help_menu_popup ~open_handbook
-          else spacer ~key:"help-none" [])
-        ms
-    ]) ()
+let help_area (_ms : Model.t Signal.signal) : t =
+  Handbook.host ~open_pane:Layout_state.open_handbook ~controls:(fun _ _ -> Logseq_el.nothing) ()
 
 (* cljs page.cljs not-found: replaces the whole app chrome. Rendered
    as a fixed overlay (remounting the whole app tree inside a reactive

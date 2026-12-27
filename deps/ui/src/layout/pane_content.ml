@@ -125,6 +125,7 @@ let payload_title item payload =
              | _ -> name) in
       let raw = if is_block then block_label raw else raw in
       display_title lookup_title raw
+  | L.Plugin ("logseq.handbook", _) -> t "nav/help"
   | L.Plugin _ when payload = Core_plugins.picker -> t "split.search/title"
   | L.Plugin _ when payload = Core_plugins.chats -> t "settings.core-plugins/chats"
   | L.Plugin _ when payload = Core_plugins.cards -> t "settings.features/enable-flashcards"
@@ -275,6 +276,13 @@ let pane_body st (leaf : L.leaf) =
       scroller ~all_pages:true
         [ column ~style_class:"ls-all-pages" ~grow:1. ~min_width:0 ~padding:16
             [ Views_view.view ~kind:Views_state.KAllPages ~owner:(Wire.String "$$$views") ] ]
+  | L.Plugin ("logseq.handbook", None) ->
+      let open_handbook () = Layout_state.visit_handbook st leaf.leaf_id ~query:"" "" in
+      scroller [Help_view.resources ~open_handbook ~shortcuts:true ()]
+  | L.Plugin ("logseq.handbook", Some key) ->
+      Handbook.pane ~key ~scroller:(fun children -> scroller children)
+        ~visit:(Layout_state.visit_handbook st leaf.leaf_id)
+        ~loaded:(fun () -> Layout_state.pane_loaded st leaf.leaf_id)
   | L.Plugin _ when leaf.payload = Core_plugins.picker ->
       let finish = Layout_state.finish_split st leaf.leaf_id in
       Split_picker.view ~leaf:leaf.leaf_id ~choose:(fun payload -> finish (Some payload))

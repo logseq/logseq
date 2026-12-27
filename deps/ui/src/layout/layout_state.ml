@@ -741,18 +741,23 @@ let close_floating st flo_id = apply st (fun l -> L.close_floating l flo_id)
 
 let raise_floating st flo_id = apply st (fun l -> L.raise_floating l flo_id)
 
-(* Header history follows the pane that owns the route. *)
-let can_back layout = L.can_back layout (route_owner_id layout)
-let can_fwd layout = L.can_fwd layout (route_owner_id layout)
+let history_owner layout =
+  let id = main_leaf_id layout in
+  match L.find_leaf_in layout id with
+  | Some leaf when Core_plugins.is_handbook leaf.payload -> id
+  | _ -> route_owner_id layout
+
+let can_back layout = L.can_back layout (history_owner layout)
+let can_fwd layout = L.can_fwd layout (history_owner layout)
 
 let nav_back st =
   let layout = Runtime.signal_get st.layout in
-  let mid = route_owner_id layout in
+  let mid = history_owner layout in
   if L.can_back layout mid then go_back st mid
 
 let nav_fwd st =
   let layout = Runtime.signal_get st.layout in
-  let mid = route_owner_id layout in
+  let mid = history_owner layout in
   if L.can_fwd layout mid then go_fwd st mid
 
 (* ---------- workspaces ---------- *)
@@ -763,6 +768,37 @@ let open_in_new_workspace st payload =
   else before_navigation st (fun () ->
   apply ~save:flush_persist st (fun l -> L.open_workspace l payload);
   follow_main_leaf st)
+
+let open_handbook key =
+  match !st_ref with
+  | Some st when st.enabled && Option.is_some st.repo ->
+      let w = L.active (Runtime.signal_get st.layout) in
+      let payload = if key = "" then Core_plugins.help else Core_plugins.handbook key in
+      (match List.find_opt (fun (leaf : L.leaf) -> Core_plugins.is_handbook leaf.payload)
+               (L.workspace_leaves w) with
+       | None -> if can_split w then open_split st payload else open_in_new_workspace st payload
+       | Some leaf ->
+           let id = leaf.leaf_id in
+           let visit l = if key = "" then l else L.navigate l id payload in
+           if Option.is_none (L.find_leaf id w.root) then
+             arrange ~move:(Pane_driver.Restore id) st (fun l -> visit (L.restore_leaf l id))
+           else begin
+             change_panes st (fun l -> visit (L.focus_leaf l id));
+             reveal_pane id
+           end);
+      true
+  | _ -> false
+
+let visit_handbook st id ~query key =
+  visit_history (fun l id ->
+    let leaf = Option.get (L.find_leaf_in l id) in
+    let from = match leaf.payload with
+      | L.Plugin ("logseq.handbook", Some path) ->
+          let path = List.hd (String.split_on_char '?' path) in
+          Core_plugins.handbook (if query = "" then path else path ^ "?" ^ query)
+      | L.Plugin ("logseq.handbook", None) -> Core_plugins.help
+      | _ -> invalid_arg "Expected a Help pane" in
+    L.navigate (L.replace_payload l id from) id (Core_plugins.handbook key)) st id
 
 let new_workspace st =
   if st.enabled then before_navigation st (fun () ->

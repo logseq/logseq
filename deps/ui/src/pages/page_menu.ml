@@ -318,6 +318,9 @@ let global_items () =
   ; icon_item "export" (I18n.t "export/graph") "database-export" (fun () ->
         close ();
         Sidebar_state.open_dialog "export-graph")
+  ; icon_item "help" (I18n.t "nav/help") "help" (fun () ->
+        close ();
+        Handbook.open_link "")
   ; icon_item "import" (I18n.t "import/title") "file-upload" (fun () ->
         close ();
         Ui_services.nav_set_hash "#/import")
@@ -359,7 +362,7 @@ let view (ax, atop, abot, with_app_items) (p : Model.page option) =
   in
   (* More owns its trigger on both hosts; pointer menus keep a frozen
      target rectangle. Typed anchors handle centering and upward placement. *)
-  Ui_components.menu_surface (popover ~key:"page-menu"
+  let surface = Ui_components.menu_surface (popover ~key:"page-menu"
     ~target:(Anchor {side = (if flip then `above else `below); source;
       align = (if with_app_items then `end_ else `center); offset = 0.;
       align_offset = (if with_app_items then -33. else 0.)})
@@ -388,7 +391,21 @@ let view (ax, atop, abot, with_app_items) (p : Model.page option) =
      | Some p, true ->
          page_items p @ [ separator "pg-app" ] @ global_items ()
      | Some p, false -> page_items p
-     | None, _ -> global_items ()))
+     | None, _ -> global_items ())) in
+  (* Keep the menu below its live anchor even when the new row would
+     otherwise push it to the side of a short window. *)
+  match source with
+  | Parent | Rect _ -> surface
+  | Target id ->
+      Lui_elements.scoped (fun ctx ->
+        match Ui_services.dom_by_id id with
+        | None -> surface
+        | Some trigger ->
+            let height = Ui_services.viewport_height_signal ~scheduler:ctx.ui_scheduler ~scope:ctx.ui_scope in
+            let available viewport =
+              let _, y, _, h = trigger.Ui_services.rect () in
+              max 0 (int_of_float (viewport -. y -. h -. 5.)) in
+            Ui_parts.int_prop Lui_protocol.MaxHeight ~value:(reactive available height) surface)
 
 (* Context menus have an explicit target. Only journal views can use
    today's journal as an implicit toolbar target. *)

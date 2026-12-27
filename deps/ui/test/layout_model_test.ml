@@ -353,6 +353,11 @@ let () =
      && M.content_x ~column:infinity ~frame:(r 6. 0. 700. 800.) ~final = 6.);
   check "the page ends inside its thumbnail"
     (let y, left, right = M.genie ~pane ~thumb 1. 0.5 in y = 26. && left = 1762. && right = 1824.);
+  let fold = r 1762. 956. 130. 31. in
+  check "the lower edge leads when folding to the bottom right"
+    (let top, x, _ = M.genie ~pane ~thumb:fold 0.5 0. in
+     let bottom, x', _ = M.genie ~pane ~thumb:fold 0.5 1. in
+     x < x' && top < bottom && M.genie ~pane ~thumb:fold 1. 0.5 = (971.5, 1762., 1892.));
   let track = M.track ~now:0. M.arrange (r 0. 0. 100. 10.) (r 200. 0. 100. 10.) in
   M.advance ~now:0.06 track;
   let mid = M.rect_of track in

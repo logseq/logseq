@@ -17,18 +17,6 @@ let header_height = 36
 let leaf_title (leaf : L.leaf) =
   Pane_content.payload_title (Pane_items.find_item leaf.leaf_id) leaf.payload
 
-let leaf_icon (leaf : L.leaf) = `app (match leaf.payload with
-  | L.Home -> "calendar"
-  | L.Screen All_pages -> "files"
-  | L.Block _ -> "point"
-  | L.Browser _ -> "world"
-  | L.Terminal _ -> "terminal"
-  | L.Plugin _ when leaf.payload = Core_plugins.chats -> "messages"
-  | L.Plugin _ when leaf.payload = Core_plugins.cards -> "cards"
-  | L.Plugin _ when leaf.payload = Core_plugins.picker -> "search"
-  | L.Plugin _ -> "puzzle"
-  | _ -> "file")
-
 let surface = "var(--ls-primary-background-color, hsl(var(--background)))"
 
 (* ---------- pane header ---------- *)
@@ -82,7 +70,7 @@ let pane_grip st id =
       [ icon ~name:(`app "grip-vertical") ~point_size:14
           ~foreground:"hsl(var(--muted-foreground))" [] ])
 
-let pane_header st id toolbar =
+let pane_header ?(solo=false) st id toolbar =
   let layout = Signal.value st.Layout_state.layout in
   let leaf l = L.find_leaf_in l id in
   let control ?disabled key label name action =
@@ -99,7 +87,7 @@ let pane_header st id toolbar =
       ~opacity:(reactive (fun l -> if Layout_state.main_leaf_id l = id then 1. else 0.45) layout)
       ~transition:(Ui_navigation.transition "opacity 150ms ease")
       [ row ~key:"lead" ~cross:`center ~gap:2 ~grow:1. ~min_width:0 ~style_class:"ls-pane-lead"
-          (pane_grip st id :: (match toolbar with
+          ((if solo then [] else [pane_grip st id]) @ (match toolbar with
           | Some controls -> [controls]
           | None ->
           [ control ~disabled:(missing (fun (l : L.leaf) -> l.back)) "back" "ui/back" "arrow-left"
@@ -113,7 +101,7 @@ let pane_header st id toolbar =
               [ text ~value:(reactive title layout (Signal.value st.gen))
                   ~font_size:"0.75rem" ~font_weight:500 ~min_width:0
                   ~truncate:true ~white_space:`nowrap ~text_overflow:`ellipsis [] ] ]))
-      ; row ~key:"tail" ~cross:`center ~gap:2 ~shrink:0. ~style_class:"ls-pane-tail"
+      ; if solo then Logseq_el.nothing else row ~key:"tail" ~cross:`center ~gap:2 ~shrink:0. ~style_class:"ls-pane-tail"
           [ control "minimize" "ui/minimize-pane" "minus" (fun () -> Layout_state.minimize_leaf st id)
           ; control "close" "ui/close-pane" "x" (fun () -> Layout_state.close_leaf st id) ] ])
 
@@ -204,7 +192,10 @@ let pane_view st canvas ~places id =
         column ~grow:1. ~min_width:0 ~min_height:0
         [ reactive (fun single -> match single, toolbar with
             | false, _ -> pane_header st id toolbar
-            | true, None -> Logseq_el.nothing
+            | true, None ->
+                (match L.find_leaf_in (Runtime.signal_get st.layout) id with
+                 | Some leaf when Core_plugins.is_handbook leaf.payload -> pane_header ~solo:true st id None
+                 | _ -> Logseq_el.nothing)
             | true, Some controls -> standalone_toolbar controls) lone
         ; column ~key:"document" ~grow:1. ~min_height:0 ~min_width:0 ~style_class:"ls-pane-document"
           ~on_pointer_down:(fun (d : pointer_detail) -> if d.button = 0 then Layout_state.focus st id)
@@ -267,6 +258,159 @@ let pane_divider st ~places id =
 let plates = box ~key:"plates" ~style_class:"ls-pane-plates" ~inert:true []
 let actors = box ~key:"actors" ~style_class:"ls-pane-actors" ~inert:true []
 
+(* Folds belong to the active workspace and sit outside its horizontal scroller. *)
+let fold_style = function
+  | L.Home -> "calendar", "blue"
+  | L.Screen L.All_pages -> "files", "blue"
+  | L.Block _ -> "point", "blue"
+  | L.Browser _ -> "world", "green"
+  | L.Terminal _ -> "terminal", "slate"
+  | L.Pdf _ -> "file-type-pdf", "tomato"
+  | L.Plugin ("logseq.handbook", _) -> "help", "teal"
+  | L.Plugin _ as p when p = Core_plugins.chats -> "messages", "purple"
+  | L.Plugin _ as p when p = Core_plugins.cards -> "cards", "orange"
+  | L.Plugin _ as p when p = Core_plugins.picker -> "search", "slate"
+  | L.Plugin _ -> "puzzle", "purple"
+  | L.Page _ | L.Anchored_page _ -> "book-2", "blue"
+  | L.File _ | L.Screen _ -> "file", "slate"
+
+let fold_name (leaf : L.leaf) =
+  match leaf.payload with
+  | L.Browser url -> Option.value (Plugin_protocol.network_url_host url)
+      ~default:(t "settings.core-plugins/browser")
+  | L.Terminal _ -> Printf.sprintf {js|%s · %d|js} (leaf_title leaf) leaf.leaf_id
+  | L.File path -> Filename.basename path
+  | _ -> leaf_title leaf
+
+let fold_title layout (leaf : L.leaf) =
+  let title = fold_name leaf in
+  let duplicates = List.exists (fun (m : L.minimized) ->
+      m.pane.leaf_id <> leaf.leaf_id && fold_name m.pane = title) (L.active layout).minimized in
+  if duplicates then Printf.sprintf {js|%s · %d|js} title leaf.leaf_id else title
+
+let fold_menu st id =
+  Option.iter (fun anchor ->
+    Views_popup.show_menu ~anchor ~align_end:true
+      [ Views_popup.MItem (t "ui/restore-pane", fun () -> Layout_state.restore_leaf st id)
+      ; MItem (t "ui/move-pane-to-tab", fun () -> Layout_state.extract_leaf st id)
+      ; MSep
+      ; MItem (t "ui/close-pane", fun () -> Layout_state.close_leaf st id) ])
+    (Ui_services.dom_by_id (Pane_driver.thumb_id id))
+
+(* Read only content already in memory. Never wake a terminal or web view for a preview. *)
+let fold_preview st id title name hue =
+  let detail = match L.find_leaf_in (Runtime.signal_get st.Layout_state.layout) id with
+    | Some {payload = L.Plugin ("logseq.handbook", Some key); _} -> Handbook.topic_title key
+    | Some {payload = L.File path; _} -> Some path
+    | Some {payload = L.Browser url; _} when url <> "" -> Some url
+    | Some {payload = (L.Page _ | L.Anchored_page _ | L.Block _); _} ->
+        Option.bind (Pane_items.find_item id) (fun item ->
+          List.find_map (fun (block : Model.block) ->
+            let line = String.trim block.block_title in
+            if line = "" || line = title then None else Some (Pane_content.block_label line)) item.blocks)
+    | _ -> None in
+  let width = min 252 (Runtime.signal_get st.canvas_width - 32) in
+  let extra = match detail with
+    | None -> []
+    | Some value -> [Ui_components.with_props [Ui_components.Prop.opacity 0.72]
+        (text ~value ~font_size:"13px" ~line_height:"19px"
+           ~min_width:0 ~line_clamp:3 ~text_overflow:`ellipsis [])] in
+  Ui_components.with_props
+    [ Ui_components.Prop.position `absolute; Ui_components.Prop.inset_right 0.
+    ; Ui_components.Prop.inset_bottom 40.; Ui_components.Prop.pointer_enabled false
+    ; Ui_components.Prop.shadow "0 6px 22px rgb(0 0 0 / 0.12)" ]
+    (column ~accessibility_identifier:"pane-fold-preview" ~width ~padding:14 ~gap:9
+       ~background:surface ~corner_radius:12 ~border_width:1 ~border_color:"hsl(var(--border))"
+       ([ row ~gap:8 ~cross:`center
+            [ icon ~name:(`app name) ~point_size:17 ~foreground:("var(--rx-" ^ hue ^ "-11)") []
+            ; text ~value:title ~min_width:0 ~truncate:true ~font_size:"15px" ~font_weight:600 [] ] ]
+        @ extra @ [box ~height:1 ~background:"hsl(var(--border))" [];
+          row ~gap:6 ~cross:`center ~opacity:0.58
+            [Icons.icon ~size:14. "layout-columns";text ~font_size:"12px" ~value:(t "ui/restore-pane") []]]))
+
+let fold st ~limit ~hover id =
+  let describe l _gen = Option.map (fun (leaf : L.leaf) ->
+    fold_title l leaf, fold_style leaf.payload) (L.find_leaf_in l id) in
+  let button = function
+    | None -> Logseq_el.nothing
+    | Some (title, (name, hue)) ->
+        let color step = "var(--rx-" ^ hue ^ "-" ^ step ^ ")" in
+        let label =
+          if limit < 74 then [] else
+            [ text ~value:title ~font_size:"12px" ~line_height:"16px" ~font_weight:500
+                ~min_width:0 ~max_width:(limit - 44) ~truncate:true ~white_space:`nowrap
+                ~text_overflow:`ellipsis ~foreground:"var(--ls-primary-text-color)" [] ] in
+        let key = Pane_driver.thumb_id id in
+        Ui_components.with_props
+          [ Ui_components.Prop.shadow "0 2px 6px rgb(0 0 0 / 0.10)"
+          ; Ui_components.Prop.hover_background (color "04") ]
+          (Ui_components.button ~key ~variant:`ghost ~text:""
+            ~accessibility_identifier:key ~height:31 ~min_width:36 ~max_width:limit
+            ~padding_horizontal:9 ~padding_vertical:0 ~gap:6 ~corner_radius:9
+            ~border_width:1 ~border_color:(color "05") ~background:(color "02")
+            ~style_class:"ls-pane-thumb" ~label:title ~data_attrs:["data-tooltip", ""]
+            ~on_pointer_enter:(fun () -> hover (Some (id, title, name, hue)))
+            ~on_pointer_leave:(fun () -> hover None)
+            ~on_context_menu:(fun _ -> hover None; fold_menu st id)
+            ~on_press:(fun () -> Layout_state.restore_leaf st id)
+            (icon ~name:(`app name) ~point_size:16 ~foreground:(color "11") [] :: label))
+  in
+  Lui_elements.scoped (fun ctx ->
+    let description = Logseq_el.own ctx (Signal.map2 describe
+      (Signal.value st.Layout_state.layout) (Signal.value st.gen)) in
+    reactive ~equal:( = ) button description)
+
+let folds st =
+  let describe l width =
+    let ids = List.map (fun (m : L.minimized) -> m.pane.leaf_id) (L.active l).minimized in
+    let available = max 41 (width - 32) in
+    let count = List.length ids in
+    let capacity = max 1 (available / 41) in
+    let hidden = if count <= capacity then 0 else count - max 0 (capacity - 1) in
+    let limit = max 36 (min 144 (available / max 1 count - 5)) in
+    List.take hidden ids, List.drop hidden ids, limit in
+  let render (hidden, ids, limit) =
+    let more = match hidden with
+      | [] -> []
+      | _ ->
+          let key = "pane-folds-more" in
+          let menu () =
+            let layout = Runtime.signal_get st.Layout_state.layout in
+            Option.iter (fun anchor ->
+              Views_popup.show_menu ~anchor ~align_end:true
+                (List.filter_map (fun id ->
+                  Option.map (fun leaf -> Views_popup.MItem
+                    (fold_title layout leaf, fun () -> Layout_state.restore_leaf st id))
+                    (L.find_leaf_in layout id)) hidden))
+              (Ui_services.dom_by_id key) in
+          [ Ui_components.button ~key ~variant:`outline ~text:("+" ^ string_of_int (List.length hidden))
+              ~accessibility_identifier:key ~label:(t "header/more") ~width:36 ~height:31
+              ~padding:0 ~background:surface ~corner_radius:9 ~on_press:menu [] ] in
+    match more, ids with
+    | [], [] -> Logseq_el.nothing
+    | _ -> Lui_elements.scoped (fun ctx ->
+        let peek = Signal.state ctx.ui_scheduler None and timer = ref None in
+        let cancel () = Option.iter Ui_services.timers_clear_timeout !timer; timer := None in
+        Signal.on_dispose ctx.ui_scope cancel;
+        let hover entry =
+          cancel ();
+          Runtime.signal_set peek None;
+          if Option.is_some entry && Runtime.signal_get st.canvas_width >= 180 then
+            timer := Some (Ui_services.timers_timeout (fun () ->
+              timer := None; Runtime.signal_set peek entry; Runtime.flush ()) 320) in
+        Ui_components.with_props
+          [ Ui_components.Prop.position `absolute; Ui_components.Prop.inset_right 16.
+          ; Ui_components.Prop.inset_bottom 14.; Ui_components.Prop.z_index 10 ]
+          (row ~key:"pane-folds" ~accessibility_identifier:"pane-folds"
+            ~cross:`center ~gap:5 (more @ List.map (fold st ~limit ~hover) ids @
+              [reactive (function None -> Logseq_el.nothing
+                | Some (id, title, name, hue) -> fold_preview st id title name hue) (Signal.value peek)])))
+  in
+  Lui_elements.scoped (fun ctx ->
+    let layout = Signal.value st.Layout_state.layout in
+    let items = Logseq_el.own ctx (Signal.map2 describe layout (Signal.value st.canvas_width)) in
+    reactive ~equal:( = ) render items)
+
 let split_canvas st canvas =
   Lui_elements.scoped (fun ctx ->
     let own s = Logseq_el.own ctx s in
@@ -296,6 +440,7 @@ let split_canvas st canvas =
     (* The panes sit directly under the header. *)
     Ui_parts.int_prop Lui_protocol.PaddingBottom ~value:(reactive (fun l -> inset l / 2) layout)
     (Ui_parts.int_prop Lui_protocol.PaddingHorizontal ~value:(reactive (fun l -> inset l / 2) layout)
+    (Ui_components.with_props [Ui_components.Prop.position `relative]
     (column ~key:"tiling-root" ~grow:1. ~min_width:0 ~min_height:0
       ~style_class:"ls-workspace-split" ~on_frame:(measure_canvas st)
       ~background:split_background
@@ -312,7 +457,8 @@ let split_canvas st canvas =
                 ; keyed ~source:dividers ~key:Fun.id ~cmp:Int.compare
                     ~mount:(fun id -> pane_divider st ~places (Signal.get id))
                 ; actors ])) ]
-      ; Selection_bar.view ~panes:true ~model:(Runtime.model_signal ()) () ])))
+      ; folds st
+      ; Selection_bar.view ~panes:true ~model:(Runtime.model_signal ()) () ]))))
 
 let single_tool_leaf layout =
   match (L.active layout).root with
@@ -356,6 +502,9 @@ let single_canvas st canvas =
                     match single_tool_leaf l with
                     | Some leaf -> canvas.Layout_plugin.pane_content leaf.L.leaf_id
                         ~frame:(fun toolbar body -> match toolbar with
+                          | None when Core_plugins.is_handbook leaf.payload ->
+                              column ~grow:1. ~min_height:0
+                                [pane_header ~solo:true st leaf.leaf_id None; body]
                           | None -> body
                           | Some controls -> column ~grow:1. ~min_height:0
                               [standalone_toolbar controls; body])
@@ -366,69 +515,16 @@ let single_canvas st canvas =
 
 (* ---------- header controls ---------- *)
 
-let thumbnail st id =
-  let layout = Signal.value st.Layout_state.layout in
-  let menu () =
-    Option.iter (fun anchor ->
-      Views_popup.show_menu ~anchor
-        [ Views_popup.MItem (t "ui/restore-pane", fun () -> Layout_state.restore_leaf st id)
-        ; MItem (t "ui/move-pane-to-tab", fun () -> Layout_state.extract_leaf st id)
-        ; MSep
-        ; MItem (t "ui/close-pane", fun () -> Layout_state.close_leaf st id) ])
-      (Ui_services.dom_by_id (Pane_driver.thumb_id id)) in
-  let badge name = Ui_components.with_props
-      [ Ui_components.Prop.position `absolute
-      ; Ui_components.Prop.inset_top (-5.)
-      ; Ui_components.Prop.inset_left (-5.)
-      ; Ui_components.Prop.pointer_enabled false
-      ; Ui_components.Prop.shadow "0 0.5px 1.5px rgb(0 0 0 / 0.18)" ]
-      (row ~key:"badge" ~width:14 ~height:14 ~corner_radius:4 ~main:`center ~cross:`center
-        ~background:surface
-        [ icon ~name ~point_size:10 ~foreground:"hsl(var(--muted-foreground))" [] ]) in
-  let page title = Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
-      (row ~key:"page" ~width:60 ~height:26 ~padding_horizontal:9 ~padding_vertical:9
-        ~corner_radius:4 ~cross:`start
-        [ text ~value:title ~font_size:"8px" ~line_height:"10px" ~font_weight:600
-            ~white_space:`nowrap ~foreground:"var(--ls-primary-text-color)" [] ]) in
-  let button (title, name) = Ui_components.with_props
-    [ Ui_components.Prop.position `relative
-    ; Ui_components.Prop.shadow "0 1px 3px rgb(0 0 0 / 0.12)" ]
-    (Ui_components.button ~key:(Pane_driver.thumb_id id) ~variant:`ghost ~text:""
-      ~accessibility_identifier:(Pane_driver.thumb_id id)
-      ~width:62 ~height:28 ~min_width:62 ~padding:0 ~corner_radius:5
-      ~border_width:1 ~border_color:"hsl(var(--foreground) / 0.1)" ~background:surface
-      ~style_class:"ls-pane-thumb" ~label:title ~tooltip:title
-      ~on_context_menu:(fun _ -> menu ())
-      ~on_press:(fun _ -> Layout_state.restore_leaf st id)
-      [ page title; badge name ]) in
-  let describe l _gen = Option.fold ~none:("", `app "file")
-      ~some:(fun leaf -> leaf_title leaf, leaf_icon leaf) (L.find_leaf_in l id) in
-  (* Titles arrive after the pane, without a change to the layout. *)
-  Lui_elements.scoped (fun ctx ->
-    reactive button (Logseq_el.own ctx (Signal.map2 describe layout (Signal.value st.gen))))
-
-(* Minimized panes wait beside the button that opens new ones. *)
 let render_split_controls ctx : t =
   let st = ctx.Layout_plugin.state in
-  Lui_elements.scoped (fun ctx ->
-    let own s = Logseq_el.own ctx s in
-    let layout = Signal.value st.Layout_state.layout in
-    let minimized = own (Signal.cutoff ( = ) (own (Signal.map (fun l ->
-      List.map (fun (m : L.minimized) -> m.pane.leaf_id) (L.active l).minimized) layout))) in
-    let blocked = own (Signal.cutoff Bool.equal (own (Signal.map (fun l ->
-      not (Layout_state.can_split (L.active l))) layout))) in
-    row ~key:"split-controls" ~cross:`center ~gap:8 ~shrink:0.
-      [ keyed ~source:minimized ~key:Fun.id ~cmp:Int.compare
-          ~mount:(fun id -> thumbnail st (Signal.get id))
-      ; if_ ~test:(reactive (fun ids -> ids <> []) minimized)
-          (box ~key:"split-rule" ~width:1 ~height:16 ~background:"hsl(var(--border))" [])
-      ; Ui_components.chrome_button
-          (Ui_components.icon_button ~key:"split-add" ~accessibility_identifier:"split-add"
-            ~variant:`ghost ~size:`icon ~width:32 ~height:32
-            ~label:(t "ui/split-right") ~icon:(`app "layout-columns") ~disabled_signal:blocked
-            ~data_attrs:(["data-tooltip", t "ui/split-right"]
-              @ Keymap_data.tooltip_attrs "tabs/split")
-            ~on_press:(fun _ -> Layout_state.pick_split st) []) ])
+  let blocked layout = not (Layout_state.can_split (L.active layout)) in
+  Ui_components.chrome_button
+    (Ui_components.icon_button ~key:"split-add" ~accessibility_identifier:"split-add"
+      ~variant:`ghost ~size:`icon ~width:32 ~height:32
+      ~label:(t "ui/split-right") ~icon:(`app "layout-columns")
+      ~disabled:(reactive blocked (Signal.value st.layout))
+      ~data_attrs:(["data-tooltip", t "ui/split-right"] @ Keymap_data.tooltip_attrs "tabs/split")
+      ~on_press:(fun () -> Layout_state.pick_split st) [])
 
 (* ---------- header workspace tabs ---------- *)
 

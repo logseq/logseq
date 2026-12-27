@@ -1279,12 +1279,6 @@ let cocoa_editing_key ev =
 
 let on_global_key ev =
   if page_menu_key ev then ()
-  else if not ev.Ui_services.default_prevented
-     && (Runtime.model ()).Model.help_open && ev_key ev = "Escape"
-     && (closest "#help-menu" ev.Ui_services.target <> None
-         || closest "#help-menu-trigger" ev.Ui_services.target <> None) then (
-    ev.Ui_services.prevent_default ();
-    ev.Ui_services.stop_immediate ())
   else if ev.Ui_services.default_prevented || input_composing ev
      || closest ".pswp" ev.Ui_services.target <> None
      || control_owned_key ev || table_navigation_key ev || property_navigation_key ev
@@ -1534,7 +1528,7 @@ let on_normal_key ev =
       in
       if default_enabled then begin
         ev.Ui_services.prevent_default ();
-        Runtime.send Action.Help_toggle
+        Handbook.open_link ""
       end
   | _ -> (
       match shortcut_key ev with

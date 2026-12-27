@@ -217,7 +217,6 @@ type t = {
   toasts : toast list;
   toast_next : int;
   unlinked_open : bool;
-  help_open : bool;
   unlinked_blocks : block list;
   rtc : rtc option;
   index_build : index_build;

@@ -120,12 +120,13 @@ let genie_progress t =
     *. (cos (wd *. t) +. damping *. w /. wd *. sin (wd *. t)) in
   if t >= genie_duration then 1. else clamp 0. 1. value
 
-(* The outline of the row at [v], 0 at the top and 1 at the bottom. The top
-   leads. Every row follows its own curve toward the thumbnail. *)
+(* The outline of the row at [v], 0 at the top and 1 at the bottom. The edge
+   nearest the fold leads. Every row follows its own curve toward the thumbnail. *)
 let genie ~(pane : rect) ~(thumb : rect) p v =
-  let top = lerp pane.y thumb.y p in
-  let bottom = lerp (pane.y +. pane.h) (thumb.y +. thumb.h) (p *. p) in
-  let s = 1. -. v in
+  let below = thumb.y +. thumb.h /. 2. > pane.y +. pane.h /. 2. in
+  let top = lerp pane.y thumb.y (if below then p *. p else p) in
+  let bottom = lerp (pane.y +. pane.h) (thumb.y +. thumb.h) (if below then p else p *. p) in
+  let s = if below then v else 1. -. v in
   let row = 1. -. Float.pow (1. -. p) (1. +. 0.85 *. s +. 2.2 *. s *. s) in
   let left = lerp pane.x thumb.x row in
   let right = lerp (pane.x +. pane.w) (thumb.x +. thumb.w) row in
