@@ -63,6 +63,9 @@ let unlink pfs path =
   (try Sys.remove (abs_path pfs path) with _ -> ());
   Js.Promise.resolve ()
 
+let response_binary (response : Fetch.Response.t) =
+  Js.Promise.resolve response.body
+
 let sha256_hex (u8 : Js.Typed_array.Uint8Array.t) : string Js.Promise.t =
   Js.Promise.resolve
     (Digestif.SHA256.(to_hex (digest_bytes u8)))

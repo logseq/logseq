@@ -5,6 +5,7 @@ val publish_resource_context : repo:string -> unit
 val write_file :
   pfs -> string -> Js.Typed_array.Uint8Array.t -> unit Js.Promise.t
 val unlink : pfs -> string -> unit Js.Promise.t
+val response_binary : Fetch.Response.t -> string Js.Promise.t
 val sha256_hex : Js.Typed_array.Uint8Array.t -> string Js.Promise.t
 val utf8_bytes : string -> bytes
 val upload_body : bytes -> Fetch.BodyInit.t

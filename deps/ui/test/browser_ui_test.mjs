@@ -489,6 +489,59 @@ test('Help opens complete shortcut content and reopens collapsed panels', () => 
   assertShortcutHelp(evaluate(`(${measureShortcutHelp.toString()})(document)`));
 });
 
+test('Handbook searches text and shortcuts, jumps between sections and confirms practice imports', () => {
+  open();
+  const media = [
+    "<p><code>logseq query -g sample-personal --query '[:find ?title :where [?p :block/name ?title]]'</code></p>",
+    "<p><a href='https://docs.logseq.com/db/media/link.mp4'>Link a journal entry and find the original note on its project page · 0:14 · MP4</a></p>",
+    "<p><img src='media/references.webp' alt='A journal reference'></p>",
+  ].join('');
+  const paragraphs = '<p>Compare a recorded passage.</p>'.repeat(24);
+  const catalog = `{:title "Handbook" :popular-topics ["examples/student"]
+    :children [{:key "examples" :title "Examples" :children [
+      {:key "examples/student" :title "Review a lecture" :aliases ["mod+shift+p"]
+       :content "<h2 id='one'>First</h2>${media}${paragraphs}<h3 id='two'>Second</h3>${paragraphs}"}]}]}`;
+  evaluate(`(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = (url, options) => (url.url ?? String(url)) === "https://docs.logseq.com/db/handbooks.edn"
+      ? Promise.resolve(new Response(${JSON.stringify(catalog)}))
+      : fetch(url, options);
+    return true;
+  })()`);
+  button('Toggle help menu');
+  button('Handbook');
+  browser('fill', '#handbook-search', 'recorded passage');
+  browser('wait', '--fn', "document.querySelector('#handbook-panel').textContent.includes('Review a lecture')");
+  browser('fill', '#handbook-search', 'Ctrl+Shift+P');
+  browser('press', 'Enter');
+  browser('set', 'viewport', '380', '800');
+  browser('wait', '--fn', "document.querySelector('#handbook-scroll img')?.naturalWidth > 0");
+  assert.equal(evaluate(`(() => {
+    const root = document.querySelector('#handbook-scroll');
+    const video = root.querySelector('a[href$=".mp4"]');
+    const code = root.querySelector('code');
+    return root.clientWidth < 330 && root.scrollWidth === root.clientWidth &&
+      [code, video, root.querySelector('img')].every(el => el?.getBoundingClientRect().width > 0) &&
+      code.getBoundingClientRect().height > 30 && video.getBoundingClientRect().height > 30 &&
+      getComputedStyle(video).pointerEvents !== 'none';
+  })()`), true, 'Commands, video links and screenshots fit a narrow Handbook');
+  browser('set', 'viewport', '1280', '720');
+  browser('click', '#handbook-contents');
+  browser('press', 'Escape');
+  browser('wait', '--fn', "document.activeElement.id === 'handbook-contents' && !document.querySelector('#handbook-jump-two')");
+  for (const id of ['two', 'one']) {
+    browser('click', '#handbook-contents');
+    browser('focus', '#handbook-jump-' + id);
+    browser('press', 'Enter');
+    browser('wait', '--fn', `Math.abs(document.querySelector('#handbook-section-${id}').getBoundingClientRect().top -
+      document.querySelector('#handbook-scroll').getBoundingClientRect().top) < 2`);
+    assert.equal(evaluate('document.activeElement.id'), 'handbook-section-' + id);
+  }
+  clickInView('#handbook-practice');
+  browser('wait', '--fn', "[...document.querySelectorAll('input')].some(input => input.value === 'Practice - Student')");
+  browser('press', 'Escape');
+});
+
 test('Handbook preserves dashboard geometry, search focus and embedded media', () => {
   browser('set', 'viewport', '1280', '720');
   open();
@@ -530,7 +583,7 @@ test('Handbook preserves dashboard geometry, search focus and embedded media', (
   assertHandbookSearchPaint(paint(), handbookSearchPaintReference.light.focused);
   browser('fill', '#handbook-search', 'sync');
   browser('press', 'Tab');
-  assertHandbookSearchPaint(paint(), {...handbookSearchPaintReference.light.focused,shadows:[]});
+  assertHandbookSearchPaint(paint(), handbookSearchPaintReference.light.focused);
   browser('press', 'Enter');
   assertHandbookCleared(measure());
   for (const theme of ['dark','light']) {

@@ -3,6 +3,8 @@ type node = {
   title : string;
   description : string option;
   content : string option;
+  aliases : string list;
+  body_text : string;
   cover : string option;
   demos : string list;
   color : string option;
@@ -27,3 +29,4 @@ val asset_url : string -> string
 val search : ?within:string -> t -> string -> node list
 val reading_node : t -> string -> node option
 val adjacent : t -> string -> [< `Next | `Prev ] -> node option
+val sections : Render_html.node list -> (string * string * bool) list

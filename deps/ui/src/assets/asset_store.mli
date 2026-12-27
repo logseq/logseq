@@ -40,6 +40,7 @@ val backup_entries : repo:string -> include_file:(string -> bool) -> (string * s
 val clear_url : repo:string -> name:string -> unit
 val clear_repo_urls : repo:string -> unit
 val delete_asset : repo:string -> name:string -> unit Js.Promise.t
+val response_binary : Fetch.Response.t -> string Js.Promise.t
 val sha256_hex : Js.Typed_array.Uint8Array.t -> string Js.Promise.t
 val object_url :
   repo:string -> name:string -> mime:string -> string Js.Promise.t

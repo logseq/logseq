@@ -37,6 +37,11 @@ let escape id =
     Stub_dom.fire_on ~fields:["key",Js.Json.string "Escape";"keyCode",Js.Json.number 27.] target "keydown")
 
 let run ~finish =
+  check "Practice imports are limited to bundled example keys"
+    (List.for_all (fun name -> Option.is_some (Importer.practice_graph ("examples/" ^ name)))
+       ["personal";"writer";"student";"engineer";"researcher"] &&
+     Importer.practice_graph "examples/../personal"=None &&
+     Importer.practice_graph "https://example.org/graph.sqlite"=None);
   let initial_dialogs=(Dialogs_state.value ()).dialogs in
   let previous_send= !Runtime.app_send and previous_flush= !Runtime.app_flush and previous_read= !Runtime.read_model in
   let previous_sidebar= !Sidebar_state.st_ref and previous_ms= !Sidebar_state.model_signal
