@@ -26,7 +26,6 @@ let ref_hl : Model.hl option ref = ref None
 
 let same_pdf (opened : Model.pdf_asset) (requested : Model.pdf_asset) =
   opened.pdf_key = requested.pdf_key
-  && opened.pdf_original_path = requested.pdf_original_path
   && opened.pdf_block_uuid = requested.pdf_block_uuid
   && (requested.pdf_block_db_id = None
       || opened.pdf_block_db_id = requested.pdf_block_db_id)
