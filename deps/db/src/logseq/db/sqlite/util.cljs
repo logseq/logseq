@@ -37,6 +37,10 @@
            (catch :default e
              (prn ::write-transit-str (type o) o)
              (js/console.trace)
+             ;; The writer clears its cache once a write is done: one that
+             ;; fails leaves it, and the next write would write what this one
+             ;; cached as codes its reader can't read. A write clears it.
+             (transit/write writer nil)
              (throw e))))))
 
 (def read-transit-str
