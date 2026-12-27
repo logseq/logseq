@@ -1,0 +1,331 @@
+(ns frontend.handler.editor-leave-test
+  "Ways out of the editor that save the block being edited and leave once
+  that save has landed (Esc, a click outside, following a link, zooming),
+  while the save is on its way and the editor still open"
+  (:require [cljs.test :refer [is]]
+            [frontend.db :as db]
+            [frontend.handler.editor :as editor]
+            [frontend.handler.route :as route-handler]
+            [frontend.state :as state]
+            [frontend.test.helper :include-macros true :refer [deftest-async]]
+            [promesa.core :as p]))
+
+(defonce ^:private *session
+  ;; which edit, across the tests: an edit of one test is never another's
+  (atom 0))
+
+(def ^:private zoomed-in
+  "The block a zoom-out leaves, and its parent block"
+  {:block (random-uuid) :parent (random-uuid)})
+
+(defn- with-editor
+  "Calls `f` with a fake editor, each save of a block returning the next of
+  the promises `saves`. `f` gets `:edit!` (an edit of block id begins, its
+  text the id), `:type!` (text typed at the end), `:editing` (the block
+  edited, or nil), `:did` (what was done so far: `[:save id]`,
+  `[:select id]`, `[:clear]`, `[:follow page]`, `[:redirect id]`),
+  `:saved` (the editor's text at each save) and `:leave!` (calls a way
+  out). As the editor's, a save does
+  nothing while an IME composition is in progress
+  (`state/set-editor-in-composition!`) or a menu open
+  (`state/set-editor-action!`). Like the user's keys, each of `:edit!`,
+  `:type!` and `:leave!` is a task of its own: it returns a promise of the
+  next one."
+  [saves f]
+  (state/clear-editor-action!)
+  (state/set-editor-in-composition! false)
+  (let [*edit (atom nil)
+        *saves (atom saves)
+        *did (atom [])
+        *saved (atom [])
+        input #js {:value ""}]
+    (p/with-redefs [state/editing? #(some? @*edit)
+                    state/get-edit-block #(when-let [id @*edit] {:block/uuid id})
+                    state/get-edit-session #(deref *session)
+                    state/get-input #(when @*edit input)
+                    editor/save-current-block! (fn [& _]
+                                                 (when-not (or (state/editor-in-composition?)
+                                                               (state/get-editor-action))
+                                                   (swap! *did conj [:save @*edit])
+                                                   (swap! *saved conj (.-value input))
+                                                   (let [save (first @*saves)]
+                                                     (swap! *saves rest)
+                                                     save)))
+                    editor/editing-block-node #(some-> @*edit (as-> id #js {:id id}))
+                    state/exit-editing-and-set-selected-blocks! (fn [selected & _]
+                                                                  (reset! *edit nil)
+                                                                  (swap! *did conj [:select (.-id (first selected))]))
+                    state/clear-edit! (fn [& _]
+                                        (reset! *edit nil)
+                                        (swap! *did conj [:clear]))
+                    editor/get-nearest-page-or-url (constantly "gamma")
+                    editor/<follow-page-link! (fn [page]
+                                                (reset! *edit nil)
+                                                (swap! *did conj [:follow page]))
+                    db/entity (fn [& args]
+                                (let [[_ id] (last args)]
+                                  {:block/uuid id}))
+                    state/set-editing-block-id! (constantly nil)
+                    state/get-current-page #(str (:block zoomed-in))
+                    db/get-block-parent (fn [_] {:block/uuid (:parent zoomed-in)})
+                    route-handler/redirect-to-page! (fn [id]
+                                                      (swap! *did conj [:redirect id]))]
+      (f {:edit! (fn [id]
+                   (swap! *session inc)
+                   (reset! *edit id)
+                   (set! (.-value input) id)
+                   ;; as an edit begun does
+                   (swap! (:editor/session @state/state) inc)
+                   (p/delay 0))
+          :type! (fn [text]
+                   (set! (.-value input) (str (.-value input) text))
+                   (p/delay 0))
+          :leave! (fn [f]
+                    (f)
+                    (p/delay 0))
+          :editing #(deref *edit)
+          :did #(deref *did)
+          :saved #(deref *saved)}))))
+
+(defn- editor-clear!
+  []
+  (state/clear-editor-action!)
+  (state/set-editor-in-composition! false))
+
+(defn- waiting-on-the-editor?
+  "Whether a way out still waits for the editor to be able to save its
+   text: for the composition to end, the menu to close, or the edit to end."
+  []
+  (boolean
+   (some (fn [r] (some #(and (vector? %) (= ::editor/text-saveable (first %)))
+                       (keys (.-watches ^cljs.core/Atom r))))
+         [state/state (:editor/action @state/state)
+          (:editor/editing? @state/state) (:editor/session @state/state)])))
+
+(deftest-async esc-saves-text-typed-while-its-save-is-on-its-way-before-leaving
+  (p/do!
+   (let [save (p/deferred)
+         save-typed (p/deferred)]
+     (with-editor
+       [save save-typed]
+       (fn [{:keys [edit! type! leave! did saved editing]}]
+         (p/do!
+          (edit! "b3")
+          (type! " edited")
+          (leave! #(editor/escape-editing {:select? true}))
+          (type! "fresh")
+          (p/resolve! save true)
+          (p/delay 0)
+          (is (= [[:save "b3"] [:save "b3"]] (did))
+              "the save landed, the editor with text typed since: that's saved, the editor not left")
+          (is (= ["b3 edited" "b3 editedfresh"] (saved)) "the text typed is in the second save")
+          (is (= "b3" (editing)) "b3 is still edited")
+          (p/resolve! save-typed true)
+          (p/delay 0)
+          (is (= [[:save "b3"] [:save "b3"] [:select "b3"]] (did))
+              "once the text typed is saved, Esc leaves the editor and selects the block")))))
+   ;; a click outside the editor
+   (let [save (p/deferred)
+         save-typed (p/deferred)
+         save-typed-more (p/deferred)]
+     (with-editor
+       [save save-typed save-typed-more]
+       (fn [{:keys [edit! type! leave! did saved editing]}]
+         (p/do!
+          (edit! "b3")
+          (type! " edited")
+          (leave! #(editor/escape-editing {:select? false}))
+          (type! "fresh")
+          (p/resolve! save true)
+          (p/delay 0)
+          (type! " more")
+          (p/resolve! save-typed true)
+          (p/delay 0)
+          (is (= ["b3 edited" "b3 editedfresh" "b3 editedfresh more"] (saved))
+              "text typed while the text typed before is saved is saved in turn")
+          (is (= "b3" (editing)) "b3 is still edited")
+          (p/resolve! save-typed-more true)
+          (p/delay 0)
+          (is (= [[:save "b3"] [:save "b3"] [:save "b3"] [:clear]] (did))
+              "once all the text typed is saved, the editor is left")))))))
+
+(deftest-async esc-with-nothing-typed-while-its-save-is-on-its-way-leaves-once-it-lands
+  (let [save (p/deferred)]
+    (with-editor
+      [save]
+      (fn [{:keys [edit! type! leave! did]}]
+        (p/do!
+         (edit! "b3")
+         (type! " edited")
+         (leave! #(editor/escape-editing {:select? true}))
+         (is (= [[:save "b3"]] (did)) "the editor waits for the save")
+         (p/resolve! save true)
+         (p/delay 0)
+         (is (= [[:save "b3"] [:select "b3"]] (did))
+             "once the save lands, the editor is left, the block selected: no other save"))))))
+
+(deftest-async esc-waits-for-a-menu-or-a-composition-begun-while-its-save-is-on-its-way
+  (p/do!
+   (let [save (p/deferred)
+         save-typed (p/deferred)]
+     (with-editor
+       [save save-typed]
+       (fn [{:keys [edit! type! leave! did saved editing]}]
+         (p/do!
+          (edit! "b3")
+          (type! " edited")
+          (leave! #(editor/escape-editing {:select? true}))
+          ;; "#" opens the tag menu
+          (type! " #ta")
+          (state/set-editor-action! :page-search-hashtag)
+          (p/resolve! save true)
+          (p/delay 10)
+          (is (= [[:save "b3"]] (did))
+              "the save landed, the menu open: nothing saved from it, the editor not left")
+          (is (= "b3" (editing)) "b3 is still edited")
+          (is (waiting-on-the-editor?) "Esc waits for the menu to close")
+          ;; a choice in the menu: it closes the menu, then puts its text in
+          ;; once its own promises are done
+          (state/clear-editor-action!)
+          (p/then (p/resolved nil) #(type! "sk "))
+          (p/delay 10)
+          (is (= ["b3 edited" "b3 edited #task "] (saved))
+              "the text saved is the choice's, not what the menu had before it")
+          (p/resolve! save-typed true)
+          (p/delay 0)
+          (is (= [[:save "b3"] [:save "b3"] [:select "b3"]] (did)) "then Esc leaves the editor")
+          (is (not (waiting-on-the-editor?)) "nothing left waiting")))))
+   (let [save (p/deferred)
+         save-typed (p/deferred)]
+     (with-editor
+       [save save-typed]
+       (fn [{:keys [edit! type! leave! did saved editing]}]
+         (p/do!
+          (edit! "b3")
+          (type! " edited")
+          (leave! #(editor/escape-editing {:select? false}))
+          (type! " fresh")
+          (state/set-editor-in-composition! true)
+          (type! "你")
+          (p/resolve! save true)
+          (p/delay 10)
+          (is (= [[:save "b3"]] (did))
+              "the save landed mid-composition: nothing saved during it, the editor not left")
+          (is (= "b3" (editing)) "b3 is still edited")
+          ;; the composition commits
+          (state/set-editor-in-composition! false)
+          (type! "好")
+          (p/delay 10)
+          (is (= ["b3 edited" "b3 edited fresh你好"] (saved)) "once committed, the text typed is saved")
+          (p/resolve! save-typed true)
+          (p/delay 0)
+          (is (= [[:save "b3"] [:save "b3"] [:clear]] (did)) "then the editor is left")))))
+   (editor-clear!)))
+
+(deftest-async a-menu-left-open-while-esc-waits-holds-nothing
+  (p/do!
+   (let [save (p/deferred)]
+     (with-editor
+       [save]
+       (fn [{:keys [edit! type! leave! did editing]}]
+         (p/do!
+          (edit! "b3")
+          (type! " edited")
+          (leave! #(editor/escape-editing {:select? true}))
+          (type! " #ta")
+          (state/set-editor-action! :page-search-hashtag)
+          (p/resolve! save true)
+          (p/delay 50)
+          (is (= [[:save "b3"]] (did)) "the menu stays open: nothing saved, the editor not left")
+          (is (waiting-on-the-editor?) "Esc waits for the menu to close")
+          ;; the edit ends another way, the menu never closed
+          (edit! "b4")
+          (p/delay 10)
+          (is (not (waiting-on-the-editor?)) "once the edit is left, nothing waits on it")
+          (is (= [[:save "b3"]] (did)) "Esc, for b3's edit, does nothing in b4's")
+          (is (= "b4" (editing)) "b4 is edited")))))
+   (editor-clear!)))
+
+(deftest-async esc-whose-save-never-lands-holds-nothing
+  ;; the db worker never answers: Esc waits for its save as ever, the editor
+  ;; open and usable; nothing more waits on it, and another edit goes on
+  (let [never (p/deferred)
+        save-b4 (p/deferred)]
+    (with-editor
+      [never save-b4]
+      (fn [{:keys [edit! type! leave! did editing]}]
+        (p/do!
+         (edit! "b3")
+         (type! " edited")
+         (leave! #(editor/escape-editing {:select? true}))
+         (type! "fresh")
+         (p/delay 50)
+         (is (= [[:save "b3"]] (did)) "the save not landed: nothing more saved, the editor not left")
+         (is (= "b3" (editing)) "b3 is still edited, all the text typed in it")
+         (is (not (waiting-on-the-editor?)) "nothing waits on the editor")
+         (edit! "b4")
+         (type! " edited")
+         (leave! #(editor/escape-editing {:select? true}))
+         (p/resolve! save-b4 true)
+         (p/delay 0)
+         (is (= [[:save "b3"] [:save "b4"] [:select "b4"]] (did))
+             "Esc in another edit saves and leaves it once its own save lands"))))))
+
+(deftest-async follow-link-saves-text-typed-while-its-save-is-on-its-way-before-following
+  (let [save (p/deferred)
+        save-typed (p/deferred)]
+    (with-editor
+      [save save-typed]
+      (fn [{:keys [edit! type! leave! did saved]}]
+        (p/do!
+         (edit! "b3")
+         (type! " edited")
+         (leave! #(editor/follow-link-under-cursor!))
+         (type! "fresh")
+         (p/resolve! save true)
+         (p/delay 0)
+         (is (= [[:save "b3"] [:save "b3"]] (did)) "the text typed is saved, the link not followed yet")
+         (is (= ["b3 edited" "b3 editedfresh"] (saved)) "the text typed is in the second save")
+         (p/resolve! save-typed true)
+         (p/delay 0)
+         (is (= [[:save "b3"] [:save "b3"] [:follow "gamma"]] (did))
+             "once the text typed is saved, the link is followed"))))))
+
+(deftest-async zoom-saves-text-typed-while-its-save-is-on-its-way-before-zooming
+  (p/do!
+   (let [save (p/deferred)
+         save-typed (p/deferred)]
+     (with-editor
+       [save save-typed]
+       (fn [{:keys [edit! type! leave! did saved]}]
+         (p/do!
+          (edit! "b3")
+          (type! " edited")
+          (leave! #(editor/zoom-in!))
+          (type! "fresh")
+          (p/resolve! save true)
+          (p/delay 0)
+          (is (= [[:save "b3"] [:save "b3"]] (did)) "zooming in: the text typed is saved, no zoom yet")
+          (is (= ["b3 edited" "b3 editedfresh"] (saved)) "the text typed is in the second save")
+          (p/resolve! save-typed true)
+          (p/delay 0)
+          (is (= [[:save "b3"] [:save "b3"] [:redirect "b3"]] (did))
+              "once the text typed is saved, the zoom in on the block")))))
+   (let [save (p/deferred)
+         save-typed (p/deferred)]
+     (with-editor
+       [save save-typed]
+       (fn [{:keys [edit! type! leave! did saved]}]
+         (p/do!
+          (edit! "b3")
+          (type! " edited")
+          (leave! #(editor/zoom-out!))
+          (type! "fresh")
+          (p/resolve! save true)
+          (p/delay 0)
+          (is (= [[:save "b3"] [:save "b3"]] (did)) "zooming out: the text typed is saved, no zoom yet")
+          (is (= ["b3 edited" "b3 editedfresh"] (saved)) "the text typed is in the second save")
+          (p/resolve! save-typed true)
+          (p/delay 0)
+          (is (= [[:save "b3"] [:save "b3"] [:redirect (:parent zoomed-in)]] (did))
+              "once the text typed is saved, the zoom out to the parent")))))))

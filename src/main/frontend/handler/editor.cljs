@@ -1151,16 +1151,20 @@
         (route-handler/redirect-to-page! page)
         (state/pub-event! [:page/create page])))))
 
+(declare leave-once-saved)
+
 (defn follow-link-under-cursor!
   []
   (when-let [page (get-nearest-page-or-url)]
     (when-not (string/blank? page)
-      (p/do!
-       (state/clear-editor-action!)
-       (save-current-block!)
-       (if (re-find url-regex page)
-         (js/window.open page)
-         (<follow-page-link! page))))))
+      (let [follow! (leave-once-saved
+                     #(if (re-find url-regex page)
+                        (js/window.open page)
+                        (<follow-page-link! page)))]
+        (p/do!
+         (state/clear-editor-action!)
+         (save-current-block!)
+         (follow!))))))
 
 (defn open-link-in-sidebar!
   []
@@ -1186,33 +1190,36 @@
                           ((fn [id] [:block/uuid id]))
                           db/entity
                           :block/uuid)]
-      (state/clear-editor-action!)
-      (state/set-editing-block-id! [:unknown-container id])
-      (p/do!
-       (save-current-block!)
-       (route-handler/redirect-to-page! id)))
+      (let [zoom! (leave-once-saved #(route-handler/redirect-to-page! id))]
+        (state/clear-editor-action!)
+        (state/set-editing-block-id! [:unknown-container id])
+        (p/do!
+         (save-current-block!)
+         (zoom!))))
     (js/window.history.forward)))
 
 (defn zoom-out!
   []
   (if (state/editing?)
     (let [page (state/get-current-page)
-          block-id (and (string? page) (parse-uuid page))]
+          block-id (and (string? page) (parse-uuid page))
+          zoom! (leave-once-saved
+                 #(when block-id
+                    (state/set-editing-block-id! [:unknown-container (:block/uuid (state/get-edit-block))])
+                    (let [block-parent (db/get-block-parent block-id)]
+                      (if-let [id (and
+                                   (nil? (:block/name block-parent))
+                                   (:block/uuid block-parent))]
+                        (route-handler/redirect-to-page! id)
+                        (let [page-id (some-> (db/entity [:block/uuid block-id])
+                                              :block/page
+                                              :db/id)]
+                          (when-let [page (db/entity page-id)]
+                            (route-handler/redirect-to-page! (:block/uuid page))))))))]
       (p/do!
        (state/clear-editor-action!)
        (save-current-block!)
-       (when block-id
-         (state/set-editing-block-id! [:unknown-container (:block/uuid (state/get-edit-block))])
-         (let [block-parent (db/get-block-parent block-id)]
-           (if-let [id (and
-                        (nil? (:block/name block-parent))
-                        (:block/uuid block-parent))]
-             (route-handler/redirect-to-page! id)
-             (let [page-id (some-> (db/entity [:block/uuid block-id])
-                                   :block/page
-                                   :db/id)]
-               (when-let [page (db/entity page-id)]
-                 (route-handler/redirect-to-page! (:block/uuid page)))))))))
+       (zoom!)))
     (js/window.history.back)))
 
 (defn cut-block!
@@ -1393,14 +1400,14 @@
     (check)
     saveable))
 
-(defn- select-edit-block-once-saved!
+(defn- leave-edit-once-saved!
   "Saves the block being edited, then, the editor still in that `edit`,
-   leaves it and selects the block, `element`. The editor closes without
-   saving: text typed while the save was on its way is saved first, and so
-   on until the editor has nothing new. Text the editor can't save yet (an
-   IME composition, a menu open) waits for it to end, the editor open, and
-   is saved then."
-  [edit element]
+   runs `leave!`, which leaves it. The editor closes without saving: text
+   typed while the save was on its way is saved first, and so on until the
+   editor has nothing new. Text the editor can't save yet (an IME
+   composition, a menu open) waits for it to end, the editor open, and is
+   saved then."
+  [edit leave!]
   (if (editor-text-unsaveable?)
     (p/do!
      (<editor-text-saveable edit)
@@ -1408,20 +1415,48 @@
      ;; promise of its own: that goes first
      (p/delay 0)
      (when (= edit (current-edit))
-       (select-edit-block-once-saved! edit element)))
+       (leave-edit-once-saved! edit leave!)))
     (let [value (some-> (state/get-input) (gobj/get "value"))]
       (p/do!
        (save-current-block!)
        ;; not if the editor has left this edit meanwhile (Esc, another block
-       ;; edited): that editor isn't this key's to close
+       ;; edited): that editor isn't this one's to close
        (when (= edit (current-edit))
          (if (and (= value (some-> (state/get-input) (gobj/get "value")))
                   (not (editor-text-unsaveable?)))
-           (do
-             (util/scroll-to-block element)
-             (state/exit-editing-and-set-selected-blocks! [element])
-             ::selected)
-           (select-edit-block-once-saved! edit element)))))))
+           (leave!)
+           (leave-edit-once-saved! edit leave!)))))))
+
+(defn- select-edit-block-once-saved!
+  "Saves the block being edited, then, the editor still in that `edit`,
+   leaves it and selects the block, `element`, as `leave-edit-once-saved!`."
+  [edit element]
+  (leave-edit-once-saved! edit (fn []
+                                 (util/scroll-to-block element)
+                                 (state/exit-editing-and-set-selected-blocks! [element])
+                                 ::selected)))
+
+(defn- leave-once-saved
+  "For a way out of the editor that saves the block being edited and, once
+   that save has landed, leaves with `leave!` (Esc, a click outside, an
+   arrow key to the block above or below, following a link, zooming): the
+   function to call once it has. The editor is still open while the save is
+   on its way, and leaving would lose what's typed there meanwhile: the
+   editor still in the edit it was in now, and its text changed since,
+   that's saved first, as a select key saves it (`leave-edit-once-saved!`),
+   waiting for an IME composition to end or a menu to close. Otherwise,
+   `leave!` at once, as before. The text is compared as saved, trimmed: an
+   arrow key's move runs within its own save (`save-edit-block-once!`'s
+   `then`), and saving that same text again from there would wait for
+   itself."
+  [leave!]
+  (let [edit (current-edit)
+        text #(some-> (state/get-input) (gobj/get "value") string/trim)
+        value (text)]
+    (fn []
+      (if (and edit (= edit (current-edit)) (not= value (text)))
+        (leave-edit-once-saved! edit leave!)
+        (leave!)))))
 
 (defn- select-block-up-down
   [direction]
@@ -2990,8 +3025,10 @@
              (if (and uuid
                       (not (state/block-component-editing?))
                       (not= title (string/trim value)))
-               ;; an Esc meanwhile waits for the move too, then leaves the block moved to
-               (save-edit-block-once! (db-model/query-block-by-uuid uuid) value {} move!)
+               ;; an Esc meanwhile waits for the move too, then leaves the
+               ;; block moved to; what's typed meanwhile is saved first
+               (save-edit-block-once! (db-model/query-block-by-uuid uuid) value {}
+                                      (leave-once-saved move!))
                (move!))))
           (case direction
             :up (if input
@@ -4269,14 +4306,16 @@
 (defn escape-editing
   [& {:keys [select? save-block? editing-another-block?]
       :or {save-block? true}}]
-  (p/do!
-   (when save-block? (save-current-block!))
-   (if select?
-     ;; after the save, which an arrow key's move can be queued on
-     (when-let [node (editing-block-node)]
-       (state/exit-editing-and-set-selected-blocks! [node]))
-     (when-not editing-another-block?
-       (state/clear-edit!)))))
+  (let [leave! (leave-once-saved
+                #(if select?
+                   ;; after the save, which an arrow key's move can be queued on
+                   (when-let [node (editing-block-node)]
+                     (state/exit-editing-and-set-selected-blocks! [node]))
+                   (when-not editing-another-block?
+                     (state/clear-edit!))))]
+    (p/do!
+     (when save-block? (save-current-block!))
+     (leave!))))
 
 (defn copy-current-ref
   [block-id]
