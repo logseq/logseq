@@ -17,6 +17,7 @@ val wrap :
   ?highlight:string ->
   ?parsed:Lui_elements.t list -> Js.String.t -> Lui_elements.t
 val heading_level : string -> (int * string) option
+val heading_content : ?heading:int -> string -> string * int option
 val src_block_with_save :
   Js.String.t ->
   (string * Js.String.t * (string -> string) * Js.String.t) option

@@ -619,18 +619,19 @@ let block_els ~self ~wrap_attrs ~prefix s : t list =
             (String.concat "\n" (List.rev ls)))
     segs
 
+let heading_content ?heading s =
+  (* Template copies can retain a Markdown prefix alongside the same
+     heading property. Consume the marker once, as for a raw title. *)
+  match heading, heading_level s with
+  | Some lvl, Some (prefix, rest) when prefix = lvl -> (rest, Some lvl)
+  | Some lvl, _ when lvl >= 1 && lvl <= 6 -> (s, Some lvl)
+  | _, Some (lvl, rest) -> (rest, Some lvl)
+  | _, None -> (s, None)
+
 (* content for a (possibly quoted) body — headings nest inside quote *)
 let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = [])
     ?(prefix : t option = None) ?(source_offsets = false) ?(asset_context = Render_inline.Preview) ?highlight s =
-  let rest, lvl =
-    (* Template copies can retain a Markdown prefix alongside the same
-       heading property. Consume the marker once, as for a raw title. *)
-    match heading, heading_level s with
-    | Some lvl, Some (prefix, rest) when prefix = lvl -> (rest, Some lvl)
-    | Some lvl, _ when lvl >= 1 && lvl <= 6 -> (s, Some lvl)
-    | _, Some (lvl, rest) -> (rest, Some lvl)
-    | _, None -> (s, None)
-  in
+  let rest, lvl = heading_content ?heading s in
   let video_macros = Render_inline.video_macros rest in
   if video_macros <> [] then
     (* cljs: video titles render div.block-title-wrap.has-video-embed

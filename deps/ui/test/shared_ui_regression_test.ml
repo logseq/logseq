@@ -2729,6 +2729,21 @@ let run_views ~registry ~profile ~finish =
     check "Markdown thematic breaks accept repeated markers but not empty or malformed text"
       (Render.horizontal_rule source = expected))
     ["---",true;"* * *",true;"___",true;"",false;"--",false;"--x",false];
+  let legacy = { (Test_check.block "legacy" "## [[2026-12-27]]") with
+    Model.block_heading = Some 2 } in
+  let row = mount (fun _ -> Tree.block_row_static ~collapse_scope:"template"
+    ~persist_collapse:false legacy) in
+  let source = List.find_map (fun node ->
+    List.assoc_opt "data-block-title" (P.data_attrs_decode
+      (Option.value (M.string_prop node "data-attrs") ~default:""))) (nodes row)
+    |> Option.get in
+  ignore (Lui_app.dispose row.S.app);
+  eqs "Copying a complete rendered journal heading preserves the link"
+    "[[2026-12-27]]" (Edit_runs.rendered_copy ~source ~before:"" ~selected:"2026-12-27" ~after:"");
+  eqs "A partial journal heading selection stays literal"
+    "12" (Edit_runs.rendered_copy ~source ~before:"2026-" ~selected:"12" ~after:"-27");
+  eqs "A different explicit heading level keeps its literal title" legacy.block_title
+    (fst (Render.heading_content ~heading:1 legacy.block_title));
   let template_heading = mount (fun _ -> Lui_elements.column
     [ Render.content ~heading:2 "## [[2026-12-27]]"
     ; Render.content ~heading:2 "[[2026-12-28]]"
