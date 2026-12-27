@@ -934,6 +934,13 @@ let content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~edit
            in
            if simple && Option.is_some (Render_inline.plain_text ~allow_newlines:true resolved_title)
            then title ()
+           (* A standalone reference can resolve to a centered or right-aligned
+              image after mounting. Give it the full web title track. *)
+           else if simple && not Platform.desktop
+                   && Str_util.starts_with resolved_title "[["
+                   && Str_util.ends_with resolved_title "]]"
+                   && Wire.is_uuid_string (Render_inline.sub resolved_title 2 (String.length resolved_title - 4)) then
+             head [column ~key:("bt-" ^ uuid) ~grow:1. ~min_width:0 ~cross:`stretch (title ())]
            else
              head ~inline:simple
                [ row ~key:("bt-" ^ uuid)

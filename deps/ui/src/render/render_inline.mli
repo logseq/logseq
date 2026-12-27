@@ -25,6 +25,7 @@ val ref_meta_properties : Wire.t list
 val plain_ref_meta : string -> bool -> bool -> ref_meta
 val is_inline_media : string -> bool
 type asset_reference = Preview | Inline_reference | Standalone_reference
+val nested_asset_context : asset_reference -> asset_reference
 val image_reference : asset_reference -> title:string -> Lui_elements.t -> Lui_elements.t
 val inline_asset_renderer :
   (asset_reference -> string -> Model.block -> Lui_elements.t) option ref
@@ -179,7 +180,7 @@ val parse :
   ?display_math_row:[> `Inline | `Text_width ] ->
   ?hard_breaks:bool ->
   ?source_offsets:bool ->
-  ?editable_assets:bool ->
+  ?asset_context:asset_reference ->
   ?highlight:string -> Js.String.t -> Lui_elements.t list
 val page_ref :
   ?tag:bool ->
@@ -200,7 +201,7 @@ val plain_text :
   ?refs:string list ->
   ?self:string -> ?allow_newlines:bool -> Js.String.t -> Js.String.t option
 val heading_lines :
-  self:string ->
+  asset_context:asset_reference -> self:string ->
   ?query_function:(Lui_ui.ui_context -> string -> Wire.t Signal.signal) ->
   ?highlight:string ->
   Js.String.t -> Lui_elements.t list * Lui_elements.t list option

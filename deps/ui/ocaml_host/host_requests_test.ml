@@ -6897,6 +6897,11 @@ let () = with_test_entry (fun () ->
        Wire.kw "logseq.property.asset/external-url", Wire.String "https://example.org/map.png"]) in
   prime uuid "Trail map" 220 140;
   prime tiny "Marker" 16 16;
+  let formatted editable =
+    Render.title ~editable ~heading:2 source
+    @ Render.title ~editable ~heading:2 ("Map\n" ^ source)
+    @ Render.title ~editable ("Map: **^^<i>" ^ source ^ "</i>^^**")
+    @ Render.title ~editable (source ^ "{{video https://example.org/tour.mp4}}") in
   let app = Lui_app.create_with_extensions backend registry model (fun model _ -> model)
     (fun context models _ ->
       Editor_state.ensure context;
@@ -6905,7 +6910,9 @@ let () = with_test_entry (fun () ->
         ([Tree.block_row block]
          @ Render.title ~editable:true ("Map: " ^ source)
          @ Render.title ~editable:false source
-         @ Render.title ~editable:true ("Map: [[" ^ tiny ^ "]]"))) in
+         @ Render.title ~editable:true ("Map: [[" ^ tiny ^ "]]")
+         @ [Lui_elements.column ~accessibility_identifier:"editable-formatted" (formatted true);
+            Lui_elements.column ~accessibility_identifier:"readonly-formatted" (formatted false)])) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);
     Runtime.read_model := previous_read;
@@ -6926,7 +6933,22 @@ let () = with_test_entry (fun () ->
     let nodes = Lui_store.preorder store in
     let matching key = List.filter (fun id ->
       Lui_store.string_prop store id "accessibility-identifier" = Some (key ^ uuid)) nodes in
+    let within key =
+      let root = Option.get (Lui_store.find_identifier store key) in
+      fun id -> Lui_query.is_desc store id root in
+    let editable = within "editable-formatted" and readonly = within "readonly-formatted" in
+    let regular id = not (editable id || readonly id) in
     let images = matching "asset-img-" and menus = matching "asset-menu-btn-" in
+    let named name id = Lui_store.string_prop store id "text" = Some name in
+    let count pred items = List.length (List.filter pred items) in
+    check "Editable headings, heading bodies, nested formatting and video segments keep image controls"
+      (count editable images = 4 && count editable menus = 4);
+    check "Only the whole image heading receives a caption"
+      (count (fun id -> editable id && named "Trail map" id) nodes = 1);
+    check "Read-only formatted references stay previews"
+      (count readonly images = 4 && count readonly menus = 0
+       && not (List.exists (fun id -> readonly id && named "Trail map" id) nodes));
+    let images = List.filter regular images and menus = List.filter regular menus in
     check "Standalone and mixed references have menus, read-only previews do not"
       (List.length images = 3 && List.length menus = 2);
     let image = rect (List.hd images) and menu = List.hd menus in
@@ -6939,13 +6961,12 @@ let () = with_test_entry (fun () ->
     check "Hover reveals the image actions inside the reference"
       (Lui_store.float_prop store menu "icon-opacity" = Some 1.
        && (rect menu).x >= image.x && (rect menu).y >= image.y);
-    let named name id = Lui_store.string_prop store id "text" = Some name in
     let tiny_menu = rect (Option.get (Lui_store.find_identifier store ("asset-menu-btn-" ^ tiny))) in
     check "A tiny mixed reference keeps its filename clear of the menu"
       (List.exists (fun id -> named "Marker" id && (rect id).x >= tiny_menu.x +. tiny_menu.w) nodes);
     check "The reference cannot delete the original image"
       (not (List.exists (named (I18n.t "asset/delete")) nodes));
-    let captions = List.filter (named "Trail map") nodes in
+    let captions = List.filter (fun id -> regular id && named "Trail map" id) nodes in
     check "Only the editable standalone reference adds a caption" (List.length captions = 1);
     let caption = List.hd captions in
     check "An image-only reference keeps its caption below the preview"

@@ -392,7 +392,7 @@ let drag_width ~centered ~side ~start_x ~x ~start_w =
   in
   max 60. (start_w +. dx)
 
-let start_drag ~scope ~side ~instance ~uuid ~start_x =
+let start_drag ~scope ~side ~centered ~instance ~uuid ~start_x =
   match B.query_selector ("#asset-resize-" ^ instance) with
   | None -> ()
   | Some box -> (
@@ -447,11 +447,6 @@ let start_drag ~scope ~side ~instance ~uuid ~start_x =
           and on_move ev =
             if not !active || not (current ()) then cancel ()
             else begin
-              let centered =
-                match S.find uuid with
-                | Some b -> b.Model.block_asset_align = Some "center"
-                | None -> false
-              in
               width := drag_width ~centered ~side ~start_x
                          ~x:(Web_dom.ev_client_x ev) ~start_w;
               let w = string_of_int (int_of_float !width) ^ "px" in
@@ -694,7 +689,7 @@ let lightbox_trigger uuid child : t =
   register_press context node on_press;
   node)
 
-let resize_handle ~instance ~scope ~hovered ~height uuid side : t =
+let resize_handle ~centered ~instance ~scope ~hovered ~height uuid side : t =
   let cls, alignment = match side with
     | `Left -> "handle-left image-resize", `leading
     | `Right -> "handle-right image-resize", `trailing
@@ -707,7 +702,7 @@ let resize_handle ~instance ~scope ~hovered ~height uuid side : t =
        ~data_attrs:[("style", "cursor:col-resize;user-select:none;touch-action:none")]
        ~on_pointer_down:(fun ev -> match ev with
          | d ->
-             start_drag ~scope ~side ~instance ~uuid ~start_x:d.Lui_protocol.x) [])
+             start_drag ~scope ~side ~centered ~instance ~uuid ~start_x:d.Lui_protocol.x) [])
 
 let image_block ?reference uuid (b : Model.block) : t =
   let ext = Option.value b.Model.block_asset_type ~default:"" in
@@ -750,7 +745,8 @@ let image_block ?reference uuid (b : Model.block) : t =
                          (lightbox_trigger uuid (asset_img ~instance uuid b url)
                           :: if not controls then [] else
                             let height = max 30 (h * 15 / 100) in
-                            List.map (resize_handle ~instance ~scope:context.ui_scope
+                            List.map (resize_handle ~centered:(main = `center)
+                              ~instance ~scope:context.ui_scope
                               ~hovered:(Signal.value hovered) ~height uuid)
                               [`Left; `Right]) ]
                      | _ -> box ~key:"acph" ~width:w ~height:h ~corner_radius:4
