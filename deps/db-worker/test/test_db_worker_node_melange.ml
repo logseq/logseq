@@ -1469,7 +1469,8 @@ let () =
   Fest.Promise.test "db-worker-node-daemon-smoke-test" (fun () ->
       let daemon = ref None in
       let data_dir = create_tmp_dir "db-worker-daemon" in
-      let repo = "logseq_db_smoke_" ^ random_suffix () in
+      let suffix = random_suffix () in
+      let repo = {js|logseq_db_smoke_中😀é_|js} ^ suffix in
       let server_list_file = Server_list.path data_dir in
       let now = now_ms () in
       let page_uuid = Uuid_gen.uuid () in
@@ -1515,6 +1516,9 @@ let () =
         invoke d.host d.port "thread-api/create-or-open-db"
           [ str repo; Wire.Map [] ]
       in
+      let directory = "smoke_~E4~B8~AD~F0~9F~98~80e~CC~81_" ^ suffix in
+      let path = Filename.concat data_dir ("graphs/" ^ directory ^ "/db.sqlite") in
+      Fest.expect |> Fest.equal (exists_sync path) true;
       let* dbs = invoke d.host d.port "thread-api/list-db" [] in
       Fest.expect
       |> Fest.equal
