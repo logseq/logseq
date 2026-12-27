@@ -228,7 +228,7 @@ test('Importing a folder applies the chosen rules after the preview scan', async
   await page.getByPlaceholder('e.g. type').fill('kind');
   await page.getByText('Extract fenced code from text as child blocks', { exact: true }).click();
   await page.getByRole('button', { name: 'Import', exact: true }).last().click();
-  await page.getByText('Import finished!', { exact: true }).waitFor();
+  await page.getByText(/^Import finished in \d+\.\d{3} seconds$/).waitFor();
   const [selected, other, typed, code] = await api('get_page_blocks_tree', 'Stories');
   assert.match(selected.title, /^Alpha\s+\[\[Moviegoer\]\]$/);
   assert.equal(selected.tags[0].title, 'Movie');
