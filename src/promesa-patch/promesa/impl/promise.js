@@ -19,6 +19,13 @@
 // db-worker-node, electron, mobile, publishing, the unit tests, db-sync and
 // publish workers.
 //
+// Known exception, nbb-logseq: @logseq/nbb-logseq bundles its own
+// precompiled promesa 11.x (lib/nbb_promesa.js) and never reads this file,
+// so the deps/* nbb tests (and scripts/ run with nbb-logseq) still have the
+// drain leak. If a deps/* nbb test ever flakes with a rejection that belongs
+// to another chain, suspect this first. It goes away with the promesa 12.3.x
+// upgrade (nbb-logseq rebuilt against it).
+//
 // Why: in 11.0.678, `processNextTick` declares `rvalue` and `rcause` once per
 // drain of a promise's callback queue and never resets them. Once one queued
 // callback throws, every later callback drained from that promise in the same
@@ -52,7 +59,10 @@
 // `goog.require("logseq.promesa_patch")` below. Every build that compiles
 // this file also compiles that namespace, which fails the build unless the
 // resolved funcool/promesa is exactly 11.0.678 and the jar's own
-// promesa/impl/promise.js is the file this patch was made from. Test:
+// promesa/impl/promise.js is the file this patch was made from. It finds
+// both through the build's classloader (pom.properties and promise.js as
+// classpath resources), never through a ~/.m2 path or a jar file name, so a
+// fresh or relocated Maven cache doesn't matter. Test:
 // src/test/logseq/promesa_patch_guard_test.cljs.
 // ===========================================================================
 
