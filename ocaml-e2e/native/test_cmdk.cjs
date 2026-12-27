@@ -1149,7 +1149,11 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
         const finished = log.indexOf('url=' + origin + '/one');
         return finished >= 0 && log.includes('webview layout', finished);
       });
+      assert.ok((await address()).focused);
+      await click(control('webview'));
+      await waitFor('WebKit owns text input', 5000, async () => (await address())?.focused === false);
       await click(control('address'));
+      await waitFor('address bar regains focus', 5000, async () => (await address())?.focused);
       for (let i = 0; i < 3; i++) await send('key', { key: 'Backspace' });
       await send('type', { text: 'two' });
       await send('key', { key: 'Return' });

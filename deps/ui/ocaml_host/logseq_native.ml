@@ -6729,9 +6729,13 @@ let () =
           && Host_webviews.forward_sdl_event webviews
                ~hit_path:(fun ~x ~y -> dom_hit_path ~x:(window_to_layout x) ~y:(window_to_layout y) ())
                e event in
-        if event.window_id = Sdl.get_window_id !win && event.kind = Sdl.Event.User 0x4c535750 then
+        if event.window_id = Sdl.get_window_id !win && event.kind = Sdl.Event.User 0x4c535750 then begin
+          (* AppKit delivers this click directly to WebKit. Release the host
+             text input so SDL cannot also interpret the page's keystrokes. *)
+          Ui.set_focused ui store 0;
+          apply_action (Focus_changed 0);
           emit_dom "ls:webview-press" 0 []
-        else if webview_handled then begin
+        end else if webview_handled then begin
           match input with
           | Some (Input.Button_down (x, y, button, clicks, mods)) ->
             if button = Input.Left then emit_dom "ls:webview-press" 0 [];
@@ -7996,12 +8000,18 @@ let () =
         let modifier = match modifiers with
           | [] -> None
           | first :: _ -> Some (test_key (fst (modifier_key first)) modifiers) in
-        Option.iter (fun key -> enqueue (Key_down key)) modifier;
-        enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
-        enqueue (Mouse_button_down button);
-        enqueue (Mouse_button_up button);
-        Option.iter (fun (key : Sdl.Event.key) ->
-          enqueue (Key_up { key with keymod = Sdl.get_mod_state () })) modifier;
+        if Host_platform.is_macos && mouse_button = 1 && modifiers = []
+           && Lui_store.kind store id = "extension:" ^ Browser_pane.identifier then
+          (* A WKWebView receives AppKit clicks outside the SDL hit path. *)
+          ignore (control_gesture (Sdl.get_window_id !win) x y)
+        else begin
+          Option.iter (fun key -> enqueue (Key_down key)) modifier;
+          enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+          enqueue (Mouse_button_down button);
+          enqueue (Mouse_button_up button);
+          Option.iter (fun (key : Sdl.Event.key) ->
+            enqueue (Key_up { key with keymod = Sdl.get_mod_state () })) modifier
+        end;
         host_req_repaint := true;
         Some input_reply
     | Type text ->

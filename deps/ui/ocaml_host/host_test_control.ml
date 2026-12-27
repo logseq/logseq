@@ -1,5 +1,8 @@
 (* Unix-socket test transport. The host loop owns all requests and replies. *)
 
+external control_gesture : int -> float -> float -> bool * bool
+  = "logseq_native_test_control_gesture"
+
 type selector = Id of int | Kind of string | Identifier of string
               | Label of string | Text of string | Parent_block_uuid of string
               | Cmdk_item_key of string
