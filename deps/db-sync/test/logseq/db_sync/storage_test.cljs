@@ -51,6 +51,27 @@
 
 (def ^:private *max-addr @#'ds-storage/*max-addr)
 
+(deftest legacy-asset-deletion-cannot-clear-a-new-retention-window
+  (with-memory-sql
+    (fn [sql]
+      (storage/init-schema! sql)
+      (let [id (random-uuid)
+            key (str "delete-asset:" id)
+            at-key (str "delete-asset-at:" id)
+            now (.now js/Date)]
+        (storage/set-meta! sql key "png")
+        (let [legacy (storage/pending-asset-deletions sql now)]
+          (is (= [id] (mapv first legacy)))
+          (storage/set-meta! sql at-key now)
+          (storage/complete-asset-deletions! sql legacy)
+          (is (empty? (storage/pending-asset-deletions sql now)))
+          (is (= "png" (storage/get-meta sql key)))
+          (is (= (str now) (storage/get-meta sql at-key))))
+        (let [expired (storage/pending-asset-deletions sql (+ now 2592000000))]
+          (storage/complete-asset-deletions! sql expired)
+          (is (nil? (storage/get-meta sql key)))
+          (is (nil? (storage/get-meta sql at-key))))))))
+
 (deftest rows-above-the-roots-max-addr-are-not-reused-after-a-restart
   (with-memory-sql
     (fn [sql]

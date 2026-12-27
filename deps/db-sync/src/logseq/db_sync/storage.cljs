@@ -360,7 +360,7 @@
 
 (defn pending-asset-deletions [sql now-ms]
   (let [rows (common/sql-exec sql
-                              (str "select d.key as key, d.value as value from sync_meta d "
+                              (str "select d.key as key, d.value as value, a.value as queued_at from sync_meta d "
                                    "left join sync_meta a on a.key = ? || substr(d.key, ?) "
                                    "where d.key glob ? and cast(coalesce(a.value, '0') as integer) <= ? "
                                    "order by cast(coalesce(a.value, '0') as integer), d.key limit 16")
@@ -369,18 +369,23 @@
                               (str asset-deletion-prefix "*")
                               (- now-ms asset-delete-grace-ms))]
     (mapv (fn [row]
-            [(uuid (subs (aget row "key") (count asset-deletion-prefix))) (aget row "value")])
+            [(uuid (subs (aget row "key") (count asset-deletion-prefix)))
+             (aget row "value")
+             (aget row "queued_at")])
           (common/get-sql-rows rows))))
 
 (defn complete-asset-deletions! [sql deletions]
   (with-sql-transaction!
     sql
     (fn []
-      (doseq [[id ext] deletions]
-        (common/sql-exec sql "delete from sync_meta where key = ? and value = ?"
-                         (str asset-deletion-prefix id) ext)
-        (common/sql-exec sql "delete from sync_meta where key = ?"
-                         (str asset-deletion-at-prefix id))))))
+      ;; Bucket I/O can overlap a restore and another deletion of the same UUID.
+      ;; Only acknowledge the journal entry selected by this drain.
+      (doseq [[id ext queued-at] deletions
+              :let [key (str asset-deletion-prefix id)
+                    at-key (str asset-deletion-at-prefix id)]
+              :when (and (= queued-at (get-meta sql at-key))
+                         (= ext (get-meta sql key)))]
+        (common/sql-exec sql "delete from sync_meta where key in (?, ?)" key at-key)))))
 
 (defn- append-tx-for-tx-report
   [sql {:keys [db-after db-before tx-data tx-meta] :as tx-report}]
