@@ -521,7 +521,7 @@ let conversation leaf_id repo ctx ~frame =
              ~accessibility_identifier:(id ("delete-" ^ key)) remove] in
       let active = match queued with
         | None -> []
-        | Some (_,item) -> [entry "queue" "chats/queued" item (fun () -> set follow_up None)] in
+        | Some (_,item) -> [entry "steer" "chats/steer" item (fun () -> set follow_up None)] in
       let held = List.mapi (fun i item ->
         entry ("held-" ^ string_of_int i) "chats/paused" item (fun () ->
           set paused (List.filteri (fun j _ -> j <> i) (get paused)))) held in
@@ -586,8 +586,8 @@ let conversation leaf_id repo ctx ~frame =
               if_ ~test:(reactive (fun p next text ->
                 (p = Streaming || p = Saving) && next = None && Ui_unicode.trim_js_whitespace text <> "")
                 ps (Signal.value follow_up) (Signal.value draft))
-                (Ui_components.button ~key:"queue" ~variant:`ghost ~size:`sm ~text:(tr "chats/queue")
-                   ~accessibility_identifier:(id "queue") ~padding_horizontal:5
+                (Ui_components.button ~key:"steer" ~variant:`ghost ~size:`sm ~text:(tr "chats/steer")
+                   ~accessibility_identifier:(id "steer") ~padding_horizontal:5
                    ~disabled_signal:(reactive (||) busy incompatible) ~on_press:submit_draft []);
               primary]]);
 

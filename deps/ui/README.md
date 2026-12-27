@@ -143,9 +143,9 @@ revisit its source. Pasting at least 32 KiB of UTF-8 text creates a text
 attachment within the usual file and message limits.
 
 Press Up in an empty draft to recall earlier questions and Down to move
-forward. Enter sends a question or queues one follow-up while a reply is in
-progress. Shift+Enter inserts a line break. A queued question runs after the
-previous turn has been saved. Stopping or failing to save pauses the queue.
+forward. Shift+Enter inserts a line break. While a reply is in progress,
+press Enter or click **Steer** to add one follow-up. It runs after the reply
+is saved. Stopping or failing to save keeps the follow-up as a draft.
 Use the pencil to restore a draft or the cross to remove it.
 
 ## macOS WebView desktop release

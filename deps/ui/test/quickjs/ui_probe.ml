@@ -670,10 +670,10 @@ let chat_save_probe () =
   check "multiple deltas stay in memory" (read () = previous && !writes = 0);
   type_text "Follow up";
   enter ();
-  press "edit-queue";
+  press "edit-steer";
   check "queued drafts can be edited" (value () = Some "Follow up");
   type_text "Edited follow up";
-  enter ();
+  press "steer";
   type_text "Another draft";
   let write_gate, release_write, _ = Ui_task.pending () in
   Runtime.hooks.refresh_after_ops <- (fun () -> incr writes; write_gate);
