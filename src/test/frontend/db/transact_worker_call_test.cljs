@@ -83,7 +83,7 @@
 (deftest-async a-save-rejects-when-the-thread-api-hits-a-type-error
   (.then (write-outcome {:thread-api/apply-outliner-ops (:sync-type-error failing-apis)} save-block!)
          #(rejected "a save, its thread-api hitting a TypeError" % :thread-api/apply-outliner-ops
-                    #"TypeError" {})))
+                    #"toUpperCase" {})))
 
 (deftest-async a-save-rejects-when-the-thread-api-rejects
   (.then (write-outcome {:thread-api/apply-outliner-ops (:async-reject failing-apis)} save-block!)

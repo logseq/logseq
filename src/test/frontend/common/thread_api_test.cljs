@@ -1,10 +1,12 @@
 (ns frontend.common.thread-api-test
   "A thread-api call that fails, in any way, rejects the caller's promise,
   with an error that carries the thread-api's name, `:thread-api` in its
-  ex-data: it's never left pending, never thrown at the callee's transport,
-  and never resolves to the error. A call that succeeds resolves to its
-  value, whatever it is, as before. Calls go as the app's do (see
-  `frontend.test.thread-api-helper`)."
+  ex-data: it's never left pending, nor thrown at the callee's transport. A
+  call that succeeds resolves to its value, whatever it is, as before. Calls
+  go as the app's do (see `frontend.test.thread-api-helper`).
+  `remote-function` rejects for a throw; for a rejection it resolves to the
+  error, as before (the node daemon answers that as the call's value), which
+  the caller, reading it back, rejects with."
   (:require [cljs.test :refer [is]]
             [frontend.common.thread-api :as thread-api]
             [frontend.state :as state]
@@ -29,7 +31,7 @@
     (rejected-with-name "an ex-info thrown" ex-info-thrown
                         :thread-api/test-call "the api threw" {:test/failure :sync-throw})
     (rejected-with-name "a TypeError thrown" type-error-thrown
-                        :thread-api/test-call #"TypeError" {})))
+                        :thread-api/test-call #"toUpperCase" {})))
 
 (deftest-async invoke-db-worker-rejects-when-the-thread-api-rejects
   (p/let [ex-info-rejected (invoke-outcome (:async-reject failing-apis))
@@ -37,7 +39,7 @@
     (rejected-with-name "an ex-info rejected" ex-info-rejected
                         :thread-api/test-call "the api rejected" {:test/failure :async-reject})
     (rejected-with-name "a TypeError rejected" type-error-rejected
-                        :thread-api/test-call #"TypeError" {})))
+                        :thread-api/test-call #"toUpperCase" {})))
 
 (deftest-async invoke-db-worker-rejects-with-what-of-the-errors-data-writes
   ;; the rest of it as text: the error's message and its data that writes
@@ -109,17 +111,12 @@
   (with-thread-apis {:thread-api/test-call api}
     #(settled (fn [] (thread-api/remote-function "thread-api/test-call" args-transit-str)))))
 
-(deftest-async remote-function-rejects-for-every-failure-and-never-throws
+(deftest-async remote-function-rejects-for-a-throw-and-never-throws
   (p/let [cases [["an ex-info thrown" (:sync-throw failing-apis) "[]"
                   "the api threw" {:test/failure :sync-throw}]
-                 ["a TypeError thrown" (:sync-type-error failing-apis) "[]" #"TypeError" {}]
-                 ["an ex-info rejected" (:async-reject failing-apis) "[]"
-                  "the api rejected" {:test/failure :async-reject}]
+                 ["a TypeError thrown" (:sync-type-error failing-apis) "[]" #"toUpperCase" {}]
                  ["no such thread-api" nil "[]" "not found thread-api: thread-api/test-call" {}]
                  ["args that don't read" (fn [& _] :called) "[\"^ \",\"~:broken" #"." {}]
-                 ["a value that doesn't write" (:unwritable-result failing-apis) "[]" #"Cannot write" {}]
-                 ["a value that doesn't write, a fn its :message" (:unwritable-message failing-apis) "[]"
-                  #"Cannot write" {}]
                  ["an ex-info whose data doesn't all write" (:unwritable-data failing-apis) "[]"
                   "the api threw" {:test/failure :unwritable-data}]]
           outcomes (p/all
@@ -130,6 +127,28 @@
       (is (or (not= :rejected status) (string? e))
           (str what ": rejects with a transit-str, which any transport carries"))
       (rejected-with-name what (read-back outcome) :thread-api/test-call message data))))
+
+(deftest-async remote-function-resolves-to-the-error-for-a-rejection-as-before
+  ;; the error as transit; written after the write of a value that failed,
+  ;; whose :message key it shares, too
+  (p/let [cases [["an ex-info rejected" (:async-reject failing-apis)
+                  "the api rejected" {:test/failure :async-reject}]
+                 ["a TypeError rejected" (:rejected-type-error failing-apis) #"toUpperCase" {}]
+                 ["a value that doesn't write" (:unwritable-result failing-apis) #"Cannot write" {}]
+                 ["a value that doesn't write, a fn its :message" (:unwritable-message failing-apis)
+                  #"Cannot write" {}]]
+          outcomes (p/all
+                    (for [[what api message data] cases]
+                      (p/let [outcome (remote-function-outcome api "[]")]
+                        [what outcome message data])))]
+    (doseq [[what [status v] message data] outcomes]
+      (is (= :resolved status) (str what ": resolves, as before"))
+      (when (= :resolved status)
+        (let [e (ldb/read-transit-str v)]
+          (if (regexp? message)
+            (is (re-find message (str (ex-message e))) (str what ": to the error, " (pr-str (ex-message e))))
+            (is (= message (ex-message e)) (str what ": to the error")))
+          (is (= data (select-keys (ex-data e) (keys data))) (str what ": its data")))))))
 
 (deftest-async remote-function-resolves-to-the-value-as-transit
   (p/let [[status v] (remote-function-outcome (fn [x] {:echo x}) (ldb/write-transit-str [false]))]

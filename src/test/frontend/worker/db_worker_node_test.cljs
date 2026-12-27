@@ -1657,11 +1657,11 @@
                               (-> (stop!) (p/finally (fn [] (done))))
                               (done))))))))
 
-(deftest db-worker-node-answers-a-failed-call-with-its-error
-  ;; The daemon answers a thread-api call that fails, as it throws or as it
-  ;; rejects, with an error response made from the error's ex-data (here a
-  ;; notification's: 400, its message), not with 200 and the error as the
-  ;; call's value.
+(deftest db-worker-node-answers-a-failed-call-as-before
+  ;; The daemon answers a thread-api call that throws with an error response
+  ;; made from the error's ex-data (here a notification's: 400, its
+  ;; message), and one that rejects with 200 and the error as the call's
+  ;; value, as it did. (A throw now comes to it as transit, which it reads.)
   (async done
          (let [data-dir (node-helper/create-tmp-dir "db-worker-failed-call")
                repo (str "logseq_db_failed_call_" (subs (str (random-uuid)) 0 8))
@@ -1696,11 +1696,15 @@
                          threw (invoke-raw host port "thread-api/test-throws" [repo])
                          rejected (invoke-raw host port "thread-api/test-rejects" [repo])
                          _ (stop!)]
-                   (doseq [[what {:keys [status body]} message] [["thrown" threw "it threw"]
-                                                                 ["rejected" rejected "it rejected"]]]
-                     (is (= [400 {:ok false :error {:code "validation-error" :message message}}]
-                            [status (js->clj (js/JSON.parse body) :keywordize-keys true)])
-                         (str "an error " what ": its response")))))
+                   (is (= [400 {:ok false :error {:code "validation-error" :message "it threw"}}]
+                          [(:status threw) (js->clj (js/JSON.parse (:body threw)) :keywordize-keys true)])
+                       "an error thrown: an error response")
+                   (let [{:keys [ok resultTransit]} (js->clj (js/JSON.parse (:body rejected)) :keywordize-keys true)
+                         value (some-> resultTransit ldb/read-transit-str)]
+                     (is (= [200 true] [(:status rejected) ok]) "an error rejected: answered as the call's value")
+                     (is (= ["it rejected" {:type :notification :payload {:message "it rejected" :type :warning}}]
+                            [(ex-message value) (ex-data value)])
+                         "an error rejected: the value, the error"))))
                (p/catch (fn [e]
                           (is false (str "unexpected error: " e))))
                (p/finally (fn []

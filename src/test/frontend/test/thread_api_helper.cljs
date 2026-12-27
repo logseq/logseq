@@ -101,7 +101,7 @@
                                                               :test/fn (fn [])})))
    ;; a fn doesn't write to transit
    :unwritable-result (fn [& _] {:value (fn [])})
-   ;; the same, its key the error's too: the error, written next, is right
+   ;; the same, its key the error's too: the error, written next, reads right
    :unwritable-message (fn [& _] {:message (fn [])})})
 
 (defn rejected-with-name
