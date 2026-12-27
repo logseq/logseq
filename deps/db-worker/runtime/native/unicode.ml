@@ -37,6 +37,14 @@ let js_sub s start stop =
   else String.sub through before (String.length through - before)
 
 let decode_utf8 s = s
+
+let encode_utf8 s =
+  match Utf8.of_string s with
+  | Ok text -> Utf8.to_string text
+  | Error _ -> invalid_arg "invalid UTF-8 payload"
+
+let decode_utf8_strict = encode_utf8
+
 let utf8_length = String.length
 
 let truncate_utf8 ?max_units ~max_bytes s =
