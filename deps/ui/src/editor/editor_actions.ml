@@ -803,7 +803,9 @@ let display_title uuid = S.title_for uuid (model_title uuid)
 
 let buffer_needs_save uuid buf =
   let saved = match S.editing () with
-    | Some e when e.S.uuid = uuid -> Ops.trim_title uuid e.S.base
+    (* Autosave acknowledges the untrimmed buffer. Compare the exit title
+       with what was actually saved, including any leading blank line. *)
+    | Some e when e.S.uuid = uuid -> e.S.base
     | _ -> model_title uuid in
   buf <> saved
   (* Returning to the base text can still supersede a save in flight. *)

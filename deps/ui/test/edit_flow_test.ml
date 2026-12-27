@@ -413,6 +413,37 @@ let test_save_debounce (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_leading_blank_line (h : host) =
+  let title = {js|中😀 text|js} in
+  let uuid = "b1" in
+  stage_page h [Test_check.block uuid title];
+  set_editing ~uuid ~buffer:title ~caret:0 ~base:title;
+  install_worker ~repo:h.repo h;
+  Editor_keys.apply_input uuid (EI.Key (EM.key_ev ~shift:true "Enter", false));
+  Editor_keys.apply_input uuid (EI.Insert "New ");
+  let* () = Ops.flush_pending_save () in
+  check "Autosave retains the leading blank line during editing"
+    (current_titles () = ["\nNew " ^ title]);
+  A.exit_edit ~select:true;
+  let* () = settle h 40 in
+  check "Exiting after autosave removes the leading blank line from the stored title"
+    (A.model_title uuid = "New " ^ title);
+  reset_editor ();
+  let stored = "\n" ^ title in
+  stage_page h [Test_check.block uuid stored];
+  A.enter_edit uuid 1;
+  let* () = settle h 40 in
+  check "An existing leading blank line is reachable in the editor"
+    ((editing_now ()).S.buffer = stored);
+  Editor_keys.apply_input uuid (EI.Key (EM.key_ev "Backspace", false));
+  check "Backspace removes only the leading line break"
+    ((editing_now ()).S.buffer = title && (editing_now ()).S.model.EM.caret = 0);
+  A.blur_commit ();
+  let* () = settle h 40 in
+  check "The blank line stays removed on blur" (A.model_title uuid = title);
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_acknowledged_save_before_broadcast (h : host) =
   let* () = settle h 40 in
   let rec run = function
@@ -7493,6 +7524,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_authoritative_route_miss h in
   let* () = test_composition h in
   let* () = test_save_debounce h in
+  let* () = test_leading_blank_line h in
   let* () = test_acknowledged_save_before_broadcast h in
   let* () = test_embed_persists_erased_buffer h in
   let* () = test_pending_save_order h in

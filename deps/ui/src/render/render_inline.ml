@@ -788,6 +788,7 @@ let pdf_link_el ~src ~alt : t =
    family, 0.9em, inline-code bg/fg, 1.45 line-height, 3x5 padding *)
 let read_source_start_attr = "data-read-source-start"
 let read_source_atomic_end_attr = "data-read-source-atomic-end"
+let formatted_line_attr = "data-native-formatted-line"
 let read_source_row_end_attr = "data-read-source-row-end"
 let read_source_deltas_attr = "data-read-source-deltas"
 
@@ -2366,7 +2367,12 @@ let render_native_flow ?(source_offsets = false) ~display_math_row ~hard_breaks
       match run with
       | [] -> [ row ~data_attrs [ text ~value:" " [] ] ]
       | _ when text_width -> display_math_rows ~source_offsets ~source_end:stop run
-      | _ -> [ row ~data_attrs ~flex_wrap:`wrap (render run) ]
+      | _ ->
+          let formatted = function Styled _ | Code_span _ -> true | _ -> false in
+          let data_attrs =
+            if List.exists formatted run then (formatted_line_attr, "true") :: data_attrs
+            else data_attrs in
+          [ row ~data_attrs ~flex_wrap:`wrap (render run) ]
     in
     [ hard_break_text_flow ~source_end line pieces ]
   else if text_width then

@@ -261,10 +261,14 @@ let synced_incremental t store =
     && t.synced_layout_rev = Lui_store.layout_rev store
   | None -> false
 
+let formatted_line store id =
+  Lui_store.kind store id = "row"
+  && Lui_query.data_attr store id Render_inline.formatted_line_attr = Some "true"
+
 let is_flow_candidate store id =
   match Lui_store.string_prop store id "style-class" with
   | Some ("ed-line" | "markdown-table-cell-text" | "property-value-title" | "block-title-wrap") -> true
-  | _ -> Lui_store.prop store id "line-clamp" <> None
+  | _ -> Lui_store.prop store id "line-clamp" <> None || formatted_line store id
 
 let clear_node_caches t =
   Int_tbl.reset t.font_cache.fonts;
@@ -365,7 +369,7 @@ let note_batch t store (batch : Lui_protocol.patch_batch) =
          | PaddingTop | PaddingRight | PaddingBottom | PaddingLeft ->
            Int_tbl.remove t.flow_placements id;
            invalidate_flow_ancestors id
-         | LineClamp ->
+         | DataAttrs | LineClamp ->
            t.flow_candidate_updates <- id :: t.flow_candidate_updates;
            invalidate_flow_ancestors id
          | TextValue | Gap | UrlValue
@@ -1057,7 +1061,9 @@ let inline_container_kind kind =
 
 let rec contains_shaped_inline store id =
   let kind = Lui_store.kind store id in
-  kind = "link"
+  (* Shape adjacent text runs together across formatting boundaries.
+     Explicit line breaks live in a column and keep their separate rows. *)
+  kind = "text" || kind = "link"
   || match math_image_source store id with
      | Some (_, false) -> true
      | _ when inline_container_kind kind || kind = "row" ->
@@ -1076,7 +1082,7 @@ let is_flow_root store id =
   | Some "block-title-wrap" ->
       (inline_span_kind (Lui_store.kind store id) && contains_shaped_inline store id)
       || num_prop store id "line-clamp" <> None
-  | _ -> num_prop store id "line-clamp" <> None
+  | _ -> num_prop store id "line-clamp" <> None || formatted_line store id
 
 let supported_flow_kind kind =
   match kind with
@@ -1423,7 +1429,8 @@ let shaped_flow_detail t id offered =
       if cached_white_space t store id = Some "nowrap"
          && num_prop store id "line-clamp" = None then 0.
       else if Float.is_finite offered && offered>0. then
-        (if title || Lui_store.string_prop store id "style-class" = Some "property-value-title"
+        (if title || formatted_line store id
+            || Lui_store.string_prop store id "style-class" = Some "property-value-title"
          then text_fit_width offered else offered) /. t.scale ()
       else 0.
     in
@@ -2393,23 +2400,52 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
             if x >= right then Some (source_byte node start (input_hit t layout ~pan:0. ~x ~y))
             else None))
     in
-    let row_end = List.find_map (fun (row, stop) ->
+    (* A wrapped run's bounds overlap neighboring runs. Hit the painted
+       line and map its byte offset back through the run's source range. *)
+    let flow_hit ?stop (body, (layout : Lui_text.layout), (bounds : Lui_scene.rect)) =
+      let scale = t.scale () in
+      let px = (x -. bounds.x) /. scale and py = (y -. bounds.y) /. scale in
+      let offset = Lui_text.hit_test layout (px, py) in
+      let past_end =
+        offset = String.length layout.lay_text && Array.length layout.lay_lines > 0
+        && let last = layout.lay_lines.(Array.length layout.lay_lines - 1) in
+           py >= last.ll_top && px >= last.ll_line.width in
+      if Option.is_some stop && past_end then stop
+      else
+        let source_at id first =
+          Option.map (fun start -> source_byte id start (offset - first))
+            (read_offset id Render_inline.read_source_start_attr) in
+        match Hashtbl.find_opt body.flow_range_table node with
+        | Some range when range.content_lo <= offset && offset <= range.content_hi ->
+            source_at node range.content_lo
+        | _ ->
+            (* A margin hit targets the row. Its visual edge can be the
+               logical start of a right-to-left run. *)
+            Array.find_map (fun piece ->
+              if piece.piece_lo <= offset && offset < piece.piece_hi then
+                source_at piece.piece_node piece.piece_lo
+              else None) body.flow_pieces
+    in
+    let row_hit = List.find_map (fun (row, stop) ->
       match rect_of row with
       | Some (r : Lui_scene.rect) when y >= r.y && y < r.y +. r.h ->
-          (match final_inline_row t store ~rect_of ~explicit:true row r with
-           | Ok edge when Option.exists (trailing_row_hit ~x ~y) edge -> Some stop
-           | Ok _ -> None
-           | Error rtl -> rtl_margin_hit rtl)
+          (match shaped_flow_in_rect t row r with
+           | Some flow -> flow_hit ~stop flow
+           | None ->
+               match final_inline_row t store ~rect_of ~explicit:true row r with
+               | Ok edge when Option.exists (trailing_row_hit ~x ~y) edge -> Some stop
+               | Ok _ -> None
+               | Error rtl -> rtl_margin_hit rtl)
       | _ -> None) explicit_rows in
-    match row_end with
-    | Some _ -> row_end
+    match row_hit with
+    | Some _ -> row_hit
     | None ->
         match read_offset node Render_inline.read_source_start_attr,
               Lui_store.string_prop store node "text" with
         | Some start, Some text when text <> "" ->
-            (* Children in a shared flow are painted in the parent's shape. *)
-            if Option.is_some (flow_surface t title title_rect) then None
-            else
+            (match shaped_flow_in_rect t title title_rect with
+             | Some flow -> flow_hit flow
+             | None ->
               let layout = input_layout t node rect text in
               let scale = t.scale () in
               let implicit_row = explicit_rows = [] in
@@ -2424,7 +2460,7 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
               else if Array.length layout.shaped.lay_lines < 2 && implicit_row
                       && Option.is_none (wrapped_title_final_row t title title_rect ~rect_of)
               then None
-              else Some (source_byte node start (input_hit t layout ~pan:0. ~x ~y))
+              else Some (source_byte node start (input_hit t layout ~pan:0. ~x ~y)))
         | _ -> atomic_element_hit node
 
 let bind_input t ui =

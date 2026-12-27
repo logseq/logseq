@@ -489,7 +489,18 @@ let () =
   apply 4 [ SetExtensionProp (1, "font-size", FloatValue 25.) ];
   let resized = measure engine in
   check "A new font size refreshes the cached text flow"
-    (resized <> wrapped && resized = measure (create ()))
+    (resized <> wrapped && resized = measure (create ()));
+  apply 5
+    [ CreateNode (4, Row)
+    ; SetProp (4, DataAttrs, StringValue
+        (Lui_protocol.data_attrs_encode [Render_inline.formatted_line_attr, "true"]))
+    ; CreateNode (5, Text); SetProp (5, TextValue, StringValue "Formatted line")
+    ; InsertChild (4, 5, 0) ];
+  check "A newly mounted formatted row participates in shared text layout"
+    (Option.is_some (Text_engine.text_flow engine 4 160.));
+  apply 6 [RemoveProp (4, DataAttrs)];
+  check "Removing formatting retires the shared row layout"
+    (Option.is_none (Text_engine.text_flow engine 4 160.))
 
 let () =
   let verify label patch =
@@ -666,6 +677,9 @@ let () =
     ; CreateNode (2, Text)
     ; SetProp (2, TextValue, StringValue "Wrapped prose")
     ; CreateExtension (3, "logseq-b", "")
+    (* An explicit margin keeps these synthetic item bounds on the
+       independently laid out path even when emphasis can share a flow. *)
+    ; SetExtensionProp (3, "margin-left", FloatValue 2.)
     ; CreateNode (4, Text)
     ; SetProp (4, TextValue, StringValue "Bold")
     ; InsertChild (3, 4, 0); InsertChild (1, 2, 0); InsertChild (1, 3, 1) ];
@@ -832,6 +846,75 @@ let check_pasted_block_url () =
         [url ^ "0"; "logseq://graph/My%20Notes?block-id=invalid";
          "logseq://x-callback-url/invokeCommand?action=test"]));
   print_endline "native pasted block URLs: OK"
+
+let check_formatted_title_wrapping () =
+  let suffix = " build still has enough words to wrap onto another line." in
+  let check_line before formatted =
+    with_read_title (before ^ "Text. " ^ formatted ^ suffix) (fun store engine title _ ->
+      let layout = Lui_layout.create () in
+      Lui_layout.sync ~scale:1. ~width:260. ~height:300.
+        ~text_flow:(Text_engine.text_flow engine)
+        ~measure:(fun id text width _ -> Some (Text_engine.measure_text engine id text
+          ~width:(Host_interaction.measure_width width))) layout store;
+      let rect id = Option.get (Lui_layout.rect layout id) in
+      let text_node text =
+        Lui_store.preorder store
+        |> List.find (fun id -> Lui_store.string_prop store id "text" = Some text) in
+      let node = text_node suffix in
+      let first = rect (text_node "Text. ") and tail = rect node in
+      check ("Text after " ^ formatted ^ " starts on the first line and wraps naturally")
+        (tail.y < first.y +. first.h && tail.h > first.h);
+      if before <> "" then begin
+        let previous = rect (text_node "Earlier") in
+        check "The formatted line preserves the preceding hard break"
+          (first.y >= previous.y +. previous.h)
+      end;
+      let row = Option.get (Lui_store.parent store node) in
+      let surface = Option.get (Text_engine.flow_surface engine row (rect row)) in
+      let shaped = surface.surface_layout in
+      let from_end = String.length "line." in
+      let caret = Lui_text.caret_rect shaped (String.length shaped.lay_text - from_end) in
+      let x = surface.surface_x +. caret.rx and y = surface.surface_y +. caret.ry +. caret.rh /. 2. in
+      check "The click is on a continuation line" (y > first.y +. first.h);
+      let hit = Text_engine.wrapped_title_text_hit engine ~title ~title_rect:(rect title)
+          ~rect_of:(Lui_layout.rect layout) ~node ~rect:tail ~x ~y in
+      check ("Clicking the wrapped suffix maps past " ^ formatted)
+        (hit = Some (String.length (before ^ "Text. " ^ formatted ^ suffix) - from_end)))
+  in
+  check_line "Earlier\n" "**The latest**";
+  List.iter (check_line "")
+    ["**The latest**"; "*The latest*"; "~~The latest~~"; "==The latest=="; "`The latest`"]
+
+let check_formatted_line_edges () =
+  let prefix = "Earlier\n" in
+  let check_row source test =
+    with_read_title (prefix ^ source ^ "\nLater") (fun store engine title rows ->
+      let row = List.nth rows 1 in
+      let _, natural = Option.get (Text_engine.shaped_flow engine row 0.) in
+      let _, snapped = Option.get (Text_engine.shaped_flow engine row (natural.lay_width -. 0.5)) in
+      check "A formatted line stays on one row when its measured width rounds down"
+        (Array.length snapped.lay_lines = 1);
+      let title_rect = Lui_scene.rect 0. 0. 400. 72. in
+      let rect = Lui_scene.rect 0. 24. 400. 24. in
+      let rect_of id = if id = row then Some rect else None in
+      let surface = Option.get (Text_engine.flow_surface engine row rect) in
+      let line = surface.surface_layout.lay_lines.(0) in
+      let edge = surface.surface_x +. line.ll_line.width in
+      let y = surface.surface_y +. line.ll_height /. 2. in
+      let hit node x = Text_engine.wrapped_title_text_hit engine ~title ~title_rect
+          ~rect_of ~node ~rect ~x ~y in
+      test store row hit edge)
+  in
+  check_row "Text **bold**" (fun store row hit edge ->
+    let bold = List.find (fun id -> Lui_store.string_prop store id "text" = Some "bold")
+        (Lui_store.preorder store) in
+    check "The last bold glyph keeps the caret inside its closing markup"
+      (hit bold (edge -. 1.) = Some (String.length (prefix ^ "Text **bold")));
+    check "The margin after bold text skips the closing markup"
+      (hit row (edge +. 2.) = Some (String.length (prefix ^ "Text **bold**"))));
+  check_row "**Label** שלום" (fun _ row hit edge ->
+    check "The right margin beside Hebrew text maps to its visual edge"
+      (hit row (edge +. 2.) = Some (String.length (prefix ^ "**Label** "))))
 
 let check_explicit_title_rows () =
   let prefix = "é猫 FIRST [^note]" in
@@ -4562,6 +4645,8 @@ let () = with_test_entry (fun () ->
       ; "ArrowUp", 3, 0; "ArrowDown", 15, 18 ]
   end;
   check_pasted_block_url ();
+  check_formatted_title_wrapping ();
+  check_formatted_line_edges ();
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
   check_explicit_title_text_box_hit ();
