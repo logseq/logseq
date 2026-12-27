@@ -207,15 +207,15 @@ let pfts_segments text : (bool * string) list =
   in
   go 0 []
 
-let highlight_key s =
+let highlight_key ~remove_accents s =
   Ui_text.of_string_lossy s
   |> Moji.Case.lowercase_mapped
   |> Moji.Case.normalize_mapped NFKC
-  |> Moji.Case.remove_accents_mapped
+  |> fun mapped -> if remove_accents then Moji.Case.remove_accents_mapped mapped else mapped
 
-let mapped_highlight_text text =
+let mapped_highlight_text ~remove_accents text =
   let open Moji in
-  let mapped = highlight_key text in
+  let mapped = highlight_key ~remove_accents text in
   let output = Ui_text.to_string (Case.output mapped) in
   let project metric first last =
     let offset i = Result.get_ok (offset_of_int metric i) in
@@ -233,15 +233,15 @@ let mapped_highlight_text text =
   in
   output, source_range
 
-let highlight_matches query text =
+let highlight_matches ~remove_accents query text =
   let ascii s = String.for_all (fun c -> Char.code c < 128) s in
   let output, source_range =
     if ascii text then String.lowercase_ascii text, (fun i j -> i, j)
-    else mapped_highlight_text text
+    else mapped_highlight_text ~remove_accents text
   in
   let key =
     if ascii query then String.lowercase_ascii query
-    else highlight_key query |> Moji.Case.output |> Ui_text.to_string
+    else highlight_key ~remove_accents query |> Moji.Case.output |> Ui_text.to_string
   in
   key
   |> String.split_on_char ' '
@@ -251,11 +251,11 @@ let highlight_matches query text =
            let i = S.find_sub term output 0 in
            if i < 0 then None else Some (source_range i (i + String.length term)))
 
-let hl_segments ~query ~text : (bool * string) list =
+let hl_segments ~remove_accents ~query ~text : (bool * string) list =
   if S.find_sub S.pfts_open text 0 >= 0 then pfts_segments text
   else if String.trim query = "" || text = "" then [ (false, text) ]
   else
-    let matches = highlight_matches query text in
+    let matches = highlight_matches ~remove_accents query text in
     if matches = [] then [ (false, text) ]
     else
       (* merge overlapping match ranges, keep leftmost-first *)
@@ -297,14 +297,14 @@ let display_spaces s =
     Buffer.contents b
 
 (* Result content uses inline text; breadcrumb runs retain their single line. *)
-let hl_span ?(single_line = false) key (item_sig : S.item Signal.signal)
+let hl_span ?(remove_accents = true) ?(single_line = false) key (item_sig : S.item Signal.signal)
     (title_of : S.item -> string) : t =
   let content =
     [ keyed
         ~source:
           (reactive
              (fun it ->
-               hl_segments ~query:it.S.iq ~text:(title_of it)
+               hl_segments ~remove_accents ~query:it.S.iq ~text:(title_of it)
                |> List.filter (fun (_, s) -> s <> "")
                |> List.mapi (fun i (hl, s) -> (i, hl, s)))
              item_sig)
@@ -324,7 +324,7 @@ let hl_span ?(single_line = false) key (item_sig : S.item Signal.signal)
     ] in
   let attrs it =
     ["data-testid", String.concat "" (List.map snd
-       (hl_segments ~query:it.S.iq ~text:(title_of it)))] in
+       (hl_segments ~remove_accents ~query:it.S.iq ~text:(title_of it)))] in
   if single_line then
     Ui_components.with_props [Ui_components.Prop.overflow `hidden]
       (row ~key ~gap:0 ~cross:`center ~min_width:0
@@ -376,6 +376,7 @@ let click_item st ~mod_key ~shift item =
    [data-kb-highlighted] is the lui-overlay.css row contract (and the
    e2e locator) *)
 let item_row svs (st : S.t) (item_sig : S.item Signal.signal) : t =
+  let remove_accents = svs.Svs.config_bool "feature/enable-search-remove-accents?" true in
   (* header presence is fixed per item (baked at item build); the
      one-time read picks the 2px top spacer vs the 6px pad *)
   let header =
@@ -469,7 +470,7 @@ let item_row svs (st : S.t) (item_sig : S.item Signal.signal) : t =
                                item_sig)
                         ; Ui_components.with_props [Ui_components.Prop.grow 1.]
                             (Ui_components.cmdk_main_text ~key:"main-text"
-                               [ hl_span "label" item_sig (fun it -> it.S.ititle)
+                               [ hl_span ~remove_accents "label" item_sig (fun it -> it.S.ititle)
                                ; if_
                                    ~test:
                                      (reactive
@@ -486,7 +487,7 @@ let item_row svs (st : S.t) (item_sig : S.item Signal.signal) : t =
                                    (Ui_components.cmdk_info_text ~key:"info"
                                       [ text ~key:"dash" ~as_:`Span
                                           ~value:{js| — |js} []
-                                      ; hl_span "info-hl" item_sig
+                                      ; hl_span ~remove_accents "info-hl" item_sig
                                           (fun it ->
                                             Option.value ~default:"" it.S.info)
                                       ])
