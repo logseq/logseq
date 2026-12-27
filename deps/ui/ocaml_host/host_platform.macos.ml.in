@@ -2,6 +2,9 @@
 let is_macos = true
 let platform_code = 1
 
+(* AppKit derives the localized text actions and Services from the selection. *)
+let selection_menu ~appkit _items = Some (appkit ())
+
 module Text = Lui_text
 
 type display_coverage = Grayscale

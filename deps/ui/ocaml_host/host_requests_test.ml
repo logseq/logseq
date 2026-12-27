@@ -6841,6 +6841,13 @@ let () = with_test_entry (fun () ->
     check_icon "asset/align" "layout-align-left";
     check_icon "asset/copy" "copy";
     let top = menu () in
+    let hover key =
+      let id = List.find (fun id -> named (I18n.t key) id && Lui_query.is_desc store id top) (nodes ()) in
+      Host_interaction.hover_submenu ui store [id; top; trigger] in
+    hover "asset/align";
+    check "Hover opens the alignment submenu" (visible "asset/align-center");
+    hover "asset/copy";
+    check "Hovering Copy returns to image actions" (menu () = top);
     press Arrow_right;
     check "Right opens the alignment submenu" (menu () <> 0 && menu () <> top);
     List.iter (fun key -> check ("Image alignment has " ^ key) (visible key))

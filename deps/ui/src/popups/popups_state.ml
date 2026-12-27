@@ -3544,11 +3544,12 @@ let open_cm_sub t ~index ~x ~y =
   | _ -> ()
 ;;
 
-let close_cm_sub t =
+let close_cm_sub ?(restore_trigger = true) t =
   match (get t).cm with
   | Some cm when cm.sub_open <> -1 ->
       set_cm t (Some { cm with sub_open = -1; sub_focus_first = false
-                            ; highlighted = Some (Main_item cm.sub_open) })
+                            ; highlighted = if restore_trigger then Some (Main_item cm.sub_open)
+                              else cm.highlighted })
   | _ -> ()
 ;;
 

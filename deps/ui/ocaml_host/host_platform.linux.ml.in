@@ -109,6 +109,13 @@ module Shell = struct
     with_chooser (Lui_shell_linux.save_dialog ?default_name ~should_cancel:close_pending)
 end
 
+external gtk_selection_menu : (int * string) list -> int option = "logseq_gtk_selection_menu"
+
+let selection_menu ~appkit:_ items =
+  (* GTK cannot anchor a Wayland popup on SDL's separate display connection. *)
+  if Native_window.is_wayland () || not (Shell.gui_available ()) then None
+  else gtk_selection_menu items
+
 module Accessibility = struct
   type t = Lui_ax_linux.t option
 

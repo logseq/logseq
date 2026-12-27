@@ -1096,7 +1096,8 @@ let color_swatch ~key ~size ~background ~on_press ?(selected = false)
     match hover_opacity with
     | Some o -> [ Prop.hover_opacity o ]
     | None -> [])
-    (button ~key ~text:"" ~label ~variant:`ghost ~width:size ~height:size ~min_width:size
+    (button ~key ~text:"" ~label ~variant:`ghost ~main:`center ~cross:`center
+       ~width:size ~height:size ~min_width:size
        ~min_height:size ~padding:0 ~corner_radius:9999 ~background
        ~selected ~on_press ?border_color ?style_class
        ?border_width:(match border_color with
