@@ -396,6 +396,8 @@ let spawn_daemon ?generation (repo : string) =
 
 (* ---------- daemon reuse ---------- *)
 
+external prepare_worker_probe : Unix.file_descr -> unit = "logseq_native_prepare_worker_probe"
+
 (* blocking GET with a short socket timeout; returns (status, body).
    Used only to probe /healthz — stale server-list entries (dead pids,
    reused ports) fail fast instead of hanging the boot chain. *)
@@ -405,6 +407,9 @@ let http_get ~(port : int) ~(path : string) : (int * string) option =
   in
   let fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   try
+    if Sys.win32 then
+      (try prepare_worker_probe fd with Unix.Unix_error (error, _, _) ->
+         boot_mark ("worker probe socket option: " ^ Unix.error_message error));
     Unix.setsockopt_float fd Unix.SO_RCVTIMEO 0.5;
     Unix.setsockopt_float fd Unix.SO_SNDTIMEO 0.5;
     Unix.connect fd addr;
