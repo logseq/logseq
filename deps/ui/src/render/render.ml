@@ -623,12 +623,13 @@ let block_els ~self ~wrap_attrs ~prefix s : t list =
 let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = [])
     ?(prefix : t option = None) ?(source_offsets = false) ?(asset_context = Render_inline.Preview) ?highlight s =
   let rest, lvl =
-    match heading with
-    | Some lvl when lvl >= 1 && lvl <= 6 -> (s, Some lvl)
-    | _ -> (
-        match heading_level s with
-        | Some (lvl, rest) -> (rest, Some lvl)
-        | None -> (s, None))
+    (* Template copies can retain a Markdown prefix alongside the same
+       heading property. Consume the marker once, as for a raw title. *)
+    match heading, heading_level s with
+    | Some lvl, Some (prefix, rest) when prefix = lvl -> (rest, Some lvl)
+    | Some lvl, _ when lvl >= 1 && lvl <= 6 -> (s, Some lvl)
+    | _, Some (lvl, rest) -> (rest, Some lvl)
+    | _, None -> (s, None)
   in
   let video_macros = Render_inline.video_macros rest in
   if video_macros <> [] then

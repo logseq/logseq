@@ -2729,6 +2729,19 @@ let run_views ~registry ~profile ~finish =
     check "Markdown thematic breaks accept repeated markers but not empty or malformed text"
       (Render.horizontal_rule source = expected))
     ["---",true;"* * *",true;"___",true;"",false;"--",false;"--x",false];
+  let template_heading = mount (fun _ -> Lui_elements.column
+    [ Render.content ~heading:2 "## [[2026-12-27]]"
+    ; Render.content ~heading:2 "[[2026-12-28]]"
+    ; Render.content "## [[2026-12-29]]"
+    ; Render.content ~heading:2 "#topic" ]) in
+  let heading_nodes = nodes template_heading in
+  let texts = List.filter_map (fun n -> M.string_prop n "text") heading_nodes in
+  check "Template headings consume matching Markdown markers once and retain journal links"
+    (List.length (List.filter (fun n -> class_has n "as-heading") heading_nodes) = 4
+     && not (List.exists (fun text -> String.trim text = "##") texts)
+     && List.for_all (fun date -> List.mem date texts)
+          ["2026-12-27"; "2026-12-28"; "2026-12-29"]);
+  ignore (Lui_app.dispose template_heading.S.app);
   let inline_image = mount (fun _ -> Lui_elements.column
     (Render_inline.parse "![Fixture](https://example.invalid/fixture.png)after-image-fixture")) in
   check "A Markdown image commits its render transaction and preserves following content"
