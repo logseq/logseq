@@ -4,6 +4,7 @@
             ["path" :as node-path]
             [cljs.test :refer [async deftest is use-fixtures]]
             [clojure.string :as string]
+            [frontend.common.thread-api :as thread-api]
             [frontend.test.node-helper :as node-helper]
             [frontend.worker.db-core :as db-core]
             [frontend.worker.db-worker-node :as db-worker-node]
@@ -1655,3 +1656,53 @@
                             (if-let [stop! (:stop! @daemon)]
                               (-> (stop!) (p/finally (fn [] (done))))
                               (done))))))))
+
+(deftest db-worker-node-answers-a-failed-call-with-its-error
+  ;; The daemon answers a thread-api call that fails, as it throws or as it
+  ;; rejects, with an error response made from the error's ex-data (here a
+  ;; notification's: 400, its message), not with 200 and the error as the
+  ;; call's value.
+  (async done
+         (let [data-dir (node-helper/create-tmp-dir "db-worker-failed-call")
+               repo (str "logseq_db_failed_call_" (subs (str (random-uuid)) 0 8))
+               lock-file-path (lock-path data-dir repo)
+               prev-apis @thread-api/*thread-apis
+               notification (fn [message]
+                              (ex-info message {:type :notification
+                                                :payload {:message message :type :warning}}))]
+           (vswap! thread-api/*thread-apis merge
+                   {:thread-api/init (fn [] nil)
+                    :thread-api/create-or-open-db (fn [_repo _opts] nil)
+                    :thread-api/close-db (fn [_repo] nil)
+                    :thread-api/test-throws (fn [_repo] (throw (notification "it threw")))
+                    :thread-api/test-rejects (fn [_repo]
+                                               (p/let [_ (p/delay 1)]
+                                                 (throw (notification "it rejected"))))})
+           (-> (p/with-redefs [platform-node/node-platform (fn [_opts] #js {})
+                               ;; the daemon calls the thread-apis as the worker does
+                               db-core/init-core! (fn [_platform]
+                                                    #js {:remoteInvoke thread-api/remote-function})
+                               db-lock/ensure-lock! (fn [_]
+                                                      (p/resolved {:path lock-file-path
+                                                                   :lock {:repo repo
+                                                                          :pid (.-pid js/process)
+                                                                          :host "127.0.0.1"
+                                                                          :port 0
+                                                                          :lock-id "failed-call-lock"}}))
+                               db-lock/update-lock! (fn [_path lock] lock)]
+                 (p/let [{:keys [host port stop!]} (db-worker-node/start-daemon! {:root-dir data-dir
+                                                                                  :repo repo
+                                                                                  :log-level "error"})
+                         threw (invoke-raw host port "thread-api/test-throws" [repo])
+                         rejected (invoke-raw host port "thread-api/test-rejects" [repo])
+                         _ (stop!)]
+                   (doseq [[what {:keys [status body]} message] [["thrown" threw "it threw"]
+                                                                 ["rejected" rejected "it rejected"]]]
+                     (is (= [400 {:ok false :error {:code "validation-error" :message message}}]
+                            [status (js->clj (js/JSON.parse body) :keywordize-keys true)])
+                         (str "an error " what ": its response")))))
+               (p/catch (fn [e]
+                          (is false (str "unexpected error: " e))))
+               (p/finally (fn []
+                            (vreset! thread-api/*thread-apis prev-apis)
+                            (done)))))))
