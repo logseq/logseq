@@ -420,7 +420,10 @@ let has_subscription runner kind =
   List.exists (fun (subscribed, _) -> subscribed = kind)
     (Plugin_broker.events runner.broker runner.session)
 
-let fire_event ?writes runner kind ~args services reads =
+let fire_event ?consumed ?writes runner kind ~args services reads =
+  (* Hold producer credit until all subscribed callbacks have completed,
+     including invocations waiting behind other host work. *)
+  let pending = ref [] in
   (* Transaction and settings events preserve FIFO order. Advisory edges
      use the newest read context and retain any pending projection reset. *)
   List.iter (fun (subscribed, callback) ->
@@ -438,13 +441,16 @@ let fire_event ?writes runner kind ~args services reads =
               then prior else args in
             (slot, payload, writes, services, reads, resolve)
           end) runner.queued_events;
-      if kind = Event_channel && List.length runner.queued_events >= 128 then begin
-        crash runner Resource_limit;
-        close runner
-      end else if not !replaced then
-        ignore (invoke_event ?writes runner ~slot ~args services reads)
+      if not !replaced then begin
+        let task = invoke_event ?writes runner ~slot ~args services reads in
+        if Option.is_some consumed then pending := task :: !pending
+      end
     end)
-    (Plugin_broker.events runner.broker runner.session)
+    (Plugin_broker.events runner.broker runner.session);
+  Option.iter (fun ack ->
+    let finish _ = ack (); Ui_task.resolve () in
+    ignore (Ui_task.catch (Ui_task.bind (Ui_task.all (Array.of_list !pending)) finish) finish))
+    consumed
 
 (* one at a time: each invocation re-arms busy, and its completion
    flushes the next *)

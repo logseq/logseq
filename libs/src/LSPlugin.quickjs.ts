@@ -1956,15 +1956,15 @@ function decodeFrame(text: string): Uint8Array {
 }
 
 type ChannelEvent = Record<string, unknown>
-const channels = new Map<number, (event: ChannelEvent) => void>()
+const channels = new Map<number, (event: ChannelEvent) => unknown>()
 let channelEvents: Promise<void> | undefined
 
-async function openChannel(open: (host: QuickjsHost) => Promise<Data>, receive: (event: ChannelEvent) => void) {
+async function openChannel(open: (host: QuickjsHost) => Promise<Data>, receive: (event: ChannelEvent) => unknown) {
   channelEvents ??= onHostEvent('channel', event => {
     if (typeof event.channelId !== 'number') failure('Invalid_request')
     const handler = channels.get(event.channelId)
     if (event.type === 'exit' || event.type === 'error') channels.delete(event.channelId)
-    handler?.(event)
+    return handler?.(event)
   }).catch(error => {
     channelEvents = undefined
     throw error
@@ -2939,10 +2939,10 @@ export const logseq = surface({
       const argv = processArgs(command, args)
       const { onStdout, onStderr, onExit, onError } = handlers
       const handle = await openChannel(host => host.processSpawn(command, argv), event => {
-        if (event.type === 'stdout' && typeof event.data === 'string') onStdout?.(event.data)
-        else if (event.type === 'stderr' && typeof event.data === 'string') onStderr?.(event.data)
-        else if (event.type === 'exit' && typeof event.code === 'number') onExit?.(event.code)
-        else if (event.type === 'error') onError?.(new PluginError('Runtime_failure'))
+        if (event.type === 'stdout' && typeof event.data === 'string') return onStdout?.(event.data)
+        else if (event.type === 'stderr' && typeof event.data === 'string') return onStderr?.(event.data)
+        else if (event.type === 'exit' && typeof event.code === 'number') return onExit?.(event.code)
+        else if (event.type === 'error') return onError?.(new PluginError('Runtime_failure'))
       })
       return surface({ write: (text: string) => handle.write(text), close: handle.close })
     },
@@ -2952,11 +2952,11 @@ export const logseq = surface({
       if (typeof url !== 'string' || typeof handlers?.onMessage !== 'function') failure('Invalid_request')
       const { onOpen, onMessage, onClose, onError } = handlers
       const handle = await openChannel(host => host.socketConnect(url), event => {
-        if (event.type === 'open') onOpen?.()
-        else if (event.type === 'text' && typeof event.data === 'string') onMessage(event.data)
-        else if (event.type === 'binary' && typeof event.data === 'string') onMessage(decodeFrame(event.data))
-        else if (event.type === 'exit') onClose?.()
-        else if (event.type === 'error') onError?.(new PluginError('Runtime_failure'))
+        if (event.type === 'open') return onOpen?.()
+        else if (event.type === 'text' && typeof event.data === 'string') return onMessage(event.data)
+        else if (event.type === 'binary' && typeof event.data === 'string') return onMessage(decodeFrame(event.data))
+        else if (event.type === 'exit') return onClose?.()
+        else if (event.type === 'error') return onError?.(new PluginError('Runtime_failure'))
       })
       return surface({ send: handle.write, close: handle.close })
     },
@@ -3119,7 +3119,7 @@ export const logseq = surface({
     async onInterval(ms: number, tick: () => void) {
       if (!Number.isInteger(ms) || ms < 500 || ms > 60000 || typeof tick !== 'function') failure('Invalid_request')
       const handle = await openChannel(host => host.channelTimer(ms), event => {
-        if (event.type === 'tick') tick()
+        if (event.type === 'tick') return tick()
       })
       return handle.close
     },

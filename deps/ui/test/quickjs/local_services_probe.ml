@@ -17,6 +17,8 @@ let await task =
   Option.get !result
 
 let () =
+  if Sys.argv.(1) = "slow" then (Thread.delay 0.4; exit 0);
+  if Sys.argv.(1) = "large" then (print_string (String.make 2097152 'a'); exit 0);
   if Sys.argv.(1) = "burst" then begin
     print_string (String.make 1048576 'a');
     exit 0
@@ -33,7 +35,7 @@ let () =
     ~request_flush:(fun () -> ()) ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers
     ~files:Ui_dom_native.files;
   let socket = Sys.argv.(1) in
-  let grant = { commands = ["echo"; "print"; "tail"; "fixture"]; sockets = [socket]; source_hash = Some "approved" } in
+  let grant = { commands = ["echo"; "print"; "tail"; "fixture"]; sockets = [socket; socket ^ "/reject"]; source_hash = Some "approved" } in
   Runtime.read_model := (fun () -> Model.initial);
   let written = ref None in
   Plugin_broker.settings_persist_hook := (fun _ _ value -> written := Some value);
@@ -61,10 +63,32 @@ let () =
   spin (fun () -> !written = Some (Json.String "Hi 😀"));
   Plugin_host.unload_command_plugin plugin;
   check "unload closes child" (not (Plugin_channel.close "test" handle));
+  let source = {js|
+    export async function run(host) {
+      await host.useSettingsSchema([{key:"received",type:"string"}]);
+      let total = 0;
+      await host.subscribeEvent("channel", async (current, event) => {
+        if (event.type === "stdout") {
+          if (!total) await current.processExec("fixture", ["slow"]);
+          total += event.data.length;
+        }
+        if (event.type === "exit") await current.updateSetting("received", String(total));
+        return [];
+      });
+      await host.processSpawn("fixture", ["large"]);
+      return [];
+    }
+  |js} in
+  let plugin = get (await (Plugin_host.load_command_plugin ~renderers:[] ~id
+    ~grants:[Editor_command; Local_services grant] ~source)) in
+  spin (fun () -> !written = Some (Json.String "2097152") || not (Plugin_runner.current plugin.runner));
+  check "slow callback consumed full output" (!written = Some (Json.String "2097152"));
+  print_endline "PASS slow QuickJS callback consumed 2 MiB";
+  Plugin_host.unload_command_plugin plugin;
   let events = Queue.create () in
-  Plugin_local.install ~emit:(fun plugin args ->
+  Plugin_local.install ~emit:(fun plugin args consumed ->
     check "wrong recipient" (plugin = "test");
-    Queue.push args events);
+    Queue.push args events; consumed ());
   let services = Option.get !Plugin_broker.channel_services_hook in
   let next id kind =
     spin (fun () -> not (Queue.is_empty events));
@@ -118,6 +142,10 @@ let () =
   in
   drain 0;
   ignore (next burst "exit");
+  let failed, start = get (open_ grant (Socket (socket ^ "/reject"))) in
+  start ();
+  ignore (next failed "error");
+  print_endline "PASS rejected upgrade";
   let ws, start = get (open_ grant (Socket socket)) in
   start ();
   ignore (next ws "open");
@@ -125,6 +153,11 @@ let () =
   check "text frame" (next ws "text" = Some (Json.String text));
   get (services.channel_write "test" ws ~binary:true "AP+AEQ==");
   check "binary frame" (next ws "binary" = Some (Json.String "AP+AEQ=="));
+  let large = String.make 32768 'x' in
+  get (services.channel_write "test" ws ~binary:false large);
+  check "maximum text echo" (next ws "text" = Some (Json.String large));
+  get (services.channel_write "test" ws ~binary:false "close");
+  ignore (next ws "exit");
   Plugin_local.cancel_plugin "test";
   check "retired socket" (Result.is_error (services.channel_write "test" ws ~binary:false "x"));
   print_endline "PASS local approval, process I/O, owner isolation, socket frames and unload"

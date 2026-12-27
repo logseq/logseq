@@ -758,10 +758,11 @@ execution. Only approve trusted bundles and narrowly scoped commands.
 - `await logseq.Network.connectWebSocket(url, {onOpen, onMessage, onClose, onError})`
   returns a handle with `send(stringOrUint8Array)` and `close()`. Wait for
   `onOpen` before sending. The initial transport supports exact
-  `ws://127.0.0.1:port/path` addresses. Binary writes are limited to 24 KiB.
+  `ws://127.0.0.1:port/path` addresses. Text messages are limited to 32 KiB of UTF-8 and binary messages to 24 KiB in both directions.
 
 Both streaming methods return when the host accepts the request. Notifications
-run in later invocations. Return from the initiating callback before waiting
+run in later invocations. The host waits for async event handlers to finish.
+Return from the initiating callback before waiting
 for a notification. Release handles when the pane closes. The host also
 closes them when unloading the plugin.
 

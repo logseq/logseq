@@ -780,13 +780,16 @@ let () =
       if id = plugin_id then Plugin_runner.drop_network_stream runner stream_id));
   (* Channel events already run on the owner mailbox. Deliver directly to
      the current runner so a scheduled broadcast cannot outlive its owner. *)
-  Plugin_local.install ~emit:(fun plugin_id args ->
+  Plugin_local.install ~emit:(fun plugin_id args consumed ->
+    let found = ref false in
     Plugin_runner.iter_instances (fun id runner ->
       if id = plugin_id && Plugin_runner.current runner
          && Plugin_runner.has_subscription runner Plugin_protocol.Event_channel then
         let pid = Result.get_ok (Plugin_protocol.plugin_id id) in
         let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
-        Plugin_runner.fire_event ~writes runner Plugin_protocol.Event_channel ~args services reads));
+        found := true;
+        Plugin_runner.fire_event ~writes ~consumed runner Plugin_protocol.Event_channel ~args services reads);
+    if not !found then consumed ());
   Plugin_network.install ~emit:(fun plugin_id args ->
     fire_event ~only:plugin_id Plugin_protocol.Event_network args)
 let cancel_plugin_io runner =

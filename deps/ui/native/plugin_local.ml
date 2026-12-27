@@ -115,8 +115,7 @@ let interval emit owner ms =
       if Hashtbl.mem timers id then handle := Some (Host.set_timeout tick ms)
     and tick () =
       if Hashtbl.mem timers id then begin
-        emit owner (Json.Object ["channelId", Json.Number (float_of_int id); "type", Json.String "tick"]);
-        schedule ()
+        emit owner (Json.Object ["channelId", Json.Number (float_of_int id); "type", Json.String "tick"]) schedule
       end
     in
     Hashtbl.add timers id (owner, handle);
@@ -138,13 +137,13 @@ let cancel_plugin owner =
   Plugin_channel.cancel_plugin owner
 
 let install ~emit =
-  Plugin_channel.emit_event := (fun owner payload ->
+  Plugin_channel.emit_event := (fun owner payload consumed ->
     match Json.get "channelId" payload with
     | Some (Json.Number id) ->
         (match Hashtbl.find_opt captures (int_of_float id) with
-         | Some request when request.owner = owner -> request.event payload
-         | Some _ -> ()
-         | None -> emit owner payload)
+         | Some request when request.owner = owner -> request.event payload; consumed ()
+         | Some _ -> consumed ()
+         | None -> emit owner payload consumed)
     | _ -> invalid_arg "Missing channel ID");
   Plugin_broker.channel_services_hook := Some {
     channel_open = (fun owner grant -> function

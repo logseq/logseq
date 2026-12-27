@@ -3,4 +3,4 @@ val open_channel : ?once:bool -> string -> target -> (int * (unit -> unit), Plug
 val write : string -> int -> binary:bool -> string -> (unit, Plugin_protocol.error) result
 val close : string -> int -> bool
 val cancel_plugin : string -> unit
-val emit_event : (string -> Json.t -> unit) ref
+val emit_event : (string -> Json.t -> (unit -> unit) -> unit) ref

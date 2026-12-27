@@ -13,14 +13,14 @@ type channel = {
   mutable queued : int;
 }
 
-let emit_event = ref (fun (_ : string) (_ : Json.t) -> ())
+let emit_event = ref (fun (_ : string) (_ : Json.t) consumed -> consumed ())
 let channels = Hashtbl.create 8
 let next_id = ref 0
 let live ch = not (Atomic.get ch.stopped)
 let check ch = if not (live ch) then raise Exit
-let deliver ch kind fields =
+let deliver ch kind fields consumed =
   !emit_event ch.owner (Json.Object (("channelId", Json.Number (float_of_int ch.id)) ::
-    ("type", Json.String kind) :: fields))
+    ("type", Json.String kind) :: fields)) consumed
 
 let emit ch kind data =
   check ch;
@@ -32,8 +32,7 @@ let emit ch kind data =
   done;
   Atomic.incr ch.pending;
   Host.enqueue (fun () ->
-    Atomic.decr ch.pending;
-    if live ch then deliver ch kind ["data", Json.String data])
+    if live ch then deliver ch kind ["data", Json.String data] (fun () -> Atomic.decr ch.pending))
 
 let take ch =
   Mutex.protect ch.lock (fun () ->
@@ -41,11 +40,14 @@ let take ch =
     Option.iter (fun (_, payload) -> ch.queued <- ch.queued - String.length payload) next;
     next)
 
+let max_frame binary = if binary then 24576 else 32768
+
 let write owner id ~binary data =
   match Hashtbl.find_opt channels id with
   | Some ch when ch.owner = owner && live ch ->
       Mutex.protect ch.lock (fun () ->
         if binary && (match ch.target with Process _ -> true | _ -> false) then Error Plugin_protocol.Invalid_request
+        else if String.length data > max_frame binary then Error Plugin_protocol.Resource_limit
         else if Queue.length ch.outbound >= 64 || ch.queued + String.length data > 262144 then Error Plugin_protocol.Resource_limit
         else begin
           Queue.push (binary, data) ch.outbound;
@@ -212,7 +214,16 @@ let run_socket ch url =
             let body = Buffer.contents data in
             Buffer.clear data;
             match opcode with
-            | `Connection_close -> ended := true
+            | `Connection_close ->
+                let code =
+                  if body = "" then `Normal_closure
+                  else if String.length body < 2 then `Protocol_error
+                  else match String.get_uint16_be body 0 with
+                    | n when (n >= 1000 && n <= 1003) || (n >= 1007 && n <= 1014)
+                          || (n >= 3000 && n < 5000) -> `Other n
+                    | _ -> `Protocol_error in
+                Wsd.close ~code wsd;
+                ended := true
             | `Ping ->
                 let len = String.length body in
                 let buffer = Bigstringaf.of_string ~off:0 ~len body in
@@ -226,7 +237,7 @@ let run_socket ch url =
           end in
         let rec read () =
           Httpun_ws.Payload.schedule_read payload ~on_eof ~on_read:(fun b ~off ~len ->
-            if Buffer.length data + len > 24576 then failwith "Frame too large";
+            if Buffer.length data + len > max_frame !binary then failwith "Frame too large";
             Buffer.add_string data (Bigstringaf.substring b ~off ~len);
             read ())
         in read ()
@@ -252,6 +263,10 @@ let run_socket ch url =
           end
       | _ -> ()
     in
+    let write_item { Httpun_ws.IOVec.buffer; off; len } =
+      let s = Bigstringaf.substring buffer ~off ~len in
+      Client.report_write_result conn (`Ok (Unix.single_write_substring fd s 0 len))
+    in
     let rec loop () =
       check ch;
       if !connection = None && Unix.gettimeofday () > deadline then failwith "Handshake timeout";
@@ -268,11 +283,7 @@ let run_socket ch url =
           | `Close _ -> ended := true; None
           | _ -> None in
         let reads, writes, _ = Unix.select [fd] (if outgoing = None then [] else [fd]) [] 0.025 in
-        if writes <> [] then begin
-          let { Httpun_ws.IOVec.buffer; off; len } = Option.get outgoing in
-          let s = Bigstringaf.substring buffer ~off ~len in
-          Client.report_write_result conn (`Ok (Unix.single_write_substring fd s 0 len))
-        end;
+        if writes <> [] then write_item (Option.get outgoing);
         if reads <> [] then begin
           if !used = Bytes.length buf then failwith "Socket framing overflow";
           let n = Unix.read fd buf 0 (Bytes.length buf - !used) in
@@ -284,7 +295,24 @@ let run_socket ch url =
         loop ()
       end
     in
-    loop (); 0)
+    (try loop () with Exit when not (live ch) -> ());
+    let wsd = match !connection with
+      | None -> failwith "Socket closed before upgrade"
+      | Some wsd -> wsd in
+    if not (live ch) && not (Wsd.is_closed wsd) then Wsd.close ~code:`Normal_closure wsd;
+    (* Flush the close reply before releasing the descriptor. A peer that
+       stops reading must not keep an unloaded plugin alive. *)
+    let until = Unix.gettimeofday () +. 0.25 in
+    let rec flush () =
+      match Client.next_write_operation conn with
+      | `Write (item :: _) when Unix.gettimeofday () < until ->
+          let _, ready, _ = Unix.select [] [fd] [] 0.025 in
+          if ready <> [] then write_item item;
+          flush ()
+      | _ -> ()
+    in
+    flush ();
+    0)
 
 let run ch once =
   let kind, fields =
@@ -296,7 +324,7 @@ let run ch once =
     with _ -> "error", ["data", Json.String "Local transport failed"]
   in
   Host.enqueue (fun () ->
-    if close ch.owner ch.id then deliver ch kind fields)
+    if close ch.owner ch.id then deliver ch kind fields ignore)
 
 let open_channel ?(once = false) owner target =
   let count = Hashtbl.fold (fun _ ch n -> if ch.owner = owner then n + 1 else n) channels 0 in

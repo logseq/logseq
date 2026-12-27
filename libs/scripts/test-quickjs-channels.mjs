@@ -25,7 +25,11 @@ test('process and socket events are scoped and retired, including binary frames'
     await assert.rejects(logseq.Process.exec('/bin/sh', []), { code: 'Invalid_request' })
     assert.equal((await logseq.Process.exec('example', ['hello world'])).stdout, '✓')
     child = await logseq.Process.spawn('example', [], {
-      onStdout: chunk => events.push(chunk),
+      onStdout: async chunk => {
+        await new Promise(resolve => setImmediate(resolve))
+        await child.write('ack')
+        events.push(chunk)
+      },
       onExit: code => events.push(code),
     })
     socket = await logseq.Network.connectWebSocket('ws://127.0.0.1:8799/chord', {
@@ -42,11 +46,12 @@ test('process and socket events are scoped and retired, including binary frames'
   assert.equal(subscriptions, 1)
   await dispatch({ type: 'open', channelId: 2 })
   await dispatch({ type: 'stdout', channelId: 1, data: '中😀' })
+  assert.deepEqual(events, ['中😀'])
   await dispatch({ type: 'binary', channelId: 2, data: 'AP+AEQ==' })
   await dispatch({ type: 'text', channelId: 2, data: 'late' })
   await dispatch({ type: 'exit', channelId: 1, code: 5 })
   await dispatch({ type: 'stdout', channelId: 1, data: 'late' })
-  assert.deepEqual(writes, [[1, false, 'ping\n'], [2, true, 'AP+AEQ==']])
+  assert.deepEqual(writes, [[1, false, 'ping\n'], [2, true, 'AP+AEQ=='], [1, false, 'ack']])
   assert.deepEqual(closed, [2])
   assert.deepEqual(events, ['中😀', [0, 255, 128, 17], 5])
   await assert.rejects(child.write('late'), { code: 'Cancelled' })
