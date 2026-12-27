@@ -54,9 +54,10 @@ type grant = Agent_host.session
 let principal id = Agent_access.Chats id
 let grant id = List.nth_opt (Agent_host.for_caller (principal id)) 0
 let observe = Agent_host.observe
+let cancel_pending = Agent_host.cancel_pending
 let finish id =
   Option.iter (fun (s:grant) ->
-    Agent_host.cancel_pending s;
+    cancel_pending s;
     if s.once then Agent_host.revoke s) (grant id)
 let revoke id = List.iter Agent_host.revoke (Agent_host.for_caller (principal id))
 let access id on_grant = Agent_controls.view (principal id) ~on_grant

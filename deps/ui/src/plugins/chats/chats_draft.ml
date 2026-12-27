@@ -7,6 +7,12 @@ type citation = { uuid : string option; label : string; content : string }
 type t = { text : string; files : C.file list; notes : citation list }
 
 let empty = { text = ""; files = []; notes = [] }
+let steer original update =
+  { text = Ui_unicode.trim_js_whitespace original.text ^ "\n\n" ^ Ui_unicode.trim_js_whitespace update.text;
+    files = original.files @ update.files;
+    notes = original.notes @ List.filter (fun note -> not (List.mem note original.notes)) update.notes }
+
+let files_fit count size = count <= 8 && size <= 10485760.
 let ready d = Ui_unicode.trim_js_whitespace d.text <> ""
 let supports (m:C.model) (file:C.file) = match file.mime with
   | "text/plain" -> true
@@ -22,7 +28,9 @@ let input messages d =
   messages @ [{ G.role = User; text }]
 
 let validate messages model d =
-  if not (List.for_all (supports model) d.files) then Error "chats/unsupported"
+  let size = List.fold_left (fun total (f:C.file) -> total + f.size) 0 d.files in
+  if not (files_fit (List.length d.files) (float size)) then Error "chats/file-large"
+  else if not (List.for_all (supports model) d.files) then Error "chats/unsupported"
   else
     let items = input messages d in
     if C.text_fits items d.files then Ok items else Error "chats/text-large"

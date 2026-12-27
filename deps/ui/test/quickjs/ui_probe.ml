@@ -621,10 +621,13 @@ let chat_save_probe () =
   check "next prompt uses the committed thread"
     (saved.thread = Some turn.thread && saved.messages = promise (Chats_graph.messages repo turn.thread));
   let module C = Chats_client in
-  let sent = ref [] in
+  let sent = ref [] and cancelled = ref [] in
   let worker : C.worker = { provider=ChatGPT; write=(fun line -> Option.iter (fun value ->
     let data = Js.Json.parseExn value in
-    if C.str "type" data = "ask" then sent := data :: !sent) line); pending=None } in
+    match C.str "type" data with
+    | "ask" -> sent := data :: !sent
+    | "cancel" -> cancelled := C.field "id" data :: !cancelled
+    | _ -> ()) line); pending=None } in
   Hashtbl.add C.workers ChatGPT worker;
   let writes = ref 0 in
   Runtime.hooks.refresh_after_ops <- (fun () -> incr writes; Ui_task.resolve ());
@@ -668,37 +671,48 @@ let chat_save_probe () =
   emit (C.Delta "First ");
   emit (C.Delta "second");
   check "multiple deltas stay in memory" (read () = previous && !writes = 0);
+  let original = C.field "id" (List.hd !sent) in
   type_text "Follow up";
   enter ();
-  press "edit-steer";
-  check "queued drafts can be edited" (value () = Some "Follow up");
-  type_text "Edited follow up";
+  let prompt () =
+    let input = C.field "input" (List.hd !sent) |> Js.Json.decodeArray |> Option.get in
+    C.str "content" input.(Array.length input - 1) in
+  check "Enter cancels and immediately resends the combined question"
+    (List.hd !cancelled = original && List.length !sent = 3 &&
+     prompt () = "Next question\n\nFollow up" && value () = Some "" && !writes = 0);
+  C.handle worker (Some (C.obj ["id",original; "type",Js.Json.string "complete";
+                                "text",Js.Json.string "Late reply"]));
+  check "completion from a cancelled request is ignored"
+    (worker.pending <> None && read () = previous && !writes = 0);
+  type_text "One more detail";
   press "steer";
+  let question = "Next question\n\nFollow up\n\nOne more detail" in
+  check "Steer immediately replaces the active request again"
+    (List.length !sent = 4 && List.length !cancelled = 3 && prompt () = question);
   type_text "Another draft";
   let write_gate, release_write, _ = Ui_task.pending () in
   Runtime.hooks.refresh_after_ops <- (fun () -> incr writes; write_gate);
-  complete "First second";
+  complete "Final answer";
   spin (fun () -> !writes > 0);
-  check "one transaction appends one question and one complete answer"
-    (read () = previous @ [{Chats_graph.role=User; text="Next question"};
-                           {Chats_graph.role=Assistant; text="First second"}] && !writes = 1);
-  check "a queued turn waits for the save to finish" (worker.pending = None && List.length !sent = 2);
+  check "only the combined question and final answer are committed once"
+    (read () = previous @ [{Chats_graph.role=User; text=question};
+                           {Chats_graph.role=Assistant; text="Final answer"}] && !writes = 1);
+  enter ();
+  check "saving cannot interrupt the graph write or schedule a follow-up"
+    (worker.pending = None && value () = Some "Another draft" && List.length !sent = 4);
   release_write ();
-  spin (fun () -> Option.is_some worker.pending);
+  spin (fun () -> Option.is_some (Lui_store.find_identifier store "chats-42-send"));
   Runtime.flush_now ();
-  let input = C.field "input" (List.hd !sent) |> Js.Json.decodeArray |> Option.get in
-  let prompts = Array.to_list input |> List.map (C.str "content") in
-  check "one follow-up includes the committed history"
-    (List.length !sent = 3 && List.take 2 (List.rev prompts) = ["Edited follow up"; "First second"]);
-  check "saving never clears a newer draft" (value () = Some "Another draft");
+  check "saving preserves the new draft without sending it"
+    (value () = Some "Another draft" && worker.pending = None && List.length !sent = 4);
   enter ();
   type_text "Keep this draft";
   press "stop";
-  check "stopping pauses the queue without overwriting the next draft"
+  check "stopping preserves both drafts"
     (value () = Some "Keep this draft" && worker.pending = None &&
-     Option.is_some (Lui_store.find_identifier store "chats-42-edit-held-1"));
-  press "edit-held-1";
-  check "the paused follow-up can be restored" (value () = Some "Another draft");
+     Option.is_some (Lui_store.find_identifier store "chats-42-edit-held-0"));
+  press "edit-held-0";
+  check "the interrupted question can be restored" (value () = Some "Another draft");
   ignore (Lui_app.dispose app);
   Hashtbl.remove C.workers ChatGPT;
   C.models := [];

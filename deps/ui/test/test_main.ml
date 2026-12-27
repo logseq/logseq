@@ -8754,6 +8754,17 @@ let test_core_plugins () =
   let m : Chats_client.model =
     {provider=Ollama; slug="text"; name="Text"; pdf=false; vision=false} in
   let photo = {file with mime="image/jpeg"} in
+  let note = D.citation None "Page" "Context" in
+  let first = {D.text=" Original "; files=[photo]; notes=[note]} in
+  let update = {D.text="Detail"; files=[photo]; notes=[note]} in
+  let combined = D.steer first update in
+  let vision = {m with vision=true} in
+  check "steering retains both sets of files and avoids duplicate references"
+    (combined.text = "Original\n\nDetail" && combined.files = [photo;photo] && combined.notes = [note]);
+  check "steering checks file and text budgets across both prompts"
+    (D.validate [] vision (D.steer first {update with files=List.init 8 (fun _ -> photo)}) = Error "chats/file-large"
+     && D.validate [] vision (D.steer first {update with files=[{photo with size=10 * 1024 * 1024}]}) = Error "chats/file-large"
+     && D.validate [] vision {combined with text=String.make Chats_client.text_limit 'a'} = Error "chats/text-large");
   check "model capabilities block incompatible attachments without losing the draft"
     (D.validate [] m {D.empty with text="Question"; files=[photo]} = Error "chats/unsupported"
      && D.supports {m with vision=true} photo
