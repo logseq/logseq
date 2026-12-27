@@ -6,6 +6,7 @@
             [logseq.db-sync.node.assets :as assets]
             [logseq.db-sync.node.graph :as graph]
             [logseq.db-sync.node.server :as server]
+            [logseq.db-sync.common :as common]
             [logseq.db-sync.protocol :as protocol]
             [logseq.db-sync.worker.asset-link :as asset-link]
             [logseq.db-sync.worker.handler.sync :as sync]
@@ -14,7 +15,7 @@
 (defn- temp-dir []
   (.mkdtempSync fs (node-path/join (os/tmpdir) "db-sync-assets-")))
 
-(deftest deleted-assets-follow-graph-lifetime
+(deftest deleted-assets-wait-for-retention-and-follow-graph-lifetime
   (async done
          (let [dir (temp-dir)
                bucket (assets/make-bucket (node-path/join dir "assets"))
@@ -39,15 +40,24 @@
                        _ (put! "another/other.png")
                        created (submit! [{:block/uuid id :logseq.property.asset/type asset-type}])
                        removed (submit! [[:db/retractEntity [:block/uuid id]]])
-                       _ (p/all @pending)]
-                 (is (= "tx/batch/ok" (:type created) (:type removed)))
-                 (is (not (exists? raw-key)))
-                 (is (not (exists? encoded-key)))
-                 (is (not (exists? (str raw-key ".meta.json"))))
-                 (is (exists? (str graph-id "/other.png")))
-                 (p/let [_ (graph/delete-graph! registry deps graph-id)]
-                   (is (not (exists? graph-id)))
-                   (is (exists? "another/other.png"))))
+                       _ (p/all @pending)
+                       _ (do
+                           (is (= "tx/batch/ok" (:type created) (:type removed)))
+                           (is (exists? raw-key))
+                           (is (exists? encoded-key))
+                           (is (exists? (str raw-key ".meta.json")))
+                           (reset! pending []))
+                       _ (p/with-redefs [common/now-ms (fn [] (+ (.now js/Date) 2592000000 1000))]
+                           (p/let [trigger (submit! [{:block/uuid (random-uuid) :block/title "cleanup trigger"}])
+                                   _ (p/all @pending)]
+                             (is (= "tx/batch/ok" (:type trigger)))
+                             (is (not (exists? raw-key)))
+                             (is (not (exists? encoded-key)))
+                             (is (not (exists? (str raw-key ".meta.json"))))
+                             (is (exists? (str graph-id "/other.png")))))
+                       _ (graph/delete-graph! registry deps graph-id)]
+                 (is (not (exists? graph-id)))
+                 (is (exists? "another/other.png")))
                (p/catch #(is false (str %)))
                (p/finally (fn []
                             (graph/close-graphs! registry)

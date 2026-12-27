@@ -339,20 +339,35 @@
       (restore-data-from-addr sql addr))))
 
 (def ^:private asset-deletion-prefix "delete-asset:")
+(def ^:private asset-deletion-at-prefix "delete-asset-at:")
+
+;; Match the client's 30-day recycle retention. Permanently deleting the object
+;; immediately can race undo/restoration of the asset block and leave replicated
+;; remote metadata pointing at a missing object.
+(def ^:private asset-delete-grace-ms 2592000000)
 
 (defn- queue-asset-deletions! [sql db-before tx-data]
   ;; Journal cleanup in the same SQLite transaction as the deletion. Moving
   ;; a block to the recycle bin keeps its UUID and therefore its file.
-  (doseq [datom tx-data
-          :when (and (= :block/uuid (:a datom)) (not (:added datom)))
-          :let [asset-type (:logseq.property.asset/type (d/entity db-before (:e datom)))]
-          :when (and (uuid? (:v datom)) (string? asset-type)
-                     (re-matches #"[^/\\]+" asset-type))]
-    (set-meta! sql (str asset-deletion-prefix (:v datom)) asset-type)))
+  (let [queued-at (str (common/now-ms))]
+    (doseq [datom tx-data
+            :when (and (= :block/uuid (:a datom)) (not (:added datom)))
+            :let [asset-type (:logseq.property.asset/type (d/entity db-before (:e datom)))]
+            :when (and (uuid? (:v datom)) (string? asset-type)
+                       (re-matches #"[^/\\]+" asset-type))]
+      (set-meta! sql (str asset-deletion-prefix (:v datom)) asset-type)
+      (set-meta! sql (str asset-deletion-at-prefix (:v datom)) queued-at))))
 
-(defn pending-asset-deletions [sql]
-  (let [rows (common/sql-exec sql "select key, value from sync_meta where key glob ? limit 16"
-                              (str asset-deletion-prefix "*"))]
+(defn pending-asset-deletions [sql now-ms]
+  (let [rows (common/sql-exec sql
+                              (str "select d.key as key, d.value as value from sync_meta d "
+                                   "left join sync_meta a on a.key = ? || substr(d.key, ?) "
+                                   "where d.key glob ? and cast(coalesce(a.value, '0') as integer) <= ? "
+                                   "order by cast(coalesce(a.value, '0') as integer), d.key limit 16")
+                              asset-deletion-at-prefix
+                              (inc (count asset-deletion-prefix))
+                              (str asset-deletion-prefix "*")
+                              (- now-ms asset-delete-grace-ms))]
     (mapv (fn [row]
             [(uuid (subs (aget row "key") (count asset-deletion-prefix))) (aget row "value")])
           (common/get-sql-rows rows))))
@@ -363,7 +378,9 @@
     (fn []
       (doseq [[id ext] deletions]
         (common/sql-exec sql "delete from sync_meta where key = ? and value = ?"
-                         (str asset-deletion-prefix id) ext)))))
+                         (str asset-deletion-prefix id) ext)
+        (common/sql-exec sql "delete from sync_meta where key = ?"
+                         (str asset-deletion-at-prefix id))))))
 
 (defn- append-tx-for-tx-report
   [sql {:keys [db-after db-before tx-data tx-meta] :as tx-report}]
