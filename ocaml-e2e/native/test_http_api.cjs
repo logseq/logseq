@@ -810,25 +810,35 @@ test('scoped MCP reads, approval, replay, conflict and revocation', {
   assert.equal(await rpc('tools/list'), 401);
 }, { mcp: true }));
 
-test('native-reference-breadcrumbs', () => withApi(async ({ api, fixture }) => {
+test('native-reference-breadcrumbs', () => withApi(async ({ api, fixture, state }) => {
   const page = await api('Editor.createPage', 'Reference target');
   const journal = await api('Editor.getTodayPage');
   const titles = ['12/11', 'First ancestor ' + 'long title '.repeat(30),
     'Second ancestor ' + 'long title '.repeat(30)];
   const blocks = titles.reduceRight((children, title) => [{ title, children }],
     [{ title: 'See [[Reference target]]' }]);
-  await api('cli.insertBlockTree', { targetId: journal.uuid, blocks });
+  const { blocks: [root] } = await api('cli.insertBlockTree', { targetId: journal.uuid, blocks });
+  const first = root.children[0];
+  const second = first.children[0];
   await api('App.pushState', 'page', { name: journal.uuid });
-  await api('App.pushState', 'page', { name: page.uuid });
-  const { nodes, backingScale } = await waitFor('linked reference path', 5000, async () => {
-    const tree = await request(fixture, 'tree', { visible: true });
-    return tree.nodes.some(n => n.text === titles[2]) && tree;
-  });
-  const crumbs = titles.map(title => nodes.find(n => n.text === title));
-  for (const { rect } of crumbs) {
-    assert.ok(rect.width <= 224 * backingScale && rect.height <= 24 * backingScale);
+  for (const [index, target] of [[1, first], [2, second]]) {
+    await api('App.pushState', 'page', { name: page.uuid });
+    const { nodes, backingScale } = await waitFor('linked reference path', 5000, async () => {
+      if ((await state()).page?.uuid !== page.uuid) return false;
+      const tree = await request(fixture, 'tree', { visible: true });
+      return titles.every(title => tree.nodes.some(n => n.text === title)) && tree;
+    });
+    const crumbs = titles.map(title => nodes.find(n => n.text === title));
+    for (const [i, { rect }] of crumbs.entries()) {
+      assert.ok(rect.width > 0 && rect.width <= 224 * backingScale);
+      assert.ok(rect.height > 0 && rect.height <= 24 * backingScale);
+      if (i === 0) continue;
+      const previous = crumbs[i - 1].rect;
+      assert.ok(previous.x + previous.width < rect.x, 'adjacent labels leave room for their separator');
+      assert.ok(Math.abs(rect.y - previous.y) <= backingScale, 'the path stays on one line');
+    }
+    await request(fixture, 'click', { target: { id: crumbs[index].id } });
+    await waitFor('clicked ancestor opens', 5000, async () =>
+      (await state()).route === '/page/' + target.uuid);
   }
-  await request(fixture, 'click', { target: { id: crumbs[1].id } });
-  await waitFor('ancestor opens', 5000, async () =>
-    (await request(fixture, 'state')).route !== '/page/' + page.uuid);
 }));
