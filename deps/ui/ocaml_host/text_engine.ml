@@ -261,10 +261,14 @@ let synced_incremental t store =
     && t.synced_layout_rev = Lui_store.layout_rev store
   | None -> false
 
+let formatted_line store id =
+  Lui_store.kind store id = "row"
+  && Lui_query.data_attr store id Render_inline.formatted_line_attr = Some "true"
+
 let is_flow_candidate store id =
   match Lui_store.string_prop store id "style-class" with
   | Some ("ed-line" | "markdown-table-cell-text" | "property-value-title" | "block-title-wrap") -> true
-  | _ -> Lui_store.prop store id "line-clamp" <> None
+  | _ -> Lui_store.prop store id "line-clamp" <> None || formatted_line store id
 
 let clear_node_caches t =
   Int_tbl.reset t.font_cache.fonts;
@@ -364,6 +368,9 @@ let note_batch t store (batch : Lui_protocol.patch_batch) =
          | BorderWidth | PaddingValue | PaddingHorizontal | PaddingVertical
          | PaddingTop | PaddingRight | PaddingBottom | PaddingLeft ->
            Int_tbl.remove t.flow_placements id;
+           invalidate_flow_ancestors id
+         | DataAttrs when Lui_store.kind store id = "row" ->
+           t.flow_candidate_updates <- id :: t.flow_candidate_updates;
            invalidate_flow_ancestors id
          | LineClamp ->
            t.flow_candidate_updates <- id :: t.flow_candidate_updates;
@@ -1057,7 +1064,9 @@ let inline_container_kind kind =
 
 let rec contains_shaped_inline store id =
   let kind = Lui_store.kind store id in
-  kind = "link"
+  (* Shape adjacent text runs together across formatting boundaries.
+     Explicit line breaks live in a column and keep their separate rows. *)
+  kind = "text" || kind = "link"
   || match math_image_source store id with
      | Some (_, false) -> true
      | _ when inline_container_kind kind || kind = "row" ->
@@ -1076,7 +1085,7 @@ let is_flow_root store id =
   | Some "block-title-wrap" ->
       (inline_span_kind (Lui_store.kind store id) && contains_shaped_inline store id)
       || num_prop store id "line-clamp" <> None
-  | _ -> num_prop store id "line-clamp" <> None
+  | _ -> num_prop store id "line-clamp" <> None || formatted_line store id
 
 let supported_flow_kind kind =
   match kind with
@@ -2393,23 +2402,40 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
             if x >= right then Some (source_byte node start (input_hit t layout ~pan:0. ~x ~y))
             else None))
     in
-    let row_end = List.find_map (fun (row, stop) ->
+    (* A wrapped run's bounds overlap neighboring runs. Hit the painted
+       line and map its byte offset back through the run's source range. *)
+    let flow_hit ?stop surface =
+      let scale = t.scale () in
+      let offset = Lui_text.hit_test surface.surface_layout
+          ((x -. surface.surface_x) /. scale, (y -. surface.surface_y) /. scale) in
+      if Option.is_some stop && offset = String.length surface.surface_layout.lay_text then stop
+      else
+        match read_offset node Render_inline.read_source_start_attr,
+              Hashtbl.find_opt surface.surface_ranges node with
+        | Some start, Some range when range.content_lo <= offset && offset <= range.content_hi ->
+            Some (source_byte node start (offset - range.content_lo))
+        | _ -> None
+    in
+    let row_hit = List.find_map (fun (row, stop) ->
       match rect_of row with
       | Some (r : Lui_scene.rect) when y >= r.y && y < r.y +. r.h ->
-          (match final_inline_row t store ~rect_of ~explicit:true row r with
-           | Ok edge when Option.exists (trailing_row_hit ~x ~y) edge -> Some stop
-           | Ok _ -> None
-           | Error rtl -> rtl_margin_hit rtl)
+          (match flow_surface t row r with
+           | Some surface -> flow_hit ~stop surface
+           | None ->
+               match final_inline_row t store ~rect_of ~explicit:true row r with
+               | Ok edge when Option.exists (trailing_row_hit ~x ~y) edge -> Some stop
+               | Ok _ -> None
+               | Error rtl -> rtl_margin_hit rtl)
       | _ -> None) explicit_rows in
-    match row_end with
-    | Some _ -> row_end
+    match row_hit with
+    | Some _ -> row_hit
     | None ->
         match read_offset node Render_inline.read_source_start_attr,
               Lui_store.string_prop store node "text" with
         | Some start, Some text when text <> "" ->
-            (* Children in a shared flow are painted in the parent's shape. *)
-            if Option.is_some (flow_surface t title title_rect) then None
-            else
+            (match flow_surface t title title_rect with
+             | Some surface -> flow_hit surface
+             | None ->
               let layout = input_layout t node rect text in
               let scale = t.scale () in
               let implicit_row = explicit_rows = [] in
@@ -2424,7 +2450,7 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
               else if Array.length layout.shaped.lay_lines < 2 && implicit_row
                       && Option.is_none (wrapped_title_final_row t title title_rect ~rect_of)
               then None
-              else Some (source_byte node start (input_hit t layout ~pan:0. ~x ~y))
+              else Some (source_byte node start (input_hit t layout ~pan:0. ~x ~y)))
         | _ -> atomic_element_hit node
 
 let bind_input t ui =

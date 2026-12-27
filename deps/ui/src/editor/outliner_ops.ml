@@ -2304,8 +2304,12 @@ let title_for_edit (title : string) : string Js.Promise.t =
           Js.Promise.resolve (Buffer.contents b))
 
 let title_on_entry uuid title =
-  let title = trim_title uuid title in
-  if source_block uuid then Js.Promise.resolve title else title_for_edit title
+  if source_block uuid then Js.Promise.resolve title
+  else
+    (* A stored blank first line must remain reachable with Backspace. *)
+    let leading_break = String.starts_with ~prefix:"\n" title
+                        || String.starts_with ~prefix:"\r\n" title in
+    title_for_edit (if leading_break then title else String.trim title)
 
 (* parse (uuid, title) pairs into save ops, prepend to rest, apply +
    splice the response delta *)
