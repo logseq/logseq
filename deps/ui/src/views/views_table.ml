@@ -595,7 +595,7 @@ let title_cell inst ~row_uuid ~blk (c : V.column) : t =
           ~target:`self_
           ~text:(reactive Fun.id (Editor_state.title_signal ctx (Some row_uuid) title))
           ~data_attrs:
-            ([ ("data-ref", String.lowercase_ascii page_name)
+            ([ ("data-ref", Ui_unicode.name_key page_name)
              ; ("data-tooltip", title); ("draggable", "true") ]
              @ if row_uuid <> "" then [ ("data-uuid", row_uuid) ]
                else [])
@@ -689,7 +689,7 @@ let recycled_ref_cell item (c : V.column) =
               | Some (t_, href) ->
                   [ ("data-uuid", href); ("tabindex", "0")
                   ; ("draggable", "true")
-                  ; ("data-ref", String.lowercase_ascii t_) ]
+                  ; ("data-ref", Ui_unicode.name_key t_) ]
               | None -> []) ref_info)
             [])))
 
@@ -706,7 +706,7 @@ let prop_cell ?bind_toggle ~blk (c : V.column) : t =
            ~data_attrs:
              [ ("data-uuid", href); ("tabindex", "0")
              ; ("draggable", "true")
-             ; ("data-ref", String.lowercase_ascii t_) ]
+             ; ("data-ref", Ui_unicode.name_key t_) ]
            [])
   | W.Array xs when c.V.c_many ->
       (* cljs pv: .property-value-inner > .multi-values > select-items;
@@ -736,7 +736,7 @@ let prop_cell ?bind_toggle ~blk (c : V.column) : t =
                        (link ~style_class:"tag" ~text:("#" ^ t_)
                        ~data_attrs:
                          ([ ("tabindex", "0"); ("draggable", "true")
-                          ; ("data-ref", String.lowercase_ascii t_) ]
+                          ; ("data-ref", Ui_unicode.name_key t_) ]
                           @ if tuuid <> ""
                             then [ ("data-uuid", tuuid) ]
                             else [])
@@ -748,7 +748,7 @@ let prop_cell ?bind_toggle ~blk (c : V.column) : t =
                         (link ~style_class:"page-ref" ~text:t_ ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))"
                         ~data_attrs:
                           ([ ("tabindex", "0"); ("draggable", "true")
-                           ; ("data-ref", String.lowercase_ascii t_) ]
+                           ; ("data-ref", Ui_unicode.name_key t_) ]
                            @ (match Wr.ref_uuid x with
                               | Some u -> [ ("data-uuid", u) ]
                               | None -> []))

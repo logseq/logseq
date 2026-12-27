@@ -86,22 +86,7 @@ let require_refresh_success owner =
 let kw k v = (Wire.Keyword k, v)
 let str k v = (Wire.String k, v)
 
-(* cljs page-name-sanity-lc, cheap half: boundary slashes off + lowercase.
-   The worker recomputes the full sanity on save (outliner_core page_
-   branch), so this only needs to be close enough to key the insert. *)
-let page_name_sanity_lc (s : string) : string =
-  let s = String.trim s in
-  let n = String.length s in
-  let i = ref 0 in
-  while !i < n && String.unsafe_get s !i = '/' do
-    incr i
-  done;
-  let j = ref (n - 1) in
-  while !j >= !i && String.unsafe_get s !j = '/' do
-    decr j
-  done;
-  (if !j >= !i then String.sub s !i (!j - !i + 1) else "")
-  |> String.lowercase_ascii
+let page_name_sanity_lc = Ui_unicode.page_name_key
 
 (* parsed title kvs — the (name, uuid) pairs the parse mints prime the
    render pull caches so a remounted [[uuid]] anchor paints its title
@@ -963,7 +948,7 @@ let prefetch_title_refs ~current repo (titles : string list) :
       (fun (ns, us) tok ->
         if Block_parse.uuid_shaped tok then (ns, tok :: us)
         else if String.trim tok <> "" then
-          (String.lowercase_ascii tok :: ns, us)
+          (Ui_unicode.name_key tok :: ns, us)
         else (ns, us))
       ([], []) toks
   in

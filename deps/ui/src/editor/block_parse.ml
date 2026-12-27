@@ -10,7 +10,7 @@
 
 module S = String
 
-let lc s = S.lowercase_ascii s
+let lc = Ui_unicode.name_key
 
 (* exactly 8-4-4-4-12 hex *)
 let uuid_shaped s =

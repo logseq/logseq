@@ -522,9 +522,9 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
       | None ->
           let matches = List.filter (fun it -> Fuzzy.score q it.si_label > 0.) choices in
           if prefer_exact_match then
-            let query = String.lowercase_ascii q in
+            let query = Ui_unicode.name_key q in
             let exact, others = List.partition
-                (fun it -> String.lowercase_ascii it.si_label = query) matches in
+                (fun it -> Ui_unicode.name_key it.si_label = query) matches in
             exact @ others
           else matches
     in

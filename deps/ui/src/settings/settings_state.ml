@@ -139,19 +139,7 @@ let consume_menu_open_shortcut () =
   menu_opened_at := -1.;
   recent
 
-(* common-util/page-name-sanity-lc approximation: lowercase + strip boundary
-   slashes (path normalization is not needed for the settings lookups) *)
-let page_name_lc s =
-  let s = String.trim s in
-  let n = String.length s in
-  let i = ref 0 and j = ref n in
-  while !i < !j && s.[!i] = '/' do
-    incr i
-  done;
-  while !j > !i && s.[!j - 1] = '/' do
-    decr j
-  done;
-  String.lowercase_ascii (String.sub s !i (!j - !i))
+let page_name_lc = Ui_unicode.page_name_key
 
 let pull repo q lookup =
   Runtime.invoke3 "thread-api/pull" (Wire.String repo) (Wire.String q)

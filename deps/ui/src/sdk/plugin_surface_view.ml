@@ -920,7 +920,7 @@ let render_inline_runs render_child runs =
          | Inline_page name ->
              link ~key ~url:(Runtime.nav_hash ("#/page/" ^ Ui_services.uri_encode_component name))
                ~target:`self_ ~text:label ~style_class:cls
-               ~data_attrs:[ "data-ref", String.lowercase_ascii name; "tabindex", "0" ]
+               ~data_attrs:[ "data-ref", Ui_unicode.name_key name; "tabindex", "0" ]
                ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))" []
          | Inline_block uuid ->
              link ~key ~url:(Runtime.nav_hash ("#/block/" ^ uuid))

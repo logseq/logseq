@@ -78,7 +78,7 @@ let property_ident name =
 
 (* common-util/page-name-sanity-lc: lowercase + NFC + boundary slashes *)
 let page_name_sanity_lc (s : string) : string =
-  let s = Js.String.normalize ~form:`NFC (Js.String.toLowerCase s) in
+  let s = Ui_unicode.name_key s in
   let s =
     if String.length s > 0 && s.[0] = '/' then
       String.sub s 1 (String.length s - 1)

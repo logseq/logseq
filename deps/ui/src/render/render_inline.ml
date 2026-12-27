@@ -166,7 +166,7 @@ let page_link_inner ~(tag : bool) ?label ?uuid ?uuid_sig ?node_icon ?(preview = 
     else []
   in
   let base =
-    [ ("data-ref", String.lowercase_ascii name)
+    [ ("data-ref", Ui_unicode.name_key name)
     ; ("tabindex", "0")
     ; ("draggable", "true") ]
   in
@@ -395,7 +395,7 @@ let prime_ref_metas (metas : (string * string) list) =
         (fun (name, u) ->
           Hashtbl.replace cache.c_uuid_meta u (plain_ref_meta name true false);
           Hashtbl.replace cache.c_name_uuid
-            (String.lowercase_ascii name) u)
+            (Ui_unicode.name_key name) u)
         metas
 
 (* same priming for an entity already pulled elsewhere (a resolved
@@ -405,7 +405,7 @@ let prime_pull_meta ~name ~uuid ~entity =
   | None -> ()
   | Some repo ->
       let cache = repo_cache repo in
-      Hashtbl.replace cache.c_name_uuid (String.lowercase_ascii name) uuid;
+      Hashtbl.replace cache.c_name_uuid (Ui_unicode.name_key name) uuid;
       Option.iter (Hashtbl.replace cache.c_uuid_meta uuid)
         (ref_meta_of_wire entity)
 
@@ -431,7 +431,7 @@ let prime_pull_caches ~generation repo (w : Wire.t) =
          on every mount *)
       (match Wire.get pair "id" with
        | Some (Wire.String s) when not (Wire.is_uuid_string s) ->
-           let key = String.lowercase_ascii s in
+           let key = Ui_unicode.name_key s in
            (match uuid with
             | Some u -> Hashtbl.replace cache.c_name_uuid key u
             | None -> remember_missing cache generation key)
@@ -569,7 +569,7 @@ let name_uuid_state context name =
   in
   Render_state.with_repo (fun repo ->
       let cache = repo_cache repo in
-      let key = String.lowercase_ascii name in
+      let key = Ui_unicode.name_key name in
       match Hashtbl.find_opt cache.c_name_uuid key with
       | Some u -> resolve u
       | None ->
@@ -579,7 +579,7 @@ let name_uuid_state context name =
           let seeded = ref false in
           (match (Runtime.model ()).Model.route_page with
            | Some p
-             when String.lowercase_ascii p.Model.page_title = key -> (
+             when Ui_unicode.name_key p.Model.page_title = key -> (
                match p.Model.page_uuid with
                | Some u ->
                    seeded := true;
@@ -2742,7 +2742,7 @@ and page_ref ?(tag = false) ?(asset_reference = Preview) ?label ~refs ~self ?(ta
       | "" -> None
       | repo ->
           let cache = repo_cache repo in
-          match Hashtbl.find_opt cache.c_name_uuid (String.lowercase_ascii name) with
+          match Hashtbl.find_opt cache.c_name_uuid (Ui_unicode.name_key name) with
           | Some u when u <> "" ->
               let icon =
                 Option.bind (Hashtbl.find_opt cache.c_uuid_meta u) (fun m -> m.node_icon) in
@@ -2821,7 +2821,7 @@ and resolved_ref ~asset_reference ?label ~refs ~self ?(table = false) uuid : t =
       (* data-ref/data-uuid/tabindex/draggable are delegated-event +
          dnd hooks (a.page-ref) *)
       let data_ref =
-        if title = "" then uuid else String.lowercase_ascii title
+        if title = "" then uuid else Ui_unicode.name_key title
       in
       if title = "" && alias_label = None then
         (* pull in flight — keep the chrome so the row does not shift *)
@@ -2935,7 +2935,7 @@ and resolved_tag_ref ~refs ~self ?(table = false) ?(preview = false) uuid : t =
              ~style_class:(if preview then "preview-ref-link tag" else "tag")
              ~foreground:Ui_components.tag_link_foreground
              ~data_attrs:[ ("data-uuid", uuid); ("tabindex", "0")
-                         ; ("data-ref", String.lowercase_ascii n) ]
+                         ; ("data-ref", Ui_unicode.name_key n) ]
              ~text:("#" ^ n) [])
   | None ->
       let st =
@@ -2952,7 +2952,7 @@ and resolved_tag_ref ~refs ~self ?(table = false) ?(preview = false) uuid : t =
                (reactive
                   (fun { title = n; _ } ->
                     [ ("data-uuid", uuid); ("tabindex", "0")
-                    ; ("data-ref", String.lowercase_ascii n) ])
+                    ; ("data-ref", Ui_unicode.name_key n) ])
                   title_sig)
              [ text ~value:(reactive (fun meta -> "#" ^ meta.title) title_sig)
                  ~foreground:Ui_components.tag_link_foreground [] ]))

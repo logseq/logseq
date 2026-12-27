@@ -1,7 +1,24 @@
+let name_key s =
+  Ui_text.of_string_lossy s |> Moji.Case.lowercase
+  |> Moji.Normalize.apply NFC |> Ui_text.to_string
+
+let trim s =
+  Ui_text.of_string_lossy s |> Moji.Space.trim Ecmascript |> Ui_text.to_string
+
+let page_name_key s =
+  let s = trim s in
+  let first = ref 0 and last = ref (String.length s) in
+  while !first < !last && s.[!first] = '/' do incr first done;
+  while !last > !first && s.[!last - 1] = '/' do decr last done;
+  name_key (String.sub s !first (!last - !first))
+
 let utf16_units = Ui_text.utf16_units
 let truncate_utf16 s limit =
   if limit < 0 then invalid_arg "Ui_unicode.truncate_utf16";
-  Ui_text.truncate_utf16 s limit
+  let max_units = Result.get_ok (Moji.length_of_int Units limit) in
+  Ui_text.of_string_lossy s
+  |> Moji.truncate ~preserve_graphemes:true ~max_units
+  |> Ui_text.to_string
 
 let trim_left_js_whitespace s =
   Ui_text.of_string_lossy s |> Moji.Space.trim ~side:`Left Ecmascript |> Ui_text.to_string

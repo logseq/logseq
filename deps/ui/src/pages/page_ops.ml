@@ -121,14 +121,7 @@ let copy_url ?(block = false) uuid =
       | None -> Toast.warning (I18n.t (if block then "block/copy-url-unavailable-warning"
                                       else "page/copy-url-unavailable-warning"))
 
-let trim_edge_slashes s =
-  let n = String.length s in
-  let first = ref 0 and last = ref n in
-  while !first < n && s.[!first] = '/' do incr first done;
-  while !last > !first && s.[!last - 1] = '/' do decr last done;
-  String.sub s !first (!last - !first)
-
-let page_name_key s = String.lowercase_ascii (trim_edge_slashes (String.trim s))
+let page_name_key = Ui_unicode.page_name_key
 
 let configured_home_page () =
   match Wire.get (Runtime.model ()).Model.graph_config "default-home" with

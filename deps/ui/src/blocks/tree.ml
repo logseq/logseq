@@ -1163,7 +1163,7 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
                   ?target:(if native then None else Some `self_) ~style_class:"tag"
                   ~data_attrs:
                     [ ("tabindex", "0"); ("draggable", string_of_bool (not publishing))
-                    ; ("data-uuid", tuuid); ("data-ref", String.lowercase_ascii tag) ]
+                    ; ("data-uuid", tuuid); ("data-ref", Ui_unicode.name_key tag) ]
                   [ text ~key:"ts" ~value:tag ~white_space:`nowrap ~max_width:160
                       ~text_overflow:`ellipsis ~overflow:`hidden
                       ~foreground:Ui_components.tag_link_foreground [] ])) ]) in

@@ -300,7 +300,7 @@ let rec property_idents = function
   | COp (_, children) -> List.concat_map property_idents children
   | CText _ | CInvalid _ -> []
 
-let same_choice a b = a = b || Fuzzy.lowercase_host a = Fuzzy.lowercase_host b
+let same_choice a b = a = b || Ui_unicode.name_key a = Ui_unicode.name_key b
 
 let choice properties ident title =
   let matches = if List.exists (fun (_, id) -> id = ident) closed_filters

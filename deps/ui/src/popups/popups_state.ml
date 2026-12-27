@@ -1000,7 +1000,7 @@ let node_search_text item =
     (if Str_util.starts_with_ci item.ai_key "nlp:" then item.ai_english else "")
 
 let page_items_for t kind q =
-  let q = String.trim q in
+  let q = Ui_unicode.trim q in
   let act_of title =
     match kind with
     | Tag_search -> Tag_create title
@@ -1053,17 +1053,16 @@ let page_items_for t kind q =
   in
   (* cljs <get-block by name is case-insensitive; suppress New page/tag
      when an exact parentless page/journal (or class/alias) exists. *)
-  let title_eq a b =
-    S.equal (S.lowercase_ascii a) (S.lowercase_ascii b)
-  in
+  let key = Ui_unicode.name_key q in
+  let title_eq title = Ui_unicode.name_key title = key in
   let exact =
     match kind with
     | Tag_search ->
         (* cljs search-pages db-tag?: the "New tag" row is suppressed when
            the query exactly names an existing class (internal ones like
            Page count) or a class alias *)
-        List.exists (fun ti -> title_eq ti q) !(t.tag_exact_titles)
-    | _ -> List.exists (fun ti -> title_eq ti q) !(t.page_exact_titles)
+        List.exists title_eq !(t.tag_exact_titles)
+    | _ -> List.exists title_eq !(t.page_exact_titles)
   in
   (* Tag completion prefers reuse. Page completion retains its prefix rule. *)
   let with_new xs =
@@ -1085,11 +1084,7 @@ let page_items_for t kind q =
     | _ when q = "" || exact -> matched
     | _ when kind = Tag_search -> matched @ with_new []
     | first :: rest
-      when S.length first.ai_label >= S.length q
-           && S.equal
-                (S.lowercase_ascii
-                   (S.sub first.ai_label 0 (S.length q)))
-                (S.lowercase_ascii q) ->
+      when S.starts_with ~prefix:key (Ui_unicode.name_key first.ai_label) ->
         first :: with_new rest
     | _ -> with_new matched
   in
@@ -1348,9 +1343,9 @@ let load_page_titles t =
       | Some ({ kind = Page_ref; query; _ } as ac) when String.trim query <> "" ->
           (* The title index only affects whether creation is offered.
              Its arrival must not restart or replace the node search. *)
-          let normalized = S.lowercase_ascii (String.trim query) in
+          let normalized = Ui_unicode.name_key (Ui_unicode.trim query) in
           if not (wrapped_page ac) &&
-             List.exists (fun title -> S.lowercase_ascii title = normalized) !(t.page_exact_titles) then
+             List.exists (fun title -> Ui_unicode.name_key title = normalized) !(t.page_exact_titles) then
             let items = List.filter (fun item -> not (Str_util.starts_with_ci item.ai_key "new:")) ac.items in
             set_ac t (Some { ac with items = renumber items; chosen = 0 })
       | Some ({ kind = Page_ref | Tag_search; _ } as ac) ->

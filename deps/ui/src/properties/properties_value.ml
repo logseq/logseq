@@ -484,13 +484,6 @@ let node_items_source ~block_uuid ~prop ~on_pick =
             (if is_tags && include_page then page_first page items else items)
     | None -> Js.Promise.resolve []
   in
-  let sub_of needle hay =
-    let nl = String.length needle and hl = String.length hay in
-    let rec go i =
-      i + nl <= hl && (String.sub hay i nl = needle || go (i + 1))
-    in
-    nl <= hl && go 0
-  in
   let scoped_class_ids data =
     let children_map = D.getf data "structured-children-by-class-id" in
     let add_class ids class_node =
@@ -515,7 +508,7 @@ let node_items_source ~block_uuid ~prop ~on_pick =
   in
   let initial = initial_items selector_data in
   let search limit q =
-    let q' = String.trim q in
+    let q' = Ui_unicode.trim q in
     if q' = "" then
       if node_picker && limit > 20 then initial_items (fetch_selector (Some limit))
       else initial
@@ -542,8 +535,7 @@ let node_items_source ~block_uuid ~prop ~on_pick =
         let* data = selector_data in
         let _, page = page_item data in
         Js.Promise.resolve
-          (if sub_of (String.lowercase_ascii q')
-               (String.lowercase_ascii page.Sel.it_title)
+          (if Str_util.contains (Ui_unicode.name_key page.Sel.it_title) (Ui_unicode.name_key q')
            then page_first page results else results)
     else
       let searched =
@@ -1793,7 +1785,7 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
                 | Some uuid when picker_chip -> ["data-uuid",uuid; "data-lp-ref",uuid]
                 | Some uuid -> ["data-uuid",uuid]
                 | None -> [] in
-              ["tabindex","0"; "draggable","true"; "data-ref",String.lowercase_ascii title]
+              ["tabindex","0"; "draggable","true"; "data-ref",Ui_unicode.name_key title]
               @ target @ menu_attrs in
           let chip = Ui_components.with_props
             [ Ui_components.Prop.font_size (if is_tag || picker_chip then "0.875rem" else "1rem")
@@ -1830,7 +1822,7 @@ let ref_chips ?(table_view = false) ?(plain = false) ?(bottom_pill = false)
              Ui_components.with_props [Ui_components.Prop.white_space `nowrap] @@
              (link ~style_class:"tag" ~text:("#" ^ title) ~on_press_detail:note_press ~on_press:navigate
               ~data_attrs:(["tabindex","0";"draggable","true";
-                "data-ref",String.lowercase_ascii title] @ uuid_attrs @ menu_attrs) [])]
+                "data-ref",Ui_unicode.name_key title] @ uuid_attrs @ menu_attrs) [])]
         else if table_view then
           link ~style_class:"page-ref" ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))"
             ~text:((if class_p then "#" else "") ^ title)
@@ -2320,10 +2312,10 @@ let asset_picker ~block_uuids ~ident ~many ~close ~refresh =
                 text ~font_size:"0.875rem" ~foreground:"hsl(var(--muted-foreground))"
                   ~value:(I18n.t "asset/picker-empty-hint") []]
            | `Ready items ->
-             let term = String.lowercase_ascii (String.trim query) in
+             let term = Ui_unicode.name_key (Ui_unicode.trim query) in
              let items = if term = "" then items else
                List.filter (fun (_, asset) ->
-                 contains_substring (String.lowercase_ascii (asset_title asset)) term) items in
+                 contains_substring (Ui_unicode.name_key (asset_title asset)) term) items in
              if items = [] then text ~value:(I18n.t "search/no-result") [] else
              let checked (id, _) = List.mem (key id) selected in
              let first, rest = List.partition checked items in

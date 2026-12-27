@@ -1,3 +1,6 @@
+val name_key : string -> string
+val trim : string -> string
+val page_name_key : string -> string
 val utf16_units : String.t -> int array
 val trim_left_js_whitespace : String.t -> String.t
 val drop_js_whitespace : String.t -> String.t

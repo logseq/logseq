@@ -32,31 +32,17 @@ let item ?key ?(tip = "") ?(icon = "") ?(detail = "") ?(strong = false) ?(checke
   }
 
 let matches needle =
-  let n = String.lowercase_ascii (String.trim needle) in
-  let nl = String.length n in
-  let lowercase_ascii c =
-    if c >= 'A' && c <= 'Z' then Char.chr (Char.code c + 32) else c
+  let lowercase s =
+    Ui_text.of_string_lossy s |> Moji.Case.lowercase |> Ui_text.to_string
   in
-  let rec region_matches hay start index =
-    index >= nl
-    || (lowercase_ascii hay.[start + index] = n.[index]
-        && region_matches hay start (index + 1))
-  in
-  let rec scan hay hl i =
-    i + nl <= hl && (region_matches hay i 0 || scan hay hl (i + 1))
-  in
-  fun item ->
-    if n = "" then true
-    else
-      let hay = item.it_title in
-      let hl = String.length hay in
-      nl <= hl && scan hay hl 0
+  let key = lowercase needle in
+  fun item -> key = "" || Str_util.contains (lowercase item.it_title) key
 
 let result_limit = 100
 
 let visible_items_with_selection ?(multiple_choices = false) ?(selected_keys = [])
     ?(stable_selection = false) ~items ~filter ~searched ~new_option ~new_case_sensitive () =
-  let query = String.trim filter in
+  let query = Ui_unicode.trim filter in
   let base =
     match searched with
     | Some found -> List.take result_limit found
@@ -72,11 +58,9 @@ let visible_items_with_selection ?(multiple_choices = false) ?(selected_keys = [
       selected @ unselected
     else base
   in
-  let exact =
-    List.exists (fun it ->
-      if new_case_sensitive then it.it_title = query
-      else String.lowercase_ascii it.it_title = String.lowercase_ascii query) base
-  in
+  let key = if new_case_sensitive then Fun.id else Ui_unicode.name_key in
+  let query_key = key query in
+  let exact = List.exists (fun it -> key it.it_title = query_key) base in
   match new_option with
   | Some on_new when query <> "" && not exact ->
       let fresh =
