@@ -800,7 +800,9 @@ let validate_db ?(fix = true) (conn : conn) : Wire.t =
               ; Wire.Array
                   [ Wire.String
                       (Printf.sprintf
-                         "Your graph is valid! {:entities %d, :pages %d,                           :blocks %d, :classes %d, :properties %d,                           :objects %d, :property-pairs %d, :datoms %d}"
+                         "Your graph is valid! {:entities %d, :pages %d, \
+                          :blocks %d, :classes %d, :properties %d, \
+                          :objects %d, :property-pairs %d, :datoms %d}"
                          counts.entities counts.pages counts.blocks
                          counts.classes counts.properties counts.objects
                          counts.property_pairs counts.datoms)
