@@ -890,6 +890,10 @@ let check_formatted_line_edges () =
   let check_row source test =
     with_read_title (prefix ^ source ^ "\nLater") (fun store engine title rows ->
       let row = List.nth rows 1 in
+      let _, natural = Option.get (Text_engine.shaped_flow engine row 0.) in
+      let _, snapped = Option.get (Text_engine.shaped_flow engine row (natural.lay_width -. 0.5)) in
+      check "A formatted line stays on one row when its measured width rounds down"
+        (Array.length snapped.lay_lines = 1);
       let title_rect = Lui_scene.rect 0. 0. 400. 72. in
       let rect = Lui_scene.rect 0. 24. 400. 24. in
       let rect_of id = if id = row then Some rect else None in

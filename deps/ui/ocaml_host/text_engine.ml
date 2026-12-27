@@ -1429,7 +1429,8 @@ let shaped_flow_detail t id offered =
       if cached_white_space t store id = Some "nowrap"
          && num_prop store id "line-clamp" = None then 0.
       else if Float.is_finite offered && offered>0. then
-        (if title || Lui_store.string_prop store id "style-class" = Some "property-value-title"
+        (if title || formatted_line store id
+            || Lui_store.string_prop store id "style-class" = Some "property-value-title"
          then text_fit_width offered else offered) /. t.scale ()
       else 0.
     in
