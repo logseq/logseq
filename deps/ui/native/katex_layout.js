@@ -120,10 +120,12 @@
     return "Main-Regular";
   }
 
-  function measureSymbols(node, compounds) {
+  var fallbackMetric = [0.32, 1, 0, 0, 1]; // depth, height, italic, skew, width
+
+  function measureSymbols(node, compounds, missing) {
     if (isInvisible(node)) return;
     if (!isSymbol(node)) {
-      (node.children || []).forEach(function (child) { measureSymbols(child, compounds); });
+      (node.children || []).forEach(function (child) { measureSymbols(child, compounds, missing); });
       return;
     }
     var text = node.text;
@@ -139,10 +141,17 @@
       else if (!cluster && (cp < 128 || has(node, "cjk_fallback"))) total += node.width;
       else {
         /* Reserve a full em for a system-font grapheme missing from KaTeX. */
-        total += 1;
-        node.height = Math.max(node.height, 0.9);
-        node.depth = Math.max(node.depth, 0.25);
+        total += fallbackMetric[4];
+        node.height = Math.max(node.height, fallbackMetric[1]);
+        node.depth = Math.max(node.depth, fallbackMetric[0]);
         node.fallbackInk = true;
+        if (missing) {
+          for (var scalar of cluster || String.fromCodePoint(cp)) {
+            // KaTeX keys its internal font tables by the first UTF-16 unit.
+            var key = scalar.charCodeAt(0);
+            if (key >= 128 && !metrics[key]) missing.add(key);
+          }
+        }
       }
     }
     node.width = total;
@@ -595,10 +604,26 @@
   }
 
   globalThis.logseqKatexLayout = function (tex, displayMode, compounds) {
-    var tree = katex.__renderToDomTree(tex, {
-      displayMode: !!displayMode, throwOnError: true, strict: false
-    });
-    measureSymbols(tree, compounds);
+    var options = {displayMode: !!displayMode, throwOnError: true, strict: false};
+    var tree = katex.__renderToDomTree(tex, options);
+    var missing = new Set();
+    measureSymbols(tree, compounds, missing);
+    // KaTeX positions rules during tree construction, before paint bounds exist.
+    // Retry only missing glyphs and keep overrides local to this formula.
+    if (missing.size) {
+      var main = globalThis.logseqKatexFontMetrics["Main-Regular"];
+      var extended = Object.create(main);
+      missing.forEach(function (key) {
+        if (!main[key]) extended[key] = fallbackMetric;
+      });
+      katex.__setFontMetrics("Main-Regular", extended);
+      try {
+        tree = katex.__renderToDomTree(tex, options);
+        measureSymbols(tree, compounds);
+      } finally {
+        katex.__setFontMetrics("Main-Regular", main);
+      }
+    }
     var result = layoutTree(tree);
     var locations = sourceLocations(tex, displayMode);
     if (locations) {
