@@ -78,6 +78,12 @@ let fake_time : Ui_services.time =
   }
 
 let run () =
+  let payload = String.make (Plugin_protocol.max_string_bytes - 7) 'a' ^ {js|中😀|js} in
+  let validate text = Plugin_protocol.validate_value (Json.String text) in
+  check "plugin accepts Unicode at the UTF-8 byte limit" (validate payload = Ok ());
+  check "plugin rejects one extra byte" (validate (payload ^ "x") = Error Resource_limit);
+  check "plugin rejects a partial scalar"
+    (validate (String.sub payload 0 (String.length payload - 1)) = Error Invalid_request);
   List.iteri (fun week_starts_on (home,finish) ->
     for offset=0 to 6 do
       check "Week offsets rotate through all seven configured starts"
