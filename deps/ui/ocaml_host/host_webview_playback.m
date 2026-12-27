@@ -90,7 +90,7 @@ CAMLprim value logseq_webview_live_count(value unit) {
 @end
 #endif
 
-CAMLprim value logseq_webview_track(value host) {
+CAMLprim value logseq_webview_track(value host, value media) {
 #ifdef __APPLE__
   /* LUI synchronously appends a clip containing the new WKWebView. Bind it
      once, before the next view can be created or the player goes fullscreen. */
@@ -102,11 +102,28 @@ CAMLprim value logseq_webview_track(value host) {
   LogseqPlaybackCheck *check = [LogseqPlaybackCheck new];
   check.view = (WKWebView *)view;
   [observedViews addObject:check.view];
-  [check observeVideo];
+  if (Bool_val(media)) [check observeVideo];
   return caml_copy_nativeint((intnat)CFBridgingRetain(check));
 #else
   caml_failwith("WKWebView is only available on macOS");
 #endif
+}
+
+/* SDL owns the content view. WebKit receives keyboard events through
+   AppKit, independently of the host's logical focus. */
+CAMLprim value logseq_webview_focus(value token, value focused) {
+#ifdef __APPLE__
+  LogseqPlaybackCheck *check = (__bridge LogseqPlaybackCheck *)(void *)Nativeint_val(token);
+  WKWebView *view = check.view;
+  NSWindow *window = view.window;
+  if (Bool_val(focused)) {
+    [window makeFirstResponder:view];
+  } else if ([window.firstResponder isKindOfClass:NSView.class] &&
+             [(NSView *)window.firstResponder isDescendantOf:view]) {
+    [window makeFirstResponder:window.contentView];
+  }
+#endif
+  return Val_unit;
 }
 
 CAMLprim value logseq_webview_idle(value token) {

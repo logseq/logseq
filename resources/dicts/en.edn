@@ -195,9 +195,11 @@
  :browser/back "Back"
  :browser/forward "Forward"
  :browser/invalid-url "Enter a valid HTTP or HTTPS address."
- :browser/load-error "Could not load this page."
+ :browser/load-error "Couldn’t open {1}."
  :browser/reload "Reload"
- :browser/start "Enter an address above to open a website."
+ :browser/retry "Retry"
+ :browser/start "Drag selected text into a note to include its source."
+ :browser/stop "Stop loading"
 
  :bug-report/desc "Can you help us out by submitting a bug report? We'll get it sorted out as soon as we can."
  :bug-report/title "Bug report"
