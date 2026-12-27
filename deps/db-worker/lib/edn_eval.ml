@@ -54,13 +54,12 @@ let split_regex text pattern limit =
       let length = String.length text in
       let finish start pieces =
         trim (List.rev (String (String.sub text start (length - start)) :: pieces)) in
+      let units = lazy (Unicode.utf16_units text) in
       let advance position =
         if position >= length then length + 1
-        else
-          let remaining = String.sub text position (length - position) in
-          let character = Unicode.js_sub remaining 0 1 in
-          let complete_character = if character = "" then Unicode.js_sub remaining 0 2 else character in
-          position + String.length complete_character in
+        else if Worker_text.native_utf8_strings then
+          position + Uchar.utf_decode_length (String.get_utf_8_uchar text position)
+        else position + Worker_text.scalar_width (Lazy.force units) position in
       let rec loop start position pieces =
         if position > length then finish start pieces
         else match Regexp.exec ~pos:position regex text with

@@ -67,10 +67,14 @@ let replace_all t ~f s =
         in
         Buffer.add_string b (String.sub s pos (m.offset - pos));
         Buffer.add_string b (f ~match_ ~groups:m.groups ~offset:m.offset ~input:s);
-        (* empty match: emit one char and advance, as JS /g does *)
         if m.last = m.offset && m.last < String.length s then begin
-          Buffer.add_char b s.[m.last];
-          loop (m.last + 1)
+          let width =
+            match Js.String.codePointAt ~index:m.last s with
+            | Some cp when cp > 0xffff -> 2
+            | _ -> 1
+          in
+          Buffer.add_substring b s m.last width;
+          loop (m.last + width)
         end else if m.last > m.offset then loop m.last
   in
   loop 0;

@@ -108,12 +108,12 @@ let replace_all t ~f s =
              Buffer.add_string b replacement;
              output := Some b
          | None -> ());
-        (* empty match: emit one char and advance, as JS /g does *)
         if m.last = m.offset && m.last < len then begin
+          let width = Uchar.utf_decode_length (String.get_utf_8_uchar s m.last) in
           (match !output with
-           | Some b -> Buffer.add_char b s.[m.last]
+           | Some b -> Buffer.add_substring b s m.last width
            | None -> ());
-          loop (m.last + 1)
+          loop (m.last + width)
         end else if m.last > m.offset then loop m.last
   in
   loop 0;
