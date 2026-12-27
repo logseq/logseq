@@ -532,3 +532,57 @@
       (wait-for-quiet!)
       (is (= {"editor" nil "selected" [b3]} (selection)) "the selection stays")
       (is (= "b3 edited" (db-title b3)) "the block's text is in the db"))))
+
+(defn- shift-up-then-typing-held!
+  "Edits block `id`, its saved text `saved`, types `typed` at its end, and
+  presses Shift+Up, the db worker's replies held: the key waits for the
+  block's save to select it. Then types `more` and presses the keys `ks`.
+  Checks that the block is still edited then, with all the text typed, and
+  nothing selected."
+  [id saved typed more ks]
+  (let [sent-before (edit-unsaved! id saved typed :hold? true)]
+    (press! ["Shift+ArrowUp"])
+    (util/press-seq more {:delay 10})
+    (press! ks)
+    (frames! 3)
+    (when (keys-held! sent-before (inc (count ks)))
+      (is (= {"editor" id "selected" []} (selection))
+          "while the save's reply is held, the block is still edited and nothing is selected yet")
+      (is (= (str saved typed more) (get (editor) "value"))
+          "the text typed after the key is in the editor"))
+    (let [{:strs [sent]} (replies)]
+      (when (> sent (inc sent-before))
+        (println (format "E2E-NOTE: %d outliner ops sent before the release, the first key's save one of them"
+                         (- sent sent-before)))))))
+
+(deftest text-typed-between-two-shift-ups-while-the-save-reply-is-held-is-saved
+  ;; Shift+Up, its save's reply held; typing, and Shift+Up again; the reply
+  ;; let through right after, before the editor would save that typing on
+  ;; its own
+  (testing "Shift+Up, typing, Shift+Up, before the reply"
+    (let [[a b] (blocks! ["alpha" "beta"])]
+      (shift-up-then-typing-held! b "beta" " edited" "fresh" ["Shift+ArrowUp"])
+      (release!)
+      (wait-for-quiet!)
+      (is (selection-is? (format "once the replies are in, blocks %s selected, no editor" [a b]) [a b])
+          (format "the block selected once the text typed is saved, then the second Shift+Up adds the block above (selected: %s)"
+                  (pr-str (selection))))
+      (frames! 10)
+      (wait-for-quiet!)
+      (is (= {"editor" nil "selected" [a b]} (selection)) "the selection stays")
+      (is (= "beta editedfresh" (db-title b)) "the text typed between the keys is saved"))))
+
+(deftest text-typed-after-shift-up-while-the-save-reply-is-held-is-saved
+  ;; Shift+Up, its save's reply held; typing; the reply let through right
+  ;; after, before the editor would save that typing on its own
+  (testing "Shift+Up, then typing, before the reply"
+    (let [[_a b] (blocks! ["alpha" "beta"])]
+      (shift-up-then-typing-held! b "beta" " edited" "fresh" [])
+      (release!)
+      (wait-for-quiet!)
+      (is (selection-is? (format "once the replies are in, block %s selected, no editor" b) [b])
+          (format "the block selected once the text typed is saved (selected: %s)" (pr-str (selection))))
+      (frames! 10)
+      (wait-for-quiet!)
+      (is (= {"editor" nil "selected" [b]} (selection)) "the selection stays")
+      (is (= "beta editedfresh" (db-title b)) "the text typed after the key is saved"))))
