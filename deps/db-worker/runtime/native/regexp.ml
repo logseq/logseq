@@ -166,6 +166,16 @@ let translate s =
   in
   let rec loop i =
     if i < n then match s.[i] with
+    | '\\' when i + 1 < n && s.[i + 1] = 'Q' ->
+        let rec quoted j =
+          if j + 1 >= n then raise Re.Pcre.Parse_error
+          else if s.[j] <> '\\' then quoted (j + 1)
+          else if s.[j + 1] = 'E' then j + 2
+          else quoted (j + 2)
+        in
+        let stop = quoted (i + 2) in
+        Buffer.add_substring b s i (stop - i);
+        loop stop
     | '[' -> loop (character_class i)
     | '.' ->
         Buffer.add_string b dot;

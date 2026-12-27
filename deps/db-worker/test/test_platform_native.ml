@@ -345,6 +345,7 @@ let () =
       ; {expr|(clojure.string/split "a中b" #"[\u4e00-\u9fff]")|expr}, ["a"; "b"]
       ; {expr|(clojure.string/split "中😀中" #"[^中]")|expr}, ["中"; "中"]
       ; {expr|(clojure.string/split "a:b" #"[[:digit:]中?]")|expr}, ["a:b"]
+      ; {expr|(clojure.string/split "中.[b" #"\Q.[\E")|expr}, ["中"; "b"]
       ; {expr|(clojure.string/split "あ-中1b" #"[\d-中]")|expr}, ["あ"; ""; ""; "b"]
       ; {expr|(clojure.string/split "あ-中1b" #"[中-\d]")|expr}, ["あ"; ""; ""; "b"]
       ; {expr|(clojure.string/split "中文" #"")|expr}, [""; "中"; "文"]
