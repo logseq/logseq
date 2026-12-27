@@ -288,6 +288,7 @@ type home_result =
   | Home_error
 
 let set_home_page name k =
+  let name = Ui_unicode.trim name in
   let r = repo () in
   let write page_opt =
     save_config ~on_saved:(fun () -> k Home_ok) ~on_error:(fun () -> k Home_error)
@@ -306,7 +307,7 @@ let set_home_page name k =
         | Wire.Map kvs -> Wire.Map (map_assoc "default-home" (Wire.Map home') kvs)
         | _ -> invalid_arg "Graph configuration must be an EDN map")
   in
-  if String.trim name = "" then write None
+  if name = "" then write None
   else
     match pull r "[:db/id]"
       (Wire.Array [ Wire.Keyword "block/name"; Wire.String (page_name_lc name) ]) with
