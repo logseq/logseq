@@ -34,23 +34,10 @@ let ws inp =
 let peek inp = if inp.i < inp.len then Some inp.s.[inp.i] else None
 let next inp = let c = inp.s.[inp.i] in inp.i <- inp.i + 1; c
 
-let hex4 s i =
-  try int_of_string ("0x" ^ String.sub s i 4) with _ -> 0
-
 (* read a string literal, returning its decoded contents *)
 let read_string inp =
   ignore (next inp); (* opening quote *)
   let b = Buffer.create 64 in
-  let buf_utf8 b n =
-    if n < 0x80 then Buffer.add_char b (Char.chr n)
-    else if n < 0x800 then (
-      Buffer.add_char b (Char.chr (0xC0 lor (n lsr 6)));
-      Buffer.add_char b (Char.chr (0x80 lor (n land 0x3F))))
-    else (
-      Buffer.add_char b (Char.chr (0xE0 lor (n lsr 12)));
-      Buffer.add_char b (Char.chr (0x80 lor ((n lsr 6) land 0x3F)));
-      Buffer.add_char b (Char.chr (0x80 lor (n land 0x3F))))
-  in
   let rec go () =
     match next inp with
     | '"' -> Buffer.contents b
@@ -62,9 +49,10 @@ let read_string inp =
          | 'b' -> Buffer.add_char b '\b'
          | 'f' -> Buffer.add_char b '\012'
          | 'u' ->
-             let n = hex4 inp.s inp.i in
-             inp.i <- inp.i + 4;
-             buf_utf8 b n
+             let pos = ref inp.i in
+             (try Ui_unicode.add_json_escape b inp.s pos Exit
+              with Exit -> die "invalid Unicode escape at byte %d" (inp.i - 2));
+             inp.i <- !pos
          | c -> Buffer.add_char b c);
         go ()
     | c -> Buffer.add_char b c; go ()
@@ -120,6 +108,7 @@ let parse_file path =
   let n = in_channel_length ic in
   let s = really_input_string ic n in
   close_in ic;
+  if Result.is_error (Moji.Utf8.of_string s) then die "%s: invalid UTF-8" path;
   let inp = { s; i = 0; len = n } in
   ws inp;
   if next inp <> '{' then die "%s: expected top-level map" path;

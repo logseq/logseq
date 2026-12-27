@@ -4,6 +4,7 @@
 
 (executable
  (name dict_gen)
+ (libraries logseq_ui_shared moji)
  (modes native))
 
 (executable
