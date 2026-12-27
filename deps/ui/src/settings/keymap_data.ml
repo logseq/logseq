@@ -427,6 +427,16 @@ let hidden_handler_rows : row list =
     ; title = ":ui/select-theme-color#global-non-editing-only"
     ; unset = false; bindings = [] }
   ]
+  (* Desktop tab positions are bound in defaults_json, outside the
+     settings categories. Use the same dispatch path as next/prev. *)
+  @ (if Platform.desktop then
+       Command_map.bindings default_shortcuts
+       |> List.filter_map (fun (id, _) ->
+         if String.starts_with ~prefix:"tabs/select-" id then
+           Some { label = "command." ^ id; title = ":" ^ id ^ "#global-prevent-default";
+                  unset = false; bindings = [] }
+         else None)
+     else [])
 
 let resolve_items ?(configured = !user_shortcuts) ~mac base =
   List.map (function

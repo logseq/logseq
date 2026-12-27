@@ -130,6 +130,32 @@ test('native-search-enter-after-restoring-split', () => withHost(async fixture =
   await waitFor('Forward to All Pages', 10000, async () => (await send('state')).route === '/all-pages');
 }, { prepare }));
 
+test('native-workspace-number shortcuts select by position and 9 selects the last tab', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  const active = async () => (await send('tree', { visible: true })).nodes
+    .find(n => /^ws-\d+$/.test(n.identifier) && n.dataAttrs.includes('aria-current\x1fpage'))?.identifier;
+  await waitFor('last workspace', 10000, async () => await active() === 'ws-10');
+  const note = await waitFor('journal block', 10000, async () =>
+    (await send('tree', { visible: true })).nodes.find(n => n.parentBlockUuid));
+  await send('click', { target: { id: note.id } });
+  await waitFor('journal editor', 5000, async () => (await send('state')).editing);
+  for (const digit of '123456789') {
+    await send('key', { key: digit, modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl'] });
+    await send('wait');
+    assert.equal(await active(), digit === '9' ? 'ws-10' : 'ws-' + digit, 'mod+' + digit);
+  }
+}, { prepare(dir) {
+  const workspaces = Array.from({ length: 10 }, (_, index) => ({
+    ws_id: index + 1, focus: 11 + index, zoomed: 0, floating: [],
+    root: { leaf: { id: 11 + index, payload: ['home'], scroll: 0, back: [], fwd: [] } },
+  }));
+  writeFileSync(join(dir, 'state', 'ui-state.json'), JSON.stringify({
+    'ls-layout-state-v2-logseq_db_Demo': JSON.stringify({
+      version: 2, active_ws: 10, next_id: 21, next_z: 1, strip: [], workspaces,
+    }),
+  }), { mode: 0o600 });
+} }));
+
 test('native workspace tabs keep independent destinations and history', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const shortcut = key => send('key', { key, modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl'] });
