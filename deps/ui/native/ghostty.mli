@@ -22,6 +22,7 @@ type cursor = {
 
 type cell = {
   x : int;
+  wide : bool;
   text : string;
   flags : int;
   foreground : rgb option;

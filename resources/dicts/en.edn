@@ -1107,6 +1107,7 @@
  :import/failed "Import failed"
  :import/file-error "{1}: {2}"
  :import/file-finished "Import finished!"
+ :import/file-graph-success "Import finished in {1} seconds"
  :import/file-to-db-desc "Markdown notes or a Logseq file graph"
  :import/file-to-db-title "Notes folder"
  :import/finishing "Finishing graph import"

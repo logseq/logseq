@@ -2707,13 +2707,27 @@ let test_publish_payload_excludes_comments () =
   check "publish-comments: 'Private reply' not in search blocks"
     (not (List.mem "Private reply" search_contents))
 
+let test_publish_search_utf16_limit () =
+  let open Db_test_util in
+  let prefix = String.make 4095 'a' in
+  let page = { default_page with pg_title = Some "Page A" } in
+  let block = { default_block with b_title = Some (prefix ^ "😀x") } in
+  let conn = create_conn_with_blocks ~pages_and_blocks:[{ page; blocks = [block] }] () in
+  let db = db_of conn in
+  let page = Option.get (find_page_by_title db "Page A") in
+  let payload = Worker_publish.build_publish_page_payload db page in
+  Alcotest.(check (list string)) "complete scalars within 4096 UTF-16 units"
+    [prefix] (payload_block_contents payload)
+
 let publish_cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "publish-payload-includes-embedded-blocks" `Quick
       test_publish_payload_includes_embedded_blocks
   ; Alcotest.test_case "publish-payload-traverses-nested-embeds" `Quick
       test_publish_payload_traverses_nested_embeds
   ; Alcotest.test_case "publish-payload-excludes-comments" `Quick
-      test_publish_payload_excludes_comments ]
+      test_publish_payload_excludes_comments
+  ; Alcotest.test_case "publish-search-utf16-limit" `Quick
+      test_publish_search_utf16_limit ]
 
 (* ---------- state_test.cljs ---------- *)
 

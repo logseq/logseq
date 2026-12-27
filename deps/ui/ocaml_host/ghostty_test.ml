@@ -34,6 +34,11 @@ let () =
     theme true 0xeeeeee 0x171717;
     write "\027[6n";
     assert (Ghostty.take_replies term = "\027[1;5R");
+    write "👩‍";
+    write "💻🇨🇳";
+    let image = frame () in
+    let cells = image.viewport_rows.(0).cells in
+    assert (cells.(4).text = "👩‍💻" && cells.(6).text = "🇨🇳" && image.cursor.x = 8);
     write "\027[?2004h";
     assert (Ghostty.mode term 2004);
     Ghostty.resize term ~cols:40 ~rows:6 ~cell_width:8 ~cell_height:16;

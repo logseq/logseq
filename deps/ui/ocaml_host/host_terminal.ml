@@ -143,24 +143,32 @@ let paint ~blink_on ~ime ~measure ctx store node frame_rect =
         });
         let cw = float cell_width and ch = float cell_height in
         let selection = Option.get (Theme_vars.color_of "var(--ls-selection-background-color)") in
+        let cell_colors cell =
+          let fg = Option.value cell.Ghostty.foreground ~default:default_fg in
+          let bg = Option.value cell.Ghostty.background ~default:default_bg in
+          if cell.Ghostty.flags land Ghostty.flag_inverse <> 0 then bg, fg else fg, bg
+        in
         Array.iter
           (fun row ->
              let row_y = frame_rect.y +. float row.Ghostty.y *. ch in
+             (* Paint spacer backgrounds before the wide glyph that covers them. *)
              Array.iter
                (fun cell ->
-                  let foreground = Option.value cell.Ghostty.foreground ~default:default_fg in
-                  let background = Option.value cell.Ghostty.background ~default:default_bg in
-                  let foreground, background =
-                    if cell.Ghostty.flags land Ghostty.flag_inverse <> 0 then background, foreground
-                    else foreground, background
-                  in
+                  let _, background = cell_colors cell in
                   let x = frame_rect.x +. float cell.Ghostty.x *. cw in
                   let cell_rect = rect x row_y cw ch in
                   if background <> default_bg then
                     emit (solid_fill cell_rect (rgb background));
-                  if cell.Ghostty.selected then emit (solid_fill cell_rect selection);
+                  if cell.Ghostty.selected then emit (solid_fill cell_rect selection))
+               row.Ghostty.cells;
+             Array.iter
+               (fun cell ->
                   let invisible = cell.Ghostty.flags land Ghostty.flag_invisible <> 0 in
                   if cell.Ghostty.text <> "" && String.trim cell.Ghostty.text <> "" && not invisible then begin
+                    let foreground, _ = cell_colors cell in
+                    let x = frame_rect.x +. float cell.Ghostty.x *. cw in
+                    let width = if cell.Ghostty.wide then 2. *. cw else cw in
+                    let cell_rect = rect x row_y width ch in
                     let alpha = if cell.Ghostty.flags land Ghostty.flag_faint <> 0 then 155 else 255 in
                     let ink = rgb ~alpha foreground in
                     emit_ops (ctx.Lui_paint.hooks.Lui_paint.text_ops node_id cell_rect ink cell.Ghostty.text);
@@ -169,14 +177,14 @@ let paint ~blink_on ~ime ~measure ctx store node frame_rect =
                     let thickness = Float.max 1. (ch *. 0.07) in
                     if underline_style <> 0 then
                       emit (solid_fill
-                              (rect x (row_y +. ch -. thickness *. 1.5) cw thickness)
+                              (rect x (row_y +. ch -. thickness *. 1.5) width thickness)
                               deco_color);
                     if cell.Ghostty.flags land Ghostty.flag_strikethrough <> 0 then
                       emit (solid_fill
-                              (rect x (row_y +. ch *. 0.48) cw thickness)
+                              (rect x (row_y +. ch *. 0.48) width thickness)
                               deco_color);
                     if cell.Ghostty.flags land Ghostty.flag_overline <> 0 then
-                      emit (solid_fill (rect x (row_y +. 1.) cw thickness) deco_color)
+                      emit (solid_fill (rect x (row_y +. 1.) width thickness) deco_color)
                   end)
                row.Ghostty.cells)
           frame.Ghostty.viewport_rows;

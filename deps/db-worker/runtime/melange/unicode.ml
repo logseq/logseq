@@ -25,6 +25,18 @@ let capitalize s =
 (* JS String.length — UTF-16 code units natively. *)
 let js_length s = Js.String.length s
 
+let utf8_byte_to_string_index s =
+  if String.for_all (fun c -> Char.code c < 0x80) s then min (String.length s)
+  else
+    let open Moji in
+    let index = Index.create (Utf16.of_js_string_lossy s) in
+    fun pos ->
+      let byte = offset_of_int Bytes pos |> Result.get_ok in
+      match Index.convert ~src:Bytes ~dst:Units index byte with
+      | Ok unit_offset -> offset_to_int unit_offset
+      | Error Out_of_bounds -> String.length s
+      | Error _ -> invalid_arg "Expected a UTF-8 scalar boundary"
+
 let utf16_units s =
   Array.init (Js.String.length s) (fun index ->
       int_of_float (Js.String.charCodeAt ~index s))

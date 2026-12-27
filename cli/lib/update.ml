@@ -335,7 +335,6 @@ let pull_by_uuid invoke_config repo selector uuid =
   pull invoke_config repo selector
     (vector_vec (Vec.of_array [| kw "block/uuid"; Edn_util.uuid uuid |]))
 
-let normalized_page_name value = String.lowercase_ascii (String.trim value)
 let rec first_entity value =
   match Edn_util.as_seq value with
   | Some values when not (Vec.is_empty values) ->
@@ -404,7 +403,7 @@ let resolve_target invoke_config repo action =
            (vector_vec
               (Vec.of_array
                  [|
-                   kw "block/name"; Edn_util.string (normalized_page_name page);
+                   kw "block/name"; Edn_util.string (Cli_text.lookup_name page);
                  |])))
         (fun entity ->
           match id_of_entity entity with
@@ -421,7 +420,7 @@ let pos_opts pos =
 
 let lookup_of_tag = function
   | Selector.Tag_id id -> Edn_util.int64 id
-  | Tag_name name -> Edn_util.string (normalized_page_name name)
+  | Tag_name name -> Edn_util.string (Cli_text.lookup_name name)
   | Tag_ident ident -> Edn_util.any ident
   | Tag_uuid uuid -> Edn_util.uuid uuid
 

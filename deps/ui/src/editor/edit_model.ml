@@ -73,72 +73,6 @@ let prev_cp u s c =
   done;
   !i
 
-(* codepoints that glue onto the preceding base in a cluster *)
-let is_extender cp =
-  (cp >= 0x0300 && cp <= 0x036F)       (* combining diacriticals *)
-  || (cp >= 0x1AB0 && cp <= 0x1AFF)    (* combining marks ext. *)
-  || (cp >= 0x1DC0 && cp <= 0x1DFF)
-  || (cp >= 0x20D0 && cp <= 0x20FF)    (* combining marks for symbols *)
-  || (cp >= 0xFE00 && cp <= 0xFE0F)    (* variation selectors *)
-  || (cp >= 0xFE20 && cp <= 0xFE2F)
-  || (cp >= 0x1F3FB && cp <= 0x1F3FF)  (* emoji skin-tone modifiers *)
-  || (cp >= 0xE0020 && cp <= 0xE007F)  (* tag chars (subdivision flags) *)
-
-let zwj = 0x200D
-
-let is_ri cp = cp >= 0x1F1E6 && cp <= 0x1F1FF (* regional indicators *)
-
-let next_off u s off =
-  let n = String.length s in
-  if off >= n then n
-  else
-    let i = ref (off + cp_len u s off) in
-    if is_ri (decode_cp u s off) then (
-      (* flags come in pairs: absorb at most one more RI *)
-      if !i < n && is_ri (decode_cp u s !i) then
-        i := !i + cp_len u s !i)
-    else (
-      let more = ref true in
-      while !more && !i < n do
-        let cp = decode_cp u s !i in
-        if is_extender cp then i := !i + cp_len u s !i
-        else if cp = zwj && !i + cp_len u s !i < n then (
-          (* ZWJ joins the following codepoint into this cluster *)
-          i := !i + cp_len u s !i;
-          if !i < n then i := !i + cp_len u s !i)
-        else more := false
-      done);
-    !i
-
-(* count consecutive regional-indicator codepoints ending exactly at c *)
-let count_ri_before u s c =
-  let rec go p k =
-    if p <= 0 then k
-    else
-      let q = prev_cp u s p in
-      if is_ri (decode_cp u s q) then go q (k + 1)
-      else k
-  in
-  go c 0
-
-let prev_off u s off =
-  if off <= 0 then 0
-  else
-    let rec back c =
-      if c <= 0 then 0
-      else
-        let cp_c = decode_cp u s c in
-        if is_extender cp_c || cp_c = zwj then back (prev_cp u s c)
-        else
-          let p = prev_cp u s c in
-          let cp_p = decode_cp u s p in
-          if cp_p = zwj then back p
-          else if is_ri cp_p && count_ri_before u s c land 1 = 1 then
-            back p
-          else c
-    in
-    back (prev_cp u s off)
-
 (* clamp to [0, len] and snap back to a codepoint boundary *)
 let clamp_caret u s off =
   let n = String.length s in
@@ -162,10 +96,22 @@ let caret_positions units source off =
   let off = clamp_caret units source off in
   Seq.cons off (Array.to_seq (boundaries units source) |> Seq.drop_while (fun i -> i <= off))
 
-let next_caret_off units source off =
-  match Seq.uncons (Seq.drop 1 (caret_positions units source off)) with
-  | Some (pos, _) -> pos
-  | None -> String.length source
+let step offsets ~backward off =
+  let last = Array.length offsets - 1 in
+  let rec search lo hi =
+    if lo >= hi then lo
+    else
+      let mid = (lo + hi) / 2 in
+      if offsets.(mid) < off || (not backward && offsets.(mid) = off)
+      then search (mid + 1) hi
+      else search lo mid
+  in
+  let i = search 0 (last + 1) in
+  offsets.(if backward then max 0 (i - 1) else min last i)
+
+let next_off units source = step (boundaries units source) ~backward:false
+let prev_off units source = step (boundaries units source) ~backward:true
+let next_caret_off = next_off
 
 
 (* --- word boundaries -------------------------------------------------------- *)
@@ -541,7 +487,33 @@ let atomic_starting_at m off =
     (fun (r : E.run) -> r.kind = E.Atomic && r.start_off = off)
     m.runs
 
-(* NB: a caret strictly inside an atomic run deletes per-codepoint —
+let caret_step ~backward m =
+  let offsets =
+    match !(m.stops) with
+    | Some offsets -> offsets
+    | None ->
+        let offsets = boundaries m.units m.source in
+        m.stops := Some offsets;
+        offsets
+  in
+  step offsets ~backward m.caret
+
+(* Keep the editor's scalar deletion for Indic scripts, including vowel
+   signs. Navigation and transposition still use the whole grapheme. *)
+let deletion_target ~backward m =
+  let pos = if backward then prev_cp m.units m.source m.caret else m.caret in
+  let indic i =
+    let cp = decode_cp m.units m.source i in
+    cp >= 0x0900 && cp <= 0x0DFF
+  in
+  if backward && pos > 0 && decode_cp m.units m.source pos = 0x200D
+     && indic (prev_cp m.units m.source pos) then
+    prev_cp m.units m.source pos
+  else if indic pos then
+    if backward then pos else pos + cp_len m.units m.source pos
+  else caret_step ~backward m
+
+(* NB: a caret strictly inside an atomic run deletes raw text —
    the run is already expanded to raw source there; the unit delete
    applies only when the caret sits on the run's boundary *)
 
@@ -554,7 +526,7 @@ let delete_backward m =
         match atomic_ending_at m m.caret with
         | Some r -> splice m r.start_off r.end_off ""
         | None ->
-          splice m (prev_off m.units m.source m.caret) m.caret "")
+          splice m (deletion_target ~backward:true m) m.caret "")
 
 let delete_forward m =
   match selection_range m with
@@ -566,7 +538,7 @@ let delete_forward m =
         match atomic_starting_at m m.caret with
         | Some r -> splice m r.start_off r.end_off ""
         | None ->
-          splice m m.caret (next_off m.units m.source m.caret) "")
+          splice m m.caret (deletion_target ~backward:false m) "")
 
 let delete_word_backward ?(separate_line_endings = false) m =
   match selection_range m with
@@ -604,27 +576,6 @@ type dir =
   | Left | Right | Up | Down
   | Home | End | Doc_start | Doc_end
   | Word_left | Word_left_in_line | Word_right | Next_word_start
-
-let caret_step ~backward m =
-  let offsets =
-    match !(m.stops) with
-    | Some offsets -> offsets
-    | None ->
-        let offsets = boundaries m.units m.source in
-        m.stops := Some offsets;
-        offsets
-  in
-  let last = Array.length offsets - 1 in
-  let rec search lo hi =
-    if lo >= hi then lo
-    else
-      let mid = (lo + hi) / 2 in
-      if offsets.(mid) < m.caret || (not backward && offsets.(mid) = m.caret)
-      then search (mid + 1) hi
-      else search lo mid
-  in
-  let i = search 0 (last + 1) in
-  offsets.(if backward then max 0 (i - 1) else min last i)
 
 let move_target m d ~extend =
   match d with

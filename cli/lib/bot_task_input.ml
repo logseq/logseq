@@ -15,7 +15,7 @@ let saved_root_digest ~digest ~outline =
   match root_digest digest with
   | Some _ as result -> result
   | None ->
-      Option.bind (Melange_edn_melange.of_edn_string outline |> Edn_util.as_seq)
+      Option.bind (Edn_util.of_edn_string outline |> Edn_util.as_seq)
         (fun nodes ->
           match Vec.to_list nodes with
           | [ node ] -> Option.map title_digest (Edn_util.get_string node "block/title")

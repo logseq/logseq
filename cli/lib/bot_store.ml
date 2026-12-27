@@ -102,7 +102,7 @@ let claimed store (key : Bot_session.key) =
               let uuid = Option.get (Edn_util.get_string node "block/uuid") in
               List.fold_left collect ((uuid, node) :: result) (children node)
             in
-            match Bot_graph.values (Melange_edn_melange.of_edn_string outline) with
+            match Bot_graph.values (Edn_util.of_edn_string outline) with
             | [ root ] -> List.fold_left collect [] (children root)
             | _ -> [])
           |> Option.value ~default:[]
