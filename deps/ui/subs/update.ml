@@ -20,11 +20,10 @@ let remove_level_spaces s =
     else Ui_unicode.drop_js_whitespace (String.sub s i (n - i))
 
 (* cljs route.cljs format-page-route-title: block titles are plain block
-   content truncated at 48 JavaScript string units. Melange strings use
-   the same UTF-16 indexing as JavaScript. *)
+   content truncated at 48 UTF-16 units without splitting a grapheme. *)
 let format_block_route_title title =
   let content = remove_level_spaces title in
-  let truncated = Ui_unicode.truncate_utf16 content 48 in
+  let truncated = Ui_unicode.truncate_utf16 ~preserve_graphemes:true content 48 in
   if truncated = content then content else truncated ^ "..."
 
 let page_document_title (page : Model.page) =

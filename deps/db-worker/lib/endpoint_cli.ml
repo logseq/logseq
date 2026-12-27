@@ -806,7 +806,7 @@ let agent_read db root operation selector =
     | Some uuid ->
         let text = title e in
         if !count >= 100 then raise (Stop "rows");
-        size := !size + String.length text + 96;
+        size := !size + Worker_text.utf8_length text + 96;
         if !size > 65_000 then raise (Stop "bytes");
         incr count;
         rows := Wire.Array [Wire.Uuid uuid; Wire.String text; Wire.Int depth] :: !rows in
@@ -875,7 +875,7 @@ let agent_read db root operation selector =
                            Option.fold ~none:Wire.Nil ~some:(fun id -> Wire.Uuid id) (uuid_str parent)
                        | _ -> Wire.Nil in
                      let text = title e in
-                     size := !size + String.length text + 128;
+                     size := !size + Worker_text.utf8_length text + 128;
                      if !size > 65_000 then raise (Stop "bytes");
                      rows := Wire.Array [Wire.Uuid id; Wire.String text; parent;
                        Wire.Bool (Ldb.is_page e); Wire.Bool (Outliner_validate.built_in_entity e)] :: !rows)

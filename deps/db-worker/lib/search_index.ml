@@ -134,12 +134,9 @@ let is_blank (s : string) : bool =
 
 let is_blank_opt = function Some s -> is_blank s | None -> true
 
-(* UTF-16 code-unit truncation — cljs (count title)/(subs title 0 n)
-   operate on UTF-16 units, not codepoints. *)
-let utf16_truncate ~max_units (s : string) : string =
-  let u = U16.of_string s in
-  if Array.length u > max_units then U16.to_string (U16.sub_u u 0 max_units)
-  else s
+(* Preserve the JS code-unit budget without publishing a lone surrogate. *)
+let utf16_truncate ~max_units s =
+  Worker_text.truncate_utf8 ~max_units ~max_bytes:max_int s
 
 (* ---- tables & triggers ---- *)
 
