@@ -74,6 +74,14 @@ let in_repo_assets_full_filename url =
   | Some i -> String.sub url (i + 8) (String.length url - i - 8)
   | None -> url
 
+let inline_asset_name src =
+  match List.find_opt (fun prefix -> String.starts_with ~prefix src)
+          ["../assets/"; "./assets/"; "/assets/"; "assets/"] with
+  | None -> src
+  | Some prefix ->
+      let n = String.length prefix in
+      String.sub src n (String.length src - n)
+
 (* cljs pdf-assets/inflate-asset *)
 let inflate_asset ~original_path ~href ~block_uuid ~block_db_id
     ~block_external_url : Model.pdf_asset option =
@@ -111,7 +119,7 @@ let inflate_asset ~original_path ~href ~block_uuid ~block_db_id
     (* Match inline links by the same assets-relative name used for the
        object URL. The shortened DOM label is not a file identifier. *)
     let key =
-      if String.starts_with ~prefix:"blob:" href then in_repo_assets_full_filename original_path
+      if String.starts_with ~prefix:"blob:" href then inline_asset_name original_path
       else original_path
     in
     let label =
