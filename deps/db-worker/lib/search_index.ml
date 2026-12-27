@@ -99,8 +99,7 @@ module U16 = struct
         in
         scan ()
 
-  (* Only materialize the snippet, even for long native titles. Preserve
-     split surrogate units until to_string applies the replacement policy. *)
+  (* Only materialize the snippet, even for long native titles. *)
   let sub_utf8 text total start len =
     let cursor = Worker_text.make_unit_cursor text in
     for _ = 1 to start do ignore (Worker_text.next_unit cursor) done;
@@ -134,12 +133,8 @@ let is_blank (s : string) : bool =
 
 let is_blank_opt = function Some s -> is_blank s | None -> true
 
-(* UTF-16 code-unit truncation — cljs (count title)/(subs title 0 n)
-   operate on UTF-16 units, not codepoints. *)
-let utf16_truncate ~max_units (s : string) : string =
-  let u = U16.of_string s in
-  if Array.length u > max_units then U16.to_string (U16.sub_u u 0 max_units)
-  else s
+let utf16_truncate ~max_units s =
+  Unicode.truncate_utf8 ~max_units ~max_bytes:max_int s
 
 (* ---- tables & triggers ---- *)
 
@@ -603,6 +598,12 @@ let highlight_ranges matches =
       | _ -> m :: ranges)
     [] matches
 
+let snippet_slice units start len =
+  let stop = min (Array.length units) (start + len) in
+  let start = if start < stop && Worker_text.low units.(start) then start + 1 else start in
+  let stop = if stop > start && Worker_text.high units.(stop - 1) then stop - 1 else stop in
+  U16.sub_string units start (stop - start)
+
 let snippet_window slice idx window_len =
   let before = min idx (window_len / 2) in
   let units = slice (idx - before) (before + window_len) in
@@ -611,20 +612,16 @@ let snippet_window slice idx window_len =
     else if List.mem units.(i) query_break_units then i + 1
     else after_break (i - 1)
   in
-  U16.sub_string units (after_break (before - 1)) window_len
+  snippet_slice units (after_break (before - 1)) window_len
 
-let highlight_terms_u (text_u : U16.t) (terms : string list) (max_len : int) : string =
-  let clipped =
-    if max_len >= Array.length text_u then text_u else U16.sub_u text_u 0 max_len
-  in
-  (* find-matches must see the clipped *string*: cljs clips the string
-     then indexes it, so work on the clipped text's own unit array. *)
-  let clipped_s = U16.to_string clipped in
+let highlight_terms text terms max_len =
+  let clipped_s = utf16_truncate ~max_units:max_len text in
   (* highlight_ranges consumes ascending matches by prepending, so reversing
      its result emits ranges in input order. *)
   let ranges = find_matches clipped_s terms |> highlight_ranges |> List.rev in
   if ranges = [] then clipped_s
   else begin
+    let clipped = U16.of_string clipped_s in
     let marker_len = Array.length hl_start_u + Array.length hl_end_u in
     let out_len = Array.length clipped + (List.length ranges * marker_len) in
     let out = Array.make out_len 0 in
@@ -643,9 +640,6 @@ let highlight_terms_u (text_u : U16.t) (terms : string list) (max_len : int) : s
     if !output_pos <> out_len then invalid_arg "Inconsistent highlight output length";
     U16.to_string out
   end
-
-let highlight_terms (text : string) (terms : string list) (max_len : int) : string =
-  highlight_terms_u (U16.of_string text) terms max_len
 
 let count_byte_substring (text : string) (needle : string) : int =
   let n = String.length needle and len = String.length text in
@@ -724,7 +718,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                  U16.length text, U16.sub_u text, U16.ends_with text
              in
              let window = snippet_window units in
-             let slice start len = U16.to_string (units start len) in
+             let slice start len = snippet_slice (units start len) 0 len in
              let prefix = slice 0 (min snippet_prefix_length text_len) in
              let merged_window_len =
                max 0 (max_snippet_length - snippet_prefix_length - Array.length ellipsis_u)

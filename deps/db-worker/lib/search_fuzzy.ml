@@ -647,6 +647,22 @@ let str_len_distance_units len1 len2 =
   if maxed = 0 then 1.0
   else 1.0 -. (Float.of_int (maxed - mined) /. Float.of_int maxed)
 
+(* A unit-level subsequence can take the high and low halves from different
+   scalars. Verify those candidates without changing the ranking of valid hits. *)
+let scalar_subsequence query text =
+  let cursor = Worker_text.make_unit_cursor text in
+  let rec scan i =
+    if i = Array.length query then true
+    else
+      let unit = Worker_text.next_unit cursor in
+      if unit < 0 then false
+      else if unit <> query.(i) then scan i
+      else if Worker_text.scalar_width query i = 1 then scan (i + 1)
+      else if Worker_text.next_unit cursor = query.(i + 1) then scan (i + 2)
+      else scan i
+  in
+  scan 0
+
 (* cljs search-fuzzy/score — loops over UTF-16 units like cljs seq. Native
    decodes those units on demand so a long candidate does not allocate a
    second array as large as its title. Melange keeps its array-backed text
@@ -713,10 +729,12 @@ let score_normalized_units (qu : int array) (original_s : string) : float =
   let state = Array.make 2 0.0 in
   state.(0) <- 1.0;
   let qi = ref 0 and exhausted = ref false in
+  let split_pair = ref false in
   while not !exhausted && !qi < qlen do
     let unit = Worker_text.next_unit cursor in
     if unit < 0 then exhausted := true
     else if qu.(!qi) = unit then begin
+      if Worker_text.low unit && state.(0) = 1.0 then split_pair := true;
       state.(1) <- state.(0) +. state.(1);
       incr qi;
       state.(0) <- state.(0) +. 1.0
@@ -726,7 +744,7 @@ let score_normalized_units (qu : int array) (original_s : string) : float =
       state.(1) <- state.(1) -. 0.1
     end
   done;
-  if !exhausted then 0.0
+  if !exhausted || (!split_pair && not (scalar_subsequence qu original_s)) then 0.0
   else begin
     let result = state.(1) +. str_len_distance_units qlen slen in
     let result =

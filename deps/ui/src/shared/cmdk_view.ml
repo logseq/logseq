@@ -207,27 +207,55 @@ let pfts_segments text : (bool * string) list =
   in
   go 0 []
 
-(* leftmost match across query terms (whitespace-split); ties keep the
-   earliest term like a JS "a|b" alternation *)
+let highlight_key s =
+  Ui_text.of_string_lossy s
+  |> Moji.Case.lowercase_mapped
+  |> Moji.Case.normalize_mapped NFKC
+  |> Moji.Case.remove_accents_mapped
+
+let mapped_highlight_text text =
+  let open Moji in
+  let mapped = highlight_key text in
+  let output = Ui_text.to_string (Case.output mapped) in
+  let project metric first last =
+    let offset i = Result.get_ok (offset_of_int metric i) in
+    let output_span =
+      Case.output_span ~start:(offset first) ~stop:(offset last) |> Result.get_ok
+    in
+    let start, stop =
+      Case.project_to_source ~mode:Cover metric mapped ~output_span
+      |> Result.get_ok |> Case.source_offsets
+    in
+    offset_to_int start, offset_to_int stop
+  in
+  let source_range =
+    if Sys.backend_type = Other "Melange" then project Units else project Bytes
+  in
+  output, source_range
+
+let highlight_matches query text =
+  let ascii s = String.for_all (fun c -> Char.code c < 128) s in
+  let output, source_range =
+    if ascii text then String.lowercase_ascii text, (fun i j -> i, j)
+    else mapped_highlight_text text
+  in
+  let key =
+    if ascii query then String.lowercase_ascii query
+    else highlight_key query |> Moji.Case.output |> Ui_text.to_string
+  in
+  key
+  |> String.split_on_char ' '
+  |> List.filter_map (function
+       | "" -> None
+       | term ->
+           let i = S.find_sub term output 0 in
+           if i < 0 then None else Some (source_range i (i + String.length term)))
+
 let hl_segments ~query ~text : (bool * string) list =
   if S.find_sub S.pfts_open text 0 >= 0 then pfts_segments text
   else if String.trim query = "" || text = "" then [ (false, text) ]
   else
-    (* indices must stay byte-aligned with [text]: cljs highlights via a
-       case-insensitive regex on the raw title, so lowercase the original
-       and compare normalized low with a normalized query *)
-    let low = String.lowercase_ascii text in
-    let terms =
-      String.split_on_char ' ' (String.trim (String.lowercase_ascii query))
-      |> List.filter (fun s -> s <> "")
-    in
-    let matches =
-      List.filter_map
-        (fun t ->
-          let i = S.find_sub t low 0 in
-          if i < 0 then None else Some (i, i + String.length t))
-        terms
-    in
+    let matches = highlight_matches query text in
     if matches = [] then [ (false, text) ]
     else
       (* merge overlapping match ranges, keep leftmost-first *)
