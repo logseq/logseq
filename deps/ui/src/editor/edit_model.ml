@@ -502,8 +502,14 @@ let caret_step ~backward m =
    signs. Navigation and transposition still use the whole grapheme. *)
 let deletion_target ~backward m =
   let pos = if backward then prev_cp m.units m.source m.caret else m.caret in
-  let cp = decode_cp m.units m.source pos in
-  if cp >= 0x0900 && cp <= 0x0DFF then
+  let indic i =
+    let cp = decode_cp m.units m.source i in
+    cp >= 0x0900 && cp <= 0x0DFF
+  in
+  if backward && pos > 0 && decode_cp m.units m.source pos = 0x200D
+     && indic (prev_cp m.units m.source pos) then
+    prev_cp m.units m.source pos
+  else if indic pos then
     if backward then pos else pos + cp_len m.units m.source pos
   else caret_step ~backward m
 
