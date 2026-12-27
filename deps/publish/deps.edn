@@ -1,4 +1,7 @@
-{:paths ["src" "test" "../../resources"]
+;; ../../src/promesa-patch: patched copy of promesa 11.0.678's promise.js. It
+;; must stay in :paths (project paths come before every jar on the classpath).
+;; REMOVE ON UPGRADE: see src/promesa-patch/promesa/impl/promise.js.
+{:paths ["../../src/promesa-patch" "src" "test" "../../resources"]
  :deps
  {org.clojure/clojure                   {:mvn/version "1.12.4"}
   io.factorhouse/hsx                    {:git/url "https://github.com/logseq/hsx"
