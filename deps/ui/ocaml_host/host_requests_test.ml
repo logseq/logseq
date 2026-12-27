@@ -15591,8 +15591,8 @@ let () = with_test_entry (fun () ->
         else parent (Option.get (Lui_store.parent store id)) in parent leaf in
     let heading level=containing "heading" ("Heading " ^ string_of_int level) in
     let heading_specs=
-      [1,"24px","32px",700,40.;2,"20px","28px",700,36.;3,"18px","28px",600,36.;
-       4,"16px","24px",600,32.;5,"14px","20px",600,24.;6,"12px","16px",600,20.] in
+      [1,"24px","32px",700,32.;2,"20px","28px",700,28.;3,"18px","28px",600,28.;
+       4,"16px","24px",600,24.;5,"14px","20px",600,20.;6,"12px","16px",600,16.] in
     List.iter (fun (level,size,line,weight,_height) ->
       let id=heading level in
       expect (Printf.sprintf "Handbook heading %d retains the reference size, line height and weight" level)
@@ -15619,19 +15619,23 @@ let () = with_test_entry (fun () ->
         let following=rect "Following paragraph" in
         let close actual expected=abs_float (actual/.scale-.expected)<=1. in
         List.iter (fun (level,_,_,_,height) ->
-          expect (Printf.sprintf "Handbook heading %d preserves padding at width %.0f scale %.0f" level width scale)
+          expect (Printf.sprintf "Handbook heading %d matches its line height at width %.0f scale %.0f" level width scale)
             (close (Option.get (Lui_layout.rect layout (heading level))).h height))
           heading_specs;
-        expect "Paragraph margins collapse to one twelve-point gap"
-          (close (second.y-.first.y-.first.h) 12.);
-        expect "List content keeps the reference indentation"
-          (close blocks.x 19.2 && close blocks.w (width-.19.2));
-        expect "List items use twenty-four-point lines and four-point gaps"
-          (close blocks.h 24. && close (pages.y-.blocks.y) 28. && close (refs.y-.pages.y) 28.);
-        expect "List margins collapse with adjacent paragraphs"
-          (close (blocks.y-.second.y-.second.h) 12. && close (following.y-.refs.y-.refs.h) 12.);
+        let section=Option.get (Lui_layout.rect layout (containing "heading" "Section heading")) in
+        expect "The heading sits closer to its steps than to the previous section"
+          (close (section.y-.following.y-.following.h) 36. &&
+           close ((rect "First ordered").y-.section.y-.section.h) 16.);
+        expect "Paragraphs use a single eighteen-point gap"
+          (close (second.y-.first.y-.first.h) 18.);
+        expect "List text clears the marker gutter"
+          (close blocks.x 24. && close blocks.w (width-.24.));
+        expect "List items use twenty-six-point lines and fourteen-point gaps"
+          (close blocks.h 26. && close (pages.y-.blocks.y) 40. && close (refs.y-.pages.y) 40.);
+        expect "Lists leave extra space between steps and surrounding paragraphs"
+          (close (blocks.y-.second.y-.second.h) 22. && close (following.y-.refs.y-.refs.h) 22.);
         expect "Nested list content remains indented beneath its parent item"
-          (close ((rect "Nested child").x-.(rect "First ordered").x) 19.2))
+          (close ((rect "Nested child").x-.(rect "First ordered").x) 24.))
         [320.;386.]) [1.;2.];
     List.iter prerr_endline (List.rev !errors);
     check "Native Handbook document flow and ordered lists" (!errors=[]);
@@ -15697,6 +15701,16 @@ let () = with_test_entry (fun () ->
         check "Native Handbook obeys its viewport height cap"
           (abs_float (rect.h-.Float.round (619.2*.scale))<0.1);
         let body=Option.get (Lui_layout.rect layout (find "handbook-scroll")) in
+        let input=find "handbook-search" in
+        let group=Lui_store.parent_id store input in
+        let icon=List.find (fun id -> Lui_store.kind store id="icon")
+          (Lui_store.preorder ~root:group store) in
+        let center id=let r=Option.get (Lui_layout.rect layout id) in r.y+.r.h/.2. in
+        check "Native Handbook centers the search icon and field at every scale"
+          (abs_float (center icon -. center input) <= 0.5);
+        check "Handbook search uses only the group border for focus"
+          (Lui_store.string_prop store input "focus-shadow"=Some "none" &&
+           Option.is_some (Lui_store.string_prop store group "focus-within-border"));
         let header=Option.get (Lui_layout.rect layout (find "handbook-header")) in
         check "Native Handbook header shares the positioned panel origin"
           (header.x>=rect.x && header.x+.header.w<=rect.x+.rect.w &&

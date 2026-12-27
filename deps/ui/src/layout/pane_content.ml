@@ -281,6 +281,7 @@ let pane_body st (leaf : L.leaf) =
       scroller [Help_view.resources ~open_handbook ~shortcuts:true ()]
   | L.Plugin ("logseq.handbook", Some key) ->
       Handbook.pane ~key ~scroller:(fun children -> scroller children)
+        ~scroll_id:(fun () -> Layout_state.scroller_dom_id (Runtime.signal_get st.layout) leaf.leaf_id)
         ~visit:(Layout_state.visit_handbook st leaf.leaf_id)
         ~loaded:(fun () -> Layout_state.pane_loaded st leaf.leaf_id)
   | L.Plugin _ when leaf.payload = Core_plugins.picker ->

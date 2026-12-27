@@ -537,7 +537,18 @@ test('Help opens complete shortcut content in a dialog', () => {
   waitSplit(`${settled} && !document.querySelector('#handbook-panel,#hm-handbook')`);
 });
 
+const serveHandbookCatalog = catalog => {
+  evaluate(`(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = (url, options) => (url.url ?? String(url)) === "https://docs.logseq.com/db/handbooks.edn"
+      ? Promise.resolve(new Response(${JSON.stringify(catalog)}))
+      : fetch(url, options);
+    return true;
+  })()`);
+};
+
 const installHandbookCatalog = () => {
+  const steps = '<p>Follow the sync instructions.</p>'.repeat(25);
   const catalog = `{:title "logseq Handbook" :popular-topics ["start/intro" "sync/setup"]
     :children [{:key "start" :title "Getting started" :children [
       {:key "start/intro" :title "The only features you need to get started with Logseq"
@@ -548,24 +559,12 @@ const installHandbookCatalog = () => {
       {:key "start/journal" :title "Journals" :content "<p><code>#hashtag</code> <code>[[double brackets]]</code></p>"}]}
     {:key "sync" :title "Sync" :children [
       {:key "sync/setup" :title "How to enable Logseq Sync" :cover "media/backup.webp"
-       :description "Learn how to enable the Sync feature and register your Logseq account." :content "<p>Sync</p>"}]}]}`;
-  evaluate(`(() => {
-    const fetch = window.fetch.bind(window);
-    window.fetch = (url, options) => (url.url ?? String(url)) === "https://docs.logseq.com/db/handbooks.edn"
-      ? Promise.resolve(new Response(${JSON.stringify(catalog)}))
-      : fetch(url, options);
-    return true;
-  })()`);
+       :description "Learn how to enable the Sync feature and register your Logseq account."
+       :content "<h2 id='setup'>Setup</h2>${steps}<h2 id='devices'>Devices</h2>${steps}"}]}]}`;
+  serveHandbookCatalog(catalog);
 };
 
-test('Handbook preserves dashboard geometry, search focus and embedded media', t => {
-  browser('set', 'viewport', '1280', '720');
-  open();
-  button('More');
-  browser('find', 'role', 'menuitem', 'click', '--name', 'Appearance', '--exact');
-  clickInView('#scheme-light');
-  button('Logseq classic color');
-  browser('press', 'Escape');
+const openStandaloneHandbook = t => {
   // Exercise the standalone Handbook when the core layout plugin is off.
   const toggleLayout = () => {
     openSettings();
@@ -579,8 +578,65 @@ test('Handbook preserves dashboard geometry, search focus and embedded media', t
     if (evaluate("!!document.querySelector('#handbook-panel')")) browser('click', '#handbook-close');
     toggleLayout();
   });
-  installHandbookCatalog();
   openHelp();
+};
+
+test('Handbook searches text and shortcuts, jumps between sections and confirms practice imports', t => {
+  open();
+  const media = [
+    "<p><code>logseq query -g sample-personal --query '[:find ?title :where [?p :block/name ?title]]'</code></p>",
+    "<p><a href='https://docs.logseq.com/db/media/link.mp4'>Link a journal entry and find the original note on its project page · 0:14 · MP4</a></p>",
+    "<p><img src='media/references.webp' alt='A journal reference'></p>",
+  ].join('');
+  const paragraphs = '<p>Compare a recorded passage.</p>'.repeat(24);
+  const catalog = `{:title "Handbook" :popular-topics ["examples/student"]
+    :children [{:key "examples" :title "Examples" :children [
+      {:key "examples/student" :title "Review a lecture" :aliases ["mod+shift+p"]
+       :content "<h2 id='one'>First</h2>${media}${paragraphs}<h3 id='two'>Second</h3>${paragraphs}"}]}]}`;
+  serveHandbookCatalog(catalog);
+  openStandaloneHandbook(t);
+  browser('fill', '#handbook-search', 'recorded passage');
+  browser('wait', '--fn', "document.querySelector('#handbook-panel').textContent.includes('Review a lecture')");
+  browser('fill', '#handbook-search', 'Ctrl+Shift+P');
+  browser('press', 'Enter');
+  browser('set', 'viewport', '380', '800');
+  browser('wait', '--fn', "document.querySelector('#handbook-scroll img')?.naturalWidth > 0");
+  assert.equal(evaluate(`(() => {
+    const root = document.querySelector('#handbook-scroll');
+    const video = root.querySelector('a[href$=".mp4"]');
+    const code = root.querySelector('code');
+    return root.clientWidth < 330 && root.scrollWidth === root.clientWidth &&
+      [code, video, root.querySelector('img')].every(el => el?.getBoundingClientRect().width > 0) &&
+      code.getBoundingClientRect().height > 30 && video.getBoundingClientRect().height > 30 &&
+      getComputedStyle(video).pointerEvents !== 'none';
+  })()`), true, 'Commands, video links and screenshots fit a narrow Handbook');
+  browser('set', 'viewport', '1280', '720');
+  browser('click', '#handbook-contents');
+  browser('press', 'Escape');
+  browser('wait', '--fn', "document.activeElement.id === 'handbook-contents' && !document.querySelector('#handbook-jump-two')");
+  for (const id of ['two', 'one']) {
+    browser('click', '#handbook-contents');
+    browser('focus', '#handbook-jump-' + id);
+    browser('press', 'Enter');
+    browser('wait', '--fn', `Math.abs(document.querySelector('#handbook-section-${id}').getBoundingClientRect().top -
+      document.querySelector('#handbook-scroll').getBoundingClientRect().top) < 2`);
+    assert.equal(evaluate('document.activeElement.id'), 'handbook-section-' + id);
+  }
+  clickInView('#handbook-practice');
+  browser('wait', '--fn', "[...document.querySelectorAll('input')].some(input => input.value === 'Practice - Student')");
+  browser('press', 'Escape');
+});
+
+test('Handbook preserves dashboard geometry, search focus and embedded media', t => {
+  browser('set', 'viewport', '1280', '720');
+  open();
+  button('More');
+  browser('find', 'role', 'menuitem', 'click', '--name', 'Appearance', '--exact');
+  clickInView('#scheme-light');
+  button('Logseq classic color');
+  browser('press', 'Escape');
+  installHandbookCatalog();
+  openStandaloneHandbook(t);
   browser('wait', '--fn', "document.querySelector('#handbook-search') !== null && [...document.querySelectorAll('.cp__handbooks-popup img')].length === 2 && [...document.querySelectorAll('.cp__handbooks-popup img')].every(image=>image.complete && image.naturalWidth>0)");
   browser('find', 'role', 'heading', 'click', '--name', 'Help', '--exact');
   const measure = () => evaluate(`(${measureHandbook.toString()})(document)`);
@@ -595,7 +651,7 @@ test('Handbook preserves dashboard geometry, search focus and embedded media', t
   assertHandbookSearchPaint(paint(), handbookSearchPaintReference.light.focused);
   browser('fill', '#handbook-search', 'sync');
   browser('press', 'Tab');
-  assertHandbookSearchPaint(paint(), {...handbookSearchPaintReference.light.focused,shadows:[]});
+  assertHandbookSearchPaint(paint(), handbookSearchPaintReference.light.focused);
   browser('press', 'Enter');
   assertHandbookCleared(measure());
   for (const theme of ['dark','light']) {
@@ -962,6 +1018,11 @@ test('Help uses pane history and restores its article from the menu', () => {
   browser('press', 'Enter');
   const article = "!!document.querySelector('#handbook-copy-link')";
   waitSplit(article);
+  browser('click', '#handbook-contents');
+  browser('click', '#handbook-jump-devices');
+  waitSplit(`Math.abs(document.querySelector('#handbook-section-devices').getBoundingClientRect().top -
+    document.querySelector('#handbook-panel .ls-pane-scroll').getBoundingClientRect().top) < 2`);
+  assert.equal(evaluate('document.activeElement.id'), 'handbook-section-devices');
   paneAction(activePane, 'minimize');
   waitSplit(`${settled} && !!document.querySelector('.ls-pane-thumb[aria-label="Help"]')`);
   openHelp();

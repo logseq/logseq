@@ -291,6 +291,13 @@ let delete_asset ~repo ~name =
                ("asset delete failed", asset_path repo name, e);
              Js.Promise.resolve ())
 
+external response_buffer : Fetch.Response.t -> Js.arrayBuffer Js.Promise.t
+  = "arrayBuffer" [@@mel.send]
+
+let response_binary response =
+  let* buffer = response_buffer response in
+  Js.Promise.resolve (Web_dom.u8_of_buffer buffer)
+
 let sha256_hex (u8 : Js.Typed_array.Uint8Array.t) : string Js.Promise.t =
   let* dig = subtle_digest crypto_subtle "SHA-256" (u8_buffer u8) in
   let d = Js.Typed_array.Uint8Array.fromBuffer dig () in
