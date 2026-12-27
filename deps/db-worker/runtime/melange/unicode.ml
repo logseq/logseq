@@ -55,6 +55,13 @@ let decode_utf8 s =
   | Ok text -> Moji.Utf16.to_js_string text
   | Error _ -> invalid_arg "invalid UTF-8 payload"
 
+let encode_utf8 s =
+  match Moji.Utf16.of_js_string s with
+  | Ok text -> Moji.Utf8.encode text |> Bytes.unsafe_to_string
+  | Error _ -> invalid_arg "invalid UTF-16 text"
+
+let decode_utf8_strict = decode_utf8
+
 let utf8_length s =
   Moji.Utf16.of_js_string_lossy s |> Moji.measure Bytes |> Moji.length_to_int
 

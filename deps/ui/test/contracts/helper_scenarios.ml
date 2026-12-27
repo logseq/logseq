@@ -258,7 +258,7 @@ let run () =
     (Icons.data_uri_of_svg "<svg a=\"b\">")
     "data:image/svg+xml,%3Csvg%20a%3D%22b%22%3E";
   eqs "encode uri utf8 + unreserved"
-    (Icons.encode_uri_component "é!~*'()") "%C3%A9!~*'()";
+    (Icons.encode_uri_component {js|é!~*'()|js}) "%C3%A9!~*'()";
 
   (* ---- icon_tabler_data decode (fixture source) ---- *)
   Icon_tabler_data.install

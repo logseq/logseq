@@ -150,6 +150,17 @@ let () =
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1366 {js|界|js})) true Fest.expect;
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1024 {js|🙂|js})) false Fest.expect;
     Fest.equal (Db_sync_checksum.oversized_title (repeat 1025 {js|🙂|js})) true Fest.expect);
+  Fest.test "file links preserve UTF-8 escapes across joins, import and export" (fun () ->
+    let name = {js|中😀+é.pdf|js} in
+    let encoded = Js.Global.encodeURIComponent name in
+    let url = "file:///%E5%9B%BE/" ^ encoded in
+    Fest.equal (Common_path.path_join "file:///%E5%9B%BE" [name]) url Fest.expect;
+    Fest.deep_equal (Common_path.filename url) (Some name) Fest.expect;
+    Fest.equal (Gp_extract.tri_lb_title_parsing encoded) name Fest.expect;
+    Fest.deep_equal (Common_util.decode_uri_component "%ED%A0%80") None Fest.expect;
+    let file = Option.get (Gp_exporter.resolve_file_url ({js|file:///图/|js} ^ encoded)) in
+    Fest.equal file.fu_path ({js|/图/|js} ^ name) Fest.expect;
+    Fest.equal file.fu_link "file:///%E5%9B%BE/%E4%B8%AD%F0%9F%98%80+%C3%A9.pdf" Fest.expect);
   Fest.test "url parser accepts master host edge cases" (fun () ->
     Fest.equal (Ns_util.url_parses {js|https://例え.テスト/|js}) true Fest.expect;
     Fest.equal (Ns_util.url_parses "file://C:/docs/sample.pdf") true Fest.expect;

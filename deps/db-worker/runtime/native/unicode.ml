@@ -52,6 +52,9 @@ let decode_utf8 s =
   | Ok text -> Utf8.to_string text
   | Error _ -> invalid_arg "invalid UTF-8 payload"
 
+let encode_utf8 = decode_utf8
+let decode_utf8_strict = decode_utf8
+
 let utf8_length = String.length
 
 let truncate_utf8 ?max_units ~max_bytes s =
