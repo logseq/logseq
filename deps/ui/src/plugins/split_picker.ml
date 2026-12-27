@@ -67,7 +67,7 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
       | Searching | Failed -> []
       | Ready (_, rows) when title <> "" && not (List.exists (function
           | { target = Document (L.Page _); title = name; _ } ->
-              Fuzzy.lowercase name = Fuzzy.lowercase title
+              Ui_unicode.name_key name = Ui_unicode.name_key title
           | _ -> false) rows) ->
           rows @ [{ title = I18n.t1 "split.search/create-page" title;
              icon = "plus"; target = Create title }]
