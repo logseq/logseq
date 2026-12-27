@@ -587,6 +587,34 @@ let graph_store_memory_tests () =
   Sqlite.close sql;
   Sys.remove path
 
+let graph_store_bulk_retract_test () =
+  let open Datascript in
+  let sql = Sqlite.open_db ~path:":memory:" in
+  Graph_store.create_kvs_table sql;
+  let reopen () = Common_sqlite.get_storage_conn (Graph_store.storage sql) [] in
+  let conn = reopen () in
+  (* Unapplying a large pending queue can shrink a multi-level index to a
+     single leaf. A CLJS reader expects the root to have no redundant level
+     when it rebalances the next deletion. *)
+  ignore (transact_conn conn (List.init 2048 (fun i ->
+      Add (Entity_id (i + 1), "probe/value", Int64 (Int64.of_int i)))));
+  ignore (transact_conn conn (List.init 2047 (fun i ->
+      Retract (Entity_id (i + 1), "probe/value", None))));
+  let root = match Graph_store.restore sql "0" with
+    | Some (Storage_root root) -> root
+    | _ -> failwith "missing graph root"
+  in
+  List.iter (fun (name, address) ->
+      check ("bulk retraction promotes the remaining " ^ name ^ " leaf")
+        (match Graph_store.restore sql address with
+         | Some (Storage_node (Persistent_sorted_set.Leaf [| d |])) -> d.e = 2048
+         | _ -> false))
+    [ "EAVT", root.storage_eavt; "AEVT", root.storage_aevt ];
+  check "remaining value survives reopening the reduced graph"
+    (datoms (db (reopen ())) Eavt ~e:2048 ~a:"probe/value" ()
+     |> Seq.exists (fun d -> d.v = Int64 2047L));
+  Sqlite.close sql
+
 let graph_store_cache_policy_restore_test () =
   let open Datascript in
   let path = Filename.temp_file "graph_store_reference_policy" ".sqlite" in
@@ -979,6 +1007,7 @@ let () =
   search_normalization_memory_tests ();
   search_build_memory_tests ();
   search_dirty_rebuild_test ();
+  graph_store_bulk_retract_test ();
   graph_store_durability_tests ();
   graph_store_batch_listener_tests ();
   graph_store_memory_tests ();
