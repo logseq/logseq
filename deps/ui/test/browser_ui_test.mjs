@@ -1035,6 +1035,44 @@ test('Help uses pane history and restores its article from the menu', () => {
   waitSplit(`${settled} && !document.querySelector('#handbook-panel,#hm-handbook')`);
 });
 
+test('Handbook section jumps keep focus and scroll in their own pane', () => {
+  open();
+  browser('set', 'viewport', '1440', '800');
+  visitPage('Property');
+  installHandbookCatalog();
+  const openArticle = () => {
+    openHelp();
+    button('Handbook');
+    waitSplit(`${settled} && !!document.querySelector('#handbook-search')`);
+    browser('fill', '#handbook-search', 'sync');
+    browser('press', 'Enter');
+    waitSplit(`${settled} && !!document.querySelector('#handbook-contents')`);
+  };
+  openArticle();
+  workspaceAction('Separate tabs');
+  const tab = '.ls-tab-strip [data-workspace-id]';
+  waitSplit(`${settled} && document.querySelectorAll('${tab}').length === 2 && !document.querySelector('.ls-pane')`);
+  browser('click', tab + '[data-tooltip="Property"]');
+  waitSplit("!!document.querySelector('.ls-page-title')");
+  openArticle();
+  workspaceAction('Open as split', tab + '[data-tooltip="Help"]');
+  waitSplit(`${settled} && document.querySelectorAll('#handbook-contents').length === 2`);
+  const pane = evaluate("[...document.querySelectorAll('#handbook-contents')][1].closest('.ls-pane').id");
+  const scope = '#' + pane;
+  browser('click', scope + ' #handbook-contents');
+  browser('press', 'Escape');
+  waitSplit(`document.activeElement === document.querySelector('${scope} #handbook-contents') &&
+    !document.querySelector('#handbook-jump-devices')`);
+  browser('click', scope + ' #handbook-contents');
+  browser('click', scope + ' #handbook-jump-devices');
+  waitSplit(`document.activeElement === document.querySelector('${scope} #handbook-section-devices')`);
+  assert.equal(evaluate("document.querySelector('#handbook-panel .ls-pane-scroll').scrollTop"), 0);
+  paneAction(scope, 'close');
+  waitSplit(`${settled} && document.querySelectorAll('#handbook-contents').length === 1`);
+  paneAction('.ls-pane:has(#handbook-panel)', 'close');
+  waitSplit(`${settled} && !document.querySelector('.ls-pane')`);
+});
+
 test('minimized panes overlay the bottom right and retain their visit', () => {
   open();
   browser('set', 'viewport', '1280', '720');

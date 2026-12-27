@@ -108,7 +108,7 @@ let rec rich_inline catalog from navigate nodes = List.concat_map (function
         | 1 -> `h1 | 2 -> `h2 | 3 -> `h3 | 4 -> `h4 | 5 -> `h5 | 6 -> `h6
         | _ -> assert false in
       let identifier=Option.map section_id (List.assoc_opt "id" attrs) in
-      let attrs=match identifier with None -> [] | Some _ -> ["tabindex","-1"] in
+      let attrs=match identifier with None -> [] | Some _ -> ["tabindex","-1";"data-handbook-section","true"] in
       [heading ?accessibility_identifier:identifier ~data_attrs:attrs ~level:heading_level ~margin:0 ~padding_vertical:0
         ~font_size:size ~line_height:line ~font_weight:weight (content ())]
     | "ul" | "ol" ->
@@ -224,13 +224,23 @@ let panel ~workspace ~loader ~close ~online ~key = Lui_elements.custom (fun cont
        end;
        Js.Promise.resolve ()))) 0 in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () -> alive:=false;Ui_services.timers_clear_timeout timer);
+  let scroll_element () =
+    Ui_services.dom_by_id (match workspace with None -> "handbook-scroll" | Some w -> w.scroll_id ()) in
+  let control id = match workspace with
+    | None -> Ui_services.dom_by_id id
+    | Some _ ->
+        Option.bind (scroll_element ()) (fun scroller ->
+          Option.bind (scroller.closest "#handbook-panel") (fun panel -> panel.query ("#" ^ id))) in
   let collapse () =
     set contents_open false;commit ();
-    Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id "handbook-contents") in
+    Option.iter (fun el -> el.Ui_services.focus ()) (control "handbook-contents") in
   Ui_services.dom_subscribe_document_event ~scope:context.Lui_ui.ui_scope ~capture:true "keydown"
     (fun event ->
       if event.Ui_services.key=Some "Escape" && Option.exists
-        (fun target -> Option.is_some (target.Ui_services.closest "#handbook-panel")) event.target then begin
+        (fun target -> match target.Ui_services.closest "#handbook-panel", workspace with
+          | None, _ -> false
+          | Some _, None -> true
+          | Some panel, Some _ -> Option.exists panel.contains (scroll_element ())) event.target then begin
         event.prevent_default ();event.stop_immediate ();
         if Signal.get_state contents_open then collapse ()
         else if String.trim (Signal.get_state query)<>"" then (set query "";set selected None;commit ()) else if Option.is_none workspace then close ()
@@ -393,7 +403,7 @@ let panel ~workspace ~loader ~close ~online ~key = Lui_elements.custom (fun cont
                  ~width:24 ~height:24 ~min_width:0 ~min_height:0 ~padding:0 ~gap:0
                  ~background:"transparent" ~on_press:(fun _ ->
                    clear ();commit ();
-                   let field=Option.get (Ui_services.dom_by_id "handbook-search") in
+                   let field=Option.get (control "handbook-search") in
                    field.Ui_services.focus ())
                  [Icons.icon ~size:14. "x"]))]);
        if_ ~test:(reactive (fun value -> String.trim value<>"") (Signal.value query))
@@ -414,19 +424,18 @@ let panel ~workspace ~loader ~close ~online ~key = Lui_elements.custom (fun cont
         let expanded=Signal.value contents_open in
         let jump anchor =
           let scope=context.Lui_ui.ui_scope in
-          let target=section_id anchor in
-          let scroll_id=match workspace with None -> "handbook-scroll" | Some w -> w.scroll_id () in
-          let measure=Ui_services.dom_measure_rect in
-          Ui_effect.task ~scope (Ui_task.all [|measure scroll_id;measure target|])
+          let scroller=Option.get (scroll_element ()) in
+          let target=List.find (fun el -> el.Ui_services.id () = section_id anchor)
+              (scroller.query_all "[data-handbook-section]") in
+          let measure=Ui_services.dom_measure_element in
+          Ui_effect.task ~scope (Ui_task.all [|measure scroller;measure target|])
             ~ok:(fun rects ->
               let _,top,_,_=rects.(0) and _,y,_,_=rects.(1) in
               if Signal.get_state contents_open then begin
-                Option.iter (fun scroller ->
-                  let offset=scroller.Ui_services.scroll_top () +. y -. top in
-                  set contents_open false;commit ();
-                  Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id target);
-                  scroller.set_scroll_top offset)
-                  (Ui_services.dom_by_id scroll_id)
+                let offset=scroller.scroll_top () +. y -. top in
+                set contents_open false;commit ();
+                target.focus ();
+                scroller.set_scroll_top offset
               end)
             ~error:(fun error -> Ui_services.log_error ("Handbook section",error)) in
         [column ~min_width:0 ~padding_horizontal:14 ~padding_vertical:4
