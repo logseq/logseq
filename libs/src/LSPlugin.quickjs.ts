@@ -1523,8 +1523,11 @@ export const ui = surface({
     placeholder?: unknown
     onChange: (event: { value: string }) => unknown
     onSubmit?: UiEventHandler
+    /** Grow up to five lines. With onSubmit, Enter submits and Shift+Enter inserts a newline. */
+    multiline?: boolean
   }): UiTree {
-    checkedKeys(props as UiProps, ['value', 'placeholder', 'onChange', 'onSubmit'])
+    checkedKeys(props as UiProps, ['value', 'placeholder', 'onChange', 'onSubmit', 'multiline'])
+    if (props.multiline !== undefined && typeof props.multiline !== 'boolean') failure('Invalid_request')
     if (typeof props.onChange !== 'function') failure('Invalid_request')
     return frozenNode('text-input', props as UiProps)
   },
@@ -1600,6 +1603,16 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['child', 'opacity', 'onHover'])
     if (typeof props.onHover !== 'function') failure('Invalid_request')
     return frozenNode('hoverable', props as UiProps)
+  },
+  /** Keep sibling controls mounted as content changes. An end-anchored viewport
+   * follows new output until scrolled away. Change resetToken to return to the anchor. */
+  viewport(child: unknown, props: { anchor: 'start' | 'end'; resetToken: number }): UiTree {
+    checkedKeys(props, ['anchor', 'resetToken'])
+    const { anchor, resetToken } = props
+    if ((anchor !== 'start' && anchor !== 'end') ||
+        !Number.isInteger(resetToken) || resetToken < 0 || resetToken > 0x7fffffff)
+      failure('Invalid_request')
+    return frozenNode('scroll', { child, anchor, resetToken })
   },
   scroll(child: unknown, orientation?: unknown): UiTree {
     if (

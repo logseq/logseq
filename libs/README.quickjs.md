@@ -400,6 +400,24 @@ column. Wider layouts scroll horizontally. A tiled workspace must keep
 `graph` and `navigation` in the header, and `favorites` and `recents` in the
 body. Include at least one section.
 
+### Size controls and follow live output
+
+Plugin text and icon buttons use the compact 28 px height. An icon-only
+button uses its label for the tooltip. Buttons with children take their
+height from their content.
+
+Use `ui.viewport(child, { anchor: 'start', resetToken: 0 })` inside a
+height-constrained column to fill its remaining space. Replacing the child
+does not remount sibling controls, so a filter can keep keyboard focus as
+the result count changes. Use `anchor: 'end'` for logs or conversations.
+Native follows new content while the reader is at the end. Increment the
+nonnegative integer `resetToken` to return to the anchor when switching
+sessions or jumping to the latest output.
+
+Set `multiline: true` on `ui.input` for a growing text area. With an
+`onSubmit` handler, Enter submits and Shift+Enter adds a line. Moving
+focus to another control does not submit.
+
 ### Render a custom sidebar
 
 Pass a view function instead of the section list to replace the entire sidebar

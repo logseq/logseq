@@ -52,7 +52,7 @@ type node =
   | Button of { label : string; on_press : callback_ref;
       variant : button_variant; icon : string option; children : node array;
     }
-  | Text_input of { search : bool; value : string; placeholder : string;
+  | Text_input of { search : bool; multiline : bool; value : string; placeholder : string;
       on_change : callback_ref; on_submit : callback_ref option;
     }
   | Checkbox of { checked : bool; label : string; on_toggle : callback_ref; }
@@ -95,7 +95,7 @@ type node =
     }
   | Grid of { columns : int; gap : int; padding : int; children : node array;
     }
-  | Scroll of { child : node; orientation : scroll_orientation; }
+  | Scroll of { child : node; viewport : ([ `Start | `End ] * int) option; orientation : scroll_orientation; }
   | Divider
   | Spacer of { size : length; }
   | Progress of { value : float; }
