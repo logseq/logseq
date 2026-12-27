@@ -355,8 +355,8 @@ let test_ensure_highlighted_snippet_multi_term_split () =
       (Search_index.ensure_highlighted_snippet None (Some text) "first last")
       ~default:"<nil>"
   in
-  check "split prefix ending inside a surrogate pair uses the replacement character"
-    (starts_with split (String.make 49 'a' ^ "�" ^ ellipsis));
+  check "split windows omit incomplete emoji"
+    (starts_with split (String.make 49 'a' ^ ellipsis) && not (str_contains split "�"));
   check "two distant hits survive astral character windows"
     (str_contains split (mk_open ^ "first" ^ mk_close)
      && str_contains split (mk_open ^ "last" ^ mk_close));
@@ -1042,7 +1042,9 @@ let test_search_blocks_preserves_mixed_chinese_preview () =
          (Search_index.U16.to_string (Search_index.U16.of_string text)))
     [ ""; "中文"; "café"; "😀中文𠮷" ];
   check "fuzzy UTF-16 length includes surrogate pairs"
-    (Search_fuzzy.utf16_length "中文😀" = 4)
+    (Search_fuzzy.utf16_length "中文😀" = 4);
+  check "fuzzy match cannot combine halves of different scalars"
+    (Search_fuzzy.score "😀" "😁𠈀" = 0. && Search_fuzzy.score "😀" "😁😀" > 0.)
 
 let test_short_block_search () =
   let title = "安排会议时间 x😀😀y a_b 会_ Café% rate f% today c\\d" in
