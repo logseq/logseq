@@ -802,6 +802,7 @@ let agent_read db root operation selector =
     budget ();
     match uuid_str e with
     | None -> ()
+    | Some _ when operation = "searchBlocks" && Ldb.is_page e -> ()
     | Some uuid ->
         let text = title e in
         if !count >= 100 then raise (Stop "rows");

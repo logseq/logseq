@@ -743,6 +743,10 @@ test('scoped MCP reads, approval, replay, conflict and revocation', {
   const wide = { uuid: created.changed[0] };
   const createdPage = await tool('getPage', { context: await context(), uuid: wide.uuid });
   assert.equal(createdPage.items[0].title, 'Practice notes');
+  const matches = await tool('searchBlocks', { context: await context(), query: 'Practice' });
+  assert.deepEqual(matches.items.map(item => item.uuid), [uuid]);
+  const practice = await tool('getBlock', { context: await context(), uuid: matches.items[0].uuid });
+  assert.equal(practice.items[0].title, 'Practice');
   await api('cli.insertBlockTree', { targetId: wide.uuid,
     blocks: Array.from({ length: 120 }, (_, n) => ({ title: 'Vocabulary ' + n })) });
   const large = await tool('searchBlocks', { context: await context(), query: 'Vocabulary' });

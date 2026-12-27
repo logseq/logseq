@@ -470,7 +470,12 @@ let agent_read_tests () =
        row ~parent:3 4 "Hidden child"; row 5 (String.make 65536 'x'); row 6 "Deep" ]
      @ List.init 12 (fun i -> row ~parent:(6+i) (7+i) "Child")
      @ List.init 8000 (fun i -> row ~parent:1 (20+i) "Recall")
-     @ [row ~parent:1 8020 "Last sibling"]));
+     @ [row ~parent:1 8020 "Last sibling";
+        Entity { db_id = Some (Entity_id 8021); attrs =
+          [ "db/ident", One_value (Keyword "logseq.class/Page") ] };
+        row 8022 "Practice notes";
+        Add (Entity_id 8022, "block/tags", Ref 8021);
+        row ~parent:8022 8023 "Practice"]));
   let db = Conn.db conn in
   let id n = Wire.Uuid (uuid n) in
   let read root op selector =
@@ -484,6 +489,11 @@ let agent_read_tests () =
         status, rows
     | _ -> failwith "Unexpected bounded agent read response" in
   let search s = read Wire.Nil "searchBlocks" (Wire.String s) in
+  check "global block search excludes pages"
+    (search "Practice" = (Wire.Nil, [Wire.Array [id 8023; Wire.String "Practice"; Wire.Int 0]]));
+  check "page-scoped block search still traverses the page"
+    (read (id 8022) "searchBlocks" (Wire.String "Practice") =
+      (Wire.Nil, [Wire.Array [id 8023; Wire.String "Practice"; Wire.Int 1]]));
   check "hidden ancestors excluded from global results" (search "Hidden" = (Wire.Nil, []));
   let status, rows = search "RECALL" in
   check "large search is bounded" (status = Wire.String "rows" && List.length rows = 100);
