@@ -4300,7 +4300,7 @@ let test_cli_ideographic_comma_tags () =
   let home = Option.get (Ldb.get_page (db_of conn) (String "Home")) in
   let uuid () = Common_uuid.new_block_id () in
   let first = uuid () and pair = uuid () and trailing = uuid () and repeated = uuid () in
-  let code = uuid () and ordinary = uuid () and bracketed = uuid () in
+  let mixed = uuid () and code = uuid () and ordinary = uuid () and bracketed = uuid () in
   with_transact_pipeline (fun () ->
       cli_apply conn
         [ cli_insert_input_op
@@ -4309,6 +4309,7 @@ let test_cli_ideographic_comma_tags () =
             ; cli_block_wire trailing "#Red、" []
             ; cli_block_wire repeated "😀 #藍、#藍、" []
             ; cli_block_wire code "`#Code、#Example`" []
+            ; cli_block_wire mixed "#Red、#Blue `foo、#Red、bar`" []
             ; cli_block_wire ordinary "#Red #Blue" []
             ; cli_block_wire bracketed "#[[Red、Blue sky]]" [] ]
             (uuid_of home) ];
@@ -4329,6 +4330,8 @@ let test_cli_ideographic_comma_tags () =
       check_block pair ["Blue"; "Red"] (fun tag -> tag "Red" ^ "、" ^ tag "Blue");
       check_block trailing ["Red"] (fun tag -> tag "Red" ^ "、");
       check_block code [] (fun _ -> "`#Code、#Example`");
+      check_block mixed ["Blue"; "Red"] (fun tag ->
+          tag "Red" ^ "、" ^ tag "Blue" ^ " `foo、#Red、bar`");
       check_block ordinary ["Blue"; "Red"] (fun tag -> tag "Red" ^ " " ^ tag "Blue");
       check_block bracketed ["Red、Blue sky"] (fun tag -> tag "Red、Blue sky");
       check_block repeated ["藍"] (fun tag -> "😀 " ^ tag "藍" ^ "、" ^ tag "藍" ^ "、"))

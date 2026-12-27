@@ -301,11 +301,18 @@ let resolve_input_refs conn parsed refs cached inline_ast =
             |> Option.value ~default:tag
         | _ -> tag) inline_tags
   in
-  let title = Db_content.title_ref_to_id_ref ~replace_tag:false title page_refs in
-  let title = List.fold_left (fun title tag ->
-      match input_ref_name tag, Outliner_core.uuid_of_value tag with
-      | Some name, Some uuid -> Db_content.replace_tag_ref ~caseless:false title name uuid
-      | _ -> title) title inline_tags
+  let rewrite text =
+    let text = Db_content.title_ref_to_id_ref ~replace_tag:false text page_refs in
+    List.fold_left (fun text tag ->
+        match input_ref_name tag, Outliner_core.uuid_of_value tag with
+        | Some name, Some uuid -> Db_content.replace_tag_ref ~caseless:false text name uuid
+        | _ -> text) text inline_tags
+  in
+  let title =
+    if (inline_tags <> [] || page_refs <> [])
+       && (String.contains title '`' || Common_util.str_includes title "~~~") then
+      Gp_exporter.map_outside_code "markdown" title rewrite
+    else rewrite title
   in
   (* Hand the outliner resolved UUIDs so its title-based tag repair
      cannot conflate pages and classes with the same name. *)

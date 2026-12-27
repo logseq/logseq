@@ -580,8 +580,11 @@ let replace_tag_ref ?(caseless = true) (content : string) (page_name : string)
   in
   Regexp.replace_all re
     ~f:(fun ~match_ ~groups ~offset ~input ->
-      if Option.is_some groups.(3)
-         || String_scan.match_at input (offset + String.length match_) comma then
+      (* JS can omit an optional capture when it would match an empty
+         string at the end of the title. *)
+      let stop = offset + String.length match_ in
+      if stop = String.length input || Option.is_some groups.(3)
+         || String_scan.match_at input stop comma then
         Option.value ~default:"" groups.(1) ^ r ^ Option.value ~default:"" groups.(3)
       else match_)
     content

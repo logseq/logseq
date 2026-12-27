@@ -1235,6 +1235,12 @@ let () =
       Fest.expect |> Fest.equal (contains actual (marked "target" ^ {js| 中文内容|js})) true;
       Fest.expect |> Fest.equal (contains actual {js|中|js}) true;
       Fest.expect |> Fest.equal (contains actual {js|ï|js}) false);
+  Fest.test "bare tags resolve at the end of titles and beside ideographic commas" (fun () ->
+      let replace text = Db_content.replace_tag_ref ~caseless:false text "Red" "id" in
+      Fest.expect |> Fest.equal (replace "#Red") "#[[id]]";
+      Fest.expect |> Fest.equal (replace "#Blue #Red") "#Blue #[[id]]";
+      Fest.expect |> Fest.equal (replace {js|🚀 #Red、#Red|js}) {js|🚀 #[[id]]、#[[id]]|js};
+      Fest.expect |> Fest.equal (replace "#Reddish") "#Reddish");
   Fest.test "title references preserve UTF-16 boundaries and unresolved tags" (fun () ->
       let id = "11111111-1111-1111-1111-111111111111" in
       let missing = "[[22222222-2222-2222-2222-222222222222]]" in
