@@ -2661,6 +2661,28 @@ let upload_aes_key repo (client : Sync_state.client) (tx_entries : Wire.t list)
     Db_worker_effect.pure aes_key
   else Db_worker_effect.pure Wire.Nil
 
+let encrypted_text_replacement_adds tx_data =
+  let adds = Hashtbl.create 17 in
+  List.iter
+    (fun item ->
+       match item with
+       | Wire.Array (Wire.Keyword "db/add" :: e :: a :: _ :: _)
+       | Wire.List (Wire.Keyword "db/add" :: e :: a :: _ :: _) ->
+           if Sync_crypt.in_encrypt_attr_set a then Hashtbl.replace adds (e, a) ()
+       | _ -> ())
+    tx_data;
+  adds
+
+let attr_retract_for_encrypted_value replacement_adds (item : Wire.t) : Wire.t =
+  match item with
+  | Wire.Array (Wire.Keyword "db/retract" :: e :: a :: _ :: _)
+  | Wire.List (Wire.Keyword "db/retract" :: e :: a :: _ :: _) ->
+      if Sync_crypt.in_encrypt_attr_set a
+         && not (Hashtbl.mem replacement_adds (e, a))
+      then Wire.Array [ Wire.Keyword "db.fn/retractAttribute"; e; a ]
+      else item
+  | _ -> item
+
 (* cljs <encrypt-tx-entry *)
 let encrypt_tx_entry repo graph_id aes_key
     (entry : Wire.t) : Wire.t Db_worker_effect.t =
@@ -2670,6 +2692,16 @@ let encrypt_tx_entry repo graph_id aes_key
   in
   offload_large_titles repo graph_id tx_data aes_key
   >>= fun tx_data' ->
+  let tx_data' =
+    match aes_key with
+    | Wire.Nil -> tx_data'
+    | _ ->
+        (* Fresh AES-GCM ciphertext never matches the ciphertext already
+           stored on the server, even for the same plaintext. Exact-value
+           encrypted retracts would therefore become no-ops there. *)
+        let replacement_adds = encrypted_text_replacement_adds tx_data' in
+        List.map (attr_retract_for_encrypted_value replacement_adds) tx_data'
+  in
   (match aes_key with
    | Wire.Nil -> Db_worker_effect.pure tx_data'
    | _ ->

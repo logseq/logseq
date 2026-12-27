@@ -13699,6 +13699,31 @@ let test_encrypted_journal_text_replacement ~attr ~same_text ~add_first () =
           check "pending edit remains displayed"
             (Ldb.string_value pending_child "block/title" = Some "pending local edit")))
 
+let test_encrypted_upload_retracts_text_attributes_by_attr () =
+  preserve_state (fun () ->
+      let key = Wire.Binary (String.make 32 'k') in
+      let subject = block_uuid_lookup (Wire.Uuid (fresh_uuid ())) in
+      let replacement = block_uuid_lookup (Wire.Uuid (fresh_uuid ())) in
+      let entry =
+        wire_map
+          [ "tx-data", Wire.Array
+              [ db_retract subject "block/name" (Wire.String "open-dialog")
+              ; db_retract replacement "block/title" (Wire.String "old title")
+              ; db_add replacement "block/title" (Wire.String "new title") ] ]
+      in
+      let prepared =
+        await_wire (Sync_apply.encrypt_tx_entry test_repo "graph-id" key entry)
+      in
+      match Wire.get "tx-data" prepared with
+      | Some (Wire.Array
+          [ Wire.Array [ Wire.Keyword "db.fn/retractAttribute"; e; a ]
+          ; Wire.Array (Wire.Keyword "db/retract" :: _ :: Wire.Keyword "block/title" :: _)
+          ; Wire.Array (Wire.Keyword "db/add" :: _ :: Wire.Keyword "block/title" :: _) ]) ->
+          check "same entity ref" (e = subject);
+          check "same attribute" (a = Wire.Keyword "block/name")
+      | _ ->
+          failwith "unexpected encrypted tx shape")
+
 (* cljs apply-remote-tx-collapsed-encrypted-title-update-test *)
 let test_apply_remote_tx_collapsed_encrypted_title () =
   preserve_state (fun () ->
@@ -22526,6 +22551,8 @@ let () =
             (test_encrypted_journal_text_replacement ~attr:"block/title" ~same_text:true ~add_first:true)
         ; Alcotest.test_case "encrypted-identical-text-retract-first" `Quick
             (test_encrypted_journal_text_replacement ~attr:"block/title" ~same_text:true ~add_first:false)
+        ; Alcotest.test_case "encrypted-upload-retracts-text-attributes-by-attr" `Quick
+            test_encrypted_upload_retracts_text_attributes_by_attr
         ; Alcotest.test_case "encrypted-changed-text-add-first" `Quick
             (test_encrypted_journal_text_replacement ~attr:"block/title" ~same_text:false ~add_first:true)
         ; Alcotest.test_case "encrypted-identical-name-add-first" `Quick
