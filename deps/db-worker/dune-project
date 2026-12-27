@@ -52,6 +52,13 @@
  (url "git+https://github.com/logseq/mldoc#bc0e57e8c0ef25080b97b96174274d1dc4f5f3d4")
  (package (name mldoc)))
 
+(pin
+ (url "git+https://github.com/logseq/moji.git#428fafaae4826f851ef6cea69d5253b0877d7529")
+ (package (name moji)))
+(pin
+ (url "git+https://github.com/logseq/moji.git#428fafaae4826f851ef6cea69d5253b0877d7529")
+ (package (name moji-melange)))
+
 (package
  (name logseq-db-worker)
  (allow_empty)
@@ -78,7 +85,8 @@
   melange-webapi
   rrbvec
   (sqlite3 (>= 5.4.2))
-  uunf
+  moji
+  moji-melange
   re
   yojson
   (digestif (>= 1.4.2))
@@ -88,7 +96,6 @@
   mirage-crypto-pk
   kdf
   x509
-  uucp
   (eio (>= 1.7))
   (eio_posix (<> :os "win32"))
   (eio_windows (= :os "win32"))

@@ -667,6 +667,7 @@
  (modules (:standard \ native_embed))
  (modes native)
  (libraries
+   moji
    lui
    lui.plugin_fetch
    lui.scene

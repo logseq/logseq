@@ -83,6 +83,9 @@ pin_git melange-edn-native git+https://github.com/logseq/melange-edn.git#8a0a320
 pin_git melange-transit-core git+https://github.com/logseq/melange-transit.git#40573ed93df3b2c854d0bd887c2f8a8e90225df2
 pin_git melange-transit-melange git+https://github.com/logseq/melange-transit.git#40573ed93df3b2c854d0bd887c2f8a8e90225df2
 pin_git melange-transit-native git+https://github.com/logseq/melange-transit.git#40573ed93df3b2c854d0bd887c2f8a8e90225df2
+moji_source=git+https://github.com/logseq/moji.git#428fafaae4826f851ef6cea69d5253b0877d7529
+pin_git moji "$moji_source"
+pin_git moji-melange "$moji_source"
 pin_git rrbvec git+https://github.com/logseq/rrbvec.git#main
 if [ "${OPAM_INSTALL_LOCKED_PINS:-}" != 1 ]; then
   pin_git angstrom git+https://github.com/logseq/angstrom#fork
@@ -107,7 +110,7 @@ opam install . --deps-only --with-test --yes
 if [ "${OPAM_INSTALL_LOCKED_PINS:-}" = 1 ]; then
   # A partial switch cache can contain the previous revisions at the
   # same package versions. Rebuild their dependents in the same solve.
-  opam reinstall -y logseq-native-http \
+  opam reinstall -y logseq-native-http moji moji-melange \
     datascript_ocaml datascript-ocaml-native datascript-ocaml-melange \
     melange-edn-core melange-edn-melange melange-edn-native \
     melange-transit-core melange-transit-melange melange-transit-native

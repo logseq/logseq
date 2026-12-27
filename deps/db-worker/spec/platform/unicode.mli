@@ -6,13 +6,12 @@ val nfc : string -> string
 val nfkc : string -> string
 val nfd : string -> string
 
-(* Full-Unicode lowercase — cljs clojure.string/lower-case
-   (String.prototype.toLowerCase on melange, uucp on native). *)
 val lowercase : string -> string
-
-(* Full-Unicode uppercase — cljs clojure.string/upper-case
-   (String.prototype.toUpperCase on melange, uucp on native). *)
 val uppercase : string -> string
+
+(* Project nonempty UTF-16 spans of the lowercase text onto the original.
+   For highlighting only: a partial expansion covers the whole scalar. *)
+val lowercase_source_range : string -> (int * int -> int * int)
 
 (* ECMAScript String.prototype.trim — strips WhiteSpace and
    LineTerminator code points (incl. U+00A0, U+1680, U+2000-200A,

@@ -33,7 +33,7 @@ REFERENCE_OBJECT_MARKERS = (".objs", ".eobjs", ".mobjs")
 PRODUCTION_OBJECT_DIRS = (
     "src/.logseq_ui.objs/melange",
     "src/contracts/.logseq_ui_contracts.objs/melange",
-    "src/shared/.logseq_ui_shared.objs/melange",
+    "src/shared/web/.logseq_ui_shared_web.objs/melange",
     "subs/.logseq_subs.objs/melange",
     "web/.logseq_ui_web_services.objs/melange",
     "native/.logseq_ui_native.objs/byte",

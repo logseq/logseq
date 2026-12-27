@@ -57,6 +57,9 @@ if [ -n "${LUI_SOURCE:-}" ]; then
 else
 opam pin add -y -n lui git+https://github.com/logseq/lui.git#de34b794a9ee09fb29d99b83fa7344f137d1c7d8
 fi
+moji_source=git+https://github.com/logseq/moji.git#428fafaae4826f851ef6cea69d5253b0877d7529
+pin_git moji "$moji_source"
+pin_git moji-melange "$moji_source"
 codemirror_source=git+https://github.com/logseq/codemirror-ml.git#a273b6e10706a8bf9620f2eb620af2ccf34f33ac
 pin_git codemirror-ml "$codemirror_source"
 pin_git logseq-native-modes "$codemirror_source" --subpath=integrations/logseq-native-modes
@@ -74,7 +77,7 @@ else
   opam update lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
   opam upgrade -y lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
 fi
-opam install -y logseq-native-http mcp-kit.0.2.0 lui codemirror-ml logseq-native-modes ocaml-signal rrbvec melange-webapi melange-fetch \
+opam install -y logseq-native-http mcp-kit.0.2.0 lui moji moji-melange codemirror-ml logseq-native-modes ocaml-signal rrbvec melange-webapi melange-fetch \
   melange-transit-core melange-transit-melange melange-transit-native \
   melange-edn-core melange-edn-melange melange-edn-native \
   yojson ptime uri digestif mtime markup
@@ -84,4 +87,4 @@ opam install -y logseq-native-http mcp-kit.0.2.0 lui codemirror-ml logseq-native
 # no-op for already-installed packages, and locked-pin mode deliberately
 # skips update/upgrade). Reinstall them after the dependency solve so
 # dependents always compile against this checkout.
-opam reinstall -y logseq-native-http lui codemirror-ml logseq-native-modes
+opam reinstall -y logseq-native-http lui moji moji-melange codemirror-ml logseq-native-modes

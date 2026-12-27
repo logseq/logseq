@@ -1,12 +1,5 @@
 (include_subdirs no)
 
-(library
- (name logseq_ui_shared)
- (wrapped false)
- (modes byte native melange)
- (libraries lui logseq_ui_contracts)
- (preprocess (pps lui.ppx)))
-
 ; The package metadata lives outside this Dune project. Re-read it on
 ; every build so changing the release version cannot leave stale
 ; metadata. Single generation shared by all runtimes.
