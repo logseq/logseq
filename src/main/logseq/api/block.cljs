@@ -46,11 +46,24 @@
   (when (exists? js/window)
     (gobj/get js/window "$$callerPluginID")))
 
+(defn- unbound-plugin-this?
+  "True when `plugin` is not a real JS receiver.
+
+  Production plugin calls bind `this` to PluginLocal. HTTP /api binds `this` to
+  window.logseq.api. ClojureScript unit tests call these functions with no
+  receiver, so `this` is nil or the global object."
+  [plugin]
+  (or (nil? plugin)
+      (undefined? plugin)
+      (identical? plugin js/globalThis)
+      (and (exists? js/window) (identical? plugin js/window))))
+
 (defn get-sanitized-plugin-id
   "Plugin id for a PluginLocal caller, otherwise nil for authenticated HTTP API / user calls.
 
-  Plugin APIs bind `this` to PluginLocal and also set window.$$callerPluginID.
-  Local HTTP API /api calls invoke the same functions with no plugin object."
+  HTTP /api must not read window.$$callerPluginID: that global stays set for the
+  duration of an awaited plugin call. Only the unbound-`this` unit-test path
+  may use the $$callerPluginID helper."
   [^js plugin]
   (cond
     (plugin-local-instance? plugin)
@@ -58,8 +71,11 @@
         (throw (ex-info "Can't get current plugin id"
                         {:plugin plugin})))
 
+    (unbound-plugin-this? plugin)
+    (some-> (caller-plugin-id) sanitize-user-property-name)
+
     :else
-    (some-> (caller-plugin-id) sanitize-user-property-name)))
+    nil))
 
 (defn plugin-caller?
   "True when the current API call is from a third-party PluginLocal plugin."

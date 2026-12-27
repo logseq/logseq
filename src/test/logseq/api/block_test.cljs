@@ -63,7 +63,18 @@
                (api-block/resolve-property-prefix-for-db plugin)))
         (is (= "plugin.class.demo-plugin"
                (api-block/resolve-class-prefix-for-db plugin)))
-        (is (false? (api-block/plugin-caller? #js {:id "not-a-plugin"}))))
+        (is (false? (api-block/plugin-caller? #js {:id "not-a-plugin"})))
+        (api-test/with-plugin-caller
+          "demo-plugin"
+          (fn []
+            (is (= "demo-plugin" (api-block/get-sanitized-plugin-id nil)))
+            (is (nil? (api-block/get-sanitized-plugin-id #js {:api true}))
+                "HTTP API `this` must not inherit a concurrent plugin caller id")
+            (is (false? (api-block/plugin-caller? #js {:api true})))
+            (is (= "user.property"
+                   (api-block/resolve-property-prefix-for-db #js {:api true})))
+            (is (= "user.class"
+                   (api-block/resolve-class-prefix-for-db #js {:api true}))))))
       (finally
         (if previous
           (set! (.-LSPlugin js/window) previous)
