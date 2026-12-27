@@ -564,25 +564,56 @@ let select_unicode_matches ?normalize text_lc terms =
       let units = U16.of_string lowered in
       Array.length units, U16.index_of text_lc units)
 
-let find_matches ~remove_accents text terms =
+let snippet_term ~remove_accents term =
+  if ascii_only term then String.lowercase_ascii term
+  else
+    (* A JS query may start or end in the middle of a surrogate pair. *)
+    let partial =
+      not Worker_text.native_utf8_strings
+      && (Worker_text.low (Char.code term.[0])
+          || Worker_text.high (Char.code term.[String.length term - 1]))
+    in
+    if partial then Unicode.lowercase term
+    else fst (Unicode.search_mapped ~remove_accents term)
+
+let snippet_matches ~remove_accents text terms =
+  let normalize = snippet_term ~remove_accents in
   (* Window selection uses original positions, even when normalization reorders marks. *)
   let by_position = List.stable_sort (fun a b -> compare a.idx b.idx) in
   if ascii_only text then
-    (* Terms are already normalized. *)
-    select_matches ~normalize:Fun.id terms ~needle:(fun lowered ->
+    select_matches ~normalize terms ~needle:(fun lowered ->
         String.length lowered, index_of_ascii_lowercase text lowered)
     |> by_position
   else
     let key, source_range = Unicode.search_mapped ~remove_accents text in
     let units = U16.of_string key in
     let splits_pair i = i > 0 && Worker_text.scalar_width units (i - 1) = 2 in
-    select_unicode_matches ~normalize:Fun.id units terms
+    select_unicode_matches ~normalize units terms
     |> List.map (fun m ->
            let first = if splits_pair m.idx then m.idx - 1 else m.idx in
            let last = if splits_pair m.mend then m.mend + 1 else m.mend in
            let idx, mend = source_range (first, last) in
            { m with idx; mend })
     |> by_position
+
+(* The index does not fold every mark Moji folds. An earlier folded
+   spelling must not displace an exact match from the preview window. *)
+let find_matches ~remove_accents text terms =
+  let exact = snippet_matches ~remove_accents:false text terms in
+  if not remove_accents || List.length exact = List.length terms then exact
+  else
+    let missing =
+      List.filter (fun term ->
+          not (List.exists (fun m -> m.term = term) exact)
+          && snippet_term ~remove_accents:true term <> "") terms
+    in
+    if missing = [] then exact
+    else
+      let folded =
+        snippet_matches ~remove_accents:true text missing
+        |> List.filter (fun m -> not (List.exists (overlap_match m) exact))
+      in
+      List.merge (fun a b -> compare a.idx b.idx) exact folded
 
 (* Merge overlapping source spans only when emitting markers. *)
 let highlight_ranges matches =
@@ -675,29 +706,12 @@ let strip_edge_dots (s : string) : string =
   let n' = if n - i0 >= 3 && String.sub s (n - 3) 3 = "..." then n - 3 else n in
   String.sub s i0 (n' - i0)
 
-let snippet_term ~remove_accents term =
-  if ascii_only term then String.lowercase_ascii term
-  else
-    (* A JS query may start or end in the middle of a surrogate pair. *)
-    let partial =
-      not Worker_text.native_utf8_strings
-      && (Worker_text.low (Char.code term.[0])
-          || Worker_text.high (Char.code term.[String.length term - 1]))
-    in
-    if partial then Unicode.lowercase term
-    else fst (Unicode.search_mapped ~remove_accents term)
-
 let ensure_highlighted_snippet ?(remove_accents = false) (snippet : string option) (title : string option)
     (q : string) : string option =
   let base = match snippet with Some s -> Some s | None -> title in
   let text = match title with Some t -> Some t | None -> snippet in
   let highlight_terms = highlight_terms ~remove_accents in
-  let terms =
-    query_to_terms q
-    |> List.filter_map (fun term ->
-           let key = snippet_term ~remove_accents term in
-           if key = "" then None else Some key)
-  in
+  let terms = query_to_terms q in
   let expect_highlight_num = if List.length terms > 2 then 2 else List.length terms in
   match base with
   | Some b when is_blank b -> base

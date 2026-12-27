@@ -236,21 +236,35 @@ let mapped_highlight_text ~remove_accents text =
 let highlight_matches ~remove_accents query text =
   let query = String.trim query in
   let ascii s = String.for_all (fun c -> Char.code c < 128) s in
-  let output, source_range =
-    if ascii text then String.lowercase_ascii text, (fun i j -> i, j)
-    else mapped_highlight_text ~remove_accents text
+  let matcher remove_accents =
+    let output, source_range =
+      if ascii text then String.lowercase_ascii text, (fun i j -> i, j)
+      else mapped_highlight_text ~remove_accents text
+    in
+    fun term ->
+      let i = S.find_sub term output 0 in
+      if i < 0 then None else Some (source_range i (i + String.length term))
   in
-  let key =
-    if ascii query then String.lowercase_ascii query
-    else highlight_key ~remove_accents query |> Moji.Case.output |> Ui_text.to_string
+  let key remove_accents s =
+    if ascii s then String.lowercase_ascii s
+    else highlight_key ~remove_accents s |> Moji.Case.output |> Ui_text.to_string
   in
-  key
-  |> String.split_on_char ' '
-  |> List.filter_map (function
-       | "" -> None
-       | term ->
-           let i = S.find_sub term output 0 in
-           if i < 0 then None else Some (source_range i (i + String.length term)))
+  (* Moji folds more marks than the search index. Prefer a literal NFKC hit. *)
+  let exact = matcher false in
+  let matches, missing =
+    key false query |> String.split_on_char ' '
+    |> List.fold_left (fun (hits, missing) term ->
+           if term = "" then hits, missing
+           else match exact term with
+             | Some range -> range :: hits, missing
+             | None -> hits, term :: missing) ([], [])
+  in
+  if not remove_accents || missing = [] || (ascii text && ascii query) then matches
+  else
+    let folded = matcher true in
+    List.filter_map (fun term ->
+        let term = key true term in
+        if term = "" then None else folded term) missing @ matches
 
 let hl_segments ~remove_accents ~query ~text : (bool * string) list =
   if S.find_sub S.pfts_open text 0 >= 0 then pfts_segments text

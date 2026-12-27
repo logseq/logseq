@@ -1027,7 +1027,7 @@ let test_highlight_unicode_case_expansion_offsets () =
 
 let test_normalized_snippet () =
   List.iter (fun (needle, query) ->
-      let title = String.make 320 'z' ^ " 😀İ " ^ needle ^ " last" in
+      let title = "που " ^ String.make 320 'z' ^ " 😀İ " ^ needle ^ " last" in
       let conn, sdb = graph_with_blocks [title] in
       Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
           let rows = run_search conn sdb query () |> outcome_rows in
@@ -1036,7 +1036,7 @@ let test_normalized_snippet () =
              | [s] -> Unicode.js_length s < 250
                       && str_contains s ("😀İ " ^ mk_open ^ needle ^ mk_close ^ " last")
              | _ -> false)))
-    ["Café", "cafe"; "Cafe\u{0301}", "cafe"; "Ｘﬃ", "xffi"]
+    ["Café", "cafe"; "Cafe\u{0301}", "cafe"; "Ｘﬃ", "xffi"; "πού", "πού"]
 
 let test_search_blocks_preserves_mixed_chinese_preview () =
   let title = "Repro · 列边界拖拽热区过窄，难以命中，光标反馈弱" in
