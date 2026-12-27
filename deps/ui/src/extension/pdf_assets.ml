@@ -80,7 +80,9 @@ let inline_asset_name src =
       String.sub src 7 (String.length src - 7)
     else in_repo_assets_full_filename src
   in
-  let name = try decode_uri_component path with _ -> path in
+  (* Relative Markdown paths are literal archive entry names. Only a
+     URL identifies the path as encoded. *)
+  let name = if protocol_link src then decode_uri_component path else path in
   if not (Str_util.valid_relative_path name) then invalid_arg "Invalid PDF asset path";
   name
 

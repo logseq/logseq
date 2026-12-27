@@ -951,6 +951,8 @@ let test_edn2 () =
     (Edn.to_string (Edn.parse_exact regex) = regex);
   check "browser backups isolate literal percent escapes"
     (Asset_store.asset_dir "logseq_db_A B" = "/A B/assets"
+     && Asset_store.asset_dir "logseq_db_Field%2fNotes" = "/Field%2fNotes/assets"
+     && Asset_store.asset_dir "logseq_db_Field%41" = "/Field%41/assets"
      && Asset_store.asset_dir "logseq_db_A%20B" = "/A%20B/assets-v2");
   check "EDN combines escaped surrogate pairs and keeps the next character"
     (Edn.parse_exact {|"\u4e2d\ud83d\ude00x"|} = Wire.String {js|中😀x|js});

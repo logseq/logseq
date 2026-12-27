@@ -288,6 +288,9 @@ let () =
   Fest.test "Unicode paths, file URLs, query splits and replacements" (fun () ->
     let check name ok = if not ok then failwith name in
     let key = "~E4~B8~AD~F0~9F~98~80" in
+    check "Unicode matching preserves distinct page names"
+      (Db_content.replace_page_ref {js|[[Notes]] [[Noteſ]] [[NOTES]]|js} "Notes" "id1"
+       = {js|[[id1]] [[Noteſ]] [[id1]]|js});
     check "graph keys use UTF-8 and round trip"
       (Graph_dir.encode_graph_dir_name {js|中😀|js} = key
        && Graph_dir.decode_canonical_graph_dir_key key = Some {js|中😀|js}
@@ -481,6 +484,7 @@ let () =
     let previous_process = browser_process and previous_pfs = browser_pfs in
     let files = Hashtbl.create 3 in
     Hashtbl.add files "/A%20B/assets/file" "orphan";
+    Hashtbl.add files "/Field%2fNotes/assets/file" "existing";
     set_browser_process browser_global Js.Undefined.empty;
     set_browser_pfs browser_global (Js.Undefined.return [%mel.obj {
       stat = (fun _ -> Js.Promise.resolve (Js.Dict.fromList ["type", "dir"]));
@@ -493,6 +497,8 @@ let () =
     let open Db_worker_effect.Infix in
     let run =
       let a = "logseq_db_A B" and b = "logseq_db_A%20B" in
+      Asset_store.read_bytes ~repo:"logseq_db_Field%2fNotes" ~name:"file" >>= fun existing ->
+      Fest.equal existing "existing" Fest.expect;
       Asset_store.write_bytes ~repo:a ~name:"file" "first" >>= fun () ->
       Asset_store.write_bytes ~repo:b ~name:"file" "second" >>= fun () ->
       Asset_store.read_bytes ~repo:a ~name:"file" >>= fun first ->

@@ -2850,8 +2850,10 @@ let run_views ~registry ~profile ~finish =
        node.M.kind = "image" && M.string_prop node "url" = Some "file:///tmp/image%2520.png")
        (nodes local_image));
   ignore (Lui_app.dispose local_image.S.app);
-  check "inline PDF paths decode complete UTF-8 components once"
-    (Pdf_assets.inline_asset_name "../assets/%E4%B8%AD%F0%9F%98%80%2520.pdf"
+  check "relative PDF names remain literal"
+    (Pdf_assets.inline_asset_name "../assets/Reference%20Guide.pdf" = "Reference%20Guide.pdf");
+  check "inline PDF URLs decode complete UTF-8 components once"
+    (Pdf_assets.inline_asset_name "file:///assets/%E4%B8%AD%F0%9F%98%80%2520.pdf"
      = {js|中😀%20.pdf|js});
   let pdf_key stem =
     let path = "file:///" ^ stem ^ ".pdf" in

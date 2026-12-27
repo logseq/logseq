@@ -1027,6 +1027,21 @@ let () =
     (not found && index = None && allocated < 4096.);
   check "equal-length queries still match" (String_scan.index_of title title = Some 0);
   let key = "~E4~B8~AD~F0~9F~98~80" in
+  let allocation count =
+    let input = String.concat " 中😀 " (List.init count (fun _ -> "[[Note]]")) in
+    let before = Gc.allocated_bytes () in
+    let refs = Sqlite_build.extract_basic_content_refs input in
+    let used = Gc.allocated_bytes () -. before in
+    check "import extracts each reference" (List.length refs = count && List.for_all ((=) "Note") refs);
+    used in
+  let small = allocation 128 in
+  let large = allocation 256 in
+  Printf.printf "Reference scan allocations: %.0f -> %.0f\n" small large;
+  check "doubling text and references keeps import allocation subquadratic"
+    (large < 3. *. small);
+  check "page identity distinguishes long s under Unicode matching"
+    (Db_content.replace_page_ref "[[Notes]] [[Noteſ]] [[NOTES]]" "Notes" "id1"
+     = "[[id1]] [[Noteſ]] [[id1]]");
   check "graph keys use UTF-8 and round trip"
     (Graph_dir.encode_graph_dir_name "中😀" = key
      && Graph_dir.decode_canonical_graph_dir_key key = Some "中😀"

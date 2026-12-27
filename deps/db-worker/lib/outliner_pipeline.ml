@@ -31,14 +31,9 @@ let ref_to_id db (v : value) : entity_id option =
 
 (* db-content/get-matched-ids — distinct [[uuid]] ids in content *)
 let get_matched_ids (content : string) : string list =
-  let rec go pos acc =
-    match Regexp.exec ~pos Db_content.id_ref_re content with
-    | None -> List.rev acc
-    | Some m ->
-        let id = match m.groups.(1) with Some s -> s | None -> "" in
-        go m.last (id :: acc)
-  in
-  go 0 [] |> List.sort_uniq String.compare
+  Regexp.matches Db_content.id_ref_re content
+  |> Seq.filter_map (fun m -> m.Regexp.groups.(1))
+  |> List.of_seq |> List.sort_uniq String.compare
 
 (* block-content-refs — ref block ids from title content *)
 let block_content_refs (db : db) (block : entity) : entity_id list =

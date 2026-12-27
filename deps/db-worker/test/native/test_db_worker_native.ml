@@ -264,6 +264,12 @@ let test_unicode_graph_lifecycle () =
         (Endpoint_lifecycle.db_dir spaced <> Endpoint_lifecycle.db_dir escaped);
       check "literal mojibake and accented names stay distinct"
         (Endpoint_lifecycle.db_dir (repo "Ã©") <> Endpoint_lifecycle.db_dir (repo "é"));
+      let a = Uuid_gen.uuid () and b = Uuid_gen.uuid () in
+      let link = Db_content.replace_page_ref "[[Notes]] [[Noteſ]]" "Notes" a in
+      let link = Db_content.replace_page_ref link "Noteſ" b in
+      write (repo "refs") link;
+      check "save and reopen preserves both page targets"
+        (read (repo "refs") = Some ("[[" ^ a ^ "]] [[" ^ b ^ "]]"));
       write spaced "一😀";
       write escaped "二é";
       check "reopen preserves the original title" (read spaced = Some "一😀");

@@ -468,19 +468,13 @@ let split_ws (s : string) : string list =
   (* string/split on #"\s+" *)
   let re = Regexp.compile "\\s+" in
   let n = String.length s in
-  let rec go pos acc =
-    if pos >= n then List.rev acc
-    else
-      match Regexp.exec ~pos re s with
-      | None -> List.rev (String.sub s pos (n - pos) :: acc)
-      | Some m ->
-          let acc' =
-            if m.offset > pos then String.sub s pos (m.offset - pos) :: acc
-            else acc
-          in
-          go m.last acc'
-  in
-  go 0 []
+  let gap acc first last =
+    if last > first then String.sub s first (last - first) :: acc else acc in
+  let pos, words =
+    Regexp.matches re s
+    |> Seq.fold_left (fun (pos, words) (m : Regexp.re_match) ->
+        m.last, gap words pos m.offset) (0, []) in
+  List.rev (gap words pos n)
 
 let query_to_terms (q : string) : string list =
   split_ws (Unicode.trim q)
