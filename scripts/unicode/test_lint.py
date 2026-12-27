@@ -57,6 +57,23 @@ let variable v limit = String.sub v 0 limit
             self.assertIn(f"sample.ml:{line}:", report)
         self.assertEqual(report.count("unicode-cut"), 7, report)
 
+    def test_typed_substring_aliases(self):
+        self.file.write_text("""
+type slice = string -> int -> int -> string
+module S = String
+let cut = (String.sub : string -> int -> int -> string)
+let clip value = cut value 0 48
+let nested = ((S.sub : slice) : slice)
+let coerced = (Stdlib.String.sub :> slice)
+let direct v = (String.sub : slice) v 0 48
+let allowed = ((String.sub : slice) [@unicode.allow "Binary parser offsets"])
+let unrelated = (String.length : string -> int)
+""")
+        report = self.lint(1, self.file.name)
+        for line in (4, 6, 7, 8):
+            self.assertIn(f"sample.ml:{line}:", report)
+        self.assertEqual(report.count("unicode-cut"), 4, report)
+
     def test_controls(self):
         self.file.write_text("""
 (* String.sub title 0 48 *)

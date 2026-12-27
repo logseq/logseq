@@ -61,8 +61,9 @@ let inspect tree =
     strings := List.filter ((<>) m) !strings;
     if alias then strings := m :: !strings
   in
-  let path e =
+  let rec path e =
     match e.pexp_desc with
+    | Pexp_constraint (inner, _) | Pexp_coerce (inner, _, _) -> path inner
     | Pexp_ident id ->
         (match Longident.flatten id.txt with
          | [m; op] when List.mem m !strings -> "String." ^ op
