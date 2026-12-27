@@ -3895,7 +3895,7 @@ let test_views_db () =
     (Ui_unicode.utf16_units {js|aé中|js} = [| 0x61; 0xE9; 0x4E2D |]);
   let emojis count = String.concat "" (List.init count (fun _ -> {js|😀|js})) in
   check "truncate utf16 counts surrogate pairs"
-    (Ui_unicode.truncate_utf16 (emojis 25) 48 = emojis 24);
+    (Ui_unicode.truncate_utf16 (emojis 25) (Ui_unicode.utf16_budget 48) = emojis 24);
   eqi "hash empty" 0 (Views_db.hash_string "");
   eqi "hash known answer" 1968171120 (Views_db.hash_string "abc");
   check "hash deterministic"
@@ -8722,7 +8722,7 @@ let test_core_plugins () =
   check "Chat drafts trim Unicode spaces without changing emoji"
     (Ui_unicode.trim_js_whitespace {js|　👩‍💻 |js} = {js|👩‍💻|js});
   check "Truncating a chat label keeps graphemes intact"
-    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true {js|a👩‍💻中|js} 3 = "a");
+    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true {js|a👩‍💻中|js} (Ui_unicode.utf16_budget 3) = "a");
 
   let disabled = { (off "feature/enable-left-sidebar?") with left_sidebar_open = true } in
   check "Sidebar can be disabled independently and remembers its open state"

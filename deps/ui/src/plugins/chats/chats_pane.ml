@@ -53,7 +53,7 @@ let attachment (p : Model.page) =
   let rec blocks acc (b : Model.block) =
     List.fold_left blocks (b.block_title :: acc) b.block_children in
   let titles = List.fold_left blocks [Model.navigation_title p] p.page_blocks in
-  Ui_unicode.truncate_utf16 ~preserve_graphemes:true (String.concat "\n" (List.rev titles)) 12000
+  Ui_unicode.truncate_utf16 ~preserve_graphemes:true (String.concat "\n" (List.rev titles)) (Ui_unicode.utf16_budget 12000)
 
 let conversation leaf_id repo ctx ~frame =
   let state initial = Signal.state ctx.Lui_ui.ui_scheduler initial in
@@ -400,7 +400,7 @@ let conversation leaf_id repo ctx ~frame =
                   chrome_icon ~key:"attach" ~icon:"paperclip"
                     ~label:(tr "chats/attach" ^ {js| · |js} ^ Model.navigation_title p)
                     ~accessibility_identifier:(id "attach")
-                    (fun () -> set note (Some (Ui_unicode.truncate_utf16 ~preserve_graphemes:true (Model.navigation_title p) 18, attachment p))))
+                    (fun () -> set note (Some (Ui_unicode.truncate_utf16 ~preserve_graphemes:true (Model.navigation_title p) (Ui_unicode.utf16_budget 18), attachment p))))
             (Runtime.model_signal ())) (Signal.value note) in
   let disabled_signal = Logseq_el.own ctx (Signal.map ((<>) Idle) ps) in
   let file_row =
@@ -426,7 +426,7 @@ let conversation leaf_id repo ctx ~frame =
           row ~key ~gap:2 ~padding:3 ~corner_radius:10 ~cross:`center
             ~background:Ui_navigation.field_background
             [button ~icon:(`app "file-text") ("file-" ^ key)
-               (Ui_unicode.truncate_utf16 ~preserve_graphemes:true file.filename 19) show;
+               (Ui_unicode.truncate_utf16 ~preserve_graphemes:true file.filename (Ui_unicode.utf16_budget 19)) show;
              chrome_icon ~key:remove_key ~icon:"x" ~label ~disabled_signal
                ~accessibility_identifier remove]) items))
       (Signal.value files) in
@@ -442,7 +442,7 @@ let conversation leaf_id repo ctx ~frame =
               ~checked:(item = m) ~selection_placement:`leading
               ~on_press:(fun _ -> choose item) []) choices in
           box ~max_width:200 [menu_trigger ~key:"model" ~accessibility_identifier:(id "model")
-            ~label:m.name ~text:(Ui_unicode.truncate_utf16 ~preserve_graphemes:true m.name 19)
+            ~label:m.name ~text:(Ui_unicode.truncate_utf16 ~preserve_graphemes:true m.name (Ui_unicode.utf16_budget 19))
             ~icon:(`app "chevron-down") ~disabled_signal:(reactive ((<>) Idle) ps)
             (Ui_components.dropdown_menu ~min_width:215
               (items @ [Ui_components.dropdown_menu_item ~key:"account" ~text:(tr "chats/settings")

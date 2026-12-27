@@ -716,9 +716,16 @@ let graph_store_bulk_retract_test () =
          | Some (Storage_node (Persistent_sorted_set.Leaf [| d |])) -> d.e = 2048
          | _ -> false))
     [ "EAVT", root.storage_eavt; "AEVT", root.storage_aevt ];
+  let reduced = reopen () in
   check "remaining value survives reopening the reduced graph"
-    (datoms (db (reopen ())) Eavt ~e:2048 ~a:"probe/value" ()
+    (datoms (db reduced) Eavt ~e:2048 ~a:"probe/value" ()
      |> Seq.exists (fun d -> d.v = Int64 2047L));
+  ignore (transact_conn reduced [Retract (Entity_id 2048, "probe/value", None)]);
+  let empty = db (reopen ()) in
+  check "final retraction survives reopen in EAVT"
+    (Seq.is_empty (datoms empty Eavt ~e:2048 ()));
+  check "final retraction survives reopen in AEVT"
+    (Seq.is_empty (datoms empty Aevt ~a:"probe/value" ()));
   Sqlite.close sql
 
 let graph_store_cache_policy_restore_test () =

@@ -681,7 +681,7 @@ let chat_preview_probe () =
   check "Chat drafts trim Unicode spaces without changing emoji"
     (Ui_unicode.trim_js_whitespace {js|　👩‍💻 |js} = {js|👩‍💻|js});
   check "Truncating a chat label keeps graphemes intact"
-    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true {js|a👩‍💻中|js} 3 = "a");
+    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true {js|a👩‍💻中|js} (Ui_unicode.utf16_budget 3) = "a");
   let module S = Chats_stream in
   let stream = S.create () in
   check "publish the first text delta immediately" (S.append stream "Hello");
