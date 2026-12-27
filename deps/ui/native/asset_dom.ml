@@ -1710,11 +1710,16 @@ let resizable_image context uuid b ~width_state ~drag ~trigger ~action_menu =
   let menu =
     (* The native icon trigger has an intrinsic width of 32. Center its
        glyph and clip both paint and hit testing to the compact frame. *)
+    let surface = "var(--ls-primary-background-color)" in
+    (* The native menu trigger reveals its icon on keyboard focus. *)
+    let icon = Ui_parts.float_prop Lui_protocol.IconOpacity
+      ~value:(reactive (fun hover -> if hover then 1. else 0.) (Signal.value hovered))
+      (Ui_components.with_props [Ui_components.Prop.background "transparent"] action_menu) in
     Ui_components.with_props [Ui_components.Prop.overflow `hidden] @@
     column ~main:`center ~cross:`center ~width:size ~height:size ~corner_radius:5
-      ~background:"var(--ls-primary-background-color)"
-      ~opacity:(reactive (fun hover -> if hover then 1. else 0.) (Signal.value hovered))
-      [action_menu] in
+      ~background:(reactive (fun hover -> if hover then surface else "transparent")
+        (Signal.value hovered))
+      [icon] in
   let children =
     if width < 64 || image_height b width < 48 then [preview; menu]
     else [preview; Ui_components.with_props

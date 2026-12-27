@@ -6696,7 +6696,8 @@ let () = with_test_entry (fun () ->
   let measured = {block with block_asset_width = Some 400; block_asset_height = Some 300} in
   let tiny = {block with block_uuid = Some "tiny"; block_title = "Pin";
     block_asset_width = Some 16; block_asset_height = Some 16} in
-  Properties_state.prime_empty_block_areas [uuid; "tiny"];
+  let pin = {tiny with block_uuid = Some "small"; block_title = "Marker"} in
+  Properties_state.prime_empty_block_areas [uuid; "tiny"; "small"];
   let previous = !Runtime.model_source and dialogs = !Dialogs_state.st in
   let block_state = ref None in
   let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
@@ -6709,7 +6710,8 @@ let () = with_test_entry (fun () ->
       Lui_elements.column
         [ Asset_dom.content_view uuid {tiny with block_uuid = Some uuid}
         ; Tree.block_row_sig (Signal.value source)
-        ; Tree.block_row ~editable:false tiny ]) in
+        ; Tree.block_row ~editable:false tiny
+        ; Tree.block_row pin ]) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);
     Runtime.model_source := previous;
@@ -6754,9 +6756,24 @@ let () = with_test_entry (fun () ->
       (button.x +. button.w /. 2. = frame.x +. frame.w /. 2. &&
        button.y +. button.h /. 2. = frame.y +. frame.h /. 2.);
     let x = button.x +. button.w /. 2. and y = button.y +. button.h /. 2. in
-    let opacity () = Lui_store.float_prop store wrapper "opacity" in
-    check "Image actions start hidden" (opacity () = Some 0.);
+    let opacity () = Lui_store.float_prop store trigger "icon-opacity" in
+    check "Image actions start hidden"
+      (opacity () = Some 0. && Lui_store.string_prop store wrapper "background" = Some "transparent");
     check "Compact image action frame" (frame.w = 24. && frame.h = 24.);
+    let small = rect (Option.get (Lui_store.find_identifier store "asset-img-small")) in
+    let small_menu = Option.get (Lui_store.find_identifier store "asset-menu-btn-small") in
+    let beside = rect (Option.get (Lui_store.parent store small_menu)) in
+    let sy = beside.y +. beside.h /. 2. and sx = beside.x +. beside.w /. 2. in
+    check "A tiny preview keeps its menu beside the image" (beside.x >= small.x +. small.w);
+    dispatch (Move (small.x +. small.w /. 2., small.y +. small.h /. 2.));
+    dispatch (Move (beside.x -. 2., sy));
+    check "Crossing the gap keeps small image actions visible"
+      (Lui_store.float_prop store small_menu "icon-opacity" = Some 1.);
+    dispatch (Move (sx,sy));
+    dispatch (Button_down (sx,sy,Left,1,Lui_window.Input.mods_none));
+    dispatch (Button_up (sx,sy,Left,Lui_window.Input.mods_none));
+    check "The adjacent menu opens" (menu () <> 0);
+    press Escape;
     let hover_image () = dispatch (Move (image.x +. image.w /. 2., image.y +. image.h /. 2.)) in
     hover_image ();
     check "Hovering the image reveals actions" (opacity () = Some 1.);
@@ -6774,7 +6791,9 @@ let () = with_test_entry (fun () ->
     dispatch (Move (image.x +. image.w +. 40., y));
     check "Moving off the preview keeps the menu open" (menu () <> 0);
     press Escape;
-    check "Closing the menu off the preview hides the trigger" (opacity () = Some 0.);
+    check "The hover state clears without hiding keyboard focus"
+      (opacity () = Some 0. && Lui_store.float_prop store wrapper "opacity" = None
+       && Lui_window.Ui.focused ui = trigger);
     press Return;
     check "Enter opens image actions" (menu () <> 0);
     List.iter (fun key -> check ("Image menu opens with " ^ key) (visible key))
@@ -9662,6 +9681,11 @@ let () =
           ignore (Lui_app.flush app);
           ignore (A.store_changed surface);
           ignore (A.repaint surface);
+          List.iter (fun (binding, name) ->
+            let conflicts = Keymap_data.binding_conflicts "tabs/new" binding in
+            check ("Named tab shortcut conflict for " ^ binding)
+              (List.exists (fun row -> Settings_shortcuts.keymap_label row = name) conflicts.exact))
+            ["mod+1", "Select tab 1"; "mod+9", "Select last tab"];
           let keymap_nodes = Lui_store.preorder ~root:(find_class "settings-article") store in
           let keymap_find name = List.find (fun id -> has_class id name) keymap_nodes in
           let keymap_header = keymap_find "cp__settings-header" in
