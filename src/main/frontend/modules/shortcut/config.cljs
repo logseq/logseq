@@ -29,7 +29,7 @@
 
 (defn- search
   [mode]
-  (editor-handler/escape-editing {:select? true})
+  (editor-handler/escape-editing {:select? true :opens-dialog? true})
   (if (state/get-search-mode)
     (js/setTimeout #(route-handler/go-to-search! mode) 128)
     (route-handler/go-to-search! mode)))
@@ -387,7 +387,7 @@
    :shell/run                               {:binding  "mod+shift+1"
                                              :inactive (not (util/electron?))
                                              :fn       #(do
-                                                          (editor-handler/escape-editing {:select? true})
+                                                          (editor-handler/escape-editing {:select? true :opens-dialog? true})
                                                           (state/pub-event! [:shell/run]))}
 
    :go/home                                 {:binding "g h"

@@ -517,3 +517,20 @@
          (is (= [[:save "b3"] [:clear]] (did))
              "the save landed with the search open: nothing selected, the editor left")
          (shui-dialog/detach-modal! ::search))))))
+
+(deftest-async esc-that-opens-a-dialog-itself-selects-the-block-once-its-save-lands
+  ;; Cmd+K: Esc, then the search, on the same key
+  (let [save (p/deferred)]
+    (with-editor
+      [save]
+      (fn [{:keys [edit! type! leave! did]}]
+        (p/do!
+         (edit! "b3")
+         (type! " edited")
+         (leave! #(do (editor/escape-editing {:select? true :opens-dialog? true})
+                      (shui-dialog/open! "search" {:id ::search})))
+         (p/resolve! save true)
+         (p/delay 0)
+         (is (= [[:save "b3"] [:select "b3"]] (did))
+             "the save landed with the Esc's own search open: the block selected")
+         (shui-dialog/detach-modal! ::search))))))

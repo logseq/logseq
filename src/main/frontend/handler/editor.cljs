@@ -4359,8 +4359,9 @@
    block anew, other blocks selected, another page (route), a dialog or
    the search opened. The block an arrow key pressed before the Esc moves
    to once that save lands (`*moved-once-saved`) is the Esc's, as the
-   arrow came first."
-  []
+   arrow came first; so is a dialog the Esc's caller opens itself
+   (`opens-dialog?`)."
+  [opens-dialog?]
   (let [edit (current-edit)
         route (state/get-route-match)
         selected (set (state/get-selection-block-ids))
@@ -4370,13 +4371,16 @@
         (not (and (or (= edit now) (= [edit now] @*moved-once-saved))
                   (identical? route (state/get-route-match))
                   (= selected (set (state/get-selection-block-ids)))
-                  (= dialog (open-dialog))))))))
+                  (or opens-dialog? (= dialog (open-dialog)))))))))
 
 (defn escape-editing
-  [& {:keys [select? save-block? editing-another-block?]
+  "Leaves the editor once the block's save has landed, selecting the block
+   with `select?`. `opens-dialog?`: the caller opens a dialog right after,
+   on the same key (Cmd+K's search): that one isn't the user moving on."
+  [& {:keys [select? save-block? editing-another-block? opens-dialog?]
       :or {save-block? true}}]
   (let [edit (current-edit)
-        moved-on? (when select? (moved-on-since))
+        moved-on? (when select? (moved-on-since opens-dialog?))
         leave! (leave-once-saved
                 #(if select?
                    ;; after the save, which an arrow key's move can be queued

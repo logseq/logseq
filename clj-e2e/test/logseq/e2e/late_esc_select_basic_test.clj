@@ -7,9 +7,9 @@
   editor, still in the block's edit, leaves it then, as Esc asks, text
   typed in it meanwhile saved first; another block's edit, or a new edit
   of the block, is left alone. The block's text is saved all the same.
-  With nothing done meanwhile, or an arrow key pressed before the Esc that
-  moves on to the block below once the save lands, it selects as it
-  always has.
+  With nothing done meanwhile, an arrow key pressed before the Esc that
+  moves on to the block below once the save lands, or the search Cmd+K
+  opens (an Esc too), it selects as it always has.
   These tests hold the db worker's replies to outliner ops, as a busy
   worker would be late with them, press Esc, do something else, then let
   the replies through: before the editor would save text typed meanwhile
@@ -389,6 +389,35 @@
       (release-and-settle!)
       (is (ui-is? (format "no editor, block %s selected" b) {"editor" nil "selected" [b]})
           (format "the reply in, Esc leaves the editor and selects the block (%s)" (pr-str (ui-state))))
+      (is (= "beta edited" (db-title b)) "block B's text is saved"))))
+
+(deftest cmd-k-selects-the-block-behind-its-search-once-the-reply-is-in
+  ;; Cmd+K is an Esc that opens the search: that search is its own
+  (testing "Cmd+K in block B, its save's reply held; then the reply"
+    (let [[_a b] (blocks! ["alpha" "beta"])]
+      (typed-then-held! b "beta" " edited" "ControlOrMeta+k")
+      (is (ui-is? "the search open" {"search" true})
+          (format "Cmd+K opens the search (%s)" (pr-str (ui-state))))
+      (frames! 10)
+      (release-and-settle!)
+      (is (ui-is? (format "no editor, block %s selected behind the search" b) {"editor" nil "selected" [b] "search" true})
+          (format "the reply in, the search still open, block B selected behind it (%s)" (pr-str (ui-state))))
+      (is (= "beta edited" (db-title b)) "block B's text is saved"))))
+
+(deftest cmd-k-with-text-to-save-selects-the-block-behind-its-search
+  ;; as the user has it: no reply held
+  (testing "Cmd+K in block B, text typed in it not saved yet"
+    (let [[_a b] (blocks! ["alpha" "beta"])]
+      (edit-at-end! b "beta")
+      (mark! false)
+      (util/press-seq " edited" {:delay 10})
+      (k/press "ControlOrMeta+k" {:delay 10})
+      (is (ui-is? "the search open" {"search" true})
+          (format "Cmd+K opens the search (%s)" (pr-str (ui-state))))
+      (wait-for-quiet!)
+      (frames! 10)
+      (is (ui-is? (format "no editor, block %s selected behind the search" b) {"editor" nil "selected" [b] "search" true})
+          (format "the save in, the search still open, block B selected behind it (%s)" (pr-str (ui-state))))
       (is (= "beta edited" (db-title b)) "block B's text is saved"))))
 
 (defn- press-at-once!
