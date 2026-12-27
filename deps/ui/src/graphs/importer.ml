@@ -29,11 +29,11 @@ let graph_export_payload data =
       && map classes && map properties
       && (match pages with Some (Wire.Array _ | Wire.List _) | None -> true | _ -> false)
 
-let finish_import repo =
+let finish_import ~nav_at_start repo =
   Toast.success (T.t "import/file-finished");
   Ui_services.timers_later ~ms:4000 (fun () ->
       ignore (Graphs_ops.refresh ());
-      ignore (Graphs_ops.navigate_journal repo))
+      if !Graphs_ops.nav_req = nav_at_start then ignore (Graphs_ops.navigate_journal repo))
 
 
 type import_activity =
@@ -93,6 +93,7 @@ let ask_name_and_run ?(restored=false) ?default_value ?preview
       else (
         Dialogs_state.close_prompt ();
         let repo = Graph.full_graph_name name in
+        let nav_at_start = !Graphs_ops.nav_req in
         let progress_key = "import-running-" ^ repo in
         Toast.show ~kind:"info" ~key:progress_key ~duration:0 (T.t "import/loading");
         ignore
@@ -108,7 +109,7 @@ let ask_name_and_run ?(restored=false) ?default_value ?preview
           Runtime.flush ();
           if ok then
             if restored then Toast.success (T.t "import/file-finished")
-            else finish_import repo;
+            else finish_import ~nav_at_start repo;
           Js.Promise.resolve ())))
   ()
 
@@ -646,7 +647,7 @@ let zip_entry_data buf (e : Zip.zip_entry) : string Js.Promise.t =
   if crc = e.e_crc then Js.Promise.resolve data
   else Js.Promise.reject (Failure "ZIP entry checksum mismatch")
 
-let restore_with_assets repo ~database ~read assets =
+let restore_with_assets ?(practice=false) repo ~database ~read assets =
   (* Validate the full destination tree before creating a graph. *)
   let* () = Js.Promise.resolve () in
   validate_asset_restore assets;
@@ -656,8 +657,14 @@ let restore_with_assets repo ~database ~read assets =
   let rec copy copied failed = function
     | [] ->
         if copied > 0 then Toast.success (T.import_assets_imported copied);
-        if failed > 0 then Toast.warning (T.import_assets_skipped failed);
-        Js.Promise.resolve true
+        if practice && failed > 0 then begin
+          ignore (Graphs_ops.refresh ());
+          Toast.warning (T.t "help.handbook/practice-incomplete");
+          Js.Promise.resolve false
+        end else begin
+          if failed > 0 then Toast.warning (T.import_assets_skipped failed);
+          Js.Promise.resolve true
+        end
     | (path, source) :: rest ->
         let* written =
           (let* data = read source in
@@ -672,16 +679,50 @@ let restore_with_assets repo ~database ~read assets =
   in
   copy 0 0 assets
 
-let import_sqlite_zip repo (file : Ui_services.file) =
-  let* buf = promise_of (file.Ui_services.file_binary ()) in
+let import_sqlite_archive ?practice repo buf =
   let entries = Zip.entries buf in
   match sqlite_zip_entry entries with
   | None ->
       Toast.warning (T.t "import/zip-missing-db-sqlite");
       Js.Promise.resolve false
   | Some entry ->
-      restore_with_assets repo ~database:(fun () -> zip_entry_data buf entry)
+      restore_with_assets ?practice repo ~database:(fun () -> zip_entry_data buf entry)
         ~read:(zip_entry_data buf) (List.filter_map named_zip_asset entries)
+
+let import_sqlite_zip repo (file : Ui_services.file) =
+  let* buf = promise_of (file.Ui_services.file_binary ()) in
+  import_sqlite_archive repo buf
+
+(* Only shipped examples may supply database bytes. A Handbook link can
+   select a lesson, but cannot supply a download URL or a graph name. *)
+let practice_sample = function
+  | "examples/engineer" -> Some ("Engineer", "engineer.zip",
+      "d04667345fc6b4a73246243b0cb1823e81f0d2287105e6c599a60a060db0b722")
+  | "examples/personal" -> Some ("Personal", "personal.sqlite",
+      "944031d077fbcbbfa83c20c5e6ae8288e5c5905239f3a27633e55a14ac209194")
+  | "examples/researcher" -> Some ("Researcher", "researcher.zip",
+      "8c4d116f4f88b5a08fe2d4a3497f44bb11d1113e0f43372083be72f8d596e213")
+  | "examples/student" -> Some ("Student", "student.zip",
+      "cddff924f89af403beee81edd29c0a885b333292683ba94935d13b64d9829d43")
+  | "examples/writer" -> Some ("Writer", "writer.sqlite",
+      "25877e6aa7e45a3f1d969e57d8efabe51740f41a8f4b29f59a46459967c32ba0")
+  | _ -> None
+
+let practice_graph topic =
+  Option.map (fun (name, file, digest) () ->
+    let default_value = I18n.tf "help.handbook/practice-name" [name] in
+    ask_name_and_run ~default_value (fun repo ->
+      let url = "https://raw.githubusercontent.com/logseq/docs/c3b764cdd5b7bd29e63d7482694e4d9a7c496101/site/public/demo-graphs/" ^ file in
+      let* response = Fetch.fetch url in
+      if not (Fetch.Response.ok response) then failwith "Could not download practice graph";
+      let* bytes = Asset_store.response_binary response in
+      let* actual = Asset_store.sha256_hex (Str_util.binary_to_u8 bytes) in
+      if actual <> digest then failwith "Unexpected practice graph contents";
+      if String.ends_with ~suffix:".zip" file then import_sqlite_archive ~practice:true repo bytes
+      else
+        let* () = import_sqlite_binary repo bytes in
+        Js.Promise.resolve true))
+    (practice_sample topic)
 
 let restore_sqlite ?default_value database files =
   ask_name_and_run ?default_value (fun repo ->
