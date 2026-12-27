@@ -1833,6 +1833,31 @@ let () =
              Fest.expect |> Fest.equal (err_str e) "<no error>";
              stop_daemon_opt daemon));
 
+  Fest.Promise.test "file graph import preserves Unicode around embeds" (fun () ->
+    let root_dir = create_tmp_dir "db-worker-import-embeds" in
+    let repo = "logseq_db_import_embeds_" ^ random_suffix () in
+    let file path content = kvs [ "path", str path; "file/content", str content ] in
+    let config = file "logseq/config.edn" "{}" in
+    let files = Wire.Array
+      [ config; file "pages/Target.md" "- target block"
+      ; file "pages/Home.md" {js|- 中😀 {{embed [[Target]]}} 尾巴|js}
+      ; file "pages/Notes.org" {js|* 文😀 {{embed [[Target]]}} 后文|js} ]
+    in
+    let* d = start_daemon ~root_dir ~repo () in
+    (let* _ = invoke d.host d.port "thread-api/create-or-open-db" [ str repo; Wire.Map [] ] in
+     let* _ = invoke d.host d.port "thread-api/import-file-graph"
+       [ str repo; config; files; kvs [ "user-options", Wire.Map [] ] ] in
+     let* rows = invoke d.host d.port "thread-api/q"
+       (q_args repo
+          {|[:find ?title :where [?child :block/link ?target] [?target :block/name "target"]
+             [?child :block/parent ?parent] [?parent :block/title ?title]]|} []) in
+     let titles = wire_list rows |> List.concat_map Wire.as_seq |> List.sort compare in
+     Fest.deep_equal titles [ str {js|中😀 尾巴|js}; str {js|文😀 后文|js} ] Fest.expect;
+     stop_daemon d)
+    |> Js.Promise.catch (fun e ->
+           let* () = stop_daemon d in
+           Js.Promise.reject (exn_of_rejection e)));
+
   (* ---- db-worker-node-import-file-graph-dangling-block-ref ---- *)
   (* Regression: a ((uuid)) block-ref whose target is missing — whether
      because the defining file failed to import or never existed — must
