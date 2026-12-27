@@ -257,6 +257,29 @@ let paragraph_block (block : value) : bool =
 let timestamp_block (block : value) : bool =
   match block with Vector (String "Timestamp" :: _) -> true | _ -> false
 
+(* Mldoc returns a single plain Tag for "#Red、#Blue". Split only bare
+   tag nodes, leaving page names, code and the source text untouched. *)
+let split_bare_tags = function
+  | Vector [String "Tag"; Vector [Vector [String "Plain"; String text]]]
+    when String_scan.contains text Common_util.ideographic_comma ->
+      let comma = Common_util.ideographic_comma in
+      let n = String.length text in
+      let rec scan start i acc =
+        if i < n && not (String_scan.match_at text i comma) then scan start (i + 1) acc
+        else
+          let acc =
+            if start = i then acc
+            else
+              let name = String.sub text start (i - start) in
+              Vector [String "Tag"; Vector [Vector [String "Plain"; String name]]] :: acc
+          in
+          let next = i + String.length comma in
+          if next < n && text.[next] = '#' then scan (next + 1) (next + 1) acc
+          else Vector (List.rev acc)
+      in
+      scan 0 0 []
+  | node -> node
+
 (* gp-block/get-tag *)
 let get_tag (block : value) : string option =
   match block with
@@ -874,6 +897,7 @@ let with_page_refs_and_tags (block : Block_map.t) db (date_formatter : string op
       ignore
         (prewalk
            (fun form ->
+             let form = split_bare_tags form in
              let is_custom_query =
                match form with
                | Vector (String "Custom" :: String "query" :: _) -> true

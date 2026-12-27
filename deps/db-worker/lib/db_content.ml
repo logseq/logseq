@@ -571,19 +571,19 @@ let replace_tag_ref ?(caseless = true) (content : string) (page_name : string)
   let wrapped_id = page_ref id in
   let page_name' = "#" ^ page in
   let r = "#" ^ wrapped_id in
-  (* Re.Pcre has no lookahead — group 3 consumes the lookahead body
-     ([,.]* followed by terminator) and is re-emitted. *)
-  let re =
-    (* cljs (str "(?i)" ...) *)
-    Regexp.compile ~caseless
-      ("(^|\\s|\\()(" ^ Common_util.escape_regex_chars page_name'
-       ^ ")([,\\.\\)]*($|\\s|\\)))")
+  (* Do not consume the ideographic comma on the right. It also opens the
+     next match when the same tag occurs twice in a list. *)
+  let comma = Common_util.ideographic_comma in
+  let re = Regexp.compile ~caseless
+    ("(^|\\s|\\(|" ^ comma ^ ")(" ^ Common_util.escape_regex_chars page_name'
+     ^ ")([,\\.\\)]*($|\\s|\\)))?")
   in
   Regexp.replace_all re
-    ~f:(fun ~match_:_ ~groups ~offset:_ ~input:_ ->
-      (match groups.(1) with Some l -> l | None -> "")
-      ^ r
-      ^ (match groups.(3) with Some t -> t | None -> ""))
+    ~f:(fun ~match_ ~groups ~offset ~input ->
+      if Option.is_some groups.(3)
+         || String_scan.match_at input (offset + String.length match_) comma then
+        Option.value ~default:"" groups.(1) ^ r ^ Option.value ~default:"" groups.(3)
+      else match_)
     content
 
 (* db-content/replace-page-ref *)
