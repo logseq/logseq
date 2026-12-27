@@ -3807,13 +3807,8 @@ let () =
     let spatial = spatial_index_at ~x:px ~y:py in
     let path, filter = pointer_hit ~spatial store rects ~x:px ~y:py in
     let dispatch () =
-      let actions = Ui.handle ~spatial ~on_component_input ui store rects input in
-      (* Clicking a trigger already opened by hover should keep it open. *)
-      (match input with
-       | Input.Move _ | Input.Button_up (_, _, Input.Left, _) ->
-           Host_interaction.hover_submenu ui store path
-       | _ -> ());
-      actions in
+      Host_interaction.handle_menu_pointer ui store path input (fun () ->
+        Ui.handle ~spatial ~on_component_input ui store rects input) in
     match filter with
     | None -> dispatch ()
     | Some hidden ->
@@ -4788,12 +4783,66 @@ let () =
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
          ~extra:(("detail", "0") :: if host_drag then ["hostDrag", "true"] else []))
   in
-  let push_menu_key ~down ~scancode ~keymod =
-    Sdl.push_key_event !win ~down ~scancode ~keycode:0 ~keymod ~repeat:false
-  in
-  let menu_key ~scancode ~keymod =
-    push_menu_key ~down:true ~scancode ~keymod;
-    push_menu_key ~down:false ~scancode ~keymod:(Sdl.get_mod_state ())
+  let clipboard_default ~block_editor ~target ~windows_clipboard_insert clipboard_action =
+    let standalone =
+      match clipboard_action with
+      | Some action when block_editor && target = Ui.focused ui ->
+          Native_embed.standalone_clipboard target action
+            ~read:Lui_shell.clipboard_read ~write:Lui_shell.clipboard_write
+      | _ -> None
+    in
+    (match standalone, clipboard_action with
+     | Some patches, _ -> apply_patches patches
+     | None, Some `Copy ->
+         (* Ctrl+Insert at a collapsed caret must not copy a block reference. *)
+         if not windows_clipboard_insert ||
+            Option.exists (fun editing -> Edit_model.has_selection editing.Editor_state.model)
+              (Editor_state.editing ())
+         then emit_dom "copy" target []
+     | None, Some `Cut -> emit_dom "cut" target []
+     | None, Some `Paste ->
+         let text =
+           Option.value (Lui_shell.clipboard_read ()) ~default:""
+         in
+         let items = ["text/plain", text] in
+         let items = match Lui_shell.clipboard_read_format "text/html" with
+           | Some html -> items @ ["text/html", html]
+           | None -> items in
+         let items = match Lui_shell.clipboard_read_format "application/logseq" with
+           | Some logseq -> items @ ["application/logseq", logseq]
+           | None -> items in
+         if Host_platform.platform_code = 4 && block_editor
+         then
+           (match Host_requests.linux_clipboard_paths () with
+            | [] ->
+                let files = Option.to_list (Host_requests.clipboard_image ()) in
+                emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
+            | paths ->
+                Host.enqueue (fun () ->
+                  if Option.is_some (Editor_state.editing ()) then
+                    Option.iter (fun upload ->
+                      Asset_dom.confirm_clipboard_paths ~upload
+                        ~prepare:Host_requests.prepare_confirmed_clipboard_file paths)
+                      (Editor_actions.capture_asset_upload ())))
+         else if Sys.win32 && block_editor then
+           (match Host_requests.windows_clipboard_paths () with
+            | [] ->
+                let files = Option.to_list (Host_requests.clipboard_image ()) in
+                emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
+            | paths ->
+                Host.enqueue (fun () ->
+                  if Option.is_some (Editor_state.editing ()) then
+                    Option.iter (fun upload ->
+                      Asset_dom.confirm_clipboard_paths ~upload
+                        ~prepare:Host_requests.prepare_confirmed_clipboard_file paths)
+                      (Editor_actions.capture_asset_upload ())))
+         else
+           let files =
+             if Host_platform.is_macos && Option.is_some (Editor_state.editing ())
+             then clipboard_files () else []
+           in
+           emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
+     | None, None -> ())
   in
   let selection_menu ~x ~y ~text ~editor =
     let editing = Option.is_some editor in
@@ -4813,7 +4862,9 @@ let () =
           | Some (sink, bid) ->
               apply_patches (Native_embed.update_editor_model ~sink ~typing:false bid Edit_model.select_all) in
         Native_window.selection_action scancode ~copy ~select_all
-          ~shortcut:(fun scancode -> menu_key ~scancode ~keymod:Sdl.Kmod.ctrl);
+          ~clipboard:(fun action -> Option.iter (fun (target, _) ->
+              clipboard_default ~block_editor:true ~target ~windows_clipboard_insert:false
+                (Some action)) editor);
         true
   in
   let on_dom_button_up ~x ~y ~btn ~mods =
@@ -5569,65 +5620,7 @@ let () =
         false
       end in
       if not prevented then
-        let standalone =
-          match clipboard_action with
-          | Some action when block_editor && target = Ui.focused ui ->
-              Native_embed.standalone_clipboard target action
-                ~read:Lui_shell.clipboard_read ~write:Lui_shell.clipboard_write
-          | _ -> None
-        in
-        (match standalone, clipboard_action with
-         | Some patches, _ -> apply_patches patches
-         | None, Some `Copy ->
-             (* Ctrl+Insert at a collapsed caret must not copy a block reference. *)
-             if not windows_clipboard_insert ||
-                Option.exists (fun editing -> Edit_model.has_selection editing.Editor_state.model)
-                  (Editor_state.editing ())
-             then emit_dom "copy" target []
-         | None, Some `Cut -> emit_dom "cut" target []
-         | None, Some `Paste ->
-             let text =
-               Option.value (Lui_shell.clipboard_read ()) ~default:""
-             in
-             let items = ["text/plain", text] in
-             let items = match Lui_shell.clipboard_read_format "text/html" with
-               | Some html -> items @ ["text/html", html]
-               | None -> items in
-             let items = match Lui_shell.clipboard_read_format "application/logseq" with
-               | Some logseq -> items @ ["application/logseq", logseq]
-               | None -> items in
-             if Host_platform.platform_code = 4 && block_editor
-             then
-               (match Host_requests.linux_clipboard_paths () with
-                | [] ->
-                    let files = Option.to_list (Host_requests.clipboard_image ()) in
-                    emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
-                | paths ->
-                    Host.enqueue (fun () ->
-                      if Option.is_some (Editor_state.editing ()) then
-                        Option.iter (fun upload ->
-                          Asset_dom.confirm_clipboard_paths ~upload
-                            ~prepare:Host_requests.prepare_confirmed_clipboard_file paths)
-                          (Editor_actions.capture_asset_upload ())))
-             else if Sys.win32 && block_editor then
-               (match Host_requests.windows_clipboard_paths () with
-                | [] ->
-                    let files = Option.to_list (Host_requests.clipboard_image ()) in
-                    emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
-                | paths ->
-                    Host.enqueue (fun () ->
-                      if Option.is_some (Editor_state.editing ()) then
-                        Option.iter (fun upload ->
-                          Asset_dom.confirm_clipboard_paths ~upload
-                            ~prepare:Host_requests.prepare_confirmed_clipboard_file paths)
-                          (Editor_actions.capture_asset_upload ())))
-             else
-               let files =
-                 if Host_platform.is_macos && Option.is_some (Editor_state.editing ())
-                 then clipboard_files () else []
-               in
-               emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
-         | None, None -> ())
+        clipboard_default ~block_editor ~target ~windows_clipboard_insert clipboard_action
     end
     )
   in
@@ -5680,6 +5673,13 @@ let () =
      contract Menu_bar.install registers; OS verbs bounce back to the
      AppKit stub (native_app_op). Tags match the kMenu* enum in
      ocaml_host_stubs.c. *)
+  let push_menu_key ~down ~scancode ~keymod =
+    Sdl.push_key_event !win ~down ~scancode ~keycode:0 ~keymod ~repeat:false
+  in
+  let menu_key ~scancode ~keymod =
+    push_menu_key ~down:true ~scancode ~keymod;
+    push_menu_key ~down:false ~scancode ~keymod:(Sdl.get_mod_state ())
+  in
   let always_on_top = ref false in
   let always_on_top_dirty = ref false in
   let always_on_top_applied = ref false in

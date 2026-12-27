@@ -113,6 +113,19 @@ let hover_submenu ui store path =
            && Ui.accepts_accessibility_input ui store row then
           ignore (Ui.open_accessible_menu ui store row)
 
+let handle_menu_pointer ui store path input dispatch =
+  match input with
+  | Lui_window.Input.Move _ ->
+      (* The first move back to a sibling must reach the parent menu. *)
+      hover_submenu ui store path;
+      dispatch ()
+  | Button_up (_, _, Left, _) ->
+      let actions = dispatch () in
+      (* A trigger opened by hover stays open when clicked. *)
+      hover_submenu ui store path;
+      actions
+  | _ -> dispatch ()
+
 let native_menu_position store menu ~rect_of ~window_scale =
   let parent = Lui_store.parent store menu in
   let has_trigger = Option.fold ~none:false
