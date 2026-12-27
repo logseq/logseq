@@ -4,10 +4,7 @@
    and trailing dot-space sequences. *)
 
 let illegal_re = Regexp.compile "[/\\?<>\\\\:\\*\\|\"]"
-let control_re =
-  (* Native Re classes match bytes, so match C1 controls as whole literals. *)
-  let c1 = List.init 32 (fun i -> Unicode.of_utf16_units [|0x80 + i|]) in
-  Regexp.compile (String.concat "|" ("[\\u0000-\\u001f]" :: c1))
+let control_re = Regexp.compile "[\\u0000-\\u001f\\u0080-\\u009f]"
 let reserved_re = Regexp.compile "^\\.+$"
 (* npm windowsReservedRe = /.../i *)
 let windows_reserved_re =
