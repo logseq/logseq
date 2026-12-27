@@ -5,6 +5,8 @@
 
 #if defined(_WIN32)
 #define COBJMACROS
+#include <caml/unixsupport.h>
+#include <mstcpip.h>
 #include <windows.h>
 #include <netlistmgr.h>
 #include <shlobj.h>
@@ -60,6 +62,25 @@ CAMLprim value logseq_native_reveal_in_explorer(value path) {
   (void)path;
   caml_invalid_argument("Explorer is only available on Windows");
 #endif
+}
+
+CAMLprim value logseq_native_prepare_worker_probe(value fd) {
+#if defined(_WIN32)
+  /* Windows retries even a refused loopback connection for about two
+     seconds. A stale registry entry should cost one SYN. */
+  TCP_INITIAL_RTO_PARAMETERS options = {
+    TCP_INITIAL_RTO_DEFAULT_RTT, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS
+  };
+  DWORD bytes;
+  if (WSAIoctl(Socket_val(fd), SIO_TCP_INITIAL_RTO, &options, sizeof(options),
+               NULL, 0, &bytes, NULL, NULL) == SOCKET_ERROR) {
+    caml_win32_maperr(WSAGetLastError());
+    caml_uerror("SIO_TCP_INITIAL_RTO", Nothing);
+  }
+#else
+  (void)fd;
+#endif
+  return Val_unit;
 }
 
 CAMLprim value logseq_native_process_id(value process) {
