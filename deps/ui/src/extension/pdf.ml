@@ -441,13 +441,10 @@ let install () : unit =
   (* ![alt](x.pdf) embeds in block text: resolve the pfs asset to an
      object URL, then open it in this viewer *)
   let open_inline open_url ~src =
-      let name =
-        match Str_util.index_of "/assets/" src with
-        | Some i -> String.sub src (i + 8) (String.length src - i - 8)
-        | None -> src
-      in
       ignore
         ((let* url =
+            let* source = Js.Promise.resolve src in
+            let name = Pdf_assets.inline_asset_name source in
             Asset_store.object_url ~repo:(Runtime.repo ()) ~name
               ~mime:"application/pdf"
           in

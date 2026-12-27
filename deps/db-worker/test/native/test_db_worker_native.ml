@@ -215,6 +215,24 @@ let kvs_wire_rows_of_conn conn =
 
 (* ---------- close-db! ---------- *)
 
+let test_detached_graph_ownership () =
+  with_repo_env (fun () ->
+      let repo = "logseq_db_é" in
+      let dir = Endpoint_lifecycle.db_dir repo in
+      Unix.mkdir dir 0o700;
+      let file = Filename.concat dir "db.sqlite" in
+      Out_channel.with_open_bin file (fun out -> output_string out "original");
+      let blocked operation args =
+        match invoke ("thread-api/" ^ operation) (Wire.String repo :: args) with
+        | _ -> false
+        | exception Failure message -> String.starts_with ~prefix:"Ambiguous graph storage" message
+      in
+      check "refuse detached ambiguous database" (blocked "create-or-open-db" []);
+      check "do not delete a detached database" (blocked "unsafe-unlink-db" []);
+      check "do not overwrite a detached database" (blocked "import-db-binary" [Wire.Binary "other"]);
+      check "preserve original and sidecars"
+        (Sys.readdir dir = [|"db.sqlite"|] && In_channel.with_open_bin file In_channel.input_all = "original"))
+
 let test_unicode_graph_lifecycle () =
   with_repo_env ~prefix:"logseq-图😀-" (fun () ->
       let repo name = "logseq_db_图😀 " ^ name in
@@ -2442,6 +2460,7 @@ let test_backup_compacts_snapshot () =
 
 let cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "delete-graph-directory" `Quick test_delete_graph_directory
+  ; Alcotest.test_case "detached-graph-ownership" `Quick test_detached_graph_ownership
   ; Alcotest.test_case "unicode-graph-lifecycle" `Quick test_unicode_graph_lifecycle
   ; Alcotest.test_case "close-db-clears-worker-state-test" `Quick
       test_close_db_clears_worker_state

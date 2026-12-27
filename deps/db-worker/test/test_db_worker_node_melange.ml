@@ -552,6 +552,42 @@ let with_db_exists v thunk =
 (* ============================== tests ============================== *)
 
 let () =
+  Fest.Promise.test "Unicode daemon refuses ambiguous or displaced legacy databases" (fun () ->
+      let probe repo key =
+        let root_dir = create_tmp_dir "unicode-ownership-" in
+        let dir = Filename.concat (Filename.concat root_dir "graphs") key in
+        mkdir_recursive dir;
+        let db = Filename.concat dir "db.sqlite" in
+        write_file_sync db "untouched";
+        let* blocked =
+          start_daemon ~root_dir ~repo ~create_empty_db:true ()
+          |> Js.Promise.then_ (fun d -> let* () = stop_daemon d in Js.Promise.resolve false)
+          |> Js.Promise.catch (fun e ->
+              let blocked = match exn_of_rejection e with
+                | Failure message -> contains message "Ambiguous graph storage"
+                | _ -> false in
+              Js.Promise.resolve blocked)
+        in
+        Fest.equal blocked true Fest.expect;
+        Fest.equal (read_file_utf8 db) "untouched" Fest.expect;
+        Fest.equal (exists_sync (db ^ "-wal")) false Fest.expect;
+        promise_of_task (File_sys.remove root_dir)
+      in
+      let* () = probe {js|logseq_db_é|js} "~C3~A9" in
+      let* () = probe {js|logseq_db_Ã©|js} "~C3~A9" in
+      probe {js|logseq_db_中|js} "~4E2D");
+  Fest.Promise.test "Unicode daemon writes and reopens the UTF-8 graph directory" (fun () ->
+      let root_dir = create_tmp_dir "unicode-daemon-" in
+      let repo = {js|logseq_db_中😀|js} in
+      let open_and_stop () =
+        let* d = start_daemon ~root_dir ~repo ~create_empty_db:true () in
+        stop_daemon d in
+      let* () = open_and_stop () in
+      let graph_dir = Filename.concat root_dir "graphs" in
+      Fest.equal (exists_sync (Filename.concat graph_dir "~E4~B8~AD~F0~9F~98~80/db.sqlite")) true Fest.expect;
+      Fest.equal (exists_sync (Filename.concat graph_dir "~4E2D~D83D~DE00/db.sqlite")) false Fest.expect;
+      let* () = open_and_stop () in
+      promise_of_task (File_sys.remove root_dir));
   (* ---- db-worker-node-root-dir-permission-error ---- *)
   Fest.Promise.test "db-worker-node-root-dir-permission-error" (fun () ->
       if Node.Process.process##platform = "win32" then Js.Promise.resolve ()

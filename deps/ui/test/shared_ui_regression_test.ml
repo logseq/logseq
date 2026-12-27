@@ -2850,6 +2850,18 @@ let run_views ~registry ~profile ~finish =
        node.M.kind = "image" && M.string_prop node "url" = Some "file:///tmp/image%2520.png")
        (nodes local_image));
   ignore (Lui_app.dispose local_image.S.app);
+  check "inline PDF paths decode complete UTF-8 components once"
+    (Pdf_assets.inline_asset_name "../assets/%E4%B8%AD%F0%9F%98%80%2520.pdf"
+     = {js|中😀%20.pdf|js});
+  let pdf_key stem =
+    let path = "file:///" ^ stem ^ ".pdf" in
+    Option.get (Pdf_assets.inflate_asset ~original_path:path ~href:path
+      ~block_uuid:None ~block_db_id:None ~block_external_url:None) in
+  let prefix = String.make 252 'a' and suffix = String.make 14 'b' in
+  check "PDF key respects the UTF-8 byte budget"
+    ((pdf_key (prefix ^ {js|😀|js})).Model.pdf_key = prefix);
+  check "PDF identity skips a partial emoji"
+    ((pdf_key ({js|😀|js} ^ suffix)).Model.pdf_identity = suffix);
   let pdf = Pdf_assets.inflate_asset ~original_path:file_pdf ~href:file_pdf
     ~block_uuid:None ~block_db_id:None ~block_external_url:None in
   check "Local PDF inflation uses the preview URL without changing its original identity"

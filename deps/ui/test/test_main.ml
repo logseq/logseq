@@ -946,6 +946,12 @@ let test_edn2 () =
     check "EDN rejects invalid tagged values"
       (try ignore (Edn.parse source); false with Edn.Parse_error _ -> true))
     ["#uuid nil"; "#inst \"not a date\""];
+  let regex = {|#"\s+\uD83D\uDE00x"|} in
+  check "EDN preserves regex escapes across a query round trip"
+    (Edn.to_string (Edn.parse_exact regex) = regex);
+  check "browser backups isolate literal percent escapes"
+    (Asset_store.asset_dir "logseq_db_A B" = "/A B/assets"
+     && Asset_store.asset_dir "logseq_db_A%20B" = "/A%20B/assets-v2");
   check "EDN combines escaped surrogate pairs and keeps the next character"
     (Edn.parse_exact {|"\u4e2d\ud83d\ude00x"|} = Wire.String {js|中😀x|js});
   List.iter (fun source ->

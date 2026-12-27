@@ -47,10 +47,18 @@ let js_sub s start stop =
   if before >= String.length through then ""
   else String.sub through before (String.length through - before)
 
-let decode_utf8 s =
+let encode_utf8 s =
+  if String.is_valid_utf_8 s then s else invalid_arg "invalid UTF-8 text"
+
+let decode_utf8_strict s =
   match Utf8.of_string s with
-  | Ok text -> Utf8.to_string text
-  | Error _ -> invalid_arg "invalid UTF-8 payload"
+  | Ok text -> Some (Utf8.to_string text)
+  | Error _ -> None
+
+let decode_utf8 s =
+  match decode_utf8_strict s with
+  | Some text -> text
+  | None -> invalid_arg "invalid UTF-8 payload"
 
 let utf8_length = String.length
 

@@ -1,7 +1,4 @@
-(* Browser asset file store — window.pfs (lightning-fs) installed by
-   Worker_client.set_worker_fs. Path convention mirrors cljs
-   memory-fs + deps/db-worker/runtime/melange/asset_store.ml:
-   /<graph-sans-logseq_db_>/assets/<name>. *)
+(* Browser asset file store shared with the worker. *)
 
 open Promise_ext
 type pfs = Platform.pfs
@@ -116,19 +113,9 @@ let publish_image_variants ~mime data =
    Js.Promise.resolve (List.filter_map Fun.id (Array.to_list results)))
   |> Js.Promise.catch (fun _ -> Js.Promise.resolve [])
 
-let strip_db_prefix repo =
-  let prefix = "logseq_db_" in
-  let n = String.length prefix in
-  if
-    String.length repo >= n && String.sub repo 0 n = prefix
-  then String.sub repo n (String.length repo - n)
-  else repo
-
-(* Browser graphs have no local filesystem path. *)
 let sdk_graph_path repo = repo
-let repo_dir repo = "/" ^ strip_db_prefix repo
-let assets_dir repo = repo_dir repo ^ "/assets"
-let asset_path repo name = assets_dir repo ^ "/" ^ name
+let asset_dir = Browser_asset_path.root
+let asset_path = Browser_asset_path.file
 
 let cache_key repo name = repo, name
 let url_cache = Hashtbl.create 17
@@ -209,7 +196,7 @@ let list_assets ~repo ~path =
   match Js.Undefined.toOption window_pfs with
   | None -> Js.Promise.reject (Failure "window.pfs is not available")
   | Some p ->
-      let dir = if path = "" then assets_dir repo else asset_path repo path in
+      let dir = if path = "" then asset_dir repo else asset_path repo path in
       pfs_readdir p dir
 
 let read_asset ~repo ~name =
@@ -235,7 +222,7 @@ let backup_entries ~repo ~include_file =
   else match Js.Undefined.toOption window_pfs with
   | None -> Js.Promise.reject (Failure "window.pfs is not available")
   | Some p ->
-      let dir = assets_dir repo in
+      let dir = asset_dir repo in
       let* missing =
         (let* stat = pfs_stat p dir in
          if stat.type_ = "dir" then Js.Promise.resolve false

@@ -83,6 +83,7 @@ pin_git melange-edn-native git+https://github.com/logseq/melange-edn.git#8a0a320
 pin_git melange-transit-core git+https://github.com/logseq/melange-transit.git#40573ed93df3b2c854d0bd887c2f8a8e90225df2
 pin_git melange-transit-melange git+https://github.com/logseq/melange-transit.git#40573ed93df3b2c854d0bd887c2f8a8e90225df2
 pin_git melange-transit-native git+https://github.com/logseq/melange-transit.git#40573ed93df3b2c854d0bd887c2f8a8e90225df2
+pin_git codemirror-ml git+https://github.com/logseq/codemirror-ml.git#a273b6e10706a8bf9620f2eb620af2ccf34f33ac
 moji_source=git+https://github.com/logseq/moji.git#a682256998f51d977e37d91300de6091c6e5fde8
 pin_git moji "$moji_source"
 pin_git moji-melange "$moji_source"
