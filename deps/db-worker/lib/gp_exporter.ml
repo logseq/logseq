@@ -4423,6 +4423,7 @@ let build_code_snippet_child_blocks (parent_block : BM.t)
 type embed_span = { es_start : int; es_end : int; es_node : value }
 
 let embed_macro_spans title format =
+  let source = Gp_utf8.encode title in
   let config = Gp_mldoc.default_config_map format
     |> fun fields -> Json.stringify (Gp_mldoc.wire_obj (("inline_type_with_pos", Wire.Bool true) :: fields)) in
   let parse raw = Common_util.json_clj_of_wire (Json.parse raw) |> coll_items in
@@ -4433,16 +4434,16 @@ let embed_macro_spans title format =
         let positions = bm_of_value (Some positions) in
         let start = Option.get (get_int positions "start_pos") in
         let stop = Option.get (get_int positions "end_pos") in
-        let source = Gp_utf8.substring title start ~end_:stop () in
-        parse (Gp_mldoc.inline_parse_json ~text:source ~config)
+        let text = Gp_utf8.slice source start ~end_:stop () in
+        parse (Gp_mldoc.inline_parse_json ~text ~config)
         |> List.filter_map (fun inline ->
           match coll_items inline with
           | [node; positions] ->
               (match coll_items node with
                | String "Macro" :: data :: _ when Clj_value.map_get_str data "name" = Some "embed" ->
                    let positions = bm_of_value (Some positions) in
-                   Some {es_start = start + Option.get (get_int positions "start_pos");
-                         es_end = start + Option.get (get_int positions "end_pos"); es_node = node}
+                   let offset key = source.offset (start + Option.get (get_int positions key)) in
+                   Some {es_start = offset "start_pos"; es_end = offset "end_pos"; es_node = node}
                | _ -> None)
           | _ -> None)
     | _ -> [])
