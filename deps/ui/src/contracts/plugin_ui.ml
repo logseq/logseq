@@ -307,7 +307,7 @@ let valid_color s =
 
 let valid_url s =
   (String.starts_with ~prefix:"https://" s || String.starts_with ~prefix:"http://" s)
-  && String.length s <= 2048 && not (String.exists (fun c -> c = ' ' || Char.code c < 32) s)
+  && Plugin_protocol.fits_bytes 2048 s && not (String.exists (fun c -> c = ' ' || Char.code c < 32) s)
 
 let valid_asset_segment segment =
   let n = String.length segment in
@@ -365,7 +365,7 @@ let unknown_keys allowed obj =
 
 let get_string key obj =
   match List.assoc_opt key obj with
-  | Some (Json.String s) when String.length s <= max_string -> Some s
+  | Some (Json.String s) when Plugin_protocol.fits_bytes max_string s -> Some s
   | _ -> None
 
 let valid_slot slot =
@@ -406,8 +406,7 @@ let decode_length = function
   | _ -> Error Invalid_length
 
 let valid_canvas_key s =
-  let n = String.length s in
-  n > 0 && n <= 128
+  s <> "" && Plugin_protocol.fits_bytes 128 s
   && not (String.exists (fun c -> Char.code c < 32 || Char.code c = 127) s)
 
 let valid_canvas_coordinate n =
@@ -528,7 +527,7 @@ let decode_navigation budget kind obj =
                      get_string "id" fields, get_string "label" fields with
                | (_ :: _ as keys), _, _ -> Error (Unknown_keys keys)
                | [], Some id, Some label when id <> "" && label <> ""
-                   && String.length id <= 256 && not (Hashtbl.mem seen id) ->
+                   && Plugin_protocol.fits_bytes 256 id && not (Hashtbl.mem seen id) ->
                    (match icon with
                     | Some name when not (navigation_icon name) ->
                         Error (Invalid_field "icon")

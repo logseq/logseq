@@ -8,10 +8,10 @@ let check_wire value =
   let nodes = ref 0 in
   let bytes = ref 0 in
   let text value =
-    bytes := !bytes + String.length value;
-    if String.length value > max_string_bytes || !bytes > max_message_bytes then
-      raise (Rejected Resource_limit);
-    if not (valid_utf8 value) then raise (Rejected Invalid_request)
+    let size = match text_bytes value with Ok n -> n | Error e -> raise (Rejected e) in
+    bytes := !bytes + size;
+    if size > max_string_bytes || !bytes > max_message_bytes then
+      raise (Rejected Resource_limit)
   in
   let integer value =
     let number = Int64.to_float value in
