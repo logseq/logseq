@@ -2423,6 +2423,7 @@ let open_node_picker ~context ~anchor_id ~ident ~many ~table_view ctx row =
                    ~presentation:Sel.Node_picker ~clear_input_on_choice:true
                    ~search_delay_ms:(if Option.is_some !load_more then 25 else 0)
                    ~placeholder:(I18n.t1 "property/set-placeholder" (D.row_title row))
+                   ~new_case_sensitive:(D.row_type row = "class")
                    ?new_option:(if List.mem (D.row_type row) ["node"; "page"; "class"] then
                      Some (new_node ctx row
                        ~close:(if many then ignore else close)

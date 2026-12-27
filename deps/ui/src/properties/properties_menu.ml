@@ -1149,7 +1149,7 @@ let node_tags_view m hover : t =
             Properties_select.view ~placeholder:(I18n.t "property/choose-tags")
               ~compact:true ~multiple_choices:true
               ~selected_keys:(Signal.value selected)
-              ~new_option:new_tag items) (Signal.value classes)) ])
+              ~new_case_sensitive:true ~new_option:new_tag items) (Signal.value classes)) ])
 
 let supports_default_value m =
   List.mem (prop_type m) ["default"; "number"; "checkbox"]

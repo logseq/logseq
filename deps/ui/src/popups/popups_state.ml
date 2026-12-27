@@ -1051,18 +1051,12 @@ let page_items_for t kind q =
             (nlp_items ()) q
     | _ -> invalid_arg "Expected page or tag completion"
   in
-  (* cljs <get-block by name is case-insensitive; suppress New page/tag
-     when an exact parentless page/journal (or class/alias) exists. *)
+  (* Class titles are case-sensitive; page names use normalized keys. *)
   let key = Ui_unicode.name_key q in
-  let title_eq title = Ui_unicode.name_key title = key in
   let exact =
     match kind with
-    | Tag_search ->
-        (* cljs search-pages db-tag?: the "New tag" row is suppressed when
-           the query exactly names an existing class (internal ones like
-           Page count) or a class alias *)
-        List.exists title_eq !(t.tag_exact_titles)
-    | _ -> List.exists title_eq !(t.page_exact_titles)
+    | Tag_search -> List.mem q !(t.tag_exact_titles)
+    | _ -> List.exists (fun title -> Ui_unicode.name_key title = key) !(t.page_exact_titles)
   in
   (* Tag completion prefers reuse. Page completion retains its prefix rule. *)
   let with_new xs =
