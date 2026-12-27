@@ -257,7 +257,7 @@ jobs:
         with:
           name: win-arm64-opam-deps-${{ env.OCAML_VERSION }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh') }}
           path: ${{ runner.temp }}/opamroot.tar.zst
-          retention-days: 3
+          retention-days: 7
           compression-level: 0
 
       - name: Build db-worker native
