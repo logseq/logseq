@@ -1330,26 +1330,43 @@
 
 (defonce ^:private *selecting-edit-block
   ;; A select key's selection of the block being edited, which waits for the
-  ;; block's save to land: its promise, until it settles
+  ;; block's save to land: the edit it's for (`current-edit`) and its
+  ;; promise, until that settles
   (atom nil))
 
+(defn- current-edit
+  "The edit the editor is in, nil while there's none: the block, and which
+   edit of it (each edit begun is a new one)."
+  []
+  (when (state/editing?)
+    [(:block/uuid (state/get-edit-block)) (state/get-edit-session)]))
+
 (defn- selecting-edit-block!
-  [result]
-  (reset! *selecting-edit-block result)
-  (p/handle result
-            (fn [_ _]
-              (swap! *selecting-edit-block #(when-not (identical? result %) %)))))
+  [edit result]
+  (let [selecting {:edit edit :result result}]
+    (reset! *selecting-edit-block selecting)
+    (p/handle result
+              (fn [_ _]
+                (swap! *selecting-edit-block #(when-not (identical? selecting %) %))))))
 
 (defn- after-selecting-edit-block!
-  "Runs `select!`, a select key's action, once no select key before it waits
-   for the save of the block being edited to select that block (late when
-   the db worker is busy). Each key then acts on the selection the one
-   before made, as when the save is quick, instead of selecting that same
-   block again."
+  "Runs `select!`, a select key's action, once no select key before it in
+   the same edit waits for the save of the block edited to select that
+   block (late when the db worker is busy). Each key then acts on the
+   selection the one before made, as when the save is quick, instead of
+   selecting that same block again. Should the editor leave that edit
+   meanwhile (Esc, another block edited) and the block not be selected, the
+   key, which was for that edit, does nothing. A key in another edit acts at
+   once."
   [select!]
-  (if-let [selecting @*selecting-edit-block]
-    (p/handle selecting (fn [_ _] (after-selecting-edit-block! select!)))
-    (select!)))
+  (let [{:keys [edit result]} @*selecting-edit-block]
+    (if (and result (= edit (current-edit)))
+      (p/handle result
+                (fn [selected _]
+                  ;; the block selected, or still in that edit (the save failed)
+                  (when (or (= ::selected selected) (= edit (current-edit)))
+                    (after-selecting-edit-block! select!))))
+      (select!))))
 
 (defn- select-block-up-down
   [direction]
@@ -1358,11 +1375,17 @@
     (state/editing?)
     (when-let [element (state/get-editor-block-container)]
       (when element
-        (selecting-edit-block!
-         (p/do!
-          (save-current-block!)
-          (util/scroll-to-block element)
-          (state/exit-editing-and-set-selected-blocks! [element])))))
+        (let [edit (current-edit)]
+          (selecting-edit-block!
+           edit
+           (p/do!
+            (save-current-block!)
+            ;; not if the editor has left this edit meanwhile (Esc, another
+            ;; block edited): that editor isn't this key's to close
+            (when (= edit (current-edit))
+              (util/scroll-to-block element)
+              (state/exit-editing-and-set-selected-blocks! [element])
+              ::selected))))))
 
     ;; when selection and one block selected, select next block
     (and (state/selection?) (== 1 (count (state/get-selection-blocks))))
