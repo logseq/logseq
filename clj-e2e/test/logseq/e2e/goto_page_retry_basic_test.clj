@@ -4,10 +4,12 @@
   page's row yet, as the visibility assertion `search-and-click` gives up
   with or a Playwright timeout, is logged and tried once more after Esc;
   when the second fails too, its error propagates as it is; any other error
-  propagates at once."
+  propagates at once. The test log shows these deliberate retries as
+  `E2E-SELFTEST-RETRY` lines (`self-test-log`)."
   (:require [clojure.string :as string]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [logseq.e2e.page :as page]
+            [logseq.e2e.self-test-log :as self-test-log]
             [logseq.e2e.util :as util]
             [wally.main :as w])
   (:import [com.microsoft.playwright PlaywrightException TimeoutError]
@@ -51,17 +53,6 @@
   []
   (util/repeat-until-visible 0 "#target" (fn [])))
 
-(defn- run-logged
-  "Runs `f`, returning [its value or the error it threw, the E2E-RETRY lines
-  it printed]. Prints its output too, so the lines show in the test log."
-  [f]
-  (let [*result (atom nil)
-        out (with-out-str
-              (reset! *result (try (f) (catch Throwable e e))))]
-    (print out)
-    (flush)
-    [@*result (filterv #(string/starts-with? % "E2E-RETRY:") (string/split-lines out))]))
-
 (defn- goto-page-lines
   [lines]
   (filterv #(string/includes? % "E2E-RETRY: goto-page ") lines))
@@ -69,7 +60,7 @@
 (deftest retries-when-search-and-click-gives-up-not-visible
   (testing "the first search-and-click gives up with the visibility assertion's error; after Esc the second finds the page"
     (let [*calls (atom [])
-          [result lines] (run-logged
+          [result lines] (self-test-log/run-logged
                           #(with-redefs [util/search-and-click
                                          (fn [q]
                                            (swap! *calls conj q)
@@ -87,7 +78,7 @@
 (deftest retries-a-timeout
   (testing "the first search-and-click times out; after Esc the second finds the page"
     (let [*calls (atom 0)
-          [result lines] (run-logged
+          [result lines] (self-test-log/run-logged
                           #(with-redefs [util/search-and-click
                                          (fn [_q]
                                            (when (= 1 (swap! *calls inc))
@@ -104,7 +95,7 @@
 (deftest gives-up-after-the-second-attempt-with-its-error
   (testing "neither attempt finds the page: both logged, then the second attempt's own error"
     (let [*errors (atom [])
-          [result lines] (run-logged
+          [result lines] (self-test-log/run-logged
                           #(with-redefs [util/search-and-click
                                          (fn [_q]
                                            (try (not-found!)
@@ -125,7 +116,7 @@
   (testing "an error that isn't 'not there yet' propagates from the first attempt, without Esc"
     (let [*calls (atom 0)
           error (PlaywrightException. "Target page, context or browser has been closed")
-          [result lines] (run-logged
+          [result lines] (self-test-log/run-logged
                           #(with-redefs [util/search-and-click
                                          (fn [_q] (swap! *calls inc) (throw error))]
                              (page/goto-page "Library")))]
