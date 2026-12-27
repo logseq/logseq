@@ -1284,6 +1284,8 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
       await send('key', { key: 'Return' });
       await waitFor('same-url submit', 5000, () => count('/two') > beforeSameUrl);
       await idleAt('/two');
+      await waitFor('same-url load complete', 5000, async () =>
+        (await nodes()).some(n => n.identifier === control('reload') && n.label === 'Reload'));
       const beforeRestore = hits.length;
       await fixture.restart();
       await idleAt('/two');
@@ -1296,7 +1298,11 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
         const result = await send('webviewDrop', { x: Math.round(x), y: Math.round(y), text });
         assert.ok(result.accepted);
       };
-      const note = (await nodes()).find(n => n.parentBlockUuid);
+      await send('wait');
+      const note = await waitFor('current journal drop target', 5000, async () => {
+        const journal = (await send('state')).journals[0];
+        return journal && (await nodes()).find(n => n.parentBlockUuid === journal.uuid);
+      });
       await drop(note, 'Quotation from browser');
       const quote = await waitFor('quoted text with source', 5000, async () => {
         const blocks = (await send('state')).journals[0].blocks;

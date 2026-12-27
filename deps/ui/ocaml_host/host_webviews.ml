@@ -745,10 +745,13 @@ let focus_page t leaf =
   let token = Option.value !Runtime.current_repo ~default:"", leaf in
   match Option.bind (Hashtbl.find_opt t.browser_keys token) (Hashtbl.find_opt t.states) with
   | Some ({ view = Some view; _ } as state)
-      when not (state.offscreen || t.input_capture) && state.painted_frame = t.frame_index
-        && Lui_webview.move_focus view `Page ->
-    set_focus t (Some state);
-    true
+      when not (state.offscreen || t.input_capture) && state.painted_frame = t.frame_index ->
+    (* A composited view receives keys through the host's SDL target. *)
+    let accepted =
+      if state.composited then t.window_focused && Option.is_some state.input_frame
+      else Lui_webview.move_focus view `Page in
+    if accepted then set_focus t (Some state);
+    accepted
   | _ -> false
 
 let clear_focus t = set_focus t None
