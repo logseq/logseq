@@ -38,9 +38,12 @@ let test_layout_scroll_restore_retry () =
   let scheduler = Signal.scheduler () in
   let st =
     { Layout_state.layout = Signal.state scheduler layout
+    ; preview = Signal.state scheduler None
+    ; canvas_width = Signal.state scheduler 0
     ; gen = Signal.state scheduler 0
     ; repo = None
     ; last_synced_route = None
+    ; enabled = true
     ; restore_pending = false
     ; persisted_layout = layout
     }
@@ -171,6 +174,11 @@ let () =
     {js|Review 路线图😀 · #路线图😀 · 路线图😀|js}
     (Layout_view.display_title lookup
       ("((" ^ block ^ "))" ^ {js| · #[[|js} ^ page ^ {js|]] · |js} ^ page));
+  eqs "block labels use readable reference names and preserve literal code"
+    {js|See 中😀x and `[[literal]]` [[unfinished|js}
+    (Layout_view.block_label {js|See [[中😀x]] and `[[literal]]` [[unfinished|js});
+  eqs "block labels still resolve stored IDs" {js|See 路线图😀|js}
+    (Layout_view.display_title lookup (Layout_view.block_label ("See [[" ^ page ^ "]]")));
   eqs "unresolved references never expose raw IDs" {js|See …|js}
     (Layout_view.display_title (fun _ -> None) ("See [[" ^ page ^ "]]"));
   eqs "cyclic references terminate" {js|…|js}
@@ -310,13 +318,12 @@ let rec cmds_after n f =
          else (cmds_after (n - 1) f; Js.Promise.resolve ()))))
 
 let test_editor_cmds () =
-  let clip = ref [] and side = ref [] and reveals = ref [] and dialogs = ref []
+  let clip = ref [] and reveals = ref [] and dialogs = ref []
   and picked = ref 0 and plugs = ref [] and reports = ref [] in
   let invokes = ref [] in
   let prev_model = !Runtime.read_model in
   Editor_cmds.install_host
     { Editor_cmds.clipboard_write = (fun s -> clip := !clip @ [ s ])
-    ; open_right_sidebar = (fun u -> side := !side @ [ u ])
     ; pick_files = (fun () -> incr picked)
     ; show_file_in_folder =
         Editor_cmds.Supported (fun uuid -> reveals := !reveals @ [ uuid ])
@@ -387,7 +394,6 @@ let test_editor_cmds () =
                         ~scope:"main" ~base:"Copy me" ())
                     u }))
     ; clipboard = (fun () -> !clip)
-    ; sidebars = (fun () -> !side)
     ; reveals = (fun () -> !reveals)
     ; dialogs = (fun () -> !dialogs)
     ; picked = (fun () -> !picked)
@@ -827,11 +833,7 @@ let test_update_popups2 () =
   check "unlinked open toggles off" (not m8.unlinked_open);
   check "unlinked open toggles back"
     (Update.update m8 Action.Unlinked_toggle_open).unlinked_open;
-  let m11 = Update.update m8 Action.Help_toggle in
-  check "help open" m11.help_open;
-  check "help toggle back"
-    (not (Update.update m11 Action.Help_toggle).help_open);
-  let m12 = Update.update m11 Action.Toasts_clear in
+  let m12 = Update.update m8 Action.Toasts_clear in
   check "toasts cleared" (m12.toasts = []);
   (* Navigate_to resets all page-local UI state *)
   let dirty =
@@ -2747,8 +2749,6 @@ let test_cmdk_block_reveal ~finish =
   let cases =
     [ "Original block gets its page and anchor", `None, false,
         "#/page/page-p?graph-id=graph-g&anchor=ls-block-block-b"
-    ; "Sidebar filter clearing keeps the selected block reveal active", `Sidebar, false,
-        "#/page/page-p?graph-id=graph-g&anchor=ls-block-block-b"
     ; "Property-origin reveal retains the resolved target's own page", `Tagged, false,
         "#/page/page-q?graph-id=graph-g&anchor=ls-block-owner-o"
     ; "Original collapsed ancestors zoom the resolved target", `Tagged, true,
@@ -2770,7 +2770,7 @@ let test_cmdk_block_reveal ~finish =
           else original in
         let parents =
           match origin_shape with
-          | `None | `Sidebar -> []
+          | `None -> []
           | `Scalar ->
             [ wmap ["db/id", Wire.Int 195; "block/uuid", Wire.Uuid "page-p"]
             ; wmap ["db/id", Wire.Int 205; "block/uuid", Wire.Uuid "owner-o";
@@ -2810,53 +2810,13 @@ let test_cmdk_block_reveal ~finish =
             Ui_task.resolve answer) } in
         C.services_ref := Some services;
         let st = C.make ~register:false scheduler services in
-        let sidebar = origin_shape = `Sidebar in
-        let filter = if sidebar then Some C.G_nodes else None in
-        C.set st {C.initial_view with open_ = true; sidebar; filter};
+        C.set st {C.initial_view with open_ = true};
         C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block");
-        if sidebar then C.clear_filter st;
         ignore (Ui_services.timers_timeout (fun () ->
-          check label (Ui_services.nav_hash () = expected
-                       && (not sidebar || ((C.get st).open_ && (C.get st).filter = None)));
+          check label (Ui_services.nav_hash () = expected);
           run rest) 0)
   in
   run cases
-
-let test_cmdk_sidebar_recents ~finish =
-  let module C = Cmdk_state in
-  let recent_ids = ref [42] in
-  let page id =
-    wmap ["block/uuid", Wire.Uuid ("recent-" ^ string_of_int id);
-          "block/title", Wire.String ("Recent page " ^ string_of_int id)]
-  in
-  let services = { (Cmdk_host.services ()) with
-    repo = (fun () -> Some "cmdk-fixture");
-    sidebar_recent_ids = (fun _ -> !recent_ids);
-    invoke = (fun name args ->
-      Ui_task.resolve (match name, args with
-        | "thread-api/get-recent-pages", [Wire.String "cmdk-fixture"; Wire.List ids] ->
-            Wire.Array (List.filter_map (function Wire.Int id -> Some (page id) | _ -> None) ids)
-        | _ -> Wire.Nil)) } in
-  let input = {js|   |js} in
-  let st = C.make_sidebar (Signal.scheduler ()) services input in
-  let recents () =
-    match List.find_opt (fun (g : C.group) -> g.gid = C.G_recently_updated) (C.get st).groups with
-    | Some group -> List.map (fun (it : C.item) -> it.act) group.gitems
-    | None -> []
-  in
-  ignore (Ui_services.timers_timeout (fun () ->
-    check "Whitespace-only sidebar search keeps its query and shows recent pages"
-      ((C.get st).input = input
-       && recents () = [C.Open_page "recent-42"]
-       && not (List.exists (fun (g : C.group) -> g.gid = C.G_create)
-                 (C.get st).groups));
-    C.on_input st "Nonblank search";
-    recent_ids := [43; 42];
-    ignore (C.clear_or_close st);
-    ignore (Ui_services.timers_timeout (fun () ->
-      check "Clearing a mounted sidebar search includes pages visited since mounting"
-        (recents () = [C.Open_page "recent-43"; C.Open_page "recent-42"]);
-      finish ()) 0)) 0)
 
 let test_cmdk_groups () =
   let gids v q rows total =
@@ -3015,44 +2975,22 @@ let test_cmdk_result_destinations () =
       is_mac = (fun () -> mac);
       repo = (fun () -> None);
       matches_shortcut = (fun _ _ -> false);
-      layout_open_tab_uuid = (fun uuid -> opened := (`Tab, uuid) :: !opened);
-      sidebar_open_uuid = (fun uuid -> opened := (`Sidebar, uuid) :: !opened) } in
+      layout_open_tab_uuid = (fun uuid -> opened := uuid :: !opened) } in
     let st = C.make ~register:false (Signal.scheduler ()) services in
     let results query uuid =
       let hit = cmdk_item ~act:(C.Open_page uuid) query in
       C.set st { C.initial_view with open_ = true; input = "new"; results_query = query;
         hl = 0; groups = [cmdk_group C.G_nodes [hit]] } in
-    List.iter (fun (alt, expected) ->
-      opened := [];
       results "old" "stale";
       ignore (Cmdk_view.handle_keydown st
-        { key = "Enter"; ctrl = not mac && not alt; meta = mac && not alt; shift = false;
-          alt; composing = false; query_text_selected = false });
+        { key = "Enter"; ctrl = not mac; meta = mac; shift = false;
+          alt = false; composing = false; query_text_selected = false });
       check "Modified Enter never opens a stale result" (!opened = [] && (C.get st).open_);
       let pending = Option.get !(st.pending_enter) in
       results "new" "current";
       pending.enter_fire ();
       check "Deferred Enter keeps its original destination on both platforms"
-        (!opened = [expected, "current"] && not (C.get st).open_))
-      [false, `Tab; true, `Sidebar]) [true; false]
-
-let test_cmdk_blank_sidebar_pin () =
-  let module C = Cmdk_state in
-  let pins_query input =
-    let pinned = ref None in
-    let services =
-      { (Cmdk_host.services ()) with
-        is_mac = (fun () -> true);
-        matches_shortcut = (fun _ _ -> false);
-        sidebar_add_search = (fun query -> pinned := Some query) } in
-    let st = C.make ~register:false (Signal.scheduler ()) services in
-    C.set st { C.initial_view with open_ = true; input };
-    ignore (Cmdk_view.handle_keydown st
-      { key = "Enter"; ctrl = false; meta = true; shift = true; alt = false;
-        composing = false; query_text_selected = false });
-    not (C.get st).open_ && !pinned = Some input
-  in
-  check "Cmd+K pins the original blank query" (List.for_all pins_query [ ""; "   " ])
+        (!opened = ["current"] && not (C.get st).open_)) [true; false]
 
 let test_cmdk_whitespace_escape () =
   let module C = Cmdk_state in
@@ -3078,7 +3016,7 @@ let test_cmdk_whitespace_escape () =
 let test_cmdk_move_shift_return () =
   let module C = Cmdk_state in
   let selected = [ "first"; "second" ] in
-  let applied = ref [] and opened_in_sidebar = ref [] in
+  let applied = ref [] in
   let move_op = Wire.String "move-selected-blocks" in
   let services =
     { (Cmdk_host.services ()) with
@@ -3091,8 +3029,7 @@ let test_cmdk_move_shift_return () =
         check "move uses both selected blocks in order and the highlighted destination"
           (uuids = selected && target = "destination");
         move_op);
-      apply_ops = (fun ops -> applied := ops; Ui_task.resolve ());
-      sidebar_open_uuid = (fun uuid -> opened_in_sidebar := [ uuid ]) } in
+      apply_ops = (fun ops -> applied := ops; Ui_task.resolve ()) } in
   let st = C.make ~register:false (Signal.scheduler ()) services in
   C.set st
     { C.initial_view with open_ = true; move_mode = true;
@@ -3103,7 +3040,7 @@ let test_cmdk_move_shift_return () =
         alt = false; composing = false; query_text_selected = false } in
   check "Move blocks to uses Shift+Return to move the selection"
     (answer.prevent && answer.stop && !applied = [ move_op ]
-     && !opened_in_sidebar = [] && not (C.get st).open_)
+     && not (C.get st).open_)
 
 (* ---- Model.indent_blocks / outdent_blocks ---- *)
 
@@ -4614,7 +4551,7 @@ let test_popups_state () =
     (let items = Popups_state.page_items_for popup Popups_state.Page_ref "Exist" in
      List.exists (fun it -> it.Popups_state.ai_key = "new:Exist") items);
   let tag_choice title class_id =
-    Popups_state.{ label = title; title; alias = None; class_id; icon = None; flashcard_class = false }
+    Popups_state.{ label = title; title; alias = None; class_id; icon = None; flashcard_class = false; show_chip = true }
   in
   popup.Popups_state.tag_titles := [ tag_choice "MyTag" 1; tag_choice "Task" 2 ];
   popup.Popups_state.tag_page_class := [ tag_choice "Page" 3 ];
@@ -4627,13 +4564,13 @@ let test_popups_state () =
      List.exists (fun it -> it.Popups_state.ai_label = "Page") items);
   check "A substring match takes precedence over creating a new tag"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "yTa" with
-     | [{ ai_act = Tag_apply ("MyTag", 1); _ }; { ai_act = Tag_create "yTa"; _ }] -> true
+     | [{ ai_act = Tag_apply { title = "MyTag"; class_id = 1; _ }; _ }; { ai_act = Tag_create "yTa"; _ }] -> true
      | _ -> false);
   popup.Popups_state.tag_titles := [ tag_choice "Project Alpha" 4 ];
   popup.Popups_state.tag_exact_titles := [ "Project Alpha" ];
   check "trailing space reuses an existing multiword tag"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "Project Alpha " with
-     | [ { ai_act = Tag_apply ("Project Alpha", 4); _ } ] -> true
+     | [ { ai_act = Tag_apply { title = "Project Alpha"; class_id = 4; _ }; _ } ] -> true
      | _ -> false);
   check "new tag trims surrounding whitespace without removing internal spaces"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "Launch Plan " with
@@ -4737,6 +4674,12 @@ let test_popups_state () =
     (List.exists
        (fun (i : Popups_state.ac_item) -> i.ai_key = "heading-3")
        (Popups_state.slash_items ~statuses:[] ~priorities:[] ~has_heading:false));
+  check "Autocomplete does not preview classes hidden on the node"
+    (match Popups_state.class_titles_of [wmap [
+       "db/id", Wire.Int 43; "block/title", Wire.String "Private";
+       "logseq.property.class/hide-from-node", Wire.Bool true]] with
+     | [{show_chip=false; _}] -> true
+     | _ -> false);
   check "class_titles"
     (Popups_state.class_titles_of
        [ wmap
@@ -4744,8 +4687,8 @@ let test_popups_state () =
            ; "logseq.property/icon", wmap [ "id", Wire.String "ico" ]
            ; "block/alias", Wire.List [ wmap [ "block/title", Wire.String "Al" ] ] ] ]
      = Popups_state.
-         [ { label = "Cls"; title = "Cls"; alias = None; class_id = 42; icon = Some "ico"; flashcard_class = false }
-         ; { label = "Cls -> alias: Al"; title = "Cls"; alias = Some "Al"; class_id = 42; icon = Some "ico"; flashcard_class = false } ]);
+         [ { label = "Cls"; title = "Cls"; alias = None; class_id = 42; icon = Some "ico"; flashcard_class = false; show_chip = true }
+         ; { label = "Cls -> alias: Al"; title = "Cls"; alias = Some "Al"; class_id = 42; icon = Some "ico"; flashcard_class = false; show_chip = true } ]);
   check "class_titles no title"
     (Popups_state.class_titles_of [ wmap [ "x", Wire.Int 1 ] ] = []);
   (* detail_obj *)
@@ -4934,9 +4877,6 @@ let test_editor_actions () =
 
 let test_update2 () =
   let m0 = Model.initial in
-  let m1 = Update.update m0 Action.Toggle_right_sidebar in
-  check "right sidebar toggle"
-    (m1.Model.right_sidebar_open = not m0.Model.right_sidebar_open);
   let rtc =
     { Model.rtc_lock = true; rtc_ws_state = "on"; rtc_graph_uuid = None
     ; rtc_local_tx = Some 3; rtc_remote_tx = Some 4
@@ -4944,7 +4884,7 @@ let test_update2 () =
     ; rtc_pending_asset = 2; rtc_pending_server = 3
     ; rtc_online_users = []; rtc_missing_files = [] }
   in
-  let m2 = Update.update m1 (Action.Rtc_state rtc) in
+  let m2 = Update.update m0 (Action.Rtc_state rtc) in
   check "rtc_state sets" (m2.Model.rtc = Some rtc);
   let m3 = Update.update m2 Action.Rtc_state_clear in
   check "rtc cleared" (m3.Model.rtc = None);
@@ -5137,77 +5077,26 @@ let test_sidebar_recents () =
 
 let test_sidebar_state () =
   let p = page [ block "b" "B" ] in
-  let it = Sidebar_state.item_of_page p in
-  let other = { it with Sidebar_state.key = "second"; title = "Second" } in
-  let snapshot = Sidebar_state.right_sidebar_snapshot ~previous:Wire.Nil
-      ~repo:"graph" ~open_:true [it; other] in
-  check "sidebar state survives its storage round trip"
-    (Edn.parse (Edn.to_string snapshot) = snapshot);
-  let unchanged = Sidebar_state.right_sidebar_snapshot ~previous:snapshot
-      ~repo:"graph" ~open_:false [{ other with collapsed = true }; it] in
-  check "sidebar open state persists without reorder or collapse"
-    (Wire.get unchanged "open?" = Some (Wire.Bool false)
-     && Wire.get unchanged "items" = Wire.get snapshot "items");
-  let search = { other with kind = "search"; title = "original" } in
-  let before_edit = Sidebar_state.right_sidebar_snapshot ~previous:Wire.Nil
-      ~repo:"graph" ~open_:true [it; search] in
-  let after_edit = Sidebar_state.right_sidebar_snapshot ~previous:before_edit
-      ~repo:"graph" ~open_:false [{ search with title = "" }; it] in
-  check "sidebar storage saves a cleared search without changing pane order"
-    (List.map (fun item -> Wire.map_get_string item "key",
-                           Wire.map_get_string item "title")
-      (Sidebar_state.saved_sidebar_items after_edit)
-     = [Some it.key, Some it.title; Some search.key, Some ""]);
-  check "closing all sidebar items persists empty membership"
-    (Sidebar_state.saved_sidebar_items
-      (Sidebar_state.right_sidebar_snapshot ~previous:snapshot
-        ~repo:"graph" ~open_:false []) = []);
-  check "a different graph cannot reuse saved sidebar membership"
-    (Sidebar_state.saved_sidebar_items
-      (Sidebar_state.right_sidebar_snapshot ~previous:snapshot
-        ~repo:"other" ~open_:true [other]) <>
-      Sidebar_state.saved_sidebar_items snapshot);
-  check "item_of_page"
-    (it.Sidebar_state.key = "page-p" && it.kind = "page"
-    && it.title = "p" && it.page_ref = Some "p"
-    && it.props_collapsed);
-  check "item_of_page tag keeps props"
-    ((Sidebar_state.item_of_page
-        { p with Model.page_is_tag = true }).props_collapsed
-     = false);
-  check "item_of_page uuid ref"
-    ((Sidebar_state.item_of_page
-        { p with Model.page_title = "" }).page_ref
-     = Some "p");
   eqs "page_key uuid" "u:p" (Sidebar_state.page_key p);
   eqs "page_key dbid" "d:5"
     (Sidebar_state.page_key
-       { p with Model.page_uuid = None; page_db_id = Some 5 });
-  let id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" in
-  check "sidebar resolves page references and preserves unknown references"
-    (Sidebar_state.breadcrumb_titles
-       (wmap ["ancestors", Wire.Array
-          [wmap ["block/title", Wire.String "T1"];
-           wmap ["block/name", Wire.String "n2"];
-           wmap ["block/title", Wire.String ({js|서울 [[|js} ^ id ^ "]] [[unknown]]")];
-           Wire.Int 3];
-         "ref-titles", Wire.Map [Wire.Uuid id, Wire.String {js|京都|js}]])
-     = ["T1"; "n2"; {js|서울 [[京都]] [[unknown]]|js}]);
-  check "is_page_entity class"
-    (Sidebar_state.is_page_entity
-       (wmap
-          [ "block/tags"
-          , Wire.Set [ wmap [ "db/ident", Wire.String "logseq.class/Page" ] ]
-          ; "block/page", Wire.Int 1 ]));
-  check "is_page_entity name no page"
-    (Sidebar_state.is_page_entity (wmap [ "block/name", Wire.String "n" ]));
-  check "is_page_entity block"
-    (not
-       (Sidebar_state.is_page_entity
-          (wmap [ "block/page", Wire.Int 1; "block/title", Wire.String "t" ])));
-  check "sidebar block_of_pair"
-    (Sidebar_state.block_of_pair (Wire.Map [ (Wire.Keyword "block", Wire.Int 4) ])
-     = Wire.Int 4)
+       { p with Model.page_uuid = None; page_db_id = Some 5 })
+
+let test_pane_document () =
+  let child = block "child" "Child" in
+  let document = Pane_document.of_page
+      (page [ block ~children:[ child ] "root" "Root" ]) in
+  let changed key uuid = [ Subs_state.watch_key_uuid key uuid ] in
+  check "a pane follows its page and every descendant"
+    (List.for_all (fun affected -> Pane_document.affected_by affected document)
+      [ changed "entity" "p"; changed "children" "root"; changed "entity" "child"
+      ; []; [ Wire.Array [ Wire.Keyword "page-membership" ] ] ]);
+  check "a pane ignores other pages"
+    (not (Pane_document.affected_by (changed "entity" "other") document));
+  check "new rows keep the pane frame"
+    (Pane_document.same_frame document { document with blocks = [ child ] });
+  check "a new title replaces the pane frame"
+    (not (Pane_document.same_frame document { document with title = "Renamed" }))
 
 (* ---- settings_state / cards_state / graphs_ops / boot ---- *)
 
@@ -5254,11 +5143,62 @@ let test_cards_state () =
       model_stub := saved;
       Cards_state.st_ref := previous_cards)
     (fun () ->
+       let pane_cards = Cards_state.create (Signal.scheduler ()) in
+       model_stub := Model.initial;
+       Cards_state.start_all_cards pane_cards;
+       check "embedded review starts in the all-cards scope"
+         (Runtime.signal_get pane_cards.Cards_state.status = Cards_state.Ready
+          && Runtime.signal_get pane_cards.Cards_state.sel = -1
+          && !(pane_cards.Cards_state.selected_deck_eid) = None);
+       Cards_state.close pane_cards;
        model_stub := {Model.initial with Model.graph_config =
          Wire.Map [ Wire.kw "feature/enable-flashcards?", Wire.Bool false ]};
        Cards_state.open_cards None;
        check "disabled flashcards block the modal entry point"
-         (Runtime.signal_get cards.Cards_state.status = Cards_state.Closed))
+         (Runtime.signal_get cards.Cards_state.status = Cards_state.Closed);
+       Cards_state.start_all_cards pane_cards;
+       Runtime.signal_set pane_cards.Cards_state.phase "init";
+       Cards_state.advance_phase pane_cards;
+       Cards_state.select_deck pane_cards 0;
+       check "disabled flashcards gate pane startup and review callbacks"
+         (Runtime.signal_get pane_cards.Cards_state.status = Cards_state.Closed
+          && Runtime.signal_get pane_cards.Cards_state.phase = "init"
+          && Runtime.signal_get pane_cards.Cards_state.sel = -1))
+
+let test_shared_card_grade ~finish =
+  let saved = !model_stub and previous_worker = !Runtime.worker in
+  model_stub := {Model.initial with repo=Some "shared-review"};
+  let block = wmap ["db/id", Wire.Int 42; "block/title", Wire.String "Question";
+                    "block/uuid", Wire.Uuid "34284146-ab13-418f-95f2-ab3628b05131";
+                    "block/created-at", Wire.Int 1000] in
+  let writes = ref 0 in
+  ignore (Fake_worker.install (fun name _ -> match name with
+    | "thread-api/get-fsrs-due-card-block-ids" -> Wire.Array [Wire.Int 42]
+    | "thread-api/get-blocks" -> Wire.Array [wmap ["id", Wire.Int 42; "block", block]]
+    | "thread-api/pull" -> block
+    | "thread-api/apply-outliner-ops" -> incr writes; wmap []
+    | _ -> Wire.Array []));
+  let pane () = Cards_state.create (Signal.scheduler ()) in
+  let first = pane () and second = pane () in
+  List.iter Cards_state.start_all_cards [first; second];
+  let settle f = ignore (Js.Global.setTimeout ~f 0) in
+  settle (fun () ->
+    List.iter Cards_state.advance_phase [first; second];
+    Cards_state.rate first "good";
+    check "A pending grade disables ratings in both panes"
+      (Runtime.signal_get first.grading && Runtime.signal_get second.grading);
+    Cards_state.rate second "easy";
+    (* Re-enter the same deck before the asynchronous write completes. *)
+    Cards_state.start_all_cards first;
+    settle (fun () ->
+      check "Concurrent ratings write one schedule" (!writes = 1);
+      check "Both the reopened deck and its sibling finish the card"
+        (List.for_all (fun (st : Cards_state.t) ->
+           Runtime.signal_get st.pos = 1 && not (Runtime.signal_get st.grading)) [first; second]);
+      List.iter Cards_state.close [first; second];
+      Runtime.worker := previous_worker;
+      model_stub := saved;
+      finish ()))
 
 let test_cards_retry ~finish =
   let saved = !model_stub and previous_cards = !Cards_state.st_ref
@@ -5267,7 +5207,8 @@ let test_cards_retry ~finish =
   model_stub := {Model.initial with repo=Some "flashcards-retry-fixture"};
   let cards = Cards_state.init Signal.(value (state (scheduler ()) Model.initial)) in
   let fail_decks = ref true in
-  let worker = Fake_worker.install (fun _ _ -> Wire.Array []) in
+  let worker = Fake_worker.install (fun name _ ->
+    if name = "thread-api/get-fsrs-card-block-ids" then Wire.Int 0 else Wire.Array []) in
   Runtime.worker := Some {worker with invoke_fn=(fun name args ->
       if name = "thread-api/q" && !fail_decks then
         Js.Promise.reject (Failure "deck fixture unavailable")
@@ -5283,7 +5224,7 @@ let test_cards_retry ~finish =
     ignore (Js.Global.setTimeout ~f:(fun () ->
       check "Retry distinguishes an empty deck from a failed load"
         (Runtime.signal_get cards.Cards_state.status = Cards_state.Ready
-         && Runtime.signal_get cards.Cards_state.all_cards = []);
+         && not (Runtime.signal_get cards.Cards_state.has_cards));
       Cards_state.close cards;
       Cards_state.open_cards None;
       model_stub := {Model.initial with repo=Some "another-graph"};
@@ -6049,17 +5990,10 @@ let test_favorite_atomic_mutations ~finish =
     ; recents = Signal.state owner []
     ; nav_checked = Signal.state owner []
     ; nav_tag_uuids = Signal.state owner []
-    ; items = Signal.state owner []
-    ; block_sources = Hashtbl.create 1
     ; open_menu = Signal.state owner ""
     ; groups_collapsed = Signal.state owner []
     ; left_width = Signal.state owner 0.
-    ; right_fraction = Signal.state owner 0.
     ; viewport_w = Signal.state owner 0.
-    ; restored_repo = ref None
-    ; restoring = ref false
-    ; history_repo = ref None
-    ; history_state = ref None
     }
   in
   let previous_worker = !Runtime.worker
@@ -7435,6 +7369,10 @@ let test_scoped_keyboard_selection () =
         (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.selected ()));
       check "Empty selection does not highlight an embedded occurrence"
         (not (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.String_set.empty)));
+      let selected = S.String_set.singleton "shared" in
+      let shows scope = S.is_selected_in_view ~scope "shared" ("pane-2", selected) in
+      check "a selection stays in the pane where it was made"
+        (shows "pane-2" && not (shows "pane-3") && not (shows "main"));
       let embedded scope owner = S.make_block_source ~scope ~kind:S.Outliner
         (fun () -> [{linked with Model.block_original = Some ("link", owner)}]) in
       S.extra_sources := [embedded "first-embed" "main"; embedded "second-embed" "main";
@@ -7598,18 +7536,9 @@ let test_retired_embed_selection () =
 
 (* ---- Update.update: remaining arm ---- *)
 
-let test_update_sidebar2 () =
+let test_update_noop () =
   let m0 = Model.initial in
-  check "right sidebar closed" (not m0.Model.right_sidebar_open);
-  let m1 = Update.update m0 Action.Toggle_right_sidebar in
-  check "right sidebar toggles on" m1.Model.right_sidebar_open;
-  let m2 = Update.update m1 Action.Toggle_right_sidebar in
-  check "right sidebar toggles off" (not m2.Model.right_sidebar_open);
-  (* left/right are independent *)
-  let m3 = Update.update m1 Action.Toggle_left_sidebar in
-  check "sidebars independent"
-    (m3.Model.right_sidebar_open && m3.Model.left_sidebar_open);
-  check "noop identity" (Update.update m3 Action.Noop == m3)
+  check "noop identity" (Update.update m0 Action.Noop == m0)
 
 (* ---- Decode: collection wrappers ---- *)
 
@@ -8770,7 +8699,47 @@ let test_workflowy () =
   check "An empty Workflowy outline cannot create a graph"
     (try ignore (convert []); false with Invalid_argument _ -> true)
 
+let test_core_plugins () =
+  let module C = Core_plugins in
+  let module L = Layout_model in
+  let off key = { Model.initial with graph_config = Wire.Map [Wire.kw key, Wire.Bool false] } in
+  check "Web exposes only the built-ins it can render"
+    (List.map (fun (p : C.plugin) -> p.id) (C.available ()) = [C.Layout; C.Left_sidebar; C.Flashcards]);
+  let disabled = { (off "feature/enable-left-sidebar?") with left_sidebar_open = true } in
+  check "Sidebar can be disabled independently and remembers its open state"
+    (not (C.enabled Left_sidebar disabled) && not (Model.sidebar_visible disabled)
+     && C.enabled Layout disabled && Model.sidebar_visible {disabled with graph_config = Wire.Map []});
+  check "Layout can be disabled without changing card review"
+    (not (C.enabled Layout (off "feature/enable-layout?"))
+     && C.enabled Flashcards (off "feature/enable-layout?"));
+  check "The existing Flashcards preference remains authoritative"
+    (not (C.enabled Flashcards (off "feature/enable-flashcards?")));
+  check "Core plugins are independent of third-party plugin support"
+    (C.enabled Layout (off "feature/enable-plugins?")
+     && C.enabled Flashcards (off "feature/enable-plugins?"));
+  let layout = L.of_page (L.Page "first") in
+  let layout = L.split_leaf layout (L.active layout).focus L.H (L.Terminal "terminal-a") in
+  let terminal = (L.active layout).focus in
+  let minimized = L.minimize_leaf layout terminal in
+  let other = L.open_workspace minimized (L.Terminal "terminal-b") in
+  check "A minimized terminal in a different workspace stays alive"
+    (List.sort String.compare (C.terminal_ids other) = ["terminal-a"; "terminal-b"]);
+  let closed = L.close_workspace other other.active_ws in
+  check "Closing a workspace frees only its terminal"
+    (C.terminal_ids closed = ["terminal-a"]);
+  check "Closing a minimized pane releases its shell"
+    (C.terminal_ids (L.close_leaf_real closed terminal) = []);
+  let initial = L.of_page (L.Page "unchanged") in
+  let opened = L.split_leaf initial (L.active initial).focus L.H C.picker in
+  let picker = (L.active opened).focus in
+  let selected = L.replace_payload opened picker C.cards in
+  check "The chosen plugin replaces its picker without a history entry"
+    (not (L.can_back selected picker) && L.leaf_count selected = 2);
+  check "Plugin pane payloads round trip with the layout"
+    (L.deserialize (L.serialize selected) = Some selected)
+
 let () =
+  test_core_plugins ();
   test_notion ();
   test_roam ();
   test_workflowy ();
@@ -8820,7 +8789,6 @@ let () =
   test_cmdk_cached_filters ();
   test_cmdk_control_arrow_aliases ();
   test_cmdk_result_destinations ();
-  test_cmdk_blank_sidebar_pin ();
   test_cmdk_whitespace_escape ();
   test_cmdk_move_shift_return ();
   test_model_delete ();
@@ -8848,6 +8816,7 @@ let () =
   test_sidebar_recents ();
   test_sidebar_favorite_order ();
   test_sidebar_state ();
+  test_pane_document ();
   test_settings_state ();
   test_cards_state ();
   test_graphs_ops ();
@@ -8864,7 +8833,7 @@ let () =
   test_selected_uuids ();
   test_scoped_keyboard_selection ();
   test_retired_embed_selection ();
-  test_update_sidebar2 ();
+  test_update_noop ();
   test_decode7 ();
   test_edn3 ();
   test_sdk_convert ();
@@ -8928,11 +8897,11 @@ let () =
     ; test_favorite_atomic_mutations
     ; test_sdk_search_page_filter
     ; test_cards_retry
+    ; test_shared_card_grade
     ; test_cmdk_filter_dispatch
     ; test_cmdk_enter_pending
     ; test_cmdk_block_reveal
     ; test_cmdk_empty_page_url
-    ; test_cmdk_sidebar_recents
     ; Parity_drive_test.run
     ; Test_drive.run
     ; (fun ~finish -> Handbook_scenarios.run ~check; Test_drive_sidebar.run ~finish)

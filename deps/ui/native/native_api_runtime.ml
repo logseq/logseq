@@ -17,7 +17,7 @@ let positional_arg args index =
 
 let error_message error = Printexc.to_string error
 
-let invoke_on_main ?(timeout_seconds = 42.) method_name args =
+let call_on_main ~timeout_seconds call =
   let lock = Mutex.create () in
   let condition = Condition.create () in
   let outcome = ref None in
@@ -31,17 +31,7 @@ let invoke_on_main ?(timeout_seconds = 42.) method_name args =
   in
   Host.enqueue (fun () ->
       try
-        let promise =
-          match method_name with
-          | "datascript_query" when Array.length args > 0 ->
-              (* HTTP supplies the actual arity, including explicit null inputs. *)
-              let inputs = List.tl (Array.to_list args) |> List.map Sdk_util.arg_wire in
-              Sdk_read.datascript_query_with_inputs args.(0) inputs
-          | _ ->
-              let fn = api_fn method_name in
-              fn (positional_arg args 0) (positional_arg args 1)
-                (positional_arg args 2) (positional_arg args 3)
-        in
+        let promise = call () in
         ignore
           (Js.Promise.catch
              (fun error ->
@@ -66,3 +56,15 @@ let invoke_on_main ?(timeout_seconds = 42.) method_name args =
   let result = Option.get !outcome in
   Mutex.unlock lock;
   result
+
+let invoke_on_main ?(timeout_seconds = 42.) method_name args =
+  call_on_main ~timeout_seconds (fun () ->
+          match method_name with
+          | "datascript_query" when Array.length args > 0 ->
+              (* HTTP supplies the actual arity, including explicit null inputs. *)
+              let inputs = List.tl (Array.to_list args) |> List.map Sdk_util.arg_wire in
+              Sdk_read.datascript_query_with_inputs args.(0) inputs
+          | _ ->
+              let fn = api_fn method_name in
+              fn (positional_arg args 0) (positional_arg args 1)
+                (positional_arg args 2) (positional_arg args 3))

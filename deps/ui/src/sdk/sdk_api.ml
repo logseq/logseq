@@ -60,8 +60,7 @@ let plan_entries plan key =
 
 let planned_op name args = Wire.Array [Wire.kw name; Wire.Array args]
 
-let insert_block_tree =
-  planned_write "thread-api/api-build-insert-block-tree" "insert-blocks" (fun plan dry_run ->
+let build_inserts plan dry_run =
     let pages = List.map (fun page ->
       planned_op "create-page" [plan_field page "title";
         Wire.Map [ Wire.kw "uuid", plan_field page "uuid"
@@ -72,13 +71,18 @@ let insert_block_tree =
       planned_op "insert-blocks" (List.map (plan_field entry) ["blocks"; "target-id"; "opts"]))
       (plan_entries plan "inserts") in
     pages @ inserts, Wire.Map [Wire.kw "blocks", plan_field plan "blocks";
-                               Wire.kw "dry-run", Wire.Bool dry_run])
+                               Wire.kw "dry-run", Wire.Bool dry_run]
 
-let move_blocks =
-  planned_write "thread-api/api-build-move-blocks" "move-blocks" (fun plan dry_run ->
+let insert_block_tree =
+  planned_write "thread-api/api-build-insert-block-tree" "insert-blocks" build_inserts
+
+let build_move plan dry_run =
     let ids = plan_field plan "block-ids" in
     [planned_op "move-blocks" [ids; plan_field plan "target-id"; plan_field plan "opts"]],
-    Wire.Map [Wire.kw "uuids", ids; Wire.kw "moved", Wire.Bool (not dry_run)])
+    Wire.Map [Wire.kw "uuids", ids; Wire.kw "moved", Wire.Bool (not dry_run)]
+
+let move_blocks =
+  planned_write "thread-api/api-build-move-blocks" "move-blocks" build_move
 
 let api_methods : (string * api_fn) list =
   [ "get_block", (fun a b c d -> Sdk_read.get_block a b c d)
@@ -163,12 +167,9 @@ let api_methods : (string * api_fn) list =
   ; "set_block_collapsed", (fun a b c d -> Sdk_ui.set_block_collapsed a b c d)
   ; "save_focused_code_editor_content", (fun a b c d -> Sdk_ui.save_focused_code_editor_content a b c d)
   ; "set_left_sidebar_visible", (fun a b c d -> Sdk_ui.set_left_sidebar_visible a b c d)
-  ; "set_right_sidebar_visible", (fun a b c d -> Sdk_ui.set_right_sidebar_visible a b c d)
-  ; "clear_right_sidebar_blocks", (fun a b c d -> Sdk_ui.clear_right_sidebar_blocks a b c d)
   ; "open_external_link", (fun a b c d -> Sdk_ui.open_external_link a b c d)
   ; "push_state", (fun a b c d -> Sdk_ui.push_state a b c d)
   ; "exit_editing_mode", (fun a b c d -> Sdk_ui.exit_editing_mode a b c d)
-  ; "open_in_right_sidebar", (fun a b c d -> Sdk_ui.open_in_right_sidebar a b c d)
   ; "show_msg", (fun a b c d -> Sdk_ui.show_msg a b c d)
   ; "set_theme_mode", (fun a b c d -> Sdk_ui.set_theme_mode a b c d)
   ; "set_state_from_store", (fun a b c d -> Sdk_ui.set_state_from_store a b c d)

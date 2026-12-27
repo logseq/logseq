@@ -166,7 +166,7 @@ let () =
     let* () = Keyboard.enter env in
     let* _ = E2e_assert.is_visible_l
       (has_text env "First inline object" ".ls-view-body .ls-table-row") in
-    let* _ = E2e_assert.is_hidden env ".cp__right-sidebar.open" in
+    let* () = E2e_assert.have_count env ".ls-pane" 0 in
     let* () = Pw.refresh env in
     let* () = E2e_assert.have_count env ".ls-view-body .ls-table-row" 3 in
     let* () = E2e_assert.have_count_l
@@ -209,11 +209,11 @@ let () =
     let* _ = E2e_assert.is_visible_l (Playwright.locator_locator first
       ".ls-table-cell:focus:has(.table-block-title)") in
     let* () = Keyboard.enter env in
-    let* _ = E2e_assert.is_visible env ".cp__right-sidebar.open" in
+    let* () = E2e_assert.have_count env ".ls-pane" 2 in
     Fixtures.validate_graph env)
 
 let () =
-  Fest.Promise.test "table-multi-value-edit-and-sidebar-scrolling" (fun () ->
+  Fest.Promise.test "table-multi-value-edit-and-pane-scrolling" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let* container = Ls_page.get_page_name env in
@@ -240,23 +240,24 @@ let () =
     let* _ = E2e_assert.is_visible env ".ls-table-block textarea:focus" in
     let* () = Keyboard.esc env in
     let* page = Api.ls_api_call env "editor.getPage" [| Api.str tag |] in
-    let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.get_raw page "uuid" |] in
-    let* _ = E2e_assert.is_visible env ".sidebar-item-list .ls-table-row" in
-    let* (aligned : bool) = Pw.eval_js env
-      {|(async () => {
-        const sidebar = document.querySelector('.sidebar-item-list');
-        const main = document.getElementById('main-content-container');
+    let* { Panes.side; main } =
+      Panes.open_beside env (Option.get (Api.get_uuid page ())) in
+    let* _ = E2e_assert.is_visible env (side ^ ".ls-table-row") in
+    let* (aligned : bool) = Pw.eval_js_arg env
+      {|(async ([side, other]) => {
+        const pane = document.querySelector(side + '.ls-pane-scroll');
+        const main = document.querySelector(other + '.ls-pane-scroll');
         const previous = main.scrollTop;
-        const top = sidebar.getBoundingClientRect().top;
-        const table = sidebar.querySelector('.ls-table-rows');
+        const top = pane.getBoundingClientRect().top;
+        const table = pane.querySelector('.ls-table-rows');
         const header = table.querySelector('.ls-table-header');
-        sidebar.scrollTop += table.getBoundingClientRect().top - top + 150;
+        pane.scrollTop += table.getBoundingClientRect().top - top + 150;
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         return table.getBoundingClientRect().top < top && main.scrollTop === previous &&
           Math.abs(header.getBoundingClientRect().top - top) <= 1;
-      })()|} in
+      })|} [| side; main |] in
     Fest.equal aligned true Fest.expect;
-    let* () = Pw.click env ".toggle-right-sidebar" in
+    let* () = Panes.close_all env in
     let* () = Pw.click env ".ls-view-head button[aria-label='Search']" in
     (* Wait for the debounced filter to take effect before adding an excluded row. *)
     let* () = Pw.fill_l (Pw.q env "input[placeholder='Type to search']") "Note 1" in
@@ -266,7 +267,7 @@ let () =
     let* _ = E2e_assert.is_visible env ".ls-table-rows input:focus" in
     let* () = Util.press_seq env "Outside results" in
     let* () = Keyboard.enter env in
-    let* _ = E2e_assert.is_visible_l (has_text env "Outside results" ".cp__right-sidebar.open") in
+    let* _ = E2e_assert.is_visible_l (has_text env "Outside results" Panes.selected) in
     Fixtures.validate_graph env)
 
 let regex_quote s =
@@ -463,7 +464,7 @@ let () =
       let* () = Pw.fill env ".ls-table-cell input:focus" "17" in
       let* () = Keyboard.enter env in
       let* _ = E2e_assert.is_visible env ".ls-table-cell:has(:text-is('17'))" in
-      let* _ = E2e_assert.is_hidden env ".cp__right-sidebar.open" in
+      let* () = E2e_assert.have_count env ".ls-pane" 0 in
       let* _ = Util.refresh_until_graph_loaded env in
       let* _ = E2e_assert.is_visible env ".ls-table-cell:has(:text-is('17'))" in
       Fixtures.validate_graph env))
@@ -1442,7 +1443,7 @@ let () =
         (has_text env "Alpha table object" ".ls-view-body .ls-table-row")
     in
     let* () = Pw.click_l (view_action_button env "plus") in
-    let* _ = E2e_assert.is_visible env ".cp__right-sidebar.open" in
+    let* () = E2e_assert.have_count env ".ls-pane" 2 in
     let* () = Util.wait_editor_visible env in
     let* () = Util.press_seq env "New table object" in
     let* () = Util.exit_edit env in

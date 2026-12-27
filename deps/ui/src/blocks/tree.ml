@@ -32,7 +32,7 @@ type row_extras =
 type row_setup =
   Lui_ui.ui_context -> Model.block Signal.signal -> Model.block Signal.signal * row_extras
 
-let reference_button ?accessibility_identifier ~uuid ~count ~expanded ~open_in_sidebar () =
+let reference_button ?accessibility_identifier ~uuid ~count ~expanded () =
   let label = I18n.t "block/open-block-references" in
   Ui_components.with_props
     [Ui_components.Prop.opacity 0.7; Ui_components.Prop.hover_opacity 1.]
@@ -40,9 +40,7 @@ let reference_button ?accessibility_identifier ~uuid ~count ~expanded ~open_in_s
        ?accessibility_identifier ~style_class:"block-refs-count" ~label ~tooltip:label
        ~main:`center ~cross:`center ~min_width:20 ~height:20
        ~padding_horizontal:4 ~padding_vertical:0
-       ~on_press_detail:(fun detail ->
-         if detail.Lui_protocol.modifiers land 2 <> 0 then open_in_sidebar uuid
-         else (Signal.update expanded not; Runtime.flush ()))
+       ~on_press:(fun _ -> Signal.update expanded not; Runtime.flush ())
        [text ~font_size:"14px" ~value:(string_of_int count) []])
 
 let reference_panel ~uuid ~expanded content =
@@ -66,10 +64,15 @@ let with_editor_font elem : t =
 
 let contains_sub = Str_util.contains
 
-let block_key (b : Model.block) =
+let content_key (b : Model.block) =
   match b.block_uuid with
   | Some u -> u
   | None -> "block-" ^ string_of_int (Option.value b.block_db_id ~default:0)
+
+let block_key (b : Model.block) =
+  match b.block_original with
+  | Some (host, _) -> host ^ ":" ^ content_key b
+  | None -> content_key b
 
 (* Rows first painted before their worker entity exists cannot query
    reactions safely. Remember that transition so the canonical repaint still
@@ -99,6 +102,9 @@ let drag_target_zone ~scope uuid = function
   | Some { S.target = Some (target, zone); _ }
     when target.S.scope = scope && target.S.uuid = uuid -> Some zone
   | _ -> None
+
+let pane_row_id ~scope uuid =
+  if S.is_pane_scope scope && uuid <> "" then Some (S.row_id ~scope uuid) else None
 
 let row_class_str ~scope (b : Model.block) uuid selection
     (drag : S.drag_preview option) =
@@ -1100,18 +1106,28 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
    the title itself. -- *)
 
 (* Reserve the removal target so the link stays still on hover and focus. *)
-let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
-  let priv = private_tag_ident ident in
-  let publishing = Ui_services.env_publishing () in
-  let removable = not (priv || publishing) && owner_uuid <> "" && dbid > 0 in
-  let hash =
+let tag_hash key =
     Ui_components.with_props
       [ Ui_components.Prop.font_size "0.875rem"
       ; Ui_components.Prop.font_weight 400
       ; Ui_components.Prop.user_select `none
       ; Ui_components.Prop.opacity 0.7 ]
       (text ~key:("th-" ^ key) ~style_class:"hash-symbol"
-         ~foreground:Ui_components.tag_link_foreground ~value:"#" []) in
+         ~foreground:Ui_components.tag_link_foreground ~value:"#" [])
+
+let pending_tag (id, title) =
+  let key = "pending-tag-" ^ string_of_int id in
+  row ~key ~cross:`center ~min_height:24 ~padding_horizontal:6
+    [tag_hash key;
+     text ~value:title ~font_size:"0.875rem" ~font_weight:400 ~white_space:`nowrap
+       ~max_width:160 ~text_overflow:`ellipsis ~overflow:`hidden
+       ~foreground:Ui_components.tag_link_foreground []]
+
+let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
+  let priv = private_tag_ident ident in
+  let publishing = Ui_services.env_publishing () in
+  let removable = not (priv || publishing) && owner_uuid <> "" && dbid > 0 in
+  let hash = tag_hash key in
   let remove _ =
     ignore (Outliner_ops.apply_and_refresh
       [ Outliner_ops.op "delete-property-value"
@@ -1271,7 +1287,7 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
  Lui_elements.scoped (fun ctx ->
   let block = Signal.get bs in
   let uuid = Option.value block.block_uuid ~default:"" in
-  let key = block_key block in
+  let key = content_key block in
   let depth_signal = match depth_signal with
     | Some source -> source
     | None -> Signal.constant ctx.Lui_ui.ui_scheduler depth in
@@ -1294,6 +1310,7 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
               if flat then ("data-cid", scope) :: attrs else attrs)
             bs (S.collapse_sig ()) depth_signal)
           [ row ~style_class:"block-main-container" ~gap:4 ~min_height:24
+              ?accessibility_identifier:(pane_row_id ~scope uuid)
               ?on_pointer_enter:(Option.map (fun hover -> fun _ ->
                 Signal.set hover true;
                 Runtime.flush ()) row_hover)
@@ -1331,12 +1348,15 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
     else []
   in
   let right_data = Properties_area.block_right_data_signal ctx uuid in
+  let pending = S.pending_tags_signal ctx uuid in
   let line_height, line_offset = positioned_properties_line b in
   let right_side =
     [ reactive
-        ~equal:(fun (a : Properties_state.area_data) (b : Properties_state.area_data) ->
-          (a.right = []) = (b.right = []) && a.task_time = b.task_time)
-        (fun (d : Properties_state.area_data) ->
+        ~equal:(fun ((a : Properties_state.area_data), first) ((b : Properties_state.area_data), second) ->
+          first = second && (a.right = []) = (b.right = []) && a.task_time = b.task_time)
+        (fun ((d : Properties_state.area_data), tags) ->
+          let right_items = right_items @ List.filter_map (fun ((id, _) as tag) ->
+            if List.mem id b.block_tag_ids then None else Some (pending_tag tag)) tags in
           if extras = [] && d.right = [] && right_items = [] && d.task_time = None then Logseq_el.fragment []
           else
             row ~key:("br-" ^ key) ~shrink:0.
@@ -1350,7 +1370,7 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
                 ]
               (Properties_area.task_time_button d @ extras
                @ (Properties_area.block_right_chips ~scope ~uuid :: right_items)))
-        right_data ]
+        (Logseq_el.own ctx (Signal.map2 (fun d tags -> d, tags) right_data pending)) ]
   in
   row ~key:("row-" ^ key)
       ~style_class:"block-row"
@@ -1382,7 +1402,7 @@ and row_main ~row_hover ?page_title ?extras ?inherited_query ?(wide_order_gutter
   let uuid = Option.value b.block_uuid ~default:"" in
   let editing = S.editing_occurrence ctx ~scope uuid in
   let mirror = S.mirror_occurrence ctx ~scope uuid in
-  let key = block_key b in
+  let key = content_key b in
   let flat_simple =
     let resolved_title = S.title_for uuid b.Model.block_title in
     flat
@@ -1453,6 +1473,7 @@ and row_main ~row_hover ?page_title ?extras ?inherited_query ?(wide_order_gutter
   (* data-has-heading feeds block.css selectors — rides ~data_attrs *)
   (row ~key:("main-" ^ key)
       ~style_class:"block-main-container" ~gap:4 ~min_height:24
+              ?accessibility_identifier:(pane_row_id ~scope uuid)
         ?on_pointer_enter:(Option.map (fun hover -> fun _ ->
           Signal.set hover true;
           Runtime.flush ()) row_hover)
@@ -1474,7 +1495,7 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
     (Lui_elements.scoped (fun ctx -> (comments_row ~scope ~depth ~editable ~library
       (Signal.constant ctx.Lui_ui.ui_scheduler b))))
   else
-  let key = block_key b in
+  let key = content_key b in
   let has_children = S.children_of b <> [] in
   (* the reload key is scope-namespaced: the same block uuid renders in the
      main list, sidebars, previews and embeds simultaneously, and a bare
@@ -1523,7 +1544,7 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
         let block, extras = prepare ctx source in
         block, Some extras in
   let b0 = Signal.get bs in
-  let key = block_key b0 in
+  let key = content_key b0 in
   (* The pointer stays inside the keyed row when a refreshed record rebuilds row_main. *)
   let row_hover = native_row_hover () in
   let depth_signal = match depth_signal with
@@ -1709,7 +1730,7 @@ and child_list ?setup ?inherited_query ~depth ~editable ~library ~virtualize uui
        lazy placeholders for a frame. Keep small field outlines keyed. *)
     (if Lui_ui.host ctx = Lui_protocol.GenericHost
         && (Option.is_none (Property_navigation.field_owner scope) || List.length kids >= 64) then
-       [ Lazy_children.lazy_rows ~key:block_key ~cmp:String.compare
+       [ Lazy_children.lazy_rows ~key:block_key ~editor_key:content_key ~cmp:String.compare
            ~active_key:(Some (Logseq_el.own ctx
              (Signal.map (function
                | Some (uuid, target_scope) when target_scope=scope -> Some uuid
@@ -1804,8 +1825,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
     Editor_actions.toggle_collapse_block ~scope:collapse_scope
       ~persist:persist_collapse b
   in
-  let row_key = match b.block_original with Some (host, _) -> host | None -> block_key b in
-  let key = block_key b in
+  let key = content_key b in
   let has_children = b.block_children <> [] in
   let line_height, line_offset = positioned_properties_line b in
   let narrow, measure_width =
@@ -1826,7 +1846,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
     (with_editor_font
     (Ui_parts.string_prop Lui_protocol.StyleClass
       ~value:(reactive (row_class_str ~scope:collapse_scope b uuid) (S.selection_sig ()) (S.drag_sig ()))
-    (column ~key:("rfs-" ^ row_key)
+    (column ~key:("rfs-" ^ block_key b)
        ~accessibility_identifier:("ls-block-" ^ key)
        ~padding_vertical:2
        ~transition:Ui_components.block_transition

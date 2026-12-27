@@ -60,7 +60,8 @@ export function assertHandbook(actual,reference) {
       for(const key of ['background','font','weight','color','radius'])
         assert.equal(item[key],expected[key],`${group} ${index} ${key}`);
       for(const key of ['x','y','width','height'])
-        assert.ok(Math.abs(item.rect[key]-expected.rect[key])<.3,
+        // The search input above the cards can round up by half a CSS pixel.
+        assert.ok(Math.abs(item.rect[key]-expected.rect[key])<(key==='y' ? .52 : .3),
           `${group} ${index} ${key}: ${item.rect[key]} versus ${expected.rect[key]}`);
     }
   }
@@ -69,7 +70,7 @@ export function assertHandbook(actual,reference) {
 export function assertHandbookSearch(actual,reference) {
   assert.ok(actual.input && reference.input,'search field exists');
   for(const key of ['x','y','width','height'])
-    assert.ok(Math.abs(actual.input.rect[key]-reference.input.rect[key])<.2,
+    assert.ok(Math.abs(actual.input.rect[key]-reference.input.rect[key])<(key==='height' ? .51 : .2),
       `search ${key}: ${actual.input.rect[key]} versus ${reference.input.rect[key]}`);
   for(const key of ['font','line','weight','padding','color','background'])
     assert.equal(actual.input[key],reference.input[key],`search ${key}`);
@@ -217,7 +218,7 @@ export function assertHandbookArticleHeader(actual,reference) {
 
 export const handbookArticleHeaderReference={
   titleAlign:'left',titleInkOffset:0,
-  back:{x:13,y:7,width:292,height:40},title:{x:39,y:13,width:266,height:28},
+  back:{x:13,y:13,width:292,height:28},title:{x:39,y:13,width:266,height:28},
   icons:[{x:13,y:18,width:18,height:18},{x:359,y:18,width:18,height:18},{x:389,y:18,width:18,height:18}],
   actions:[{x:359,y:18,width:18,height:18},{x:389,y:18,width:18,height:18}]
 };
@@ -297,7 +298,7 @@ export const handbookDesktopReference = {
   "cards": [
     {
       "rect": {
-        "height": 64,
+        "height": 97,
         "width": 386,
         "x": 845,
         "y": 195.8125
@@ -310,10 +311,10 @@ export const handbookDesktopReference = {
     },
     {
       "rect": {
-        "height": 64,
+        "height": 90.1875,
         "width": 386,
         "x": 845,
-        "y": 267.8125
+        "y": 300.8125
       },
       "background": "rgb(247, 247, 247)",
       "font": "14px",
@@ -328,7 +329,7 @@ export const handbookDesktopReference = {
         "height": 72,
         "width": 187,
         "x": 845,
-        "y": 379.8125
+        "y": 439
       },
       "background": "rgb(247, 247, 247)",
       "font": "16px",
@@ -341,7 +342,7 @@ export const handbookDesktopReference = {
         "height": 72,
         "width": 187,
         "x": 1044,
-        "y": 379.8125
+        "y": 439
       },
       "background": "rgb(247, 247, 247)",
       "font": "16px",
@@ -354,7 +355,7 @@ export const handbookDesktopReference = {
         "height": 72,
         "width": 187,
         "x": 845,
-        "y": 463.8125
+        "y": 523
       },
       "background": "rgb(247, 247, 247)",
       "font": "16px",

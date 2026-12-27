@@ -81,6 +81,8 @@ let send_event instance kind args =
   let name =
     match kind with
     | Plugin_protocol.Event_graph_changed -> "graph"
+    | Event_query_changed -> "query"
+    | Event_workspace_changed -> "workspace"
     | Event_theme_changed -> "theme"
     | Event_settings_changed -> "settings"
     | Event_key -> "key"
@@ -440,10 +442,8 @@ let install_host_info () =
 (* ---------- plugin navigation ---------- *)
 
 (* main-pane navigation matches the native hook: uuids route through the
-   page router, journals by materialized title. Sidebar intents open in
-   the main pane in v1 — the web sidebar item api is host-routed rather
-   than plugin-routed; recorded as a gap in the ADR. *)
-let navigation_hook (target : Plugin_protocol.navigation_target) ~in_sidebar:_ =
+   page router, journals by materialized title. *)
+let navigation_hook (target : Plugin_protocol.navigation_target) =
   match target with
   | Navigate_journal date ->
       (* same shape as the native hook: journal routes materialize the

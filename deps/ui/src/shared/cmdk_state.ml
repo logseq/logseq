@@ -19,6 +19,8 @@ let workspace_new_hook : (unit -> unit) ref = ref (fun () -> ())
 let workspace_close_hook : (unit -> unit) ref = ref (fun () -> ())
 let workspace_cycle_hook : (int -> unit) ref = ref (fun _ -> ())
 let workspace_index_hook : (int -> unit) ref = ref (fun _ -> ())
+let pane_split_hook : (unit -> unit) ref = ref (fun () -> ())
+let pane_focus_hook : (int -> unit) ref = ref (fun _ -> ())
 
 module Find_in_page = struct
   type state =
@@ -201,10 +203,9 @@ type view =
                      filters group once :default refresh-results fires on
                      an input change, so a fresh-open blank palette shows
                      no filters *)
-  ; tip : int (* 0 = filter-results, 1 = open-sidebar (cljs rand-tip) *)
-  ; sidebar : bool (* cljs :sidebar? — drops the hints row and the group
-                      show-more link *)
   }
+
+(* [finish] opens the chosen document. False means the panes moved on. *)
 
 type t =
   { vs : view Signal.state
@@ -229,7 +230,7 @@ let initial_view =
   ; restore_selection_at_open = None
   ; filter_results = None
   ; expanded = []; locked = false; hl = -1; mouse = false; filter = None
-  ; recents = []; files = []; edited = false; tip = 0; sidebar = false }
+  ; recents = []; files = []; edited = false }
 
 let latest_vs : view Signal.signal option ref = ref None
 let latest_t : t option ref = ref None
@@ -267,7 +268,7 @@ let make ?(register = true) scheduler svs : t =
     ; pending_enter = ref None }
   in
   (* the modal palette is the singleton shortcuts dispatch through;
-     sidebar cmdk blocks are independent and must not steal the refs *)
+     other instances must not steal the refs *)
   if register then begin
     latest_vs := Some (Signal.value vs);
     latest_t := Some st;
@@ -330,7 +331,7 @@ let decorate (v : view) : view =
    the LUI event loop (async callbacks, timers) *)
 let set st v =
   let v =
-    if v.sidebar || not v.open_ then { v with return_current = None }
+    if not v.open_ then { v with return_current = None }
     else if not (get st).open_ then
       { v with return_current = Some (st.svs.Svs.capture_focus_return ()) }
     else v
@@ -852,7 +853,7 @@ let append_create_to_matches groups =
 let visible_groups v groups =
   List.map
     (fun g ->
-      if v.sidebar || v.filter = Some g.gid || g.gexpanded then g
+      if v.filter = Some g.gid || g.gexpanded then g
       else { g with gitems = List.filteri (fun i _ -> i < g.glimit) g.gitems })
     groups
 
@@ -1257,8 +1258,7 @@ let refresh ?(clear = true) ?(coalesce = false) st =
             verified := true;
             dispatch ();
             Ui_task.resolve ())
-      else dispatch ();
-      if v.sidebar && v.filter = None then load_recents st repo
+      else dispatch ()
 
 (* the create row must not depend on the worker search resolving *)
 let upsert_create ?(source_rows = []) v =
@@ -1340,7 +1340,6 @@ let open_palette ?(move = false) st =
      mid-stabilize and emits create+drop ops for the same extension nodes
      in one batch, which the store/dom replay cannot survive *)
   let svs = st.svs in
-  let tip = if svs.Svs.random () < 0.5 then 0 else 1 in
   (* Mounting the dialog commits and exits the editor. Keep the logical
      edit target so canceling the transient palette can re-enter it; the
      UUID alone remains the move-blocks fallback. *)
@@ -1365,8 +1364,7 @@ let open_palette ?(move = false) st =
           ; filter_results = None
           (* cljs move-selected-blocks opens via go-to-search! :nodes,
              which pins the nodes filter — keeps recents/filters out *)
-          ; filter = (if move then Some G_nodes else None)
-          ; tip });
+          ; filter = (if move then Some G_nodes else None) });
   set_in st (fun v -> { v with open_ = true });
   let q = (get st).input in
   (* prime synchronously so commands show before the search lands *)
@@ -1381,30 +1379,16 @@ let open_palette ?(move = false) st =
 let close st =
   cancel_requests st;
   set_in st (fun v ->
-      { v with open_ = v.sidebar
+      { v with open_ = false
       ; editing_at_open = None
       ; restore_edit_at_open = None
       ; restore_selection_at_open = None
-      ; input = (if v.sidebar then v.input else "")
-      ; filter = (if v.sidebar then v.filter else None) })
+      ; input = ""
+      ; filter = None })
 
 let clear_filter st =
   set_in st (fun v -> { v with filter = None });
   refresh st
-
-(* A sidebar search owns its query and loads recent pages independently. *)
-let make_sidebar scheduler svs q : t =
-  let st = make ~register:false scheduler svs in
-  set_in st (fun v -> { v with input = q; edited = true; sidebar = true;
-    open_ = true });
-  refresh st;
-  st
-
-(* Pin the whole query independently of the highlighted result. *)
-let open_search_sidebar st =
-  let v = get st in
-  close st;
-  st.svs.Svs.sidebar_add_search v.input
 
 let clear_or_close st =
   ignore (Ui_effect.issue st.reveal_req);
@@ -1472,75 +1456,10 @@ let goto_page ?anchor st _repo uuid =
     | Some anchor -> hash ^ (if String.contains hash '?' then "&" else "?")
         ^ "anchor=" ^ anchor
     | None -> hash in
-  if Ui_services.nav_hash () = hash then
-    Option.iter st.svs.Svs.jump_to_anchor anchor
+  (* An identical hash emits no change. Resolve it to reveal a hidden
+     document and let the router handle its anchor once. *)
+  if Ui_services.nav_hash () = hash then st.svs.Svs.resolve_route ()
   else Ui_services.nav_set_hash hash
-
-type block_reveal =
-  { target_uuid : string
-  ; page_uuid : string option
-  ; zoom : bool
-  }
-
-let page_uuid_of_block block =
-  Option.bind (Wire.get block "block/page") (fun page ->
-    match Wire.as_uuid page with
-    | Some _ as uuid -> uuid
-    | None -> Wire.map_get_uuid page "block/uuid")
-
-let resolve_block_reveal st repo uuid =
-  let invoke name args = st.svs.Svs.invoke name (Wire.String repo :: args) in
-  let entity_fields = function
-    | Wire.Tagged ("datascript/Entity", fields) -> fields
-    | fields -> fields in
-  let* response = invoke "thread-api/get-blocks"
-    [Wire.Array [wmap ["id", Wire.Uuid uuid;
-      "opts", wmap ["children?", Wire.Bool false]]]] in
-  match Wire.elems response with
-  | [pair] -> (match Wire.block_of_pair pair with
-    | Some (Wire.Map _ as original) ->
-        let id = match Wire.get original "db/id" with
-          | Some id -> id
-          | None -> failwith "CmdK block is missing db/id" in
-        let* parents = invoke "thread-api/get-block-parents" [id; Wire.Int 1000] in
-        let parents = List.map entity_fields (Wire.elems parents) in
-        (* Parents are root-first. Only ancestors participate in the
-           property-origin redirect; their original chain decides zoom. *)
-        let origin_parent = List.find_map (fun parent ->
-          match Wire.get parent "logseq.property/created-from-property" with
-          | None | Some Wire.Nil | Some (Wire.Bool false) -> None
-          | Some _ -> (match Wire.get parent "block/parent" with
-            | None | Some Wire.Nil -> None
-            | Some parent -> Some (entity_fields parent))) parents in
-        let* origin = match origin_parent with
-          | None -> Ui_task.resolve Wire.Nil
-          | Some parent when Wire.map_get_uuid parent "block/uuid" <> None ->
-              Ui_task.resolve parent
-          | Some parent ->
-              let id = match parent with
-                | (Wire.Int _ | Wire.Int64 _) as id -> id
-                | parent -> (match Wire.get parent "db/id" with
-                  | Some id -> id
-                  | None -> failwith "CmdK property-origin parent is missing db/id") in
-              invoke "thread-api/pull"
-                [Wire.Array [Wire.kw "db/id"; Wire.kw "block/uuid";
-                  wmap ["block/page", Wire.Array [Wire.kw "block/uuid"]]]; id] in
-        let target = if origin = Wire.Nil then original else origin in
-        let target_uuid = match Wire.map_get_uuid target "block/uuid" with
-          | Some uuid -> uuid
-          | None -> failwith "CmdK reveal target is missing block/uuid" in
-        let* page_uuid = match page_uuid_of_block target with
-          | Some _ as page -> Ui_task.resolve page
-          | None ->
-              let* block = invoke "thread-api/pull"
-                [Wire.Array [wmap ["block/page", Wire.Array [Wire.kw "block/uuid"]]];
-                 Wire.Array [Wire.kw "block/uuid"; Wire.Uuid target_uuid]] in
-              Ui_task.resolve (page_uuid_of_block block) in
-        let zoom = List.exists (fun parent ->
-          Wire.get parent "block/collapsed?" = Some (Wire.Bool true)) parents in
-        Ui_task.resolve (Some {target_uuid; page_uuid; zoom})
-    | _ -> Ui_task.resolve None)
-  | _ -> Ui_task.resolve None
 
 let goto_today_journal st repo =
   let day = st.svs.Svs.today_journal_day () in
@@ -1587,6 +1506,8 @@ let create_page st title =
     (st.svs.Svs.create_page_op title)
     "cmdk create-page failed"
     (fun repo uuid ->
+      if st.svs.Svs.repo () <> Some repo then Ui_task.resolve ()
+      else begin
       (* a fresh page has no blocks; append_block inserts the first
          block and enters edit mode on it — wait for the navigation's
          Page_loaded so it lands on the new page *)
@@ -1599,7 +1520,8 @@ let create_page st title =
       st.svs.Svs.on_page_loaded uuid (fun () ->
           st.svs.Svs.set_timeout (fun () -> st.svs.Svs.append_block ()) 0);
       goto_page st repo uuid;
-      Ui_task.resolve ())
+      Ui_task.resolve ()
+      end)
 
 let create_tag st title =
   apply_create st
@@ -1737,7 +1659,7 @@ let run_add_property_icon st =
                (st.svs.Svs.apply_ops (List.map op_for uuids)));
          Ui_task.resolve ())
 
-(* palette dispatch for commands that map onto existing editor/sidebar/
+(* palette dispatch for commands that map onto existing editor/
    settings actions; None when the id has no local equivalent *)
 let editor_action st cid : (unit -> unit) option =
   let first_target f () =
@@ -1756,8 +1678,6 @@ let editor_action st cid : (unit -> unit) option =
              | None -> ()))
   | "editor/open-edit" ->
       Some st.svs.Svs.open_selected_block
-  | "editor/open-selected-blocks-in-sidebar" ->
-      Some (fun () -> st.svs.Svs.sidebar_open_uuids (target_uuids st))
   | "editor/toggle-open-blocks" -> Some (fun () -> st.svs.Svs.toggle_open_blocks ())
   | "editor/cycle-todo" ->
       Some
@@ -1778,7 +1698,7 @@ let editor_action st cid : (unit -> unit) option =
   | "editor/copy-page-url" | "window/close"
   | "editor/insert-link" | "editor/new-block" | "editor/new-line"
   | "editor/backspace" | "editor/delete" | "editor/escape-editing"
-  | "editor/follow-link" | "editor/open-link-in-sidebar" | "editor/zoom-in"
+  | "editor/follow-link" | "editor/zoom-in"
   | "editor/zoom-out" | "editor/backward-kill-word" | "editor/backward-word"
   | "editor/beginning-of-block" | "editor/clear-block" | "editor/copy-embed"
   | "editor/end-of-block" | "editor/forward-kill-word" | "editor/forward-word"
@@ -1803,6 +1723,8 @@ let shortcut_action cid : (unit -> unit) option =
   | "tabs/close" -> Some (fun () -> !workspace_close_hook ())
   | "tabs/next" -> Some (fun () -> !workspace_cycle_hook 1)
   | "tabs/prev" -> Some (fun () -> !workspace_cycle_hook (-1))
+  | "tabs/next-pane" -> Some (fun () -> !pane_focus_hook 1)
+  | "tabs/prev-pane" -> Some (fun () -> !pane_focus_hook (-1))
   | "tabs/select-1" -> Some (fun () -> !workspace_index_hook 0)
   | "tabs/select-2" -> Some (fun () -> !workspace_index_hook 1)
   | "tabs/select-3" -> Some (fun () -> !workspace_index_hook 2)
@@ -1812,9 +1734,6 @@ let shortcut_action cid : (unit -> unit) option =
   | "tabs/select-7" -> Some (fun () -> !workspace_index_hook 6)
   | "tabs/select-8" -> Some (fun () -> !workspace_index_hook 7)
   | "tabs/select-last" -> Some (fun () -> !workspace_index_hook 8)
-  | "sidebar/clear" -> Some st.svs.Svs.sidebar_clear
-  | "sidebar/close-top" -> Some st.svs.Svs.sidebar_close_top
-  | "ui/toggle-contents" -> Some st.svs.Svs.sidebar_ensure_contents
   | "ui/select-theme-color" ->
       Some
         (fun () ->
@@ -1835,14 +1754,15 @@ let rec run_item ?(destination = `Current) st it =
   if not !(st.composing) && current_item v it then begin
   let reveal_gen = Ui_effect.issue st.reveal_req in
   let repo = st.svs.Svs.repo () in
+  let navigate ?anchor repo uuid = goto_page ?anchor st repo uuid in
   (match v.move_mode, destination, it.act with
    | true, _, (Open_page target | Open_block target) -> run_move st target
    | false, `Tab, (Open_page uuid | Open_block uuid) ->
        close st;
        st.svs.Svs.layout_open_tab_uuid uuid
-   | false, `Sidebar, (Open_page uuid | Open_block uuid) ->
+   | false, `Split, (Open_page uuid | Open_block uuid) ->
        close st;
-       st.svs.Svs.sidebar_open_uuid uuid
+       st.svs.Svs.layout_open_beside uuid
    | _ -> (
    match it.act with
    | Create_page title ->
@@ -1853,22 +1773,22 @@ let rec run_item ?(destination = `Current) st it =
        create_tag st title
    | Open_page uuid ->
        close st;
-       Option.iter (fun repo -> goto_page st repo uuid) repo
+       Option.iter (fun repo -> navigate repo uuid) repo
    | Open_block uuid ->
        Option.iter
          (fun repo ->
            ignore
-             (let* reveal = resolve_block_reveal st repo uuid in
+             (let* reveal = Block_reveal.resolve ~invoke:st.svs.Svs.invoke repo uuid in
               if Ui_effect.is_current st.reveal_req reveal_gen
                  && st.svs.Svs.repo () = Some repo then
                 Option.iter (fun reveal ->
-                  if reveal.zoom then goto_page st repo reveal.target_uuid
+                  if reveal.Block_reveal.zoom then navigate repo reveal.target_uuid
                   else Option.iter (fun page ->
-                    goto_page ~anchor:("ls-block-" ^ reveal.target_uuid) st repo page)
+                    navigate ~anchor:("ls-block-" ^ reveal.target_uuid) repo page)
                     reveal.page_uuid;
                   (* An embedded search stays open and its filter refresh
                      can finish independently of the committed navigation. *)
-                  if not v.sidebar then close st) reveal;
+                  close st) reveal;
               Ui_task.resolve ()))
          repo
    | Set_filter gid ->
@@ -1957,6 +1877,10 @@ and run_command st repo (cid : string) =
      pollute commands-history (otherwise Alt+Shift+I / mod+shift+k
      reorder the palette ahead of Toggle wide mode). *)
   match cid with
+  | "tabs/split" ->
+      (* The picker takes the place of the palette it was chosen from. *)
+      close st;
+      !pane_split_hook ()
   | "editor/move-blocks" ->
       (* stay open in move-blocks mode; cljs go-to-search! :nodes scopes
          the palette to the nodes group — no recents/filters *)
@@ -1997,9 +1921,6 @@ and run_command st repo (cid : string) =
       close st;
       st.svs.Svs.settings_open_at "keymap";
       st.svs.Svs.dialogs_open "settings"
-  | "sidebar/open-today-page" ->
-      close st;
-      st.svs.Svs.sidebar_open_today ()
   | "go/tomorrow" -> rel_journal 1
   | "go/next-journal" -> (
       close st;
@@ -2072,9 +1993,6 @@ and run_command st repo (cid : string) =
   | "ui/toggle-left-sidebar" ->
       close st;
       st.svs.Svs.toggle_left_sidebar ()
-  | "ui/toggle-right-sidebar" ->
-      close st;
-      st.svs.Svs.toggle_right_sidebar ()
   | "ui/toggle-help" ->
       close st;
       st.svs.Svs.toggle_help ()

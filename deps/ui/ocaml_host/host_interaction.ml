@@ -69,11 +69,23 @@ let logical_scroll_offset ~current_scale ~pending_rescale offset =
   let scale = Option.value pending_rescale ~default:current_scale in
   offset /. scale
 
+(* A pane can remain mounted, with its own focus and scroll state, after
+   the user switches panes using the keyboard. *)
+let rec in_active_pane store id =
+  if id = 0 then true
+  else if Option.is_some (Lui_query.data_attr store id "data-leaf-id") then
+    Lui_query.data_attr store id "data-active" = Some "true"
+  else match Lui_store.parent store id with
+    | None -> true
+    | Some parent -> in_active_pane store parent
+
 (* A popup owns its own keys. A modal may page its contents, but
    must never fall through to the document behind it. *)
 let navigation_pane store ~overlay ~modal ~focused_pane ~main ~scrollable =
   if overlay = 0 then
-    if focused_pane = 0 then main () else focused_pane
+    if focused_pane <> 0 && in_active_pane store focused_pane then focused_pane
+    else let target = main () in
+      if in_active_pane store target then target else 0
   else if modal <> Some overlay then 0
   else if focused_pane <> 0 && Lui_query.in_scope store ~scope:overlay focused_pane then
     focused_pane
@@ -789,6 +801,8 @@ let pointer_cursor ?(shift=false) ui store rects node =
           | Some ("image-resize" | "ls-table-resize-handle") -> true
           | _ -> false) then "col-resize"
       else if shift && shift_target id kind then "e-resize"
+      else if kind = "row" && Lui_query.data_attr store id "role" = Some "separator"
+              && Lui_query.data_attr store id "aria-orientation" = Some "vertical" then "col-resize"
       else
       match Lui_query.data_attr store id "data-plugin-cursor" with
       | Some c when c <> "" -> c

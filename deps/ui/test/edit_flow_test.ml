@@ -1096,16 +1096,16 @@ let test_reference_preview (h : host) =
   check "Named page previews retain their own root without looking up a block parent"
     (page.pc_root_uuid=Some parent && page.pc_title="Containing Page"
      && !parent_lookups=lookups);
-  let saved_item = { (Option.get (Sidebar_state.static_item
-    ("block-ref-" ^ target) "block-ref" "Old title")) with Sidebar_state.uuid=Some target } in
-  let* restored = Sidebar_state.refresh_item h.repo saved_item in
-  check "Restored block-reference panes retain their kind and their visible target block"
-    (restored.kind="block-ref" && restored.title="Target block"
-     && restored.breadcrumb=["Containing Page"] && restored.key=saved_item.key
-     && List.map (fun block -> block.Model.block_uuid) restored.blocks=[Some target]);
-  check "pinned breadcrumbs refresh for watched ancestors only"
-    (Sidebar_state.item_hits [Subs_state.watch_key_uuid "entity" parent] restored &&
-     not (Sidebar_state.item_hits [Subs_state.watch_key_uuid "entity" "other"] restored));
+  let* document = Pane_document.load h.repo target in
+  let document = Option.get document in
+  check "A block pane shows its own block"
+    (document.kind = Block && document.title = "Target block"
+     && List.map (fun block -> block.Model.block_uuid) document.blocks = [Some target]);
+  let leaf = List.hd (Layout_model.all_leaves (Layout_model.of_page (Layout_model.Block target))) in
+  let pane document = Some (Pane_items.Pane (leaf, Some document)) in
+  check "Outline updates keep the pane mounted while title changes refresh it"
+    (Pane_items.same_document (pane document) (pane { document with blocks = [] })
+     && not (Pane_items.same_document (pane document) (pane { document with title = "Renamed" })));
   empty := true;
   let batches = List.length !requested_counts in
   let* blank = Popups_state.fetch_preview h.repo "Containing Page" in
@@ -6767,6 +6767,15 @@ let test_page_block_deep_link (h : host) =
     (L.open_workspace previous_layout (L.Page "foo"));
   check "page-block link from its parent is a new history visit"
     (not (Layout_state.shows layout_state (Model.Page_block ("foo", "header 2"))));
+  let block_id = "11111111-1111-4111-8111-111111111111" in
+  let zoomed = L.open_workspace previous_layout (L.Block block_id) in
+  Runtime.signal_set layout_state.Layout_state.layout zoomed;
+  check "a block pane recognizes its own page hash"
+    (Layout_state.shows layout_state (Model.Page block_id));
+  check "a different page still creates a visit"
+    (not (Layout_state.shows layout_state (Model.Page "foo")));
+  check "a zoomed block keeps its document when the router echoes its UUID"
+    (Layout_state.shows layout_state (Model.Block_zoom block_id));
   Runtime.signal_set layout_state.Layout_state.layout previous_layout;
   Ui_services.nav_replace_hash "#/page/next";
   Router.resolve ();
@@ -6800,12 +6809,9 @@ let test_favorite_toggle_uses_persisted_state (h : host) =
     ({ favorites = state []; home_page = state None
      ; favorite_drop = state None; recents = state []
      ; nav_checked = state []; nav_tag_uuids = state []
-     ; block_sources = Hashtbl.create 4; items = state []
      ; open_menu = state ""; groups_collapsed = state []
-     ; left_width = state 246.; right_fraction = state 0.3
-     ; viewport_w = state 1280.
-     ; restored_repo = ref None; restoring = ref true
-     ; history_repo = ref None; history_state = ref None } : Sidebar_state.t)
+     ; left_width = state 246.
+     ; viewport_w = state 1280. } : Sidebar_state.t)
   in
   let run initial =
     let* () = settle h 40 in
@@ -7381,7 +7387,11 @@ let test_tag_alias_completion (h : host) =
         | Some item -> Popups_state.apply_item popup ac ~meta:false item
         | None -> check "hashtag suggestions match an alias title" false)
    | None -> check "hashtag suggestions open for the editing block" false);
+  check "an existing alias previews its canonical tag before the worker responds"
+    (Editor_state.pending_tags_for "b1" = [42, "Project"]
+     && Editor_state.pending_tags_for "b2" = []);
   let* () = h.wait_ms 25 in
+  check "the committed tag replaces its preview" (Editor_state.pending_tags_for "b1" = []);
   check "choosing a tag alias attaches its source class"
     (List.mem (Ops.set_block_property "b1" "block/tags" (W.Int 42)) !ops);
   check "choosing a tag alias keeps the alias page intact" (not !converted);
@@ -7459,10 +7469,13 @@ let test_tag_attachment_failure (h : host) =
     set_editing ~uuid:"b1" ~buffer:"Notes #Atlas" ~caret:12 ~base:"Notes";
     Popups_state.open_ac ~tpos:6 popup Popups_state.Tag_search;
     let ac = Option.get (Popups_state.get popup).ac in
-    Popups_state.apply_tag popup ac ~existing:(Some 42) ~inline:false "Atlas"
+    let choice = Popups_state.{label="Atlas"; title="Atlas"; alias=None; class_id=42;
+                               flashcard_class=false; icon=None; show_chip=true} in
+    Popups_state.apply_tag popup ac ~existing:(Some choice) ~inline:false choice.title
   in
   choose ();
   let* () = h.wait_ms 25 in
+  check "a rejected attachment removes its preview" (Editor_state.pending_tags_for "b1" = []);
   check "a rejected tag attachment restores the editor and pending save"
     (!attempts = 1 && Editor_actions.live_buffer "b1" = "Notes #Atlas"
      && Option.is_some (Ops.pending_save_for "b1"));
@@ -7477,6 +7490,7 @@ let test_tag_attachment_failure (h : host) =
     {page_uuid = Some "quick-page"; blocks = [Test_check.block "b1" "Notes"]});
   choose ();
   let* () = h.wait_ms 25 in
+  check "a failed refresh retires the pending preview" (Editor_state.pending_tags_for "b1" = []);
   check "a failed refresh after successful attachment cannot restore the query"
     (!attempts = 3 && !refreshes > 0 && Editor_actions.live_buffer "b1" = "Notes"
      && Option.is_none (Ops.pending_save_for "b1"));

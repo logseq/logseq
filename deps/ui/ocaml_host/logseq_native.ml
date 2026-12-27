@@ -1326,6 +1326,11 @@ module Host_media = struct
 end
 
 
+external webview_edit : int -> string -> bool = "logseq_webview_edit"
+external webview_press_point : int -> float * float = "logseq_webview_press_point"
+external take_pane_drop : int -> (float * float * bool * string * string) option
+  = "logseq_take_pane_drop"
+
 type clipboard_asset = Clipboard_file of string | Clipboard_png of string
 
 external read_clipboard_assets : unit -> clipboard_asset list
@@ -2022,7 +2027,7 @@ let () =
   let editor_ime = Host_interaction.Editor_ime.create () in
   let caret_blink_on = ref true
   and caret_blink_deadline = ref 0.
-  and caret_last_key = ref (None : (string * int) option) in
+  and caret_last_key = ref None in
   let overlay_viewport = ref (fun () -> (0, 0, 1.)) in
   let overlay_generation () =
     if metrics.panel_open then Renderer_metrics.panel_generation ~now:(perf_s ()) else 0 in
@@ -2053,7 +2058,7 @@ let () =
                     let caret =
                       match !editor_ime with
                       | Some (_, ime) -> Host_requests.editor_overlay_ops ~ime ~color
-                      | None when !caret_blink_on ->
+                      | None when !caret_blink_on && not (Pane_driver_host.moving ()) ->
                           Host_requests.editor_overlay_ops ~ime:Lui_ime.initial ~color
                       | None -> []
                     in
@@ -2106,7 +2111,9 @@ let () =
                          cached_overlay := Some
                            (retained_ops, retained_glyphs, key, s.Lui_scene.ops,
                             s.Lui_scene.glyphs, s.Lui_scene.width)))
-                  (fun () -> (!renderer_cell).Lui_host.render s))) }
+                  (fun () ->
+                    Pane_driver_host.decorate ~now:(perf_s ()) s;
+                    (!renderer_cell).Lui_host.render s))) }
   in
   let host_cell = ref None in
   let host_req_repaint = ref false in
@@ -2390,6 +2397,7 @@ let () =
     | Some parent -> retain_scroll_position store parent
     | None -> ()
   in
+  let end_pin_actions = ref [] in
   let update_scroll_caps id =
     let _, _, right, bottom = content_box id in
     let x, y = Host_interaction.scroll_extent (engine_rect id) ~right ~bottom in
@@ -2422,7 +2430,14 @@ let () =
               cap
             end
         | _ -> cap in
-      Ui.set_scroll_cap ui id cap) cap_y;
+      (* Follow a streaming tail only while the reader is at the previous
+         end. Scrolling up takes precedence until they return to the end. *)
+      let follow = Lui_store.bool_prop (store_of ()) id "scroll-end-pin"
+        && cap > Ui.scroll_cap ui id
+        && Ui.scroll_offset ui id >= Ui.scroll_cap ui id -. 1. in
+      Ui.set_scroll_cap ui id cap;
+      if follow then end_pin_actions := List.rev_append
+        (Ui.scroll_to ui (store_of ()) id cap) !end_pin_actions) cap_y;
     Ui.set_scroll_cap_x ui id x
   in
   let geometry_nodes = Host_interaction.geometry_nodes () in
@@ -2434,7 +2449,7 @@ let () =
   let windowed_nodes store =
     match Lui_store.find_identifier store "all-pages-window",
           Lui_store.find_identifier store "main-content-container" with
-    | Some list, Some scroll -> Some (list, scroll)
+    | Some list, Some scroll when Lui_query.is_desc store list scroll -> Some (list, scroll)
     | _ -> None in
   let windowed_offset store list =
     Option.bind (Lui_query.data_attr store list "data-window-offset") float_of_string_opt in
@@ -2816,6 +2831,13 @@ let () =
   in
   Lui_paint.register_extension ~identifier:"logseq-pdf"
     { Lui_paint.paint = Host_pdf_viewer.paint ~repaint:repaint_node };
+  Lui_paint.register_extension ~identifier:"logseq-terminal"
+    { Lui_paint.paint = (fun ctx store node box ->
+      let id = Lui_store.node_id node in
+      let ime = Option.value (Host_interaction.Editor_ime.current editor_ime ~focused:id)
+        ~default:Lui_ime.initial in
+      Host_terminal.paint ~blink_on:(!caret_blink_on || Ui.focused ui <> id)
+        ~ime ~measure:(Text_engine.measure_text text_engine) ctx store node box) };
   Pdf.activate_toolbar_action := (fun ~node_id ~instance ~trigger action ->
     let store = store_of () in
     if Ui.accepts_accessibility_input ui store node_id then
@@ -2845,6 +2867,13 @@ let () =
     | _ -> Host_media.video_volume_control id source action);
   Asset_dom.local_media_failed := (fun id source ->
     Host_webviews.local_media_failed webviews id source || Host_media.local_media_failed id source);
+  (* Binding a retained webview can emit an event during paint. Only dispatch
+     it after the frame has finished traversing the mounted tree. *)
+  let browser_events = Queue.create () in
+  Host_webviews.browser_event_sink := (fun node identifier name data ->
+    Queue.push (node, identifier, name, data) browser_events);
+  Lui_paint.register_extension ~identifier:Browser_pane.identifier
+    { Lui_paint.paint = Host_webviews.paint_browser webviews };
   Lui_paint.register_extension ~identifier:"logseq-iframe"
     { Lui_paint.paint = Host_webviews.paint webviews };
   let measure_memo : (string * float * float * (float * float) option) list Text_engine.Int_tbl.t =
@@ -3687,7 +3716,7 @@ let () =
     | _ -> []
   in
   let handle_pdf_key ?key_name input =
-    if not (Host_pdf_viewer.has_viewer ())
+    if not (Host_pdf_viewer.has_viewer ()) || Ui.overlay_top ui <> 0 || Ui.open_menu ui <> 0
        || Keyboard_capture.active ()
        || (current_ime ()).Lui_ime.marked_text <> ""
     then false
@@ -3817,6 +3846,30 @@ let () =
              Some (scrollbar_apply scroll grab x y))
     | _ -> None
   in
+  let focus_tool id =
+    Option.iter (fun pane -> Host.enqueue (fun () ->
+      Option.iter (fun st -> Layout_state.focus st pane) !Layout_state.st_ref))
+      (Lui_store.int_prop store id "leaf-id")
+  in
+  let pane_drop ~x ~y content =
+    let path = hit_path ~spatial:(spatial_index ()) store rects
+      ~x:(x *. !scale_cell) ~y:(y *. !scale_cell) in
+    let attr id name = Option.bind (Lui_query.data_attr store id name)
+      (function "" -> None | value -> Some value) in
+    let pane = List.find_map (fun id ->
+      Option.bind (attr id "data-leaf-id") int_of_string_opt) path in
+    let destination = List.find_map (fun id ->
+      match attr id "data-parentblockid", attr id "data-containerid", attr id "data-page-uuid" with
+      | Some parent, _, _ -> Some (parent, false)
+      | _, Some block, _ -> Some (block, true)
+      | _, _, Some page -> Some (page, false)
+      | _ -> None) path in
+    match pane, destination with
+    | Some pane, Some (target, sibling) ->
+        Ui.set_focused ui store 0;
+        Native_embed.enqueue_pane_drop ~pane ~target ~sibling content
+    | _ -> ()
+  in
   let handle_input_without_scrollbar input =
     (match input with
      | Input.Button_down (_, _, Input.Left, _, _) ->
@@ -3867,7 +3920,25 @@ let () =
              input
          | _ -> false)
       in
-      if pdf_owned || Option.is_some media_actions then begin
+      let terminal_owned, terminal_actions =
+        if Ui.open_menu ui <> 0 || Ui.overlay_top ui <> 0 then false, [] else
+        Host_terminal.handle_input store ~scale:!scale_cell
+          ~drop:(fun ~x ~y text -> pane_drop ~x ~y (`Text (text, None)))
+          ~rect_of:shifted_rect
+          ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
+          ~focused:(Ui.focused ui)
+          ~focus:(fun id ->
+            let moved = id <> Ui.focused ui in
+            focus_tool id;
+            Ui.set_focused ui store id;
+            if moved then [ Focus_changed id ] else [])
+          input
+      in
+      if terminal_owned then begin
+        component_input := true;
+        invalidate_component_paint ();
+        terminal_actions
+      end else if pdf_owned || Option.is_some media_actions then begin
         component_input := true;
         invalidate_component_paint ();
         match media_actions, input with
@@ -3921,8 +3992,8 @@ let () =
       | Input.Key_down (key, mods, false) when selection_bar_owns_escape key mods ->
           (* The selection action bar is app-controlled chrome, not a modal
              overlay: unmodified Escape belongs to the outliner document
-             handler so the first press hides the bar and the next clears
-             the selection. Reserve repeats with that same physical press. *)
+             handler, which clears the selection and hides the bar. Reserve
+             repeats with that same physical press. *)
           Hashtbl.replace overlay_key_releases key ();
           []
       | Input.Key_down _ when Keyboard_capture.active () -> []
@@ -4109,7 +4180,7 @@ let () =
   in
   let text_input = Native_window.text_input !win in
   let webview_ime_area = ref None in
-  let request_text_input ~host_enabled =
+  let request_text_input id ~editable =
     match Host_webviews.text_input_area webviews with
     | Some ((x, y, w, h) as area, secure) ->
       if !webview_ime_area <> Some area then begin
@@ -4119,14 +4190,14 @@ let () =
       Native_window.request_text_input ~secure text_input true
     | None ->
       webview_ime_area := None;
+      let host_enabled = editable || Host_terminal.is_terminal store id || Ui.menu_input_active ui store in
       Native_window.request_text_input text_input
         (host_enabled && not (Host_webviews.has_keyboard_focus webviews))
   in
   let focused_text_input id =
     let editable = id <> 0 && Lui_store.mem store id
                    && text_entry (Lui_store.kind store id) in
-    let on = editable || Ui.menu_input_active ui store in
-    request_text_input ~host_enabled:on;
+    request_text_input id ~editable;
     if editable then set_ime_rect (Rects.get rects id)
   in
   let quit = ref false in
@@ -4369,6 +4440,7 @@ let () =
       Lui_host.invalidate_paint host;
       push_window_size ()
     | Focus_changed id ->
+      if id <> 0 then Host_webviews.clear_focus webviews;
       if !video_timeline_focus <> Some id then video_timeline_focus := None;
       Dom_ext.note_active_node id;
       focused_text_input id
@@ -4585,7 +4657,9 @@ let () =
     let r = shifted_rect id in (r.x +. r.w /. 2.) /. !scale_cell);
   let selected_text ?at ?copy () =
     let at = Option.map (fun (x, y) -> x *. !scale_cell, y *. !scale_cell) at in
-    Option.bind !read_selection (Text_engine.read_text ?at ?copy text_engine shifted_rect)
+    if at = None && Host_terminal.is_terminal store (Ui.focused ui) then
+      Host_terminal.selection_text store (Ui.focused ui)
+    else Option.bind !read_selection (Text_engine.read_text ?at ?copy text_engine shifted_rect)
   in
   let editor_selection_at ~x ~y =
     let ( let* ) = Option.bind in
@@ -5211,6 +5285,10 @@ let () =
        native search field and dialog defaults. Keymap search and Handbook
        panel targets own staged Escape in their shared handlers before the
        native input or overlay default. *)
+    else if Host_terminal.is_terminal store (Ui.focused ui)
+            && Ui.open_menu ui = 0 && Ui.overlay_top ui = 0
+            && not (mods.Input.meta || (mods.ctrl && mods.alt) || (mods.ctrl && key = Input.Tab))
+    then false
     else if cmdk_activation key || sidebar_search_keydown key mods
             || focused_editor_escape key mods || search_field_key key
             || handbook_escape key || move_block_key key mods then true
@@ -5219,6 +5297,8 @@ let () =
     then not (Settings_window.is_child || capture_window) && Ui.overlay_top ui = 0
          && Native_embed.with_entry_lock (fun () ->
            Editor_keys.modified_tab_chord ~shift:mods.Input.shift)
+    else if (key = Input.Arrow_left || key = Input.Arrow_right) && mods.Input.alt
+            && (if Host_platform.is_macos then mods.meta else mods.ctrl) then true
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
     then false
@@ -5287,6 +5367,12 @@ let () =
     let recording = Keyboard_capture.active () in
     let mods = mods_of_keymod keymod in
     let target = dom_key_target () in
+    let overlay = Ui.overlay_top ui in
+    let target = match key with
+      | Input.Arrow_left | Arrow_right | Arrow_up | Arrow_down | Home | End | Page_up | Page_down
+        when overlay <> 0 && Ui.open_menu ui = 0 && not (selection_bar_chrome_active ())
+          && not (Lui_query.in_scope store ~scope:overlay target) -> overlay
+      | _ -> target in
     let primary_shortcut =
       if Host_platform.is_macos then mods.Input.meta && not mods.Input.ctrl
       else mods.Input.ctrl && not mods.Input.meta
@@ -5755,6 +5841,15 @@ let () =
   (* Keep disclosures immediate on hosts without a motion preference. *)
   if Host_platform.is_macos || Sys.win32 then
     Platform_native.reduced_motion := Native_window.reduced_motion;
+    if not (Settings_window.is_child || capture_window) then
+      Pane_driver_host.install
+        { store = store_of; scene = (fun () -> Lui_host.scene (Option.get !host_cell));
+          rect_of = shifted_layout_rect; scale = (fun () -> !scale_cell);
+          color = (fun _ -> Option.value ~default:(Lui_scene.color 255 255 255 255)
+            (Theme_vars.color_of "var(--ls-primary-background-color, background)"));
+          request_frame = (fun () -> host_req_repaint := true); now = perf_s;
+          snap_layout = (fun () ->
+            Option.iter (fun host -> Lui_host.set_reduced_motion host true) !host_cell) };
   Platform_native.document_restart := Some restart_renderer;
 
   let new_window () = Native_embed.platform_event "menu-new-window\n{}" in
@@ -5791,15 +5886,14 @@ let () =
       always_on_top := not !always_on_top;
       always_on_top_dirty := true
     | 21 -> Native_embed.platform_event "menu-open-settings\n{}"
-    | 22 -> Native_embed.platform_event "menu-toggle-right-sidebar\n{}"
-    | 23 -> Native_embed.platform_event "menu-toggle-wide-mode\n{}"
-    | 24 ->
+    | 22 -> Native_embed.platform_event "menu-toggle-wide-mode\n{}"
+    | 23 ->
       Native_embed.platform_event "menu-open-settings\n{\"tab\":\"keymap\"}"
-    | 25 -> apply_content_zoom `In
-    | 26 -> apply_content_zoom `Out
-    | 27 -> apply_content_zoom `Reset
-    | 28 -> Native_embed.platform_event "menu-close-tab\n{}"
-    | 29 -> native_app_op 6 (* Close Window *)
+    | 24 -> apply_content_zoom `In
+    | 25 -> apply_content_zoom `Out
+    | 26 -> apply_content_zoom `Reset
+    | 27 -> Native_embed.platform_event "menu-close-tab\n{}"
+    | 28 -> native_app_op 6 (* Close Window *)
     | _ -> ()
   in
   Callback.register "ocaml_host_menu_command" menu_command;
@@ -6127,7 +6221,7 @@ let () =
               focused = 0 || ((focused = scroll || Lui_query.is_desc store focused scroll)
                                && not (text_entry (Lui_store.kind store focused)))
               || focus_on_pages_link in
-            focus_on_table &&
+            focus_on_table && Host_interaction.in_active_pane store scroll &&
             request (Host_interaction.navigation_offset step ~offset:target ~cap
               ~height:(engine_rect scroll).Lui_scene.h ~scale:!scale_cell))
             (Host_interaction.navigation_step key mods)
@@ -6532,6 +6626,11 @@ let () =
         let event = Sdl.Event.value e in
         if event.window_id = Sdl.get_window_id !win then
           (match event.kind with
+           | Sdl.Event.User 0x4c535044 ->
+               Option.iter (fun (x, y, image, data, url) ->
+                 pane_drop ~x:(window_to_layout x) ~y:(window_to_layout y)
+                   (if image then `Png data else `Text (data, Some url)))
+                 (take_pane_drop event.window_id)
            | Sdl.Event.Drop_begin -> dropped_files := []
            | Sdl.Event.Drop_file path -> dropped_files := path :: !dropped_files
            | Sdl.Event.Drop_complete ->
@@ -6682,13 +6781,46 @@ let () =
           | _ -> false
         in
         let input = if stale_repeat then None else input in
+        (* Menu commands and physical shortcuts share this key path. *)
+        let webview_editing = match input, event.kind with
+          | Some (Input.Key_down (_, mods, _)), Sdl.Event.Key_down key
+            when Host_platform.is_macos && mods.meta && not (mods.ctrl || mods.alt)
+              && Ui.focused ui = 0 && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
+              && not (Keyboard_capture.active ()) ->
+              let scancode = Native_window.shortcut_scancode ~mac:true ~scancode:key.scancode
+                ~keycode:key.keycode ~modified_keycode:key.modified_keycode ~keymod:key.keymod in
+              let command = match dom_key scancode, mods.shift with
+                | "c", false -> Some "copy:" | "x", false -> Some "cut:"
+                | "v", false -> Some "paste:" | "a", false -> Some "selectAll:"
+                | "z", false -> Some "undo:" | "z", true -> Some "redo:"
+                | _ -> None in
+              Option.exists (webview_edit event.window_id) command
+          | _ -> false in
         (* Injected snapshots have no raw SDL payload for embedded WebKit. *)
-        let webview_handled = not injected && event.window_id = Sdl.get_window_id !win
+        let webview_handled =
+          match input with
+          | Some (Input.Key_down (_, mods, _)) when Host_platform.is_macos &&
+              Host_webviews.has_keyboard_focus webviews ->
+              (* WebKit already received ordinary keys. Command equivalents
+                 still reach the application menu and pane shortcuts. *)
+              not mods.meta && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
+          | _ -> not injected && event.window_id = Sdl.get_window_id !win
           && Host_webviews.forward_sdl_event webviews
                ~hit_path:(fun ~x ~y -> dom_hit_path ~x:(window_to_layout x) ~y:(window_to_layout y) ())
                e event in
-        if event.window_id = Sdl.get_window_id !win && event.kind = Sdl.Event.User 0x4c535750 then
+        if event.window_id = Sdl.get_window_id !win && event.kind = Sdl.Event.User 0x4c535750 then begin
+          (* AppKit delivers this click directly to WebKit. Release the host
+             text input so SDL cannot also interpret the page's keystrokes. *)
+          Ui.set_focused ui store 0;
+          apply_action (Focus_changed 0);
+          let x, y = webview_press_point event.window_id in
+          let path = dom_hit_path ~x:(window_to_layout x) ~y:(window_to_layout y) () in
+          Option.iter (fun id ->
+            Host_webviews.focus_browser webviews id;
+            focus_tool id) (List.find_opt (fun id ->
+            Lui_store.kind store id = "extension:" ^ Browser_pane.identifier) path);
           emit_dom "ls:webview-press" 0 []
+        end else if webview_editing then ()
         else if webview_handled then begin
           match input with
           | Some (Input.Button_down (x, y, button, clicks, mods)) ->
@@ -6709,6 +6841,7 @@ let () =
          | _ -> ());
         (if match event.kind with Sdl.Event.Window (Focus_lost, _, _) -> true | _ -> false
          then begin
+           Host_terminal.cancel_drag ();
            dom_buttons := 0;
            dom_down := None;
            window_drag := None;
@@ -6820,7 +6953,16 @@ let () =
            let marked_before = ime_before.Lui_ime.marked_text in
            let composing_before = marked_before <> "" in
            let target_before = editor_target () in
+           let terminal = Ui.focused ui in
            (match target_before, input with
+            | None, Input.Text_editing (text, cursor, len) when Host_terminal.is_terminal store terminal ->
+                Host_interaction.Editor_ime.feed editor_ime ~sink:terminal (`Editing (text, cursor, len));
+                repaint_node terminal
+            | None, Input.Key_down _ when composing_before && Host_terminal.is_terminal store terminal -> ()
+            | None, Input.Text_input text when composing_before && Host_terminal.is_terminal store terminal ->
+                Host_interaction.Editor_ime.feed editor_ime ~sink:terminal (`Commit text);
+                repaint_node terminal;
+                dispatch_input ?key_name input
             | Some sink, Input.Text_editing (text, cursor, len) ->
                 Host_interaction.Editor_ime.feed editor_ime ~sink (`Editing (text, cursor, len))
             | Some sink, Input.Text_input text when composing_before ->
@@ -7927,7 +8069,8 @@ let () =
     let input_reply = `Assoc ["frame", `Int !frame] in
     function
     | Tree (target, visible, max_string_bytes, include_data_attrs) ->
-        Some (tree store ~visible_rect:visible_rect_in_viewport
+        Some (tree store ~scale:!scale_cell ~backing_scale:!backing_scale
+          ~visible_rect:visible_rect_in_viewport
           ~focused:(Ui.focused ui) ~frame:!frame target visible max_string_bytes include_data_attrs)
     | State (include_blocks, max_string_bytes) ->
         Native_embed.with_entry_lock (fun () ->
@@ -7953,13 +8096,32 @@ let () =
         let modifier = match modifiers with
           | [] -> None
           | first :: _ -> Some (test_key (fst (modifier_key first)) modifiers) in
-        Option.iter (fun key -> enqueue (Key_down key)) modifier;
-        enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
-        enqueue (Mouse_button_down button);
-        enqueue (Mouse_button_up button);
-        Option.iter (fun (key : Sdl.Event.key) ->
-          enqueue (Key_up { key with keymod = Sdl.get_mod_state () })) modifier;
+        if Host_platform.is_macos && mouse_button = 1 && modifiers = []
+           && Lui_store.kind store id = "extension:" ^ Browser_pane.identifier then
+          (* A WKWebView receives AppKit clicks outside the SDL hit path. *)
+          ignore (control_gesture (Sdl.get_window_id !win) x y)
+        else begin
+          Option.iter (fun key -> enqueue (Key_down key)) modifier;
+          enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+          enqueue (Mouse_button_down button);
+          enqueue (Mouse_button_up button);
+          Option.iter (fun (key : Sdl.Event.key) ->
+            enqueue (Key_up { key with keymod = Sdl.get_mod_state () })) modifier
+        end;
         host_req_repaint := true;
+        Some input_reply
+    | Webview_drop (x, y, text) ->
+        let point n = float_of_int n /. !backing_scale in
+        let accepted = webview_drop (Sdl.get_window_id !win) (point x) (point y) text in
+        Some (`Assoc ["accepted", `Bool accepted])
+    | Input_area ->
+        let module R = Sdl3.T.Rect in
+        let area = R.create () in
+        ignore (sdl_ok (Sdl3.Sdl.get_text_input_area !win (Some area)));
+        Some (`Assoc ["x", `Int (R.get area R.x); "y", `Int (R.get area R.y);
+                      "width", `Int (R.get area R.w); "height", `Int (R.get area R.h)])
+    | Preedit (text, cursor) ->
+        enqueue (Text_editing (text, cursor, 0));
         Some input_reply
     | Type text ->
         enqueue (Text_input text);
@@ -7984,7 +8146,7 @@ let () =
         for _ = 1 to count do enqueue (Mouse_wheel (dx, dy)) done;
         host_req_repaint := true;
         Some input_reply
-    | Drag (x1, y1, x2, y2, steps, hold_ms) ->
+    | Drag { x1; y1; x2; y2; steps; hold_ms; escape } ->
         let backing = !backing_scale in
         let sx x = x /. backing and sy y = y /. backing in
         (match !test_drag with
@@ -8008,6 +8170,11 @@ let () =
              else begin
                let x = sx x2 and y = sy y2 in
                enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
+               if escape then begin
+                 let key = test_key (Sdl3.Categories.Keyboard.Scancode.get_from_name "Escape") [] in
+                 enqueue (Key_down key);
+                 enqueue (Key_up key)
+               end;
                enqueue (Mouse_button_up { x; y; button = 1; clicks = 1 });
                test_drag := None;
                Some input_reply
@@ -8085,6 +8252,7 @@ let () =
      Unchanged frames skip Input.Caret so a focused field does not
      dirty the painter every tick. *)
   let caret_key = ref None in
+  let terminal_anchor = ref None in
   (* [last_busy] gates the idle sleep: any activity below refreshes
      it, so the 1ms fast poll persists through bursts (boot, typing)
      and the blocking wait only kicks in after sustained quiet. *)
@@ -8268,6 +8436,9 @@ let () =
     let populate_started = perf_s () in
     populate_rects ();
     (* Layout can produce visible-range events. Dispatch after publishing geometry. *)
+    let pin_actions = List.rev !end_pin_actions in
+    end_pin_actions := [];
+    apply_actions pin_actions;
     let dpi_actions = List.rev !dpi_scroll_actions in
     dpi_scroll_actions := [];
     apply_actions dpi_actions;
@@ -8402,7 +8573,7 @@ let () =
   let repaint_exposed () =
     let started = perf_s () in
     Host_interaction.advance_frame ui host ~now:started
-      ~reduced_motion:(Native_window.reduced_motion ());
+      ~reduced_motion:(Native_window.reduced_motion () || Pane_driver_host.changing_layout ());
     let w,h = Sdl.get_window_size !win in
     let resized = (w, h) <> !window_size || (use_cocoa && drawable () <> !window_pixels) in
     if resized then apply_actions (handle_input (Input.Resize (w, h)));
@@ -8594,12 +8765,22 @@ let () =
       Daemon_client.boot_mark "raise end"
     end;
     Host_interaction.advance_frame ui host ~now:(perf_s ())
-      ~reduced_motion:(Native_window.reduced_motion ());
+      ~reduced_motion:(Native_window.reduced_motion () || Pane_driver_host.changing_layout ());
     let events_before = metrics.event_count in
     let keys_before = metrics.key_downs in
     let events_started = perf_s () in
     if drain_fifo_lines () > 0 then last_busy := t0;
     (match Host_webviews.pump webviews (store_of ()) with
+     | [] -> ()
+     | ids ->
+       List.iter (Lui_host.note_paint host) ids;
+       host_req_repaint := true);
+    while not (Queue.is_empty browser_events) do
+      let node, identifier, name, data = Queue.pop browser_events in
+      if Lui_store.mem store node then
+        apply_patches (Native_embed.extension_event node identifier name data)
+    done;
+    (match Host_terminal.pump store ~focused:(Ui.focused ui) with
      | [] -> ()
      | ids ->
        List.iter (Lui_host.note_paint host) ids;
@@ -8823,9 +9004,18 @@ let () =
        moved. A non-editable focus must not run this every frame. *)
     let fid = if webview_focused then 0 else Ui.focused ui in
     let focused_kind = Lui_store.kind store fid in
-    request_text_input ~host_enabled:(Ui.menu_input_active ui store
-      || (fid <> 0 && text_entry focused_kind));
-    if fid = 0 || not (text_entry focused_kind) then
+    let editable = fid <> 0 && text_entry focused_kind in
+    request_text_input fid ~editable;
+    let terminal =
+      if (native_has_focus || offscreen_test) && Host_terminal.is_terminal store fid
+      then Host_terminal.caret fid (shifted_rect fid)
+      else None in
+    let anchor = Option.map (fun (r, _) -> fid, r, !backing_scale) terminal in
+    if anchor <> !terminal_anchor then begin
+      terminal_anchor := anchor;
+      Option.iter (fun (_, r, _) -> set_ime_rect r) anchor
+    end;
+    if not editable then
       (if !caret_key <> None && Host_platform.is_macos then
          Native_window.set_ime_character_rects (Sdl.get_window_id !win) "" [||];
        caret_key := None)
@@ -8899,8 +9089,15 @@ let () =
      | None -> ());
     let caret_blinked =
       let now = perf_s () in
-      let caret_key = Host_requests.editor_caret_key () in
+      let caret_key = match terminal with
+        | Some (r, true) -> Some (`Terminal (fid, r))
+        | Some (_, false) -> None
+        | None -> Option.map (fun key -> `Editor key) (Host_requests.editor_caret_key ()) in
+      let repaint_terminal = function
+        | Some (`Terminal (id, _)) when Lui_store.mem store id -> repaint_node id
+        | _ -> () in
       if caret_key <> !caret_last_key then begin
+        if not !caret_blink_on then repaint_terminal !caret_last_key;
         caret_last_key := caret_key;
         caret_blink_on := true;
         if Option.is_some caret_key then host_req_repaint := true;
@@ -8908,6 +9105,7 @@ let () =
         false
       end else if Option.is_some caret_key && now >= !caret_blink_deadline then begin
         caret_blink_on := not !caret_blink_on;
+        repaint_terminal caret_key;
         host_req_repaint := true;
         caret_blink_deadline := now +. 0.5;
         true
@@ -8962,6 +9160,7 @@ let () =
     let render_at = perf_s () in
     let frame_due = Renderer_metrics.frame_due ~vsync:frame_vsync
       ~deadline:!frame_deadline ~now:render_at in
+    let pane_motion = can_present && Pane_driver_host.active () in
     let present_interaction = Option.is_some metal && can_present
       && render_at -. !last_presentation_input < 0.75 in
     let input_frame_due = dirty && (frame_due || Option.is_some metrics.input_at) in
@@ -8973,7 +9172,7 @@ let () =
     if input_frame_due then begin
       if media_dirty then List.iter (Lui_host.note_paint host) media_ids;
       (* The retained scene already contains the body for a caret-only frame. *)
-      if use_cocoa && !frame > 0 && caret_blinked && not ordinary_dirty
+      if use_cocoa && !frame > 0 && caret_blinked && terminal = None && not ordinary_dirty
          && Option.is_none input_change && not !image_dirty && not continuous_replay
          && not (Ui.want_frame ui host) then begin
         host_req_repaint := false;
@@ -8990,7 +9189,7 @@ let () =
     else if not dirty && (frame_due || retry_input)
         && Host_interaction.can_render ~replay:replay_mode ~visible:can_present
           ~backing:use_cocoa
-        && ((present_interaction && render_at -. !last_render >= !replay_interval) || retry
+        && (pane_motion || (present_interaction && render_at -. !last_render >= !replay_interval) || retry
             || Renderer_metrics.panel_due metrics ~now:(perf_s ()) ~last_render:!last_render)
         && (match metal with Some m -> Lui_metal.ready m | None -> true) then begin
       (* Reuse the retained scene between input updates. A fresh scene
@@ -9114,7 +9313,7 @@ let () =
              | _ -> ()));
     (* Pre-link the code editor plugin once during the first quiet window
        after boot so scrolling past the first code block never stalls. *)
-    if not !code_editor_warmed && not (dirty || present_interaction)
+    if not !code_editor_warmed && not (dirty || present_interaction || pane_motion)
        && not !fast_journals && !frame >= 2 && now -. !last_busy >= 0.08 then begin
       let ready = Native_embed.with_entry_lock (fun () ->
         Option.exists (fun app ->
@@ -9126,7 +9325,7 @@ let () =
         ignore (Native_code_backend.load ())
       end
     end;
-    match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction) ~now ~last_busy:!last_busy with
+    match Renderer_metrics.idle_timeout ~dirty:(dirty || present_interaction || pane_motion) ~now ~last_busy:!last_busy with
     | Some timeout ->
         (* Trimming shrinks the drawable to 1x1. Keep it full size while
            visible so an idle accessibility action can present its update. *)
@@ -9187,6 +9386,7 @@ let () =
         let timeout =
           if Host_media.http_video_waiting ~visible:visible_in_viewport then min timeout 50
           else timeout in
+        let timeout = if Host_terminal.active () then min timeout 16 else timeout in
         let timeout = match Text_engine.input_deadline text_engine with
           | None -> timeout
           | Some deadline -> min timeout
@@ -9196,7 +9396,7 @@ let () =
             min timeout (max 1 (int_of_float (ceil ((image_deadline -. now) *. 1000.))))
           else timeout in
         (* A live caret must wake the loop at the next blink deadline. *)
-        let timeout = match Host_requests.editor_caret_key () with
+        let timeout = match !caret_last_key with
           | None -> timeout
           | Some _ -> min timeout
               (max 1 (int_of_float (ceil ((!caret_blink_deadline -. now) *. 1000.)))) in
@@ -9228,6 +9428,7 @@ let () =
     else run_frame ()
   done);
   Native_server_control.shutdown ();
+  Terminal_pane.shutdown ();
   Host_platform.Accessibility.dispose linux_a11y;
   Host_webviews.destroy_all webviews;
   Host_media.close_http_videos ();

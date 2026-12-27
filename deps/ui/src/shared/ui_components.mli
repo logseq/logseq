@@ -419,7 +419,7 @@ val page_heading :
   ?margin_bottom:int -> key:string -> value:string -> unit -> Lui_elements.t
 val faded_link :
   ?key:string -> url:string -> text:string -> unit -> Lui_elements.t
-val sidebar_panel_background : string
+val panel_background : string
 val control_foreground : string
 val control_secondary : string
 val row_hover : string
@@ -495,6 +495,11 @@ val button :
   ?shortcut_hint:string ->
   ?shortcut_hint_signal:string Signal.signal ->
   ?transition:string -> Lui_elements.t list -> Lui_elements.t
+val toned_button :
+  tone:Plugin_ui.action_tone -> text:string -> label:string -> ?key:string ->
+  ?accessibility_identifier:string -> ?style_class:string -> ?icon:Lui_elements.icon ->
+  ?disabled_signal:bool Signal.signal -> ?tooltip:string -> on_press:(unit -> unit) ->
+  Lui_elements.t list -> Lui_elements.t
 val icon_button :
   icon:Lui_elements.icon ->
   ?icon_signal:Lui_elements.icon Signal.signal ->
@@ -692,7 +697,6 @@ val toolbar_icon_button :
 val chrome_button : Lui_elements.t -> Lui_elements.t
 val tag_link_foreground : string
 val tag_link_appearance : ?in_block:bool -> Lui_elements.t -> Lui_elements.t
-val header_right_sidebar_toggle : Lui_elements.t -> Lui_elements.t
 val leading_toolbar :
   ?safe_area_signal:int Signal.signal ->
   ?padding_horizontal:int ->
@@ -728,7 +732,7 @@ val dialog :
 val cmdk_modal : key:string -> Lui_elements.t list -> Lui_elements.t
 val cmdk_palette :
   key:string ->
-  owner:string -> sidebar:bool -> Lui_elements.t list -> Lui_elements.t
+  owner:string -> Lui_elements.t list -> Lui_elements.t
 val cmdk_input_row : key:string -> Lui_elements.t list -> Lui_elements.t
 val cmdk_search_input :
   key:string ->
@@ -839,6 +843,8 @@ val form_label : key:string -> text:string -> unit -> Lui_elements.t
 val form_desc : key:string -> value:string -> Lui_elements.t
 val search_row :
   key:string ->
+  ?on_submit:(unit -> unit) ->
+  ?placeholder_signal:string Signal.signal ->
   ?radius:int ->
   ?height:int ->
   ?font_size:string ->

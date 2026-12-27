@@ -14,7 +14,6 @@ type host =
   ; install : unit -> unit
   ; set_editing : string option -> unit
   ; clipboard : unit -> string list
-  ; sidebars : unit -> string list
   ; reveals : unit -> string list
   ; dialogs : unit -> string list
   ; picked : unit -> int
@@ -39,10 +38,6 @@ let run (h : host) =
   c "upload outcome handled"
     (h.run ~command:"upload" ~block:None ~value:None = "handled");
   c "upload fires the host file picker" (h.picked () = 1);
-  c "open-in-sidebar handled"
-    (h.run ~command:"open-in-sidebar" ~block:(Some "c1") ~value:None
-     = "handled");
-  eqsl h "open-in-sidebar dispatches block uuid" [ "c1" ] (h.sidebars ());
   c "show-file-in-folder handled"
     (h.run ~command:"show-file-in-folder" ~block:(Some "c1") ~value:None
      = "handled");

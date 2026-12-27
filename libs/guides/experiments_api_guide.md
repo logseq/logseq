@@ -8,7 +8,7 @@ These APIs are intentionally lower-level than the stable SDK. They let plugins:
 - render internal Logseq components
 - convert between JS and ClojureScript data structures
 - load scripts dynamically
-- register custom renderers for fenced code, routes, sidebars, properties, and block bodies
+- register custom renderers for fenced code, routes, properties, and block bodies
 - hook internal extensions such as KaTeX
 - access host/plugin internals when absolutely necessary
 
@@ -31,7 +31,6 @@ The current experimental surface includes:
    - `registerDaemonRenderer(...)`
    - `registerRouteRenderer(...)`
    - `registerHostedRenderer(...)`
-   - `registerSidebarRenderer(...)`
    - `registerBlockPropertiesRenderer(...)`
    - `registerBlockRenderer(...)`
 6. **Extension enhancers**: `registerExtensionsEnhancer(...)`
@@ -360,8 +359,6 @@ logseq.Experiments.registerRouteRenderer('my-custom-page', {
 
 Low-level API for host-managed render targets.
 
-Today, the main built-in consumer is the right sidebar, so most plugins should prefer `registerSidebarRenderer(...)` unless they specifically need the lower-level primitive.
-
 ### `logseq.Experiments.registerHostedRenderer(key, opts)`
 
 ```text
@@ -387,42 +384,7 @@ registerHostedRenderer(
 
 The host currently passes the registered renderer record back into the render function in some placements. Treat that as implementation detail, not a stable contract.
 
-## 5.5 Sidebar Renderer
-
-Convenience wrapper over `registerHostedRenderer(...)` for right-sidebar tools.
-
-### `logseq.Experiments.registerSidebarRenderer(key, opts)`
-
-```text
-registerSidebarRenderer(
-  key: string,
-  opts: {
-    title?: string
-    subs?: string[]
-    render: (props: {}) => any
-    [key: string]: any
-  }
-): any
-```
-
-**Behavior**
-
-- your key is automatically namespaced internally as `_sidebar.${key}`
-- `type` is forced to `'sidebar'`
-- the renderer appears in the right-sidebar plugin menu
-
-```typescript
-logseq.Experiments.registerSidebarRenderer('inspector', {
-  title: 'Inspector',
-  render: () => {
-    const React = logseq.Experiments.React
-
-    return React.createElement('div', null, 'Hello from the sidebar renderer')
-  },
-})
-```
-
-## 5.6 Block Properties Renderer
+## 5.5 Block Properties Renderer
 
 Render custom UI inside a block's properties area.
 
@@ -508,7 +470,7 @@ logseq.Experiments.registerBlockPropertiesRenderer('priority-pill', {
 })
 ```
 
-## 5.7 Block Renderer
+## 5.6 Block Renderer
 
 Replace a block's main outline body with plugin UI.
 
@@ -756,8 +718,7 @@ logseq.ready(main).catch(console.error)
 6. **Keep renderers lightweight**. Block and daemon renderers can affect overall app responsiveness.
 7. **Handle bad input defensively**. Render props often contain user-authored content and properties.
 8. **Document your experimental usage** in the plugin README so users understand the risk.
-9. **Prefer `registerSidebarRenderer(...)` over raw hosted renderers** when your goal is a right-sidebar tool.
-10. **Test against real graphs**. Property values, references, and child trees can vary a lot.
+9. **Test against real graphs**. Property values, references, and child trees can vary a lot.
 
 ---
 
@@ -777,7 +738,6 @@ The generated ClojureScript wrapper namespace `com.logseq.experiments` currently
 - `register-fenced-code-renderer`
 - `register-daemon-renderer`
 - `register-hosted-renderer`
-- `register-sidebar-renderer`
 - `register-route-renderer`
 - `register-extensions-enhancer`
 

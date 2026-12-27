@@ -67,7 +67,6 @@ val cm_shortcut_el : string * string list -> Lui_elements.t
 val cm_submenu_target : int -> Lui_elements.popover_target
 val close_pv : S.t -> unit
 val preview_row_extras :
-  open_in_sidebar:(Preview_rows.key -> unit) ->
   render_references:(Preview_rows.key -> Lui_elements.t) ->
   Lui_ui.ui_context -> (Preview_rows.key * int) list -> Tree.row_extras
 val preview_link : Ui_services.el -> Ui_services.el option

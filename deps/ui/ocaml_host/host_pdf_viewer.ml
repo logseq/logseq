@@ -2281,7 +2281,7 @@ let rec focus_in_panel store id =
 let current_viewer store f =
   Hashtbl.fold
     (fun id _ found ->
-      if found = None && Lui_store.mem store id then
+      if found = None && Lui_store.mem store id && Host_interaction.in_active_pane store id then
         Option.bind (attrs_of store id) (fun attrs -> f id attrs)
       else found)
     states None

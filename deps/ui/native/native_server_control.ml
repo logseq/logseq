@@ -208,3 +208,8 @@ let shutdown () =
   match !control with
   | Some t -> Native_desktop_server.stop t.server
   | None -> ()
+
+let register_agent ~live ~requests server =
+  match !control with
+  | None -> Error "Desktop server unavailable"
+  | Some t -> Native_desktop_server.register_agent t.server ~live ~requests server

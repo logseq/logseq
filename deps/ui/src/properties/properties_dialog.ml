@@ -1305,7 +1305,7 @@ let open_for_block_with_property ?context_revision ?scope ?view_parent ?on_close
             let anchor_id =
               match Editor_state.editing () with
               | Some e when e.Editor_state.uuid = uuid -> "editor-edit-block-" ^ uuid
-              | _ -> "ls-block-" ^ uuid
+              | _ -> Editor_state.row_id ~scope:(Editor_actions.scope_of_uuid uuid) uuid
             in
             measure_anchor anchor_id
               ~ok:(fun (rx, ry, rw, rh) ->
@@ -1359,7 +1359,8 @@ let open_picker (target : target) =
   let still_editing () = match session, Editor_state.editing () with
     | Some epoch, Some e -> e.epoch == epoch
     | _ -> false in
-  let id = (if Option.is_some session then "editor-edit-block-" else "ls-block-") ^ target.uuid in
+  let id = if Option.is_some session then "editor-edit-block-" ^ target.uuid
+    else Editor_state.row_id ~scope:(Editor_actions.scope_of_uuid target.uuid) target.uuid in
   match Ui_services.dom_by_id id with
   | None -> open_dialog target
   | Some _ ->

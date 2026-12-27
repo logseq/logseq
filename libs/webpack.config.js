@@ -18,7 +18,8 @@ module.exports = (env, argv) => {
               loader: 'babel-loader'
             },
             {
-              loader: 'ts-loader'
+              loader: 'ts-loader',
+              options: { compiler: require.resolve('./quickjs-typescript.cjs'), transpileOnly: true, compilerOptions: { declaration: false } }
             }
           ],
           exclude: /node_modules/,

@@ -1,5 +1,5 @@
 (* Batch-3b shared behavior scenarios: sidebar state retention, nav
-   context, right-sidebar toggle, and theme/language settings updates —
+   context, and theme/language settings updates —
    driven through the real Sidebar_state / Settings_view entries on a
    mounted app so the same file runs inside both the Melange stub-DOM
    suite (test/test_drive_sidebar.ml) and the native drive
@@ -17,8 +17,6 @@ module S = Drive.Session
 type ('model, 'action) host =
   { base : ('model, 'action) Shared_scenarios.host
   ; storage_set : string -> string -> unit
-  ; toggle_right_sidebar : unit -> unit
-  ; push_right_item : string -> string -> unit
   ; toggle_nav : string -> bool -> unit
   ; set_theme : string -> unit
   ; set_language : string -> unit
@@ -102,18 +100,6 @@ let sidebar_nav_context h =
   b.Shared_scenarios.toggle_sidebar ();
   flush h
 
-(* right sidebar open/close through the real toggle action *)
-let right_sidebar_toggle h =
-  h.push_right_item "pg-rs" "Right Page";
-  let open0 = has_cls h "cp__right-sidebar-inner" in
-  h.toggle_right_sidebar ();
-  flush h;
-  check h "right sidebar toggles" (has_cls h "cp__right-sidebar-inner" = not open0);
-  h.toggle_right_sidebar ();
-  flush h;
-  check h "right sidebar toggles back"
-    (has_cls h "cp__right-sidebar-inner" = open0)
-
 (* theme change persists through storage and survives the settings
    dialog remount *)
 let settings_theme_persist h =
@@ -153,6 +139,5 @@ let settings_language_update h =
 let all h =
   sidebar_open_close_state h;
   sidebar_nav_context h;
-  right_sidebar_toggle h;
   settings_theme_persist h;
   settings_language_update h

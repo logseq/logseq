@@ -12,9 +12,6 @@
    block-below pills); [block_left_chips] mounts inside
    .block-main-content (.positioned-properties.block-left).
 
-   Sidebar: [sidebar_area] fills the emitted
-   .ls-sidebar-page-properties host.
-
    Every area reads a per-key S.area_data signal — S.refresh_all
    re-fetches on sync-db-changes and republishes, so rows re-render
    without DOM surgery. *)
@@ -357,7 +354,7 @@ let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ~d
         panel_row ctx ~owner_is_tag ~owner_title ?key_width ~reorder_rows:rows ~drag_state ~drag_list row))
 
 (* Hidden-row disclosure belongs to one mounted panel occurrence: a page
-   in the main outliner and the same page in a sidebar toggle separately.
+   in the main outliner and the same page in a pane toggle separately.
    It is independent from the global `p a` worker visibility command. *)
 let toggle_row ~key_width (ctx : V.ctx) : t =
   let visible = S.hidden_row_visible ctx.owner_key in
@@ -966,11 +963,11 @@ let page_key = S.page_area_key
    native backends, where no stylesheet can fade the row in. The row
    listens for its own pointer events too: rendered absolutely above
    the wrapper, hovering it can leave the wrapper's bounds. *)
-let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
+let title_actions ?pane_scope ~(hover : bool Signal.state) ?(slots : t list = [])
     (p : Model.page) : t =
  Lui_elements.scoped (fun _ ->
   let uuid = Option.value ~default:"" p.Model.page_uuid in
-  let anchor_id = "pta-" ^ uuid in
+  let anchor_id = "pta-" ^ Option.fold ~none:"" ~some:(fun scope -> scope ^ "-") pane_scope ^ uuid in
   (* cljs shui/button sm + "px-2 py-0 h-6 text-xs text-muted-foreground":
      a 24px ghost text button, 12px text, 8px horizontal padding *)
   let add_btn ?a11y text on_press =
@@ -1142,7 +1139,7 @@ let page_state context (page : Model.page) =
 
 let page_ctx ~scope (p : Model.page) key uuid : V.ctx =
   (* Share the page data, but not picker anchors or editor identities. *)
-  { owner_key = (if scope = "preview" then scope ^ ":" ^ key else key)
+  { owner_key = (if scope = "main" then key else scope ^ ":" ^ key)
   ; navigation_owner = Property_navigation.owner ~scope ~container:uuid
   ; block_uuid = uuid
   ; block_id = p.Model.page_db_id
@@ -1218,7 +1215,7 @@ let bidi_source entity =
     let m = !modifiers in
     modifiers := 0;
     !Render_inline.page_ref_gesture_press ~ctrl:(m land 1 <> 0)
-      ~shift:(m land 2 <> 0) ~meta:(m land 4 <> 0) ~alt:(m land 8 <> 0) uuid
+      ~shift:(m land 2 <> 0) ~meta:(m land 4 <> 0) uuid
   in
   Ui_components.with_props (Ui_components.Prop.height_auto :: Render_inline.reference_hover)
     (Ui_components.button ~key:uuid ~variant:`ghost ~text:"" ~label:title
@@ -1268,46 +1265,32 @@ let bidi_area (p : Model.page) : t =
   | None -> Logseq_el.nothing
   | Some _ -> Lui_elements.scoped (fun context -> bidi_groups context (page_state context p))
 
-(* ---------- right-sidebar page properties ---------- *)
+(* ---------- tag dialog properties ---------- *)
 
-(* cljs page.cljs sidebar-page-properties: tag/class pages DO mount the
-   area here; a non-class page with no rows renders only the "Add
-   property" button (no .ls-properties-area) *)
-let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
+let tag_dialog_area ~scope ~uuid ~db_id ~title : t =
  Lui_elements.scoped (fun context ->
-  let key = (if tag_dialog then "tag-dialog:" else "sb:") ^ scope ^ ":" ^ uuid in
+  let key = "tag-dialog:" ^ scope ^ ":" ^ uuid in
   let st =
     S.area_state context ~key ~fetch:(fun publish ->
         let* wire =
-          D.display_props ~tag_dialog ~sidebar:(not tag_dialog)
+          D.display_props ~tag_dialog:true
             ~show_hidden:(S.show_empty_enabled uuid) (D.uuid_ref uuid)
         in
         let rows, hidden = D.split_display wire in
         let panel_rows = List.filter S.is_panel_row rows in
-        let* class_rows =
-          if is_tag then
-            let* w = D.class_properties (D.uuid_ref uuid) in
-            Js.Promise.resolve
-              (List.filter_map S.class_schema_row (W.elems w))
-          else Js.Promise.resolve []
-        in
-        let* bidi =
-          match db_id with
-          | Some id ->
-              let* w = D.bidirectional id in
-              Js.Promise.resolve (W.elems w)
-          | None -> Js.Promise.resolve []
-        in
+        let* classes = D.class_properties (D.uuid_ref uuid) in
+        let* bidi = D.bidirectional db_id in
         publish
-          { S.empty_area_data with rows = panel_rows; hidden
-                                 ; class_rows; bidi };
+          { S.empty_area_data with
+            rows = panel_rows; hidden; bidi = W.elems bidi
+          ; class_rows = List.filter_map S.class_schema_row (W.elems classes) };
         Js.Promise.resolve ())
   in
   let ctx =
     { V.owner_key = key
     ; navigation_owner = Property_navigation.owner ~scope ~container:uuid
     ; block_uuid = uuid
-    ; block_id = db_id
+    ; block_id = Some db_id
     ; refresh = (fun () -> S.refresh_key key)
     ; is_page = true
     ; class_schema = false
@@ -1316,32 +1299,16 @@ let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
   let panel =
     reactive
        (fun (d : S.area_data) ->
-          if (not is_tag) && d.rows = [] && d.hidden = [] then
-            (* cljs: (and empty-full empty-hidden (not class?)) →
-               just [new-property], no .ls-properties-area *)
-            new_property_btn ctx ~for_class:false ~owner_title:title
-          else
             column ~key:("parea-" ^ uuid)
               ~accessibility_identifier:("sbprops-" ^ uuid)
               ~style_class:"ls-page-properties ls-properties-area"
-              (panel_view ctx ~owner_is_tag:is_tag ~owner_title:title
+              (panel_view ctx ~owner_is_tag:true ~owner_title:title
                  ~can_toggle:true
                  d
-               ::
-               (if is_tag then
-                  [ class_section ctx ~hosted_in_dialog:tag_dialog ~owner_title:title d.class_rows ]
-                else
-                  [ new_property_btn ctx ~for_class:false
-                      ~owner_title:title ]))
-       )
+               :: [ class_section ctx ~hosted_in_dialog:true ~owner_title:title d.class_rows ]))
        (Signal.value st)
   in
   column [panel; bidi_groups context st])
-
-let sidebar_area = compact_page_area ~tag_dialog:false
-
-let tag_dialog_area ~scope ~uuid ~db_id ~title =
-  compact_page_area ~tag_dialog:true ~scope ~uuid ~db_id:(Some db_id) ~title ~is_tag:true
 
 (* A remove-block-property op commits in the worker before the debounced
    sync-db-changes refresh (~150ms) reaches the views, so an sdk caller

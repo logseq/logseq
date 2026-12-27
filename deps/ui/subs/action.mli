@@ -13,7 +13,6 @@ type t =
   | Worker_event of string * Wire.t
   | Refresh_page
   | Toggle_left_sidebar
-  | Toggle_right_sidebar
   | Toggle_search
   | Block_content_changed of string * string
   | Title_edit_start
@@ -27,7 +26,6 @@ type t =
   | Toast_dismiss_key of string
   | Toasts_clear
   | Unlinked_toggle_open
-  | Help_toggle
   | Rtc_state of Model.rtc
   | Rtc_state_clear
   | Search_index_notice of string

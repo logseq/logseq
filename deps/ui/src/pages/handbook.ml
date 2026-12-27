@@ -108,7 +108,7 @@ let rec rich_inline catalog from navigate nodes = List.concat_map (function
         | 1 -> `h1 | 2 -> `h2 | 3 -> `h3 | 4 -> `h4 | 5 -> `h5 | 6 -> `h6
         | _ -> assert false in
       let identifier=Option.map section_id (List.assoc_opt "id" attrs) in
-      let attrs=match identifier with None -> [] | Some _ -> ["tabindex","-1"] in
+      let attrs=match identifier with None -> [] | Some _ -> ["tabindex","-1";"data-handbook-section","true"] in
       [heading ?accessibility_identifier:identifier ~data_attrs:attrs ~level:heading_level ~margin:0 ~padding_vertical:0
         ~font_size:size ~line_height:line ~font_weight:weight (content ())]
     | "ul" | "ol" ->
@@ -185,9 +185,19 @@ let media url =
     Logseq_el.el ~tag:"video" ~attrs:["src",url;"controls","";"width","100%"] []
   else image ~url ~container_relative_frame:`horizontal []
 
-let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent ->
+type workspace = {
+  visit : query:string -> string -> unit;
+  scroller : Lui_elements.t list -> Lui_elements.t;
+  scroll_id : unit -> string;
+  loaded : unit -> unit;
+}
+
+let panel ~workspace ~loader ~close ~online ~key = Lui_elements.custom (fun context parent ->
+  let key,initial_query = match workspace,String.split_on_char '?' key with
+    | Some _,path::parts -> path,String.concat "?" parts
+    | _ -> key,"" in
   let loaded=state context Loading and current=state context {pane=Dashboard;title=t "help.handbook/title"}
-  and history=state context [] and query=state context "" and selected=state context None in
+  and history=state context [] and query=state context initial_query and selected=state context None in
   let contents_open=state context false in
   let alive=ref true in
   let set signal value=Runtime.signal_set signal value in
@@ -199,26 +209,41 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
       Js.Promise.resolve ())
       (let* catalog=loader.catalog () in
        if !alive then begin
+         (match workspace, Data.get catalog key with
+          | Some _, Some node when List.exists (fun (category:Data.node) -> category.key=key) (Data.categories catalog) ->
+              set current {pane=Topics key;title=category_title node}
+          | _ ->
          (match Data.reading_node catalog (Data.normalize_key key) with
           | Some node when key <> "" ->
               let dashboard=Signal.get_state current in
-              set history [dashboard];
+              if Option.is_none workspace then set history [dashboard];
               set current {dashboard with pane=Topic node.key}
-          | _ -> ());
-         set loaded (Loaded catalog);commit ()
+          | _ -> ()));
+         set loaded (Loaded catalog);commit ();
+         Option.iter (fun w -> w.loaded ()) workspace
        end;
        Js.Promise.resolve ()))) 0 in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () -> alive:=false;Ui_services.timers_clear_timeout timer);
+  let scroll_element () =
+    Ui_services.dom_by_id (match workspace with None -> "handbook-scroll" | Some w -> w.scroll_id ()) in
+  let control id = match workspace with
+    | None -> Ui_services.dom_by_id id
+    | Some _ ->
+        Option.bind (scroll_element ()) (fun scroller ->
+          Option.bind (scroller.closest "#handbook-panel") (fun panel -> panel.query ("#" ^ id))) in
   let collapse () =
     set contents_open false;commit ();
-    Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id "handbook-contents") in
+    Option.iter (fun el -> el.Ui_services.focus ()) (control "handbook-contents") in
   Ui_services.dom_subscribe_document_event ~scope:context.Lui_ui.ui_scope ~capture:true "keydown"
     (fun event ->
       if event.Ui_services.key=Some "Escape" && Option.exists
-        (fun target -> Option.is_some (target.Ui_services.closest ".cp__handbooks-popup")) event.target then begin
+        (fun target -> match target.Ui_services.closest "#handbook-panel", workspace with
+          | None, _ -> false
+          | Some _, None -> true
+          | Some panel, Some _ -> Option.exists panel.contains (scroll_element ())) event.target then begin
         event.prevent_default ();event.stop_immediate ();
         if Signal.get_state contents_open then collapse ()
-        else if String.trim (Signal.get_state query)<>"" then (set query "";set selected None;commit ()) else close ()
+        else if String.trim (Signal.get_state query)<>"" then (set query "";set selected None;commit ()) else if Option.is_none workspace then close ()
       end);
   let clear ()=set query "";set selected None;set contents_open false in
   let back ()=match Signal.get_state history with
@@ -226,6 +251,9 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
     | [] -> set current {pane=Dashboard;title=t "help.handbook/title"};clear ();commit () in
   let home ()=set current {pane=Dashboard;title=t "help.handbook/title"};set history [];clear ();commit () in
   let navigate catalog pane title =
+    match workspace with
+    | Some w -> w.visit ~query:(Signal.get_state query) (match pane with Topic key | Topics key -> key | Dashboard -> "")
+    | None ->
     let previous=Signal.get_state current in
     let same_chapters=match previous.pane,pane with
       | Topic from,Topic target ->
@@ -234,6 +262,14 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
       | _ -> false in
     if not same_chapters then set history (previous::Signal.get_state history);
     set current {pane;title};clear ();commit () in
+  let copy ()=match (Signal.get_state current).pane with
+    | Topic key ->
+        let task=Ui_services.clipboard_write_text ("logseq://handbook/" ^ key) in
+        Signal.on_dispose context.Lui_ui.ui_scope (fun () -> Ui_task.cancel task);
+        ignore (Ui_task.catch
+          (Ui_task.bind task (fun () -> if !alive then Toast.success (t "help.handbook/link-copied");Ui_task.resolve ()))
+          (fun _ -> if !alive then Toast.error (t "help.handbook/copy-link-error");Ui_task.resolve ()))
+    | _ -> () in
   let loaded_view catalog =
     let open_topic key =
       let node=Data.require catalog key in
@@ -257,7 +293,7 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
       end in
     let topic_card ?selected_signal (node:Data.node) =
       Ui_components.with_props
-        [Prop.hover_background "var(--lx-handbook-hover-bg)";Prop.font_size "14px";
+        [Prop.height_auto;Prop.hover_background "var(--lx-handbook-hover-bg)";Prop.font_size "14px";
          Prop.line_height "20px";Prop.font_weight 400;Prop.white_space `normal]
         (button ~text:"" ~key:node.key ~accessibility_identifier:("handbook-topic-" ^ node.key)
           ~label:node.title ~variant:`ghost ~main:`start ~cross:`center ~gap:0
@@ -305,7 +341,7 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
           [category_card ~id:"handbook-shortcuts" ~title:(t "help.shortcuts/label")
             ~subtitle:(I18n.tf "help.handbook/shortcuts-count"
               [string_of_int (Keymap_data.Command_map.cardinal Keymap_data.default_shortcuts)])
-            ~color:"#2563EB" ~icon:"command" (fun () -> close ();Sidebar_state.open_shortcuts ())]) ] in
+            ~color:"#2563EB" ~icon:"command" (fun () -> close ();Help_view.open_shortcuts ())]) ] in
     let footer () =
       let card title description icon url extra = Ui_components.with_props
         [ Prop.white_space `normal
@@ -353,7 +389,7 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
                  ~background:"transparent" ~border_width:0 ~corner_radius:0
                  ~foreground:"var(--lx-handbook-search-fg)"
                  ~placeholder:(t "help.handbook/search-placeholder") ~label:(t "help.handbook/search-placeholder")
-                 ~autofocus:true ~accessibility_identifier:"handbook-search"
+                 ~autofocus:(Option.is_none workspace || key="" || initial_query<>"") ~accessibility_identifier:"handbook-search"
                  ~text:(reactive Fun.id (Signal.value query))
                  ~on_input:(fun event -> match event with value ->
                    set query value;set selected None;commit ())
@@ -367,7 +403,7 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
                  ~width:24 ~height:24 ~min_width:0 ~min_height:0 ~padding:0 ~gap:0
                  ~background:"transparent" ~on_press:(fun _ ->
                    clear ();commit ();
-                   let field=Option.get (Ui_services.dom_by_id "handbook-search") in
+                   let field=Option.get (control "handbook-search") in
                    field.Ui_services.focus ())
                  [Icons.icon ~size:14. "x"]))]);
        if_ ~test:(reactive (fun value -> String.trim value<>"") (Signal.value query))
@@ -388,18 +424,18 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
         let expanded=Signal.value contents_open in
         let jump anchor =
           let scope=context.Lui_ui.ui_scope in
-          let target=section_id anchor in
-          let measure=Ui_services.dom_measure_rect in
-          Ui_effect.task ~scope (Ui_task.all [|measure "handbook-scroll";measure target|])
+          let scroller=Option.get (scroll_element ()) in
+          let target=List.find (fun el -> el.Ui_services.id () = section_id anchor)
+              (scroller.query_all "[data-handbook-section]") in
+          let measure=Ui_services.dom_measure_element in
+          Ui_effect.task ~scope (Ui_task.all [|measure scroller;measure target|])
             ~ok:(fun rects ->
               let _,top,_,_=rects.(0) and _,y,_,_=rects.(1) in
               if Signal.get_state contents_open then begin
-                Option.iter (fun scroller ->
-                  let offset=scroller.Ui_services.scroll_top () +. y -. top in
-                  set contents_open false;commit ();
-                  Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id target);
-                  scroller.set_scroll_top offset)
-                  (Ui_services.dom_by_id "handbook-scroll")
+                let offset=scroller.scroll_top () +. y -. top in
+                set contents_open false;commit ();
+                target.focus ();
+                scroller.set_scroll_top offset
               end)
             ~error:(fun error -> Ui_services.log_error ("Handbook section",error)) in
         [column ~min_width:0 ~padding_horizontal:14 ~padding_vertical:4
@@ -423,8 +459,12 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
     let detail key nodes =
       let node=Data.require catalog key in
       let navigate key=open_topic key in
-      let title=heading ~level:`h1 ~font_size:"24px" ~line_height:"32px" ~font_weight:600
+      let title=heading ~grow:1. ~min_width:0 ~level:`h1 ~font_size:"24px" ~line_height:"32px" ~font_weight:600
         ~margin:0 ~padding_vertical:0 ~value:node.title [] in
+      let title=match workspace with
+        | None -> title
+        | Some _ -> row ~cross:`center ~gap:8
+            [title;icon_button ~identifier:"handbook-copy-link" "help.handbook/copy-topic-link" "copy" copy] in
       let practice=match Importer.practice_graph key with
         | None -> []
         | Some start ->
@@ -450,24 +490,34 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
             | None -> []
             | Some source -> fst (Render_html.parse_nodes source 0 (String.length source) []))
         | _ -> [] in
-      column ~grow:1. ~min_height:0 (contents nodes @
-      [scroll ~key:(match entry.pane with Topic key -> key | Topics key -> key | Dashboard -> "dashboard")
-        ~accessibility_identifier:"handbook-scroll" ~grow:1. ~min_height:0
-        [column ~min_width:0
+      let scroller = match workspace with
+        | Some w -> w.scroller
+        | None -> fun children -> scroll ~key:(match entry.pane with Topic key -> key | Topics key -> key | Dashboard -> "dashboard")
+        ~accessibility_identifier:"handbook-scroll" ~grow:1. ~min_height:0 children in
+      column ~grow:1. ~min_height:0 (contents nodes @ [scroller [column ~min_width:0
           (match entry.pane with
            | Topic key -> [detail key nodes]
-           | Topics key -> [search ();if_ ~test:(reactive (fun value -> String.trim value="") (Signal.value query))
+           | Topics key ->
+               (if Option.is_some workspace then
+                  [heading ~level:`h1 ~font_size:"20px" ~line_height:"28px" ~font_weight:600
+                     ~padding_horizontal:16 ~value:entry.title []] else []) @ [search ();if_ ~test:(reactive (fun value -> String.trim value="") (Signal.value query))
                (column ~padding_horizontal:18 (List.map topic_card (Data.require catalog key).children))]
            | Dashboard -> [search ();if_ ~test:(reactive (fun value -> String.trim value="") (Signal.value query))
-               (column [dashboard ();footer ()])])]]) ) (Signal.value current)] in
-  let copy ()=match (Signal.get_state current).pane with
-    | Topic key ->
-        let task=Ui_services.clipboard_write_text ("logseq://handbook/" ^ key) in
-        Signal.on_dispose context.Lui_ui.ui_scope (fun () -> Ui_task.cancel task);
-        ignore (Ui_task.catch
-          (Ui_task.bind task (fun () -> if !alive then Toast.success (t "help.handbook/link-copied");Ui_task.resolve ()))
-          (fun _ -> if !alive then Toast.error (t "help.handbook/copy-link-error");Ui_task.resolve ()))
-    | _ -> () in
+               (column (match workspace with
+                | Some _ -> [dashboard ()]
+                | None -> [dashboard ();Help_view.resources ~shortcuts:false ();footer ()]))])]]) ) (Signal.value current)] in
+  let body = column ~grow:1. ~min_height:0 [reactive (function
+         | Loading -> Ui_components.with_props [Prop.padding_top 128]
+             (column ~cross:`center [text ~value:(t "ui/loading") []])
+         | Failed -> scroll ~grow:1. ~min_height:0 [column ~padding:18 [text ~accessibility_identifier:"handbook-load-error"
+             ~value:(t "help.handbook/load-error") []];Help_view.resources ~shortcuts:true ()]
+         | Loaded catalog -> loaded_view catalog) (Signal.value loaded)] in
+  match workspace with
+  | Some _ ->
+      Lui_elements.mount context ?parent
+        (column ~accessibility_identifier:"handbook-panel" ~grow:1. ~min_width:0 ~min_height:0
+           ~background ~foreground [body])
+  | None ->
   let viewport=Ui_services.viewport_width_signal ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
   Lui_elements.mount context ?parent (Ui_parts.int_prop Lui_protocol.WidthValue
     ~value:(reactive (fun width -> min 420 (max 0 (int_of_float (width-.64.)))) viewport)
@@ -490,7 +540,7 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
                 ~grow:1. ~min_width:0 ~value:entry.title []
             | _ -> typography "20px" "28px" 700
                 (button ~text:"" ~variant:`ghost ~accessibility_identifier:"handbook-back" ~label:entry.title
-                  ~grow:1. ~max_width:292 ~min_width:0 ~main:`start ~padding:0 ~gap:8 ~background:"transparent"
+                  ~grow:1. ~max_width:292 ~min_width:0 ~height:28 ~min_height:28 ~main:`start ~padding:0 ~gap:8 ~background:"transparent"
                   ~foreground:"var(--lx-handbook-heading-fg)" ~on_press:(fun _ -> back ())
                   [Icons.icon ~size:18. "chevron-left";text ~grow:1. ~min_width:0
                     ~text_alignment:`start
@@ -502,34 +552,48 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
              if_ ~test:(reactive (fun entry -> match entry.pane with Topic _ -> true | _ -> false) (Signal.value current))
                (icon_button ~identifier:"handbook-copy-link" "help.handbook/copy-topic-link" "copy" copy);
              icon_button ~identifier:"handbook-close" "ui/close" "x" close]]);
-       column ~grow:1. ~min_height:0 [reactive (function
-         | Loading -> Ui_components.with_props [Prop.padding_top 128]
-             (column ~cross:`center [text ~value:(t "ui/loading") []])
-         | Failed -> column ~padding:18 [text ~accessibility_identifier:"handbook-load-error"
-             ~value:(t "help.handbook/load-error") []]
-         | Loaded catalog -> loaded_view catalog) (Signal.value loaded)]]))))
+       body]))))
 
-let link_handler = ref (fun (_ : string) -> ())
-let open_link key = !link_handler key
+(* The catalog is shared across visits. Each visit owns its search input and scroll position. *)
+let cached_catalog = ref None
+let topic_title key =
+  Option.bind !cached_catalog (fun catalog ->
+    Option.map (fun (node:Data.node) -> node.title) (Data.get catalog (Data.normalize_key key)))
 
-let host ?(loader=default_loader) ~controls () = Lui_elements.scoped (fun context ->
+let pane_catalog () = match !cached_catalog with
+  | Some catalog -> Js.Promise.resolve catalog
+  | None ->
+      let* catalog = load_catalog () in
+      cached_catalog := Some catalog;
+      Js.Promise.resolve catalog
+
+let pane ~key ~scroller ~scroll_id ~visit ~loaded = Lui_elements.scoped (fun context ->
+  panel ~workspace:(Some {scroller;scroll_id;visit;loaded}) ~loader:{default_loader with catalog=pane_catalog}
+    ~close:ignore ~online:(state context None) ~key)
+
+let link_handler = ref (fun (_ : string option) -> ())
+let open_help () = !link_handler None
+let open_link key = !link_handler (Some key)
+
+let host ?(open_pane=fun _ -> false) ?(loader=default_loader) ~controls () = Lui_elements.scoped (fun context ->
   let target=state context None and online=state context None in
   let close ()=Runtime.signal_set target None;Runtime.flush () in
   let alive=ref true and online_requested=ref false in
   Signal.on_dispose context.Lui_ui.ui_scope (fun () -> alive:=false);
-  let show key=
+  let show destination=if not (open_pane destination) then begin
+    let key = Option.value destination ~default:"" in
     (* The reader may have navigated away from the last external link. *)
     let request=match Signal.get_state target with None -> 0 | Some (n,_) -> n+1 in
-    Runtime.signal_set target (Some (request,key));
+    Runtime.signal_set target (Some (request,key));Runtime.flush ();
     if not !online_requested then begin
       online_requested:=true;
       ignore (Js.Promise.catch (fun _ -> Js.Promise.resolve ())
         (let* count=loader.online () in
          if !alive then (Runtime.signal_set online count;Runtime.flush ());Js.Promise.resolve ()))
-    end in
+    end end in
   link_handler := show;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     if !link_handler == show then link_handler := (fun _ -> ()));
-  Logseq_el.fragment [controls (fun () -> show "") close;
+  Logseq_el.fragment [controls (fun () -> show None) close;
     reactive (function None -> Logseq_el.fragment []
-      | Some (_,key) -> panel ~loader ~close ~online ~key) (Signal.value target)])
+      | Some (_,key) -> panel ~workspace:None ~loader ~close ~online ~key) (Signal.value target)])

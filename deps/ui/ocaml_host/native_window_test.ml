@@ -47,7 +47,7 @@ let menu_runtime_regression () =
       check "Unrelated modifier combinations must not suppress a menu action" (!calls=[tag]))
       [6,"z",command;7,"z",command lor shift;8,"x",command;
        9,"c",command;10,"v",command;11,"a",command;
-       28,"w",command;29,"w",command lor shift];
+       27,"w",command;28,"w",command lor shift];
     List.iter (fun (tag,key) ->
       calls := [];
       menu_key_action tag key command key command;

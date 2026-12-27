@@ -17,30 +17,18 @@ module P = Lui_protocol
 let t = Sidebar_state.t
 
 (* Navigation and authored pages share the same icon and text columns. *)
-let sidebar_link_font_size = "var(--lx-sidebar-item-size, 0.8125rem)"
-let sidebar_text = "var(--ls-left-sidebar-text-color)"
-let sidebar_heading = "var(--ls-left-sidebar-heading-color)"
-let sidebar_current = "var(--ls-left-sidebar-current-background)"
-let sidebar_strong = "var(--ls-left-sidebar-current-color)"
-let sidebar_hover = "var(--ls-left-sidebar-hover-background)"
-let sidebar_row_height = 28
-let sidebar_padding = 8
-let sidebar_icon_size = 14
-let sidebar_icon_gap = 6
+let sidebar_text = Ui_navigation.text_color
+let sidebar_heading = Ui_navigation.heading
+let sidebar_current = Ui_navigation.current
+let sidebar_hover = Ui_navigation.hover
+let sidebar_row_height = Ui_navigation.row_height
+let sidebar_padding = Ui_navigation.padding
+let sidebar_icon_size = Ui_navigation.icon_size
+let sidebar_icon_gap = Ui_navigation.icon_gap
 
-let sidebar_focus element =
-  if Ui_services.env_native_block_controls () then
-    Ui_components.with_props
-      [Ui_components.Prop.focus_shadow "inset 0 0 0 2px var(--ls-left-sidebar-focus-color, var(--ls-focus-ring-color))"]
-      element
-  else element
+let sidebar_focus = Ui_navigation.sidebar_focus
 
-let sidebar_row_style ~active =
-  let open Ui_components.Prop in
-  [ cursor `pointer; font_size sidebar_link_font_size; font_weight 500
-  ; line_height "1rem"; foreground (if active then sidebar_strong else sidebar_text)
-  ; hover_foreground sidebar_strong
-  ; hover_background (if active then sidebar_current else sidebar_hover) ]
+let sidebar_row_style = Ui_navigation.row_style
 
 (* Container activation must opt into Press as well as pointer details;
    otherwise a passive text or icon leaf can own the native click. *)
@@ -206,34 +194,21 @@ let plugins_menu st =
            ]))
     ]
 
-(* cljs left_sidebar.cljs x-menu-content: dropdown at the pointer with
-   "Unfavorite" (favorites only) + "Open in sidebar", icons and keycap
-   shortcuts; content-props class w-60 *)
-let lp_menu_items st ~close ~target ~recent =
-  let item key label icon_name caps on_click =
-    Menu_item.dropdown_el ~key:("lp-" ^ key) ~label ~height:33
-      ~icon:(Icons.name_ref icon_name)
-      ~after:(match caps with [] -> [] | _ -> [ menu_sc caps ])
-      ~on_click:(fun () -> close (); on_click ()) ()
-  in
-  (if recent then []
-   else
-     [ item "unfavorite" (t "page/unfavorite") "star-off"
-         (Keymap_record.keycaps "mod+shift+f")
-         (fun () ->
-           if Wire.is_uuid_string target then Sidebar_state.unfavorite st target)
-     ])
-  @ [ item "open-sidebar" (t "sidebar.right/open") "layout-sidebar-right"
-        [ {js|⇧|js}; "Click" ]
-        (fun () -> Sidebar_state.open_ref st target) ]
-;;
+(* A favorite has one action, in its dots menu and at the pointer. *)
+let favorite_menu_items st ~close ~target =
+  [ Menu_item.dropdown_el ~key:"lp-unfavorite" ~label:(t "page/unfavorite") ~height:33
+      ~icon:(Icons.name_ref "star-off")
+      ~after:[ menu_sc (Keymap_record.keycaps "mod+shift+f") ]
+      ~on_click:(fun () ->
+        close ();
+        if Wire.is_uuid_string target then Sidebar_state.unfavorite st target) () ]
 
 let lp_menu st =
   match !Sidebar_state.lp_ctx with
   | None -> spacer ~key:"lp-none" []
-  | Some (target, recent, ax, atop, abot) ->
+  | Some (target, ax, atop, abot) ->
       let items =
-        lp_menu_items st ~target ~recent
+        favorite_menu_items st ~target
           ~close:(fun () -> Sidebar_state.close_menu st)
       in
       (* cljs popup-show! anchors the dropdown to the event target:
@@ -433,7 +408,7 @@ let sidebar_foreground = "hsl(var(--foreground))"
 
 (* cljs sidebar-item: wrapper div gets the nav class (+ `active`), the
    inner `a.item` also gets `active` when the route matches *)
-let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?href ?link_id
+let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?href ?link_id
     ?(opens_dialog = false) ~on_click
     ?(more = Logseq_el.nothing) () =
  Lui_elements.scoped (fun context ->
@@ -480,17 +455,10 @@ let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?h
        closest/query, which native snapshot hosts cannot run — there the
        row must stay out of the tab order rather than focusable-but-inert *)
     (not (Ui_services.env_native_block_controls ()))
-    && (match href, on_shift_click with
-        | Some _, _ -> false
-        | None, None when opens_dialog -> false
-        | _ -> true)
+    && Option.is_none href && not opens_dialog
   in
   if needs_kb then
-    Sidebar_state.register_kb_action key (fun shift ->
-      (* mirror arm_press: shift activates the sidebar-open action *)
-      match shift, on_shift_click with
-      | true, Some shift_click -> shift_click ()
-      | _ -> on_click ());
+    Sidebar_state.register_kb_action key on_click;
   (* Links and buttons own their hints. Pressable rows use the wrapper
      on both hosts, with keyboard dispatch attributes only on the web. *)
   let wrapper_attrs rev =
@@ -500,8 +468,8 @@ let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?h
     else [] in
   (box ~key ~style_class:(class_ ^ act)
     ~data_attrs:(reactive wrapper_attrs revision)
-    [ (match href, on_shift_click with
-       | Some url, _ -> (fun content ->
+    [ (match href with
+       | Some url -> (fun content ->
            (* cljs sidebar-item always navigates via the SPA path; web
               Link alone can paint :active without calling on_click.
               On the retained host, only the press may start navigation:
@@ -511,11 +479,8 @@ let nav_link ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_click ?h
            sidebar_focus (link ?url ?accessibility_identifier:link_id ~target:`self_ ~data_attrs:(reactive attributes revision)
              ~container_relative_frame:`horizontal
              ~on_press:(fun _ -> on_click ()) [content]))
-       | None, None when opens_dialog -> sidebar_focus
-       | None, None -> Ui_parts.pressable ~on_press:(fun _ -> on_click ())
-       | None, Some shift_click -> arm_press ~on_press_detail:(function
-           | d ->
-               if d.modifiers land 2 <> 0 then shift_click () else on_click ()))
+       | None when opens_dialog -> sidebar_focus
+       | None -> Ui_parts.pressable ~on_press:(fun _ -> on_click ()))
         (Ui_components.with_props
            (Ui_components.Prop.padding_left sidebar_padding
             :: Ui_components.Prop.padding_right sidebar_padding
@@ -650,9 +615,6 @@ let nav_group ms st =
                        ~active:(route = Model.Journals || route = Model.Home)
                        ~title:(t "nav/journals") ~icon_name:"calendar"
                        ~shortcut:"go/journals"
-                       ~on_shift_click:(fun () ->
-                         Page_ops.cancel_title_navigation ();
-                         Sidebar_state.open_today_journal st)
                        ~on_click:(fun () ->
                          Page_ops.after_title_edit (fun () ->
                            ignore
@@ -682,10 +644,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
   let go_page modifiers =
     if Sidebar_state.tab_modifier ~ctrl:(modifiers land 1 <> 0) ~meta:(modifiers land 4 <> 0) then
       Sidebar_state.open_ref_in_tab lp_ref
-    else if modifiers land 2 <> 0 then
-      match p.Model.page_uuid with
-      | Some u -> Sidebar_state.open_uuid st u
-      | None -> ()
+    else if modifiers land 2 <> 0 then Layout_state.open_beside lp_ref
     else
       (* cljs page-name -> redirect-to-page! prefers :block/uuid so the
          hash is #/page/<uuid>, matching master's recent/favorite clicks. *)
@@ -722,7 +681,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
   in
   (* The row remains passive; the dots menu owns its own trigger and popup. *)
   let page_menu_items =
-    lp_menu_items st ~target:lp_ref ~recent ~close:(fun () -> ())
+    favorite_menu_items st ~target:lp_ref ~close:(fun () -> ())
   in
   let css_transform = Ui_services.env_css_transform_icons () in
   (* The web anchor already includes the trigger scale. *)
@@ -800,15 +759,13 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                go_page d.Lui_protocol.modifiers))
           (box ~style_class:"sidebar-page-navigation"
             ~data_attrs:
-              [ ("data-lp-ref", lp_ref)
-              ; ("data-lp-recent", if recent then "1" else "0") ]
+              [ ("data-lp-ref", lp_ref) ]
             ~on_pointer_down:(in_pointer_order drag_down)
             [ row ~cross:`center ~main:`space_between
            ~style_class:"link-item group"
            ~height:sidebar_row_height ~padding_horizontal:sidebar_padding ~corner_radius:6
            ~data_attrs:
-             [ ("data-lp-ref", lp_ref)
-             ; ("data-lp-recent", if recent then "1" else "0") ]
+             [ ("data-lp-ref", lp_ref) ]
            [ row ~cross:`center ~style_class:"page-icon" ~margin_right:sidebar_icon_gap ~shrink:0.
                [ Icon_picker.page_icon_el ~size:(float sidebar_icon_size) p ]
            ; Ui_components.with_props
@@ -819,9 +776,10 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                   (* Only clipped titles get a tooltip on hover or focus. *)
                   ~data_attrs:[("data-full-title", Model.navigation_title p)]
                   []) ]
-            ; mask ])
+            ; (if recent then Logseq_el.nothing else mask) ])
+        ] @ (if recent then [] else
         (* The menu button is outside the navigation target. *)
-        ; Ui_components.with_props
+        [ Ui_components.with_props
             [ Ui_components.Prop.position `absolute
             ; Ui_components.Prop.inset_top 0.
             ; Ui_components.Prop.inset_right 4. ]
@@ -834,7 +792,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                          "hsl(var(--secondary-foreground))" ]
                    else [])
                   (box ~width:sidebar_row_height ~height:sidebar_row_height [page_action (Signal.value hovered)]) ])
-        ] @ (if recent then [] else
+        ] @
           Drag_drop.marker ~source:(Signal.value st.Sidebar_state.favorite_drop) (function
             | Some drop when p.Model.page_uuid = Some drop.Sidebar_state.drop_target ->
                 Some drop.Sidebar_state.drop_placement
@@ -846,14 +804,6 @@ let sidebar_page_key (p : Model.page) =
   ( Option.value p.Model.page_uuid ~default:p.Model.page_title
   , Model.navigation_title p
   , Model.page_node_icon p )
-
-let disclosure_triangle progress =
-  let angle = progress *. Float.pi /. 2. in
-  let c = cos angle and s = sin angle in
-  let point x y = (8. +. c *. x -. s *. y, 8. +. s *. x +. c *. y) in
-  let x, y = point (-2.) (-3.) and u, v = point 3. 0. and a, b = point (-2.) 3. in
-  [fill_path ~color:"var(--ls-left-sidebar-caret-color)"
-     ~commands:[Move_to (x, y); Line_to (u, v); Line_to (a, b); Close]]
 
 let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_class
     ~recent =
@@ -887,64 +837,9 @@ let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_c
                              ~default:p.Model.page_title)) ])
         items_sig ]
   in
-  let caret, body =
-    if Ui_services.env_css_animations () then
-      (paint ~width:16 ~height:16 ~style_class:"sidebar-caret"
-         ~ops:(disclosure_triangle 0.) [],
-       Ui_parts.class_signal collapsed
-         (fun c -> "bd ls-foldable-content" ^ if c then " is-collapsed" else "")
-         (box ~key:(key ^ "-bd") ~inert:(reactive Fun.id collapsed)
-            [ box ~min_width:0 ~min_height:0 contents ]))
-    else
-      let progress = Ui_effect.transition_progress ctx ~duration_ms:150
-        ~target:(fun closed -> if closed then 0. else 1.) collapsed in
-      let height pages fraction =
-        if fraction = 0. then 0
-        else
-          let rows = max 1 (List.length pages) in
-          Float.to_int (Float.round (float (sidebar_row_height * rows) *. fraction)) in
-      (* A positive fraction can still round to zero, leaving the list unclipped. *)
-      let visible pages fraction = height pages fraction > 0 in
-      (paint ~width:16 ~height:16 ~ops:(reactive disclosure_triangle progress) [],
-       if_ ~test:(reactive visible items_sig progress)
-         (Ui_parts.int_prop P.MaxHeight ~value:(reactive height items_sig progress)
-            (Ui_components.with_props [Ui_components.Prop.overflow `hidden]
-               (box ~key:(key ^ "-bd") ~style_class:"bd"
-                  ~inert:(reactive Fun.id collapsed) contents))))
-  in
-  let cls_sig =
-    Signal.map2
-      (fun ps collapsed ->
-        "sidebar-content-group " ^ class_
-        ^ (if ps = [] then "" else " has-children")
-        ^ if collapsed then "" else " is-expand")
-      items_sig
-      collapsed
-  in
-  Ui_parts.class_signal cls_sig (fun cls -> cls)
-    (box ~key
-       [ column ~key:(key ^ "-inner")
-           ~style_class:"sidebar-content-group-inner"
-           [ sidebar_focus (Ui_components.with_props
-               [ Ui_components.Prop.position `sticky
-               ; Ui_components.Prop.inset_top (-4.)
-               ; Ui_components.Prop.z_index 2
-               ; Ui_components.Prop.padding_left sidebar_padding
-               ; Ui_components.Prop.padding_right sidebar_padding
-               ; Ui_components.Prop.hover_background sidebar_hover
-               ; Ui_components.Prop.hover_foreground sidebar_strong ]
-               (button ~key:(key ^ "-hd") ~variant:`ghost ~text:"" ~label
-                  ~main:`start ~cross:`center ~gap:2 ~height:28 ~corner_radius:6
-                  ~border_width:0 ~padding:0 ~background:"var(--left-sidebar-bg-color)"
-                  ~foreground:sidebar_heading ~style_class:"hd"
-                  ~data_attrs:(reactive (fun c ->
-                    ["aria-expanded", string_of_bool (not c); "data-tooltip", ""]) collapsed)
-                  ~on_press:(fun _ -> Sidebar_state.toggle_group_collapsed st class_)
-                  [ Ui_components.with_props [Ui_components.Prop.overflow `hidden]
-                      (text ~font_size:"0.75rem" ~line_height:"1rem" ~font_weight:500
-                         ~white_space:`nowrap ~text_overflow:`ellipsis ~min_width:0 ~value:label [])
-                  ; caret ]))
-           ; body ] ]))
+  Ui_navigation.sidebar_group ctx ~key ~class_ ~label:(Signal.constant ctx.ui_scheduler label)
+    ~collapsed ~toggle:(fun () -> Sidebar_state.toggle_group_collapsed st class_)
+    ~items_sig ~actions:[] contents)
 
 let favorites_group st =
   content_group st ~key:"fav" ~class_:"favorites" ~label:(t "sidebar.left/favorites")
@@ -1183,7 +1078,7 @@ let graphs_selector ?(inline_indicator = false) st (ms : Model.t Signal.signal) 
         ] ]))
 ;;
 
-let contents (ms : Model.t Signal.signal) : t =
+let contents ms groups : t =
  Lui_elements.scoped (fun _ ->
   let st = Sidebar_state.ensure ms in
   (Ui_components.with_props
@@ -1194,8 +1089,36 @@ let contents (ms : Model.t Signal.signal) : t =
     (scroll ~key:"ls-contents" ~grow:1. ~min_height:0 ~orientation:`vertical
        ~accessibility_identifier:"left-sidebar-scroll"
        ~style_class:"sidebar-contents-container"
-       [ column ~key:"ls-groups" ~gap:12 ~min_width:0
-           [ favorites_group st; recents_group st ] ])))
+       [ Plugin_popup_view.widgets Sidebar_widget
+       ; column ~key:"ls-groups" ~gap:12 ~min_width:0
+           (List.map (function
+              | `Favorites -> favorites_group st
+              | `Recents -> recents_group st) groups) ])))
+
+let when_enabled ms render =
+  reactive ~equal:(fun a b -> Model.sidebar_enabled a = Model.sidebar_enabled b)
+    (fun model -> if Model.sidebar_enabled model then render () else Logseq_el.nothing) ms
+
+let panel ms st ~graph =
+  Lui_elements.scoped (fun context ->
+    reactive (fun _ ->
+      match Workspace_sdk.Sidebar.content () with
+      | `Surface key ->
+          column ~grow:1. ~min_height:0
+            [ Plugin_popup_view.widgets Sidebar_widget; Plugin_popup_view.sidebar ~key ]
+      | `Sections (header, body) ->
+          let slots =
+            match header with
+            | [] -> []
+            | _ ->
+                [column ~key:"ls-head" ~gap:4 ~margin_bottom:4 ~style_class:"sidebar-header-container"
+                  (List.map (function
+                    | `Graph -> graph ()
+                    | `Navigation -> nav_group ms st) header)] in
+          Ui_components.with_props [Ui_components.Prop.position `relative]
+            (column ~key:"ls-wrap" ~grow:1. ~min_height:0 ~margin_top:4 ~style_class:"wrap"
+              (slots @ [contents ms body])))
+      (Workspace_sdk.Sidebar.revision context))
 
 let menus (ms : Model.t Signal.signal) : t =
   let st = Sidebar_state.ensure ms in

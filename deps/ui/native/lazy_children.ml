@@ -116,7 +116,7 @@ let uuids_of_payload payload =
 (* SDL keeps the row spacer and its measured extent when content leaves the
    viewport. Nearby rows can enter through a single batched mount event. *)
 let lazy_rows ?on_end ?(on_scroll_target = fun _ _ _ -> ()) ?(initial_rows = 0)
-    ~active_key ~key ~cmp ~mount ~estimate_height source : t =
+    ?editor_key ~active_key ~key ~cmp ~mount ~estimate_height source : t =
  Lui_elements.custom (fun ctx parent ->
   if Lui_ui.host ctx <> Lui_protocol.GenericHost then
     Lui_elements.mount ctx ?parent (Lui_elements.keyed ~source ~key ~cmp ~mount)
@@ -154,10 +154,16 @@ let lazy_rows ?on_end ?(on_scroll_target = fun _ _ _ -> ()) ?(initial_rows = 0)
              (fun row_ctx bs ->
              let b = Signal.get bs in
              let uuid = key b in
+             let editor = match editor_key with Some identify -> identify b | None -> uuid in
              let eager = !warmup > 0 in
              if eager then decr warmup;
              (* An editor can become active before its new row is registered. *)
-             let near = Signal.state sched (eager || pinned uuid) in
+             let near = Signal.state sched (eager || pinned editor) in
+             if editor <> uuid then
+               Option.iter (fun active ->
+                 ignore (Signal.own row_ctx.ui_scope
+                   (Signal.subscribe ~emit_initial:false active (fun target ->
+                     if target = Some editor then Signal.set near true)))) active_key;
              Hashtbl.replace near_states uuid near;
              Signal.on_dispose row_ctx.Lui_ui.ui_scope (fun () ->
                match Hashtbl.find_opt near_states uuid with
@@ -165,7 +171,7 @@ let lazy_rows ?on_end ?(on_scroll_target = fun _ _ _ -> ()) ?(initial_rows = 0)
                | _ -> ());
              let near_sig = Logseq_el.own row_ctx (Signal.value near) in
              let node = Lui_elements.mount row_ctx (Virt_list.lazy_row ~node_key:uuid ~key:uuid ~estimate_size:(fun _ -> estimate_height b)
-               ~pinned:(fun () -> pinned uuid)
+               ~pinned:(fun () -> pinned editor)
                near near_sig (fun () -> mount bs)) in
              on_scroll_target row_ctx uuid (fun () ->
                let node = Lui_runtime.canonical_node row_ctx.Lui_ui.ui_application node in
