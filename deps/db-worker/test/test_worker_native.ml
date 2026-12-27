@@ -1048,6 +1048,8 @@ let () =
   check "filename stops before an incomplete UTF-8 scalar"
     (let prefix = String.make 254 'a' in
      Sanitize_filename.of_string (prefix ^ "中") = prefix);
+  check "PDF annotation names remove controls without splitting Unicode text"
+    (Gp_exporter.pdf_annotation_md_name "A😀\u{85}中.pdf" = "hls__A😀中.md");
   check "limited empty-pattern split keeps the suffix after an astral character"
     (Edn_eval.split_regex "😀ab" "" 3 =
      Datascript.[String ""; String "😀"; String "ab"]);
