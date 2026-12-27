@@ -234,7 +234,7 @@ export function assertHandbookArticleHeader(actual,reference) {
 
 export const handbookArticleHeaderReference={
   titleAlign:'left',titleInkOffset:0,
-  back:{x:13,y:7,width:292,height:40},title:{x:39,y:13,width:266,height:28},
+  back:{x:13,y:13,width:292,height:28},title:{x:39,y:13,width:266,height:28},
   icons:[{x:13,y:18,width:18,height:18},{x:359,y:18,width:18,height:18},{x:389,y:18,width:18,height:18}],
   actions:[{x:359,y:18,width:18,height:18},{x:389,y:18,width:18,height:18}]
 };
@@ -314,7 +314,7 @@ export const handbookDesktopReference = {
   "cards": [
     {
       "rect": {
-        "height": 64,
+        "height": 97,
         "width": 386,
         "x": 845,
         "y": 195.8125
@@ -327,10 +327,10 @@ export const handbookDesktopReference = {
     },
     {
       "rect": {
-        "height": 64,
+        "height": 90.1875,
         "width": 386,
         "x": 845,
-        "y": 267.8125
+        "y": 300.8125
       },
       "background": "rgb(247, 247, 247)",
       "font": "14px",
@@ -345,7 +345,7 @@ export const handbookDesktopReference = {
         "height": 72,
         "width": 187,
         "x": 845,
-        "y": 379.8125
+        "y": 439
       },
       "background": "rgb(247, 247, 247)",
       "font": "16px",
@@ -358,7 +358,7 @@ export const handbookDesktopReference = {
         "height": 72,
         "width": 187,
         "x": 1044,
-        "y": 379.8125
+        "y": 439
       },
       "background": "rgb(247, 247, 247)",
       "font": "16px",
@@ -371,7 +371,7 @@ export const handbookDesktopReference = {
         "height": 72,
         "width": 187,
         "x": 845,
-        "y": 463.8125
+        "y": 523
       },
       "background": "rgb(247, 247, 247)",
       "font": "16px",
