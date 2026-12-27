@@ -303,7 +303,7 @@
                     _ (api-editor/remove_block_property uuid' "score")
                     removed (api-editor/get_block_property uuid' "score")]
               (is (= 8 (or (some-> value (aget "value")) value)))
-              (is (or (some? (some-> properties (aget ":plugin.property._test_plugin/score")))
+              (is (or (some? (some-> properties (aget ":user.property/score")))
                       (some? (some-> properties (aget "score")))))
               (is (some? page-properties))
               (is (nil? removed)))))
@@ -338,7 +338,7 @@
                     negative-value (api-editor/get_block_property uuid-a "rating")
                     _ (api-editor/upsert_block_property uuid-a "rating" 2 nil)
                     two-owner (test-helper/find-block-by-content "alpha")
-                    value-block-id (:db/id (:plugin.property._test_plugin/rating two-owner))
+                    value-block-id (:db/id (:user.property/rating two-owner))
                     _ (api-editor/upsert_block_property uuid-b "rating" value-block-id nil)
                     coincidental-value (api-editor/get_block_property uuid-b "rating")
                     bravo-after (test-helper/find-block-by-content "bravo")
@@ -352,10 +352,10 @@
               (is (some? value-block-id))
               (is (= value-block-id (property-written-value coincidental-value)))
               (is (= value-block-id
-                     (property-written-value (get bravo-after :plugin.property._test_plugin/rating))))
+                     (property-written-value (get bravo-after :user.property/rating))))
               (is (not= 2 (property-written-value coincidental-value)))
               (is (= 2 (property-written-value referenced-value)))
-              (is (= value-block-id (:db/id (:plugin.property._test_plugin/rating referenced-owner))))
+              (is (= value-block-id (:db/id (:user.property/rating referenced-owner))))
               (is (= value-block-id (property-written-value explicit-literal))))))
         (p/catch (fn [error]
                    (is false (str error))))
@@ -367,7 +367,7 @@
     (-> (api-test/with-plugin-api
           (fn []
             (p/let [block-id (str (:block/uuid (test-helper/find-block-by-content "alpha")))
-                    values #(:plugin.property._test_plugin/shade (test-helper/find-block-by-content "alpha"))
+                    values #(:user.property/shade (test-helper/find-block-by-content "alpha"))
                     _ (api-editor/upsert_block_property block-id "shade" #js ["blue" "orange"] nil)
                     blue-id (some #(when (= "blue" (:block/title %)) (:db/id %)) (values))
                     _ (is (pos-int? blue-id))
@@ -387,9 +387,9 @@
                     uuid' (str (:block/uuid alpha))
                     _ (db-based-api/upsert-property "rating" #js {:type "number"} nil)
                     db-conn (conn/get-db (state/get-current-repo) false)
-                    property (d/entity @db-conn :plugin.property._test_plugin/rating)
+                    property (d/entity @db-conn :user.property/rating)
                     default-uuid (outliner-property/create-property-text-block!
-                                  db-conn nil :plugin.property._test_plugin/rating "5" {:set-block-property? false})
+                                  db-conn nil :user.property/rating "5" {:set-block-property? false})
                     _ (outliner-property/set-block-property!
                        db-conn (:db/id property) :logseq.property/default-value
                        (:db/id (d/entity @db-conn [:block/uuid default-uuid])))
@@ -397,7 +397,7 @@
                     set-value (api-editor/get_block_property uuid' "rating")
                     _ (api-editor/upsert_block_property uuid' "rating" nil nil)
                     after (test-helper/find-block-by-content "alpha")
-                    cleared (get after :plugin.property._test_plugin/rating)]
+                    cleared (get after :user.property/rating)]
               (is (= 8 (property-written-value set-value)))
               (is (= :logseq.property/empty-placeholder (:db/ident cleared)))
               (is (not= 5 (property-written-value cleared))))))

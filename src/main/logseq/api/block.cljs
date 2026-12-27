@@ -9,13 +9,17 @@
             [frontend.modules.outliner.ui :as ui-outliner-tx]
             [frontend.state :as state]
             [frontend.util :as util]
+            [goog.object :as gobj]
             [logseq.db.frontend.db-ident :as db-ident]
+            [logseq.db.frontend.property :as db-property]
             [logseq.db.frontend.property.type :as db-property-type]
             [logseq.sdk.utils :as sdk-utils]
             [promesa.core :as p]))
 
 (def plugin-property-prefix "plugin.property.")
 (def plugin-class-prefix "plugin.class.")
+(def user-property-prefix db-property/default-user-namespace)
+(def user-class-prefix "user.class")
 
 (defn sanitize-user-property-name
   [k]
@@ -25,21 +29,48 @@
         (string/replace #"^[:_\s]+" ""))
     (str k)))
 
-(defn get-sanitized-plugin-id
+(defn- plugin-local-instance?
+  "True when `plugin` is an LSPlugin.PluginLocal instance (third-party plugin)."
   [^js plugin]
-  (or
-   (when (some-> js/window.LSPlugin (.-PluginLocal))
-     (some->> plugin (.-id) sanitize-user-property-name))
-   "_test_plugin"))
+  (boolean
+   (when (and plugin (exists? js/window))
+     (when-let [PluginLocal (some-> (gobj/get js/window "LSPlugin")
+                                    (gobj/get "PluginLocal"))]
+       (try
+         (instance? PluginLocal plugin)
+         (catch :default _
+           false))))))
+
+(defn- caller-plugin-id
+  []
+  (when (exists? js/window)
+    (gobj/get js/window "$$callerPluginID")))
+
+(defn get-sanitized-plugin-id
+  "Plugin id for a PluginLocal caller, otherwise nil for authenticated HTTP API / user calls.
+
+  Plugin APIs bind `this` to PluginLocal and also set window.$$callerPluginID.
+  Local HTTP API /api calls invoke the same functions with no plugin object."
+  [^js plugin]
+  (cond
+    (plugin-local-instance? plugin)
+    (or (some->> (.-id plugin) sanitize-user-property-name)
+        (throw (ex-info "Can't get current plugin id"
+                        {:plugin plugin})))
+
+    :else
+    (some-> (caller-plugin-id) sanitize-user-property-name)))
+
+(defn plugin-caller?
+  "True when the current API call is from a third-party PluginLocal plugin."
+  [plugin]
+  (some? (get-sanitized-plugin-id plugin)))
 
 (defn resolve-property-prefix-for-db
   [^js plugin]
-  (let [plugin-id (get-sanitized-plugin-id plugin)]
-    (when-not plugin-id
-      (js/console.error "Can't get current plugin id")
-      (throw (ex-info "Can't get current plugin id"
-                      {:plugin plugin})))
-    (str plugin-property-prefix plugin-id)))
+  (if-let [plugin-id (get-sanitized-plugin-id plugin)]
+    (str plugin-property-prefix plugin-id)
+    user-property-prefix))
 
 (defn- property-name->title
   [property-name]
@@ -53,31 +84,43 @@
 (defn get-db-ident-from-property-name
   "Resolves a property :db/ident.
 
-  Unqualified names stay in the caller's plugin namespace. Qualified idents
-  (`user.property/…`, `logseq.property/…`, `plugin.property.<id>/…`) are used
-  as-is so a plugin can set values on an existing property without taking over
-  short names."
+  Unqualified names stay in the caller's namespace (`plugin.property.<id>` for
+  PluginLocal plugins, `user.property` for authenticated HTTP API callers).
+  Qualified idents (`user.property/…`, `logseq.property/…`,
+  `plugin.property.<id>/…`) are used as-is so a caller can set values on an
+  existing property without taking over short names."
   [property-name plugin]
   (let [property-name' (property-name->title property-name)
         property-key (keyword property-name')]
     (if (qualified-keyword? property-key)
       property-key
-      (let [plugin-ns (resolve-property-prefix-for-db plugin)]
-        (keyword plugin-ns (db-ident/normalize-ident-name-part property-name'))))))
+      (let [property-ns (resolve-property-prefix-for-db plugin)]
+        (keyword property-ns (db-ident/normalize-ident-name-part property-name'))))))
 
 (defn resolve-class-prefix-for-db
   [^js plugin]
-  (let [plugin-id (get-sanitized-plugin-id plugin)]
-    (when-not plugin-id
-      (js/console.error "Can't get current plugin id")
-      (throw (ex-info "Can't get current plugin id"
-                      {:plugin plugin})))
-    (str plugin-class-prefix plugin-id)))
+  (if-let [plugin-id (get-sanitized-plugin-id plugin)]
+    (str plugin-class-prefix plugin-id)
+    user-class-prefix))
 
 (defn plugin-property-key?
   [ident]
   (and (qualified-keyword? ident)
        (string/starts-with? (namespace ident) plugin-property-prefix)))
+
+(defn user-property-key?
+  [ident]
+  (and (qualified-keyword? ident)
+       (= user-property-prefix (namespace ident))))
+
+(defn caller-can-remove-property?
+  "Plugins may only remove their own `plugin.property.<id>/*` properties.
+   Authenticated HTTP API callers may remove unused `user.property/*` properties."
+  [plugin property-ident]
+  (let [ident-ns (namespace property-ident)]
+    (if-let [plugin-id (get-sanitized-plugin-id plugin)]
+      (= (str plugin-property-prefix plugin-id) ident-ns)
+      (user-property-key? property-ident))))
 
 (defn into-readable-db-properties
   [properties]
@@ -88,7 +131,8 @@
 (defn parse-property-json-value-if-need
   [ident property-value]
   (if (and (string? property-value)
-           (plugin-property-key? ident))
+           (or (plugin-property-key? ident)
+               (user-property-key? ident)))
     (p/let [prop (db-async/<get-block (state/get-current-repo) ident {:children? false})]
       (if (= (:logseq.property/type prop) :json)
         (try
@@ -99,11 +143,13 @@
     property-value))
 
 (defn ensure-property-upsert-control
-  "Plugin should only upsert its own properties"
+  "Callers may only upsert properties in their own namespace."
   [plugin property-ident property-name]
   (when-not (= (resolve-property-prefix-for-db plugin)
                (namespace property-ident))
-    (throw (ex-info "Plugins can only upsert its own properties"
+    (throw (ex-info (if (plugin-caller? plugin)
+                      "Plugins can only upsert its own properties"
+                      "HTTP API can only upsert user properties")
                     {:property property-name
                      :property-ident property-ident}))))
 
