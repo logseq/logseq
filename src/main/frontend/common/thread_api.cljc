@@ -33,19 +33,47 @@
          (throw e)))))
 
 #?(:cljs
+   (defn- writable-data
+     "`data`, an error's, as transit writes it: each part of it that doesn't
+     write (a fn, say) as its text, all else as it is (a record as a map).
+     It walks into a collection only when the whole doesn't write, and only
+     so far (16 levels, 256 items in one, 512 writes), what's beyond as its
+     text, printed short: data cyclic (a JS object that holds itself) or deep
+     can't keep it going. `data` itself, a map, stays one."
+     [data]
+     (let [writes (volatile! 0)
+           as-text #(binding [*print-level* 4 *print-length* 16] (pr-str %))
+           writes? (fn [x]
+                     (vswap! writes inc)
+                     (try (ldb/write-transit-str x) true (catch :default _ false)))
+           walk (fn walk [x depth]
+                  (let [walk' #(walk % (inc depth))]
+                    (cond
+                      (> @writes 512) (as-text x)
+                      (writes? x) x
+                      (or (not (coll? x)) (>= depth 16)
+                          (and (pos? depth) (< 256 (bounded-count 257 x))))
+                      (as-text x)
+                      (map? x) (into {} (map (fn [[k v]] [(walk' k) (walk' v)])) x)
+                      (vector? x) (mapv walk' x)
+                      (set? x) (into #{} (map walk') x)
+                      :else (apply list (map walk' x)))))]
+       (walk data 0))))
+
+#?(:cljs
    (defn- error->transit-str
      "What a call threw, `e`, as a transit-str, for the caller to read back
      (`remote-error`). Should it not write (a fn in an ex-info's data, say),
      as an ex-info with its message and its data, what of that doesn't write
-     as text."
+     as text (`writable-data`). Only a throw comes here, after its write
+     failed: a call that succeeds never does."
      [e qualified-kw-str]
      (try
        (write-transit-str-with-catch e qualified-kw-str)
        (catch :default _
-         (let [writable #(try (ldb/write-transit-str %) % (catch :default _ (pr-str %)))]
-           (ldb/write-transit-str
-            (ex-info (or (ex-message e) (str e))
-                     (-> (ex-data e) (update-keys writable) (update-vals writable)))))))))
+         (ldb/write-transit-str
+          (ex-info (or (ex-message e) (str e))
+                   (writable-data (ex-data e))))))))
 
 #?(:cljs
    (defn remote-function
