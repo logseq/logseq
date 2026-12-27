@@ -19,20 +19,20 @@ let supports (m:C.model) (file:C.file) = match file.mime with
   | "application/pdf" -> m.pdf
   | _ -> m.vision
 
-let input messages d =
+let input d =
   let text = Ui_unicode.trim_js_whitespace d.text in
   let text = match d.notes with
     | [] -> text
     | notes -> text ^ "\n\n" ^ G.quote_untrusted_notes
         (String.concat "\n\n" (List.map (fun note -> note.content) notes)) in
-  messages @ [{ G.role = User; text }]
+  [{ G.role = User; text }]
 
-let validate messages model d =
+let validate model d =
   let size = List.fold_left (fun total (f:C.file) -> total + f.size) 0 d.files in
   if not (files_fit (List.length d.files) (float size)) then Error "chats/file-large"
   else if not (List.for_all (supports model) d.files) then Error "chats/unsupported"
   else
-    let items = input messages d in
+    let items = input d in
     if C.text_fits items d.files then Ok items else Error "chats/text-large"
 
 let recall messages index =

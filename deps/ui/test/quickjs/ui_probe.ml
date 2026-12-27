@@ -609,6 +609,120 @@ let browser_commit_probe scheduler =
   Layout_state.st_ref := saved_state;
   Runtime.current_repo := saved_repo
 
+let chat_context_probe () =
+  let module C = Chats_client in
+  let module G = Chats_graph in
+  let module P = Chats_context in
+  let model : C.model = {provider=Anthropic; slug="tiny"; name="Tiny"; window=4096; vision=false; pdf=false} in
+  let contains s part = List.exists (String.starts_with ~prefix:part) (String.split_on_char '\n' s) in
+  let calls = ref [] and events = ref [] in
+  let worker : C.worker = {provider=Anthropic; pending=None; write=Option.iter (fun line ->
+    calls := Js.Json.parseExn line :: !calls)} in
+  Hashtbl.add C.workers Anthropic worker;
+  let call () = List.hd !calls in
+  let request () = Option.get worker.pending in
+  let input () = C.field "input" (call ()) |> Js.Json.decodeArray |> Option.get |> Array.to_list
+      |> List.map (C.str "content") in
+  let reply id text =
+    C.handle worker (Some (C.obj ["id", C.number id; "type", Js.Json.string "complete";
+                                  "text", Js.Json.string text])) in
+  let complete text = reply (request ()).id text in
+  let t = P.create () in
+  P.bind t model;
+  let pair i =
+    let body prefix = prefix ^ string_of_int i ^ " " ^ String.make 312 'x' in
+    [{G.role=User; text=body "question"}; {G.role=Assistant; text=body "answer"}] in
+  let history = List.init 10 pair |> List.concat in
+  let send history =
+    let run = Result.get_ok (P.prepare t ~model ~history ~grant:None ~files:[]
+      [{G.role=User; text="Live instructions"}]) in
+    run (fun event -> events := event :: !events) in
+  P.prefetch t model history;
+  let first = request () in
+  check "background compaction is tool-free and stays off the transcript"
+    (first.background && Js.Json.decodeArray (C.field "tools" (call ())) = Some [||] &&
+     Js.Json.decodeArray (C.field "files" (call ())) = Some [||] && !events = []);
+  let cancel = send history in
+  check "a foreground request preempts background work"
+    ((request ()).id <> first.id && C.str "type" (List.nth !calls 1) = "cancel" &&
+     List.length (input ()) = 21);
+  reply first.id "Stale";
+  check "late summary cannot replace a live request" (t.covered = 0 && !events = []);
+  cancel ();
+  P.prefetch t model history;
+  complete "Original decisions";
+  let covered = t.covered in
+  check "summary replaces complete old pairs only" (covered > 0 && covered mod 2 = 0 &&
+    List.drop 1 (P.project t history) = List.drop covered history && List.length history = 20);
+  let more = history @ List.concat (List.init 12 (fun i -> pair (i+10))) in
+  let cancel = send more in
+  let prompt = List.hd (input ()) in
+  check "incremental summary uses the previous summary and excludes live input"
+    (contains prompt "Original decisions" && not (contains prompt "question0 ") &&
+     not (contains prompt "Live instructions") && !events = []);
+  complete "Updated decisions";
+  if t.covered = covered then complete "Updated decisions";
+  check "only the actual request sees the summary, recent messages and current prompt"
+    (t.covered > covered && List.hd (List.rev (input ())) = "Live instructions" &&
+     contains (List.hd (input ())) "Updated decisions" &&
+     List.nth (List.rev (input ())) 1 = (List.hd (List.rev more)).text && !events = []);
+  cancel ();
+  P.bind t {model with slug="other"};
+  check "a model change drops the old summary" (P.project t history = history);
+  let cancel = send more in
+  let reject reason =
+    C.handle worker (Some (C.obj ["id",C.number (request ()).id; "type", Js.Json.string "error";
+                                   "reason",Js.Json.string reason])) in
+  reject "network";
+  check "a failed blocking summary never advances history"
+    (t.covered = 0 && worker.pending = None && !events = [C.Error "network"]);
+  cancel ();
+  events := [];
+  let run = Result.get_ok (P.prepare t ~model ~history ~grant:None ~files:[]
+    [{G.role=User; text="New prompt"}]) in
+  let cancel = run (fun event -> events := event :: !events) in
+  check "large cloud turns request a token count before inference"
+    (Js.Json.decodeNumber (C.field "countLimit" (call ())) = Some (float (P.budget model)));
+  reject "context-overflow";
+  check "token overflow triggers compaction before retrying" (contains (List.hd (input ())) "User: question0");
+  complete "Summary";
+  check "the retry is counted even if the estimate has fallen below the threshold"
+    (Js.Json.decodeNumber (C.field "countLimit" (call ())) = Some (float (P.budget model)));
+  reject "context-overflow";
+  check "repeated provider overflow stops without replaying the turn"
+    (worker.pending = None && !events = [C.Error "large"]);
+  cancel ();
+  P.reset t;
+  P.bind t model;
+  let long_pair = [{G.role=User; text="Old"}; {role=Assistant; text=String.make 6400 'a'}] in
+  P.prefetch t model long_pair;
+  complete (String.make 750 's');
+  let covered = t.covered in
+  let follow_up = String.make 8184 'x' in
+  let prepared = P.prepare t ~model ~history:long_pair ~grant:None ~files:[]
+    [{G.role=User; text=follow_up}] in
+  check "a fully summarized thread can shrink its cached summary" (covered = 2 && Result.is_ok prepared);
+  let cancel = Result.get_ok prepared (fun event -> events := event :: !events) in
+  check "a shorter summary uses only the previous summary"
+    (contains (List.hd (input ())) (String.make 750 's') &&
+     not (contains (List.hd (input ())) "User: Old"));
+  complete "Shorter";
+  check "shortening preserves coverage and sends the current question"
+    (t.covered = covered && contains (List.hd (input ())) "Shorter" && List.nth (input ()) 1 = follow_up);
+  cancel ();
+  P.reset t;
+  let draft = String.make 9200 'x' in
+  let run = Result.get_ok (P.prepare t ~model ~history:[] ~grant:None ~files:[]
+    [{G.role=User; text=draft}]) in
+  let cancel = run (fun event -> events := event :: !events) in
+  check "an estimated overflow reaches provider counting with the original draft"
+    (input () = [draft] && Js.Json.decodeNumber (C.field "countLimit" (call ())) = Some (float (P.budget model)));
+  reject "context-overflow";
+  check "an oversized current question cannot trigger an empty summary" (worker.pending = None);
+  cancel ();
+  P.reset t;
+  Hashtbl.remove C.workers Anthropic
+
 let chat_save_probe () =
   let open Lui_protocol in
   let turn = Chats_graph.turn None "Follow up" "Saved reply" in
@@ -633,7 +747,7 @@ let chat_save_probe () =
     ignore (Lui_app.start app);
     Runtime.flush_now ();
     app, store in
-  let fixture = {Chats_client.slug="fixture"; name="Fixture"; provider=ChatGPT; vision=true; pdf=true} in
+  let fixture = {Chats_client.slug="fixture"; name="Fixture"; provider=ChatGPT; vision=true; pdf=true; window=128000} in
   saved.model <- Some fixture;
   Chats_client.models := [fixture];
   Hashtbl.add Chats_pane.conversations (repo,42) saved;
@@ -874,6 +988,7 @@ let run path =
   Runtime.app_flush := (fun () -> ignore (Lui_runtime.flush application));
   Runtime.schedule_flush := (fun callback -> callback ());
   chat_preview_probe ();
+  chat_context_probe ();
   chat_save_probe ();
   browser_commit_probe scheduler;
   canvas_reconcile_probe application scheduler;

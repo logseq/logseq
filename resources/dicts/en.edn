@@ -333,7 +333,7 @@
  :chats/steer "Steer"
  :chats/stop "Stop"
  :chats/storage "Completed messages are saved to the Chats page in this graph."
- :chats/text-large "Chat history, your message and text files share a 512 KiB limit. Shorten the message, remove a text file or start a new chat."
+ :chats/text-large "Your message, references and text files exceed 512 KiB. Shorten the message or remove an attachment."
  :chats/thinking "Waiting for a reply…"
  :chats/timeout "Request timed out. Try again."
  :chats/unsupported "This model can’t read an attachment. Switch models or remove the file."
