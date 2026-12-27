@@ -21,6 +21,7 @@ type tree_opts =
   ; open_blocks_only : bool
   ; heading_to_list : bool
   ; include_properties : bool
+  ; include_fenced_tags : bool
   }
 
 val default_tree_opts : tree_opts

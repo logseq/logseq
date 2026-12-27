@@ -57,6 +57,13 @@ type network_services = {
   network_cancel_stream : plugin_id -> int -> bool;
 }
 type t = { identity : unit ref }
+type query_window = {
+  query_spec : query;
+  query_limit : int;
+  query_revision : int;
+  rows : (Json.t * Json.t) list;
+}
+
 type session = {
   broker : t;
   plugin : plugin_id;
@@ -65,8 +72,13 @@ type session = {
   mutable invocations : invocation list;
   mutable registering : bool;
   mutable commands : (command_descriptor * callback_id) list;
+  mutable providers : (workspace_slot * (string * callback_id)) list;
   mutable chrome : (chrome_descriptor * callback_id) list;
   mutable events : (event_kind * callback_id) list;
+  query_windows : (int, query_window) Hashtbl.t;
+  mutable pane_repo : string option;
+  mutable next_opening : int;
+  hidden_panes : (string, unit) Hashtbl.t;
   mutable surfaces : (surface_descriptor * Plugin_ui.node option) list;
   mutable macro_trees : (string * Plugin_ui.node) list;
   renderers : string list;
@@ -154,6 +166,7 @@ let ui_action_services_hook : (unit -> ui_action_services option) ref = ref (fun
 (* Host projection: graph identity and user preferences plugins are
    allowed to see. The shell installs this with its live state; requests
    fail closed with Unsupported before that. *)
+let workspace_hook = ref None
 let host_info_hook = ref None
 
 (* Set by the shell once it actually renders/consumes chrome
@@ -166,8 +179,8 @@ let require_owner t session =
 let open_session ?(renderers = []) broker plugin capabilities =
   let session =
     { broker; plugin; capabilities; closed = false; invocations = [];
-      registering = true; commands = []; chrome = []; surfaces = [];
-      macro_trees = []; renderers;
+      registering = true; commands = []; providers = []; chrome = []; surfaces = []; pane_repo = None; next_opening = 0; hidden_panes = Hashtbl.create 4;
+      query_windows = Hashtbl.create 4; macro_trees = []; renderers;
       settings_schema = []; settings_values = !settings_load_hook plugin; events = [] }
   in
   live_sessions := session :: !live_sessions;
@@ -177,10 +190,17 @@ let session_current t session =
   require_owner t session;
   not session.closed
 
+let has_sidebar session =
+  List.mem_assoc `Sidebar session.providers ||
+  List.exists (fun (d, _) -> surface_kind d = Sidebar_surface) session.surfaces
+
 let activate_commands t session =
   require_owner t session;
   if session.closed then Error Cancelled
   else if not session.registering then Error Invalid_request
+  else if List.exists (fun (d, tree) ->
+    (surface_kind d <> Popup_surface) &&
+    surface_instance_slot d = None && Option.is_none tree) session.surfaces then Error Invalid_request
   else begin
     session.registering <- false;
     if session.renderers <> [] then !macro_change_hook ();
@@ -191,9 +211,16 @@ let commands t session =
   require_owner t session;
   if session.closed || session.registering then [] else List.map fst session.commands
 
-let surfaces t session =
+let all_surfaces t session =
   require_owner t session;
   if session.closed || session.registering then [] else session.surfaces
+
+(* Hidden panes still participate in layout reconciliation, but a missing
+   tree there is intentional and must not trigger the failed-opening UI. *)
+let surfaces t session =
+  let entries = all_surfaces t session in
+  if Hashtbl.length session.hidden_panes = 0 then entries
+  else List.filter (fun (d, _) -> not (Hashtbl.mem session.hidden_panes (surface_key d))) entries
 
 let surface_tree t session ~key =
   require_owner t session;
@@ -247,6 +274,10 @@ let macro_tree_for plugin key =
         else scan rest
   in
   scan !live_sessions
+
+let providers t session =
+  require_owner t session;
+  if session.closed || session.registering then [] else session.providers
 
 let chrome t session =
   require_owner t session;
@@ -321,8 +352,10 @@ let required_capabilities = function
            | Tag_property _ | Property_choices _ | Property_classes _ | Delete_property _) ->
       [Graph_read; Graph_write]
   | Mutate _ -> [Graph_write]
+  | Query_window _ | Release_window _ | Subscribe_event (Event_query_changed, _)
   | Datascript_query _ | Simple_query _ -> [Graph_read; Db_query]
-  | Register_editor_command _ | Register_chrome _ -> [Editor_command]
+  | Workspace_request _ | Subscribe_event (Event_workspace_changed, _)
+  | Register_editor_command _ | Register_chrome _ | Register_workspace _ -> [Editor_command]
   | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
   | Subscribe_event (Event_link_hover, _) -> [Graph_read]
   | Subscribe_event (Event_db_changed, _) -> [Graph_read; Db_query]
@@ -472,7 +505,7 @@ let rec authorize_images session node =
       Drop_target { target with target_child = authorize_images session target.target_child }
   | Drag_source source ->
       Drag_source { source with source_child = authorize_images session source.source_child }
-  | Text _ | Text_input _ | Checkbox _ | Link _ | Math _ | Circle _ | Slider _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ -> node
 
 (* Media redirect resolution. Images never follow redirects (the platform
@@ -877,7 +910,7 @@ let rec collect_media_sources acc node =
         acc record.children
   | Drop_target target -> collect_media_sources acc target.target_child
   | Drag_source source -> collect_media_sources acc source.source_child
-  | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _ | Slider _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> acc
 
 let rec rewrite_media_sources mapping node =
@@ -912,7 +945,7 @@ let rec rewrite_media_sources mapping node =
       Drop_target { target with target_child = rewrite_media_sources mapping target.target_child }
   | Drag_source source ->
       Drag_source { source with source_child = rewrite_media_sources mapping source.source_child }
-  | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _ | Slider _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> node
 
 (* Resolution is asynchronous, so tree updates for one surface can overlap.
@@ -925,6 +958,62 @@ let ui_tree_generations : (string * string, int) Hashtbl.t = Hashtbl.create 32
    generation unique, so removing a released slot's entry cannot resurrect
    that older resolution under the same generation number. *)
 let ui_tree_generation_clock = ref 0
+
+(* Only a live layout can create an instance key. Normal surface registration
+   excludes ":" so an old callback can never target a later opening. *)
+let sync_panes t session ~repo openings =
+  let entries = all_surfaces t session in
+  let factories = List.filter_map (fun (d, _) ->
+    Option.map (fun slot -> surface_key d, (d, slot)) (surface_instance_slot d)) entries in
+  if factories = [] then [] else
+  let events = ref [] in
+  let emit slot d event = events := (slot, surface_key d, event) :: !events in
+  let plugin = plugin_id_value session.plugin in
+  let openings = Lazy.force openings in
+  let pending = Hashtbl.create 8 in
+  List.iter (fun (key, id, visible) -> Hashtbl.replace pending (key, id) visible) openings;
+  let kept = List.filter_map (fun ((d, _) as entry) ->
+    match surface_opening d with
+    | None -> Some entry
+    | Some (key, id) ->
+        let address = plugin ^ "/" ^ key, id in
+        let slot = snd (List.assoc key factories) and token = surface_key d in
+        if session.pane_repo = repo && Hashtbl.mem pending address then begin
+          let visible = Hashtbl.find pending address in
+          Hashtbl.remove pending address;
+          if surface_pane_dispatcher d = None ||
+             visible <> Hashtbl.mem session.hidden_panes token then Some entry
+          else begin
+            emit slot d (`Visibility visible);
+            if visible then Hashtbl.remove session.hidden_panes token
+            else begin
+              Hashtbl.replace session.hidden_panes token ();
+              Hashtbl.remove ui_tree_generations (plugin, token)
+            end;
+            Some (d, None)
+          end
+        end else begin
+          Hashtbl.remove session.hidden_panes token;
+          emit slot d `Close;
+          Hashtbl.remove ui_tree_generations (plugin, token);
+          None
+        end) entries in
+  session.pane_repo <- repo;
+  let by_name = List.map (fun (key, factory) -> plugin ^ "/" ^ key, factory) factories in
+  (* Restored, inactive tabs need no instance until their first reveal. *)
+  let added = List.filter_map (fun (name, leaf, visible) ->
+    let address = name, leaf in
+    if not visible || not (Hashtbl.mem pending address) then None else
+    match List.assoc_opt name by_name with
+    | None -> None
+    | Some (d, slot) ->
+        Hashtbl.remove pending address;
+        session.next_opening <- session.next_opening + 1;
+        let child = open_pane d ~leaf ~token:session.next_opening in
+        emit slot child `Open;
+        Some (child, None)) openings in
+  if !events <> [] then session.surfaces <- kept @ added;
+  List.rev !events
 
 let bump_ui_tree_generation session key =
   let lease = Plugin_protocol.plugin_id_value session.plugin, key in
@@ -973,11 +1062,57 @@ let release_macro_slot plugin key =
       !macro_change_hook ()
 
 
+(* Keep the bounded projection on the host. Only rows whose contents changed
+   cross into QuickJS. A stale receiver gets a complete replacement window. *)
+let query_delta session id revision limit spec value =
+  let open Json in
+  let rec collect rows i acc =
+    if i = min limit (Array.length rows) then Ok (List.rev acc)
+    else match rows.(i) with
+      | Array fields when Array.length fields > 0 ->
+          let key = fields.(0) in
+          (match key with
+           | (String _ | Number _) when not (List.mem_assoc key acc) ->
+               collect rows (i + 1) ((key, rows.(i)) :: acc)
+           | _ -> Error Invalid_request)
+      | _ -> Error Invalid_request in
+  let compute rows =
+    let previous = Hashtbl.find_opt session.query_windows id in
+    let reset, old, version = match previous with
+      | Some w when revision = w.query_revision && w.query_spec = spec && w.query_limit = limit ->
+          false, w.rows, w.query_revision
+      | Some w -> true, [], w.query_revision
+      | None -> true, [], 0 in
+    if not reset && old = rows then Ok (Query_result Null)
+    else if previous = None && Hashtbl.length session.query_windows >= 16 then Error Invalid_request
+    else
+      let keys = List.map fst rows in
+      let changed = List.filter_map (fun (key, row) ->
+        if List.assoc_opt key old = Some row then None else Some row) rows in
+      let removed = List.filter_map (fun (key, _) ->
+        if List.mem_assoc key rows then None else Some key) old in
+      let order = if reset || keys <> List.map fst old then Array (Array.of_list keys) else Null in
+      let query_revision = version + 1 in
+      let delta = Object [
+        "revision", Number (float_of_int query_revision); "reset", Bool reset;
+        "rows", Array (Array.of_list changed); "removed", Array (Array.of_list removed);
+        "order", order ] in
+      Result.map (fun () ->
+        Hashtbl.replace session.query_windows id
+          { query_spec = spec; query_limit = limit; query_revision; rows };
+        Query_result delta) (Result.map_error (fun _ -> Invalid_request) (validate_value delta)) in
+  match value with
+  | Array rows -> Result.bind (collect rows 0 []) compute
+  | _ -> Error Invalid_request
+
 let service t invocation request =
   let map task f = Ui_task.bind task (fun result -> Ui_task.resolve (Result.map f result)) in
   match request with
   | Get_editing_context ->
       map (invocation.services.get_editing_context ()) (fun value -> Editing_context value)
+  | Release_window id ->
+      Hashtbl.remove invocation.session.query_windows id;
+      Ui_task.resolve (Ok (Query_result Json.Null))
   | Get_plugin_info -> Ui_task.resolve (Ok (Plugin_info
         (invocation.session.plugin, invocation.session.capabilities)))
   | Mutate mutation ->
@@ -998,6 +1133,19 @@ let service t invocation request =
           Ok Editor_command_registered
         end in
       Ui_task.resolve result
+  | Register_workspace (kind, key, callback) ->
+      let session = invocation.session in
+      Ui_task.resolve (
+        if not session.registering then Error Unsupported
+        else if not (valid_surface_key key) ||
+                (match kind with
+                 | `Sidebar -> has_sidebar session
+                 | `Layout | `Tab | `Answer_footer -> List.mem_assoc kind session.providers)
+        then Error Invalid_request
+        else begin
+          session.providers <- (kind, (key, callback)) :: session.providers;
+          Ok Workspace_registered
+        end)
   | Register_chrome (descriptor, callback) ->
       let session = invocation.session in
       let result =
@@ -1026,6 +1174,7 @@ let service t invocation request =
       let session = invocation.session in
       let result =
         if not session.registering then Error Unsupported
+        else if surface_kind descriptor = Sidebar_surface && has_sidebar session then Error Invalid_request
         else if List.exists (fun (existing, _) ->
                   surface_key existing = surface_key descriptor) session.surfaces then Error Invalid_request
         else begin
@@ -1043,7 +1192,10 @@ let service t invocation request =
             with Invalid_image -> Error Plugin_ui.Invalid_url)
       in
       let store node =
-        if List.exists (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces
+        (* A hide supersedes an in-flight publication before the queued
+           lifecycle callback can detach its SDK binding. *)
+        if Hashtbl.mem session.hidden_panes key then Ok Ui_tree_updated
+        else if List.exists (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces
         then begin
           session.surfaces <-
             List.map (fun (d, current) ->
@@ -1103,7 +1255,8 @@ let service t invocation request =
   | Set_surface_visible (key, visible) ->
       let session = invocation.session in
       Ui_task.resolve
-        (if List.exists (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces
+        (if List.exists (fun (descriptor, _) -> surface_kind descriptor = Popup_surface
+             && surface_key descriptor = key) session.surfaces
          then begin
            !surface_visibility_hook session.plugin key visible;
            Ok Ui_tree_updated
@@ -1112,7 +1265,8 @@ let service t invocation request =
   | Set_surface_anchor (key, anchor) ->
       let session = invocation.session in
       Ui_task.resolve
-        (if List.exists (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces
+        (if List.exists (fun (descriptor, _) -> surface_kind descriptor = Popup_surface
+             && surface_key descriptor = key) session.surfaces
          then begin
            !surface_anchor_hook session.plugin key anchor;
            Ok Ui_tree_updated
@@ -1179,6 +1333,12 @@ let service t invocation request =
   | Navigate_forward ->
       !Cmdk_state.nav_fwd_hook ();
       Ui_task.resolve (Ok Navigation_accepted)
+  | Workspace_request (op, id, before) ->
+      let caps = invocation.session.capabilities in
+      let titles = List.mem Graph_read caps && List.mem Editor_read caps in
+      Ui_task.resolve (match !workspace_hook with
+        | Some request -> Result.map (fun v -> Host_info v) (request ~titles op id before)
+        | None -> Error Unsupported)
   | Get_host_info -> (
       match !host_info_hook with
       | Some project -> Ui_task.resolve (Ok (Host_info (project ())))
@@ -1269,6 +1429,9 @@ let service t invocation request =
               map (reads.page_properties identity) (fun value -> Page_properties value)
           | Get_today_page -> map (reads.today_page ()) (fun value -> Page value)
           | Get_all_pages -> map (reads.all_pages ()) (fun value -> Entity_list value)
+          | Query_window (id, revision, limit, spec) ->
+              Ui_task.bind (reads.query spec) (fun result ->
+                Ui_task.resolve (Result.bind result (query_delta invocation.session id revision limit spec)))
           | Datascript_query query -> map (reads.query query) (fun value -> Query_result value)
           | Schema_read request -> map (reads.schema_read request) (fun value -> Query_result value)
           | Simple_query query -> map (reads.simple_query query) (fun value -> Query_result value)
@@ -1276,11 +1439,11 @@ let service t invocation request =
               invocation.diagnostic_bytes <- invocation.diagnostic_bytes + String.length text;
               if invocation.diagnostic_bytes > 8192 then Ui_task.resolve (Error Resource_limit)
               else map (reads.log level text) (fun () -> Logged)
-          | Get_editing_context | Get_plugin_info | Register_editor_command _ | Mutate _
+          | Release_window _ | Get_editing_context | Get_plugin_info | Register_editor_command _ | Mutate _
           | Allocate_callback _ | Register_surface _ | Set_ui_tree _
           | Register_settings_schema _ | Get_settings | Update_setting _
           | Navigate _ | Navigate_backward | Navigate_forward
-          | Get_host_info | Register_chrome _
+          | Workspace_request _ | Get_host_info | Register_chrome _ | Register_workspace _
           | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _
           | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _
           | Write_clipboard_text _ | Show_toast _
@@ -1385,6 +1548,10 @@ let close_session t session =
   if not session.closed then begin
     session.closed <- true;
     live_sessions := List.filter (fun live -> live != session) !live_sessions;
+    List.iter (fun (d, _) ->
+      Hashtbl.remove ui_tree_generations (plugin_id_value session.plugin, surface_key d)) session.surfaces;
+    session.surfaces <- [];
+    Hashtbl.clear session.query_windows;
     session.macro_trees <- [];
     session.commands <- [];
     if session.renderers <> [] then !macro_change_hook ();

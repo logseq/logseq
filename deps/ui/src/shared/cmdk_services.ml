@@ -119,7 +119,6 @@ type t =
   ; on_page_loaded : string -> (unit -> unit) -> unit
   ; journals_target : unit -> string Ui_task.t
   ; resolve_route : unit -> unit
-  ; jump_to_anchor : string -> unit
     (* -- document ------------------------------------------------------ *)
   ; set_input_value : string -> unit (* .cp__cmdk-search-input *)
   ; focus_search_input : unit -> unit
@@ -147,6 +146,7 @@ type t =
   ; editor_ready : unit -> bool
   ; editing_uuid : unit -> string option
   ; editing_target : unit -> editor_target option
+  ; capture_focus_return : unit -> (unit -> bool)
   ; restore_editing : editor_target -> unit
   ; editing : unit -> bool
   ; selection_target : unit -> selection_target option

@@ -338,6 +338,17 @@ and transit_of_schema (schema : schema) : Wire.t =
           ))
        schema)
 
+(* Native executables install a streaming implementation at startup; browser
+   workers keep the generic whole-value encoder. *)
+let write_serializable_db_fn = ref None
+
+let set_serializable_db_writer f = write_serializable_db_fn := Some f
+
+let write_serializable_db (db : serializable_db) : string =
+  match !write_serializable_db_fn with
+  | Some f -> f db
+  | None -> Transit_codec.to_string (transit_of_serializable_db db)
+
 let wire_map_of_pairs pairs =
   Wire.Map
     (List.map

@@ -43,6 +43,7 @@ let test_layout_scroll_restore_retry () =
     ; gen = Signal.state scheduler 0
     ; repo = None
     ; last_synced_route = None
+    ; enabled = true
     ; restore_pending = false
     ; persisted_layout = layout
     }
@@ -832,11 +833,7 @@ let test_update_popups2 () =
   check "unlinked open toggles off" (not m8.unlinked_open);
   check "unlinked open toggles back"
     (Update.update m8 Action.Unlinked_toggle_open).unlinked_open;
-  let m11 = Update.update m8 Action.Help_toggle in
-  check "help open" m11.help_open;
-  check "help toggle back"
-    (not (Update.update m11 Action.Help_toggle).help_open);
-  let m12 = Update.update m11 Action.Toasts_clear in
+  let m12 = Update.update m8 Action.Toasts_clear in
   check "toasts cleared" (m12.toasts = []);
   (* Navigate_to resets all page-local UI state *)
   let dirty =
@@ -2814,26 +2811,8 @@ let test_cmdk_block_reveal ~finish =
         C.services_ref := Some services;
         let st = C.make ~register:false scheduler services in
         C.set st {C.initial_view with open_ = true};
-        let splits = ref 0 in
-        let reveal () = C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block") in
-        if origin_shape = `None then begin
-          let pick () = st.split_picker <- Some {trigger="#ws-1"; finish=(fun ?anchor uuid ->
-            incr splits;
-            Ui_services.nav_set_hash ("#/page/" ^ uuid ^ "?graph-id=graph-g"
-              ^ Option.fold ~none:"" ~some:(fun anchor -> "&anchor=" ^ anchor) anchor);
-            true)} in
-          pick ();
-          reveal ();
-          ignore (C.clear_or_close st);
-          check "Cancelling a pending block reveal leaves the workspace intact" (!splits = 0);
-          C.set st {C.initial_view with open_ = true};
-          pick ();
-          reveal ()
-        end;
-        reveal ();
+        C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block");
         ignore (Ui_services.timers_timeout (fun () ->
-          if origin_shape = `None then
-            check "Only the latest successful block reveal splits the workspace" (!splits = 1);
           check label (Ui_services.nav_hash () = expected);
           run rest) 0)
   in
@@ -4572,7 +4551,7 @@ let test_popups_state () =
     (let items = Popups_state.page_items_for popup Popups_state.Page_ref "Exist" in
      List.exists (fun it -> it.Popups_state.ai_key = "new:Exist") items);
   let tag_choice title class_id =
-    Popups_state.{ label = title; title; alias = None; class_id; icon = None; flashcard_class = false }
+    Popups_state.{ label = title; title; alias = None; class_id; icon = None; flashcard_class = false; show_chip = true }
   in
   popup.Popups_state.tag_titles := [ tag_choice "MyTag" 1; tag_choice "Task" 2 ];
   popup.Popups_state.tag_page_class := [ tag_choice "Page" 3 ];
@@ -4585,13 +4564,13 @@ let test_popups_state () =
      List.exists (fun it -> it.Popups_state.ai_label = "Page") items);
   check "A substring match takes precedence over creating a new tag"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "yTa" with
-     | [{ ai_act = Tag_apply ("MyTag", 1); _ }; { ai_act = Tag_create "yTa"; _ }] -> true
+     | [{ ai_act = Tag_apply { title = "MyTag"; class_id = 1; _ }; _ }; { ai_act = Tag_create "yTa"; _ }] -> true
      | _ -> false);
   popup.Popups_state.tag_titles := [ tag_choice "Project Alpha" 4 ];
   popup.Popups_state.tag_exact_titles := [ "Project Alpha" ];
   check "trailing space reuses an existing multiword tag"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "Project Alpha " with
-     | [ { ai_act = Tag_apply ("Project Alpha", 4); _ } ] -> true
+     | [ { ai_act = Tag_apply { title = "Project Alpha"; class_id = 4; _ }; _ } ] -> true
      | _ -> false);
   check "new tag trims surrounding whitespace without removing internal spaces"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "Launch Plan " with
@@ -4695,6 +4674,12 @@ let test_popups_state () =
     (List.exists
        (fun (i : Popups_state.ac_item) -> i.ai_key = "heading-3")
        (Popups_state.slash_items ~statuses:[] ~priorities:[] ~has_heading:false));
+  check "Autocomplete does not preview classes hidden on the node"
+    (match Popups_state.class_titles_of [wmap [
+       "db/id", Wire.Int 43; "block/title", Wire.String "Private";
+       "logseq.property.class/hide-from-node", Wire.Bool true]] with
+     | [{show_chip=false; _}] -> true
+     | _ -> false);
   check "class_titles"
     (Popups_state.class_titles_of
        [ wmap
@@ -4702,8 +4687,8 @@ let test_popups_state () =
            ; "logseq.property/icon", wmap [ "id", Wire.String "ico" ]
            ; "block/alias", Wire.List [ wmap [ "block/title", Wire.String "Al" ] ] ] ]
      = Popups_state.
-         [ { label = "Cls"; title = "Cls"; alias = None; class_id = 42; icon = Some "ico"; flashcard_class = false }
-         ; { label = "Cls -> alias: Al"; title = "Cls"; alias = Some "Al"; class_id = 42; icon = Some "ico"; flashcard_class = false } ]);
+         [ { label = "Cls"; title = "Cls"; alias = None; class_id = 42; icon = Some "ico"; flashcard_class = false; show_chip = true }
+         ; { label = "Cls -> alias: Al"; title = "Cls"; alias = Some "Al"; class_id = 42; icon = Some "ico"; flashcard_class = false; show_chip = true } ]);
   check "class_titles no title"
     (Popups_state.class_titles_of [ wmap [ "x", Wire.Int 1 ] ] = []);
   (* detail_obj *)
@@ -5158,11 +5143,62 @@ let test_cards_state () =
       model_stub := saved;
       Cards_state.st_ref := previous_cards)
     (fun () ->
+       let pane_cards = Cards_state.create (Signal.scheduler ()) in
+       model_stub := Model.initial;
+       Cards_state.start_all_cards pane_cards;
+       check "embedded review starts in the all-cards scope"
+         (Runtime.signal_get pane_cards.Cards_state.status = Cards_state.Ready
+          && Runtime.signal_get pane_cards.Cards_state.sel = -1
+          && !(pane_cards.Cards_state.selected_deck_eid) = None);
+       Cards_state.close pane_cards;
        model_stub := {Model.initial with Model.graph_config =
          Wire.Map [ Wire.kw "feature/enable-flashcards?", Wire.Bool false ]};
        Cards_state.open_cards None;
        check "disabled flashcards block the modal entry point"
-         (Runtime.signal_get cards.Cards_state.status = Cards_state.Closed))
+         (Runtime.signal_get cards.Cards_state.status = Cards_state.Closed);
+       Cards_state.start_all_cards pane_cards;
+       Runtime.signal_set pane_cards.Cards_state.phase "init";
+       Cards_state.advance_phase pane_cards;
+       Cards_state.select_deck pane_cards 0;
+       check "disabled flashcards gate pane startup and review callbacks"
+         (Runtime.signal_get pane_cards.Cards_state.status = Cards_state.Closed
+          && Runtime.signal_get pane_cards.Cards_state.phase = "init"
+          && Runtime.signal_get pane_cards.Cards_state.sel = -1))
+
+let test_shared_card_grade ~finish =
+  let saved = !model_stub and previous_worker = !Runtime.worker in
+  model_stub := {Model.initial with repo=Some "shared-review"};
+  let block = wmap ["db/id", Wire.Int 42; "block/title", Wire.String "Question";
+                    "block/uuid", Wire.Uuid "34284146-ab13-418f-95f2-ab3628b05131";
+                    "block/created-at", Wire.Int 1000] in
+  let writes = ref 0 in
+  ignore (Fake_worker.install (fun name _ -> match name with
+    | "thread-api/get-fsrs-due-card-block-ids" -> Wire.Array [Wire.Int 42]
+    | "thread-api/get-blocks" -> Wire.Array [wmap ["id", Wire.Int 42; "block", block]]
+    | "thread-api/pull" -> block
+    | "thread-api/apply-outliner-ops" -> incr writes; wmap []
+    | _ -> Wire.Array []));
+  let pane () = Cards_state.create (Signal.scheduler ()) in
+  let first = pane () and second = pane () in
+  List.iter Cards_state.start_all_cards [first; second];
+  let settle f = ignore (Js.Global.setTimeout ~f 0) in
+  settle (fun () ->
+    List.iter Cards_state.advance_phase [first; second];
+    Cards_state.rate first "good";
+    check "A pending grade disables ratings in both panes"
+      (Runtime.signal_get first.grading && Runtime.signal_get second.grading);
+    Cards_state.rate second "easy";
+    (* Re-enter the same deck before the asynchronous write completes. *)
+    Cards_state.start_all_cards first;
+    settle (fun () ->
+      check "Concurrent ratings write one schedule" (!writes = 1);
+      check "Both the reopened deck and its sibling finish the card"
+        (List.for_all (fun (st : Cards_state.t) ->
+           Runtime.signal_get st.pos = 1 && not (Runtime.signal_get st.grading)) [first; second]);
+      List.iter Cards_state.close [first; second];
+      Runtime.worker := previous_worker;
+      model_stub := saved;
+      finish ()))
 
 let test_cards_retry ~finish =
   let saved = !model_stub and previous_cards = !Cards_state.st_ref
@@ -5171,7 +5207,8 @@ let test_cards_retry ~finish =
   model_stub := {Model.initial with repo=Some "flashcards-retry-fixture"};
   let cards = Cards_state.init Signal.(value (state (scheduler ()) Model.initial)) in
   let fail_decks = ref true in
-  let worker = Fake_worker.install (fun _ _ -> Wire.Array []) in
+  let worker = Fake_worker.install (fun name _ ->
+    if name = "thread-api/get-fsrs-card-block-ids" then Wire.Int 0 else Wire.Array []) in
   Runtime.worker := Some {worker with invoke_fn=(fun name args ->
       if name = "thread-api/q" && !fail_decks then
         Js.Promise.reject (Failure "deck fixture unavailable")
@@ -5187,7 +5224,7 @@ let test_cards_retry ~finish =
     ignore (Js.Global.setTimeout ~f:(fun () ->
       check "Retry distinguishes an empty deck from a failed load"
         (Runtime.signal_get cards.Cards_state.status = Cards_state.Ready
-         && Runtime.signal_get cards.Cards_state.all_cards = []);
+         && not (Runtime.signal_get cards.Cards_state.has_cards));
       Cards_state.close cards;
       Cards_state.open_cards None;
       model_stub := {Model.initial with repo=Some "another-graph"};
@@ -6038,6 +6075,12 @@ let test_graphs_ops () =
     (Graphs_ops.invalid_name (cjk ^ {js|中|js}));
   check "the graph storage limit accounts for the pool's stripped prefix"
     (not (Graphs_ops.invalid_name ("notes-logseq_db_" ^ String.make 236 'x')));
+  check "new graph rejects a single dot path segment"
+    (Graphs_ops.invalid_name ".");
+  check "new graph rejects a parent directory path segment"
+    (Graphs_ops.invalid_name "..");
+  check "new graph still accepts dotted normal names"
+    (not (Graphs_ops.invalid_name "notes.v2"));
   let previous_send = !Runtime.app_send in
   let state = ref Model.initial in
   Fun.protect ~finally:(fun () -> Runtime.app_send := previous_send) (fun () ->
@@ -6089,6 +6132,17 @@ let test_rtc_error () =
   in
   check "RTC errors ignore unrelated download failures"
     (not (Rtc_error.report unrelated))
+
+let test_zip_asset_exclusions ~finish =
+  let allowed = Graphs_ops.zip_asset_filter
+      (Wire.Map [Wire.kw "excluded-assets", Wire.Array [Wire.String "deleted.png"]]) in
+  check "ZIP omits only the recorded asset, preserving imported and nested plugin files"
+    (not (allowed "assets/deleted.png") && allowed "assets/deleted.jpg"
+     && allowed "assets/boards/deleted.png" && allowed "assets/imported.png");
+  let restored = Graphs_ops.zip_asset_filter
+      (Wire.Map [Wire.kw "excluded-assets", Wire.Array []]) in
+  check "ZIP includes restored assets" (restored "assets/deleted.png");
+  finish ()
 
 (* frontend.handler.graph-test/resolve-startup-repo — startup selection is a
    stable navigation guard: deep links win, then this tab's graph, then the
@@ -7394,8 +7448,10 @@ let test_embedded_enter ~finish =
   let target = block ~children:[child] "enter-target" "Embedded only" in
   let host = {(block "enter-host" "") with Model.block_link = Some 91;
     block_embed_children = [target]} in
+  let journal = {(block "enter-journal" "Dec 24th, 2026") with
+    Model.block_is_page = true; block_tag_idents = ["logseq.class/Journal"]} in
   let reference_row = {(block "enter-reference" "Reference") with
-    Model.block_children = [host]} in
+    Model.block_children = [host; journal]} in
   let outer_scope = "enter-reference-row" in
   let projected_row = S.rendered_block_tree ~scope:outer_scope reference_row in
   let projected_target = List.hd projected_row.Model.block_children in
@@ -7429,9 +7485,30 @@ let test_embedded_enter ~finish =
         (match S.editing () with
          | Some editing -> editing.S.uuid = "enter-child" && editing.S.scope = nested_scope
          | None -> false);
-      model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources;
-      S.pending_focus := saved_focus;
-      finish ()) 20)) 20)
+      S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+        selection_scope = outer_scope;
+        selected = S.String_set.singleton "enter-journal";
+        selected_hosts = S.Hosts.of_list ["enter-journal", ("enter-journal", outer_scope)];
+        anchor = Some "enter-journal"});
+      A.open_selected_block ~at_end:true ();
+      ignore (Ui_services.timers_timeout (fun () ->
+        check "Enter keeps a selected journal row read-only"
+          (S.editing () = None
+           && S.String_set.mem "enter-journal" (S.value ()).S.selected);
+        model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources;
+        S.pending_focus := saved_focus;
+        finish ()) 20)) 20)) 20)
+
+let test_journal_table_popup_readonly () =
+  let journal = {(block "table-journal" "Dec 24th, 2026") with
+    Model.block_is_page = true; block_tag_idents = ["logseq.class/Journal"]} in
+  Views_popup.close_all ();
+  Fun.protect ~finally:Views_popup.close_all (fun () ->
+    Table_title_editor.show ~anchor:"table-title-test-journal" ~column_width:240 journal;
+    check "Journal table rows do not open an empty editor popup"
+      (!(Views_popup.open_popups) = []))
+
+let () = test_journal_table_popup_readonly ()
 
 let test_retired_embed_selection () =
   let module S = Editor_state in
@@ -8622,7 +8699,47 @@ let test_workflowy () =
   check "An empty Workflowy outline cannot create a graph"
     (try ignore (convert []); false with Invalid_argument _ -> true)
 
+let test_core_plugins () =
+  let module C = Core_plugins in
+  let module L = Layout_model in
+  let off key = { Model.initial with graph_config = Wire.Map [Wire.kw key, Wire.Bool false] } in
+  check "Web exposes only the built-ins it can render"
+    (List.map (fun (p : C.plugin) -> p.id) (C.available ()) = [C.Layout; C.Left_sidebar; C.Flashcards]);
+  let disabled = { (off "feature/enable-left-sidebar?") with left_sidebar_open = true } in
+  check "Sidebar can be disabled independently and remembers its open state"
+    (not (C.enabled Left_sidebar disabled) && not (Model.sidebar_visible disabled)
+     && C.enabled Layout disabled && Model.sidebar_visible {disabled with graph_config = Wire.Map []});
+  check "Layout can be disabled without changing card review"
+    (not (C.enabled Layout (off "feature/enable-layout?"))
+     && C.enabled Flashcards (off "feature/enable-layout?"));
+  check "The existing Flashcards preference remains authoritative"
+    (not (C.enabled Flashcards (off "feature/enable-flashcards?")));
+  check "Core plugins are independent of third-party plugin support"
+    (C.enabled Layout (off "feature/enable-plugins?")
+     && C.enabled Flashcards (off "feature/enable-plugins?"));
+  let layout = L.of_page (L.Page "first") in
+  let layout = L.split_leaf layout (L.active layout).focus L.H (L.Terminal "terminal-a") in
+  let terminal = (L.active layout).focus in
+  let minimized = L.minimize_leaf layout terminal in
+  let other = L.open_workspace minimized (L.Terminal "terminal-b") in
+  check "A minimized terminal in a different workspace stays alive"
+    (List.sort String.compare (C.terminal_ids other) = ["terminal-a"; "terminal-b"]);
+  let closed = L.close_workspace other other.active_ws in
+  check "Closing a workspace frees only its terminal"
+    (C.terminal_ids closed = ["terminal-a"]);
+  check "Closing a minimized pane releases its shell"
+    (C.terminal_ids (L.close_leaf_real closed terminal) = []);
+  let initial = L.of_page (L.Page "unchanged") in
+  let opened = L.split_leaf initial (L.active initial).focus L.H C.picker in
+  let picker = (L.active opened).focus in
+  let selected = L.replace_payload opened picker C.cards in
+  check "The chosen plugin replaces its picker without a history entry"
+    (not (L.can_back selected picker) && L.leaf_count selected = 2);
+  check "Plugin pane payloads round trip with the layout"
+    (L.deserialize (L.serialize selected) = Some selected)
+
 let () =
+  test_core_plugins ();
   test_notion ();
   test_roam ();
   test_workflowy ();
@@ -8748,42 +8865,47 @@ let () =
      the summary + exit must wait for that stage. The parity suite runs
      first: it mounts its own app session and cleans up on its own drain
      stage, so it does not depend on the shared drive mount. *)
-  test_startup_graph_resolution ~finish:(fun () ->
-  test_graph_creation_and_open ~finish:(fun () ->
-  test_repo_config_restore_fallback ~finish:(fun () ->
-  test_config_mutation_recovery ~finish:(fun () ->
-  Ui_dom_web_regression_test.backup_pruning ~finish:(fun () ->
-  Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
-  Ui_dom_web_regression_test.desktop_create_reservation ~finish:(fun () ->
-  Ui_dom_web_regression_test.page_rename_route ~finish:(fun () ->
-  Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
-  test_embedded_undo ~finish:(fun () ->
-  test_embedded_enter ~finish:(fun () ->
-  test_annotation_writes ~finish:(fun () ->
-  test_web_sqlite_export_save_picker ~finish:(fun () ->
-  test_user_token_lifecycle ~finish:(fun () ->
-  test_page_home_config_updates ~finish:(fun () ->
-  test_rtc_start_ordering ~finish:(fun () ->
-  test_rtc_start_readiness_gate ~finish:(fun () ->
-  test_remote_graph_account_isolation ~finish:(fun () ->
-  test_rtc_upload_graph_flow ~finish:(fun () ->
-  test_collaborator_member_requests ~finish:(fun () ->
-  test_transfer_operation_mutex ~finish:(fun () ->
-  test_favorite_atomic_mutations ~finish:(fun () ->
-  test_sdk_search_page_filter ~finish:(fun () ->
-  test_cards_retry ~finish:(fun () ->
-  test_cmdk_filter_dispatch ~finish:(fun () ->
-  test_cmdk_enter_pending ~finish:(fun () ->
-  test_cmdk_block_reveal ~finish:(fun () ->
-  test_cmdk_empty_page_url ~finish:(fun () ->
-  Parity_drive_test.run ~finish:(fun () ->
-  Test_drive.run ~finish:(fun () ->
-      Handbook_scenarios.run ~check;
-      Test_drive_sidebar.run ~finish:(fun () ->
-      Bug_report_drive.run ~finish:(fun () ->
-      Handbook_drive.run ~finish:(fun () ->
-      Views_drive.run ~session:(Test_drive.s ()) ~finish:(fun () ->
-          (* after the drive mount + deferred assertions — Editor_state's
-             cell and Platform_web services exist by then; the summary
-             runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))))))))))))))))))))))))
+  let rec run_stages = function
+    | [] ->
+        (* The drive mount and its deferred assertions have finished. *)
+        test_editor_cmds ()
+    | stage :: rest -> stage ~finish:(fun () -> run_stages rest)
+  in
+  run_stages
+    [ test_zip_asset_exclusions
+    ; test_startup_graph_resolution
+    ; test_graph_creation_and_open
+    ; test_repo_config_restore_fallback
+    ; test_config_mutation_recovery
+    ; Ui_dom_web_regression_test.backup_pruning
+    ; Ui_dom_web_regression_test.worker_call_lifetime
+    ; Ui_dom_web_regression_test.desktop_create_reservation
+    ; Ui_dom_web_regression_test.page_rename_route
+    ; Theme_web_test.custom_css_graph_switch
+    ; test_embedded_undo
+    ; test_embedded_enter
+    ; test_annotation_writes
+    ; test_web_sqlite_export_save_picker
+    ; test_user_token_lifecycle
+    ; test_page_home_config_updates
+    ; test_rtc_start_ordering
+    ; test_rtc_start_readiness_gate
+    ; test_remote_graph_account_isolation
+    ; test_rtc_upload_graph_flow
+    ; test_collaborator_member_requests
+    ; test_transfer_operation_mutex
+    ; test_favorite_atomic_mutations
+    ; test_sdk_search_page_filter
+    ; test_cards_retry
+    ; test_shared_card_grade
+    ; test_cmdk_filter_dispatch
+    ; test_cmdk_enter_pending
+    ; test_cmdk_block_reveal
+    ; test_cmdk_empty_page_url
+    ; Parity_drive_test.run
+    ; Test_drive.run
+    ; (fun ~finish -> Handbook_scenarios.run ~check; Test_drive_sidebar.run ~finish)
+    ; Bug_report_drive.run
+    ; Handbook_drive.run
+    ; (fun ~finish -> Views_drive.run ~session:(Test_drive.s ()) ~finish)
+    ]

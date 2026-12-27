@@ -8,7 +8,13 @@
 pnpm add @logseq/libs
 ```
 
-#### Usage
+#### Choose a target
+
+- **Native pane, layout or sidebar** — use [the QuickJS SDK](./README.quickjs.md) and named imports from `@logseq/libs/quickjs`. The package root is a separate runtime.
+- **Linked core provider** — use the internal workspace registry in `deps/ui/core_plugins`. Installed packages cannot register a linked pane.
+- **Legacy iframe plugin** — use the side-effect import below and the legacy development guide.
+
+#### Legacy usage
 
 Load `logseq` plugin sdk as global namespace
 

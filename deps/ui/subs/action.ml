@@ -39,7 +39,6 @@ type t =
   | Toast_dismiss_key of string
   | Toasts_clear
   | Unlinked_toggle_open
-  | Help_toggle
   | Rtc_state of Model.rtc (* rtc-sync-state broadcast *)
   | Rtc_state_clear (* a graph's sync is (re)starting — hide stale state *)
   | Search_index_notice of string
@@ -87,7 +86,6 @@ let tag (a : t) : string =
   | Toast_dismiss_key _ -> "toast-dismiss-key"
   | Toasts_clear -> "toasts-clear"
   | Unlinked_toggle_open -> "unlinked-toggle-open"
-  | Help_toggle -> "help-toggle"
   | Rtc_state _ -> "rtc-state"
   | Rtc_state_clear -> "rtc-state-clear"
   | Search_index_notice _ -> "search-index-notice"

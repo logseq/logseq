@@ -75,7 +75,17 @@ let graph_data_choices = Vec.of_array [| "edn"; "sqlite" |]
 let position_choices = Vec.of_array [| "first-child"; "last-child"; "sibling" |]
 
 let property_type_choices =
-  Vec.of_array [| "default"; "number"; "date"; "checkbox"; "url" |]
+  Vec.of_array
+    [|
+      "default";
+      "number";
+      "date";
+      "datetime";
+      "checkbox";
+      "url";
+      "node";
+      "asset";
+    |]
 
 let cardinality_choices = Vec.of_array [| "one"; "many" |]
 
@@ -392,6 +402,8 @@ let options_for_command =
           value "name" "name" "Tag name";
           value "add-properties" "edn" "Tag schema properties to add";
           value "remove-properties" "edn" "Tag schema properties to remove";
+          value "extends" "edn" "Parent tags to extend";
+          value "remove-extends" "edn" "Parent tags to remove";
         |]
   | Upsert_property ->
       Vec.of_array
@@ -401,6 +413,7 @@ let options_for_command =
           value "type" "type" "Property type" ~choices:property_type_choices;
           value "cardinality" "cardinality" "Property cardinality"
             ~choices:cardinality_choices;
+          value "classes" "edn" "Allowed tag classes for node property";
           optional_value "hide" "bool" "Hide property";
           optional_value "public" "bool" "Make property public";
         |]

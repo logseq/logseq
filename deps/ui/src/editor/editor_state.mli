@@ -347,6 +347,9 @@ type occurrence_registry = {
   subscription : Signal.subscription;
 }
 val set_standalone_editor : (string * string) option -> unit
+val preview_tag : repo:string -> uuid:string -> id:int -> title:string -> unit -> unit
+val pending_tags_for : string -> (int * string) list
+val pending_tags_signal : Lui_ui.ui_context -> string -> (int * string) list Signal.signal
 val editing_occurrence :
   Lui_ui.ui_context -> scope:string -> string -> bool Signal.signal
 val mirror_occurrence :

@@ -46,13 +46,13 @@ let syntax_classes =
 let syntax_classes_without_brackets =
   List.filter (fun (_, style) -> style <> "bracket") syntax_classes
 
-let language_scope name =
-  let language_data = lazy (Option.map Language.data (Grammar_catalog.find name)) in
-  fun node_type ->
-    match Lezer_common.Node_type.prop node_type Language.language_data_prop,
-          Lazy.force language_data with
-    | Some data, Some expected -> data == expected
-    | _ -> false
+let language_scope name node_type =
+  match Grammar_catalog.find_loaded name with
+  | None -> false
+  | Some lang ->
+      match Lezer_common.Node_type.prop node_type Language.language_data_prop with
+      | Some data -> data == Language.data lang
+      | None -> false
 
 let is_rust = language_scope "rust"
 let is_go = language_scope "go"

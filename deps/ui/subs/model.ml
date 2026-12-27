@@ -145,6 +145,12 @@ type pdf_asset =
   ; pdf_original_path : string
   }
 
+let journal_entity (b : block) =
+  List.mem "logseq.class/Journal" b.block_tag_idents
+
+let editable_for_block editable (b : block) =
+  editable && not (journal_entity b)
+
 
 type page =
   { page_title : string
@@ -308,7 +314,6 @@ type t =
   ; toasts : toast list
   ; toast_next : int
   ; unlinked_open : bool
-  ; help_open : bool
   ; unlinked_blocks : block list
   ; rtc : rtc option
   ; index_build : index_build
@@ -321,6 +326,11 @@ type t =
                       reassigned — cheap revision for dyn ~equal so
                       block trees are never structurally compared *)
   }
+
+let sidebar_enabled model =
+  Wire.get model.graph_config "feature/enable-left-sidebar?" <> Some (Wire.Bool false)
+
+let sidebar_visible model = model.left_sidebar_open && sidebar_enabled model
 
 let flashcards_enabled model =
   Wire.get model.graph_config "feature/enable-flashcards?" <> Some (Wire.Bool false)
@@ -353,7 +363,6 @@ let initial =
   ; toasts = []
   ; toast_next = 0
   ; unlinked_open = true
-  ; help_open = false
   ; unlinked_blocks = []
   ; rtc = None
   ; index_build =

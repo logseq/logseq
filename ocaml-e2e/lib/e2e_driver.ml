@@ -46,6 +46,8 @@ type t =
   ; new_blocks : string list -> unit Js.Promise.t
   ; input_text : string -> unit Js.Promise.t
   ; press_key : string -> unit Js.Promise.t
+  ; indent : unit -> unit Js.Promise.t
+  ; outdent : unit -> unit Js.Promise.t
   ; exit_edit : unit -> unit Js.Promise.t
   ; editing_text : unit -> string option Js.Promise.t
   ; blocks_tree : unit -> block_node list Js.Promise.t

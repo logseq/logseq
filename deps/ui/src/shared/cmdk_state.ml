@@ -140,13 +140,19 @@ let pfts_open = "$pfts_2lqh>$"
 let pfts_close = "$<pfts_2lqh$"
 
 let find_sub sub s start =
+  if start < 0 then invalid_arg "Cmdk_state.find_sub";
   let n = String.length s and m = String.length sub in
-  let rec go i =
-    if i + m > n then -1
-    else if String.sub s i m = sub then i
-    else go (i + 1)
+  let rec match_rest i j =
+    j = m
+    || (String.unsafe_get s (i + j) = String.unsafe_get sub j
+        && match_rest i (j + 1))
   in
-  go start
+  let rec scan i =
+    if i + m > n then -1
+    else if match_rest i 0 then i
+    else scan (i + 1)
+  in
+  scan start
 
 (* strip the pfts markers, keeping the marked text itself *)
 let strip_pfts text =
@@ -181,6 +187,7 @@ type view =
                     but only items associated with [input] may activate *)
   ; move_mode : bool
   ; editing_at_open : string option
+  ; return_current : (unit -> bool) option
   ; restore_edit_at_open : Svs.editor_target option
   ; restore_selection_at_open : Svs.selection_target option
   ; groups : group list
@@ -199,7 +206,6 @@ type view =
   }
 
 (* [finish] opens the chosen document. False means the panes moved on. *)
-type split_picker = { trigger : string; finish : ?anchor:string -> string -> bool }
 
 type t =
   { vs : view Signal.state
@@ -214,12 +220,12 @@ type t =
   ; searching : (string * int) option ref
   ; next_search : (unit -> unit) option ref
   ; pending_enter : pending_enter option ref
-  ; mutable split_picker : split_picker option
   }
 
 let initial_view =
   { open_ = false; input = ""; results_query = ""; move_mode = false; groups = []
   ; editing_at_open = None
+  ; return_current = None
   ; restore_edit_at_open = None
   ; restore_selection_at_open = None
   ; filter_results = None
@@ -259,7 +265,7 @@ let make ?(register = true) scheduler svs : t =
     ; recents_req = Ui_effect.request ()
     ; svs; source_rows = ref []; source_total = ref 0; source_query = ref ""
     ; composing = ref false; searching = ref None; next_search = ref None
-    ; pending_enter = ref None; split_picker = None }
+    ; pending_enter = ref None }
   in
   (* the modal palette is the singleton shortcuts dispatch through;
      other instances must not steal the refs *)
@@ -324,6 +330,12 @@ let decorate (v : view) : view =
 (* Runtime.signal_set: publish plus a flush so the view updates outside
    the LUI event loop (async callbacks, timers) *)
 let set st v =
+  let v =
+    if not v.open_ then { v with return_current = None }
+    else if not (get st).open_ then
+      { v with return_current = Some (st.svs.Svs.capture_focus_return ()) }
+    else v
+  in
   Signal.set st.vs (decorate v);
   Ui_services.request_flush ()
 
@@ -1384,7 +1396,6 @@ let open_palette ?(move = false) st =
   svs.Svs.focus_input_init q
 
 let close st =
-  st.split_picker <- None;
   cancel_requests st;
   set_in st (fun v ->
       { v with open_ = false
@@ -1403,8 +1414,7 @@ let clear_or_close st =
   let v = get st in
   (* cljs esc: move mode never clears its pinned nodes filter — blank input
      closes the dialog, non-blank just clears the text *)
-  if Option.is_some st.split_picker then (close st; true)
-  else if v.filter <> None && not v.move_mode then (clear_filter st; true)
+  if v.filter <> None && not v.move_mode then (clear_filter st; true)
   else if query_is_blank v.input then (close st; true)
   else (
     set_in st (fun v -> { v with input = "" });
@@ -1465,75 +1475,10 @@ let goto_page ?anchor st _repo uuid =
     | Some anchor -> hash ^ (if String.contains hash '?' then "&" else "?")
         ^ "anchor=" ^ anchor
     | None -> hash in
-  if Ui_services.nav_hash () = hash then
-    Option.iter st.svs.Svs.jump_to_anchor anchor
+  (* An identical hash emits no change. Resolve it to reveal a hidden
+     document and let the router handle its anchor once. *)
+  if Ui_services.nav_hash () = hash then st.svs.Svs.resolve_route ()
   else Ui_services.nav_set_hash hash
-
-type block_reveal =
-  { target_uuid : string
-  ; page_uuid : string option
-  ; zoom : bool
-  }
-
-let page_uuid_of_block block =
-  Option.bind (Wire.get block "block/page") (fun page ->
-    match Wire.as_uuid page with
-    | Some _ as uuid -> uuid
-    | None -> Wire.map_get_uuid page "block/uuid")
-
-let resolve_block_reveal st repo uuid =
-  let invoke name args = st.svs.Svs.invoke name (Wire.String repo :: args) in
-  let entity_fields = function
-    | Wire.Tagged ("datascript/Entity", fields) -> fields
-    | fields -> fields in
-  let* response = invoke "thread-api/get-blocks"
-    [Wire.Array [wmap ["id", Wire.Uuid uuid;
-      "opts", wmap ["children?", Wire.Bool false]]]] in
-  match Wire.elems response with
-  | [pair] -> (match Wire.block_of_pair pair with
-    | Some (Wire.Map _ as original) ->
-        let id = match Wire.get original "db/id" with
-          | Some id -> id
-          | None -> failwith "CmdK block is missing db/id" in
-        let* parents = invoke "thread-api/get-block-parents" [id; Wire.Int 1000] in
-        let parents = List.map entity_fields (Wire.elems parents) in
-        (* Parents are root-first. Only ancestors participate in the
-           property-origin redirect; their original chain decides zoom. *)
-        let origin_parent = List.find_map (fun parent ->
-          match Wire.get parent "logseq.property/created-from-property" with
-          | None | Some Wire.Nil | Some (Wire.Bool false) -> None
-          | Some _ -> (match Wire.get parent "block/parent" with
-            | None | Some Wire.Nil -> None
-            | Some parent -> Some (entity_fields parent))) parents in
-        let* origin = match origin_parent with
-          | None -> Ui_task.resolve Wire.Nil
-          | Some parent when Wire.map_get_uuid parent "block/uuid" <> None ->
-              Ui_task.resolve parent
-          | Some parent ->
-              let id = match parent with
-                | (Wire.Int _ | Wire.Int64 _) as id -> id
-                | parent -> (match Wire.get parent "db/id" with
-                  | Some id -> id
-                  | None -> failwith "CmdK property-origin parent is missing db/id") in
-              invoke "thread-api/pull"
-                [Wire.Array [Wire.kw "db/id"; Wire.kw "block/uuid";
-                  wmap ["block/page", Wire.Array [Wire.kw "block/uuid"]]]; id] in
-        let target = if origin = Wire.Nil then original else origin in
-        let target_uuid = match Wire.map_get_uuid target "block/uuid" with
-          | Some uuid -> uuid
-          | None -> failwith "CmdK reveal target is missing block/uuid" in
-        let* page_uuid = match page_uuid_of_block target with
-          | Some _ as page -> Ui_task.resolve page
-          | None ->
-              let* block = invoke "thread-api/pull"
-                [Wire.Array [wmap ["block/page", Wire.Array [Wire.kw "block/uuid"]]];
-                 Wire.Array [Wire.kw "block/uuid"; Wire.Uuid target_uuid]] in
-              Ui_task.resolve (page_uuid_of_block block) in
-        let zoom = List.exists (fun parent ->
-          Wire.get parent "block/collapsed?" = Some (Wire.Bool true)) parents in
-        Ui_task.resolve (Some {target_uuid; page_uuid; zoom})
-    | _ -> Ui_task.resolve None)
-  | _ -> Ui_task.resolve None
 
 let goto_today_journal st repo =
   let day = st.svs.Svs.today_journal_day () in
@@ -1575,15 +1520,7 @@ let apply_create st op label on_ok =
                 st.svs.Svs.console_error label e;
                 Ui_task.resolve ()))
 
-let navigate ?(split : (?anchor:string -> string -> bool) option) ?anchor st repo uuid =
-  match split with
-  | None -> goto_page ?anchor st repo uuid
-  | Some finish ->
-      st.svs.Svs.exit_edit ();
-      st.svs.Svs.mark_nav ();
-      ignore (finish ?anchor uuid)
-
-let create_page ?split st title =
+let create_page st title =
   apply_create st
     (st.svs.Svs.create_page_op title)
     "cmdk create-page failed"
@@ -1601,7 +1538,7 @@ let create_page ?split st title =
          loaded page. *)
       st.svs.Svs.on_page_loaded uuid (fun () ->
           st.svs.Svs.set_timeout (fun () -> st.svs.Svs.append_block ()) 0);
-      navigate ?split st repo uuid;
+      goto_page st repo uuid;
       Ui_task.resolve ()
       end)
 
@@ -1836,10 +1773,7 @@ let rec run_item ?(destination = `Current) st it =
   if not !(st.composing) && current_item v it then begin
   let reveal_gen = Ui_effect.issue st.reveal_req in
   let repo = st.svs.Svs.repo () in
-  (* Closing the picker clears its intent. Commit it only once the selected
-     destination is known and the request is still current. *)
-  let split = if destination = `Current then Option.map (fun p -> p.finish) st.split_picker else None in
-  let navigate ?anchor repo uuid = navigate ?split ?anchor st repo uuid in
+  let navigate ?anchor repo uuid = goto_page ?anchor st repo uuid in
   (match v.move_mode, destination, it.act with
    | true, _, (Open_page target | Open_block target) -> run_move st target
    | false, `Tab, (Open_page uuid | Open_block uuid) ->
@@ -1852,7 +1786,7 @@ let rec run_item ?(destination = `Current) st it =
    match it.act with
    | Create_page title ->
        close st;
-       create_page ?split st title
+       create_page st title
    | Create_tag title ->
        close st;
        create_tag st title
@@ -1863,11 +1797,11 @@ let rec run_item ?(destination = `Current) st it =
        Option.iter
          (fun repo ->
            ignore
-             (let* reveal = resolve_block_reveal st repo uuid in
+             (let* reveal = Block_reveal.resolve ~invoke:st.svs.Svs.invoke repo uuid in
               if Ui_effect.is_current st.reveal_req reveal_gen
                  && st.svs.Svs.repo () = Some repo then
                 Option.iter (fun reveal ->
-                  if reveal.zoom then navigate repo reveal.target_uuid
+                  if reveal.Block_reveal.zoom then navigate repo reveal.target_uuid
                   else Option.iter (fun page ->
                     navigate ~anchor:("ls-block-" ^ reveal.target_uuid) repo page)
                     reveal.page_uuid;
@@ -2239,13 +2173,6 @@ let open_latest ?(move = false) () =
       (* Move mode switches an already open palette over. *)
       if (get st).open_ && not move then () else open_palette ~move st
   | None -> ()
-
-let pick_split ~trigger finish =
-  match !latest_t with
-  | Some st when not (get st).open_ ->
-      st.split_picker <- Some { trigger; finish };
-      open_palette st
-  | _ -> ()
 
 (* mod+shift+k (go/search-in-page): the command-table arm only scopes an
    already-open palette; the chord must also open it when closed *)

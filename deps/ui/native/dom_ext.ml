@@ -470,11 +470,63 @@ let doc_elements_provider : (unit -> Js.Json.t list) ref =
   ref (fun () -> [])
 let subtree_elements_provider : (int -> Js.Json.t list) ref =
   ref (fun _ -> [])
+let node_by_id_provider :
+  ((unit -> Js.Json.t list) * (string -> Js.Json.t option)) option ref =
+  ref None
+let simple_selector_provider :
+  ((unit -> Js.Json.t list) * (string list -> string list -> all:bool -> Js.Json.t list)) option ref =
+  ref None
 (* Mountedness is host/runtime state, not a property of the immutable
    event snapshot. The embedding app installs the authoritative predicate. *)
 let node_alive_provider : (int -> bool) ref = ref (fun _ -> false)
 
 let node_snapshot_provider : (int -> Js.Json.t option) ref = ref (fun _ -> None)
+
+let is_simple_ident (s : string) (start : int) : bool =
+  let len = String.length s in
+  if start >= len then false
+  else
+    let rec ok i =
+      if i = len then true
+      else
+        match s.[i] with
+        | ' ' | '\t' | '\n' | '\r' | '.' | '#' | '[' | ']' | ':' | '>' | ',' | '+' | '~' | '*' -> false
+        | _ -> ok (i + 1)
+    in
+    ok start
+
+let plain_id_selector (sel : string) : string option =
+  if String.length sel > 1 && sel.[0] = '#' && is_simple_ident sel 1 then
+    Some (String.sub sel 1 (String.length sel - 1))
+  else None
+
+let parse_simple_selector_list (sel : string) : (string list * string list) option =
+  let parts = String.split_on_char ',' sel in
+  let rec loop ids classes = function
+    | [] ->
+        if ids = [] && classes = [] then None
+        else Some (List.rev ids, List.rev classes)
+    | raw :: rest ->
+        let part = String.trim raw in
+        let len = String.length part in
+        if len > 1 && part.[0] = '#' && is_simple_ident part 1 then
+          loop (String.sub part 1 (len - 1) :: ids) classes rest
+        else if len > 1 && part.[0] = '.' && is_simple_ident part 1 then
+          loop ids (String.sub part 1 (len - 1) :: classes) rest
+        else None
+  in
+  loop [] [] parts
+
+let lookup_by_id_fast (id : string) : element option option =
+  match !node_by_id_provider with
+  | Some (owner, finder) when !doc_elements_provider == owner -> Some (finder id)
+  | _ -> None
+
+let lookup_simple_fast ~all (ids : string list) (classes : string list) : element list option =
+  match !simple_selector_provider with
+  | Some (owner, finder) when !doc_elements_provider == owner ->
+      Some (finder ids classes ~all)
+  | _ -> None
 
 let query_selector (el : element) (sel : string) : element option =
   match num_prop "node-id" el with
@@ -494,14 +546,44 @@ let query_selector_all (el : element) (sel : string) : element list =
   | None -> []
 
 let doc_query_selector (sel : string) : element option =
-  let selectors = parse_scoped_selector sel in
-  List.find_opt
-    (fun el -> scoped_matches ~scope:document_el selectors el)
-    (!doc_elements_provider ())
+  let trimmed = String.trim sel in
+  match plain_id_selector trimmed with
+  | Some id -> (
+      match lookup_by_id_fast id with
+      | Some result -> result
+      | None ->
+          let selectors = parse_scoped_selector sel in
+          List.find_opt
+            (fun el -> scoped_matches ~scope:document_el selectors el)
+            (!doc_elements_provider ()))
+  | None -> (
+      match parse_simple_selector_list trimmed with
+      | Some (ids, classes) -> (
+          match lookup_simple_fast ~all:false ids classes with
+          | Some (first :: _) -> Some first
+          | Some [] -> None
+          | None ->
+              let selectors = parse_scoped_selector sel in
+              List.find_opt
+                (fun el -> scoped_matches ~scope:document_el selectors el)
+                (!doc_elements_provider ()))
+      | None ->
+          let selectors = parse_scoped_selector sel in
+          List.find_opt
+            (fun el -> scoped_matches ~scope:document_el selectors el)
+            (!doc_elements_provider ()))
 
 let doc_query_selector_all (sel : string) : element list =
-  query_selector_all_scoped ~scope:document_el
-    ~els:(!doc_elements_provider ()) sel
+  match parse_simple_selector_list (String.trim sel) with
+  | Some (ids, classes) -> (
+      match lookup_simple_fast ~all:true ids classes with
+      | Some result -> result
+      | None ->
+          query_selector_all_scoped ~scope:document_el
+            ~els:(!doc_elements_provider ()) sel)
+  | None ->
+      query_selector_all_scoped ~scope:document_el
+        ~els:(!doc_elements_provider ()) sel
 
 (* ---------- element state ---------- *)
 
@@ -1085,12 +1167,14 @@ let el_scroll_width (el : element) : float =
    it carries the ancestors closest/query walks need, which the bare
    handle lacks. *)
 let by_id (id : string) : element option =
-  let els = !doc_elements_provider () in
-  match
-    List.find_opt
-      (fun el -> dom_id_of el = Some id)
-      els
-  with
+  let found =
+    match lookup_by_id_fast id with
+    | Some result -> result
+    | None ->
+        let els = !doc_elements_provider () in
+        List.find_opt (fun el -> dom_id_of el = Some id) els
+  in
+  match found with
   | Some el -> Some el
   | None ->
       if id <> "" then

@@ -33,6 +33,7 @@ val outliner_vertical_key_first :
   bool
 val logical_scroll_offset :
   current_scale:float -> pending_rescale:float option -> float -> float
+val in_active_pane : Lui_store.t -> int -> bool
 val navigation_pane :
   Lui_store.t ->
   overlay:int ->
@@ -212,6 +213,9 @@ type geometry_nodes = {
   mutable scrollables : Node_ids.t;
   mutable drag_candidates : Node_ids.t;
   mutable autofocus_fields : Node_ids.t;
+  mutable pdf_nodes : Node_ids.t;
+  mutable canvas_wheel_nodes : Node_ids.t;
+  mutable fit_containers : Node_ids.t;
   viewport : viewport_markers;
 }
 val geometry_nodes : unit -> geometry_nodes

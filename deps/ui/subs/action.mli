@@ -26,7 +26,6 @@ type t =
   | Toast_dismiss_key of string
   | Toasts_clear
   | Unlinked_toggle_open
-  | Help_toggle
   | Rtc_state of Model.rtc
   | Rtc_state_clear
   | Search_index_notice of string

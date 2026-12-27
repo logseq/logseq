@@ -1277,15 +1277,22 @@ let cocoa_editing_key ev =
       | Some _ -> true
       | None -> false)
 
+(* Overlay listeners and the active pane get navigation first. Do not
+   interpret the same key again against the last document selection. *)
+let local_navigation ev =
+  match ev_key ev with
+  | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
+  | "Home" | "End" | "PageUp" | "PageDown" ->
+      Popups_state.any_open ()
+      || closest "[role='dialog'], [role='menu'], dialog, popover, context-menu" ev.target <> None
+      || (not (mods ev || ev.alt) && S.editing () = None &&
+          Option.exists (fun scope -> Option.is_none (S.outliner_blocks_in_scope scope))
+            (!S.focused_pane_scope ()))
+  | _ -> false
+
 let on_global_key ev =
   if page_menu_key ev then ()
-  else if not ev.Ui_services.default_prevented
-     && (Runtime.model ()).Model.help_open && ev_key ev = "Escape"
-     && (closest "#help-menu" ev.Ui_services.target <> None
-         || closest "#help-menu-trigger" ev.Ui_services.target <> None) then (
-    ev.Ui_services.prevent_default ();
-    ev.Ui_services.stop_immediate ())
-  else if ev.Ui_services.default_prevented || input_composing ev
+  else if ev.Ui_services.default_prevented || input_composing ev || local_navigation ev
      || closest ".pswp" ev.Ui_services.target <> None
      || control_owned_key ev || table_navigation_key ev || property_navigation_key ev
      || typing_text ev
@@ -1534,7 +1541,7 @@ let on_normal_key ev =
       in
       if default_enabled then begin
         ev.Ui_services.prevent_default ();
-        Runtime.send Action.Help_toggle
+        Handbook.open_help ()
       end
   | _ -> (
       match shortcut_key ev with
@@ -2714,7 +2721,7 @@ let on_keydown ev =
     then
       (if Lazy.force perf_keys then
          Printf.eprintf "PERF kdown-ate popup_key key=%s\n%!" (ev_key ev))
-    else if control then ()
+    else if control || local_navigation ev then ()
     else
       let target = ev.Ui_services.target in
       (* CodeMirror surfaces (fenced-code editor, query source editor)

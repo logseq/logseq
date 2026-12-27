@@ -310,6 +310,8 @@ let test_leading_toolbar_ownership () =
                | None -> Hashtbl.replace control_ids id control.M.id);
               check (id ^ " belongs to the fixed leading overlay")
                 (inside_fixed_leading_overlay control);
+              check (id ^ " exposes the leading toolbar focus scope")
+                (inside "cp__leading-toolbar" control);
               check (id ^ " is absent from the header and sidebar toolbars")
                 (not (inside "cp__header" control)
                  && not (inside "left-sidebar-top" control))) found)
@@ -500,22 +502,25 @@ let test_workspace_tab_active_style () =
     Runtime.signal_set st.layout layout;
     flush ();
     (* Before measurement only the current tab is mounted. *)
-    let accent mode = List.assoc "--lx-active-tab-border" (Ui_theme.base_snapshot mode).vars in
-    check "Light tabs use black and dark tabs keep their primary accent"
-      (accent Ui_theme.Light = "#000000" && accent Ui_theme.Dark = "hsl(var(--primary))");
-    let check_accent id =
+    List.iter (fun mode ->
+      let vars = (Ui_theme.base_snapshot mode).vars in
+      check "Active tabs use a neutral fill and border in both themes"
+        (List.assoc "--lx-active-tab-bg" vars = Ui_theme.gray_token 5 &&
+         List.assoc "--lx-active-tab-border" vars = Ui_theme.gray_token 6))
+      [Ui_theme.Light; Ui_theme.Dark];
+    let check_active id =
       match find_attr "data-workspace-id" (string_of_int id) with
       | active :: _ ->
-          check "active workspace tab has a persistent accent border"
+          check "active workspace tab has a persistent border"
             (M.string_prop active "border-color" = Some "var(--lx-active-tab-border)");
-          check "active workspace tab has a persistent accent fill"
+          check "active workspace tab has a persistent fill"
             (M.string_prop active "background" = Some "var(--lx-active-tab-bg)")
       | [] -> check "active tab renders" false
     in
-    check_accent first_id;
+    check_active first_id;
     Runtime.signal_set st.layout opened;
     flush ();
-    check_accent inactive_id)
+    check_active inactive_id)
 
 let test_workspace_page_title () =
   let module L = Layout_model in
@@ -1074,28 +1079,11 @@ let test_help () =
   Fun.protect ~finally:(fun () ->
     Runtime.read_model:=previous_read;
     Dialogs_state.close_named "shortcuts";
-    if (Signal.get ms).Model.help_open then send Action.Help_toggle;
     Runtime.flush ()) (fun () ->
-    let trigger=List.find (fun n -> M.string_prop n "accessibility-identifier"=Some "help-menu-trigger")
-      (M.all_nodes (tree ())) in
-    check "Floating Help is a labelled standard button"
-      (trigger.M.kind="button" && M.string_prop trigger "accessibility-label"=Some (I18n.t "help/toggle-menu"));
-    click_node trigger; Runtime.flush ();
-    check "The standard Help button opens its popup" (Signal.get ms).Model.help_open;
-    if (Signal.get ms).Model.help_open then (click_node trigger; Runtime.flush ());
-    check "The standard Help button closes its popup" (not (Signal.get ms).Model.help_open);
-    let open_shortcuts () =
-      send Action.Help_toggle;
-      let popup=List.find (fun n -> n.M.kind="popover" && has_tok n "cp__sidebar-help-menu-popup") (M.all_nodes (tree ())) in
-      check "Help menu uses its retained trigger instead of an empty parent anchor"
-        (M.string_prop popup "anchor-target"=Some "help-menu-trigger");
-      let target=List.find (fun n -> Hashtbl.find_opt n.M.props "press-enabled"=Some (Wv.BoolValue true)
-        && subtree_contains n (fun child -> M.string_prop child "text"=Some (I18n.t "help.shortcuts/label")))
-        (M.all_nodes (tree ())) in
-      click_node target; Runtime.flush () in
-    open_shortcuts ();
+    check "Help leaves the bottom corner free for minimized panes"
+      (find_where (fun n -> M.string_prop n "accessibility-identifier"=Some "help-menu-trigger")=[]);
+    Help_view.open_shortcuts ();Runtime.flush ();
     check "Help shortcut action opens the shortcuts dialog" (Dialogs_state.is_open "shortcuts");
-    check "Help shortcut action closes its popup" (not (Signal.get ms).Model.help_open);
     check "Shortcut help contains the trigger and Markdown tables"
       (List.length (find_where (fun n -> n.M.kind="table"))=2);
     has "text:\"Triggers\"";

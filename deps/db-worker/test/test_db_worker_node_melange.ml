@@ -944,6 +944,20 @@ let () =
        |> Fest.equal (json_string lock_json "owner-source") "electron";
        stop_daemon_opt daemon);
 
+  (* ---- db-worker-node-health-content-length-counts-utf8-bytes ---- *)
+  Fest.Promise.test "db-worker-node-health-content-length-counts-utf8-bytes"
+    (fun () ->
+       let daemon = ref None in
+       let data_dir = create_tmp_dir "db-worker-health-utf8" in
+       let repo = {js|logseq_db_health_utf8_中文_|js} ^ random_suffix () in
+       let* d = start_daemon ~root_dir:data_dir ~repo ~owner_source:"electron" () in
+       daemon := Some d;
+       let* status, body = http_get d.host d.port "/healthz" in
+       Fest.expect |> Fest.equal status 200;
+       let health = Js.Json.parseExn body in
+       Fest.expect |> Fest.equal (json_string health "repo") repo;
+       stop_daemon_opt daemon);
+
   (* ---- db-worker-node-handle-event-encodes-sse-json-payload ---- *)
   Fest.test "db-worker-node-handle-event-encodes-sse-json-payload" (fun () ->
       reset_daemon_state ();
@@ -966,6 +980,15 @@ let () =
       Fest.expect
       |> Fest.equal (payload = kvs [ "repo", str "graph-a" ]) true;
       reset_daemon_state ());
+
+  Fest.test "SSE preserves isolated UTF-16 surrogates on the wire" (fun () ->
+      let high = Js.String.fromCharCode 0xd800 in
+      let low = Js.String.fromCharCode 0xdc00 in
+      let payload = high ^ "x" ^ low ^ "😀" in
+      let event = Json.stringify (kvs [ "type", str "edit"; "payload", str payload ]) in
+      Fest.expect
+      |> Fest.equal (Db_worker_node.sse_event_message "edit" payload)
+           ("data: " ^ event ^ "\n\n"));
 
   (* ---- db-worker-node-handle-event-preserves-namespaced-type ---- *)
   Fest.test "db-worker-node-handle-event-preserves-namespaced-type" (fun () ->

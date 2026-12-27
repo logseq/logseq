@@ -31,4 +31,5 @@ type read_context = {
 }
 val base64_decode : string -> string
 val of_string : string -> Wire.t
+val of_lexbuf : Lexing.lexbuf -> Wire.t
 val to_string : Wire.t -> string

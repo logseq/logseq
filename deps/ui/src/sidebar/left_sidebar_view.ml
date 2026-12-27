@@ -17,30 +17,18 @@ module P = Lui_protocol
 let t = Sidebar_state.t
 
 (* Navigation and authored pages share the same icon and text columns. *)
-let sidebar_link_font_size = "var(--lx-sidebar-item-size, 0.8125rem)"
-let sidebar_text = "var(--ls-left-sidebar-text-color)"
-let sidebar_heading = "var(--ls-left-sidebar-heading-color)"
-let sidebar_current = "var(--ls-left-sidebar-current-background)"
-let sidebar_strong = "var(--ls-left-sidebar-current-color)"
-let sidebar_hover = "var(--ls-left-sidebar-hover-background)"
-let sidebar_row_height = 28
-let sidebar_padding = 8
-let sidebar_icon_size = 14
-let sidebar_icon_gap = 6
+let sidebar_text = Ui_navigation.text_color
+let sidebar_heading = Ui_navigation.heading
+let sidebar_current = Ui_navigation.current
+let sidebar_hover = Ui_navigation.hover
+let sidebar_row_height = Ui_navigation.row_height
+let sidebar_padding = Ui_navigation.padding
+let sidebar_icon_size = Ui_navigation.icon_size
+let sidebar_icon_gap = Ui_navigation.icon_gap
 
-let sidebar_focus element =
-  if Ui_services.env_native_block_controls () then
-    Ui_components.with_props
-      [Ui_components.Prop.focus_shadow "inset 0 0 0 2px var(--ls-left-sidebar-focus-color, var(--ls-focus-ring-color))"]
-      element
-  else element
+let sidebar_focus = Ui_navigation.sidebar_focus
 
-let sidebar_row_style ~active =
-  let open Ui_components.Prop in
-  [ cursor `pointer; font_size sidebar_link_font_size; font_weight 500
-  ; line_height "1rem"; foreground (if active then sidebar_strong else sidebar_text)
-  ; hover_foreground sidebar_strong
-  ; hover_background (if active then sidebar_current else sidebar_hover) ]
+let sidebar_row_style = Ui_navigation.row_style
 
 (* Container activation must opt into Press as well as pointer details;
    otherwise a passive text or icon leaf can own the native click. *)
@@ -815,14 +803,6 @@ let sidebar_page_key (p : Model.page) =
   , Model.navigation_title p
   , Model.page_node_icon p )
 
-let disclosure_triangle progress =
-  let angle = progress *. Float.pi /. 2. in
-  let c = cos angle and s = sin angle in
-  let point x y = (8. +. c *. x -. s *. y, 8. +. s *. x +. c *. y) in
-  let x, y = point (-2.) (-3.) and u, v = point 3. 0. and a, b = point (-2.) 3. in
-  [fill_path ~color:"var(--ls-left-sidebar-caret-color)"
-     ~commands:[Move_to (x, y); Line_to (u, v); Line_to (a, b); Close]]
-
 let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_class
     ~recent =
  Lui_elements.scoped (fun ctx ->
@@ -855,64 +835,9 @@ let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_c
                              ~default:p.Model.page_title)) ])
         items_sig ]
   in
-  let caret, body =
-    if Ui_services.env_css_animations () then
-      (paint ~width:16 ~height:16 ~style_class:"sidebar-caret"
-         ~ops:(disclosure_triangle 0.) [],
-       Ui_parts.class_signal collapsed
-         (fun c -> "bd ls-foldable-content" ^ if c then " is-collapsed" else "")
-         (box ~key:(key ^ "-bd") ~inert:(reactive Fun.id collapsed)
-            [ box ~min_width:0 ~min_height:0 contents ]))
-    else
-      let progress = Ui_effect.transition_progress ctx ~duration_ms:150
-        ~target:(fun closed -> if closed then 0. else 1.) collapsed in
-      let height pages fraction =
-        if fraction = 0. then 0
-        else
-          let rows = max 1 (List.length pages) in
-          Float.to_int (Float.round (float (sidebar_row_height * rows) *. fraction)) in
-      (* A positive fraction can still round to zero, leaving the list unclipped. *)
-      let visible pages fraction = height pages fraction > 0 in
-      (paint ~width:16 ~height:16 ~ops:(reactive disclosure_triangle progress) [],
-       if_ ~test:(reactive visible items_sig progress)
-         (Ui_parts.int_prop P.MaxHeight ~value:(reactive height items_sig progress)
-            (Ui_components.with_props [Ui_components.Prop.overflow `hidden]
-               (box ~key:(key ^ "-bd") ~style_class:"bd"
-                  ~inert:(reactive Fun.id collapsed) contents))))
-  in
-  let cls_sig =
-    Signal.map2
-      (fun ps collapsed ->
-        "sidebar-content-group " ^ class_
-        ^ (if ps = [] then "" else " has-children")
-        ^ if collapsed then "" else " is-expand")
-      items_sig
-      collapsed
-  in
-  Ui_parts.class_signal cls_sig (fun cls -> cls)
-    (box ~key
-       [ column ~key:(key ^ "-inner")
-           ~style_class:"sidebar-content-group-inner"
-           [ sidebar_focus (Ui_components.with_props
-               [ Ui_components.Prop.position `sticky
-               ; Ui_components.Prop.inset_top (-4.)
-               ; Ui_components.Prop.z_index 2
-               ; Ui_components.Prop.padding_left sidebar_padding
-               ; Ui_components.Prop.padding_right sidebar_padding
-               ; Ui_components.Prop.hover_background sidebar_hover
-               ; Ui_components.Prop.hover_foreground sidebar_strong ]
-               (button ~key:(key ^ "-hd") ~variant:`ghost ~text:"" ~label
-                  ~main:`start ~cross:`center ~gap:2 ~height:28 ~corner_radius:6
-                  ~border_width:0 ~padding:0 ~background:"var(--left-sidebar-bg-color)"
-                  ~foreground:sidebar_heading ~style_class:"hd"
-                  ~data_attrs:(reactive (fun c ->
-                    ["aria-expanded", string_of_bool (not c); "data-tooltip", ""]) collapsed)
-                  ~on_press:(fun _ -> Sidebar_state.toggle_group_collapsed st class_)
-                  [ Ui_components.with_props [Ui_components.Prop.overflow `hidden]
-                      (text ~font_size:"0.75rem" ~line_height:"1rem" ~font_weight:500
-                         ~white_space:`nowrap ~text_overflow:`ellipsis ~min_width:0 ~value:label [])
-                  ; caret ]))
-           ; body ] ]))
+  Ui_navigation.sidebar_group ctx ~key ~class_ ~label:(Signal.constant ctx.ui_scheduler label)
+    ~collapsed ~toggle:(fun () -> Sidebar_state.toggle_group_collapsed st class_)
+    ~items_sig ~actions:[] contents)
 
 let favorites_group st =
   content_group st ~key:"fav" ~class_:"favorites" ~label:(t "sidebar.left/favorites")
@@ -1146,7 +1071,7 @@ let graphs_selector ?(inline_indicator = false) st (ms : Model.t Signal.signal) 
         ] ]))
 ;;
 
-let contents (ms : Model.t Signal.signal) : t =
+let contents ms groups : t =
  Lui_elements.scoped (fun _ ->
   let st = Sidebar_state.ensure ms in
   (Ui_components.with_props
@@ -1157,8 +1082,36 @@ let contents (ms : Model.t Signal.signal) : t =
     (scroll ~key:"ls-contents" ~grow:1. ~min_height:0 ~orientation:`vertical
        ~accessibility_identifier:"left-sidebar-scroll"
        ~style_class:"sidebar-contents-container"
-       [ column ~key:"ls-groups" ~gap:12 ~min_width:0
-           [ favorites_group st; recents_group st ] ])))
+       [ Plugin_popup_view.widgets Sidebar_widget
+       ; column ~key:"ls-groups" ~gap:12 ~min_width:0
+           (List.map (function
+              | `Favorites -> favorites_group st
+              | `Recents -> recents_group st) groups) ])))
+
+let when_enabled ms render =
+  reactive ~equal:(fun a b -> Model.sidebar_enabled a = Model.sidebar_enabled b)
+    (fun model -> if Model.sidebar_enabled model then render () else Logseq_el.nothing) ms
+
+let panel ms st ~graph =
+  Lui_elements.scoped (fun context ->
+    reactive (fun _ ->
+      match Workspace_sdk.Sidebar.content () with
+      | `Surface key ->
+          column ~grow:1. ~min_height:0
+            [ Plugin_popup_view.widgets Sidebar_widget; Plugin_popup_view.sidebar ~key ]
+      | `Sections (header, body) ->
+          let slots =
+            match header with
+            | [] -> []
+            | _ ->
+                [column ~key:"ls-head" ~gap:4 ~margin_bottom:4 ~style_class:"sidebar-header-container"
+                  (List.map (function
+                    | `Graph -> graph ()
+                    | `Navigation -> nav_group ms st) header)] in
+          Ui_components.with_props [Ui_components.Prop.position `relative]
+            (column ~key:"ls-wrap" ~grow:1. ~min_height:0 ~margin_top:4 ~style_class:"wrap"
+              (slots @ [contents ms body])))
+      (Workspace_sdk.Sidebar.revision context))
 
 let menus (ms : Model.t Signal.signal) : t =
   let st = Sidebar_state.ensure ms in

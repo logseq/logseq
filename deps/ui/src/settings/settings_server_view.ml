@@ -51,6 +51,8 @@ let status_label status =
   in
   String.uppercase_ascii (T.t key)
 
+let agent_access = ref (fun () -> Logseq_el.nothing)
+
 let server_rows : t =
  Lui_elements.scoped (fun ctx ->
   match server_service_state ctx with
@@ -68,7 +70,9 @@ let server_rows : t =
                  ~value:(T.t "settings.ai/enable-mcp-server-desc")]
             ~on_signal:(reactive (fun (state : Ui_services.server_state) ->
                 state.server_mcp_enabled) state)
-            ~on_checked:(fun checked -> ignore (apply_result (service.server_set_mcp_enabled checked))) () ])
+            ~on_checked:(fun checked -> ignore (apply_result (service.server_set_mcp_enabled checked))) ()
+        ; reactive (fun (s : Ui_services.server_state) ->
+            if s.server_mcp_enabled && running s then !agent_access () else Logseq_el.nothing) state ])
 
 let form_field ~key ~label input =
   column ~key ~gap:4 ~cross:`stretch ~min_width:0

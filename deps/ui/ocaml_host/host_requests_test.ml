@@ -54,7 +54,69 @@ let () =
   check "Transit rejects cache digits beyond the alphabet"
     (try ignore (Transit.of_string {|["^]"]|}); false with Transit.Decode_error _ -> true);
   check "Transit rejects flat maps with a missing value"
-    (try ignore (Transit.of_string {|["^ ","key"]|}); false with Transit.Decode_error _ -> true)
+    (try ignore (Transit.of_string {|["^ ","key"]|}); false with Transit.Decode_error _ -> true);
+  let rich_payload =
+    Wire.Map
+      [ Wire.Keyword "text", Wire.String "中😀\n^caret ~tilde `tick"
+      ; Wire.Keyword "items",
+        Wire.Array
+          [ Wire.String "first"
+          ; Wire.Int 3
+          ; Wire.Int64 4_000_000_000L
+          ; Wire.Float 2.5
+          ; Wire.Binary "\000\255bytes"
+          ; Wire.Nil
+          ; Wire.Date_ms 1_700_000_000_123L
+          ; Wire.Uuid "00000000-0000-0000-0000-000000000037" ]
+      ; Wire.Keyword "set", Wire.Set [ Wire.Keyword "alpha"; Wire.Symbol "beta" ]
+      ; Wire.Keyword "list", Wire.List [ Wire.Bool true; Wire.Bool false ]
+      ; Wire.Keyword "tagged", Wire.Tagged ("custom/tag", Wire.String "payload")
+      ; Wire.Array [ Wire.String "compound" ], Wire.String "complex key" ]
+  in
+  check "Transit direct wire roundtrips compound values and cache references"
+    (Transit.of_string (Transit.to_string rich_payload) = rich_payload);
+  let integers =
+    {|[2147483647,2147483648,9007199254740993,-9007199254740993,"~i9007199254740993","~i-9007199254740993"]|}
+  in
+  let expected =
+    Wire.Array
+      [ Wire.Int 2_147_483_647
+      ; Wire.Int64 2_147_483_648L
+      ; Wire.Int64 9_007_199_254_740_992L
+      ; Wire.Int64 (-9_007_199_254_740_992L)
+      ; Wire.Int64 9_007_199_254_740_993L
+      ; Wire.Int64 (-9_007_199_254_740_993L) ]
+  in
+  check "Transit readers round bare numbers like JavaScript and preserve tagged integers"
+    (Transit.of_string integers = expected
+     && Transit.of_lexbuf (Lexing.from_string integers) = expected);
+  check "Transit arrays preserve a leading plain string"
+    (Transit.of_string {|["first",1]|}
+     = Wire.Array [ Wire.String "first"; Wire.Int 1 ]);
+  check "Transit decodes JSON unicode escapes and NUL"
+    (Transit.of_string {|["~#'","a\u0000\u4e2d\ud83d\ude00"]|}
+     = Wire.String "a\000中😀");
+  check "Transit rejects misspelled JSON literals"
+    (try ignore (Transit.of_string {|["~#'",truz]|}); false with Transit.Decode_error _ -> true);
+  let rejects input =
+    try ignore (Transit.of_string input); false
+    with Transit.Decode_error _ -> true
+  in
+  check "Transit rejects malformed JSON arrays and numbers"
+    (rejects {|["~#'",[1,2,]]|}
+     && rejects {|["~#'",01]|}
+     && rejects {|["^ ","key",1,]|}
+     && Transit.of_string {|["~#'",0]|} = Wire.Int 0);
+  check "Transit duplicate map keys keep first position and last value"
+    (Transit.of_string
+       (Transit.to_string
+          (Wire.Map
+             [ Wire.Keyword "dup", Wire.Int 1
+             ; Wire.Keyword "dup", Wire.Int 2
+             ; Wire.Keyword "tail", Wire.Int 3 ]))
+     = Wire.Map
+         [ Wire.Keyword "dup", Wire.Int 2
+         ; Wire.Keyword "tail", Wire.Int 3 ])
 
 let () =
   let initial = Views_state.empty_vstate () in
@@ -403,6 +465,80 @@ let () =
 
 let () =
   let store = Lui_store.create () in
+  let create () = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text measurement should not paint") in
+  let engine = create () in
+  let apply generation ops =
+    Text_engine.note_batch engine store { Lui_protocol.generation; ops };
+    List.iter (Lui_store.apply_op store) ops;
+    Text_engine.finish_batch engine store
+  in
+  let measure engine = Option.get (Text_engine.text_flow engine 1 160.) in
+  apply 1
+    [ CreateExtension (1, "logseq-span", "")
+    ; SetExtensionProp (1, "style-class", StringValue "property-value-title")
+    ; CreateNode (2, Text); SetProp (2, TextValue, StringValue "short")
+    ; InsertChild (1, 2, 0); CreateNode (3, Text) ];
+  let first = measure engine in
+  apply 2 [ SetProp (3, TextValue, StringValue "unrelated") ];
+  check "An unrelated patch reuses the cached text flow" (first == measure engine);
+  apply 3 [ SetProp (2, TextValue, StringValue "a long label that wraps across multiple lines") ];
+  let wrapped = measure engine in
+  check "Child text changes refresh wrapped geometry"
+    (wrapped.flow_height > first.flow_height && wrapped = measure (create ()));
+  apply 4 [ SetExtensionProp (1, "font-size", FloatValue 25.) ];
+  let resized = measure engine in
+  check "A new font size refreshes the cached text flow"
+    (resized <> wrapped && resized = measure (create ()));
+  apply 5
+    [ CreateNode (4, Row)
+    ; SetProp (4, DataAttrs, StringValue
+        (Lui_protocol.data_attrs_encode [Render_inline.formatted_line_attr, "true"]))
+    ; CreateNode (5, Text); SetProp (5, TextValue, StringValue "Formatted line")
+    ; InsertChild (4, 5, 0) ];
+  check "A newly mounted formatted row participates in shared text layout"
+    (Option.is_some (Text_engine.text_flow engine 4 160.));
+  apply 6 [RemoveProp (4, DataAttrs)];
+  check "Removing formatting retires the shared row layout"
+    (Option.is_none (Text_engine.text_flow engine 4 160.))
+
+let () =
+  let verify label patch =
+    let store = Lui_store.create () in
+    let create () = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+      ~scene:(fun () -> failwith "Text measurement should not paint") in
+    let engine = create () in
+    let measure engine id = Text_engine.text_flow engine id 220. in
+    let apply generation ops =
+      Text_engine.note_batch engine store { Lui_protocol.generation; ops };
+      List.iter (Lui_store.apply_op store) ops;
+      Text_engine.finish_batch engine store
+    in
+    apply 1
+      [ CreateExtension (1, "logseq-span", "")
+      ; SetExtensionProp (1, "style-class", StringValue "property-value-title")
+      ; CreateNode (2, Text); SetProp (2, TextValue, StringValue "label")
+      ; InsertChild (1, 2, 0)
+      ; CreateExtension (3, "logseq-span", "")
+      ; SetExtensionProp (3, "style-class", StringValue "property-value-title") ];
+    let before = measure engine 1 in
+    ignore (measure engine 3);
+    patch store (apply 2);
+    let fresh = create () in
+    check label (before <> measure fresh 1 && measure fresh 1 = measure engine 1
+                 && measure fresh 3 = measure engine 3)
+  in
+  verify "Inline borders update the cached insets"
+    (fun _ apply -> apply [ SetProp (2, BorderWidth, FloatValue 4.) ]);
+  verify "Extension padding updates the cached insets"
+    (fun _ apply -> apply [ SetExtensionProp (2, "padding-left", FloatValue 9.) ]);
+  verify "Inserting an attached child refreshes both title flows"
+    (fun _ apply -> apply [ InsertChild (3, 2, 0) ]);
+  verify "Vertical padding changes refresh rectangles outside a patch batch"
+    (fun store _ -> Lui_store.apply_op store (SetProp (2, PaddingTop, FloatValue 6.)))
+
+let () =
+  let store = Lui_store.create () in
   let prefix = "Source: " in
   let url = "https://example.com/one-two-three-four-five-six-seven-eight" in
   List.iter (Lui_store.apply_op store)
@@ -541,6 +677,9 @@ let () =
     ; CreateNode (2, Text)
     ; SetProp (2, TextValue, StringValue "Wrapped prose")
     ; CreateExtension (3, "logseq-b", "")
+    (* An explicit margin keeps these synthetic item bounds on the
+       independently laid out path even when emphasis can share a flow. *)
+    ; SetExtensionProp (3, "margin-left", FloatValue 2.)
     ; CreateNode (4, Text)
     ; SetProp (4, TextValue, StringValue "Bold")
     ; InsertChild (3, 4, 0); InsertChild (1, 2, 0); InsertChild (1, 3, 1) ];
@@ -707,6 +846,75 @@ let check_pasted_block_url () =
         [url ^ "0"; "logseq://graph/My%20Notes?block-id=invalid";
          "logseq://x-callback-url/invokeCommand?action=test"]));
   print_endline "native pasted block URLs: OK"
+
+let check_formatted_title_wrapping () =
+  let suffix = " build still has enough words to wrap onto another line." in
+  let check_line before formatted =
+    with_read_title (before ^ "Text. " ^ formatted ^ suffix) (fun store engine title _ ->
+      let layout = Lui_layout.create () in
+      Lui_layout.sync ~scale:1. ~width:260. ~height:300.
+        ~text_flow:(Text_engine.text_flow engine)
+        ~measure:(fun id text width _ -> Some (Text_engine.measure_text engine id text
+          ~width:(Host_interaction.measure_width width))) layout store;
+      let rect id = Option.get (Lui_layout.rect layout id) in
+      let text_node text =
+        Lui_store.preorder store
+        |> List.find (fun id -> Lui_store.string_prop store id "text" = Some text) in
+      let node = text_node suffix in
+      let first = rect (text_node "Text. ") and tail = rect node in
+      check ("Text after " ^ formatted ^ " starts on the first line and wraps naturally")
+        (tail.y < first.y +. first.h && tail.h > first.h);
+      if before <> "" then begin
+        let previous = rect (text_node "Earlier") in
+        check "The formatted line preserves the preceding hard break"
+          (first.y >= previous.y +. previous.h)
+      end;
+      let row = Option.get (Lui_store.parent store node) in
+      let surface = Option.get (Text_engine.flow_surface engine row (rect row)) in
+      let shaped = surface.surface_layout in
+      let from_end = String.length "line." in
+      let caret = Lui_text.caret_rect shaped (String.length shaped.lay_text - from_end) in
+      let x = surface.surface_x +. caret.rx and y = surface.surface_y +. caret.ry +. caret.rh /. 2. in
+      check "The click is on a continuation line" (y > first.y +. first.h);
+      let hit = Text_engine.wrapped_title_text_hit engine ~title ~title_rect:(rect title)
+          ~rect_of:(Lui_layout.rect layout) ~node ~rect:tail ~x ~y in
+      check ("Clicking the wrapped suffix maps past " ^ formatted)
+        (hit = Some (String.length (before ^ "Text. " ^ formatted ^ suffix) - from_end)))
+  in
+  check_line "Earlier\n" "**The latest**";
+  List.iter (check_line "")
+    ["**The latest**"; "*The latest*"; "~~The latest~~"; "==The latest=="; "`The latest`"]
+
+let check_formatted_line_edges () =
+  let prefix = "Earlier\n" in
+  let check_row source test =
+    with_read_title (prefix ^ source ^ "\nLater") (fun store engine title rows ->
+      let row = List.nth rows 1 in
+      let _, natural = Option.get (Text_engine.shaped_flow engine row 0.) in
+      let _, snapped = Option.get (Text_engine.shaped_flow engine row (natural.lay_width -. 0.5)) in
+      check "A formatted line stays on one row when its measured width rounds down"
+        (Array.length snapped.lay_lines = 1);
+      let title_rect = Lui_scene.rect 0. 0. 400. 72. in
+      let rect = Lui_scene.rect 0. 24. 400. 24. in
+      let rect_of id = if id = row then Some rect else None in
+      let surface = Option.get (Text_engine.flow_surface engine row rect) in
+      let line = surface.surface_layout.lay_lines.(0) in
+      let edge = surface.surface_x +. line.ll_line.width in
+      let y = surface.surface_y +. line.ll_height /. 2. in
+      let hit node x = Text_engine.wrapped_title_text_hit engine ~title ~title_rect
+          ~rect_of ~node ~rect ~x ~y in
+      test store row hit edge)
+  in
+  check_row "Text **bold**" (fun store row hit edge ->
+    let bold = List.find (fun id -> Lui_store.string_prop store id "text" = Some "bold")
+        (Lui_store.preorder store) in
+    check "The last bold glyph keeps the caret inside its closing markup"
+      (hit bold (edge -. 1.) = Some (String.length (prefix ^ "Text **bold")));
+    check "The margin after bold text skips the closing markup"
+      (hit row (edge +. 2.) = Some (String.length (prefix ^ "Text **bold**"))));
+  check_row "**Label** שלום" (fun _ row hit edge ->
+    check "The right margin beside Hebrew text maps to its visual edge"
+      (hit row (edge +. 2.) = Some (String.length (prefix ^ "**Label** "))))
 
 let check_explicit_title_rows () =
   let prefix = "é猫 FIRST [^note]" in
@@ -2463,6 +2671,17 @@ let () =
     Theme_vars.set_dark (mode = Ui_theme.Dark);
     List.iter (fun accent ->
       Theme_vars.set_accent accent;
+      let resolve token = match Theme_vars.color_of token with
+        | Some color -> color
+        | None -> failwith ("Unresolved terminal token " ^ token) in
+      let ansi = Ui_theme.terminal_palette mode ~resolve in
+      check "Terminal has all 16 ANSI colors" (Array.length ansi = 16);
+      check "Terminal ANSI black and bright white coincide" (ansi.(0) <> ansi.(15));
+      let distinct start = Array.sub ansi start 6 |> Array.to_list |> List.sort_uniq compare in
+      check ("Terminal ANSI hues collapsed for " ^ accent)
+        (List.length (distinct 1) = 6 && List.length (distinct 9) = 6);
+      check "Terminal text and background are distinct"
+        (resolve Ui_theme.application_foreground <> resolve Ui_theme.application_background);
       List.iter (fun name ->
         check ("Native semantic color ignores shared theme: " ^ accent ^ "/" ^ name)
           (Theme_vars.color_of name = Theme_vars.color_of ("var(--lui-" ^ name ^ ")")))
@@ -3099,6 +3318,12 @@ let () =
   let _,measured_height = Text_engine.measure_text ~width:rect.w engine 1 text in
   check "No-wrap measurement disagreed with painted text"
     (abs_float (measured_height -. single.lay_height *. 2.) < 0.01);
+  let label = "Measure and paint" in
+  ignore (Text_engine.measure_text ~width:rect.w engine 1 label);
+  let hits, misses = Lui_text.Cache.stats engine.layouts in
+  ignore (Text_engine.text_ops engine 1 rect (Lui_scene.color 0 0 0 255) label);
+  check "No-wrap painting reuses the measured display layout"
+    (Lui_text.Cache.stats engine.layouts = (hits + 1, misses));
   Lui_store.apply_op store (SetProp (1, TextOverflow, StringValue "ellipsis"));
   scene.glyphs <- [];
   ignore (Text_engine.text_ops engine 1 rect (Lui_scene.color 0 0 0 255) text);
@@ -4431,6 +4656,8 @@ let () = with_test_entry (fun () ->
       ; "ArrowUp", 3, 0; "ArrowDown", 15, 18 ]
   end;
   check_pasted_block_url ();
+  check_formatted_title_wrapping ();
+  check_formatted_line_edges ();
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
   check_explicit_title_text_box_hit ();
@@ -4840,6 +5067,11 @@ let () = with_test_entry (fun () ->
     (graph.x +. graph.w <= search.x && graph.y = search.y
      && search.y >= forward.y +. forward.h && search.x = forward.x);
   Host.set_titlebar_left 0.;
+  ignore (Lui_app.flush app);
+  Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
+  let open_toggle = bounds "left-menu" in
+  check "The toggle aligns with the graph selector without window controls"
+    (open_toggle.x = (bounds "graph-selector").x);
   ignore (Lui_app.send app {page with left_sidebar_open=false});
   ignore (Lui_app.flush app);
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
@@ -4847,8 +5079,8 @@ let () = with_test_entry (fun () ->
     Lui_store.string_prop store id "accessibility-identifier" = Some "left-menu")
       (Lui_store.preorder store) in
   let closed_menu_rect = Option.get (Lui_layout.rect layout closed_menu) in
-  check (Printf.sprintf "Zero titlebar inset must leave controls at the window origin, got %.2f" closed_menu_rect.x)
-    (abs_float closed_menu_rect.x <= 0.01);
+  check "Toggling the sidebar keeps the button in place without window controls"
+    (closed_menu_rect.x = open_toggle.x);
   let closed_scroll = Option.get (Lui_layout.rect layout scroll) in
   let closed_back = bounds "nav-back" and closed_forward = bounds "nav-fwd" in
   check "Closing the sidebar puts history immediately after the toggle"
@@ -6464,7 +6696,8 @@ let () = with_test_entry (fun () ->
   let measured = {block with block_asset_width = Some 400; block_asset_height = Some 300} in
   let tiny = {block with block_uuid = Some "tiny"; block_title = "Pin";
     block_asset_width = Some 16; block_asset_height = Some 16} in
-  Properties_state.prime_empty_block_areas [uuid; "tiny"];
+  let pin = {tiny with block_uuid = Some "small"; block_title = "Marker"} in
+  Properties_state.prime_empty_block_areas [uuid; "tiny"; "small"];
   let previous = !Runtime.model_source and dialogs = !Dialogs_state.st in
   let block_state = ref None in
   let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
@@ -6477,7 +6710,8 @@ let () = with_test_entry (fun () ->
       Lui_elements.column
         [ Asset_dom.content_view uuid {tiny with block_uuid = Some uuid}
         ; Tree.block_row_sig (Signal.value source)
-        ; Tree.block_row ~editable:false tiny ]) in
+        ; Tree.block_row ~editable:false tiny
+        ; Tree.block_row pin ]) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);
     Runtime.model_source := previous;
@@ -6508,8 +6742,6 @@ let () = with_test_entry (fun () ->
     let image = rect live_image in
     let caption = rect (List.find (named title) (nodes ())) in
     check "Image title sits below its preview" (caption.y >= image.y +. image.h);
-    check (Printf.sprintf "Image action button hit area %.1fx%.1f" button.w button.h)
-      (button.w >= 24. && button.h >= 24.);
     let dispatch input =
       Lui_window.Ui.handle ui store rects input
       |> List.iter (function Lui_window.Dispatch event -> ignore (Lui_app.dispatch_event app event) | _ -> ());
@@ -6518,14 +6750,50 @@ let () = with_test_entry (fun () ->
     let menu () = Lui_window.Ui.open_menu ui in
     let visible key = List.exists (fun id -> named (I18n.t key) id && Lui_query.is_desc store id (menu ())) (nodes ()) in
     check "Image actions start closed" (menu () = 0);
-    let frame = rect (Option.get (Lui_store.parent store trigger)) in
-    check "The image menu trigger fits the visible square"
-      (button.x = frame.x && button.y = frame.y && button.w = frame.w && button.h = frame.h);
+    let wrapper = Option.get (Lui_store.parent store trigger) in
+    let frame = rect wrapper in
+    check "The image menu icon is centered in its frame"
+      (button.x +. button.w /. 2. = frame.x +. frame.w /. 2. &&
+       button.y +. button.h /. 2. = frame.y +. frame.h /. 2.);
     let x = button.x +. button.w /. 2. and y = button.y +. button.h /. 2. in
+    let opacity () = Lui_store.float_prop store trigger "icon-opacity" in
+    check "Image actions start hidden"
+      (opacity () = Some 0. && Lui_store.string_prop store wrapper "background" = Some "transparent");
+    check "Compact image action frame" (frame.w = 24. && frame.h = 24.);
+    let small = rect (Option.get (Lui_store.find_identifier store "asset-img-small")) in
+    let small_menu = Option.get (Lui_store.find_identifier store "asset-menu-btn-small") in
+    let beside = rect (Option.get (Lui_store.parent store small_menu)) in
+    let sy = beside.y +. beside.h /. 2. and sx = beside.x +. beside.w /. 2. in
+    check "A tiny preview keeps its menu beside the image" (beside.x >= small.x +. small.w);
+    dispatch (Move (small.x +. small.w /. 2., small.y +. small.h /. 2.));
+    dispatch (Move (beside.x -. 2., sy));
+    check "Crossing the gap keeps small image actions visible"
+      (Lui_store.float_prop store small_menu "icon-opacity" = Some 1.);
+    dispatch (Move (sx,sy));
+    dispatch (Button_down (sx,sy,Left,1,Lui_window.Input.mods_none));
+    dispatch (Button_up (sx,sy,Left,Lui_window.Input.mods_none));
+    check "The adjacent menu opens" (menu () <> 0);
+    press Escape;
+    let hover_image () = dispatch (Move (image.x +. image.w /. 2., image.y +. image.h /. 2.)) in
+    hover_image ();
+    check "Hovering the image reveals actions" (opacity () = Some 1.);
+    dispatch (Move (x,y));
+    check "Moving onto the trigger keeps actions visible" (opacity () = Some 1.);
+    check "Image beside the button stays clickable"
+      (not (List.mem trigger (Lui_window.hit_path store rects ~x:(frame.x -. 2.) ~y)));
+    dispatch (Move (image.x +. image.w +. 40., y));
+    check "Empty row space hides image actions" (opacity () = Some 0.);
+    dispatch (Move (x,y));
+    check "Entering through the trigger reveals actions" (opacity () = Some 1.);
     dispatch (Button_down (x,y,Left,1,Lui_window.Input.mods_none));
     dispatch (Button_up (x,y,Left,Lui_window.Input.mods_none));
     check "Click opens image actions" (menu () <> 0);
+    dispatch (Move (image.x +. image.w +. 40., y));
+    check "Moving off the preview keeps the menu open" (menu () <> 0);
     press Escape;
+    check "The hover state clears without hiding keyboard focus"
+      (opacity () = Some 0. && Lui_store.float_prop store wrapper "opacity" = None
+       && Lui_window.Ui.focused ui = trigger);
     press Return;
     check "Enter opens image actions" (menu () <> 0);
     List.iter (fun key -> check ("Image menu opens with " ^ key) (visible key))
@@ -7307,9 +7575,19 @@ let () = with_test_entry (fun () ->
     (Hashtbl.mem Native_embed.attrs_parse_cache id);
   check "A live extension lost its DOM mutation overlay"
     (Hashtbl.mem Dom_ext.overlays id);
+  check "Extension selectors read current class and id"
+    (Native_embed.node_dom_class rt id = "updated-class"
+     && Native_embed.node_dom_id rt id = "cache-lifetime");
+  Lui_runtime.set_extension_prop rt id "accessibility-identifier" (StringValue "fallback-id");
+  Lui_runtime.set_extension_prop rt id "attrs" (StringValue {|{"id":"row-id"}|});
+  ignore (Lui_app.flush app);
+  check "Changed extension id wins over the accessibility identifier"
+    (Native_embed.node_dom_id rt id = "row-id");
   Lui_runtime.remove_extension_prop rt id "attrs";
   ignore (Lui_app.flush app);
   Native_embed.invalidate_stale_snapshots rt;
+  check "Removing extension attributes restores the accessibility identifier"
+    (Native_embed.node_dom_id rt id = "fallback-id");
   check "Removed attributes remain in the parsed snapshot cache"
     (not (Hashtbl.mem Native_embed.attrs_parse_cache id));
   ignore (Lui_app.dispose app);
@@ -7385,6 +7663,13 @@ let () = with_test_entry (fun () ->
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
     let rt=Lui_app.runtime app in
     let root=Lui_app.root_node app in
+    Native_embed.invalidate_stale_snapshots rt;
+    let before_classes = Gc.allocated_bytes () in
+    let missing = Native_embed.node_by_id "absent-id" in
+    let matches = Native_embed.nodes_by_simple_selector [] ["absent-class"] ~all:true in
+    let class_bytes = Gc.allocated_bytes () -. before_classes in
+    check "Missing selectors must not build snapshots of every standard row"
+      (missing = None && matches = [] && class_bytes < 500000.);
     ignore (Native_embed.collect_subtree root);
     let target=List.find (fun id -> Lui_store.string_prop store id "text"=Some "snapshot row 0")
       (Lui_store.preorder store) in
@@ -7407,7 +7692,13 @@ let () = with_test_entry (fun () ->
     ignore (Lui_app.flush app);
     let updated=Native_embed.ext_snapshot rt target in
     check "A changed attribute returned stale parsed data"
-      (Dom_ext.el_attr updated "data-owner"=Some "updated"));
+      (Dom_ext.el_attr updated "data-owner"=Some "updated");
+    Lui_runtime.set_prop rt target AccessibilityIdentifier (StringValue "row-id");
+    Lui_runtime.set_prop rt target StyleClass (StringValue "updated-row");
+    ignore (Lui_app.flush app);
+    check "Selectors must see changed attributes and classes"
+      (Option.is_some (Native_embed.node_by_id "row-id")
+       && List.length (Native_embed.nodes_by_simple_selector [] ["updated-row"] ~all:true) = 1));
   print_endline "native per-node snapshot reuse: OK")
 
 let () = with_test_entry (fun () ->
@@ -7774,18 +8065,62 @@ let () =
      verify "Long static text was not cached while its node was mounted" (current==repeated));
     Lui_store.apply_op store (DropNode 3);
     ignore (Text_engine.text_layout engine 2 rect "Unchanged caption");
-    Gc.full_major ();
-    verify "A disposed long static caption retained its layout" (Weak.get long_disposed 0=None);
     Lui_store.apply_op store (DropNode 1);
     ignore (Text_engine.text_layout engine 2 rect "Unchanged caption");
     Gc.full_major ();
     let live_caption,_,_=Text_engine.text_layout engine 2 rect "Unchanged caption" in
     verify "Editor disposal invalidated the live caption cache" (caption==live_caption);
-    verify "A disposed editor retained its current layout" (Weak.get disposed 0=None)
+    verify "A disposed editor retained its current layout" (Weak.get disposed 0=None);
+    (* Static layouts may outlive their node inside the shared LRU. The memory
+       contract is bounded eviction, not immediate ownership-based release. *)
+    for index=0 to 359 do
+      let payload=Bytes.make 1000 'x' in
+      Bytes.set payload 0 (Char.chr (48 + (index / 100 mod 10)));
+      Bytes.set payload 1 (Char.chr (48 + (index / 10 mod 10)));
+      Bytes.set payload 2 (Char.chr (48 + (index mod 10)));
+      let pressure_text=Bytes.to_string payload in
+      ignore (Text_engine.text_layout engine 2 rect pressure_text)
+    done;
+    Gc.full_major ();
+    verify "Static layout memory pressure retained a disposed long layout" (Weak.get long_disposed 0=None);
+    let static_cache_bytes=Obj.reachable_words (Obj.repr engine.Text_engine.layouts)*(Sys.word_size/8) in
+    verify "Static layout cache exceeded its measured memory budget" (static_cache_bytes <= 66*1024*1024)
   ) [Text;Input];
   List.iter prerr_endline (List.rev !errors);
   check "Native edited layout ownership failed" (!errors=[]);
   print_endline "native edited layout ownership: OK"
+
+let () =
+  let store = Lui_store.create () and ui = Lui_window.Ui.create () in
+  for id = 1 to 129 do
+    Lui_store.apply_op store (CreateNode (id, Textarea))
+  done;
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text layout should not require a scene") in
+  let rect = Lui_scene.rect 0. 0. 420. 400. in
+  let layout id text = (Text_engine.input_layout engine id rect text).shaped in
+  let focus id now =
+    Lui_window.Ui.set_focused ui store id;
+    ignore (Text_engine.tick_input engine ui ~now)
+  in
+  focus 1 0.;
+  let text = String.make 3000 'x' in
+  let line = layout 1 text in
+  for id = 2 to 129 do ignore (layout id "x") done;
+  check "Editor cache exceeded the node limit"
+    (Text_engine.Int_tbl.length engine.editing_layouts = 128);
+  ignore (Text_engine.tick_input engine ui ~now:1.);
+  check "Caret repaint reshaped a focused line under editor cache pressure"
+    (line == layout 1 text);
+  check "Editor cache retained the oldest inactive node"
+    (not (Text_engine.Int_tbl.mem engine.editing_layouts 2));
+  focus 129 2.;
+  check "Previous editor kept its focused layout after focus moved"
+    (line != layout 1 text);
+  let next = layout 129 text in
+  focus 0 3.;
+  check "Blurred editor kept its focused layout" (next != layout 129 text);
+  print_endline "native focused editor layout retention: OK"
 
 let () =
   let ancestors = Array.init 64 (fun id -> Js.Json.JObject
@@ -8672,7 +9007,21 @@ let () =
       apply [SetProp (830001, BorderWidth, StringValue "1 2 3 4")];
       expect ~measured:(12., 8., 12., 8.) 16. 9. 14. 11.;
       apply [SetProp (830001, BorderWidth, IntValue 0)];
-      expect ~measured:(12., 8., 12., 8.) 12. 8. 12. 8.)
+      expect ~measured:(12., 8., 12., 8.) 12. 8. 12. 8.;
+      let hint = "Search for a project page or a related block in the graph" in
+      apply [SetProp (830001, PlaceholderValue, StringValue hint)];
+      let draw value =
+        apply [SetProp (830001, TextValue, StringValue value)];
+        scene.glyphs <- [];
+        ignore (Text_engine.text_ops engine 830001 region (Lui_scene.color 0 0 0 255) hint);
+        scene.glyphs in
+      let placeholder = draw "" in
+      check "Search hint stays inside the trailing padding"
+        (placeholder <> [] && List.for_all (fun g ->
+           g.Lui_scene.gbox.gx +. g.gbox.gw <= region.x +. region.w -. (12. *. scale) +. 2.)
+           placeholder);
+      check "An identical typed query retains its full text for caret scrolling"
+        (List.length (draw hint) > List.length placeholder))
     [ 1.; 2. ];
   print_endline "native text padding edges: OK"
 
@@ -9332,6 +9681,11 @@ let () =
           ignore (Lui_app.flush app);
           ignore (A.store_changed surface);
           ignore (A.repaint surface);
+          List.iter (fun (binding, name) ->
+            let conflicts = Keymap_data.binding_conflicts "tabs/new" binding in
+            check ("Named tab shortcut conflict for " ^ binding)
+              (List.exists (fun row -> Settings_shortcuts.keymap_label row = name) conflicts.exact))
+            ["mod+1", "Select tab 1"; "mod+9", "Select last tab"];
           let keymap_nodes = Lui_store.preorder ~root:(find_class "settings-article") store in
           let keymap_find name = List.find (fun id -> has_class id name) keymap_nodes in
           let keymap_header = keymap_find "cp__settings-header" in
@@ -11961,7 +12315,8 @@ let () = with_test_entry (fun () ->
               "logseq.property/icon",map ["id",Wire.String icon]] in
             let prop = map ["db/ident",Wire.Keyword ident;"logseq.property/type",Wire.Keyword "default";
               "property/closed-values",Wire.Array [choice]] in
-            Properties_dialog.open_dialog ~anchor:(20.,20.) ~phase:(Properties_dialog.Value_edit prop)
+            Properties_dialog.open_at ~remove:false ~phase:(Properties_dialog.Value_edit prop)
+              (Properties_dialog.Anchor_rect (20.,20.,1.,1.))
               {uuid="row-a";uuids=["row-a"];db_id=Some 123;is_tag=false;title=""};
             refresh ();Host.drain ();refresh ();
             expect (title^" shortcut choice is missing its icon")
@@ -12504,7 +12859,11 @@ let () = with_test_entry (fun () ->
                 (label ^ " navigation scrolling must not move the article")
                 (W.Ui.scroll_offset (A.ui surface) article = before));
             List.iter (fun (name, control) ->
-              if name = "keymap" && width < 768. then wheel features 2000.;
+              (* A short stacked dialog keeps the scroll offset from the previous
+                 resize. Scroll from the visible frame before targeting a row. *)
+              if width < 768. && not (visible control) then (
+                wheel inner 2000.;
+                if not (visible control) then wheel aside (-2.));
               expect
                 (label ^ " must expose a hit-testable category: " ^ name)
                 (visible control);
@@ -12522,7 +12881,7 @@ let () = with_test_entry (fun () ->
                 expect
                   (label ^ " must activate the category: " ^ name)
                   ((Settings_state.value ()).tab = name)))
-              ["features", features; "keymap", keymap];
+              ["features", features; "core-plugins", nav_id "core-plugins"; "keymap", keymap];
             if width < 768. && height < 500. then (
               Settings_state.set_tab "general";
               refresh ();
@@ -14857,6 +15216,7 @@ let () =
      {|<!DOCTYPE opml><opml><body><outline text="A"/></body></opml>|}]
 
 let () = with_test_entry (fun () ->
+  let dialogs = !Dialogs_state.st in
   let previous_host = !Host.host_op and previous_flush = !Runtime.app_flush
   and previous_width=Host.inner_width () and previous_height=Host.inner_height () in
   Host.set_window_size 1280. 1000.;
@@ -14867,11 +15227,13 @@ let () = with_test_entry (fun () ->
   let store=Lui_store.create () in
   let backend={backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
-  let app=Lui_app.create backend () (fun () () -> ()) (fun _ _ _ ->
+  let app=Lui_app.create backend () (fun () () -> ()) (fun ctx _ _ ->
+    Dialogs_state.mount ctx Dialogs_state.initial;
     Ui_components.overlay_typography (Lui_elements.column
       ~foreground:"var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))))"
       [Importer.view ()])) in
   Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app);Host.host_op:=previous_host;
+    Dialogs_state.st := dialogs;
     Runtime.app_flush:=previous_flush;Host.set_window_size previous_width previous_height;
     Theme_vars.set_dark false;Theme_vars.set_accent "logseq";
     check "Disposing Import releases its viewport subscription" (listener_count ()=listeners_before)) (fun () ->
@@ -14924,6 +15286,33 @@ let () = with_test_entry (fun () ->
         expect "Cancelling Import releases its native picker callback"
           (Hashtbl.length Browser_ui.pick_pending=0)
       end) choices;
+    let press_choice name =
+      ignore (Lui_app.dispatch_event app (Press (List.assoc name choices)));ignore (Lui_app.flush app);
+      let payload=Queue.pop requests in
+      let open Yojson.Safe.Util in
+      member "request" payload |> to_int in
+    let complete_pick request file_name =
+      Platform.emit_event "files-picked" (Js.Json.JObject
+        ["request",Js.Json.JNumber (float_of_int request);
+         "files",Js.Json.JArray [|Js.Json.JObject ["name",Js.Json.JString file_name]|]]);
+      Host.drain () in
+    let prompt_default () =
+      Option.map (fun (prompt: Dialogs_state.prompt) -> prompt.default_value)
+        (Dialogs_state.value ()).prompt in
+    let older=press_choice "import-notion" in
+    let newer=press_choice "import-roam" in
+    complete_pick newer "newer.json";
+    expect "The newer import picker opens its name prompt" (prompt_default ()=Some "newer");
+    complete_pick older "older.zip";
+    expect "A stale import picker cannot replace the newer selection" (prompt_default ()=Some "newer");
+    Dialogs_state.close_all ();
+    let pending=press_choice "import-notion" in
+    Dialogs_state.prompt ~title:"another prompt" ~on_submit:(fun _ -> ()) ();
+    complete_pick pending "other.zip";
+    expect "A stale import picker cannot replace another prompt"
+      (Option.exists (fun (prompt: Dialogs_state.prompt) -> prompt.title="another prompt")
+         (Dialogs_state.value ()).prompt);
+    Dialogs_state.close_all ();
     let layout=Lui_layout.create () in
     List.iter (fun (mode,name) ->
       let snapshot=Ui_theme.snapshot mode in
@@ -14996,12 +15385,11 @@ let () = with_test_entry (fun () ->
   Logseq_codemirror.register registry;
   let backend={backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
-  let initial={Model.initial with phase=Model.Ready;repo=Some "shortcut-help-test";
-    help_open=true} in
+  let initial={Model.initial with phase=Model.Ready;repo=Some "shortcut-help-test"} in
   let app=Lui_app.create_with_extensions backend registry initial Update.apply
     (fun _ ms _ -> Ui_components.overlay_typography
       (Lui_elements.column ~foreground:"foreground"
-        [Help_view.shortcut_help ();Chrome.help_area ms])) in
+        [Help_view.shortcut_help ();Help_view.resources ~shortcuts:true ();Chrome.help_area ms])) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);Sidebar_state.st_ref:=previous_sidebar;
     Sidebar_state.model_signal:=previous_ms;Editor_state.extra_sources:=previous_sources;
@@ -15021,16 +15409,10 @@ let () = with_test_entry (fun () ->
       || List.exists has_label (Lui_store.child_ids store id) in
     let shortcut_entry ()=List.find (fun id -> Lui_store.bool_prop store id "press-enabled" && has_label id) (Lui_store.preorder store) in
     let send event=ignore (Lui_app.dispatch_event app event);ignore (Lui_app.flush app) in
-    let trigger=Option.get (Lui_store.find_identifier store "help-menu-trigger") in
-    check "Native floating Help must be a labelled standard button"
-      (Lui_store.kind store trigger="button" &&
-       Lui_store.string_prop store trigger "accessibility-label"=Some (I18n.t "help/toggle-menu"));
-    let popup=List.find (fun id -> Lui_store.kind store id="popover") (Lui_store.preorder store) in
-    check "Native Help menu must anchor to its live retained trigger"
-      (Lui_store.string_prop store popup "anchor-target"=Some "help-menu-trigger");
+    check "Native Help leaves the bottom corner free for panes"
+      (Lui_store.find_identifier store "help-menu-trigger"=None);
     send (Press (shortcut_entry ()));
-    check "Native Help shortcut action must open the dialog and close its popup"
-      (Dialogs_state.is_open "shortcuts" && not (Lui_app.model app).help_open);
+    check "Native Help shortcut action opens the dialog" (Dialogs_state.is_open "shortcuts");
     let ids=Lui_store.preorder store in
     check "Native shortcut help must include both real tables"
       (List.length (List.filter (fun id -> Lui_store.kind store id="table") ids)=2);
@@ -15628,7 +16010,7 @@ let () = with_test_entry (fun () ->
           expect "Window resizing must retain the open page menu" (popup ()=retained);
           Option.iter (fun id ->
             let r=W.Rects.get rects id in
-            let expected=Float.min 234. (height-.45.) in
+            let expected=Float.min 266. (height-.45.) in
             expect (Printf.sprintf "More must use live five-point viewport clearance: height=%.0f scale=%.0f actual=%.1f expected=%.1f"
               height scale (r.h/.scale) expected)
               (abs_float (r.y/.scale-.40.)<0.6 && abs_float (r.h/.scale-.expected)<0.6)) (popup ()))
@@ -19568,9 +19950,9 @@ let () = with_test_entry (fun () ->
       List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"
         = Some "card-practice-again") (Lui_store.preorder store) in
     check "Empty decks have no retry action" (find () = None);
-    Signal.set cards.all_cards [1];
+    Signal.set cards.has_cards true;
     List.iter (fun finished ->
-      if finished then begin Signal.set cards.cards [1]; Signal.set cards.pos 1 end;
+      if finished then begin Signal.set cards.cards [|1|]; Signal.set cards.pos 1 end;
       let again = Option.get (find ()) in
       check "Practice again uses neutral outline styling"
         (Lui_store.string_prop store again "variant" = Some "outline"

@@ -14,13 +14,31 @@ let ( let* ) p f = Js.Promise.then_ f p
 
 (* ---- buffer + focus ---- *)
 
+(* A browser code editor exposes the body. Raw source blocks also own
+   a declaration, delimiters and any text following the fence. *)
+let code_document block =
+  let title = block.Model.block_title in
+  if Ops.is_source_block block then title, Fun.id
+  else
+    match Str_util.src_block_with_save title with
+    | Some (_, original, save, _) ->
+        original, (fun body -> if original = body then title else save body)
+    | None -> title, Fun.id
+
+let code_source uuid body =
+  match S.find uuid with
+  | Some block ->
+      let _, save = code_document block in
+      save body
+  | None -> body
+
 let live_buffer uuid =
   (* code-fence blocks edit inside a mounted CodeMirror — its doc, not
      the block model, holds the live value. For the logseq-editor
      surface e.buffer is authoritative: it always mirrors
      e.model.source *)
   match !(S.code_buffer_of) uuid with
-  | Some v -> v
+  | Some v -> code_source uuid v
   | None -> (
       match S.editing () with
       | Some e when e.uuid = uuid -> e.buffer
@@ -785,7 +803,9 @@ let display_title uuid = S.title_for uuid (model_title uuid)
 
 let buffer_needs_save uuid buf =
   let saved = match S.editing () with
-    | Some e when e.S.uuid = uuid -> Ops.trim_title uuid e.S.base
+    (* Autosave acknowledges the untrimmed buffer. Compare the exit title
+       with what was actually saved, including any leading blank line. *)
+    | Some e when e.S.uuid = uuid -> e.S.base
     | _ -> model_title uuid in
   buf <> saved
   (* Returning to the base text can still supersede a save in flight. *)
@@ -868,6 +888,11 @@ let enter_edit_at ?(vertical_navigation = false) ?scope ?(submit_on_enter = fals
             let scope, root = Outliner_projection.displayed_block ~scope link in
             scope, Option.get root.block_uuid
         | _ -> scope, uuid in
+  if (match S.find uuid with
+      | Some b -> Model.journal_entity b
+      | None -> false)
+  then ()
+  else
   let click, read_hit = match !S.click_point with
     | (Some (u, ms, x, y, read_hit) as point) when u = uuid && Ui_services.time_now () -. ms < 1500. ->
         if !S.click_point == point then S.click_point := None;
@@ -1202,16 +1227,30 @@ let rec exit_edit_impl mode =
 let exit_edit ~select = exit_edit_impl (if select then `Select else `Commit)
 
 let exit_editing_session (expected : S.editing) after =
-  match S.editing () with
-  | Some current when current.S.epoch == expected.S.epoch
-                      && current.S.uuid = expected.S.uuid
-                      && current.S.scope = expected.S.scope ->
-      let already_pending = S.structure_pending () in
-      exit_edit ~select:false;
-      if already_pending || S.structure_pending ()
-      then enqueue_after_structure after
-      else after ()
-  | _ -> after ()
+  let rec exit () =
+    match S.editing () with
+    | Some current when current.S.epoch == expected.S.epoch
+                        && current.S.uuid = expected.S.uuid
+                        && current.S.scope = expected.S.scope ->
+        if S.structure_pending () then enqueue_after_structure exit
+        else if initial_click_pending current.S.uuid then
+          (* Replay the continuation with the exit, once the click lands. *)
+          S.pending_focus_actions :=
+            S.make_focus_action S.Focus_action_control (fun () ->
+                exit ();
+                S.Focus_replay_consumed)
+            :: !S.pending_focus_actions
+        else begin
+          exit_edit ~select:false;
+          (* A clean editor may have exited synchronously even though its
+             structure promise is still settling. *)
+          if S.structure_pending () && S.editing () <> None
+          then enqueue_after_structure after
+          else after ()
+        end
+    | _ -> after ()
+  in
+  exit ()
 
 let () = Dialogs_state.set_editing_exit_hook exit_editing_session
 
@@ -2672,10 +2711,16 @@ let select_footer ~scope owner =
     !(S.scroll_key_into_view) owner
   end
 
+let navigation_scope () =
+  let scope = S.selection_scope () in
+  if scope = "main" || S.is_pane_scope scope then
+    Option.value (!S.focused_pane_scope ()) ~default:scope
+  else scope
+
 let initial_selection_available () =
   S.editing () = None
   &&
-  (let scope = S.selection_scope () in
+  (let scope = navigation_scope () in
    let st = S.selection_state () in
    S.String_set.is_empty st.S.selected
    && st.S.selected_footer = None
@@ -2685,7 +2730,8 @@ let initial_selection_available () =
 (* move selection up/down one block (single-block arrow nav in normal
    mode, plain move for shift-extend callers) *)
 let move_selection_focus up =
-  let scope = S.selection_scope () in
+  let scope = navigation_scope () in
+  if scope <> S.selection_scope () then clear_selection ~scope ();
   let uuids = match selected_uuids (), (S.value ()).selected_footer with
     | [], Some owner -> [owner]
     | uuids, _ -> uuids in

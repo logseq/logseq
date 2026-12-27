@@ -104,22 +104,12 @@ let open_at ?role ?(cls = "") ~x ~y content =
   open_at_key ~key ?role ~cls ~x ~y content;
   key
 
-(* On backends with async measurement (the native host) the anchor's
-   first rect is still pending, so an element-anchored popup would
-   mount at 0,0 on first open. Retry while rect_pending reports the
-   measurement outstanding — a resolved rect (zero or not) is final —
-   same pattern as Properties_dialog.open_for_anchor_el. *)
+(* A resolved rect, even a zero-sized one, is final. *)
 let measure_anchor ~is_current (anchor : Ui_services.el) f =
-  let rec go tries_left =
-    if not (is_current ()) then ()
-    else if anchor.Ui_services.rect_pending () && tries_left > 0 then
-      ignore
-        (Ui_services.timers_timeout (fun () -> go (tries_left - 1)) 32)
-    else
+  Ui_services.with_measured_rects ~is_current ~pending:anchor.Ui_services.rect_pending
+    (fun () ->
       let x, y, w, h = anchor.Ui_services.rect () in
-      f x y w h
-  in
-  go 4
+      f x y w h)
 
 let pending_value = ref None
 

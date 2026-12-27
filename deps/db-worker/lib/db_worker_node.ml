@@ -90,14 +90,19 @@ let send_no_content (res : Http_server.res) : unit =
   Http_server.res_end res
 
 let send_json (res : Http_server.res) (status : int) (payload : Wire.t) : unit =
+  let body = Json.stringify payload in
   Http_server.write_head res ~status
-    ~headers:(response_headers [ "Content-Type", "application/json" ]);
-  Http_server.write res (Json.stringify payload);
+    ~headers:(response_headers
+      [ "Content-Type", "application/json"
+      ; "Content-Length", string_of_int (Worker_text.utf8_length body) ]);
+  Http_server.write res body;
   Http_server.res_end res
 
 let send_text (res : Http_server.res) (status : int) (text : string) : unit =
   Http_server.write_head res ~status
-    ~headers:(response_headers [ "Content-Type", "text/plain" ]);
+    ~headers:(response_headers
+      [ "Content-Type", "text/plain"
+      ; "Content-Length", string_of_int (Worker_text.utf8_length text) ]);
   Http_server.write res text;
   Http_server.res_end res
 
@@ -109,7 +114,9 @@ let send_text (res : Http_server.res) (status : int) (text : string) : unit =
 let send_transit (res : Http_server.res) (status : int) (payload : string) :
     unit =
   Http_server.write_head res ~status
-    ~headers:(response_headers [ "Content-Type", "application/transit+json" ]);
+    ~headers:(response_headers
+      [ "Content-Type", "application/transit+json"
+      ; "Content-Length", string_of_int (Worker_text.utf8_length payload) ]);
   Http_server.write res payload;
   Http_server.res_end res
 
@@ -193,19 +200,88 @@ let parse_argv () : cli_opts =
 
 (* ---- event encoding + SSE ---- *)
 
-(* encode-event-type/payload — OCaml callers always pass strings
-   already (kind names and transit payloads). *)
-let encode_event_type (t : string) : string = t
-let encode_event_payload (p : string) : string = p
+(* Native JSON escapes match Yojson. An empty entry copies the byte as-is. *)
+let json_escapes =
+  Array.init 256 (fun code ->
+      match Char.chr code with
+      | '"' -> "\\\""
+      | '\\' -> "\\\\"
+      | '\b' -> "\\b"
+      | '\012' -> "\\f"
+      | '\n' -> "\\n"
+      | '\r' -> "\\r"
+      | '\t' -> "\\t"
+      | '\x00' .. '\x1F' | '\x7F' -> Printf.sprintf "\\u%04x" code
+      | _ -> "")
+
+let json_escaped_length s =
+  let len = ref (String.length s) in
+  for i = 0 to String.length s - 1 do
+    let width = String.length json_escapes.(Char.code s.[i]) in
+    if width > 0 then len := !len + width - 1
+  done;
+  !len
+
+let blit_string_at src out pos =
+  let len = String.length src in
+  Bytes.blit_string src 0 out pos len;
+  pos + len
+
+let blit_json_escaped s out pos =
+  let len = String.length s in
+  let start = ref 0 in
+  let pos = ref pos in
+  let flush stop =
+    let n = stop - !start in
+    if n > 0 then Bytes.blit_string s !start out !pos n;
+    pos := !pos + n
+  in
+  for i = 0 to len - 1 do
+    let escape = json_escapes.(Char.code s.[i]) in
+    if escape <> "" then begin
+      flush i;
+      pos := blit_string_at escape out !pos;
+      start := i + 1
+    end
+  done;
+  flush len;
+  !pos
+
+let native_sse_event_message type_ payload =
+  let prefix = "data: {\"type\":\"" in
+  let middle = "\",\"payload\":\"" in
+  let suffix = "\"}\n\n" in
+  let type_len = json_escaped_length type_ in
+  let payload_len = json_escaped_length payload in
+  let total =
+    String.length prefix + type_len + String.length middle + payload_len
+    + String.length suffix
+  in
+  let out = Bytes.create total in
+  let blit_json s escaped_len out pos =
+    if escaped_len = String.length s then blit_string_at s out pos
+    else blit_json_escaped s out pos
+  in
+  let pos = blit_string_at prefix out 0 in
+  let pos = blit_json type_ type_len out pos in
+  let pos = blit_string_at middle out pos in
+  let pos = blit_json payload payload_len out pos in
+  let pos = blit_string_at suffix out pos in
+  if pos <> total then invalid_arg "sse_event_message length mismatch";
+  Bytes.unsafe_to_string out
+
+let sse_event_message type_ payload =
+  (* JS strings are UTF-16. JSON.stringify escapes lone surrogates before
+     Node encodes the frame as UTF-8, and avoids a byte array per message. *)
+  if Sys.backend_type = Other "Melange" then
+    let event =
+      Json.stringify (smap [ "type", Wire.String type_; "payload", Wire.String payload ])
+    in
+    "data: " ^ event ^ "\n\n"
+  else native_sse_event_message type_ payload
 
 let handle_event (type_ : string) (payload : string) : unit =
-  let event =
-    Json.stringify
-      (smap
-         [ "type", Wire.String (encode_event_type type_)
-         ; "payload", Wire.String (encode_event_payload payload) ])
-  in
-  let message = "data: " ^ event ^ "\n\n" in
+  let message = sse_event_message type_ payload in
   List.iter
     (fun sink ->
        try sink.write message

@@ -419,7 +419,7 @@ let apply_sidebar_flag flag is_open toggle =
 
 let set_left_sidebar_visible a _b _c _d =
   apply_sidebar_flag (sidebar_flag a)
-    (Runtime.model ()).Model.left_sidebar_open
+    (Model.sidebar_visible (Runtime.model ()))
     (fun () -> Runtime.send Action.Toggle_left_sidebar);
   resolved_nil
 

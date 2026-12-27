@@ -154,19 +154,22 @@ and block_list ~(st : state) ~(in_list : bool) (l : value list) : simple_ast lis
 
 and block_property_drawer ~(st : state) (properties : value)
     : simple_ast list =
-  if st.export_options.remove_properties then []
-  else
-    let level = st.current_level - 1 in
-    let indent' = indent_with_2_spaces ~st level in
-    List.concat_map
-      (fun (pair : value) ->
-        match CV.coll_items pair with
-        | String k :: v :: _ ->
+  let level = st.current_level - 1 in
+  let indent' = indent_with_2_spaces ~st level in
+  List.concat_map
+    (fun (pair : value) ->
+      match CV.coll_items pair with
+      | String k :: v :: _ ->
+          let is_tags = String.lowercase_ascii k = "tags" in
+          if (is_tags && st.export_options.remove_tags)
+             || ((not is_tags) && st.export_options.remove_properties)
+          then []
+          else
             let vs = match v with String s -> s | _ -> "" in
             [ indent'; raw_text (k ^ "::"); space; raw_text vs
             ; newline_star 1 ]
-        | _ -> [])
-      (CV.coll_items properties)
+      | _ -> [])
+    (CV.coll_items properties)
 
 and block_example ~(st : state) (l : value) : simple_ast list =
   let level = st.current_level - 1 in

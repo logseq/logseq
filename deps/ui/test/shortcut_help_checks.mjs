@@ -44,28 +44,6 @@ export function assertShortcutHelp(measurement) {
 }
 
 
-export function measureHelpMenu(root) {
-  const menu = root.querySelector('.cp__sidebar-help-menu-popup');
-  const trigger = root.querySelector('.cp__sidebar-help-btn');
-  const rect = e => {const r = e.getBoundingClientRect(); return {x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom};};
-  return {menu:rect(menu),trigger:rect(trigger),paint:{background:getComputedStyle(menu).backgroundColor,border:getComputedStyle(menu).borderColor,radius:getComputedStyle(menu).borderRadius},rows:Array.from(menu.querySelectorAll('button,[data-press-enabled],a.it')).map(e=>({rect:rect(e),font:getComputedStyle(e).fontSize,foreground:getComputedStyle(e).color}))};
-}
-
-export function assertHelpMenu(m, paint) {
-  if (paint) assert.deepEqual(m.paint, paint);
-  assert.equal(m.rows.length, 9);
-  assert.ok(Math.abs(m.menu.width - 260) < .1, 'Help menu uses the reference width');
-  assert.ok(m.menu.height > 350, 'Help menu must have room for its interactive rows');
-  assert.ok(Math.abs(m.menu.right - m.trigger.right) < .1, 'Help menu follows its trigger');
-  assert.ok(Math.abs(m.menu.bottom - m.trigger.y + 8) < .1, 'Help menu sits eight points above the trigger');
-  for (const row of m.rows) {
-    assert.equal(row.font, '16px');
-    assert.ok(Math.abs(row.rect.height - 32) < .1);
-    assert.ok(row.rect.y >= m.menu.y && row.rect.bottom <= m.menu.bottom, 'Every row stays within the interactive popup');
-  }
-}
-
-
 // Measured desktop reference: English, classic theme, 1280 by 720 viewport.
 export const shortcutHelpDesktopReference = {
   pageWidth: 590,

@@ -413,6 +413,37 @@ let test_save_debounce (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_leading_blank_line (h : host) =
+  let title = {js|中😀 text|js} in
+  let uuid = "b1" in
+  stage_page h [Test_check.block uuid title];
+  set_editing ~uuid ~buffer:title ~caret:0 ~base:title;
+  install_worker ~repo:h.repo h;
+  Editor_keys.apply_input uuid (EI.Key (EM.key_ev ~shift:true "Enter", false));
+  Editor_keys.apply_input uuid (EI.Insert "New ");
+  let* () = Ops.flush_pending_save () in
+  check "Autosave retains the leading blank line during editing"
+    (current_titles () = ["\nNew " ^ title]);
+  A.exit_edit ~select:true;
+  let* () = settle h 40 in
+  check "Exiting after autosave removes the leading blank line from the stored title"
+    (A.model_title uuid = "New " ^ title);
+  reset_editor ();
+  let stored = "\n" ^ title in
+  stage_page h [Test_check.block uuid stored];
+  A.enter_edit uuid 1;
+  let* () = settle h 40 in
+  check "An existing leading blank line is reachable in the editor"
+    ((editing_now ()).S.buffer = stored);
+  Editor_keys.apply_input uuid (EI.Key (EM.key_ev "Backspace", false));
+  check "Backspace removes only the leading line break"
+    ((editing_now ()).S.buffer = title && (editing_now ()).S.model.EM.caret = 0);
+  A.blur_commit ();
+  let* () = settle h 40 in
+  check "The blank line stays removed on blur" (A.model_title uuid = title);
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_acknowledged_save_before_broadcast (h : host) =
   let* () = settle h 40 in
   let rec run = function
@@ -2851,6 +2882,57 @@ let test_comment_current_context (h : host) =
           !ops);
   check "comment creation leaves the original block editor"
     (S.editing () = None);
+  reset_editor ();
+  stage_page h [ Test_check.block "code" "before" ];
+  install_worker ~repo:h.repo { h with base_handler };
+  events := [];
+  set_editing ~uuid:"code" ~buffer:"before" ~caret:0 ~base:"before";
+  let previous = !S.code_buffer_of in
+  Fun.protect ~finally:(fun () -> S.code_buffer_of := previous) (fun () ->
+      S.code_buffer_of := (function "code" -> Some "after" | _ -> None);
+      Comments.add_comment ());
+  check "comment waits for the live code edit to commit" (not (List.mem "ensure" !events));
+  let* () = h.wait_ms 450 in
+  check "comment opens after the live code edit" (!events = [ "save"; "ensure" ]);
+  reset_editor ();
+  let source = "#+BEGIN_SRC clojure :results\n#+END_SRC" in
+  let raw = Test_check.block "source" source in
+  let body, save = Editor_actions.code_document raw in
+  check "syncing an unfocused source sends only its body and round trips once"
+    (body = "" && save body = source);
+  let literal, write = Editor_actions.code_document
+      { raw with Model.block_display_type = Some "code" } in
+  check "a code block containing literal fences keeps them in its document"
+    (literal = source && write "new" = "new");
+  stage_page h [ raw ];
+  set_editing ~uuid:"source" ~buffer:source ~caret:0 ~base:source;
+  install_worker ~repo:h.repo { h with base_handler };
+  events := [];
+  Fun.protect ~finally:(fun () -> S.code_buffer_of := previous) (fun () ->
+      S.code_buffer_of := (function "source" -> Some "" | _ -> None);
+      check "an empty source body preserves the declaration"
+        (Editor_actions.live_buffer "source" = source);
+      check "editing the body keeps the source declaration and terminator"
+        (Editor_actions.code_source "source" "中文😀" =
+           "#+BEGIN_SRC clojure :results\n中文😀\n#+END_SRC");
+      Comments.add_comment ());
+  let* () = h.wait_ms 50 in
+  check "comment on an empty source opens its own thread without changing the block"
+    (!events = [ "ensure" ] && !ops = []);
+  reset_editor ();
+  stage_page h [ Test_check.block "pending" "unchanged" ];
+  install_worker ~repo:h.repo { h with base_handler };
+  events := [];
+  set_editing ~uuid:"pending" ~buffer:"unchanged" ~caret:0 ~base:"unchanged";
+  Editor_actions.request_focus "pending" 0;
+  let focus = Option.get !S.pending_focus in
+  focus.S.focus_click <- Some (1., 2., 3.);
+  Comments.add_comment ();
+  check "comment waits for click focus" (!events = []);
+  focus.S.focus_click <- None;
+  Editor_actions.drain_pending_focus_actions ();
+  let* () = h.wait_ms 40 in
+  check "focus replay opens one thread without a redundant save" (!events = [ "ensure" ]);
   reset_editor ();
   stage_page h [ Test_check.block "blank" "" ];
   install_worker ~repo:h.repo h;
@@ -6685,6 +6767,15 @@ let test_page_block_deep_link (h : host) =
     (L.open_workspace previous_layout (L.Page "foo"));
   check "page-block link from its parent is a new history visit"
     (not (Layout_state.shows layout_state (Model.Page_block ("foo", "header 2"))));
+  let block_id = "11111111-1111-4111-8111-111111111111" in
+  let zoomed = L.open_workspace previous_layout (L.Block block_id) in
+  Runtime.signal_set layout_state.Layout_state.layout zoomed;
+  check "a block pane recognizes its own page hash"
+    (Layout_state.shows layout_state (Model.Page block_id));
+  check "a different page still creates a visit"
+    (not (Layout_state.shows layout_state (Model.Page "foo")));
+  check "a zoomed block keeps its document when the router echoes its UUID"
+    (Layout_state.shows layout_state (Model.Block_zoom block_id));
   Runtime.signal_set layout_state.Layout_state.layout previous_layout;
   Ui_services.nav_replace_hash "#/page/next";
   Router.resolve ();
@@ -7296,7 +7387,11 @@ let test_tag_alias_completion (h : host) =
         | Some item -> Popups_state.apply_item popup ac ~meta:false item
         | None -> check "hashtag suggestions match an alias title" false)
    | None -> check "hashtag suggestions open for the editing block" false);
+  check "an existing alias previews its canonical tag before the worker responds"
+    (Editor_state.pending_tags_for "b1" = [42, "Project"]
+     && Editor_state.pending_tags_for "b2" = []);
   let* () = h.wait_ms 25 in
+  check "the committed tag replaces its preview" (Editor_state.pending_tags_for "b1" = []);
   check "choosing a tag alias attaches its source class"
     (List.mem (Ops.set_block_property "b1" "block/tags" (W.Int 42)) !ops);
   check "choosing a tag alias keeps the alias page intact" (not !converted);
@@ -7374,10 +7469,13 @@ let test_tag_attachment_failure (h : host) =
     set_editing ~uuid:"b1" ~buffer:"Notes #Atlas" ~caret:12 ~base:"Notes";
     Popups_state.open_ac ~tpos:6 popup Popups_state.Tag_search;
     let ac = Option.get (Popups_state.get popup).ac in
-    Popups_state.apply_tag popup ac ~existing:(Some 42) ~inline:false "Atlas"
+    let choice = Popups_state.{label="Atlas"; title="Atlas"; alias=None; class_id=42;
+                               flashcard_class=false; icon=None; show_chip=true} in
+    Popups_state.apply_tag popup ac ~existing:(Some choice) ~inline:false choice.title
   in
   choose ();
   let* () = h.wait_ms 25 in
+  check "a rejected attachment removes its preview" (Editor_state.pending_tags_for "b1" = []);
   check "a rejected tag attachment restores the editor and pending save"
     (!attempts = 1 && Editor_actions.live_buffer "b1" = "Notes #Atlas"
      && Option.is_some (Ops.pending_save_for "b1"));
@@ -7392,6 +7490,7 @@ let test_tag_attachment_failure (h : host) =
     {page_uuid = Some "quick-page"; blocks = [Test_check.block "b1" "Notes"]});
   choose ();
   let* () = h.wait_ms 25 in
+  check "a failed refresh retires the pending preview" (Editor_state.pending_tags_for "b1" = []);
   check "a failed refresh after successful attachment cannot restore the query"
     (!attempts = 3 && !refreshes > 0 && Editor_actions.live_buffer "b1" = "Notes"
      && Option.is_none (Ops.pending_save_for "b1"));
@@ -7439,6 +7538,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_authoritative_route_miss h in
   let* () = test_composition h in
   let* () = test_save_debounce h in
+  let* () = test_leading_blank_line h in
   let* () = test_acknowledged_save_before_broadcast h in
   let* () = test_embed_persists_erased_buffer h in
   let* () = test_pending_save_order h in

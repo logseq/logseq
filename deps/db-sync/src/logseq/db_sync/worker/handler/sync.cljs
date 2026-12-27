@@ -96,7 +96,7 @@
 (defn- <drain-asset-deletions! [^js self ^js bucket graph-id]
   (let [sql (.-sql self)]
     (p/loop []
-      (when-let [deletions (seq (storage/pending-asset-deletions sql))]
+      (when-let [deletions (seq (storage/pending-asset-deletions sql (common/now-ms)))]
         ;; Semantic uploads use the original extension. Sync uploads use
         ;; the URL pathname, which escapes spaces and non-ASCII characters.
         (p/let [_ (p/all (for [[id ext] deletions

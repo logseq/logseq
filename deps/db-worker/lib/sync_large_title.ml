@@ -64,9 +64,11 @@ let value_attr (v : value) (a : string) : value option =
 let large_title_object_datoms (db : db) : datom Seq.t =
   datoms db Aevt ~a:large_title_object_attr ()
 
+(* Both snapshot and incremental uploads emit an explicit empty title.
+   A missing title can be a deletion whose object removal is still in flight. *)
 let has_title_placeholder db eid =
   match Db_sync_checksum.first_datom_v db eid "block/title" with
-  | None | Some (String "") -> true
+  | Some (String "") -> true
   | _ -> false
 
 let find_large_title_object_eid (db : db) (obj : value) : entity_id option =

@@ -1,9 +1,16 @@
-(* Horizontal tab reordering shared by the header workspace tabs and the
-   view tab strips. The grabbed tab follows the pointer within the strip;
+(* Tab reordering shared by workspace, view and sidebar tabs. The grabbed tab follows the pointer within the strip;
    the tabs it crosses slide over by one slot. Only the final drop changes
    the underlying order. *)
 
 type rect = float * float * float * float
+
+let listen_for_escape ~scope ~active ~cancel =
+  Ui_services.dom_subscribe_document_event ~scope ~capture:true "keydown" (fun event ->
+    if event.key = Some "Escape" && active () then begin
+      event.prevent_default ();
+      event.stop_propagation ();
+      cancel ()
+    end)
 
 type preview = {
   from_index : int;
@@ -34,19 +41,23 @@ let offset index = function
   | Some p when p.to_index <= index && index < p.from_index -> p.shift
   | _ -> 0.
 
-let motion ~animate_idle_layout (index : int Signal.signal) (preview : preview option Signal.signal) tab =
+let motion ?(axis = `horizontal) ~animate_idle_layout (index : int Signal.signal) (preview : preview option Signal.signal) tab =
   let lifted index = function
     | Some p when p.from_index = index -> 1
     | _ -> 0 in
   (* Web animates relative offsets via CSS. Native includes those offsets
      in layout transitions, so the grabbed tab must opt out there. *)
   let css = Ui_services.env_css_animations () in
+  let edge, prop = match axis with
+    | `horizontal -> "left", Lui_protocol.InsetLeft
+    | `vertical -> "top", Lui_protocol.InsetTop in
+  let still = edge ^ " 0ms" in
   let transition index = function
-    | _ when Ui_services.env_reduced_motion () -> "left 0ms"
-    | None -> if animate_idle_layout then "layout 300ms ease-in-out" else "left 0ms"
-    | Some p when p.from_index = index -> if css then "layout 130ms ease-out" else "left 0ms"
-    | Some _ -> if css then "left 130ms ease-out" else "layout 130ms ease-out" in
+    | _ when Ui_services.env_reduced_motion () -> still
+    | None -> if animate_idle_layout then "layout 300ms ease-in-out" else still
+    | Some p when p.from_index = index -> if css then "layout 130ms ease-out" else still
+    | Some _ -> if css then edge ^ " 130ms ease-out" else "layout 130ms ease-out" in
   let tab = Ui_parts.int_prop Lui_protocol.ZIndex ~value:(reactive lifted index preview) tab in
-  let tab = Ui_parts.float_prop Lui_protocol.InsetLeft
+  let tab = Ui_parts.float_prop prop
       ~value:(reactive offset index preview) tab in
   Ui_parts.string_prop Lui_protocol.Transition ~value:(reactive transition index preview) tab

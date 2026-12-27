@@ -150,7 +150,6 @@ let input_of_event state e =
   let open Input in
   match kind with
   | Sdl.Event.Window (Resized, w, h) -> Some (Resize (w, h))
-  | Window (Close_requested, _, _) -> Some Quit_input
   | Key_down key ->
     let scancode = shortcut_scancode ~mac:state.mac ~scancode:key.scancode
         ~keycode:key.keycode ~modified_keycode:key.modified_keycode

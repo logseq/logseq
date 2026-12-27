@@ -34,6 +34,7 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       build: ${{ steps.meta.outputs.build }}
+      build_time: ${{ steps.meta.outputs.build_time }}
       channel: ${{ steps.meta.outputs.channel }}
       lui: ${{ steps.meta.outputs.lui }}
       pins: ${{ steps.meta.outputs.pins }}
@@ -90,11 +91,13 @@ jobs:
           version=$(node -p 'require("./resources/package.json").version')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           build=$(date +%s)
+          build_time=$(date -u -d "@$build" +%Y-%m-%dT%H:%M:%SZ)
           lui=$(sed -n 's/.*lui\.git#\([0-9a-f]\{40\}\).*/\1/p' deps/ui/scripts/install-opam-deps.sh | head -1)
           test -n "$lui"
           {
             echo "lui=$lui"
             echo "build=$build"
+            echo "build_time=$build_time"
             echo "tag=native-$TARGET-$version-$build"
             if [[ "$TARGET" == non-release ]]; then TARGET=beta; fi
             echo "channel=$TARGET"
@@ -113,6 +116,7 @@ jobs:
     timeout-minutes: 150
     env:
       LOGSEQ_NATIVE_BUILD: ${{ needs.prepare.outputs.build }}
+      LOGSEQ_BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
       LOGSEQ_NATIVE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       TAG: ${{ needs.prepare.outputs.tag }}
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
@@ -290,6 +294,8 @@ jobs:
           & "$bin\ocamlobjinfo.opt.exe" -help
       - name: Install native theme generator dependencies
         run: pnpm install --dev --ignore-scripts --frozen-lockfile
+      - name: Install workspace plugin bundler
+        run: pnpm --dir deps/ui install --ignore-workspace --dev --ignore-scripts --frozen-lockfile
       - name: Pin Dune 3.24.2
         if: steps.deps.outputs.cache-hit != 'true'
         run: opam pin add --no-action --yes dune 3.24.2
@@ -391,6 +397,18 @@ jobs:
             python3 deps/ui/ocaml_host/build.py
             opam exec -- dune cache trim --size=150MB
           fi
+      - name: Exercise Ghostty and ConPTY on Windows
+        if: runner.os == 'Windows'
+        working-directory: deps/ui
+        timeout-minutes: 10
+        run: |
+          dir=$(python3 ocaml_host/build.py --windows-sdl-pkg-config-path)
+          export PKG_CONFIG_PATH="$dir;$LIBWEBP_DIR/lib/pkgconfig"
+          sdl=$(cygpath -u "$SDL3_DIR")
+          export PATH="$sdl/bin:$PATH"
+          for test in ghostty_test terminal_pty_test; do
+            opam exec -- dune exec --profile release --build-dir "$RUNNER_TEMP/native-build/ui" "ocaml_host/$test.exe"
+          done
       - name: Persist validated desktop toolchains
         continue-on-error: true
         if: steps.deps.outputs.persist == 'true'

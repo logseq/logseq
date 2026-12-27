@@ -270,7 +270,7 @@ let focus_block ~caret uuid =
 let on_escape instance_key uuid =
   match block_instance instance_key with
   | Some st when st.composition = None ->
-      A.sync_buffer uuid st.committed;
+      A.sync_buffer uuid (A.code_source uuid st.committed);
       Editor_state.pending_raw_reenter := Some uuid;
       A.exit_edit ~select:false
   | _ -> ()
@@ -279,7 +279,7 @@ let on_escape instance_key uuid =
 let on_shift_enter instance_key uuid =
   match block_instance instance_key with
   | Some st when st.composition = None ->
-      A.insert_sibling_after ~force_sibling:true ~source:st.committed uuid
+      A.insert_sibling_after ~force_sibling:true ~source:(A.code_source uuid st.committed) uuid
   | _ -> ()
 
 (* Web CodeMirror owns its output DOM directly; calc output is not part of
@@ -311,8 +311,9 @@ let on_change ?on_input instance_key uuid c =
         match on_input with
         | Some publish -> publish v
         | None ->
-            A.sync_buffer uuid v;
-            Ops.schedule_save uuid v;
+            let source = A.code_source uuid v in
+            A.sync_buffer uuid source;
+            Ops.schedule_save uuid source;
             update_calc c
       end
   | _ -> ()
@@ -546,12 +547,10 @@ let sync_titles (_st : S.t) =
   Hashtbl.iter
     (fun instance_key st ->
       match S.find st.uuid with
-      | Some b ->
-          let code = b.Model.block_title in
-          if (not (has_focus st.cm)) && get_value st.cm <> code
-             && D.el_is_connected (get_wrapper st.cm)
-          then set_controlled_value instance_key code
-      | None -> ())
+      | Some b when not (has_focus st.cm) && D.el_is_connected (get_wrapper st.cm) ->
+          let code, _ = A.code_document b in
+          if get_value st.cm <> code then set_controlled_value instance_key code
+      | _ -> ())
     instances
 
 let refresh_all_options () =

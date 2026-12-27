@@ -242,6 +242,9 @@ let watch_parent stop =
         stop ()) ())
 
 let () =
+  Common_version.set_defaults
+    ~build_time:Build_metadata.build_time
+    ~revision:Build_metadata.revision;
   (match Array.to_list Sys.argv with
    | [_; "--create-graph"; "--root-dir"; root_dir; "--graphs-dir"; graphs_dir; "--repo"; repo] ->
        run_create_graph_mode root_dir graphs_dir repo
@@ -252,6 +255,10 @@ let () =
   (* Bursty graph reads allocate temporary index and wire data. Keep the
      major heap closer to its live size while the worker is busy. *)
   Gc.set { (Gc.get ()) with space_overhead = 20 };
+  Ds_wire.set_serializable_db_writer
+    (Wire_transit.write_serializable_db
+       ~transit_of_schema:Ds_wire.transit_of_schema
+       ~transit_of_datom:Ds_wire.transit_of_datom);
   Sync_state.graph_access := { run = with_graph_access };
   (* parse_argv expects JS argv ([runtime, script, ...args]); native
      argv only has the executable name, so pad one slot. *)

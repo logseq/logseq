@@ -141,9 +141,5 @@ and finish st =
     !active
 
 let listen_for_escape ~scope st =
-  Ui_services.dom_subscribe_document_event ~scope ~capture:true "keydown" (fun event ->
-    if event.key = Some "Escape" && Option.is_some !active then begin
-      event.prevent_default ();
-      event.stop_propagation ();
-      cancel st
-    end)
+  Tab_reorder.listen_for_escape ~scope ~active:(fun () -> Option.is_some !active)
+    ~cancel:(fun () -> cancel st)

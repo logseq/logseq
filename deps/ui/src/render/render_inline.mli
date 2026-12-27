@@ -104,6 +104,7 @@ val pdf_link_new_window_press : (src:string -> unit) option ref
 val zotero_pdf_press : (path:string -> unit) ref
 val read_source_start_attr : string
 val read_source_atomic_end_attr : string
+val formatted_line_attr : string
 val read_source_row_end_attr : string
 val read_source_deltas_attr : string
 val katex_el :

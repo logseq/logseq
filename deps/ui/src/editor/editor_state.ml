@@ -1177,6 +1177,28 @@ let observe_occurrence (ctx : Lui_ui.ui_context) uuid read =
     end);
   Signal.value value
 
+(* Autocomplete knows the selected class before the transaction returns.
+   Keep previews out of the document and retire each request independently. *)
+let pending_tags = ref []
+
+let preview_tag ~repo ~uuid ~id ~title =
+  let request = repo, uuid, id, title in
+  let publish tags =
+    pending_tags := tags;
+    List.iter (fun r -> notify_occurrences r.listeners uuid) !occurrence_registries;
+    Runtime.flush ()
+  in
+  publish (request :: !pending_tags);
+  fun () -> publish (List.filter (fun tag -> tag != request) !pending_tags)
+
+let pending_tags_for uuid =
+  List.fold_left (fun tags (repo, owner, id, title) ->
+    if owner = uuid && repo = Runtime.repo () && not (List.mem_assoc id tags)
+    then (id, title) :: tags else tags) [] !pending_tags
+
+let pending_tags_signal ctx uuid =
+  observe_occurrence ctx uuid (fun () -> pending_tags_for uuid)
+
 let editing_occurrence ctx ~scope uuid =
   observe_occurrence ctx uuid (fun () ->
     Option.exists (fun e -> e.uuid = uuid && e.scope = scope) (editing ()))

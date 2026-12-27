@@ -239,12 +239,33 @@ let pull_many args =
   (match Worker_state.datascript_conn repo with
    | None -> Db_worker_effect.pure Wire.nil
    | Some conn ->
+       let db = Datascript.db conn in
        let selector_edn = Ds_wire.edn_text_of_arg (List.nth args 1) in
-       let ids = List.map Ds_wire.entity_ref_of_transit (Wire.as_seq (List.nth args 2)) in
-       let pulled = Ds_timed.pull_many_string ~caller:__FUNCTION__ (Datascript.db conn) selector_edn ids in
-       Db_worker_effect.pure
-         (Wire.Array
-            (List.map (function Some p -> Ds_wire.transit_of_pulled p | None -> Wire.nil) pulled)))
+       let resolve_id = function
+         | Wire.Array (Wire.Keyword "block/name" :: name_v :: _) ->
+             (match Ldb.get_page db (Ds_wire.value_of_transit name_v) with
+              | Some page -> Some (Datascript.Entity_id page.id)
+              | None -> None)
+         | Wire.Array [ Wire.Keyword "block/name" ] -> None
+         | id_t -> Some (Ds_wire.entity_ref_of_transit id_t)
+       in
+       let resolved = List.map resolve_id (Wire.as_seq (List.nth args 2)) in
+       let present = List.filter_map Fun.id resolved in
+       let pulled =
+         if present = [] then []
+         else Ds_timed.pull_many_string ~caller:__FUNCTION__ db selector_edn present
+       in
+       let rec reassemble slots results acc =
+         match slots with
+         | [] -> List.rev acc
+         | None :: ss -> reassemble ss results (Wire.nil :: acc)
+         | Some _ :: ss ->
+             (match results with
+              | Some p :: rs -> reassemble ss rs (Ds_wire.transit_of_pulled p :: acc)
+              | None :: rs -> reassemble ss rs (Wire.nil :: acc)
+              | [] -> reassemble ss [] (Wire.nil :: acc))
+       in
+       Db_worker_effect.pure (Wire.Array (reassemble resolved pulled [])))
 
 (* :thread-api/transact lives in endpoint_transaction.ml *)
 

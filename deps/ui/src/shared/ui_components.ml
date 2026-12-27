@@ -283,6 +283,26 @@ let button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?size =
        ?label ?label_signal:None ?accessibility_hint:None ?size:(web_button_default size))
     ~size:(size :> control_size)
 
+(* Tones describe the outcome of an action. The host keeps the text legible
+   and chooses the surface and border for the active palette. *)
+let toned_button ~tone ~text ~label ?key ?accessibility_identifier ?style_class
+    ?icon ?disabled_signal ?tooltip ~on_press children =
+  let shades name =
+    let tint step = Printf.sprintf "var(--rx-%s-%02d-alpha)" name step in
+    tint 3, tint 5, tint 7 in
+  let background, hover, border_color = match tone with
+    | Plugin_ui.Accent ->
+        "hsl(var(--primary) / 0.09)", "hsl(var(--primary) / 0.16)", "hsl(var(--primary) / 0.32)"
+    | Danger -> shades "red" | Warning -> shades "amber"
+    | Info -> shades "blue" | Success -> shades "green" in
+  with_props [Prop.focus_shadow "inset 0 0 0 2px var(--ls-focus-ring-color)"]
+    (button ~text ~label ?key ?accessibility_identifier ?style_class ?icon
+       ~variant:`outline ~size:`sm ~padding_horizontal:9 ~padding_vertical:4
+       ~background ~border_color ~foreground:Ui_theme.application_foreground
+       ~style:(Slot_style.make ~hover_background:hover
+         ~hover_foreground:Ui_theme.application_foreground ())
+       ?disabled_signal ?tooltip ~on_press children)
+
 let icon_button ~icon ?icon_signal ?icon_placement ~label ?size =
   let size = Option.value size ~default:`default in
   button_recipe ~press_feedback:neutral_press ~has_text:false
@@ -933,7 +953,7 @@ let form_desc ~key ~value : t =
 (* The field paints first; its hit-transparent leading icon paints above the
    surface. Typed edge padding keeps text, caret, and pointer coordinates in
    the same content box on every host. Trailing controls remain in row flow. *)
-let search_row ~key ?radius ?(height = 26) ?(font_size = "0.8125rem") ?(pad_left = 28)
+let search_row ~key ?on_submit ?placeholder_signal ?radius ?(height = 26) ?(font_size = "0.8125rem") ?(pad_left = 28)
     ?pad_right ?background ?focus_background ?line_height ?(focus_shadow = "none") ?(borderless = false) ?(trailing = []) ?autofocus
     ?clear_label ?on_clear ?on_appear ?on_focus_within ?input_opacity_signal ?input_identifier ?input_data_attrs ~placeholder ~text_signal:text ~on_text () : t =
   let input_opacity element = match input_opacity_signal with
@@ -980,7 +1000,7 @@ let search_row ~key ?radius ?(height = 26) ?(font_size = "0.8125rem") ?(pad_left
                  (Option.map (fun _ -> "ls-search-with-clear") clear_label)
                ?accessibility_identifier:input_identifier
                ?data_attrs:input_data_attrs
-               ~placeholder ?autofocus ~text_signal:text ~on_input []));
+               ~placeholder ?placeholder_signal ?autofocus ~text_signal:text ~on_input ?on_submit []));
           with_props
             [
               Prop.position `absolute;

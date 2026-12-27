@@ -478,6 +478,7 @@ let stop_current () =
         | Some client ->
             Sync_state.db_sync_client := None;
             Sync_assets.stop_download_retries client.repo;
+            Sync_assets.clear_upload_retry_timers client.repo;
             Some client
         | None -> None)
   in
@@ -683,6 +684,7 @@ let download_missing_assets repo graph_id =
   end else Sync_assets.download_missing_remote_assets repo graph_id
 
 let retry_asset_upload repo : unit Db_worker_effect.t =
+  Sync_assets.clear_upload_retries repo;
   (match current_client repo with
    | Some client ->
        Sync_assets.enqueue_asset_sync repo client

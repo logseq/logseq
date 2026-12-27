@@ -716,8 +716,8 @@ let tag_titles_from_tree tree =
   let get_elems w key = Option.fold ~none:[] ~some:Wire.elems (Wire.get w key) in
   let rec collect block =
     List.iter (fun tag ->
-      match Wire.get tag "logseq.property.class/hide-from-node", tag_metadata tag with
-      | Some (Wire.Bool _), Some (id, metadata) -> Hashtbl.replace tags id metadata
+      match Wire.map_get_uuid tag "block/uuid", tag_metadata tag with
+      | Some _, Some (id, metadata) -> Hashtbl.replace tags id metadata
       | _ -> ()) (get_elems block "block/tags");
     List.iter collect (get_elems block "block/children") in
   List.iter collect (Wire.elems tree);
@@ -948,17 +948,16 @@ let title_ref_tokens (title : string) : string list =
   scan 0;
   List.rev !toks
 
-(* one get-blocks batch resolving every [[ref]] target on the page —
+(* one get-blocks batch resolving every [[ref]] target in a list of titles —
    primes the pull caches so anchors mount on hits instead of paying a
    thread-api/pull each (the N+1 pull storm the nav profile shows) *)
-let prefetch_anchor_refs_for ~current repo (blocks : Model.block list) :
+let prefetch_title_refs ~current repo (titles : string list) :
     unit Js.Promise.t =
-  let rec collect acc (b : Model.block) =
-    List.fold_left collect
-      (List.rev_append (title_ref_tokens b.Model.block_title) acc)
-      b.Model.block_children
+  let toks =
+    List.fold_left
+      (fun acc title -> List.rev_append (title_ref_tokens title) acc)
+      [] titles
   in
-  let toks = List.fold_left collect [] blocks in
   let names, uuids =
     List.fold_left
       (fun (ns, us) tok ->
@@ -1008,6 +1007,13 @@ let prefetch_anchor_refs_for ~current repo (blocks : Model.block list) :
        if current () then Render_inline.prime_pull_caches ~generation repo w;
        Js.Promise.resolve ())
 
+let prefetch_anchor_refs_for ~current repo (blocks : Model.block list) :
+    unit Js.Promise.t =
+  let rec collect acc (b : Model.block) =
+    List.fold_left collect (b.Model.block_title :: acc) b.Model.block_children
+  in
+  prefetch_title_refs ~current repo (List.fold_left collect [] blocks)
+
 let prefetch_anchor_refs repo blocks =
   let context = Runtime.model () in
   prefetch_anchor_refs_for ~current:(fun () -> context_current context) repo blocks
@@ -1027,11 +1033,12 @@ let blocks_of_tree_wire_for ~current ?(prefetch_refs = true)
   let refs = if prefetch_refs then prefetch_anchor_refs_for ~current repo decoded
     else Js.Promise.resolve () in
   let* blocks = fill_embed_children ~current repo (ancestors_of p) collapsed decoded in
-  let* () = refs in
   if not (current ()) then Js.Promise.resolve blocks else begin
     publish_collapsed ~current !collapsed;
-    resolve_block_tags_for ~load_titles (Some repo)
-      (Decode.view_blocks ~library:p.Model.page_is_library blocks)
+    let resolved = resolve_block_tags_for ~load_titles (Some repo)
+      (Decode.view_blocks ~library:p.Model.page_is_library blocks) in
+    let* () = refs in
+    resolved
   end
 
 let blocks_of_tree_wire repo p blocks_w =
@@ -1097,7 +1104,7 @@ let fetch_page_blocks_for ~current ?(initial_viewport = false)
     | None -> set_collapsed ~current flags
   in
   let* blocks =
-    fetch_page_tree_for ~current ~prefetch_refs:true
+    fetch_page_tree_for ~current ~prefetch_refs:false
       ~publish_collapsed:capture_collapsed repo p
   in
   if not (current ()) then Js.Promise.resolve [] else
@@ -1113,9 +1120,19 @@ let fetch_page_blocks_for ~current ?(initial_viewport = false)
       fst (Outliner_projection.initial_page_window ~collapsed ~height {p with Model.page_blocks = blocks}),
       Some (int_of_float (ceil (2. *. height /. 33.)))
     else List.rev all, None in
+  let refs =
+    if initial_viewport then
+      prefetch_title_refs ~current repo (List.map (fun (b : Model.block) -> b.Model.block_title) rows)
+    else prefetch_anchor_refs_for ~current repo blocks
+  in
   let task = if List.mem "logseq.class/Task" p.page_tag_idents
     then p.page_uuid else None in
   let* () = prime_rows ~current ~collapsed ?task ?visible_query_rows ~prime_queries rows in
+  let* () = refs in
+  if initial_viewport && current () then
+    ignore
+      (prefetch_title_refs ~current repo (List.map (fun (b : Model.block) -> b.Model.block_title) all)
+       |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()));
   Js.Promise.resolve blocks
 
 let fetch_page_blocks repo p =
@@ -2285,8 +2302,12 @@ let title_for_edit (title : string) : string Js.Promise.t =
           Js.Promise.resolve (Buffer.contents b))
 
 let title_on_entry uuid title =
-  let title = trim_title uuid title in
-  if source_block uuid then Js.Promise.resolve title else title_for_edit title
+  if source_block uuid then Js.Promise.resolve title
+  else
+    (* A stored blank first line must remain reachable with Backspace. *)
+    let leading_break = String.starts_with ~prefix:"\n" title
+                        || String.starts_with ~prefix:"\r\n" title in
+    title_for_edit (if leading_break then title else String.trim title)
 
 (* parse (uuid, title) pairs into save ops, prepend to rest, apply +
    splice the response delta *)

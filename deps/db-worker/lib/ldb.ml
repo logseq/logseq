@@ -135,9 +135,11 @@ let has_tag (e : entity) (tag_ident : string) : bool =
     (fun v ->
       match v with
       | Ref id ->
-          (match ent_of_id e.db id with
-           | Some t -> ident_of t = Some tag_ident
-           | None -> false)
+          (* A ref-tag check only needs the target's identifying datom.
+             Materializing the whole tag entity would cost a storage-backed
+             entity probe and slice decode for every referenced tag. *)
+          Option.is_some
+            (find_datom e.db Eavt ~e:id ~a:"db/ident" ~v:(Keyword tag_ident) ())
       | Keyword s -> s = tag_ident
       | _ -> false)
     (values e "block/tags")
@@ -426,7 +428,12 @@ let raw_title db (e : entity) : value option =
    :block/name and the hierarchy in :block/parent, so "a/b/c" resolves
    by finding a leaf-named page whose parent chain matches the prefix
    segments. *)
-let get_page_by_ns_path db (s : string) : entity option =
+let get_page_by_ns_path ?(exclude_recycled = false) db (s : string) :
+    entity option =
+  let s = if exclude_recycled then page_name_sanity s else s in
+  let excluded e =
+    if exclude_recycled then recycled e else expired_recycled_page e
+  in
   match List.rev (String.split_on_char '/' s) with
   | [] | [ _ ] -> None
   | leaf :: rest ->
@@ -436,19 +443,26 @@ let get_page_by_ns_path db (s : string) : entity option =
         | [] -> is_namespace_root e
         | matches :: names ->
             (match ref_ent e "block/parent" with
-             | Some p when matches p
-                           && not (expired_recycled_page p) ->
+             | Some p when matches p && not (excluded p) ->
                  chain_matches p names
              | _ -> false)
       in
-      List.find_map
-        (fun (d : datom) ->
-          match ent_of_id db d.e with
-          | Some e when is_page e && not (expired_recycled_page e)
-                        && chain_matches e parents ->
-              Some e
-          | _ -> None)
-        (pages_by_name db leaf)
+      let matches_candidate (d : datom) =
+        match ent_of_id db d.e with
+        | Some e when is_page e && not (excluded e) && chain_matches e parents ->
+            Some e
+        | _ -> None
+      in
+      let candidates = pages_by_name db leaf in
+      if exclude_recycled then
+        candidates
+        |> List.filter_map matches_candidate
+        |> List.sort (fun (a : entity) (b : entity) -> compare a.id b.id)
+        |> function
+        | e :: _ -> Some e
+        | [] -> None
+      else
+        List.find_map matches_candidate candidates
 
 (* ldb/get-page — eid | uuid | page name (case-insensitive). Lookup
    refs like [:block/uuid u] come in as vectors from transit. *)
@@ -992,12 +1006,7 @@ let get_pages db : value list =
 
 (* db-property/user-property-namespace? *)
 let user_property_namespace (ns : string) : bool =
-  let sub = ".property" in
-  let n = String.length ns and m = String.length sub in
-  let rec found i =
-    i + m <= n && (String.sub ns i m = sub || found (i + 1))
-  in
-  n >= m && found 0
+  String_scan.contains ns ".property"
 
 (* db-property/plugin-property? *)
 let plugin_property (a : attr) : bool =
@@ -1309,6 +1318,20 @@ let get_first_child db (id : entity_id) : entity option =
            | None, None -> None)
   | None -> None
 
+let unreferenced_placeholder ?(extra_attrs = []) db (target : entity) =
+  let allowed_attrs =
+    [ "block/uuid"; "block/title"; "block/parent"; "block/page"; "block/order"
+    ; "block/created-at"; "block/updated-at"; "block/tx-id"
+    ; "logseq.property/created-by-ref"; "logseq.property/updated-by-ref" ]
+    @ extra_attrs
+  in
+  datoms db Eavt ~e:target.id ()
+  |> Seq.for_all (fun (d : datom) -> List.mem d.a allowed_attrs)
+  && not (List.exists (fun (attr, attr_schema) ->
+      attr_schema.value_type = Some RefType
+      && not (Seq.is_empty (datoms db Avet ~a:attr ~v:(Ref target.id) ())))
+      (schema db))
+
 let page_has_metadata (page : entity) : bool =
   (* Type tags and automatic authorship are present even on empty pages. *)
   List.exists
@@ -1351,7 +1374,12 @@ let get_orphaned_pages db
                      List.length (ref_ids page "block/_page") = 1
                      &&
                      (match string_value first_child "block/title" with
-                      | Some t -> List.mem (Unicode.trim t) [ ""; "-"; "*" ]
+                      | Some t ->
+                          List.mem (Unicode.trim t) [ ""; "-"; "*" ]
+                          (* A blank title is padding only when the child has no
+                             independent references or metadata. Otherwise the
+                             page still contains user data and is not orphaned. *)
+                          && unreferenced_placeholder db first_child
                       | None -> false)
                  | None -> false))
             && not (List.mem name' built_in_lower)

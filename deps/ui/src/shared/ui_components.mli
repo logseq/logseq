@@ -495,6 +495,11 @@ val button :
   ?shortcut_hint:string ->
   ?shortcut_hint_signal:string Signal.signal ->
   ?transition:string -> Lui_elements.t list -> Lui_elements.t
+val toned_button :
+  tone:Plugin_ui.action_tone -> text:string -> label:string -> ?key:string ->
+  ?accessibility_identifier:string -> ?style_class:string -> ?icon:Lui_elements.icon ->
+  ?disabled_signal:bool Signal.signal -> ?tooltip:string -> on_press:(unit -> unit) ->
+  Lui_elements.t list -> Lui_elements.t
 val icon_button :
   icon:Lui_elements.icon ->
   ?icon_signal:Lui_elements.icon Signal.signal ->
@@ -838,6 +843,8 @@ val form_label : key:string -> text:string -> unit -> Lui_elements.t
 val form_desc : key:string -> value:string -> Lui_elements.t
 val search_row :
   key:string ->
+  ?on_submit:(unit -> unit) ->
+  ?placeholder_signal:string Signal.signal ->
   ?radius:int ->
   ?height:int ->
   ?font_size:string ->

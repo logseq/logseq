@@ -149,7 +149,7 @@ let left_touch_y ev i =
 let set_el_style (el : Ui_services.el) name v = el.Ui_services.set_style name v
 
 let apply_touch_drag sb dx =
-  let open_ = (model ()).Model.left_sidebar_open in
+  let open_ = (Model.sidebar_visible (model ())) in
   (match Ui_services.dom_query "#left-sidebar .left-sidebar-inner" with
    | Some inner ->
        let w = inner.Ui_services.offset_width () in
@@ -221,7 +221,7 @@ let on_doc_touchmove ev =
 
 let on_doc_touchend _ev =
   if !touch_pending then begin
-    let open_ = (model ()).Model.left_sidebar_open in
+    let open_ = (Model.sidebar_visible (model ())) in
     let dx = !touch_dx in
     (* cljs: >40px rightward opens the closed sidebar; >30px leftward
        closes the open one *)
@@ -675,7 +675,8 @@ let on_model st (m : Model.t) =
          | _ -> ())
    | _ -> ());
   let menu = Runtime.signal_get st.open_menu in
-  if menu <> "" && not m.left_sidebar_open then Runtime.signal_set st.open_menu ""
+  if menu <> "" && menu <> "plugins" && not (Model.sidebar_visible m) then
+    Runtime.signal_set st.open_menu ""
 
 let close_menu st = Runtime.signal_set st.open_menu ""
 
@@ -774,7 +775,7 @@ let on_doc_click ev =
   | None ->
       (* cljs left_sidebar.cljs: below the sm breakpoint a tap on a
          navigation target inside the open sidebar closes it *)
-      if sm_breakpoint () && (model ()).Model.left_sidebar_open
+      if sm_breakpoint () && (Model.sidebar_visible (model ()))
          && click_target
               "#left-sidebar .sidebar-navigations .item, \
                #left-sidebar .favorites .bd, \
@@ -844,12 +845,12 @@ let on_doc_keydown (ev : Ui_services.ev) =
               activate_page_ref ev ref_;
               (* mirror the click path: below the sm breakpoint the open
                  sidebar is an overlay that must not cover the destination *)
-              if sm_breakpoint () && (model ()).Model.left_sidebar_open then
+              if sm_breakpoint () && (Model.sidebar_visible (model ())) then
                 Runtime.send Action.Toggle_left_sidebar
           | Some (`Action f) ->
               prevent_default ev;
               f ();
-              if sm_breakpoint () && (model ()).Model.left_sidebar_open then
+              if sm_breakpoint () && (Model.sidebar_visible (model ())) then
                 Runtime.send Action.Toggle_left_sidebar
           | None -> ())
       | _ -> ())

@@ -84,7 +84,7 @@ val clipboard_read_blocks : unit -> string option Js.Promise.t
 val copy_to_clipboard : string -> unit
 external decode_uri : string -> string = "decodeURIComponent"
 val graph_name_too_long : string -> bool
-val discoverable_graph_name : 'a -> bool
+val discoverable_graph_name : string -> bool
 val decode_graph_dir_name : string -> string option
 external encode_uri_component : string -> string = "encodeURIComponent"
 val media_url : string -> string
@@ -119,9 +119,8 @@ external random_uuid : unit -> string = "randomUUID"
   [@@mel.scope "crypto"]
 type pfs
 val pfs_handle : unit -> pfs option
-external pfs_write_file :
-  pfs -> string -> Js.Typed_array.Uint8Array.t -> unit Js.Promise.t =
-  "writeFile" [@@mel.send]
+val pfs_write_file :
+  pfs -> string -> Js.Typed_array.Uint8Array.t -> unit Js.Promise.t
 type subtle
 external crypto_subtle : subtle = "subtle" [@@mel.scope "crypto"]
 external crypto_digest :

@@ -410,6 +410,12 @@ def restore_windows_symlink_placeholders(originals):
         path.write_bytes(content)
 
 
+def generate_build_metadata(environment):
+    run(sys.executable, ROOT / "deps/db-worker/scripts/build_metadata.py",
+        "--repo-root", ROOT, ROOT / "deps/db-worker/bin/build_metadata.ml",
+        env=environment)
+
+
 def build(output, lui_source=None, build_root=None, identity=None):
     if sys.platform not in {"darwin", "linux", "win32"}:
         raise ValueError("The experimental application host supports macOS, Linux and Windows")
@@ -429,6 +435,7 @@ def build(output, lui_source=None, build_root=None, identity=None):
         if build_environment.get("PKG_CONFIG_PATH"):
             pkg_paths.append(build_environment["PKG_CONFIG_PATH"])
         build_environment["PKG_CONFIG_PATH"] = os.pathsep.join(pkg_paths)
+    generate_build_metadata(build_environment)
     if lui_source is not None:
         lui_source = lui_source.resolve()
         lui_build = dune_build(lui_source, "lui.install", build_environment,
@@ -437,10 +444,10 @@ def build(output, lui_source=None, build_root=None, identity=None):
         build_environment["OCAMLPATH"] = str(libraries) + (
             os.pathsep + build_environment["OCAMLPATH"] if build_environment.get("OCAMLPATH") else "")
     run("opam", "exec", "--", "ocamlfind", "query", "lui.host", env=build_environment)
+    worker_build = dune_build(ROOT / "deps/db-worker", "bin/main.exe", build_environment,
+                              build_root / "db" if build_root is not None else None)
     symlink_originals = materialize_windows_symlink_placeholders()
     try:
-        worker_build = dune_build(ROOT / "deps/db-worker", "bin/main.exe", build_environment,
-                                  build_root / "db" if build_root is not None else None)
         host_build = dune_build(HERE.parent, "ocaml_host/logseq_native.exe", build_environment,
                                 build_root / "ui" if build_root is not None else None)
     finally:

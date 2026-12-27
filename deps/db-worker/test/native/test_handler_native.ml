@@ -2841,7 +2841,7 @@ let test_display_properties_hides_hide_by_default_when_empty_hidden () =
   in
   let result =
     Display_properties.display_properties db page ~gallery_view:false
-      ~page_title:true ~sidebar_properties:false ~tag_dialog:false
+      ~page_title:true ~tag_dialog:false
       ~publishing:false ~state_hide_empty_properties:true
       ~show_empty_and_hidden_properties:false
   in

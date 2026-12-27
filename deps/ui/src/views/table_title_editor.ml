@@ -59,6 +59,7 @@ let () = S.on_edit_exit (fun ~scope:_ uuid ->
   | _ -> ())
 
 let rec show ?caret ?inherited_return_cell ?inherited_return_scope ~anchor ~column_width (block : Model.block) =
+  if Model.journal_entity block then () else
   let context = Runtime.repo (), Runtime.route () in
   let later () = S.enqueue_edit_action ~real:true (fun () ->
     if context = (Runtime.repo (), Runtime.route ()) && !active = None

@@ -173,6 +173,7 @@ let rec load st id doc =
        Js.Promise.resolve ()))
 
 let independent = function
+  | L.Plugin _ | L.Browser _ | L.Terminal _ -> true
   | L.Page "Recycle" | L.Page "Library" -> false
   | L.Page _ | L.Anchored_page _ | L.Block _ | L.Screen All_pages -> true
   | _ -> false
@@ -183,6 +184,7 @@ let ensure_loads st layout =
   let visible =
     if not (L.tiled workspace) then []
     else List.filter (fun (leaf : L.leaf) ->
+      not (Core_plugins.owns_pane leaf.payload) &&
       leaf.payload <> L.Screen All_pages && leaf.payload <> L.Home &&
       (leaf.leaf_id <> main || independent leaf.payload)) (L.workspace_leaves workspace) in
   let leaves = visible @ List.map (fun (f : L.floating) -> f.flo_leaf) workspace.floating in
@@ -208,7 +210,8 @@ let prepare st layout ready =
   match st.Layout_state.repo with
   | Some repo when L.tiled (L.active layout) ->
       let missing = List.filter (fun (leaf : L.leaf) ->
-        independent leaf.payload && leaf.payload <> L.Screen All_pages
+        independent leaf.payload && not (Core_plugins.owns_pane leaf.payload)
+        && leaf.payload <> L.Screen All_pages
         && not (Hashtbl.mem documents leaf.leaf_id)) (L.all_leaves layout) in
       if missing = [] then ready ()
       else begin
@@ -242,7 +245,25 @@ let init st =
       Layout_state.prepare := prepare st;
       let layout = Signal.value st.Layout_state.layout in
       scheduler_ref := Some (Signal.signal_owner layout);
-      let changes = Signal.subscribe ~emit_initial:true layout (ensure_loads st) in
+      let sync_panes () =
+        let panes = lazy (
+          let model = Signal.get layout in
+          let collect visible (l : L.leaf) = match l.payload with
+            | L.Plugin ("logseq.sdk-pane", Some key) -> Some (key, l.leaf_id, visible)
+            | _ -> None in
+          List.concat_map (fun (w : L.workspace) ->
+            let active = w.ws_id = model.active_ws in
+            List.filter_map (collect active) (L.leaves w.root) @
+            List.filter_map (fun m -> collect false m.L.pane) w.minimized @
+            List.filter_map (fun f -> collect active f.L.flo_leaf) w.floating) model.workspaces) in
+        Plugin_host.sync_panes ~repo:st.repo panes in
+      let changes = Signal.subscribe ~emit_initial:true layout (fun model ->
+        ensure_loads st model;
+        Plugin_host.workspace_changed ();
+        sync_panes ()) in
+      let titles = Signal.subscribe (Signal.value st.gen) (fun _ -> Plugin_host.workspace_changed ()) in
+      let plugins = Signal.subscribe (Plugin_host.dirty_value (Signal.signal_owner layout))
+        (fun _ -> sync_panes ()) in
       let sync = Runtime.on_sync (fun affected ->
         if Hashtbl.length documents > 0 then
         let hits = Pane_document.affected_by affected in
@@ -255,6 +276,8 @@ let init st =
             | Loading_item | Refresh_pending -> doc.state <- Refresh_pending)
           documents) in
       subscription := Some (st, fun () ->
+        Signal.dispose_subscription plugins;
+        Signal.dispose_subscription titles;
         Signal.dispose_subscription changes;
         Runtime.off_sync sync;
         Hashtbl.iter (fun id _ -> remove id) (Hashtbl.copy documents))
@@ -265,8 +288,11 @@ let document ctx st id =
   Signal.own_signal ctx.Lui_ui.ui_scope
     (Signal.map2 (fun layout _gen ->
       Option.map (fun (leaf : L.leaf) ->
-        if leaf.payload = L.Home then Pane (leaf, None)
-        else if Layout_state.main_leaf_id layout = id && not (independent leaf.payload) then Route
+        (* A provider can frame a single page. Untiled documents still
+           belong to the route and have no independent pane subscription. *)
+        if not (L.tiled (L.active layout)) && not (Core_plugins.owns_pane leaf.payload) then Route
+        else if (match leaf.payload with L.Home | L.Plugin _ -> true | p -> Core_plugins.owns_pane p) then Pane (leaf, None)
+        else if Layout_state.route_target layout = Some id && not (independent leaf.payload) then Route
         else match find_item id with
           | None when is_loading id -> Loading
           | item -> Pane (leaf, item)) (L.find_leaf_in layout id))
@@ -275,5 +301,6 @@ let document ctx st id =
 let same_document =
   Option.equal (fun a b -> match a, b with
     | Route, Route | Loading, Loading -> true
+    | Pane ({ payload = L.Browser _; _ }, _), Pane ({ payload = L.Browser _; _ }, _) -> true
     | Pane (a, item), Pane (b, item') -> a.payload = b.payload && Option.equal Pane_document.same_frame item item'
     | _ -> false)

@@ -111,6 +111,8 @@ type pdf_asset = {
   pdf_url : string;
   pdf_original_path : string;
 }
+val journal_entity : block -> bool
+val editable_for_block : bool -> block -> bool
 type page = {
   page_title : string;
   page_navigation_title : string option;
@@ -217,7 +219,6 @@ type t = {
   toasts : toast list;
   toast_next : int;
   unlinked_open : bool;
-  help_open : bool;
   unlinked_blocks : block list;
   rtc : rtc option;
   index_build : index_build;
@@ -225,6 +226,8 @@ type t = {
   rtc_uploading : bool;
   data_gen : int;
 }
+val sidebar_enabled : t -> bool
+val sidebar_visible : t -> bool
 val flashcards_enabled : t -> bool
 val initial : t
 val empty_block : uuid:string -> title:string -> is_page:bool -> block

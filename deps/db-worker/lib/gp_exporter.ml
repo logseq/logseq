@@ -972,18 +972,66 @@ let add_uuid_to_page_map (m : BM.t)
       (uuidv (get_page_uuid page_names_to_uuids n [ "block", mv_of_bm m ]))
   | None -> m
 
-(* content-without-tags-ignore-case *)
-let content_without_tags_ignore_case (content : string) (tags : string list) :
+let fence_line_re = Regexp.compile "^```.*$"
+
+(* A title consisting solely of one $$ formula is math content, not inline
+   Markdown text. Keep this predicate aligned with handle-math below. *)
+let whole_block_math_content (title : string) : string option =
+  let trimmed = String.trim title in
+  let n = String.length trimmed in
+  if n > 4 && String.sub trimmed 0 2 = "$$"
+     && String.sub trimmed (n - 2) 2 = "$$"
+     && not
+          (Common_util.str_includes
+             (String.sub trimmed 2 (n - 4))
+             "$$")
+  then Some (String.trim (String.sub trimmed 2 (n - 4)))
+  else None
+
+(* Rewrite each contiguous section of prose once. A shorter backtick
+   run inside a longer fence is literal code, not a closing delimiter. *)
+let map_text_outside_fenced_content (title : string) ~(f : string -> string) :
     string =
+  if whole_block_math_content title <> None then Unicode.trim title
+  else
+    let flush prose out =
+      match prose with
+      | [] -> out
+      | _ -> f (String.concat "\n" (List.rev prose)) :: out
+    in
+    let rec loop fence prose out = function
+      | [] -> flush prose out |> List.rev |> String.concat "\n" |> Unicode.trim
+      | line :: rest ->
+          let trimmed = Unicode.trim line in
+          let len = String.length trimmed in
+          let rec backticks i =
+            if i < len && trimmed.[i] = '`' then backticks (i + 1) else i
+          in
+          let width = backticks 0 in
+          if fence > 0 then
+            let next = if width >= fence && width = len then 0 else fence in
+            loop next [] (line :: out) rest
+          else if width >= 3 then
+            loop width [] (line :: flush prose out) rest
+          else loop 0 (line :: prose) out rest
+    in
+    loop 0 [] [] (String.split_on_char '\n' title)
+
+(* content-without-tags-ignore-case *)
+let content_without_tags_ignore_case_no_trim (content : string)
+    (tags : string list) : string =
   let sorted = List.sort (fun a b -> compare b a) tags in
   List.fold_left
     (fun content tag -> Db_content.replace_inline_tag content tag "")
     content sorted
-  |> Unicode.trim
+
+let content_without_tags_ignore_case (content : string) (tags : string list) :
+    string =
+  Unicode.trim (content_without_tags_ignore_case_no_trim content tags)
 
 (* replace-namespaced-tags-with-id-refs — tags are ref-map values *)
-let replace_namespaced_tags_with_id_refs (content : string) (tags : value list)
-    : string =
+let replace_namespaced_tags_with_id_refs_no_trim (content : string)
+    (tags : value list) : string =
   let sorted =
     List.sort
       (fun a b ->
@@ -1001,7 +1049,10 @@ let replace_namespaced_tags_with_id_refs (content : string) (tags : value list)
         Db_content.replace_inline_tag content name ("#" ^ id_ref)
       | _ -> content)
     content sorted
-  |> Unicode.trim
+
+let replace_namespaced_tags_with_id_refs (content : string) (tags : value list)
+    : string =
+  Unicode.trim (replace_namespaced_tags_with_id_refs_no_trim content tags)
 
 let imported_original_tags tags =
   List.filter
@@ -1038,7 +1089,9 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
         (match get_string block "block/title" with
          | Some title ->
            BM.put block "block/title"
-             (String (content_without_tags_ignore_case title tag_names))
+             (String
+                (map_text_outside_fenced_content title
+                   ~f:(fun text -> content_without_tags_ignore_case_no_trim text tag_names)))
          | None -> block)
       else
         let namespaced =
@@ -1047,7 +1100,10 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
         (match get_string block "block/title" with
          | Some title ->
            BM.put block "block/title"
-             (String (replace_namespaced_tags_with_id_refs title namespaced))
+             (String
+                (map_text_outside_fenced_content title
+                   ~f:(fun text ->
+                     replace_namespaced_tags_with_id_refs_no_trim text namespaced)))
          | None -> block)
     in
     let block =
@@ -1067,8 +1123,10 @@ let update_block_tags (block : BM.t) (db : db) (user_options : user_options)
         in
         BM.put block "block/title"
           (String
-             (Db_content.replace_tags_with_id_refs title
-                (List.map bm_of_value (List.map Option.some refs))))
+             (map_text_outside_fenced_content title
+                ~f:(fun text ->
+                  Db_content.replace_tags_with_id_refs_no_trim text
+                    (List.map bm_of_value (List.map Option.some refs)))))
       | None -> block
     in
     BM.put block "block/tags"
@@ -4292,26 +4350,16 @@ let handle_quotes (block : BM.t) (options : options) : BM.t =
    becomes a #Math-block *)
 let handle_math (block : BM.t) : BM.t =
   match get_string block "block/title" with
-  | Some raw ->
-    let title = String.trim raw in
-    let n = String.length title in
-    if n > 4 && String.sub title 0 2 = "$$"
-       && String.sub title (n - 2) 2 = "$$"
-       && not
-            (Common_util.str_includes
-               (String.sub title 2 (n - 4))
-               "$$")
-    then
-      let math_content = String.trim (String.sub title 2 (n - 4)) in
-      BM.merge block
-        [ "block/title", String math_content
-        ; "logseq.property.node/display-type", kw "math"
-        ; "block/tags", List (collv (getv block "block/tags") @ [ kw "logseq.class/Math-block" ]) ]
-    else block
+  | Some raw -> (
+      match whole_block_math_content raw with
+      | Some math_content ->
+        BM.merge block
+          [ "block/title", String math_content
+          ; "logseq.property.node/display-type", kw "math"
+          ; "block/tags", List (collv (getv block "block/tags") @ [ kw "logseq.class/Math-block" ]) ]
+      | None -> block)
   | None -> block
 
-
-let fence_line_re = Regexp.compile "^```.*$"
 
 type code_seg = { cs_text : string; cs_lang : string option }
 

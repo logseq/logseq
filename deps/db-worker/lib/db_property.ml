@@ -503,37 +503,46 @@ let namespace_of (kw : string) : string option =
 let logseq_property_namespaces = Db_schema.logseq_property_namespaces
 let public_db_attribute_properties = Db_schema.public_db_attribute_properties
 
+let first_namespace_matches (kw : string) (slash : int) (ns : string) : bool =
+  slash > 0 && Ns_util.prefix_equals_slice kw slash ns
+
+let first_namespace_contains (kw : string) (slash : int) (needle : string) : bool =
+  slash > 0 && Ns_util.contains_within kw needle slash
+
+let rec mem_first_namespace (kw : string) (slash : int) = function
+  | [] -> false
+  | ns :: rest ->
+      first_namespace_matches kw slash ns || mem_first_namespace kw slash rest
+
 (* db-property/logseq-property? *)
 let logseq_property (kw : string) : bool =
-  match namespace_of kw with
-  | Some ns -> List.mem ns logseq_property_namespaces
-  | None -> false
+  let slash = Ns_util.first_index_char kw '/' in
+  slash > 0
+  && mem_first_namespace kw slash logseq_property_namespaces
 
 (* db-property/user-property-namespace? — takes a namespace string *)
 let user_property_namespace (s : string) : bool = Ns_util.str_contains s ".property"
 
 (* db-property/plugin-property? *)
 let plugin_property (kw : string) : bool =
-  match namespace_of kw with
-  | Some ns -> Ns_util.str_starts_with ns "plugin.property."
-  | None -> false
+  let slash = Ns_util.first_index_char kw '/' in
+  slash >= String.length "plugin.property."
+  && Ns_util.prefix_equals_slice kw (String.length "plugin.property.") "plugin.property."
 
 (* db-property/internal-property? *)
 let internal_property (kw : string) : bool =
-  match namespace_of kw with
-  | Some ns ->
-      List.mem ns logseq_property_namespaces
-      || List.mem kw public_db_attribute_properties
-  | None -> List.mem kw public_db_attribute_properties
+  let slash = Ns_util.first_index_char kw '/' in
+  (slash > 0
+   && mem_first_namespace kw slash logseq_property_namespaces)
+  || List.mem kw public_db_attribute_properties
 
 (* db-property/property? — attr keyword is a property *)
 let property (kw : string) : bool =
-  match namespace_of kw with
-  | Some ns ->
-      List.mem ns logseq_property_namespaces
-      || user_property_namespace ns
-      || List.mem kw public_db_attribute_properties
-  | None -> List.mem kw public_db_attribute_properties
+  let slash = Ns_util.first_index_char kw '/' in
+  (slash > 0
+   && (mem_first_namespace kw slash logseq_property_namespaces
+       || first_namespace_contains kw slash ".property"))
+  || List.mem kw public_db_attribute_properties
 
 (* db-property/properties — entity kv pairs whose keys are properties *)
 let properties (kvs : (attr * value) list) : (attr * value) list =

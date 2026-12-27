@@ -50,14 +50,7 @@ let parse_line (line : string) : entry option =
   | None -> None
 
 let string_contains (s : string) (sub : string) : bool =
-  let ls = String.length s and lsub = String.length sub in
-  let rec go i =
-    if lsub = 0 then true
-    else if i + lsub > ls then false
-    else if String.sub s i lsub = sub then true
-    else go (i + 1)
-  in
-  go 0
+  String_scan.contains s sub
 
 (* read-entries — ENOENT -> [], other fs errors propagate. *)
 let read_entries (file_path : string) : entry list E.t =

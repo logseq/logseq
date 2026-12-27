@@ -1,6 +1,13 @@
 import { logseq, ui } from '@logseq/libs'
 
 void logseq.ready(async () => {
+  await logseq.Workspace.registerLayout('focus', {
+    tabs({ active, count }) {
+      return { first: active, count: 1, limit: 133, showMore: count > 1, showNew: true }
+    },
+    arrange({ shares }) { return shares.map((_, i) => [405 * i, 400]) },
+    canvas() { return 'panes' },
+  })
   await logseq.useSettingsSchema([
     { key: 'enabled', type: 'boolean', title: 'Enabled', default: true },
     { key: 'label', type: 'string', title: 'Label', default: 'def' },
@@ -116,7 +123,7 @@ void logseq.ready(async () => {
       penCurrent = null
     }
   }
-  function penCanvas(): unknown {
+  function penCanvas() {
     const children: unknown[] = [
       ui.positioned({ key: 'anchor', x: 0, y: 0, child: ui.text('pen') }),
     ]
@@ -169,7 +176,7 @@ void logseq.ready(async () => {
         `count:${count.value} text:${text.value} enabled:${String(settings.enabled)} label:${String(settings.label)} event:${events.value}`
       ),
       ui.button({
-        label: 'increment',
+        label: 'increment', actionKey: 'increment',
         onPress: () => {
           count.value += 1
         },
@@ -201,7 +208,7 @@ void logseq.ready(async () => {
         ui.text({ content: 'Su', size: 10 }),
       ]),
       ui.button({
-        label: 'navigate',
+        label: 'navigate', actionKey: 'navigate',
         icon: 'calendar',
         variant: 'ghost',
         children: [ui.text({ content: 'nav', align: 'center' })],
@@ -245,18 +252,13 @@ void logseq.ready(async () => {
     await logseq.Settings.all()
   }
 
-  /* Layout-switch regression: a panel that toggles between two layouts of 128
-     replaced controls must hand the obsolete slots back in one bounded release
-     request. One allocation per control plus the tree push plus one release
-     stays inside the 256-call host budget; a release call per old slot would
-     retire the runtime with Resource_limit. */
   const layout = logseq.state<'bare' | 'flat' | 'nested'>('bare')
   const flat = () =>
-    Array.from({ length: 128 }, (_, index) =>
+    Array.from({ length: 256 }, (_, index) =>
       ui.button({ label: 'flat ' + String(index), onPress: () => {} })
     )
   const nested = () =>
-    Array.from({ length: 128 }, (_, index) =>
+    Array.from({ length: 256 }, (_, index) =>
       ui.button({ label: 'nested ' + String(index), onPress: () => {} })
     )
   await logseq.UI.popup({ key: 'churn', title: 'Churn probe' }, () => {
@@ -268,7 +270,7 @@ void logseq.ready(async () => {
           : []
     return ui.column([
       ui.button({
-        label: 'switch layout',
+        label: 'switch layout', actionKey: 'switch layout',
         onPress: () => {
           layout.value =
             layout.value === 'bare'
@@ -282,8 +284,17 @@ void logseq.ready(async () => {
     ]) as never
   })
 
+  await logseq.UI.pane({ key: 'study', title: 'Study' }, () => ui.text(text.value))
   await logseq.UI.popup(
     { key: 'late-popup', title: 'Late popup', width: 0.5, height: 0.5, chrome: 'frameless' },
     () => logseq.ui.text(latePopup.value)
+  )
+  const reviews = logseq.state(0)
+  await logseq.Workspace.registerSidebar('reading', () =>
+    ui.column({ gap: 8, padding: 12 }, [
+      ui.text(`Reviews: ${reviews.value}`),
+      ui.button({ label: 'Review', onPress: () => { reviews.value++ } }),
+      ui.text(text.value),
+    ])
   )
 })
