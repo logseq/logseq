@@ -10,15 +10,24 @@
             [promesa.core :as p]))
 
 (defn worker-call
+  "Sends `request-f`'s request to the db worker. The promise it returns
+  settles as the request does: should it fail, in any way, it rejects."
   [request-f]
   (let [response (p/deferred)]
     (async/go
-      (let [result (<? (p->c (request-f)))]
-        (if (:ex-data result)
-          (do
-            (log/error :worker-request-failed result)
-            (p/reject! response result))
-          (p/resolve! response result))))
+      (try
+        (let [result (<? (p->c (request-f)))]
+          (if (:ex-data result)
+            (do
+              (log/error :worker-request-failed result)
+              (p/reject! response result))
+            (p/resolve! response result)))
+        ;; the request rejected (`p->c` wraps its error) or threw: not left
+        ;; pending, nor thrown out of this go block
+        (catch :default e
+          (let [error (if (= :promise-error (:error (ex-data e))) (ex-cause e) e)]
+            (log/error :worker-request-failed error)
+            (p/reject! response error)))))
     response))
 
 (defn- ensure-local-op-tx-id

@@ -1,6 +1,7 @@
 (ns frontend.worker.state
   "State hub for worker"
-  (:require [frontend.worker.platform :as platform]
+  (:require [frontend.common.thread-api :as thread-api]
+            [frontend.worker.platform :as platform]
             [logseq.common.util :as common-util]
             [promesa.core :as p]))
 
@@ -8,9 +9,13 @@
 (defonce *deleted-block-uuid->db-id (atom {}))
 
 (defn <invoke-main-thread
+  "Invokes main thread api `qkw`. Should the call fail, the promise rejects,
+  with `thread-api/remote-error`'s ex-info: the thread-api in its data, as
+  :thread-api."
   [qkw & args]
   (if-let [main-thread @*main-thread]
-    (apply main-thread qkw args)
+    (p/catch (apply main-thread qkw args)
+             (fn [e] (p/rejected (thread-api/remote-error qkw e))))
     (p/rejected (ex-info "main thread is not available in db-worker"
                          {:method qkw}))))
 

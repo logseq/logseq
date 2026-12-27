@@ -8,6 +8,7 @@
             [dommy.core :as dom]
             [electron.ipc :as ipc]
             [electron.locale :as electron-locale]
+            [frontend.common.thread-api :as thread-api]
             [frontend.db.conn-state :as db-conn-state]
             [frontend.dicts :as dicts]
             [frontend.flows :as flows]
@@ -64,13 +65,16 @@
        (m/eduction (map some?))))
 
 (defn <invoke-db-worker
-  "invoke db-worker thread api"
+  "invoke db-worker thread api. Should the call fail, in the worker or on its
+  way there or back, the promise rejects, with `thread-api/remote-error`'s
+  ex-info: the thread-api in its data, as :thread-api."
   [qkw & args]
   (let [worker @*db-worker]
     (when (nil? worker)
       (prn :<invoke-db-worker-error qkw)
       (throw (ex-info "db-worker has not been initialized" {})))
-    (apply worker qkw args)))
+    (p/catch (apply worker qkw args)
+             (fn [e] (p/rejected (thread-api/remote-error qkw e))))))
 
 (def ^:private export-block-text-indent-styles #{"dashes" "spaces" "no-indent"})
 

@@ -33,19 +33,59 @@
          (throw e)))))
 
 #?(:cljs
+   (defn- error->transit-str
+     "What a call failed with, `e`, as a transit-str, for the caller to read
+     back (`remote-error`). An ex-info or a js/Error as itself. Another error
+     (a TypeError, say), which transit doesn't write, or an ex-info whose
+     data doesn't write (a fn in it, say), as a js/Error with its text."
+     [e qualified-kw-str]
+     (let [e' (if (and (instance? js/Error e)
+                       (not (instance? ExceptionInfo e))
+                       (not (identical? js/Error (type e))))
+                (js/Error. (str e))
+                e)]
+       (try
+         (write-transit-str-with-catch e' qualified-kw-str)
+         (catch :default _
+           (ldb/write-transit-str (js/Error. (or (ex-message e') (str e')))))))))
+
+#?(:cljs
    (defn remote-function
-     "Return a promise whose value is transit-str."
+     "Return a promise whose value is transit-str. Should the call fail in any
+     way (no such thread-api, args that don't read, the thread-api throwing or
+     rejecting, a value that doesn't write), the promise rejects, with what it
+     failed with as a transit-str: the caller reads it back with
+     `remote-error`. It neither throws nor resolves to the error."
      [qualified-kw-str args-transit-str]
      (let [qkw (keyword qualified-kw-str)]
        (vswap! *profile update qkw inc)
-       (if-let [f (@*thread-apis qkw)]
-         (let [result (apply f (ldb/read-transit-str args-transit-str))
-               result-promise
-               (if (fn? result) ;; missionary task is a fn
-                 (js/Promise. result)
-                 result)]
-           (->
-            (p/let [result' result-promise]
-              (write-transit-str-with-catch result' qualified-kw-str))
-            (p/catch (fn [e] (write-transit-str-with-catch e qualified-kw-str)))))
-         (throw (ex-info (str "not found thread-api: " qualified-kw-str) {}))))))
+       (->
+        (try
+          (if-let [f (@*thread-apis qkw)]
+            (let [result (apply f (ldb/read-transit-str args-transit-str))
+                  result-promise
+                  (if (fn? result) ;; missionary task is a fn
+                    (js/Promise. result)
+                    result)]
+              (p/let [result' result-promise]
+                (write-transit-str-with-catch result' qualified-kw-str)))
+            (throw (ex-info (str "not found thread-api: " qualified-kw-str) {})))
+          ;; thrown before there's a promise to reject
+          (catch :default e
+            (p/rejected e)))
+        (p/catch (fn [e] (p/rejected (error->transit-str e qualified-kw-str))))))))
+
+#?(:cljs
+   (defn remote-error
+     "The error a call to thread-api `qkw` on another thread rejects with,
+     from `e`, what it failed with: there, what `remote-function` rejected
+     with, a transit-str, read back; here, the failure to send the call or
+     to read its value. An ex-info with the message and the data of what it
+     failed with, and `qkw` in its data, as :thread-api."
+     [qkw e]
+     (let [cause (if (string? e)
+                   (try (ldb/read-transit-str e) (catch :default _ e))
+                   e)]
+       (ex-info (or (ex-message cause) (str cause))
+                (assoc (ex-data cause) :thread-api qkw)
+                cause))))
