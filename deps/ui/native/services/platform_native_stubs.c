@@ -11,10 +11,13 @@
 #include <caml/osdeps.h>
 #include <caml/threads.h>
 #elif defined(__linux__) || defined(__APPLE__)
+#include <errno.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <stdbool.h>
+#include <sys/types.h>
 
 static bool has_usable_address(const struct sockaddr *address) {
   if (address == NULL) return false;
@@ -67,6 +70,20 @@ CAMLprim value logseq_native_process_id(value process) {
   return Val_long(pid);
 #else
   return process;
+#endif
+}
+
+CAMLprim value logseq_native_process_exited(value process_id) {
+#if defined(_WIN32)
+  HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)Long_val(process_id));
+  if (process == NULL)
+    return Val_bool(GetLastError() == ERROR_INVALID_PARAMETER);
+  DWORD status = WaitForSingleObject(process, 0);
+  CloseHandle(process);
+  return Val_bool(status == WAIT_OBJECT_0);
+#else
+  if (kill((pid_t)Long_val(process_id), 0) == 0) return Val_false;
+  return Val_bool(errno == ESRCH);
 #endif
 }
 
