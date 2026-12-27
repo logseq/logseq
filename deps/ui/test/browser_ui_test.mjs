@@ -881,7 +881,16 @@ test('Help uses pane history and restores its article from the menu', () => {
   paneAction(activePane, 'forward');
   waitSplit("!!document.querySelector('#handbook-search')");
   assert.equal(evaluate("!!document.querySelector('#handbook-header')"), false);
+  const iconOffsets = () => evaluate(`(() => {
+    const input = document.querySelector('#handbook-search');
+    const center = ({top, height}) => top + height / 2;
+    const middle = center(input.getBoundingClientRect());
+    return [...input.parentElement.querySelectorAll('svg')].map(icon =>
+      center(icon.getBoundingClientRect()) - middle);
+  })()`);
+  assert.deepEqual(iconOffsets(), [0], 'search icon is centered in the empty field');
   browser('fill', '#handbook-search', 'sync');
+  assert.deepEqual(iconOffsets(), [0, 0], 'search and clear icons stay centered while typing');
   browser('press', 'Enter');
   const article = "!!document.querySelector('#handbook-copy-link')";
   waitSplit(article);

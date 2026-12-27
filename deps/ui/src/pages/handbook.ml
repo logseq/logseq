@@ -324,12 +324,12 @@ let panel ~workspace ~loader ~close ~online ~key = Lui_elements.custom (fun cont
       [Ui_components.with_props [Prop.position `relative;
          Prop.focus_within_background "var(--lx-handbook-search-focus-bg)";
          Prop.focus_within_border "var(--ls-secondary-border-color, var(--rx-gray-06))"]
-        (row ~margin_horizontal:16 ~margin_top:6 ~margin_bottom:8
+        (row ~cross:`center ~margin_horizontal:16 ~margin_top:6 ~margin_bottom:8
           ~border_width:3 ~border_color:"var(--ls-primary-background-color)" ~corner_radius:8
           ~background:"var(--lx-handbook-search-bg)"
           [Ui_components.with_props
-             [Prop.position `absolute;Prop.inset_top 6.;Prop.inset_left 7.;Prop.opacity 0.9;
-              Prop.pointer_enabled false;Prop.line_height "24px"]
+             [Prop.position `absolute;Prop.inset_left 6.;Prop.opacity 0.9;
+              Prop.pointer_enabled false]
              (box [Icons.icon ~size:12. "search"]);
            Ui_components.with_props
              [Prop.height_auto;Prop.focus_shadow "0 0 0 1px rgb(21 93 252)"]
@@ -346,7 +346,7 @@ let panel ~workspace ~loader ~close ~online ~key = Lui_elements.custom (fun cont
                    | Next -> move 1 | _ -> ())
                  ~on_submit:(fun _ -> Option.iter (fun (node:Data.node) -> open_topic node.key) (chosen ())) []));
            if_ ~test:(reactive (fun value -> String.trim value<>"") (Signal.value query))
-             (Ui_components.with_props [Prop.position `absolute;Prop.inset_top 7.;Prop.inset_right 6.;
+             (Ui_components.with_props [Prop.position `absolute;Prop.inset_right 6.;
                 Prop.opacity 0.5;Prop.hover_opacity 0.8]
                (Ui_components.button ~text:"" ~variant:`ghost ~label:(t "help.handbook/clear-search")
                  ~width:12 ~height:24 ~min_width:0 ~min_height:0 ~padding:0 ~gap:0
