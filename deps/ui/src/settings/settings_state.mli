@@ -69,6 +69,7 @@ val state : unit -> t Signal.state
 val value : unit -> t
 val signal : unit -> t Signal.signal
 val set : (t -> t) -> unit
+val bind_journal_format : Lui_ui.ui_context -> Model.t Signal.signal -> unit
 val ensure : Lui_ui.ui_context -> unit
 val capture_context : unit -> unit -> bool
 val poke : unit -> unit

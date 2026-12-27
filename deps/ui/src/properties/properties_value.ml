@@ -224,9 +224,15 @@ let ymd_of_datetime_value (v : W.t) : (int * int * int) option =
       | Some (W.Int d) -> Some (d / 10000, d mod 10000 / 100, d mod 100)
       | _ -> None)
 
-let date_display value =
+(* Only the label uses the configured format. The router recognizes the
+   canonical Dates.journal_title_ymd when creating a missing journal. *)
+let date_display value (settings : Settings_state.t) =
   match ymd_of_datetime_value value with
-  | Some (y, m, d) -> Render_inline.date_label ?title:(D.entity_title_of value) y m d
+  | Some (y, m, d) ->
+      let title = match D.entity_title_of value with
+        | Some _ as title -> title
+        | None -> Some (Journal_format.formatter_of_date settings.date_format (y, m, d)) in
+      Render_inline.date_label ?title y m d
   | _ -> D.value_display value
 
 (* ---------- select pickers (choices / node refs) ---------- *)
@@ -1478,6 +1484,8 @@ let date_view ?panel_active ?(register_control = true) ?(table_view = false)
         D.getk v "db/ident" <> Some "logseq.property/empty-placeholder"
     | _ -> true
   in
+  Settings_state.ensure context;
+  let label = date_display value in
   let is_datetime = D.row_type row = "datetime" in
   let ident = D.row_ident row |> Option.value ~default:"" in
   let anchor_id = "property-date-" ^ ctx.owner_key ^ "-" ^ ctx.block_uuid ^ "-" ^ ident in
@@ -1593,7 +1601,7 @@ let date_view ?panel_active ?(register_control = true) ?(table_view = false)
             ~foreground:(reactive foreground (Signal.value now) (Signal.value repeated))
             [date_label (match ymd_of_datetime_value value with
            | Some _ when Ui_services.env_publishing () && D.ref_uuid value = None ->
-               text ~value:(date_display value) []
+               text ~value:(reactive label (Settings_state.signal ())) []
            | Some (y, m, d) ->
                let target = match D.ref_uuid value with
                  | Some uuid -> uuid
@@ -1610,10 +1618,10 @@ let date_view ?panel_active ?(register_control = true) ?(table_view = false)
                  ~on_press:(fun _ ->
                    Runtime.mark_nav ();
                    Ui_services.nav_set_hash (Runtime.nav_hash url))
-                 ~text:(date_display value) [])
+                 ~text:(reactive label (Settings_state.signal ())) [])
            | None ->
                value_button
-                 ~text:(date_display value)
+                 ~text:(D.value_display value)
                  ~on_press:(fun _ -> open_picker ()) ());
              (match is_datetime, ms_of_value value with
               | true, Some ms ->
@@ -1657,6 +1665,8 @@ let date_view ?panel_active ?(register_control = true) ?(table_view = false)
      ])))
 
 let many_dates_view ~register_control ~hover ctx row : t =
+ Lui_elements.scoped (fun context ->
+  Settings_state.ensure context;
   let values = List.filter (fun value -> not (D.value_empty_p value))
     (D.value_elems (D.row_value row)) in
   Lui_elements.row ~gap:4 ~cross:`center ~flex_wrap:`wrap ~min_width:0
@@ -1664,17 +1674,17 @@ let many_dates_view ~register_control ~hover ctx row : t =
       let label = date_display value in
       (if index = 0 then [] else [text ~value:"," ~foreground:"var(--lx-gray-09)" []])
       @ [match D.ref_uuid value with
-         | Some uuid -> link ~url:("#/page/" ^ uuid) ~target:`self_ ~text:label []
-         | None when Ui_services.env_publishing () -> text ~value:label []
+         | Some uuid -> link ~url:("#/page/" ^ uuid) ~target:`self_ ~text:(reactive label (Settings_state.signal ())) []
+         | None when Ui_services.env_publishing () -> text ~value:(reactive label (Settings_state.signal ())) []
          | None -> (match ymd_of_datetime_value value with
-             | None -> text ~value:label []
+             | None -> text ~value:(reactive label (Settings_state.signal ())) []
              | Some (y, m, d) ->
                  let url = "#/page/" ^ Ui_services.uri_encode_component
                    (Dates.journal_title_ymd ~y ~m ~d) in
-                 link ~url ~target:`self_ ~style_class:"page-ref" ~text:label
+                 link ~url ~target:`self_ ~style_class:"page-ref" ~text:(reactive label (Settings_state.signal ()))
                    ~on_press:(fun _ -> Runtime.mark_nav (); Ui_services.nav_set_hash (Runtime.nav_hash url)) [])])
       (List.mapi (fun index value -> index, value) values)
-      @ [date_view ~register_control ~hover ctx (D.row_with_value row W.Nil)])
+      @ [date_view ~register_control ~hover ctx (D.row_with_value row W.Nil)]))
 
 let table_ref_values chips =
   match chips with

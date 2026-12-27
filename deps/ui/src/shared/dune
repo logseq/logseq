@@ -57,3 +57,11 @@
     (echo "let content = {config|")
     (run sh -c "cat \"$DUNE_SOURCEROOT/../common/resources/templates/config.edn\"")
     (echo "|config}")))))
+
+; The worker and UI are separate Dune projects. Keep one journal formatter.
+(rule
+ (target journal_format.ml)
+ (deps (universe))
+ (action
+  (with-stdout-to %{target}
+   (run sh -c "cat \"$DUNE_SOURCEROOT/../db-worker/lib/journal_format.ml\""))))
