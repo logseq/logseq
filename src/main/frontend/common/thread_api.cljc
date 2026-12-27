@@ -24,10 +24,22 @@
 #?(:cljs (def *profile (volatile! {})))
 
 #?(:cljs
+   (defn- write-transit-str*
+     "`v` as a transit-str. The transit writer clears its cache once a write
+     is done; a write that fails leaves it, and the next write would write
+     what it cached as codes its reader can't read: a write of nil clears it."
+     [v]
+     (try
+       (ldb/write-transit-str v)
+       (catch :default e
+         (ldb/write-transit-str nil)
+         (throw e)))))
+
+#?(:cljs
    (defn- write-transit-str-with-catch
      [v qualified-kw-str]
      (try
-       (ldb/write-transit-str v)
+       (write-transit-str* v)
        (catch :default e
          (log/error :thread-api-write-transit-failed qualified-kw-str)
          (throw e)))))
@@ -36,8 +48,10 @@
    (defn- error->transit-str
      "What a call failed with, `e`, as a transit-str, for the caller to read
      back (`remote-error`). An ex-info or a js/Error as itself. Another error
-     (a TypeError, say), which transit doesn't write, or an ex-info whose
-     data doesn't write (a fn in it, say), as a js/Error with its text."
+     (a TypeError, say), which transit doesn't write, as a js/Error with its
+     text. Should it not write (a fn in an ex-info's data, say), as an
+     ex-info with its message and its data, what of that doesn't write as
+     text."
      [e qualified-kw-str]
      (let [e' (if (and (instance? js/Error e)
                        (not (instance? ExceptionInfo e))
@@ -47,7 +61,10 @@
        (try
          (write-transit-str-with-catch e' qualified-kw-str)
          (catch :default _
-           (ldb/write-transit-str (js/Error. (or (ex-message e') (str e')))))))))
+           (let [writable #(try (write-transit-str* %) % (catch :default _ (pr-str %)))]
+             (write-transit-str*
+              (ex-info (or (ex-message e') (str e'))
+                       (-> (ex-data e') (update-keys writable) (update-vals writable))))))))))
 
 #?(:cljs
    (defn remote-function
