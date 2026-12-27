@@ -4,6 +4,41 @@ let t = I18n.t
 
 let open_shortcuts () = Dialogs_state.open_ "shortcuts"
 
+let build_details () = scoped (fun ctx ->
+  let scope = ctx.Lui_ui.ui_scope in
+  let version = I18n.tf "help/version" [Version.app] in
+  let label, height, lines = match Version.revision () with
+    | "" -> t "help/copy-version", 40, [version]
+    | rev -> t "help/copy-version-and-revision", 52, [version; I18n.tf "help/revision" [rev]] in
+  let payload = String.concat "\n" lines in
+  let copied = Signal.state ctx.ui_scheduler false in
+  let request = Ui_effect.request () in
+  let copy () =
+    let ticket = Ui_effect.issue request in
+    let current () = Ui_effect.is_current request ticket in
+    Runtime.signal_set copied false;
+    let write = try Ui_services.clipboard_write_text payload with exn -> Ui_task.reject exn in
+    Ui_effect.task ~scope write
+      ~ok:(fun () -> if current () then begin
+        Runtime.signal_set copied true;
+        ignore (Ui_effect.timeout ~scope 1600 (fun () ->
+          if current () then Runtime.signal_set copied false))
+      end)
+      ~error:(fun _ -> if current () then Toast.error (t "help/copy-version-error")) in
+  Ui_components.with_props
+    [Ui_components.Prop.hover_background "var(--ls-tertiary-background-color, var(--rx-gray-05))"]
+    (Ui_components.button ~key:"hm-ft" ~accessibility_identifier:"hm-copy-version"
+       ~text:"" ~label:(String.concat " " (label :: lines)) ~tooltip:label ~variant:`ghost ~on_press:copy
+       ~min_width:0 ~height ~min_height:height
+       ~main:`start ~cross:`center ~gap:12 ~padding_horizontal:12 ~corner_radius:7
+       [icon ~point_size:18
+          ~foreground:(reactive (fun ok -> if ok then "var(--rx-green-11)" else Ui_components.control_secondary)
+            (Signal.value copied))
+          ~name:(reactive (fun ok -> Icons.name_ref (if ok then "check" else "copy")) (Signal.value copied)) [];
+        column ~min_width:0 ~grow:1. ~gap:2
+          (List.map (fun value -> text ~value ~font_size:"12px" ~font_weight:400 ~line_height:"16px"
+             ~foreground:Ui_components.control_secondary ~text_alignment:`start ~truncate:true []) lines)]))
+
 let resources ?open_handbook ~shortcuts () =
   let bug_report () =
     match !Layout_state.st_ref with
@@ -43,13 +78,7 @@ let resources ?open_handbook ~shortcuts () =
            external_item "hm-forum" "help/support-forum" "message" "https://discuss.logseq.com/";
            separator "hm-hr3";
            external_item "hm-notes" "help/release-notes" "asterisk" "https://docs.logseq.com/#/page/changelog"]);
-       Ui_components.with_props
-         [Ui_components.Prop.padding_left 42;Ui_components.Prop.padding_top 12;Ui_components.Prop.padding_bottom 12;
-          Ui_components.Prop.font_size "12px";Ui_components.Prop.line_height "16px"]
-         (column ~key:"hm-ft" ~gap:4 ~opacity:0.55
-           ([text ~value:("Logseq " ^ Version.app) []] @
-            match Version.revision () with
-            | "" -> [] | revision -> [text ~value:(I18n.tf "help/revision" [revision]) []]))]
+       build_details ()]
 
 (* Shortcut reference shares rich rendering and the interactive Keymap with
    Settings; the enclosing dialog is its only scrolling surface. *)

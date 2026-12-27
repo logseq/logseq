@@ -992,6 +992,9 @@
  :help/community-title "社区"
  :help/context-menu "右键菜单"
  :help/context-menu-action "右键点击项目符号"
+ :help/copy-version "复制版本号"
+ :help/copy-version-and-revision "复制版本号和修订版本"
+ :help/copy-version-error "无法复制版本信息。"
  :help/development-title "开发"
  :help/docs "文档"
  :help/feature "功能建议"
@@ -1014,6 +1017,7 @@
  :help/terms-title "条款"
  :help/toggle-menu "切换帮助菜单"
  :help/usage-title "使用说明"
+ :help/version "Logseq {1}"
 
  :help.handbook/chat-on-discord "在 Discord 上聊天"
  :help.handbook/chat-on-discord-desc "快速提问，认识其他用户，学习新工作流。"

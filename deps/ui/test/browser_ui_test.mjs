@@ -471,6 +471,51 @@ const openHelp = () => {
   assert.equal(evaluate("document.querySelector('#help-menu-trigger') === null"), true);
 };
 
+test('Help copies the displayed version and revision without navigating', () => {
+  browser('set', 'viewport', '1024', '720');
+  open();
+  openHelp();
+  const version = '#hm-copy-version';
+  browser('wait', '--fn', "!!document.querySelector('#hm-copy-version')");
+  const lines = evaluate("document.querySelector('#hm-copy-version').innerText.split('\\n').filter(Boolean)");
+  assert.ok(lines.length === 1 || lines.length === 2);
+  assert.match(lines[0], /^Logseq .+/);
+  if (lines.length > 1) assert.match(lines[1], /^Revision: .+/);
+  evaluate(`(() => {
+    Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {
+      writeText: async value => { window.copiedBuild = value; }
+    }});
+    return true;
+  })()`);
+  browser('click', version);
+  browser('wait', '--fn', "typeof window.copiedBuild === 'string'");
+  assert.equal(evaluate('window.copiedBuild'), lines.join('\n'));
+  const icon = name => browser('wait', '--fn',
+    `document.querySelector('#hm-copy-version [data-name]')?.dataset.name === 'app:${name}'`);
+  icon('check');
+  evaluate(`(() => {
+    navigator.clipboard.writeText = () => new Promise((_, reject) => { window.denyCopy = reject; });
+    return true;
+  })()`);
+  browser('click', version);
+  icon('copy');
+  evaluate("(() => { window.denyCopy(new Error('denied')); return true; })()");
+  browser('wait', '--fn', "document.body.innerText.includes('Could not copy version information.')");
+  assert.equal(evaluate("!!document.querySelector('#hm-notes')"), true);
+  evaluate("delete navigator.clipboard");
+  const label = evaluate("document.querySelector('#hm-copy-version').getAttribute('aria-label')");
+  for (const line of lines) assert.ok(label.includes(line));
+});
+
+test('Help reports an unavailable clipboard', () => {
+  open();
+  openHelp();
+  evaluate("(() => { Object.defineProperty(navigator, 'clipboard', {configurable: true, value: undefined}); return true; })()");
+  browser('click', '#hm-copy-version');
+  browser('wait', '--fn', "document.body.innerText.includes('Could not copy version information.')");
+  evaluate("delete navigator.clipboard");
+});
+
 test('Help opens complete shortcut content in a dialog', () => {
   browser('set', 'viewport', '1280', '720');
   open();

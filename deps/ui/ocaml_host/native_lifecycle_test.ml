@@ -616,6 +616,44 @@ let () =
       (match !seen with ("disposed",Error Ui_task.Cancelled)::_ -> List.length !seen=4 | _ -> false));
   print_endline "native clipboard identity and terminal lifecycle: OK"
 
+let () =
+  let previous = !Host.host_op and revision = Version.revision () in
+  let writes = Queue.create () in
+  let run rev expected =
+    let store = Lui_store.create () in
+    let backend = Lui_protocol.{backend_profile=profile MacOS GenericHost;
+      apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+    Version.set_revision rev;
+    let app = Lui_app.create backend () (fun () _ -> ())
+      (fun _ _ _ -> Help_view.resources ~shortcuts:true ()) in
+    let entry = Native_embed.with_entry_lock in
+    let icon name = List.exists (fun id ->
+      Lui_store.string_prop store id "name" = Some ("app:" ^ name)) (Lui_store.preorder store) in
+    Fun.protect ~finally:(fun () -> entry (fun () -> ignore (Lui_app.dispose app))) (fun () ->
+      entry (fun () ->
+        ignore (Lui_app.start app); ignore (Lui_app.flush app);
+        let id = match Lui_store.find_identifier store "hm-copy-version" with
+          | Some id -> id | None -> failwith "Missing Help version copy control" in
+        check "Activate the Help copy button" (Lui_app.dispatch_event app (Press id));
+        ignore (Lui_app.flush app);
+        Host.drain ());
+      check "Keep the copy icon until the clipboard confirms" (icon "copy" && not (icon "check"));
+      check "Copy sends one clipboard request" (Queue.length writes = 1);
+      let payload = Queue.take writes in
+      let field key = Yojson.Safe.Util.(payload |> member key |> to_string) in
+      check "Copy only the displayed build details" (field "text" = expected);
+      Native_embed.platform_event ("clipboard-write-result\n" ^ Yojson.Safe.to_string
+        (`Assoc ["request-id",`String (field "request-id"); "ok",`Bool true]));
+      entry (fun () -> Host.drain (); ignore (Lui_app.flush app));
+      check "Show the checkmark only after confirmation" (icon "check" && not (icon "copy"))) in
+  Fun.protect ~finally:(fun () -> Host.host_op := previous; Version.set_revision revision) (fun () ->
+    Host.set_host_op (fun name payload ->
+      if name = "clipboard-write" then Queue.add (Yojson.Safe.from_string payload) writes);
+    let version = "Logseq " ^ Version.app in
+    run "123abc456" (version ^ "\nRevision: 123abc456");
+    run "" version);
+  print_endline "native Help copies version and optional revision: OK"
+
 let () = Native_embed.with_entry_lock (fun () ->
   let module S = Editor_state in
   let module A = Editor_actions in

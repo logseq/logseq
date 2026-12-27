@@ -998,6 +998,9 @@
  :help/community-title "Community"
  :help/context-menu "Block context menu"
  :help/context-menu-action "Right-click bullet"
+ :help/copy-version "Copy version"
+ :help/copy-version-and-revision "Copy version and revision"
+ :help/copy-version-error "Could not copy version information."
  :help/development-title "Development"
  :help/docs "Documentation"
  :help/feature "Feature request"
@@ -1020,6 +1023,7 @@
  :help/terms-title "Terms"
  :help/toggle-menu "Toggle help menu"
  :help/usage-title "Usage"
+ :help/version "Logseq {1}"
 
  :help.handbook/chat-on-discord "Chat on Discord"
  :help.handbook/chat-on-discord-desc "Ask quick questions, meet fellow users, and learn new workflows."
