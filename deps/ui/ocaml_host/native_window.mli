@@ -58,4 +58,4 @@ external set_drag_regions : int -> float array -> unit = "logseq_native_drag_reg
 val current_modifiers : input_state -> Input.mods
 
 val selection_items : editing:bool -> label:(string -> string) -> (int * string) list
-val selection_action : int -> copy:(unit -> unit) -> select_all:(unit -> unit) -> shortcut:(int -> unit) -> unit
+val selection_action : int -> copy:(unit -> unit) -> select_all:(unit -> unit) -> clipboard:([ `Cut | `Paste ] -> unit) -> unit

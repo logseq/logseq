@@ -1318,7 +1318,8 @@ let () =
     [ CreateNode (1, MenuTrigger); CreateNode (2, DropdownMenu);
       CreateNode (3, MenuTrigger); SetProp (3, TextValue, StringValue "Align");
       CreateNode (4, DropdownMenu); CreateNode (5, MenuItem);
-      CreateNode (6, MenuItem);
+      CreateNode (6, MenuItem); SetProp (6, TextValue, StringValue "Copy");
+      SetProp (6, PressEnabled, BoolValue true);
       InsertChild (1,2,0); InsertChild (2,3,0); InsertChild (3,4,0);
       InsertChild (4,5,0); InsertChild (2,6,1) ];
   let hover = Host_interaction.hover_submenu ui store in
@@ -1334,4 +1335,26 @@ let () =
   check "The sibling row restores the parent" (menu () = 2);
   Lui_store.apply_op store (SetProp (3, Enabled, BoolValue false));
   hover [3;2;1];
-  check "Disabled triggers stay closed" (menu () = 2)
+  check "Disabled triggers stay closed" (menu () = 2);
+  Lui_store.apply_op store (SetProp (3, Enabled, BoolValue true));
+  let rects = Lui_window.Rects.create () in
+  List.iter (fun (id, r) -> Hashtbl.add rects id r)
+    [ 1, Lui_scene.rect 0. 0. 160. 24.; 2, Lui_scene.rect 0. 24. 160. 48.;
+      3, Lui_scene.rect 0. 24. 160. 24.; 4, Lui_scene.rect 160. 24. 120. 24.;
+      5, Lui_scene.rect 160. 24. 120. 24.; 6, Lui_scene.rect 0. 48. 160. 24. ];
+  let open Lui_window in
+  Ui.set_content_rect ui (Rects.get rects);
+  let pointer x y input =
+    let path = hit_path store rects ~x ~y in
+    ignore (Host_interaction.handle_menu_pointer ui store path input (fun () ->
+        Ui.handle ui store rects input));
+    ignore (Ui.store_changed ui store) in
+  pointer 60. 36. (Move (60., 36.));
+  check "Move onto Align reveals the submenu" (menu () = 4);
+  pointer 60. 36. (Button_down (60., 36., Left, 1, Input.mods_none));
+  pointer 60. 36. (Button_up (60., 36., Left, Input.mods_none));
+  check "Clicking the hovered trigger keeps Align open" (menu () = 4);
+  pointer 60. 60. (Move (60., 60.));
+  let actions = Ui.handle ui store rects (Input.Key_down (Return, Input.mods_none, false)) in
+  check "Enter after moving directly to Copy activates Copy"
+    (List.exists (function Dispatch (Press 6) -> true | _ -> false) actions)

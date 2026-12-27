@@ -41,6 +41,8 @@ val navigation_pane :
   focused_pane:int -> main:(unit -> int) -> scrollable:(int -> bool) -> int
 val context_anchor : Lui_store.t -> int -> 'a -> 'a option
 val hover_submenu : Lui_window.Ui.t -> Lui_store.t -> int list -> unit
+val handle_menu_pointer :
+  Lui_window.Ui.t -> Lui_store.t -> int list -> Lui_window.Input.t -> (unit -> 'a) -> 'a
 val native_menu_position :
   Lui_store.t ->
   int ->
