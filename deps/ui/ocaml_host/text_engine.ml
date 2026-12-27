@@ -2577,11 +2577,11 @@ let tick_input t ui ~now =
 let input_deadline t = t.input_next
 
 let utf8_cursor text count =
-  let rec loop offset remaining =
-    if remaining <= 0 || offset >= String.length text then offset
-    else loop (Lui_query.utf8_next text offset) (remaining - 1)
-  in
-  loop 0 count
+  let cursor = Result.get_ok (Moji.offset_of_int Scalars (max 0 count)) in
+  match Moji.convert ~src:Scalars ~dst:Bytes (Result.get_ok (Moji.Utf8.of_string text)) cursor with
+  | Ok offset -> Moji.offset_to_int offset
+  | Error Out_of_bounds -> String.length text
+  | Error _ -> assert false
 
 type composition = {
   source : string;
