@@ -699,8 +699,7 @@ let export_payload opts =
 
 let write_pretty_edn path data =
   try
-    Cli_unix.write_text_file path
-      Ustring.(of_string (Pretty_print.pprint_edn data) |> to_string);
+    Cli_unix.write_text_file path (Pretty_print.pprint_edn data);
     Cli_effect.pure (Ok ())
   with exn -> Cli_effect.pure (Error (Error.exception_error exn))
 

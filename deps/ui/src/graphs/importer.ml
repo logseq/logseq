@@ -96,6 +96,9 @@ let ask_name_and_run ?(restored=false) ?default_value ?preview
         Dialogs_state.close_prompt ();
         let repo = Graph.full_graph_name name in
         let nav_at_start = !Graphs_ops.nav_req in
+        let directory_start = match preview with
+          | Some { file_graph = Some _; _ } -> Some (Ui_services.time_now ())
+          | _ -> None in
         let progress_key = "import-running-" ^ repo in
         Toast.show ~kind:"info" ~key:progress_key ~duration:0 (T.t "import/loading");
         ignore
@@ -109,9 +112,15 @@ let ask_name_and_run ?(restored=false) ?default_value ?preview
           in
           Runtime.send (Action.Toast_dismiss_key progress_key);
           Runtime.flush ();
-          if ok then
-            if restored then Toast.success (T.t "import/file-finished")
-            else finish_import ~nav_at_start repo;
+          if ok then begin
+            match directory_start with
+            | Some start ->
+                let seconds = Printf.sprintf "%.3f" ((Ui_services.time_now () -. start) /. 1000.) in
+                Ui_services.log_info (T.sub (T.en_text "import/file-graph-success") [seconds]);
+                Toast.success (T.t1 "import/file-graph-success" seconds)
+            | None when restored -> Toast.success (T.t "import/file-finished")
+            | None -> finish_import ~nav_at_start repo
+          end;
           Js.Promise.resolve ())))
   ()
 

@@ -99,6 +99,40 @@ test('native template picker skips recycled pages and edits the best match in pl
   assert.equal(blocks.find(b => b.title === 'Plan').children[0].title, 'Exact match');
 }));
 
+test('native journal renders date headings immediately after applying a template', () => withHost(async fixture => {
+  const { send, state, type, key, waitText, add, tag, journal } = await editor(fixture);
+  await add(journal);
+  await type('Week ');
+  await tag('Template');
+  await key('Return');
+  await key('Tab');
+  await type('## <%today%>');
+  await key('Return');
+  await type('## <%in 1 days%>');
+  await key('Escape');
+  await key('Escape');
+  await waitText('<%today%>');
+  await add(journal);
+  await type('/');
+  await type('template');
+  await key('Return');
+  await type('Week');
+  await waitFor('the template in the picker', 5000, async () =>
+    (await send('tree', { visible: true, target: { text: 'Week' } })).nodes.length === 2);
+  await key('Return');
+  const titles = await waitFor('both inserted dates', 5000, async () => {
+    const blocks = (await state()).journals[0].blocks;
+    const refs = blocks.filter(b => b.title.startsWith('[[') && b.title.endsWith(']]'));
+    return refs.length === 2 && refs.map(b => b.title.slice(2, -2));
+  });
+  await key('Escape');
+  await key('Escape');
+  await waitFor('both date links in the journal without navigating', 5000, async () => {
+    const { nodes } = await send('tree', { visible: true, target: { kind: 'link' } });
+    return titles.every(title => nodes.some(n => n.text === title));
+  });
+}));
+
 test('native empty template leaves the editor ready and explains how to add content', () => withHost(async fixture => {
   const { send, state, type, key, waitText, add, template, journal } = await editor(fixture);
   await template(journal, 'Hollow');

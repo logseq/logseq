@@ -4107,26 +4107,27 @@ let test_insert_cross_block_repeated_page_refs_creates_one_page () =
   check "one internet page" (page_count (db_of conn) "internet" = 1)
 
 let test_insert_case_distinct_class_refs_creates_both () =
-  (* Classes are case-sensitive: #Movie and #movie must create two
-     classes even though both refs share :block/name "movie". *)
-  let conn = conn_with_target () in
-  paste_blocks conn
-    [ [ "block/uuid", Uuid (gen_uuid ())
-      ; "block/title", String "#Movie and #movie"
-      ; "block/tags"
-      , Datascript.List [ class_ref_map "Movie"; class_ref_map "movie" ]
-      ; "block/refs"
-      , Datascript.List [ class_ref_map "Movie"; class_ref_map "movie" ] ] ];
-  check "two movie pages" (page_count (db_of conn) "movie" = 2);
-  let block =
-    Option.get (find_block_by_content (db_of conn) "#Movie and #movie")
+  let check_pair (upper, lower) =
+    check "page lookup uses one canonical name"
+      (Ldb.page_name_sanity_lc upper = lower);
+    let conn = conn_with_target () in
+    let title = "#" ^ upper ^ " and #" ^ lower in
+    paste_blocks conn
+      [ [ "block/uuid", Uuid (gen_uuid ())
+        ; "block/title", String title
+        ; "block/tags", Datascript.List [ class_ref_map upper; class_ref_map lower ]
+        ; "block/refs", Datascript.List [ class_ref_map upper; class_ref_map lower ] ] ];
+    let db = db_of conn in
+    check "two classes share the page lookup key" (page_count db lower = 2);
+    let block = Option.get (find_block_by_content db title) in
+    let tags = Ldb.ref_ents block "block/tags" in
+    let uuids = List.filter_map (fun t -> Ldb.uuid_value t "block/uuid") tags in
+    check "two distinct tag uuids" (List.length (List.sort_uniq String.compare uuids) = 2);
+    check "class titles retain their case"
+      (List.sort String.compare (List.filter_map ent_title tags)
+       = List.sort String.compare [upper; lower])
   in
-  let tag_uuids =
-    Ldb.ref_ents block "block/tags"
-    |> List.filter_map (fun t -> Ldb.uuid_value t "block/uuid")
-    |> List.sort_uniq String.compare
-  in
-  check "two distinct tag uuids" (List.length tag_uuids = 2)
+  List.iter check_pair ["Movie", "movie"; "École", "école"]
 
 let test_all_pages_classifies_paste_created_pages_as_pages () =
   let conn = conn_with_target () in

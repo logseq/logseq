@@ -376,17 +376,14 @@ let outline_preview ~journals ~library item height =
   let font_family =
     Settings_state.editor_font_family ~apple:false
       (Settings_state.current_editor_font ()).ftype in
-  let wrap el =
-    let props = [Ui_components.Prop.font_family font_family] in
-    let props = match item with
-      | Outliner_projection.Block {ancestors; block; _}
-        when ancestors <> [] || S.children_of block <> [] ->
-          Ui_components.Prop.position `relative :: props
-      | _ -> props in
-    Ui_components.with_props props el in
-  wrap (if Float.is_integer height then Ui_components.with_props [Ui_components.Prop.overflow `hidden]
-    (box ~height:(int_of_float height) ~data_attrs:attrs contents)
-  else Logseq_el.el ~attrs ~ext_props:["height", Lui_protocol.StringValue (string_of_float height)] contents)
+  let props = [Ui_components.Prop.font_family font_family; Ui_components.Prop.overflow `hidden] in
+  let props = match item with
+    | Outliner_projection.Block {ancestors; block; _}
+      when ancestors <> [] || S.children_of block <> [] ->
+        Ui_components.Prop.position `relative :: props
+    | _ -> props in
+  Ui_components.with_props props
+    (box ~height:(int_of_float (Float.round height)) ~data_attrs:attrs contents)
 
 let journal_preview ~library = outline_preview ~journals:false ~library
 

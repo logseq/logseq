@@ -669,6 +669,11 @@ let test_ac_tag st (s : ('m, 'a) S.t) =
   type_char "b1" "#";
   type_char "b1" "+";
   check "#+ closes the tag popup" (ac_of st = None);
+  set_editing "b1" "";
+  type_char "b1" "#";
+  type_char "b1" "+BEGIN_TIP";
+  check "A batched Org directive closes tag search without creating a tag"
+    (ac_of st = None && Editor_actions.live_buffer "b1" = "#+BEGIN_TIP");
   set_editing "b1" "+BEGIN_NOTE" ~caret:0;
   type_char "b1" "#";
   check "inserting # before + keeps the org directive text"

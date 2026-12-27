@@ -4293,6 +4293,64 @@ let test_cli_canonical_links_survive_ref_rebuilding () =
         (List.sort compare [ topic; entid_of_ident "block/tags" ])
         (refs_sorted (db_of conn) block_id))
 
+let test_cli_ideographic_comma_tags () =
+  let conn = Db_test_util.create_pipeline_conn_with_blocks
+    ~pages_and_blocks:[ Db_test_util.
+      { page = { default_page with pg_title = Some "Home" }; blocks = [] } ] () in
+  let home = Option.get (Ldb.get_page (db_of conn) (String "Home")) in
+  let uuid () = Common_uuid.new_block_id () in
+  let first = uuid () and pair = uuid () and trailing = uuid () and repeated = uuid () in
+  let prose = uuid () and separators = uuid () in
+  let nested = uuid () and quoted = uuid () and adjacent = uuid () in
+  let mixed = uuid () and code = uuid () and ordinary = uuid () and bracketed = uuid () in
+  with_transact_pipeline (fun () ->
+      cli_apply conn
+        [ cli_insert_input_op
+            [ cli_block_wire first "First" []
+            ; cli_block_wire pair "#Red、#Blue" []
+            ; cli_block_wire trailing "#Red、" []
+            ; cli_block_wire repeated "😀 #藍、#藍、" []
+            ; cli_block_wire code "`#Code、#Example`" []
+            ; cli_block_wire mixed "#Red、#Blue `foo、#Red、bar`" []
+            ; cli_block_wire ordinary "#Red #Blue" []
+            ; cli_block_wire nested "😀 #Red、#Blue **`foo、#Red、bar`**" []
+            ; cli_block_wire quoted "\"#Red、#Blue\"" []
+            ; cli_block_wire adjacent "#[[Red Sky]]、#Blue" []
+            ; cli_block_wire prose "#Red、説明、#Blue" []
+            ; cli_block_wire separators "#Red、#Blue #Blue" []
+            ; cli_block_wire bracketed "#[[Red、Blue sky]]" [] ]
+            (uuid_of home) ];
+      let db = db_of conn in
+      let check_block id expected title =
+        let block = Option.get (entity db (Lookup_ref ("block/uuid", Uuid id))) in
+        let tags = Ldb.ref_ents block "block/tags" in
+        let names = List.map (fun tag -> Option.get (Ldb.string_value tag "block/title")) tags in
+        Alcotest.(check (list string)) "tag names" expected (List.sort String.compare names);
+        let tag_ref name =
+          let tag = List.find (fun t -> Ldb.string_value t "block/title" = Some name) tags in
+          "#" ^ Page_ref.to_page_ref (uuid_of tag)
+        in
+        Alcotest.(check (option string)) "canonical title preserves punctuation"
+          (Some (title tag_ref)) (raw_block_title db (Some block))
+      in
+      check_block first [] (fun _ -> "First");
+      check_block pair ["Blue"; "Red"] (fun tag -> tag "Red" ^ "、" ^ tag "Blue");
+      check_block trailing ["Red"] (fun tag -> tag "Red" ^ "、");
+      check_block code [] (fun _ -> "`#Code、#Example`");
+      check_block mixed ["Blue"; "Red"] (fun tag ->
+          tag "Red" ^ "、" ^ tag "Blue" ^ " `foo、#Red、bar`");
+      check_block ordinary ["Blue"; "Red"] (fun tag -> tag "Red" ^ " " ^ tag "Blue");
+      check_block nested ["Blue"; "Red"] (fun tag ->
+          "😀 " ^ tag "Red" ^ "、" ^ tag "Blue" ^ " **`foo、#Red、bar`**");
+      check_block quoted ["Blue"; "Red"] (fun tag ->
+          "\"" ^ tag "Red" ^ "、" ^ tag "Blue" ^ "\"");
+      check_block adjacent ["Blue"; "Red Sky"] (fun tag -> tag "Red Sky" ^ "、" ^ tag "Blue");
+      check_block prose ["Blue"; "Red"] (fun tag -> tag "Red" ^ "、説明、" ^ tag "Blue");
+      check_block separators ["Blue"; "Red"] (fun tag ->
+          tag "Red" ^ "、" ^ tag "Blue" ^ " " ^ tag "Blue");
+      check_block bracketed ["Red、Blue sky"] (fun tag -> tag "Red、Blue sky");
+      check_block repeated ["藍"] (fun tag -> "😀 " ^ tag "藍" ^ "、" ^ tag "藍" ^ "、"))
+
 (* ---------- cli-input-matches-desktop-db-editor -----------------------
    Master compares each input result with db-editor-handler/wrap-parse-block.
    LUI's input path itself uses the same shared parser as parse-block, so the
@@ -5407,6 +5465,7 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "cli-batch-creates-task-and-tag-refs" `Quick test_cli_batch_creates_task_and_tag_refs;
     Alcotest.test_case "cli-batch-rebuilds-multiple-node-properties-and-retracts-old-refs" `Quick test_cli_batch_rebuilds_multiple_node_properties_and_retracts_old_refs;
     Alcotest.test_case "cli-canonical-links-survive-ref-rebuilding" `Quick test_cli_canonical_links_survive_ref_rebuilding;
+    Alcotest.test_case "cli-ideographic-comma-tags" `Quick test_cli_ideographic_comma_tags;
     Alcotest.test_case "cli-input-matches-desktop-db-editor" `Quick test_cli_input_matches_desktop_db_editor;
     Alcotest.test_case "cli-dry-run-uses-live-parser-without-committing" `Quick test_cli_dry_run_uses_live_parser_without_committing;
     Alcotest.test_case "cli-preview-rejects-recycled-named-property-values" `Quick test_cli_preview_rejects_recycled_named_property_values;

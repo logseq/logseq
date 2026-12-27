@@ -359,6 +359,8 @@ let js_string_of_float (f : float) : string =
       Printf.sprintf "%s%s%s%d" sign m2
         (if exp < 0 then "e-" else "e+") (abs exp)
 
+let ideographic_comma = Unicode.of_utf16_units [| 0x3001 |]
+
 (* common-util/tag-valid? *)
 let tag_valid_re = Regexp.compile "[#\t\r\n]+"
 let tag_valid (tag_name : string) : bool = not (Regexp.test tag_valid_re tag_name)

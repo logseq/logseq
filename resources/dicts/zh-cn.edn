@@ -1093,6 +1093,7 @@
  :import/failed "导入失败"
  :import/file-error "{1}：{2}"
  :import/file-finished "导入完成！"
+ :import/file-graph-success "导入完成，耗时 {1} 秒"
  :import/file-to-db-desc "Markdown 笔记或 Logseq 文件图谱"
  :import/file-to-db-title "笔记文件夹"
  :import/finishing "正在完成图谱导入"

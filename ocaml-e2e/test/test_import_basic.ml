@@ -131,7 +131,7 @@ let () =
     let name = "og-favorites-" ^ Js.String.make (Js.Date.now ()) in
     let* () = Pw.fill env ".form-input" name in
     let* () = submit_import env in
-    let* () = E2e_assert.is_visible_l ~timeout:60000. (Util.get_by_text env "Import finished!" true) in
+    let* () = E2e_assert.is_visible_l ~timeout:60000. (Util.get_by_text env "Import finished in " false) in
     let* () = imported_favorites env in
     let* _ = Util.refresh_until_graph_loaded env in
     imported_favorites env)

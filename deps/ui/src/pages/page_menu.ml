@@ -209,18 +209,19 @@ let mask_email email =
     | `Bytes -> Edit_model.Bytes | `U16 -> Edit_model.U16 in
   let sep i = email.[i] = '@' || email.[i] = '.' in
   let first = ref (-1) and last = ref (-1) in
+  let next_off = Edit_model.next_off units email in
   let offset = ref 0 in
   while !offset < n do
     if not (sep !offset) then begin
       if !first < 0 then first := !offset;
       last := !offset
     end;
-    offset := Edit_model.next_off units email !offset
+    offset := next_off !offset
   done;
   let masked = Buffer.create n in
   offset := 0;
   while !offset < n do
-    let next = Edit_model.next_off units email !offset in
+    let next = next_off !offset in
     if sep !offset || !offset = !first || !offset = !last then
       Buffer.add_substring masked email !offset (next - !offset)
     else Buffer.add_char masked '*';

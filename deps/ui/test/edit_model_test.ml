@@ -290,6 +290,12 @@ let test_deletes () =
   let m6 = { (M.create "e\xcc\x81x") with M.caret = 3 } in
   let m6 = M.delete_backward m6 in
   eqs "combining backspace" "x" m6.M.source;
+  List.iter (fun (text, backward, forward) ->
+    let m = M.create ("A" ^ text ^ "B") in
+    eqs ("backspace " ^ text) backward
+      (M.delete_backward { m with caret = 1 + String.length text }).source;
+    eqs ("delete " ^ text) forward (M.delete_forward { m with caret = 1 }).source)
+    [ "한", "AB", "AB"; "X‍Y", "AX‍B", "AYB"; "कि", "AकB", "AिB" ];
   (* word delete *)
   let m7 = { (M.create "foo bar baz") with M.caret = 11 } in
   let m7 = M.delete_word_backward m7 in

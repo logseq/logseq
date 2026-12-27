@@ -6693,6 +6693,18 @@ let test_route_document_title (h : host) =
   Runtime.send (Action.Navigate_to (Model.Block_zoom "z"));
   Runtime.send (Action.Page_loaded zoom_page);
   let long_document_title : string = Stub_dom.get_field document "title" in
+  let check_zoom_title label count suffix expected =
+    let prefix = String.make count 'a' in
+    Runtime.send (Action.Page_loaded
+      { zoom_page with Model.page_title = prefix ^ suffix });
+    check label (Stub_dom.get_field document "title" = prefix ^ expected)
+  in
+  check_zoom_title "zoom repairs an unpaired surrogate without adding an ellipsis" 0
+    ("---" ^ Js.String.fromCharCode 0xd800 ^ "x") ("---" ^ Js.String.fromCharCode 0xfffd ^ "x");
+  check_zoom_title "zoom keeps a fitting emoji" 46 {js|😀x|js} {js|😀...|js};
+  check_zoom_title "zoom never splits a surrogate pair" 47 {js|😀x|js} "...";
+  check_zoom_title "zoom never splits a combining sequence" 47 {js|éx|js} "...";
+  check_zoom_title "zoom never splits a joined emoji" 46 {js|👩‍💻x|js} "...";
   Runtime.send (Action.Page_loaded
     { zoom_page with Model.page_title = "- Short" });
   let short_document_title : string = Stub_dom.get_field document "title" in

@@ -32,6 +32,10 @@ val capitalize : string -> string
    BMP code points count 1, astral 2 (surrogate pair). *)
 val js_length : string -> int
 
+(* Build once per source. Map UTF-8 scalar boundaries to String.sub
+   indices, clipping positions beyond the last byte to the end. *)
+val utf8_byte_to_string_index : string -> (int -> int)
+
 (* Convert text to JavaScript UTF-16 code units, including surrogate pairs. *)
 val utf16_units : string -> int array
 

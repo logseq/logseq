@@ -83,6 +83,28 @@ let archive_page_component path =
   String.sub path (String.length prefix) (String.length path - String.length prefix)
 
 let () =
+  Fest.test "bounded tool reads charge UTF-8 bytes for complete rows" (fun () ->
+    let open Datascript in
+    let uuid = "10000000-0000-4000-8000-000000000001" in
+    let read operation title =
+      let conn = conn_from_db (empty_db ~schema:(Db_schema.schema ()) ()) in
+      ignore (transact_conn conn
+        [Entity { db_id = Some (Entity_id 1);
+                  attrs = ["block/uuid", One_value (Uuid uuid);
+                           "block/title", One_value (String title)] }]);
+      let selector = if operation = "inspect" then Wire.Array [Wire.Uuid uuid] else Wire.Uuid uuid in
+      match Endpoint_cli.agent_read (Conn.db conn) Wire.Nil operation selector with
+      | Wire.Array [_; status; Wire.Array rows] -> status, List.length rows
+      | _ -> failwith "Unexpected tool read response"
+    in
+    List.iter (fun (op, overhead) ->
+      let suffix = {js|中😀|js} in
+      let exact = String.make (65_000 - overhead - buffer_utf8_length suffix) 'a' ^ suffix in
+      Fest.deep_equal (read op exact) (Wire.Nil, 1) Fest.expect;
+      Fest.deep_equal (read op (exact ^ "x")) (Wire.String "bytes", 0) Fest.expect;
+      Fest.deep_equal (read op (String.make 1_000_000 'a')) (Wire.String "bytes", 0) Fest.expect)
+      ["getBlock", 96; "inspect", 128]);
+
   Fest.test "Transit text and packed snapshot bytes retain the same characters" (fun () ->
     let text = {js|Â£中😀|js} in
     let rows = Wire.Array [Wire.String text] in
@@ -1246,6 +1268,22 @@ let () =
       Fest.expect |> Fest.equal (contains actual (marked "target" ^ {js| 中文内容|js})) true;
       Fest.expect |> Fest.equal (contains actual {js|中|js}) true;
       Fest.expect |> Fest.equal (contains actual {js|ï|js}) false);
+  Fest.test "bare tags resolve at the end of titles and beside ideographic commas" (fun () ->
+      let replace text = Db_content.replace_tag_ref ~caseless:false text "Red" "id" in
+      Fest.expect |> Fest.equal (replace "#Red") "#[[id]]";
+      Fest.expect |> Fest.equal (replace "#Blue #Red") "#Blue #[[id]]";
+      Fest.expect |> Fest.equal (replace {js|🚀 #Red、#Red|js}) {js|🚀 #[[id]]、#[[id]]|js};
+      Fest.expect |> Fest.equal (replace {js|#Red、#Red #Red|js}) {js|#[[id]]、#[[id]] #[[id]]|js};
+      Fest.expect |> Fest.equal (replace "#Reddish") "#Reddish");
+  Fest.test "tag token boundaries exclude nested code and adjacent quotes" (fun () ->
+      let replace text = Db_content.replace_tag_ref ~caseless:false text "Red" "id" in
+      let rewrite text = Gp_block.map_tag_tokens text replace in
+      Fest.expect |> Fest.equal (rewrite {js|🚀 "#Red、#Red"|js}) {js|🚀 "#[[id]]、#[[id]]"|js};
+      List.iter (fun delimiter ->
+          let code = delimiter ^ {js|`foo、#Red、bar`|js} ^ delimiter in
+          Fest.expect |> Fest.equal (rewrite ({js|🚀 #Red、#Red |js} ^ code))
+            ({js|🚀 #[[id]]、#[[id]] |js} ^ code))
+        ["**"; "*"; "~~"]);
   Fest.test "title references preserve UTF-16 boundaries and unresolved tags" (fun () ->
       let id = "11111111-1111-1111-1111-111111111111" in
       let missing = "[[22222222-2222-2222-2222-222222222222]]" in

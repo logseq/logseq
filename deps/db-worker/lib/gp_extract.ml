@@ -451,14 +451,6 @@ let extract_pages_and_blocks (format : string) (ast : value list)
     Worker_log.error "exception" [ "e", Printexc.to_string e ];
     None
 
-let strip_utf8_bom content =
-  if String.length content >= 3
-     && Char.code content.[0] = 0xef
-     && Char.code content.[1] = 0xbb
-     && Char.code content.[2] = 0xbf
-  then String.sub content 3 (String.length content - 3)
-  else content
-
 let extract_blank_page ~(file_path : string) (opts : Gp_block.extract_options)
     : Block_map.t list * Block_map.t list * value list =
   let format = Common_util.get_format file_path in
@@ -485,7 +477,7 @@ let extract ~(file_path : string) ~(content : string)
     ~(user_config : (attr * value) list) ?(verbose = false)
     ?(parse_outline_only = false) (opts : Gp_block.extract_options) :
     Block_map.t list * Block_map.t list * value list =
-  let content = strip_utf8_bom content in
+  let content = Gp_utf8.strip_bom content in
   if Unicode.trim content = "" then extract_blank_page ~file_path opts
   else
     let format = Common_util.get_format file_path in
