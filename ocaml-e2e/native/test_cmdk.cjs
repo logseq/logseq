@@ -338,8 +338,10 @@ test('native-split-editor-focus-and-inserts', () => withHost(async fixture => {
   await click((await visible()).find(n => n.text === 'first').id);
   await key('End');
   await send('type', { text: ' draft' });
-  await waitFor('direct edit activates the page', 5000, async () => (await send('state')).page?.uuid === page.uuid);
-  assert.equal((await send('state')).editing?.text, 'first draft');
+  await waitFor('direct edit activates the page and appends the draft', 5000, async () => {
+    const state = await send('state');
+    return state.page?.uuid === page.uuid && state.editing?.text === 'first draft';
+  });
   await checkPanels();
   await send('click', { target: { identifier: 'pane-2-back' } });
   await waitFor('pane history', 5000, async () => (await send('state')).page?.title === 'Contents');
