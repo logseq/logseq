@@ -296,8 +296,9 @@ test('local context honors loaded and configured sizes within architecture limit
   await run({...ask, id:3, tools:[{name:'test'}]})
   assert.equal(events.at(-1).reason, 'unsupported')
   await run({...ask, id:4})
-  assert.deepEqual(requests.map(r => r.options), [{num_predict:256}])
   assert.deepEqual(events.at(-1), {id:4, type:'complete', text:'summary', inputTokens:1234})
+  await run({id:5, type:'ask', provider:'ollama', model:'active', input})
+  assert.deepEqual(requests.map(r => r.options), [{num_ctx:8192, num_predict:256}, {num_ctx:8192}])
 })
 
 test('Anthropic preflights the message payload and includes cached input in usage', async t => {

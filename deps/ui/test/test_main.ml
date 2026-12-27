@@ -8786,6 +8786,16 @@ let test_core_plugins () =
   let plan model history = Context.prepare ctx ~model ~history ~grant:None ~files:[] large in
   check "a small model rejects oversized current input before interrupting a turn"
     (plan m [] = Error "chats/large");
+  check "two images can reach a small vision model even with an uncertain image cost"
+    (Result.is_ok (Context.prepare ctx ~model:vision ~history:[] ~grant:None ~files:[photo;photo] prompt));
+  let cloud = {m with provider=ChatGPT; window=128000} in
+  check "a cloud estimate cannot veto a valid provider count"
+    (Result.is_ok (Context.prepare ctx ~model:cloud ~history:[] ~grant:None
+      ~files:[{file with size=380 * 1024}] prompt));
+  check "a large cloud turn can first compact history to meet the byte limit"
+    (Result.is_ok (plan cloud history));
+  check "provider counting cannot bypass the current turn's byte limit"
+    (Context.prepare ctx ~model:cloud ~history:[] ~grant:None ~files:[file] large = Error "chats/large");
   let big = {m with window=200000} in
   check "old history can be compacted to fit the transport budget"
     (not (Chats_client.text_fits (history @ large) []) && Result.is_ok (plan big history));

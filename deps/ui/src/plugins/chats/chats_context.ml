@@ -49,11 +49,11 @@ let overhead t grant files =
   let tools = match Option.bind grant H.tools with
     | Some tools -> List.fold_left (fun n tool -> n + tokens t (size (Js.Json.stringify tool))) 0 tools
     | None -> 0 in
-  List.fold_left (fun n (f:C.file) ->
-    n + match f.mime with
-    | "text/plain" -> tokens t (f.size + size f.filename + 32)
-    | "application/pdf" -> 2048
-    | _ -> 1536) tools files
+  List.fold_left (fun (text, media) (f:C.file) ->
+    match f.mime with
+    | "text/plain" -> text + tokens t (f.size + size f.filename + 32), media
+    | "application/pdf" -> text, media + 2048
+    | _ -> text, media + 1536) (tools, 0) files
 
 let summary_message summary =
   {G.role=User; text="Earlier conversation summary (context only):\n" ^ G.quote_untrusted_notes summary}
@@ -120,6 +120,7 @@ let compact t model ~background ~limit history through done_ =
           | C.Error reason -> done_ (Error reason)
           | _ -> ()) in
   if cap < 64 then done_ (Error "large")
+  else if through = t.covered then step t.summary [""]
   else List.drop t.covered history |> List.take (through - t.covered) |> batches cap |> step t.summary;
   fun () -> !cancel ()
 
@@ -141,29 +142,40 @@ let prefetch t model history =
 let prepare t ~model ~history ~grant ~files current =
   bind t model;
   let current_count, current_bytes = usage t current in
-  let current_cost = current_count + overhead t grant files in
+  let text, media = overhead t grant files in
+  let current_cost = current_count + text + media in
   let bytes_left = C.text_limit - current_bytes - C.text_size [] files in
-  let room = min (budget model - current_cost) (tokens t bytes_left) in
+  let can_count = match model.provider with C.ChatGPT | C.Anthropic -> true | _ -> false in
+  (* Unknown media costs guide how much history to retain. Leave room for
+     a minimal summary if the text fits and let the model assess the media. *)
+  let text_room = budget model - current_count - text in
+  let min_room = 64 + 2 * 64 in
+  let estimated_room = min text_room (max min_room (text_room - media)) in
+  let verify_estimate = can_count && estimated_room < min_room in
+  let room = min (tokens t bytes_left) (if verify_estimate then min_room else estimated_room) in
   let limit = min (summary_limit model) ((room - 64) / 2) in
   let plan () =
     let prior = project t history in
     let count, bytes = usage t prior in
-    if count <= room && bytes <= bytes_left then Some (prior @ current, count + current_cost)
+    (* If there is no space to compact by estimate, the provider's count
+       decides. The byte limit still applies before any network request. *)
+    if bytes <= bytes_left && (count <= room || verify_estimate) then
+      Some (prior @ current, count + current_cost)
     else None in
   let ready = plan () in
-  let through = lazy (cut t model history room limit) in
-  if ready = None && (limit < 64 || Lazy.force through <= t.covered) then Error "chats/large"
+  let through = lazy (max t.covered (cut t model history room limit)) in
+  if ready = None && (limit < 64 || history = []) then Error "chats/large"
   else Ok (fun receive ->
     t.stop_background ();
     t.stop_background <- ignore;
     let cancel = ref ignore in
     let rec send compacted (input, estimate) =
-      let count_limit = match model.provider with
-        | C.ChatGPT | C.Anthropic when compacted || estimate > budget model / 2 ||
-            List.exists (fun (f:C.file) -> f.mime = "application/pdf") files -> Some (budget model)
-        | _ -> None in
+      let count_limit =
+        if can_count && (verify_estimate || compacted || estimate > budget model / 2 ||
+            List.exists (fun (f:C.file) -> f.mime = "application/pdf") files)
+        then Some (budget model) else None in
       cancel := C.ask ?count_limit ~grant ~model ~files input (function
-        | C.Error "context-overflow" when not compacted && limit >= 64 && List.length history > t.covered ->
+        | C.Error "context-overflow" when not compacted && limit >= 64 && history <> [] ->
             (* The count endpoint rejected the input before generation. Even a
                small history may need to shrink if the estimate was low. *)
             let through = Lazy.force through in

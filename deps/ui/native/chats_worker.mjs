@@ -308,7 +308,8 @@ async function ollamaTurn(endpoint, model, {input, text, parts, maxOutput}, send
   const message = {role:'user', content:text}
   if (parts.length) message.images = parts.map(p => p.data)
   const messages = [{role:'system', content:instruction}, ...input, message]
-  const options = {}
+  // A resident model can unload between discovery and a later turn.
+  const options = {num_ctx:model.contextWindow}
   if (maxOutput) options.num_predict = maxOutput
   const response = await request(endpoint + '/api/chat', jsonPost({model:model.slug, messages, options, stream:true}), signal)
   const body = Readable.fromWeb(response.body)

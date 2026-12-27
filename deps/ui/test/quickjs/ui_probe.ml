@@ -653,6 +653,34 @@ let chat_context_probe () =
     (worker.pending = None && !events = [C.Error "large"]);
   cancel ();
   P.reset t;
+  P.bind t model;
+  let long_pair = [{G.role=User; text="Old"}; {role=Assistant; text=String.make 6400 'a'}] in
+  P.prefetch t model long_pair;
+  complete (String.make 750 's');
+  let covered = t.covered in
+  let follow_up = String.make 8184 'x' in
+  let prepared = P.prepare t ~model ~history:long_pair ~grant:None ~files:[]
+    [{G.role=User; text=follow_up}] in
+  check "a fully summarized thread can shrink its cached summary" (covered = 2 && Result.is_ok prepared);
+  let cancel = Result.get_ok prepared (fun event -> events := event :: !events) in
+  check "a shorter summary uses only the previous summary"
+    (contains (List.hd (input ())) (String.make 750 's') &&
+     not (contains (List.hd (input ())) "User: Old"));
+  complete "Shorter";
+  check "shortening preserves coverage and sends the current question"
+    (t.covered = covered && contains (List.hd (input ())) "Shorter" && List.nth (input ()) 1 = follow_up);
+  cancel ();
+  P.reset t;
+  let draft = String.make 9200 'x' in
+  let run = Result.get_ok (P.prepare t ~model ~history:[] ~grant:None ~files:[]
+    [{G.role=User; text=draft}]) in
+  let cancel = run (fun event -> events := event :: !events) in
+  check "an estimated overflow reaches provider counting with the original draft"
+    (input () = [draft] && Js.Json.decodeNumber (C.field "countLimit" (call ())) = Some (float (P.budget model)));
+  reject "context-overflow";
+  check "an oversized current question cannot trigger an empty summary" (worker.pending = None);
+  cancel ();
+  P.reset t;
   Hashtbl.remove C.workers Anthropic
 
 let chat_save_probe () =
