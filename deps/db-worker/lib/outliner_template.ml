@@ -69,18 +69,10 @@ let page_ref_for (p : page_or_title) : string =
 let dynamic_template_matches (content : string) : string list =
   if content = "" then []
   else
-    let rec loop pos acc =
-      match Regexp.exec ~pos template_re content with
-      | None -> List.rev acc
-      | Some m ->
-          let g =
-            match m.Regexp.groups.(1) with
-            | Some s -> Unicode.lowercase (Unicode.trim s)
-            | None -> ""
-          in
-          loop m.Regexp.last (g :: acc)
-    in
-    loop 0 []
+    Regexp.matches template_re content
+    |> Seq.filter_map (fun m -> m.Regexp.groups.(1))
+    |> Seq.map (fun name -> Unicode.lowercase (Unicode.trim name))
+    |> List.of_seq
 
 (* template/block-template-contents — title + raw-title +
    properties-text-values values *)

@@ -740,12 +740,12 @@ let unlinked_reference_query db (id : entity_id) =
   let mentions text = List.exists (contains_substring text) titles in
   let mentions_outside_refs text =
     let text = Unicode.lowercase text in
-    let rec loop offset =
-      match Regexp.exec ~pos:offset Db_content.id_ref_re text with
-      | None -> mentions (String.sub text offset (String.length text - offset))
-      | Some matched ->
-          mentions (String.sub text offset (matched.offset - offset)) || loop matched.last in
-    mentions text && loop 0 in
+    let rec loop offset hits =
+      match hits () with
+      | Seq.Nil -> mentions (String.sub text offset (String.length text - offset))
+      | Seq.Cons ((matched : Regexp.re_match), rest) ->
+          mentions (String.sub text offset (matched.offset - offset)) || loop matched.last rest in
+    mentions text && loop 0 (Regexp.matches Db_content.id_ref_re text) in
   let has_truthy_attr eid attr =
     match Seq.uncons (datoms db Eavt ~e:eid ~a:attr ()) with
     | Some (d, _) -> Ldb.truthy (Some d.v)

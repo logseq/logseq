@@ -5526,7 +5526,7 @@ let create_whiteboard_asset ext =
            let* checksum = Platform.sha256_hex empty in
            Hashtbl.replace Runtime.whiteboard_cover_hints uuid cover_uuid;
            created := Some (uuid, cover_uuid, checksum);
-           let dir = "/" ^ Platform.strip_db_prefix upload.upload_repo ^ "/assets" in
+           let dir = Asset_store.asset_dir upload.upload_repo in
            let* () = Platform.pfs_ensure_dir pfs dir in
            (* write the empty scene/cover only for a freshly generated
               uuid — when the empty editing block is reused it may already
@@ -5623,7 +5623,7 @@ let save_one_asset upload pfs ~first
   let u8 = u8_of_binary bin in
   let* checksum = Platform.sha256_hex u8 in
   check_asset_upload upload;
-  let dir = "/" ^ Platform.strip_db_prefix repo ^ "/assets" in
+  let dir = Asset_store.asset_dir repo in
   let* () = Platform.pfs_ensure_dir pfs dir in
   check_asset_upload upload;
   let* () = Platform.pfs_write_file pfs (dir ^ "/" ^ uuid ^ "." ^ ext) u8 in

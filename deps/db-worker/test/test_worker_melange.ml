@@ -285,6 +285,43 @@ let () =
       (Db_sync_checksum.update_checksum before ~db_before:db
          ~db_after:tx.db_after ~tx_data:tx.tx_data)
       after Fest.expect);
+  Fest.test "Unicode paths, file URLs, query splits and replacements" (fun () ->
+    let check name ok = if not ok then failwith name in
+    let key = "~E4~B8~AD~F0~9F~98~80" in
+    check "Unicode matching preserves distinct page names"
+      (Db_content.replace_page_ref {js|[[Notes]] [[Noteſ]] [[NOTES]]|js} "Notes" "id1"
+       = {js|[[id1]] [[Noteſ]] [[id1]]|js});
+    check "graph keys use UTF-8 and round trip"
+      (Graph_dir.encode_graph_dir_name {js|中😀|js} = key
+       && Graph_dir.decode_canonical_graph_dir_key key = Some {js|中😀|js}
+       && Graph_dir.decode_canonical_graph_dir_key "~4E2D" = None);
+    check "URL components encode bytes and decode exactly once"
+      (Common_util.encode_uri_component {js|中😀|js} = "%E4%B8%AD%F0%9F%98%80"
+       && Common_util.decode_uri_component {js|中%F0%9F%98%80%2520|js} = Some {js|中😀%20|js}
+       && Common_util.decode_uri_component "%ED%A0%80" = None
+       && Common_util.decode_uri_component "%2" = None);
+    check "joining a URL preserves escaped separators and encoded names"
+      (Common_path.url_join "file:///a%23b/%2F/%2520" [{js|中😀.pdf|js}]
+       = "file:///a%23b/%2F/%2520/%E4%B8%AD%F0%9F%98%80.pdf");
+    check "file graph import decodes complete scalars and keeps malformed escapes"
+      (Gp_extract.tri_lb_title_parsing "%E4%B8%AD%FF%F0%9F%98%80" = {js|中%FF😀|js});
+    let replace pattern input =
+      Regexp.replace_all (Regexp.compile pattern) input
+        ~f:(fun ~match_:_ ~groups:_ ~offset:_ ~input:_ -> "|") in
+    check "Unicode regexp dot, class, range, escaped pair, NBSP and empty matches"
+      (replace "^." {js|中A|js} = "|A"
+       && replace {js|[中]|js} {js|中😀|js} = {js||😀|js}
+       && replace {js|[一-龥]+|js} {js|中山😀|js} = {js||😀|js}
+       && replace "." {js|中😀|js} = "||"
+       && replace "\\ud83d\\ude00" {js|😀x|js} = "|x"
+       && replace "\\s" {js|a b|js} = "a|b"
+       && replace "(?:)" {js|中😀x|js} = {js||中|😀|x||js});
+    check "PDF annotation names preserve Unicode and remove control characters"
+      (Gp_exporter.pdf_annotation_md_name {js|assets/中文😀.pdf|js} = {js|hls__中文😀.md|js});
+    check "split preserves the text after a matched scalar"
+      (Edn_eval.split_regex {js|中A|js} "^." 0 = [Datascript.String ""; Datascript.String "A"]
+       && Edn_eval.split_regex {js|😀A|js} "(?=A)" 0 = [Datascript.String {js|😀|js}; Datascript.String "A"]);
+    ());
   Fest.test "Node graph keys preserve literal escapes and lookalike names" (fun () ->
       let path repo = Asset_store.path ~repo ~name:"file" in
       List.iter (fun (a, b) ->
@@ -443,6 +480,38 @@ let () =
         set_browser_pfs browser_global previous_pfs))
 
 let () =
+  Fest.Promise.test "browser asset I/O never adopts a deleted graph's encoded files" (fun () ->
+    let previous_process = browser_process and previous_pfs = browser_pfs in
+    let files = Hashtbl.create 3 in
+    Hashtbl.add files "/A%20B/assets/file" "orphan";
+    Hashtbl.add files "/Field%2fNotes/assets/file" "existing";
+    set_browser_process browser_global Js.Undefined.empty;
+    set_browser_pfs browser_global (Js.Undefined.return [%mel.obj {
+      stat = (fun _ -> Js.Promise.resolve (Js.Dict.fromList ["type", "dir"]));
+      readFile = (fun path ->
+          Js.Promise.resolve (U8a.buffer (U8a.of_string (Hashtbl.find files path))));
+      writeFile = (fun path data ->
+          Hashtbl.replace files path (U8a.to_string data);
+          Js.Promise.resolve ());
+      unlink = (fun path -> Hashtbl.remove files path; Js.Promise.resolve ()) }]);
+    let open Db_worker_effect.Infix in
+    let run =
+      let a = "logseq_db_A B" and b = "logseq_db_A%20B" in
+      Asset_store.read_bytes ~repo:"logseq_db_Field%2fNotes" ~name:"file" >>= fun existing ->
+      Fest.equal existing "existing" Fest.expect;
+      Asset_store.write_bytes ~repo:a ~name:"file" "first" >>= fun () ->
+      Asset_store.write_bytes ~repo:b ~name:"file" "second" >>= fun () ->
+      Asset_store.read_bytes ~repo:a ~name:"file" >>= fun first ->
+      Asset_store.delete ~repo:a ~name:"file" >>= fun () ->
+      Asset_store.read_bytes ~repo:b ~name:"file" >>= fun second ->
+      Fest.equal first "first" Fest.expect;
+      Fest.equal second "second" Fest.expect;
+      Fest.equal (Hashtbl.find files "/A%20B/assets/file") "orphan" Fest.expect;
+      Db_worker_effect.pure ()
+    in
+    promise_finally (promise_of_task run) (fun [@u] () ->
+        set_browser_process browser_global previous_process;
+        set_browser_pfs browser_global previous_pfs));
   Fest.Promise.test "browser graph cleanup removes only its owned asset tree" (fun () ->
     let previous_process = browser_process and previous_pfs = browser_pfs in
     let removed = ref [] in
@@ -453,7 +522,8 @@ let () =
       lstat = (fun path -> Js.Promise.resolve
           (Js.Dict.fromList ["type", if Filename.basename path = "x.png" then "file" else "dir"]));
       readdir = (fun path ->
-        if path = root then Js.Promise.resolve [|"nested"|]
+        if path = "/A%20B/assets-v2" then Js.Promise.resolve [||]
+        else if path = root then Js.Promise.resolve [|"nested"|]
         else if path = root ^ "/nested" then Js.Promise.resolve [|"x.png"|]
         else failwith "Unexpected graph cleanup path");
       unlink = remove;
@@ -464,14 +534,14 @@ let () =
       Asset_store.remove_graph_files ~repo:"logseq_db_.." >>= fun () ->
       Asset_store.remove_graph_files ~repo:"logseq_db_other/.." >>= fun () ->
       Fest.equal (Asset_store.path ~repo:"logseq_db_A B" ~name:"x.png")
-        "/A%20B/assets/x.png" Fest.expect;
+        "/A B/assets/x.png" Fest.expect;
+      Fest.equal (Asset_store.path ~repo:"logseq_db_A%20B" ~name:"x.png")
+        "/A%20B/assets-v2/x.png" Fest.expect;
+      Fest.equal (Asset_store.path ~repo:{js|logseq_db_中😀|js} ~name:"x.png")
+        {js|/中😀/assets/x.png|js} Fest.expect;
       Asset_store.remove_graph_files ~repo:"logseq_db_A%20B" >>= fun () ->
-      let encoded = Asset_store.path ~repo:{js|logseq_db_中|js} ~name:"x.png" in
-      let alias = Filename.basename (Filename.dirname (Filename.dirname encoded)) in
-      Fest.equal (String.starts_with ~prefix:"%" alias) true Fest.expect;
-      Asset_store.remove_graph_files ~repo:("logseq_db_" ^ alias) >>= fun () ->
       Asset_store.remove_graph_files ~repo:"logseq_db_Delete fixture" >>= fun () ->
-      Fest.equal (!removed = [root; root ^ "/nested"; root ^ "/nested/x.png"]) true Fest.expect;
+      Fest.equal (!removed = [root; root ^ "/nested"; root ^ "/nested/x.png"; "/A%20B/assets-v2"]) true Fest.expect;
       Db_worker_effect.pure ()
     in
     promise_finally (promise_of_task run) (fun [@u] () ->

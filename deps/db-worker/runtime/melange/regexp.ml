@@ -15,10 +15,10 @@ external set_lastIndex : Js.Re.t -> int -> unit = "lastIndex" [@@mel.set]
 
 (* cljs re-pattern is case-sensitive; (?i) maps to the "i" flag. *)
 let compile ?(caseless = false) s =
-  make_regexp s (if caseless then "i" else "")
+  make_regexp s (if caseless then "iu" else "u")
 
 let global t =
-  make_regexp (source t) (if ignoreCase t then "gi" else "g")
+  make_regexp (source t) (if ignoreCase t then "giu" else "gu")
 
 let exec_result_to_match (result : Js.Re.result) : re_match =
   let groups = Array.map Js.Nullable.toOption (Js.Re.captures result) in
@@ -53,25 +53,31 @@ let replace t ~f s =
       ^ rep
       ^ String.sub s m.last (String.length s - m.last)
 
-let replace_all t ~f s =
-  let b = Buffer.create (String.length s) in
+let matches ?(pos = 0) t s =
   let g = global t in
-  let rec loop pos =
+  let rec next pos () =
     set_lastIndex g pos;
     match Js.Re.exec ~str:s g with
-    | None -> Buffer.add_string b (String.sub s pos (String.length s - pos))
+    | None -> Seq.Nil
     | Some result ->
         let m = exec_result_to_match result in
-        let match_ =
-          match m.groups with [||] -> "" | xs -> Option.value ~default:"" xs.(0)
+        let after =
+          if m.last > m.offset then m.last
+          else match Js.String.codePointAt ~index:m.last s with
+            | Some cp when cp > 0xffff -> m.last + 2
+            | _ -> m.last + 1
         in
-        Buffer.add_string b (String.sub s pos (m.offset - pos));
-        Buffer.add_string b (f ~match_ ~groups:m.groups ~offset:m.offset ~input:s);
-        (* empty match: emit one char and advance, as JS /g does *)
-        if m.last = m.offset && m.last < String.length s then begin
-          Buffer.add_char b s.[m.last];
-          loop (m.last + 1)
-        end else if m.last > m.offset then loop m.last
+        Seq.Cons (m, next after)
   in
-  loop 0;
+  next pos
+
+let replace_all t ~f s =
+  let b = Buffer.create (String.length s) in
+  let pos = ref 0 in
+  Seq.iter (fun m ->
+      Buffer.add_substring b s !pos (m.offset - !pos);
+      let match_ = Option.get m.groups.(0) in
+      Buffer.add_string b (f ~match_ ~groups:m.groups ~offset:m.offset ~input:s);
+      pos := m.last) (matches t s);
+  Buffer.add_substring b s !pos (String.length s - !pos);
   Buffer.contents b
