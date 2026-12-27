@@ -227,12 +227,12 @@ test('workspace tabs follow host actions and coexist with another sidebar widget
     };
     await tabs(1);
     await until('second widget', tree => tree.some(n => n.text === 'Ready to check'));
-    const before = await nodes();
+    const { nodes: before, scale } = await send('tree', { visible: true });
     const rect = label => before.find(n => n.label === label || n.text === label).rect;
     const heading = rect('Tabs');
     const row = before.find(n => /^nav-\d+-\d+$/.test(n.identifier));
-    assert.equal(row.rect.height, 28);
-    assert.equal(rect('Check workspace').height, 28);
+    assert.equal(row.rect.height, 28 * scale);
+    assert.equal(rect('Check workspace').height, 28 * scale);
     for (const section of ['Favorites', 'Recent']) {
       assert.equal(heading.height, rect(section).height);
       assert.equal(heading.x, rect(section).x);
@@ -240,7 +240,7 @@ test('workspace tabs follow host actions and coexist with another sidebar widget
     for (const action of ['New tab', 'Split']) {
       assert.equal(rect(action).y, heading.y);
       assert.equal(rect(action).height, heading.height);
-      assert.equal(rect(action).width, 28);
+      assert.equal(rect(action).width, 28 * scale);
     }
     await click('Tabs');
     await until('tabs folded', tree => !tree.some(n => /^nav-\d+-\d+$/.test(n.identifier)));
