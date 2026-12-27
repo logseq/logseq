@@ -6,14 +6,14 @@ module C = Chats_client
 type panel = Chat | History of G.thread list | Account | Access
 type phase = Idle | Loading | Signing_in | Signing_out | Streaming | Saving | Unsaved of G.turn
 
-(* A tab switch unmounts the view. Retain only conversation data, never
-   the view scope, an in-flight request or its access grant. *)
+(* A tab switch cancels the model request and revokes its grant. A local
+   graph write can still complete, so the next mount observes the same result. *)
 type conversation_state = {
   mutable draft : string;
   mutable thread : G.thread option;
   mutable messages : G.message list;
   mutable note : (string * string) option;
-  mutable unsaved : G.turn option;
+  mutable save : (G.turn * unit Js.Promise.t) option;
 }
 
 let conversations = Hashtbl.create 4
@@ -42,11 +42,6 @@ let attachment (p : Model.page) =
   let titles = List.fold_left blocks [Model.navigation_title p] p.page_blocks in
   Ui_unicode.truncate_utf16 (String.concat "\n" (List.rev titles)) 12000
 
-let resume = function
-  | Some (turn:G.turn) ->
-      Some turn.question, [turn.answer], Unsaved turn, tr "chats/save-error"
-  | None -> None, [], Idle, ""
-
 let conversation leaf_id repo ctx ~frame =
   let state initial = Signal.state ctx.Lui_ui.ui_scheduler initial in
   let id suffix = Printf.sprintf "chats-%d-%s" leaf_id suffix in
@@ -55,13 +50,12 @@ let conversation leaf_id repo ctx ~frame =
   let saved = match Hashtbl.find_opt conversations (repo, leaf_id) with
     | Some saved -> saved
     | None ->
-        let saved = {draft = ""; note = None; thread = None; messages = []; unsaved = None} in
+        let saved = {draft = ""; note = None; thread = None; messages = []; save = None} in
         Hashtbl.add conversations (repo, leaf_id) saved;
         saved in
-  let prompt, answer, status, error = resume saved.unsaved in
-  let draft = state saved.draft and note = state saved.note and problem = state error in
-  let thread = state saved.thread and messages = state saved.messages and pending = state prompt in
-  let preview = state answer and panel = state Chat and phase = state status in
+  let draft = state saved.draft and note = state saved.note and problem = state "" in
+  let thread = state saved.thread and messages = state saved.messages and pending = state None in
+  let preview = state [] and panel = state Chat and phase = state Idle in
   let module Stream = Chats_markdown.Stream in
   let stream = Stream.create () and timer = ref None in
   let cancel_timer () =
@@ -85,7 +79,7 @@ let conversation leaf_id repo ctx ~frame =
     !cancel (); finish_turn ();
     Option.iter (set draft) (get pending);
     set pending None;
-    saved.unsaved <- None;
+    saved.save <- None;
     clear_stream ();
     set preview [];
     set phase Idle
@@ -93,7 +87,7 @@ let conversation leaf_id repo ctx ~frame =
   Signal.on_dispose ctx.ui_scope (fun () ->
     alive := false;
     clear_stream ();
-    saved.draft <- (match saved.unsaved with
+    saved.draft <- (match saved.save with
       | Some _ -> get draft
       | None -> Option.value (get pending) ~default:(get draft));
     saved.thread <- get thread;
@@ -130,38 +124,30 @@ let conversation leaf_id repo ctx ~frame =
     match get panel with
     | History _ -> set panel Chat
     | _ -> load (fun () -> G.history repo) (fun threads -> set panel (History threads)) in
-  let active_unsaved (turn : G.turn) =
-    match saved.unsaved with
-    | Some active ->
-        active.question_id = turn.question_id && active.answer_id = turn.answer_id
-    | None -> false in
-  let save (turn : G.turn) =
-    (* A save may outlive this mount. Retain both stable block IDs until
-       persistence is confirmed or the user discards the turn. *)
-    saved.unsaved <- Some turn;
+  let observe_save ((turn : G.turn), result) =
+    set pending (Some turn.question);
+    set preview [turn.answer];
     set phase Saving;
     set problem "";
     run (fun () ->
-      let* () = G.save repo ~current turn in
-      (* Commit can win the race with a tab switch. Persistence is already
-         confirmed here even when the mounted view is gone. A newer retry
-         or turn owns the slot when the stable IDs no longer match. *)
-      if active_unsaved turn then begin
-        saved.unsaved <- None;
-        if current () then begin
-          set thread (Some turn.thread);
-          set messages (get messages @ [{ G.role = User; text = turn.question };
-                                         { G.role = Assistant; text = turn.answer }]);
-          set pending None; set preview []; set draft ""; set note None;
-          set phase Idle; Runtime.flush ()
-        end
+      let* () = result in
+      if current () then begin
+        saved.save <- None;
+        set thread (Some turn.thread);
+        set messages (get messages @ [{ G.role = User; text = turn.question };
+                                       { G.role = Assistant; text = turn.answer }]);
+        set pending None; set preview []; set draft ""; set note None;
+        set phase Idle; Runtime.flush ()
       end;
       Js.Promise.resolve ())
       (fun () ->
-        if active_unsaved turn then begin
-          set phase (Unsaved turn);
-          set problem (tr "chats/save-error")
-        end) in
+        set phase (Unsaved turn);
+        set problem (tr "chats/save-error")) in
+  let save turn =
+    let attempt = turn, G.save repo ~current turn in
+    saved.save <- Some attempt;
+    observe_save attempt in
+  Option.iter observe_save saved.save;
   let receive event =
     if current () then match event with
     | C.Connected | C.Signed_out -> set phase Idle; set panel Chat
@@ -179,7 +165,6 @@ let conversation leaf_id repo ctx ~frame =
         finish_turn ();
         let question = Option.get (get pending) in
         clear_stream ();
-        set preview [answer];
         save (G.turn (get thread) question answer) in
   let start task f =
     set problem ""; set phase task;

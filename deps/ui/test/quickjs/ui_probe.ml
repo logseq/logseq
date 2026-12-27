@@ -569,6 +569,51 @@ let browser_commit_probe scheduler =
   Layout_state.st_ref := saved_state;
   Runtime.current_repo := saved_repo
 
+let chat_save_probe () =
+  let open Lui_protocol in
+  let turn = Chats_graph.turn None "Follow up" "Saved reply" in
+  let saved : Chats_pane.conversation_state =
+    {draft=""; note=None; thread=None; messages=[]; save=Some (turn, Js.Promise.reject (Failure "write failed"))} in
+  let refresh = Runtime.hooks.refresh_after_ops and models = !Chats_client.models in
+  let flush = !Runtime.app_flush and source = !Runtime.model_source in
+  let gate, release, _ = Ui_task.pending () and committed = ref false in
+  let mount () =
+    let store = Lui_store.create () in
+    let backend = {backend_profile=profile MacOS GenericHost;
+      apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+    let app = Lui_app.create_with_extensions backend (Lui_extension.registry ()) !model
+      (fun m () -> m) (fun _ ms _ ->
+        Runtime.model_source := Some ms;
+        Chats_pane.view ~frame:(fun _ body -> body) 42 ()) in
+    Runtime.app_flush := (fun () -> ignore (Lui_app.flush app));
+    ignore (Lui_app.start app);
+    Runtime.flush_now ();
+    app, store in
+  Chats_client.models := [{slug="fixture"; name="Fixture"}];
+  Hashtbl.add Chats_pane.conversations (repo,42) saved;
+  Runtime.hooks.refresh_after_ops <- (fun () -> committed := true; gate);
+  let app, store = mount () in
+  let retry = Option.get (Lui_store.find_identifier store "chats-42-retry") in
+  ignore (Lui_app.dispatch_event app (Press retry));
+  Runtime.flush_now ();
+  spin (fun () -> !committed);
+  ignore (Lui_app.dispose app);
+  let next, store = mount () in
+  release ();
+  Host.drain ();
+  Runtime.flush_now ();
+  check "remounted chat settles the committed turn"
+    (Lui_store.find_identifier store "chats-42-retry" = None &&
+     Option.is_some (Lui_store.find_identifier store "chats-42-copy"));
+  ignore (Lui_app.dispose next);
+  check "next prompt uses the committed thread"
+    (saved.thread = Some turn.thread && saved.messages = promise (Chats_graph.messages repo turn.thread));
+  Hashtbl.remove Chats_pane.conversations (repo,42);
+  Runtime.hooks.refresh_after_ops <- refresh;
+  Runtime.app_flush := flush;
+  Runtime.model_source := source;
+  Chats_client.models := models
+
 let chat_preview_probe () =
   let module S = Chats_markdown.Stream in
   let stream = S.create () in
@@ -595,15 +640,10 @@ let chat_preview_probe () =
     try promise (Chats_graph.save repo ~current:(fun () -> false) turn); false
     with Failure message -> message = "Chat pane closed" in
   check "unmount interrupts the save before commit" interrupted;
-  let retry = match Chats_pane.resume (Some turn) with
-    | Some question, [body], Unsaved retry, _
-        when question = turn.question && body = turn.answer && retry == turn -> retry
-    | _ -> failwith "failed turn lost answer or original retry IDs" in
-  for _ = 1 to 2 do promise (Chats_graph.save repo ~current:(fun () -> true) retry) done;
+  for _ = 1 to 2 do promise (Chats_graph.save repo ~current:(fun () -> true) turn) done;
   check "replaying a recovered save writes one pair of message blocks"
     (promise (Chats_graph.messages repo turn.thread) =
-       [{Chats_graph.role=User; text=turn.question}; {Chats_graph.role=Assistant; text=turn.answer}]);
-  check "discarded turn has no retry" (Chats_pane.resume None = (None, [], Idle, ""))
+       [{Chats_graph.role=User; text=turn.question}; {Chats_graph.role=Assistant; text=turn.answer}])
 
 let run path =
   check "owned graph root" (Sys.file_exists
@@ -628,6 +668,7 @@ let run path =
   Runtime.app_flush := (fun () -> ignore (Lui_runtime.flush application));
   Runtime.schedule_flush := (fun callback -> callback ());
   chat_preview_probe ();
+  chat_save_probe ();
   browser_commit_probe scheduler;
   canvas_reconcile_probe application scheduler;
   wheel_registration_probe application scheduler;
