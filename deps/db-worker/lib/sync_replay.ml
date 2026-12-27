@@ -1288,6 +1288,21 @@ let sync_fix_tx_meta () : tx_meta =
 
 exception Journal_missing_block of string
 
+(* A server retracts the empty placeholder even when a replica has
+   hydrated it. Use the actual pre-row value so the rollback ledger also
+   records that value. The object removal can arrive in a later chunk. *)
+let resolve_title_retraction db item =
+  match item with
+  | Wire.Array (Wire.Keyword "db/retract" :: e :: Wire.Keyword "block/title" :: Wire.String "" :: _)
+  | Wire.List (Wire.Keyword "db/retract" :: e :: Wire.Keyword "block/title" :: Wire.String "" :: _) ->
+      (match entity_of_wire_ref db e with
+       | Some block when Ldb.value block Sync_large_title.large_title_object_attr <> None ->
+           (match Ldb.string_value block "block/title" with
+            | Some title -> Sync_large_title.assoc_datom_value item (Wire.String title)
+            | None -> item)
+       | _ -> item)
+  | _ -> item
+
 let transact_remote_txs
     ?(repo : string = "") (conn : conn)
     (remote_txs : Wire.t list) () : (Wire.t list * tx_report option) list =
@@ -1320,11 +1335,11 @@ let transact_remote_txs
         (* Match master's post-decryption collision handling: different
            ciphertext facts can become the same plaintext fact. Keep its
            assertion even if the journal lists the retract after the add.
-           This normalization does not depend on the client's db state. *)
+           Translate any hydrated placeholder before comparing values. *)
         let tx_data =
           raw_tx_data
-          |> List.map (resolve_temp_id db)
-          |> List.map Ds_wire.value_of_transit
+          |> List.map (fun item ->
+              resolve_temp_id db item |> resolve_title_retraction db |> Ds_wire.value_of_transit)
           |> Db_sync_tx_sanitize.drop_conflicted_encrypted_retracts
           |> List.map Ds_wire.transit_of_value
         in
