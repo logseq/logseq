@@ -1120,6 +1120,26 @@ test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGEN
     await clear();
     assert.equal(await height(), single);
 
+    await click(control('model'));
+    await click(control('picker-search'));
+    await send('type', { text: 'fixt' });
+    await click(control('pick-0'));
+    await click(draft);
+    await send('type', { text: '@mail' });
+    assert.ok(!(await send('tree', { visible: true })).nodes.some(n => n.identifier === control('close-picker')));
+    await clear();
+    await send('type', { text: 'Draft [[page' });
+    await node(control('close-picker'));
+    await send('key', { key: 'Return', modifiers: ['Shift'] });
+    assert.equal((await node(draft)).text, 'Draft [[page\n');
+    await send('type', { text: 'Next [[page' });
+    await node(control('close-picker'));
+    await click(control('new'));
+    await send('wait');
+    assert.ok(!(await send('tree', { visible: true })).nodes.some(n => n.identifier === control('close-picker')));
+    assert.equal((await node(draft)).text, '');
+    await click(draft);
+
     const dir = require('node:path').dirname(fixture.socketPath);
     const file = join(dir, 'Trip.md'), image = join(dir, 'Lake.png');
     writeFileSync(file, '中😀');
@@ -1580,7 +1600,7 @@ test('native-browser-navigation-recovery',
   });
 
 // Run only with the dedicated offline provider build described in agent_sdk.
-test('native-agent-study-plan', { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(async fixture => {
+async function studyPlan(fixture, steer) {
   const send = (op, args = {}) => request(fixture, op, args);
   const nodes = async () => (await send('tree', { visible: true })).nodes;
   const find = prefix => waitFor(prefix, 6000, async () =>
@@ -1591,7 +1611,9 @@ test('native-agent-study-plan', { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, 
   };
   const key = key => send('key', { key });
   const titles = ['Active recall', 'Spaced repetition'];
-  const question = 'Turn my selection into a study plan and open it beside my notes.';
+  const prompt = 'Turn my selection into a study plan and open it beside my notes.';
+  const detail = 'Keep it short.';
+  const question = steer ? prompt + '\n\n' + detail : prompt;
   await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
   await send('navigate', { path: '#/page/Contents' });
   const add = await waitFor('Contents editor', 10000, async () =>
@@ -1613,7 +1635,9 @@ test('native-agent-study-plan', { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, 
     n.identifier?.startsWith('agent-source-') && n.identifier !== 'agent-source-' + id);
   assert.ok(source);
   await click(source.identifier);
-  for (const item of ['read', 'graph', 'write', 'navigate', 'once', 'issue']) await click('agent-' + item);
+  for (const item of ['read', 'graph', 'write', 'navigate']) await click('agent-' + item);
+  if (!steer) await click('agent-once');
+  await click('agent-issue');
   await find(chat('draft'));
   const selectNotes = async () => {
     const rows = (await nodes()).filter(n => titles.includes(n.text)).sort((a, b) => a.rect.y - b.rect.y);
@@ -1624,21 +1648,45 @@ test('native-agent-study-plan', { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, 
     await click(chat('draft'));
   };
   await selectNotes();
-  await send('type', { text: question });
-  await key('Return');
-  await find('agent-approve-');
-  await click(chat('stop'));
-  await waitFor('cancelled preview', 4000, async () =>
-    !(await nodes()).some(n => n.identifier?.startsWith('agent-approve-')));
-  assert.ok(!(await nodes()).some(n => n.text === 'Study plan'));
+  await click(chat('files'));
+  await click(chat('selection'));
+  await find(chat('source-0'));
+  await click(chat('forget-0'));
   await selectNotes();
+  await send('type', { text: prompt });
   await key('Return');
+  const previous = await find('agent-approve-');
+  if (steer) {
+    await click(chat('draft'));
+    await send('type', { text: detail });
+    await key('Return');
+    await waitFor('replacement approval', 6000, async () =>
+      (await nodes()).some(n => n.identifier?.startsWith('agent-approve-') && n.id !== previous.id));
+  } else {
+    await click(chat('stop'));
+    await waitFor('cancelled preview', 4000, async () =>
+      !(await nodes()).some(n => n.identifier?.startsWith('agent-approve-')));
+    await selectNotes();
+    await key('Return');
+  }
+  assert.ok(!(await nodes()).some(n => n.text === 'Study plan'));
   await click('agent-approve-');
   await waitFor('plan in source and new split', 12000, async () => {
     const rendered = await nodes();
     return rendered.filter(n => n.text === 'Recall without notes').length === 2 &&
       rendered.some(n => n.text === 'Study plan created');
   });
+  if (steer) {
+    await click(chat('access'));
+    await find('agent-issue');
+    assert.ok(!(await nodes()).some(n => n.identifier?.startsWith('agent-revoke-')));
+    await click(chat('access-back'));
+  }
+  await click(chat('draft'));
+  await key('Up');
+  assert.equal((await find(chat('draft'))).text, question);
+  await key('Down');
+  assert.equal((await find(chat('draft'))).text, '');
   await send('navigate', { path: '#/page/Chats' });
   const page = await waitFor('saved pair', 10000, async () => {
     const { page } = await send('state');
@@ -1647,7 +1695,12 @@ test('native-agent-study-plan', { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, 
   assert.equal(page.blocks.length, 1);
   assert.deepEqual(page.blocks[0].children.map(b => b.title),
     ['**You**\n' + question, '**ChatGPT**\n## Study plan created\n\nOpened beside the source.']);
-}));
+}
+
+for (const steer of [false, true]) {
+  test(steer ? 'native-agent-study-plan-steer' : 'native-agent-study-plan',
+    { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(fixture => studyPlan(fixture, steer)));
+}
 
 function capturePixels(fixture) {
   const scene = join(captureDir, 'scene');
