@@ -18589,15 +18589,112 @@ let test_unapply_persisted_pending_at_split () =
           check "pending title replayed on display"
             (title_on display_db c2_u = Some "v1")))
 
+let reopenable_graph conn =
+  let storage = Datascript.memory_storage () in
+  let db = Conn.db conn in
+  ignore (Datascript.conn_from_datoms ~schema:(Datascript.schema db) ~storage
+            (List.of_seq (Datascript.datoms db Eavt ())));
+  fun () -> Option.get (Datascript.restore_conn storage)
+
+let results_property conn =
+  Outliner_property.upsert_property conn (Some "user.property/Results")
+    (wire_map ["logseq.property/type", kw "default"])
+    ~property_name:(Some "Results") ~properties:[]
+
+(* The choice depends on an entity deleted later. Losing that dependency
+   defers the choice creation and leaves its holders with an invalid value. *)
+let test_split_replays_choice_before_creator_deletion () =
+  preserve_state (fun () ->
+      let conn, ops, _, creator, holder, _ = setup_parent_child () in
+      let uuid = fresh_uuid () in
+      let attr = "user.property/Results" in
+      let choice = block_uuid_lookup (Wire.Uuid uuid) in
+      let creator_uuid = ent_block_uuid creator in
+      let transact op items =
+        ignore (Db_transact.transact conn items ["outliner-op", Keyword op])
+      in
+      with_datascript_conns conn (Some ops) (fun () ->
+          let property = results_property conn in
+          transact "upsert-closed-value"
+            [ wire_map
+                [ "block/uuid", Wire.Uuid uuid
+                ; "block/title", Wire.String "Pass"
+                ; "block/order", Wire.String "a0"
+                ; "block/created-at", Wire.Int 1
+                ; "block/updated-at", Wire.Int 1
+                ; "block/page", Wire.Int property.id
+                ; "block/parent", Wire.Int property.id
+                ; "block/closed-value-property", Wire.Int property.id
+                ; "logseq.property/created-from-property", Wire.Int property.id
+                ; "logseq.property/created-by-ref", Wire.Int creator.id ] ];
+          transact "set-block-property"
+            [db_add (Wire.Int holder.id) attr choice];
+          transact "recycle-delete-permanently"
+            [db_retract_entity (block_uuid_lookup (Wire.Uuid creator_uuid))]);
+      mark_graph_remote conn;
+      let reopen = reopenable_graph conn in
+      for _ = 1 to 2 do
+        with_datascript_conns (reopen ()) (Some ops) (fun () ->
+            let base = Conn.db (reopen ()) in
+            check "confirmed creator restored" (Outliner_op.entity_of_uuid base creator_uuid <> None);
+            check "pending choice absent from base" (Outliner_op.entity_of_uuid base uuid = None);
+            let display = Conn.db (Option.get (Worker_state.datascript_conn test_repo)) in
+            let result = Option.get (Outliner_op.entity_of_uuid display uuid) in
+            let property = Option.get (Ldb.ent_of_ref display (Ident attr)) in
+            check "choice is a text block on the property page"
+              (Ldb.value result "block/title" = Some (String "Pass")
+               && Ldb.value result "block/page" = Some (Ref property.id)
+               && Ldb.value result "block/parent" = Some (Ref property.id));
+            check "holder references the replayed choice"
+              (Ldb.value (Option.get (Ldb.ent_of_id display holder.id)) attr = Some (Ref result.id));
+            check "later deletion replayed" (Outliner_op.entity_of_uuid display creator_uuid = None))
+      done)
+
+(* A normalized delete omits incoming retracts. Only the original holder
+   should regain its reference in the confirmed base. *)
+let test_split_recreates_deleted_choice () =
+  preserve_state (fun () ->
+      let conn, ops, _, c1, c2, c3 = setup_parent_child () in
+      let attr = "user.property/Results" in
+      ignore (results_property conn);
+      let add_choice title =
+        let uuid = fresh_uuid () in
+        Outliner_property.upsert_closed_value conn attr ~id:(Some uuid)
+          ~value:(Wire.String title) ~description:None ~scoped_class_id:Wire.Nil;
+        uuid
+      in
+      let uuid = add_choice "Pass" in
+      let other = add_choice "Fail" in
+      let choice = block_uuid_lookup (Wire.Uuid uuid) in
+      let set child = db_add (Wire.Int child.id) attr choice in
+      ignore (Db_transact.transact conn [set c1; set c3] []);
+      with_datascript_conns conn (Some ops) (fun () ->
+          ignore (Db_transact.transact conn [set c2] ["outliner-op", Keyword "set-block-property"]);
+          ignore (Db_transact.transact conn [db_retract_entity choice]
+                    ["outliner-op", Keyword "recycle-delete-permanently"]));
+      ignore (Db_transact.transact conn
+                [db_add (Wire.Int c3.id) attr (block_uuid_lookup (Wire.Uuid other))] []);
+      mark_graph_remote conn;
+      let reopen = reopenable_graph conn in
+      let value db child = Ldb.value (Option.get (Ldb.ent_of_id db child.id)) attr in
+      with_datascript_conns (reopen ()) (Some ops) (fun () ->
+          let base = Conn.db (reopen ()) in
+          let restored = Option.get (Outliner_op.entity_of_uuid base uuid) in
+          let replacement = Option.get (Outliner_op.entity_of_uuid base other) in
+          check "original holder keeps its choice" (value base c1 = Some (Ref restored.id));
+          check "pending assignment absent from base" (value base c2 = None);
+          check "new confirmed value wins" (value base c3 = Some (Ref replacement.id));
+          let display = Conn.db (Option.get (Worker_state.datascript_conn test_repo)) in
+          check "replayed deletion removes only the old choice and references"
+            (Outliner_op.entity_of_uuid display uuid = None
+             && value display c1 = None && value display c2 = None
+             && value display c3 = Some (Ref replacement.id))))
+
 let test_pending_split_replay_failure () =
   preserve_state (fun () ->
       let initial, ops, _, c1, c2, _ = setup_parent_child () in
       mark_graph_remote initial;
-      let storage = Datascript.memory_storage () in
-      let db = Conn.db initial in
-      ignore (Datascript.conn_from_datoms ~schema:(Datascript.schema db) ~storage
-                (List.of_seq (Datascript.datoms db Eavt ())));
-      let reopen () = Option.get (Datascript.restore_conn storage) in
+      let reopen = reopenable_graph initial in
       let title conn child =
         Ldb.value (Option.get (Ldb.ent_of_id (Conn.db conn) child.id)) "block/title"
       in
@@ -23559,6 +23656,11 @@ let () =
             test_unapply_persisted_pending_at_split
         ; Alcotest.test_case
             "pending-split-replay-failure" `Quick test_pending_split_replay_failure
+        ; Alcotest.test_case
+            "split-replays-choice-before-creator-deletion" `Quick
+            test_split_replays_choice_before_creator_deletion
+        ; Alcotest.test_case
+            "split-recreates-deleted-choice" `Quick test_split_recreates_deleted_choice
         ; Alcotest.test_case
             "pending-unapply-done-skips-split-test" `Quick
             test_pending_unapply_done_skips_split

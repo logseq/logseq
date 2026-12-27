@@ -1965,6 +1965,13 @@ let unapply_persisted_pending_txs repo (conn : conn) : unapply_result =
       let attr_key (e_w : Wire.t) (a : string) : string =
         Transit_codec.to_string (Wire.Array [ e_w; Wire.Keyword a ])
       in
+      (* A normalized delete uses [:block/uuid u]. Its inverse restores
+         the same entity using the string form of u as a tempid. *)
+      let deletion_target e =
+        match entity_pos_uuid e with
+        | Some uuid -> Wire.Uuid uuid
+        | None -> e
+      in
       let fw_retracts_ent_tbl = Hashtbl.create 8 in
       let fw_retracts_attr_tbl = Hashtbl.create 16 in
       let fw_vals_tbl = Hashtbl.create 16 in
@@ -1986,8 +1993,7 @@ let unapply_persisted_pending_txs repo (conn : conn) : unapply_result =
           | Wire.Array (op :: e' :: _) | Wire.List (op :: e' :: _)
             when op = Wire.keyword "db/retractEntity"
                  || op = Wire.keyword "db.fn/retractEntity" ->
-              Hashtbl.replace fw_retracts_ent_tbl
-                (Transit_codec.to_string e') ()
+              Hashtbl.replace fw_retracts_ent_tbl (deletion_target e') ()
           | Wire.Array (op :: e' :: a' :: _) | Wire.List (op :: e' :: a' :: _)
             when op = Wire.keyword "db/retract" -> (
               match a' with
@@ -2009,7 +2015,7 @@ let unapply_persisted_pending_txs repo (conn : conn) : unapply_result =
           | _ -> ())
         forward_items;
       let forward_retracts_entity (e_w : Wire.t) : bool =
-        Hashtbl.mem fw_retracts_ent_tbl (Transit_codec.to_string e_w)
+        Hashtbl.mem fw_retracts_ent_tbl (deletion_target e_w)
       in
       let forward_retracts_attr (e_w : Wire.t) (a : string) : bool =
         Hashtbl.mem fw_retracts_attr_tbl (attr_key e_w a)
@@ -2019,14 +2025,15 @@ let unapply_persisted_pending_txs repo (conn : conn) : unapply_result =
         | Some l -> l
         | None -> []
       in
-      let phantom_intact (e_w : Wire.t) (a : string) : bool =
+      let phantom_intact (e_w : Wire.t) (a : string) (v_w : Wire.t) : bool =
         match forward_vals e_w a with
         | [] ->
-            (* the forward removed (e,a) rather than writing it: the
-               phantom only survives while nothing confirmed wrote it
-               back — a still-empty attr is intact; any present value
-               means confirmed state drifted and wins *)
-            forward_retracts_attr e_w a
+            (* Restore only an empty slot. A normalized retractEntity
+               omits the individual retracts of incoming refs, so also
+               check for a deleted target that is still absent. *)
+            (forward_retracts_attr e_w a
+             || (fst (attr_class db a) && forward_retracts_entity v_w
+                 && entity_of_wire_ref db (deletion_target v_w) = None))
             && (match entity_of_wire_ref db e_w with
                 | None -> false
                 | Some ent -> Datascript.entity_attr ent a = None)
@@ -2096,8 +2103,8 @@ let unapply_persisted_pending_txs repo (conn : conn) : unapply_result =
       List.filter
         (fun item ->
           match item with
-          | Wire.Array (op :: e_w :: a_w :: _ :: _)
-          | Wire.List (op :: e_w :: a_w :: _ :: _)
+          | Wire.Array (op :: e_w :: a_w :: v_w :: _)
+          | Wire.List (op :: e_w :: a_w :: v_w :: _)
             when op = Wire.keyword "db/add" ->
               if
                 SSet.mem (Transit_codec.to_string e_w) poisoned
@@ -2110,7 +2117,7 @@ let unapply_persisted_pending_txs repo (conn : conn) : unapply_result =
                    datoms resurrects an entity the server dropped, and
                    the pending delete then fails replay as vacuous so
                    the resurrection never unwinds *)
-                entity_of_wire_ref db e_w = None
+                entity_of_wire_ref db (deletion_target e_w) = None
                 && (match Sync_apply.tx_item_block_uuid db e_w with
                     | Some u ->
                         not (SSet.mem u remote_deleted)
@@ -2119,7 +2126,7 @@ let unapply_persisted_pending_txs repo (conn : conn) : unapply_result =
                 match a_w with
                 | Wire.Keyword a | Wire.Symbol a
                   when not (snd (attr_class db a)) ->
-                    phantom_intact e_w a
+                    phantom_intact e_w a v_w
                 | _ -> true)
           | _ -> true)
         items
@@ -2156,16 +2163,10 @@ let unapply_persisted_pending_txs repo (conn : conn) : unapply_result =
             (uuids, stamps) (stored_items e.un_normalized_tx_data))
         ([], Int_set.empty) unconfirmed
     in
-    (* a reversed db/retract undoes the value this row's forward tx
-       added — but only while unconfirmed state still owns the live
-       datom. Two clients can create the same deterministic-uuid entity
-       (e.g. a property) while offline; the peer's confirmed tx then
-       lands the SAME (e,a,v) on this conn before the local row is
-       unapplied. The live datom carries a confirmed stamp: retracting
-       it strips state the server owns, collapsing the shared entity
-       to a shell. Skip the retract when the matching datom is
-       confirmed-owned; a still-unconfirmed datom belongs to pending
-       state and retracts normally *)
+    (* Undoing a later row can restore a pending value with a fresh
+       tx stamp. Only the original graph's stamps can tell us whether a
+       matching datom already belonged to a confirmed edit. *)
+    let original = Conn.db conn in
     let confirmed_owned_retract (db : db) (item : Wire.t) : bool =
       match item with
       | Wire.Array (op :: e_w :: a_w :: v_w :: _)
@@ -2202,7 +2203,7 @@ let unapply_persisted_pending_txs repo (conn : conn) : unapply_result =
                          d.a = a && value_eq v_w d.v
                          && not (Int_set.mem d.tx unconfirmed_tx_stamps))
                       (fun () ->
-                         Datascript.datoms db Datascript.Eavt ~e:ent.id
+                         Datascript.datoms original Datascript.Eavt ~e:ent.id
                            () ()))
           | _ -> false)
       | _ -> false
