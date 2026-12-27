@@ -19,6 +19,7 @@ type cursor = {
 
 type cell = {
   x : int;
+  wide : bool;
   text : string;
   flags : int;
   foreground : rgb option;
@@ -138,14 +139,14 @@ let parse_frame data =
       let y = take_i32 () in
       let cell_count = take_u16 () in
       let cells = Array.make cell_count
-        { x = 0; text = ""; flags = 0; foreground = None; background = None;
+        { x = 0; wide = false; text = ""; flags = 0; foreground = None; background = None;
           underline = None; selected = false }
       in
       for cell_index = 0 to cell_count - 1 do
         let x = take_u16 () in
         let flags = take_u16 () in
         let selected = take_u8 () <> 0 in
-        let color_mask = take_u8 () in
+        let mask = take_u8 () in
         let foreground_rgb = take_rgb () in
         let background_rgb = take_rgb () in
         let underline_rgb = take_rgb () in
@@ -154,10 +155,10 @@ let parse_frame data =
         let text = String.sub data !pos text_length in
         pos := !pos + text_length;
         cells.(cell_index) <-
-          { x; text; flags;
-            foreground = if color_mask land 1 <> 0 then Some foreground_rgb else None;
-            background = if color_mask land 2 <> 0 then Some background_rgb else None;
-            underline = if color_mask land 4 <> 0 then Some underline_rgb else None;
+          { x; text; flags; wide = mask land 8 <> 0;
+            foreground = if mask land 1 <> 0 then Some foreground_rgb else None;
+            background = if mask land 2 <> 0 then Some background_rgb else None;
+            underline = if mask land 4 <> 0 then Some underline_rgb else None;
             selected }
       done;
       viewport_rows.(row_index) <- { y; cells }
