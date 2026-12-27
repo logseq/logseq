@@ -63,11 +63,12 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
   Signal.on_dispose ctx.ui_scope invalidate;
   let choices model results =
     let title = match results with Ready (q, _) -> q | _ -> "" in
+    let title_key = Ui_unicode.name_key title in
     let documents = match results with
       | Searching | Failed -> []
       | Ready (_, rows) when title <> "" && not (List.exists (function
           | { target = Document (L.Page _); title = name; _ } ->
-              Ui_unicode.name_key name = Ui_unicode.name_key title
+              Ui_unicode.name_key name = title_key
           | _ -> false) rows) ->
           rows @ [{ title = I18n.t1 "split.search/create-page" title;
              icon = "plus"; target = Create title }]
