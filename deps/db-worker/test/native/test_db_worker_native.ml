@@ -1721,7 +1721,7 @@ let expected_db_core_thread_apis =
   ; "thread-api/db-sync-rehydrate-large-titles"
   ; "thread-api/db-sync-import-prepare"; "thread-api/db-sync-import-rows-chunk"
   ; "thread-api/db-sync-import-finalize"; "thread-api/release-access-handles"
-  ; "thread-api/db-exists"; "thread-api/export-db-binary"
+  ; "thread-api/db-exists"; "thread-api/export-db-binary"; "thread-api/export-zip-snapshot"
   ; "thread-api/import-file-graph"; "thread-api/cancel-import-file-graph"
   ; "thread-api/export-client-ops-db-binary"
   ; "thread-api/backup-db-sqlite"; "thread-api/import-db-binary"
@@ -2249,7 +2249,7 @@ let test_backup_undo_assets () =
     in
     let options = Wire.Map [Wire.Keyword "asset-exclusions?", Wire.Bool true] in
     let excluded () =
-      let result = invoke "thread-api/export-db-binary" [Wire.String repo; options] in
+      let result = invoke "thread-api/export-zip-snapshot" [Wire.String repo] in
       Wire.get "excluded-assets" result
     in
     let conn = open_graph () in

@@ -7,8 +7,7 @@ let save ~graph ~filename format =
       Ui_services.files_download_binary ~filename ~mime:"application/octet-stream" data;
       Js.Promise.resolve ()
   | `Zip ->
-      let* result = Runtime.invoke2 "thread-api/export-db-binary"
-          (Wire.String graph) Graphs_ops.zip_options in
+      let* result = Runtime.invoke1 "thread-api/export-zip-snapshot" (Wire.String graph) in
       let data = match Wire.get result "database" with
         | Some (Wire.Binary data) -> data
         | _ -> failwith "Missing ZIP database snapshot" in

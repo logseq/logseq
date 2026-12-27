@@ -275,8 +275,20 @@ let () =
         Pw.eval_js_arg env
           {|async uuid => {
             const original = window.showSaveFilePicker;
-            let bytes;
+            const post = Worker.prototype.postMessage;
+            let bytes, binarySize = 0;
+            const workers = new Set();
+            const record = ({data}) => {
+              const value = data?.value;
+              if (Array.isArray(value) && value[0] instanceof Uint8Array)
+                binarySize = value[0].byteLength;
+            };
             try {
+              Worker.prototype.postMessage = function (...args) {
+                workers.add(this);
+                this.addEventListener("message", record);
+                return post.apply(this, args);
+              };
               window.showSaveFilePicker = async () => ({
                 createWritable: async () => ({
                   write: async data => { bytes = data; }, close: async () => {}
@@ -292,12 +304,17 @@ let () =
                 const length = view.getUint16(offset + 26, true);
                 const extra = view.getUint16(offset + 28, true);
                 const start = offset + 30;
-                names.push(new TextDecoder().decode(bytes.subarray(start, start + length)));
+                const name = new TextDecoder().decode(bytes.subarray(start, start + length));
+                if (name === "db.sqlite" && (!binarySize || binarySize !== size))
+                  throw new Error("ZIP database did not arrive as a binary worker payload");
+                names.push(name);
                 offset = start + length + extra + size;
               }
               if (!names.includes("db.sqlite")) throw new Error("Missing ZIP database");
               return names.includes("assets/" + uuid + ".png");
             } finally {
+              Worker.prototype.postMessage = post;
+              for (const worker of workers) worker.removeEventListener("message", record);
               window.showSaveFilePicker = original;
             }
           }|}
