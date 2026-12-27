@@ -164,15 +164,20 @@
 (hsx/defc ls-textarea
   [{:keys [on-change] :as props}]
   (let [*el (hooks/use-ref nil)
+        ;; whether the composition in progress is this textarea's
+        *composing? (hooks/use-ref false)
         skip-composition? (state/use-sub :editor/action)
         on-composition (fn [e]
                          (if skip-composition?
                            (on-change e)
                            (case e.type
                              "compositionend" (do
+                                                (hooks/set-ref! *composing? false)
                                                 (state/set-editor-in-composition! false)
                                                 (on-change e))
-                             (state/set-editor-in-composition! true))))
+                             (do
+                               (hooks/set-ref! *composing? true)
+                               (state/set-editor-in-composition! true)))))
         props (assoc props
                      :ref *el
                      "data-testid" "block editor"
@@ -205,6 +210,10 @@
             (when el
               (.removeEventListener el "select" select-handler)
               (.removeEventListener el "mouseup" mouseup-handler))
+            ;; a composition doesn't outlive its textarea: gone with it,
+            ;; it's over, whether or not it ended here
+            (when (hooks/deref *composing?)
+              (state/set-editor-in-composition! false))
             (when-let [on-unmount (:on-unmount props)]
               (on-unmount)))))
      [])

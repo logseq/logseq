@@ -2680,29 +2680,33 @@
                   (mobile-util/mobile-focus-hidden-input)
                   (editor-handler/clear-selection!)
                   (editor-handler/unhighlight-blocks!)
-                  (when-let [editing-block (state/get-edit-block)]
-                    (when-not (= (:block/uuid editing-block) (:block/uuid block))
-                      (editor-handler/save-current-block!)))
-                  (p/do!
-                   (state/pub-event! [:editor/save-code-editor])
+                  ;; the block edited saved first: mid-IME-composition, once
+                  ;; that has ended, and not at all if the editor has moved on
+                  (p/let [edit? (if-let [editing-block (state/get-edit-block)]
+                                  (or (= (:block/uuid editing-block) (:block/uuid block))
+                                      (editor-handler/<save-to-edit-another-block!))
+                                  true)]
+                    (when edit?
+                      (p/do!
+                       (state/pub-event! [:editor/save-code-editor])
 
-                   (when-not (:block.temp/load-status (db/entity (:db/id block)))
-                     (db-async/<get-block (state/get-current-repo) (:db/id block) {:children? false}))
+                       (when-not (:block.temp/load-status (db/entity (:db/id block)))
+                         (db-async/<get-block (state/get-current-repo) (:db/id block) {:children? false}))
 
-                   (let [cursor-range (if mobile? mobile-range (get-cursor-range))
-                         block (db/entity (:db/id block))
-                         content (:block/title block)]
+                       (let [cursor-range (if mobile? mobile-range (get-cursor-range))
+                             block (db/entity (:db/id block))
+                             content (:block/title block)]
 
-                     (state/set-editing!
-                      edit-input-id
-                      content
-                      block
-                      cursor-range
-                      {:db (db/get-db)
-                       :move-cursor? false
-                       :container-id (:container-id config)}))
+                         (state/set-editing!
+                          edit-input-id
+                          content
+                          block
+                          cursor-range
+                          {:db (db/get-db)
+                           :move-cursor? false
+                           :container-id (:container-id config)}))
 
-                   (state/set-selection-start-block! block-dom-element)))))))))))
+                       (state/set-selection-start-block! block-dom-element)))))))))))))
 
 (hsx/defc dnd-separator-wrapper
   [_block block-id top?]

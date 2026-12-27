@@ -1,7 +1,8 @@
 (ns frontend.handler.editor-leave-test
   "Ways out of the editor that save the block being edited and leave once
   that save has landed (Esc, a click outside, following a link, zooming),
-  while the save is on its way and the editor still open"
+  while the save is on its way and the editor still open; and a click into
+  another block mid-IME-composition, which saves the block once it ends"
   (:require [cljs.test :refer [is]]
             [frontend.db :as db]
             [frontend.handler.editor :as editor]
@@ -329,3 +330,89 @@
           (p/delay 0)
           (is (= [[:save "b3"] [:save "b3"] [:redirect (:parent zoomed-in)]] (did))
               "once the text typed is saved, the zoom out to the parent")))))))
+
+;; ---------------------------------------------------------------------------
+;; A click into another block, mid-IME-composition
+
+(deftest-async a-click-into-another-block-mid-composition-saves-once-it-ends
+  (p/do!
+   (with-editor
+     []
+     (fn [{:keys [edit! type! did saved]}]
+       (p/do!
+        (edit! "b3")
+        (type! " edited")
+        (state/set-editor-in-composition! true)
+        (type! "你")
+        (let [click (editor/<save-to-edit-another-block!)]
+          (p/do!
+           (p/delay 10)
+           (is (= [] (did)) "mid-composition, nothing saved: the click waits")
+           (is (waiting-on-the-editor?) "the click waits for the composition to end")
+           ;; the composition commits: its text in the editor, then it ends
+           (type! "好")
+           (state/set-editor-in-composition! false)
+           (p/let [go? click]
+             (is (true? go?) "once it has ended, the click goes on")
+             (is (= [[:save "b3"]] (did)) "the block is saved first")
+             (is (= ["b3 edited你好"] (saved)) "with the text committed")
+             (is (not (waiting-on-the-editor?)) "nothing left waiting")))))))
+   (editor-clear!)))
+
+(deftest-async a-click-mid-composition-goes-on-at-once-with-no-composition
+  (with-editor
+    []
+    (fn [{:keys [edit! type! did]}]
+      (p/do!
+       (edit! "b3")
+       (type! " edited")
+       (is (true? (editor/<save-to-edit-another-block!)) "the click goes on at once")
+       (is (= [[:save "b3"]] (did)) "the block saved")))))
+
+(deftest-async a-click-mid-composition-that-never-ends-holds-nothing
+  (p/do!
+   (with-editor
+     []
+     (fn [{:keys [edit! type! did editing]}]
+       (p/do!
+        (edit! "b3")
+        (type! " edited")
+        (state/set-editor-in-composition! true)
+        (type! "你")
+        (let [click (editor/<save-to-edit-another-block!)
+              click' (editor/<save-to-edit-another-block!)]
+          (p/do!
+           (p/delay 50)
+           (is (= [] (did)) "the composition goes on: nothing saved, the clicks wait")
+           (is (= "b3" (editing)) "b3 is still edited")
+           ;; the edit ends another way, the composition never ended
+           (edit! "b4")
+           (p/let [go? click
+                   go'? click']
+             (is (not go?) "the click doesn't go on once the edit is left")
+             (is (not go'?) "nor does the other")
+             (is (= [] (did)) "nothing saved from the composition")
+             (is (not (waiting-on-the-editor?)) "nothing left waiting")
+             (is (= "b4" (editing)) "b4 is edited")))))))
+   (editor-clear!)))
+
+(deftest-async the-latest-click-mid-composition-is-the-one-that-goes-on
+  (p/do!
+   (with-editor
+     []
+     (fn [{:keys [edit! type! did]}]
+       (p/do!
+        (edit! "b3")
+        (state/set-editor-in-composition! true)
+        (type! "你")
+        (let [click (editor/<save-to-edit-another-block!)
+              click' (editor/<save-to-edit-another-block!)]
+          (p/do!
+           (p/delay 10)
+           (state/set-editor-in-composition! false)
+           (p/let [go? click
+                   go'? click']
+             (is (not go?) "the earlier click doesn't go on")
+             (is (true? go'?) "the latest one does")
+             (is (= [[:save "b3"]] (did)) "the block saved once")))))))
+   (editor-clear!)))

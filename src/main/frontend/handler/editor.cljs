@@ -1385,20 +1385,53 @@
 (defn- <editor-text-saveable
   "A promise that resolves once the editor, in `edit`, can save its text
    (the composition ended, the menu closed), or has left `edit`. However
-   long that takes, the editor stays as usable as ever, its text in it."
-  [edit]
-  (let [saveable (p/deferred)
-        k [::text-saveable (random-uuid)]
-        ;; the composition, the menu, the edit
-        refs [state/state (:editor/action @state/state)
-              (:editor/editing? @state/state) (:editor/session @state/state)]
-        check (fn [& _]
-                (when (or (not= edit (current-edit)) (not (editor-text-unsaveable?)))
-                  (doseq [r refs] (remove-watch r k))
-                  (p/resolve! saveable nil)))]
-    (doseq [r refs] (add-watch r k check))
-    (check)
-    saveable))
+   long that takes, the editor stays as usable as ever, its text in it.
+   `unsaveable?`, if given, is what it waits on instead of
+   `editor-text-unsaveable?`."
+  ([edit]
+   (<editor-text-saveable edit editor-text-unsaveable?))
+  ([edit unsaveable?]
+   (let [saveable (p/deferred)
+         k [::text-saveable (random-uuid)]
+         ;; the composition, the menu, the edit
+         refs [state/state (:editor/action @state/state)
+               (:editor/editing? @state/state) (:editor/session @state/state)]
+         check (fn [& _]
+                 (when (or (not= edit (current-edit)) (not (unsaveable?)))
+                   (doseq [r refs] (remove-watch r k))
+                   (p/resolve! saveable nil)))]
+     (doseq [r refs] (add-watch r k check))
+     (check)
+     saveable)))
+
+(defonce ^:private *click-into-another-block
+  ;; The latest click into another block waiting for the IME composition in
+  ;; the editor to end (`<save-to-edit-another-block!`)
+  (atom nil))
+
+(defn <save-to-edit-another-block!
+  "Saves the block being edited before a click into another block has the
+   editor edit that one, and resolves to whether it still is to. Text in an
+   IME composition in progress isn't the block's yet, and a save would
+   break the composition; the editor, gone to the other block, would lose
+   it. So the click waits for the composition to end (the browser commits
+   it as the click takes the focus away, or the IME does), the editor open
+   and as usable as ever, and saves the text committed then. However long
+   that takes, nothing else waits on it. It's no longer to if, meanwhile,
+   the editor has left that edit or its input is gone, or another such
+   click came since: the user, or that click, moved on."
+  []
+  (if-not (and (state/editor-in-composition?) (state/get-input))
+    (do (save-current-block!) true)
+    (let [edit (current-edit)
+          click (reset! *click-into-another-block (random-uuid))]
+      (p/do!
+       (<editor-text-saveable edit state/editor-in-composition?)
+       (when (and (= edit (current-edit))
+                  (= click @*click-into-another-block)
+                  (state/get-input))
+         (save-current-block!)
+         true)))))
 
 (defn- leave-edit-once-saved!
   "Saves the block being edited, then, the editor still in that `edit`,
