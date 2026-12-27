@@ -7654,7 +7654,7 @@ let () =
       let edn_bytes_path = Node.Path.join [| root; "bytes.edn" |] in
       let sqlite_path = Node.Path.join [| root; "graph.sqlite" |] in
       let db_path = Node.Path.join [| root; "graph.db" |] in
-      let title = unicode_text [| 0x4e2d; 0x6587; 0x6807; 0x9898 |] in
+      let title = {js|Â£中|js} in
       let imported_title = {js|Â£中é😀x|js} in
       try
         ignore
@@ -7665,7 +7665,7 @@ let () =
                    ~data:
                      (Edn_util.map
                         [
-                          (Edn_util.keyword "title", Edn_util.string "中文标题");
+                          (Edn_util.keyword "title", Edn_util.string title);
                           (Edn_util.keyword "count", Edn_util.int 2);
                         ]))));
         expect_named_contains "edn file preserves utf8" (read_file edn_path)

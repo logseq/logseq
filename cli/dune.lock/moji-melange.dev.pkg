@@ -1,0 +1,15 @@
+(version dev)
+
+(build
+ (all_platforms ((dune))))
+
+(depends
+ (all_platforms
+  (ocaml melange)))
+
+(source
+ (fetch
+  (url
+   git+https://github.com/logseq/moji.git#a682256998f51d977e37d91300de6091c6e5fde8)))
+
+(dev)
