@@ -342,6 +342,7 @@ let () =
       ; {expr|(clojure.string/split "abc" #"^." 3)|expr}, [""; ""; "c"]
       ; {expr|(clojure.string/split "中文" #"")|expr}, [""; "中"; "文"]
       ; {expr|(clojure.string/split "中😀x文" #"\ud83d\ude00x")|expr}, ["中"; "文"]
+      ; {expr|(clojure.string/split "a😁b" #"\ud83d\ude00?")|expr}, ["a"; "😁"; "b"]
       ; {expr|(clojure.string/split "a\\u0041b" #"\\u0041")|expr}, ["a"; "b"]
       ; {expr|(clojure.string/split "" #":")|expr}, [""]
       ; {expr|(clojure.string/split "a.b" ".")|expr}, ["a"; "b"]

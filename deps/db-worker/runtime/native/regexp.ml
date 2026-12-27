@@ -29,7 +29,13 @@ let translate s =
     then Some (hex_val (i + 2))
     else None
   in
-  let rec loop i =
+  let add_literal ~in_class ~next literal =
+    if not in_class && String.length literal > 1 && next < n
+       && String.contains "?*+{" s.[next]
+    then Buffer.add_string b ("(?:" ^ literal ^ ")")
+    else Buffer.add_string b literal
+  in
+  let rec loop in_class i =
     if i < n then
       match escape_at i with
       | Some first ->
@@ -44,14 +50,20 @@ let translate s =
           in
           if first < 0x80 && String.contains "[]\\^$.|?*+(){}" (Char.chr first)
           then Buffer.add_char b '\\';
-          Buffer.add_string b (Moji.Utf8.to_string (Moji.of_scalar scalar));
-          loop (i + if Option.is_some second then 12 else 6)
+          let next = i + if Option.is_some second then 12 else 6 in
+          add_literal ~in_class ~next (Moji.Utf8.to_string (Moji.of_scalar scalar));
+          loop in_class next
+      | None when Char.code s.[i] >= 0x80 ->
+          let width = Uchar.utf_decode_length (String.get_utf_8_uchar s i) in
+          add_literal ~in_class ~next:(i + width) (String.sub s i width);
+          loop in_class (i + width)
       | None ->
           let width = if s.[i] = '\\' && i + 1 < n then 2 else 1 in
           Buffer.add_substring b s i width;
-          loop (i + width)
+          let in_class = match s.[i] with '[' -> true | ']' -> false | _ -> in_class in
+          loop in_class (i + width)
   in
-  loop 0;
+  loop false 0;
   Buffer.contents b
 
 (* cljs re-pattern is case-sensitive; (?i) maps to CASELESS. *)
