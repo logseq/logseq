@@ -96,8 +96,13 @@
                    (p/let [_ (p/delay 1)]
                      (throw (ex-info "the api rejected" {:test/failure :async-reject}))))
    :rejected-type-error (fn [& _] (p/let [_ (p/delay 1)] (type-error)))
+   ;; an ex-info whose data doesn't all write: a fn in it
+   :unwritable-data (fn [& _] (throw (ex-info "the api threw" {:test/failure :unwritable-data
+                                                              :test/fn (fn [])})))
    ;; a fn doesn't write to transit
-   :unwritable-result (fn [& _] {:value (fn [])})})
+   :unwritable-result (fn [& _] {:value (fn [])})
+   ;; the same, its key the error's too: the error, written next, is right
+   :unwritable-message (fn [& _] {:message (fn [])})})
 
 (defn rejected-with-name
   "Checks that `outcome` is a rejection with an ex-info carrying `qkw` as

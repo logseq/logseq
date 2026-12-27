@@ -39,6 +39,14 @@
     (rejected-with-name "a TypeError rejected" type-error-rejected
                         :thread-api/test-call #"TypeError" {})))
 
+(deftest-async invoke-db-worker-rejects-with-what-of-the-errors-data-writes
+  ;; the rest of it as text: the error's message and its data that writes
+  ;; still say what failed (the node daemon makes its response of them)
+  (p/let [[_ e :as outcome] (invoke-outcome (:unwritable-data failing-apis))]
+    (rejected-with-name "an ex-info whose data doesn't all write" outcome
+                        :thread-api/test-call "the api threw" {:test/failure :unwritable-data})
+    (is (string? (:test/fn (ex-data e))) "what doesn't write, as text")))
+
 (deftest-async invoke-db-worker-rejects-for-an-unknown-thread-api
   (p/let [outcome (invoke-outcome nil)]
     (rejected-with-name "no such thread-api" outcome
@@ -51,8 +59,11 @@
     (is (false? @called?) "the thread-api isn't called")))
 
 (deftest-async invoke-db-worker-rejects-when-the-value-doesnt-write
-  (p/let [outcome (invoke-outcome (:unwritable-result failing-apis))]
-    (rejected-with-name "a value with a fn" outcome :thread-api/test-call #"." {})))
+  (p/let [outcome (invoke-outcome (:unwritable-result failing-apis))
+          message-outcome (invoke-outcome (:unwritable-message failing-apis))]
+    (rejected-with-name "a value with a fn" outcome :thread-api/test-call #"Cannot write" {})
+    (rejected-with-name "a value with a fn as its :message" message-outcome
+                        :thread-api/test-call #"Cannot write" {})))
 
 (deftest-async invoke-db-worker-rejects-when-the-value-doesnt-read
   (p/let [outcome (with-comlink-worker
@@ -106,7 +117,11 @@
                   "the api rejected" {:test/failure :async-reject}]
                  ["no such thread-api" nil "[]" "not found thread-api: thread-api/test-call" {}]
                  ["args that don't read" (fn [& _] :called) "[\"^ \",\"~:broken" #"." {}]
-                 ["a value that doesn't write" (:unwritable-result failing-apis) "[]" #"." {}]]
+                 ["a value that doesn't write" (:unwritable-result failing-apis) "[]" #"Cannot write" {}]
+                 ["a value that doesn't write, a fn its :message" (:unwritable-message failing-apis) "[]"
+                  #"Cannot write" {}]
+                 ["an ex-info whose data doesn't all write" (:unwritable-data failing-apis) "[]"
+                  "the api threw" {:test/failure :unwritable-data}]]
           outcomes (p/all
                     (for [[what api args-transit-str message data] cases]
                       (p/let [outcome (remote-function-outcome api args-transit-str)]
