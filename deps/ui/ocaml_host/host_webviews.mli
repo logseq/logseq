@@ -35,6 +35,7 @@ type state = {
   mutable load_generation : int;
   mutable browser_token : (string * int) option;
   mutable browser_node : int option;
+  mutable browser_request : [ `Idle | `Loading of string | `Stopped ];
   mutable browser_committed : string;
   mutable browser_command : string;
   mutable browser_min_width : float;
@@ -76,6 +77,7 @@ val forward_sdl_event :
   hit_path:(x:float -> y:float -> int list) ->
   Lui_sdl3.Event.t -> Lui_sdl3.Event.event -> bool
 val focus_browser : t -> int -> unit
+val focus_page : t -> int -> bool
 val clear_focus : t -> unit
 val has_keyboard_focus : t -> bool
 val text_input_area : t -> ((int * int * int * int) * bool) option

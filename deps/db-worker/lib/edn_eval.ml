@@ -54,28 +54,21 @@ let split_regex text pattern limit =
       let length = String.length text in
       let finish start pieces =
         trim (List.rev (String (String.sub text start (length - start)) :: pieces)) in
-      let advance position =
-        if position >= length then length + 1
-        else
-          let remaining = String.sub text position (length - position) in
-          let character = Unicode.js_sub remaining 0 1 in
-          let complete_character = if character = "" then Unicode.js_sub remaining 0 2 else character in
-          position + String.length complete_character in
-      let rec loop start position pieces =
-        if position > length then finish start pieces
-        else match Regexp.exec ~pos:position regex text with
-        | None -> finish start pieces
-        | Some found when found.offset = found.last && found.offset = start ->
-            loop start (advance found.last) pieces
-        | Some found when found.offset = found.last && found.last = length -> finish start pieces
-        | Some found ->
-            let pieces = String (String.sub text start (found.offset - start)) :: pieces in
-            let _, pieces = Array.fold_left (fun (index, acc) group ->
-              index + 1, if index = 0 then acc
-              else (match group with Some text -> String text | None -> Nil) :: acc)
-              (0, pieces) found.groups in
-            loop found.last (if found.last = found.offset then advance found.last else found.last) pieces in
-      loop 0 0 []
+      let rec loop start pieces hits =
+        match hits () with
+        | Seq.Nil -> finish start pieces
+        | Seq.Cons ((found : Regexp.re_match), rest) ->
+            if found.offset = found.last && found.offset = start then
+              loop start pieces rest
+            else if found.offset = found.last && found.last = length then finish start pieces
+            else
+              let pieces = String (String.sub text start (found.offset - start)) :: pieces in
+              let _, pieces = Array.fold_left (fun (index, acc) group ->
+                index + 1, if index = 0 then acc
+                else (match group with Some text -> String text | None -> Nil) :: acc)
+                  (0, pieces) found.groups in
+              loop found.last pieces rest in
+      loop 0 [] (Regexp.matches regex text)
   end
 
 let literal_pattern text =

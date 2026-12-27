@@ -972,24 +972,17 @@ let display_context_keys =
   ; "publishing?"; "state-hide-empty-properties?"; "show-empty-and-hidden-properties?" ]
 
 let require_display_context (context : Wire.t) : (string * bool) list =
+  let invalid () =
+    fail "Invalid block display properties context" [ (Wire.keyword "context", context) ]
+  in
   match context with
-  | Wire.Map kvs
-    when List.length kvs = 7
-         && List.for_all
-              (fun (k, v) ->
-                match k, v with
-                | Wire.Keyword k', Wire.Bool _ when List.mem k' display_context_keys ->
-                    true
-                | _ -> false)
-              kvs ->
-      List.map
-        (fun (k, v) ->
-          match k, v with
-          | Wire.Keyword k', Wire.Bool b -> (k', b)
-          | _ -> assert false)
-        kvs
-  | _ ->
-      fail "Invalid block display properties context" [ (Wire.keyword "context", context) ]
+  | Wire.Map kvs when List.length kvs = List.length display_context_keys ->
+      List.map (fun key ->
+          match List.assoc_opt (Wire.Keyword key) kvs with
+          | Some (Wire.Bool value) -> key, value
+          | _ -> invalid ())
+        display_context_keys
+  | _ -> invalid ()
 
 (* normalize-entity-value — returns (normalized wire, uuid list) *)
 let rec normalize_entity_value (v : Wire.t) : Wire.t * string list =

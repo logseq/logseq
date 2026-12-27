@@ -149,22 +149,7 @@ let graph_name (repo : string) : string =
 
 (* encodeGraph — encodeURIComponent then %20->' ', '~'->%7E, '%'->'~'. *)
 let encode_graph (repo : string) : string =
-  let name = graph_name repo in
-  let unreserved c =
-    (c >= 'A' && c <= 'Z')
-    || (c >= 'a' && c <= 'z')
-    || (c >= '0' && c <= '9')
-    || c = '-' || c = '_' || c = '.' || c = '!' || c = '*'
-    || c = '\'' || c = '(' || c = ')'
-  in
-  let b = Buffer.create (String.length name) in
-  String.iter
-    (fun c ->
-       if c = ' ' then Buffer.add_char b ' '
-       else if unreserved c then Buffer.add_char b c
-       else Buffer.add_string b (Printf.sprintf "~%02X" (Char.code c)))
-    name;
-  Buffer.contents b
+  Graph_dir.encode_graph_dir_name (graph_name repo)
 
 let canonical_root (root : string) : string =
   if root = "" then fail ~code:"missing-root-dir" "root-dir is required";

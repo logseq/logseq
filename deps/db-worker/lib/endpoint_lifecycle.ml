@@ -377,10 +377,11 @@ let remove_file_if_present path =
                through this sidecar cleanup path. *)
             if is_dir then Db_worker_effect.pure () else File_sys.remove path))
 
-(* A creation-owned target may already contain the worker's log directory
-   before the first request (native lifecycle admission creates the graph
-   directory). Anything else means the name belongs to an existing graph or
-   another import and must not be opened as a fresh import target. *)
+let check_storage ~create repo =
+  if Sqlite.pooled_runtime () then Db_worker_effect.pure ()
+  else Graph_storage_key.check ~graphs_dir:(Root_dir.worker_db_dir ()) ~repo ~create
+
+(* A new target may already have an admission log and a verified key. *)
 let graph_storage_occupied repo =
   if Sqlite.pooled_runtime () then Sqlite.db_exists ~repo
   else
@@ -389,7 +390,8 @@ let graph_storage_occupied repo =
       | false -> Db_worker_effect.pure false
       | true ->
           Db_worker_effect.map
-            (fun entries -> List.exists ((<>) "log") entries)
+            (fun entries -> List.exists (fun entry ->
+                 entry <> "log" && entry <> Graph_storage_key.marker) entries)
             (File_sys.readdir dir))
 
 let search_db_files repo =
@@ -398,6 +400,7 @@ let search_db_files repo =
 
 let prepare_fresh_storage repo =
   let open Db_worker_effect.Infix in
+  check_storage ~create:false repo >>= fun () ->
   graph_storage_occupied repo >>= fun occupied ->
   if occupied then Db_worker_effect.error (Failure "Import target is already in use")
   else if Sqlite.pooled_runtime () then Db_worker_effect.pure []
@@ -441,7 +444,10 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
            ensure_open ();
            let ensure_dir =
              if Sqlite.pooled_runtime () then Db_worker_effect.pure ()
-             else File_sys.mkdir_p (db_dir repo)
+             else
+               let open Db_worker_effect.Infix in
+               File_sys.mkdir_p (db_dir repo) >>= fun () ->
+               check_storage ~create:true repo
            in
            Db_worker_effect.bind ensure_dir (fun () ->
            ensure_open ();
@@ -913,6 +919,9 @@ let create_or_open_db ?before_restore args =
           if exists then open_admitted_db ?before_restore args
           else Db_worker_effect.error (Failure storage_name_error))
       else Db_worker_effect.error (Failure storage_name_error)
+  | Wire.String repo :: _ ->
+      Db_worker_effect.bind (check_storage ~create:false repo)
+        (fun () -> open_admitted_db ?before_restore args)
   | _ -> open_admitted_db ?before_restore args)
 
 (* cljs sync-crypt/cancel-ui-requests! {:reason <r> :repo repo} *)
@@ -1004,7 +1013,7 @@ let unlink_graph_storage args =
       let prepared =
         if Sqlite.pooled_runtime () then
           Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo)
-        else Db_worker_effect.pure ()
+        else check_storage ~create:false repo
       in
       Db_worker_effect.bind prepared (fun () ->
       cancel_ui_requests "unsafe-unlink-db" repo;

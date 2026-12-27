@@ -1004,6 +1004,11 @@ let test_page_prefix_keeps_whitespace_prefixed_pages () =
         (List.filter_map (fun row -> row.Search_index.title) rows) Fun.id)
 
 let test_highlight_unicode_case_expansion_offsets () =
+  let marked s = mk_open ^ s ^ mk_close in
+  check_eq "multiple original spans after astral characters and case expansion"
+    ("😀\n😀İ " ^ marked "One" ^ " é " ^ marked "TWO" ^ " 中")
+    (Option.get (Search_index.ensure_highlighted_snippet None
+      (Some "😀\n😀İ One é TWO 中") "one two"));
   let terms = [ "i"; "\u{0307}" ] in
   check "both terms contribute to vector ranking on a single scalar"
     (Search_index.matched_term_set (Some "\u{0130}") terms = terms);

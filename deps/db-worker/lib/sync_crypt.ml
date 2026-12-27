@@ -338,8 +338,9 @@ let legacy_string_of_utf8_bytes (bytes : string) : string =
       Unicode.of_utf16_units units
 
 let string_of_utf8_bytes bytes =
-  try Unicode.decode_utf8_strict bytes with Invalid_argument _ ->
-    legacy_string_of_utf8_bytes bytes
+  match Unicode.decode_utf8_strict bytes with
+  | Some text -> text
+  | None -> legacy_string_of_utf8_bytes bytes
 
 let encrypt_text_impl (aes_key : Wire.t) (text : string) : Wire.t t =
   run (fun () ->

@@ -27,3 +27,11 @@
   (pps melange.ppx lui.ppx)))
 
 (rule (copy ../core_plugins/web_bundle.ml workspace_runtime.ml))
+
+; Share the worker sources across the two Dune projects.
+(rule
+ (target browser_asset_path.ml)
+ (deps (universe))
+ (action
+  (with-stdout-to %{target}
+   (run sh -c "cat \"$DUNE_SOURCEROOT/../db-worker/runtime/melange/browser_asset_path.ml\""))))

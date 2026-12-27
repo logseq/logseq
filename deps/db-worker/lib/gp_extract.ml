@@ -23,10 +23,6 @@ let path_to_file_body (path : string) : string =
     | None -> file_name
   else file_name
 
-let safe_url_decode (s : string) : string =
-  if Common_util.str_includes s "%" then Common_util.safe_decode_uri_component s
-  else s
-
 (* extract/decode-namespace-underlines *)
 let decode_namespace_underlines (s : string) : string =
   Common_util.str_replace_all s "___" "/"
@@ -38,11 +34,12 @@ let make_valid_namespaces (title : string) : string =
   |> List.filter (fun s -> s <> "")
   |> String.concat "/"
 
+let safe_url_decode = Common_util.decode_url_escapes
+
 let tri_lb_title_parsing (file_name : string) : string =
   file_name
   |> decode_namespace_underlines
-  |> Regexp.replace_all Common_util.url_encoded_pattern
-       ~f:(fun ~match_ ~groups:_ ~offset:_ ~input:_ -> safe_url_decode match_)
+  |> safe_url_decode
   |> make_valid_namespaces
 
 let legacy_title_parsing (file_name_body : string) : string =

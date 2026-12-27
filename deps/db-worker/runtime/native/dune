@@ -22,8 +22,7 @@
   threads.posix
   logseq-native-http
   moji
-  re
-  re.pcre
+  codemirror-ml.regexp.native
   yojson
   ptime
   digestif

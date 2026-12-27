@@ -593,7 +593,9 @@ let shell (ms : Model.t Signal.signal) : t =
                         ~grow:1.
                         [ header ms
                         ; (if Ui_services.env_publishing () then main_content ms
-                           else Layout_view.render ms ~main_content:(main_content ms)) ]))
+                           else scoped (fun context ->
+                             Chats_pane.observe_layout context ms (Layout_state.ensure ms);
+                             Layout_view.render ms ~main_content:(main_content ms))) ]))
         ; box ~key:"asc" ~accessibility_identifier:"app-single-container"
             []
         ]

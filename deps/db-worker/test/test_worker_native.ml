@@ -716,9 +716,16 @@ let graph_store_bulk_retract_test () =
          | Some (Storage_node (Persistent_sorted_set.Leaf [| d |])) -> d.e = 2048
          | _ -> false))
     [ "EAVT", root.storage_eavt; "AEVT", root.storage_aevt ];
+  let reduced = reopen () in
   check "remaining value survives reopening the reduced graph"
-    (datoms (db (reopen ())) Eavt ~e:2048 ~a:"probe/value" ()
+    (datoms (db reduced) Eavt ~e:2048 ~a:"probe/value" ()
      |> Seq.exists (fun d -> d.v = Int64 2047L));
+  ignore (transact_conn reduced [Retract (Entity_id 2048, "probe/value", None)]);
+  let empty = db (reopen ()) in
+  check "final retraction survives reopen in EAVT"
+    (Seq.is_empty (datoms empty Eavt ~e:2048 ()));
+  check "final retraction survives reopen in AEVT"
+    (Seq.is_empty (datoms empty Aevt ~a:"probe/value" ()));
   Sqlite.close sql
 
 let graph_store_cache_policy_restore_test () =
@@ -1019,6 +1026,52 @@ let () =
   check "oversized queries skip the substring failure table"
     (not found && index = None && allocated < 4096.);
   check "equal-length queries still match" (String_scan.index_of title title = Some 0);
+  let key = "~E4~B8~AD~F0~9F~98~80" in
+  let allocation count =
+    let input = String.concat " 中😀 " (List.init count (fun _ -> "[[Note]]")) in
+    let before = Gc.allocated_bytes () in
+    let refs = Sqlite_build.extract_basic_content_refs input in
+    let used = Gc.allocated_bytes () -. before in
+    check "import extracts each reference" (List.length refs = count && List.for_all ((=) "Note") refs);
+    used in
+  let small = allocation 128 in
+  let large = allocation 256 in
+  Printf.printf "Reference scan allocations: %.0f -> %.0f\n" small large;
+  check "doubling text and references keeps import allocation subquadratic"
+    (large < 3. *. small);
+  check "page identity distinguishes long s under Unicode matching"
+    (Db_content.replace_page_ref "[[Notes]] [[Noteſ]] [[NOTES]]" "Notes" "id1"
+     = "[[id1]] [[Noteſ]] [[id1]]");
+  check "graph keys use UTF-8 and round trip"
+    (Graph_dir.encode_graph_dir_name "中😀" = key
+     && Graph_dir.decode_canonical_graph_dir_key key = Some "中😀"
+     && Graph_dir.decode_canonical_graph_dir_key "~4E2D" = None);
+  check "URL components encode bytes and decode exactly once"
+    (Common_util.encode_uri_component "中😀" = "%E4%B8%AD%F0%9F%98%80"
+     && Common_util.decode_uri_component "中%F0%9F%98%80%2520" = Some "中😀%20"
+     && Common_util.decode_uri_component "%ED%A0%80" = None
+     && Common_util.decode_uri_component "%2" = None);
+  check "joining a URL preserves escaped separators and encoded names"
+    (Common_path.url_join "file:///a%23b/%2F/%2520" ["中😀.pdf"]
+     = "file:///a%23b/%2F/%2520/%E4%B8%AD%F0%9F%98%80.pdf");
+  check "file graph import decodes complete scalars and keeps malformed escapes"
+    (Gp_extract.tri_lb_title_parsing "%E4%B8%AD%FF%F0%9F%98%80" = "中%FF😀");
+  let replace pattern input =
+    Regexp.replace_all (Regexp.compile pattern) input
+      ~f:(fun ~match_:_ ~groups:_ ~offset:_ ~input:_ -> "|") in
+  check "Unicode regexp dot, class, range, escaped pair, NBSP and empty matches"
+    (replace "^." "中A" = "|A"
+     && replace "[中]" "中😀" = "|😀"
+     && replace "[一-龥]+" "中山😀" = "|😀"
+     && replace "." "中😀" = "||"
+     && replace "\\ud83d\\ude00" "😀x" = "|x"
+     && replace "\\s" "a b" = "a|b"
+     && replace "(?:)" "中😀x" = "|中|😀|x|");
+  check "PDF annotation names preserve Unicode and remove control characters"
+    (Gp_exporter.pdf_annotation_md_name "assets/中文😀.pdf" = "hls__中文😀.md");
+  check "split preserves the text after a matched scalar"
+    (Edn_eval.split_regex "中A" "^." 0 = [Datascript.String ""; Datascript.String "A"]
+     && Edn_eval.split_regex "😀A" "(?=A)" 0 = [Datascript.String "😀"; Datascript.String "A"]);
   check "capitalize whole scalars in journal titles"
     (Date_time_util.capitalize_all "中文  éCOLE 𐐨" = "中文  École 𐐀");
   check "page titles compose across an ASCII prefix and adjacent Hangul jamo"

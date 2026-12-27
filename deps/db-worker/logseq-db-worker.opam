@@ -33,7 +33,7 @@ depends: [
   "sqlite3" {>= "5.4.2"}
   "moji"
   "moji-melange"
-  "re"
+  "codemirror-ml"
   "yojson"
   "digestif" {>= "1.4.2"}
   "decompress"

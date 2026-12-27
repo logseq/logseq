@@ -2004,10 +2004,12 @@ let clipboard_image () =
 external open_confirmed_clipboard_file : string -> Unix.file_descr option
   = "logseq_native_open_confirmed_clipboard_file"
 
+let open_confirmed_path path =
+  let open_file = if Sys.win32 then Asset_dom.open_regular_file else open_confirmed_clipboard_file in
+  Option.map Unix.in_channel_of_descr (open_file path)
+
 let prepare_confirmed_clipboard_file ~repo path =
-  Asset_dom.prepare_path_asset ~repo (fun () ->
-    Option.map Unix.in_channel_of_descr
-      ((if Sys.win32 then Asset_dom.open_regular_file else open_confirmed_clipboard_file) path))
+  Asset_dom.prepare_path_asset ~repo (fun () -> open_confirmed_path path)
 
 let open_linux_picked_file path =
   match Unix.realpath path with

@@ -1,5 +1,6 @@
 let publishing () = false
 let desktop = true
+let supports_chats () = true
 
 let text_width_hook :
     (font_family:string -> font_size:string -> string list -> float option) ref =

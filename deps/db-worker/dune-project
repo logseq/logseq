@@ -59,6 +59,10 @@
  (url "git+https://github.com/logseq/moji.git#a682256998f51d977e37d91300de6091c6e5fde8")
  (package (name moji-melange)))
 
+(pin
+ (url "git+https://github.com/logseq/codemirror-ml.git#a273b6e10706a8bf9620f2eb620af2ccf34f33ac")
+ (package (name codemirror-ml)))
+
 (package
  (name logseq-db-worker)
  (allow_empty)
@@ -87,7 +91,7 @@
   (sqlite3 (>= 5.4.2))
   moji
   moji-melange
-  re
+  codemirror-ml
   yojson
   (digestif (>= 1.4.2))
   decompress

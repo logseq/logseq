@@ -82,50 +82,8 @@ let timestamp_ms (v : value) : int64 option =
 
 (* ---- uri ---- *)
 
-let hex_val c =
-  match c with
-  | '0' .. '9' -> Char.code c - Char.code '0'
-  | 'a' .. 'f' -> Char.code c - Char.code 'a' + 10
-  | 'A' .. 'F' -> Char.code c - Char.code 'A' + 10
-  | _ -> -1
-
-(* JS decodeURIComponent: percent-decodes %XX byte sequences (UTF-8). *)
-let decode_uri_component (s : string) : string option =
-  let n = String.length s in
-  let buf = Buffer.create n in
-  let ok = ref true in
-  let rec go i =
-    if i < n then
-      match s.[i] with
-      | '%' when i + 2 < n ->
-        let hi = hex_val s.[i + 1] and lo = hex_val s.[i + 2] in
-        if hi < 0 || lo < 0 then ok := false
-        else begin
-          Buffer.add_char buf (Char.chr ((hi lsl 4) lor lo));
-          go (i + 3)
-        end
-      | c ->
-        Buffer.add_char buf c;
-        go (i + 1)
-  in
-  (try go 0 with _ -> ok := false);
-  if !ok then Some (Buffer.contents buf) else None
-
-(* JS encodeURIComponent *)
-let encode_uri_component (s : string) : string =
-  let unreserved c =
-    match c with
-    | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9'
-    | '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')' -> true
-    | _ -> false
-  in
-  let buf = Buffer.create (String.length s) in
-  String.iter
-    (fun c ->
-      if unreserved c then Buffer.add_char buf c
-      else Buffer.add_string buf (Printf.sprintf "%%%02X" (Char.code c)))
-    s;
-  Buffer.contents buf
+let decode_uri_component = Uri_codec.decode_component
+let encode_uri_component = Uri_codec.encode_component
 
 (* common-util/safe-decode-uri-component *)
 let safe_decode_uri_component (uri : string) : string =
@@ -432,8 +390,19 @@ let split_namespace_pages (title : string) : string list =
     in
     List.map Unicode.trim (loop [ first ] first others)
 
-(* cljs #"(?i)%[0-9a-f]{2}" *)
-let url_encoded_pattern = Regexp.compile ~caseless:true "%[0-9a-f]{2}"
+(* decode-file-url-pathname — decode one UTF-8 character at a time so
+   malformed legacy percent escapes remain literal. *)
+let file_url_encoded_char_re =
+  Regexp.compile ~caseless:true
+    "%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-4](?:%[89ab][0-9a-f]){3}"
+
+let decode_url_escapes (pathname : string) : string =
+  Regexp.replace_all file_url_encoded_char_re
+    ~f:(fun ~match_:encoded ~groups:_ ~offset:_ ~input:_ ->
+      match decode_uri_component encoded with
+      | Some decoded -> decoded
+      | None -> encoded)
+    pathname
 
 let page_name_sanity (s : string) : string = Ldb.page_name_sanity s
 let page_name_sanity_lc (s : string) : string = Ldb.page_name_sanity_lc s

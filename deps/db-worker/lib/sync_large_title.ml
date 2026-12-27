@@ -199,7 +199,7 @@ let download_large_title ~repo ~graph_id ~(obj : Wire.t)
   Sync_auth.note_asset_status graph_id credential resp.status;
   if status_failed resp.status then download_failed resp.status
   else
-    let payload = Unicode.decode_utf8_strict resp.body in
+    let payload = Unicode.decode_utf8 resp.body in
     match aes_key with
     | Wire.Nil -> Db_worker_effect.pure payload
     | _ ->

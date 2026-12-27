@@ -3,6 +3,29 @@
 Source: original plugin `logseq-mark-map` (~/repos/markmap-ref, latest master).
 Mandate: all ported plugins must match the original in features AND UI ("功能要跟原插件匹配", applies to every top-N port). This file is the acceptance checklist for the mark-map port; each item gets checked off with device verification evidence.
 
+## Problem
+
+A working mind-map view can still omit entry points, keyboard commands or export behavior that users rely on in the original plugin.
+
+## Proposal
+
+Track parity by feature and record the device evidence for each completed interaction. Keep partial implementations visible in the checklist.
+
+## Alternatives considered
+
+### Use a single rendering comparison
+
+A screenshot cannot verify block selection, command dispatch, plugin teardown or the lifetime of an export request.
+
+## Acceptance criteria
+
+- Check both page and block entry points against the original plugin.
+- Exercise the rendering, interaction and lifecycle cases below on a device. Record remaining differences alongside each case.
+
+## Risks
+
+- Headless export tests can pass while text metrics and viewport cropping still differ on a device.
+
 ## Entry points
 
 - [~] Command palette: portable `command-palette` chrome contribution implemented host-side and the plugin registers `Markmap: open mindmap mode`; palette activation now toggles the plugin's unambiguous popup surface like toolbar activation. Original configurable keybinding settings (`keyBindings.openMarkmap`) are still missing

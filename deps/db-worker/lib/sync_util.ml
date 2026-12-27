@@ -175,7 +175,7 @@ let perform_http url ~meth ~headers ~body : (int * string) Db_worker_effect.t =
   if raw_byte_body headers then
     Http_bytes.send { Http_bytes.url; method_ = meth; headers; body }
     >>= fun resp ->
-    Db_worker_effect.pure (resp.Http_bytes.status, Unicode.decode_utf8_strict resp.body)
+    Db_worker_effect.pure (resp.Http_bytes.status, Unicode.decode_utf8 resp.body)
   else
     Http.send { Http.url; method_ = meth; headers; body } >>= fun resp ->
     Db_worker_effect.pure (resp.status, resp.body)
@@ -260,10 +260,7 @@ let decode_b64url s =
      with _ -> None)
 
 let decode_jwt_text part =
-  match decode_b64url part with
-  | None -> None
-  | Some bytes ->
-      (try Some (Unicode.decode_utf8_strict bytes) with Invalid_argument _ -> None)
+  Option.bind (decode_b64url part) Unicode.decode_utf8_strict
 
 let parse_jwt (token : string) : Wire.t option =
   match String.split_on_char '.' token with
@@ -291,7 +288,7 @@ let url_decode s =
      | '+' -> Buffer.add_char b ' '; incr i
      | c -> Buffer.add_char b c; incr i)
   done;
-  Unicode.decode_utf8_strict (Buffer.contents b)
+  Unicode.decode_utf8 (Buffer.contents b)
 
 let jwt_payload_field token name =
   match !parse_jwt_fn token with
