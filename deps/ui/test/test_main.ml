@@ -4181,6 +4181,13 @@ let test_views_query () =
          (Wire.get spec "kind" = Some (Wire.Keyword "datalog"));
        check "spec datalog inputs" (Wire.get spec "inputs" <> None)
    | Error _ -> check "spec datalog" false);
+  check "query specs preserve regex literals and their escapes"
+    (let transform = {|(fn [_] (clojure.string/split "a" #"\s+\ud83d\ude00\""))|} in
+     let source = Views_query.parse_src
+       ("{:query [:find ?e :where [?e :block/title ?t]] :result-transform " ^ transform ^ "}") in
+     match Views_query.spec_of (Wire.Map []) "b1" source with
+     | Ok spec -> Wire.get spec "result-transform-edn" = Some (Wire.String transform)
+     | Error _ -> false);
   check "Datalog specs omit disabled view and result transform declarations"
     (List.for_all (fun disabled ->
        let source = Views_query.parse_src
