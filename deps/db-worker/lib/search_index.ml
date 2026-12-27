@@ -543,9 +543,9 @@ let lowercase_contains text needle =
   else Ns_util.str_contains (Unicode.lowercase text) needle
 
 (* Prefer longer terms. Ties keep query order, even when casing expands a term. *)
-let select_matches ~needle terms =
+let select_matches ?(normalize = Unicode.lowercase) ~needle terms =
   let select selected term =
-    let len, index_of = needle (Unicode.lowercase term) in
+    let len, index_of = needle (normalize term) in
     let rec loop from =
       match index_of from with
       | None -> selected
@@ -559,35 +559,32 @@ let select_matches ~needle terms =
   List.stable_sort (fun a b -> compare (Fz.utf16_length b) (Fz.utf16_length a)) terms
   |> List.fold_left select []
 
-let select_unicode_matches text_lc terms =
-  select_matches terms ~needle:(fun lowered ->
+let select_unicode_matches ?normalize text_lc terms =
+  select_matches ?normalize terms ~needle:(fun lowered ->
       let units = U16.of_string lowered in
       Array.length units, U16.index_of text_lc units)
 
-let find_matches text terms =
-  (* Order before projection: distinct hits can cover the same source scalar. *)
+let find_matches ~remove_accents text terms =
+  (* Window selection uses original positions, even when normalization reorders marks. *)
   let by_position = List.stable_sort (fun a b -> compare a.idx b.idx) in
   if ascii_only text then
-    (* Scan ASCII titles in place. A non-ASCII term like K can lowercase to ASCII. *)
-    select_matches terms ~needle:(fun lowered ->
+    (* Terms are already normalized. *)
+    select_matches ~normalize:Fun.id terms ~needle:(fun lowered ->
         String.length lowered, index_of_ascii_lowercase text lowered)
     |> by_position
   else
-    let text_lc = lowercase_units text in
-    let hits = select_unicode_matches text_lc terms |> by_position in
-    if hits = [] || Unicode.js_length text = Array.length text_lc then hits
-    else
-      let source_range = Unicode.lowercase_source_range text in
-      (* A JS query may match just one surrogate. Moji projects scalar boundaries. *)
-      let splits_pair i = i > 0 && Worker_text.scalar_width text_lc (i - 1) = 2 in
-      List.map (fun m ->
-          let first = if splits_pair m.idx then m.idx - 1 else m.idx in
-          let last = if splits_pair m.mend then m.mend + 1 else m.mend in
-          let idx, mend = source_range (first, last) in
-          { m with idx; mend }) hits
+    let key, source_range = Unicode.search_mapped ~remove_accents text in
+    let units = U16.of_string key in
+    let splits_pair i = i > 0 && Worker_text.scalar_width units (i - 1) = 2 in
+    select_unicode_matches ~normalize:Fun.id units terms
+    |> List.map (fun m ->
+           let first = if splits_pair m.idx then m.idx - 1 else m.idx in
+           let last = if splits_pair m.mend then m.mend + 1 else m.mend in
+           let idx, mend = source_range (first, last) in
+           { m with idx; mend })
+    |> by_position
 
-(* Only the final splices share a range. Window selection and scoring need
-   every term, even when two lowercase hits cover one original scalar. *)
+(* Merge overlapping source spans only when emitting markers. *)
 let highlight_ranges matches =
   List.fold_left
     (fun ranges m ->
@@ -614,11 +611,11 @@ let snippet_window slice idx window_len =
   in
   snippet_slice units (after_break (before - 1)) window_len
 
-let highlight_terms text terms max_len =
+let highlight_terms ~remove_accents text terms max_len =
   let clipped_s = utf16_truncate ~max_units:max_len text in
   (* highlight_ranges consumes ascending matches by prepending, so reversing
      its result emits ranges in input order. *)
-  let ranges = find_matches clipped_s terms |> highlight_ranges |> List.rev in
+  let ranges = find_matches ~remove_accents clipped_s terms |> highlight_ranges |> List.rev in
   if ranges = [] then clipped_s
   else begin
     let clipped = U16.of_string clipped_s in
@@ -678,11 +675,29 @@ let strip_edge_dots (s : string) : string =
   let n' = if n - i0 >= 3 && String.sub s (n - 3) 3 = "..." then n - 3 else n in
   String.sub s i0 (n' - i0)
 
-let ensure_highlighted_snippet (snippet : string option) (title : string option)
+let snippet_term ~remove_accents term =
+  if ascii_only term then String.lowercase_ascii term
+  else
+    (* A JS query may start or end in the middle of a surrogate pair. *)
+    let partial =
+      not Worker_text.native_utf8_strings
+      && (Worker_text.low (Char.code term.[0])
+          || Worker_text.high (Char.code term.[String.length term - 1]))
+    in
+    if partial then Unicode.lowercase term
+    else fst (Unicode.search_mapped ~remove_accents term)
+
+let ensure_highlighted_snippet ?(remove_accents = false) (snippet : string option) (title : string option)
     (q : string) : string option =
   let base = match snippet with Some s -> Some s | None -> title in
   let text = match title with Some t -> Some t | None -> snippet in
-  let terms = query_to_terms q in
+  let highlight_terms = highlight_terms ~remove_accents in
+  let terms =
+    query_to_terms q
+    |> List.filter_map (fun term ->
+           let key = snippet_term ~remove_accents term in
+           if key = "" then None else Some key)
+  in
   let expect_highlight_num = if List.length terms > 2 then 2 else List.length terms in
   match base with
   | Some b when is_blank b -> base
@@ -704,7 +719,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
         let text' = Option.map strip_highlight_markers text in
         let matches =
           match text' with
-          | Some t -> find_matches t terms
+          | Some t -> find_matches ~remove_accents t terms
           | None -> []
         in
         (match text', matches with
@@ -1741,7 +1756,7 @@ let search_result_to_block_result ~(conn : conn) ~(q : string)
         let result_title = block_result_title result_title_block in
         let display_title =
           if opts.opt_enable_snippet then
-            ensure_highlighted_snippet r.snippet result_title q
+            ensure_highlighted_snippet ~remove_accents:opts.opt_remove_accents r.snippet result_title q
           else if page_or_obj then result_title
           else match r.snippet with Some s -> Some s | None -> result_title
         in

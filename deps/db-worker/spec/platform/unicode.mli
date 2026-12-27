@@ -13,6 +13,9 @@ val uppercase : string -> string
    For highlighting only: a partial expansion covers the whole scalar. *)
 val lowercase_source_range : string -> (int * int -> int * int)
 
+(* Snippet key and projection from nonempty UTF-16 key spans to source spans. *)
+val search_mapped : remove_accents:bool -> string -> string * (int * int -> int * int)
+
 (* ECMAScript String.prototype.trim — strips WhiteSpace and
    LineTerminator code points (incl. U+00A0, U+1680, U+2000-200A,
    U+2028-2029, U+202F, U+205F, U+3000, U+FEFF), not just ASCII.

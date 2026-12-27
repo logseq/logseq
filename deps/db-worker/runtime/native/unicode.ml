@@ -10,6 +10,10 @@ let trim = transform (Space.trim Ecmascript)
 let triml = transform (Space.trim ~side:`Left Ecmascript)
 let trimr = transform (Space.trim ~side:`Right Ecmascript)
 
+let search_mapped ~remove_accents s =
+  let key, project = Unicode_common.search_mapped ~remove_accents (Utf8.of_string_lossy s) in
+  Utf8.to_string key, project
+
 let lowercase_source_range s =
   Unicode_common.lowercase_source_range (Utf8.of_string_lossy s)
 
