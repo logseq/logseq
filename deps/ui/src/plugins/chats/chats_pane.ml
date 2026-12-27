@@ -294,7 +294,7 @@ let conversation leaf_id repo ctx ~frame =
       Runtime.flush ()
     end;
     Js.Promise.resolve () in
-  let picker, add, model_picker, on_text, handle, close =
+  let picker, add, model_picker, on_text, handle, accept_reference, close =
     Chats_picker.create ctx ~id ~repo ~resolving ~connections ~model ~files ~choose ~pick
       ~settings:(fun () -> set panel Account)
       ~locked:(Logseq_el.own ctx (Signal.map ((<>) Idle) ps))
@@ -580,7 +580,7 @@ let conversation leaf_id repo ctx ~frame =
                ~text_signal:(Signal.value draft)
                ~on_input:(fun value ->
                  recall := None; set stopping false; on_text (get draft) value; set draft value)
-               ~submit_on_enter:true ~submit_on_blur:false ~on_submit:(fun () -> if not (handle "Enter") then submit_draft ()) []);
+               ~submit_on_enter:true ~submit_on_blur:false ~on_submit:(fun () -> if not (accept_reference ()) then submit_draft ()) []);
            row ~gap:4 ~cross:`center ~min_width:0
              [add; model_picker; spacer ~grow:1. [];
               if_ ~test:(reactive (fun p next text ->

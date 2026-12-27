@@ -1130,6 +1130,10 @@ test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGEN
     await clear();
     await send('type', { text: 'Draft [[page' });
     await node(control('close-picker'));
+    await send('key', { key: 'Return', modifiers: ['Shift'] });
+    assert.equal((await node(draft)).text, 'Draft [[page\n');
+    await send('type', { text: 'Next [[page' });
+    await node(control('close-picker'));
     await click(control('new'));
     await send('wait');
     assert.ok(!(await send('tree', { visible: true })).nodes.some(n => n.identifier === control('close-picker')));

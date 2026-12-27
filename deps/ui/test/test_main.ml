@@ -8731,6 +8731,18 @@ let test_core_plugins () =
   check "chat references preserve text after the cursor in a Unicode draft"
     (P.mention ~before:old Closed {js|中😀[[notes suffix|js}
      = Some (Mention {prefix={js|中😀|js};suffix=" suffix"}, "notes"));
+  check "chat reference search ignores brackets after the edit"
+    (List.for_all (fun suffix ->
+       let prefix = "Compare " in
+       let input fragment = prefix ^ fragment ^ suffix in
+       let step before mode text = P.mention ~before:(input before) mode (input text) in
+       let next mode before text = match step before mode text with
+         | Some (updated, _) -> updated | None -> P.Closed in
+       let one = next P.Closed "" "[" in
+       let two = next one "[" "[[" in
+       match step "[[" two "[[page" with
+       | Some (Mention m, "page") -> m.prefix ^ m.suffix = prefix ^ suffix
+       | _ -> false) [" with [figure]"; "[figure]"; {js|中😀 [[other]]|js}]);
   check "only an open double bracket starts a chat reference"
     (List.for_all (fun s -> P.mention ~before:"" Closed s = None)
        ["@page"; "name@example.com"; "[one"; "[[closed]]"; "[[first\nsecond"]);

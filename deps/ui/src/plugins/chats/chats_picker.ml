@@ -26,11 +26,23 @@ let models choices query =
    browser UTF-16. Keep the untouched suffix when editing inside a sentence. *)
 let mention ~before mode text =
   let open String in
-  match rindex_opt text '[' with
-  | Some i when i > 0 && text.[i-1] = '[' ->
+  (* TextChanged supplies whole values. Limit the search to the edit, so a
+     later [link] or [[page]] cannot hide the trigger. Only slice at ASCII
+     delimiters, never at the raw comparison offset. *)
+  let rec changed_end i j =
+    if i > 0 && j > 0 && text.[i-1] = before.[j-1] then changed_end (i-1) (j-1)
+    else i in
+  let stop = changed_end (length text) (length before) in
+  let trigger = match rindex_from_opt text (stop-1) '[' with
+    | Some i when i > 0 && text.[i-1] = '[' -> Some i
+    (* When typing the second bracket, the first can match the old suffix. *)
+    | Some i when i+1 < length text && text.[i+1] = '[' -> Some (i+1)
+    | _ -> None in
+  match trigger with
+  | Some i ->
       let prefix = sub text 0 (i-1) in
       let suffix = match mode with
-        | Mention old when old.prefix = prefix -> old.suffix
+        | Mention old when old.prefix = prefix && stop > i -> old.suffix
         | _ when starts_with ~prefix:(prefix ^ "[") before ->
             sub before i (length before - i)
         | _ when starts_with ~prefix before ->
@@ -106,7 +118,9 @@ let create ctx ~id ~repo ~connections ~model ~files ~choose ~settings ~pick ~loc
     | "Escape" when get mode <> Closed -> dismiss (); true
     | "ArrowDown" when get mode <> Closed && get mode <> Add -> move 1; true
     | "ArrowUp" when get mode <> Closed && get mode <> Add -> move (-1); true
-    | "Enter" when (match get mode with Mention _ -> true | _ -> false) -> accept (); true
+    | _ -> false in
+  let submit () = match get mode with
+    | Mention _ -> accept (); true
     | _ -> false in
   let handle key =
     let handled = handle_key key in
@@ -203,4 +217,4 @@ let create ctx ~id ~repo ~connections ~model ~files ~choose ~settings ~pick ~loc
         [text ~min_width:0 ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis ~foreground:muted ~font_size:"0.8125rem" ~value:m.name [];
          icon ~name:(Icons.name_ref "chevron-down") ~point_size:14 ~foreground:muted []])
       (Signal.value model) in
-  view, add, picker, on_text, handle, close
+  view, add, picker, on_text, handle, submit, close
