@@ -1,3 +1,5 @@
+val is_terminal : Lui_store.t -> int -> bool
+
 val paint :
   repaint:(int -> unit) ->
   Lui_paint.ctx -> Lui_store.t -> Lui_store.node -> Lui_scene.rect -> Lui_scene.op list

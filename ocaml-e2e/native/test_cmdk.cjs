@@ -1029,6 +1029,29 @@ test('native-chats-opens-without-sign-in-or-graph-writes', () => withHost(async 
   await waitFor('back to chat', 5000, () => has('signin'));
 }));
 
+test('switching between single and split tabs keeps the header still', () =>
+  withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    const nodes = async () => (await send('tree', { visible: true })).nodes;
+    const positions = tree => tree.filter(n => /^ws-(\d+|new)$/.test(n.identifier))
+      .map(n => [n.identifier, n.rect]);
+    const click = identifier => send('click', { target: { identifier } });
+    await waitFor('split', 15000, async () => (await nodes()).some(n => n.identifier === 'leaf-3'));
+    await click('ws-new');
+    const single = await waitFor('single tab', 5000, async () => {
+      const tree = await nodes();
+      return tree.some(n => n.identifier === 'nav-back') && positions(tree).length === 3 && positions(tree);
+    });
+    for (const [tab, history] of [['ws-1', false], ['ws-5', true]]) {
+      await click(tab);
+      const tree = await waitFor(tab, 5000, async () => {
+        const current = await nodes();
+        return current.some(n => n.identifier === 'nav-back') === history && current;
+      });
+      assert.deepEqual(positions(tree), single);
+    }
+  }, { prepare }));
+
 test('native-split-terminal-keeps-session-while-minimized', () =>
   withHost(async fixture => {
     const send = (op, fields) => request(fixture, op, fields);
@@ -1041,8 +1064,6 @@ test('native-split-terminal-keeps-session-while-minimized', () =>
     const shell = async name => {
       const output = join(require('node:path').dirname(fixture.socketPath), name);
       const terminal = 'terminal-' + id;
-      await waitFor('terminal viewport', 5000, () => node(terminal));
-      await click(terminal);
       await waitFor('terminal input', 5000, async () => (await node(terminal))?.focused);
       await send('type', { text: `printf '%s' "$$" > '${output}'` });
       await send('key', { key: 'Return' });
@@ -1050,10 +1071,17 @@ test('native-split-terminal-keeps-session-while-minimized', () =>
     };
     const pid = await shell('before');
     assert.match(pid, /^\d+$/);
+    await click('terminal-' + id);
+    assert.equal(await shell('clicked'), pid);
     await click(`pane-${id}-minimize`);
     await waitFor('minimized terminal', 5000, () => node('pane-thumb-' + id));
     await click('pane-thumb-' + id);
     assert.equal(await shell('after'), pid);
+    await click('ws-new');
+    await waitFor('another terminal', 5000, async () => (await send('tree', { visible: true })).nodes
+      .some(n => n.identifier?.startsWith('terminal-') && n.identifier !== 'terminal-' + id && n.focused));
+    await click('ws-1');
+    assert.equal(await shell('returned'), pid);
     await click(`pane-${id}-close`);
     await waitFor('shell released', 5000, () => {
       try { process.kill(Number(pid), 0); return false; }

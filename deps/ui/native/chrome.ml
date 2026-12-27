@@ -105,7 +105,7 @@ let home_item (ms : Model.t Signal.signal) : t =
       && Sidebar_state.home_route_active a ha = Sidebar_state.home_route_active b hb)
     (fun (m : Model.t) home ->
       if m.route = Model.Home || Sidebar_state.home_route_active m home then
-        box ~key:"home-off" []
+        box ~key:"home-off" ~width:32 []
       else home_btn ms)
     ms (Signal.value sidebar.Sidebar_state.home_page)
 
@@ -166,17 +166,19 @@ let graph_transfer ~download (ms : Model.t Signal.signal) : t =
          ]))
 
 let leading_spacer (ms : Model.t Signal.signal) inset : t =
- Lui_elements.scoped (fun context ->
   let st = Sidebar_state.ensure ms in
-  let reserved (m : Model.t) left width viewport single =
-    let controls = left + leading_controls_width m single in
+  let reserved (m : Model.t) left width viewport (layout : Layout_model.t) =
+    (* Reserve history space across tabs even when the active split uses pane navigation. *)
+    let history = List.exists (fun (w : Layout_model.workspace) ->
+      match w.root with Leaf _ -> true | Split _ -> false) layout.workspaces in
+    let controls = left + leading_controls_width m history in
     if Sidebar_state.left_docked (Model.sidebar_visible m) viewport then
       max controls (Float.to_int (Float.round width))
     else controls in
   Ui_parts.int_prop Lui_protocol.MinWidth
     ~value:(reactive reserved ms inset (Signal.value st.Sidebar_state.left_width)
-      (Signal.value st.Sidebar_state.viewport_w) (single_pane context ms))
-    (box ~key:"head-leading" ~shrink:0. ~height:header_height ~min_height:header_height []))
+      (Signal.value st.Sidebar_state.viewport_w) (Signal.value (Layout_state.ensure ms).layout))
+    (box ~key:"head-leading" ~shrink:0. ~height:header_height ~min_height:header_height [])
 
 let leading_overlay ms action =
   Ui_components.with_props

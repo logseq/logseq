@@ -5,6 +5,13 @@ module C = Core_plugins
 
 type target = Document of L.payload | Create of string | Launch of (unit -> L.payload)
 type choice = { title : string; icon : string; target : target }
+type results = Searching | Ready of choice list | Failed
+
+let result_label title =
+  String.split_on_char '\n' title
+  |> List.map String.trim
+  |> List.filter ((<>) "")
+  |> String.concat " "
 
 let extension_panes : (unit -> (string * string) list) ref = ref (fun () -> [])
 
@@ -46,7 +53,7 @@ let search repo query =
 
 let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
   let state initial = Signal.state ctx.Lui_ui.ui_scheduler initial in
-  let query = state "" and results = state (Ok []) and cursor = state 0 in
+  let query = state "" and results = state Searching and cursor = state 0 in
   let repo = Runtime.repo () in
   let timer = ref None and generation = ref 0 in
   let invalidate () =
@@ -56,33 +63,34 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
   Signal.on_dispose ctx.ui_scope invalidate;
   let choices model q results =
     let title = String.trim q in
-    let create = match results with
-      | Ok rows when title <> "" && not (List.exists (function
+    let documents = match results with
+      | Searching | Failed -> []
+      | Ready rows when title <> "" && not (List.exists (function
           | { target = Document (L.Page _); title = name; _ } ->
               Fuzzy.lowercase name = Fuzzy.lowercase title
           | _ -> false) rows) ->
-          [{ title = I18n.t1 "split.search/create-page" title;
+          rows @ [{ title = I18n.t1 "split.search/create-page" title;
              icon = "plus"; target = Create title }]
-      | _ -> [] in
-    plugins model title @ Result.value results ~default:[] @ create in
+      | Ready rows -> rows in
+    plugins model title @ documents in
   let current () = choices (Runtime.model ()) (Runtime.signal_get query) (Runtime.signal_get results) in
   let select item =
     invalidate ();
     match item.target with
     | Create title ->
         let request = !generation in
-        Signal.set results (Error "ui/loading");
+        Signal.set results Searching;
         let open Js.Promise in
         ignore (Sdk_util.create_page_for_repo ~origin:User_edit repo title
           |> then_ (fun created ->
             if request = !generation && Runtime.repo () = repo then
               (match created with
                | Some (uuid, _) -> choose (L.Page uuid)
-               | None -> Runtime.signal_set results (Error "search/select-error"));
+               | None -> Runtime.signal_set results Failed);
             resolve ())
           |> catch (fun error ->
             Ui_services.log_error ("Split page creation failed", error);
-            if request = !generation then Runtime.signal_set results (Error "search/select-error");
+            if request = !generation then Runtime.signal_set results Failed;
             resolve ()))
     | Document (L.Block uuid) ->
         let request = !generation in
@@ -95,12 +103,12 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
               | Some { Block_reveal.zoom = false; page_uuid = Some page; target_uuid } ->
                   choose (L.Anchored_page (page, "ls-block-" ^ target_uuid))
               | Some target -> choose (L.Page target.target_uuid)
-              | None -> Runtime.signal_set results (Error "search/select-error")
+              | None -> Runtime.signal_set results Failed
             end;
             resolve ())
           |> catch (fun error ->
             Ui_services.log_error ("Split block reveal failed", error);
-            if request = !generation then Runtime.signal_set results (Error "search/select-error");
+            if request = !generation then Runtime.signal_set results Failed;
             resolve ()))
     | Document payload -> choose payload
     | Launch create -> choose (create ()) in
@@ -109,13 +117,13 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
   let submit () =
     match List.nth_opt (current ()) (Runtime.signal_get cursor) with
     | Some item -> select item
-    | None -> pending := Runtime.signal_get results = Error "ui/loading" in
+    | None -> pending := Runtime.signal_get results = Searching in
   let update raw =
     pending := false;
     invalidate ();
     Signal.set query raw;
     Signal.set cursor 0;
-    Signal.set results (Error "ui/loading");
+    Signal.set results Searching;
     let q = String.trim raw and request = !generation in
     let publish value =
       if request = !generation && Runtime.repo () = repo then begin
@@ -129,11 +137,11 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
         let rows = match rows with
           | Wire.List xs | Wire.Array xs -> xs
           | _ -> failwith "Invalid split search result" in
-        publish (Ok (List.filter_map (document ~recent:(q = "")) rows
+        publish (Ready (List.filter_map (document ~recent:(q = "")) rows
                      |> List.take (if q = "" then 5 else 12)));
         resolve ()) |> catch (fun err ->
           Ui_services.log_error ("Split search failed", err);
-          publish (Error "search/select-error");
+          publish Failed;
           resolve ()))) (if q = "" then 0 else 100)) in
   let navigate = function
     | Key { key = "Escape"; _ } -> cancel ()
@@ -166,13 +174,14 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
           (fun model q data _ ->
             let rows = choices model q data in
             let notice = match data, rows with
-              | Error key, _ -> [text ~value:(I18n.t key) []]
-              | Ok _, [] -> [text ~value:(I18n.t "search/no-result") []]
+              | Failed, _ -> [text ~value:(I18n.t "search/select-error") []]
+              | Ready _, [] -> [text ~value:(I18n.t "search/no-result") []]
               | _ -> [] in
             column ~gap:2 (List.mapi (fun i item ->
               let key = "split-result-" ^ suffix ^ "-" ^ string_of_int i in
-              Ui_components.button ~key ~accessibility_identifier:key
+              Ui_components.with_props Ui_components.Prop.[white_space `nowrap; overflow `hidden; text_overflow `ellipsis]
+              (Ui_components.button ~key ~accessibility_identifier:key
                 ~variant:`ghost ~main:`start ~text_alignment:`start ~height:36 ~min_width:0
                 ~background:(reactive (fun n -> if i = n then "var(--lx-gray-04)" else "transparent") (Signal.value cursor))
-                ~icon:(`app item.icon) ~text:item.title ~on_press:(fun () -> select item) []) rows @ notice))
+                ~icon:(`app item.icon) ~text:(result_label item.title) ~on_press:(fun () -> select item) [])) rows @ notice))
             (Runtime.model_signal ()) (Signal.value query) (Signal.value results) destinations ] ])

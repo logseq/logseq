@@ -335,6 +335,27 @@ test('native HTTP API uses a real graph', () => withApi(async ({ fixture, api, s
   assert.equal(called.size, 98);
 }));
 
+test('split search previews multiline blocks without a loading row', () =>
+  withApi(async ({ fixture, api, state }) => {
+    const send = (op, args) => request(fixture, op, args);
+    const tree = async () => (await send('tree', { visible: true })).nodes;
+    const click = identifier => send('click', { target: { identifier } });
+    const page = await api('Editor.createPage', 'Review notes', {}, { redirect: false });
+    const title = 'Flashcardpractice\n\n  Review 中文 📚\nNext session';
+    const block = await api('Editor.appendBlockInPage', page.uuid, title);
+    await click('split-add');
+    await waitFor('split search', 5000, async () =>
+      (await tree()).some(n => n.identifier?.startsWith('split-search-') && n.focused));
+    await send('type', { text: 'flashcardpractice' });
+    assert.ok(!(await tree()).some(n => n.text === 'Loading...'));
+    const result = await waitFor('block preview', 5000, async () =>
+      (await tree()).find(n => n.identifier?.startsWith('split-result-') && n.text?.startsWith('Flashcardpractice')));
+    assert.equal(result.text, 'Flashcardpractice Review 中文 📚 Next session');
+    await click(result.identifier);
+    await waitFor('original page', 5000, async () => (await state()).page?.uuid === page.uuid);
+    assert.equal((await api('Editor.getBlock', block.uuid)).title, title);
+  }));
+
 async function reviewIntervals({ api, fixture }, custom) {
   const page = await api('Editor.createPage', 'Recall practice', {}, { redirect: false });
   const [tag] = await api('Editor.getTagsByName', 'Card');

@@ -522,11 +522,22 @@ let restore_visit st leaf_id =
         Ui_services.nav_set_hash hash
     | _ -> anchor_leaf st leaf_id
 
+let focus_control selector =
+  ignore (Ui_services.timers_timeout (fun () ->
+    Option.iter (fun (el : Ui_services.el) -> el.focus ()) (Ui_services.dom_query selector)) 0)
+
+let focus_destination layout fallback =
+  let id = main_leaf_id layout in
+  match L.find_leaf_in layout id with
+  | Some {payload = L.Terminal _; _} -> focus_control (Printf.sprintf "#terminal-%d" id)
+  | _ -> Option.iter focus_control fallback
+
 let reveal_workspace st =
   let layout = Runtime.signal_get st.layout in
   let main = main_leaf_id layout in
   anchor_workspace ~only:(( <> ) main) st;
-  restore_visit st main
+  restore_visit st main;
+  focus_destination layout None
 
 let visit_history move st leaf_id = before_leaf_navigation st leaf_id (fun () ->
   apply ~save:flush_persist st (fun l -> move l leaf_id);
@@ -534,10 +545,6 @@ let visit_history move st leaf_id = before_leaf_navigation st leaf_id (fun () ->
 
 let go_back = visit_history L.go_back
 let go_fwd = visit_history L.go_fwd
-
-let focus_control selector =
-  ignore (Ui_services.timers_timeout (fun () ->
-    Option.iter (fun (el : Ui_services.el) -> el.focus ()) (Ui_services.dom_query selector)) 0)
 
 (* A page keeps its folded blocks when it becomes a pane. *)
 let carry_folds before after =
@@ -553,7 +560,7 @@ let commit ?focus st change =
   apply ~save:flush_persist st change;
   follow_main_leaf st;
   anchor_workspace st;
-  Option.iter focus_control focus
+  focus_destination (Runtime.signal_get st.layout) focus
 
 let change_panes ?focus st change = before_navigation st (fun () -> commit ?focus st change)
 
@@ -810,7 +817,8 @@ let new_workspace st =
       match L.find_leaf_in l (main_leaf_id l) with
       | Some { payload = L.Terminal _; _ } ->
           L.open_workspace l (L.Terminal (Ui_services.env_random_uuid ()))
-      | _ -> L.new_workspace l))
+      | _ -> L.new_workspace l);
+    focus_destination (Runtime.signal_get st.layout) None)
 
 let switch_workspace st ws_id = before_navigation st (fun () ->
   apply ~save:flush_persist st (fun l -> L.switch_workspace l ws_id);

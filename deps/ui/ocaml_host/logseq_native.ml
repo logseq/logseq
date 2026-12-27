@@ -3914,7 +3914,7 @@ let () =
   in
   let text_input = Native_window.text_input !win in
   let webview_ime_area = ref None in
-  let request_text_input ~host_enabled =
+  let request_text_input id ~editable =
     match Host_webviews.text_input_area webviews with
     | Some ((x, y, w, h) as area, secure) ->
       if !webview_ime_area <> Some area then begin
@@ -3924,14 +3924,14 @@ let () =
       Native_window.request_text_input ~secure text_input true
     | None ->
       webview_ime_area := None;
+      let host_enabled = editable || Host_terminal.is_terminal store id || Ui.menu_input_active ui store in
       Native_window.request_text_input text_input
         (host_enabled && not (Host_webviews.has_keyboard_focus webviews))
   in
   let focused_text_input id =
     let editable = id <> 0 && Lui_store.mem store id
                    && text_entry (Lui_store.kind store id) in
-    let on = editable || Ui.menu_input_active ui store in
-    request_text_input ~host_enabled:on;
+    request_text_input id ~editable;
     if editable then set_ime_rect (Rects.get rects id)
   in
   let quit = ref false in
@@ -8543,9 +8543,9 @@ let () =
        moved. A non-editable focus must not run this every frame. *)
     let fid = if webview_focused then 0 else Ui.focused ui in
     let focused_kind = Lui_store.kind store fid in
-    request_text_input ~host_enabled:(Ui.menu_input_active ui store
-      || (fid <> 0 && text_entry focused_kind));
-    if fid = 0 || not (text_entry focused_kind) then
+    let editable = fid <> 0 && text_entry focused_kind in
+    request_text_input fid ~editable;
+    if not editable then
       (if !caret_key <> None && Host_platform.is_macos then
          Native_window.set_ime_character_rects (Sdl.get_window_id !win) "" [||];
        caret_key := None)
