@@ -808,7 +808,6 @@ let checklist s =
     if i >= n then
       match acc with [] -> None | _ -> Some (List.rev (paragraph start n acc))
     else match Str_util.source_fence_at s i with
-    | Some _ when i = 0 -> None
     | Some fence -> scan start fence.stop acc
     | None ->
         let stop = Option.value (String.index_from_opt s i '\n') ~default:n in
@@ -819,28 +818,29 @@ let checklist s =
            && (mark + 3 = stop || s.[mark + 3] = ' ' || s.[mark + 3] = '\t')
         then
           let label = indent (mark + 3) in
-          let item = `Item (mark + 1, Render_inline.sub s label (stop - label)) in
+          let item = `Item (mark + 1, s.[mark + 1] <> ' ', Render_inline.sub s label (stop - label)) in
           scan (stop + 1) (stop + 1) (item :: paragraph start (i - 1) acc)
         else scan start (stop + 1) acc
   in
   if String.contains s '[' && (String.contains s '\n' || List.mem s.[0] ['-'; '*'; '+'; ' '; '\t'])
   then scan 0 0 [] else None
 
-let checklist_el ~self ~editable ?query_function ?highlight source lines =
+let checklist_el ~self ~editable ~source ~source_pos ?query_function ?highlight lines =
   let editable = editable && self <> "" && not (Ui_services.env_publishing ()) in
   let line = function
     | `Paragraph body -> wrap ~self ?query_function ?highlight body
-    | `Item (mark, label) ->
+    | `Item (index, checked, label) ->
         let on_toggle checked =
           (* A folded row renders only the first line. Always edit the full title. *)
           let full = Editor_actions.display_title self in
           if editable && (full = source || Render_inline.first_line full = source) then
+            let mark = source_pos index in
             let title = Render_inline.sub full 0 mark ^ (if checked then "x" else " ")
               ^ Render_inline.sub full (mark + 1) (String.length full - mark - 1) in
             ignore (Editor_actions.commit_result self title)
         in
         row ~cross:`center ~gap:6
-          [ Ui_components.checkbox ~checked:(source.[mark] <> ' ') ~label
+          [ Ui_components.checkbox ~checked ~label
               ~disabled:(not editable) ~on_toggle []
           ; column ~grow:1. ~min_width:0 [wrap ~self ?query_function ?highlight label] ]
   in
@@ -868,17 +868,11 @@ let admonition_el ~self ?query_function ?highlight (name, body) =
     ; box ~width:1 ~min_height:24 ~background:"var(--ls-border-color)" []
     ; column ~grow:1. ~min_width:0 [wrap ~self ?query_function ?highlight body] ]
 
-let body_el ~self ~editable ?query_function ?highlight s : t option =
+let body_el ~self ?query_function s : t option =
   if horizontal_rule s then Some (rule_el ~self)
   else match quote_body s with
   | Some rest -> Some (quote_el ~self ?query_function rest)
-  | None ->
-      match table_parts s with
-      | Some table -> Some (table_el ~self ?query_function table)
-      | None ->
-          match admonition s with
-          | Some block -> Some (admonition_el ~self ?query_function ?highlight block)
-          | None -> Option.map (checklist_el ~self ~editable ?query_function ?highlight s) (checklist s)
+  | None -> Option.map (table_el ~self ?query_function) (table_parts s)
 
 (* cljs block-title picks the .block-head-wrap carrier by
    logseq.property.node/display-type: code -> .flex.flex-1.w-full,
@@ -895,66 +889,81 @@ let title_outer_kind (b : Model.block) =
     | Some "math" -> None
     | _ ->
         let s = b.Model.block_title in
-        if src_block s <> None || src_eval_parts s <> None then
-          Some `flex
-        else if quote_body s <> None || horizontal_rule s || table_parts s <> None
-             || admonition s <> None || checklist s <> None
-             || snd (Str_util.footnote_parts s) <> [] then Some `block
-        else Some `inline
+        match src_block_with_save s with
+        | Some (_, _, _, trailing) when checklist trailing <> None -> Some `block
+        | Some _ -> Some `flex
+        | None ->
+            if src_eval_parts s <> None then Some `flex
+            else if quote_body s <> None || horizontal_rule s || table_parts s <> None
+                 || admonition s <> None || checklist s <> None
+                 || snd (Str_util.footnote_parts s) <> [] then Some `block
+            else Some `inline
 
 (* self: uuid of the block whose title this is — seeds the ref chain
    (cljs :ref-set) that suppresses self/cycle references.
    is_cards: class-Cards blocks append "Practice". *)
-let rec title ?heading ?(is_cards = false)
+let title ?heading ?(is_cards = false)
     ?(card_eid : int option = None) ?(self = "") ?query_function
     ?(wrap_attrs = []) ?(prefix : t option = None) ?highlight
-    ?(editable = true) ?(source_offsets = true) (s : string) : t list =
-  match html_body s with
+    ?(editable = true) ?(source_offsets = true) (source : string) : t list =
+  match html_body source with
   | Some frag -> Render_html.els_of_string frag
-
   | None ->
-      let body, notes = Str_util.footnote_parts s in
-      if notes <> [] then
+      let body, notes = Str_util.footnote_parts source in
+      let practice () = if is_cards then [practice_el ~eid:card_eid] else [] in
+      let source_pos index =
+        (* Definitions are removed in source order. Each preceding range shifts
+           subsequent markers back to their original position. *)
+        List.fold_left (fun pos (note : Str_util.footnote_definition) ->
+          if pos < note.source_start then pos else pos + note.source_stop - note.source_start)
+          index notes
+      in
+      let markup ~source_pos text plain =
+        match checklist text with
+        | Some lines -> checklist_el ~self ~editable ~source ~source_pos ?query_function ?highlight lines
+        | None -> plain ()
+      in
+      let render s =
+        if deprecated_quote s then
+          [ box ~key:"rc-quote"
+              ~data_attrs:[ ("data-node-type", "quote") ]
+              [ deprecated_warning "block/deprecated-quote" ] ]
+        else if deprecated_query s then [ deprecated_warning "block/deprecated-query-syntax" ]
+        else if deprecated_latex_export s then [ deprecated_warning "block/deprecated-latex-export" ]
+        else
+          match body_el ~self ?query_function s with
+          | Some body -> [body]
+          | None ->
+              match src_block_with_save s with
+              | Some (lang, code, save_source, trailing) ->
+                  let start = String.length s - String.length trailing in
+                  code_block ~self ~editable ~save_source lang code
+                  :: (if String.trim trailing = "" then []
+                      else [markup ~source_pos:(fun pos -> start + pos) trailing
+                        (fun () -> content ~self ?query_function ?highlight trailing)])
+              | None ->
+                  let head = match admonition s with
+                    | Some block -> admonition_el ~self ?query_function ?highlight block
+                    | None ->
+                        markup ~source_pos s (fun () ->
+                          content ?heading ~self ?query_function ~wrap_attrs ~prefix ?highlight
+                            ~source_offsets:(source_offsets && notes = [] && editable && Option.is_none prefix) s)
+                  in
+                  head :: (if notes = [] then practice () else [])
+      in
+      if notes = [] then render source
+      else
         (if body = "" then [] else
          if src_block body <> None then
-           (* Footnote extraction changed the editor's source. Render the
-              fence as a preview so edits use the original full title. *)
-           [ content ?heading ~self ?query_function ~wrap_attrs ~prefix ?highlight body ]
-         else title ?heading ~card_eid ~self ?query_function ~wrap_attrs ~prefix ?highlight ~editable
-                ~source_offsets:false body)
+           (* A fence exposed by removing definitions is a preview. *)
+           [content ?heading ~self ?query_function ~wrap_attrs ~prefix ?highlight body]
+         else render body)
         @ List.mapi (fun index {Str_util.name; body; _} ->
             row ~key:("footnote-" ^ string_of_int index) ~display:`block
               ~data_attrs:["data-footnote-definition", name]
               (Render_inline.parse ~self ?query_function body
                @ [Render_inline.footnote_anchor ~back:true name])) notes
-        @ (if is_cards then [practice_el ~eid:card_eid] else [])
-      else if deprecated_quote s then
-        [ (* data-node-type attr is an e2e selector *)
-          box ~key:"rc-quote"
-            ~data_attrs:[ ("data-node-type", "quote") ]
-            [ deprecated_warning "block/deprecated-quote" ] ]
-      else if deprecated_query s then
-        [ deprecated_warning "block/deprecated-query-syntax" ]
-      else if deprecated_latex_export s then
-        [ deprecated_warning "block/deprecated-latex-export" ]
-      else
-        match body_el ~self ~editable:(editable && source_offsets) ?query_function ?highlight s with
-        (* block-level mldoc constructs render as the head's direct
-           content — no .block-title-wrap line (cljs mldoc puts
-           .block-body inside .block-content-inner) *)
-        | Some body -> [ body ]
-        | None -> (
-        match src_block_with_save s with
-        | Some (lang, code, save_source, trailing) ->
-            code_block ~self ~editable ~save_source lang code
-            :: (if String.trim trailing = "" then []
-                else [ content ~self ?query_function ?highlight trailing ])
-        | None -> (
-            (* {{query}} is a normal inline macro — macro_el renders the
-               deprecation .warning inside .block-title-wrap like cljs *)
-            let tail = if is_cards then [ practice_el ~eid:card_eid ] else [] in
-            content ?heading ~self ?query_function ~wrap_attrs ~prefix ?highlight
-              ~source_offsets:(source_offsets && editable && Option.is_none prefix) s :: tail))
+        @ practice ()
 
 (* display-type/heading aware variant — the block model carries
    logseq.property.node/display-type + logseq.property/heading.
