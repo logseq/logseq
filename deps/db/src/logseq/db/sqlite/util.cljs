@@ -35,12 +35,14 @@
     (fn write-transit-str* [o]
       (try (transit/write writer o)
            (catch :default e
-             (prn ::write-transit-str (type o) o)
-             (js/console.trace)
              ;; The writer clears its cache once a write is done: one that
              ;; fails leaves it, and the next write would write what this one
-             ;; cached as codes its reader can't read. A write clears it.
+             ;; cached as codes its reader can't read. A write clears it,
+             ;; first, as printing `o` can fail too (a JS object that holds
+             ;; itself).
              (transit/write writer nil)
+             (prn ::write-transit-str (type o) o)
+             (js/console.trace)
              (throw e))))))
 
 (def read-transit-str
