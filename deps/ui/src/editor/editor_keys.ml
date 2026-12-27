@@ -1289,9 +1289,9 @@ let on_global_key ev =
   else if not ev.Ui_services.default_prevented
      && (Runtime.model ()).Model.help_open && ev_key ev = "Escape"
      && (closest "#help-menu" ev.Ui_services.target <> None
-         || closest "#help-menu-trigger" ev.Ui_services.target <> None) then (
-    ev.Ui_services.prevent_default ();
-    ev.Ui_services.stop_immediate ())
+         || closest "#help-menu-trigger" ev.Ui_services.target <> None) then
+    (* Let the popover layer dismiss Help even when focus stays on its trigger. *)
+    cancel_pending_chord ()
   else if ev.Ui_services.default_prevented || input_composing ev
      || closest ".pswp" ev.Ui_services.target <> None
      || control_owned_key ev || table_navigation_key ev || property_navigation_key ev

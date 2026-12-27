@@ -489,7 +489,7 @@ test('Help opens complete shortcut content and reopens collapsed panels', () => 
   assertShortcutHelp(evaluate(`(${measureShortcutHelp.toString()})(document)`));
 });
 
-test('Handbook preserves dashboard geometry, search focus and published article content', () => {
+test('Handbook preserves dashboard geometry, search focus and embedded media', () => {
   browser('set', 'viewport', '1280', '720');
   open();
   button('More');
@@ -497,6 +497,24 @@ test('Handbook preserves dashboard geometry, search focus and published article 
   clickInView('#scheme-light');
   button('Logseq classic color');
   browser('press', 'Escape');
+  const catalog = `{:title "logseq Handbook" :popular-topics ["start/intro" "sync/setup"]
+    :children [{:key "start" :title "Getting started" :children [
+      {:key "start/intro" :title "The only features you need to get started with Logseq"
+       :description "A brief look at Logseq’s core features: blocks, pages, and references."
+       :cover "media/references.webp"
+       :content "<p>Links</p><video src='media/link.mp4'></video><p>Tasks</p><video src='media/task.mp4'></video><p>Next</p>"}
+      {:key "start/blocks" :title "Fundamental 1: Blocks" :content "<p>Fundamental 1: Write a block.</p>"}
+      {:key "start/journal" :title "Journals" :content "<p><code>#hashtag</code> <code>[[double brackets]]</code></p>"}]}
+    {:key "sync" :title "Sync" :children [
+      {:key "sync/setup" :title "How to enable Logseq Sync" :cover "media/backup.webp"
+       :description "Learn how to enable the Sync feature and register your Logseq account." :content "<p>Sync</p>"}]}]}`;
+  evaluate(`(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = (url, options) => (url.url ?? String(url)) === "https://docs.logseq.com/db/handbooks.edn"
+      ? Promise.resolve(new Response(${JSON.stringify(catalog)}))
+      : fetch(url, options);
+    return true;
+  })()`);
   button('Toggle help menu');
   button('Handbook');
   browser('wait', '--fn', "document.querySelector('#handbook-search') !== null && [...document.querySelectorAll('.cp__handbooks-popup img')].length === 2 && [...document.querySelectorAll('.cp__handbooks-popup img')].every(image=>image.complete && image.naturalWidth>0)");
@@ -531,9 +549,9 @@ test('Handbook preserves dashboard geometry, search focus and published article 
   browser('wait','--fn',"document.querySelectorAll('.cp__handbooks-popup video').length === 2 && [...document.querySelectorAll('.cp__handbooks-popup video')].every(video=>video.readyState>=1)");
   assertHandbookArticle(evaluate(`(${measureHandbookArticle.toString()})(document)`),handbookIntroductionArticleReference);
   assertHandbookArticleHeader(evaluate(`(${measureHandbookArticleHeader.toString()})(document)`),handbookArticleHeaderReference);
-  button('Next chapter');
+  clickInView('#handbook-panel button[aria-label="Next chapter"]');
   browser('wait','--fn',"document.querySelector('.cp__handbooks-popup').textContent.includes('Fundamental 1:') && [...document.querySelectorAll('.cp__handbooks-popup video')].every(video=>video.readyState>=1)");
-  button('Next chapter');
+  clickInView('#handbook-panel button[aria-label="Next chapter"]');
   browser('wait','--fn',"document.querySelectorAll('.cp__handbooks-popup code').length === 2");
   assertHandbookArticle(evaluate(`(${measureHandbookArticle.toString()})(document)`),handbookJournalsArticleReference);
   browser('press','Escape');

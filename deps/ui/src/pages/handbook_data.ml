@@ -121,7 +121,7 @@ let encode_uri value =
 let asset_url value =
   let value=String.trim value in
   if String.starts_with ~prefix:"https://" value || String.starts_with ~prefix:"http://" value then encode_uri value
-  else "https://handbooks.pages.dev/" ^ encode_uri (collapse_path value)
+  else "https://docs.logseq.com/db/" ^ encode_uri (collapse_path value)
 
 let search ?within catalog query =
   let query=String.trim query in
