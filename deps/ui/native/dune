@@ -689,7 +689,7 @@
  (c_library_flags (:standard (:include ghostty_link_flags.sexp)))
  (foreign_stubs
   (language c)
-  (names ghostty_stubs)
+  (names ghostty_stubs plugin_channel_stubs)
   (extra_deps Headers) (flags (:standard -IHeaders)))
  (libraries
    moji
@@ -716,6 +716,7 @@
    unix
    threads.posix
    mirage-crypto-rng.unix
+   base64 bigstringaf httpun httpun-ws
    digestif str markup mldoc mtime.clock.os mcp-kit logseq-native-http)
  (preprocess
   (pps lui.ppx)))

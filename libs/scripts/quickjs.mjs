@@ -140,7 +140,7 @@ if (command === 'describe') {
   try { manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')) }
   catch { fail('INVALID_MANIFEST', 'Add a valid JSON manifest.json to the plugin directory.') }
   checkId(manifest?.id)
-  const fields = ['id', 'name', 'version', 'main', 'capabilities', 'minHostVersion', 'description', 'author']
+  const fields = ['id', 'name', 'version', 'main', 'capabilities', 'minHostVersion', 'description', 'author', 'localServices']
   for (const key of Object.keys(manifest)) {
     if (!fields.includes(key))
       fail('INVALID_MANIFEST', 'Unsupported starter field in manifest.json: ' + key + '. Allowed fields: ' + fields.join(', '))
@@ -174,6 +174,17 @@ if (command === 'describe') {
   if (missing.length) fail('MISSING_GRANT', 'Review required capabilities ' + missing.join(', '))
   if (manifest.capabilities.length !== requested.length || manifest.capabilities.some(name => !requested.includes(name)))
     fail('EXTRA_GRANTS', 'Remove duplicate or unused starter grants.')
+  if (requested.includes('local-services')) {
+    const services = manifest.localServices
+    const { commands = [], sockets = [] } = services ?? {}
+    if (!services || Object.keys(services).some(key => key !== 'commands' && key !== 'sockets') ||
+        !Array.isArray(commands) || !Array.isArray(sockets) || commands.length + sockets.length === 0 ||
+        commands.length > 32 || sockets.length > 32 ||
+        !commands.every(name => typeof name === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(name)) ||
+        !sockets.every(url => typeof url === 'string' && url.length <= 1024 &&
+          /^ws:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/[A-Za-z0-9_.\/-]*$/.test(url) && Number(url.split(':')[2].split('/')[0]) <= 65535))
+      fail('INVALID_MANIFEST', 'Declare named commands or exact loopback socket URLs in localServices.')
+  } else if (manifest.localServices !== undefined) fail('INVALID_MANIFEST', 'Remove unused localServices.')
   if (id === '--built') {
     let bundle
     try { bundle = readFileSync(join(dir, manifest.main)) }

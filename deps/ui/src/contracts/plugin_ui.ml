@@ -92,6 +92,7 @@ type node =
     }
   | Text_input of {
       search : bool;
+      multiline : bool;
       value : string;
       placeholder : string;
       on_change : callback_ref;
@@ -192,7 +193,7 @@ type node =
       children : node array;
     }
   | Grid of { columns : int; gap : int; padding : int; children : node array }
-  | Scroll of { child : node; orientation : scroll_orientation }
+  | Scroll of { child : node; viewport : ([ `Start | `End ] * int) option; orientation : scroll_orientation }
   | Divider
   | Spacer of { size : length }
   | Progress of { value : float } (* 0..1 *)
@@ -1003,23 +1004,34 @@ and decode_kind budget depth kind obj =
              | Error error -> Error error)
          | None -> Ok (Spacer { size = Hug }))
   | "scroll" ->
-      finish [ "child"; "orientation" ]
+      finish [ "child"; "orientation"; "anchor"; "resetToken" ]
         (match List.assoc_opt "child" obj with
          | Some child -> (
              match decode_node budget (depth + 1) child with
              | Ok node -> (
-                 match List.assoc_opt "orientation" obj with
-                 | None | Some (Json.String "vertical") -> Ok (Scroll { child = node; orientation = Scroll_vertical })
-                 | Some (Json.String "horizontal") -> Ok (Scroll { child = node; orientation = Scroll_horizontal })
-                 | Some _ -> Error (Invalid_field "orientation"))
+                 let viewport = List.assoc_opt "anchor" obj, List.assoc_opt "resetToken" obj in
+                 match List.assoc_opt "orientation" obj, viewport with
+                 | (None | Some (Json.String "vertical")), (None, None) ->
+                     Ok (Scroll { child = node; orientation = Scroll_vertical; viewport = None })
+                 | Some (Json.String "horizontal"), (None, None) ->
+                     Ok (Scroll { child = node; orientation = Scroll_horizontal; viewport = None })
+                 | (None | Some (Json.String "vertical")),
+                   (Some (Json.String (("start" | "end") as anchor)), Some (Json.Number n))
+                   when Float.is_integer n && n >= 0. && n <= 2147483647. ->
+                     Ok (Scroll { child = node; orientation = Scroll_vertical; viewport = Some ((if anchor = "end" then `End else `Start), int_of_float n) })
+                 | _, (None, None) -> Error (Invalid_field "orientation")
+                 | _, _ -> Error (Invalid_field "viewport"))
              | Error error -> Error error)
          | None -> Error (Invalid_field "child"))
   | "text-input" | "search-field" ->
-      finish [ "value"; "placeholder"; "onChange"; "onSubmit" ]
-        (match get_callback "onChange" obj, get_callback "onSubmit" obj with
+      let fields = [ "value"; "placeholder"; "onChange"; "onSubmit" ] in
+      finish (if kind = "text-input" then "multiline" :: fields else fields)
+        (let ( let* ) = Result.bind in
+         let* multiline = get_bool "multiline" false obj in
+         match get_callback "onChange" obj, get_callback "onSubmit" obj with
          | Ok (Some on_change), Ok on_submit ->
              Ok (Text_input {
-               search = kind = "search-field";
+               search = kind = "search-field"; multiline;
                value = (match get_string "value" obj with Some v -> v | None -> "");
                placeholder = (match get_string "placeholder" obj with Some v -> v | None -> "");
                on_change; on_submit })

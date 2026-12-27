@@ -1499,6 +1499,7 @@
  :plugin/access-editor-read "读取编辑器上下文"
  :plugin/access-graph-read "读取图谱数据"
  :plugin/access-graph-write "修改图谱数据"
+ :plugin/access-local-services "使用已授权的本地服务（{1}）"
  :plugin/access-network "发送网络请求"
  :plugin/all "全部"
  :plugin/auto-update-check "是否自动检查更新"

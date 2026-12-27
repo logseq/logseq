@@ -120,6 +120,46 @@ let runtime_urls application root =
   in
   List.rev (walk root [])
 
+let plugin_viewport_probe application scheduler =
+  let scope = Signal.scope "plugin-viewport-probe" in
+  let context = Lui_ui.context application scope in
+  let button icon children = Plugin_ui.Button {
+    label = "Send"; on_press = 1; variant = Primary; icon; children } in
+  let view token child = Plugin_ui.Scroll {
+    child; viewport = Some (`End, token); orientation = Scroll_vertical } in
+  let tree = view 0 (button None [||]) in
+  let state = Signal.state scheduler tree in
+  let dispatch ~slot:_ ~args:_ = () in
+  let root = Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value state) [] tree) in
+  let rec find prop node =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node
+          |> Option.map (Lui_protocol.Property_map.mem prop) with
+    | Some true -> Some node
+    | _ -> List.find_map (find prop) (Lui_runtime.children application node) in
+  let viewport () = Option.get (find Lui_protocol.ScrollEndPin root) in
+  let compact () =
+    match find Lui_protocol.HeightValue root with
+    | None -> false
+    | Some node ->
+        let props = Hashtbl.find application.Lui_runtime.runtime_properties node in
+        Lui_protocol.Property_map.find_opt Lui_protocol.HeightValue props = Some (Lui_protocol.IntValue 28) in
+  let update tree = Signal.set state tree; ignore (Lui_runtime.flush application) in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let original = viewport () in
+  check "plugin text button uses the compact height" (compact ());
+  update (view 0 (button (Some "plus") [||]));
+  check "plugin icon button uses the compact height" (compact ());
+  check "changing content preserves the viewport" (original = viewport ());
+  update (view 1 (button None [| probe_text "Preview" |]));
+  check "reset token replaces the viewport" (original <> viewport ());
+  check "composite buttons size to their content" (not (compact ()));
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state)
+
 let wheel_registration_probe application scheduler =
   let scope = Signal.scope "wheel-registration-probe" in
   let context = Lui_ui.context application scope in
@@ -128,7 +168,7 @@ let wheel_registration_probe application scheduler =
     | Plugin_ui.Canvas canvas -> Plugin_ui.Canvas { canvas with on_wheel = Some 0 }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
+  let tree = Plugin_ui.Scroll { child = canvas; viewport = None; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatch ~slot:_ ~args:_ = () in
   let root =
@@ -153,7 +193,7 @@ let wheel_delivery_probe application scheduler =
         Plugin_ui.Canvas { canvas with on_wheel = Some 0; offset_x = 10.; scale = 2. }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
+  let tree = Plugin_ui.Scroll { child = canvas; viewport = None; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatched = ref [] in
   let dispatch ~slot:_ ~args = dispatched := args :: !dispatched in
@@ -236,7 +276,7 @@ let wheel_zoom_probe application scheduler =
         Plugin_ui.Canvas { canvas with zoom_enabled = true; on_viewport = Some 0 }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
+  let tree = Plugin_ui.Scroll { child = canvas; viewport = None; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatched = ref [] in
   let dispatch ~slot:_ ~args = dispatched := args :: !dispatched in
@@ -837,6 +877,7 @@ let run path =
   chat_save_probe ();
   browser_commit_probe scheduler;
   canvas_reconcile_probe application scheduler;
+  plugin_viewport_probe application scheduler;
   wheel_registration_probe application scheduler;
   wheel_delivery_probe application scheduler;
   wheel_zoom_probe application scheduler;

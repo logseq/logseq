@@ -1513,6 +1513,7 @@
  :plugin/access-editor-read "Read editor context"
  :plugin/access-graph-read "Read graph data"
  :plugin/access-graph-write "Change graph data"
+ :plugin/access-local-services "Use approved local services ({1})"
  :plugin/access-network "Make network requests"
  :plugin/all "All"
  :plugin/auto-update-check "Auto check for updates"
