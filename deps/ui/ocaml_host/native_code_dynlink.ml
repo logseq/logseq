@@ -8,7 +8,8 @@ let () =
 let load ~exe_dir =
   let contents = Filename.dirname exe_dir in
   let path =
-    if Filename.basename exe_dir = "MacOS" && Filename.basename contents = "Contents" then
+    if Filename.basename contents = "Contents"
+       && List.mem (Filename.basename exe_dir) ["MacOS"; "Helpers"] then
       Filename.concat contents "Frameworks/logseq_code_editor.cmxs"
     else
       Filename.concat exe_dir "../native/code_editor/logseq_code_editor.cmxs"

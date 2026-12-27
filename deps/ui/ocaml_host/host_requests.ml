@@ -2330,7 +2330,11 @@ let handle ?(keyboard_focus = false) (envelope : string) =
                   open_native_window executable args
                 | _ -> ())
              | _ -> ())
-          | "window-close" -> Lui_sdl3.push_quit_event ()
+          | "window-close" ->
+              let open Sdl3.Sdl in
+              (match Event.push (Event.create ~typ:event_window_close_requested ()) with
+               | Ok () -> ()
+               | Error (`Msg message) -> failwith ("SDL: " ^ message))
           | "save-file" ->
             ignore (Lui_shell.save_dialog ())
           | "open-file-picker" ->

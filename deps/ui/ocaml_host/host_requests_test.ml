@@ -5067,6 +5067,11 @@ let () = with_test_entry (fun () ->
     (graph.x +. graph.w <= search.x && graph.y = search.y
      && search.y >= forward.y +. forward.h && search.x = forward.x);
   Host.set_titlebar_left 0.;
+  ignore (Lui_app.flush app);
+  Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
+  let open_toggle = bounds "left-menu" in
+  check "The toggle aligns with the graph selector without window controls"
+    (open_toggle.x = (bounds "graph-selector").x);
   ignore (Lui_app.send app {page with left_sidebar_open=false});
   ignore (Lui_app.flush app);
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
@@ -5074,8 +5079,8 @@ let () = with_test_entry (fun () ->
     Lui_store.string_prop store id "accessibility-identifier" = Some "left-menu")
       (Lui_store.preorder store) in
   let closed_menu_rect = Option.get (Lui_layout.rect layout closed_menu) in
-  check (Printf.sprintf "Zero titlebar inset must leave controls at the window origin, got %.2f" closed_menu_rect.x)
-    (abs_float closed_menu_rect.x <= 0.01);
+  check "Toggling the sidebar keeps the button in place without window controls"
+    (closed_menu_rect.x = open_toggle.x);
   let closed_scroll = Option.get (Lui_layout.rect layout scroll) in
   let closed_back = bounds "nav-back" and closed_forward = bounds "nav-fwd" in
   check "Closing the sidebar puts history immediately after the toggle"
