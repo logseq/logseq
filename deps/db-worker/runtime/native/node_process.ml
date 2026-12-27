@@ -1,6 +1,7 @@
 (* POSIX equivalents of the node process surface. *)
 
 external real_pid : unit -> int = "caml_logseq_process_id"
+external probe_pid_win32 : int -> int = "caml_logseq_probe_pid"
 
 let argv () = Array.to_list Sys.argv
 (* win32unix Unix.getpid returns a duplicated self HANDLE value, not the
@@ -27,20 +28,12 @@ type pid_status =
   | No_permission
   | Error
 
-(* win32unix has no signal-0 probe; tasklist is the stdlib-free way to
-   ask whether a pid is alive. CSV+NH prints one quoted row per match,
-   or an INFO line when nothing matches. *)
+(* win32unix has no signal-0 probe; probe the process handle directly. *)
 let kill0_win32 pid =
-  (* win32 open_process_args_in space-joins args without quoting, so a
-     filter with spaces only survives via the open_process_in cmdline *)
-  let ic =
-    Unix.open_process_in
-      (Printf.sprintf "tasklist /FI \"PID eq %d\" /FO CSV /NH" pid)
-  in
-  let out = In_channel.input_all ic in
-  match Unix.close_process_in ic with
-  | Unix.WEXITED 0 ->
-      if String.length out > 0 && out.[0] = '"' then Alive else Not_found
+  match probe_pid_win32 pid with
+  | 0 -> Alive
+  | 1 -> Not_found
+  | 2 -> No_permission
   | _ -> Error
 
 let kill0 pid =

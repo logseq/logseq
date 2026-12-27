@@ -3,6 +3,7 @@ val reduced_motion : (unit -> bool) ref
 val is_mac : unit -> bool
 external reveal_in_explorer : string -> unit = "logseq_native_reveal_in_explorer"
 external process_id : int -> int = "logseq_native_process_id"
+external process_exited : int -> bool = "logseq_native_process_exited"
 val sample_online : unit -> bool option
 val online : unit -> bool
 val asset_path : string -> string

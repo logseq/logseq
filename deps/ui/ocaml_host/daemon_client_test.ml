@@ -1,5 +1,9 @@
 open Daemon_client
 
+let () = if Array.mem "--exit-immediately" Sys.argv then exit 0
+
+let test_pid = Platform_native.process_id (Unix.getpid ())
+
 let wait_for message ready =
   let deadline = Unix.gettimeofday () +. 4. in
   while not (ready ()) do
@@ -286,7 +290,7 @@ let fake_health_json d =
   ^ ",\"status\":\"ready\""
   ^ ",\"host\":\"127.0.0.1\""
   ^ ",\"port\":" ^ string_of_int d.fake_port
-  ^ ",\"pid\":" ^ string_of_int (Unix.getpid ())
+  ^ ",\"pid\":" ^ string_of_int test_pid
   ^ ",\"owner-source\":\"electron\""
   ^ ",\"ownership-protocol\":\"sqlite-v1\""
   ^ ",\"invoke-protocol\":\"bare-transit-v1\""
@@ -446,7 +450,7 @@ let write_server_list entries =
 
 let register_fake_daemons daemons =
   write_server_list
-    (List.map (fun d -> (Unix.getpid (), d.fake_port)) daemons)
+    (List.map (fun d -> (test_pid, d.fake_port)) daemons)
 
 let runtime_base repo =
   let result =
@@ -497,7 +501,7 @@ let with_lifecycle_test daemons test =
 let install_owned_attachment daemon repo =
   let reader, writer = Unix.pipe ~cloexec:true () in
   Hashtbl.replace attached (attachment_key repo)
-    { pid = Unix.getpid ()
+    { pid = test_pid
     ; port = daemon.fake_port
     ; base = daemon.fake_base
     ; lifetime = Some writer };
@@ -815,6 +819,20 @@ let check_concurrent_runtime_requests_share_one_attachment () =
         failwith "concurrent runtime requests created duplicate attachments";
       assert_no_shutdowns [ daemon ])
 
+let check_discovery_skips_exited_workers () =
+  let child = Unix.create_process Sys.executable_name
+      [| Sys.executable_name; "--exit-immediately" |] Unix.stdin Unix.stdout Unix.stderr in
+  let exited_pid = Platform_native.process_id child in
+  if snd (Unix.waitpid [] child) <> Unix.WEXITED 0 then failwith "test child failed";
+  let repo = "logseq_db_daemon_client_stale_port" in
+  let unrelated = start_fake_daemon "logseq_db_unrelated" in
+  let live = start_fake_daemon repo in
+  with_lifecycle_test [ unrelated; live ] (fun () ->
+      write_server_list [ exited_pid, unrelated.fake_port; test_pid, live.fake_port ];
+      if runtime_base repo <> live.fake_base then failwith "did not reuse the live worker";
+      let probes, _, _, _, _ = fake_counts unrelated in
+      if probes <> 0 then failwith "contacted a reused port belonging to an exited worker")
+
 (* Master: ensure-started-reuses-daemon-across-windows,
    ensure-window-stopped-does-not-stop-external-runtime, and
    ensure-repo-stopped-skips-stop-for-external-runtime. server-list discovery
@@ -1053,6 +1071,7 @@ let () =
   check_failed_generation_recovery_retires_sse_pin ();
   check_concurrent_owned_releases_close_lifetime_pipe_once ();
   check_concurrent_runtime_requests_share_one_attachment ();
+  check_discovery_skips_exited_workers ();
   check_discovered_runtime_is_reused_and_released_without_shutdown ();
   check_graph_switch_releases_previous_pin_without_shutdown ();
   check_unhealthy_attachment_rediscovers_compatible_worker ();
@@ -1067,7 +1086,7 @@ let () =
   check_failure "Content-Length: 1\r\n\r\n[";
   with_daemon (fun listener port base ->
     let repo = "logseq_db_pool_test" in
-    Hashtbl.add attached (attachment_key repo) { pid = Unix.getpid (); port; base; lifetime = None };
+    Hashtbl.add attached (attachment_key repo) { pid = test_pid; port; base; lifetime = None };
     let query () = post_request base "thread-api/q" [] in
     let held = List.init invoke_worker_count (fun _ ->
       let call = query () in
@@ -1098,7 +1117,7 @@ let () =
       if await call <> Wire.Bool true then failwith "release lost an accepted request";
       check_closed socket;
       close_in (fst socket)) ((first, queued) :: List.tl held);
-    Hashtbl.add attached (attachment_key repo) { pid = Unix.getpid (); port; base; lifetime = None };
+    Hashtbl.add attached (attachment_key repo) { pid = test_pid; port; base; lifetime = None };
     let next = query () in
     let fresh = accept listener in
     ignore (request fresh);

@@ -83,7 +83,7 @@ let write_json (file : string) (value : Yojson.Safe.t) : unit =
      in
      output_string oc (Yojson.Safe.to_string value);
      close_out oc;
-     Unix.rename tmp file
+     sync (File_sys.rename tmp file)
    with exn -> remove_file tmp; raise exn)
 
 let read_json (file : string) : Yojson.Safe.t option =

@@ -335,6 +335,12 @@ let test_kv_store_write_leaves_no_temp_files () =
 
 (* ---------- logseq.db-worker.daemon-test ---------- *)
 
+let test_daemon_pid_status () =
+  check "current worker is alive"
+    (Db_worker_daemon.pid_status (Node_process.pid ()) = Node_process.Alive);
+  check "an unused PID is not a live worker"
+    (Db_worker_daemon.pid_status 0x3fff_ffff = Node_process.Not_found)
+
 (* (deftest ready-uses-healthz-200-only ...) — cljs rebinds
    daemon/http-request; the native seam is Native_test_hooks.install_http. *)
 let test_ready_uses_healthz_200_only () =
@@ -773,5 +779,6 @@ let cases =
     ; "kv-store-write-leaves-no-temp-files-test"
     , test_kv_store_write_leaves_no_temp_files
     ; (* logseq.db-worker.daemon-test *)
-      "daemon-ready-uses-healthz-200-only"
+      "daemon-pid-status", test_daemon_pid_status
+    ; "daemon-ready-uses-healthz-200-only"
     , test_ready_uses_healthz_200_only ]

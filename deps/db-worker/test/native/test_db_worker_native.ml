@@ -475,6 +475,27 @@ let test_create_only_create_or_open_protects_existing_graphs () =
       check "create-only rejects the closed graph without deleting it"
         (await (Sqlite.db_exists ~repo:fresh)))
 
+let test_publish_with_lifecycle_state_reader () =
+  with_repo_env (fun () ->
+    let repo = "logseq_db_Main" in
+    let graphs_dir = Root_dir.worker_db_dir () in
+    let storage = Graph_lifecycle.resolve_storage ~root:graphs_dir ~graphs_dir in
+    await (Graph_lifecycle.create_graph ~storage ~repo);
+    let runtime = await (Graph_lifecycle.admit ~storage ~repo ~owner:"electron" ()) in
+    Fun.protect ~finally:(fun () ->
+      Graph_lifecycle.release_ownership runtime;
+      Graph_lifecycle.record_stop runtime None) (fun () ->
+        let path = Filename.concat storage.lifecycle_dir "Main/state.json" in
+        (* Without O_SHARE_DELETE a Windows reader briefly prevents replacement. *)
+        let reader = Unix.openfile path [Unix.O_RDONLY] 0 in
+        let closer = Thread.create (fun () -> Thread.delay 0.05; Unix.close reader) () in
+        let published = ref false in
+        Fun.protect ~finally:(fun () -> Thread.join closer) (fun () ->
+          await (Graph_lifecycle.publish runtime 12345 (fun () -> published := true)));
+        check "worker published while a reader was closing" !published;
+        Graph_lifecycle.check_admission runtime;
+        Graph_lifecycle.assert_ownership runtime))
+
 let test_admit_graph_restored_after_missing_open () =
   with_repo_env (fun () ->
     let repo = "logseq_db_Main" in
@@ -2377,6 +2398,8 @@ let cases : unit Alcotest.test_case list =
       test_create_only_preserves_existing_search_database
   ; Alcotest.test_case "create-only-foreign-data-during-open-is-preserved" `Quick
       test_create_only_foreign_data_during_open_is_preserved
+  ; Alcotest.test_case "publish-with-lifecycle-state-reader" `Quick
+      test_publish_with_lifecycle_state_reader
   ; Alcotest.test_case "admit-graph-restored-after-missing-open" `Quick
       test_admit_graph_restored_after_missing_open
   ; Alcotest.test_case "search-db-storage-budget" `Quick test_search_db_storage_budget
