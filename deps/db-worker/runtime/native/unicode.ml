@@ -21,6 +21,9 @@ let capitalize s =
     ^ lowercase (String.sub s width (String.length s - width))
 
 let js_length s = Utf8.of_string_lossy s |> measure Units |> length_to_int
+
+let utf8_byte_to_string_index s = min (String.length s)
+
 let utf16_units s = Utf8.of_string_lossy s |> Utf16.to_units
 let of_utf16_units units = Utf16.of_units_lossy units |> Utf8.to_string
 
