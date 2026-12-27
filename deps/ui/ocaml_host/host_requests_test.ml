@@ -8016,6 +8016,38 @@ let () =
   print_endline "native edited layout ownership: OK"
 
 let () =
+  let store = Lui_store.create () and ui = Lui_window.Ui.create () in
+  for id = 1 to 129 do
+    Lui_store.apply_op store (CreateNode (id, Textarea))
+  done;
+  let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
+    ~scene:(fun () -> failwith "Text layout should not require a scene") in
+  let rect = Lui_scene.rect 0. 0. 420. 400. in
+  let layout id text = (Text_engine.input_layout engine id rect text).shaped in
+  let focus id now =
+    Lui_window.Ui.set_focused ui store id;
+    ignore (Text_engine.tick_input engine ui ~now)
+  in
+  focus 1 0.;
+  let text = String.make 3000 'x' in
+  let line = layout 1 text in
+  for id = 2 to 129 do ignore (layout id "x") done;
+  check "Editor cache exceeded the node limit"
+    (Text_engine.Int_tbl.length engine.editing_layouts = 128);
+  ignore (Text_engine.tick_input engine ui ~now:1.);
+  check "Caret repaint reshaped a focused line under editor cache pressure"
+    (line == layout 1 text);
+  check "Editor cache retained the oldest inactive node"
+    (not (Text_engine.Int_tbl.mem engine.editing_layouts 2));
+  focus 129 2.;
+  check "Previous editor kept its focused layout after focus moved"
+    (line != layout 1 text);
+  let next = layout 129 text in
+  focus 0 3.;
+  check "Blurred editor kept its focused layout" (next != layout 129 text);
+  print_endline "native focused editor layout retention: OK"
+
+let () =
   let ancestors = Array.init 64 (fun id -> Js.Json.JObject
     ["node-id",Js.Json.JNumber (float id); "class",Js.Json.JString "container wrapper"] ) in
   let snapshot = Js.Json.JObject ["node-id",Js.Json.JNumber 100.;

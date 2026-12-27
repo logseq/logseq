@@ -108,6 +108,13 @@ type vector_text_event = {
   vt_color : color;
 }
 
+type editing_layout_entry = {
+  mutable cache : Lui_text.Cache.t;
+  mutable node_revision : int;
+  mutable last_used : int;
+  mutable active_input : bool;
+}
+
 type t = {
   scene : unit -> Lui_scene.t;
   scale : unit -> float;
@@ -120,7 +127,8 @@ type t = {
     (Lui_text.font * int * int * Host_platform.display_coverage * slot option Int_tbl.t) option;
   layouts : Lui_text.Cache.t;
   font_cache : font_cache;
-  editing_layouts : (int * Lui_text.Cache.t) Int_tbl.t;
+  editing_layouts : editing_layout_entry Int_tbl.t;
+  mutable editing_clock : int;
   mutable layout_revision : int;
   flow_bodies : (int * int * int * flow_body option) Int_tbl.t;
   flow_candidates : unit Int_tbl.t;
@@ -153,7 +161,7 @@ let create_with_coverage ~coverage ~scene ~scale ~store =
     slot_buckets = Hashtbl.create 32; slot_total = 0; last_slot_bucket = None;
     layouts = Lui_text.Cache.create ~max_total_layout_bytes:(64 * 1024 * 1024) 2048;
     font_cache = {fonts=Int_tbl.create 64; font_specs=Int_tbl.create 64; font_metrics=Int_tbl.create 64; last_font=None; font_stamp=None};
-    editing_layouts = Int_tbl.create 4;
+    editing_layouts = Int_tbl.create 4; editing_clock = 0;
     layout_revision = -1;
     flow_bodies = Int_tbl.create 64; flow_candidates = Int_tbl.create 64;
     flow_candidates_synced = false; flow_candidate_updates = [];
@@ -195,12 +203,56 @@ let editable_text store id =
     | None -> false
 
 (* Editing shapes belong to the current node version, including its caret
-   prefixes and wrap offers. Static text is safe to share across nodes: the
-   cache key already contains the immutable source string, font, width, line
-   height, caret mode, and span signature. A single measured-layout budget is
-   essential for hostile long content because shaped glyph/caret arrays can be
-   two orders of magnitude larger than their source text; per-node caches
-   otherwise multiply that memory by the number of mounted rows. *)
+   prefixes and wrap offers. Keep that ownership and locality, but bound both
+   the shaped memory inside one editor and the number of editor nodes with
+   retained layouts. Measured layout bytes matter here: shaped glyph/caret
+   arrays can be two orders of magnitude larger than their source text. The
+   focused input gets a larger budget so an unchanged long line survives a
+   caret blink; inactive editors use a small budget because their noninteractive
+   measurements do not need deep caret-prefix history. *)
+let inactive_editing_layout_cache_bytes = 512 * 1024
+let active_editing_layout_cache_bytes = 8 * 1024 * 1024
+let editing_layout_node_cap = 128
+
+let editing_layout_cache active_input =
+  Lui_text.Cache.create
+    ~max_total_layout_bytes:(if active_input then active_editing_layout_cache_bytes
+                             else inactive_editing_layout_cache_bytes)
+    32
+
+let touch_editing_layout t entry =
+  t.editing_clock <- t.editing_clock + 1;
+  entry.last_used <- t.editing_clock
+
+let enforce_editing_layout_cap t =
+  if Int_tbl.length t.editing_layouts > editing_layout_node_cap then begin
+    let oldest =
+      Int_tbl.fold
+        (fun node entry acc ->
+          if node = t.input_node then acc else
+          match acc with
+          | None -> Some (node, entry.last_used)
+          | Some (_, used) when entry.last_used < used ->
+            Some (node, entry.last_used)
+          | Some _ -> acc)
+        t.editing_layouts None
+    in
+    match oldest with
+    | Some (node, _) -> Int_tbl.remove t.editing_layouts node
+    | None -> ()
+  end
+
+let set_editing_input entry active_input =
+  if entry.active_input <> active_input then begin
+    entry.cache <- editing_layout_cache active_input;
+    entry.active_input <- active_input
+  end
+
+let demote_editing_input t id =
+  match Int_tbl.find t.editing_layouts id with
+  | entry -> set_editing_input entry false
+  | exception Not_found -> ()
+
 let synced_incremental t store =
   match t.synced_store with
   | Some previous ->
@@ -384,17 +436,25 @@ let layout_cache t id =
   end;
   if editable_text store id then
     let node_revision = Lui_store.node_revision (Option.get (Lui_store.find_opt store id)) in
+    let active_input = id = t.input_node && id <> 0 in
     match Int_tbl.find t.editing_layouts id with
-    | previous, cache ->
-      if previous <> node_revision then begin
-        Lui_text.Cache.clear cache;
-        Int_tbl.replace t.editing_layouts id (node_revision,cache)
+    | entry ->
+      touch_editing_layout t entry;
+      set_editing_input entry active_input;
+      if entry.node_revision <> node_revision then begin
+        Lui_text.Cache.clear entry.cache;
+        entry.node_revision <- node_revision
       end;
-      cache
+      entry.cache
     | exception Not_found ->
-      let cache = Lui_text.Cache.create 32 in
-      Int_tbl.add t.editing_layouts id (node_revision,cache);
-      cache
+      let entry =
+        { cache = editing_layout_cache active_input;
+          node_revision; last_used = 0; active_input }
+      in
+      touch_editing_layout t entry;
+      Int_tbl.add t.editing_layouts id entry;
+      enforce_editing_layout_cap t;
+      entry.cache
   else t.layouts
 
 (* ---- font + text prop plumbing ---- *)
@@ -2420,6 +2480,7 @@ let tick_input t ui ~now =
   let id = Lui_window.Ui.focused ui in
   if not (active_input (t.store ()) ui id) then begin
     let old = t.input_node in
+    demote_editing_input t old;
     t.input_node <- 0;
     t.input_next <- None;
     t.input_visible <- false;
@@ -2446,7 +2507,10 @@ let tick_input t ui ~now =
       id <> t.input_node || session <> t.input_session || caret <> t.input_caret
       || anchor <> t.input_anchor || text != t.input_text || composition_changed
     then begin
-      if id <> t.input_node || session <> t.input_session then (
+      let previous_input = t.input_node in
+      if id <> previous_input then
+        demote_editing_input t previous_input;
+      if id <> previous_input || session <> t.input_session then (
         t.input_pan <- 0.;
         t.input_pan_y <- 0.);
       t.input_node <- id;

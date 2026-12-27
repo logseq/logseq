@@ -66,6 +66,13 @@ type vector_text_event = {
   vt_font : Lui_text.font;
   vt_color : Lui_scene.color;
 }
+type editing_layout_entry = {
+  mutable cache : Lui_text.Cache.t;
+  mutable node_revision : int;
+  mutable last_used : int;
+  mutable active_input : bool;
+}
+
 type t = {
   scene : unit -> Lui_scene.t;
   scale : unit -> float;
@@ -78,7 +85,8 @@ type t = {
     (Lui_text.font * int * int * Host_platform.display_coverage * slot option Int_tbl.t) option;
   layouts : Lui_text.Cache.t;
   font_cache : font_cache;
-  editing_layouts : (int * Lui_text.Cache.t) Int_tbl.t;
+  editing_layouts : editing_layout_entry Int_tbl.t;
+  mutable editing_clock : int;
   mutable layout_revision : int;
   flow_bodies : (int * int * int * flow_body option) Int_tbl.t;
   flow_candidates : unit Int_tbl.t;
