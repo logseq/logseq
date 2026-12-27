@@ -872,10 +872,19 @@ let test_image_resize ~align ~start_width ~minimum = Native_embed.with_entry_loc
       Lui_layout.sync ~width:800. ~height:600. layout store;
       (Option.get (Lui_layout.rect layout id)).Lui_scene.x in
     let resizing () = Lui_query.data_attr store image "data-asset-resizing" = Some "true" in
-    let overlay = Option.get (Lui_store.parent store left) in
+    let module W = Lui_window in
+    let ui = W.Ui.create () and rects = W.Rects.create () in
+    ignore (W.Ui.store_changed ui store);
+    Lui_layout.sync ~width:800. ~height:600. layout store;
+    List.iter (fun id -> Option.iter (Hashtbl.replace rects id) (Lui_layout.rect layout id)) nodes;
+    W.Ui.set_content_rect ui (W.Rects.get rects);
+    let hover x y =
+      W.Ui.handle ui store rects (W.Input.Move (x, y))
+      |> List.iter (function W.Dispatch event -> dispatch event | _ -> ()) in
+    let preview = W.Rects.get rects image in
     let visible id = Lui_store.float_prop store id "opacity" = Some 1. in
     check "Handles are hidden until hover" (not (visible left || visible right));
-    dispatch (PointerEnter overlay);
+    hover (preview.x +. preview.w /. 2.) (preview.y +. preview.h /. 2.);
     check "Hover reveals both handles" (visible left && visible right);
     let left_x = position left and right_x = position right in
     dispatch (PointerDown (left, point left_x));
@@ -886,7 +895,7 @@ let test_image_resize ~align ~start_width ~minimum = Native_embed.with_entry_loc
         check "The opposite grip stays in place" (position right = right_x);
       check "The mounted image stays in live resize mode" (resizing () && !writes = []))
       [-4.; -20.; -8.; 0.];
-    dispatch (PointerLeave overlay);
+    hover (-1.) (-1.);
     check "Handles remain visible during capture" (visible left && visible right);
     dispatch (PointerMove (left, point (left_x +. 180.)));
     check "Left drag previews the minimum width without saving" (size minimum (minimum / 2) && !writes = []);
