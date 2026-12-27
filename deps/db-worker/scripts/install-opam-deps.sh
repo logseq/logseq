@@ -58,7 +58,7 @@ pin_git() {
 # would leak into CI builds untested, and Melange can only run datascript
 # code free of native-only externals such as Marshal.*. Bump deliberately
 # when upstream lands wanted changes.
-DATASCRIPT_SHA=ea81062ff75bee2448808cafda12482c4935fba2
+DATASCRIPT_SHA=6e7b237abf7c78bdb97504f151876a520058f52b
 pin_datascript() {
   # The explicit pins below cover DataScript's pin-depends. With a lock,
   # let those pins select the revisions without fetching a floating
@@ -71,9 +71,9 @@ pin_datascript() {
 pin_datascript datascript_ocaml.dev
 pin_datascript datascript-ocaml-melange.dev
 pin_datascript datascript-ocaml-native.dev
-# Native DataScript uses strong references for restored index nodes.
-# Pin the bounded LRU implementation so a graph scan cannot retain every node.
-pin_git persistent_sorted_set_ocaml git+https://github.com/logseq/persistent-sorted-set-ocaml.git#dd0b28e2180bba5f482b71d2522ca5aff63cab75
+# Collapse single-child roots after bulk retractions so CLJS can rebalance
+# the index on its next deletion.
+pin_git persistent_sorted_set_ocaml git+https://github.com/logseq/persistent-sorted-set-ocaml.git#82c3a28f9a330bd8417c6d10e5860b38b08ba099
 # Pin the revision whose opam metadata no longer conflicts with dune 3.25;
 # the 0.2.0 release is unbuildable in a fresh current switch.
 pin_git melange-fest git+https://github.com/ahrefs/melange-fest.git#d12e265cd22e9b2d6c3f56e118853239b226a3bb

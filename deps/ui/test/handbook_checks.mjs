@@ -234,7 +234,7 @@ export function assertHandbookArticleHeader(actual,reference) {
 
 export const handbookArticleHeaderReference={
   titleAlign:'left',titleInkOffset:0,
-  back:{x:13,y:13,width:292,height:28},title:{x:39,y:13,width:266,height:28},
+  back:{x:13,y:7,width:292,height:40},title:{x:39,y:13,width:266,height:28},
   icons:[{x:13,y:18,width:18,height:18},{x:359,y:18,width:18,height:18},{x:389,y:18,width:18,height:18}],
   actions:[{x:359,y:18,width:18,height:18},{x:389,y:18,width:18,height:18}]
 };
@@ -259,8 +259,8 @@ export function assertHandbookTypography(actual,reference) {
 }
 
 export const handbookIntroductionArticleReference={nestedParagraphs:0,codes:[],videoSources:[
-  'https://handbooks.pages.dev/assets/2_2_ClickPageRef.mp4',
-  'https://handbooks.pages.dev/assets/2_3_ClickBlockRef.mp4',
+  'https://docs.logseq.com/db/media/link.mp4',
+  'https://docs.logseq.com/db/media/task.mp4',
 ]};
 
 export const handbookJournalsArticleReference={nestedParagraphs:0,videoSources:[],
@@ -299,7 +299,7 @@ export const handbookDesktopReference = {
   },
   "input": {
     "rect": {
-      "height": 33.5,
+      "height": 34,
       "width": 380,
       "x": 848,
       "y": 100.8046875
@@ -314,10 +314,10 @@ export const handbookDesktopReference = {
   "cards": [
     {
       "rect": {
-        "height": 97,
+        "height": 64,
         "width": 386,
         "x": 845,
-        "y": 195.3046875
+        "y": 195.8125
       },
       "background": "rgb(247, 247, 247)",
       "font": "14px",
@@ -327,10 +327,10 @@ export const handbookDesktopReference = {
     },
     {
       "rect": {
-        "height": 86,
+        "height": 64,
         "width": 386,
         "x": 845,
-        "y": 300.3046875
+        "y": 267.8125
       },
       "background": "rgb(247, 247, 247)",
       "font": "14px",
@@ -345,7 +345,7 @@ export const handbookDesktopReference = {
         "height": 72,
         "width": 187,
         "x": 845,
-        "y": 434.3046875
+        "y": 379.8125
       },
       "background": "rgb(247, 247, 247)",
       "font": "16px",
@@ -358,7 +358,7 @@ export const handbookDesktopReference = {
         "height": 72,
         "width": 187,
         "x": 1044,
-        "y": 434.3046875
+        "y": 379.8125
       },
       "background": "rgb(247, 247, 247)",
       "font": "16px",
@@ -371,7 +371,7 @@ export const handbookDesktopReference = {
         "height": 72,
         "width": 187,
         "x": 845,
-        "y": 518.3046875
+        "y": 463.8125
       },
       "background": "rgb(247, 247, 247)",
       "font": "16px",
@@ -383,11 +383,11 @@ export const handbookDesktopReference = {
   "images": [
     {
       "width": 70,
-      "height": 52.5
+      "height": 59.744
     },
     {
       "width": 70,
-      "height": 52.5
+      "height": 60.2
     }
   ]
 };

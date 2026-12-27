@@ -9,6 +9,9 @@ let () =
 
 let check message condition = if not condition then failwith message
 
+let local_graphs repos =
+  Wire.Array (List.map (fun repo -> Wire.Map [Wire.kw "name", Wire.String repo]) repos)
+
 let () =
   let id = "00000000-0000-0000-0000-000000000037" in
   let repos = ["logseq_db_" ^ id; "logseq_db_logseq_db_work"; "logseq_db_work"] in
@@ -5289,7 +5292,7 @@ let () = with_test_entry (fun () ->
       && List.mem (I18n.t "graph.switch/prompt") (popup_texts ()));
   let graph_popup_id=find_class "repos-list" in
   let menu_items () =
-    match Host_interaction.native_menu_spec store graph_popup_id ~x:12. ~y:80. with
+    match Host_interaction.native_menu_spec store (find_class "repos-list") ~x:12. ~y:80. with
     | Some (`Assoc spec) ->
         (match List.assoc_opt "items" spec with Some (`List items) -> items | _ -> [])
     | _ -> [] in
@@ -5328,6 +5331,25 @@ let () = with_test_entry (fun () ->
      && not (List.mem separator single_graph_items));
   Signal.set sidebar_state.open_menu "";
   ignore (Lui_app.flush app);
+  let saved_send = !Runtime.app_send and pending_worker = !Runtime.worker in
+  Fun.protect ~finally:(fun () ->
+    Runtime.app_send := saved_send;
+    Runtime.worker := pending_worker;
+    Signal.set sidebar_state.open_menu "";
+    ignore (Lui_app.flush app)) (fun () ->
+    let worker = Option.get pending_worker in
+    Runtime.worker := Some {worker with invoke_fn = (fun name args ->
+      if name = "thread-api/list-db" then
+        Js.Promise.resolve (local_graphs graph_model.repos)
+      else worker.invoke_fn name args)};
+    Runtime.app_send := (function
+      | Action.Repos_loaded repos -> Lui_app.send app {graph_model with repos}
+      | action -> saved_send action);
+    ignore (Lui_app.dispatch_event app (Press (toggle "graph-selector")));
+    Host.drain ();
+    ignore (Lui_app.flush app);
+    check "Opening the switcher discovers a graph added after startup"
+      (List.mem "Other" (actions (menu_items ()))));
   let previous_auth = !Platform.auth_tokens
   and previous_remote = !Graphs_ops.remote_cache
   and previous_host_op = !Host.host_op in
@@ -5339,9 +5361,10 @@ let () = with_test_entry (fun () ->
     let repo = "logseq_db_Cloud fixture & copy" in
     let name = "Cloud fixture & copy" in
     Platform.auth_tokens := ["id-token", "fixture"];
-    Graphs_ops.set_remote_graphs [
+    let cloud : Graphs_ops.remote_graph =
       { name; uuid = "11111111-1111-4111-8111-111111111111"; e2ee = true;
-        role = "manager"; ready = true; schema_version = None; created_at = None }];
+        role = "manager"; ready = true; schema_version = None; created_at = None } in
+    Graphs_ops.set_remote_graphs [cloud];
     let requests = ref [] in
     Host.host_op := (fun kind payload ->
       if kind = "open-url" then requests := payload :: !requests);
@@ -5357,7 +5380,17 @@ let () = with_test_entry (fun () ->
       match rows with [id] -> id | _ -> failwith "The cloud graph must appear once" in
     let locked id = Host_icons.icon_name store id = Some "app:lock" in
     check "The remote-only encrypted graph must offer its lock indicator" (locked (graph_row ()));
+    let preparing = name ^ " · " ^ I18n.t "graph/preparing" in
+    Graphs_ops.set_remote_graphs [{cloud with ready = false}];
+    ignore (Lui_app.flush app);
+    let enabled label = List.mem label (actions (menu_items ())) in
+    check "A preparing remote-only graph cannot be downloaded"
+      (List.mem preparing (popup_texts ()) && not (enabled preparing));
     ignore (Lui_app.send app {graph_model with repos = ["logseq_db_Demo"; repo]});
+    ignore (Lui_app.flush app);
+    check "A preparing cloud graph does not block opening an existing local copy"
+      (enabled preparing);
+    Graphs_ops.set_remote_graphs [cloud];
     ignore (Lui_app.flush app);
     let id = graph_row () in
     check "A downloaded encrypted graph keeps its lock" (locked id);
@@ -14901,6 +14934,7 @@ let () = with_test_entry (fun () ->
 
 let () = with_test_entry (fun () ->
   let previous_model = !Runtime.read_model
+  and previous_worker = !Runtime.worker and previous_send = !Runtime.app_send
   and previous_graphs = !Graphs_ops.remote_cache and previous_refresh = !Graphs_ops.on_repos_changed in
   let previous_token=Hashtbl.find_opt Platform_native.ls "id-token"
   and previous_language=Hashtbl.find_opt Platform_native.ls "preferred-language"
@@ -14916,18 +14950,34 @@ let () = with_test_entry (fun () ->
   let store=Lui_store.create () in
   let backend={backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
-  let app=Lui_app.create backend model (fun current () -> current) (fun _ ms _ ->
+  let listing, resolve_listing, _ = Js.Promise.pending () in
+  Runtime.worker := Some {Worker_client.invoke_fn = (fun name _ ->
+    if name = "thread-api/list-db" then listing
+    else failwith ("Unexpected graph request: " ^ name));
+    on_message = (fun _ _ -> ());
+    dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+  let app=Lui_app.create backend {model with repos=["logseq_db_First"]}
+    (fun current repos -> {current with repos}) (fun _ ms _ ->
     Ui_components.overlay_typography
       (Lui_elements.column ~foreground:"hsl(var(--foreground))" [Graphs_view.view ms])) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);Runtime.read_model:=previous_model;
+    Runtime.worker:=previous_worker;Runtime.app_send:=previous_send;
     Graphs_ops.remote_cache:=previous_graphs;
     Graphs_ops.on_repos_changed:=previous_refresh;
     restore "id-token" previous_token;restore "preferred-language" previous_language;
     restore Graphs_meta.key previous_metadata;
     Theme_vars.set_dark false;Theme_vars.set_accent "logseq") (fun () ->
-    ignore (Lui_app.start app);ignore (Lui_app.flush app);
+    Runtime.read_model := (fun () -> Lui_app.model app);
+    Runtime.app_send := (function
+      | Action.Repos_loaded repos -> Lui_app.send app repos
+      | action -> previous_send action);
+    ignore (Lui_app.start app);
+    resolve_listing (local_graphs model.repos);
+    Host.drain ();ignore (Lui_app.flush app);
     let ids=Lui_store.preorder store in
+    check "All Graphs discovers local databases added after startup"
+      (List.exists (fun id -> Lui_store.string_prop store id "text" = Some "Second") ids);
     let text label=List.find (fun id -> Lui_store.string_prop store id "text"=Some label) ids in
     let title=text (I18n.t "graph/all-graphs") and first=text "First" and second=text "Second" in
     let timestamp=List.find (fun id -> match Lui_store.string_prop store id "text" with
@@ -15514,7 +15564,7 @@ let () = with_test_entry (fun () ->
     print_endline "native clipboard inspector input, Unicode and layout: OK"))
 
 let () = with_test_entry (fun () ->
-  let source={|<p>First paragraph</p><p>Second paragraph</p><ul><li>Blocks</li><li>Pages</li><li>References</li></ul><p>Following paragraph</p><h3>Section heading</h3><ol start="3"><li>First ordered<ul><li>Nested child</li></ul></li><li value="7">Second ordered</li><li>Third ordered</li></ol>|} ^
+  let source={|<p>First paragraph</p><p>Second paragraph</p><ul><li>Blocks</li><li>Pages</li><li>References</li></ul><p>Following paragraph</p><h3>Section heading</h3><ol start="3"><li>First ordered<ul><li>Nested child</li></ul></li><li value="7">Second ordered</li><li>Third ordered</li></ol><p>Type <code>#Task</code> and press <strong>Enter</strong>.</p>|} ^
     String.concat "" (List.init 6 (fun index -> Printf.sprintf "<h%d>Heading %d</h%d>" (index+1) (index+1) (index+1))) in
   let nodes=fst (Render_html.parse_nodes source 0 (String.length source) []) in
   let catalog=Handbook_data.parse {|{:title "Handbook" :children []}|} in
@@ -15557,9 +15607,12 @@ let () = with_test_entry (fun () ->
       List.iter (fun width ->
         let layout=Lui_layout.create () in
         Lui_layout.sync ~scale ~width:(width*.scale) ~height:(1000.*.scale)
+          ~text_flow:(Text_engine.text_flow engine)
           ~measure:(fun id text offered _ -> Some (Text_engine.measure_text
             ~width:(Host_interaction.measure_width offered) engine id text)) layout store;
         let rect title=Option.get (Lui_layout.rect layout (paragraph title)) in
+        expect "Handbook composes mixed emphasis and code into one line"
+          (Text_engine.is_flow_root store (paragraph "Type ") && (rect "Type ").h <= 27. *. scale);
         let first=rect "First paragraph" and second=rect "Second paragraph" in
         let blocks=rect "Blocks" and pages=rect "Pages" and refs=rect "References" in
         let following=rect "Following paragraph" in

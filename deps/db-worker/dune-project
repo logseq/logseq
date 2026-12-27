@@ -10,16 +10,16 @@
 (documentation https://docs.logseq.com)
 
 (pin
- (url "git+https://github.com/logseq/datascript-ocaml.git#ea81062ff75bee2448808cafda12482c4935fba2")
+ (url "git+https://github.com/logseq/datascript-ocaml.git#6e7b237abf7c78bdb97504f151876a520058f52b")
  (package (name datascript_ocaml)))
 (pin
- (url "git+https://github.com/logseq/datascript-ocaml.git#ea81062ff75bee2448808cafda12482c4935fba2")
+ (url "git+https://github.com/logseq/datascript-ocaml.git#6e7b237abf7c78bdb97504f151876a520058f52b")
  (package (name datascript-ocaml-melange)))
 (pin
- (url "git+https://github.com/logseq/datascript-ocaml.git#ea81062ff75bee2448808cafda12482c4935fba2")
+ (url "git+https://github.com/logseq/datascript-ocaml.git#6e7b237abf7c78bdb97504f151876a520058f52b")
  (package (name datascript-ocaml-native)))
 (pin
- (url "git+https://github.com/logseq/persistent-sorted-set-ocaml.git#main")
+ (url "git+https://github.com/logseq/persistent-sorted-set-ocaml.git#82c3a28f9a330bd8417c6d10e5860b38b08ba099")
  (package (name persistent_sorted_set_ocaml)))
 (pin
  (url "git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b")

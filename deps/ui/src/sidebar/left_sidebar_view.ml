@@ -275,6 +275,8 @@ let repos_menu_content st refresh_button (m : Model.t) transfer remote_graphs : 
     let name = Graphs_view.short_name repo in
     let cloud = List.find_opt (fun (graph : Graphs_ops.remote_graph) -> graph.name = name) remote in
     let status = Option.bind cloud remote_status in
+    let downloading = Option.exists (fun (graph : Graphs_ops.remote_graph) ->
+      transfer = Some (Graphs_ops.Downloading graph.uuid)) cloud in
     let open_new_window detail =
       if detail.P.modifiers land 2 <> 0 then begin
         close ();
@@ -282,7 +284,7 @@ let repos_menu_content st refresh_button (m : Model.t) transfer remote_graphs : 
       end
     in
     Menu_item.el ~key:("rp-" ^ repo) ~cls:Menu_item.graphs_cls
-      ~label:(graph_label name status) ~disabled:(Option.is_some status)
+      ~label:(graph_label name status) ~disabled:downloading
       ?icon:(Option.map remote_icon cloud)
       ?on_press_detail:(if Ui_services.env_native_drag () then Some open_new_window else None)
       ~on_click:(fun () ->
@@ -985,6 +987,17 @@ let graphs_selector ?(inline_indicator = false) st (ms : Model.t Signal.signal) 
     Icons.name_ref (if remote then "cloud" else "topology-star")
   in
   let context_target = Signal.state ctx.ui_scheduler None in
+  let toggle_graphs () =
+    let menu = st.Sidebar_state.open_menu in
+    if Runtime.signal_get menu = "repos" then Sidebar_state.close_menu st
+    else if Ui_services.env_native_drag () then
+      (* AppKit takes a snapshot of the rows when the menu opens. *)
+      ignore (Graphs_ops.refresh ~notify:false ()
+        |> Js.Promise.then_ (fun _ ->
+          if Ui_effect.alive ctx.ui_scope then Runtime.signal_set menu "repos";
+          Js.Promise.resolve ()))
+    else Runtime.signal_set menu "repos"
+  in
   let open_context_menu (pointer : P.pointer_detail) =
     let m = Runtime.model () in
     match m.Model.repo with
@@ -1026,13 +1039,7 @@ let graphs_selector ?(inline_indicator = false) st (ms : Model.t Signal.signal) 
                    (Signal.value st.Sidebar_state.open_menu) ms)
                ?on_context_menu:
                  (if Ui_services.env_native_drag () then Some open_context_menu else None)
-               ~on_press:(fun _ ->
-                 (* the trigger is inside the popover layer's owned set,
-                    so its presses never hit outside-dismiss — a plain
-                    toggle is the whole open/close contract *)
-                 Runtime.signal_set st.Sidebar_state.open_menu
-                   (if Runtime.signal_get st.open_menu = "repos" then ""
-                    else "repos"))
+               ~on_press:(fun _ -> toggle_graphs ())
                   [ Ui_components.with_props
                         [ Ui_components.Prop.overflow `hidden ]
                       (row ~key:"gsel-th" ~cross:`center ~main:`center

@@ -128,6 +128,10 @@ let graph_name repo =
 
 let encode_graph repo = Graph_dir.encode_graph_dir_name (graph_name repo)
 
+let graph_db_exists repo =
+  Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "db.sqlite"
+  |> Sys.file_exists
+
 let listed_graph_name entry =
   if entry = "" || entry.[0] = '.' then None
   else
@@ -778,9 +782,10 @@ let xml_escape s =
 let prewarm target : unit =
   match (match target with Some _ -> target | None -> pick_prewarm_repo ()) with
   | None -> boot_mark "prewarm skipped (no repo)"
-  | Some repo ->
+  | Some repo when graph_db_exists repo ->
       boot_mark ("prewarm " ^ repo);
       ignore (ensure_attached repo)
+  | Some _ -> boot_mark "prewarm skipped (missing database)"
 
 (* prewarm on a real domain, not a systhread: the OCaml thread
    scheduler cannot preempt long foreign calls (SDL window creation
@@ -1386,10 +1391,6 @@ let attach_staging_worker repo =
         Host.enqueue (fun () -> resolve worker)
       with error -> Host.enqueue (fun () -> reject error)) ());
   complete
-
-let graph_db_exists repo =
-  Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "db.sqlite"
-  |> Sys.file_exists
 
 let rec attach (t : transport) (repo : string) (base_url : string) : unit =
   let restoring = t.repo = repo in

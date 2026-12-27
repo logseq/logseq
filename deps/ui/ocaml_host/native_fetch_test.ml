@@ -897,6 +897,8 @@ let test_all_graphs_follows_auth_session () =
       Runtime.worker := Some
         { Worker_client.invoke_fn = (fun endpoint _ ->
             match endpoint with
+            | "thread-api/list-db" ->
+                Js.Promise.resolve (Wire.Array [Wire.Map [Wire.kw "name", Wire.String "logseq_db_Local"]])
             | "thread-api/db-sync-list-remote-graphs" ->
                 Js.Promise.resolve (Wire.Array
                   [Wire.Map [Wire.kw "graph-name", Wire.String !name;
@@ -1063,9 +1065,11 @@ let test_all_graphs_upload_availability () =
       Runtime.read_model := (fun () -> model);
       Runtime.worker := Some
         { Worker_client.invoke_fn = (fun endpoint _ ->
-            if endpoint = "thread-api/db-sync-list-remote-graphs" then
-              Js.Promise.resolve (Wire.Array [])
-            else Js.Promise.reject (Failure "Unexpected worker endpoint"))
+            match endpoint with
+            | "thread-api/list-db" ->
+                Js.Promise.resolve (Wire.Array [Wire.Map [Wire.kw "name", Wire.String repo]])
+            | "thread-api/db-sync-list-remote-graphs" -> Js.Promise.resolve (Wire.Array [])
+            | _ -> Js.Promise.reject (Failure "Unexpected worker endpoint"))
         ; on_message = (fun _ _ -> ())
         ; dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
       let store = Lui_store.create () in
@@ -1521,13 +1525,13 @@ let () =
   check "Connection failures reject instead of resolving status zero"
     (Result.is_error (await (Fetch.fetch ("http://127.0.0.1:" ^ string_of_int port ^ "/"))));
   if Array.mem "--handbook" Sys.argv then begin
-    match await ~timeout:35. (Fetch.fetch "https://handbooks.pages.dev/handbooks.edn") with
+    match await ~timeout:35. (Fetch.fetch (Handbook_data.asset_url "handbooks.edn")) with
     | Ok response ->
         check "Public Handbook HTTPS returns actual content"
           (response.Fetch.Response.status=200 && String.length response.body>10_000);
         check "Public Handbook content contains the real EDN catalog"
           (match Edn.parse response.body with
-           | Wire.Map fields -> List.assoc_opt (Wire.Keyword "title") fields=Some (Wire.String "Logseq Handbook")
+           | Wire.Map fields -> List.assoc_opt (Wire.Keyword "title") fields=Some (Wire.String "logseq Handbook")
            | _ -> false);
         Printf.printf "native Handbook HTTPS status=%d bytes=%d\n%!"
           response.status (String.length response.body)

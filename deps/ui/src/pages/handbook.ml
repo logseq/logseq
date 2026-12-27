@@ -10,7 +10,7 @@ type loading = Loading | Loaded of Data.t | Failed
 
 let t = I18n.t
 let load_catalog () =
-  let* response=Fetch.fetch "https://handbooks.pages.dev/handbooks.edn" in
+  let* response=Fetch.fetch (Data.asset_url "handbooks.edn") in
   if not (Fetch.Response.ok response) then failwith "Could not load Handbook content";
   let* source=Fetch.Response.text response in
   Js.Promise.resolve (Data.parse source)
@@ -49,12 +49,19 @@ let rich_block_tag = function
   | "ul" | "ol" | "hr" | "div" | "blockquote" -> true
   | _ -> false
 
+let paragraph_attrs nodes =
+  if List.exists (function
+    | Render_html.Elem (("strong" | "b" | "em" | "i" | "code" | "a"),_,_) -> true
+    | _ -> false) nodes
+  then [Render_inline.formatted_line_attr, "true"]
+  else []
+
 let rec rich_inline catalog from navigate nodes = List.concat_map (function
   | Render_html.Text value -> [text ~value:(Render_html.decode_entities value) []]
   | Render_html.Elem (tag,attrs,children) ->
     let content ()=rich_inline catalog from navigate children in
     match tag with
-    | "p" -> [paragraph ~margin:0 ~font_size:"16px" ~line_height:"25.6px" (content ())]
+    | "p" -> [paragraph ~data_attrs:(paragraph_attrs children) ~margin:0 ~font_size:"16px" ~line_height:"25.6px" (content ())]
     | "strong" | "b" -> [text ~font_weight:700 (content ())]
     | "em" | "i" -> [text ~font_style:`italic (content ())]
     | "code" -> [text ~as_:`Code ~font_family:Bug_report.mono ~font_size:"13.6px"
@@ -137,7 +144,7 @@ and rich_flow ~compact catalog from navigate nodes =
         Prop.margin_bottom (if rest=[] then current else 0)] in
       let elements=match node with
         | `Block node -> rich_inline catalog from navigate [node]
-        | `Inline nodes -> [paragraph ~margin:0 ~font_size:"16px" ~line_height:"24px"
+        | `Inline nodes -> [paragraph ~data_attrs:(paragraph_attrs nodes) ~margin:0 ~font_size:"16px" ~line_height:"24px"
             (rich_inline catalog from navigate nodes)] in
       List.map (Ui_components.with_props props) elements @ render current rest in
   render 0 blocks

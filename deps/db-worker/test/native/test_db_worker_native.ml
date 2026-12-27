@@ -475,6 +475,38 @@ let test_create_only_create_or_open_protects_existing_graphs () =
       check "create-only rejects the closed graph without deleting it"
         (await (Sqlite.db_exists ~repo:fresh)))
 
+let test_admit_graph_restored_after_missing_open () =
+  with_repo_env (fun () ->
+    let repo = "logseq_db_Main" in
+    let graphs_dir = Root_dir.worker_db_dir () in
+    let storage = Graph_lifecycle.resolve_storage ~root:graphs_dir ~graphs_dir in
+    let admit ?generation () =
+      Graph_lifecycle.admit ~storage ~repo ~owner:"electron" ?generation () in
+    let missing task =
+      check "worker must reject a missing or deleted graph"
+        (String.starts_with ~prefix:"graph-not-exists:" (Printexc.to_string (await_error task))) in
+    missing (admit ());
+    let dir = Endpoint_lifecycle.db_dir repo in
+    check "opening a missing graph does not create it" (not (Sys.file_exists dir));
+    Unix.mkdir dir 0o700;
+    missing (admit ());
+    await (File_sys.write_text (Endpoint_lifecycle.db_path repo) "");
+    missing (admit ());
+    ignore (invoke "thread-api/create-or-open-db" [Wire.String repo]);
+    ignore (invoke "thread-api/close-db" [Wire.String repo]);
+    missing (admit ~generation:"stale" ());
+    let runtime = await (admit ()) in
+    Fun.protect ~finally:(fun () ->
+      Graph_lifecycle.release_ownership runtime;
+      Graph_lifecycle.record_stop runtime None) (fun () ->
+        Graph_lifecycle.check_admission runtime;
+        Graph_lifecycle.assert_ownership runtime);
+    let path = Filename.concat storage.lifecycle_dir "Main/state.json" in
+    List.iter (fun phase ->
+      await (File_sys.write_text path
+        (Printf.sprintf {|{"generation":"old","phase":"%s","workers":[]}|} phase));
+      missing (admit ())) ["deleting"; "deleted"; "deletion-failed"])
+
 let test_search_db_storage_budget () =
   with_repo_env (fun () ->
     List.iter (fun size ->
@@ -2345,6 +2377,8 @@ let cases : unit Alcotest.test_case list =
       test_create_only_preserves_existing_search_database
   ; Alcotest.test_case "create-only-foreign-data-during-open-is-preserved" `Quick
       test_create_only_foreign_data_during_open_is_preserved
+  ; Alcotest.test_case "admit-graph-restored-after-missing-open" `Quick
+      test_admit_graph_restored_after_missing_open
   ; Alcotest.test_case "search-db-storage-budget" `Quick test_search_db_storage_budget
   ; Alcotest.test_case "create-or-open-rejects-overlong-graph-name" `Quick
       test_create_or_open_rejects_overlong_graph_name

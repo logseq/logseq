@@ -85,7 +85,7 @@ let run ~finish =
   check "Handbook starts with a translated loading state" (text (I18n.t "ui/loading"));
   if not (has "handbook-panel") then cleanup () else later (fun () ->
     check "Handbook reads its actual content endpoint once"
-      (List.map fst !requests=["https://handbooks.pages.dev/handbooks.edn"]);
+      (List.map fst !requests=["https://docs.logseq.com/db/handbooks.edn"]);
     match !requests with
     | [] -> cleanup ()
     | (_,resolve)::_ ->
