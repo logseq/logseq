@@ -489,7 +489,18 @@ let () =
   apply 4 [ SetExtensionProp (1, "font-size", FloatValue 25.) ];
   let resized = measure engine in
   check "A new font size refreshes the cached text flow"
-    (resized <> wrapped && resized = measure (create ()))
+    (resized <> wrapped && resized = measure (create ()));
+  apply 5
+    [ CreateNode (4, Row)
+    ; SetProp (4, DataAttrs, StringValue
+        (Lui_protocol.data_attrs_encode [Render_inline.formatted_line_attr, "true"]))
+    ; CreateNode (5, Text); SetProp (5, TextValue, StringValue "Formatted line")
+    ; InsertChild (4, 5, 0) ];
+  check "A newly mounted formatted row participates in shared text layout"
+    (Option.is_some (Text_engine.text_flow engine 4 160.));
+  apply 6 [RemoveProp (4, DataAttrs)];
+  check "Removing formatting retires the shared row layout"
+    (Option.is_none (Text_engine.text_flow engine 4 160.))
 
 let () =
   let verify label patch =
@@ -873,6 +884,33 @@ let check_formatted_title_wrapping () =
   check_line "Earlier\n" "**The latest**";
   List.iter (check_line "")
     ["**The latest**"; "*The latest*"; "~~The latest~~"; "==The latest=="; "`The latest`"]
+
+let check_formatted_line_edges () =
+  let prefix = "Earlier\n" in
+  let check_row source test =
+    with_read_title (prefix ^ source ^ "\nLater") (fun store engine title rows ->
+      let row = List.nth rows 1 in
+      let title_rect = Lui_scene.rect 0. 0. 400. 72. in
+      let rect = Lui_scene.rect 0. 24. 400. 24. in
+      let rect_of id = if id = row then Some rect else None in
+      let surface = Option.get (Text_engine.flow_surface engine row rect) in
+      let line = surface.surface_layout.lay_lines.(0) in
+      let edge = surface.surface_x +. line.ll_line.width in
+      let y = surface.surface_y +. line.ll_height /. 2. in
+      let hit node x = Text_engine.wrapped_title_text_hit engine ~title ~title_rect
+          ~rect_of ~node ~rect ~x ~y in
+      test store row hit edge)
+  in
+  check_row "Text **bold**" (fun store row hit edge ->
+    let bold = List.find (fun id -> Lui_store.string_prop store id "text" = Some "bold")
+        (Lui_store.preorder store) in
+    check "The last bold glyph keeps the caret inside its closing markup"
+      (hit bold (edge -. 1.) = Some (String.length (prefix ^ "Text **bold")));
+    check "The margin after bold text skips the closing markup"
+      (hit row (edge +. 2.) = Some (String.length (prefix ^ "Text **bold**"))));
+  check_row "**Label** שלום" (fun _ row hit edge ->
+    check "The right margin beside Hebrew text maps to its visual edge"
+      (hit row (edge +. 2.) = Some (String.length (prefix ^ "**Label** "))))
 
 let check_explicit_title_rows () =
   let prefix = "é猫 FIRST [^note]" in
@@ -4604,6 +4642,7 @@ let () = with_test_entry (fun () ->
   end;
   check_pasted_block_url ();
   check_formatted_title_wrapping ();
+  check_formatted_line_edges ();
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
   check_explicit_title_text_box_hit ();

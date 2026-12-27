@@ -369,10 +369,7 @@ let note_batch t store (batch : Lui_protocol.patch_batch) =
          | PaddingTop | PaddingRight | PaddingBottom | PaddingLeft ->
            Int_tbl.remove t.flow_placements id;
            invalidate_flow_ancestors id
-         | DataAttrs when Lui_store.kind store id = "row" ->
-           t.flow_candidate_updates <- id :: t.flow_candidate_updates;
-           invalidate_flow_ancestors id
-         | LineClamp ->
+         | DataAttrs | LineClamp ->
            t.flow_candidate_updates <- id :: t.flow_candidate_updates;
            invalidate_flow_ancestors id
          | TextValue | Gap | UrlValue
@@ -2404,23 +2401,35 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
     in
     (* A wrapped run's bounds overlap neighboring runs. Hit the painted
        line and map its byte offset back through the run's source range. *)
-    let flow_hit ?stop surface =
+    let flow_hit ?stop (body, (layout : Lui_text.layout), (bounds : Lui_scene.rect)) =
       let scale = t.scale () in
-      let offset = Lui_text.hit_test surface.surface_layout
-          ((x -. surface.surface_x) /. scale, (y -. surface.surface_y) /. scale) in
-      if Option.is_some stop && offset = String.length surface.surface_layout.lay_text then stop
+      let px = (x -. bounds.x) /. scale and py = (y -. bounds.y) /. scale in
+      let offset = Lui_text.hit_test layout (px, py) in
+      let past_end =
+        offset = String.length layout.lay_text && Array.length layout.lay_lines > 0
+        && let last = layout.lay_lines.(Array.length layout.lay_lines - 1) in
+           py >= last.ll_top && px >= last.ll_line.width in
+      if Option.is_some stop && past_end then stop
       else
-        match read_offset node Render_inline.read_source_start_attr,
-              Hashtbl.find_opt surface.surface_ranges node with
-        | Some start, Some range when range.content_lo <= offset && offset <= range.content_hi ->
-            Some (source_byte node start (offset - range.content_lo))
-        | _ -> None
+        let source_at id first =
+          Option.map (fun start -> source_byte id start (offset - first))
+            (read_offset id Render_inline.read_source_start_attr) in
+        match Hashtbl.find_opt body.flow_range_table node with
+        | Some range when range.content_lo <= offset && offset <= range.content_hi ->
+            source_at node range.content_lo
+        | _ ->
+            (* A margin hit targets the row. Its visual edge can be the
+               logical start of a right-to-left run. *)
+            Array.find_map (fun piece ->
+              if piece.piece_lo <= offset && offset < piece.piece_hi then
+                source_at piece.piece_node piece.piece_lo
+              else None) body.flow_pieces
     in
     let row_hit = List.find_map (fun (row, stop) ->
       match rect_of row with
       | Some (r : Lui_scene.rect) when y >= r.y && y < r.y +. r.h ->
-          (match flow_surface t row r with
-           | Some surface -> flow_hit ~stop surface
+          (match shaped_flow_in_rect t row r with
+           | Some flow -> flow_hit ~stop flow
            | None ->
                match final_inline_row t store ~rect_of ~explicit:true row r with
                | Ok edge when Option.exists (trailing_row_hit ~x ~y) edge -> Some stop
@@ -2433,8 +2442,8 @@ let wrapped_title_text_hit t ~title ~title_rect ~rect_of ~node
         match read_offset node Render_inline.read_source_start_attr,
               Lui_store.string_prop store node "text" with
         | Some start, Some text when text <> "" ->
-            (match flow_surface t title title_rect with
-             | Some surface -> flow_hit surface
+            (match shaped_flow_in_rect t title title_rect with
+             | Some flow -> flow_hit flow
              | None ->
               let layout = input_layout t node rect text in
               let scale = t.scale () in
