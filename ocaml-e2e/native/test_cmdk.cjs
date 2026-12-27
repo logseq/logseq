@@ -130,7 +130,7 @@ test('native-search-enter-after-restoring-split', () => withHost(async fixture =
   await waitFor('Forward to All Pages', 10000, async () => (await send('state')).route === '/all-pages');
 }, { prepare }));
 
-test('native-workspace-number shortcuts select by position and 9 selects the last tab', () => withHost(async fixture => {
+test('native-workspace-number', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const active = async () => (await send('tree', { visible: true })).nodes
     .find(n => /^ws-\d+$/.test(n.identifier) && n.dataAttrs.includes('aria-current\x1fpage'))?.identifier;
