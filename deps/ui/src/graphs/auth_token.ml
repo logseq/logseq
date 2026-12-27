@@ -49,7 +49,11 @@ let payload_json token =
         | 3 -> "="
         | _ -> ""
       in
-      (try Js.Json.decodeObject (Js.Json.parseExn (atob (b64 ^ pad)))
+      (try
+         let payload = atob (b64 ^ pad) |> Bytes.of_string |> Moji.Utf8.decode in
+         match payload with
+         | Ok text -> Js.Json.decodeObject (Js.Json.parseExn (Ui_text.to_string text))
+         | Error _ -> None
        with _ -> None)
   | _ -> None
 

@@ -120,7 +120,7 @@ let get_jwks_keys ?(force = false) url =
          Db_worker_effect.pure keys)
 
 let decode_jwt_part part =
-  match Sync_util.decode_b64url part with
+  match Sync_util.decode_jwt_text part with
   | Some s -> Json.parse s
   | None -> raise (Sync_util.ex_info "invalid" [])
 
