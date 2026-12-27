@@ -54,6 +54,8 @@ def normalize_source(path: str) -> str:
     path = path.replace("/.melange_src/", "/")
     if path.endswith(".pp.ml"):
         path = path[: -len(".pp.ml")] + ".ml"
+    if path.startswith("src/shared/web/"):
+        return "src/shared/" + Path(path).name
     return path
 
 

@@ -145,38 +145,28 @@ let clamp_caret u s off =
   let off = max 0 (min n off) in
   if off < n && is_cont u s off then prev_cp u s off else off
 
-(* Share one Moji boundary index across all steps in a row. *)
-let caret_positions ?(backward = false) u s off =
-  let off = clamp_caret u s off in
-  let positions metric text =
-    let open Moji in
-    let start = Result.get_ok (offset_of_int metric off) in
-    let cursor = Result.get_ok (Cursor.at (Graphemes metric) text start) in
-    let step = if backward then Cursor.previous else Cursor.next in
-    Seq.cons off
-      (Seq.unfold (fun c ->
-         Option.map (fun next ->
-           offset_to_int (Result.get_ok (Cursor.position next)), next)
-           (step c)) cursor)
+(* Built on the first arrow move, shared until the source changes. *)
+let boundaries units source =
+  let collect metric text =
+    let offsets = Dynarray.create () in
+    Dynarray.add_last offsets 0;
+    Moji.Grapheme.iter metric
+      (fun span -> Dynarray.add_last offsets (Moji.offset_to_int span.stop)) text;
+    Dynarray.to_array offsets
   in
-  match u with
-  | Bytes ->
-      (* Melange also runs the native editor corpus as packed UTF-8. *)
-      let text =
-        if Sys.backend_type = Other "Melange" then
-          Result.get_ok (Moji.Utf8.decode (Bytes.of_string s))
-        else Ui_text.of_string_lossy s
-      in
-      positions Moji.Bytes text
-  | U16 -> positions Moji.Units (Ui_text.of_string_lossy s)
+  match units with
+  | Bytes -> collect Moji.Bytes (Ui_text.of_utf8 source)
+  | U16 -> collect Moji.Units (Ui_text.of_string_lossy source)
 
-let caret_step ~backward u s off =
-  match Seq.uncons (Seq.drop 1 (caret_positions ~backward u s off)) with
+let caret_positions units source off =
+  let off = clamp_caret units source off in
+  Seq.cons off (Array.to_seq (boundaries units source) |> Seq.drop_while (fun i -> i <= off))
+
+let next_caret_off units source off =
+  match Seq.uncons (Seq.drop 1 (caret_positions units source off)) with
   | Some (pos, _) -> pos
-  | None -> if backward then 0 else String.length s
+  | None -> String.length source
 
-let next_caret_off = caret_step ~backward:false
-let prev_caret_off = caret_step ~backward:true
 
 (* --- word boundaries -------------------------------------------------------- *)
 
@@ -272,6 +262,7 @@ let word_bounds u s off =
 
 type t =
   { source : string           (* the db-stored block text *)
+  ; stops : int array option ref
   ; version : int             (* bumped on every buffer change *)
   ; runs : E.run list         (* display runs over [source] *)
   ; units : units             (* what offsets count — see above *)
@@ -341,7 +332,7 @@ let next_word_start m =
 
 let rebuild m source ~caret ~anchor ~dirty =
   let next =
-    { m with source; version = m.version + 1; runs = E.runs source
+    { m with source; stops = ref None; version = m.version + 1; runs = E.runs source
     ; caret; caret_upstream = false; anchor; pending_closer = `None
     ; pointer_anchor_upstream = None; composition = None; composition_text = ""
     ; lines = lines_of_source source; vertical_goal_x = None; dirty }
@@ -355,6 +346,7 @@ let rebuild m source ~caret ~anchor ~dirty =
 
 let create ?(units = Bytes) source =
   { source
+  ; stops = ref None
   ; version = 0
   ; runs = E.runs source
   ; units
@@ -613,6 +605,27 @@ type dir =
   | Home | End | Doc_start | Doc_end
   | Word_left | Word_left_in_line | Word_right | Next_word_start
 
+let caret_step ~backward m =
+  let offsets =
+    match !(m.stops) with
+    | Some offsets -> offsets
+    | None ->
+        let offsets = boundaries m.units m.source in
+        m.stops := Some offsets;
+        offsets
+  in
+  let last = Array.length offsets - 1 in
+  let rec search lo hi =
+    if lo >= hi then lo
+    else
+      let mid = (lo + hi) / 2 in
+      if offsets.(mid) < m.caret || (not backward && offsets.(mid) = m.caret)
+      then search (mid + 1) hi
+      else search lo mid
+  in
+  let i = search 0 (last + 1) in
+  offsets.(if backward then max 0 (i - 1) else min last i)
+
 let move_target m d ~extend =
   match d with
   | Left -> (
@@ -620,11 +633,11 @@ let move_target m d ~extend =
          steps the focus like native editors *)
       match selection_range m with
       | Some (lo, _) when not extend -> lo
-      | _ -> prev_caret_off m.units m.source m.caret)
+      | _ -> caret_step ~backward:true m)
   | Right -> (
       match selection_range m with
       | Some (_, hi) when not extend -> hi
-      | _ -> next_caret_off m.units m.source m.caret)
+      | _ -> caret_step ~backward:false m)
   | Word_left -> word_left m.units m.source m.caret
   | Word_left_in_line -> word_left ~line_endings:`Stay_on_line m.units m.source m.caret
   | Word_right -> word_right m.units m.source m.caret

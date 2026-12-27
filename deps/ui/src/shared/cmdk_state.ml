@@ -453,27 +453,8 @@ let command_item svs (c : Svs.cmd) : item =
   ; ibadge = No_badge; act = Run c.Svs.id
   ; ihl = false; imouse = false; iq = "" }
 
-(* Match the JavaScript whitespace and line terminators used by
-   ClojureScript's string/blank?. *)
 let query_is_blank input =
-  let is_whitespace = function
-    | 0x09 | 0x0A | 0x0B | 0x0C | 0x0D | 0x20 | 0xA0 | 0x1680
-    | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF -> true
-    | cp -> cp >= 0x2000 && cp <= 0x200A
-  in
-  let length = String.length input in
-  (* All whitespace code points fit in one UTF-16 code unit. *)
-  let melange = Sys.backend_type = Other "Melange" in
-  let rec loop offset =
-    if offset = length then true
-    else if melange then
-      is_whitespace (Char.code input.[offset]) && loop (offset + 1)
-    else
-      let decoded = String.get_utf_8_uchar input offset in
-      is_whitespace (Uchar.to_int (Uchar.utf_decode_uchar decoded))
-      && loop (offset + Uchar.utf_decode_length decoded)
-  in
-  loop 0
+  Moji.Space.is_blank Ecmascript (Ui_text.of_string_lossy input)
 
 (* cljs load-results :commands — locale + English, with initials in zh-CN. *)
 let commands_matched q : Svs.cmd list =
@@ -564,7 +545,7 @@ let filter_items () : item list =
 
 let file_items paths q : item list =
   let svs = services () in
-  if svs.Svs.publishing () || String.trim (Fuzzy.clean_str q) = "" then []
+  if svs.Svs.publishing () || String.trim (Fuzzy.clean_str (Fuzzy.utf8_bytes q)) = "" then []
   else
     let paths = List.filter (fun path ->
         match String.lowercase_ascii (Filename.extension path) with
@@ -579,7 +560,7 @@ let file_items paths q : item list =
            ; ihl = false; imouse = false; iq = "" })
 
 let search_files (svs : Svs.t) repo q : item list Ui_task.t =
-  if svs.Svs.publishing () || String.trim (Fuzzy.clean_str q) = "" then
+  if svs.Svs.publishing () || String.trim (Fuzzy.clean_str (Fuzzy.utf8_bytes q)) = "" then
     Ui_task.resolve []
   else
     let* result =
@@ -791,7 +772,7 @@ let exact_page_candidate w =
          | _ -> false)
 
 let page_name_sanity_lc s =
-  let s = (services ()).Svs.normalize (Fuzzy.lowercase s) in
+  let s = (services ()).Svs.normalize (Fuzzy.lowercase_host s) in
   let s =
     if String.length s > 0 && s.[0] = '/' then
       String.sub s 1 (String.length s - 1)

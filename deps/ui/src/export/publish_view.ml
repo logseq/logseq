@@ -65,23 +65,7 @@ let json_header fields =
     if u < 0x7f then Buffer.add_char escaped (Char.chr u)
     else Printf.bprintf escaped "\\u%04x" u
   in
-  (match Sys.backend_type with
-   | Other "Melange" -> String.iter (fun c -> add_unit (Char.code c)) json
-   | _ ->
-       let rec add offset =
-         if offset < String.length json then begin
-           let decoded = String.get_utf_8_uchar json offset in
-           let u = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-           if u <= 0xffff then add_unit u
-           else begin
-             let u = u - 0x10000 in
-             add_unit (0xd800 + (u lsr 10));
-             add_unit (0xdc00 + (u land 0x3ff))
-           end;
-           add (offset + Uchar.utf_decode_length decoded)
-         end
-       in
-       add 0);
+  Moji.Utf16.fold_units (fun () -> add_unit) () (Ui_text.of_string_lossy json);
   Buffer.contents escaped
 
 let session_token () =
@@ -280,7 +264,7 @@ let post_payload ~base ~token ~owner_sub ~owner_username ~password
     ; "format", W.kw "transit"
     ; "compression", W.kw "none"
     ; "content_hash", W.String content_hash
-    ; "content_length", W.Int (Asset_store.utf16_length body)
+    ; "content_length", W.Int (Ui_text.utf16_length body)
     ; "owner_sub", metadata_string owner_sub
     ; "owner_username", metadata_string owner_username
     ; "created_at", W.Int64 (Int64.of_float (Ui_services.time_now ())) ]

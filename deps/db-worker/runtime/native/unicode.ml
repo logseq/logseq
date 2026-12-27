@@ -35,3 +35,15 @@ let js_sub s start stop =
   let through = prefix stop in
   if before >= String.length through then ""
   else String.sub through before (String.length through - before)
+
+let decode_utf8 s = s
+let utf8_length = String.length
+
+let truncate_utf8 ?max_units ~max_bytes s =
+  (* Bound validation and allocation even for a malformed log payload.
+     Include the whole scalar straddling the byte limit. *)
+  let n = String.length s in
+  let prefix = if max_bytes >= n - 3 then s else String.sub s 0 (max 0 max_bytes + 3) in
+  let text = Utf8.of_string_lossy prefix in
+  let clipped = Unicode_common.truncate_utf8 ?max_units ~max_bytes text in
+  if prefix == s && clipped == text then s else Utf8.to_string clipped

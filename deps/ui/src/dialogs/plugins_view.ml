@@ -17,21 +17,6 @@ let webview_section_hook : (key:string -> t) option ref = ref None
 
 let t = I18n.t
 
-let search_unit_length text =
-  match Sys.backend_type with
-  | Other "Melange" -> String.length text
-  | Native | Bytecode ->
-      let rec count offset units =
-        if offset >= String.length text then units
-        else
-          let decoded = String.get_utf_8_uchar text offset in
-          let cp = Uchar.to_int (Uchar.utf_decode_uchar decoded) in
-          count (offset + Uchar.utf_decode_length decoded)
-            (units + if cp > 0xffff then 2 else 1)
-      in
-      count 0 0
-  | Other backend -> invalid_arg ("Unsupported text backend " ^ backend)
-
 let take count items =
   let rec go n acc = function
     | x :: rest when n > 0 -> go (n - 1) (x :: acc) rest
@@ -52,13 +37,13 @@ let search_marketplace search pkgs =
       Fuzzy.fuzzy_search ~extract:(fun pkg -> Plugin_host.jstr pkg "title")
         ~limit:30 pkgs search
     in
-    let query = Fuzzy.lowercase search in
+    let query = Fuzzy.lowercase_host search in
     let descriptions =
-      if search_unit_length query < 3 then []
+      if Ui_text.utf16_length query < 3 then []
       else
         pkgs
         |> List.filter (fun pkg ->
-             I18n.contains (Fuzzy.lowercase (Plugin_host.jstr pkg "description")) query)
+             I18n.contains (Fuzzy.lowercase_host (Plugin_host.jstr pkg "description")) query)
         |> take 30
     in
     let rec dedupe seen acc = function

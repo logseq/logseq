@@ -49,12 +49,7 @@ let scan_file path =
           exit 1)
   in
   let references = ref [] in
-  (* Native-only files already contain UTF-8. The generated normalization
-     table is byte data consumed by Fuzzy's normalization, not rendered text. *)
-  let portable_text =
-    String.starts_with ~prefix:"deps/ui/src/" path
-    && path <> "deps/ui/src/shared/unicode_data.ml"
-  in
+  let portable_text = String.starts_with ~prefix:"deps/ui/src/" path in
   let invalid location message =
     Printf.eprintf "%s:%d: %s\n" path
       location.Location.loc_start.pos_lnum message;

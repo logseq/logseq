@@ -42,3 +42,8 @@ val of_utf16_units : int array -> string
    encode a lone surrogate, so a boundary falling inside an astral
    character keeps/drops the whole character. *)
 val js_sub : string -> int -> int -> string
+
+(* Packed UTF-8 payloads and scalar-safe file / log budgets. *)
+val decode_utf8 : string -> string
+val utf8_length : string -> int
+val truncate_utf8 : ?max_units:int -> max_bytes:int -> string -> string

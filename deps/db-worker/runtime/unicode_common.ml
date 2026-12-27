@@ -12,3 +12,7 @@ let lowercase_source_range text =
       |> Result.get_ok |> Case.source_offsets
     in
     offset_to_int start, offset_to_int stop
+
+let truncate_utf8 ?(max_units = max_int) ~max_bytes text =
+  let limit metric n = length_of_int metric (max 0 n) |> Result.get_ok in
+  truncate ~max_bytes:(limit Bytes max_bytes) ~max_units:(limit Units max_units) text

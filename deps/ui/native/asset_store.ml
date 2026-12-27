@@ -115,16 +115,6 @@ let publish_image_variants ~mime data =
           match result with Ok variants -> resolve variants | Error exn -> reject exn)) ());
       promise
 
-let utf16_length text =
-  let rec count offset length =
-    if offset >= String.length text then length
-    else
-      let decoded = String.get_utf_8_uchar text offset in
-      let width = if Uchar.to_int (Uchar.utf_decode_uchar decoded) > 0xffff then 2 else 1 in
-      count (offset + Uchar.utf_decode_length decoded) (length + width)
-  in
-  count 0 0
-
 let make_url (_ : Webapi.Blob.t) : string = ""
 
 let write_asset ~repo ~name ~u8 =

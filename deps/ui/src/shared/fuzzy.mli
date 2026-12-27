@@ -1,3 +1,4 @@
+val lowercase_host : string -> string
 val utf8_bytes : string -> string
 val hanzi_initials : String.t -> string
 val lowercase : String.t -> string
