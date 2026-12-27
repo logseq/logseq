@@ -242,7 +242,8 @@ let transpose_chars (m : Edit_model.t) =
     let src = m.Edit_model.source in
     let prev = Edit_model.prev_off m.Edit_model.units src in
     let next = Edit_model.next_off m.Edit_model.units src in
-    match Lui_text_editing.transpose_edit src ~caret:m.Edit_model.caret ~prev ~next with
+    let caret = if m.caret = 0 then 0 else next (prev m.caret) in
+    match Lui_text_editing.transpose_edit src ~caret ~prev ~next with
     | Some (lo, hi, replacement) -> Edit_model.splice m lo hi replacement
     | None -> m
 
