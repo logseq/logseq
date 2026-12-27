@@ -79,6 +79,55 @@ test('Full references and title folding affect different occurrences of a multil
   await row.getByText(/Body line/).first().waitFor();
 });
 
+test('Toggling a folded checklist updates its visible item and keeps the hidden lines', async t => {
+  const { page, api, insert } = await openGraph(t);
+  const second = '* [ ] map 😀';
+  const { uuid } = await insert('- [ ] map 😀\n' + second);
+  await api('set_current_graph_configs', { 'outliner/block-title-collapse-enabled?': true });
+  const row = page.locator('#ls-block-' + uuid);
+  const toggleFold = async () => {
+    await row.hover();
+    await row.locator('.block-control').click();
+  };
+  await toggleFold();
+  const boxes = row.getByRole('checkbox');
+  await boxes.nth(1).waitFor({ state: 'detached' });
+  await boxes.first().click();
+  await page.waitForFunction(([id, title]) => document.getElementById(id)?.dataset.blockTitle === title,
+    ['ls-block-' + uuid, '- [x] map 😀\n' + second], { timeout: 3000 });
+  await toggleFold();
+  assert.equal(await boxes.first().isChecked(), true);
+  assert.equal(await boxes.nth(1).isChecked(), false);
+});
+
+for (const [kind, prefix, label] of [
+  ['a footnote definition', '[^one]: Notes 😀\n', 'Review[^one]'],
+  ['a code fence', '~~~sh\n- [ ] literal\n~~~\n', 'Review'],
+]) {
+  test('A checklist after ' + kind + ' updates the original marker', async t => {
+    const { page, insert } = await openGraph(t);
+    const { uuid } = await insert(prefix + '- [ ] ' + label);
+    const row = page.locator('#ls-block-' + uuid);
+    await row.waitFor();
+    const boxes = row.getByRole('checkbox');
+    assert.equal(await boxes.count(), 1);
+    assert.equal(await boxes.isEnabled(), true);
+    await boxes.click();
+    await page.waitForFunction(([id, title]) => document.getElementById(id)?.dataset.blockTitle === title,
+      ['ls-block-' + uuid, prefix + '- [x] ' + label], { timeout: 3000 });
+  });
+}
+
+test('Checklist and callout decks keep their Practice buttons', async t => {
+  const { page, api, insert } = await openGraph(t);
+  for (const title of ['- [ ] Review', '#+BEGIN_TIP\nReview\n#+END_TIP']) {
+    const { uuid } = await insert(title);
+    await api('add_block_tag', uuid, 'Cards');
+    const row = page.locator('#ls-block-' + uuid);
+    await row.getByText('Practice', { exact: true }).waitFor({ timeout: 3000 });
+  }
+});
+
 test('The editable title length counts UTF-16 units and preserves the full text', async t => {
   const { page, api, insert, configure } = await openGraph(t);
   const limit = await insert('中😀');

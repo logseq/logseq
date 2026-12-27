@@ -2729,6 +2729,38 @@ let run_views ~registry ~profile ~finish =
     check "Markdown thematic breaks accept repeated markers but not empty or malformed text"
       (Render.horizontal_rule source = expected))
     ["---",true;"* * *",true;"___",true;"",false;"--",false;"--x",false];
+  let markup source =
+    let session = mount (fun _ -> Lui_elements.column (Render.title ~editable:false source)) in
+    let rendered = nodes session in
+    ignore (Lui_app.dispose session.S.app);
+    rendered
+  in
+  let checklist = markup {js|Pack 😀
+- [ ] map
+* [X] map
++ [x] water
+- [link](https://example.org)|js} in
+  let boxes = List.filter (fun n -> n.M.kind = "checkbox") checklist in
+  check "Markdown checklists preserve duplicate labels and each marker's checked state"
+    (List.length boxes = 3 &&
+     List.length (List.filter (fun n ->
+       Hashtbl.find_opt n.M.props "checked" = Some (P.BoolValue true)) boxes) = 2 &&
+     List.for_all (fun n -> Hashtbl.find_opt n.M.props "enabled" = Some (P.BoolValue false)) boxes);
+  check "Inline links in adjacent paragraphs still render"
+    (List.exists (fun n -> n.M.kind = "link") checklist);
+  check "Checkbox examples inside source fences stay literal"
+    (not (List.exists (fun n -> n.M.kind = "checkbox")
+      (markup "Example\n```md\n- [ ] literal\n```")));
+  let literal = "#+BEGIN_TIP\nCheck this\n#+END_NOTE" in
+  check "Mismatched callout delimiters stay literal"
+    (not (List.exists (fun n -> n.M.kind = "icon") (markup literal)));
+  List.iter (fun kind ->
+    let source = "#+BEGIN_" ^ kind ^ "\nCheck this\n#+end_" ^ String.lowercase_ascii kind in
+    let rendered = markup source in
+    check ("Callout icon and body render for " ^ kind)
+      (List.exists (fun n -> n.M.kind = "icon") rendered
+       && List.exists (fun n -> M.string_prop n "text" = Some "Check this") rendered))
+    ["TIP"; "NOTE"; "WARNING"; "IMPORTANT"; "CAUTION"; "PINNED"];
   let inline_image = mount (fun _ -> Lui_elements.column
     (Render_inline.parse "![Fixture](https://example.invalid/fixture.png)after-image-fixture")) in
   check "A Markdown image commits its render transaction and preserves following content"
