@@ -15639,16 +15639,16 @@ let () = with_test_entry (fun () ->
           heading_specs;
         let section=Option.get (Lui_layout.rect layout (containing "heading" "Section heading")) in
         expect "The heading sits closer to its steps than to the previous section"
-          (close (section.y-.following.y-.following.h) 28. &&
-           close ((rect "First ordered").y-.section.y-.section.h) 8.);
-        expect "Paragraphs use a single twelve-point gap"
-          (close (second.y-.first.y-.first.h) 12.);
+          (close (section.y-.following.y-.following.h) 36. &&
+           close ((rect "First ordered").y-.section.y-.section.h) 16.);
+        expect "Paragraphs use a single eighteen-point gap"
+          (close (second.y-.first.y-.first.h) 18.);
         expect "List text clears the marker gutter"
           (close blocks.x 24. && close blocks.w (width-.24.));
-        expect "List items use twenty-four-point lines and eight-point gaps"
-          (close blocks.h 24. && close (pages.y-.blocks.y) 32. && close (refs.y-.pages.y) 32.);
-        expect "Lists use the same outer gap as paragraphs"
-          (close (blocks.y-.second.y-.second.h) 12. && close (following.y-.refs.y-.refs.h) 12.);
+        expect "List items use twenty-six-point lines and fourteen-point gaps"
+          (close blocks.h 26. && close (pages.y-.blocks.y) 40. && close (refs.y-.pages.y) 40.);
+        expect "Lists leave extra space between steps and surrounding paragraphs"
+          (close (blocks.y-.second.y-.second.h) 22. && close (following.y-.refs.y-.refs.h) 22.);
         expect "Nested list content remains indented beneath its parent item"
           (close ((rect "Nested child").x-.(rect "First ordered").x) 24.))
         [320.;386.]) [1.;2.];

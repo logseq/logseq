@@ -122,12 +122,12 @@ let rec rich_inline catalog from navigate nodes = List.concat_map (function
           let marker=if ordered then string_of_int number ^ "." else {js|•|js} in
           let item=row ~as_:`Li ~gap:8 ~margin:0 ~padding:0 ~cross:`start ~min_width:0
             [text ~min_width:16 ~text_alignment:`end_ ~font_weight:500
-               ~foreground:"var(--lx-gray-11)" ~font_size:"14px" ~line_height:"24px"
+               ~foreground:"var(--lx-gray-11)" ~font_size:"14px" ~line_height:"26px"
                ~white_space:`nowrap ~value:marker [];
              column ~grow:1. ~min_width:0 (rich_flow ~compact:true catalog from navigate children)] in
           number+1,item::items
         | _ -> invalid_arg "Handbook list children must be list items") (first,[]) children in
-      [column ~as_:(if ordered then `Ol else `Ul) ~gap:8 ~margin:0
+      [column ~as_:(if ordered then `Ol else `Ul) ~gap:14 ~margin:0
         ~padding:0 ~min_width:0 (List.rev items)]
     | "div" | "blockquote" -> [column ~min_width:0 (rich_flow ~compact:false catalog from navigate children)]
     | "br" -> [text ~value:"\n" []]
@@ -154,14 +154,17 @@ and rich_flow ~compact catalog from navigate nodes =
   let blocks=List.rev (flush inline blocks) in
   let kind = function
     | `Block (Render_html.Elem (("h1"|"h2"|"h3"|"h4"|"h5"|"h6"),_,_)) -> `Heading
+    | `Block (Render_html.Elem (("ul"|"ol"),_,_)) -> `List
     | `Block (Render_html.Elem ("hr",_,_)) -> `Rule
     | _ -> `Body in
   let gap previous current = match previous,current with
     | None,_ -> 0
-    | Some `Heading,_ -> 8
-    | _,`Heading -> 28
-    | Some `Rule,_ | _,`Rule -> 20
-    | _ -> if compact then 6 else 12 in
+    | _,`Heading -> 36
+    | Some `Heading,_ -> 16
+    | _ when compact -> 10
+    | Some `List,_ | _,`List -> 22
+    | Some `Rule,_ | _,`Rule -> 24
+    | _ -> 18 in
   let rec render previous = function
     | [] -> []
     | node::rest ->
@@ -169,7 +172,7 @@ and rich_flow ~compact catalog from navigate nodes =
       let props=[Prop.margin_top (gap previous current)] in
       let elements=match node with
         | `Block node -> rich_inline catalog from navigate [node]
-        | `Inline nodes -> [paragraph ~data_attrs:(paragraph_attrs nodes) ~margin:0 ~font_size:"16px" ~line_height:"24px"
+        | `Inline nodes -> [paragraph ~data_attrs:(paragraph_attrs nodes) ~margin:0 ~font_size:"16px" ~line_height:"26px"
             (rich_inline catalog from navigate nodes)] in
       List.map (Ui_components.with_props props) elements @ render (Some current) rest in
   render None blocks
@@ -430,10 +433,10 @@ let panel ~loader ~close ~online ~key = Lui_elements.custom (fun context parent 
             [row [Ui_components.button ~variant:`secondary ~size:`sm ~icon:(`app "database-plus")
                ~accessibility_identifier:"handbook-practice" ~text:(t "help.handbook/practice")
                ~on_press:(fun _ -> close ();start ()) []]] in
-      column ~padding_horizontal:20 ~padding_vertical:16 ~min_width:0 ~gap:16
+      column ~padding_horizontal:20 ~padding_vertical:16 ~min_width:0 ~gap:24
         ([title] @ practice @
          List.map media node.demos @
-         [typography "16px" "24px" 400
+         [typography "16px" "26px" 400
            (column ~min_width:0 (rich_nodes catalog key navigate nodes));
           divider ~height:1 ~margin_top:8 ~background:"var(--ls-border-color)" [];
           row ~main:`space_between
