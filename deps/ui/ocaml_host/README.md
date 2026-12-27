@@ -146,7 +146,10 @@ For an uninstalled local SDK, use
 It builds the SDK into its isolated Dune install tree without repinning the
 active opam switch. Build metadata records the application revision and whether its checkout is dirty,
 plus the SDK revision and checkout state when a local SDK is supplied. Generated packages live in `deps/ui/_build/native-experimental`.
-The macOS builder embeds SDL3 directly in `Contents/Frameworks`, checks that
+The macOS builder links the main and Quick Add launchers to a single
+`Contents/Frameworks/libLogseqNative.dylib`. Both load fonts from
+`Contents/Resources/fonts`. Only standalone builds embed the font payload.
+The builder embeds SDL3 directly in `Contents/Frameworks`, checks that
 no SDL2 or development-machine dependencies remain, and signs the bundle.
 End users do not need to install SDL3. Credential requests use the macOS Keychain and the
 Windows Credential Manager. Linux loads libsecret at runtime and uses the Secret Service

@@ -23,7 +23,9 @@
  (deps embed_fonts.py
   (:files (glob_files ../assets/fonts/*.ttf)
           (glob_files ../assets/fonts/*.LICENSE.txt)))
- (action (with-stdout-to %{target} (run python3 embed_fonts.py %{files}))))
+ (action
+  (with-stdout-to %{target}
+   (run python3 embed_fonts.py %{env:LOGSEQ_MACOS_FONTS=embedded} %{files}))))
 
 (rule
  (target native_font_data.ml)
@@ -177,7 +179,7 @@
    unix
    threads.posix)
  (link_deps (glob_files ../native/code_editor/logseq_code_editor.cmxs) (glob_files LogseqCapture))
- (modes native)
+ (modes native (native shared_object))
  (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 
 (library
