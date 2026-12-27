@@ -6,6 +6,13 @@ let math_layout tex =
   | Error message -> failwith message
 
 let () =
+  let single = math_layout "\\text{👩}" in
+  let joined = math_layout "\\text{👩‍💻}" in
+  check "Native math should reserve one visible cell per fallback grapheme"
+    (joined.width > 0. && joined.height > 0. && joined.width = single.width
+     && (math_layout "\\text{👩‍💻𠮷}").width > joined.width)
+
+let () =
   let hit ?x_in_glyph tex glyph =
     let layout = math_layout tex in
     let item = List.find_map (function
