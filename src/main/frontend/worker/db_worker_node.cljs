@@ -2,7 +2,6 @@
   "Node.js daemon entrypoint for db-worker."
   (:require ["http" :as http]
             [clojure.string :as string]
-            [frontend.common.thread-api :as thread-api]
             [frontend.worker.db-core :as db-core]
             [frontend.worker.db-worker-node-lock :as db-lock]
             [frontend.worker.platform.node :as platform-node]
@@ -153,8 +152,9 @@
                                  :elapsed-ms (- (js/Date.now) started-at)}))
                     10000)]
     (-> (p/do! (.remoteInvoke proxy method-str args-transit))
-        ;; the call's failure, read back, so its ex-data sets the response
-        (p/catch (fn [e] (p/rejected (thread-api/remote-error (keyword method-str) e))))
+        ;; a thread-api's throw comes as a transit-str (`thread-api/remote-function`):
+        ;; read back, it sets the response as it did thrown
+        (p/catch (fn [e] (p/rejected (if (string? e) (ldb/read-transit-str e) e))))
         (p/finally (fn []
                      (js/clearTimeout timeout-id))))))
 
