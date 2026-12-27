@@ -40,14 +40,35 @@ let empty title = (String.sub title 0 1 [@unicode.allow " "])
         for rule, count in dict(cut=5, case=1, size=2, unit=1, surrogate=1, encoding=1).items():
             self.assertEqual(report.count("unicode-" + rule), count, report)
 
+    def test_prefix_and_aliases(self):
+        self.file.write_text("""
+let excerpt value = String.sub value 0 48
+let excerpt title = let slice = String.sub in slice title 0 48
+module S = Stdlib.String
+let cut = S.sub
+let prefix v = cut v 0 48
+let clip v = Stdlib.String.sub v 0 12
+let partial v = String.sub v 0
+let local v = let module Cut = String in Cut.sub v 0 48
+let variable v limit = String.sub v 0 limit
+""")
+        report = self.lint(1, self.file.name)
+        for line in (2, 3, 5, 7, 8, 9, 10):
+            self.assertIn(f"sample.ml:{line}:", report)
+        self.assertEqual(report.count("unicode-cut"), 7, report)
+
     def test_controls(self):
         self.file.write_text("""
 (* String.sub title 0 48 *)
 let sample = "String.lowercase_ascii title"
-let magic payload = String.sub payload 0 4
+let magic payload = (String.sub payload 0 4 [@unicode.allow "Four binary signature bytes"])
+let read_bytes = (String.sub [@unicode.allow "Binary parser offsets"])
+let no_cut value = String.sub value 0 0
+let safe v = let module S = struct let sub x _ _ = x end in S.sub v 0 4
+let untouched v = let slice x _ _ = x in slice v 0 4
 let header token = String.lowercase_ascii token
 let matches text prefix = String.sub text 0 (String.length prefix) = prefix
-let clip title = Ui_unicode.truncate_utf16 title 48
+let clip title = Ui_unicode.truncate_utf16 title (Ui_unicode.utf16_budget 48)
 let bytes text = Worker_text.utf8_length text
 let prefix title = (String.sub title 0 2 [@unicode.allow "Validated ASCII header"])
 """)

@@ -48,11 +48,25 @@ let justified e =
 let inspect tree =
   let base = Ast_iterator.default_iterator in
   let strings = ref ["String"] in
+  let bind_module m rhs =
+    let alias =
+      match rhs.pmod_desc with
+      | Pmod_ident id ->
+          (match Longident.flatten id.txt with
+           | ["Stdlib"; "String"] -> true
+           | [name] -> List.mem name !strings
+           | _ -> false)
+      | _ -> false
+    in
+    strings := List.filter ((<>) m) !strings;
+    if alias then strings := m :: !strings
+  in
   let path e =
     match e.pexp_desc with
     | Pexp_ident id ->
         (match Longident.flatten id.txt with
          | [m; op] when List.mem m !strings -> "String." ^ op
+         | ["String"; _] -> ""
          | "Stdlib" :: rest -> String.concat "." rest
          | parts -> String.concat "." parts)
     | _ -> ""
@@ -70,9 +84,11 @@ let inspect tree =
      | Pexp_apply (f, args) ->
          (match path f, List.map snd args with
           | "String.sub", [s; start; len] when
-              ((text s || name s = "s") && bounded len)
-              || (text s && integer start = Some 0 && Option.is_some (integer len)) ->
+              ((text s || name s = "s" || integer start = Some 0) && bounded len)
+              || (integer start = Some 0 && Option.value ~default:0 (integer len) > 0) ->
               report e.pexp_loc "unicode-cut" "Use a scalar-safe or grapheme-safe text limit."
+          | "String.sub", ([_] | [_; _]) ->
+              report e.pexp_loc "unicode-cut" "Keep the substring bounds visible at the call site."
           | "U16.to_string", [{pexp_desc = Pexp_apply (sub, [_; _; _, len]); _}]
             when path sub = "U16.sub_u" && bounded len ->
               report e.pexp_loc "unicode-cut" "Use Worker_text.truncate_utf8 with a unit budget."
@@ -90,29 +106,34 @@ let inspect tree =
               report e.pexp_loc "unicode-surrogate" "Use Moji.Utf16 or the shared escape decoder."
           | _ -> ())
      | _ -> ());
-    base.expr self e
+    let saved = !strings in
+    base.expr self e;
+    strings := saved
   in
   let value_binding self binding =
+    (* Report at the binding, before references can escape their scope. *)
+    let rhs = binding.pvb_expr in
+    if path rhs = "String.sub" && not (justified rhs) then
+      report rhs.pexp_loc "unicode-cut" "Avoid aliasing String.sub. Use an explicit text operation.";
     (match binding.pvb_pat.ppat_desc with
      | Ppat_var id when budget id.txt -> check_size binding.pvb_expr
      | _ -> ());
     base.value_binding self binding
   in
+  (* A local module is also a structure item. Restore bindings on exit
+     from each expression and nested structure. *)
+  let structure_item self item =
+    base.structure_item self item;
+    match item.pstr_desc with
+    | Pstr_module {pmb_name = {txt = Some m; _}; pmb_expr; _} -> bind_module m pmb_expr
+    | _ -> ()
+  in
   let structure self items =
     let saved = !strings in
-    List.iter (fun item ->
-      (match item.pstr_desc with
-       | Pstr_module {pmb_name = {txt = Some m; _}; pmb_expr; _} ->
-           let alias = match pmb_expr.pmod_desc with
-             | Pmod_ident id -> List.mem (Longident.last id.txt) !strings
-             | _ -> false in
-           strings := List.filter ((<>) m) !strings;
-           if alias then strings := m :: !strings
-       | _ -> ());
-      base.structure_item self item) items;
+    base.structure self items;
     strings := saved
   in
-  let iterator = {base with expr; value_binding; structure} in
+  let iterator = {base with expr; value_binding; structure_item; structure} in
   iterator.structure iterator tree
 
 let () =

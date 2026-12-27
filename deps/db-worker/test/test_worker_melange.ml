@@ -285,6 +285,14 @@ let () =
       (Db_sync_checksum.update_checksum before ~db_before:db
          ~db_after:tx.db_after ~tx_data:tx.tx_data)
       after Fest.expect);
+  Fest.test "Node graph keys preserve literal escapes and lookalike names" (fun () ->
+      let path repo = Asset_store.path ~repo ~name:"file" in
+      List.iter (fun (a, b) ->
+          Fest.equal (Graph_dir.same_repo a b) false Fest.expect;
+          Fest.equal (path a <> path b) true Fest.expect)
+        [ "logseq_db_A B", "logseq_db_A%20B"
+        ; {js|logseq_db_é|js}, {js|logseq_db_Ã©|js}
+        ; {js|logseq_db_图😀|js}, {js|logseq_db_图😁|js} ]);
   Fest.test "OPFS directory limits count the leading dot and UTF-8 bytes" (fun () ->
     let repeat n text = String.concat "" (List.init n (fun _ -> text)) in
     List.iter (fun name ->
@@ -1244,6 +1252,9 @@ let () =
       marked "Repro" ^ {js| · café 😀 中文|js}
     ; "expanding case after adjacent Latin characters",
       {js|Ã©İ|js}, {js|©|js}, {js|Ã|js} ^ marked {js|©|js} ^ {js|İ|js}
+    ; "multiple original spans after astral characters and case expansion",
+      {js|😀\n😀İ One é TWO 中|js}, "one two",
+      {js|😀\n😀İ |js} ^ marked "One" ^ {js| é |js} ^ marked "TWO" ^ {js| 中|js}
     ; "expanded case after an astral character",
       {js|😀中İx|js}, "x", {js|😀中İ|js} ^ marked "x"
     ; "two terms in one expanded letter",

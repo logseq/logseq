@@ -40,7 +40,7 @@ let attachment (p : Model.page) =
   let rec blocks acc (b : Model.block) =
     List.fold_left blocks (b.block_title :: acc) b.block_children in
   let titles = List.fold_left blocks [Model.navigation_title p] p.page_blocks in
-  Ui_unicode.truncate_utf16 (String.concat "\n" (List.rev titles)) 12000
+  Ui_unicode.truncate_utf16 (String.concat "\n" (List.rev titles)) (Ui_unicode.utf16_budget 12000)
 
 let conversation leaf_id repo ctx ~frame =
   let state initial = Signal.state ctx.Lui_ui.ui_scheduler initial in
@@ -281,7 +281,7 @@ let conversation leaf_id repo ctx ~frame =
                   chrome_icon ~key:"attach" ~icon:"paperclip"
                     ~label:(tr "chats/attach" ^ " · " ^ Model.navigation_title p)
                     ~accessibility_identifier:(id "attach")
-                    (fun () -> set note (Some (Ui_unicode.truncate_utf16 (Model.navigation_title p) 18, attachment p))))
+                    (fun () -> set note (Some (Ui_unicode.truncate_utf16 (Model.navigation_title p) (Ui_unicode.utf16_budget 18), attachment p))))
             (Runtime.model_signal ())) (Signal.value note) in
   let composer =
     column ~shrink:0. ~gap:4 ~min_height:166
