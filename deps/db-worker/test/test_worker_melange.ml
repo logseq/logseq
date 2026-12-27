@@ -1226,6 +1226,8 @@ let () =
       {js|😀中İx|js}, "x", {js|😀中İ|js} ^ marked "x"
     ; "two terms in one expanded letter",
       {js|İ|js}, {js|i \u0307|js}, marked {js|İ|js}
+    ; "partial surrogate hit after case expansion",
+      {js|İ😀|js}, Js.String.fromCharCode 0xd83d, {js|İ|js} ^ marked {js|😀|js}
     ; "astral query", {js|中文 😀 search|js}, {js|😀|js}, {js|中文 |js} ^ marked {js|😀|js} ^ " search" ];
   Fest.test "search snippets preserve Chinese in a distant match window" (fun () ->
       let title = String.concat "" (List.init 300 (fun _ -> {js|中|js})) ^ {js| target 中文内容|js} in
