@@ -29,8 +29,39 @@ async function openGraph(t, virtualized = false) {
     await page.reload();
     await ready();
   };
-  return { page, api, insert, configure };
+  return { page, api, insert, configure, ready };
 }
+
+test('Unicode page lookups and case-distinct tags survive a reload', async t => {
+  const { page, api, ready } = await openGraph(t);
+  await api('create_page', 'École', {}, { redirect: false, createFirstBlock: false });
+  const { uuid } = await api('insert_block', 'École', '#Étoile and #étoile');
+  const identities = async () => {
+    const block = await api('get_block', uuid);
+    assert.ok(block.pageUuid);
+    for (const name of ['École', 'école', 'E\u0301cole']) {
+      assert.equal((await api('get_page', name)).uuid, block.pageUuid);
+    }
+    const tags = block.tags.map(({ title, uuid }) => [title, uuid]).sort();
+    assert.deepEqual(tags.map(([title]) => title), ['Étoile', 'étoile']);
+    assert.notEqual(tags[0][1], tags[1][1]);
+    return [block.pageUuid, tags];
+  };
+  const before = await identities();
+  await page.reload();
+  await ready();
+  assert.deepEqual(await identities(), before);
+});
+
+test('Zoom titles preserve complete graphemes without changing the block', async t => {
+  const { page, insert } = await openGraph(t);
+  const prefix = 'a'.repeat(46);
+  const title = prefix + '👩‍💻x';
+  const { uuid } = await insert(title);
+  await page.goto(origin + '/index.html?rtc-test=true#/page/' + uuid);
+  await page.locator(`[data-cid="zoom-${uuid}"]`).getByText(title, { exact: true }).first().waitFor();
+  assert.equal(await page.title(), prefix + '...');
+});
 
 test('Only the zoomed block opens incoming references automatically', async t => {
   const { page, insert, configure } = await openGraph(t);

@@ -41,6 +41,45 @@ jobs:
     steps:
       - run: echo "CI can proceed"
 
+  unicode:
+    name: Unicode lint and cross-runtime tests
+    needs: ci-approval
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: ${{ env.OCAML_VERSION }}
+          dune-cache: true
+          opam-pin: false
+      - name: Check new Unicode operations and lint fixtures
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base=$BASE
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then base=HEAD^; fi
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          opam exec -- python3 scripts/unicode/test_lint.py
+          opam exec -- python3 scripts/unicode/lint.py --tracked-only --base "$base"
+      - name: Install the project's Unicode dependencies
+        run: |
+          source_url=$(sed -n 's/^moji_source=//p' deps/ui/scripts/install-opam-deps.sh)
+          test -n "$source_url"
+          grep -Fq "$source_url" deps/db-worker/dune-project
+          grep -Fq "$source_url" cli/dune-project
+          opam pin add -yn moji "$source_url"
+          opam pin add -yn moji-melange "$source_url"
+          opam install -y dune.3.24.2 ocamlfind melange.7.0.1-55 moji moji-melange
+      - name: Check Native and Melange text contracts
+        run: opam exec -- python3 scripts/unicode/test.py
+
   rtc:
     name: RTC and outliner verification
     needs: ci-approval
@@ -295,6 +334,14 @@ jobs:
         working-directory: deps/db-worker
         run: opam exec -- dune build @default test/native/test_db_native.exe test/native/test_db_sync_sim_native.exe
 
+      - name: Check Unicode in native publishing, search, import and class references
+        if: matrix.suite == 'native'
+        working-directory: deps/db-worker
+        run: |
+          opam exec -- dune build test/native/test_search_native.exe
+          _build/default/test/native/test_db_native.exe test '^(misc-publish|outliner-core|gp-mldoc|gp-block)$'
+          _build/default/test/native/test_search_native.exe
+
       - name: Configure Linux OCaml shared-object linking
         run: |
           system_archive=$(cc -print-file-name=librt.a)
@@ -381,6 +428,12 @@ jobs:
           cat "$RUNNER_TEMP/static-server.log" >&2
           exit 1
 
+      - name: Check page and tag identities and display titles in Chromium
+        if: matrix.suite == 'web'
+        env:
+          LOGSEQ_UI_TEST_URL: http://localhost:3002
+        run: node --test --test-name-pattern='Unicode page lookups|Zoom titles|editable title length|Only the zoomed' deps/ui/test/graph_config_browser_test.mjs
+
       - name: Set up Java for db-sync
         if: matrix.suite != 'sdk'
         uses: actions/setup-java@v4
@@ -412,6 +465,23 @@ jobs:
         if: matrix.suite != 'sdk'
         timeout-minutes: 12
         run: bash .github/scripts/linux-regressions.sh "$SUITE"
+
+      # The worker suite uses navigator.locks. Keep the build and existing
+      # regression lanes on the repository's default Node version.
+      - name: Set up Node with Web Locks for the worker tests
+        if: matrix.suite == 'web'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Check Unicode in worker responses and UI updates
+        if: matrix.suite == 'web'
+        run: |
+          (cd deps/db-worker && opam exec -- dune build @test/test_node &&
+            node --test _build/default/test/test_node/test/test_worker_melange.js)
+          (cd deps/ui && opam exec -- dune runtest test/contracts &&
+            opam exec -- dune build @test/melange &&
+            node _build/default/test/ui_test/test/test_main.js)
 
       - name: Upload Linux regression logs on failure
         if: failure() && matrix.suite != 'sdk'

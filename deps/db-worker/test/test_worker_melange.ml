@@ -83,6 +83,28 @@ let archive_page_component path =
   String.sub path (String.length prefix) (String.length path - String.length prefix)
 
 let () =
+  Fest.test "bounded tool reads charge UTF-8 bytes for complete rows" (fun () ->
+    let open Datascript in
+    let uuid = "10000000-0000-4000-8000-000000000001" in
+    let read operation title =
+      let conn = conn_from_db (empty_db ~schema:(Db_schema.schema ()) ()) in
+      ignore (transact_conn conn
+        [Entity { db_id = Some (Entity_id 1);
+                  attrs = ["block/uuid", One_value (Uuid uuid);
+                           "block/title", One_value (String title)] }]);
+      let selector = if operation = "inspect" then Wire.Array [Wire.Uuid uuid] else Wire.Uuid uuid in
+      match Endpoint_cli.agent_read (Conn.db conn) Wire.Nil operation selector with
+      | Wire.Array [_; status; Wire.Array rows] -> status, List.length rows
+      | _ -> failwith "Unexpected tool read response"
+    in
+    List.iter (fun (op, overhead) ->
+      let suffix = {js|中😀|js} in
+      let exact = String.make (65_000 - overhead - buffer_utf8_length suffix) 'a' ^ suffix in
+      Fest.deep_equal (read op exact) (Wire.Nil, 1) Fest.expect;
+      Fest.deep_equal (read op (exact ^ "x")) (Wire.String "bytes", 0) Fest.expect;
+      Fest.deep_equal (read op (String.make 1_000_000 'a')) (Wire.String "bytes", 0) Fest.expect)
+      ["getBlock", 96; "inspect", 128]);
+
   Fest.test "Transit text and packed snapshot bytes retain the same characters" (fun () ->
     let text = {js|Â£中😀|js} in
     let rows = Wire.Array [Wire.String text] in

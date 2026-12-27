@@ -797,7 +797,16 @@ let agent_read db root operation selector =
   let title e = match Ldb.value e "block/title" with
     | Some (String text) -> text
     | _ -> "" in
-  let rows = ref [] and size = ref 0 and count = ref 0 in
+  let rows = ref [] and remaining_bytes = ref 65_000 and count = ref 0 in
+  let charge ~overhead text =
+    let available = !remaining_bytes - overhead in
+    (* Both host lengths are lower bounds on UTF-8 bytes. Avoid scanning
+       arbitrarily large titles when a row cannot possibly fit. *)
+    if String.length text > available then raise (Stop "bytes");
+    let used = Worker_text.utf8_length text in
+    if used > available then raise (Stop "bytes");
+    remaining_bytes := available - used
+  in
   let emit depth e =
     budget ();
     match uuid_str e with
@@ -806,8 +815,7 @@ let agent_read db root operation selector =
     | Some uuid ->
         let text = title e in
         if !count >= 100 then raise (Stop "rows");
-        size := !size + String.length text + 96;
-        if !size > 65_000 then raise (Stop "bytes");
+        charge ~overhead:96 text;
         incr count;
         rows := Wire.Array [Wire.Uuid uuid; Wire.String text; Wire.Int depth] :: !rows in
   let require = function
@@ -875,8 +883,7 @@ let agent_read db root operation selector =
                            Option.fold ~none:Wire.Nil ~some:(fun id -> Wire.Uuid id) (uuid_str parent)
                        | _ -> Wire.Nil in
                      let text = title e in
-                     size := !size + String.length text + 128;
-                     if !size > 65_000 then raise (Stop "bytes");
+                     charge ~overhead:128 text;
                      rows := Wire.Array [Wire.Uuid id; Wire.String text; parent;
                        Wire.Bool (Ldb.is_page e); Wire.Bool (Outliner_validate.built_in_entity e)] :: !rows)
                | _ when operation = "selection" -> ()
