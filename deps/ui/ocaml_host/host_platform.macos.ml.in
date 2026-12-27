@@ -14,10 +14,11 @@ external register_font_directory : string -> unit = "logseq_native_register_font
 let register_font_directories directories =
   let files = Native_font_data.files in
   let complete dir =
-    List.for_all (fun (name, _) -> Sys.file_exists (Filename.concat dir name)) files
+    List.for_all (fun name -> Sys.file_exists (Filename.concat dir name)) Native_font_data.names
   in
   match List.find_opt complete directories with
   | Some dir -> register_font_directory dir
+  | None when files = [] -> failwith "Missing bundled fonts in Contents/Resources/fonts"
   | None ->
     (* CoreText resolves registered file URLs lazily. Keep these private
        copies available until the process exits. *)
