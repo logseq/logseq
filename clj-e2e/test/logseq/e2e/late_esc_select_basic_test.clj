@@ -4,9 +4,12 @@
   select blocks, go to another page, open a dialog or the search), that
   select, late, is left out: it would take them from where they went, and
   close the editor of a block they're typing in, losing what's typed. The
-  block's text is saved all the same. With nothing done meanwhile, or an
-  arrow key pressed before the Esc that moves on to the block below once
-  the save lands, it selects as it always has.
+  editor, still in the block's edit, leaves it then, as Esc asks, text
+  typed in it meanwhile saved first; another block's edit, or a new edit
+  of the block, is left alone. The block's text is saved all the same.
+  With nothing done meanwhile, or an arrow key pressed before the Esc that
+  moves on to the block below once the save lands, it selects as it
+  always has.
   These tests hold the db worker's replies to outliner ops, as a busy
   worker would be late with them, press Esc, do something else, then let
   the replies through: before the editor would save text typed meanwhile
@@ -253,6 +256,7 @@
 ;; Moved on: the late select is left out
 
 (deftest esc-then-a-click-into-another-block-and-typing-keeps-that-block-in-edit
+  ;; that edit isn't Esc's to leave
   (testing "Esc in block B, its save's reply held; a click into block A and typing there; then the reply"
     (let [[a b] (blocks! ["alpha" "beta"])]
       (typed-then-held! b "beta" " edited" "Escape")
@@ -270,6 +274,7 @@
       (is (= "alphafresh" (db-title a)) "block A's text typed meanwhile is saved"))))
 
 (deftest esc-then-blocks-selected-keeps-that-selection
+  ;; the click selecting leaves block B in its edit; Esc leaves it
   (testing "Esc in block B, its save's reply held; block A selected (Ctrl/Cmd+click); then the reply"
     (let [[a b] (blocks! ["alpha" "beta"])]
       (typed-then-held! b "beta" " edited" "Escape")
@@ -278,34 +283,72 @@
                 (.setModifiers [com.microsoft.playwright.options.KeyboardModifier/CONTROLORMETA])))
       (is (ui-is? (format "block %s selected" a) {"selected" [a]})
           (format "the Ctrl/Cmd+click selects block A (%s)" (pr-str (ui-state))))
-      (let [before (ui-state)]
-        (release-and-settle!)
-        (is (= (select-keys before ["editor" "selected"]) (select-keys (ui-state) ["editor" "selected"]))
-            (format "the reply in, the selection and the editor are as the user left them (%s)" (pr-str (ui-state)))))
+      (release-and-settle!)
+      (is (ui-is? (format "no editor, block %s still selected" a) {"editor" nil "selected" [a]})
+          (format "the reply in, block A's selection is as the user left it, block B's edit left (%s)" (pr-str (ui-state))))
       (is (= "beta edited" (db-title b)) "block B's text is saved"))))
 
-(deftest esc-then-another-page-and-back-leaves-the-page-as-it-is
+(defn- to-another-page-and-back!
+  "To another page, where block `b` isn't, then back to the page left, the
+  block in its edit again."
+  [b]
+  (let [hash (get (ui-state) "hash")]
+    (util/page-value "to another page, all pages" "() => { window.location.hash = '#/all-pages'; }" nil)
+    (util/wait-for-page-fn! "another page, the block not on it"
+                            "(b) => window.location.hash.startsWith('#/all-pages') && !document.querySelector(`.ls-block[blockid='${b}']`)"
+                            b)
+    (util/page-value "back to the page left" "(hash) => { window.location.hash = hash; }" hash)
+    (util/wait-for-page-fn! "the page left shown again, the block in its editor"
+                            "([hash, b]) => window.location.hash === hash && !!document.getElementById('edit-block-' + b)"
+                            [hash b])))
+
+(deftest esc-then-another-page-and-back-leaves-the-editor-selecting-nothing
   (testing "Esc in block B, its save's reply held; another page, then back; then the reply"
     (let [[_a b] (blocks! ["alpha" "beta"])]
       (typed-then-held! b "beta" " edited" "Escape")
-      (let [hash (get (ui-state) "hash")]
-        (util/page-value "to another page, all pages" "() => { window.location.hash = '#/all-pages'; }" nil)
-        (util/wait-for-page-fn! "another page, the block not on it"
-                                "(b) => window.location.hash.startsWith('#/all-pages') && !document.querySelector(`.ls-block[blockid='${b}']`)"
-                                b)
-        (util/page-value "back to the page left" "(hash) => { window.location.hash = hash; }" hash)
-        ;; the block shows again as it was left: in the editor
-        (util/wait-for-page-fn! "the page left shown again"
-                                "([hash, b]) => window.location.hash === hash && !!document.querySelector(`.ls-block[blockid='${b}']`)"
-                                [hash b]))
+      (to-another-page-and-back! b)
       (frames! 10)
-      (let [before (ui-state)]
-        (release-and-settle!)
-        (is (= (select-keys before ["editor" "selected"]) (select-keys (ui-state) ["editor" "selected"]))
-            (format "the reply in, the page is as the user left it: nothing selected (%s, before it %s)"
-                    (pr-str (ui-state)) (pr-str before)))
-        (is (= [] (get (ui-state) "selected")) "nothing selected"))
+      (is (= b (get (ui-state) "editor")) "back on the page, block B is still in its edit")
+      (release-and-settle!)
+      (is (ui-is? "no editor, nothing selected" {"editor" nil "selected" []})
+          (format "the reply in, the editor leaves block B's edit, as Esc asks, selecting nothing (%s)" (pr-str (ui-state))))
       (is (= "beta edited" (db-title b)) "block B's text is saved"))))
+
+(deftest esc-then-another-page-and-back-then-typing-saves-it-all-and-leaves
+  (testing "Esc in block B, its save's reply held; another page, then back; typing more in B; then the reply"
+    (let [[_a b] (blocks! ["alpha" "beta"])]
+      (typed-then-held! b "beta" " edited" "Escape")
+      (to-another-page-and-back! b)
+      (frames! 10)
+      (w/click (str "#edit-block-" b))
+      (util/move-cursor-to-end)
+      (util/press-seq " more" {:delay 10})
+      (is (= {"editor" b "value" "beta edited more"} (select-keys (ui-state) ["editor" "value"]))
+          "the text typed is in block B's editor")
+      (release-and-settle!)
+      (is (ui-is? "no editor, nothing selected" {"editor" nil "selected" []})
+          (format "the reply in, the editor leaves block B's edit, selecting nothing (%s)" (pr-str (ui-state))))
+      (is (= "beta edited more" (db-title b)) "block B's text, all of it, is saved"))))
+
+(deftest esc-then-the-block-edited-anew-keeps-that-edit
+  ;; another edit of the block, not Esc's to leave
+  (testing "Esc in block B, its save's reply held; a click into block A, then into B again, and typing there; then the reply"
+    (let [[a b] (blocks! ["alpha" "beta"])]
+      (typed-then-held! b "beta" " edited" "Escape")
+      (w/click (block-content a))
+      (is (ui-is? (format "the editor on block %s" a) {"editor" a "value" "alpha"})
+          (format "the click edits block A (%s)" (pr-str (ui-state))))
+      (w/click (block-content b))
+      (is (ui-is? (format "the editor on block %s" b) {"editor" b "value" "beta edited"})
+          (format "the click edits block B anew (%s)" (pr-str (ui-state))))
+      (util/move-cursor-to-end)
+      (util/press-seq " again" {:delay 10})
+      (release-and-settle!)
+      (is (= {"editor" b "value" "beta edited again" "selected" []} (select-keys (ui-state) ["editor" "value" "selected"]))
+          "the reply in, block B is still in its new edit, all its text in it, nothing selected")
+      (util/exit-edit)
+      (wait-for-quiet!)
+      (is (= "beta edited again" (db-title b)) "block B's text typed meanwhile is saved"))))
 
 (def ^:private search-input-js
   "The search's input: its text, and whether it has the focus."

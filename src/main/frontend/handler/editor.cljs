@@ -4375,14 +4375,19 @@
 (defn escape-editing
   [& {:keys [select? save-block? editing-another-block?]
       :or {save-block? true}}]
-  (let [moved-on? (when select? (moved-on-since))
+  (let [edit (current-edit)
+        moved-on? (when select? (moved-on-since))
         leave! (leave-once-saved
                 #(if select?
                    ;; after the save, which an arrow key's move can be queued
-                   ;; on; not once the user has moved on meanwhile, though
-                   (when-not (moved-on?)
+                   ;; on; not once the user has moved on meanwhile, though:
+                   ;; the editor, still in this edit, leaves it then, as Esc
+                   ;; asks (another edit isn't Esc's)
+                   (if-not (moved-on?)
                      (when-let [node (editing-block-node)]
-                       (state/exit-editing-and-set-selected-blocks! [node])))
+                       (state/exit-editing-and-set-selected-blocks! [node]))
+                     (when (and edit (= edit (current-edit)))
+                       (state/clear-edit!)))
                    (when-not editing-another-block?
                      (state/clear-edit!))))]
     (p/do!

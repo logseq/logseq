@@ -4,7 +4,7 @@
   while the save is on its way and the editor still open; and a click into
   another block mid-IME-composition, which saves the block once it ends.
   Esc's select, once its save has landed, is left out should the user have
-  moved on meanwhile"
+  moved on meanwhile: the editor, still in that edit, leaves it then"
   (:require [cljs.test :refer [is]]
             [frontend.db :as db]
             [frontend.handler.editor :as editor]
@@ -440,7 +440,7 @@
          (is (= [[:save "b3"]] (did)) "b3's save landed: nothing selected, b4's editor not left")
          (is (= "b4" (editing)) "b4 is still edited"))))))
 
-(deftest-async esc-whose-save-lands-on-another-page-selects-nothing
+(deftest-async esc-whose-save-lands-on-another-page-leaves-the-editor-selecting-nothing
   (let [save (p/deferred)
         route (state/get-route-match)]
     (with-editor
@@ -454,11 +454,54 @@
          (swap! state/state assoc :route-match {:path "/page/another"})
          (p/resolve! save true)
          (p/delay 0)
-         (is (= [[:save "b3"]] (did)) "the save landed on another page: nothing selected")
-         (is (= "b3" (editing)) "the editor as it was")
+         (is (= [[:save "b3"] [:clear]] (did))
+             "the save landed on another page: nothing selected, the editor, still in that edit, left")
+         (is (nil? (editing)) "no block edited")
          (swap! state/state assoc :route-match route))))))
 
-(deftest-async esc-whose-save-lands-with-a-dialog-opened-selects-nothing
+(deftest-async esc-whose-save-lands-on-another-page-saves-text-typed-meanwhile-then-leaves
+  (let [save (p/deferred)
+        save-typed (p/deferred)
+        route (state/get-route-match)]
+    (with-editor
+      [save save-typed]
+      (fn [{:keys [edit! type! leave! did saved editing]}]
+        (p/do!
+         (edit! "b3")
+         (type! " edited")
+         (leave! #(editor/escape-editing {:select? true}))
+         (swap! state/state assoc :route-match {:path "/page/another"})
+         (type! "fresh")
+         (p/resolve! save true)
+         (p/delay 0)
+         (is (= [[:save "b3"] [:save "b3"]] (did)) "the save landed, text typed since: that's saved, the editor not left yet")
+         (is (= ["b3 edited" "b3 editedfresh"] (saved)) "the text typed is in the second save")
+         (is (= "b3" (editing)) "b3 is still edited")
+         (p/resolve! save-typed true)
+         (p/delay 0)
+         (is (= [[:save "b3"] [:save "b3"] [:clear]] (did))
+             "once the text typed is saved, the editor leaves that edit, selecting nothing")
+         (swap! state/state assoc :route-match route))))))
+
+(deftest-async esc-whose-save-lands-once-the-block-is-edited-anew-leaves-that-edit-alone
+  (let [save (p/deferred)]
+    (with-editor
+      [save]
+      (fn [{:keys [edit! type! leave! did editing]}]
+        (p/do!
+         (edit! "b3")
+         (type! " edited")
+         (leave! #(editor/escape-editing {:select? true}))
+         ;; another block, then the same one again: an edit of its own
+         (edit! "b4")
+         (edit! "b3")
+         (type! " again")
+         (p/resolve! save true)
+         (p/delay 0)
+         (is (= [[:save "b3"]] (did)) "the save landed in another edit of b3: nothing selected, nothing left")
+         (is (= "b3" (editing)) "b3 is still edited"))))))
+
+(deftest-async esc-whose-save-lands-with-a-dialog-opened-leaves-the-editor-selecting-nothing
   (let [save (p/deferred)]
     (with-editor
       [save]
@@ -471,5 +514,6 @@
          (shui-dialog/open! "search" {:id ::search})
          (p/resolve! save true)
          (p/delay 0)
-         (is (= [[:save "b3"]] (did)) "the save landed with the search open: nothing selected")
+         (is (= [[:save "b3"] [:clear]] (did))
+             "the save landed with the search open: nothing selected, the editor left")
          (shui-dialog/detach-modal! ::search))))))
