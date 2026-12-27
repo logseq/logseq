@@ -1592,6 +1592,12 @@
             (fn [_ _]
               (swap! *saving #(when-not (identical? result (second %)) %)))))
 
+(defonce ^:private *moved-once-saved
+  ;; What the last `then` run once a save landed (an arrow key's move, see
+  ;; `save-edit-block-once!`) did: [the edit it was in, the edit it left
+  ;; the editor in] (`current-edit`)
+  (atom nil))
+
 (defn- save-edit-block-once!
   "Saves the editing block's text unless that same text is on its way
    already (a second Esc, a click into another block, or an arrow key held
@@ -1601,7 +1607,8 @@
    `then`, if given, runs once the save has landed, whoever sent it; and
    whoever waits on the save from then on waits for it too: an Esc hard on
    an arrow key acts once the arrow has moved, as when each sent its own
-   save. Should `then` fail, they don't: they only wait on the save."
+   save (`*moved-once-saved` notes where to). Should `then` fail, they
+   don't: they only wait on the save."
   ([db-block value opts]
    (save-edit-block-once! db-block value opts nil))
   ([db-block value opts then]
@@ -1609,8 +1616,10 @@
          [saving-k saving] @*saving
          and-then #(cond-> %
                      then (p/then (fn [_]
-                                    (p/catch (p/do! (then))
-                                             (fn [e] (log/error :after-save-failed e))))))]
+                                    (let [from (current-edit)]
+                                      (p/catch (p/do! (then)
+                                                      (reset! *moved-once-saved [from (current-edit)]))
+                                               (fn [e] (log/error :after-save-failed e)))))))]
      (if (= k saving-k)
        (let [result (and-then saving)]
          ;; those joining later wait for `then` too
@@ -4336,14 +4345,44 @@
                                  uuid (state/get-current-editor-container-id))))
         around-input)))
 
+(defn- open-dialog
+  "The dialog open on top (the search, Cmd+K, is one), if any."
+  []
+  (when (shui-dialog/has-modal?)
+    (shui-dialog/get-last-modal-id)))
+
+(defn- moved-on-since
+  "For an Esc, whose select of the block being edited waits for the
+   block's save: a function telling whether, since the Esc, the user has
+   moved on, so that select, late, would take them from where they went
+   (and close an editor they type in): editing another block, or the same
+   block anew, other blocks selected, another page (route), a dialog or
+   the search opened. The block an arrow key pressed before the Esc moves
+   to once that save lands (`*moved-once-saved`) is the Esc's, as the
+   arrow came first."
+  []
+  (let [edit (current-edit)
+        route (state/get-route-match)
+        selected (set (state/get-selection-block-ids))
+        dialog (open-dialog)]
+    (fn []
+      (let [now (current-edit)]
+        (not (and (or (= edit now) (= [edit now] @*moved-once-saved))
+                  (identical? route (state/get-route-match))
+                  (= selected (set (state/get-selection-block-ids)))
+                  (= dialog (open-dialog))))))))
+
 (defn escape-editing
   [& {:keys [select? save-block? editing-another-block?]
       :or {save-block? true}}]
-  (let [leave! (leave-once-saved
+  (let [moved-on? (when select? (moved-on-since))
+        leave! (leave-once-saved
                 #(if select?
-                   ;; after the save, which an arrow key's move can be queued on
-                   (when-let [node (editing-block-node)]
-                     (state/exit-editing-and-set-selected-blocks! [node]))
+                   ;; after the save, which an arrow key's move can be queued
+                   ;; on; not once the user has moved on meanwhile, though
+                   (when-not (moved-on?)
+                     (when-let [node (editing-block-node)]
+                       (state/exit-editing-and-set-selected-blocks! [node])))
                    (when-not editing-another-block?
                      (state/clear-edit!))))]
     (p/do!

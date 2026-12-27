@@ -2,13 +2,16 @@
   "Ways out of the editor that save the block being edited and leave once
   that save has landed (Esc, a click outside, following a link, zooming),
   while the save is on its way and the editor still open; and a click into
-  another block mid-IME-composition, which saves the block once it ends"
+  another block mid-IME-composition, which saves the block once it ends.
+  Esc's select, once its save has landed, is left out should the user have
+  moved on meanwhile"
   (:require [cljs.test :refer [is]]
             [frontend.db :as db]
             [frontend.handler.editor :as editor]
             [frontend.handler.route :as route-handler]
             [frontend.state :as state]
             [frontend.test.helper :include-macros true :refer [deftest-async]]
+            [logseq.shui.dialog.core :as shui-dialog]
             [promesa.core :as p]))
 
 (defonce ^:private *session
@@ -416,3 +419,57 @@
              (is (true? go'?) "the latest one does")
              (is (= [[:save "b3"]] (did)) "the block saved once")))))))
    (editor-clear!)))
+
+;; ---------------------------------------------------------------------------
+;; Esc's select, late, once the user has moved on
+
+(deftest-async esc-whose-save-lands-once-another-block-is-edited-selects-nothing
+  (let [save (p/deferred)]
+    (with-editor
+      [save]
+      (fn [{:keys [edit! type! leave! did editing]}]
+        (p/do!
+         (edit! "b3")
+         (type! " edited")
+         (leave! #(editor/escape-editing {:select? true}))
+         ;; a click into another block, typing there
+         (edit! "b4")
+         (type! "fresh")
+         (p/resolve! save true)
+         (p/delay 0)
+         (is (= [[:save "b3"]] (did)) "b3's save landed: nothing selected, b4's editor not left")
+         (is (= "b4" (editing)) "b4 is still edited"))))))
+
+(deftest-async esc-whose-save-lands-on-another-page-selects-nothing
+  (let [save (p/deferred)
+        route (state/get-route-match)]
+    (with-editor
+      [save]
+      (fn [{:keys [edit! type! leave! did editing]}]
+        (p/do!
+         (edit! "b3")
+         (type! " edited")
+         (leave! #(editor/escape-editing {:select? true}))
+         ;; another page
+         (swap! state/state assoc :route-match {:path "/page/another"})
+         (p/resolve! save true)
+         (p/delay 0)
+         (is (= [[:save "b3"]] (did)) "the save landed on another page: nothing selected")
+         (is (= "b3" (editing)) "the editor as it was")
+         (swap! state/state assoc :route-match route))))))
+
+(deftest-async esc-whose-save-lands-with-a-dialog-opened-selects-nothing
+  (let [save (p/deferred)]
+    (with-editor
+      [save]
+      (fn [{:keys [edit! type! leave! did]}]
+        (p/do!
+         (edit! "b3")
+         (type! " edited")
+         (leave! #(editor/escape-editing {:select? true}))
+         ;; the search, a dialog, opened
+         (shui-dialog/open! "search" {:id ::search})
+         (p/resolve! save true)
+         (p/delay 0)
+         (is (= [[:save "b3"]] (did)) "the save landed with the search open: nothing selected")
+         (shui-dialog/detach-modal! ::search))))))
