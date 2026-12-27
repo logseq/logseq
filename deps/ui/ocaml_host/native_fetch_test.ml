@@ -1528,13 +1528,13 @@ let () =
   check "Connection failures reject instead of resolving status zero"
     (Result.is_error (await (Fetch.fetch ("http://127.0.0.1:" ^ string_of_int port ^ "/"))));
   if Array.mem "--handbook" Sys.argv then begin
-    match await ~timeout:35. (Fetch.fetch "https://handbooks.pages.dev/handbooks.edn") with
+    match await ~timeout:35. (Fetch.fetch (Handbook_data.asset_url "handbooks.edn")) with
     | Ok response ->
         check "Public Handbook HTTPS returns actual content"
           (response.Fetch.Response.status=200 && String.length response.body>10_000);
         check "Public Handbook content contains the real EDN catalog"
           (match Edn.parse response.body with
-           | Wire.Map fields -> List.assoc_opt (Wire.Keyword "title") fields=Some (Wire.String "Logseq Handbook")
+           | Wire.Map fields -> List.assoc_opt (Wire.Keyword "title") fields=Some (Wire.String "logseq Handbook")
            | _ -> false);
         Printf.printf "native Handbook HTTPS status=%d bytes=%d\n%!"
           response.status (String.length response.body)

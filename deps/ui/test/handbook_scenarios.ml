@@ -86,8 +86,8 @@ let run ~check =
     (resolves "1.start/_1.first_topic" "https://example.com/a" (Handbook_data.External "https://example.com/a"));
   check "Handbook encodes relative asset paths without corrupting Unicode or percent escapes"
     (Handbook_data.asset_url {js|./assets/Café image 中文 😀.png|js}=
-       "https://handbooks.pages.dev/assets/Caf%C3%A9%20image%20%E4%B8%AD%E6%96%87%20%F0%9F%98%80.png" &&
-     Handbook_data.asset_url "/assets/already%20encoded.png"="https://handbooks.pages.dev/assets/already%20encoded.png" &&
+       "https://docs.logseq.com/db/assets/Caf%C3%A9%20image%20%E4%B8%AD%E6%96%87%20%F0%9F%98%80.png" &&
+     Handbook_data.asset_url "/assets/already%20encoded.png"="https://docs.logseq.com/db/assets/already%20encoded.png" &&
      Handbook_data.asset_url "https://example.com/image.png"="https://example.com/image.png");
   check "Handbook searches the complete title catalog"
     (keys (Handbook_data.search catalog "sync")=["3.sync";"1.start/_2.second_topic";"3.sync/_1.setup"]);

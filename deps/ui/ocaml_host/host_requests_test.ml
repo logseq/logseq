@@ -15580,7 +15580,7 @@ let () = with_test_entry (fun () ->
     print_endline "native clipboard inspector input, Unicode and layout: OK"))
 
 let () = with_test_entry (fun () ->
-  let source={|<p>First paragraph</p><p>Second paragraph</p><ul><li>Blocks</li><li>Pages</li><li>References</li></ul><p>Following paragraph</p><h3>Section heading</h3><ol start="3"><li>First ordered<ul><li>Nested child</li></ul></li><li value="7">Second ordered</li><li>Third ordered</li></ol>|} ^
+  let source={|<p>First paragraph</p><p>Second paragraph</p><ul><li>Blocks</li><li>Pages</li><li>References</li></ul><p>Following paragraph</p><h3>Section heading</h3><ol start="3"><li>First ordered<ul><li>Nested child</li></ul></li><li value="7">Second ordered</li><li>Third ordered</li></ol><p>Type <code>#Task</code> and press <strong>Enter</strong>.</p>|} ^
     String.concat "" (List.init 6 (fun index -> Printf.sprintf "<h%d>Heading %d</h%d>" (index+1) (index+1) (index+1))) in
   let nodes=fst (Render_html.parse_nodes source 0 (String.length source) []) in
   let catalog=Handbook_data.parse {|{:title "Handbook" :children []}|} in
@@ -15623,9 +15623,12 @@ let () = with_test_entry (fun () ->
       List.iter (fun width ->
         let layout=Lui_layout.create () in
         Lui_layout.sync ~scale ~width:(width*.scale) ~height:(1000.*.scale)
+          ~text_flow:(Text_engine.text_flow engine)
           ~measure:(fun id text offered _ -> Some (Text_engine.measure_text
             ~width:(Host_interaction.measure_width offered) engine id text)) layout store;
         let rect title=Option.get (Lui_layout.rect layout (paragraph title)) in
+        expect "Handbook composes mixed emphasis and code into one line"
+          (Text_engine.is_flow_root store (paragraph "Type ") && (rect "Type ").h <= 27. *. scale);
         let first=rect "First paragraph" and second=rect "Second paragraph" in
         let blocks=rect "Blocks" and pages=rect "Pages" and refs=rect "References" in
         let following=rect "Following paragraph" in

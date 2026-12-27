@@ -262,7 +262,7 @@ let synced_incremental t store =
   | None -> false
 
 let formatted_line store id =
-  Lui_store.kind store id = "row"
+  (match Lui_store.kind store id with "row" | "paragraph" -> true | _ -> false)
   && Lui_query.data_attr store id Render_inline.formatted_line_attr = Some "true"
 
 let is_flow_candidate store id =
