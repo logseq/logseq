@@ -666,6 +666,9 @@ let () =
     ; CreateNode (2, Text)
     ; SetProp (2, TextValue, StringValue "Wrapped prose")
     ; CreateExtension (3, "logseq-b", "")
+    (* An explicit margin keeps these synthetic item bounds on the
+       independently laid out path even when emphasis can share a flow. *)
+    ; SetExtensionProp (3, "margin-left", FloatValue 2.)
     ; CreateNode (4, Text)
     ; SetProp (4, TextValue, StringValue "Bold")
     ; InsertChild (3, 4, 0); InsertChild (1, 2, 0); InsertChild (1, 3, 1) ];
@@ -832,6 +835,44 @@ let check_pasted_block_url () =
         [url ^ "0"; "logseq://graph/My%20Notes?block-id=invalid";
          "logseq://x-callback-url/invokeCommand?action=test"]));
   print_endline "native pasted block URLs: OK"
+
+let check_formatted_title_wrapping () =
+  let suffix = " build still has enough words to wrap onto another line." in
+  let check_line before formatted =
+    with_read_title (before ^ "Text. " ^ formatted ^ suffix) (fun store engine title _ ->
+      let layout = Lui_layout.create () in
+      Lui_layout.sync ~scale:1. ~width:260. ~height:300.
+        ~text_flow:(Text_engine.text_flow engine)
+        ~measure:(fun id text width _ -> Some (Text_engine.measure_text engine id text
+          ~width:(Host_interaction.measure_width width))) layout store;
+      let rect id = Option.get (Lui_layout.rect layout id) in
+      let text_node text =
+        Lui_store.preorder store
+        |> List.find (fun id -> Lui_store.string_prop store id "text" = Some text) in
+      let node = text_node suffix in
+      let first = rect (text_node "Text. ") and tail = rect node in
+      check ("Text after " ^ formatted ^ " starts on the first line and wraps naturally")
+        (tail.y < first.y +. first.h && tail.h > first.h);
+      if before <> "" then begin
+        let previous = rect (text_node "Earlier") in
+        check "The formatted line preserves the preceding hard break"
+          (first.y >= previous.y +. previous.h)
+      end;
+      let row = Option.get (Lui_store.parent store node) in
+      let surface = Option.get (Text_engine.flow_surface engine row (rect row)) in
+      let shaped = surface.surface_layout in
+      let from_end = String.length "line." in
+      let caret = Lui_text.caret_rect shaped (String.length shaped.lay_text - from_end) in
+      let x = surface.surface_x +. caret.rx and y = surface.surface_y +. caret.ry +. caret.rh /. 2. in
+      check "The click is on a continuation line" (y > first.y +. first.h);
+      let hit = Text_engine.wrapped_title_text_hit engine ~title ~title_rect:(rect title)
+          ~rect_of:(Lui_layout.rect layout) ~node ~rect:tail ~x ~y in
+      check ("Clicking the wrapped suffix maps past " ^ formatted)
+        (hit = Some (String.length (before ^ "Text. " ^ formatted ^ suffix) - from_end)))
+  in
+  check_line "Earlier\n" "**The latest**";
+  List.iter (check_line "")
+    ["**The latest**"; "*The latest*"; "~~The latest~~"; "==The latest=="; "`The latest`"]
 
 let check_explicit_title_rows () =
   let prefix = "é猫 FIRST [^note]" in
@@ -4562,6 +4603,7 @@ let () = with_test_entry (fun () ->
       ; "ArrowUp", 3, 0; "ArrowDown", 15, 18 ]
   end;
   check_pasted_block_url ();
+  check_formatted_title_wrapping ();
   check_explicit_title_rows ();
   check_explicit_rtl_title_row ();
   check_explicit_title_text_box_hit ();
