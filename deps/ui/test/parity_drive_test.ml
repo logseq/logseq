@@ -1511,6 +1511,13 @@ let test_cm_submenu st =
             check "picker subs expose a Sub_picker"
               (P.cm_sub_at st idx <> None)
         | None -> check "menu stays open" false);
+       List.iter (fun next ->
+         P.highlight_cm st next;
+         P.close_cm_sub ~restore_trigger:false st;
+         check "Pointer dismissal keeps the new hover target, including outside the menu"
+           (Option.exists (fun cm -> cm.P.sub_open = -1 && cm.P.highlighted = next) (cm_of st));
+         P.open_cm_sub st ~index:idx ~x:0. ~y:0.)
+         [Some (P.Main_item (idx + 1)); None];
        P.close_cm_sub st;
        (match cm_of st with
         | Some cm ->

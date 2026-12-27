@@ -1309,3 +1309,27 @@ let () =
     (measure 900. = [FrameChanged (2,4.,20.,450.,500.)]);
   apply [DetachSubtree 1];
   check "Detached views release frame observers" (measure 400. = [])
+
+let () =
+  let store = Lui_store.create () and ui = Lui_window.Ui.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1, MenuTrigger); CreateNode (2, DropdownMenu);
+      CreateNode (3, MenuTrigger); SetProp (3, TextValue, StringValue "Align");
+      CreateNode (4, DropdownMenu); CreateNode (5, MenuItem);
+      CreateNode (6, MenuItem);
+      InsertChild (1,2,0); InsertChild (2,3,0); InsertChild (3,4,0);
+      InsertChild (4,5,0); InsertChild (2,6,1) ];
+  let hover = Host_interaction.hover_submenu ui store in
+  let menu () = Lui_window.Ui.open_menu ui in
+  hover [1];
+  check "Hover cannot open the root menu" (menu () = 0);
+  ignore (Lui_window.Ui.open_accessible_menu ui store 1);
+  hover [3;2;1];
+  check "Hover opens Align without a click" (menu () = 4);
+  hover [5;4;3;2;1];
+  check "Moving into Align keeps the child open" (menu () = 4);
+  hover [6;2;1];
+  check "The sibling row restores the parent" (menu () = 2);
+  Lui_store.apply_op store (SetProp (3, Enabled, BoolValue false));
+  hover [3;2;1];
+  check "Disabled triggers stay closed" (menu () = 2)

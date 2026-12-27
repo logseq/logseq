@@ -97,6 +97,22 @@ let context_anchor store menu pointer =
   if menu <> 0 && Lui_store.kind store menu = "context-menu" then Some pointer
   else None
 
+(* Only rows inside an open menu can expand on hover. A gap between
+   panels is not an exit. Crossing a sibling row closes the child. *)
+let hover_submenu ui store path =
+  let module Ui = Lui_window.Ui in
+  let menu = Ui.open_menu ui in
+  if menu <> 0 && Ui.pressed ui = 0 then
+    match List.find_opt (Lui_paint.menu_row store) path with
+    | None -> ()
+    | Some row ->
+        let parent = Lui_overlay.parent_menu store row in
+        if parent <> Some menu && Option.exists (Lui_query.is_desc store menu) parent then
+          Ui.dismiss_menu_on_outside_press ui store path;
+        if parent = Some (Ui.open_menu ui) && Lui_paint.submenu_trigger store row
+           && Ui.accepts_accessibility_input ui store row then
+          ignore (Ui.open_accessible_menu ui store row)
+
 let native_menu_position store menu ~rect_of ~window_scale =
   let parent = Lui_store.parent store menu in
   let has_trigger = Option.fold ~none:false

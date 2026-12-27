@@ -609,9 +609,9 @@ let cm_cancel_pending st =
   | Some (_, cancel) -> cancel ()
   | None -> ()
 
-let cm_close_sub st =
+let cm_close_sub ?restore_trigger st =
   cm_cancel_pending st;
-  S.close_cm_sub st
+  S.close_cm_sub ?restore_trigger st
 
 let close_cm st =
   cm_cancel_pending st;
@@ -660,7 +660,7 @@ let cm_color_row (st : S.t) : t =
 let cm_heading_btn (st : S.t) key title value icn : t =
   Ui_components.with_props
     [ Ui_components.Prop.cursor `pointer ]
-    (Ui_components.button ~text:"" ~key ~variant:`ghost ~padding_horizontal:4 ~width:30 ~height:30
+    (Ui_components.button ~text:"" ~key ~variant:`ghost ~main:`center ~cross:`center ~padding_horizontal:4 ~width:30 ~height:30
        ~style_class:"ls-cm-heading-btn"
        ~label:title
        ~on_press:(fun _ -> run_cm_heading st value)
@@ -728,6 +728,12 @@ let cm_shortcut_el (binding, caps) : t =
 let cm_item_cls = "ui__dropdown-menu-item"
 ;;
 
+(* This menu owns keyboard and pointer highlighting. Focus can stay on
+   the submenu trigger while the pointer has moved to another row. *)
+let cm_row =
+  Lui_elements.menu_item ~main:`start ~padding_horizontal:8 ~padding_vertical:6
+    ~corner_radius:4 ~variant:`ghost ~foreground:"inherit"
+
 let cm_item_chrome element =
   Ui_components.with_props [Ui_components.Prop.line_height "20px"]
     element
@@ -755,12 +761,11 @@ let cm_item_el (st : S.t) (entry_sig : (int * S.cm_item) Signal.signal) : t =
              it the row is hit-transparent and hover can never fire *)
           cm_item_chrome
             (Ui_components.with_props [Ui_components.Prop.accessibility_label label]
-            (Ui_components.menu_item ~key:"sub"
+            (cm_row ~key:"sub"
             ~style_class:"ui__dropdown-menu-sub-trigger"
             ~accessibility_identifier:("cm-sub-" ^ string_of_int idx)
             ~background:(reactive (cm_item_background (S.Main_item idx)) vs)
             ~gap:0
-            ~padding_horizontal:8 ~padding_vertical:6 ~corner_radius:4
             ~data_attrs:(reactive (cm_item_attrs (S.Main_item idx)
               [ ("data-cm-sub", string_of_int idx)
               ; ("data-cm-item", string_of_int idx) ]) vs)
@@ -776,7 +781,7 @@ let cm_item_el (st : S.t) (entry_sig : (int * S.cm_item) Signal.signal) : t =
                   | None -> ()))
             [ Menu_item.submenu_content ~label ]))
       | S.Ci_item (label, scut, cmd) ->
-          cm_item_chrome (Ui_components.menu_item ~key:"item" ~style_class:cm_item_cls
+          cm_item_chrome (cm_row ~key:"item" ~style_class:cm_item_cls
             ~gap:cm_menu_item_gap
             ~accessibility_identifier:("cm-item-" ^ string_of_int idx)
             ~background:(reactive (cm_item_background (S.Main_item idx)) vs)
@@ -793,7 +798,7 @@ let cm_item_el (st : S.t) (entry_sig : (int * S.cm_item) Signal.signal) : t =
 let cm_sub_item_el (st : S.t) idx (it : S.cm_item) : t =
   match it with
   | S.Ci_item (label, scut, cmd) ->
-      cm_item_chrome (Ui_components.menu_item ~key:"sub-item" ~style_class:cm_item_cls
+      cm_item_chrome (cm_row ~key:"sub-item" ~style_class:cm_item_cls
         ~gap:cm_menu_item_gap
         ~accessibility_identifier:("cm-sub-item-" ^ string_of_int idx)
         ~background:(reactive (cm_item_background (S.Sub_item idx)) (Signal.value st.S.vs))
@@ -1723,7 +1728,6 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                   (* right-click on selected text inside the editing
                      surface *)
                   if Ui_services.env_native_block_controls () then (
-                    (* macOS handles hits inside the selection in the host. *)
                     ev.Ui_services.prevent_default ();
                     ev.Ui_services.stop_propagation ();
                     place_editor_caret_at_point id ev.Ui_services.x ev.Ui_services.y;
@@ -1943,7 +1947,7 @@ let cm_hover_schedule st hover next =
                     Option.iter (fun trg -> cm_open_sub_at st trg idx)
                       (Ui_services.dom_by_id ("cm-sub-" ^ string_of_int idx))
                 | Some _ -> ()
-                | None -> cm_close_sub st)
+                | None -> cm_close_sub ~restore_trigger:false st)
            | Some _ ->
                (match next with
                 | Some idx ->

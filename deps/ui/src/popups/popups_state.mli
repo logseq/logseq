@@ -316,7 +316,7 @@ val open_cm_property_ref :
   ax:float ->
   atop:float -> abot:float -> ref_uuid:string -> ref_title:string -> unit
 val open_cm_sub : t -> index:int -> x:float -> y:float -> unit
-val close_cm_sub : t -> unit
+val close_cm_sub : ?restore_trigger:bool -> t -> unit
 val arm_cm_sub_focus : t -> unit
 val disarm_cm_sub_focus : t -> unit
 val cm_sub_at : t -> int -> cm_sub option

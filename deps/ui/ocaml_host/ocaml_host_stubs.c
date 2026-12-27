@@ -4981,6 +4981,62 @@ CAMLprim value logseq_native_test_menu_key_action(value tag, value key,
 #if defined(__linux__)
 static GSettings *gnome_settings;
 
+static void selection_menu_activate(GObject *item, GObject *menu) {
+  g_object_set_data(menu, "action", g_object_get_data(item, "action"));
+}
+
+static gboolean selection_menu_pump(gpointer data) {
+  (void)data;
+  SDL_PumpEvents();
+  return G_SOURCE_CONTINUE;
+}
+
+CAMLprim value logseq_gtk_selection_menu(value items) {
+  CAMLparam1(items);
+  /* Lui_shell_linux has initialized GTK3 and loaded GTK/GDK globally.
+     Check GDK as well as SDL: on XWayland they may use different backends. */
+  GObject *(*display_default)(void) = dlsym(RTLD_DEFAULT, "gdk_display_get_default");
+  GType (*x11_display_type)(void) = dlsym(RTLD_DEFAULT, "gdk_x11_display_get_type");
+  if (!display_default || !x11_display_type ||
+      !G_TYPE_CHECK_INSTANCE_TYPE(display_default(), x11_display_type()))
+    CAMLreturn(Val_none);
+
+  GObject *(*menu_new)(void) = dlsym(RTLD_DEFAULT, "gtk_menu_new");
+  GObject *(*item_new)(const char *) = dlsym(RTLD_DEFAULT, "gtk_menu_item_new_with_label");
+  void (*append)(GObject *, GObject *) = dlsym(RTLD_DEFAULT, "gtk_menu_shell_append");
+  void (*show_all)(GObject *) = dlsym(RTLD_DEFAULT, "gtk_widget_show_all");
+  void (*popup)(GObject *, void *, void *, void *, void *, guint, guint32) =
+    dlsym(RTLD_DEFAULT, "gtk_menu_popup");
+  gboolean (*mapped)(GObject *) = dlsym(RTLD_DEFAULT, "gtk_widget_get_mapped");
+  void (*destroy)(GObject *) = dlsym(RTLD_DEFAULT, "gtk_widget_destroy");
+  if (!menu_new || !item_new || !append || !show_all || !popup || !mapped || !destroy)
+    CAMLreturn(Val_none);
+
+  GObject *menu = g_object_ref_sink(menu_new());
+  for (; Is_block(items); items = Field(items, 1)) {
+    value pair = Field(items, 0);
+    GObject *item = item_new(String_val(Field(pair, 1)));
+    g_object_set_data(item, "action", GINT_TO_POINTER(Int_val(Field(pair, 0))));
+    g_signal_connect_object(item, "activate", G_CALLBACK(selection_menu_activate), menu, 0);
+    append(menu, item);
+  }
+  show_all(menu);
+  /* SDL delivered the button release, so there is no current GDK event.
+     GTK3 can position the menu at the X11 pointer without one. */
+  popup(menu, NULL, NULL, NULL, NULL, 0, 0);
+  gboolean opened = mapped(menu);
+  guint timer = g_timeout_add(16, selection_menu_pump, NULL);
+  while (mapped(menu) && !SDL_HasEvent(SDL_EVENT_QUIT) &&
+         !SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED))
+    g_main_context_iteration(NULL, TRUE);
+  g_source_remove(timer);
+  int action = GPOINTER_TO_INT(g_object_get_data(menu, "action"));
+  destroy(menu);
+  g_object_unref(menu);
+  if (!opened) CAMLreturn(Val_none);
+  CAMLreturn(caml_alloc_some(Val_int(action)));
+}
+
 /* GTK3 aborts during chooser construction if this schema is absent. */
 CAMLprim value logseq_has_chooser_schema(value unit_v) {
   GSettingsSchemaSource *source = g_settings_schema_source_get_default();

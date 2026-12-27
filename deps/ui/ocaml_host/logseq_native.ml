@@ -1468,14 +1468,11 @@ let () =
   Daemon_client.boot_mark "main enter";
   debug := (try Sys.getenv "LOGSEQ_NATIVE_DEBUG" <> "" with _ -> false);
   dump := (try Sys.getenv "LOGSEQ_NATIVE_DUMP" <> "" with _ -> false);
-  (* AppKit popups are macOS-only. Linux uses the same LUI overlay
-     menus as the other non-AppKit hosts. *)
+  (* Use LUI popups on every desktop. AppKit stays opt-in for testing. *)
   (match Host_platform.is_macos, Sys.getenv_opt "LOGSEQ_NATIVE_MENUS" with
-   | true, None -> Unix.putenv "LOGSEQ_NATIVE_MENUS" "1"
    | false, Some value when value <> "0" ->
      failwith "LOGSEQ_NATIVE_MENUS is only supported on macOS"
-   | false, _ -> Unix.putenv "LOGSEQ_NATIVE_MENUS" "0"
-   | true, Some _ -> ());
+   | _ -> ());
   (try
      if Sys.getenv "LOGSEQ_NATIVE_TREEDUMP" <> "" then
        Sys.set_signal Sys.sigusr1
@@ -3808,8 +3805,16 @@ let () =
   let handle_pointer x y input =
     let px = x *. !scale_cell and py = y *. !scale_cell in
     let spatial = spatial_index_at ~x:px ~y:py in
-    let dispatch () = Ui.handle ~spatial ~on_component_input ui store rects input in
-    match snd (pointer_hit ~spatial store rects ~x:px ~y:py) with
+    let path, filter = pointer_hit ~spatial store rects ~x:px ~y:py in
+    let dispatch () =
+      let actions = Ui.handle ~spatial ~on_component_input ui store rects input in
+      (* Clicking a trigger already opened by hover should keep it open. *)
+      (match input with
+       | Input.Move _ | Input.Button_up (_, _, Input.Left, _) ->
+           Host_interaction.hover_submenu ui store path
+       | _ -> ());
+      actions in
+    match filter with
     | None -> dispatch ()
     | Some hidden ->
         set_visibility hidden;
@@ -4675,7 +4680,7 @@ let () =
       Lui_scene.rect_contains rect (x *. !scale_cell -. ctx.ox) (y *. !scale_cell -. ctx.oy)
     in
     if List.exists hit (Host_requests.selection_rects env ctx (lo, hi))
-    then Some (String.sub model.source lo (hi - lo))
+    then Some (sink, bid, String.sub model.source lo (hi - lo))
     else None
   in
   let repaint_selection selection =
@@ -4783,6 +4788,34 @@ let () =
       (pointer_fields ~x ~y ~button ~buttons:!dom_buttons ~mods
          ~extra:(("detail", "0") :: if host_drag then ["hostDrag", "true"] else []))
   in
+  let push_menu_key ~down ~scancode ~keymod =
+    Sdl.push_key_event !win ~down ~scancode ~keycode:0 ~keymod ~repeat:false
+  in
+  let menu_key ~scancode ~keymod =
+    push_menu_key ~down:true ~scancode ~keymod;
+    push_menu_key ~down:false ~scancode ~keymod:(Sdl.get_mod_state ())
+  in
+  let selection_menu ~x ~y ~text ~editor =
+    let editing = Option.is_some editor in
+    let appkit () =
+      let scale = !scale_cell /. !backing_scale in
+      if native_text_menu (Sdl.get_window_id !win) (x *. scale) (y *. scale) text ~editing
+      then Sdl.Scancode.c else 0 in
+    let items = Native_window.selection_items ~editing ~label:I18n.t in
+    match Host_platform.selection_menu ~appkit items with
+    | None -> false
+    | Some scancode ->
+        let copy () =
+          let content = if editing then Some text else selected_text ~copy:true () in
+          Option.iter (fun value -> ignore (Lui_shell.clipboard_write value)) content in
+        let select_all () = match editor with
+          | None -> !Platform.select_all_text ()
+          | Some (sink, bid) ->
+              apply_patches (Native_embed.update_editor_model ~sink ~typing:false bid Edit_model.select_all) in
+        Native_window.selection_action scancode ~copy ~select_all
+          ~shortcut:(fun scancode -> menu_key ~scancode ~keymod:Sdl.Kmod.ctrl);
+        true
+  in
   let on_dom_button_up ~x ~y ~btn ~mods =
     if btn = Input.Left then cancel_captured_pointer ();
     let node = dom_hit ~x ~y () in
@@ -4808,21 +4841,14 @@ let () =
      | Input.Middle when node <> 0 && !dom_down = Some (btn, node) ->
          emit_dom "auxclick" node (fields ~detail:1)
      | Input.Right ->
-         let read = selected_text ~at:(x, y) () in
-         if read = None then clear_read_selection ();
-         let selection =
-           if not Host_platform.is_macos then None
-           else match read with Some _ -> read | None -> editor_selection_at ~x ~y
-         in
-         (match selection with
-          | Some text ->
-              let scale = !scale_cell /. !backing_scale in
-              let editing = Option.is_none read in
-              if native_text_menu (Sdl.get_window_id !win) (x *. scale) (y *. scale)
-                   text ~editing then
-                let content = if editing then Some text else selected_text ~copy:true () in
-                Option.iter (fun value -> ignore (Lui_shell.clipboard_write value)) content
-          | None -> emit_dom_context_menu node ~x ~y ~mods)
+         let handled = match selected_text ~at:(x, y) () with
+           | Some text -> selection_menu ~x ~y ~text ~editor:None
+           | None ->
+               clear_read_selection ();
+               Option.exists (fun (sink, bid, text) ->
+                 selection_menu ~x ~y ~text ~editor:(Some (sink, bid)))
+                 (editor_selection_at ~x ~y) in
+         if not handled then emit_dom_context_menu node ~x ~y ~mods
      | _ -> ());
     dom_down := None;
     dom_down_clicks := 0
@@ -5654,13 +5680,6 @@ let () =
      contract Menu_bar.install registers; OS verbs bounce back to the
      AppKit stub (native_app_op). Tags match the kMenu* enum in
      ocaml_host_stubs.c. *)
-  let push_menu_key ~down ~scancode ~keymod =
-    Sdl.push_key_event !win ~down ~scancode ~keycode:0 ~keymod ~repeat:false
-  in
-  let menu_key ~scancode ~keymod =
-    push_menu_key ~down:true ~scancode ~keymod;
-    push_menu_key ~down:false ~scancode ~keymod:(Sdl.get_mod_state ())
-  in
   let always_on_top = ref false in
   let always_on_top_dirty = ref false in
   let always_on_top_applied = ref false in
