@@ -376,60 +376,19 @@ let max_network_stream_bytes = 1024 * 1024
 let network_fetch_timeout_ms = 8000
 let network_stream_timeout_ms = 120000
 
-(* true UTF-8 byte length of the payload. Native strings are already
-   UTF-8 byte sequences, so String.length is exact there. Melange strings
-   are UTF-16 code units underneath (charCodeAt semantics, and Char.code
-   keeps the full unit), so that backend must derive the encoded byte
-   count from the units instead. *)
-let melange_string_units = Sys.backend_type = Other "Melange"
-
-let utf8_byte_length text =
-  if not melange_string_units then String.length text
-  else
-    let length = String.length text in
-    let rec loop i acc =
-      if i >= length then acc
-      else
-        let c = Char.code text.[i] in
-        if c < 0x80 then loop (i + 1) (acc + 1)
-        else if c < 0x800 then loop (i + 1) (acc + 2)
-        else if c >= 0xd800 && c <= 0xdbff then loop (i + 2) (acc + 4)
-        else loop (i + 1) (acc + 3)
-    in
-    loop 0 0
-
 let ( let* ) = Result.bind
 
-let valid_utf8 text =
-  let length = String.length text in
-  let byte i = Char.code text.[i] in
-  let between i lo hi = i < length && byte i >= lo && byte i <= hi in
-  let continuation i = between i 0x80 0xbf in
-  let rec loop i =
-    if i = length then true
-    else
-      let first = byte i in
-      if first < 0x80 then loop (i + 1)
-      else if first >= 0xc2 && first <= 0xdf then
-        continuation (i + 1) && loop (i + 2)
-      else if first >= 0xe0 && first <= 0xef then
-        let lo, hi =
-          if first = 0xe0 then 0xa0, 0xbf
-          else if first = 0xed then 0x80, 0x9f
-          else 0x80, 0xbf
-        in
-        between (i + 1) lo hi && continuation (i + 2) && loop (i + 3)
-      else if first >= 0xf0 && first <= 0xf4 then
-        let lo, hi =
-          if first = 0xf0 then 0x90, 0xbf
-          else if first = 0xf4 then 0x80, 0x8f
-          else 0x80, 0xbf
-        in
-        between (i + 1) lo hi && continuation (i + 2)
-        && continuation (i + 3) && loop (i + 4)
-      else false
-  in
-  loop 0
+let valid_utf8 text = Result.is_ok (Plugin_text.of_string text)
+
+let text_bytes text =
+  match Plugin_text.of_string text with
+  | Error _ -> Error Invalid_request
+  | Ok value -> Ok (Moji.measure Bytes value |> Moji.length_to_int)
+
+let utf8_byte_length text = Result.get_ok (text_bytes text)
+
+let fits_bytes limit text =
+  match text_bytes text with Ok n -> n <= limit | Error _ -> false
 
 let network_url_host url =
   let length = String.length url in
@@ -734,8 +693,7 @@ let valid_network_header_name name =
        name
 
 let valid_network_header_value value =
-  utf8_byte_length value <= max_network_header_value_bytes
-  && valid_utf8 value
+  fits_bytes max_network_header_value_bytes value
   && not (String.exists (fun c -> Char.code c < 32 || Char.code c = 127) value)
 
 let forbidden_network_header name =
@@ -749,7 +707,7 @@ let validate_network_request request =
   let body_valid =
     match request.network_body with
     | None -> true
-    | Some body -> valid_utf8 body && utf8_byte_length body <= max_network_body_bytes
+    | Some body -> fits_bytes max_network_body_bytes body
   in
   let headers_valid =
     List.length request.network_headers <= max_network_header_count
@@ -761,7 +719,8 @@ let validate_network_request request =
     && (let lowercase_names = List.map (fun (name, _) -> String.lowercase_ascii name) request.network_headers in
         List.length (List.sort_uniq String.compare lowercase_names) = List.length lowercase_names)
   in
-  if utf8_byte_length request.network_url > max_network_url_bytes then Error Resource_limit
+  let* url_bytes = text_bytes request.network_url in
+  if url_bytes > max_network_url_bytes then Error Resource_limit
   else if not method_valid || not headers_valid then Error Invalid_request
   else if not body_valid then Error Resource_limit
   else
@@ -841,10 +800,11 @@ let network_response_value response =
 let validate_value value =
   let nodes = ref 0 and bytes = ref 0 in
   let string text =
-    bytes := !bytes + String.length text;
-    if String.length text > max_string_bytes || !bytes > max_message_bytes then
+    let* size = text_bytes text in
+    bytes := !bytes + size;
+    if size > max_string_bytes || !bytes > max_message_bytes then
       Error Resource_limit
-    else if valid_utf8 text then Ok () else Error Invalid_request
+    else Ok ()
   in
   let rec visit depth value =
     incr nodes;
@@ -908,7 +868,7 @@ let surface_descriptor value =
   | Json.Object _ -> (
       match Json.get "key" value, Json.get "title" value with
       | Some (Json.String key), Some (Json.String title)
-        when valid_surface_key key && String.length title >= 1 && String.length title <= 128 -> (
+        when valid_surface_key key && String.length title >= 1 && fits_bytes 128 title -> (
           let* action_slot = match Json.get "actionSlot" value with
             | None -> Ok None
             | Some (Json.Number n) when Json.get "instanceSlot" value = None &&
@@ -1013,7 +973,7 @@ let settings_entry value =
       match Json.get "key" value, Json.get "type" value with
       | Some (Json.String key), Some (Json.String kind) when valid_settings_key key -> (
           let title = match Json.get "title" value with
-            | Some (Json.String title) when String.length title <= 256 -> title
+            | Some (Json.String title) when fits_bytes 256 title -> title
             | _ -> "" in
           let settings_default = Json.get "default" value in
           let valid_default valid =
@@ -1027,14 +987,14 @@ let settings_entry value =
           | "number" when valid_default (function Json.Number _ -> true | _ -> false) ->
               Ok { settings_key = key; settings_type = Settings_number;
                    settings_title = title; settings_default }
-          | "string" when valid_default (function Json.String s -> String.length s <= 4096 | _ -> false) ->
+          | "string" when valid_default (function Json.String s -> fits_bytes 4096 s | _ -> false) ->
               Ok { settings_key = key; settings_type = Settings_string;
                    settings_title = title; settings_default }
           | "enum" -> (
               match Json.get "choices" value with
               | Some (Json.Array choices)
                 when Array.length choices >= 1 && Array.length choices <= 64
-                     && Array.for_all (function Json.String s -> String.length s <= 256 | _ -> false) choices ->
+                     && Array.for_all (function Json.String s -> fits_bytes 256 s | _ -> false) choices ->
                   let choice_list = List.filter_map (function Json.String s -> Some s | _ -> None)
                     (Array.to_list choices) in
                   let default_valid = match settings_default with
@@ -1059,7 +1019,7 @@ let valid_setting_value entry value =
   match entry.settings_type with
   | Settings_boolean -> (match value with Json.Bool _ -> true | _ -> false)
   | Settings_number -> (match value with Json.Number _ -> true | _ -> false)
-  | Settings_string -> (match value with Json.String s -> String.length s <= 4096 | _ -> false)
+  | Settings_string -> (match value with Json.String s -> fits_bytes 4096 s | _ -> false)
   | Settings_enum choices -> (match value with Json.String s -> List.mem s choices | _ -> false)
 
 let surface_title descriptor = descriptor.surface_title
@@ -1073,18 +1033,17 @@ let command_descriptor value =
   | Json.Object fields when List.length fields = 2 ->
       (match Json.get "key" value, Json.get "label" value with
       | Some (Json.String key), Some (Json.String label) ->
-          let rec controls index =
-            index < String.length label &&
-            (Char.code label.[index] < 32 || Char.code label.[index] = 127 ||
-             (Char.code label.[index] = 194 && index + 1 < String.length label &&
-              Char.code label.[index + 1] >= 128 && Char.code label.[index + 1] <= 159) ||
-             controls (index + 1)) in
-          if String.length key > 64 || String.length label > 128 then Error Resource_limit
+          let label_text = Result.get_ok (Plugin_text.of_string label) in
+          let controls = Moji.Utf16.fold_units
+            (fun found code -> found || code < 32 || (code >= 127 && code <= 159))
+            false label_text in
+          if String.length key > 64 || Moji.length_to_int (Moji.measure Bytes label_text) > 128
+          then Error Resource_limit
           else if key = "" || label = "" ||
             not (String.for_all (function
               | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '_' | '.' -> true
               | _ -> false) key) ||
-            controls 0
+            controls
           then Error Invalid_request
           else Ok { key; label }
       | _ -> Error Invalid_request)
@@ -1124,7 +1083,7 @@ let chrome_descriptor value =
       else (
         match Json.get "kind" value, Json.get "key" value, Json.get "label" value with
         | Some (Json.String kind), Some (Json.String key), Some (Json.String label)
-          when key <> "" && label <> "" && String.length key <= 64 && String.length label <= 128
+          when key <> "" && label <> "" && String.length key <= 64 && fits_bytes 128 label
                && String.for_all (function
                     | 'a'..'z' | 'A'..'Z' | '0'..'9' | '-' | '_' | '.' -> true
                     | _ -> false) key -> (
@@ -1139,15 +1098,19 @@ let chrome_descriptor value =
             | Some chrome_kind ->
                 let binding = (match Json.get "binding" value with Some (Json.String b) -> Some b | _ -> None) in
                 let icon = (match Json.get "icon" value with Some (Json.String i) -> Some i | _ -> None) in
-                let text = (match Json.get "text" value with Some (Json.String t) when t <> "" && String.length t <= 8 -> Some t | _ -> None) in
-                let text_valid = (match Json.get "text" value with None -> true | Some (Json.String t) -> t <> "" && String.length t <= 8 | _ -> false) in
+                let* text =
+                  match Json.get "text" value with
+                  | None -> Ok None
+                  | Some (Json.String t) when t <> "" && fits_bytes 8 t -> Ok (Some t)
+                  | _ -> Error Invalid_request
+                in
                 let flip = (match Json.get "flip" value with Some (Json.Bool b) -> b | _ -> false) in
                 let flip_valid = (match Json.get "flip" value with None | Some (Json.Bool _) -> true | _ -> false) in
                 if chrome_kind = Chrome_shortcut && (match binding with Some b -> not (valid_binding b) | None -> true) then
                   Error Invalid_request
                 else if (match icon with Some i -> not (valid_icon i) | None -> false) then
                   Error Invalid_request
-                else if not text_valid || not flip_valid then
+                else if not flip_valid then
                   Error Invalid_request
                 else if text <> None && icon <> None then
                   Error Invalid_request
@@ -1441,10 +1404,8 @@ let decode_asset_write value =
   match value with
   | Json.Array [|Json.String path; Json.String encoding; Json.String data|]
     when valid_asset_path path ->
-      (* the payload arrives as decoded text, not bytes — there is no
-         invalid utf-8 to reject at this boundary; the cap is measured
-         in real utf-8 bytes *)
-      if utf8_byte_length data > max_asset_bytes then Error Resource_limit
+      let* size = text_bytes data in
+      if size > max_asset_bytes then Error Resource_limit
       else (
         match encoding with
         | "utf8" -> Ok (Write_asset (path, Asset_utf8, data))
@@ -1461,8 +1422,7 @@ let decode_asset_request operation value =
   | _ -> Error Invalid_request
 
 let valid_export_filename name =
-  let n = String.length name in
-  n >= 1 && n <= 120
+  name <> "" && fits_bytes 120 name
   && String.for_all (fun c ->
        let code = Char.code c in
        code >= 32 && c <> '/' && c <> '\\') name
@@ -1708,7 +1668,7 @@ let decode_request ~operation value =
   | 22, Json.Array [|value|] ->
       let* identity = decode_identity ~page:true value in Ok (Mutate (Delete_page identity))
   | 8, Json.Array [|Json.String level; Json.String text|] ->
-      if String.length text > 8192 then Error Resource_limit
+      if utf8_byte_length text > 8192 then Error Resource_limit
       else
         (match level with
         | "debug" -> Ok (Log (Log_debug, text))
@@ -1752,7 +1712,7 @@ let decode_request ~operation value =
              | Some (Json.Number value) -> Some value
              | _ -> None in
            let color = match field "color" with
-             | Some (Json.String value) when String.length value <= 64 -> Some value
+             | Some (Json.String value) when fits_bytes 64 value -> Some value
              | _ -> None in
            Ok (Set_bullet_threading { threading_enabled = enabled; threading_width = width; threading_color = color })
        | _ -> Error Invalid_request)
@@ -1768,7 +1728,7 @@ let decode_request ~operation value =
       let* () = validate_value value in Ok (Update_setting (key, value))
   | 43, Json.Array [||] -> Ok Get_host_info
   | 66, Json.Array [|Json.String op; Json.String id; Json.String before|]
-      when String.length id <= 96 && String.length before <= 96 &&
+      when fits_bytes 96 id && fits_bytes 96 before &&
            (op = "moveTab" || before = "") &&
            (match op with
             | "snapshot" -> id = ""
@@ -1839,7 +1799,8 @@ let program actions =
     | [] -> Ok actions
     | _ when count >= max_calls -> Error Resource_limit
     | (Insert_text text | Replace_block text) :: rest ->
-        let bytes = bytes + String.length text in
+        let* size = text_bytes text in
+        let bytes = bytes + size in
         if bytes > max_message_bytes then Error Resource_limit
         else let* () = validate_value (Json.String text) in loop (count + 1) bytes rest
     | [Show_date_picker] | [Exit_editing] -> Ok actions

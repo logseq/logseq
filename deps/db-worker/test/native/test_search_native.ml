@@ -1823,7 +1823,12 @@ let test_block_index_includes_vector_title_when_enabled () =
   | None -> check "index item produced" false
   | Some it ->
       check_eq "title" "Hybrid retrieval" it.item_title;
-      check "vector-title = title" (it.item_vector_title = Some "Hybrid retrieval")
+      check "vector-title = title" (it.item_vector_title = Some "Hybrid retrieval");
+      (* Existing version 3 embeddings include a replacement at a split pair. *)
+      let prefix = String.make 2047 'a' in
+      let item = { it with item_vector_title = Some (prefix ^ "😀x") } in
+      check "preserve version 3 embedding input at the UTF-16 boundary"
+        (Endpoint_search.vector_embedding_title item = prefix ^ "�")
 
 let test_block_index_skips_vector_title_when_disabled () =
   let block =

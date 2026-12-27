@@ -801,15 +801,15 @@ let load_route route =
    configured page. *)
 let resolved_hash = ref None
 
-(* Unlike resolved_hash, this survives while the next hash is being
-   resolved so leaving a remapped route can record the URL the user saw. *)
-let route_origin = ref None
+(* Retain the last committed request and destination while the next route
+   loads. A graph switch can already be showing a Home placeholder. *)
+let committed_route = ref None
 let initial_route_ready = ref (fun () -> ())
 
 let () =
   Editor_actions.History_ui.route_for_snapshot := (fun () ->
     let displayed = Runtime.route () in
-    match !route_origin with
+    match !committed_route with
     | Some (source_repo, requested, resolved)
       when source_repo = repo () && resolved = displayed -> requested
     | _ -> displayed)
@@ -875,11 +875,11 @@ let navigate ?boot_config ?sidebar_page requested =
       if current () then begin
         let result = keep_edited_journals route result in
         pending_navigation := None;
-        let origin =
-          if route = requested then None else Some (source_repo, requested, route)
-        in
-        resolved_hash := origin;
-        route_origin := origin;
+        let previous_route = match !committed_route with
+          | Some (_, _, previous) -> previous
+          | None -> origin_route in
+        committed_route := Some (source_repo, requested, route);
+        resolved_hash := (if route = requested then None else !committed_route);
         loading_route := None;
         loaded_route := None;
         arm_route route;
@@ -914,7 +914,7 @@ let navigate ?boot_config ?sidebar_page requested =
           publish_views ();
           Option.iter (fun action -> ignore (Runtime.dispatch_action action)) result);
         notify_initial_route_ready ();
-        if requested <> origin_route || route <> origin_route then
+        if requested <> previous_route || route <> previous_route then
           Plugin_host.fire_route_changed requested;
         if route <> Model.Settings then Settings_state.deactivate ();
         Option.iter jump_to_anchor (route_anchor ());
@@ -1176,6 +1176,7 @@ let leave_recycled_page () =
 let canonicalize_page uuid =
   let route = Model.Page uuid in
   resolved_hash := None;
+  committed_route := Some (repo (), route, route);
   loaded_route := Some route;
   loading_route := None;
   arm_route route;

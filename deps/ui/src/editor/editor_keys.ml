@@ -240,9 +240,15 @@ let transpose_chars (m : Edit_model.t) =
   if Edit_model.has_selection m then m
   else
     let src = m.Edit_model.source in
-    let prev = Edit_model.prev_off m.Edit_model.units src in
-    let next = Edit_model.next_off m.Edit_model.units src in
-    match Lui_text_editing.transpose_edit src ~caret:m.Edit_model.caret ~prev ~next with
+    let rec step move off =
+      let stop = move off in
+      if Edit_model.snap_ref m stop ~forward:false = stop then stop
+      else step move stop
+    in
+    let prev = step (Edit_model.prev_off m.units src) in
+    let next = step (Edit_model.next_off m.units src) in
+    let caret = if m.caret = 0 then 0 else next (prev m.caret) in
+    match Lui_text_editing.transpose_edit src ~caret ~prev ~next with
     | Some (lo, hi, replacement) -> Edit_model.splice m lo hi replacement
     | None -> m
 

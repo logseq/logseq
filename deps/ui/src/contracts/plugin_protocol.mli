@@ -235,6 +235,8 @@ val max_network_stream_chunk_bytes : int
 val max_network_stream_bytes : int
 val network_fetch_timeout_ms : int
 val network_stream_timeout_ms : int
+val text_bytes : string -> (int, error) result
+val fits_bytes : int -> string -> bool
 val valid_utf8 : string -> bool
 val utf8_byte_length : string -> int
 val network_url_host : string -> string option

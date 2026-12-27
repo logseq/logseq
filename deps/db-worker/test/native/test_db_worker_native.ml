@@ -475,6 +475,53 @@ let test_create_only_create_or_open_protects_existing_graphs () =
       check "create-only rejects the closed graph without deleting it"
         (await (Sqlite.db_exists ~repo:fresh)))
 
+let test_publish_with_lifecycle_state_reader () =
+  with_repo_env (fun () ->
+    let repo = "logseq_db_Main" in
+    let graphs_dir = Root_dir.worker_db_dir () in
+    let storage = Graph_lifecycle.resolve_storage ~root:graphs_dir ~graphs_dir in
+    await (Graph_lifecycle.create_graph ~storage ~repo);
+    let runtime = await (Graph_lifecycle.admit ~storage ~repo ~owner:"electron" ()) in
+    Fun.protect ~finally:(fun () ->
+      Graph_lifecycle.release_ownership runtime;
+      Graph_lifecycle.record_stop runtime None) (fun () ->
+        let path = Filename.concat storage.lifecycle_dir "Main/state.json" in
+        (* Without O_SHARE_DELETE a Windows reader briefly prevents replacement. *)
+        let reader = Unix.openfile path [Unix.O_RDONLY] 0 in
+        let closer = Thread.create (fun () -> Thread.delay 0.05; Unix.close reader) () in
+        let published = ref false in
+        Fun.protect ~finally:(fun () -> Thread.join closer) (fun () ->
+          await (Graph_lifecycle.publish runtime 12345 (fun () -> published := true)));
+        check "worker published while a reader was closing" !published;
+        Graph_lifecycle.check_admission runtime;
+        Graph_lifecycle.assert_ownership runtime))
+
+let test_admit_with_unrelated_system_pid () =
+  (* System on Windows and init on Unix can deny process inspection. *)
+  let pid = if Sys.win32 then 4 else 1 in
+  if Node_process.kill0 pid <> Node_process.No_permission then Alcotest.skip ();
+  with_repo_env (fun () ->
+    let repo = "logseq_db_Main" in
+    let graphs_dir = Root_dir.worker_db_dir () in
+    let storage = Graph_lifecycle.resolve_storage ~root:graphs_dir ~graphs_dir in
+    await (Graph_lifecycle.create_graph ~storage ~repo);
+    let socket = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+    Fun.protect ~finally:(fun () -> Unix.close socket) (fun () ->
+      Unix.bind socket (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+      let port = match Unix.getsockname socket with
+        | Unix.ADDR_INET (_, port) -> port
+        | Unix.ADDR_UNIX _ -> assert false in
+      let path = Filename.concat storage.root "server-list" in
+      let entry = Printf.sprintf "%d %d\n" pid port in
+      Out_channel.with_open_bin path (fun ch -> output_string ch entry);
+      let runtime = await (Graph_lifecycle.admit ~storage ~repo ~owner:"electron" ()) in
+      Fun.protect ~finally:(fun () ->
+        Graph_lifecycle.release_ownership runtime;
+        Graph_lifecycle.record_stop runtime None) (fun () ->
+          Graph_lifecycle.assert_ownership runtime;
+          check "unrelated publication preserved"
+            (In_channel.with_open_bin path In_channel.input_all = entry))))
+
 let test_admit_graph_restored_after_missing_open () =
   with_repo_env (fun () ->
     let repo = "logseq_db_Main" in
@@ -2377,6 +2424,10 @@ let cases : unit Alcotest.test_case list =
       test_create_only_preserves_existing_search_database
   ; Alcotest.test_case "create-only-foreign-data-during-open-is-preserved" `Quick
       test_create_only_foreign_data_during_open_is_preserved
+  ; Alcotest.test_case "publish-with-lifecycle-state-reader" `Quick
+      test_publish_with_lifecycle_state_reader
+  ; Alcotest.test_case "admit-with-unrelated-system-pid" `Quick
+      test_admit_with_unrelated_system_pid
   ; Alcotest.test_case "admit-graph-restored-after-missing-open" `Quick
       test_admit_graph_restored_after_missing_open
   ; Alcotest.test_case "search-db-storage-budget" `Quick test_search_db_storage_budget

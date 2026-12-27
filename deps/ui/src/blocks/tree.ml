@@ -156,7 +156,9 @@ let row_attrs_of ~scope ~depth ~editable uuid (b : Model.block)
   [ ("data-blockid", uuid)
   ; ("data-editable", string_of_bool editable)
   ; ("data-containerid", uuid)
-  ; ("data-block-title", b.block_title)
+  ; ("data-block-title",
+      if Outliner_ops.is_source_block b then b.block_title
+      else fst (Render.heading_content ?heading:b.block_heading b.block_title))
   ; ("data-comment-item", string_of_bool b.Model.block_is_comment)
   ; ("data-comments-area"
     , string_of_bool (Comments.is_comments_area b))
@@ -194,12 +196,7 @@ let collapsed_sig ~scope (b : Model.block) =
    fixtures that store the literal "# " prefix keep block_heading=None)
    so fall back to Render.heading_level like the title renderer does *)
 let block_heading_lvl (b : Model.block) =
-  match b.block_heading with
-  | Some n when n >= 1 && n <= 6 -> Some n
-  | _ -> (
-      match Render.heading_level b.block_title with
-      | Some (lvl, _) -> Some lvl
-      | None -> None)
+  snd (Render.heading_content ?heading:b.block_heading b.block_title)
 
 let block_heading_tag b = Option.map (fun level -> "h" ^ string_of_int level) (block_heading_lvl b)
 

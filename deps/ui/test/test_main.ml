@@ -783,6 +783,17 @@ let test_update_loaders () =
   let m2 = Update.update m1 (Action.Page_loaded p) in
   check "page_loaded sets route_page"
     (m2.route_page = Some p && not m2.page_missing);
+  let reading = { m2 with phase = Ready; repo = Some "Books"; route = Model.Page "Reading list";
+                          page_ref_count = 3; unlinked_exists = true } in
+  let reopen repo = Update.update reading (Action.Boot_graph_ready (repo, Wire.Map [])) in
+  let switching = reopen "Travels" in
+  check "the incoming graph never shows the previous page or its reference views while loading"
+    (switching.repo = Some "Travels" && switching.route <> reading.route
+     && switching.route_page = None && not switching.page_missing
+     && switching.page_ref_count = 0 && not switching.unlinked_exists);
+  let same = reopen "Books" in
+  check "reopening the same graph keeps its current page"
+    (same.route = reading.route && same.route_page = Some p);
   let m3 = Update.update m2 Action.Page_load_failed in
   check "page_load_failed clears page + flags missing"
     (m3.route_page = None && m3.page_missing);

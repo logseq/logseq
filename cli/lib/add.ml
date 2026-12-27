@@ -28,8 +28,6 @@ type action = {
 let kw value = Edn_util.keyword value
 let vector_vec values = Edn_util.vector_vec values
 let vector values = vector_vec values
-let normalized_lookup_name value = String.lowercase_ascii (String.trim value)
-
 let edn_value_of_string ~label text =
   try Ok (Edn_util.of_edn_string text)
   with Melange_edn_melange.Parse_error _ ->
@@ -536,7 +534,7 @@ let result_ids ids =
 
 let lookup_of_tag = function
   | Selector.Tag_id id -> Edn_util.int64 id
-  | Tag_name name -> Edn_util.string (normalized_lookup_name name)
+  | Tag_name name -> Edn_util.string (Cli_text.lookup_name name)
   | Tag_ident ident -> Edn_util.any ident
   | Tag_uuid uuid ->
       vector_vec (Vec.of_array [| kw "block/uuid"; Edn_util.uuid uuid |])

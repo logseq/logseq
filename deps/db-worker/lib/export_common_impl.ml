@@ -285,10 +285,9 @@ let paragraph_plain s = Vector [ String "Plain"; String s ]
    parser contract instead of the native parser version. Parse the whole
    span at once: inline markup such as emphasis may cross line boundaries,
    and the inline parser already emits Break_Line/Hard_Break_Line nodes. *)
-let paragraph_ast_of_source ~(content : string) ~(start_pos : int)
+let paragraph_ast_of_source ~source ~(start_pos : int)
     ~(end_pos : int) : block_ast =
-  let len = max 0 (min end_pos (String.length content) - start_pos) in
-  let raw = String.sub content start_pos len in
+  let raw = Gp_utf8.slice source start_pos ~end_:end_pos () in
   let items =
     match
       Gp_mldoc.inline_to_edn raw
@@ -299,17 +298,18 @@ let paragraph_ast_of_source ~(content : string) ~(start_pos : int)
   in
   { node = Vector [ String "Paragraph"; Vector items ]; meta = no_meta }
 
-let normalize_property_drawer ~(content : string) (pair : value) : block_ast =
-  match pair with
-  | Vector [ Vector (String "Property_Drawer" :: _); pos ]
-  | List [ Vector (String "Property_Drawer" :: _); pos ] -> (
+let normalize_property_drawer ~(content : string) =
+  let source = lazy (Gp_utf8.encode content) in
+  function
+  | (Vector [ Vector (String "Property_Drawer" :: _); pos ]
+    | List [ Vector (String "Property_Drawer" :: _); pos ]) as pair -> (
       match
         (CV.map_get_int pos "start_pos", CV.map_get_int pos "end_pos")
       with
       | Some start_pos, Some end_pos when start_pos >= 0 && end_pos >= start_pos ->
-          paragraph_ast_of_source ~content ~start_pos ~end_pos
+          paragraph_ast_of_source ~source:(Lazy.force source) ~start_pos ~end_pos
       | _ -> remove_block_ast_pos pair)
-  | _ -> remove_block_ast_pos pair
+  | pair -> remove_block_ast_pos pair
 
 let properties_block_ast (a : block_ast) : bool =
   fst (pair_of a) = "Properties"

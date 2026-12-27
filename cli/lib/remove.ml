@@ -364,10 +364,8 @@ let entity_name value =
           | Some title -> Some title
           | None -> Edn_util.get_string value "name"))
 
-let normalize_name name = String.lowercase_ascii (String.trim name)
-
 let name_matches target entity =
-  let target = normalize_name target in
+  let target = Cli_text.lookup_name target in
   let candidates =
     Vec.of_array
       [|
@@ -380,7 +378,7 @@ let name_matches target entity =
   in
   Vec.exists
     (function
-      | Some candidate -> String.equal target (normalize_name candidate)
+      | Some candidate -> String.equal target (Cli_text.lookup_name candidate)
       | None -> false)
     candidates
 
@@ -633,8 +631,8 @@ let execute_remove_entity mode invoke_config repo ~command ~list_method
             let item = Vec.nth matches 0 in
             let lookup_name =
               Option.value
-                (Option.map normalize_name (entity_name item))
-                ~default:(normalize_name name)
+                (Option.map Cli_text.lookup_name (entity_name item))
+                ~default:(Cli_text.lookup_name name)
             in
             let lookup =
               vector_vec

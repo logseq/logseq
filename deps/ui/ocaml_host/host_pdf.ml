@@ -20,7 +20,7 @@ external select_across_pages : document -> int -> (float * float) -> int -> (flo
 external select_across_pages_json : document -> int -> (float * float) -> int -> (float * float) -> string list
   = "logseq_pdf_selection_across_pages_json"
 external find_page : document -> int -> string -> bool ->
-  (int array -> (int * int) list) -> box list list = "logseq_pdf_search_page"
+  (bool * (int array -> (int * int) list)) -> box list list = "logseq_pdf_search_page"
 external read_outline : document -> bookmark list = "logseq_pdf_outline"
 external read_metadata : document -> (string * string) list = "logseq_pdf_metadata"
 
@@ -126,9 +126,9 @@ let with_selection_across_pages select path (first, start) (last, finish) =
 let selection_across_pages = with_selection_across_pages select_across_pages
 let selection_across_pages_json = with_selection_across_pages select_across_pages_json
 
-(* PDFium supplies ordinary matches. Find only ranges that cross one of its
-   discretionary hyphens and return the original character indices. *)
-let find_pdfium_wraps ~query ~match_case =
+(* PDFium misses supplementary characters in ordinary searches.
+   For BMP queries only supplement matches across discretionary hyphens. *)
+let pdfium_extra_matches ~query ~match_case ~supplementary =
   let is_space = function 0x20 | 0xd | 0xa | 0xa0 -> true | _ -> false in
   let fold_case u =
     if match_case then u
@@ -145,20 +145,24 @@ let find_pdfium_wraps ~query ~match_case =
           | _ -> u
   in
   let pattern = lazy (
-    let encoded = Buffer.create (String.length query) in
-    let rec encode offset after_space =
-      if offset < String.length query then (
-        let decoded = String.get_utf_8_uchar query offset in
-        let u = Uchar.utf_decode_uchar decoded in
-        let space = is_space (Uchar.to_int u) in
-        if space then (
-          if not after_space then Buffer.add_char encoded ' '
-        ) else Buffer.add_utf_8_uchar encoded (fold_case u);
-        encode (offset + Uchar.utf_decode_length decoded) space)
-    in
-    encode 0 false;
+    let encoded = Buffer.create 64 in
+    let after_space = ref false in
+    let after_ideograph = ref false in
+    Moji.iter (fun u ->
+      let space = is_space (Uchar.to_int u) in
+      let ideograph = supplementary && Uucp.Cjk.is_ideographic u in
+      (* PDFium allows whitespace between adjacent ideographs. *)
+      if !after_ideograph && ideograph then Buffer.add_string encoded " ?";
+      if space then (
+        if not !after_space then Buffer.add_char encoded ' '
+      ) else (
+        let literal = Moji.of_scalar (fold_case u) |> Moji.Utf8.to_string in
+        Buffer.add_string encoded (Str.quote literal)
+      );
+      after_ideograph := ideograph;
+      after_space := space) query;
     let query = Buffer.contents encoded in
-    Str.regexp_string query, String.length query
+    Str.regexp query, String.length query
   ) in
   fun chars ->
     let pattern, length = Lazy.force pattern in
@@ -178,17 +182,14 @@ let find_pdfium_wraps ~query ~match_case =
           | cp when after_space && is_space cp -> encode (i + 1) true
           | cp ->
               let space = is_space cp in
-              let cp, next =
-                if cp >= 0xd800 && cp < 0xdc00 && i + 1 < count then
-                  let low = chars.(i + 1) in
-                  if low >= 0xdc00 && low < 0xe000 then
-                    0x10000 + ((cp - 0xd800) lsl 10) + low - 0xdc00, i + 2
-                  else cp, i + 1
-                else cp, i + 1
-              in
-              let u =
-                if space then Uchar.of_char ' '
-                else if Uchar.is_valid cp then Uchar.of_int cp else Uchar.rep
+              let u, next =
+                if space then Uchar.of_char ' ', i + 1
+                else if Uchar.is_valid cp then Uchar.of_int cp, i + 1
+                else if i + 1 < count then
+                  match Moji.Utf16.scalar ~first:cp ~second:(Some chars.(i + 1)) with
+                  | Ok u -> u, i + 2
+                  | Error _ -> Uchar.rep, i + 1
+                else Uchar.rep, i + 1
               in
               let start = Buffer.length text in
               Buffer.add_utf_8_uchar text (fold_case u);
@@ -201,18 +202,20 @@ let find_pdfium_wraps ~query ~match_case =
       let text = Buffer.contents text in
       let rec search offset wraps hits =
         match List.drop_while (fun wrap -> wrap <= offset) wraps with
-        | [] -> List.rev hits
+        | [] when not supplementary -> List.rev hits
         | wraps ->
             match Str.search_forward pattern text offset with
             | exception Not_found -> List.rev hits
             | start ->
-                let finish = start + length in
+                let finish = Str.match_end () in
                 let wraps = List.drop_while (fun wrap -> wrap <= start) wraps in
-                let hits = match wraps with
-                  | wrap :: _ when wrap < finish ->
+                let hits =
+                  match wraps with
+                  | [] when not supplementary -> hits
+                  | wrap :: _ when not supplementary && wrap >= finish -> hits
+                  | _ ->
                       let i = original.(start) in
                       (i, original.(finish - 1) + 1 - i) :: hits
-                  | _ -> hits
                 in
                 search (start + 1) wraps hits
       in
@@ -220,23 +223,20 @@ let find_pdfium_wraps ~query ~match_case =
 
 let search path ~query ~match_case ~cancelled =
   let utf16 = Buffer.create (2 * String.length query + 2) in
-  let rec encode offset =
-    if offset < String.length query then (
-      let decoded = String.get_utf_8_uchar query offset in
-      Buffer.add_utf_16le_uchar utf16 (Uchar.utf_decode_uchar decoded);
-      encode (offset + Uchar.utf_decode_length decoded))
-  in
-  encode 0;
-  Buffer.add_string utf16 "\000\000";
+  let text = Moji.Utf8.of_string_lossy query in
+  let supplementary = Moji.Utf16.fold_units (fun supplementary unit ->
+    Buffer.add_uint16_le utf16 unit;
+    supplementary || (unit >= 0xd800 && unit < 0xdc00)) false text in
+  Buffer.add_uint16_le utf16 0;
   let encoded = Buffer.contents utf16 in
-  let wraps = find_pdfium_wraps ~query ~match_case in
+  let extra = supplementary, pdfium_extra_matches ~query:text ~match_case ~supplementary in
   let count = page_count path in
   let rec scan index hits =
     if cancelled () then [||]
     else if index = count then Array.of_list (List.rev hits)
     else
       let page_hits =
-        with_document path (fun doc -> find_page doc index encoded match_case wraps)
+        with_document path (fun doc -> find_page doc index encoded match_case extra)
       in
       let hits = List.fold_right (fun boxes rest -> (index + 1, List.rev boxes) :: rest)
           page_hits hits in

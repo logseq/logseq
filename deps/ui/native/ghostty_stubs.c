@@ -137,6 +137,8 @@ CAMLprim value logseq_ghostty_create(value vcols, value vrows) {
     CAMLreturn(result);
   }
 
+  GhosttyTerminalModeConfig graphemes = { .mode = GHOSTTY_MODE_GRAPHEME_CLUSTER, .value = true };
+  ghostty_terminal_set(session->terminal, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &graphemes);
   bool blink = true;
   ghostty_terminal_set(session->terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &blink);
   size_t scrollback_lines = 10000;
@@ -457,9 +459,16 @@ CAMLprim value logseq_ghostty_frame(value handle) {
         int underline_rgb = 0;
         int underline_has = lsq_style_color_rgb(&style.underline_color, &colors,
                                                 &underline_rgb);
+        GhosttyCell raw;
+        GhosttyCellWide width;
+        ok = ghostty_render_state_row_cells_get(session->cells,
+              GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw) == GHOSTTY_SUCCESS &&
+             ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &width) == GHOSTTY_SUCCESS;
+        if (!ok) break;
         unsigned mask = (fg_result == GHOSTTY_SUCCESS ? 1u : 0u) |
                         (bg_result == GHOSTTY_SUCCESS ? 2u : 0u) |
-                        (underline_has ? 4u : 0u);
+                        (underline_has ? 4u : 0u) |
+                        (width == GHOSTTY_CELL_WIDE_WIDE ? 8u : 0u);
         cell_count++;
         ok = ok && lsq_u16(&out, &len, &cap, cell_count - 1);
         ok = ok && lsq_u16(&out, &len, &cap, (unsigned)style.flags);

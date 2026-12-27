@@ -26,7 +26,7 @@ let strip_prefix prefix value =
   else value
 
 let transit_keyword_name keyword = strip_prefix ":" keyword
-let value_of_transit value = Edn_util.normalize_strings (T.to_edn value)
+let value_of_transit value = T.to_edn value
 let transit_json_of_value value = T.to_string (T.of_edn value)
 let value_of_transit_string text = T.of_string text |> value_of_transit
 let edn_of_value value = value
@@ -419,7 +419,7 @@ let connect_events config on_event =
 let normalize_format format = Edn_util.keyword_to_string format |> String.trim
 
 let write_file_text path content =
-  Cli_unix.write_text_file path Ustring.(of_string content |> to_string)
+  Cli_unix.write_text_file path content
 
 let read_file_text path = Cli_unix.read_text_file path
 let write_file_binary path content = Cli_unix.write_binary_file path content
