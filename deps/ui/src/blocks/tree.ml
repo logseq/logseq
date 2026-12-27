@@ -64,10 +64,15 @@ let with_editor_font elem : t =
 
 let contains_sub = Str_util.contains
 
-let block_key (b : Model.block) =
+let content_key (b : Model.block) =
   match b.block_uuid with
   | Some u -> u
   | None -> "block-" ^ string_of_int (Option.value b.block_db_id ~default:0)
+
+let block_key (b : Model.block) =
+  match b.block_original with
+  | Some (host, _) -> host ^ ":" ^ content_key b
+  | None -> content_key b
 
 (* Rows first painted before their worker entity exists cannot query
    reactions safely. Remember that transition so the canonical repaint still
@@ -1282,7 +1287,7 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
  Lui_elements.scoped (fun ctx ->
   let block = Signal.get bs in
   let uuid = Option.value block.block_uuid ~default:"" in
-  let key = block_key block in
+  let key = content_key block in
   let depth_signal = match depth_signal with
     | Some source -> source
     | None -> Signal.constant ctx.Lui_ui.ui_scheduler depth in
@@ -1397,7 +1402,7 @@ and row_main ~row_hover ?page_title ?extras ?inherited_query ?(wide_order_gutter
   let uuid = Option.value b.block_uuid ~default:"" in
   let editing = S.editing_occurrence ctx ~scope uuid in
   let mirror = S.mirror_occurrence ctx ~scope uuid in
-  let key = block_key b in
+  let key = content_key b in
   let flat_simple =
     let resolved_title = S.title_for uuid b.Model.block_title in
     flat
@@ -1490,7 +1495,7 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
     (Lui_elements.scoped (fun ctx -> (comments_row ~scope ~depth ~editable ~library
       (Signal.constant ctx.Lui_ui.ui_scheduler b))))
   else
-  let key = block_key b in
+  let key = content_key b in
   let has_children = S.children_of b <> [] in
   (* the reload key is scope-namespaced: the same block uuid renders in the
      main list, sidebars, previews and embeds simultaneously, and a bare
@@ -1539,7 +1544,7 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
         let block, extras = prepare ctx source in
         block, Some extras in
   let b0 = Signal.get bs in
-  let key = block_key b0 in
+  let key = content_key b0 in
   (* The pointer stays inside the keyed row when a refreshed record rebuilds row_main. *)
   let row_hover = native_row_hover () in
   let depth_signal = match depth_signal with
@@ -1725,7 +1730,7 @@ and child_list ?setup ?inherited_query ~depth ~editable ~library ~virtualize uui
        lazy placeholders for a frame. Keep small field outlines keyed. *)
     (if Lui_ui.host ctx = Lui_protocol.GenericHost
         && (Option.is_none (Property_navigation.field_owner scope) || List.length kids >= 64) then
-       [ Lazy_children.lazy_rows ~key:block_key ~cmp:String.compare
+       [ Lazy_children.lazy_rows ~key:block_key ~editor_key:content_key ~cmp:String.compare
            ~active_key:(Some (Logseq_el.own ctx
              (Signal.map (function
                | Some (uuid, target_scope) when target_scope=scope -> Some uuid
@@ -1820,8 +1825,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
     Editor_actions.toggle_collapse_block ~scope:collapse_scope
       ~persist:persist_collapse b
   in
-  let row_key = match b.block_original with Some (host, _) -> host | None -> block_key b in
-  let key = block_key b in
+  let key = content_key b in
   let has_children = b.block_children <> [] in
   let line_height, line_offset = positioned_properties_line b in
   let narrow, measure_width =
@@ -1842,7 +1846,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
     (with_editor_font
     (Ui_parts.string_prop Lui_protocol.StyleClass
       ~value:(reactive (row_class_str ~scope:collapse_scope b uuid) (S.selection_sig ()) (S.drag_sig ()))
-    (column ~key:("rfs-" ^ row_key)
+    (column ~key:("rfs-" ^ block_key b)
        ~accessibility_identifier:("ls-block-" ^ key)
        ~padding_vertical:2
        ~transition:Ui_components.block_transition

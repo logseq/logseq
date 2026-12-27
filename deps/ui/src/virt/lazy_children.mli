@@ -88,6 +88,7 @@ val lazy_rows :
   ?initial_rows:int ->
   ?on_scroll_target:(Lui_ui.ui_context ->
                    string -> (unit -> unit) -> unit) ->
+  ?editor_key:('b -> string) ->
   active_key:'a ->
   key:('b -> 'c) ->
   cmp:('c -> 'c -> int) ->

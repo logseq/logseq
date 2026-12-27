@@ -7188,6 +7188,7 @@ let () = with_test_entry (fun () ->
       active_key := Some active;
       rows := Some items;
       Lazy_children.lazy_rows ~active_key:(Some (Signal.value active)) ~key ~cmp:String.compare
+        ~editor_key:(fun id -> if id = 19 then "embedded-target" else key id)
         ~initial_rows:3 ~on_end:(fun () -> incr paginated) ~estimate_height:(fun _ -> 40.)
         ~mount:(fun _ -> Lui_elements.scoped (fun context -> incr mounted; (Lui_elements.column ~height:40 [])))
         (Signal.value items)) in
@@ -7197,7 +7198,7 @@ let () = with_test_entry (fun () ->
     | Some attrs -> Host_interaction.has_attribute attrs "data-lazy-mount" | None -> false)
     (Lui_store.preorder store) in
   let last = List.nth markers 19 in
-  Signal.set (Option.get !active_key) (Some (key 19));
+  Signal.set (Option.get !active_key) (Some "embedded-target");
   ignore (Lui_app.flush app);
   check "An active offscreen editor must mount before the next viewport pass"
     (!mounted=4 && Lui_store.string_prop store last "height"=Some "auto");
