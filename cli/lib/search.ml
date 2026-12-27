@@ -74,7 +74,7 @@ let scope_name = function
 let compare_search_item a b =
   let title item =
     Edn_util.get_string item "block/title"
-    |> Option.value ~default:"" |> String.lowercase_ascii
+    |> Option.value ~default:"" |> Cli_text.title_sort_key
   in
   let id item =
     Edn_util.get_int64 item "db/id" |> Option.value ~default:Int64.max_int

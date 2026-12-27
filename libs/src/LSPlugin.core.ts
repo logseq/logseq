@@ -71,7 +71,9 @@ function diffSettings(
     if (v === undefined) return 'undefined'
     try {
       const s = JSON.stringify(v)
-      return s && s.length > 80 ? s.slice(0, 77) + '...' : s
+      if (!s || s.length <= 80) return s
+      const end = s.codePointAt(76)! > 0xffff ? 76 : 77
+      return s.slice(0, end) + '...'
     } catch (_e) { return String(v) }
   }
   for (const k of keys) {

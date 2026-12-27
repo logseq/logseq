@@ -8,6 +8,7 @@
   logseq_cli_platform_spec
   humanize
   melange-fetch
+  moji-melange
   melange-transit-melange
   melange-edn-melange
   rrbvec

@@ -1773,7 +1773,7 @@ function registerChromeContribution(
     !copy.key.length ||
     !copy.label.length ||
     copy.key.length > 64 ||
-    copy.label.length > 128 ||
+    bytes(copy.label) > 128 ||
     !/^[a-zA-Z0-9_.-]+$/.test(copy.key)
   )
     failure('Invalid_request')
@@ -1785,8 +1785,10 @@ function registerChromeContribution(
     label: copy.label,
   }
   if (typeof copy.icon === 'string') wire.icon = copy.icon
-  if (typeof copy.text === 'string' && copy.text.length > 0 && copy.text.length <= 8)
+  if (typeof copy.text === 'string' && copy.text.length > 0) {
+    if (bytes(copy.text) > 8) failure('Invalid_request')
     wire.text = copy.text
+  }
   if (copy.flip === true) wire.flip = true
   if (typeof copy.binding === 'string') wire.binding = copy.binding
   return call((host) =>
@@ -2956,7 +2958,7 @@ export const logseq = surface({
       if (
         typeof filename !== 'string' ||
         filename.length === 0 ||
-        filename.length > 120 ||
+        bytes(filename) > 120 ||
         filename.indexOf('/') !== -1 ||
         filename.indexOf('\\') !== -1
       )
@@ -2971,7 +2973,7 @@ export const logseq = surface({
       if (
         typeof filename !== 'string' ||
         filename.length === 0 ||
-        filename.length > 120 ||
+        bytes(filename) > 120 ||
         filename.indexOf('/') !== -1 ||
         filename.indexOf('\\') !== -1
       )

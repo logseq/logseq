@@ -18,6 +18,9 @@
 (documentation https://url/to/documentation)
 
 (pin
+ (url "git+https://github.com/logseq/moji.git#a682256998f51d977e37d91300de6091c6e5fde8")
+ (package (name moji-melange)))
+(pin
  (url "git+https://github.com/logseq/melange-edn.git#8a0a320d7baa6564d1d9c717988e7eea799b766b")
  (package (name melange-edn-core) (version 0.5.0)))
 (pin
@@ -47,6 +50,7 @@
   (ocaml (= 5.5.2))
   (melange (= 7.0.1-55))
   melange-fetch
+  moji-melange
   melange-transit-melange
   melange-edn-melange
   melange-fest

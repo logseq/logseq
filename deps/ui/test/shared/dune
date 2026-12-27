@@ -1,5 +1,13 @@
 (library
  (name logseq_ui_scenarios)
  (wrapped false)
- (modes byte native melange)
- (libraries lui logseq_ui_contracts))
+ (modes melange)
+ (libraries lui logseq_ui_contracts_web))
+
+(subdir native
+ (copy_files ../*.ml)
+ (library
+  (name logseq_ui_scenarios_native)
+  (wrapped false)
+  (modes byte native)
+  (libraries lui logseq_ui_contracts)))

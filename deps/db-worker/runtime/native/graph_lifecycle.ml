@@ -83,7 +83,7 @@ let write_json (file : string) (value : Yojson.Safe.t) : unit =
      in
      output_string oc (Yojson.Safe.to_string value);
      close_out oc;
-     Unix.rename tmp file
+     sync (File_sys.rename tmp file)
    with exn -> remove_file tmp; raise exn)
 
 let read_json (file : string) : Yojson.Safe.t option =
@@ -242,12 +242,14 @@ let same_storage (ctx : ctx) (value : Yojson.Safe.t) : bool =
        with _ -> false)
   | _ -> false
 
-let pid_exists (pid : int) : bool =
+let pid_exists ?(unregistered = false) (pid : int) : bool =
   if pid <= 0 then fail "Invalid PID";
   match Node_process.kill0 pid with
   | Node_process.Alive -> true
   | Node_process.Not_found -> false
-  (* JS process.kill(pid, 0) propagates EPERM and other errors. *)
+  (* A stale publication can point to a protected process after PID reuse.
+     Probe its port, but keep strict checks for registered owners. *)
+  | Node_process.No_permission when unregistered -> true
   | Node_process.No_permission | Node_process.Error ->
       fail (Printf.sprintf "pid %d is not inspectable" pid)
 
@@ -877,9 +879,10 @@ let discover (ctx : ctx) (current : Yojson.Safe.t) ~(registered_only : bool)
     (fun root ->
        List.iter
          (fun (candidate : entry) ->
-            if not (pid_exists candidate.entry_pid) then ()
+            let target = Hashtbl.find_opt targets candidate.entry_pid in
+            if not (pid_exists ~unregistered:(Option.is_none target) candidate.entry_pid) then ()
             else
-              match Hashtbl.find_opt targets candidate.entry_pid with
+              match target with
               | Some target ->
                   (match jint target "port" with
                    | Some p when p <> candidate.entry_port ->

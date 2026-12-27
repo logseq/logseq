@@ -1449,7 +1449,7 @@ let scan_file_graph = function
 let discard_file_graph_scan = function
   | [ scan_t ] ->
     (match scan_cache_of_wire scan_t with
-     | Some cache -> discard_scan_cache_effect cache >>= fun () -> Eff.pure Wire.nil
+     | Some cache -> discard_scan_cache_effect cache >>= fun () -> Eff.pure (Wire.Bool true)
      | None -> Eff.pure Wire.nil)
   | _ -> invalid_arg "discard-file-graph-scan expects (scan-cache)"
 

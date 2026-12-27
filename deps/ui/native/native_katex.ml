@@ -61,6 +61,21 @@ let runtime () =
 
 let json_string value = Yojson.Safe.to_string (`String value)
 
+(* QuickJS has no Intl.Segmenter. Keep multi-scalar literals together when
+   KaTeX combines adjacent symbols into a single paint run. *)
+let compound_graphemes tex =
+  let text = Result.get_ok (Moji.Utf8.of_string tex) in
+  let clusters = ref [] in
+  Moji.Grapheme.iter Moji.Bytes (fun span ->
+    if Moji.offset_to_int span.stop - Moji.offset_to_int span.start > 1 then begin
+      let cluster = Result.get_ok (Moji.slice Bytes text span) in
+      if Moji.length_to_int (Moji.measure Scalars cluster) > 1 then
+        clusters := Moji.Utf8.to_string cluster :: !clusters
+    end) text;
+  List.sort_uniq (fun a b -> String.compare b a) !clusters
+  |> List.map (fun cluster -> `String cluster)
+  |> fun values -> Yojson.Safe.to_string (`List values)
+
 let float_member json name =
   match Yojson.Safe.Util.member name json with
   | `Int value -> float value
@@ -162,8 +177,8 @@ let layout_uncached ~tex ~display =
   else
     try
       let source =
-        Printf.sprintf "logseqKatexLayout(%s,%s)" (json_string tex)
-          (if display then "true" else "false")
+        Printf.sprintf "logseqKatexLayout(%s,%b,%s)" (json_string tex)
+          display (compound_graphemes tex)
       in
       let layout = parse (eval (runtime ()) source) in
       if valid_layout layout then Ok layout

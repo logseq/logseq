@@ -1,7 +1,11 @@
 let utf16_units = Ui_text.utf16_units
-let truncate_utf16 s limit =
+
+let truncate_utf16 ?(preserve_graphemes = false) s limit =
   if limit < 0 then invalid_arg "Ui_unicode.truncate_utf16";
-  Ui_text.truncate_utf16 s limit
+  let max_units = Moji.length_of_int Units limit |> Result.get_ok in
+  Ui_text.of_string_lossy s
+  |> Moji.truncate ~preserve_graphemes ~max_units
+  |> Ui_text.to_string
 
 let trim_left_js_whitespace s =
   Ui_text.of_string_lossy s |> Moji.Space.trim ~side:`Left Ecmascript |> Ui_text.to_string

@@ -1,17 +1,11 @@
 let any = Melange_edn_melange.any
 let keyword_t value = Melange_edn_melange.keyword value
 
-(* Melange strings carry UTF-8 bytes as chars when text arrives via
-   byte-level sources (binary payloads, \\u escape decodes). Normalize
-   through Ustring so every string-like value is unicode for display
-   and comparison. *)
-let normalize_text value = Ustring.(of_string value |> to_string)
-
 let keyword_to_string
     (value : Melange_edn_melange.keyword Melange_edn_melange.t) =
   match value with
   | Melange_edn_melange.Keyword value ->
-      normalize_text (Melange_edn_melange.keyword_to_string value)
+      Melange_edn_melange.keyword_to_string value
 
 let keyword_any value = any (keyword_t value)
 let list_t values = Melange_edn_melange.list values
@@ -54,7 +48,7 @@ let map_rev_vec fields = any (map_t_rev_vec fields)
 let vec_of_array = Rrbvec.of_array
 
 let keyword_text value =
-  normalize_text (Melange_edn_melange.keyword_to_string value)
+  Melange_edn_melange.keyword_to_string value
 
 let int64_to_int_opt value =
   let int_value = Int64.to_int value in
@@ -81,14 +75,11 @@ let raw_string = function
   | Melange_edn_melange.Any (Melange_edn_melange.String value) -> Some value
   | _ -> None
 
-let as_string value =
-  Option.map
-    (fun value -> Ustring.(of_string value |> to_string))
-    (raw_string value)
+let as_string = raw_string
 
 let as_symbol = function
   | Melange_edn_melange.Any (Melange_edn_melange.Symbol value) ->
-      Some (normalize_text value)
+      Some value
   | _ -> None
 
 let as_keyword = function
@@ -235,27 +226,36 @@ let remove key raw =
         (fields |> Vec.filter (fun (field, _) -> not (key_matches key field)))
   | None -> raw
 
-(* Decode UTF-8 byte-chars in every text leaf of an EDN value.
-   transit/bytes payloads are binary — left untouched. *)
-let normalize_strings value =
-  let module E = Melange_edn_melange in
-  let rec norm (E.Any v : E.any) : E.any =
-    match v with
-    | E.String s -> E.any (E.string (normalize_text s))
-    | E.Symbol s -> E.any (E.symbol (normalize_text s))
-    | E.Keyword kv ->
-        E.any (E.keyword (normalize_text (E.keyword_to_string kv)))
-    | E.List items -> E.any (E.list (List.map norm (Array.to_list items)))
-    | E.Vector items -> E.any (E.vector (List.map norm (Array.to_list items)))
-    | E.Set items -> E.any (E.set (List.map norm (Array.to_list items)))
-    | E.Map fields ->
-        E.any
-          (E.map
-             (List.map (fun (k, v') -> (norm k, norm v')) (Array.to_list fields)))
-    | E.Tagged ("transit/bytes", _) -> E.Any v
-    | E.Tagged (tag, item) -> E.any (E.tagged (normalize_text tag) (norm item))
-    | _ -> E.Any v
+(* The EDN reader emits UTF-8 bytes for numeric escapes but copies literal
+   JS text unchanged. Expand only non-ASCII escapes in quoted strings. *)
+let expand_escape escape _ _ =
+  let len = String.length escape in
+  let hex pos = int_of_string ("0x" ^ String.sub escape pos 4) in
+  let units =
+    if len = 12 then [| hex 2; hex 8 |]
+    else if len = 6 then [| hex 2 |]
+    else if len = 4 then [| int_of_string ("0o" ^ String.sub escape 1 3) |]
+    else [||]
   in
-  norm value
+  if Array.length units = 0 || units.(0) < 128 then escape
+  else
+    match Moji.Utf16.of_units units with
+    | Ok text -> Moji.Utf16.to_js_string text
+    | Error _ -> raise (Melange_edn_melange.Parse_error "invalid unicode escape")
 
-let of_edn_string text = normalize_strings (Melange_edn_melange.of_edn_string text)
+let of_edn_string text =
+  let text =
+    if not (String.contains text '\\') then text
+    else
+      (* A dispatch prefix starts a form, but # inside a token is data.
+         As in the reader, only LF terminates a comment. *)
+      Js.String.unsafeReplaceBy0 text
+        ~regexp:[%re {|/;[^\n]*|#?"(?:[^"\\]|\\[\s\S])*"|#[_']|[^'@^"()[\]{}; \n\r\t,][^"()[\]{}; \n\r\t,]*/g|}]
+        ~f:(fun token _ _ ->
+          if token.[0] <> '"' then token
+          else
+            Js.String.unsafeReplaceBy0 token
+              ~regexp:[%re {|/\\u[dD][89abAB][\da-fA-F]{2}\\u[dD][c-fC-F][\da-fA-F]{2}|\\u[\da-fA-F]{4}|\\[23][0-7]{2}|\\[\s\S]/g|}]
+              ~f:expand_escape)
+  in
+  Melange_edn_melange.of_edn_string text

@@ -1081,7 +1081,10 @@ let page_disclosure ~registry ~profile =
       Editor_state.st := None; Editor_state.field_sigs_opt := None;
       let uuid = if is_tag then "disclosure-tag" else "disclosure-journal" in
       let page = {(Test_check.page []) with Model.page_uuid=Some uuid;
-        page_is_tag=is_tag} in
+        page_is_tag=is_tag; page_tags=["Topic"; "Hidden"];
+        page_tag_idents=["user.class/Topic"; "user.class/Hidden"];
+        page_tag_db_ids=[101; 102]; page_hidden_tag_ids=[102];
+        page_tag_uuids=["topic"; "hidden"]} in
       let session = S.mount ~registry ~profile ~initial:Model.initial
         ~reducer:(fun model () -> model)
         ~view:(fun context _ _ ->
@@ -1093,6 +1096,12 @@ let page_disclosure ~registry ~profile =
       let title_row () = List.find (fun node -> class_has node "is-page-title-row") (nodes session) in
       let control () = List.find (fun node -> M.string_prop node "accessibility-identifier"=Some ("control-" ^ uuid)) (nodes session) in
       let visible () = Hashtbl.find_opt (arrow ()).M.props "opacity"=Some (P.FloatValue 1.) in
+      let tags_visible () =
+        let tags = List.find (fun node -> class_has node "block-tags") (nodes session) in
+        let shows tag = List.exists (fun n -> M.string_prop n "text"=Some tag) (nodes session) in
+        Hashtbl.find_opt tags.M.props "opacity" <> Some (P.FloatValue 0.)
+        && shows "Topic" && not (shows "Hidden") in
+      check "Page tags respect Hide from node before title hover" (tags_visible ());
       check "Page disclosure is hidden before title hover" (not (visible ()));
       S.dispatch session (P.PointerEnter (title_row ()).M.id);
       check "Only collapsable page titles reveal their disclosure" (visible ()=is_tag);
@@ -1123,6 +1132,7 @@ let page_disclosure ~registry ~profile =
           (not (List.exists (fun node -> class_has node "ls-page-properties") (nodes session)))
       end;
       S.dispatch session (P.PointerLeave (title_row ()).M.id);
+      check "Assigned page tags stay visible after leaving the title" (tags_visible ());
       check "Page disclosure hides when the pointer leaves" (not (visible ()));
       ignore (Lui_app.dispose session.S.app);
       Hashtbl.remove Properties_state.areas (Properties_area.page_key uuid)) [false;true])
@@ -2729,6 +2739,66 @@ let run_views ~registry ~profile ~finish =
     check "Markdown thematic breaks accept repeated markers but not empty or malformed text"
       (Render.horizontal_rule source = expected))
     ["---",true;"* * *",true;"___",true;"",false;"--",false;"--x",false];
+  let legacy = { (Test_check.block "legacy" "## [[2026-12-27]]") with
+    Model.block_heading = Some 2 } in
+  let row = mount (fun _ -> Tree.block_row_static ~collapse_scope:"template"
+    ~persist_collapse:false legacy) in
+  let source = List.find_map (fun node ->
+    List.assoc_opt "data-block-title" (P.data_attrs_decode
+      (Option.value (M.string_prop node "data-attrs") ~default:""))) (nodes row)
+    |> Option.get in
+  ignore (Lui_app.dispose row.S.app);
+  eqs "Copying a complete rendered journal heading preserves the link"
+    "[[2026-12-27]]" (Edit_runs.rendered_copy ~source ~before:"" ~selected:"2026-12-27" ~after:"");
+  eqs "A partial journal heading selection stays literal"
+    "12" (Edit_runs.rendered_copy ~source ~before:"2026-" ~selected:"12" ~after:"-27");
+  eqs "A different explicit heading level keeps its literal title" legacy.block_title
+    (fst (Render.heading_content ~heading:1 legacy.block_title));
+  let template_heading = mount (fun _ -> Lui_elements.column
+    [ Render.content ~heading:2 "## [[2026-12-27]]"
+    ; Render.content ~heading:2 "[[2026-12-28]]"
+    ; Render.content "## [[2026-12-29]]"
+    ; Render.content ~heading:2 "#topic" ]) in
+  let heading_nodes = nodes template_heading in
+  let texts = List.filter_map (fun n -> M.string_prop n "text") heading_nodes in
+  check "Template headings consume matching Markdown markers once and retain journal links"
+    (List.length (List.filter (fun n -> class_has n "as-heading") heading_nodes) = 4
+     && not (List.exists (fun text -> String.trim text = "##") texts)
+     && List.for_all (fun date -> List.mem date texts)
+          ["2026-12-27"; "2026-12-28"; "2026-12-29"]);
+  ignore (Lui_app.dispose template_heading.S.app);
+  let markup source =
+    let session = mount (fun _ -> Lui_elements.column (Render.title ~editable:false source)) in
+    let rendered = nodes session in
+    ignore (Lui_app.dispose session.S.app);
+    rendered
+  in
+  let checklist = markup {js|Pack 😀
+- [ ] map
+* [X] map
++ [x] water
+- [link](https://example.org)|js} in
+  let boxes = List.filter (fun n -> n.M.kind = "checkbox") checklist in
+  check "Markdown checklists preserve duplicate labels and each marker's checked state"
+    (List.length boxes = 3 &&
+     List.length (List.filter (fun n ->
+       Hashtbl.find_opt n.M.props "checked" = Some (P.BoolValue true)) boxes) = 2 &&
+     List.for_all (fun n -> Hashtbl.find_opt n.M.props "enabled" = Some (P.BoolValue false)) boxes);
+  check "Inline links in adjacent paragraphs still render"
+    (List.exists (fun n -> n.M.kind = "link") checklist);
+  check "Checkbox examples inside source fences stay literal"
+    (not (List.exists (fun n -> n.M.kind = "checkbox")
+      (markup "Example\n```md\n- [ ] literal\n```")));
+  let literal = "#+BEGIN_TIP\nCheck this\n#+END_NOTE" in
+  check "Mismatched callout delimiters stay literal"
+    (not (List.exists (fun n -> n.M.kind = "icon") (markup literal)));
+  List.iter (fun kind ->
+    let source = "#+BEGIN_" ^ kind ^ "\nCheck this\n#+end_" ^ String.lowercase_ascii kind in
+    let rendered = markup source in
+    check ("Callout icon and body render for " ^ kind)
+      (List.exists (fun n -> n.M.kind = "icon") rendered
+       && List.exists (fun n -> M.string_prop n "text" = Some "Check this") rendered))
+    ["TIP"; "NOTE"; "WARNING"; "IMPORTANT"; "CAUTION"; "PINNED"];
   let inline_image = mount (fun _ -> Lui_elements.column
     (Render_inline.parse "![Fixture](https://example.invalid/fixture.png)after-image-fixture")) in
   check "A Markdown image commits its render transaction and preserves following content"

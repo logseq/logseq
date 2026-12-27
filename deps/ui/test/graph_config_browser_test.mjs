@@ -29,8 +29,39 @@ async function openGraph(t, virtualized = false) {
     await page.reload();
     await ready();
   };
-  return { page, api, insert, configure };
+  return { page, api, insert, configure, ready };
 }
+
+test('Unicode page lookups and case-distinct tags survive a reload', async t => {
+  const { page, api, ready } = await openGraph(t);
+  await api('create_page', 'École', {}, { redirect: false, createFirstBlock: false });
+  const { uuid } = await api('insert_block', 'École', '#Étoile and #étoile');
+  const identities = async () => {
+    const block = await api('get_block', uuid);
+    assert.ok(block.pageUuid);
+    for (const name of ['École', 'école', 'E\u0301cole']) {
+      assert.equal((await api('get_page', name)).uuid, block.pageUuid);
+    }
+    const tags = block.tags.map(({ title, uuid }) => [title, uuid]).sort();
+    assert.deepEqual(tags.map(([title]) => title), ['Étoile', 'étoile']);
+    assert.notEqual(tags[0][1], tags[1][1]);
+    return [block.pageUuid, tags];
+  };
+  const before = await identities();
+  await page.reload();
+  await ready();
+  assert.deepEqual(await identities(), before);
+});
+
+test('Zoom titles preserve complete graphemes without changing the block', async t => {
+  const { page, insert } = await openGraph(t);
+  const prefix = 'a'.repeat(46);
+  const title = prefix + '👩‍💻x';
+  const { uuid } = await insert(title);
+  await page.goto(origin + '/index.html?rtc-test=true#/page/' + uuid);
+  await page.locator(`[data-cid="zoom-${uuid}"]`).getByText(title, { exact: true }).first().waitFor();
+  assert.equal(await page.title(), prefix + '...');
+});
 
 test('Only the zoomed block opens incoming references automatically', async t => {
   const { page, insert, configure } = await openGraph(t);
@@ -77,6 +108,55 @@ test('Full references and title folding affect different occurrences of a multil
   assert.match(await reference.innerText(), /Body line/);
   await row.locator('.block-control').click();
   await row.getByText(/Body line/).first().waitFor();
+});
+
+test('Toggling a folded checklist updates its visible item and keeps the hidden lines', async t => {
+  const { page, api, insert } = await openGraph(t);
+  const second = '* [ ] map 😀';
+  const { uuid } = await insert('- [ ] map 😀\n' + second);
+  await api('set_current_graph_configs', { 'outliner/block-title-collapse-enabled?': true });
+  const row = page.locator('#ls-block-' + uuid);
+  const toggleFold = async () => {
+    await row.hover();
+    await row.locator('.block-control').click();
+  };
+  await toggleFold();
+  const boxes = row.getByRole('checkbox');
+  await boxes.nth(1).waitFor({ state: 'detached' });
+  await boxes.first().click();
+  await page.waitForFunction(([id, title]) => document.getElementById(id)?.dataset.blockTitle === title,
+    ['ls-block-' + uuid, '- [x] map 😀\n' + second], { timeout: 3000 });
+  await toggleFold();
+  assert.equal(await boxes.first().isChecked(), true);
+  assert.equal(await boxes.nth(1).isChecked(), false);
+});
+
+for (const [kind, prefix, label] of [
+  ['a footnote definition', '[^one]: Notes 😀\n', 'Review[^one]'],
+  ['a code fence', '~~~sh\n- [ ] literal\n~~~\n', 'Review'],
+]) {
+  test('A checklist after ' + kind + ' updates the original marker', async t => {
+    const { page, insert } = await openGraph(t);
+    const { uuid } = await insert(prefix + '- [ ] ' + label);
+    const row = page.locator('#ls-block-' + uuid);
+    await row.waitFor();
+    const boxes = row.getByRole('checkbox');
+    assert.equal(await boxes.count(), 1);
+    assert.equal(await boxes.isEnabled(), true);
+    await boxes.click();
+    await page.waitForFunction(([id, title]) => document.getElementById(id)?.dataset.blockTitle === title,
+      ['ls-block-' + uuid, prefix + '- [x] ' + label], { timeout: 3000 });
+  });
+}
+
+test('Checklist and callout decks keep their Practice buttons', async t => {
+  const { page, api, insert } = await openGraph(t);
+  for (const title of ['- [ ] Review', '#+BEGIN_TIP\nReview\n#+END_TIP']) {
+    const { uuid } = await insert(title);
+    await api('add_block_tag', uuid, 'Cards');
+    const row = page.locator('#ls-block-' + uuid);
+    await row.getByText('Practice', { exact: true }).waitFor({ timeout: 3000 });
+  }
 });
 
 test('The editable title length counts UTF-16 units and preserves the full text', async t => {
@@ -179,7 +259,7 @@ test('Importing a folder applies the chosen rules after the preview scan', async
   await page.getByPlaceholder('e.g. type').fill('kind');
   await page.getByText('Extract fenced code from text as child blocks', { exact: true }).click();
   await page.getByRole('button', { name: 'Import', exact: true }).last().click();
-  await page.getByText('Import finished!', { exact: true }).waitFor();
+  await page.getByText(/^Import finished in \d+\.\d{3} seconds$/).waitFor();
   const [selected, other, typed, code] = await api('get_page_blocks_tree', 'Stories');
   assert.match(selected.title, /^Alpha\s+\[\[Moviegoer\]\]$/);
   assert.equal(selected.tags[0].title, 'Movie');
@@ -235,4 +315,38 @@ test('Zoom references remember manual toggles after a virtual scroll', async t =
   assert.equal(await incoming.count(), 0);
   await count.click();
   await incoming.waitFor();
+});
+
+test('Plugins receive the destination route when a graph switch opens journals', async t => {
+  const { page } = await openGraph(t);
+  const savedPage = page.locator('.ls-page-title').getByText('ConfigCheck');
+  await savedPage.waitFor();
+  await page.evaluate(() => {
+    window.routeEvents = [];
+    window.LSPluginCore = {
+      hookApp(name, payload) {
+        if (name === 'route-changed') window.routeEvents.push(payload.template);
+      },
+    };
+  });
+  if (!await page.locator('#left-sidebar.is-open').count()) {
+    await page.getByRole('button', { name: 'Toggle left sidebar' }).click();
+  }
+  const selector = page.locator('.cp__graphs-selector > .item');
+  await selector.click();
+  await page.getByRole('button', { name: 'Create db graph' }).click();
+  await page.locator('.new-graph input[placeholder="your graph name"]').fill('Travels');
+  await page.getByRole('button', { name: 'Submit' }).click();
+  const journals = async () => {
+    await selector.getByText('Travels').waitFor();
+    await page.locator('.ls-page-title').first().waitFor();
+  };
+  await journals();
+  await selector.click();
+  await page.getByRole('menuitem', { name: 'Demo' }).click();
+  await savedPage.waitFor();
+  await selector.click();
+  await page.getByRole('menuitem', { name: 'Travels' }).click();
+  await journals();
+  assert.deepEqual(await page.evaluate(() => window.routeEvents), ['home', 'page', 'home']);
 });

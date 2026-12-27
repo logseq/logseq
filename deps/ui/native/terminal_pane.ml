@@ -84,8 +84,14 @@ let shell_command () =
   else
     let shell = Option.value (Sys.getenv_opt "SHELL") ~default:"/bin/sh" in
     let home = Sys.getenv "HOME" in
+    (* macOS GUI launches can lack a locale, making readline treat UTF-8 as Meta keys. *)
+    let locale_set name = Option.exists (( <> ) "") (Sys.getenv_opt name) in
+    let locale =
+      if Platform.is_mac () && not (List.exists locale_set ["LC_ALL"; "LC_CTYPE"; "LANG"])
+      then ["LC_CTYPE=UTF-8"] else []
+    in
     (* The PTY changes directory but execvp inherits the desktop host's PWD. *)
-    [| "/usr/bin/env"; "TERM=xterm-256color"; "PWD=" ^ home; shell; "-l" |], home
+    Array.of_list (["/usr/bin/env"; "TERM=xterm-256color"; "PWD=" ^ home] @ locale @ [shell; "-l"]), home
 
 let spawn id =
   let ghost = Ghostty.create ~cols:initial_cols ~rows:initial_rows in
