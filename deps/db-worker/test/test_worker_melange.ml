@@ -86,9 +86,7 @@ let () =
   Fest.test "bounded tool reads charge UTF-8 bytes for complete rows" (fun () ->
     let open Datascript in
     let uuid = "10000000-0000-4000-8000-000000000001" in
-    let read operation overhead extra =
-      let suffix = {js|中😀|js} in
-      let title = String.make (65_000 - overhead - buffer_utf8_length suffix + extra) 'a' ^ suffix in
+    let read operation title =
       let conn = conn_from_db (empty_db ~schema:(Db_schema.schema ()) ()) in
       ignore (transact_conn conn
         [Entity { db_id = Some (Entity_id 1);
@@ -100,8 +98,11 @@ let () =
       | _ -> failwith "Unexpected tool read response"
     in
     List.iter (fun (op, overhead) ->
-      Fest.deep_equal (read op overhead 0) (Wire.Nil, 1) Fest.expect;
-      Fest.deep_equal (read op overhead 1) (Wire.String "bytes", 0) Fest.expect)
+      let suffix = {js|中😀|js} in
+      let exact = String.make (65_000 - overhead - buffer_utf8_length suffix) 'a' ^ suffix in
+      Fest.deep_equal (read op exact) (Wire.Nil, 1) Fest.expect;
+      Fest.deep_equal (read op (exact ^ "x")) (Wire.String "bytes", 0) Fest.expect;
+      Fest.deep_equal (read op (String.make 1_000_000 'a')) (Wire.String "bytes", 0) Fest.expect)
       ["getBlock", 96; "inspect", 128]);
 
   Fest.test "Transit text and packed snapshot bytes retain the same characters" (fun () ->

@@ -6699,6 +6699,8 @@ let test_route_document_title (h : host) =
       { zoom_page with Model.page_title = prefix ^ suffix });
     check label (Stub_dom.get_field document "title" = prefix ^ expected)
   in
+  check_zoom_title "zoom repairs an unpaired surrogate without adding an ellipsis" 0
+    ("---" ^ Js.String.fromCharCode 0xd800 ^ "x") ("---" ^ Js.String.fromCharCode 0xfffd ^ "x");
   check_zoom_title "zoom keeps a fitting emoji" 46 {js|😀x|js} {js|😀...|js};
   check_zoom_title "zoom never splits a surrogate pair" 47 {js|😀x|js} "...";
   check_zoom_title "zoom never splits a combining sequence" 47 {js|éx|js} "...";
