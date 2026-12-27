@@ -3854,7 +3854,8 @@ let test_discard_file_graph_scan_cleans_artifact () =
     (match artifact with
      | Some path -> Sys.file_exists path
      | None -> false);
-  ignore (api "discard-file-graph-scan" [ scan_cache ]);
+  check "discard acknowledges cleanup to the detached worker client"
+    (api "discard-file-graph-scan" [ scan_cache ] = Wire.Bool true);
   check "discard removes scan artifact"
     (match artifact with
      | Some path -> not (Sys.file_exists path)
