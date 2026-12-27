@@ -144,7 +144,7 @@ let conversation leaf_id repo ctx ~frame =
   let refresh_recent () =
     run (fun () ->
       let* threads = G.history repo in
-      if current () then (set recent (List.take 3 (List.rev threads)); Runtime.flush ());
+      if current () then (set recent (List.take 3 threads); Runtime.flush ());
       Js.Promise.resolve ()) (fun () -> set problem (tr "chats/read-error")) in
   let history () =
     match get panel with
@@ -441,7 +441,7 @@ let conversation leaf_id repo ctx ~frame =
               ~text:(item.name ^ (if item.provider = C.Ollama then {js| · Ollama|js} else ""))
               ~checked:(item = m) ~selection_placement:`leading
               ~on_press:(fun _ -> choose item) []) choices in
-          box ~max_width:200 [menu_trigger ~key:"model" ~accessibility_identifier:(id "model")
+          box ~max_width:200 [menu_trigger ~key:"model" ~foreground:muted ~accessibility_identifier:(id "model")
             ~label:m.name ~text:(Ui_unicode.truncate_utf16 ~preserve_graphemes:true m.name (Ui_unicode.utf16_budget 19))
             ~icon:(`app "chevron-down") ~disabled_signal:(reactive ((<>) Idle) ps)
             (Ui_components.dropdown_menu ~min_width:215

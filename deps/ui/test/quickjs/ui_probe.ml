@@ -715,7 +715,13 @@ let chat_preview_probe () =
   for _ = 1 to 2 do promise (Chats_graph.save repo ~current:(fun () -> true) turn) done;
   check "replaying a recovered save writes one pair of message blocks"
     (promise (Chats_graph.messages repo turn.thread) =
-       [{Chats_graph.role=User; text=turn.question}; {Chats_graph.role=Assistant; text=turn.answer}])
+       [{Chats_graph.role=User; text=turn.question}; {Chats_graph.role=Assistant; text=turn.answer}]);
+  List.iter (fun question ->
+    let item = Chats_graph.turn None question "Reply" in
+    promise (Chats_graph.save repo ~current:(fun () -> true) item)) ["second"; "third"; "fourth"];
+  check "new chat threads precede older threads"
+    (promise (Chats_graph.history repo) |> List.take 3
+     |> List.map (fun (t : Chats_graph.thread) -> t.title) = ["fourth"; "third"; "second"])
 
 let run path =
   check "owned graph root" (Sys.file_exists
