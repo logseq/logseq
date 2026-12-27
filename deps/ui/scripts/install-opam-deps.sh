@@ -57,7 +57,7 @@ if [ -n "${LUI_SOURCE:-}" ]; then
 else
 opam pin add -y -n lui git+https://github.com/logseq/lui.git#de34b794a9ee09fb29d99b83fa7344f137d1c7d8
 fi
-moji_source=git+https://github.com/logseq/moji.git#428fafaae4826f851ef6cea69d5253b0877d7529
+moji_source=git+https://github.com/logseq/moji.git#a682256998f51d977e37d91300de6091c6e5fde8
 pin_git moji "$moji_source"
 pin_git moji-melange "$moji_source"
 codemirror_source=git+https://github.com/logseq/codemirror-ml.git#a273b6e10706a8bf9620f2eb620af2ccf34f33ac
