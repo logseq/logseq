@@ -173,6 +173,20 @@ let markdown_archive_filename_tests () =
          path = "pages/" ^ exact_title ^ ".md" && content = "")
        files)
 
+let sync_crypt_surrogate_text_tests () =
+  let key = Wire.Binary (String.make 32 'k') in
+  let decrypt payload =
+    let encrypted = await (Sync_crypt.encrypt_uint8array_impl key payload) in
+    await (Sync_crypt.decrypt_text_impl key encrypted)
+  in
+  let paired_surrogates = "\xED\xA0\xBD\xED\xB8\x80" in
+  let lone_surrogate = "\xED\xA0\xBD" in
+  let canonical_emoji = "\xF0\x9F\x98\x80" in
+  let replacement = "\xEF\xBF\xBD" in
+  check "encrypted text decoder preserves surrogate pairs and canonical UTF-8"
+    (decrypt (paired_surrogates ^ lone_surrogate ^ canonical_emoji ^ "x")
+     = canonical_emoji ^ replacement ^ canonical_emoji ^ "x")
+
 let graph_store_durability_tests () =
   let open Datascript in
   let exec db sql = Sqlite.exec db ~sql ~bind:[||] in
@@ -287,6 +301,58 @@ let graph_store_durability_tests () =
   check "delete failure propagates" (rejects (fun () -> storage.storage_delete [ "1" ]));
   check "delete failure fences cached reads" (fenced (fun () -> ignore (storage.storage_restore "1")));
   check "delete failure preserves durable row" (Graph_store.restore sql "1" <> None);
+  Sqlite.close sql;
+  Sys.remove path;
+  (* Immutable index nodes must remain readable while a later commit is
+     flushing. Search rebuilds read an older snapshot concurrently with
+     foreground writes; only the mutable root and tail need the commit fence. *)
+  let path = Filename.temp_file "graph_store_commit_read" ".sqlite" in
+  let sql = Sqlite.open_db ~path in
+  Graph_store.create_kvs_table sql;
+  let storage = Graph_store.storage sql in
+  let node = Storage_node (Persistent_sorted_set.Leaf [||]) in
+  storage.storage_store [ "7654321", node; "1", Storage_tail [] ];
+  exec sql
+    "create trigger slow_node_commit after insert on kvs \
+     when (new.addr - 8000000) % 300 = 0 begin \
+       with recursive cnt(x) as (select 1 union all select x + 1 from cnt where x < 100000) \
+       select sum(x) from cnt; end";
+  let writer_error = ref None in
+  let writer_done = ref false in
+  let writer =
+    Thread.create
+      (fun () ->
+         (try
+            let nodes =
+              List.init 3000 (fun i -> string_of_int (8000000 + i), node)
+            in
+            storage.storage_store (nodes @ [ "1", Storage_tail [] ])
+          with e -> writer_error := Some (Printexc.to_string e));
+         writer_done := true)
+      ()
+  in
+  let commit_in_progress () =
+    try
+      ignore (storage.storage_restore "0");
+      false
+    with e ->
+      string_contains (Printexc.to_string e) "commit in progress"
+  in
+  let deadline = Unix.gettimeofday () +. 4. in
+  let rec readable_during_commit () =
+    if !writer_done || Unix.gettimeofday () > deadline then false
+    else if not (commit_in_progress ()) then begin
+      Thread.yield ();
+      readable_during_commit ()
+    end
+    else
+      (* A serialized SQLite read may finish after the writer commits. *)
+      storage.storage_restore "7654321" = Some node
+  in
+  let observed = readable_during_commit () in
+  Thread.join writer;
+  check "commit writer succeeds" (!writer_error = None);
+  check "immutable node readable during graph commit" observed;
   Sqlite.close sql;
   Sys.remove path
 
@@ -771,6 +837,26 @@ let sqlite_check_reusable db =
   if result <> "committed" then failwith "lost transaction result";
   sqlite_check_rows db "parent" [[| Sqlite.Integer 99L |]]
 
+let test_sqlite_parameterized_query_after_alter_table () =
+  let db = Sqlite.open_db ~path:":memory:" in
+  Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () ->
+      sqlite_exec db "CREATE TABLE t(x)";
+      sqlite_exec db "INSERT INTO t VALUES (1)";
+      let select () =
+        Sqlite.query db ~sql:"SELECT * FROM t WHERE x = ?"
+          ~bind:[| Sqlite.Integer 1L |]
+      in
+      let before = select () in
+      sqlite_exec db "ALTER TABLE t ADD COLUMN y DEFAULT 2";
+      let first_after = select () in
+      let second_after = select () in
+      let expected_before = [ [| Sqlite.Integer 1L |] ] in
+      let expected_after = [ [| Sqlite.Integer 1L; Sqlite.Integer 2L |] ] in
+      check "sqlite parameterized query follows schema after ALTER TABLE"
+        (before = expected_before
+         && first_after = expected_after
+         && second_after = expected_after))
+
 let sqlite_transaction_cases =
   [ "sqlite nested transaction commits and returns result", (fun () ->
         with_sqlite_transaction_db (fun db ->
@@ -851,8 +937,59 @@ let sqlite_transaction_cases =
             sqlite_check_reusable db)) ]
 
 let () =
+  let event_type = "edit\n\"" in
+  let test_event payload =
+    let event =
+      Json.stringify
+        (Wire.Map
+           [ Wire.String "type", Wire.String event_type
+           ; Wire.String "payload", Wire.String payload ])
+    in
+    Db_worker_node.sse_event_message event_type payload = "data: " ^ event ^ "\n\n"
+  in
+  check "SSE frames preserve JSON escaping and payload bytes"
+    (List.for_all test_event
+       [ ""; "A😀中Z"; String.init 256 Char.chr; String.make 100_000 'a' ])
+
+let () =
+  let text = "A😀中Z" in
+  check "truncation respects both UTF-8 and UTF-16 limits"
+    (Worker_text.truncate_utf8 ~max_bytes:8 ~max_units:3 text = "A😀"
+     && Worker_text.truncate_utf8 ~max_bytes:4 ~max_units:3 text = "A"
+     && Worker_text.truncate_utf8 ~max_bytes:8 ~max_units:2 text = "A"
+     && Worker_text.truncate_utf8 ~max_bytes:9 ~max_units:5 text = text);
+  check "truncated invalid input uses replacement characters"
+    (Worker_text.truncate_utf8 ~max_bytes:3 "\255x" = "�");
+  let long_text = String.make 100_000 'a' in
+  let before = Gc.allocated_bytes () in
+  let short = Worker_text.truncate_utf8 ~max_bytes:4 long_text in
+  let allocated = Gc.allocated_bytes () -. before in
+  check "native truncation avoids allocating the full input"
+    (short = "aaaa" && allocated < 4096.);
+  let malformed = "\255" ^ long_text in
+  let before = Gc.allocated_bytes () in
+  let short = Worker_text.truncate_utf8 ~max_bytes:3 malformed in
+  let allocated = Gc.allocated_bytes () -. before in
+  check "malformed prefix does not force decoding the discarded suffix"
+    (short = "�" && allocated < 4096.);
+  let title = String.make 256 'a' in
+  let query = String.make 100_000 'a' in
+  let before = Gc.allocated_bytes () in
+  let found = String_scan.contains title query in
+  let index = String_scan.index_of title query in
+  let allocated = Gc.allocated_bytes () -. before in
+  check "oversized queries skip the substring failure table"
+    (not found && index = None && allocated < 4096.);
+  check "equal-length queries still match" (String_scan.index_of title title = Some 0);
   check "capitalize whole scalars in journal titles"
     (Date_time_util.capitalize_all "中文  éCOLE 𐐨" = "中文  École 𐐀");
+  check "page titles compose across an ASCII prefix and adjacent Hangul jamo"
+    (Unicode.nfc "Cafe\u{301} 각" = "Café 각");
+  check "search distinguishes canonical and compatibility normalization"
+    (Unicode.nfc "Ａﬁ" = "Ａﬁ" && Unicode.nfkc "Ａﬁ" = "Afi"
+     && Unicode.nfd "é각" = "e\u{301}각");
+  check "malformed input after stable text still produces replacement characters"
+    (Unicode.nfkc "Notes中\xff" = "Notes中\u{fffd}");
   check "page keys apply contextual final sigma"
     (Unicode.lowercase "ΟΣ ΟΣΑ ΌΣ́" = "ος οσα ός́");
   check "page lookup validates legacy sigma keys against the stored title"
@@ -876,6 +1013,14 @@ let () =
   check "limited empty-pattern split keeps the suffix after an astral character"
     (Edn_eval.split_regex "😀ab" "" 3 =
      Datascript.[String ""; String "😀"; String "ab"]);
+  test_sqlite_parameterized_query_after_alter_table ();
+  List.iter
+    (fun (input, expected) ->
+       check ("IPv6 URL literal " ^ input)
+         (Ns_util.url_parses input = expected))
+    [ "http://[192.0.2.1::1]/", false
+    ; "http://[192.0.2.1::]/", false
+    ; "http://[::ffff:192.0.2.1]/", true ];
   List.iter
     (fun (name, f) ->
        try f (); check name true
@@ -926,6 +1071,7 @@ let () =
   let _worker_db_dir = setup () in
   markdown_input_tests ();
   markdown_archive_filename_tests ();
+  sync_crypt_surrogate_text_tests ();
   search_normalization_memory_tests ();
   search_build_memory_tests ();
   agent_read_tests ();

@@ -28,6 +28,7 @@ let max_transit_int_number = 2_147_483_647.
 
 type cache = {
   values : (string, int) Hashtbl.t;
+  keyword_values : (string, int) Hashtbl.t;
   mutable next_index : int;
 }
 
@@ -45,7 +46,11 @@ type read_context = {
   mutable next_cache_index : int;
 }
 
-let make_cache () = { values = Hashtbl.create 16; next_index = 0 }
+let make_cache () =
+  { values = Hashtbl.create 16
+  ; keyword_values = Hashtbl.create 16
+  ; next_index = 0
+  }
 let make_write_context mode = { mode; cache = make_cache () }
 let make_read_context () =
   { cache = Hashtbl.create 16; next_cache_index = 0 }
@@ -60,21 +65,20 @@ let rec base44_encode index =
   let rest = index / 44 in
   if rest = 0 then String.make 1 digit else base44_encode rest ^ String.make 1 digit
 
-let base44_decode text =
-  let value_of_char char =
-    let rec loop index =
-      if index = String.length base44_digits then
-        decode_error ("invalid Transit cache code: " ^ text)
-      else if Char.equal base44_digits.[index] char then index
-      else loop (index + 1)
-    in
-    loop 0
-  in
-  let value = ref 0 in
-  String.iter
-    (fun char -> value := (!value * 44) + value_of_char char)
-    text;
-  !value
+(* The alphabet is the contiguous ASCII range ['0'..'[']. Decode it
+   arithmetically and keep the scan top-level: cache references repeat for
+   nearly every keyword in worker messages, and a nested recursive lookup
+   allocates closures on this hot path. *)
+let rec base44_decode_loop text len acc index =
+  if index >= len then acc
+  else begin
+    let digit = Char.code text.[index] - Char.code '0' in
+    if digit < 0 || digit >= 44 then
+      decode_error ("invalid Transit cache code: " ^ text);
+    base44_decode_loop text len ((acc * 44) + digit) (index + 1)
+  end
+
+let base44_decode text = base44_decode_loop text (String.length text) 0 0
 
 let cacheable_token text =
   String.length text > 3
@@ -85,12 +89,16 @@ let cacheable_token text =
 
 let cacheable_any text = String.length text > 3
 
+let clear_write_cache cache =
+  Hashtbl.clear cache.values;
+  Hashtbl.clear cache.keyword_values;
+  cache.next_index <- 0
+
 let write_cache_any context text =
   if context.mode = Verbose || not (cacheable_any text) then text
   else (
-    if context.cache.next_index = max_cache_entries then (
-      Hashtbl.clear context.cache.values;
-      context.cache.next_index <- 0);
+    if context.cache.next_index = max_cache_entries then
+      clear_write_cache context.cache;
     match Hashtbl.find_opt context.cache.values text with
     | Some index -> "^" ^ base44_encode index
     | None ->
@@ -98,6 +106,31 @@ let write_cache_any context text =
         context.cache.next_index <- index + 1;
         Hashtbl.add context.cache.values text index;
         text)
+
+(* Most response maps reuse the same keyword keys many times. Cache them by
+   the bare keyword text so a hit does not first rebuild the "~:" wire token;
+   the generic table still records that token on first use because reader and
+   writer cache positions are shared across every cached wire string. *)
+let write_keyword_cache context text =
+  let raw_length = 2 + String.length text in
+  if context.mode = Verbose || raw_length <= 3 then "~:" ^ text
+  else (
+    if context.cache.next_index = max_cache_entries then
+      clear_write_cache context.cache;
+    match Hashtbl.find_opt context.cache.keyword_values text with
+    | Some index -> "^" ^ base44_encode index
+    | None ->
+        let raw = "~:" ^ text in
+        match Hashtbl.find_opt context.cache.values raw with
+        | Some index ->
+            Hashtbl.add context.cache.keyword_values text index;
+            "^" ^ base44_encode index
+        | None ->
+            let index = context.cache.next_index in
+            context.cache.next_index <- index + 1;
+            Hashtbl.add context.cache.values raw index;
+            Hashtbl.add context.cache.keyword_values text index;
+            raw)
 
 let write_cache_token context text =
   if cacheable_token text then write_cache_any context text else text
@@ -216,31 +249,32 @@ let dedupe_entries entries =
     [] entries
 
 let key_string context value =
-  let raw =
-    match value with
-    | Null -> "~_"
-    | Bool true -> "~?t"
-    | Bool false -> "~?f"
-    | String text -> escaped_string text
-    | Int value -> "~i" ^ string_of_int value
-    | Int64 value -> "~i" ^ Int64.to_string value
-    | Float value -> "~d" ^ Yojson.Safe.to_string (`Float value)
-    | Binary text -> "~b" ^ base64_encode text
-    | Keyword text -> "~:" ^ text
-    | Symbol text -> "~$" ^ text
-    | Big_decimal text -> "~f" ^ text
-    | Big_int text -> "~n" ^ text
-    | Date milliseconds ->
-        (match context.mode with
-        | Normal -> "~m" ^ Int64.to_string milliseconds
-        | Verbose -> "~t" ^ iso_of_milliseconds milliseconds)
-    | Uuid text -> "~u" ^ text
-    | Uri text -> "~r" ^ text
-    | Array _ | Map _ | Set _ | List _ | Tagged _ -> ""
-  in
   match value with
   | Array _ | Map _ | Set _ | List _ | Tagged _ -> None
-  | _ -> Some (write_cache_any context raw)
+  | Keyword text -> Some (write_keyword_cache context text)
+  | _ ->
+      let raw =
+        match value with
+        | Null -> "~_"
+        | Bool true -> "~?t"
+        | Bool false -> "~?f"
+        | String text -> escaped_string text
+        | Int value -> "~i" ^ string_of_int value
+        | Int64 value -> "~i" ^ Int64.to_string value
+        | Float value -> "~d" ^ Yojson.Safe.to_string (`Float value)
+        | Binary text -> "~b" ^ base64_encode text
+        | Symbol text -> "~$" ^ text
+        | Big_decimal text -> "~f" ^ text
+        | Big_int text -> "~n" ^ text
+        | Date milliseconds ->
+            (match context.mode with
+            | Normal -> "~m" ^ Int64.to_string milliseconds
+            | Verbose -> "~t" ^ iso_of_milliseconds milliseconds)
+        | Uuid text -> "~u" ^ text
+        | Uri text -> "~r" ^ text
+        | Keyword _ | Array _ | Map _ | Set _ | List _ | Tagged _ -> ""
+      in
+      Some (write_cache_any context raw)
 
 let stringable_key = function
   | Array _ | Map _ | Set _ | List _ | Tagged _ -> false

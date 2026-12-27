@@ -76,6 +76,8 @@ module Shell = struct
       write_block_formats (clipboard_unicode_text text) html "" false
     | _ -> invalid_arg "Incomplete block clipboard formats"
   let clipboard_read_format name = Option.map Bytes.to_string (Lui_shell_windows.clipboard_read_format name)
+  let open_dialog_async ?dirs:_ ?files:_ ?multi:_ ?filters:_ _callback = false
+
   let pump () = ignore (Lui_shell_windows.pump_pending ())
 end
 

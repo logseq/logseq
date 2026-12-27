@@ -1545,6 +1545,7 @@ type runtime =
   ; pid : int
   ; owner : string
   ; mutable ownership : ownership_handle option
+  ; mutable admission_stat : (int * int * float * int) option
   }
 
 let runtime_ticket (rt : runtime) : string option = Some rt.ticket
@@ -1555,21 +1556,38 @@ let runtime_storage (rt : runtime) : storage =
   ; graphs_dir = rt.ctx.graphs_dir
   ; lifecycle_dir = rt.ctx.lifecycle_dir }
 
+let state_file_stat (path : string) : (int * int * float * int) option =
+  try
+    let st = Unix.stat path in
+    Some (st.Unix.st_dev, st.st_ino, st.st_mtime, st.st_size)
+  with Unix.Unix_error _ -> None
+
 let check_admission (rt : runtime) : unit =
-  let current = read_json rt.ctx.state_file in
-  (match current with
-   | Some c -> require_available rt.ctx c (Some rt.generation)
-   | None ->
-       require_available rt.ctx (`Assoc []) (Some rt.generation));
-  let ok =
-    match current with
-    | Some c ->
-        registered c ~ctx:rt.ctx ~ticket:rt.ticket ~generation:rt.generation
-          ~pid:rt.pid ~owner:rt.owner
-    | None -> false
+  let stat_now = state_file_stat rt.ctx.state_file in
+  let cached_ok =
+    match rt.admission_stat, stat_now with
+    | Some prev, Some cur when prev = cur -> file_exists rt.ctx.graph_dir
+    | _ -> false
   in
-  if not ok then
-    fail ~code:"server-start-failed" "Worker admission registration changed"
+  if not cached_ok then begin
+    let current = read_json rt.ctx.state_file in
+    (match current with
+     | Some c -> require_available rt.ctx c (Some rt.generation)
+     | None ->
+         require_available rt.ctx (`Assoc []) (Some rt.generation));
+    let ok =
+      match current with
+      | Some c ->
+          registered c ~ctx:rt.ctx ~ticket:rt.ticket ~generation:rt.generation
+            ~pid:rt.pid ~owner:rt.owner
+      | None -> false
+    in
+    if not ok then begin
+      rt.admission_stat <- None;
+      fail ~code:"server-start-failed" "Worker admission registration changed"
+    end;
+    rt.admission_stat <- stat_now
+  end
 
 let assert_ownership (rt : runtime) : unit =
   match rt.ownership with
@@ -1687,7 +1705,8 @@ let admit ~storage ~repo ~owner ?ticket ?generation () : runtime E.t =
                  | None -> generation_value)
             ; pid = Node_process.pid ()
             ; owner
-            ; ownership = Some handle }
+            ; ownership = Some handle
+            ; admission_stat = None }
           in
           let runtime_json =
             let base =

@@ -286,6 +286,7 @@ let main_thread_sync_result (repo : string) (conn : conn)
     let started_at = Time.now () in
     let render_result = Worker_pipeline.invoke_hooks conn r in
     let pipeline_at = Time.now () in
+    Asset_backup.record_deletions repo render_result.hooks_deleted_assets;
     let processed = render_result.hooks_tx_report in
     let delta =
       build_render_delta repo processed

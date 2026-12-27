@@ -99,6 +99,10 @@ val prefetch_anchor_refs : string -> Model.block list -> unit Js.Promise.t
 val blocks_of_tree_wire :
   string -> Model.page -> Wire.t -> Model.block list Js.Promise.t
 val prime_queries_hook : (?visible_rows:int -> string list -> unit Js.Promise.t) ref
+val prefetch_title_refs :
+  current:(unit -> bool) -> string -> string list -> unit Js.Promise.t
+val prefetch_anchor_refs_for :
+  current:(unit -> bool) -> string -> Model.block list -> unit Js.Promise.t
 val fetch_page_tree_for :
   current:(unit -> bool) ->
   prefetch_refs:bool ->

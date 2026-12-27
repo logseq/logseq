@@ -10,9 +10,7 @@ open Datascript
 (* char-wise compare — melange String.sub materializes the whole source
    per call, so substring-equality scans go quadratic on long strings *)
 let str_match_at (s : string) (i : int) (pattern : string) : bool =
-  let m = String.length pattern in
-  let rec k j = j >= m || (s.[i + j] = pattern.[j] && k (j + 1)) in
-  k 0
+  String_scan.match_at s i pattern
 
 let str_index_of (s : string) (pattern : string) : int option =
   let n = String.length s and m = String.length pattern in
@@ -160,12 +158,10 @@ let split_last (pattern : string) (s : string) : (string * string) option =
           (String.length s - i - String.length pattern))
 
 let str_starts_with (s : string) (prefix : string) : bool =
-  let n = String.length s and m = String.length prefix in
-  n >= m && String.sub s 0 m = prefix
+  String_scan.starts_with s prefix
 
 let str_ends_with (s : string) (suffix : string) : bool =
-  let n = String.length s and m = String.length suffix in
-  n >= m && String.sub s (n - m) m = suffix
+  String_scan.ends_with s suffix
 
 let str_includes (s : string) (needle : string) : bool =
   str_index_of s needle <> None

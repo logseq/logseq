@@ -522,6 +522,12 @@ val dom_scroll_table_cell_into_view : el -> unit
 val dom_ensure_fixups : unit -> unit
 
 val timers_timeout : (unit -> unit) -> int -> int
+
+(* Wait up to four ticks for native geometry. Callers own the fallback
+   for unresolved rects. Obsolete requests never invoke the callback. *)
+val with_measured_rects :
+  is_current:(unit -> bool) -> pending:(unit -> bool) -> (unit -> unit) -> unit
+
 val timers_clear_timeout : int -> unit
 val timers_interval : (unit -> unit) -> int -> int
 val timers_clear_interval : int -> unit

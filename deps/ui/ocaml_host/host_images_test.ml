@@ -228,6 +228,36 @@ let bytes_of_hex value =
   Bytes.init (String.length value / 2) (fun index ->
     Char.chr (int_of_string ("0x" ^ String.sub value (index * 2) 2)))
 
+let interlaced_png () =
+  bytes_of_hex (String.concat ""
+    [ "89504e470d0a1a0a0000000d4948445200000003000000020806000001ea73568c000000174944415408d763483192ac"
+    ; "6780138c294692f50c50000054a904baeaa3e04c0000000049454e44ae426082" ])
+
+let () =
+  if Host_platform.is_macos || Host_platform.platform_code = 4 then
+    match Host_image.decode (interlaced_png ()) with
+    | Error error -> failwith ("interlaced PNG decode: " ^ error)
+    | Ok image ->
+        check "interlaced PNG decodes premultiplied pixels"
+          (image.Lui_scene.iw = 3 && image.ih = 2
+           && Bytes.to_string image.ipix = String.concat "" (List.init 6 (fun _ -> "\x32\x19\x0c\x7f")))
+
+let () =
+  if Host_platform.platform_code = 4 then begin
+    (* The single RGB pixel matches the transparent color in tRNS. *)
+    let png = bytes_of_hex (String.concat ""
+      [ "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de"
+      ; "0000000674524e53000100020003c94babf5"
+      ; "0000000c49444154789c636064620600000e0007d76fe4780000000049454e44ae426082" ]) in
+    let decoded = Result.get_ok (Host_image.decode png) in
+    check "PNG transparency survives decoding" (decoded.ipix = Bytes.make 4 '\000');
+    check "PNG rejects data after IEND"
+      (Result.is_error (Host_image.decode (Bytes.cat png (Bytes.of_string "x"))));
+    (* Flip the last bit of the tRNS checksum. *)
+    Bytes.set_uint8 png 50 (Bytes.get_uint8 png 50 lxor 1);
+    check "PNG rejects corrupt transparency" (Result.is_error (Host_image.decode png))
+  end
+
 let () =
   if Host_platform.is_macos || Host_platform.platform_code = 4 then begin
     (* Two plays of a transparent 6x6 GIF. The blue patch is cleared before

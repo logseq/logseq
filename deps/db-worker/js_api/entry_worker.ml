@@ -97,10 +97,11 @@ let remote_invoke_js =
           (fun result -> resolve result [@u])
           (fun exn -> reject (rejection_of_exn name exn) [@u]))
 
-(* cljs remoteInvokeBinary — bypasses the service; payload arrives as
-   Uint8Array (or undefined for export calls), result is a
-   Uint8Array transferred back (or null when the handler returns
-   nil). *)
+(* cljs remoteInvokeBinary — payload arrives as Uint8Array (or
+   undefined for export calls), result is a Uint8Array transferred back
+   (or null when the handler returns nil). Worker_core routes slave
+   clients through the graph service because the master owns the
+   exclusive SQLite handles. *)
 let remote_invoke_binary_js =
   fun [@u] name repo payload ->
     Js.Promise.make (fun ~resolve ~reject ->
@@ -125,10 +126,27 @@ let remote_invoke_binary_js =
                   [@u])
           (fun exn -> reject (rejection_of_exn name exn) [@u]))
 
+(* Transfer the SQLite buffer directly. Only the exclusion list needs Transit. *)
+let export_zip_snapshot_js =
+  fun [@u] repo ->
+    let name = "thread-api/export-zip-snapshot" in
+    Js.Promise.make (fun ~resolve ~reject ->
+        Db_worker_effect.on_any
+          (Worker_core.remote_invoke_binary name repo None)
+          (fun result ->
+            match Wire.get "database" result, Wire.get "excluded-assets" result with
+            | Some (Wire.Binary bytes), Some (Wire.Array _ as excluded) ->
+                let data = U8a.of_string bytes in
+                let pair = data, Transit_codec.to_string excluded in
+                resolve (comlink_transfer pair [| U8a.buffer data |]) [@u]
+            | _ -> reject (rejection_of_exn name (Failure "Invalid ZIP snapshot")) [@u])
+          (fun exn -> reject (rejection_of_exn name exn) [@u]))
+
 let exposed_object =
   [%obj
     { remoteInvoke = remote_invoke_js
     ; remoteInvokeBinary = remote_invoke_binary_js
+    ; exportZipSnapshot = export_zip_snapshot_js
     }]
 
 (* cljs db-worker init + ensure-worker-bootstrap!. The lightning-fs

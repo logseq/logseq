@@ -1,5 +1,7 @@
 module S = Editor_state
 module Ops = Outliner_ops
+val code_document : Model.block -> string * (string -> string)
+val code_source : string -> string -> string
 val live_buffer : string -> string
 val edit_model : string -> Edit_model.t option
 val update_model : string -> (Edit_model.t -> Edit_model.t) -> unit

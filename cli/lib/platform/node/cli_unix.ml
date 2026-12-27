@@ -200,7 +200,7 @@ module Process = struct
   type writable
 
   type process
-  external current : process = "default" [@@mel.module "process"]
+  external current : process = "process"
   external on : process -> string -> (unit -> unit) -> unit = "on" [@@mel.send]
   external off : process -> string -> (unit -> unit) -> unit = "off" [@@mel.send]
   external pid : int = "pid" [@@mel.module "process"]

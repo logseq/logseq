@@ -140,13 +140,19 @@ let pfts_open = "$pfts_2lqh>$"
 let pfts_close = "$<pfts_2lqh$"
 
 let find_sub sub s start =
+  if start < 0 then invalid_arg "Cmdk_state.find_sub";
   let n = String.length s and m = String.length sub in
-  let rec go i =
-    if i + m > n then -1
-    else if String.sub s i m = sub then i
-    else go (i + 1)
+  let rec match_rest i j =
+    j = m
+    || (String.unsafe_get s (i + j) = String.unsafe_get sub j
+        && match_rest i (j + 1))
   in
-  go start
+  let rec scan i =
+    if i + m > n then -1
+    else if match_rest i 0 then i
+    else scan (i + 1)
+  in
+  scan start
 
 (* strip the pfts markers, keeping the marked text itself *)
 let strip_pfts text =
@@ -181,6 +187,7 @@ type view =
                     but only items associated with [input] may activate *)
   ; move_mode : bool
   ; editing_at_open : string option
+  ; return_current : (unit -> bool) option
   ; restore_edit_at_open : Svs.editor_target option
   ; restore_selection_at_open : Svs.selection_target option
   ; groups : group list
@@ -218,6 +225,7 @@ type t =
 let initial_view =
   { open_ = false; input = ""; results_query = ""; move_mode = false; groups = []
   ; editing_at_open = None
+  ; return_current = None
   ; restore_edit_at_open = None
   ; restore_selection_at_open = None
   ; filter_results = None
@@ -322,6 +330,12 @@ let decorate (v : view) : view =
 (* Runtime.signal_set: publish plus a flush so the view updates outside
    the LUI event loop (async callbacks, timers) *)
 let set st v =
+  let v =
+    if not v.open_ then { v with return_current = None }
+    else if not (get st).open_ then
+      { v with return_current = Some (st.svs.Svs.capture_focus_return ()) }
+    else v
+  in
   Signal.set st.vs (decorate v);
   Ui_services.request_flush ()
 

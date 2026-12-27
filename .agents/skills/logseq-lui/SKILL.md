@@ -137,6 +137,12 @@ for real-browser validation: it can leave the browser executing a stale
 again, reload the app, and verify the loaded worker chunk URL/hash changed
 before treating a failure as a product defect.
 
+When validating real paste behavior with Playwright, use lowercase
+`Control+v` (or dispatch an actual clipboard paste event), never uppercase
+`Control+V`. Uppercase produces key `V`; LUI shortcut normalization treats
+it as `mod+shift+v` and takes the plain-text paste path, which can create
+false product defects such as nested block-ref delimiters.
+
 DOM-shape traps seen in cmdk: `keyed`/`reactive` children inside a
 `text` element mount as `.lui-stack` divs — block-level inside a `<span>`,
 so title/info runs must live directly inside a `row` (flex items), never

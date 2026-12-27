@@ -1151,7 +1151,9 @@ let reference_disclosure ~registry ~profile =
   let root = Test_check.block "reference-root" "Reference root" ~children:[child;empty] in
   let blank = Test_check.block "reference-blank" "" in
   let child = {child with Model.block_children = child.Model.block_children @ [blank]} in
-  let root = {root with Model.block_children = [child;empty]; block_tags = ["Reference tag"]} in
+  let journal = {(Test_check.block "reference-journal" "Dec 24th, 2026") with
+    Model.block_is_page = true; block_tag_idents = ["logseq.class/Journal"]} in
+  let root = {root with Model.block_children = [child;empty;journal]; block_tags = ["Reference tag"]} in
   Fun.protect ~finally:(fun () ->
     Editor_state.st := previous_editor; Editor_state.field_sigs_opt := previous_fields;
     Settings_state.st := previous_settings;
@@ -1179,6 +1181,8 @@ let reference_disclosure ~registry ~profile =
           (nodes session) in
       check "Linked-reference roots and children advertise editability"
         (editable "reference-root" && editable child_id);
+      check "Journal page rows do not advertise editability"
+        (not (editable "reference-journal"));
       let content_columns = List.filter (fun node ->
         class_has node "block-content-or-editor-inner") (nodes session) in
       check "A single reference tag mounts one interactive chip"
@@ -3121,7 +3125,18 @@ let run_views ~registry ~profile ~finish =
          (!placed = None && List.length !timers = 1);
        pending := false; fire ();
        check "Editor date picker menus anchor under their trigger once measured"
-         (!placed = Some (297., 159.))));
+         (!placed = Some (297., 159.));
+       let active = ref true and calls = ref 0 in
+       let request () =
+         Ui_services.with_measured_rects ~is_current:(fun () -> !active)
+           ~pending:(fun () -> true) (fun () -> incr calls)
+       in
+       request (); active := false; fire ();
+       check "Retired measurement never retries or opens" (!calls = 0 && !timers = []);
+       active := true; request (); fire (); fire (); fire ();
+       check "Pending geometry waits through three retries" (!calls = 0);
+       fire ();
+       check "Fourth retry runs the caller fallback once" (!calls = 1 && !timers = [])));
   let popup_anchor () =
     let body = Ui_services.dom_body () in
     {body with Ui_services.attr=(fun name ->
@@ -4895,6 +4910,25 @@ let run_views ~registry ~profile ~finish =
     let first = "logseq_db_Delete fixture" and last = "logseq_db_Last fixture" in
     let state = ref { Model.initial with repos = [first;last] } in
     let mode = ref `Pending and requests = ref [] and unlink_done = ref None in
+    let rimraf_calls = ref [] in
+    let window = Stub_dom.window () in
+    let previous_thread : Js.Json.t = Stub_dom.get_field window "workerThread" in
+    let previous_revoke : Js.Json.t = Stub_dom.get_field Stub_dom.global "revokeObjectURL" in
+    let worker_thread = Js.Json.object_ (Js.Dict.empty ()) in
+    Stub_dom.set_field worker_thread "rimraf" (fun (path : string) ->
+      rimraf_calls := !rimraf_calls @ [path];
+      Js.Promise.resolve ());
+    Stub_dom.set_field window "workerThread" worker_thread;
+    Stub_dom.set_field Stub_dom.global "revokeObjectURL" (fun (_ : string) -> ());
+    let asset_key = Asset_store.cache_key first "delayed-asset.png" in
+    let other_asset_key = Asset_store.cache_key last "delayed-asset.png" in
+    let previous_asset_url = Hashtbl.find_opt Asset_store.url_cache asset_key in
+    let previous_other_asset_url = Hashtbl.find_opt Asset_store.url_cache other_asset_key in
+    let restore_cache_key key original =
+      match original with
+      | Some url -> Hashtbl.replace Asset_store.url_cache key url
+      | None -> Hashtbl.remove Asset_store.url_cache key
+    in
     Runtime.read_model := (fun () -> !state);
     Runtime.app_send := (fun action -> state := Update.update !state action; true);
     Graphs_ops.on_repos_changed := (fun () -> ());
@@ -4923,6 +4957,18 @@ let run_views ~registry ~profile ~finish =
           toast.toast_text = I18n.t "graph/delete-local-error" && toast.toast_kind = "error")
         (!state).toasts in
     let open Promise_ext in
+    let wait_ms ms =
+      Js.Promise.make (fun ~resolve ~reject:_ ->
+        ignore (Js.Global.setTimeout ~f:(fun () ->
+          let value = () in
+          resolve value [@u]) ms))
+    in
+    let rec wait_until remaining predicate =
+      if predicate () || remaining = 0 then Js.Promise.resolve ()
+      else
+        let* () = wait_ms 10 in
+        wait_until (remaining - 1) predicate
+    in
     ignore (
       let deletion = Graphs_ops.delete_graph first in
       let* () = Js.Promise.resolve () in
@@ -4938,6 +4984,8 @@ let run_views ~registry ~profile ~finish =
           [Wire.String first; Wire.Map [Wire.kw "broadcast?", Wire.Bool true]]]
          && (!state).repos = [last] && success_text "Delete fixture"
          && Graphs_meta.uuid_of first = None);
+      check "Only the worker may remove assets during graph deletion" (!rimraf_calls = []);
+      rimraf_calls := [];
       let rec failures = function
         | [] -> Js.Promise.resolve ()
         | failure :: rest ->
@@ -4948,6 +4996,7 @@ let run_views ~registry ~profile ~finish =
               ((!state).repos = [last] && Graphs_meta.uuid_of last = Some last
                && not (success_text "Last fixture"));
             check "Failed graph deletion reports failure" (delete_error_visible ());
+            check "Failed graph deletion never removes graph assets" (!rimraf_calls = []);
             failures rest
       in
       let* () = failures [`Error;`Reject] in
@@ -4963,6 +5012,32 @@ let run_views ~registry ~profile ~finish =
         ((!state).repos = [first]
          && redirect_success_text "Last fixture" "Delete fixture"
          && not (delete_error_visible ()));
+      rimraf_calls := [];
+      Graphs_meta.remember_uuid first first;
+      state := { !state with repos = [first]; repo = None; toasts = [] };
+      let media_key = Asset_store.cache_key first "delayed-asset.mp4" in
+      let other_media_key = Asset_store.cache_key (first ^ "|other") "delayed-asset.mp4" in
+      let media = Signal.state (Signal.scheduler ()) "blob:media" in
+      Hashtbl.replace Asset_store.media_signals media_key media;
+      Hashtbl.replace Asset_store.media_signals other_media_key media;
+      Hashtbl.replace Asset_store.url_cache asset_key "blob:deleted-graph";
+      Hashtbl.replace Asset_store.url_cache other_asset_key "blob:other-graph";
+      Worker_events.dispatch "local-graph-gone"
+        (Wire.Map [ Wire.kw "repo", Wire.String first ]);
+      let* () = wait_until 50 (fun () -> Graphs_meta.uuid_of first = None) in
+      check "A stale local-graph-gone notification invalidates only that graph's object URLs"
+        (Hashtbl.find_opt Asset_store.url_cache asset_key = None
+         && Hashtbl.find_opt Asset_store.url_cache other_asset_key = Some "blob:other-graph");
+      check "Deleting a graph evicts media signals without touching a similarly named graph"
+        (not (Hashtbl.mem Asset_store.media_signals media_key)
+         && Hashtbl.mem Asset_store.media_signals other_media_key);
+      Hashtbl.remove Asset_store.media_signals other_media_key;
+      check "A stale local-graph-gone notification never removes recreated graph assets"
+        (!rimraf_calls = []);
+      Stub_dom.set_field window "workerThread" previous_thread;
+      Stub_dom.set_field Stub_dom.global "revokeObjectURL" previous_revoke;
+      restore_cache_key asset_key previous_asset_url;
+      restore_cache_key other_asset_key previous_other_asset_url;
       Runtime.worker := previous_worker;
       Runtime.read_model := previous_model;
       Runtime.app_send := previous_send;
@@ -6975,6 +7050,13 @@ let run_views ~registry ~profile ~finish =
     trigger_pending:=false;fire ();
     check "resolved anchor geometry places the tooltip below its button"
       (Option.map (fun t -> t.Tooltip.tip_x,t.tip_y) (shown ())=Some (116.,132.));
+    fire ();
+    check "placement waits for the trigger measurement refreshed after the anchor read"
+      (Option.map (fun t -> t.Tooltip.tip_visible) (shown ())=Some false
+       && List.length !pending=1);
+    trigger_pending:=false;fire ();
+    check "the refreshed trigger measurement completes placement"
+      (Option.map (fun t -> t.Tooltip.tip_visible) (shown ())=Some true);
     Tooltip.hide ();pending:=[];
     trigger_pending:=true;move (Some button);fire ();Tooltip.hide ();
     trigger_pending:=false;fire ();
@@ -7041,6 +7123,17 @@ let run_views ~registry ~profile ~finish =
          | Keymap_data.Shortcut row -> Some (Keymap_data.command_id row.title)
          | Keymap_data.Category _ -> None)
   in
+  let localized_command_label id =
+    Keymap_data.items
+    |> List.find_map (function
+         | Keymap_data.Shortcut row
+           when Keymap_data.command_id row.title = id ->
+             Some (Settings_shortcuts.keymap_label row)
+         | _ -> None)
+  in
+  check "Tab shortcut commands use localized names"
+    (List.map localized_command_label ["tabs/new";"tabs/next";"tabs/prev"]
+     = [Some "New tab";Some "Next tab";Some "Previous tab"]);
   check "Keymap catalog omits toggle-document-mode (master has no category row)"
     (not (List.mem "ui/toggle-document-mode" catalog_ids));
   check "Keymap catalog omits goto-plugins (master has no category row)"
@@ -7511,7 +7604,7 @@ let run_views ~registry ~profile ~finish =
       check ("a closed block menu cannot consume another menu's " ^ key)
         (not !consumed)) ["ArrowDown";"Enter"];
     check "block-menu listeners cannot focus or activate foreign menu items" (!foreign_actions=0);
-    let cm : Popups_state.cm = {epoch=0;cx=0.;cy=0.;atop=0.;flip=false;block_id="context-fixture";occurrence_id=None;occurrence_type=None;scope="main";
+    let cm : Popups_state.cm = {epoch=0;cx=0.;cy=0.;atop=0.;abot=0.;flip=false;block_id="context-fixture";occurrence_id=None;occurrence_type=None;scope="main";
       multi=false;entries=[Ci_item ("Action",None,"fixture-action")];
       sub_open=(-1);sub_xy=(0.,0.);sub_focus_first=false;highlighted=None;tag=None;ref_target=None;link_target=None;
       math_tex=None} in
@@ -8464,6 +8557,42 @@ let run_views ~registry ~profile ~finish =
     check "Palette Escape restores the edit session captured when it opened"
       (!restored_edits = [target]
        && not (Cmdk_state.get search_st).open_);
+    let cancel_edit () =
+      restored_edits := [];
+      open_search pages;
+      Cmdk_state.set search_st {(Cmdk_state.get search_st) with
+        restore_edit_at_open=Some target};
+      escape () in
+    let read = !Runtime.read_model in
+    cancel_edit ();
+    Fun.protect ~finally:(fun () -> Runtime.read_model := read) (fun () ->
+      Runtime.read_model := (fun () -> {(read ()) with repo=Some "replacement-graph"});
+      drain ();
+      check "Palette cancellation respects a graph switch" (!restored_edits = []));
+    let scheduler = Signal.signal_owner (Signal.value search_st.Cmdk_state.vs) in
+    let old_editor = !Editor_state.st and old_dialogs = !Dialogs_state.st in
+    Fun.protect ~finally:(fun () ->
+      Editor_state.st := old_editor; Dialogs_state.st := old_dialogs) (fun () ->
+      Editor_state.st := Some (Signal.state scheduler Editor_state.initial);
+      Dialogs_state.st := Some (Signal.state scheduler Dialogs_state.initial);
+      cancel_edit ();
+      let newer = Editor_state.mk_editing ~uuid:"block-under-edit" ~scope:"main"
+          ~buffer:"new" ~base:"new" () in
+      Editor_state.st := Some (Signal.state scheduler
+        {Editor_state.initial with editing = Some newer});
+      drain ();
+      check "Palette cancellation leaves a newer editor in the same block alone"
+        (!restored_edits = []);
+      cancel_edit ();
+      Dialogs_state.st := Some (Signal.state scheduler
+        {Dialogs_state.initial with order = [Dialogs_state.Confirm]});
+      drain ();
+      check "Palette cancellation respects a newer dialog" (!restored_edits = []));
+    cancel_edit ();
+    Cmdk_state.set search_st {Cmdk_state.initial_view with open_=true};
+    Cmdk_state.close search_st;
+    drain ();
+    check "Reopening and closing the palette cancels the old return" (!restored_edits = []);
     let selection () = incr restored_selections in
     restored_selections := 0;
     open_search pages;

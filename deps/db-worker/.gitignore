@@ -7,3 +7,4 @@ vendor/sqlite3/sqlite3.h
 vendor/sqlite3/sqlite3ext.h
 dune.lock/
 compile_commands.json
+bin/build_metadata.ml

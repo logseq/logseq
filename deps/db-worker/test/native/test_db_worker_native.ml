@@ -534,6 +534,32 @@ let test_create_only_initialization_failure_removes_only_created_storage () =
          && not (Sys.file_exists (search_db ^ "-wal"))
          && not (Sys.file_exists (search_db ^ "-shm"))))
 
+let test_create_only_preserves_existing_search_database () =
+  with_repo_env (fun () ->
+      let repo = "create-only-existing-search" in
+      let path = Endpoint_search.search_db_path repo in
+      let with_search f =
+        let db = Sqlite.open_db ~path in
+        Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () -> f db)
+      in
+      with_search (fun db ->
+          ignore (Sqlite.exec db ~sql:"create table sentinel as select 42 as value" ~bind:[||]));
+      ignore
+        (await_error
+           (Dispatcher.invoke "thread-api/create-or-open-db"
+              [ Wire.String repo
+              ; Wire.Map
+                  [ kw "create-only?", Wire.Bool true
+                  ; kw "datoms", Wire.String "bad transit" ] ]));
+      check "failed creation removes only the new graph database"
+        (not (Sys.file_exists (Endpoint_lifecycle.db_path repo)));
+      check "failed creation preserves the existing search database"
+        (Sys.file_exists path && with_search (fun db ->
+             Sqlite.query db ~sql:"select name from sqlite_master where type='table'" ~bind:[||]
+             = [ [| Sqlite.Text "sentinel" |] ]
+             && Sqlite.query db ~sql:"select value from sentinel" ~bind:[||]
+             = [ [| Sqlite.Integer 42L |] ])))
+
 let test_create_only_foreign_data_during_open_is_preserved () =
   with_repo_env (fun () ->
       let repo = "create-only-foreign-race" in
@@ -590,6 +616,28 @@ let test_binary_import_preserves_existing_graph_on_invalid_payload () =
           ~finally:(fun () -> close_in_noerr ic)
           (fun () -> In_channel.input_all ic) in
       check "invalid import leaves the existing database untouched" (after = before))
+
+let test_file_import_uses_staged_copy () =
+  with_repo_env (fun () ->
+      let repo = "file-import-target" in
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+      let payload = match invoke "thread-api/export-db-binary" [ Wire.String repo ] with
+        | Wire.Binary bytes -> bytes
+        | _ -> failwith "expected binary export"
+      in
+      let import id = Dispatcher.invoke "thread-api/import-db-file"
+          [ Wire.String repo; Wire.String id ] in
+      let id = String.make 32 'a' in
+      let dir = Filename.concat (Endpoint_lifecycle.db_dir repo) (".sqlite-import-" ^ id) in
+      let path = Filename.concat dir "db.sqlite" in
+      ignore (await (File_sys.mkdir_p dir));
+      ignore (await (File_sys.write_binary path payload));
+      check "a filesystem path is not an import id"
+        (match await_error (import path) with Invalid_argument _ -> true | _ -> false);
+      ignore (await (import id));
+      check "the staged copy was consumed" (not (Sys.file_exists path));
+      check "file import opens the installed graph"
+        (Option.is_some (Worker_state.datascript_conn repo)))
 
 (* (deftest complete-datoms-import-invalidates-existing-search-db-test ...) *)
 let test_complete_datoms_import () =
@@ -1673,7 +1721,7 @@ let expected_db_core_thread_apis =
   ; "thread-api/db-sync-rehydrate-large-titles"
   ; "thread-api/db-sync-import-prepare"; "thread-api/db-sync-import-rows-chunk"
   ; "thread-api/db-sync-import-finalize"; "thread-api/release-access-handles"
-  ; "thread-api/db-exists"; "thread-api/export-db-binary"
+  ; "thread-api/db-exists"; "thread-api/export-db-binary"; "thread-api/export-zip-snapshot"
   ; "thread-api/import-file-graph"; "thread-api/cancel-import-file-graph"
   ; "thread-api/export-client-ops-db-binary"
   ; "thread-api/backup-db-sqlite"; "thread-api/import-db-binary"
@@ -2182,6 +2230,60 @@ let count_kvs_rows (db : Sqlite.db) =
   | [ [| Sqlite.Integer n |] ] -> Int64.to_int n
   | _ -> Alcotest.fail "expected a kvs row count"
 
+let test_backup_undo_assets () =
+  with_repo_env (fun () ->
+    let repo = "backup-undo-assets" in
+    let open Datascript in
+    let open_graph () =
+      ignore (invoke "thread-api/create-or-open-db" [ Wire.String repo ]);
+      Option.get (Worker_state.datascript_conn repo)
+    in
+    let uuid = "0180a55d-0000-7000-0000-000000009911" in
+    let add conn ext =
+      ignore (transact_conn conn
+        [ Add (Temp_id "image", "block/uuid", Uuid uuid)
+        ; Add (Temp_id "image", "logseq.property.asset/type", String ext) ])
+    in
+    let remove conn =
+      ignore (transact_conn conn [RetractEntity (Lookup_ref ("block/uuid", Uuid uuid))])
+    in
+    let options = Wire.Map [Wire.Keyword "asset-exclusions?", Wire.Bool true] in
+    let excluded () =
+      let result = invoke "thread-api/export-zip-snapshot" [Wire.String repo] in
+      Wire.get "excluded-assets" result
+    in
+    let conn = open_graph () in
+    add conn "png";
+    remove conn;
+    let deleted = Some (Wire.Array [Wire.String (uuid ^ ".png")]) in
+    check "deleted file is excluded" (excluded () = deleted);
+    ignore (invoke "thread-api/close-db" [Wire.String repo]);
+    let conn = open_graph () in
+    check "exclusion survives reopening" (excluded () = deleted);
+    add conn "png";
+    check "undo restores file to backup" (excluded () = Some (Wire.Array []));
+    let server = create_conn ~schema:(Db_schema.schema ()) () in
+    Sync_state.set_server_conn repo server;
+    Fun.protect ~finally:(fun () -> Sync_state.drop_server_conn repo) (fun () ->
+        let blocked () =
+          try ignore (excluded ()); false
+          with Failure message -> message = "Asset changes must finish syncing before ZIP export"
+        in
+        check "pending undo cannot leak a file into the confirmed snapshot" (blocked ());
+        add server "png";
+        check "confirmed restore includes the file" (excluded () = Some (Wire.Array []));
+        remove conn;
+        check "pending deletion cannot leave a broken backup" (blocked ());
+        add conn "png");
+    remove conn;
+    check "redo excludes file again" (excluded () = deleted);
+    add conn "jpg";
+    check "restoring a different extension does not expose the old file" (excluded () = deleted);
+    let dst = Filename.concat (Filename.temp_dir "backup-undo" "") "db.sqlite" in
+    let result = invoke "thread-api/backup-db-sqlite" [Wire.String repo; Wire.String dst; options] in
+    check "streamed backup applies the same exclusions"
+      (Wire.get "excluded-assets" result = deleted))
+
 let test_backup_compacts_snapshot () =
   with_repo_env (fun () ->
     let repo = "backup-gc-graph" in
@@ -2239,6 +2341,8 @@ let cases : unit Alcotest.test_case list =
       test_create_only_create_or_open_protects_existing_graphs
   ; Alcotest.test_case "create-only-initialization-failure-removes-created-storage" `Quick
       test_create_only_initialization_failure_removes_only_created_storage
+  ; Alcotest.test_case "create-only-preserves-existing-search-database" `Quick
+      test_create_only_preserves_existing_search_database
   ; Alcotest.test_case "create-only-foreign-data-during-open-is-preserved" `Quick
       test_create_only_foreign_data_during_open_is_preserved
   ; Alcotest.test_case "search-db-storage-budget" `Quick test_search_db_storage_budget
@@ -2248,6 +2352,8 @@ let cases : unit Alcotest.test_case list =
       test_binary_import_requires_graph_root
   ; Alcotest.test_case "binary-import-preserves-existing-graph-on-invalid-payload" `Quick
       test_binary_import_preserves_existing_graph_on_invalid_payload
+  ; Alcotest.test_case "file-import-uses-staged-copy" `Quick
+      test_file_import_uses_staged_copy
   ; Alcotest.test_case "import-normalizes-graph-identity" `Quick
       test_import_normalizes_graph_identity
   ; Alcotest.test_case
@@ -2327,6 +2433,7 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "thread-api-export-client-ops-db-binary-supports-normalized-browser-client-ops-path-test"
       `Quick test_export_client_ops_normalized_path
+  ; Alcotest.test_case "backup-undo-assets" `Quick test_backup_undo_assets
   ; Alcotest.test_case "backup-db-sqlite-compacts-snapshot-test" `Quick
       test_backup_compacts_snapshot
   ; Alcotest.test_case "thread-api-db-core-registers-all-thread-apis-test"

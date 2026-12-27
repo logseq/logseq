@@ -425,7 +425,7 @@ let main_content (ms : Model.t Signal.signal) : t =
                               an unbroken flex column so the island
                               can grow to the viewport; other routes
                               keep the plain block wrapper *)
-                           column ~key:"content-wrap" ~grow:1. ~min_height:0
+                           column ~key:"content-wrap-plugin" ~grow:1. ~min_height:0
                              [ Page.region ms ]
                        else
                            box ~key:"content-wrap"
@@ -562,7 +562,7 @@ let leading_overlay ms : t =
     ; Ui_components.Prop.inset_left 0.
     ; Ui_components.Prop.z_index 30 ]
     (row ~key:"leading-overlay" ~height:48 ~min_height:48 ~cross:`center
-       ~padding_horizontal:8
+       ~padding_horizontal:8 ~style_class:"cp__leading-toolbar"
        [ Left_sidebar_view.when_enabled ms (fun () -> left_menu_button ()); search_button () ])))
 
 let shell (ms : Model.t Signal.signal) : t =

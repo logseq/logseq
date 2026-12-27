@@ -24,7 +24,7 @@ pnpm --dir "$root/libs" run typecheck:quickjs
 dune_in "$ui" build --build-dir="$ui/_build/quickjs-sdk" \
   native/logseq_ui_native.cmxa js_app test/quickjs/sdk_read_probe.exe \
   test/quickjs/sdk_command_probe.exe test/quickjs/package_probe.exe test/quickjs/ui_probe.exe
-dune_in "$ui" runtest --build-dir="$ui/_build/quickjs-sdk" test/quickjs
+dune_in "$ui" runtest --force --build-dir="$ui/_build/quickjs-sdk" test/quickjs
 pnpm --dir "$root/libs" run build:quickjs \
   --env "plugin=$ui/test/quickjs/read_plugin.ts" --env "output=$run/plugin.mjs"
 env -i HOME="$run/state" PATH="$prefix/bin:$PATH" \

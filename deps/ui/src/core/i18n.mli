@@ -1,5 +1,5 @@
 val contains : string -> string -> bool
-val index_ci : string -> string -> int option
+val index_ci : ?start:int -> string -> string -> int option
 val contains_ci : string -> string -> bool
 val replace_all : string -> pat:string -> rep:string -> string
 val sub : string -> string list -> string

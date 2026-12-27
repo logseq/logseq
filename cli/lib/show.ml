@@ -880,11 +880,12 @@ let unique_preserve_order values =
 
 let property_key_namespace key =
   let key = strip_keyword_prefix key in
-  key <> "logseq.property/status"
-  && (not (string_starts_with ~prefix:"logseq.property/created-" key))
-  && (string_starts_with ~prefix:"user.property/" key
-     || string_starts_with ~prefix:"logseq.property/" key
-     || string_starts_with ~prefix:"logseq.property." key)
+  key = "block/alias"
+  || (key <> "logseq.property/status"
+     && (not (string_starts_with ~prefix:"logseq.property/created-" key))
+     && (string_starts_with ~prefix:"user.property/" key
+        || string_starts_with ~prefix:"logseq.property/" key
+        || string_starts_with ~prefix:"logseq.property." key))
 
 let property_entity_hidden value =
   Edn_util.get_bool value "logseq.property/hide?" = Some true
@@ -1014,6 +1015,25 @@ let fallback_property_title key =
   | Some value when value <> "" -> value
   | _ -> key
 
+let format_float value = Js.Float.toString value
+
+let property_value_text_from_entity value =
+  match Edn_util.get value "logseq.property/value" with
+  | None -> None
+  | Some prop_val -> (
+      match nonblank_string (Edn_util.as_string_like prop_val) with
+      | Some text -> Some text
+      | None -> (
+          match
+            ( Edn_util.as_bool prop_val,
+              Edn_util.as_int64 prop_val,
+              Edn_util.as_float prop_val )
+          with
+          | Some b, _, _ -> Some (string_of_bool b)
+          | _, Some i, _ -> Some (Int64.to_string i)
+          | _, _, Some f -> Some (format_float f)
+          | _ -> None))
+
 let entity_label_from_value value =
   match nonblank_string (Edn_util.get_string value "block/title") with
   | Some title -> Some title
@@ -1021,9 +1041,7 @@ let entity_label_from_value value =
       match nonblank_string (Edn_util.get_string value "block/name") with
       | Some name -> Some name
       | None -> (
-          match
-            nonblank_string (Edn_util.get_string value "logseq.property/value")
-          with
+          match property_value_text_from_entity value with
           | Some value -> Some value
           | None -> (
               match nonblank_string (Edn_util.get_string value "db/ident") with
@@ -1196,7 +1214,7 @@ let scalar_property_value_text value =
   | Some text, _, _, _ -> Some (strip_keyword_prefix text)
   | _, Some bool, _, _ -> Some (string_of_bool bool)
   | _, _, Some int, _ -> Some (Int64.to_string int)
-  | _, _, _, Some float -> Some (string_of_float float)
+  | _, _, _, Some float -> Some (format_float float)
   | _ -> None
 
 let rec property_value_items metadata value =

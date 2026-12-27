@@ -413,6 +413,37 @@ let test_save_debounce (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_leading_blank_line (h : host) =
+  let title = {js|中😀 text|js} in
+  let uuid = "b1" in
+  stage_page h [Test_check.block uuid title];
+  set_editing ~uuid ~buffer:title ~caret:0 ~base:title;
+  install_worker ~repo:h.repo h;
+  Editor_keys.apply_input uuid (EI.Key (EM.key_ev ~shift:true "Enter", false));
+  Editor_keys.apply_input uuid (EI.Insert "New ");
+  let* () = Ops.flush_pending_save () in
+  check "Autosave retains the leading blank line during editing"
+    (current_titles () = ["\nNew " ^ title]);
+  A.exit_edit ~select:true;
+  let* () = settle h 40 in
+  check "Exiting after autosave removes the leading blank line from the stored title"
+    (A.model_title uuid = "New " ^ title);
+  reset_editor ();
+  let stored = "\n" ^ title in
+  stage_page h [Test_check.block uuid stored];
+  A.enter_edit uuid 1;
+  let* () = settle h 40 in
+  check "An existing leading blank line is reachable in the editor"
+    ((editing_now ()).S.buffer = stored);
+  Editor_keys.apply_input uuid (EI.Key (EM.key_ev "Backspace", false));
+  check "Backspace removes only the leading line break"
+    ((editing_now ()).S.buffer = title && (editing_now ()).S.model.EM.caret = 0);
+  A.blur_commit ();
+  let* () = settle h 40 in
+  check "The blank line stays removed on blur" (A.model_title uuid = title);
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_acknowledged_save_before_broadcast (h : host) =
   let* () = settle h 40 in
   let rec run = function
@@ -2851,6 +2882,57 @@ let test_comment_current_context (h : host) =
           !ops);
   check "comment creation leaves the original block editor"
     (S.editing () = None);
+  reset_editor ();
+  stage_page h [ Test_check.block "code" "before" ];
+  install_worker ~repo:h.repo { h with base_handler };
+  events := [];
+  set_editing ~uuid:"code" ~buffer:"before" ~caret:0 ~base:"before";
+  let previous = !S.code_buffer_of in
+  Fun.protect ~finally:(fun () -> S.code_buffer_of := previous) (fun () ->
+      S.code_buffer_of := (function "code" -> Some "after" | _ -> None);
+      Comments.add_comment ());
+  check "comment waits for the live code edit to commit" (not (List.mem "ensure" !events));
+  let* () = h.wait_ms 450 in
+  check "comment opens after the live code edit" (!events = [ "save"; "ensure" ]);
+  reset_editor ();
+  let source = "#+BEGIN_SRC clojure :results\n#+END_SRC" in
+  let raw = Test_check.block "source" source in
+  let body, save = Editor_actions.code_document raw in
+  check "syncing an unfocused source sends only its body and round trips once"
+    (body = "" && save body = source);
+  let literal, write = Editor_actions.code_document
+      { raw with Model.block_display_type = Some "code" } in
+  check "a code block containing literal fences keeps them in its document"
+    (literal = source && write "new" = "new");
+  stage_page h [ raw ];
+  set_editing ~uuid:"source" ~buffer:source ~caret:0 ~base:source;
+  install_worker ~repo:h.repo { h with base_handler };
+  events := [];
+  Fun.protect ~finally:(fun () -> S.code_buffer_of := previous) (fun () ->
+      S.code_buffer_of := (function "source" -> Some "" | _ -> None);
+      check "an empty source body preserves the declaration"
+        (Editor_actions.live_buffer "source" = source);
+      check "editing the body keeps the source declaration and terminator"
+        (Editor_actions.code_source "source" "中文😀" =
+           "#+BEGIN_SRC clojure :results\n中文😀\n#+END_SRC");
+      Comments.add_comment ());
+  let* () = h.wait_ms 50 in
+  check "comment on an empty source opens its own thread without changing the block"
+    (!events = [ "ensure" ] && !ops = []);
+  reset_editor ();
+  stage_page h [ Test_check.block "pending" "unchanged" ];
+  install_worker ~repo:h.repo { h with base_handler };
+  events := [];
+  set_editing ~uuid:"pending" ~buffer:"unchanged" ~caret:0 ~base:"unchanged";
+  Editor_actions.request_focus "pending" 0;
+  let focus = Option.get !S.pending_focus in
+  focus.S.focus_click <- Some (1., 2., 3.);
+  Comments.add_comment ();
+  check "comment waits for click focus" (!events = []);
+  focus.S.focus_click <- None;
+  Editor_actions.drain_pending_focus_actions ();
+  let* () = h.wait_ms 40 in
+  check "focus replay opens one thread without a redundant save" (!events = [ "ensure" ]);
   reset_editor ();
   stage_page h [ Test_check.block "blank" "" ];
   install_worker ~repo:h.repo h;
@@ -7448,6 +7530,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_authoritative_route_miss h in
   let* () = test_composition h in
   let* () = test_save_debounce h in
+  let* () = test_leading_blank_line h in
   let* () = test_acknowledged_save_before_broadcast h in
   let* () = test_embed_persists_erased_buffer h in
   let* () = test_pending_save_order h in

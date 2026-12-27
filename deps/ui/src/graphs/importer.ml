@@ -1027,7 +1027,7 @@ let run_files kind files =
 let ink = "var(--lx-gray-12, var(--ls-secondary-text-color))"
 let muted = "var(--lx-gray-11, var(--ls-primary-text-color))"
 
-let source_button active (source : import_source) =
+let source_button active pick_source (source : import_source) =
   let symbol =
     match source.symbol with
     | Logo url -> image ~url ~alt:"" ~width:30 ~height:30 ~corner_radius:7 []
@@ -1040,8 +1040,7 @@ let source_button active (source : import_source) =
     (Ui_components.button ~key:source.id ~accessibility_identifier:source.id
        ~label:source.label ~text:"" ~variant:`ghost ~text_alignment:`start
        ~disabled:(reactive Option.is_some active)
-       ~on_press:(fun () -> Ui_services.files_pick_files ~accept:source.accept
-           ~directory:source.directory (run_files source.id))
+       ~on_press:(fun () -> pick_source source)
        ~main:`start ~cross:`center ~gap:12 ~min_width:0 ~padding_horizontal:10
        ~padding_vertical:6 ~corner_radius:8
        [ symbol
@@ -1053,13 +1052,13 @@ let source_button active (source : import_source) =
                ~line_height:"18px" ~min_width:0 ~white_space:`normal ~foreground:muted [] ]
        ; icon ~name:(`app "chevron-right") ~point_size:16 ~foreground:muted [] ])
 
-let source_group active (title, sources) =
+let source_group active pick_source (title, sources) =
   column ~gap:7 ~min_width:0
     [ heading ~level:`h2 ~as_:`H2 ~font_size:"13px" ~line_height:"18px"
         ~font_weight:500 ~foreground:muted ~margin:0 ~value:title []
     ; column ~min_width:0 ~padding:4 ~corner_radius:12 ~border_width:1
         ~border_color:"var(--lx-gray-06, var(--ls-border-color))"
-        (List.map (source_button active) sources) ]
+        (List.map (source_button active pick_source) sources) ]
 
 let progress ctx state =
   let active = Signal.value state in
@@ -1082,6 +1081,17 @@ let progress ctx state =
 
 let article ctx =
   let state = active_import_st ctx in
+  let picker_generation = ref 0 in
+  let pick_source source =
+    incr picker_generation;
+    let request = !picker_generation in
+    let prompt = (Dialogs_state.value ()).prompt in
+    Ui_services.files_pick_files ~accept:source.accept ~directory:source.directory
+      (fun files ->
+        if Ui_effect.alive ctx.Lui_ui.ui_scope && request = !picker_generation
+           && (Dialogs_state.value ()).prompt == prompt then
+          run_files source.id files)
+  in
   column ~key:"import" ~accessibility_identifier:"import-options" ~min_width:0 ~gap:18
     [ column ~gap:5 ~min_width:0
         [ heading ~level:`h1 ~as_:`H1 ~font_size:"26px" ~line_height:"34px"
@@ -1090,7 +1100,7 @@ let article ctx =
             ~white_space:`normal ~value:(T.t "import/destination") [] ]
     ; progress ctx state
     ; column ~accessibility_identifier:"import-choices" ~gap:18 ~min_width:0
-        (List.map (source_group (Signal.value state)) (groups ())) ]
+        (List.map (source_group (Signal.value state) pick_source) (groups ())) ]
 
 let view () : t =
   Lui_elements.scoped (fun ctx ->

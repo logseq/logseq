@@ -4,7 +4,7 @@
    /<graph-sans-logseq_db_>/assets/<name>. *)
 
 open Promise_ext
-type pfs
+type pfs = Platform.pfs
 
 external window_pfs : pfs Js.Undefined.t = "pfs" [@@mel.scope "window"]
 
@@ -18,19 +18,10 @@ external pfs_stat
   -> pfs_stat_result Js.Promise.t = "stat"
   [@@mel.send]
 
-external pfs_mkdir : pfs -> string -> unit Js.Promise.t = "mkdir"
-  [@@mel.send]
-
 external pfs_read
   :  pfs
   -> string
   -> Js.Typed_array.Uint8Array.t Js.Promise.t = "readFile" [@@mel.send]
-
-external pfs_write
-  :  pfs
-  -> string
-  -> Js.Typed_array.Uint8Array.t
-  -> unit Js.Promise.t = "writeFile" [@@mel.send]
 
 external pfs_unlink : pfs -> string -> unit Js.Promise.t = "unlink"
   [@@mel.send]
@@ -140,22 +131,36 @@ let repo_dir repo = "/" ^ strip_db_prefix repo
 let assets_dir repo = repo_dir repo ^ "/assets"
 let asset_path repo name = assets_dir repo ^ "/" ^ name
 
-let unit_promise () = Js.Promise.resolve ()
+let cache_key repo name = repo, name
+let url_cache = Hashtbl.create 17
+let media_signals = Hashtbl.create 8
+let pending_reads = Hashtbl.create 8
 
-(* recursive mkdir -p over pfs (no recursive option in lightning-fs) *)
-let rec ensure_dir p dir =
-  if dir = "" || dir = "/" || dir = "." then unit_promise ()
-  else
-    (let* _ = pfs_stat p dir in
-    unit_promise ())
-    |> Js.Promise.catch (fun _ ->
-           let parent = Filename.dirname dir in
-           let* () = ensure_dir p parent in
-           pfs_mkdir p dir)
+let invalidate key =
+  Hashtbl.remove pending_reads key;
+  match Hashtbl.find_opt url_cache key with
+  | None -> ()
+  | Some url ->
+      Hashtbl.remove url_cache key;
+      Webapi.Url.revokeObjectURL url
 
-let url_cache : (string, string) Hashtbl.t = Hashtbl.create 17
+let clear_url ~repo ~name =
+  let key = cache_key repo name in
+  Hashtbl.remove media_signals key;
+  invalidate key
 
-let cache_key repo name = repo ^ "|" ^ name
+let clear_repo_urls ~repo =
+  let clear table =
+    Hashtbl.filter_map_inplace
+      (fun (owner, _) value -> if owner = repo then None else Some value) table
+  in
+  clear media_signals;
+  clear pending_reads;
+  Hashtbl.filter_map_inplace
+    (fun (owner, _) url ->
+      if owner <> repo then Some url
+      else (Webapi.Url.revokeObjectURL url; None))
+    url_cache
 
 (* rewritten files must not keep serving their stale object URL —
    write_asset is the single funnel for asset writes, so invalidation
@@ -170,9 +175,9 @@ let write_asset ~repo ~name ~u8 =
   | Some p ->
       (* parent of the full path, not just the assets root: plugin asset
          files can live in subdirectories (boards/x.ext) *)
-      let* () = ensure_dir p (Filename.dirname (asset_path repo name)) in
-      let* () = pfs_write p (asset_path repo name) u8 in
-      Hashtbl.remove url_cache (cache_key repo name);
+      let* () = Platform.pfs_ensure_dir p (Filename.dirname (asset_path repo name)) in
+      let* () = Platform.pfs_write_file p (asset_path repo name) u8 in
+      invalidate (cache_key repo name);
       !on_asset_written ~repo ~name;
       Js.Promise.resolve ()
 
@@ -218,14 +223,15 @@ let read_asset ~repo ~name =
   | None -> Js.Promise.reject (Failure "window.pfs is not available")
   | Some p -> pfs_read p (asset_path repo name)
 
-let backup_entries ~repo =
+let backup_entries ~repo ~include_file =
   if Lui_web_desktop.available () then
     let* result = desktop_assets repo [] in
     match result with
     | Wire.Array entries ->
         Js.Promise.resolve (List.map (function
           | Wire.Array [Wire.String name; Wire.Binary data] -> name, data
-          | _ -> failwith "Invalid native asset entry") entries)
+          | _ -> failwith "Invalid native asset entry") entries
+          |> List.filter (fun (name, _) -> include_file name))
     | _ -> failwith "Invalid native assets"
   else match Js.Undefined.toOption window_pfs with
   | None -> Js.Promise.reject (Failure "window.pfs is not available")
@@ -253,7 +259,7 @@ let backup_entries ~repo =
           let* entries = Js.Promise.all (Array.map (fun name ->
               let child_rel = if rel = "" then name else rel ^ "/" ^ name in
               let* stat = pfs_stat p (asset_path repo child_rel) in
-              if stat.type_ = "file" then
+              if stat.type_ = "file" && include_file ("assets/" ^ child_rel) then
                 let* data = pfs_read p (asset_path repo child_rel) in
                 let payload = String.init (Js.Typed_array.Uint8Array.length data)
                     (fun i -> Char.chr (Js.Typed_array.Uint8Array.unsafe_get data i)) in
@@ -265,19 +271,14 @@ let backup_entries ~repo =
         in
         collect ""
 
-(* (repo,name) -> object URL, cached so re-renders reuse it; revoked in
-   delete_asset *)
+(* (repo,name) -> object URL, cached so re-renders reuse it; revoked when
+   the rendered asset is invalidated or its file is deleted. *)
+
+external finally : 'a Js.Promise.t -> (unit -> unit [@u]) -> 'a Js.Promise.t
+  = "finally" [@@mel.send]
 
 external make_url : Webapi.Blob.t -> string = "createObjectURL"
   [@@mel.scope "URL"]
-
-let clear_url ~repo ~name =
-  let k = cache_key repo name in
-  match Hashtbl.find_opt url_cache k with
-  | Some url ->
-      Hashtbl.remove url_cache k;
-      Webapi.Url.revokeObjectURL url
-  | None -> ()
 
 let delete_asset ~repo ~name =
   match Js.Undefined.toOption window_pfs with
@@ -313,12 +314,25 @@ let object_url ~repo ~name ~mime : string Js.Promise.t =
   match Hashtbl.find_opt url_cache k with
   | Some url -> Js.Promise.resolve url
   | None ->
-      let* u8 = read_asset ~repo ~name in
-      let blob =
-        Web_dom.make_blob [| u8 |]
-          (Web_dom.json_props
-             [ ("type", Js.Json.string mime) ])
-      in
-      let url = make_url blob in
-      Hashtbl.replace url_cache k url;
-      Js.Promise.resolve url
+      match Hashtbl.find_opt pending_reads k with
+      | Some (_, pending) -> pending
+      | None ->
+          (* A late read must not repopulate a deleted or rewritten file. *)
+          let token = ref () in
+          let current () =
+            match Hashtbl.find_opt pending_reads k with
+            | Some (id, _) -> id == token
+            | None -> false
+          in
+          let pending =
+            finally (let* u8 = read_asset ~repo ~name in
+             if not (current ()) then failwith "Asset read invalidated";
+             let blob = Web_dom.make_blob [| u8 |]
+                 (Web_dom.json_props [ "type", Js.Json.string mime ]) in
+             let url = make_url blob in
+             Hashtbl.replace url_cache k url;
+             Js.Promise.resolve url)
+              (fun [@u] () -> if current () then Hashtbl.remove pending_reads k)
+          in
+          Hashtbl.replace pending_reads k (token, pending);
+          pending

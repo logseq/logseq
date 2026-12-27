@@ -27,9 +27,10 @@ open Promise_ext
 
 let contains = Str_util.contains
 
-let index_ci hay needle =
+let index_ci ?(start = 0) hay needle =
   let lh = String.length hay and ln = String.length needle in
-  if ln = 0 || ln > lh then None
+  if start < 0 || start > lh then invalid_arg "I18n.index_ci start out of bounds";
+  if ln = 0 || start + ln > lh then None
   else
     let first = Char.lowercase_ascii (String.unsafe_get needle 0) in
     let rec match_rest i k =
@@ -45,7 +46,7 @@ let index_ci hay needle =
       else if match_rest i 1 then Some i
       else go (i + 1)
     in
-    go 0
+    go start
 
 let contains_ci hay needle =
   String.length needle = 0 || (index_ci hay needle <> None)

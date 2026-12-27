@@ -42,6 +42,8 @@ let unregister_font_files = List.iter unregister_font_file
 module Shell = struct
   include Lui_shell
 
+  let open_dialog_async ?dirs:_ ?files:_ ?multi:_ ?filters:_ _callback = false
+
   let pump () = ()
 
   external default_browser_path : unit -> string option = "logseq_native_default_browser_path"

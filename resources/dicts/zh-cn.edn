@@ -516,7 +516,10 @@
  :command.shell/run "运行 Git 命令"
 
  :command.tabs/close "关闭标签页"
+ :command.tabs/new "新建标签页"
+ :command.tabs/next "下一个标签页"
  :command.tabs/next-pane "聚焦下一个窗格"
+ :command.tabs/prev "上一个标签页"
  :command.tabs/prev-pane "聚焦上一个窗格"
  :command.tabs/split "在分屏中打开"
 

@@ -229,28 +229,45 @@ let code_row = function
   | Outliner_projection.Block {block={block_display_type=Some "code"; _}; _} -> true
   | _ -> false
 
-let initial_property_height row =
+let initial_extra_height row =
   let module P = Properties_state in
   let from_cache key height =
     match P.primed_area key with Some data -> float (height data) | None -> 0. in
   match row with
   | Outliner_projection.Header {page; _} ->
-      (match page.page_uuid with
-       | Some uuid when not (page.page_is_tag || page.page_is_property
-           || Editor_state.String_set.mem uuid (Editor_state.read ()).collapsed) ->
-           from_cache (P.page_area_key uuid) (P.panel_height ~margin:P.page_panel_margin)
-       | _ -> 0.)
-  | Block {block; scope; _} when P.block_needs_area block ->
-      (match block.block_uuid with
-       | Some uuid when not (Editor_state.effective_collapsed ~scope block) ->
-           from_cache ("block:" ^ uuid) P.block_properties_height
-       | _ -> 0.)
-  | Block _ | Footer _ -> 0.
+      let panel =
+        match page.page_uuid with
+        | Some uuid when not (page.page_is_tag || page.page_is_property
+            || Editor_state.String_set.mem uuid (Editor_state.read ()).collapsed) ->
+            from_cache (P.page_area_key uuid) (P.panel_height ~margin:P.page_panel_margin)
+        | _ -> 0. in
+      40. +. panel
+  | Block {block; scope; _} ->
+      let title = block.block_title in
+      let single_line = not (String.contains title '\n') in
+      let heading =
+        match block.block_heading with
+        | Some 1 -> 44.
+        | Some 2 -> 36.
+        | Some 3 -> 24.
+        | _ -> 0. in
+      let wrap =
+        let len = String.length title in
+        if single_line && len > 80 then 24. *. float ((len - 1) / 80) else 0. in
+      let panel =
+        if P.block_needs_area block then
+          match block.block_uuid with
+          | Some uuid when not (Editor_state.effective_collapsed ~scope block) ->
+              from_cache ("block:" ^ uuid) P.block_properties_height
+          | _ -> 0.
+        else 0. in
+      (if single_line then 4. else 0.) +. heading +. wrap +. panel
+  | Footer _ -> 0.
 
 (* The full source stays available to editor operations. Only nearby rows
    and pinned controls have a native subtree. A gap preserves the measured
    height of each contiguous run of unmounted rows. *)
-let window_rows ?can_preview_journal ~preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_window_target ~on_end source : t =
+let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_window_target ~on_end source : t =
  Lui_elements.custom (fun ctx parent ->
   let journals = Option.is_some can_preview_journal in
   let key = Outliner_projection.key in
@@ -334,7 +351,8 @@ let window_rows ?can_preview_journal ~preview_row ~mount ~estimate_height ~estim
        without loading any more rows or expanding the preview window. *)
     let keep_margin = match bounds.motion with
       | Steady -> 0.
-      | Fling | Settling -> (bounds.visible_stop -. bounds.visible_start) *. 0.5 in
+      | Fling | Settling ->
+          Float.min 240. ((bounds.visible_stop -. bounds.visible_start) *. 0.5) in
     let keep_start = bounds.start -. keep_margin and keep_stop = bounds.stop +. keep_margin in
     let today = Dates.today_journal_day () in
     let flush_gap () =
@@ -347,11 +365,17 @@ let window_rows ?can_preview_journal ~preview_row ~mount ~estimate_height ~estim
     (* Primed panels occupy space before the first measurement. Use their
        height only to choose the first batch, leaving gaps and chunk totals
        in the same coordinate system as the measurement corrections. *)
+    let object_page =
+      match projection.sections with
+      | [section] ->
+          let page = section.section.page in
+          page.page_is_tag || page.page_is_property
+      | _ -> false in
     let initial = bounds.revision = 0 && not !exporting && needed = []
       && match projection.sections with
          | [section] -> not section.section.page.page_outline_pending
          | _ -> false in
-    let mount_stop = ref bounds.stop in
+    let mount_stop = ref (if initial && object_page then 0. else bounds.stop) in
     let visit id row height =
       let first = offsets.offset in
       let last = first +. height in
@@ -359,14 +383,10 @@ let window_rows ?can_preview_journal ~preview_row ~mount ~estimate_height ~estim
       let pinned = List.mem id needed in
       let nearby = first < !mount_stop && last > bounds.start in
       if initial && first < bounds.stop then begin
-        if not nearby then begin
-          mount_debt := true;
-          (* Keep the original code editor load on navigation so the
-             first wheel event does not have to link the editor plugin. *)
-          if code_row row then ignore (Native_code_backend.load ())
-        end
+        if not nearby then
+          mount_debt := true
         else if not (Hashtbl.mem measured id) then
-          mount_stop := !mount_stop -. initial_property_height row
+          mount_stop := !mount_stop -. initial_extra_height row
       end;
       (* Today's queries load asynchronously. Remounting that one footer
          briefly removes the results and moves every subsequent date. *)
@@ -393,14 +413,17 @@ let window_rows ?can_preview_journal ~preview_row ~mount ~estimate_height ~estim
       (* A jump can leave no mounted row to anchor the landing. Keep the
          estimated space of cold rows above it until they enter the viewport. *)
       let previewable = fresh && (pending || match can_preview_journal, row with
-        | Some eligible, _ -> eligible row
+        | Some eligible, _ ->
+            eligible row
+            || (Hashtbl.mem measured id
+                && Option.exists (fun f -> f row) can_preview_measured)
         | None, Outliner_projection.Block {block; _} when Hashtbl.mem measured id ->
             not (Option.exists Asset_dom.is_image block.block_asset_type)
         | None, _ -> true) in
       let leading = fresh && last <= bounds.visible_start
         && (pending || (journals && not !exporting && not (Hashtbl.mem measured id))) in
-      if leading then pending_above := Some last;
       let above = leading && (pending || not previewable) in
+      if above then pending_above := Some last;
       (* Earlier cold rows may push a code editor out of the preload band.
          Measure them before constructing an offscreen editor and its tail. *)
       if fresh && bounds.motion = Steady && first >= required_stop
@@ -601,7 +624,7 @@ let window_rows ?can_preview_journal ~preview_row ~mount ~estimate_height ~estim
              invalidated the retained fragments around the list and
              scene rebuild saturated the main thread — fast scrolling
              painted white. The frame reports logical coordinates. *)
-          let margin = Float.max 128. (height *. 0.25) in
+          let margin = Float.max 160. (height *. 0.4) in
           let viewport_visible_start = max 0. (top -. y) in
           let movement = viewport_visible_start -. !previous_viewport_start in
           (* A fling can cross an entire viewport between frames. Keep
@@ -614,21 +637,23 @@ let window_rows ?can_preview_journal ~preview_row ~mount ~estimate_height ~estim
              next window update. Cover it in the direction of travel using
              cheap previews, never by preloading more interactive rows. *)
           let ahead =
-            if fast then Float.max (-2. *. height) (Float.min (2. *. height) movement)
+            if fast then Float.max (-1.5 *. height) (Float.min (1.5 *. height) (movement *. 1.5))
             else 0. in
-          let start = max 0. (-. y -. preload +. Float.min 0. ahead)
-          and stop = max 0. (height -. y +. preload +. Float.max 0. ahead) in
+          let half = margin *. 0.5 in
+          let trail = if fast then half else preload in
+          let start = max 0. (-. y -. (if movement > 0. then trail else preload) +. Float.min 0. ahead)
+          and stop = max 0. (height -. y +. (if movement < 0. then trail else preload) +. Float.max 0. ahead) in
           let visible_stop = max 0. (height -. y) in
           let pinned = List.sort String.compare !pinned_keys in
-          let half = margin *. 0.5 in
           let band_consumed =
             Option.exists (fun edge -> viewport_visible_start < edge) !pending_above
             || Option.exists (fun edge -> viewport_visible_start >= edge) !pending_end
-            || (previous.start > 0.
-                && (viewport_visible_start -. previous.start) < half -. Float.min 0. ahead)
-            || (previous.stop -. visible_stop) < half +. Float.max 0. ahead
+            || (previous.start > 0. && (viewport_visible_start -. previous.start) < half)
+            || (previous.stop > 0. && (previous.stop -. visible_stop) < half)
+            || (stop > 0. && previous.stop = 0.)
             || viewport_visible_start < previous.start
-            || visible_stop > previous.stop in
+            || visible_stop > previous.stop
+            || (stop = 0. && previous.stop > 0.) in
           if journals && fast && movement <> 0. then begin
             cancel_settle ();
             settle_timer := Some (Ui_services.timers_timeout settle 120)
@@ -636,8 +661,12 @@ let window_rows ?can_preview_journal ~preview_row ~mount ~estimate_height ~estim
           let fast = fast || Option.is_some !settle_timer in
           let motion =
             advance previous.motion ~fast ~pending:(!mount_debt || Option.is_some !pending_end) in
+          let measurement_changed =
+            invalidate_width || (!changed && motion <> Fling) in
+          let needs_mount_debt = !mount_debt && motion <> Fling in
           let bounds_changed =
-            motion <> previous.motion || !changed || pinned <> previous.pinned || band_consumed || !mount_debt in
+            motion <> previous.motion || measurement_changed || pinned <> previous.pinned
+            || band_consumed || needs_mount_debt in
           (* The first jump into a trailing gap may leave no row on screen.
              Anchor the list itself for that measurement and compute preload
              from the whole jump once the final height is known. *)
@@ -715,11 +744,11 @@ let export_windows_end () =
   Virt_list.set_exporting false;
   List.iter (fun view -> view.export_end ()) !windows
 
-let main_rows ?can_preview_journal ~preview:preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_scroll_target
+let main_rows ?can_preview_journal ?can_preview_measured ~preview:preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_scroll_target
     ~on_window_target ~on_end source : t =
  Lui_elements.custom (fun ctx parent ->
   if !windowed_rows_enabled then
-    Lui_elements.mount ctx ?parent (window_rows ?can_preview_journal ~preview_row ~mount ~estimate_height ~estimate_block_height
+    Lui_elements.mount ctx ?parent (window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~estimate_height ~estimate_block_height
       ~active_key ~on_window_target ~on_end source)
   else
     let rows = D.own ctx (Signal.map Outliner_projection.rows source) in

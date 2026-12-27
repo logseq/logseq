@@ -17,7 +17,6 @@ type phase =
   | Value_edit of W.t
 type placement =
     Centered
-  | Point of float * float
   | Anchor_rect of (float * float * float * float)
   | Trigger of string
   | Dialog_trigger of string
@@ -48,7 +47,7 @@ val open_at :
   remove:bool -> phase:phase -> placement -> target -> unit
 val open_dialog :
   ?on_close:(unit -> unit) ->
-  ?remove:bool -> ?phase:phase -> ?anchor:float * float -> target -> unit
+  ?remove:bool -> ?phase:phase -> target -> unit
 val trigger :
   key:string ->
   ?margin_left:int ->

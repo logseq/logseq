@@ -519,7 +519,10 @@
  :command.shell/run "Run git command"
 
  :command.tabs/close "Close tab"
+ :command.tabs/new "New tab"
+ :command.tabs/next "Next tab"
  :command.tabs/next-pane "Focus next pane"
+ :command.tabs/prev "Previous tab"
  :command.tabs/prev-pane "Focus previous pane"
  :command.tabs/split "Open in split"
 

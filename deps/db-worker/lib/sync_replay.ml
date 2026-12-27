@@ -2404,7 +2404,7 @@ let tx_item_components (item : Wire.t) :
       | _ -> None)
   | _ -> None
 
-let tx_entity_uuid (db : db) (temp_id_uuid : (string, string) Hashtbl.t)
+let tx_entity_uuid (db : db) (temp_id_uuid : (Wire.t, string) Hashtbl.t)
     (e : Wire.t) : string option =
   match e with
   | Wire.Uuid s -> Some s
@@ -2412,7 +2412,7 @@ let tx_entity_uuid (db : db) (temp_id_uuid : (string, string) Hashtbl.t)
   | Wire.Array [ a; u ] | Wire.List [ a; u ] when a = Wire.keyword "block/uuid" ->
       uuid_str_of_wire u
   | Wire.Int _ -> (
-      match Hashtbl.find_opt temp_id_uuid (Transit_codec.to_string e) with
+      match Hashtbl.find_opt temp_id_uuid e with
       | Some u -> Some u
       | None -> tx_item_block_uuid db e)
   | _ -> tx_item_block_uuid db e

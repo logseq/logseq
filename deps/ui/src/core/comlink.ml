@@ -48,6 +48,13 @@ external remote_invoke_binary :
     Js.Undefined.t -> Js.Typed_array.Uint8Array.t Js.Nullable.t Js.Promise.t
   = "remoteInvokeBinary" [@@mel.send]
 
+external export_zip_snapshot :
+  proxy -> string -> (Js.Typed_array.Uint8Array.t * string) Js.Promise.t
+  = "exportZipSnapshot" [@@mel.send]
+
+external transfer : 'a -> 'b array -> 'a = "transfer"
+  [@@mel.module "comlink"]
+
 external expose : 'a -> worker -> unit = "expose"
   [@@mel.module "comlink"]
 

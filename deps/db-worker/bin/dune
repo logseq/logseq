@@ -1,5 +1,19 @@
+; Build scripts generate bin/build_metadata.ml (ignored) before Dune so an
+; unchanged revision leaves the file and timestamp untouched. The fallback
+; rule keeps direct `dune build` working without that pre-build step.
+(rule
+ (target build_metadata.ml)
+ (mode fallback)
+ (deps
+  ../scripts/build_metadata.py
+  (env_var LOGSEQ_BUILD_REVISION)
+  (env_var LOGSEQ_REVISION)
+  (env_var LOGSEQ_BUILD_TIME))
+ (action (run python3 ../scripts/build_metadata.py %{target})))
+
 (executable
  (name main)
  (public_name db-worker-node)
+ (modules main build_metadata)
  (modes native)
  (libraries logseq_db_worker logseq_db_worker_platform_native))

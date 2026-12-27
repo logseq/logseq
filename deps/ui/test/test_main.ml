@@ -6034,6 +6034,12 @@ let test_graphs_ops () =
     (Graphs_ops.invalid_name (cjk ^ {js|中|js}));
   check "the graph storage limit accounts for the pool's stripped prefix"
     (not (Graphs_ops.invalid_name ("notes-logseq_db_" ^ String.make 236 'x')));
+  check "new graph rejects a single dot path segment"
+    (Graphs_ops.invalid_name ".");
+  check "new graph rejects a parent directory path segment"
+    (Graphs_ops.invalid_name "..");
+  check "new graph still accepts dotted normal names"
+    (not (Graphs_ops.invalid_name "notes.v2"));
   let previous_send = !Runtime.app_send in
   let state = ref Model.initial in
   Fun.protect ~finally:(fun () -> Runtime.app_send := previous_send) (fun () ->
@@ -6085,6 +6091,17 @@ let test_rtc_error () =
   in
   check "RTC errors ignore unrelated download failures"
     (not (Rtc_error.report unrelated))
+
+let test_zip_asset_exclusions ~finish =
+  let allowed = Graphs_ops.zip_asset_filter
+      (Wire.Map [Wire.kw "excluded-assets", Wire.Array [Wire.String "deleted.png"]]) in
+  check "ZIP omits only the recorded asset, preserving imported and nested plugin files"
+    (not (allowed "assets/deleted.png") && allowed "assets/deleted.jpg"
+     && allowed "assets/boards/deleted.png" && allowed "assets/imported.png");
+  let restored = Graphs_ops.zip_asset_filter
+      (Wire.Map [Wire.kw "excluded-assets", Wire.Array []]) in
+  check "ZIP includes restored assets" (restored "assets/deleted.png");
+  finish ()
 
 (* frontend.handler.graph-test/resolve-startup-repo — startup selection is a
    stable navigation guard: deep links win, then this tab's graph, then the
@@ -7390,8 +7407,10 @@ let test_embedded_enter ~finish =
   let target = block ~children:[child] "enter-target" "Embedded only" in
   let host = {(block "enter-host" "") with Model.block_link = Some 91;
     block_embed_children = [target]} in
+  let journal = {(block "enter-journal" "Dec 24th, 2026") with
+    Model.block_is_page = true; block_tag_idents = ["logseq.class/Journal"]} in
   let reference_row = {(block "enter-reference" "Reference") with
-    Model.block_children = [host]} in
+    Model.block_children = [host; journal]} in
   let outer_scope = "enter-reference-row" in
   let projected_row = S.rendered_block_tree ~scope:outer_scope reference_row in
   let projected_target = List.hd projected_row.Model.block_children in
@@ -7425,9 +7444,30 @@ let test_embedded_enter ~finish =
         (match S.editing () with
          | Some editing -> editing.S.uuid = "enter-child" && editing.S.scope = nested_scope
          | None -> false);
-      model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources;
-      S.pending_focus := saved_focus;
-      finish ()) 20)) 20)
+      S.st := Some (Signal.state (Signal.scheduler ()) {S.initial with
+        selection_scope = outer_scope;
+        selected = S.String_set.singleton "enter-journal";
+        selected_hosts = S.Hosts.of_list ["enter-journal", ("enter-journal", outer_scope)];
+        anchor = Some "enter-journal"});
+      A.open_selected_block ~at_end:true ();
+      ignore (Ui_services.timers_timeout (fun () ->
+        check "Enter keeps a selected journal row read-only"
+          (S.editing () = None
+           && S.String_set.mem "enter-journal" (S.value ()).S.selected);
+        model_stub := saved_model; S.st := saved_state; S.extra_sources := saved_sources;
+        S.pending_focus := saved_focus;
+        finish ()) 20)) 20)) 20)
+
+let test_journal_table_popup_readonly () =
+  let journal = {(block "table-journal" "Dec 24th, 2026") with
+    Model.block_is_page = true; block_tag_idents = ["logseq.class/Journal"]} in
+  Views_popup.close_all ();
+  Fun.protect ~finally:Views_popup.close_all (fun () ->
+    Table_title_editor.show ~anchor:"table-title-test-journal" ~column_width:240 journal;
+    check "Journal table rows do not open an empty editor popup"
+      (!(Views_popup.open_popups) = []))
+
+let () = test_journal_table_popup_readonly ()
 
 let test_retired_embed_selection () =
   let module S = Editor_state in
@@ -8784,42 +8824,46 @@ let () =
      the summary + exit must wait for that stage. The parity suite runs
      first: it mounts its own app session and cleans up on its own drain
      stage, so it does not depend on the shared drive mount. *)
-  test_startup_graph_resolution ~finish:(fun () ->
-  test_graph_creation_and_open ~finish:(fun () ->
-  test_repo_config_restore_fallback ~finish:(fun () ->
-  test_config_mutation_recovery ~finish:(fun () ->
-  Ui_dom_web_regression_test.backup_pruning ~finish:(fun () ->
-  Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
-  Ui_dom_web_regression_test.desktop_create_reservation ~finish:(fun () ->
-  Ui_dom_web_regression_test.page_rename_route ~finish:(fun () ->
-  Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
-  test_embedded_undo ~finish:(fun () ->
-  test_embedded_enter ~finish:(fun () ->
-  test_annotation_writes ~finish:(fun () ->
-  test_web_sqlite_export_save_picker ~finish:(fun () ->
-  test_user_token_lifecycle ~finish:(fun () ->
-  test_page_home_config_updates ~finish:(fun () ->
-  test_rtc_start_ordering ~finish:(fun () ->
-  test_rtc_start_readiness_gate ~finish:(fun () ->
-  test_remote_graph_account_isolation ~finish:(fun () ->
-  test_rtc_upload_graph_flow ~finish:(fun () ->
-  test_collaborator_member_requests ~finish:(fun () ->
-  test_transfer_operation_mutex ~finish:(fun () ->
-  test_favorite_atomic_mutations ~finish:(fun () ->
-  test_sdk_search_page_filter ~finish:(fun () ->
-  test_cards_retry ~finish:(fun () ->
-  test_cmdk_filter_dispatch ~finish:(fun () ->
-  test_cmdk_enter_pending ~finish:(fun () ->
-  test_cmdk_block_reveal ~finish:(fun () ->
-  test_cmdk_empty_page_url ~finish:(fun () ->
-  Parity_drive_test.run ~finish:(fun () ->
-  Test_drive.run ~finish:(fun () ->
-      Handbook_scenarios.run ~check;
-      Test_drive_sidebar.run ~finish:(fun () ->
-      Bug_report_drive.run ~finish:(fun () ->
-      Handbook_drive.run ~finish:(fun () ->
-      Views_drive.run ~session:(Test_drive.s ()) ~finish:(fun () ->
-          (* after the drive mount + deferred assertions — Editor_state's
-             cell and Platform_web services exist by then; the summary
-             runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))))))))))))))))))))))))
+  let rec run_stages = function
+    | [] ->
+        (* The drive mount and its deferred assertions have finished. *)
+        test_editor_cmds ()
+    | stage :: rest -> stage ~finish:(fun () -> run_stages rest)
+  in
+  run_stages
+    [ test_zip_asset_exclusions
+    ; test_startup_graph_resolution
+    ; test_graph_creation_and_open
+    ; test_repo_config_restore_fallback
+    ; test_config_mutation_recovery
+    ; Ui_dom_web_regression_test.backup_pruning
+    ; Ui_dom_web_regression_test.worker_call_lifetime
+    ; Ui_dom_web_regression_test.desktop_create_reservation
+    ; Ui_dom_web_regression_test.page_rename_route
+    ; Theme_web_test.custom_css_graph_switch
+    ; test_embedded_undo
+    ; test_embedded_enter
+    ; test_annotation_writes
+    ; test_web_sqlite_export_save_picker
+    ; test_user_token_lifecycle
+    ; test_page_home_config_updates
+    ; test_rtc_start_ordering
+    ; test_rtc_start_readiness_gate
+    ; test_remote_graph_account_isolation
+    ; test_rtc_upload_graph_flow
+    ; test_collaborator_member_requests
+    ; test_transfer_operation_mutex
+    ; test_favorite_atomic_mutations
+    ; test_sdk_search_page_filter
+    ; test_cards_retry
+    ; test_cmdk_filter_dispatch
+    ; test_cmdk_enter_pending
+    ; test_cmdk_block_reveal
+    ; test_cmdk_empty_page_url
+    ; Parity_drive_test.run
+    ; Test_drive.run
+    ; (fun ~finish -> Handbook_scenarios.run ~check; Test_drive_sidebar.run ~finish)
+    ; Bug_report_drive.run
+    ; Handbook_drive.run
+    ; (fun ~finish -> Views_drive.run ~session:(Test_drive.s ()) ~finish)
+    ]
