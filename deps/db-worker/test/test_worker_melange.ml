@@ -291,6 +291,10 @@ let () =
     check "Unicode matching preserves distinct page names"
       (Db_content.replace_page_ref {js|[[Notes]] [[Noteſ]] [[NOTES]]|js} "Notes" "id1"
        = {js|[[id1]] [[Noteſ]] [[id1]]|js});
+    check "page names normalize accents and trim one slash per boundary"
+      (Common_util.page_name_sanity {js|/Café/中😀/|js} = {js|Café/中😀|js}
+       && Ldb.page_name_sanity_lc {js|/Café/中😀/|js} = {js|café/中😀|js}
+       && Common_util.page_name_sanity "//Notes//" = "/Notes/");
     check "graph keys use UTF-8 and round trip"
       (Graph_dir.encode_graph_dir_name {js|中😀|js} = key
        && Graph_dir.decode_canonical_graph_dir_key key = Some {js|中😀|js}
@@ -993,6 +997,21 @@ let () =
           (Wire.Array [ Wire.Keyword "db/add"; Wire.Int (-1); Wire.Keyword "block/name"; Wire.String "x" ])
       in
       Fest.expect |> Fest.equal edn "[:db/add -1 :block/name \"x\"]");
+
+  Fest.test "stale rebase only suppresses missing entity errors" (fun () ->
+      let check name ok = if not ok then failwith name in
+      let log_rebase_error code =
+        let exn = Dispatcher.Exn_info ("rebase", [ Wire.keyword "error", Wire.keyword code ]) in
+        Db_tx.log_transact_failed
+          [ "db-sync/suppress-stale-rebase-transact-failed-log?", Datascript.Bool true ] [] exn
+      in
+      let before = Worker_log.entries () in
+      log_rebase_error "entity-id/missing";
+      check "stale rebase skips missing entity errors" (Worker_log.entries () = before);
+      log_rebase_error "transact/unique";
+      let after = Worker_log.entries () in
+      check "stale rebase logs other errors"
+        (after <> before && (List.hd (List.rev after)).message = "transact-failed"));
 
   Fest.test "dispatcher registers endpoints" (fun () ->
       Worker_core.init ();
