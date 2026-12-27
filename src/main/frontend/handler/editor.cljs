@@ -1368,24 +1368,60 @@
                     (after-selecting-edit-block! select!))))
       (select!))))
 
+(defn- editor-text-unsaveable?
+  "Whether the editor has text `save-current-block!` doesn't save yet: in
+   an IME composition in progress, which a save would break, or in a menu
+   open (`#`, `/`), which its choice may still change."
+  []
+  (boolean (or (state/editor-in-composition?) (state/get-editor-action))))
+
+(defn- <editor-text-saveable
+  "A promise that resolves once the editor, in `edit`, can save its text
+   (the composition ended, the menu closed), or has left `edit`. However
+   long that takes, the editor stays as usable as ever, its text in it."
+  [edit]
+  (let [saveable (p/deferred)
+        k [::text-saveable (random-uuid)]
+        ;; the composition, the menu, the edit
+        refs [state/state (:editor/action @state/state)
+              (:editor/editing? @state/state) (:editor/session @state/state)]
+        check (fn [& _]
+                (when (or (not= edit (current-edit)) (not (editor-text-unsaveable?)))
+                  (doseq [r refs] (remove-watch r k))
+                  (p/resolve! saveable nil)))]
+    (doseq [r refs] (add-watch r k check))
+    (check)
+    saveable))
+
 (defn- select-edit-block-once-saved!
   "Saves the block being edited, then, the editor still in that `edit`,
    leaves it and selects the block, `element`. The editor closes without
    saving: text typed while the save was on its way is saved first, and so
-   on until the editor has nothing new."
+   on until the editor has nothing new. Text the editor can't save yet (an
+   IME composition, a menu open) waits for it to end, the editor open, and
+   is saved then."
   [edit element]
-  (let [value (some-> (state/get-input) (gobj/get "value"))]
+  (if (editor-text-unsaveable?)
     (p/do!
-     (save-current-block!)
-     ;; not if the editor has left this edit meanwhile (Esc, another block
-     ;; edited): that editor isn't this key's to close
+     (<editor-text-saveable edit)
+     ;; a choice in the menu closes it, then puts its text in from a
+     ;; promise of its own: that goes first
+     (p/delay 0)
      (when (= edit (current-edit))
-       (if (= value (some-> (state/get-input) (gobj/get "value")))
-         (do
-           (util/scroll-to-block element)
-           (state/exit-editing-and-set-selected-blocks! [element])
-           ::selected)
-         (select-edit-block-once-saved! edit element))))))
+       (select-edit-block-once-saved! edit element)))
+    (let [value (some-> (state/get-input) (gobj/get "value"))]
+      (p/do!
+       (save-current-block!)
+       ;; not if the editor has left this edit meanwhile (Esc, another block
+       ;; edited): that editor isn't this key's to close
+       (when (= edit (current-edit))
+         (if (and (= value (some-> (state/get-input) (gobj/get "value")))
+                  (not (editor-text-unsaveable?)))
+           (do
+             (util/scroll-to-block element)
+             (state/exit-editing-and-set-selected-blocks! [element])
+             ::selected)
+           (select-edit-block-once-saved! edit element)))))))
 
 (defn- select-block-up-down
   [direction]
