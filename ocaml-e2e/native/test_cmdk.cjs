@@ -1072,6 +1072,55 @@ test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGEN
     const draft = 'chats-' + id + '-draft';
     await click('chats-' + id + '-signin');
     await click(draft);
+    const control = name => 'chats-' + id + '-' + name;
+    const pane = (await node(control('pane'))).rect;
+    const button = (await node(control('send'))).rect;
+    assert.equal(button.width, button.height);
+    const gap = pane.y + pane.height - button.y - button.height;
+    assert.ok(gap >= 0 && gap < 75, 'Composer stays at the bottom of an empty chat');
+    const add = (await node(control('files'))).rect;
+    const picker = (await node(control('model'))).rect;
+    assert.ok(picker.x >= add.x + add.width && picker.x < add.x + add.width + 16);
+
+    const height = async () => (await node(draft)).rect.height;
+    const clear = async () => {
+      await send('key', { key: 'a', modifiers: [mod] });
+      await send('key', { key: 'Backspace' });
+    };
+    const single = await height();
+    await send('type', { text: 'One' });
+    assert.equal(await height(), single);
+    await send('key', { key: 'Return', modifiers: ['Shift'] });
+    const lineHeight = await height() - single;
+    assert.ok(lineHeight > 0);
+    await send('type', { text: 'Two\nThree\nFour\nFive\nSix' });
+    const six = await height();
+    assert.equal(six, single + 5 * lineHeight);
+    await send('type', { text: '\nSeven\nEight' });
+    assert.equal(await height(), six);
+    assert.equal((await node(control('send'))).rect.y, button.y);
+    await clear();
+    assert.equal(await height(), single);
+    await send('type', { text: 'A long question that wraps automatically. '.repeat(5) });
+    assert.ok(await height() > single);
+    await clear();
+    assert.equal(await height(), single);
+
+    const dir = require('node:path').dirname(fixture.socketPath);
+    const file = join(dir, 'Trip.md'), image = join(dir, 'Lake.png');
+    writeFileSync(file, '中😀');
+    writeFileSync(image, Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+    await send('drop-files', { paths: [image, file] });
+    await node(control('remove-1'));
+    const remove = (await node(control('remove-0'))).rect;
+    const thumb = (await send('tree', { visible: true })).nodes.find(n => n.dataAttrs?.includes('data-chat-attachment')).rect;
+    assert.ok(remove.y >= thumb.y && remove.y - thumb.y <= 4);
+    const inset = thumb.x + thumb.width - remove.x - remove.width;
+    assert.ok(inset >= 0 && inset <= 4);
+    await click(control('remove-0'));
+    await node(control('file-0'));
+    await click(draft);
     await send('type', { text: 'Unsent question' });
     assert.equal((await node(draft)).text, 'Unsent question');
     await click('ws-new');
@@ -1080,6 +1129,10 @@ test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGEN
     assert.ok(!other.some(n => n.identifier === draft || n.text === 'Unsent question'));
     await click('ws-1');
     assert.equal((await node(draft)).text, 'Unsent question');
+    assert.equal((await node(control('send'))).rect.y, button.y);
+    await click(control('remove-0'));
+    await send('wait');
+    assert.ok(!(await send('tree', { visible: true })).nodes.some(n => n.identifier === control('remove-0')));
   }));
 
 test('native-chats-opens-without-sign-in-or-graph-writes', () => withHost(async fixture => {

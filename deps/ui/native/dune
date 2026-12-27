@@ -773,3 +773,10 @@
     (echo "let source = {js|")
     (cat %{dep:../test/chats_provider_fixture.mjs})
     (echo "|js}")))))
+
+(rule (copy ../src/plugins/chats/chats_graph.ml chats_graph.ml))
+
+(rule (copy ../src/plugins/chats/chats_stream.ml chats_stream.ml))
+(rule (copy ../src/plugins/chats/chats_client.ml chats_client.ml))
+
+(rule (copy ../src/plugins/chats/chats_pane.ml chats_pane.ml))

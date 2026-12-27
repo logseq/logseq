@@ -569,7 +569,7 @@ let workspace_request ~titles op id before =
           let item (l : L.leaf) =
             let minimized = List.exists (fun m -> m.L.pane.leaf_id = l.leaf_id) w.minimized in
             let label = if titles then
-              ["title", String (Ui_unicode.truncate_utf16 (Pane_content.payload_title None l.payload) 128)]
+              ["title", String (Ui_unicode.truncate_utf16 (Pane_content.payload_title None l.payload) (Ui_unicode.utf16_budget 128))]
               else [] in
             Object (["id", String (key l.leaf_id); "minimized", Bool minimized;
               "focused", Bool (l.leaf_id = w.focus)] @ label) in

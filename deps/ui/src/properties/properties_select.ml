@@ -42,7 +42,7 @@ let result_limit = 100
 
 let visible_items_with_selection ?(multiple_choices = false) ?(selected_keys = [])
     ?(stable_selection = false) ~items ~filter ~searched ~new_option ~new_case_sensitive () =
-  let query = Ui_unicode.trim filter in
+  let query = Ui_unicode.trim_js_whitespace filter in
   let base =
     match searched with
     | Some found -> List.take result_limit found

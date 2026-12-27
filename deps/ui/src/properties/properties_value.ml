@@ -508,7 +508,7 @@ let node_items_source ~block_uuid ~prop ~on_pick =
   in
   let initial = initial_items selector_data in
   let search limit q =
-    let q' = Ui_unicode.trim q in
+    let q' = Ui_unicode.trim_js_whitespace q in
     if q' = "" then
       if node_picker && limit > 20 then initial_items (fetch_selector (Some limit))
       else initial
@@ -2312,7 +2312,7 @@ let asset_picker ~block_uuids ~ident ~many ~close ~refresh =
                 text ~font_size:"0.875rem" ~foreground:"hsl(var(--muted-foreground))"
                   ~value:(I18n.t "asset/picker-empty-hint") []]
            | `Ready items ->
-             let term = Ui_unicode.name_key (Ui_unicode.trim query) in
+             let term = Ui_unicode.name_key (Ui_unicode.trim_js_whitespace query) in
              let items = if term = "" then items else
                List.filter (fun (_, asset) ->
                  contains_substring (Ui_unicode.name_key (asset_title asset)) term) items in

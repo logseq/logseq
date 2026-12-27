@@ -2,11 +2,11 @@ let name_key s =
   Ui_text.of_string_lossy s |> Moji.Case.lowercase
   |> Moji.Normalize.apply NFC |> Ui_text.to_string
 
-let trim s =
+let trim_js_whitespace s =
   Ui_text.of_string_lossy s |> Moji.Space.trim Ecmascript |> Ui_text.to_string
 
 let page_name_key s =
-  let s = trim s in
+  let s = trim_js_whitespace s in
   let first = ref 0 and last = ref (String.length s) in
   while !first < !last && s.[!first] = '/' do incr first done;
   while !last > !first && s.[!last - 1] = '/' do decr last done;
@@ -14,9 +14,12 @@ let page_name_key s =
 
 let utf16_units = Ui_text.utf16_units
 
-let truncate_utf16 ?(preserve_graphemes = false) s limit =
-  if limit < 0 then invalid_arg "Ui_unicode.truncate_utf16";
-  let max_units = Moji.length_of_int Units limit |> Result.get_ok in
+let utf16_budget limit =
+  match Moji.length_of_int Units limit with
+  | Ok n -> n
+  | Error _ -> invalid_arg "Ui_unicode.truncate_utf16"
+
+let truncate_utf16 ?(preserve_graphemes = false) s max_units =
   Ui_text.of_string_lossy s
   |> Moji.truncate ~preserve_graphemes ~max_units
   |> Ui_text.to_string
@@ -25,7 +28,8 @@ let trim_left_js_whitespace s =
   Ui_text.of_string_lossy s |> Moji.Space.trim ~side:`Left Ecmascript |> Ui_text.to_string
 
 let drop_js_whitespace s =
-  let width = if s = "" then 0 else Ui_text.leading_space_width s in
+  (* String.sub consumes the offset in the original host string. *)
+  let width = Moji.offset_to_int ((Ui_text.leading_space_end [@alert "-unicode_unit"]) s) in
   if width = 0 then s else String.sub s width (String.length s - width)
 
 let add_scalar buffer codepoint =

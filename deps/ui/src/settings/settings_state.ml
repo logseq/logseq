@@ -288,7 +288,7 @@ type home_result =
   | Home_error
 
 let set_home_page name k =
-  let name = Ui_unicode.trim name in
+  let name = Ui_unicode.trim_js_whitespace name in
   let r = repo () in
   let write page_opt =
     save_config ~on_saved:(fun () -> k Home_ok) ~on_error:(fun () -> k Home_error)

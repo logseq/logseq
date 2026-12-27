@@ -63,8 +63,8 @@ let last_rsa_opts = ref Wire.Nil
 
 (* fresh LOGSEQ_WORKER_DB_DIR + reset of every seam/state table a test
    can touch (cljs restoring-worker-state). *)
-let with_repo_env f =
-  let dir = Filename.temp_dir "logseq-db-worker-test" "" in
+let with_repo_env ?(prefix = "logseq-db-worker-test") f =
+  let dir = Filename.temp_dir prefix "" in
   Unix.putenv "LOGSEQ_WORKER_DB_DIR" dir;
   let prev_close = !Sync_deps.close_db in
   let prev_unlink = !Sync_deps.unlink_db in
@@ -214,6 +214,46 @@ let kvs_wire_rows_of_conn conn =
            ~bind:[||]))
 
 (* ---------- close-db! ---------- *)
+
+let test_unicode_graph_lifecycle () =
+  with_repo_env ~prefix:"logseq-图😀-" (fun () ->
+      let repo name = "logseq_db_图😀 " ^ name in
+      let spaced = repo "A B" and escaped = repo "A%20B" in
+      let open_graph name =
+        ignore (invoke "thread-api/create-or-open-db" [Wire.String name]);
+        Option.get (Worker_state.datascript_conn name)
+      in
+      let close name = ignore (invoke "thread-api/close-db" [Wire.String name]) in
+      let uuid = Uuid_gen.uuid () in
+      let write name title =
+        let conn = open_graph name in
+        ignore (transact_conn conn
+          [ Add (Temp_id "page", "block/uuid", Uuid uuid)
+          ; Add (Temp_id "page", "block/name", String title)
+          ; Add (Temp_id "page", "block/title", String title) ]);
+        close name
+      in
+      let read name =
+        let conn = open_graph name in
+        let title =
+          Option.bind (entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid uuid)))
+            (fun block -> Ldb.string_value block "block/title")
+        in
+        close name;
+        title
+      in
+      check "literal percent and space use distinct directories"
+        (Endpoint_lifecycle.db_dir spaced <> Endpoint_lifecycle.db_dir escaped);
+      check "literal mojibake and accented names stay distinct"
+        (Endpoint_lifecycle.db_dir (repo "Ã©") <> Endpoint_lifecycle.db_dir (repo "é"));
+      write spaced "一😀";
+      write escaped "二é";
+      check "reopen preserves the original title" (read spaced = Some "一😀");
+      ignore (invoke "thread-api/unsafe-unlink-db"
+                [Wire.String spaced; Wire.Map [kw "broadcast?", Wire.Bool true]]);
+      check "deleted graph directory is gone" (not (Sys.file_exists (Endpoint_lifecycle.db_dir spaced)));
+      check "recreated graph starts empty" (read spaced = None);
+      check "the other graph keeps its exact decomposed text" (read escaped = Some "二é"))
 
 let test_delete_graph_directory () =
   with_repo_env (fun () ->
@@ -2402,6 +2442,7 @@ let test_backup_compacts_snapshot () =
 
 let cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "delete-graph-directory" `Quick test_delete_graph_directory
+  ; Alcotest.test_case "unicode-graph-lifecycle" `Quick test_unicode_graph_lifecycle
   ; Alcotest.test_case "close-db-clears-worker-state-test" `Quick
       test_close_db_clears_worker_state
   ; Alcotest.test_case "close-db-checkpoints-wal-before-closing-test"

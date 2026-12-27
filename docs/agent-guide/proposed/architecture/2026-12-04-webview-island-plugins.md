@@ -239,6 +239,12 @@ tldraw or excalidraw are. The shipped design is declaration-driven:
 The picker-based multi-board flow (`assets/whiteboards/`) remains as a
 secondary entry for opening the plugins standalone.
 
+## Alternatives considered
+
+### Rebuild application plugins with host drawing primitives
+
+A host implementation would have to reproduce pointer capture, text editing and collaboration for each upstream application. The maintenance cost would grow with every upstream release.
+
 ## Acceptance criteria
 
 - One artifact per plugin runs unmodified in the web build's sandboxed

@@ -384,7 +384,9 @@ host may raise border alpha/contrast or reject insufficient contrast, but themes
 do not write media queries. The long-term question of strict contrast enforcement
 is left open below.
 
-## Proposed portable theme package
+## Proposal
+
+Package a portable theme as a declarative document with typed values, explicit assets and host-managed activation.
 
 ### Manifest kind
 
@@ -712,6 +714,16 @@ Rejected as a design boundary. Enumerating every observed CSS hack recreates CSS
 with worse ergonomics. Variants are allowed only for durable host semantics
 (for example link decoration or property-pill presentation), while typography,
 color, material, spacing and shape tokens carry most theme identity.
+
+## Acceptance criteria
+
+- Complete the light and dark comparisons for all three reference themes using the surfaces listed in the porting plan.
+- Verify token validation, font registration, mode changes, rollback and uninstall behavior on both renderers.
+
+## Risks
+
+- Missing font metrics or unsupported compositing effects can make the same token values render differently on web and native.
+- Theme replacement can leave stale resources if activation and rollback use different generations.
 
 ## Questions requiring user input
 

@@ -179,7 +179,7 @@ let scan_title ?(ranges = source_ranges) (title : string) =
   let refs, tags, hash = go 0 [] [] [] in
   (dedupe refs, dedupe tags, dedupe hash)
 
-let lc name = Ui_unicode.name_key (Ui_unicode.trim name)
+let lc name = Ui_unicode.name_key (Ui_unicode.trim_js_whitespace name)
 
 (* db-ident/normalize-ident-name-part *)
 let normalize_ident_name_part name =

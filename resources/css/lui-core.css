@@ -1065,6 +1065,10 @@ h1.title {
   line-height: 1.38;
 }
 
+[data-chat-pane] textarea {
+  resize: none !important;
+}
+
 .ls-page-title-container textarea {
   font-size: inherit;
   line-height: inherit;

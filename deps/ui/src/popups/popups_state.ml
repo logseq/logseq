@@ -1000,7 +1000,7 @@ let node_search_text item =
     (if Str_util.starts_with_ci item.ai_key "nlp:" then item.ai_english else "")
 
 let page_items_for t kind q =
-  let q = Ui_unicode.trim q in
+  let q = Ui_unicode.trim_js_whitespace q in
   let act_of title =
     match kind with
     | Tag_search -> Tag_create title
@@ -1337,7 +1337,7 @@ let load_page_titles t =
       | Some ({ kind = Page_ref; query; _ } as ac) when String.trim query <> "" ->
           (* The title index only affects whether creation is offered.
              Its arrival must not restart or replace the node search. *)
-          let normalized = Ui_unicode.name_key (Ui_unicode.trim query) in
+          let normalized = Ui_unicode.name_key (Ui_unicode.trim_js_whitespace query) in
           if not (wrapped_page ac) &&
              List.exists (fun title -> Ui_unicode.name_key title = normalized) !(t.page_exact_titles) then
             let items = List.filter (fun item -> not (Str_util.starts_with_ci item.ai_key "new:")) ac.items in
