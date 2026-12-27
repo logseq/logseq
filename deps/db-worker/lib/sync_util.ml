@@ -288,14 +288,14 @@ let url_decode s =
      | '+' -> Buffer.add_char b ' '; incr i
      | c -> Buffer.add_char b c; incr i)
   done;
-  Unicode.decode_utf8 (Buffer.contents b)
+  Unicode.decode_utf8_strict (Buffer.contents b)
 
 let jwt_payload_field token name =
   match !parse_jwt_fn token with
   | Some payload ->
       (match Wire.get name payload with
        | Some (Wire.String s) ->
-           (try Some (url_decode s) with Invalid_argument _ -> None)
+           (try url_decode s with Invalid_argument _ -> None)
        | _ -> None)
   | None -> None
 
