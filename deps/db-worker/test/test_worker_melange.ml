@@ -110,6 +110,9 @@ let () =
     Fest.deep_equal (Json_codec.parse escaped) (Wire.String text) Fest.expect;
     Fest.equal (Edn_parser.to_edn_string (Edn_parser.of_edn_string escaped))
       ("\"" ^ text ^ "\"") Fest.expect);
+  Fest.test "zero-width query separators advance past a surrogate pair" (fun () ->
+    Fest.deep_equal (Edn_eval.split_regex {js|😀x|js} "x?" (-1))
+      Datascript.[String {js|😀|js}; String ""] Fest.expect);
   Fest.test "mirror names stop at a whole Unicode scalar" (fun () ->
     let fit = String.make 158 'a' ^ {js|😀|js} in
     let split = String.make 159 'a' in
