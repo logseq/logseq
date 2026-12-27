@@ -80,7 +80,7 @@ let dots_menu ~key ?(menu_cls = "") ?(compact = false) ?(disabled_signals = []) 
         ?icon_placement:None ~label ~size:`sm
     else
       Ui_components.icon_button ~icon:(Icons.name_ref "dots") ?icon_signal:None
-        ?icon_placement:None ~label ~size:`icon
+        ?icon_placement:None ~label ?label_signal:None ~size:`icon
   in
   (row ~key ?gap:(if compact then Some 0 else None)
     [ trigger ~key:(key ^ "-btn") ~variant:`ghost

@@ -1413,6 +1413,18 @@ test('native-browser protects address edits during navigation and recovers from 
       await waitFor('focus back', 3000, async () => (await node('back'))?.focused);
       await key('Right');
       await waitFor('skip disabled forward', 3000, async () => (await node('reload'))?.focused);
+      const reload = await node('reload');
+      pending = undefined;
+      await key('Return');
+      await waitFor('reload in progress', 5000, () => pending);
+      const focusedAction = label => waitFor('focused ' + label, 3000, async () => {
+        const button = await node('reload');
+        return button?.id === reload.id && button.focused && button.label === label;
+      });
+      await focusedAction('Stop loading');
+      await key('Return');
+      await focusedAction('Reload');
+      assert.equal(await node('retry'), undefined);
       await key('Tab');
       await editing(origin + '/slow');
       await key('Tab');
@@ -1421,9 +1433,10 @@ test('native-browser protects address edits during navigation and recovers from 
       await editing(origin + '/slow');
       await submit('/stop');
       await waitFor('request to stop', 5000, () => stopping);
-      await press('stop');
+      await waitFor('stop action', 5000, async () => (await node('reload'))?.label === 'Stop loading');
+      await press('reload');
       await waitFor('request cancelled', 5000, () => cancelled);
-      await waitFor('reload available', 5000, () => node('reload'));
+      await waitFor('reload available', 5000, async () => (await node('reload'))?.label === 'Reload');
       assert.equal(await node('retry'), undefined);
       assert.equal(saved(), origin + '/slow');
       await press('address');

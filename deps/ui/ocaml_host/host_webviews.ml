@@ -18,22 +18,21 @@ type env = {
 
 type content = Embed of string option | Audio | Video | Browser
 
-type mac_view
+type playback_check
 
-external track_view : Lui_webview.host_window -> media:bool -> mac_view = "logseq_webview_track"
-external focus_mac_view : mac_view -> bool -> unit = "logseq_webview_focus"
-external video_event : mac_view -> int = "logseq_webview_video_event"
-external pause_video : mac_view -> unit = "logseq_webview_pause"
-external playback_idle : mac_view -> bool = "logseq_webview_idle"
-external cancel_check : mac_view -> unit = "logseq_webview_cancel"
-external untrack_view : mac_view -> unit = "logseq_webview_untrack"
+external track_playback : Lui_webview.host_window -> playback_check = "logseq_webview_track"
+external video_event : playback_check -> int = "logseq_webview_video_event"
+external pause_video : playback_check -> unit = "logseq_webview_pause"
+external playback_idle : playback_check -> bool = "logseq_webview_idle"
+external cancel_check : playback_check -> unit = "logseq_webview_cancel"
+external untrack_playback : playback_check -> unit = "logseq_webview_untrack"
 
 type state = {
   id : int;
   mutable source : string;
   mutable content : content;
   mutable view : Lui_webview.t option;
-  mutable mac_view : mac_view option;
+  mutable playback_check : playback_check option;
   mutable offscreen : bool;
   mutable composited : bool;
   mutable input_frame : (Lui_webview.rect * int) option;
@@ -492,15 +491,13 @@ let permanent_backend_error message =
 let window_rect scale (r : rect) =
   Lui_webview.rect (r.x /. scale) (r.y /. scale) (r.w /. scale) (r.h /. scale)
 
-let playback_check state = if state.content = Browser then None else state.mac_view
-
 let close_view state =
   state.cache_bypass_requested <- false;
   match state.view with
   | Some view ->
     Host_video.release state.id;
-    Option.iter untrack_view state.mac_view;
-    state.mac_view <- None;
+    Option.iter untrack_playback state.playback_check;
+    state.playback_check <- None;
     state.offscreen <- false;
     state.view <- None;
     state.image <- None;
@@ -639,7 +636,7 @@ let ensure t state source content ~local_path ~pin_host ~frame ~clipped =
   let element_fullscreen content = Platform.is_mac () && content = Video in
   (* Fullscreen permission is set when the WKWebView is created. *)
   if element_fullscreen state.content <> element_fullscreen content
-     || (source_changed && playback_check state <> None) then
+     || (source_changed && state.playback_check <> None) then
     close_view state;
   let file_error =
     if source_changed then Option.bind local_path local_media_file_error
@@ -692,11 +689,11 @@ let ensure t state source content ~local_path ~pin_host ~frame ~clipped =
          in
          if Host_platform.is_macos then begin
            try
-             state.mac_view <- Some (track_view host ~media:(content <> Browser));
+             if content <> Browser then state.playback_check <- Some (track_playback host);
              load view document
            with exn ->
-             Option.iter untrack_view state.mac_view;
-             state.mac_view <- None;
+             Option.iter untrack_playback state.playback_check;
+             state.playback_check <- None;
              Lui_webview.destroy view;
              raise exn
          end;
@@ -730,8 +727,8 @@ let set_focus t target =
   let key = Option.map (fun state -> state.id) in
   if key t.focused <> key target then begin
     Option.iter (fun state ->
-      if state.content = Browser then
-        Option.iter (fun handle -> focus_mac_view handle false) state.mac_view) t.focused;
+      if state.content = Browser && not state.composited then
+        Option.iter (fun view -> ignore (Lui_webview.move_focus view `Host)) state.view) t.focused;
     if t.window_focused then apply_focus t.focused false;
     t.focused <- target;
     if t.window_focused then apply_focus target true
@@ -747,10 +744,10 @@ let focus_browser t node =
 let focus_page t leaf =
   let token = Option.value !Runtime.current_repo ~default:"", leaf in
   match Option.bind (Hashtbl.find_opt t.browser_keys token) (Hashtbl.find_opt t.states) with
-  | Some state when state.view <> None && not (state.offscreen || t.input_capture)
-      && state.painted_frame = t.frame_index ->
+  | Some ({ view = Some view; _ } as state)
+      when not (state.offscreen || t.input_capture) && state.painted_frame = t.frame_index
+        && Lui_webview.move_focus view `Page ->
     set_focus t (Some state);
-    Option.iter (fun handle -> focus_mac_view handle true) state.mac_view;
     true
   | _ -> false
 
@@ -783,13 +780,13 @@ let leave_viewport t state =
     end
   | _ when first ->
     hide t state;
-    Option.iter (fun check -> ignore (playback_idle check)) (playback_check state)
+    Option.iter (fun check -> ignore (playback_idle check)) state.playback_check
   | _ -> ()
 
 let enter_viewport state =
   if state.offscreen then begin
     state.offscreen <- false;
-    Option.iter cancel_check (playback_check state)
+    Option.iter cancel_check state.playback_check
   end
 
 let discard t id =
@@ -965,7 +962,7 @@ let state_for t id content =
   | Some state -> state
   | None ->
     let state =
-      { id; source = ""; content; view = None; mac_view = None; offscreen = false
+      { id; source = ""; content; view = None; playback_check = None; offscreen = false
       ; composited = false; input_frame = None; image = None; error = ""; painted_frame = 0
       ; player_ready = false; playback_seconds = 0.; playback_state = -1
       ; playback_rate = 1.; playback_wall_at = 0.; player_poll_at = 0.
@@ -1281,6 +1278,16 @@ let watch_video_mute state view =
 let macos_remote_video state =
   state.content = Video && Asset_dom.macos_webview_media ~is_video:true state.source
 
+let commit_browser state view url =
+  state.load_generation <- state.load_generation + 1;
+  state.browser_min_width <- 0.;
+  if Lui_webview.zoom view <> 1. then Lui_webview.set_zoom view 1.;
+  state.browser_request <- `Idle;
+  state.browser_committed <- url;
+  state.source <- url;
+  state.error <- "";
+  emit_browser_event state "commit" (Some view) url
+
 let drain_state state =
   match state.view with
   | Some view ->
@@ -1310,15 +1317,7 @@ let drain_state state =
           else state.error <- message;
           log "webview load error id=%d url=%s error=%s" state.id url message
         | Lui_webview.Did_commit url when state.content = Browser ->
-          state.load_generation <- state.load_generation + 1;
-          state.browser_min_width <- 0.;
-          if Lui_webview.zoom view <> 1. then Lui_webview.set_zoom view 1.;
-          let url = if url <> "" then url else Lui_webview.url view in
-          state.browser_request <- `Idle;
-          state.browser_committed <- url;
-          state.source <- url;
-          state.error <- "";
-          emit_browser_event state "commit" (Some view) url
+          commit_browser state view (if url <> "" then url else Lui_webview.url view)
         | Lui_webview.Did_navigate url when state.content = Browser ->
           state.browser_request <- `Loading url;
           emit_browser_event state "navigate" (Some view) url
@@ -1329,6 +1328,10 @@ let drain_state state =
           log "webview finish id=%d url=%s" state.id url;
           if state.content = Browser then begin
             let url = if url <> "" then url else Lui_webview.url view in
+            (* WebView2 reports successful navigation only at completion. *)
+            (match state.browser_request with
+             | `Loading _ when Sys.win32 && http_source url -> commit_browser state view url
+             | _ -> ());
             fit_browser state view (Lui_webview.frame view).w;
             emit_browser_event state "finish" (Some view) url
           end;
@@ -1367,7 +1370,7 @@ let drain_state state =
    their notifications in playback order, independent of hash table order. *)
 let video_changes t =
   Hashtbl.fold (fun id state events ->
-    match playback_check state with
+    match state.playback_check with
     | Some check when state.content <> Audio ->
       let event = video_event check in
       if event = 0 then events else (event, id, check) :: events
@@ -1390,7 +1393,7 @@ let pump t store =
       Hashtbl.fold
         (fun id state changed ->
           drain_state state;
-          if state.offscreen && Option.fold ~none:false ~some:playback_idle (playback_check state) then begin
+          if state.offscreen && Option.fold ~none:false ~some:playback_idle state.playback_check then begin
             log "webview release idle id=%d" id;
             close_view state
           end;

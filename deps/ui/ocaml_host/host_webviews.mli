@@ -8,13 +8,13 @@ type env = {
   corner : unit -> Lui_scene.rect;
 }
 type content = Embed of string option | Audio | Video | Browser
-type mac_view
+type playback_check
 type state = {
   id : int;
   mutable source : string;
   mutable content : content;
   mutable view : Lui_webview.t option;
-  mutable mac_view : mac_view option;
+  mutable playback_check : playback_check option;
   mutable offscreen : bool;
   mutable composited : bool;
   mutable input_frame : (Lui_webview.rect * int) option;

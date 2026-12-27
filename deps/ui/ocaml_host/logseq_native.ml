@@ -5210,7 +5210,7 @@ let () =
       end) (browser_control leaf "address")
   in
   let focus_navigation_button leaf ~focused ~backwards =
-    let buttons = List.filter_map (browser_control leaf) ["back"; "forward"; "reload"; "stop"]
+    let buttons = List.filter_map (browser_control leaf) ["back"; "forward"; "reload"]
       |> List.filter (Lui_query.node_enabled store) in
     let order = if backwards then List.rev buttons else buttons in
     let rec next = function
@@ -5246,9 +5246,9 @@ let () =
        | Input.Tab, Some (leaf, "address") ->
          if mods.shift then focus_navigation_button leaf ~focused ~backwards:false
          else focus_page leaf
-       | Input.Tab, Some (leaf, ("back" | "forward" | "reload" | "stop")) when not mods.shift ->
+       | Input.Tab, Some (leaf, ("back" | "forward" | "reload")) when not mods.shift ->
          focus_address leaf
-       | (Input.Arrow_left | Arrow_right), Some (leaf, ("back" | "forward" | "reload" | "stop"))
+       | (Input.Arrow_left | Arrow_right), Some (leaf, ("back" | "forward" | "reload"))
            when not mods.shift ->
          focus_navigation_button leaf ~focused ~backwards:(key = Input.Arrow_left)
        | _ -> false)
@@ -6740,6 +6740,9 @@ let () =
     end
   in
   let dropped_files = ref [] in
+  (* A key that moved focus belongs to the host through its release, even
+     when its keydown has already handed the keyboard to a webview. *)
+  let browser_keys = Hashtbl.create 4 in
   let drain_events ~open_link_block_menu () =
     let handle_event ~injected e =
         component_input := false;
@@ -6902,7 +6905,19 @@ let () =
         in
         let input = if stale_repeat then None else input in
         (* Menu commands and physical shortcuts share this key path. *)
-        let webview_editing = browser_key input || match input, event.kind with
+        let browser_handled = match event.kind with
+          | Sdl.Event.Key_down key when key.repeat && Hashtbl.mem browser_keys key.scancode -> true
+          | Sdl.Event.Key_down key ->
+            let handled = browser_key input in
+            if handled then Hashtbl.replace browser_keys key.scancode ()
+            else Hashtbl.remove browser_keys key.scancode;
+            handled
+          | Sdl.Event.Key_up key when Hashtbl.mem browser_keys key.scancode ->
+            Hashtbl.remove browser_keys key.scancode;
+            true
+          | Sdl.Event.Window (Focus_lost, _, _) -> Hashtbl.clear browser_keys; false
+          | _ -> false in
+        let webview_editing = browser_handled || match input, event.kind with
           | Some (Input.Key_down (_, mods, _)), Sdl.Event.Key_down key
             when Host_platform.is_macos && mods.meta && not (mods.ctrl || mods.alt)
               && Ui.focused ui = 0 && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
@@ -6917,7 +6932,7 @@ let () =
               Option.exists (webview_edit event.window_id) command
           | _ -> false in
         (* Injected snapshots have no raw SDL payload for embedded WebKit. *)
-        let webview_handled =
+        let webview_handled = not webview_editing &&
           match input with
           | Some (Input.Key_down (_, mods, _)) when Host_platform.is_macos &&
               Host_webviews.has_keyboard_focus webviews ->

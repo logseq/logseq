@@ -165,8 +165,8 @@ let browser_surface leaf_id repo target command_s navigation failure =
      | None -> ());
     node)
 
-let nav_button key icon label ~accessibility_identifier ?disabled_signal on_press =
-  Ui_navigation.toolbar_button ~key ~accessibility_identifier ~label ~icon
+let nav_button key icon label ~accessibility_identifier ?icon_signal ?label_signal ?disabled_signal on_press =
+  Ui_navigation.toolbar_button ~key ~accessibility_identifier ~label ~icon ?icon_signal ?label_signal
     ?disabled_signal (fun () -> on_press ())
 
 let view ~frame leaf_id initial =
@@ -194,7 +194,6 @@ let view ~frame leaf_id initial =
     let navigate url =
       Signal.set failure None;
       Signal.set error "";
-      Signal.set draft None;
       if Runtime.signal_get target = url then send_command "navigate"
       else Signal.set target url;
       !request_page_focus leaf_id
@@ -234,16 +233,13 @@ let view ~frame leaf_id initial =
               ~accessibility_identifier:(Printf.sprintf "browser-%d-forward" leaf_id)
               ~disabled_signal:(reactive (fun nav -> not nav.can_forward) navigation_s)
               (fun () -> send_command "forward")
-          ; reactive ~equal:(fun a b -> a.loading = b.loading) (fun nav ->
-              if nav.loading then
-                nav_button "stop" "x" (I18n.t "browser/stop")
-                  ~accessibility_identifier:(Printf.sprintf "browser-%d-stop" leaf_id)
-                  (fun () -> send_command "stop")
-              else
-                nav_button "reload" "refresh" (I18n.t "browser/reload")
-                  ~accessibility_identifier:(Printf.sprintf "browser-%d-reload" leaf_id)
-                  ~disabled_signal:(reactive (fun url -> url = "") target_s)
-                  (fun () -> send_command "reload")) navigation_s
+          ; nav_button "reload" "refresh" (I18n.t "browser/reload")
+              ~accessibility_identifier:(Printf.sprintf "browser-%d-reload" leaf_id)
+              ~icon_signal:(reactive (fun nav -> `app (if nav.loading then "x" else "refresh")) navigation_s)
+              ~label_signal:(reactive (fun nav ->
+                if nav.loading then I18n.t "browser/stop" else I18n.t "browser/reload") navigation_s)
+              ~disabled_signal:(reactive (fun url -> url = "") target_s)
+              (fun () -> send_command (if (Runtime.signal_get navigation).loading then "stop" else "reload"))
           ; Ui_components.with_props [Ui_components.Prop.overflow `hidden]
               (row ~on_focus_within:edit ~grow:1. ~min_width:0 ~width:0 ~height:32 ~cross:`center ~padding_horizontal:2
                 [Ui_components.with_props
