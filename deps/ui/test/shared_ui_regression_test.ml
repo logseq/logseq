@@ -4806,6 +4806,21 @@ let run_views ~registry ~profile ~finish =
           Settings_state.st := previous_settings;
           done_ ()) 0)) 0)) 0)
   in
+  let check_tag_preview mounted =
+    let count () =
+      S.flush mounted;
+      List.length (List.filter (fun n -> M.string_prop n "text" = Some "Atlas") (nodes mounted)) in
+    let begin_write () =
+      Editor_state.preview_tag ~repo:(Runtime.repo ()) ~uuid:"optimistic-target" ~id:42 ~title:"Atlas" in
+    let finish = begin_write () in
+    check "The pending tag is visible before the worker replies" (count () = 1);
+    let finish_second = begin_write () in
+    check "Repeated selection shows a single chip" (count () = 1);
+    finish ();
+    check "An earlier reply cannot clear a later preview" (count () = 1);
+    finish_second ();
+    check "Rejected tags leave no preview on the row" (count () = 0)
+  in
   let optimistic_reactions_check done_ =
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
     and previous_flush = !Runtime.app_flush
@@ -4837,6 +4852,7 @@ let run_views ~registry ~profile ~finish =
       (Tree.block_row_sig ~scope:"optimistic-reactions" ~editable:false
         (Signal.value state)))) in
     ignore (Js.Global.setTimeout ~f:(fun () ->
+      check_tag_preview mounted;
       check "Optimistic rows do not read reactions before their worker entity exists" (not !premature);
       persisted := true;
       Runtime.signal_set (Option.get !source) {block with Model.block_db_id = Some 101};

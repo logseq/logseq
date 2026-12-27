@@ -4551,7 +4551,7 @@ let test_popups_state () =
     (let items = Popups_state.page_items_for popup Popups_state.Page_ref "Exist" in
      List.exists (fun it -> it.Popups_state.ai_key = "new:Exist") items);
   let tag_choice title class_id =
-    Popups_state.{ label = title; title; alias = None; class_id; icon = None; flashcard_class = false }
+    Popups_state.{ label = title; title; alias = None; class_id; icon = None; flashcard_class = false; show_chip = true }
   in
   popup.Popups_state.tag_titles := [ tag_choice "MyTag" 1; tag_choice "Task" 2 ];
   popup.Popups_state.tag_page_class := [ tag_choice "Page" 3 ];
@@ -4564,13 +4564,13 @@ let test_popups_state () =
      List.exists (fun it -> it.Popups_state.ai_label = "Page") items);
   check "A substring match takes precedence over creating a new tag"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "yTa" with
-     | [{ ai_act = Tag_apply ("MyTag", 1); _ }; { ai_act = Tag_create "yTa"; _ }] -> true
+     | [{ ai_act = Tag_apply { title = "MyTag"; class_id = 1; _ }; _ }; { ai_act = Tag_create "yTa"; _ }] -> true
      | _ -> false);
   popup.Popups_state.tag_titles := [ tag_choice "Project Alpha" 4 ];
   popup.Popups_state.tag_exact_titles := [ "Project Alpha" ];
   check "trailing space reuses an existing multiword tag"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "Project Alpha " with
-     | [ { ai_act = Tag_apply ("Project Alpha", 4); _ } ] -> true
+     | [ { ai_act = Tag_apply { title = "Project Alpha"; class_id = 4; _ }; _ } ] -> true
      | _ -> false);
   check "new tag trims surrounding whitespace without removing internal spaces"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "Launch Plan " with
@@ -4674,6 +4674,12 @@ let test_popups_state () =
     (List.exists
        (fun (i : Popups_state.ac_item) -> i.ai_key = "heading-3")
        (Popups_state.slash_items ~statuses:[] ~priorities:[] ~has_heading:false));
+  check "Autocomplete does not preview classes hidden on the node"
+    (match Popups_state.class_titles_of [wmap [
+       "db/id", Wire.Int 43; "block/title", Wire.String "Private";
+       "logseq.property.class/hide-from-node", Wire.Bool true]] with
+     | [{show_chip=false; _}] -> true
+     | _ -> false);
   check "class_titles"
     (Popups_state.class_titles_of
        [ wmap
@@ -4681,8 +4687,8 @@ let test_popups_state () =
            ; "logseq.property/icon", wmap [ "id", Wire.String "ico" ]
            ; "block/alias", Wire.List [ wmap [ "block/title", Wire.String "Al" ] ] ] ]
      = Popups_state.
-         [ { label = "Cls"; title = "Cls"; alias = None; class_id = 42; icon = Some "ico"; flashcard_class = false }
-         ; { label = "Cls -> alias: Al"; title = "Cls"; alias = Some "Al"; class_id = 42; icon = Some "ico"; flashcard_class = false } ]);
+         [ { label = "Cls"; title = "Cls"; alias = None; class_id = 42; icon = Some "ico"; flashcard_class = false; show_chip = true }
+         ; { label = "Cls -> alias: Al"; title = "Cls"; alias = Some "Al"; class_id = 42; icon = Some "ico"; flashcard_class = false; show_chip = true } ]);
   check "class_titles no title"
     (Popups_state.class_titles_of [ wmap [ "x", Wire.Int 1 ] ] = []);
   (* detail_obj *)

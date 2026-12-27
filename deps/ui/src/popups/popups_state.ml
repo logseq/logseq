@@ -19,6 +19,16 @@ module U = I18n
 type ac_kind =
     Slash | Page_ref | Tag_search
   | Template_search | Embed_ref | Emoji_search
+type tag_choice =
+  { label : string
+  ; title : string
+  ; alias : string option
+  ; class_id : int
+  ; show_chip : bool
+  ; flashcard_class : bool
+  ; icon : string option
+  }
+
 type item_action =
   | Journal of string
   | Emit of string * int (* ls:editor-insert {text, back} *)
@@ -26,7 +36,7 @@ type item_action =
   | Switch of ac_kind (* reopen as another autocomplete *)
   | Editor_cmd of string (* ls:editor-command {command, block, from, to} *)
   | Embed_target of int (* selected entity id *)
-  | Tag_apply of string * int (* canonical title and class id *)
+  | Tag_apply of tag_choice (* canonical title and class id *)
   | Tag_create of string (* "New tag" row — always creates a class *)
   | Template_apply of string (* template block uuid — apply-template op *)
   | Run_query of bool (* cljs editor/run-query-command; arg = advanced? *)
@@ -243,15 +253,6 @@ type view =
   { ac : ac option
   ; cm : cm option
   ; pv : pv option
-  }
-
-type tag_choice =
-  { label : string
-  ; title : string
-  ; alias : string option
-  ; class_id : int
-  ; flashcard_class : bool
-  ; icon : string option
   }
 
 type t =
@@ -1009,7 +1010,7 @@ let page_items_for t kind q =
     (* db-tag rows skip the h-5 icon slot; the entity icon wraps the
        title instead, and tags always have a parent → breadcrumb row *)
     mk_item ~key:("tag:" ^ string_of_int choice.class_id) ~label:choice.label ~node:true
-      ?title_icon:choice.icon ~breadcrumb:"" (Tag_apply (choice.title, choice.class_id))
+      ?title_icon:choice.icon ~breadcrumb:"" (Tag_apply choice)
   in
   let matched =
     match kind with
@@ -1394,8 +1395,12 @@ let class_titles_of rows =
             | Some (Wire.Keyword ("logseq.class/Card" | "logseq.class/Cards")) -> true
             | _ -> false
           in
+          let show_chip = not (Decode.tag_hidden row) &&
+            match Wire.get row "db/ident" with
+            | Some (Wire.Keyword ident) -> not (Outliner_ops.internal_tag_ident ident)
+            | _ -> true in
           let choice =
-            { label = title; title; alias = None; icon; class_id; flashcard_class }
+            { label = title; title; alias = None; icon; class_id; flashcard_class; show_chip }
           in
           choice
           :: List.map
@@ -2092,7 +2097,7 @@ let inline_tag_text ac (m : Edit_model.t) pos title =
    stored under its leaf name. Only the creation result identifies it. *)
 let resolve_tag ~graph ~existing title =
   match existing with
-  | Some id -> Js.Promise.resolve (Some id)
+  | Some choice -> Js.Promise.resolve (Some choice.class_id)
   | None ->
       let current () = graph = repo () in
       let* result = Outliner_ops.apply_result ~current ~flush_save:false
@@ -2148,6 +2153,10 @@ let apply_tag t ac ~existing ~inline title =
         (* Consume the query before the next keystroke. A failed write
            must never overwrite a later edit or a replacement editor. *)
         let completed = edit_model ac.auuid in
+        let finish_preview = match existing with
+          | Some { class_id = id; show_chip = true; _ } when not inline && Option.is_none ac.title_editor ->
+              Editor_state.preview_tag ~repo:graph ~uuid:ac.auuid ~id ~title
+          | _ -> fun () -> () in
         let write =
           let* id = resolve_tag ~graph ~existing title in
           match id with
@@ -2173,7 +2182,8 @@ let apply_tag t ac ~existing ~inline title =
           | _ -> Js.Promise.resolve ())
           |> Js.Promise.catch (fun error ->
             Ui_services.log_error ("Tag refresh failed", error);
-            Js.Promise.resolve ()))
+            Js.Promise.resolve ())
+          |> Js.Promise.then_ (fun () -> finish_preview (); Js.Promise.resolve ()))
       end
   | _ -> close_ac t
 
@@ -3019,7 +3029,7 @@ let apply_item t ac ~meta it =
         pid tag
   | Run_query advanced -> run_query t ac ~advanced
 
-  | Tag_apply (title, class_id) -> apply_tag t ac ~existing:(Some class_id) ~inline:meta title
+  | Tag_apply choice -> apply_tag t ac ~existing:(Some choice) ~inline:meta choice.title
   | Tag_create title -> apply_tag t ac ~existing:None ~inline:meta title
   | Template_apply uuid -> apply_template t ac uuid
   | Noop -> close_ac t

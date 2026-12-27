@@ -7387,7 +7387,11 @@ let test_tag_alias_completion (h : host) =
         | Some item -> Popups_state.apply_item popup ac ~meta:false item
         | None -> check "hashtag suggestions match an alias title" false)
    | None -> check "hashtag suggestions open for the editing block" false);
+  check "an existing alias previews its canonical tag before the worker responds"
+    (Editor_state.pending_tags_for "b1" = [42, "Project"]
+     && Editor_state.pending_tags_for "b2" = []);
   let* () = h.wait_ms 25 in
+  check "the committed tag replaces its preview" (Editor_state.pending_tags_for "b1" = []);
   check "choosing a tag alias attaches its source class"
     (List.mem (Ops.set_block_property "b1" "block/tags" (W.Int 42)) !ops);
   check "choosing a tag alias keeps the alias page intact" (not !converted);
@@ -7465,10 +7469,13 @@ let test_tag_attachment_failure (h : host) =
     set_editing ~uuid:"b1" ~buffer:"Notes #Atlas" ~caret:12 ~base:"Notes";
     Popups_state.open_ac ~tpos:6 popup Popups_state.Tag_search;
     let ac = Option.get (Popups_state.get popup).ac in
-    Popups_state.apply_tag popup ac ~existing:(Some 42) ~inline:false "Atlas"
+    let choice = Popups_state.{label="Atlas"; title="Atlas"; alias=None; class_id=42;
+                               flashcard_class=false; icon=None; show_chip=true} in
+    Popups_state.apply_tag popup ac ~existing:(Some choice) ~inline:false choice.title
   in
   choose ();
   let* () = h.wait_ms 25 in
+  check "a rejected attachment removes its preview" (Editor_state.pending_tags_for "b1" = []);
   check "a rejected tag attachment restores the editor and pending save"
     (!attempts = 1 && Editor_actions.live_buffer "b1" = "Notes #Atlas"
      && Option.is_some (Ops.pending_save_for "b1"));
@@ -7483,6 +7490,7 @@ let test_tag_attachment_failure (h : host) =
     {page_uuid = Some "quick-page"; blocks = [Test_check.block "b1" "Notes"]});
   choose ();
   let* () = h.wait_ms 25 in
+  check "a failed refresh retires the pending preview" (Editor_state.pending_tags_for "b1" = []);
   check "a failed refresh after successful attachment cannot restore the query"
     (!attempts = 3 && !refreshes > 0 && Editor_actions.live_buffer "b1" = "Notes"
      && Option.is_none (Ops.pending_save_for "b1"));

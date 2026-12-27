@@ -1101,18 +1101,28 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
    the title itself. -- *)
 
 (* Reserve the removal target so the link stays still on hover and focus. *)
-let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
-  let priv = private_tag_ident ident in
-  let publishing = Ui_services.env_publishing () in
-  let removable = not (priv || publishing) && owner_uuid <> "" && dbid > 0 in
-  let hash =
+let tag_hash key =
     Ui_components.with_props
       [ Ui_components.Prop.font_size "0.875rem"
       ; Ui_components.Prop.font_weight 400
       ; Ui_components.Prop.user_select `none
       ; Ui_components.Prop.opacity 0.7 ]
       (text ~key:("th-" ^ key) ~style_class:"hash-symbol"
-         ~foreground:Ui_components.tag_link_foreground ~value:"#" []) in
+         ~foreground:Ui_components.tag_link_foreground ~value:"#" [])
+
+let pending_tag (id, title) =
+  let key = "pending-tag-" ^ string_of_int id in
+  row ~key ~cross:`center ~min_height:24 ~padding_horizontal:6
+    [tag_hash key;
+     text ~value:title ~font_size:"0.875rem" ~font_weight:400 ~white_space:`nowrap
+       ~max_width:160 ~text_overflow:`ellipsis ~overflow:`hidden
+       ~foreground:Ui_components.tag_link_foreground []]
+
+let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
+  let priv = private_tag_ident ident in
+  let publishing = Ui_services.env_publishing () in
+  let removable = not (priv || publishing) && owner_uuid <> "" && dbid > 0 in
+  let hash = tag_hash key in
   let remove _ =
     ignore (Outliner_ops.apply_and_refresh
       [ Outliner_ops.op "delete-property-value"
@@ -1333,12 +1343,15 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
     else []
   in
   let right_data = Properties_area.block_right_data_signal ctx uuid in
+  let pending = S.pending_tags_signal ctx uuid in
   let line_height, line_offset = positioned_properties_line b in
   let right_side =
     [ reactive
-        ~equal:(fun (a : Properties_state.area_data) (b : Properties_state.area_data) ->
-          (a.right = []) = (b.right = []) && a.task_time = b.task_time)
-        (fun (d : Properties_state.area_data) ->
+        ~equal:(fun ((a : Properties_state.area_data), first) ((b : Properties_state.area_data), second) ->
+          first = second && (a.right = []) = (b.right = []) && a.task_time = b.task_time)
+        (fun ((d : Properties_state.area_data), tags) ->
+          let right_items = right_items @ List.filter_map (fun ((id, _) as tag) ->
+            if List.mem id b.block_tag_ids then None else Some (pending_tag tag)) tags in
           if extras = [] && d.right = [] && right_items = [] && d.task_time = None then Logseq_el.fragment []
           else
             row ~key:("br-" ^ key) ~shrink:0.
@@ -1352,7 +1365,7 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
                 ]
               (Properties_area.task_time_button d @ extras
                @ (Properties_area.block_right_chips ~scope ~uuid :: right_items)))
-        right_data ]
+        (Logseq_el.own ctx (Signal.map2 (fun d tags -> d, tags) right_data pending)) ]
   in
   row ~key:("row-" ^ key)
       ~style_class:"block-row"
