@@ -17,13 +17,23 @@ let await task =
   Option.get !result
 
 let () =
+  if Sys.argv.(1) = "burst" then begin
+    print_string (String.make 1048576 'a');
+    exit 0
+  end;
+  if Sys.argv.(1) = "closed-stdin" then begin
+    Unix.close Unix.stdin;
+    print_endline "closed";
+    Thread.delay 3.;
+    exit 0
+  end;
   let owner = Thread.id (Thread.self ()) in
   Platform.install_ui_services ~paints_caret:true
     ~assert_owner:(fun () -> check "owner" (Thread.id (Thread.self ()) = owner))
     ~request_flush:(fun () -> ()) ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers
     ~files:Ui_dom_native.files;
   let socket = Sys.argv.(1) in
-  let grant = { commands = ["echo"; "print"; "tail"]; sockets = [socket]; source_hash = Some "approved" } in
+  let grant = { commands = ["echo"; "print"; "tail"; "fixture"]; sockets = [socket]; source_hash = Some "approved" } in
   Runtime.read_model := (fun () -> Model.initial);
   let written = ref None in
   Plugin_broker.settings_persist_hook := (fun _ _ value -> written := Some value);
@@ -88,6 +98,26 @@ let () =
   get (services.channel_write "test" id ~binary:false text);
   check "echo" (next id "stdout" = Some (Json.String text));
   check "close process" (services.channel_close "test" id);
+  let closed, start = get (open_ grant (Command ("fixture", ["closed-stdin"]))) in
+  start ();
+  ignore (next closed "open");
+  ignore (next closed "stdout");
+  get (services.channel_write "test" closed ~binary:false "late");
+  ignore (next closed "error");
+  print_endline "PASS closed stdin reports an error without terminating the host";
+  let burst, start = get (open_ grant (Command ("fixture", ["burst"]))) in
+  start ();
+  ignore (next burst "open");
+  Thread.delay 0.15;
+  let rec drain count =
+    if count < 1048576 then
+      match next burst "stdout" with
+      | Some (Json.String data) -> drain (count + String.length data)
+      | _ -> failwith "Missing process output"
+    else check "burst size" (count = 1048576)
+  in
+  drain 0;
+  ignore (next burst "exit");
   let ws, start = get (open_ grant (Socket socket)) in
   start ();
   ignore (next ws "open");

@@ -14,6 +14,7 @@ try {
   mkdirSync(join(home, '.logseq'))
   writeFileSync(join(home, '.logseq/local-services.json'), JSON.stringify({
     test: { sha256: 'approved', sockets: [url], commands: {
+      fixture: { path: join(process.cwd(), '_build/default/test/quickjs/local_services_probe.exe'), args: [['closed-stdin'], ['burst']] },
       tail: { path: '/usr/bin/printf', args: [['%1000000s😀ok', 'x']], stdoutTailBytes: 5 },
       echo: { path: '/bin/cat', args: [[]] },
       print: { path: '/usr/bin/printf', args: [['%s', '$id']] },
@@ -22,7 +23,8 @@ try {
   const probe = spawn('_build/default/test/quickjs/local_services_probe.exe', [url], {
     stdio: 'inherit', env: { ...process.env, HOME: home, LOGSEQ_ROOT_DIR: home }, timeout: 30000,
   })
-  const [code] = await once(probe, 'exit')
+  const [code, signal] = await once(probe, 'exit')
+  if (signal) console.error('Probe terminated by', signal)
   process.exitCode = code ?? 1
 } finally {
   server.close()

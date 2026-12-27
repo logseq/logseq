@@ -24,7 +24,13 @@ let deliver ch kind fields =
 
 let emit ch kind data =
   check ch;
-  if Atomic.fetch_and_add ch.pending 1 >= 64 then failwith "Channel backlog";
+  (* Pause the single producer when the UI falls behind. The pipe or socket
+     then supplies backpressure without dropping channel events. *)
+  while Atomic.get ch.pending >= 32 do
+    Thread.delay 0.01;
+    check ch
+  done;
+  Atomic.incr ch.pending;
   Host.enqueue (fun () ->
     Atomic.decr ch.pending;
     if live ch then deliver ch kind ["data", Json.String data])
@@ -58,6 +64,12 @@ let close owner id =
 
 let cancel_plugin owner =
   Hashtbl.to_seq_keys channels |> List.of_seq |> List.iter (fun id -> ignore (close owner id))
+
+external protect_write : Unix.file_descr -> bool -> bool = "logseq_channel_prepare_write"
+
+let prepare_write fd ~socket =
+  if not (protect_write fd socket) then ignore (Thread.sigmask Unix.SIG_BLOCK [Sys.sigpipe]);
+  Unix.set_nonblock fd
 
 let close_fd fd = try Unix.close fd with Unix.Unix_error _ -> ()
 let with_pipe f =
@@ -145,7 +157,7 @@ let run_process ch ~once path args stdout_tail =
     in
     Fun.protect ~finally:reap (fun () ->
       close_in stdin_r; close_out stdout_w; close_err stderr_w;
-      if once then close_in stdin_w else Unix.set_nonblock stdin_w;
+      if once then close_in stdin_w else prepare_write stdin_w ~socket:false;
       let streams = ref [stdout_r, reader ch stdout_r "stdout" stdout_tail; stderr_r, reader ch stderr_r "stderr" None] in
       let pending = ref "" and offset = ref 0 in
       emit ch "open" "";
@@ -171,7 +183,7 @@ let run_socket ch url =
   let port = Option.get (Uri.port uri) in
   let fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   Fun.protect ~finally:(fun () -> close_fd fd) (fun () ->
-    Unix.set_nonblock fd;
+    prepare_write fd ~socket:true;
     let deadline = Unix.gettimeofday () +. 8. in
     let rec await_connect () =
       check ch;
