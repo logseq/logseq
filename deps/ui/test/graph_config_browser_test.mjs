@@ -236,3 +236,37 @@ test('Zoom references remember manual toggles after a virtual scroll', async t =
   await count.click();
   await incoming.waitFor();
 });
+
+test('Plugins receive the destination route when a graph switch opens journals', async t => {
+  const { page } = await openGraph(t);
+  const savedPage = page.locator('.ls-page-title').getByText('ConfigCheck');
+  await savedPage.waitFor();
+  await page.evaluate(() => {
+    window.routeEvents = [];
+    window.LSPluginCore = {
+      hookApp(name, payload) {
+        if (name === 'route-changed') window.routeEvents.push(payload.template);
+      },
+    };
+  });
+  if (!await page.locator('#left-sidebar.is-open').count()) {
+    await page.getByRole('button', { name: 'Toggle left sidebar' }).click();
+  }
+  const selector = page.locator('.cp__graphs-selector > .item');
+  await selector.click();
+  await page.getByRole('button', { name: 'Create db graph' }).click();
+  await page.locator('.new-graph input[placeholder="your graph name"]').fill('Travels');
+  await page.getByRole('button', { name: 'Submit' }).click();
+  const journals = async () => {
+    await selector.getByText('Travels').waitFor();
+    await page.locator('.ls-page-title').first().waitFor();
+  };
+  await journals();
+  await selector.click();
+  await page.getByRole('menuitem', { name: 'Demo' }).click();
+  await savedPage.waitFor();
+  await selector.click();
+  await page.getByRole('menuitem', { name: 'Travels' }).click();
+  await journals();
+  assert.deepEqual(await page.evaluate(() => window.routeEvents), ['home', 'page', 'home']);
+});
