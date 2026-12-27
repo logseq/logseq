@@ -4738,15 +4738,17 @@ let () =
     let host_drag = btn = Input.Left
       && (!scrollbar_drag <> None || Ui.resizing_split ui) in
     if btn = Input.Left && clicks = 1 && mods = Input.mods_none && not host_drag
-       && List.exists (fun id -> has_class id "block-content") path
        && not (List.exists (fun id ->
          Host_interaction.window_control store id || Lui_store.kind store id = "link") path)
     then begin
-      let title = List.find_opt (fun id ->
-        has_class id "block-title-wrap" || has_class id "block-body") path in
-      read_selection := Option.bind title (fun id ->
-        Text_engine.read_press text_engine id shifted_rect
-          ~x:(x *. !scale_cell) ~y:(y *. !scale_cell))
+      let surface =
+        if List.exists (fun id -> has_class id "block-content") path then
+          List.find_opt (fun id ->
+            has_class id "block-title-wrap" || has_class id "block-body") path
+        else List.find_opt (fun id -> has_class id "lui-toast-body") path in
+      Option.iter (fun id ->
+        read_selection := Text_engine.read_press text_engine id shifted_rect
+          ~x:(x *. !scale_cell) ~y:(y *. !scale_cell)) surface
     end;
     dom_down := if host_drag then None else Some (btn, node);
     dom_down_clicks := clicks;

@@ -61,7 +61,12 @@ let db_error_count (db : db) : int =
 (* validate-db-returns-count-fields-without-counts-wrapper *)
 let test_count_fields_without_counts_wrapper () =
   let conn = create_db_graph_conn () in
-  let result = Worker_db_validate.validate_db ~fix:false conn in
+  let notification = ref None in
+  Broadcast.set_post_fn (fun ~kind ~payload ->
+    if kind = "notification" then notification := Some (Transit_codec.of_string payload));
+  let result = Fun.protect
+      ~finally:(fun () -> Broadcast.set_post_fn (fun ~kind:_ ~payload:_ -> ()))
+      (fun () -> Worker_db_validate.validate_db ~fix:false conn) in
   let db = Datascript.db conn in
   let validation_result = Db_validate.validate_db db in
   let counts =
@@ -78,6 +83,12 @@ let test_count_fields_without_counts_wrapper () =
     ; "property-pairs", counts.property_pairs
     ; "datoms", counts.datoms ]
   in
+  let summary = String.concat ", "
+      (List.map (fun (name, n) -> Printf.sprintf ":%s %d" name n) expected) in
+  check "validation copies a compact summary and stays open"
+    (!notification = Some (Wire.Array [Wire.keyword "notification";
+      Wire.Array [Wire.String ("Your graph is valid! {" ^ summary ^ "}");
+                  Wire.keyword "success"; Wire.Bool false]]));
   let kvs = wire_kvs result in
   List.iter
     (fun (k, n) -> check ("count :" ^ k) (wire_get k kvs = Some (Wire.Int n)))

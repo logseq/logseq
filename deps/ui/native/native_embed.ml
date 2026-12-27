@@ -804,6 +804,8 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
       (match action with
        | Action.Boot_graph_ready _ | Action.Boot_failed _ | Action.Graph_closed ->
            Agent_host.invalidate ()
+       | Action.Toast_push {toast_kind="error"; toast_text; _} ->
+           Ui_services.log_error_message toast_text
        | _ -> ());
       let changed = Lui_app.send app action in
       Sdk_config.sync_markdown_mirror action;
