@@ -18,6 +18,17 @@ let escaped s =
     else Buffer.add_char buf c) s;
   Buffer.contents buf
 
+(* A literal graph name such as A%20B can also be the worker directory
+   for A B. Ownership is ambiguous even when their database locks differ. *)
+let encoded_graph_alias name =
+  (* %02X is a minimum width. A single Unicode unit may emit more digits. *)
+  let hex = function '0' .. '9' | 'a' .. 'f' | 'A' .. 'F' -> true | _ -> false in
+  let rec scan i =
+    i + 2 < String.length name
+    && ((name.[i] = '%' && hex name.[i + 1] && hex name.[i + 2]) || scan (i + 1))
+  in
+  scan 0
+
 let candidates graph =
   let utf8 =
     match Moji.Utf16.of_js_string graph with
@@ -52,7 +63,7 @@ let paths ~graphs ~exists repo name =
     in
     let selected = if existing = [] then [graph] else existing in
     let paths = List.map path selected in
-    if selected = [graph] && not (String.contains graph '%') then Js.Promise.resolve paths
+    if selected = [graph] && not (encoded_graph_alias graph) then Js.Promise.resolve paths
     else
       let* owners = graphs () in
       let overlaps other =

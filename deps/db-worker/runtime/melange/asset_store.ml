@@ -221,17 +221,6 @@ external pfs_children : pfs -> string -> string array Js.Promise.t = "readdir" [
 external pfs_rmdir : pfs -> string -> unit Js.Promise.t = "rmdir" [@@mel.send]
 external file_kind : Js.Json.t -> string = "type" [@@mel.get]
 
-(* A literal graph name such as A%20B can also be the worker directory
-   for A B. Ownership is ambiguous even when their database locks differ. *)
-let encoded_graph_alias name =
-  (* %02X is a minimum width. A single Unicode unit may emit more digits. *)
-  let hex = function '0' .. '9' | 'a' .. 'f' | 'A' .. 'F' -> true | _ -> false in
-  let rec scan i =
-    i + 2 < String.length name
-    && ((name.[i] = '%' && hex name.[i + 1] && hex name.[i + 2]) || scan (i + 1))
-  in
-  scan 0
-
 let remove_graph_files ~repo =
   let open Db_worker_effect.Infix in
   (* Match the UI's literal LightningFS directory. Never normalize an unsafe
@@ -243,7 +232,7 @@ let remove_graph_files ~repo =
     else repo
   in
   if not (is_browser ()) || graph = "" || graph = "." || graph = ".."
-     || encoded_graph_alias graph || String.contains graph '/' || String.contains graph '\\'
+     || Browser_asset_path.encoded_graph_alias graph || String.contains graph '/' || String.contains graph '\\'
   then Db_worker_effect.pure ()
   else
     browser_pfs () >>= fun pfs ->
