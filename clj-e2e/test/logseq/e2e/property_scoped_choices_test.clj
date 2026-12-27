@@ -30,11 +30,17 @@
   (assert/assert-is-visible (format ".property-k:text('%s')" property-name)))
 
 (defn- add-tag-property
+  "Adds `property-name` to the tag from the Add tag property dialog. Picking
+  it there shows its key (a `.property-k`) in the dialog, which closes a
+  moment later, while the tag's row for it lands in the page. Waits for the
+  dialog to be gone, so the next step's `.property-k` is the row's alone,
+  then for that row."
   [property-name]
   (w/click "button:has-text('Add tag property')")
   (w/click "input[placeholder='Add or change property']")
   (util/input property-name)
   (w/click (loc/filter "a.menu-link" :has-text property-name))
+  (assert/assert-have-count ".ls-property-dialog" 0)
   (assert/assert-is-visible (format ".property-k:text('%s')" property-name)))
 
 (defn- open-choices-pane
