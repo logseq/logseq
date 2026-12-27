@@ -4603,6 +4603,11 @@ let test_render_resource_dispatch_rejects_unknown_and_malformed_keys () =
              (fun (k, _) -> not (wire_eq k (kw "publishing?"))) kvs)
     | _ -> default_display_context
   in
+  let bad_context_duplicate =
+    match bad_context_missing with
+    | Wire.Map kvs -> Wire.Map ((kw "gallery-view?", Wire.Bool true) :: kvs)
+    | _ -> assert false
+  in
   let bad_context_extra =
     match default_display_context with
     | Wire.Map kvs -> Wire.Map (kvs @ [ kw "unknown?", Wire.Bool false ])
@@ -4623,6 +4628,8 @@ let test_render_resource_dispatch_rejects_unknown_and_malformed_keys () =
            ; bad_context_missing ]
     ; wkey [ kw "block-display-properties"; wu (u "resource-block")
            ; bad_context_extra ]
+    ; wkey [ kw "block-display-properties"; wu (u "resource-block")
+           ; bad_context_duplicate ]
     ; wkey [ kw "block-positioned-properties"; wu (u "resource-block")
            ; kw "properties" ]
     ; wkey [ kw "block-bidirectional-properties"; Wire.String "not-a-uuid" ]
