@@ -282,6 +282,12 @@ let is_inline_media = function
 
 type asset_reference = Preview | Inline_reference | Standalone_reference
 
+(* A formatting span or video segment can fill its own input without
+   filling the containing block. Only the whole title gets a caption. *)
+let nested_asset_context = function
+  | Preview -> Preview
+  | Inline_reference | Standalone_reference -> Inline_reference
+
 let image_reference kind ~title preview =
   (* Keep the caption outside the lightbox target so a full-width image
      still leaves a click target for editing its containing block. *)
@@ -2549,8 +2555,8 @@ let media_preview_dimensions title =
 
 let rec parse ?(refs = []) ?(self = "") ?(table = false) ?query_function
     ?(display_math_row = `Inline) ?(hard_breaks = false) ?(source_offsets = false)
-    ?(editable_assets = false) ?highlight s =
-  let pieces = parse_phrasing ~editable_assets ~refs ~self ~table ~query_function ?highlight s in
+    ?(asset_context = Preview) ?highlight s =
+  let pieces = parse_phrasing ~asset_context ~refs ~self ~table ~query_function ?highlight s in
   if not Platform.desktop || display_math_row = `Inline then
     List.map (render_phrasing ~display_math_row:false) pieces
   else
@@ -2562,9 +2568,9 @@ and inline_content ~in_label ~refs ~self ~table ~query_function source =
   parse_phrasing ~in_label ~refs ~self ~table ~query_function source
   |> List.map (render_phrasing ~display_math_row:false)
 
-and parse_phrasing ?(in_label = false) ?(editable_assets = false)
+and parse_phrasing ?(in_label = false) ?(asset_context = Preview)
     ~refs ~self ~table ~query_function ?highlight s =
-  let find = substring_finder s in
+  let match_at = inline_matcher ~asset_context ~in_label ~refs ~self ~table ~query_function s in
   let els = ref [] in
   let buf = Buffer.create 64 in
   let push e = els := e :: !els in
@@ -2583,7 +2589,7 @@ and parse_phrasing ?(in_label = false) ?(editable_assets = false)
       flush i;
       ())
     else
-      match try_match ~editable_assets ~in_label ~find ~refs ~self ~table ~query_function s i with
+      match match_at i with
       | Some (e, len, spec) ->
           flush i;
           (match spec with
@@ -2600,9 +2606,12 @@ and parse_phrasing ?(in_label = false) ?(editable_assets = false)
   go 0;
   List.rev !els
 
-and try_match ~editable_assets ~in_label ~find ~refs ~self ~table ~query_function s i :
-    (phrasing * int * run_spec) option =
-  match Str_util.source_fence_at s i with
+and inline_matcher ~asset_context ~in_label ~refs ~self ~table ~query_function s =
+  let find = substring_finder s in
+  let parse_inner source =
+    parse_phrasing ~asset_context:(nested_asset_context asset_context)
+      ~in_label ~refs ~self ~table ~query_function source in
+  fun i -> match Str_util.source_fence_at s i with
   | Some fence ->
       let value = sub s fence.body_start (fence.body_end - fence.body_start) in
       Some (Inline (text ~as_:`Pre ~style_class:"code" ~value []),
@@ -2610,13 +2619,13 @@ and try_match ~editable_assets ~in_label ~find ~refs ~self ~table ~query_functio
   | None ->
       match s.[i] with
       | 'l' when in_label -> None
-      | '*' -> try_emphasis ~in_label ~refs ~self ~table ~query_function "*" s i
-      | '_' -> try_emphasis ~in_label ~refs ~self ~table ~query_function "_" s i
+      | '*' -> try_emphasis ~parse_inner "*" s i
+      | '_' -> try_emphasis ~parse_inner "_" s i
       | '$' -> try_math s i
-      | '~' -> try_paired_style ~in_label ~refs ~self ~table ~query_function "~~" "del" "ed-strike" s i
-      | '^' -> try_paired_style ~in_label ~refs ~self ~table ~query_function "^^" "mark" "ed-hl" s i
-      | '=' -> try_paired_style ~in_label ~refs ~self ~table ~query_function "==" "mark" "ed-hl" s i
-      | '<' -> try_lt ~in_label ~refs ~self ~table ~query_function s i
+      | '~' -> try_paired_style ~parse_inner "~~" "del" "ed-strike" s i
+      | '^' -> try_paired_style ~parse_inner "^^" "mark" "ed-hl" s i
+      | '=' -> try_paired_style ~parse_inner "==" "mark" "ed-hl" s i
+      | '<' -> try_lt ~parse_inner s i
       | '{' -> try_macro ~in_label ~refs ~self ~table ~query_function s i
       | '[' when Str_util.starts_at s i "[:" -> try_hiccup s i
       | ':' -> try_emoji s i
@@ -2624,11 +2633,11 @@ and try_match ~editable_assets ~in_label ~find ~refs ~self ~table ~query_functio
       | '\n' -> Some (Hard_break i, 1, Rs_plain)
       | _ ->
           Option.map (fun (element, len, spec) -> Inline element, len, spec)
-            (try_inline ~editable_assets ~find ~refs ~self ~table ~query_function s i)
+            (try_inline ~asset_context ~find ~refs ~self ~table ~query_function s i)
 
-and try_inline ~editable_assets ~find ~refs ~self ~table ~query_function s i =
+and try_inline ~asset_context ~find ~refs ~self ~table ~query_function s i =
   match s.[i] with
-  | '[' -> try_bracket ~editable_assets ~find ~refs ~self ~table ~query_function s i
+  | '[' -> try_bracket ~asset_context ~find ~refs ~self ~table ~query_function s i
   | '#' -> try_hash ~refs ~self ~table s i
   | '!' -> try_image s i
   | 'h' -> try_url s i
@@ -2636,11 +2645,10 @@ and try_inline ~editable_assets ~find ~refs ~self ~table ~query_function s i =
   | _ -> None
 
 (* [[page]] / [label]([[page]]) / [label](url) *)
-and try_bracket ~editable_assets ~find ~refs ~self ~table ~query_function s i =
+and try_bracket ~asset_context ~find ~refs ~self ~table ~query_function s i =
   let asset_reference stop =
-    if not editable_assets then Preview
-    else if i = 0 && stop = String.length s then Standalone_reference
-    else Inline_reference in
+    if i = 0 && stop = String.length s then asset_context
+    else nested_asset_context asset_context in
   if Str_util.starts_at s i "[[" then
     match find (i + 2) "]]" with
     | j when j > i + 2 ->
@@ -3269,7 +3277,7 @@ and try_code s i =
   | _ -> None
 
 (* Markdown bold and italic use the same delimiter scan for * and _. *)
-and try_emphasis ~in_label ~refs ~self ~table ~query_function marker s i =
+and try_emphasis ~parse_inner marker s i =
   let word = function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' -> true | _ -> false in
   let doubled = marker ^ marker in
   let delim, tag, cls =
@@ -3281,16 +3289,16 @@ and try_emphasis ~in_label ~refs ~self ~table ~query_function marker s i =
   else match find_sub s (i + len) delim with
   | j when j > i + len
            && (marker <> "_" || j + len = String.length s || not (word s.[j + len])) ->
-      let children = parse_phrasing ~in_label ~refs ~self ~table ~query_function (sub s (i + len) (j - i - len)) in
+      let children = parse_inner (sub s (i + len) (j - i - len)) in
       Some (Styled (tag, i + len, children), j + len - i, Rs_wrapped (len, len, true, cls, false))
   | _ -> None
 
 (* ~~strike~~, ^^highlight^^ and ==highlight== *)
-and try_paired_style ~in_label ~refs ~self ~table ~query_function delim tag cls s i =
+and try_paired_style ~parse_inner delim tag cls s i =
   if Str_util.starts_at s i delim then
     match find_sub s (i + 2) delim with
     | j when j > i + 2 ->
-        let children = parse_phrasing ~in_label ~refs ~self ~table ~query_function (sub s (i + 2) (j - i - 2)) in
+        let children = parse_inner (sub s (i + 2) (j - i - 2)) in
         Some (Styled (tag, i + 2, children), j + 2 - i, Rs_wrapped (2, 2, true, cls, false))
     | _ -> None
   else None
@@ -3343,11 +3351,11 @@ and try_macro ~in_label ~refs ~self ~table ~query_function s i =
   else None
 
 (* <tag>x</tag> / <day> / <br> *)
-and try_lt ~in_label ~refs ~self ~table ~query_function s i =
+and try_lt ~parse_inner s i =
   match try_date s i with
   | Some _ as hit -> hit
   | None -> (
-      match try_html_tag ~in_label ~refs ~self ~table ~query_function s i with
+      match try_html_tag ~parse_inner s i with
       | Some hit -> Some hit
       | None ->
           if Str_util.starts_at s i "<br>" then
@@ -3372,7 +3380,7 @@ and try_date s i =
   else None
 
 (* <u>x</u> <ins>x</ins> etc — small whitelist *)
-and try_html_tag ~in_label ~refs ~self ~table ~query_function s i =
+and try_html_tag ~parse_inner s i =
   let open_tags =
     [ "u"; "ins"; "del"; "s"; "mark"; "b"; "i"; "em"; "strong"; "code"
     ; "sup"; "sub"; "small"; "kbd" ]
@@ -3386,7 +3394,7 @@ and try_html_tag ~in_label ~refs ~self ~table ~query_function s i =
           let inner = sub s (i + open_len) (j - i - open_len) in
           let dom_tag = match t with "ins" -> "u" | "s" -> "del" | x -> x in
           let start = i + open_len in
-          let children = parse_phrasing ~in_label ~refs ~self ~table ~query_function inner in
+          let children = parse_inner inner in
           let piece =
             match dom_tag with
             | "b" | "strong" | "i" | "em" | "u" | "del" | "mark" ->
@@ -3423,13 +3431,13 @@ and try_emoji s i =
    cljs) instead of span.lui-text children, which Playwright :text-is
    requires *)
 and plain_text ?(refs = []) ?(self = "") ?(allow_newlines = false) s =
-  let find = substring_finder s in
+  let match_at = inline_matcher ~asset_context:Preview ~in_label:false ~refs ~self ~table:false ~query_function:None s in
   let n = String.length s in
   let rec go i =
     if i >= n then Some s
     else if allow_newlines && s.[i] = '\n' then go (i + 1)
     else
-      match try_match ~editable_assets:false ~in_label:false ~find ~refs ~self ~table:false ~query_function:None s i with
+      match match_at i with
       | Some _ -> None
       | None -> go (i + 1)
   in
@@ -3480,8 +3488,8 @@ and try_url s i =
 
 (* Parse before separating heading and body. Newlines inside atomic
    constructs (such as math) belong to the construct. *)
-let heading_lines ~self ?query_function ?highlight s =
-  let pieces = parse_phrasing ~refs:[] ~self ~table:false ~query_function ?highlight s
+let heading_lines ~asset_context ~self ?query_function ?highlight s =
+  let pieces = parse_phrasing ~asset_context ~refs:[] ~self ~table:false ~query_function ?highlight s
     |> List.concat_map (lift_flow_boundaries ~hard_breaks:true) in
   let render = List.map (render_phrasing ~display_math_row:Platform.desktop) in
   let rec split head = function
@@ -3504,12 +3512,12 @@ let heading_lines ~self ?query_function ?highlight s =
    dropped). Ref resolution is irrelevant to source splitting, so
    refs/self stay empty. Gaps between tokens are literal plain text. *)
 let match_tokens s : span_tok list =
-  let find = substring_finder s in
+  let match_at = inline_matcher ~asset_context:Preview ~in_label:false ~refs:[] ~self:"" ~table:false ~query_function:None s in
   let n = String.length s in
   let rec go i acc =
     if i >= n then List.rev acc
     else
-      match try_match ~editable_assets:false ~in_label:false ~find ~refs:[] ~self:"" ~table:false ~query_function:None s i with
+      match match_at i with
       | Some (_, len, tok_spec) ->
           go (i + len) ({ tok_start = i; tok_stop = i + len; tok_spec } :: acc)
       | None -> go (i + 1) acc

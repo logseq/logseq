@@ -168,28 +168,40 @@ let () =
         const container = document.querySelector('#main-content-container .asset-container').getBoundingClientRect();
         return Math.abs(image.left + image.right - container.left - container.right) < 2;
       }|} in
-    let* () = Playwright.hover frame in
-    let* center, width = bounds () in
-    let handle = Playwright.locator_first (Pw.q env "#main-content-container .image-resize.handle-right") in
-    let* () = Playwright.hover handle in
-    let* x, y = Pw.bounding_xy_l handle in
-    let mouse = Playwright.page_mouse page in
-    let* () = Playwright.mouse_move mouse (x +. 3.) (y +. 10.) in
-    let* () = Playwright.mouse_down mouse in
-    let* () = Playwright.mouse_move mouse (x +. 23.) (y +. 10.) in
-    let check_resize () =
-      let* midpoint, size = bounds () in
-      Fest.equal (Float.abs (midpoint -. center) < 1.) true Fest.expect;
-      Fest.equal (Float.abs (size -. width -. 40.) < 1.) true Fest.expect;
-      Js.Promise.resolve ()
+    let resize_centered count =
+      let* () = Playwright.hover frame in
+      let* center, width = bounds () in
+      let handle = Playwright.locator_first (Pw.q env "#main-content-container .image-resize.handle-right") in
+      let* () = Playwright.hover handle in
+      let* x, y = Pw.bounding_xy_l handle in
+      let mouse = Playwright.page_mouse page in
+      let* () = Playwright.mouse_move mouse (x +. 3.) (y +. 10.) in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_move mouse (x +. 23.) (y +. 10.) in
+      let check_resize () =
+        let* midpoint, size = bounds () in
+        Fest.equal (Float.abs (midpoint -. center) < 1.) true Fest.expect;
+        Fest.equal (Float.abs (size -. width -. 40.) < 1.) true Fest.expect;
+        Js.Promise.resolve ()
+      in
+      let* () = check_resize () in
+      let* () = Playwright.mouse_up mouse in
+      let* () = Util.wait_timeout env 250. in
+      let* () = check_resize () in
+      let* () = Pw.refresh env in
+      let* () = E2e_assert.have_count env img_q count in
+      check_resize ()
     in
-    let* () = check_resize () in
-    let* () = Playwright.mouse_up mouse in
-    let* () = Util.wait_timeout env 250. in
-    let* () = check_resize () in
-    let* () = Pw.refresh env in
-    let* () = E2e_assert.have_count env img_q 3 in
-    let* () = check_resize () in
+    let* () = resize_centered 3 in
+    (* The source asset is absent from the new page's editor tree. Its
+       reference must still resize symmetrically about the same center. *)
+    let* (asset_uuid : string) = Pw.eval_js env
+      "document.querySelector('#main-content-container [id^=asset-menu-btn-]').id.slice('asset-menu-btn-'.length)" in
+    let* reference_page = Fixtures.create_page env in
+    let* _ = Api.ls_api_call env "editor.insertBlock"
+      [| Api.str reference_page; Api.str ("[[" ^ asset_uuid ^ "]]") |] in
+    let* () = E2e_assert.have_count env img_q 1 in
+    let* () = resize_centered 1 in
     let* asset_tag =
       Api.ls_api_call env "editor.getTag"
         [| Api.str "logseq.class/Asset" |]

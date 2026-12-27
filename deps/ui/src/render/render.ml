@@ -123,7 +123,7 @@ let heading_typography_props tag =
 
 let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     ?(video_macros = [])
-    ?(wrap_attrs = []) ?(prefix : t option = None) ?(source_offsets = false) ?(editable_assets = false)
+    ?(wrap_attrs = []) ?(prefix : t option = None) ?(source_offsets = false) ?(asset_context = Render_inline.Preview)
     ?query_function ?highlight ?parsed s : t =
   let plain_text s =
     match highlight, parsed with
@@ -140,7 +140,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     match parsed with
     | Some children -> children
     | None ->
-        Render_inline.parse ~self ?query_function ~display_math_row ~hard_breaks ~source_offsets ~editable_assets ?highlight s
+        Render_inline.parse ~self ?query_function ~display_math_row ~hard_breaks ~source_offsets ~asset_context ?highlight s
   in
   if tag = "div" then
     (* cljs uses div.block-title-wrap.has-video-embed for video titles —
@@ -152,7 +152,8 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
       if String.trim before = "" then children
       else
         D.el ~tag:"div" ~style_class:"video-inline-text"
-          (Render_inline.parse ~self ?query_function ~display_math_row:`Outline_width ?highlight before)
+          (Render_inline.parse ~self ?query_function ~display_math_row:`Outline_width
+             ~asset_context:(Render_inline.nested_asset_context asset_context) ?highlight before)
           :: children
     in
     let rec segments start children = function
@@ -620,7 +621,7 @@ let block_els ~self ~wrap_attrs ~prefix s : t list =
 
 (* content for a (possibly quoted) body — headings nest inside quote *)
 let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = [])
-    ?(prefix : t option = None) ?(source_offsets = false) ?(editable_assets = false) ?highlight s =
+    ?(prefix : t option = None) ?(source_offsets = false) ?(asset_context = Render_inline.Preview) ?highlight s =
   let rest, lvl =
     match heading with
     | Some lvl when lvl >= 1 && lvl <= 6 -> (s, Some lvl)
@@ -638,13 +639,13 @@ let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = 
       ~cls:
         ("block-title-wrap has-video-embed"
          ^ match lvl with Some _ -> " as-heading" | None -> "")
-      ~self ?query_function ~wrap_attrs ~prefix ~video_macros ?highlight rest
+      ~self ?query_function ~wrap_attrs ~prefix ~video_macros ~asset_context ?highlight rest
   else
     match lvl with
     | Some lvl ->
         let heading_line =
           wrap ~tag:("h" ^ string_of_int lvl)
-            ~cls:"block-title-wrap as-heading" ~self ?query_function ~wrap_attrs ~prefix
+            ~cls:"block-title-wrap as-heading" ~asset_context ~self ?query_function ~wrap_attrs ~prefix
             ?highlight
         in
         (match String.index_opt rest '\n' with
@@ -661,7 +662,7 @@ let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = 
                with_body (heading_line (String.sub rest 0 i))
                  (wrap ~cls:"block-body" ~self ?query_function ?highlight body)
              else
-               let first, body = Render_inline.heading_lines ~self ?query_function ?highlight rest in
+               let first, body = Render_inline.heading_lines ~asset_context ~self ?query_function ?highlight rest in
                let heading = heading_line ~parsed:first "" in
                match body with
                | None -> heading
@@ -672,7 +673,7 @@ let content ?(heading : int option) ?(self = "") ?query_function ?(wrap_attrs = 
             ~style_class:"block-title-wrap" ~attrs:wrap_attrs
             ((match prefix with Some p -> [ p ] | None -> [])
              @ [ text ~key:"btw-empty-line" ~value:{js|​|js} [] ])
-        else wrap ~self ?query_function ~wrap_attrs ~prefix ~source_offsets ~editable_assets ?highlight rest
+        else wrap ~self ?query_function ~wrap_attrs ~prefix ~source_offsets ~asset_context ?highlight rest
 
 
 (* @@html:<fragment> whole-title — parsed into real elements so the e2e
@@ -874,7 +875,8 @@ let rec title ?heading ?(is_cards = false)
                deprecation .warning inside .block-title-wrap like cljs *)
             let tail = if is_cards then [ practice_el ~eid:card_eid ] else [] in
             content ?heading ~self ?query_function ~wrap_attrs ~prefix ?highlight
-              ~editable_assets:editable ~source_offsets:(source_offsets && editable && Option.is_none prefix) s :: tail))
+              ~asset_context:(if editable then Standalone_reference else Preview)
+              ~source_offsets:(source_offsets && editable && Option.is_none prefix) s :: tail))
 
 (* display-type/heading aware variant — the block model carries
    logseq.property.node/display-type + logseq.property/heading.
