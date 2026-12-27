@@ -29,7 +29,9 @@
   every request still waiting for its reply (`pending`, numbered), for
   `wait-for-quiet!`. (As in `new-block-save-reply-basic-test`.) And it notes
   each arrow key pressed, with how many outliner ops were sent before the
-  app handled it (`keys`)."
+  app handled it (`keys`); `failFirst()` lets the held replies through as
+  `release()` does, but the first as the worker's reply to a request it
+  failed."
   "(() => {
      const s = window.__e2eReplies = { hold: false, sent: 0, delivered: 0, held: [],
                                        frame: 0, busy: 0, seq: 0, mark: 0, pending: new Map() };
@@ -62,10 +64,23 @@
          const call = () => { s.pending.delete(id); s.busy = s.frame; fn.call(self, ev); };
          if (!id || !ids.has(id)) return call();
          const deliver = () => { if (ids.delete(id)) s.delivered++; call(); };
+         // the reply of a request the worker failed: an error, as data
+         deliver.fail = () => {
+           if (ids.delete(id)) s.delivered++;
+           s.pending.delete(id); s.busy = s.frame;
+           fn.call(self, { data: { id, type: 'RAW',
+                                   value: '[\"^ \",\"~:ex-message\",\"e2e: the save failed\",\"~:ex-data\",[\"^ \",\"~:e2e\",true]]' } });
+         };
          if (s.hold) s.held.push(deliver); else deliver();
        }, opts);
      };
      s.release = () => { s.hold = false; s.mark = s.seq; for (const deliver of s.held.splice(0)) deliver(); };
+     s.failFirst = () => {
+       s.hold = false; s.mark = s.seq;
+       const [first, ...rest] = s.held.splice(0);
+       if (first) first.fail();
+       for (const deliver of rest) deliver();
+     };
      // each arrow key, with the outliner ops sent before the app handles it
      s.keys = [];
      window.addEventListener('keydown', (e) => {
@@ -296,6 +311,70 @@
   (is (= (if at-start? (str typed saved) (str saved typed)) (db-title id))
       "the block's text typed is saved"))
 
+(defn- in-ui-db!
+  "Waits until the UI's db has `text` as block `id`'s title: the worker's
+  broadcast of the block's save, which comes before its reply, is in. A
+  key or click then finds the text saved, with no save to wait for."
+  [id text]
+  (let [deadline (+ (System/currentTimeMillis) util/ui-settle-timeout-ms)]
+    (loop []
+      (let [title (db-title id)]
+        (cond
+          (= text title) true
+          (> (System/currentTimeMillis) deadline)
+          (throw (ex-info (format "the UI's db doesn't have %s as the block's title (it has %s)"
+                                  (pr-str text) (pr-str title))
+                          {:id id}))
+          :else (do (Thread/sleep 50) (recur)))))))
+
+(def ^:private editor-js
+  "The block the editor is on, its text and its text selection, or null
+  while there's no editor."
+  "() => {
+     const e = document.querySelector('.editor-wrapper textarea');
+     return e && e.id.startsWith('edit-block-')
+       ? { id: e.id.slice('edit-block-'.length), value: e.value, start: e.selectionStart, end: e.selectionEnd }
+       : null;
+   }")
+
+(defn- editor
+  []
+  (util/page-value "the editor" editor-js nil))
+
+(defn- edit-other!
+  "Clicks block `id`, its saved text `saved`, and waits for its editor; puts
+  the caret at offset `at`."
+  [id saved at]
+  (w/click (format ".ls-block[blockid=\"%s\"] .block-content" id))
+  (util/wait-for-page-fn! "the other block edited, its saved text in the editor"
+                          (str "([id, value]) => { const e = (" editor-js ")(); return !!e && e.id === id && e.value === value; }")
+                          [id saved])
+  (util/page-value "the caret in the other block"
+                   "(at) => { const e = document.querySelector('.editor-wrapper textarea'); e.focus(); e.setSelectionRange(at, at); }"
+                   at)
+  (util/wait-for-page-fn! "the caret in the other block"
+                          "(at) => { const e = document.querySelector('.editor-wrapper textarea');
+                                     return e.selectionStart === at && e.selectionEnd === at; }"
+                          at))
+
+(defn- select-key-pending!
+  "Blocks `titles`, saved; edits the first of `editing` (an index), types
+  `typed` at its end, and presses `ks` right after, the db worker's replies
+  held: the first key waits for the block's save to select it. Waits until
+  the UI's db has the text typed. Returns the blocks' ids."
+  [titles editing typed ks]
+  (let [ids (blocks! titles)
+        id (nth ids editing)
+        saved (nth titles editing)
+        sent-before (edit-unsaved! id saved typed :hold? true)]
+    (press! ks)
+    (frames! 3)
+    (when (keys-held! sent-before (count ks))
+      (is (= {"editor" id "selected" []} (selection))
+          "while the save's reply is held, the block is still edited and nothing is selected yet"))
+    (in-ui-db! id (str saved typed))
+    ids))
+
 (def ^:private up-up ["Shift+ArrowUp" "Shift+ArrowUp"])
 (def ^:private down-down ["Shift+ArrowDown" "Shift+ArrowDown"])
 (def ^:private up-down ["Shift+ArrowUp" "Shift+ArrowDown"])
@@ -357,3 +436,99 @@
   (testing "Alt+Up twice at the end of the last block, each once the one before has selected"
     (let [[_b1 b2 b3] (blocks! ["b1" "b2" "b3"])]
       (keys-select-with-quick-save! b3 "b3" " edited" alt-up-up [[b3] [b2 b3]]))))
+
+(def ^:private three-lines "line one\nline two\nline three")
+
+(deftest shift-up-in-another-block-while-the-first-save-reply-is-held-saves-and-selects-that-block
+  ;; Shift+Up in "alpha", its save's reply held; then a click into the other
+  ;; block, typing at its start and Shift+Up there, the reply let through
+  ;; right after, before the editor would save that typing on its own
+  (testing "Shift+Up, then another block edited, typed in and Shift+Up there, before the first reply"
+    (let [[a b] (select-key-pending! ["alpha" three-lines] 0 " edited" ["Shift+ArrowUp"])]
+      (edit-other! b three-lines 0)
+      (util/press-seq "fresh " {:delay 10})
+      (k/press "Shift+ArrowUp" {:delay 20})
+      (release!)
+      (wait-for-quiet!)
+      (is (selection-is? (format "once the replies are in, block %s selected, no editor" b) [b])
+          (format "the other block's Shift+Up selects it, as with no save on its way (selected: %s)"
+                  (pr-str (selection))))
+      (frames! 10)
+      (wait-for-quiet!)
+      (is (= {"editor" nil "selected" [b]} (selection)) "the selection stays")
+      (is (= (str "fresh " three-lines) (db-title b)) "the text typed in the other block is saved")
+      (is (= "alpha edited" (db-title a)) "the first block's text is saved"))))
+
+(deftest shift-up-in-the-middle-of-another-block-while-the-first-save-reply-is-held-selects-text-there
+  (testing "Shift+Up, then another block edited and Shift+Up on its second line, before the first reply"
+    (let [[a b] (select-key-pending! ["alpha" three-lines] 0 " edited" ["Shift+ArrowUp"])]
+      ;; the caret after "line" on the second line
+      (edit-other! b three-lines 13)
+      (k/press "Shift+ArrowUp" {:delay 20})
+      (is (util/wait-for-page-fn "the other block's text selected up to the line above, at once"
+                                 (str "(id) => { const e = (" editor-js ")(); return !!e && e.id === id && e.start === 4 && e.end === 13; }")
+                                 b
+                                 :timeout-ms 5000)
+          (format "Shift+Up on the second line selects the text up to the line above at once, as with no save on its way (editor: %s)"
+                  (pr-str (editor))))
+      (release!)
+      (wait-for-quiet!)
+      (frames! 10)
+      (is (= {"id" b "value" three-lines "start" 4 "end" 13} (editor))
+          "the first block's reply doesn't close the other block's editor, nor change its text selection")
+      (is (= [] (get (selection) "selected")) "no block selected")
+      (is (= "alpha edited" (db-title a)) "the first block's text is saved")
+      (util/exit-edit))))
+
+(deftest click-into-another-block-while-the-save-reply-is-held-keeps-that-edit
+  ;; Shift+Up twice, the second waiting for the first; then a click into the
+  ;; other block and typing there, the reply let through right after
+  (testing "Shift+Up twice, then another block edited and typed in, before the reply"
+    (let [[a b] (select-key-pending! ["alpha" three-lines] 0 " edited" up-up)]
+      (edit-other! b three-lines 0)
+      (util/press-seq "typed " {:delay 10})
+      (release!)
+      (wait-for-quiet!)
+      (frames! 10)
+      (wait-for-quiet!)
+      (is (= {"id" b "value" (str "typed " three-lines) "start" 6 "end" 6} (editor))
+          "the reply to the first block's save doesn't close the other block's editor, nor lose what's typed there")
+      (is (= [] (get (selection) "selected"))
+          "nothing selected: the keys were for the first block's edit, left")
+      (util/exit-edit)
+      (wait-for-quiet!)
+      (is (= (str "typed " three-lines) (db-title b)) "the text typed in the other block is saved")
+      (is (= "alpha edited" (db-title a)) "the first block's text is saved"))))
+
+(deftest esc-while-the-save-reply-is-held-and-a-key-waits-stays-as-esc-leaves-it
+  ;; Shift+Up twice, the second waiting for the first; Esc then leaves the
+  ;; editor, selecting the block (its text in the UI's db, Esc has no save to
+  ;; wait for); the reply let through after
+  (testing "Shift+Up twice, then Esc, before the reply"
+    (let [[_b1 _b2 b3] (select-key-pending! ["b1" "b2" "b3"] 2 " edited" up-up)]
+      (k/esc)
+      (is (selection-is? "Esc: the block selected, no editor" [b3])
+          (format "Esc leaves the editor and selects the block (selected: %s)" (pr-str (selection))))
+      (release!)
+      (wait-for-quiet!)
+      (frames! 10)
+      (wait-for-quiet!)
+      (is (= {"editor" nil "selected" [b3]} (selection))
+          "the reply changes nothing Esc left: the key waiting was for the edit Esc left")
+      (is (= "b3 edited" (db-title b3)) "the block's text is saved"))))
+
+(deftest select-keys-waiting-on-a-failed-save-select-from-the-editor-again
+  ;; the worker fails the save: the first key doesn't select the block, and
+  ;; the second, in the same edit still, does
+  (testing "Shift+Up twice, the save's reply an error"
+    (let [[_b1 _b2 b3] (select-key-pending! ["b1" "b2" "b3"] 2 " edited" up-up)]
+      (util/page-value "fail the first held reply, let the rest through"
+                       "() => { setTimeout(() => window.__e2eReplies.failFirst(), 0); }" nil)
+      (wait-for-quiet!)
+      (is (selection-is? (format "once the failed reply is in, block %s selected, no editor" b3) [b3])
+          (format "the second key, after the failed save, selects the block from the editor (selected: %s)"
+                  (pr-str (selection))))
+      (frames! 10)
+      (wait-for-quiet!)
+      (is (= {"editor" nil "selected" [b3]} (selection)) "the selection stays")
+      (is (= "b3 edited" (db-title b3)) "the block's text is in the db"))))
