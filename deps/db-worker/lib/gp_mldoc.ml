@@ -112,6 +112,7 @@ let remove_indentation_spaces ?(preserve_cr = false) (s : string) (level : int) 
 let src_space_re = Regexp.compile "^[\t ]+"
 
 let update_src_full_content (ast : value list) (content : string) : value list =
+  let source = lazy (Gp_utf8.encode content) in
   List.map
     (fun pair ->
       match pair with
@@ -122,7 +123,7 @@ let update_src_full_content (ast : value list) (content : string) : value list =
            let end_pos = Clj_value.map_get_int pos_meta "end_pos" in
            (match start_pos, end_pos with
             | Some sp, Some ep ->
-              let full = Gp_utf8.substring content sp ~end_:ep () in
+              let full = Gp_utf8.slice (Lazy.force source) sp ~end_:ep () in
               let first_line =
                 match String.split_on_char '\n' full with
                 | l :: _ -> l

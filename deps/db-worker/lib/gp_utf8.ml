@@ -1,3 +1,10 @@
+let bom = Unicode.of_utf16_units [| 0xfeff |]
+
+let strip_bom text =
+  if String.starts_with ~prefix:bom text then
+    String.sub text (String.length bom) (String.length text - String.length bom)
+  else text
+
 let substring (arr : string) (start : int) ?end_ () : string =
   let n = String.length arr in
   let start = min (max start 0) n in

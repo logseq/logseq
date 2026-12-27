@@ -192,6 +192,7 @@ let title_of_range payload ~start ~stop ~exclude_ranges ~level ~heading =
   |> normalize_block_refs
 
 let of_markdown text =
+  let text = Gp_utf8.strip_bom text in
   let payload = Gp_utf8.encode text in
   let text_length = max_int in
   let items =
