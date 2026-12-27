@@ -18,30 +18,21 @@ let str_replace_all s old_s new_s =
     Buffer.contents b
   end
 
-(* js/encodeURIComponent: everything except unreserved marks is
-   UTF-8 %-escaped. *)
-let uri_encode s =
-  let unreserved c =
-    (c >= 'A' && c <= 'Z')
-    || (c >= 'a' && c <= 'z')
-    || (c >= '0' && c <= '9')
-    || List.mem c [ '-'; '_'; '.'; '!'; '~'; '*'; '\''; '('; ')' ]
-  in
-  let b = Buffer.create (String.length s) in
-  String.iter
-    (fun c ->
-       if unreserved c then Buffer.add_char b c
-       else Buffer.add_string b (Printf.sprintf "%%%02X" (Char.code c)))
-    s;
-  Buffer.contents b
+(* Graph directories use encodeURIComponent marks, literal spaces and
+   ~XX escapes for UTF-8 bytes (including a literal tilde). *)
+let add_escaped b code =
+  if code < 128 then
+    match Char.chr code with
+    | ('A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '-' | '_' | '.' | '!'
+      | '*' | '\'' | '(' | ')' | ' ') as c -> Buffer.add_char b c
+    | _ -> Printf.bprintf b "~%02X" code
+  else Printf.bprintf b "~%02X" code
 
-(* encode-graph-dir-name *)
-let encode_graph_dir_name (graph_name : string) : string =
-  let encoded = uri_encode (String.trim graph_name) in
-  encoded
-  |> fun s -> str_replace_all s "%20" " "
-  |> fun s -> str_replace_all s "~" "%7E"
-  |> fun s -> str_replace_all s "%" "~"
+let encode_graph_dir_name graph_name =
+  let payload = Unicode.encode_utf8 (String.trim graph_name) in
+  let b = Buffer.create (String.length payload) in
+  String.iter (fun c -> add_escaped b (Char.code c)) payload;
+  Buffer.contents b
 
 let db_version_prefix = "logseq_db_"
 
@@ -95,20 +86,9 @@ let contains_substring (s : string) (sub : string) : bool =
   in
   m = 0 || find 0
 
-let valid_utf8 (s : string) : bool =
-  let n = String.length s in
-  let rec loop i =
-    i >= n
-    ||
-    (let dec = String.get_utf_8_uchar s i in
-     Uchar.utf_decode_is_valid dec
-     && loop (i + Uchar.utf_decode_length dec))
-  in
-  loop 0
-
 (* js/decodeURIComponent: %XX sequences are UTF-8 code units; malformed
    percent escapes or invalid UTF-8 raise a URIError, mapped to [None]. *)
-let uri_decode (s : string) : string option =
+let unescape_bytes s =
   let hex c =
     match c with
     | '0' .. '9' -> Some (Char.code c - Char.code '0')
@@ -137,8 +117,12 @@ let uri_decode (s : string) : string option =
   match loop 0 with
   | None -> None
   | Some () ->
-      let bytes = Buffer.contents b in
-      if valid_utf8 bytes then Some bytes else None
+      Some (Buffer.contents b)
+
+let uri_decode_opt text =
+  try
+    Unicode.encode_utf8 text |> unescape_bytes |> Option.map Unicode.decode_utf8_strict
+  with Invalid_argument _ -> None
 
 (* decode-graph-dir-name — cljs rejects names carrying the legacy
    encodings ("++" or "+3A+") outright, then requires the decoded name to
@@ -147,7 +131,7 @@ let decode_graph_dir_name (dir_name : string) : string option =
   if contains_substring dir_name "++" || contains_substring dir_name "+3A+" then
     None
   else
-    match uri_decode (str_replace_all dir_name "~" "%") with
+    match uri_decode_opt (str_replace_all dir_name "~" "%") with
     | None -> None
     | Some decoded ->
         let trimmed = String.trim decoded in
@@ -167,7 +151,7 @@ let decode_legacy_graph_dir_name (dir_name : string) : string option =
       |> fun s -> str_replace_all s "+3A+" ":"
       |> fun s -> str_replace_all s "++" "/"
     in
-    match uri_decode compat_name with
+    match uri_decode_opt compat_name with
     | Some decoded ->
         let trimmed = String.trim decoded in
         if trimmed = "" then None else Some trimmed
@@ -179,7 +163,8 @@ let decode_legacy_graph_dir_name (dir_name : string) : string option =
 let decode_canonical_graph_dir_key (encoded : string) : string option =
   match decode_graph_dir_name encoded with
   | Some decoded
-    when not
+    when encode_graph_dir_name decoded = encoded
+         && not
            (String.length decoded >= String.length db_version_prefix
             && String.sub decoded 0 (String.length db_version_prefix)
                = db_version_prefix) ->

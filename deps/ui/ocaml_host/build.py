@@ -383,6 +383,8 @@ def materialize_windows_symlink_placeholders():
     replacements = []
     for relative in (
         "deps/ui/native/services/graph_dir.ml",
+        "deps/ui/native/services/unicode.ml",
+        "deps/ui/native/services/unicode_common.ml",
         "deps/ui/native/services/regexp.ml",
         "deps/ui/native/services/regexp.mli",
     ):

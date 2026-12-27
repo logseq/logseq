@@ -1033,6 +1033,50 @@ type daemon_opts =
   ; opt_on_stopped : exn option -> unit
   }
 
+(* Older Node workers escaped UTF-16 units but locked the UTF-8 name.
+   The old mapping is not reversible: e.g. Ã© used the directory for é.
+   Never use it to open a database or silently create a replacement. *)
+let check_graph_paths (storage : Graph_lifecycle.storage) repo =
+  let open E.Infix in
+  let old_directory name =
+    let b = Buffer.create (String.length name) in
+    Array.iter (Graph_dir.add_escaped b) (Unicode.utf16_units name);
+    Buffer.contents b
+  in
+  let has_db dir =
+    File_sys.exists (Filename.concat (Filename.concat storage.graphs_dir dir) "db.sqlite")
+  in
+  let conflict a b =
+    E.error (Failure (Printf.sprintf
+      "Ambiguous legacy graph paths %s and %s. Back up both directories before recovery."
+      a b))
+  in
+  match Graph_dir.repo_to_graph_dir_key repo with
+  | None -> E.error (Failure "repo is required")
+  | Some name ->
+      let current = Graph_dir.encode_graph_dir_name name in
+      let old = old_directory name in
+      if current = old then E.pure ()
+      else
+        has_db old >>= fun old_exists ->
+        has_db current >>= fun current_exists ->
+        if old_exists && (not current_exists || Graph_dir.decode_canonical_graph_dir_key old = None)
+        then conflict old current
+        else if not current_exists then E.pure ()
+        else
+          (* A sibling lifecycle record with no database may own this file. *)
+          File_sys.readdir storage.lifecycle_dir >>= fun entries ->
+          let rec check = function
+            | [] -> E.pure ()
+            | dir :: rest ->
+                match Graph_dir.decode_canonical_graph_dir_key dir with
+                | Some other when dir <> current && old_directory other = current ->
+                    has_db dir >>= fun exists ->
+                    if exists then check rest else conflict current dir
+                | _ -> check rest
+          in
+          check entries
+
 let start_daemon (opts : daemon_opts) : daemon E.t =
   let boot_t0 = Time.monotonic_now () in
   let trace =
@@ -1078,6 +1122,8 @@ let start_daemon (opts : daemon_opts) : daemon E.t =
                (Dispatcher.Exn_info
                   ("Lifecycle directory identity mismatch", []))
          | _ -> ());
+        let open E.Infix in
+        check_graph_paths storage repo >>= fun () ->
         E.bind
           (Graph_lifecycle.admit ~storage ~repo ~owner:owner_source
              ?ticket:opts.opt_admission_ticket
