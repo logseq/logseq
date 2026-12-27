@@ -234,6 +234,7 @@ let mapped_highlight_text ~remove_accents text =
   output, source_range
 
 let highlight_matches ~remove_accents query text =
+  let query = String.trim query in
   let ascii s = String.for_all (fun c -> Char.code c < 128) s in
   let output, source_range =
     if ascii text then String.lowercase_ascii text, (fun i j -> i, j)
