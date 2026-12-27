@@ -17,6 +17,7 @@ test('browser navigation belongs to its graph when saved splits reuse leaf IDs',
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     t.after(() => server.close());
     const base = 'http://127.0.0.1:' + server.address().port;
+    const compact = new URL(base).host;
     const storage = graph => 'ls-layout-state-v2-logseq_db_' + graph;
     const leaf = (id, payload) => ({ leaf: { id, payload, scroll: 0, back: [], fwd: [] } });
     const layout = path => JSON.stringify({
@@ -38,7 +39,7 @@ test('browser navigation belongs to its graph when saved splits reuse leaf IDs',
       const address = 'browser-3-address';
       const loaded = (graph, path, minimum = 1) => waitFor(graph + path, 12000, async () =>
         (await send('state')).repo === 'logseq_db_' + graph && (hits.get(path) ?? 0) >= minimum &&
-        (await nodes()).some(n => n.identifier === address && n.text === base + path));
+        (await nodes()).some(n => n.identifier === address && n.text === compact && !n.focused));
       await loaded('Demo', '/one');
       await send('navigate', { path: '#/graphs' });
       await choose('Create a new graph');
@@ -52,6 +53,11 @@ test('browser navigation belongs to its graph when saved splits reuse leaf IDs',
         await loaded(graph, path, previous + 1);
       }
       await choose(address);
+      await waitFor('click focus shows the full URL', 5000, async () => {
+        const input = (await nodes()).find(n => n.identifier === address);
+        return input?.focused && input.text === base + '/two';
+      });
+      await send('key', { key: 'End' });
       for (let i = 0; i < 3; i++) await send('key', { key: 'Backspace' });
       await send('type', { text: 'three' });
       await send('key', { key: 'Return' });

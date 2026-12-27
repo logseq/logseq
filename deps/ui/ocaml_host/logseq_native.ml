@@ -4285,6 +4285,15 @@ let () =
   let captured_pointer = ref None in
   let pointer_capture_enabled node =
     Lui_store.bool_prop store node "pointer-capture" in
+  let browser_part id =
+    match Lui_store.string_prop store id "accessibility-identifier" with
+    | Some name when String.starts_with ~prefix:"browser-" name ->
+      (match String.split_on_char '-' name with
+       | ["browser"; leaf; part] -> Option.map (fun id -> id, part) (int_of_string_opt leaf)
+       | _ -> None)
+    | _ -> None
+  in
+  let address_focus = ref None in
   let rec chat_target node =
     if node = 0 then None else
     match Lui_query.data_attr store node "data-chat-pane" with
@@ -4484,7 +4493,21 @@ let () =
       if id <> 0 then Host_webviews.clear_focus webviews;
       if !video_timeline_focus <> Some id then video_timeline_focus := None;
       Dom_ext.note_active_node id;
-      focused_text_input id
+      focused_text_input id;
+      let address = match browser_part id with
+        | Some (_, "address") -> Lui_store.parent store id
+        | _ -> None in
+      if address <> !address_focus then begin
+        let previous = !address_focus in
+        address_focus := address;
+        let notify within row =
+          let event = Lui_protocol.FocusWithinChanged (row, within) in
+          if Lui_store.mem store row && Lui_query.event_supported store row event then
+            apply_action (Dispatch event)
+        in
+        Option.iter (notify false) previous;
+        Option.iter (notify true) address
+      end
     | Ime_rect r -> set_ime_rect r
     | Quit -> request_quit ()
   and apply_actions acts = List.iter apply_action acts
@@ -4502,6 +4525,22 @@ let () =
     Native_embed.platform_event ("window-size\n" ^ body);
     push_titlebar_insets ()
   in
+  let browser_control leaf name =
+    Lui_store.find_identifier store (Printf.sprintf "browser-%d-%s" leaf name)
+  in
+  let focus_page leaf =
+    if Host_webviews.focus_page webviews leaf then begin
+      Ui.set_focused ui store 0;
+      apply_action (Focus_changed 0);
+      true
+    end else false
+  in
+  (* A blank pane creates its web view during paint. Consume the request
+     exactly once, before a later navigation event could steal focus. *)
+  let pending_page = ref None in
+  Browser_pane.request_page_focus := (fun leaf ->
+    pending_page := Some (leaf, Ui.focused ui);
+    host_req_repaint := true);
   (* ---- DOM document events ------------------------------------------
 
      The app also registers DOM-style listeners through
@@ -5195,6 +5234,66 @@ let () =
         match unshifted_char sc with
         | Some c -> String.make 1 c
         | None -> named_dom_key sc)
+  in
+  let focus_browser_control id =
+    Ui.set_focused ~kbd:true ui store id;
+    if Ui.focused ui <> id then false else begin
+      apply_action (Focus_changed id);
+      apply_actions (Ui.store_changed ui store);
+      true
+    end
+  in
+  let focus_address leaf =
+    Option.exists (fun id ->
+      focus_browser_control id && begin
+        apply_actions (Ui.set_selection ui store id ~anchor:0 ~caret:(String.length (Ui.shadow ui)));
+        true
+      end) (browser_control leaf "address")
+  in
+  let focus_navigation_button leaf ~focused ~backwards =
+    let buttons = List.filter_map (browser_control leaf) ["back"; "forward"; "reload"]
+      |> List.filter (Lui_query.node_enabled store) in
+    let order = if backwards then List.rev buttons else buttons in
+    let rec next = function
+      | current :: id :: _ when current = focused -> Some id
+      | _ :: rest -> next rest
+      | [] -> List.nth_opt order 0
+    in
+    Option.exists focus_browser_control (next order)
+  in
+  let browser_key input =
+    match input with
+    | Some (Input.Key_down (key, mods, _))
+      when not mods.alt && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
+        && not (Keyboard_capture.active ()) && Ui.marked ui = "" ->
+      let focused = Ui.focused ui in
+      let control = browser_part focused in
+      let page = match webviews.focused with
+        | Some state when focused = 0 -> Option.map snd state.browser_token
+        | _ -> None in
+      (match key, control with
+       | Input.Other sc, _ when not mods.shift && dom_key sc = "l" &&
+           (if Host_platform.is_macos then mods.meta && not mods.ctrl else mods.ctrl && not mods.meta) ->
+         Option.exists focus_address (match control with Some (leaf, _) -> Some leaf | None -> page)
+       | _ when mods.meta || mods.ctrl -> false
+       | Input.Escape, Some (leaf, "address") when not mods.shift ->
+         if not (focus_page leaf) then begin
+           (* With no document, restore the empty field and keep editing. *)
+           Option.iter (fun row -> apply_action (Dispatch (FocusWithinChanged (row, true)))) !address_focus;
+           apply_actions (Ui.store_changed ui store)
+         end;
+         true
+       | Input.Tab, None when mods.shift -> Option.exists focus_address page
+       | Input.Tab, Some (leaf, "address") ->
+         if mods.shift then focus_navigation_button leaf ~focused ~backwards:false
+         else focus_page leaf
+       | Input.Tab, Some (leaf, ("back" | "forward" | "reload")) when not mods.shift ->
+         focus_address leaf
+       | (Input.Arrow_left | Arrow_right), Some (leaf, ("back" | "forward" | "reload"))
+           when not mods.shift ->
+         focus_navigation_button leaf ~focused ~backwards:(key = Input.Arrow_left)
+       | _ -> false)
+    | _ -> false
   in
   let dom_code sc =
     match sc with
@@ -6682,6 +6781,9 @@ let () =
     end
   in
   let dropped_files = ref [] in
+  (* A key that moved focus belongs to the host through its release, even
+     when its keydown has already handed the keyboard to a webview. *)
+  let browser_keys = Hashtbl.create 4 in
   let drain_events ~open_link_block_menu () =
     let handle_event ~injected e =
         component_input := false;
@@ -6850,7 +6952,19 @@ let () =
         in
         let input = if stale_repeat then None else input in
         (* Menu commands and physical shortcuts share this key path. *)
-        let webview_editing = match input, event.kind with
+        let browser_handled = match event.kind with
+          | Sdl.Event.Key_down key when key.repeat && Hashtbl.mem browser_keys key.scancode -> true
+          | Sdl.Event.Key_down key ->
+            let handled = browser_key input in
+            if handled then Hashtbl.replace browser_keys key.scancode ()
+            else Hashtbl.remove browser_keys key.scancode;
+            handled
+          | Sdl.Event.Key_up key when Hashtbl.mem browser_keys key.scancode ->
+            Hashtbl.remove browser_keys key.scancode;
+            true
+          | Sdl.Event.Window (Focus_lost, _, _) -> Hashtbl.clear browser_keys; false
+          | _ -> false in
+        let webview_editing = browser_handled || match input, event.kind with
           | Some (Input.Key_down (_, mods, _)), Sdl.Event.Key_down key
             when Host_platform.is_macos && mods.meta && not (mods.ctrl || mods.alt)
               && Ui.focused ui = 0 && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
@@ -6865,7 +6979,7 @@ let () =
               Option.exists (webview_edit event.window_id) command
           | _ -> false in
         (* Injected snapshots have no raw SDL payload for embedded WebKit. *)
-        let webview_handled =
+        let webview_handled = not webview_editing &&
           match input with
           | Some (Input.Key_down (_, mods, _)) when Host_platform.is_macos &&
               Host_webviews.has_keyboard_focus webviews ->
@@ -8493,6 +8607,15 @@ let () =
      end);
     let painted_layout = layout_key () in
     Host_webviews.end_frame webviews store;
+    (match !pending_page with
+     | None -> ()
+     | Some (leaf, owner) ->
+       pending_page := None;
+       (* A successful retry removes the button that owned focus. *)
+       let released = Ui.focused ui = 0 && not (Lui_store.mem store owner)
+         && not (Host_webviews.has_keyboard_focus webviews) in
+       if (owner = Ui.focused ui || released) && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0 then
+         ignore (focus_page leaf));
     metrics.paint_ms <- (perf_s () -. paint_started) *. 1000.;
     let layout_ms = if metrics.layout_count > layout_before then metrics.layout_ms else 0. in
     Renderer_metrics.record_phase metrics Scene_build

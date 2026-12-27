@@ -192,9 +192,11 @@
  :browser/back "后退"
  :browser/forward "前进"
  :browser/invalid-url "请输入有效的 HTTP 或 HTTPS 网址。"
- :browser/load-error "无法加载此页面。"
+ :browser/load-error "无法打开 {1}。"
  :browser/reload "刷新"
- :browser/start "在上方输入网址以打开网页。"
+ :browser/retry "重试"
+ :browser/start "将选中的文字拖入笔记，即可附上来源。"
+ :browser/stop "停止加载"
 
  :bug-report/desc "你可以帮助我们提交一个错误报告吗？我们会尽快解决。"
  :bug-report/title "BUG 上报"
