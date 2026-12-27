@@ -147,14 +147,22 @@ let pdfium_extra_matches ~query ~match_case ~supplementary =
   let pattern = lazy (
     let encoded = Buffer.create 64 in
     let after_space = ref false in
+    let after_ideograph = ref false in
     Moji.iter (fun u ->
       let space = is_space (Uchar.to_int u) in
+      let ideograph = supplementary && Uucp.Cjk.is_ideographic u in
+      (* PDFium allows whitespace between adjacent ideographs. *)
+      if !after_ideograph && ideograph then Buffer.add_string encoded " ?";
       if space then (
         if not !after_space then Buffer.add_char encoded ' '
-      ) else Buffer.add_utf_8_uchar encoded (fold_case u);
+      ) else (
+        let literal = Moji.of_scalar (fold_case u) |> Moji.Utf8.to_string in
+        Buffer.add_string encoded (Str.quote literal)
+      );
+      after_ideograph := ideograph;
       after_space := space) query;
     let query = Buffer.contents encoded in
-    Str.regexp_string query, String.length query
+    Str.regexp query, String.length query
   ) in
   fun chars ->
     let pattern, length = Lazy.force pattern in
@@ -199,7 +207,7 @@ let pdfium_extra_matches ~query ~match_case ~supplementary =
             match Str.search_forward pattern text offset with
             | exception Not_found -> List.rev hits
             | start ->
-                let finish = start + length in
+                let finish = Str.match_end () in
                 let wraps = List.drop_while (fun wrap -> wrap <= start) wraps in
                 let hits =
                   match wraps with
