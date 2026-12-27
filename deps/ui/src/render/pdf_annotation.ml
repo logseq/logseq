@@ -195,6 +195,7 @@ let prefix_el (b : Model.block) : t =
   in
   (* pointerdown reads the event target's class via pointer_detail
      (deepest hit element's class list) *)
+  Ui_components.with_props [Ui_components.Prop.cursor `pointer] @@
   (text ~key:"pf" ~style_class:"prefix-link"
      ~on_pointer_down:(fun ev ->
        match ev with

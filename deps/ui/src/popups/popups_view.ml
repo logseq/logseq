@@ -1235,7 +1235,7 @@ let pv_popover (st : S.t) (p : S.pv) : t =
             ~margin_bottom:64
             [ column ~key:"pvt" ~gap:0
                 ~padding_vertical:(if block_preview then 0 else 2)
-                ~margin_top:(if block_preview then 8 else 0)
+                ~margin_top:(if block_preview then 8 else if title_actions = [] then 0 else 16)
                 ~margin_bottom:(if block_preview then 8 else 0)
                 ~style_class:"ls-page-title content title"
                 ~accessibility_identifier:"page title"

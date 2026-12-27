@@ -1686,6 +1686,8 @@ let check_pdf_annotation_click () =
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
     let id = List.find (fun id -> Lui_store.kind store id = "text") (Lui_store.preorder store) in
+    check "PDF annotation link uses the hand cursor"
+      (Host_interaction.pointer_cursor (Lui_window.Ui.create ()) store (Lui_window.Rects.create ()) id = "pointer");
     let click modifiers =
       let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
       check "Annotation accepts a pointer down" (Lui_app.dispatch_event app (PointerDown (id, detail)));
@@ -3703,6 +3705,8 @@ let test_pdf_asset_link () =
       check "PDF asset renders the block title once" (labels = [title]);
       let id = List.find (fun id -> Lui_store.string_prop store id "text" = Some title)
           (Lui_store.preorder store) in
+      check "PDF asset uses the hand cursor"
+        (Host_interaction.pointer_cursor (Lui_window.Ui.create ()) store (Lui_window.Rects.create ()) id = "pointer");
       let layout = Layout_state.get () in
       let original = Runtime.signal_get layout.layout in
       let previous_request = !Platform.host_request and windows = ref 0 in
@@ -6863,6 +6867,99 @@ let () = with_test_entry (fun () ->
            && dialog.desc = I18n.t "asset/confirm-delete-image-desc"
        | None -> false);
     print_endline "native image title, pointer and keyboard menu, and delete confirmation: OK"))
+
+let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile WindowsOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry; Logseq_katex.register registry;
+  Logseq_codemirror.register registry; Logseq_editor.register registry;
+  Asset_dom.install ();
+  let uuid = "10000000-0000-4000-8000-000000000125" in
+  let owner = "10000000-0000-4000-8000-000000000126" in
+  let source = "[[" ^ uuid ^ "]]" in
+  let block = Model.empty_block ~uuid:owner ~title:source ~is_page:false in
+  let page = Option.get (Decode.page_of_summary (Wire.Map
+    [Wire.kw "block/uuid", Wire.Uuid "reference-fixture"; Wire.kw "block/title", Wire.String "References"])) in
+  let model = {Model.initial with repo=Some "native-reference-fixture"; phase=Model.Ready;
+    route=Model.Page "reference-fixture"; route_page=Some {page with page_blocks=[block]}} in
+  let previous_read = !Runtime.read_model and previous_source = !Runtime.model_source in
+  Runtime.read_model := (fun () -> model);
+  Properties_state.prime_empty_block_areas [owner];
+  let tiny = "10000000-0000-4000-8000-000000000127" in
+  let prime uuid name width height =
+    Render_inline.prime_pull_meta ~name ~uuid ~entity:(Wire.Map
+      [Wire.kw "block/uuid", Wire.Uuid uuid; Wire.kw "block/title", Wire.String name;
+       Wire.kw "logseq.property.asset/type", Wire.String "png";
+       Wire.kw "logseq.property.asset/width", Wire.Int width;
+       Wire.kw "logseq.property.asset/height", Wire.Int height;
+       Wire.kw "logseq.property.asset/external-url", Wire.String "https://example.org/map.png"]) in
+  prime uuid "Trail map" 220 140;
+  prime tiny "Marker" 16 16;
+  let app = Lui_app.create_with_extensions backend registry model (fun model _ -> model)
+    (fun context models _ ->
+      Editor_state.ensure context;
+      Runtime.model_source := Some models;
+      Lui_elements.column ~cross:`stretch
+        ([Tree.block_row block]
+         @ Render.title ~editable:true ("Map: " ^ source)
+         @ Render.title ~editable:false source
+         @ Render.title ~editable:true ("Map: [[" ^ tiny ^ "]]"))) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    Runtime.read_model := previous_read;
+    Runtime.model_source := previous_source;
+    Render_inline.invalidate_pull_caches ()) (fun () ->
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let engine = Text_engine.create ~scene:(fun () -> failwith "Unexpected paint")
+      ~scale:(fun () -> 1.) ~store:(fun () -> store) in
+    let layout = Lui_layout.create () in
+    Lui_layout.sync ~scale:1. ~width:720. ~height:600.
+      ~text_flow:(Text_engine.text_flow engine)
+      ~measure:(fun id text width _ -> Some (Text_engine.measure_text engine id text
+        ~width:(Host_interaction.measure_width width))) layout store;
+    let rects = Lui_window.Rects.create () in
+    Lui_store.iter_preorder store (fun id ->
+      Option.iter (Hashtbl.replace rects id) (Lui_layout.rect layout id));
+    let rect = Lui_window.Rects.get rects in
+    let nodes = Lui_store.preorder store in
+    let matching key = List.filter (fun id ->
+      Lui_store.string_prop store id "accessibility-identifier" = Some (key ^ uuid)) nodes in
+    let images = matching "asset-img-" and menus = matching "asset-menu-btn-" in
+    check "Standalone and mixed references have menus, read-only previews do not"
+      (List.length images = 3 && List.length menus = 2);
+    let image = rect (List.hd images) and menu = List.hd menus in
+    let ui = Lui_window.Ui.create () in
+    ignore (Lui_window.Ui.store_changed ui store);
+    Lui_window.Ui.set_content_rect ui rect;
+    Lui_window.Ui.handle ui store rects (Move (image.x +. image.w /. 2., image.y +. image.h /. 2.))
+    |> List.iter (function Lui_window.Dispatch event -> ignore (Lui_app.dispatch_event app event) | _ -> ());
+    ignore (Lui_app.flush app);
+    check "Hover reveals the image actions inside the reference"
+      (Lui_store.float_prop store menu "icon-opacity" = Some 1.
+       && (rect menu).x >= image.x && (rect menu).y >= image.y);
+    let named name id = Lui_store.string_prop store id "text" = Some name in
+    let tiny_menu = rect (Option.get (Lui_store.find_identifier store ("asset-menu-btn-" ^ tiny))) in
+    check "A tiny mixed reference keeps its filename clear of the menu"
+      (List.exists (fun id -> named "Marker" id && (rect id).x >= tiny_menu.x +. tiny_menu.w) nodes);
+    check "The reference cannot delete the original image"
+      (not (List.exists (named (I18n.t "asset/delete")) nodes));
+    let captions = List.filter (named "Trail map") nodes in
+    check "Only the editable standalone reference adds a caption" (List.length captions = 1);
+    let caption = List.hd captions in
+    check "An image-only reference keeps its caption below the preview"
+      ((rect caption).y >= image.y +. image.h);
+    let click id =
+      let target = Native_embed.ext_snapshot (Lui_app.runtime app) id in
+      Editor_keys.on_click (Ui_dom_native.ev_of (Js.Json.JObject ["target",target]));
+      ignore (Lui_app.flush app) in
+    click (List.hd images);
+    check "The lightbox target does not edit the reference" (Editor_state.editing () = None);
+    click caption;
+    check "The caption edits the containing block and preserves its reference"
+      (Option.exists (fun e -> e.Editor_state.uuid = owner && e.model.source = source) (Editor_state.editing ()));
+    print_endline "native image reference editing and controls: OK"))
 
 let () = with_test_entry (fun () ->
   let store = Lui_store.create () in

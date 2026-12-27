@@ -161,6 +161,7 @@ let prefix_el (b : Model.block) : Lui_elements.t =
     "P" ^ (match b.Model.block_hl_page with Some p -> string_of_int p | None -> "?")
   in
   let link =
+    Ui_components.with_props [Ui_components.Prop.cursor `pointer] @@
     text ~key:"pf-page" ~as_:`Strong ~style_class:"prefix-link" ~margin_right:4
       ~foreground:"var(--ls-link-ref-text-color)"
       ~value:(reactive (fun _ ->
