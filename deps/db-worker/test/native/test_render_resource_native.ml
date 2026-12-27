@@ -4226,6 +4226,98 @@ let test_query_view_for_named_rows () =
          && wire_eq view (wire_of_edn {|[:ol [[:li "Jan 2nd, 2020" 20200102]]]|})
      | _ -> false)
 
+let test_query_view_sorts_named_rows_descending () =
+  let conn = Db_test_util.create_conn () in
+  tx conn
+    (Printf.sprintf
+       "[{:db/id -1 :block/uuid %s :block/name \"person\" :block/title \"Person\" :block/tags [:logseq.class/Tag]}
+         {:db/id -2 :block/uuid %s :block/name \"friend\" :block/title \"Friend\" :block/tags [:logseq.class/Tag]
+          :logseq.property.class/extends [-1]}
+         {:db/id -10 :block/uuid %s :block/name \"anton ekelfest\" :block/title \"Anton Ekelfest\" :block/tags [-1]}
+         {:db/id -11 :block/uuid %s :block/name \"guenther\" :block/title \"Guenther\" :block/tags [-1]}
+         {:db/id -12 :block/uuid %s :block/name \"kurt\" :block/title \"Kurt\" :block/tags [-2]}
+         {:db/id -13 :block/uuid %s :block/name \"pferdinand\" :block/title \"Pferdinand\" :block/tags [-1]}
+         {:db/id -20 :block/uuid %s :block/name \"2025-08-14\" :block/title \"2025-08-14\"
+          :block/journal-day 20250814 :block/tags [:logseq.class/Journal]}
+         {:db/id -30 :block/uuid %s :block/title \"m1\" :block/page -20 :block/refs [-10]}
+         {:db/id -31 :block/uuid %s :block/title \"m2\" :block/page -20 :block/refs [-11]}
+         {:db/id -32 :block/uuid %s :block/title \"m3\" :block/page -20 :block/refs [-11]}
+         {:db/id -33 :block/uuid %s :block/title \"m4\" :block/page -20 :block/refs [-12]}
+         {:db/id -34 :block/uuid %s :block/title \"m5\" :block/page -20 :block/refs [-12]}
+         {:db/id -35 :block/uuid %s :block/title \"m6\" :block/page -20 :block/refs [-12]}
+         {:db/id -36 :block/uuid %s :block/title \"m7\" :block/page -20 :block/refs [-13]}
+         {:db/id -37 :block/uuid %s :block/title \"m8\" :block/page -20 :block/refs [-13]}
+         {:db/id -38 :block/uuid %s :block/title \"m9\" :block/page -20 :block/refs [-13]}]"
+       (quid (next_uuid ())) (quid (next_uuid ()))
+       (quid (next_uuid ())) (quid (next_uuid ())) (quid (next_uuid ())) (quid (next_uuid ()))
+       (quid (next_uuid ()))
+       (quid (next_uuid ())) (quid (next_uuid ())) (quid (next_uuid ()))
+       (quid (next_uuid ())) (quid (next_uuid ())) (quid (next_uuid ()))
+       (quid (next_uuid ())) (quid (next_uuid ())) (quid (next_uuid ())));
+  let expected_view =
+    wire_of_edn
+      {|[:ol [[:li [:a {:href "#/page/kurt"} "Kurt"] " (3)"]
+              [:li [:a {:href "#/page/pferdinand"} "Pferdinand"] " (3)"]
+              [:li [:a {:href "#/page/guenther"} "Guenther"] " (2)"]]]|}
+  in
+  let query =
+    {|[:find ?name ?title (count ?block)
+       :keys name title count
+       :in $ %
+       :where
+         (or-join [?p]
+           (and [?person :block/title "Person"]
+                [?p :block/tags ?person])
+           (and [?root :block/title "Person"]
+                (ancestor ?tag ?root)
+                [?p :block/tags ?tag]))
+         [?p :block/name ?name]
+         [?p :block/title ?title]
+         [?block :block/refs ?p]
+         [?block :block/page ?page]
+         [?page :block/journal-day ?day]
+         [(str ?day) ?ds]
+         [(subs ?ds 0 4) ?year]
+         [(= ?year "2025")]]|}
+  in
+  let rules =
+    {|[[(ancestor ?child ?parent)
+        [?child :logseq.property.class/extends ?parent]]
+       [(ancestor ?child ?parent)
+        [?child :logseq.property.class/extends ?mid]
+        (ancestor ?mid ?parent)]]|}
+  in
+  let transform_spec =
+    wire_of_edn
+      (Printf.sprintf
+         {|{:kind :datalog
+            :query %s
+            :rules %s
+            :result-transform-edn "(fn [rows] (->> rows (sort-by :count >) (take 3)))"
+            :view-edn "(fn [rows] [:ol (for [{:keys [name title count]} rows] [:li [:a {:href (str \"#/page/\" name)} title] (str \" (\" count \")\")])])"}|}
+         query rules)
+  in
+  let view_sort_spec =
+    wire_of_edn
+      (Printf.sprintf
+         {|{:kind :datalog
+            :query %s
+            :rules %s
+            :view-edn "(fn [rows] [:ol (for [{:keys [name title count]} (take 3 (sort-by :count > rows))] [:li [:a {:href (str \"#/page/\" name)} title] (str \" (\" count \")\")])])"}|}
+         query rules)
+  in
+  let db = db_of conn in
+  let r1 = call_resource db (wkey [ kw "query"; transform_spec ]) in
+  let r2 = call_resource db (wkey [ kw "query"; view_sort_spec ]) in
+  check "result-transform sort-by :count > orders top counts first"
+    (match Wire.get "view" r1.value with
+     | Some view -> wire_eq view expected_view
+     | None -> false);
+  check "view sort-by :count > orders top counts first"
+    (match Wire.get "view" r2.value with
+     | Some view -> wire_eq view expected_view
+     | None -> false)
+
 let test_query_view_uses_normalized_rows () =
   let conn, u = render_resource_fixture () in
   let db = db_of conn in
@@ -5117,6 +5209,8 @@ let cases : unit Alcotest.test_case list =
       test_query_resource_preserves_scalar_tuples
   ; Alcotest.test_case "query-view-for-named-rows" `Quick
       test_query_view_for_named_rows
+  ; Alcotest.test_case "query-view-sorts-named-rows-descending" `Quick
+      test_query_view_sorts_named_rows_descending
   ; Alcotest.test_case "query-view-uses-normalized-rows" `Quick
       test_query_view_uses_normalized_rows
   ; Alcotest.test_case "query-view-skips-empty-results" `Quick

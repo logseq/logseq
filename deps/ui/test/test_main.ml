@@ -4249,7 +4249,43 @@ let test_views_query () =
      | Some b -> Wire.map_get_string b "block/title" = Some "(task Todo)"
      | None -> false);
   check "query value missing"
-    (Views_query.query_value_block (wmap []) = None)
+    (Views_query.query_value_block (wmap []) = None);
+  let module M = Drive.Model in
+  let module S = Drive.Session in
+  let custom_view =
+    Edn.parse
+      {|[:ol [[:li [:a {:href "#/page/pferdinand"} "Pferdinand"] " (3)"]]]|}
+  in
+  let mounted =
+    let reg = Lui_extension.registry () in
+    Logseq_el.register reg; Logseq_katex.register reg;
+    Logseq_codemirror.register reg; Logseq_emoji.register reg;
+    S.mount ~registry:reg ~profile:Logseq_el.web_profile
+      ~initial:() ~reducer:(fun () () -> ())
+      ~view:(fun ctx _ _ ->
+        let qinst = Views_state.make ~sched:ctx.Lui_ui.ui_scheduler
+          ~kind:(Views_state.KQuery { block_uuid = "web-custom-view" })
+          ~feature:"query-result" ~owner:(Wire.Uuid "web-custom-view") in
+        Views_state.update qinst (fun s ->
+          { s with qsrc = "{:query [:find ?t :where [?b :block/title ?t]]}"
+          ; loading = false
+          ; query_view = Some (Ok custom_view) });
+        Views_view.query_content qinst (Views_state.get qinst)) ()
+  in
+  S.flush mounted;
+  let all = M.all_nodes mounted.S.tree in
+  let li = List.find_opt (fun n -> n.M.kind = "extension:lui-dom-li") all in
+  check "web custom view preserves direct li inline children without extra row wrapper"
+    (match li with
+     | Some node ->
+         List.filter_map
+           (fun cid ->
+             Option.map (fun child -> child.M.kind)
+               (List.find_opt (fun n -> n.M.id = cid) all))
+           node.M.children
+         = [ "extension:lui-dom-a"; "text" ]
+     | None -> false);
+  ignore (Lui_app.dispose mounted.S.app)
 
 (* ---- views_table ---- *)
 

@@ -1110,8 +1110,27 @@ and build_core_fns () =
           acc xs
       in
       Seq (List.rev (flat [] (elems_of_rt (one args)))));
+  (* ClojureScript fn->comparator: numeric results order directly; boolean
+     predicate comparators like > or < order x before y when (cmp x y) is
+     truthy, y before x when (cmp y x) is truthy, and equal otherwise. *)
+  let cmp_with cmp a b =
+    match apply_rt cmp [ a; b ] with
+    | V (Int64 n) -> Int64.compare n 0L
+    | V (Float x) ->
+        if x < 0.0 then -1
+        else if x > 0.0 then 1
+        else 0
+    | r ->
+        if truthy r then -1
+        else if truthy (apply_rt cmp [ b; a ]) then 1
+        else 0
+  in
   reg "sort" (fun args ->
-      Seq (List.stable_sort rt_compare (elems_of_rt (one args))));
+      match args with
+      | [ coll ] -> Seq (List.stable_sort rt_compare (elems_of_rt coll))
+      | [ cmp; coll ] ->
+          Seq (List.stable_sort (cmp_with cmp) (elems_of_rt coll))
+      | _ -> eval_error "sort");
   reg "range" (fun args ->
       let lo, hi, step =
         match args with
@@ -1434,25 +1453,19 @@ and build_core_fns () =
                (not (List.exists (fun x -> truthy (apply_rt p [ x ])) (elems_of_rt coll))))
       | _ -> eval_error "not-any?");
   reg "sort-by" (fun args ->
+      let sort_with cmp f coll =
+        match elems_of_rt coll with
+        | ([] | [ _ ]) as xs -> Seq xs
+        | xs ->
+            let keyed = List.map (fun x -> (apply_rt f [ x ], x)) xs in
+            let sorted =
+              List.stable_sort (fun (ka, _) (kb, _) -> cmp ka kb) keyed
+            in
+            Seq (List.map snd sorted)
+      in
       match args with
-      | [ f; coll ] ->
-          let sorted =
-            List.stable_sort
-              (fun a b -> rt_compare (apply_rt f [ a ]) (apply_rt f [ b ]))
-              (elems_of_rt coll)
-          in
-          Seq sorted
-      | [ f; cmp; coll ] ->
-          let sorted =
-            List.stable_sort
-              (fun a b ->
-                match apply_rt cmp [ apply_rt f [ a ]; apply_rt f [ b ] ] with
-                | V (Int64 n) -> Int64.to_int n
-                | V (Float x) -> int_of_float x
-                | r -> if truthy r then -1 else 0)
-              (elems_of_rt coll)
-          in
-          Seq sorted
+      | [ f; coll ] -> sort_with rt_compare f coll
+      | [ f; cmp; coll ] -> sort_with (cmp_with cmp) f coll
       | _ -> eval_error "sort-by");
   reg "group-by" (fun args ->
       match args with

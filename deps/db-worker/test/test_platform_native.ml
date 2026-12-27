@@ -344,6 +344,33 @@ let () =
       ; {expr|(clojure.string/split "" #":")|expr}, [""]
       ; {expr|(clojure.string/split "a.b" ".")|expr}, ["a"; "b"]
       ; {expr|(clojure.string/split "😀x" #"x?" -1)|expr}, ["😀"; ""] ]);
+  test "result transform sort and sort-by comparators" (fun () ->
+    let eval expr rows =
+      Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil) expr rows
+    in
+    let row name count =
+      Wire.Map [ Wire.keyword "name", Wire.String name; Wire.keyword "count", Wire.Int count ]
+    in
+    let rows =
+      [ row "anton" 1; row "bernd" 1; row "gunther" 2; row "kurt" 3; row "pferdinand" 3 ]
+    in
+    check "sort-by with > sorts descending and preserves tie order"
+      (eval "(fn [rs] (map :name (sort-by :count > rs)))" rows
+       = Wire.Array
+           (List.map (fun s -> Wire.String s)
+              [ "kurt"; "pferdinand"; "gunther"; "anton"; "bernd" ]));
+    check "sort-by with < sorts ascending and preserves tie order"
+      (eval "(fn [rs] (map :name (sort-by :count < rs)))" (List.rev rows)
+       = Wire.Array
+           (List.map (fun s -> Wire.String s)
+              [ "bernd"; "anton"; "gunther"; "pferdinand"; "kurt" ]));
+    check "sort with > sorts descending"
+      (eval "(fn [xs] (sort > xs))" [ Wire.Int 1; Wire.Int 3; Wire.Int 2; Wire.Int 3 ]
+       = Wire.Array [ Wire.Int 3; Wire.Int 3; Wire.Int 2; Wire.Int 1 ]);
+    check "sort-by with fractional float comparator keeps sub-unit ordering"
+      (eval "(fn [xs] (sort-by identity (fn [a b] (- b a)) xs))"
+         [ Wire.Float 0.1; Wire.Float 0.5; Wire.Float 0.3 ]
+       = Wire.Array [ Wire.Float 0.5; Wire.Float 0.3; Wire.Float 0.1 ]));
   test "HTTP streaming" (fun () ->
     with_server ~headers:"Content-Length: 6\r\n" [0., "abc"; 0.4, "def"] (fun url ->
       let started = Unix.gettimeofday () in

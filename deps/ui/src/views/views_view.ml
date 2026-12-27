@@ -89,9 +89,52 @@ let rec hiccup_attr_value = function
            kvs)
   | w -> Edn.to_string w
 
+let hiccup_inline_tag = function
+  | "a" | "abbr" | "b" | "bdi" | "bdo" | "cite" | "code" | "data" | "del"
+  | "dfn" | "em" | "i" | "img" | "ins" | "kbd" | "label" | "mark" | "q"
+  | "rb" | "rp" | "rt" | "rtc" | "ruby" | "s" | "samp" | "small" | "span"
+  | "strong" | "sub" | "sup" | "time" | "u" | "var" | "wbr" -> true
+  | _ -> false
+
+(* On native hosts, block-level extension containers such as logseq-li stack
+   children vertically by default. Group consecutive phrasing children into a
+   formatted-line row so links, emphasis and adjacent text stay on one line
+   and wrap together like HTML inline formatting. *)
+let group_native_hiccup_children items =
+  let flush inline acc =
+    match List.rev inline with
+    | [] -> acc
+    | [ single ] -> single :: acc
+    | run ->
+        row ~min_width:0 ~flex_wrap:`wrap
+          ~data_attrs:[ (Render_inline.formatted_line_attr, "true") ]
+          run
+        :: acc
+  in
+  let rec go inline acc = function
+    | [] -> List.rev (flush inline acc)
+    | `Inline el :: rest -> go (el :: inline) acc rest
+    | `Block el :: rest -> go [] (el :: flush inline acc) rest
+    | `Break :: rest ->
+        let acc =
+          match inline with
+          | [] -> text ~value:" " [] :: acc
+          | _ -> flush inline acc
+        in
+        go [] acc rest
+  in
+  go [] [] items
+
+let unwrap_hiccup_items items =
+  List.map
+    (function
+      | `Inline el | `Block el -> el
+      | `Break -> text ~value:"\n" [])
+    items
+
 (* [:tag {attrs} children...] -> element; bare uuid -> hydrated title;
    other scalars -> edn text *)
-let rec hiccup_els inst (w : W.t) : t list =
+let rec hiccup_items ~native inst (w : W.t) =
   match w with
   | W.Array (W.Keyword tag_k :: rest) | W.List (W.Keyword tag_k :: rest) ->
       let tag, shorthand_cls = hiccup_tag tag_k in
@@ -114,23 +157,42 @@ let rec hiccup_els inst (w : W.t) : t list =
           ("class", shorthand_cls)
           :: List.filter (fun (k, _) -> k <> "class") attrs
       in
-      let children = List.concat_map (hiccup_els inst) children in
+      let items = List.concat_map (hiccup_items ~native inst) children in
       if Render_html_safety.allowed_tag tag then
-        (* TODO(component): :view hiccup takes arbitrary user tags +
-           attrs — no fixed component kind; keep dom for element nodes *)
-        let children = if Render_html_safety.drops_contents tag then [] else children in
-        [ Logseq_el.el ~tag
-            ~attrs:(Render_html_safety.sanitize_attrs ~tag attrs) children ]
+        if native && tag = "br" then [ `Break ]
+        else
+          (* TODO(component): :view hiccup takes arbitrary user tags +
+             attrs — no fixed component kind; keep dom for element nodes *)
+          let children =
+            if Render_html_safety.drops_contents tag then []
+            else if native && not (hiccup_inline_tag tag) && tag <> "tr" then
+              group_native_hiccup_children items
+            else unwrap_hiccup_items items
+          in
+          let el =
+            Logseq_el.el ~tag
+              ~attrs:(Render_html_safety.sanitize_attrs ~tag attrs)
+              children
+          in
+          [ (if hiccup_inline_tag tag then `Inline el else `Block el) ]
       else if Render_html_safety.drops_contents tag then []
-      else children
+      else items
   | W.Array xs | W.List xs | W.Set xs ->
-      List.concat_map (hiccup_els inst) xs
-  | W.String s -> [ text ~value:s [] ]
+      List.concat_map (hiccup_items ~native inst) xs
+  | W.String s -> [ `Inline (text ~value:s []) ]
   | W.Uuid u ->
       (* the row title may itself contain [[uuid]]/#[[uuid]] refs —
          inline-parse so nested refs resolve (cljs map-inline) *)
-      Render_inline.parse ~self:u (title_of_uuid inst u)
-  | w -> [ text ~value:(Edn.to_string w) [] ]
+      let title = title_of_uuid inst u in
+      let els = Render_inline.parse ~self:u title in
+      if String.contains title '\n' then List.map (fun el -> `Block el) els
+      else List.map (fun el -> `Inline el) els
+  | w -> [ `Inline (text ~value:(Edn.to_string w) []) ]
+
+let hiccup_els ~native inst (w : W.t) : t list =
+  let items = hiccup_items ~native inst w in
+  if native then group_native_hiccup_children items
+  else unwrap_hiccup_items items
 
 let rec hiccup_title_text inst = function
   | (W.Array (W.Keyword _ :: children) | W.List (W.Keyword _ :: children)) ->
@@ -252,7 +314,9 @@ let query_content inst (s : V.vstate) : t =
   | `Custom W.Nil -> D.nothing
   | `Custom view ->
     (* :view fn output replaces the default table (cljs custom-query) *)
-    column ~min_width:0 ~gap:0 (hiccup_els inst view)
+    Lui_elements.scoped (fun ctx ->
+      let native = Lui_ui.host ctx <> Lui_protocol.WebHost in
+      column ~min_width:0 ~gap:0 (hiccup_els ~native inst view))
   | `Custom_error message ->
     text ~value:(I.tf "query/custom-view-error" [message]) []
   | `Error error ->
@@ -1308,7 +1372,8 @@ let configured_query ~(page : Model.page) query : t =
     | Some (W.Array _ as title), _ ->
         let label = String.trim (hiccup_title_text inst title) in
         let label = if label = "" then I.t "block/untitled-query" else label in
-        column ~gap:0 (hiccup_els inst title), label
+        let native = Lui_ui.host ctx <> Lui_protocol.WebHost in
+        column ~gap:0 (hiccup_els ~native inst title), label
     | _ ->
         let label = I.t "block/untitled-query" in
         text ~value:label [], label in

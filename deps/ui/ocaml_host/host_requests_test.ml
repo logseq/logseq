@@ -15767,6 +15767,64 @@ let () = with_test_entry (fun () ->
     print_endline "native Handbook document flow, nested and ordered lists: OK"))
 
 let () = with_test_entry (fun () ->
+  let view_hiccup =
+    Edn.parse
+      {|[:ol [[:li [:a {:href "#/page/pferdinand pisspanther"} "Pferdinand Pisspanther"] " (3)"]
+              [:li [:a {:href "#/page/kurt pfandfender"} "Kurt Pfandfender"] " (" 3 ")"
+               [:ul [[:li "Nested item"]]]]]]|}
+  in
+  let store = Lui_store.create () and registry = Lui_extension.registry () in
+  Logseq_el.register_all registry; Logseq_katex.register registry;
+  Logseq_editor.register registry; Logseq_codemirror.register registry;
+  let backend = { backend_profile = profile MacOS GenericHost
+    ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) } in
+  let app = Lui_app.create_with_extensions backend registry () (fun model () -> model)
+    (fun context _ _ ->
+      let inst = Views_state.make ~sched:context.Lui_ui.ui_scheduler
+        ~kind:(Views_state.KQuery { block_uuid = "custom-view-inline-flow" })
+        ~feature:"query-result" ~owner:(Wire.Uuid "custom-view-inline-flow") in
+      Views_state.update inst (fun s ->
+        { s with qsrc = "{:query [:find ?t :where [?b :block/title ?t]]}"
+        ; loading = false
+        ; query_view = Some (Ok view_hiccup) });
+      Views_view.query_content inst (Views_state.get inst)) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let ids = Lui_store.preorder store in
+    let find_text value =
+      List.find (fun id -> Lui_store.string_prop store id "text" = Some value) ids in
+    let scale = 1. in
+    let scene = Lui_scene.create ~mask_atlas:(Lui_scene.Atlas.create ~bpp:1 ~w:1 ~h:1)
+      ~color_atlas:(Lui_scene.Atlas.create ~bpp:4 ~w:1 ~h:1) in
+    let engine = Text_engine.create ~scene:(fun () -> scene) ~scale:(fun () -> scale)
+      ~store:(fun () -> store) in
+    let layout = Lui_layout.create () in
+    Lui_layout.sync ~scale ~width:420. ~height:400.
+      ~text_flow:(Text_engine.text_flow engine)
+      ~measure:(fun id text offered _ -> Some (Text_engine.measure_text
+        ~width:(Host_interaction.measure_width offered) engine id text)) layout store;
+    let rect_of value = Option.get (Lui_layout.rect layout (find_text value)) in
+    let pferdinand = rect_of "Pferdinand Pisspanther" in
+    let count3 = rect_of " (3)" in
+    let kurt = rect_of "Kurt Pfandfender" in
+    let open_paren = rect_of " (" in
+    let digit3 = rect_of "3" in
+    let close_paren = rect_of ")" in
+    let nested = rect_of "Nested item" in
+    check "Custom view link and trailing count render on the same line"
+      (count3.y < pferdinand.y +. pferdinand.h
+       && pferdinand.y < count3.y +. count3.h
+       && count3.x >= pferdinand.x +. pferdinand.w -. 1.);
+    check "Custom view list items with multiple inline scalars stay on one line"
+      (open_paren.y < kurt.y +. kurt.h
+       && digit3.y < kurt.y +. kurt.h
+       && close_paren.y < kurt.y +. kurt.h
+       && close_paren.x >= kurt.x +. kurt.w -. 1.);
+    check "Nested block lists inside a custom view list item remain below the inline line"
+      (nested.y >= kurt.y +. kurt.h -. 0.5);
+    print_endline "native custom query view inline flow: OK"))
+
+let () = with_test_entry (fun () ->
   let previous_flush= !Runtime.app_flush and previous_width=Host.inner_width ()
   and previous_height=Host.inner_height () in
   Host.set_window_size 1280. 720.;
