@@ -1081,6 +1081,31 @@ test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGEN
     const add = (await node(control('files'))).rect;
     const picker = (await node(control('model'))).rect;
     assert.ok(picker.x >= add.x + add.width && picker.x < add.x + add.width + 16);
+
+    const height = async () => (await node(draft)).rect.height;
+    const clear = async () => {
+      await send('key', { key: 'a', modifiers: [mod] });
+      await send('key', { key: 'Backspace' });
+    };
+    const single = await height();
+    await send('type', { text: 'One' });
+    assert.equal(await height(), single);
+    await send('key', { key: 'Return', modifiers: ['Shift'] });
+    const lineHeight = await height() - single;
+    assert.ok(lineHeight > 0);
+    await send('type', { text: 'Two\nThree\nFour\nFive\nSix' });
+    const six = await height();
+    assert.equal(six, single + 5 * lineHeight);
+    await send('type', { text: '\nSeven\nEight' });
+    assert.equal(await height(), six);
+    assert.equal((await node(control('send'))).rect.y, button.y);
+    await clear();
+    assert.equal(await height(), single);
+    await send('type', { text: 'A long question that wraps automatically. '.repeat(5) });
+    assert.ok(await height() > single);
+    await clear();
+    assert.equal(await height(), single);
+
     const dir = require('node:path').dirname(fixture.socketPath);
     const file = join(dir, 'Trip.md'), image = join(dir, 'Lake.png');
     writeFileSync(file, '中😀');

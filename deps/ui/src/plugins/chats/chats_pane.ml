@@ -455,6 +455,8 @@ let conversation leaf_id repo ctx ~frame =
                 ~icon:(`app "settings") ~on_press:(fun _ -> set panel Account) []]))])
       ms (Signal.value connections) in
   let composer =
+    let line_height = 20 and padding = 5 in
+    let draft_height lines = lines * line_height + 2 * padding in
     column ~shrink:0.
       [Ui_components.with_props [Ui_components.Prop.focus_within_border (Ui_theme.gray_token 9)]
        (column ~gap:5 ~padding:11 ~corner_radius:18 ~border_width:1 ~border_color:(Ui_theme.gray_token 6)
@@ -465,9 +467,12 @@ let conversation leaf_id repo ctx ~frame =
               | None -> spacer []) (Signal.value note);
            file_row;
            if_ ~test:incompatible (hint (tr "chats/unsupported"));
-           Ui_components.with_props [Ui_components.Prop.focus_shadow "none"]
+           Ui_components.with_props
+             [Ui_components.Prop.focus_shadow "none";
+              Ui_components.Prop.line_height (string_of_int line_height ^ "px")]
              (Ui_components.textarea ~key:"draft" ~accessibility_identifier:(id "draft")
-               ~autofocus:true ~height:60 ~padding:5 ~border_width:0 ~background:"transparent"
+               ~autofocus:true ~min_height:(draft_height 1) ~max_height:(draft_height 6)
+               ~padding ~border_width:0 ~background:"transparent"
                ~placeholder:(tr "chats/prompt") ~label:(tr "chats/prompt")
                ~text_signal:(Signal.value draft) ~on_input:(set draft)
                ~read_only:(reactive (function Idle | Reading -> false | _ -> true) ps)
