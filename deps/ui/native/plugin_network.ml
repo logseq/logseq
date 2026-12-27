@@ -262,12 +262,12 @@ let run_stream_progressive stream request =
      time-based flush: SSE events are often far below 8 KiB and must not
      starve while the response remains open. *)
   let flush_pending_locked () =
-    if not !failed && not !truncated && Buffer.length pending > 0 then begin
+    if not !failed && Buffer.length pending > 0 then begin
       let data = Buffer.to_bytes pending in
       Buffer.clear pending;
       match Moji.Utf8.Decoder.feed decoder data with
       | Error _ -> fail_locked "response body is not valid UTF-8"
-      | Ok text -> emit_body_text_locked text
+      | Ok text -> if not !truncated then emit_body_text_locked text
     end
   in
   let flush_timer_fire () =
@@ -286,7 +286,7 @@ let run_stream_progressive stream request =
   let flush_terminal ~clean_eof =
     Mutex.protect state_lock (fun () ->
       flush_pending_locked ();
-      if clean_eof && not !failed && not !truncated then
+      if clean_eof && not !failed then
         match Moji.Utf8.Decoder.finish decoder with
         | Ok () -> ()
         | Error _ -> fail_locked "response body is not valid UTF-8")
@@ -315,7 +315,7 @@ let run_stream_progressive stream request =
   let on_chunk wire_chunk =
     ensure_not_cancelled ();
     Mutex.protect state_lock (fun () ->
-      if not !failed && not !truncated then begin
+      if not !failed then begin
         incr wire_chunks;
         wire_bytes := !wire_bytes + String.length wire_chunk;
         Buffer.add_string pending wire_chunk;
