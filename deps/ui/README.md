@@ -114,6 +114,9 @@ at `http://localhost:3001` uses the following command.
 node deps/ui/native/chats_server.mjs http://localhost:3001
 ```
 
+The optional macOS WebView package uses a custom origin and does not expose
+Chats. Use the native desktop host or a browser tab for Chats.
+
 Use the exact origin of a trusted Logseq tab. The service listens on
 `127.0.0.1:11439` and accepts HTTPS origins or local HTTP origins. Paste the
 terminal's pairing code into Chats. Keep the terminal open while chatting.

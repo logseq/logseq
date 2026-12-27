@@ -4298,10 +4298,19 @@ let () =
                    <> Some (Printf.sprintf "chats-%d-draft" id) -> false
     | None -> false
     | Some id ->
-        let files = if Host_platform.is_macos then clipboard_files ()
-          else Option.to_list (Host_requests.clipboard_image ()) in
-        if files <> [] then Host.enqueue (fun () -> Chats_host.deliver id files);
-        files <> []
+        let paths = if Sys.win32 then Host_requests.windows_clipboard_paths ()
+          else if Host_platform.platform_code = 4 then Host_requests.linux_clipboard_paths ()
+          else [] in
+        match paths with
+        | _ :: _ ->
+            Host.enqueue (fun () ->
+              Chats_host.confirm_paths id ~open_file:Host_requests.open_confirmed_path paths);
+            true
+        | [] ->
+            let files = if Host_platform.is_macos then clipboard_files ()
+              else Option.to_list (Host_requests.clipboard_image ()) in
+            if files <> [] then Host.enqueue (fun () -> Chats_host.deliver id files);
+            files <> []
   in
   let rec apply_action = function
     | Dispatch ev ->

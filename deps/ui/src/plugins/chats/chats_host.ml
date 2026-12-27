@@ -4,7 +4,6 @@ type message
 external connect : string -> socket = "WebSocket" [@@mel.new]
 external send : socket -> string -> unit = "send" [@@mel.send]
 external close : socket -> unit = "close" [@@mel.send]
-external on_open : socket -> (unit -> unit) -> unit = "onopen" [@@mel.set]
 external on_message : socket -> (message -> unit) -> unit = "onmessage" [@@mel.set]
 external on_close : socket -> (unit -> unit) -> unit = "onclose" [@@mel.set]
 external data : message -> string = "data" [@@mel.get]
@@ -12,16 +11,42 @@ external base64 : string -> string = "btoa"
 let code = ref ""
 let pairing = Some code
 let unavailable = "bridge"
+(* Authenticate the local service before releasing any queued request. *)
+let proofs : string -> string -> string -> string array Js.Promise.t =
+  [%mel.raw {|
+    async function(code, nonce, challenge) {
+      const utf8 = new TextEncoder()
+      const key = await crypto.subtle.importKey("raw", utf8.encode(code),
+        {name: "HMAC", hash: "SHA-256"}, false, ["sign"])
+      return Promise.all(["client", "server"].map(async role => {
+        const input = utf8.encode([role, nonce, challenge].join(":"))
+        const mac = await crypto.subtle.sign("HMAC", key, input)
+        return btoa(String.fromCharCode(...new Uint8Array(mac)))
+      }))
+    }
+  |}]
+
 let open_channel _ receive =
+  let secret = !code in
+  if String.length secret <> 32 then invalid_arg "Invalid pairing code";
   let ws = connect "ws://127.0.0.1:11439" in
   let ready = ref false and pending = Queue.create () in
-  on_open ws (fun () ->
-    send ws !code;
-    ready := true;
-    Queue.iter (send ws) pending;
-    Queue.clear pending);
-  on_message ws (fun event -> receive (Some (Js.Json.parseExn (data event))));
-  on_close ws (fun () -> receive None);
+  let timer = Ui_services.timers_timeout (fun () -> close ws) 5000 in
+  on_message ws (fun event ->
+    on_message ws (fun _ -> close ws);
+    let challenge = Ui_services.env_random_uuid () in
+    ignore (proofs secret (data event) challenge |> Js.Promise.then_ (fun signatures ->
+      on_message ws (fun reply ->
+        if data reply <> signatures.(1) then close ws else begin
+          Ui_services.timers_clear_timeout timer;
+          on_message ws (fun message -> receive (Some (Js.Json.parseExn (data message))));
+          ready := true;
+          Queue.iter (send ws) pending;
+          Queue.clear pending
+        end);
+      send ws (challenge ^ ":" ^ signatures.(0));
+      Js.Promise.resolve ()) |> Js.Promise.catch (fun _ -> close ws; Js.Promise.resolve ())));
+  on_close ws (fun () -> Ui_services.timers_clear_timeout timer; receive None);
   function
   | None -> close ws
   | Some line -> if !ready then send ws line else Queue.add line pending

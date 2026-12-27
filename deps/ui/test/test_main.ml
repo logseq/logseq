@@ -8714,6 +8714,14 @@ let test_core_plugins () =
   let module C = Core_plugins in
   let module L = Layout_model in
   let off key = { Model.initial with graph_config = Wire.Map [Wire.kw key, Wire.Bool false] } in
+  let file : Chats_client.file =
+    {filename="log.txt"; mime="text/plain"; data=""; size=600 * 1024} in
+  let prompt = [{Chats_graph.role=User; text={js|中😀|js}}] in
+  check "Chats counts UTF-8 text against the prompt budget separately from images"
+    (not (Chats_client.text_fits prompt [file])
+     && Chats_client.text_fits prompt [{file with size=400 * 1024}]
+     && Chats_client.text_fits prompt [{file with mime="image/png"}]
+     && not (Chats_client.text_fits (prompt @ [{Chats_graph.role=User; text=String.make (512 * 1024 - 6) 'x'}]) []));
   check "Web exposes only the built-ins it can render"
     (List.map (fun (p : C.plugin) -> p.id) (C.available ()) = [C.Layout; C.Left_sidebar; C.Flashcards; C.Chats]);
   check "Chats can be disabled on web" (not (C.enabled Chats (off "feature/enable-chats?")));

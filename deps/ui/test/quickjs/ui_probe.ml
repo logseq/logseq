@@ -584,7 +584,9 @@ let chat_save_probe () =
     let app = Lui_app.create_with_extensions backend (Lui_extension.registry ()) !model
       (fun m () -> m) (fun _ ms _ ->
         Runtime.model_source := Some ms;
-        Chats_pane.view ~frame:(fun _ body -> body) 42 ()) in
+        Lui_elements.scoped (fun ctx ->
+          Dialogs_state.ensure ctx;
+          Chats_pane.view ~frame:(fun _ body -> body) 42 ())) in
     Runtime.app_flush := (fun () -> ignore (Lui_app.flush app));
     ignore (Lui_app.start app);
     Runtime.flush_now ();
@@ -667,6 +669,24 @@ let chat_save_probe () =
   Runtime.flush_now ();
   check "a second pane can use an existing connection without a second login"
     (!commands = [] && Option.is_some (Lui_store.find_identifier store "chats-42-draft"));
+  let file = Filename.temp_file ~temp_dir:(Sys.getenv "HOME") "clipboard" ".md" in
+  Out_channel.with_open_bin file (fun out -> output_string out "Trip notes");
+  let opened = ref false in
+  let open_file path = opened := true; Some (open_in_bin path) in
+  Chats_host.confirm_paths 42 ~open_file [file];
+  Runtime.flush_now ();
+  check "pasted paths wait for confirmation" (not !opened);
+  Dialogs_state.close_confirm ();
+  Runtime.flush_now ();
+  check "dismissed clipboard paths stay unread" (not !opened);
+  Chats_host.confirm_paths 42 ~open_file [file];
+  Runtime.flush_now ();
+  Dialogs_state.confirm ();
+  Host.drain ();
+  Runtime.flush_now ();
+  check "confirmed clipboard paths attach once" (!opened &&
+    Option.is_some (Lui_store.find_identifier store "chats-42-remove-0"));
+  Sys.remove file;
   ignore (Lui_app.dispose second);
   Hashtbl.remove C.workers ChatGPT;
   Hashtbl.remove Chats_pane.conversations (repo,42);

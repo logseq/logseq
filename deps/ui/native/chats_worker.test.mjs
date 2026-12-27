@@ -6,7 +6,7 @@ import WebSocket from 'ws'
 import { serve } from './chats_server.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { createHash, createHmac, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { bridge, stream, turn } from './chats_worker.mjs'
 
@@ -234,8 +234,16 @@ test('web pairing checks origin and code before connecting, and excludes graph t
   wrong.send('invalid')
   assert.equal((await once(wrong, 'close'))[0], 1008)
   const ws = open(origin)
-  await once(ws, 'open')
-  ws.send(code)
+  const nonce = String((await once(ws, 'message'))[0])
+  const challenge = randomUUID()
+  const proof = role => createHmac('sha256', code).update([role,nonce,challenge].join(':')).digest('base64')
+  const answer = challenge + ':' + proof('client')
+  ws.send(answer)
+  assert.equal(String((await once(ws, 'message'))[0]), proof('server'))
+  const replay = open(origin)
+  await once(replay, 'message')
+  replay.send(answer)
+  assert.equal((await once(replay, 'close'))[0], 1008)
   ws.send(JSON.stringify({type:'signin', id:1, provider:'ollama', endpoint:'https://other.example'}))
   assert.deepEqual(JSON.parse((await once(ws, 'message'))[0]), {id:1, type:'error', reason:'endpoint'})
   ws.send(JSON.stringify({type:'ask', id:2, tools:[{name:'graph'}]}))

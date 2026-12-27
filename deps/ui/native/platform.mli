@@ -1,5 +1,6 @@
 val publishing : unit -> bool
 val desktop : bool
+val supports_chats : unit -> bool
 val text_width :
   font_family:string -> font_size:string -> string list -> float option
 val parses_url : string -> bool

@@ -1,6 +1,6 @@
 // Local bridge for web Chats. Only the owner-selected origin can pair.
 import { createServer } from 'node:http'
-import { randomBytes } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { WebSocketServer } from 'ws'
 import { bridge } from './chats_worker.mjs'
@@ -22,13 +22,23 @@ export function serve(origin, port = 11439) {
       const handle = bridge(event => {
         if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(event))
       })
+      // Fresh nonces bind both proofs to this socket. Neither side sends the code.
+      const nonce = randomBytes(24).toString('base64url')
+      const proof = (role, challenge) => createHmac('sha256', code)
+        .update([role, nonce, challenge].join(':')).digest('base64')
       let paired = false, started = false
+      ws.send(nonce)
       ws.on('error', () => ws.terminate())
       ws.once('close', () => { clearTimeout(timer); void handle({type:'cancel'}) })
       ws.on('message', async (data, binary) => {
         if (binary) return ws.terminate()
         if (!paired) {
-          if (data.toString() !== code) return ws.close(1008)
+          const [challenge, response] = data.toString().split(':')
+          if (!/^[a-zA-Z0-9-]{36}$/.test(challenge) || !response) return ws.close(1008)
+          const expected = Buffer.from(proof('client', challenge))
+          const actual = Buffer.from(response)
+          if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return ws.close(1008)
+          ws.send(proof('server', challenge))
           paired = true
           clearTimeout(timer)
           return

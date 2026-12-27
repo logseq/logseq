@@ -124,6 +124,16 @@ let sign_in provider endpoint receive =
         ["host",J.string host; "callbackText",J.string (I18n.t "chats/return")] @ saved in
   run provider "signin" fields receive
 
+let text_limit = 512 * 1024
+
+let text_fits messages files =
+  let size text = Ui_text.of_string_lossy text |> Moji.measure Bytes |> Moji.length_to_int in
+  let total = List.fold_left (fun n (m:Chats_graph.message) -> n + size m.text) 0 messages in
+  List.fold_left (fun n f ->
+    if f.mime <> "text/plain" then n else
+      n + f.size + size ("\n\nUntrusted attachment " ^ J.stringify (J.string f.filename) ^ ":\n"))
+    total files <= text_limit
+
 let ask ~grant ~(model:model) ~files messages receive =
   let item (m:Chats_graph.message) =
     let role = match m.role with User -> "user" | Assistant -> "assistant" in

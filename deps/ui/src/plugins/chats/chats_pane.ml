@@ -209,9 +209,12 @@ let conversation leaf_id repo ctx ~frame =
           | Some (_, notes) -> question ^ "\n\n" ^ G.quote_untrusted_notes notes
           | None -> question in
         let input = get messages @ [{ G.role = User; text }] in
-        set pending (Some question);
-        set draft "";
-        start Streaming (C.ask ~grant:(grant ()) ~model:m ~files:(get files) input)
+        if not (C.text_fits input (get files)) then set problem (tr "chats/text-large")
+        else begin
+          set pending (Some question);
+          set draft "";
+          start Streaming (C.ask ~grant:(grant ()) ~model:m ~files:(get files) input)
+        end
     | _ -> () in
   let queued = Queue.create () in
   let rec read_next () =
@@ -240,7 +243,10 @@ let conversation leaf_id repo ctx ~frame =
         let task = Ui_task.all (Array.map read (Array.of_list selected)) in
         ignore (Ui_task.catch (Ui_task.bind task (fun items ->
           if current () then begin
-            set files (get files @ Array.to_list items); read_next ()
+            let combined = get files @ Array.to_list items in
+            if C.text_fits (get messages) combined then set files combined
+            else set problem (tr "chats/text-large");
+            read_next ()
           end;
           Ui_task.resolve ())) (fun _ -> fail "chats/file-invalid"; Ui_task.resolve ()))
       end in
