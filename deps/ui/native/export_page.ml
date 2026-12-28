@@ -143,6 +143,7 @@ let copy (st : S.t Signal.state) =
   let state = S.cur st in
   match state.content with
   | None -> ()
+  | Some content when String.trim content = "" -> ()
   | Some content ->
       let write = clipboard_write ~fmt:state.fmt in
       match state.fmt with
