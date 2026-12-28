@@ -151,6 +151,7 @@ val open_url : string -> unit
 val decode_uri : string -> string
 val decode_graph_dir_name : string -> string option
 val graph_name_too_long : string -> bool
+val db_version_prefix_anywhere_invalid : bool
 val discoverable_graph_name : string -> bool
 val encode_uri_component : string -> string
 val encode_utf8_bytes : 'a -> 'a

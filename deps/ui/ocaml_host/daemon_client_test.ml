@@ -1,5 +1,11 @@
 open Daemon_client
 
+let () =
+  if not (Graphs_ops.invalid_name "logseq_db_notes") then
+    failwith "native graph validation accepted a leading db storage prefix";
+  if Graphs_ops.invalid_name "notes-logseq_db_suffix" then
+    failwith "native graph validation rejected an embedded db storage prefix"
+
 let () = if Array.mem "--exit-immediately" Sys.argv then exit 0
 
 let test_pid = Platform_native.process_id (Unix.getpid ())

@@ -81,20 +81,18 @@ let invalid_chars name =
   if String.contains name '+' then out := '+' :: !out;
   List.rev !out
 
-(* Browser pool names remove every db-version-prefix occurrence, so even an
-   embedded occurrence collapses distinct graph identities and list-db cannot
-   return the same repository name. The prefix namespace is not user-editable. *)
 let invalid_name name =
-  invalid_chars name <> [] || Str_util.contains name Graph.db_version_prefix
-  || not (Platform.discoverable_graph_name name)
+  invalid_chars name <> [] || not (Platform.discoverable_graph_name name)
   || Platform.graph_name_too_long name
 
 let warn_invalid_name name =
   if Platform.graph_name_too_long name then
     Toast.show ~key:"graph-name-too-long" ~kind:"error" ~duration:3500
       (T.t "graph.validation/name-too-long-error")
-  else if Str_util.contains name Graph.db_version_prefix
-          || not (Platform.discoverable_graph_name name) then
+  else if Platform.db_version_prefix_anywhere_invalid
+          && Str_util.contains name Graph.db_version_prefix then
+    Toast.error (T.t "graph.validation/name-db-prefix-browser-error")
+  else if not (Platform.discoverable_graph_name name) then
     Toast.error (T.t "graph.validation/name-reserved-error")
   else
     let lines =
