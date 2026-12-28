@@ -3557,12 +3557,16 @@ let markdown_blocks text =
       let t = ltrim l in
       marker t || Str_util.starts_with t "```" || t = "$$")
 
-let contains_sub hay needle =
+let index_sub hay needle =
   let n = String.length hay and m = String.length needle in
-  if m = 0 then true
-  else
-    let rec go i = i + m <= n && (String.sub hay i m = needle || go (i + 1)) in
-    go 0
+  let rec go i =
+    if i + m > n then None
+    else if String.sub hay i m = needle then Some i
+    else go (i + 1)
+  in
+  go 0
+
+let contains_sub hay needle = index_sub hay needle <> None
 
 (* "(?:\r?\n){2,}" — a blank-line run separates pasted paragraphs *)
 let has_paragraph_break text = contains_sub text "\n\n"
@@ -4134,6 +4138,29 @@ let paste_blocks ~clipboard ev =
             ~text:(ev.Ui_services.clipboard_get "text/plain")
             ~html:(ev.Ui_services.clipboard_get "text/html"))
 
+let html_attr_value html name =
+  let attr = name ^ "=\"" in
+  match index_sub html attr with
+  | None -> None
+  | Some pos ->
+      let start = pos + String.length attr in
+      let rec close i =
+        if i >= String.length html then None
+        else if html.[i] = '"' then Some i
+        else close (i + 1)
+      in
+      (match close start with
+       | None -> None
+       | Some finish -> Some (String.sub html start (finish - start)))
+
+(* The marker can only upgrade the exact visible copy-embed text. It carries
+   no graph or block payload beyond the UUID already visible as [[uuid]]. *)
+let clipboard_embed_from_html ~text html =
+  match html_attr_value html "data-logseq-embed" with
+  | Some uuid when text = "[[" ^ uuid ^ "]]" && Wire.is_canonical_uuid_string uuid ->
+      Some uuid
+  | _ -> None
+
 let paste_from_clipboard ~cached ev =
   let repo = Runtime.repo () in
   let text = ev.Ui_services.clipboard_get "text/plain" in
@@ -4146,6 +4173,9 @@ let paste_from_clipboard ~cached ev =
   let html = ev.Ui_services.clipboard_get "text/html" in
   if data <> "" then paste_blocks ~clipboard:(decode data) ev
   else
+  match clipboard_embed_from_html ~text html with
+  | Some uuid -> paste_blocks ~clipboard:(Some (Clipboard_embed uuid)) ev
+  | None ->
   let cached =
     Option.bind cached (fun content ->
         if content.Ui_services.text <> text then None
