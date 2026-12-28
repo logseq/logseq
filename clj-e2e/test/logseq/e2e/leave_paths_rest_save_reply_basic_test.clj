@@ -1,11 +1,13 @@
 (ns logseq.e2e.leave-paths-rest-save-reply-basic-test
   "Commands that save the block being edited (or insert a block) and, once
   that's in, leave the editor or move it: the query command, a template
-  inserted, an embed chosen, a block made the comments area, a command
-  that ends by leaving the editor (Advanced query). While that save is on
-  its way the editor is still open, and what's typed there meanwhile is
-  saved too before the editor is left: none of it is lost, and the
-  command still does what it does. The editor doesn't save text while a
+  inserted, an embed chosen, a block made the comments area, a comment
+  added to a block, a command that ends by leaving the editor (Advanced
+  query). While that save is on its way the editor is still open, and
+  what's typed there meanwhile is saved too before the editor is left:
+  none of it is lost, and the command still does what it does. Should
+  that save fail (the db worker throwing on it, as in
+  `worker-call-reject-basic-test`), the editor stays, its text as typed. The editor doesn't save text while a
   menu (\"#\" for tags) is open, where what's typed is the menu's: it
   leaves once the menu is closed, the text saved first, and no half-typed
   tag is made a page. Some ways out save that text already, and are
@@ -26,7 +28,9 @@
             [logseq.e2e.page :as page]
             [logseq.e2e.playwright-page :as pw-page]
             [logseq.e2e.util :as util]
-            [wally.main :as w]))
+            [wally.main :as w])
+  (:import (com.microsoft.playwright ConsoleMessage)
+           (java.util.function Consumer)))
 
 (def ^:private hold-replies-js
   "Init script: counts the app's requests to the db worker to apply outliner
@@ -40,9 +44,15 @@
   (`pending`, numbered), for `wait-for-quiet!`. With `noAutosave` set,
   until `release()`, the editor's own save 450 ms after the last key
   doesn't go (`hold-off-autosave!`). (As in
-  `leave-edit-save-reply-basic-test`.)"
+  `leave-edit-save-reply-basic-test`.) While `fault` is set (true, or a
+  string), it rewrites each such request's args (a transit list: repo,
+  ops, opts), all of them or those that include that string, with opts 1,
+  not a map: the thread-api throws on them, in the worker (`faulted`), and
+  the worker's reply, held as any other, is that throw (`thrown`). (As in
+  `worker-call-reject-basic-test`.)"
   "(() => {
-     const s = window.__e2eReplies = { hold: false, saves: false, noAutosave: false, sent: 0, delivered: 0, held: [],
+     const s = window.__e2eReplies = { hold: false, saves: false, noAutosave: false, fault: null,
+                                       sent: 0, delivered: 0, held: [], faulted: 0, thrown: 0, error: null,
                                        frame: 0, busy: 0, seq: 0, mark: 0, pending: new Map() };
      const setTimeout0 = window.setTimeout;
      window.setTimeout = function (fn, ms, ...rest) {
@@ -62,10 +72,22 @@
          if (m && m.id) s.pending.set(m.id, ++s.seq);
          const args = m && m.type === 'APPLY' ? JSON.stringify(m.argumentList || []) : '';
          if (args.includes('thread-api/apply-outliner-ops')) {
-           ids.set(m.id, { save: args.includes('save-block') });
+           const op = { save: args.includes('save-block'), faulted: false };
+           ids.set(m.id, op);
            s.sent++;
+           if (s.fault === true || (typeof s.fault === 'string' && args.includes(s.fault))) {
+             const list = m.argumentList;
+             if (list[0].value !== 'thread-api/apply-outliner-ops') throw new Error('unexpected request: ' + args);
+             const parsed = JSON.parse(list[1].value);
+             const opArgs = parsed[0] === '~#list' ? parsed[1] : parsed;
+             if (opArgs.length !== 3) throw new Error('unexpected args: ' + list[1].value);
+             opArgs[2] = 1;
+             list[1].value = JSON.stringify(parsed);
+             op.faulted = true;
+             s.faulted++;
+           }
          }
-       } catch (e) {}
+       } catch (e) { s.error = String(e); }
        s.busy = s.frame;
        return post.call(this, m, ...rest);
      };
@@ -77,8 +99,14 @@
          const id = ev.data && ev.data.id;
          const call = () => { s.pending.delete(id); s.busy = s.frame; fn.call(self, ev); };
          if (!id || !ids.has(id)) return call();
-         const op = ids.get(id);
-         const deliver = () => { if (ids.delete(id)) s.delivered++; call(); };
+         const op = ids.get(id), d = ev.data;
+         const deliver = () => {
+           if (ids.delete(id)) {
+             s.delivered++;
+             if (op.faulted && d.type === 'HANDLER' && d.name === 'throw') s.thrown++;
+           }
+           call();
+         };
          if (s.hold && (!s.saves || op.save)) s.held.push(deliver); else deliver();
        }, opts);
      };
@@ -94,13 +122,15 @@
   (f))
 
 (defn- release-held-replies
-  "However the test ends, what's held goes through: the next test's page,
-  and the graph's validation, need the db worker."
+  "However the test ends, the worker saves again, and what's held goes
+  through: the next test's page, and the graph's validation, need the db
+  worker."
   [f]
   (try
     (f)
     (finally
-      (util/page-value "release what's held" "() => window.__e2eReplies.release()" nil))))
+      (util/page-value "the worker saves again, and release what's held"
+                       "() => { const s = window.__e2eReplies; s.fault = null; s.release(); }" nil))))
 
 (use-fixtures :once fixtures/open-page with-held-replies)
 
@@ -584,6 +614,133 @@
       (is (contains? (tags-of b) comments-tag) "the block is the comments area")
       (is (= "fresh" (db-title b)) "the text typed meanwhile is the area's title")
       (is (not= b (get (ui-state) "editor")) "the editor left the block"))))
+
+;; /Add comment in a block with text: a comments area is made for it, the
+;; editor left for its reply box, once the block's save has landed: what's
+;; typed meanwhile is saved first. Should that save fail (the db worker
+;; throwing on it), the editor stays on the block, its text as typed, and
+;; no comments area is made, as with the save quick; once the worker saves
+;; again, Esc saves the text
+
+(def ^:private comments-areas-q
+  "The blocks on block `?u`'s page that are a comments area."
+  "[:find [?c ...] :in $ ?u :where [?b :block/uuid ?u] [?b :block/page ?p] [?c :block/page ?p]
+                                  [?c :block/tags ?t] [?t :db/ident :logseq.class/Comments]]")
+
+(defn- comments-areas
+  [id]
+  (count (db-value "the page's comments areas" comments-areas-q id)))
+
+(deftest add-comment-in-a-block-with-text-then-typing-while-the-save-reply-is-held-saves-the-text
+  (testing "/Add comment in a block with text, then typing, before the save's reply"
+    (let [[a] (blocks! ["alpha"])]
+      (edit-at-end! a "alpha")
+      (util/press-seq " edited" {:delay 10})
+      (mark! :saves)
+      (util/input-command "add comment")
+      (held! a "alpha edited ")
+      (type-then-release! "fresh")
+      (is (= "alpha edited fresh" (db-title a)) "the text saved and the text typed meanwhile are both saved")
+      (is (= 1 (comments-areas a)) "a comments area is made for the block")
+      (is (not= a (get (ui-state) "editor")) "the editor left the block"))))
+
+(defn- fault!
+  "With `on`, the db worker throws on the app's requests to apply outliner
+  ops from now on: on all of them (true), or on those that include `on`
+  (a string); with nil, on none."
+  [on]
+  (util/page-value (if on "the worker's saves throw" "the worker saves again")
+                   "(on) => { window.__e2eReplies.fault = on || null; }" on))
+
+(defn- fault-state
+  []
+  (util/page-value "the saves rewritten, and the worker's throws"
+                   "() => { const s = window.__e2eReplies;
+                            return { faulted: s.faulted, thrown: s.thrown, error: s.error }; }"
+                   nil))
+
+(defn- watch-page!
+  "Notes, from now on, the app's console messages saying a request to the
+  db worker failed (its save-failure log, `:worker-request-failed`), and
+  the errors left uncaught in the page. Returns a fn that stops noting and
+  returns them: {:failed-logs [...] :uncaught [...]}. (As in
+  `worker-call-reject-basic-test`.)"
+  []
+  (let [page (w/get-page)
+        failed-logs (atom [])
+        uncaught (atom [])
+        on-console (reify Consumer
+                     (accept [_ msg]
+                       (let [text (.text ^ConsoleMessage msg)]
+                         (when (string/includes? text "worker-request-failed")
+                           (swap! failed-logs conj text)))))
+        on-error (reify Consumer
+                   (accept [_ error]
+                     (swap! uncaught conj (str error))))]
+    (.onConsoleMessage page on-console)
+    (.onPageError page on-error)
+    (fn []
+      (.offConsoleMessage page on-console)
+      (.offPageError page on-error)
+      {:failed-logs @failed-logs :uncaught @uncaught})))
+
+(def ^:private fault-message
+  "What `thread-api/apply-outliner-ops` throws on opts 1, in the worker."
+  "No protocol method IAssociative.-assoc defined for type number: 1")
+
+(defn- add-comment-failed!
+  "Edits the page's one block, \"alpha\", types \" UNSAVED\", the db worker
+  throwing on the saves, and runs /Add comment, whose save fails; with
+  `held?`, its reply, the worker's throw, held a while. Checks the
+  editor stays on the block, its text as typed, no comments area made, the
+  failure logged as a failed save's, nothing thrown uncaught; then, the
+  worker saving again, that Esc saves the text."
+  [held?]
+  (let [what (if held? "the save's reply held" "the save quick")
+        [a] (blocks! ["alpha"])
+        stop-watching! (watch-page!)]
+    (edit-at-end! a "alpha")
+    (fault! true)
+    (util/press-seq " UNSAVED" {:delay 10})
+    (mark! (when held? :saves))
+    (util/input-command "add comment")
+    (when held?
+      (held! a "alpha UNSAVED ")
+      (frames! 10)
+      (release!))
+    (wait-for-quiet!)
+    (frames! 10)
+    (wait-for-quiet!)
+    (let [fault (fault-state)]
+      (is (nil? (get fault "error")) (str what ": the init script rewrote the saves"))
+      (is (and (pos? (get fault "faulted")) (= (get fault "faulted") (get fault "thrown")))
+          (str what ": the worker threw on each save rewritten")))
+    (is (ui-is? "the editor still on the block, its text as typed" {"editor" a "value" "alpha UNSAVED " "selected" []})
+        (format "%s: the save failed, the editor stays on the block, its text as typed (%s)" what (pr-str (ui-state))))
+    (is (= "alpha" (db-title a)) (str what ": the block's text in the db is as it was"))
+    (is (= 0 (comments-areas a)) (str what ": no comments area is made"))
+    (fault! nil)
+    (k/esc)
+    (is (ui-is? "no editor, the block selected" {"editor" nil "selected" [a]})
+        (format "%s: once the worker saves again, Esc saves the block and leaves the editor (%s)" what (pr-str (ui-state))))
+    (wait-for-quiet!)
+    (is (= "alpha UNSAVED" (db-title a)) (str what ": the text typed is saved"))
+    (let [{:keys [failed-logs uncaught]} (stop-watching!)]
+      (println (format "E2E-NOTE: /Add comment, %s: %d :worker-request-failed log(s)" what (count failed-logs)))
+      (is (seq failed-logs)
+          (str what ": the failed save is logged as other failed saves are (:worker-request-failed)"))
+      (is (every? #(and (string/includes? % (pr-str fault-message))
+                        (string/includes? % ":thread-api :thread-api/apply-outliner-ops"))
+                  failed-logs)
+          (str what ": the error logged is the worker's, with the thread-api's name: " (pr-str (first failed-logs))))
+      (is (empty? uncaught) (str what ": nothing is thrown uncaught in the page: " (pr-str uncaught))))))
+
+(deftest add-comment-in-a-block-with-text-its-save-failing-keeps-the-editor-and-its-text
+  (testing "/Add comment in a block with text, its save failing, quick, then its reply held; then, the worker saving again, Esc"
+    (add-comment-failed! false)
+    ;; on a page of its own
+    (fixtures/create-page)
+    (add-comment-failed! true)))
 
 ;; ---------------------------------------------------------------------------
 ;; A table's title cell: edited in a popup, Enter saves it, then leaves the
