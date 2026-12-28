@@ -1163,10 +1163,13 @@
   []
   (when-let [page (get-nearest-page-or-url)]
     (when-not (string/blank? page)
-      (let [follow! (leave-once-saved
-                     #(if (re-find url-regex page)
+      (let [url? (re-find url-regex page)
+            follow! (leave-once-saved
+                     #(if url?
                         (js/window.open page)
-                        (<follow-page-link! page)))]
+                        (<follow-page-link! page))
+                     ;; a page followed leaves the editor
+                     {:closes? (not url?)})]
         (p/do!
          (state/clear-editor-action!)
          (save-current-block!)
@@ -1454,9 +1457,46 @@
          (save-current-block!)
          (= selections @*selections))))))
 
+(defonce ^:private *history-asked
+  ;; How many undos and redos (Ctrl+Z, Ctrl+Shift+Z) were asked for
+  (atom 0))
+
+(defn note-history-asked!
+  "An undo or redo is asked for, as its key is pressed, before it waits for
+   anything (`frontend.handler.history`): see `leave-edit-once-saved!`."
+  []
+  (swap! *history-asked inc))
+
+(defonce ^:private *closing-way-out
+  ;; A way out of the editor that leaves no editor (Esc, a select key), from
+  ;; when it begins until it has left: the edit it's in, and the editor's
+  ;; text then, trimmed (`closing-way-out-waits?`)
+  (atom nil))
+
+(defonce ^:private *way-out-leaving
+  ;; What such a way out's `leave!` returned, until that settles
+  (atom nil))
+
 (defn- editor-text
   []
   (some-> (state/get-input) (gobj/get "value") string/trim))
+
+(defn- closing-way-out!
+  "Notes the way out leaving no editor begun in `edit`, its text `value`,
+   until `result`, its leaving, settles (when given)."
+  [edit value result]
+  (let [way-out {:edit edit :value value}]
+    (reset! *closing-way-out way-out)
+    (when result
+      (p/handle result (fn [_ _] (swap! *closing-way-out #(when-not (identical? way-out %) %)))))
+    way-out))
+
+(defn- way-out-leaving!
+  [result]
+  (when (p/promise? result)
+    (reset! *way-out-leaving result)
+    (p/handle result (fn [_ _] (swap! *way-out-leaving #(when-not (identical? result %) %)))))
+  result)
 
 (defn- leave-edit-once-saved!
   "Saves the block being edited, then, the editor still in that `edit`,
@@ -1465,23 +1505,37 @@
    editor has nothing new. Text the editor can't save yet (an IME
    composition, a menu open) waits for it to end, the editor open, and is
    saved then.
+   `closes?`: `leave!` leaves no editor (Esc, a select key). An undo or
+   redo asked for (`note-history-asked!`) since `asked` was the count then
+   wins over the text typed meanwhile: had the save been quick, the editor
+   would have left before it was typed, and the undo would undo the
+   block's save. So that text isn't saved again (`resave?`, the save to
+   come is for it) and the editor leaves at once. The block's own save
+   isn't one of those.
    `anyway?`: `leave!` isn't the editor's to skip, but what a command does
    once its block is saved (edit the block it inserted): it runs even if
    the editor has left `edit` meanwhile, as it would have without the
    text typed meanwhile."
-  [edit leave! {:keys [anyway?] :as opts}]
-  (let [;; not if the editor has left this edit meanwhile (Esc, another
+  [edit leave! {:keys [closes? asked resave? anyway?] :as opts}]
+  (let [opts (assoc opts :resave? true)
+        ;; not if the editor has left this edit meanwhile (Esc, another
         ;; block edited): that editor isn't this one's to close
         left! #(when anyway? (leave!))]
-    (if (editor-text-unsaveable?)
+    (cond
+      (and resave? closes? (not= asked @*history-asked))
+      (leave!)
+
+      (editor-text-unsaveable?)
       (p/do!
        (<editor-text-saveable edit)
        ;; a choice in the menu closes it, then puts its text in from a
        ;; promise of its own: that goes first
        (p/delay 0)
        (if (= edit (current-edit))
-         (leave-edit-once-saved! edit leave! opts)
+         (leave-edit-once-saved! edit leave! (assoc opts :resave? resave?))
          (left!)))
+
+      :else
       (let [value (some-> (state/get-input) (gobj/get "value"))]
         (p/do!
          (save-current-block!)
@@ -1496,12 +1550,14 @@
   "Saves the block being edited, then, the editor still in that `edit`,
    leaves it and selects the block, `element`, as `leave-edit-once-saved!`."
   [edit element]
-  (leave-edit-once-saved! edit
-                          (fn []
-                            (util/scroll-to-block element)
-                            (state/exit-editing-and-set-selected-blocks! [element])
-                            ::selected)
-                          nil))
+  (let [result (leave-edit-once-saved! edit
+                                       (fn []
+                                         (util/scroll-to-block element)
+                                         (state/exit-editing-and-set-selected-blocks! [element])
+                                         ::selected)
+                                       {:closes? true :asked @*history-asked})]
+    (closing-way-out! edit (editor-text) result)
+    result))
 
 (defn leave-once-saved
   "For a way out of the editor that saves the block being edited and, once
@@ -1517,17 +1573,24 @@
    arrow key's move runs within its own save (`save-edit-block-once!`'s
    `then`), and saving that same text again from there would wait for
    itself.
-   `anyway?`: `leave!` runs even if the editor leaves the edit while that
-   text is saved (`leave-edit-once-saved!`)."
+   `closes?`: `leave!` leaves no editor, the keys typed meanwhile, had the
+   save been quick, going nowhere; an undo or redo asked for meanwhile
+   then wins over them. `anyway?`: `leave!` runs even if the editor leaves
+   the edit while that text is saved (`leave-edit-once-saved!`)."
   ([leave!]
    (leave-once-saved leave! nil))
-  ([leave! {:keys [anyway?]}]
+  ([leave! {:keys [closes? anyway?]}]
    (let [edit (current-edit)
-         value (editor-text)]
+         value (editor-text)
+         asked @*history-asked
+         way-out (when (and closes? edit) (closing-way-out! edit value nil))]
      (fn []
-       (if (and edit (= edit (current-edit)) (not= value (editor-text)))
-         (leave-edit-once-saved! edit leave! {:anyway? anyway?})
-         (leave!))))))
+       (when way-out
+         (swap! *closing-way-out #(when-not (identical? way-out %) %)))
+       (way-out-leaving!
+        (if (and edit (= edit (current-edit)) (not= value (editor-text)))
+          (leave-edit-once-saved! edit leave! {:closes? closes? :anyway? anyway? :asked asked :resave? true})
+          (leave!)))))))
 
 (defn save-current-block-then!
   "Saves the block being edited and, once that save has landed, runs
@@ -1636,11 +1699,15 @@
   (atom nil))
 
 (defn- saving!
-  "Makes `result` the save on its way for `k` until it settles."
+  "Makes `result` the save on its way for `k` until it settles. Should it
+   fail, the way out waiting on it doesn't leave, nor waits any longer
+   (`*closing-way-out`)."
   [k result]
   (reset! *saving [k result])
   (p/handle result
-            (fn [_ _]
+            (fn [_ error]
+              (when error
+                (reset! *closing-way-out nil))
               (swap! *saving #(when-not (identical? result (second %)) %)))))
 
 (defonce ^:private *moved-once-saved
@@ -1824,6 +1891,42 @@
          (catch :default error
            (js/console.error error)
            (log/error :save-block-failed error)))))))
+
+(defn- closing-way-out-waits?
+  "Whether a way out of the editor that leaves no editor (`leave-once-saved`'s
+   `closes?`) waits on the save on its way, in the edit the editor is in,
+   text typed there since it began."
+  []
+  (let [{:keys [edit value]} @*closing-way-out]
+    (boolean (and edit @*saving (= edit (current-edit)) (not= value (editor-text))))))
+
+(defn- <saves-landed
+  "Resolves once no save is on its way, each one settled, either way."
+  []
+  (if-let [[_ saving] @*saving]
+    (p/handle saving (fn [_ _] (<saves-landed)))
+    (p/resolved nil)))
+
+(defn <before-history!
+  "Before an undo, `undo?`, or a redo: what it waits for. Pressed while a
+   way out of the editor that leaves no editor waits on the block's save,
+   text typed meanwhile (`closing-way-out-waits?`), it's as had that save
+   been quick: the undo waits for the save, the way out leaves then
+   without saving that text (`leave-edit-once-saved!`), and the undo
+   undoes the block's save; a redo, after it, finds nothing to redo. Nor
+   does the editor save that text on its own meanwhile (450 ms after the
+   last key). That waits for the save's reply, however long it takes, the
+   editor as usable as ever meanwhile. Otherwise as before: an undo saves
+   the block being edited first, which saves what's typed as its own step,
+   and undoes it."
+  [undo?]
+  (if (closing-way-out-waits?)
+    (p/do!
+     (clear-block-auto-save-timeout!)
+     (<saves-landed)
+     (some-> @*way-out-leaving (p/handle (fn [_ _] nil)))
+     (<saves-landed))
+    (when undo? (save-current-block!))))
 
 (defn delete-asset-of-block!
   [{:keys [repo asset-block full-text block-id local? delete-local?] :as _opts}]
@@ -4461,7 +4564,8 @@
                      (when (and edit (= edit (current-edit)))
                        (state/clear-edit!)))
                    (when-not editing-another-block?
-                     (state/clear-edit!))))]
+                     (state/clear-edit!)))
+                {:closes? (or select? (not editing-another-block?))})]
     (p/do!
      (when save-block? (save-current-block!))
      (leave!))))
@@ -4581,7 +4685,7 @@
              (when query-block
                (save-block-inner! query-block current-query {}))
              (save-block-inner! block "" {})))))
-       {:anyway? true}))))
+       {:closes? true :anyway? true}))))
 
 (defn upload-global-asset!
   "Opens file picker and uploads selected files to #Asset page.

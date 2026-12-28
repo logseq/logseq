@@ -47,35 +47,69 @@
       (restore-cursor! data)))
   (state/set-state! :history/paused? false))
 
-(let [*last-request (atom nil)]
-  (defn- undo-aux!
-    [e]
-    (when-not (:editor/code-block-context @state/state)
-      (state/set-state! :editor/op :undo)
-      (p/do!
-       @*last-request
+(defonce ^:private *last-action
+  ;; The last undo or redo asked for, until it's done
+  (atom nil))
+
+(defn- history-action!
+  "Runs `action!`, an undo or redo, once the one asked for before it is
+   done, however long that waited: each undoes or redoes what the one
+   before left, as when each is quick, none taken twice or skipped."
+  [action!]
+  (let [action (p/handle (or @*last-action (p/resolved nil))
+                         (fn [_ _] (action!)))]
+    (reset! *last-action action)
+    action))
+
+(defn- undo-aux!
+  [e]
+  (when-not (:editor/code-block-context @state/state)
+    (history-action!
+     (fn []
        (when-let [repo (state/get-current-repo)]
          (util/stop e)
          (p/do!
           (state/set-state! [:editor/last-replace-ref-content-tx repo] nil)
-          (editor/save-current-block!)
+          (editor/<before-history! true)
           (state/clear-editor-action!)
-          (reset! *last-request (state/<invoke-db-worker :thread-api/undo-redo-undo repo))
-          (p/let [result @*last-request]
+          ;; from here on, the editor the undo leaves isn't noted as one
+          ;; edited (`frontend.handler.editor.lifecycle`)
+          (state/set-state! :editor/op :undo)
+          (p/let [result (state/<invoke-db-worker :thread-api/undo-redo-undo repo)]
             (restore-cursor-and-state! result))))))))
-(defonce undo! (debounce undo-aux! 20))
+(defonce ^:private undo-debounced (debounce undo-aux! 20))
 
-(let [*last-request (atom nil)]
-  (defn- redo-aux!
-    [e]
-    (when-not (:editor/code-block-context @state/state)
-      (state/set-state! :editor/op :redo)
-      (p/do!
-       @*last-request
+(defn- redo-aux!
+  [e]
+  (when-not (:editor/code-block-context @state/state)
+    (history-action!
+     (fn []
        (when-let [repo (state/get-current-repo)]
          (util/stop e)
-         (state/clear-editor-action!)
-         (reset! *last-request (state/<invoke-db-worker :thread-api/undo-redo-redo repo))
-         (p/let [result @*last-request]
-           (restore-cursor-and-state! result)))))))
-(defonce redo! (debounce redo-aux! 20))
+         (p/do!
+          (editor/<before-history! false)
+          (state/clear-editor-action!)
+          (state/set-state! :editor/op :redo)
+          (p/let [result (state/<invoke-db-worker :thread-api/undo-redo-redo repo)]
+            (restore-cursor-and-state! result))))))))
+(defonce ^:private redo-debounced (debounce redo-aux! 20))
+
+(defn- note-asked!
+  "As the key is pressed, before the debounce: a way out of the editor
+   waiting on a save leaves without saving what's typed meanwhile
+   (`editor/<before-history!`)."
+  []
+  (when-not (:editor/code-block-context @state/state)
+    (editor/note-history-asked!)))
+
+(defn undo!
+  ([] (undo! nil))
+  ([e]
+   (note-asked!)
+   (undo-debounced e)))
+
+(defn redo!
+  ([] (redo! nil))
+  ([e]
+   (note-asked!)
+   (redo-debounced e)))

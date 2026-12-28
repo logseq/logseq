@@ -735,7 +735,7 @@
 
 (defmethod handle-step :editor/exit [[_]]
   ;; once the save has landed: text typed meanwhile is saved first
-  (state/pub-event! [:editor/save-current-block state/clear-edit!]))
+  (state/pub-event! [:editor/save-current-block state/clear-edit! {:closes? true}]))
 
 (defmethod handle-step :editor/new-property [[_]]
   (state/pub-event! [:editor/new-property]))

@@ -275,7 +275,8 @@
                    (fn []
                      (state/clear-edit!)
                      (reveal-comments-area! block {:focus-editor? true})
-                     block))]
+                     block)
+                   {:closes? true})]
       (editor-handler/save-current-block!)
       (p/do!
        (db-property-handler/set-block-property! (:db/id block)
