@@ -8312,7 +8312,9 @@ let run_views ~registry ~profile ~finish =
     let input=List.find (fun n -> n.M.kind="input") (nodes editor) in
     check "view rename uses a portable stretchable layout"
       (List.exists (fun n -> n.M.kind="column"
-        && Hashtbl.find_opt n.M.props "padding"=Some (P.IntValue 8)) (nodes editor));
+        && Hashtbl.find_opt n.M.props "padding"=Some (P.IntValue 0)) (nodes editor)
+       && Hashtbl.find_opt input.M.props "width"=Some (P.IntValue 168)
+       && Hashtbl.find_opt input.M.props "height"=Some (P.IntValue 28));
     S.text_changed editor input.M.id "Renamed view";
     check "view rename retains the focused input while typing"
       (List.exists (fun n -> n.M.id=input.M.id) (nodes editor));
