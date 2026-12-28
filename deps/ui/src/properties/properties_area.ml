@@ -838,7 +838,19 @@ let positioned_chip ?positioned_icon_size (ctx : V.ctx) r =
       Ui_components.with_props [ Ui_components.Prop.grow 0. ]
         (V.view ~positioned:true ?positioned_icon_size ~hover:None ctx r) ]
 
-let open_positioned_menu (anchor : Ui_services.el) =
+let positioned_reference_options = function
+  | None -> []
+  | Some (uuid, title) ->
+      [ Menu.menuitem ~icon:"share-3" (I18n.t1 "ui/open-named" title) (fun () ->
+          S.close_overlays ();
+          Runtime.mark_nav ();
+          Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ uuid)))
+      ; Menu.menuitem ~icon:"external-link" (I18n.t "context-menu/open-link-in-new-window")
+          (fun () ->
+            S.close_overlays ();
+            Page_ops.open_ref_in_new_window uuid) ]
+
+let open_positioned_menu ~reference (anchor : Ui_services.el) =
   let owner_uuid = Option.get (anchor.attr "data-property-owner") in
   let ident = anchor.attr "data-positioned-property" in
   let key = block_key owner_uuid in
@@ -846,6 +858,7 @@ let open_positioned_menu (anchor : Ui_services.el) =
     let data = Runtime.signal_get area.a_state in
     List.find_opt (fun r -> D.row_ident r = ident) (data.left @ data.right)
     |> Option.iter (Menu.open_menu ~anchor ~owner_uuid ~owner_id:None
+         ~more_options:(positioned_reference_options reference)
          ~owner_is_tag:false ~owner_title:"" ~refresh:(fun () -> S.refresh_key key)))
     (Hashtbl.find_opt S.areas key)
 
