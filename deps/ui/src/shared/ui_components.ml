@@ -1023,6 +1023,7 @@ let nav_item ~key ?icon_background ~data_id ~icon:icon_ ~text:label ~selected_si
     [
       Prop.hover_background row_hover;
       Prop.pressed_background control_pressed;
+      Prop.focus_shadow "inset 0 0 0 2px hsl(var(--ring))";
       Prop.cursor `pointer;
       Prop.font_size "0.875rem";
       Prop.line_height "1.25rem";
