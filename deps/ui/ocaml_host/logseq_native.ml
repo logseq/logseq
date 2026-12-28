@@ -1739,9 +1739,11 @@ let () =
      breakpoint. Below that width the sidebar becomes an overlay whose graph
      search and window actions lose usable hit targets, so keep the main
      window out of that range. Reuse the Settings window's existing 360px
-     vertical floor for consistency; Quick Capture remains compact by design. *)
+     vertical floor for consistency; Quick Capture remains compact and PDF
+     popouts are outside the primary shell layout. *)
   if Settings_window.is_child then Sdl.set_window_minimum_size !win ~w:700 ~h:360
-  else if not capture_window then Sdl.set_window_minimum_size !win ~w:640 ~h:360;
+  else if not capture_window && not (Pdf.popout_mode ()) then
+    Sdl.set_window_minimum_size !win ~w:640 ~h:360;
   (match position_override with
    | Some (x, y) ->
        let open Sdl3.Categories.Video in
