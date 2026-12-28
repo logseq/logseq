@@ -1215,6 +1215,14 @@ let () =
     let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
     let* () = Pw.wait_for_hidden env ".block-title-wrap input" in
     let* () = Pw.hover_l (has_text env "Rename" "[role='menuitem']") in
+    let* original = Pw.input_value env ".block-title-wrap input" in
+    let* () = Pw.fill env ".block-title-wrap input" "Discard this draft" in
+    let* () = Keyboard.esc env in
+    let* () = Pw.wait_for_hidden env ".block-title-wrap input" in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Pw.hover_l (has_text env "Rename" "[role='menuitem']") in
+    let* restored = Pw.input_value env ".block-title-wrap input" in
+    Fest.deep_equal restored original Fest.expect;
     let* () = Pw.click env "[role='menu'] .block-title-wrap" in
     let* () = Util.press_seq env view_title in
     let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
@@ -1507,12 +1515,17 @@ let () =
         (has_text env "Status" ".ls-table-header-cell")
         0
     in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Pw.wait_for_hidden env "[role='menuitemcheckbox']" in
+    let* () = Pw.hover_l (has_text env "Columns visibility" "[role='menuitem']") in
+    let* _ = E2e_assert.is_visible_l
+      (has_text env "Status" "[role='menuitemcheckbox'][aria-checked='false']") in
     let* () = Util.double_esc env in
     let* () = open_view_more_actions env in
     let* () = open_view_submenu env "Columns visibility" in
     let* () =
       Pw.click_l
-        (has_text env "Status" "[role='menuitemcheckbox']")
+        (has_text env "Status" "[role='menuitemcheckbox'][aria-checked='false']")
     in
     let* _ =
       E2e_assert.is_visible_l
