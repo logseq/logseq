@@ -3637,8 +3637,12 @@ let () =
           expect_bool "create mode" true (task.mode = Upsert.Create);
           expect_equal "create repo" "logseq_db_demo" (repo_text task.repo);
           expect_equal "create graph" "demo" (graph_text task.graph);
+          let create = expect_some "task creation" task.create_action in
           expect_equal "create content" "Task from CLI"
-            (expect_some "content" task.content);
+            (expect_some "content" (Vec.nth create.blocks 0).Block.title);
+          (match create.target with
+          | Upsert.Target_page page when page <> "" -> ()
+          | _ -> fail_test "expected default journal target");
           expect_equal "status input" "todo"
             (expect_some "status input" task.status_input);
           let property_keys =
@@ -3653,6 +3657,36 @@ let () =
           expect_bool "deadline update" true
             (Vec.mem "logseq.property/deadline" property_keys)
       | _ -> fail_test "expected Upsert_task create action");
+      let create_opts = { base_task_opts with content = Some "Child" } in
+      let check_target opts target pos =
+        match build_task "task placement" opts with
+        | Upsert.Upsert_task
+            { mode = Upsert.Create; create_action = Some action; _ } ->
+            expect_bool "task target" true (action.target = target);
+            expect_bool "task position" true (action.pos = pos)
+        | _ -> fail_test "expected a task creation"
+      in
+      check_target { create_opts with target_id = Some 42L }
+        (Upsert.Target_id 42L) Block.Last_child;
+      let uuid = "11111111-1111-4111-8111-111111111111" in
+      check_target
+        { create_opts with target_uuid = Some uuid; pos = Some Block.Sibling }
+        (Upsert.Target_uuid uuid) Block.Sibling;
+      check_target
+        { create_opts with target_page = Some "Home"; pos = Some Block.First_child }
+        (Upsert.Target_page "Home") Block.First_child;
+      Vec.iter
+        (fun opts ->
+          expect_error_code "invalid task placement" "invalid-options"
+            (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+               (Upsert.Parsed_task opts)))
+        (Vec.of_array
+           [|
+             { create_opts with target_id = Some 42L; target_uuid = Some uuid };
+             { create_opts with pos = Some Block.First_child };
+             { create_opts with target_page = Some "Home"; pos = Some Block.Sibling };
+             { base_task_opts with id = Some 42L; target_id = Some 43L };
+           |]);
       let updated =
         build_task "update task"
           {

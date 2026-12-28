@@ -146,7 +146,7 @@ type action =
       id : Cli_primitive.db_id option;
       uuid : Cli_primitive.uuid option;
       page : string option;
-      content : string option;
+      create_action : block_create option;
       update_properties : Property.assignment Rrbvec.t;
       clear_properties : Property.key Rrbvec.t;
       status_input : string option;
@@ -820,6 +820,26 @@ let invalid_priority_message value =
   "Invalid value for option :priority: " ^ value
   ^ ". Available values: low, medium, high, urgent"
 
+let build_single_block_create repo ~target_id ~target_uuid ~target_page ~pos
+    ~content =
+  let add_opts =
+    {
+      Add.target_id;
+      target_uuid;
+      target_page_name = target_page;
+      pos;
+      status = None;
+      tags_edn = None;
+      properties_edn = None;
+      content = Some content;
+      blocks_markdown = None;
+      blocks_file = None;
+    }
+  in
+  Error.bind (Add.build_add_block_action add_opts Vec.empty repo)
+    (block_create_of_add_action ~update_plan:Property.empty_update_plan
+       ~dry_run:false)
+
 let build_asset repo graph (opts : asset_opts) =
   let content = Option.bind opts.content normalize_content in
   match (opts.id, opts.uuid, opts.path) with
@@ -855,37 +875,22 @@ let build_asset repo graph (opts : asset_opts) =
         | Some content -> content
         | None -> Filename.basename path
       in
-      let add_opts =
-        {
-          Add.target_id = opts.target_id;
-          target_uuid = opts.target_uuid;
-          target_page_name = opts.target_page;
-          pos = opts.pos;
-          status = None;
-          tags_edn = None;
-          properties_edn = None;
-          content = Some title;
-          blocks_markdown = None;
-          blocks_file = None;
-        }
-      in
-      Error.bind (Add.build_add_block_action add_opts Vec.empty repo)
+      Error.map
         (fun create_action ->
-          Error.map
-            (fun create_action ->
-              Upsert_asset
-                {
-                  repo;
-                  graph;
-                  mode = Create;
-                  id = None;
-                  uuid = None;
-                  path = Some path;
-                  content = Some title;
-                  create_action = Some create_action;
-                })
-            (block_create_of_add_action ~update_plan:Property.empty_update_plan
-               ~dry_run:false create_action))
+          Upsert_asset
+            {
+              repo;
+              graph;
+              mode = Create;
+              id = None;
+              uuid = None;
+              path = Some path;
+              content = Some title;
+              create_action = Some create_action;
+            })
+        (build_single_block_create repo ~target_id:opts.target_id
+           ~target_uuid:opts.target_uuid ~target_page:opts.target_page
+           ~pos:opts.pos ~content:title)
   | None, None, None ->
       Error
         (Error.make Error.Missing_asset_selector
@@ -970,97 +975,35 @@ let build_task repo graph (opts : task_opts) =
         in
         properties
       in
+      let task mode create_action =
+        Upsert_task
+          {
+            repo;
+            graph;
+            mode;
+            id = opts.id;
+            uuid = opts.uuid;
+            page = opts.page;
+            create_action;
+            update_properties;
+            clear_properties;
+            status_input = opts.status;
+          }
+      in
       match (opts.page, opts.id, opts.uuid, opts.content) with
       | Some page, None, None, _ when String.trim page <> "" ->
-          Ok
-            (Upsert_task
-               {
-                 repo;
-                 graph;
-                 mode = Page;
-                 id = None;
-                 uuid = None;
-                 page = Some page;
-                 content = None;
-                 update_properties;
-                 clear_properties;
-                 status_input = opts.status;
-               })
-      | None, Some id, None, _ ->
-          Ok
-            (Upsert_task
-               {
-                 repo;
-                 graph;
-                 mode = Update;
-                 id = Some id;
-                 uuid = None;
-                 page = None;
-                 content = opts.content;
-                 update_properties;
-                 clear_properties;
-                 status_input = opts.status;
-               })
-      | None, None, Some uuid, _ ->
-          Ok
-            (Upsert_task
-               {
-                 repo;
-                 graph;
-                 mode = Update;
-                 id = None;
-                 uuid = Some uuid;
-                 page = None;
-                 content = opts.content;
-                 update_properties;
-                 clear_properties;
-                 status_input = opts.status;
-               })
-      | None, None, None, Some content when String.trim content <> "" -> (
-          match
-            (opts.target_id, opts.target_uuid, opts.target_page, opts.pos)
-          with
-          | Some _, _, _, _ | _, Some _, _, _ | _, _, _, Some _ ->
-              Error
-                (Error.make Error.Spec_blocker
-                   "upsert task create currently supports only --target-page \
-                    because spec/l3/upsert.mli does not carry target id, \
-                    target uuid, or pos in Upsert_task actions")
-          | None, None, Some target_page, None
-            when String.trim target_page <> "" ->
-              Ok
-                (Upsert_task
-                   {
-                     repo;
-                     graph;
-                     mode = Create;
-                     id = None;
-                     uuid = None;
-                     page = Some target_page;
-                     content = Some content;
-                     update_properties;
-                     clear_properties;
-                     status_input = opts.status;
-                   })
-          | None, None, None, None ->
-              Ok
-                (Upsert_task
-                   {
-                     repo;
-                     graph;
-                     mode = Create;
-                     id = None;
-                     uuid = None;
-                     page = Some (default_journal_title ());
-                     content = Some content;
-                     update_properties;
-                     clear_properties;
-                     status_input = opts.status;
-                   })
-          | _ ->
-              Error
-                (Error.make Error.Missing_target
-                   "target page is required when creating a task block"))
+          Ok (task Page None)
+      | None, Some _, None, _ | None, None, Some _, _ -> Ok (task Update None)
+      | None, None, None, Some content when String.trim content <> "" ->
+          let target_page =
+            match (opts.target_id, opts.target_uuid, opts.target_page) with
+            | None, None, None -> Some (default_journal_title ())
+            | _ -> opts.target_page
+          in
+          Error.map
+            (fun create_action -> task Create (Some create_action))
+            (build_single_block_create repo ~target_id:opts.target_id
+               ~target_uuid:opts.target_uuid ~target_page ~pos:opts.pos ~content)
       | _ -> Error (Error.make Error.Missing_target "block or page is required")
       )
 
@@ -3054,7 +2997,7 @@ let resolve_block_uuids_by_id invoke_config repo ids =
 let block_uuids_of_add_action action =
   Vec.filter_map (fun block -> block.Block.uuid) action.Add.blocks
 
-let execute_task_create mode config invoke_config repo target_page content
+let execute_task_create mode config invoke_config repo create_action
     status_input update_properties clear_properties =
   let open Cli_effect in
   bind (resolve_task_status invoke_config repo status_input) (function
@@ -3064,65 +3007,47 @@ let execute_task_create mode config invoke_config repo target_page content
         bind (ensure_task_tag_id invoke_config repo) (function
           | Error err ->
               pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
-          | Ok task_tag_id -> (
-              let add_opts =
-                {
-                  Add.target_id = None;
-                  target_uuid = None;
-                  target_page_name = Some target_page;
-                  pos = None;
-                  status = None;
-                  tags_edn = None;
-                  properties_edn = None;
-                  content = Some content;
-                  blocks_markdown = None;
-                  blocks_file = None;
-                }
-              in
-              match Add.build_add_block_action add_opts Vec.empty repo with
-              | Error err ->
-                  pure
-                    (Cli_result.error ~command:Command_id.Upsert_task mode err)
-              | Ok create_action ->
-                  bind (Add.execute_add_block ~extra_ops:Vec.empty create_action config mode)
-                    (fun result ->
-                      if Cli_result.is_error result then
+          | Ok task_tag_id ->
+              let create_action = add_action_of_block_create create_action in
+              bind (Add.execute_add_block ~extra_ops:Vec.empty create_action config mode)
+                (fun result ->
+                  if Cli_result.is_error result then
+                    pure
+                      (Cli_result.with_command Command_id.Upsert_task result)
+                  else
+                    match result_ids_of_cli_result result with
+                    | None ->
                         pure
-                          (Cli_result.with_command Command_id.Upsert_task result)
-                      else
-                        match result_ids_of_cli_result result with
-                        | None ->
-                            pure
-                              (Cli_result.error ~command:Command_id.Upsert_task
-                                 mode
-                                 (Error.make Error.Add_id_resolution_failed
-                                    "unable to resolve created ids"))
-                        | Some ids ->
-                            let block_uuids =
-                              block_uuids_of_add_action create_action
-                            in
-                            let resolved_uuids =
-                              if Vec.is_empty block_uuids then
-                                resolve_block_uuids_by_id invoke_config repo ids
-                              else pure (Ok block_uuids)
-                            in
-                            bind resolved_uuids (function
-                              | Error err ->
-                                  pure
-                                    (Cli_result.error
-                                       ~command:Command_id.Upsert_task mode err)
-                              | Ok block_uuids ->
-                                  bind
-                                    (execute_task_plan_on_uuids invoke_config
-                                       repo block_uuids task_tag_id status_ident
-                                       update_properties clear_properties)
-                                    (function
-                                    | Error err ->
-                                        pure
-                                          (Cli_result.error
-                                             ~command:Command_id.Upsert_task
-                                             mode err)
-                                    | Ok _ -> pure (ok_task_ids mode ids)))))))
+                          (Cli_result.error ~command:Command_id.Upsert_task
+                             mode
+                             (Error.make Error.Add_id_resolution_failed
+                                "unable to resolve created ids"))
+                    | Some ids ->
+                        let block_uuids =
+                          block_uuids_of_add_action create_action
+                        in
+                        let resolved_uuids =
+                          if Vec.is_empty block_uuids then
+                            resolve_block_uuids_by_id invoke_config repo ids
+                          else pure (Ok block_uuids)
+                        in
+                        bind resolved_uuids (function
+                          | Error err ->
+                              pure
+                                (Cli_result.error
+                                   ~command:Command_id.Upsert_task mode err)
+                          | Ok block_uuids ->
+                              bind
+                                (execute_task_plan_on_uuids invoke_config
+                                   repo block_uuids task_tag_id status_ident
+                                   update_properties clear_properties)
+                                (function
+                                | Error err ->
+                                    pure
+                                      (Cli_result.error
+                                         ~command:Command_id.Upsert_task
+                                         mode err)
+                                | Ok _ -> pure (ok_task_ids mode ids))))))
 
 let execute_create_block mode (action : block_create) config =
   let open Cli_effect in
@@ -3312,8 +3237,7 @@ let execute_with_mode action config mode =
       {
         repo;
         mode = Create;
-        page = Some target_page;
-        content = Some content;
+        create_action = Some create_action;
         status_input;
         update_properties;
         clear_properties;
@@ -3324,8 +3248,8 @@ let execute_with_mode action config mode =
         | Error err ->
             pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
         | Ok invoke_config ->
-            execute_task_create mode config invoke_config repo target_page
-              content status_input update_properties clear_properties)
+            execute_task_create mode config invoke_config repo create_action
+              status_input update_properties clear_properties)
   | Upsert_task
       {
         repo;
