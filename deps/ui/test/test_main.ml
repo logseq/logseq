@@ -113,6 +113,32 @@ let test_layout_scroll_restore_retry () =
 
 let () = test_layout_scroll_restore_retry ()
 
+(* Graph switching reuses the target graph's saved leaf as its destination.
+   The chooser itself is not graph content: restoring it would send every
+   row click straight back to All graphs. *)
+let test_all_graphs_not_initial_destination () =
+  let module L = Layout_model in
+  let layout = L.of_page (L.Screen All_graphs) in
+  let scheduler = Signal.scheduler () in
+  let st =
+    { Layout_state.layout = Signal.state scheduler layout
+    ; preview = Signal.state scheduler None
+    ; canvas_width = Signal.state scheduler 0
+    ; gen = Signal.state scheduler 0
+    ; repo = None
+    ; last_synced_route = None
+    ; enabled = true
+    ; restore_pending = false
+    ; persisted_layout = layout
+    }
+  in
+  check "all graphs is not an initial graph destination"
+    (Layout_state.current_hash ~initial:true st = None);
+  check "the visible all graphs pane still owns its explicit hash"
+    (Layout_state.current_hash st = Some "#/graphs")
+
+let () = test_all_graphs_not_initial_destination ()
+
 (* Consume the native benchmark's Transit rows through the palette's actual
    visibility and grouping logic. Only selectable node UUIDs are scored. *)
 let () =

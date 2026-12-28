@@ -357,6 +357,8 @@ let nav_hash_of_payload payload =
 let route_hash ~initial st =
   Option.bind (current_payload st) (function
     | L.Home when initial -> None (* let the graph resolve its configured home *)
+    | L.Screen All_graphs when initial ->
+        None (* the graph chooser is not a restorable in-graph destination *)
     | payload -> Option.map Runtime.nav_hash (nav_hash_of_payload payload))
 
 let current_hash ?(initial = false) st =
