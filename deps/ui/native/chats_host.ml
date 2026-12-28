@@ -36,8 +36,7 @@ let path_environment () =
       Unix.environment ()
       |> Array.to_list
       |> List.find_map (fun entry ->
-           if String.length entry > 5
-              && String.lowercase_ascii (String.sub entry 0 5) = "path="
+           if String.starts_with ~prefix:"path=" (String.lowercase_ascii entry)
            then Some (String.sub entry 5 (String.length entry - 5))
            else None)
   | None -> None
