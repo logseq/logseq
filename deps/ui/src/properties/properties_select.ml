@@ -528,6 +528,13 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                            | None -> if it.it_checked then
                                [icon ~name:(`app "check") ~point_size:14 []] else []
                        in
+                       let check_slot =
+                         if multiple_choices then []
+                         else match selected_keys with
+                           | Some _ ->
+                               [ row ~width:16 ~height:16 ~margin_left:8 ~main:`center ~cross:`center selected_marker ]
+                           | None -> selected_marker
+                       in
                        (* Measure the title alongside the checkmark, not as
                           the list item's own text behind its children. *)
                        let custom_row = compact || node_picker in
@@ -541,14 +548,14 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                                        [ Icons.icon ~size:(float size) it.it_icon ] ])
                                 @ [ text ~value:title ~grow:1.0 ~min_width:0
                                       ~white_space:(if node_picker then `pre_wrap
-                                        else if property_name then `nowrap else `normal) [] ]
+                                        else if property_name || compact then `nowrap else `normal) [] ]
                                 @ (if it.it_detail = "" then [] else
                                     [ Ui_components.with_props [Ui_components.Prop.margin_left 8]
                                         (text ~value:it.it_detail ~font_size:"12px"
                                           ~foreground:"var(--ls-secondary-text-color, hsl(var(--popover-foreground) / 0.6))"
                                           []) ])
-                                @ selected_marker) ]
-                         else selected_marker
+                                @ check_slot) ]
+                         else check_slot
                        in
                        let item_view =
                          match list_id with
@@ -677,6 +684,7 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                else []) (Signal.value st))
          ~text:(reactive (fun state -> state.q) (Signal.value st))
          ?height:(if compact || node_picker then Some 32 else None)
+         ?min_width:(if compact then Some 0 else None)
          ?padding:(if compact || node_picker then Some 6 else None)
          ?style_class:(if compact then Some "ls-property-select-input" else None)
          ~on_input:(fun ev ->
