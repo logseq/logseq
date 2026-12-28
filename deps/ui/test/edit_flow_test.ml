@@ -6859,6 +6859,36 @@ let test_favorite_toggle_uses_persisted_state (h : host) =
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
 
+let install_asset_picker_fs : unit -> unit = [%mel.raw {|function () {
+  const store = new Map();
+  window.pfs = {
+    stat(path) {
+      const kind = store.get(path);
+      return kind ? Promise.resolve({type: kind}) : Promise.reject(new Error('ENOENT: ' + path));
+    },
+    mkdir(path) { store.set(path, 'dir'); return Promise.resolve(); },
+    writeFile(path, _data) { store.set(path, 'file'); return Promise.resolve(); }
+  };
+  if (!globalThis.navigator.locks) {
+    Object.defineProperty(globalThis.navigator, 'locks', {configurable: true, value: {
+      request(_name, callback) { return callback({}); }
+    }});
+  }
+}|}]
+
+let clear_asset_picker_fs : unit -> unit = [%mel.raw {|function () {
+  delete window.pfs;
+}|}]
+
+let picker_file : unit -> Js.Json.t = [%mel.raw {|function () {
+  const payload = new TextEncoder().encode('asset picker regression');
+  return {name: 'upload-fixture.png', size: payload.length, type: 'image/png',
+    arrayBuffer() {
+      return Promise.resolve(payload.buffer.slice(payload.byteOffset,
+        payload.byteOffset + payload.byteLength));
+    }};
+}|}]
+
 let test_asset_insert_placement (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -6916,6 +6946,28 @@ let test_asset_insert_placement (h : host) =
   let* () = A.commit_uploaded_assets upload [asset] in
   check "A stale asset upload does not mutate the newly navigated context" (!ops = []);
   h.restore before;
+  (* The native file picker steals window focus on Linux, which legitimately
+     ends the captured editing session before the change event arrives. *)
+  reset_editor ();
+  stage_page h [ block "asset-picker-target" "" ];
+  install_worker ~repo:h.repo h;
+  install_asset_picker_fs ();
+  set_editing ~uuid:"asset-picker-target" ~buffer:"" ~caret:0 ~base:"";
+  Asset_dom.pick_files ();
+  let body : Js.Json.t = Stub_dom.get_field (Stub_dom.document ()) "body" in
+  let input = Stub_dom.find_el body "input[type=file]" in
+  reset_editor ();
+  (match input with
+   | Some input ->
+       Stub_dom.set_field input "files" [| picker_file () |];
+       Stub_dom.fire_on input "change"
+   | None -> check "Asset picker input exists" false);
+  let* () = h.wait_ms 100 in
+  clear_asset_picker_fs ();
+  check "A picker-confirmed asset upload survives file-dialog focus loss"
+    (List.exists (function
+       | W.Array [ W.Keyword "insert-blocks"; W.Array [ _; W.Uuid "asset-picker-target"; _ ] ] -> true
+       | _ -> false) !ops);
   Js.Promise.resolve ()
 
 let test_breadcrumb_parent_loading (h : host) =

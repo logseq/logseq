@@ -319,13 +319,18 @@ let upload_files ?upload ?drop_target (files : Js.Json.t array) =
    picker is imperative — a transient input via the open-file-picker
    op, no persistent node in the tree. Both the slash command and
    editor_actions.trigger_asset_upload go through this. *)
+let upload_picked_files upload files =
+  (* The change event is the user's confirmation. Native pickers can steal
+     window focus and end the captured editor session before this callback;
+     route/repo and competing-editor staleness checks still apply. *)
+  upload_files ~upload:{ upload with Editor_actions.upload_confirmed = true } files
+
 let pick_property_files ~multiple upload =
-  Web_dom.open_file_picker ~multiple (fun files ->
-    if Editor_actions.asset_upload_current upload then upload_files ~upload files)
+  Web_dom.open_file_picker ~multiple (upload_picked_files upload)
 
 let pick_files () =
   clear_slash_text ();
-  Option.iter (fun upload -> Web_dom.open_file_picker (fun files -> upload_files ~upload files))
+  Option.iter (fun upload -> Web_dom.open_file_picker (upload_picked_files upload))
     (Editor_actions.capture_asset_upload ())
 
 (* ---------- lightbox ---------- *)
