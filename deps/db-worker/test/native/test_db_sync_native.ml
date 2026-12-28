@@ -20387,6 +20387,94 @@ let with_open_cloud_bootstrap_repo ?before_restore repo opts f =
   Fun.protect (fun () -> f (Option.get (Worker_state.datascript_conn repo)))
     ~finally:(fun () -> Endpoint_lifecycle.close_db_aux repo)
 
+let test_remote_bootstrap_upload_applies_to_empty_server () =
+  with_cloud_bootstrap_repo (fun repo ->
+      with_open_cloud_bootstrap_repo repo [ "creating-remote-graph?", Wire.Bool true ]
+        (fun display ->
+           let pending = Sync_client_op.get_pending_tx_rows repo () in
+           let prepared, empty_tx_ids, drop_txs =
+             Sync_apply.prepare_upload_tx_entries ~repo
+               ?server_db:(Option.map Conn.db (Sync_state.server_conn repo))
+               (Some display) pending
+           in
+           let entries =
+             Sync_apply.cap_upload_request_tx_entries repo
+               ?server_db:(Option.map Conn.db (Sync_state.server_conn repo))
+               (Conn.db display) prepared
+           in
+           check "bootstrap upload is not dropped or empty"
+             (entries <> [] && empty_tx_ids = [] && drop_txs = []);
+           let value_only_tempids tx_data =
+             let entity_tempids =
+               List.filter_map
+                 (fun item ->
+                    match Sync_apply.item_nth item 1 with
+                    | Wire.String s -> Some s
+                    | _ -> None)
+                 tx_data
+             in
+             List.filter_map
+               (fun item ->
+                  match Sync_apply.item_nth item 3 with
+                  | Wire.String s
+                    when Sync_state.uuid_string s
+                         && not (List.mem s entity_tempids) ->
+                      Some s
+                  | _ -> None)
+               tx_data
+           in
+           let invalid =
+             List.concat_map
+               (fun upload ->
+                  let tx_data =
+                    Option.value (Wire.get "tx-data" upload) ~default:(Wire.Array [])
+                    |> Sync_apply.tx_items_of
+                  in
+                  value_only_tempids tx_data)
+               entries
+             |> List.sort_uniq String.compare
+           in
+           check "every uploaded value tempid is created in the same entry"
+             (invalid = []);
+           let transaction_local_refs =
+             List.concat_map
+               (fun upload ->
+                  let tx_data =
+                    Option.value (Wire.get "tx-data" upload) ~default:(Wire.Array [])
+                    |> Sync_apply.tx_items_of
+                  in
+                  List.filter_map
+                    (fun item ->
+                       match Sync_apply.item_nth item 2, Sync_apply.item_nth item 3 with
+                       | Wire.Keyword "block/refs", Wire.String s
+                         when Sync_state.uuid_string s -> Some s
+                       | _ -> None)
+                    tx_data)
+               entries
+             |> List.sort_uniq String.compare
+           in
+           check "derived refs corrections use resolvable lookup refs"
+             (transaction_local_refs = []);
+           let server = Datascript.create_conn ~schema:(Db_schema.schema ()) () in
+           List.iter
+             (fun upload ->
+                let tx_data =
+                  Option.value (Wire.get "tx-data" upload) ~default:(Wire.Array [])
+                  |> Sync_apply.tx_items_of
+                in
+                let outliner_op =
+                  match Wire.get "outliner-op" upload with
+                  | Some (Wire.Keyword op) -> op
+                  | _ -> ""
+                in
+                Sync_apply.apply_upload_tx_for_simulation server outliner_op tx_data)
+             entries;
+           let server_db = Conn.db server in
+           check "bootstrap upload creates the built-in Root class"
+             (Option.is_some (Ldb.ent_of_ref server_db (Ident "logseq.class/Root")));
+           check "bootstrap upload creates the built-in Journal class"
+             (Option.is_some (Ldb.ent_of_ref server_db (Ident "logseq.class/Journal")))))
+
 let test_reopen_keeps_local_migration_out_of_confirmed_graph ~e2ee () =
   with_cloud_bootstrap_repo (fun repo ->
       let page = fresh_uuid () in
@@ -22511,6 +22599,8 @@ let () =
     [ ( "checksum-invariants"
       , [ Alcotest.test_case "normalized-local-tx-preserves-schema-references" `Quick
             test_normalized_local_tx_preserves_schema_references
+        ; Alcotest.test_case "remote-bootstrap-upload-applies-to-empty-server" `Quick
+            test_remote_bootstrap_upload_applies_to_empty_server
         ; Alcotest.test_case "unicode-snapshot-and-journal-match-cljs" `Quick
             test_unicode_checksum_matches_cljs_replay
         ; Alcotest.test_case "incremental-counts-entity-with-two-uuids" `Quick
