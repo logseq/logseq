@@ -3203,6 +3203,16 @@ let ac_position_closed ac =
       || query_closed ac (S.sub v (ac.tpos + ac.tlen) qend)
 ;;
 
+let dismiss_ac t =
+  (* A literal # cannot be saved in a page title. *)
+  (match (get t).ac with
+   | Some ({ title_editor = Some _; _ } as ac)
+     when ac_current ac && not (ac_position_closed ac) ->
+       insert_text ac "" 0;
+       trim_page_title_after_tag ac
+   | _ -> ());
+  close_ac t
+
 (* true if the keydown was consumed by the open popup *)
 let ac_keydown t ev =
   if ev.Ui_services.composing then false
@@ -3249,12 +3259,7 @@ let ac_keydown t ev =
             (* cljs: Escape only dismisses the popup — the block stays
                in edit mode (the editor's own Escape exits editing on
                the next press) *)
-            (* A literal # cannot be saved in a page title. *)
-            if Option.is_some ac.title_editor && not (ac_position_closed ac) then begin
-              insert_text ac "" 0;
-              trim_page_title_after_tag ac
-            end;
-            close_ac t;
+            dismiss_ac t;
             true
         | _ ->
             (if ac_position_closed ac then close_ac t);

@@ -21,7 +21,8 @@ let register_title_commit ~scope ~editor_id commit =
   Ui_services.dom_subscribe_document_event ~scope ~capture:true "click" (fun ev ->
     if ev.Ui_services.button = 0
        && not (Option.exists (fun target ->
-         Option.is_some (target.Ui_services.closest ("#" ^ editor_id))) ev.target)
+         Option.is_some (target.Ui_services.closest ("#" ^ editor_id))
+         || Option.is_some (target.Ui_services.closest "#ui__ac")) ev.target)
     then ignore (commit ()));
   Ui_services.dom_subscribe_document_event ~scope ~capture:true "ls:webview-press"
     (fun _ -> ignore (commit ()))
