@@ -117,8 +117,9 @@ let encode_uri_component s =
     | _ -> false
   in
   let hexdig = "0123456789ABCDEF" in
-  let b = Buffer.create (String.length s + 16) in
-  String.iter
+  let utf8 = Ui_text.of_string_lossy s |> Moji.Utf8.encode in
+  let b = Buffer.create (Bytes.length utf8 + 16) in
+  Bytes.iter
     (fun c ->
       if unreserved c then Buffer.add_char b c
       else begin
@@ -127,7 +128,7 @@ let encode_uri_component s =
         Buffer.add_char b hexdig.[v lsr 4];
         Buffer.add_char b hexdig.[v land 0xF]
       end)
-    s;
+    utf8;
   Buffer.contents b
 ;;
 
