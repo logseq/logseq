@@ -1019,7 +1019,7 @@ let popup_body ps (p : popup) : t =
   | Cal_insert _ | Cal_prop _ -> cal_body ps p
 
 let popup_popover ps : t =
-  popover ~transition:Ui_components.popover_transition ~key:"editor-popup"
+  popover ~role:`dialog ~transition:Ui_components.popover_transition ~key:"editor-popup"
     ~target:(reactive
       (function
         | Some { anchor = Some a; _ } ->
@@ -1076,6 +1076,30 @@ let load_repeat p ident =
           and status_ent = Properties_data.untag wires.(4)
           and status_choices = W.elems wires.(5)
           and disp_w = wires.(6) in
+          let frequency_key = "logseq.property.repeat/recur-frequency" in
+          (* Number property values are stored in value entities, but the
+             number attribute itself is not a db ref in the entity schema.
+             entity_by_uuid therefore exposes recur-frequency as the value
+             entity id rather than as an entity stub. Resolve that id before
+             reading the scalar. *)
+          let* frequency_entity =
+            match Properties_data.getf block frequency_key with
+            | Some (W.Int id) -> Properties_data.entity (W.Int id)
+            | _ -> Js.Promise.resolve W.Nil
+          in
+          let frequency_scalar () =
+            match Properties_data.getf block frequency_key with
+            | Some (W.Int id) ->
+                let entity = Properties_data.untag frequency_entity in
+                if Properties_data.entity_id_of entity <> Some id then
+                  invalid_arg "repeat frequency value entity is missing";
+                (match Properties_data.getf entity "logseq.property/value" with
+                 | Some value -> value
+                 | None ->
+                     invalid_arg "repeat frequency value entity has no scalar value")
+            | Some value -> unwrap_value value
+            | None -> W.Nil
+          in
           (* populate the time input from the stored datetime value —
              local hours/minutes of the epoch ms *)
           (match Properties_data.getf block ident with
@@ -1213,14 +1237,10 @@ let load_repeat p ident =
                  | Some b -> b
                  | None -> false)
             ; freq =
-                (match
-                   Option.bind
-                     (Properties_data.getf block
-                        "logseq.property.repeat/recur-frequency")
-                     (fun v -> int_of_wire (unwrap_value v))
-                 with
-                 | Some n -> n
-                 | None -> 1)
+                (match frequency_scalar () with
+                 | W.Nil -> 1
+                 | value ->
+                     Option.value ~default:1 (int_of_wire value))
             ; unit_id =
                 (match
                    ref_id "logseq.property.repeat/recur-unit"
