@@ -596,10 +596,20 @@ let linked_ref_ids value =
         refs
   | _ -> Vec.empty
 
-let fetch_linked_references config repo root_id =
+let fetch_linked_references config repo root_id ~include_tagged =
   let open Cli_effect in
   bind (Transport.thread_api_get_block_refs config ~repo ~block_id:root_id)
     (fun refs ->
+      let ( let* ) = bind in
+      let* ids =
+        let linked = linked_ref_ids refs in
+        if not include_tagged then pure linked
+        else
+          let* tagged = Tagged_nodes.ids config repo (Vec.singleton (Edn_util.int64 root_id)) in
+          let seen = Hashtbl.create (Vec.length linked) in
+          Vec.iter (fun id -> Hashtbl.replace seen id ()) linked;
+          pure (Vec.append linked (Vec.filter (fun id -> not (Hashtbl.mem seen id)) tagged))
+      in
       let rec pull_blocks acc remaining =
         match Vec.pop_front remaining with
         | None -> pure acc
@@ -611,13 +621,14 @@ let fetch_linked_references config repo root_id =
                  ~lookup:(Edn_util.int64 id))
               (fun value ->
                 let acc =
-                  if missing_entity value || property_value_block value then acc
+                  if missing_entity value || property_value_block value
+                     || Option.is_some (Edn_util.get value "logseq.property/deleted-at") then acc
                   else Vec.push_back acc (Block.of_value value)
                 in
                 pull_blocks acc rest)
       in
       bind
-        (pull_blocks Vec.empty (linked_ref_ids refs))
+        (pull_blocks Vec.empty ids)
         (fun blocks -> pure { count = Vec.length blocks; blocks }))
 
 let attach_children config repo ?max_depth root =
@@ -1546,7 +1557,8 @@ let attach_linked_references config (action : action) root =
   else
     match id_of root with
     | Some root_id ->
-        bind (fetch_linked_references config action.repo root_id) (fun refs ->
+        bind (fetch_linked_references config action.repo root_id
+          ~include_tagged:(has_tag_ident root "logseq.class/Tag")) (fun refs ->
             pure (Some refs))
     | None -> pure (Some { count = 0; blocks = Vec.empty })
 
