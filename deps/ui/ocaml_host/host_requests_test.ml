@@ -3693,13 +3693,17 @@ let test_pdf_asset_link () =
     let title = "Reading notes" in
     let block = { (Model.empty_block ~uuid ~title ~is_page:false) with
       block_asset_type = Some "pdf"; block_asset_url = Some "file:///docs/source.pdf" } in
+    let remote_id = "10000000-0000-4000-8000-000000000015" in
+    let url = "https://example.org/missing.pdf?edition=2#page=4" in
+    let remote = { block with block_uuid = Some remote_id; block_title = "Online notes";
+                              block_asset_url = Some url } in
     let previous = !Pdf_assets.current_asset_state in
     Pdf_assets.current_asset_state := None;
     let app = Lui_app.create_with_extensions backend registry Model.initial (fun model () -> model)
         (fun _ model _ ->
           ignore (Layout_state.ensure model);
           ignore (Sidebar_state.ensure model);
-          Asset_dom.content_view uuid block) in
+          Lui_elements.column [Asset_dom.content_view uuid block; Asset_dom.content_view remote_id remote]) in
     let old_parent = !Platform.dom_parent_of in
     Fun.protect ~finally:(fun () ->
       ignore (Lui_app.dispose app);
@@ -3710,7 +3714,7 @@ let test_pdf_asset_link () =
       ignore (Lui_app.flush app);
       let labels = List.filter_map (fun id -> Lui_store.string_prop store id "text")
           (Lui_store.preorder store) in
-      check "PDF asset renders the block title once" (labels = [title]);
+      check "PDF asset renders the block title once" (labels = [title; remote.block_title]);
       let id = List.find (fun id -> Lui_store.string_prop store id "text" = Some title)
           (Lui_store.preorder store) in
       check "PDF asset uses the hand cursor"
@@ -3729,6 +3733,18 @@ let test_pdf_asset_link () =
           let current_uuid () =
             Option.bind !Pdf_state.current (fun asset -> asset.Model.pdf_block_uuid)
           in
+          let remote_node = List.find (fun node ->
+            Lui_store.string_prop store node "text" = Some remote.block_title) (Lui_store.preorder store) in
+          let old_op = !Host.host_op and opened = ref [] in
+          Fun.protect ~finally:(fun () -> Host.host_op := old_op) (fun () ->
+            Host.host_op := (fun op value -> if op = "open-url" then opened := value :: !opened);
+            List.iter (fun modifiers ->
+              let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
+              ignore (Lui_app.dispatch_event app (PressDetail (remote_node, detail)));
+              ignore (Lui_app.flush app)) [0; (if Ui_services.env_is_mac () then 4 else 1)];
+            check "Remote PDF clicks open the configured URL without requiring a graph file"
+              (!opened = [url; url] && current_uuid () = None && !windows = 0
+               && Runtime.signal_get layout.layout = original));
           press { x = 0.; y = 0.; modifiers = 0; button = 0; target_class = "" };
           check "Primary PDF click opens the viewer without a tab or another window"
             (current_uuid () = Some uuid && !windows = 0
