@@ -6088,8 +6088,10 @@ let test_graphs_ops () =
     (not (Graphs_ops.invalid_name (cjk ^ "ab")));
   check "new graph rejects 256 UTF-8 bytes before submitting"
     (Graphs_ops.invalid_name (cjk ^ {js|中|js}));
-  check "the graph storage limit accounts for the pool's stripped prefix"
-    (not (Graphs_ops.invalid_name ("notes-logseq_db_" ^ String.make 236 'x')));
+  check "new graph rejects the db storage prefix at the start"
+    (Graphs_ops.invalid_name "logseq_db_notes");
+  check "new graph rejects the db storage prefix when embedded"
+    (Graphs_ops.invalid_name "notes-logseq_db_suffix");
   check "new graph rejects a single dot path segment"
     (Graphs_ops.invalid_name ".");
   check "new graph rejects a parent directory path segment"
