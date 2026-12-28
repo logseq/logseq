@@ -293,8 +293,12 @@
   (when (some-> block (editor-handler/own-order-number-list?))
     (editor-handler/remove-block-own-order-list-type! block)))
 
-(defmethod handle :editor/save-current-block [_]
-  (editor-handler/save-current-block!))
+(defmethod handle :editor/save-current-block [[_ then! opts]]
+  ;; `then!`, which leaves the editor once the save has landed: text typed
+  ;; meanwhile is saved first
+  (if then!
+    (editor-handler/save-current-block-then! then! opts)
+    (editor-handler/save-current-block!)))
 
 (defmethod handle :editor/add-comment [_]
   (comments-handler/add-comment-to-current-context!))

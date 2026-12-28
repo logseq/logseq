@@ -734,9 +734,8 @@
     (.click input-file)))
 
 (defmethod handle-step :editor/exit [[_]]
-  (p/do!
-   (state/pub-event! [:editor/save-current-block])
-   (state/clear-edit!)))
+  ;; once the save has landed: text typed meanwhile is saved first
+  (state/pub-event! [:editor/save-current-block state/clear-edit!]))
 
 (defmethod handle-step :editor/new-property [[_]]
   (state/pub-event! [:editor/new-property]))

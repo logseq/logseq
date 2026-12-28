@@ -269,13 +269,19 @@
 (defn- set-current-block-as-comments-area!
   []
   (when-let [block (state/get-edit-block)]
-    (editor-handler/save-current-block!)
-    (p/let [_ (db-property-handler/set-block-property! (:db/id block)
-                                                       :block/tags
-                                                       comments-model/comments-tag-ident)]
-      (state/clear-edit!)
-      (reveal-comments-area! block {:focus-editor? true})
-      block)))
+    ;; text typed while the block becomes the comments area is saved first:
+    ;; it's the area's title
+    (let [reveal! (editor-handler/leave-once-saved
+                   (fn []
+                     (state/clear-edit!)
+                     (reveal-comments-area! block {:focus-editor? true})
+                     block))]
+      (editor-handler/save-current-block!)
+      (p/do!
+       (db-property-handler/set-block-property! (:db/id block)
+                                                :block/tags
+                                                comments-model/comments-tag-ident)
+       (reveal!)))))
 
 (defn add-comment-to-blocks!
   [blocks]
