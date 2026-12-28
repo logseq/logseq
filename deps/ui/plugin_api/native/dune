@@ -1,0 +1,8 @@
+(copy_files ../plugin_api.ml)
+
+(library
+ (name logseq_plugin_api_native)
+ (wrapped false)
+ (modes native)
+ (libraries logseq_ui_host_native)
+ (preprocess (pps lui.ppx)))

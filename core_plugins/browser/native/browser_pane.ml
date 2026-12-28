@@ -1,3 +1,4 @@
+open Plugin_api
 (* Trusted browser pane chrome and its typed native extension contract. *)
 
 open Lui_protocol
@@ -71,7 +72,7 @@ let valid_http_url value =
 let open_link ~shift url =
   match !Layout_state.st_ref with
   | Some st when shift && valid_http_url url && st.enabled
-      && Core_plugins.enabled Browser (Runtime.model ())
+      && Catalog.enabled Browser (Runtime.model ())
       && Layout_state.can_split (Layout_model.active (Runtime.signal_get st.layout)) ->
       Layout_state.open_split st (Layout_model.Browser url)
   | _ -> Platform.open_url url
@@ -98,7 +99,7 @@ module L = Layout_model
 let commit_url repo leaf_id url =
   if valid_http_url url then
     Option.iter (fun (st : Layout_state.t) ->
-      if st.repo = Some repo && !Runtime.current_repo = Some repo then
+      if st.repo = Some repo && (Runtime.current_repo ()) = Some repo then
         let layout = Runtime.signal_get st.layout in
         match L.find_leaf_in layout leaf_id with
         | Some { payload = L.Browser previous; _ } when previous <> url ->
@@ -111,7 +112,7 @@ let retains_leaf leaf_id =
     leaf.leaf_id = leaf_id &&
     match leaf.payload with L.Browser _ -> true | _ -> false in
   match !Layout_state.st_ref with
-  | Some st when Core_plugins.enabled Browser (Runtime.model ()) ->
+  | Some st when Catalog.enabled Browser (Runtime.model ()) ->
     let layout = Runtime.signal_get st.Layout_state.layout in
     List.exists (fun (w : L.workspace) ->
       List.exists matches (L.workspace_leaves w) ||
@@ -230,7 +231,7 @@ let view ~frame leaf_id initial =
     in
     let surface () =
       browser_surface leaf_id
-        (Option.value !Runtime.current_repo ~default:"")
+        (Option.value (Runtime.current_repo ()) ~default:"")
         target command_s navigation failure
     in
     let start =

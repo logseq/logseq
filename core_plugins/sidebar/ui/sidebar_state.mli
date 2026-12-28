@@ -1,3 +1,4 @@
+open Plugin_api
 val t : string -> string
 type favorite_drop = {
   drop_source : string;
@@ -43,8 +44,6 @@ val load_nav_tag_uuids : string -> t -> unit
 val page_ref_target : Ui_services.ev -> Ui_services.el option
 val page_ref_destination : Ui_services.el -> string option
 val open_dialog : string -> unit
-val open_cards : unit -> unit
-val toggle_cards : unit -> unit
 val tab_modifier : ctrl:bool -> meta:bool -> bool
 val open_ref_in_tab : string -> unit
 val favorite_order : source:'a -> target:'a -> 'a list -> 'a list
@@ -67,3 +66,4 @@ val group_collapsed_sig : t -> string -> bool Signal.signal
 val toggle_group_collapsed : t -> string -> unit
 val toggle_nav : t -> string -> bool -> unit
 val page_set_hits : Wire.t list -> bool
+val register : unit -> unit

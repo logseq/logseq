@@ -1,0 +1,9 @@
+(copy_files ../../../../../core_plugins/chats/ui/*.ml*)
+(copy_files ../../../../../core_plugins/chats/web/*.ml*)
+
+(library
+ (name core_chats_web)
+ (wrapped false)
+ (modes melange)
+ (libraries logseq_plugin_api_web)
+ (preprocess (pps melange.ppx lui.ppx)))

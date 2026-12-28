@@ -1,9 +1,5 @@
 (copy_files ../src/plugins/page_navigation.ml*)
-(copy_files ../src/plugins/workspace_badges.ml)
-(include ../core_plugins/ui.inc)
-(copy_files ../../../core_plugins/chats/native/*.ml*)
-(copy_files ../../../core_plugins/browser/native/*.ml*)
-(copy_files ../../../core_plugins/terminal/native/*)
+(copy_files ../src/plugins/plugin_slots.ml)
 
 ; Generate native/dicts_gen.ml from the shared cljs dicts — same shape as
 ; the src/ rule; the dicts dir lives outside this dune-project
@@ -666,25 +662,20 @@
   (run %{exe:../tools/katex_gen.exe} %{dep:katex.min.js} %{dep:mhchem.min.js} %{dep:katex_font_metrics.js} %{dep:katex_layout.js} %{target})))
 
 (library
- (name logseq_ui_native)
+ (name logseq_ui_host_native)
+ (modules (:standard \ installed_plugins native_plugins chrome view layout_view native_embed))
  (wrapped false)
- (modules (:standard \ native_embed))
  (modes native)
- (foreign_archives ghostty-vt)
- (c_library_flags (:standard (:include ghostty_link_flags.sexp)))
  (foreign_stubs
   (language c)
-  (names ghostty_stubs plugin_channel_stubs)
-  (extra_deps Headers) (flags (:standard -IHeaders)))
+  (names plugin_channel_stubs))
  (libraries
    moji
    lui
-   lui.plugin_terminal
    lui.plugin_fetch
    lui.scene
    lui.store
    lui.window
-   logseq_chats
    logseq_ui_contracts
    logseq_ui_native_services
    logseq_ui_shared
@@ -716,17 +707,6 @@
 (rule (copy ../src/plugins/split_picker.ml split_picker.ml))
 (rule (copy ../src/plugins/split_picker.mli split_picker.mli))
 
-(rule
- (targets libghostty-vt.a (dir Headers))
- (action
-  (bash "case '%{os_type}' in Win32) py=python;; *) py=python3;; esac; exec $py '%{dep:build_ghostty.py}' '%{os_type}' '%{system}' '%{architecture}'")))
-
-(rule
- (target ghostty_link_flags.sexp)
- (action
-  (with-stdout-to %{target}
-   (bash "case '%{os_type}' in Win32) printf '(-lntdll -lkernel32)';; *) printf '()';; esac"))))
-
 (rule (copy ../src/layout/pane_content.ml pane_content.ml))
 (rule (copy ../src/layout/pane_content.mli pane_content.mli))
 (rule (copy ../src/plugins/pane_plugins.ml pane_plugins.ml))
@@ -737,12 +717,13 @@
 (rule (copy ../core_plugins/flashcards/core_bundle.ml flashcards_bundle.ml))
 (rule (copy ../src/sdk/workspace_sdk.ml workspace_sdk.ml))
 
-(rule
- (enabled_if (<> %{profile} agent_e2e))
- (target chats_channel.ml)
- (action (write-file %{target} "let create = Chats_session.channel")))
+(copy_files ../app/*.ml)
 
-(rule
- (enabled_if (= %{profile} agent_e2e))
- (target chats_channel.ml)
- (action (copy %{dep:../../../core_plugins/chats/test/chats_provider_fixture.ml.in} %{target})))
+(library
+ (name logseq_ui_native)
+ (wrapped false)
+ (modes native)
+ (modules installed_plugins native_plugins chrome view layout_view)
+ (libraries logseq_ui_host_native
+   core_layout_native core_sidebar_native core_flashcards_native core_chats_native core_browser_native core_terminal_native)
+ (preprocess (pps lui.ppx)))

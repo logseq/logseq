@@ -139,4 +139,4 @@ let () = run (fun ~finish ->
   test_sidebar_recents ();
   test_sidebar_favorite_order ();
   test_sidebar_state ();
-  test_favorite_atomic_mutations ~finish:(fun () -> Test_drive_sidebar.run ~finish))
+  test_favorite_atomic_mutations ~finish)

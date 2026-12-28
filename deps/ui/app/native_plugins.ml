@@ -1,0 +1,32 @@
+let loopback = Chats_endpoint.create
+
+let install registry =
+  Installed_plugins.install ();
+  Plugin_slots.register_link_handler Browser_pane.open_link;
+  Browser_pane.register registry;
+  Pane_plugins.register Browser ~icon:"world"
+    ~create:(fun () -> Layout_model.Browser "") Browser_pane.view;
+  Terminal_pane.register registry;
+  Pane_plugins.register Terminal ~icon:"terminal"
+    ~create:(fun () -> Layout_model.Terminal (Ui_services.env_random_uuid ()))
+    (fun ~frame id session -> frame None
+      (Lui_elements.column ~grow:1. ~min_height:0 ~min_width:0 ~padding_horizontal:12
+        ~padding_vertical:6 [Terminal_pane.view id session]))
+
+let observe_layout context ms (layout : Layout_state.t) =
+  (* A hidden tab or a minimized pane still owns its shell. Closing the
+     last reference or disabling Terminal releases the PTY. *)
+  let terminal_ids = Logseq_el.own context (Signal.map2 (fun enabled current ->
+    if not enabled then []
+    else Core_plugins.terminal_ids (if layout.enabled then current else layout.persisted_layout))
+    (Logseq_el.own context (Signal.cutoff Bool.equal
+       (Logseq_el.own context (Signal.map (Core_plugins.enabled Terminal) ms))))
+    (Signal.value layout.layout)) in
+  let sessions = Signal.subscribe ~emit_initial:true
+    (Logseq_el.own context (Signal.cutoff ( = ) terminal_ids)) Terminal_pane.reconcile in
+  Signal.on_dispose context.ui_scope (fun () -> Signal.dispose_subscription sessions);
+  Installed_plugins.observe_layout context ms layout
+
+let shutdown () =
+  Installed_plugins.shutdown ();
+  Terminal_pane.shutdown ()

@@ -1,3 +1,4 @@
+open Plugin_api
 (* Flashcards modal view — #cards-modal > selector row + card list.
    Mirrors cljs fsrs.cljs :div#cards-modal markup. *)
 
@@ -149,7 +150,7 @@ let info_btn st =
      ]))
 
 let rating_buttons st actions show_due =
-  let order, show_due = Workspace_sdk.Answer_footer.presentation ~actions ~show_due in
+  let order, show_due = Workspace.Answer_footer.presentation ~actions ~show_due in
   let ratings = List.mapi (fun i id ->
     let action = List.find (fun (name, _, _, _) -> name = id) (Cards_state.ratings ()) in
     id, (i, action)) actions in
@@ -208,7 +209,7 @@ let rec card_view ~scope ~show_due st b phase =
                  ~tone:Plugin_ui.Accent (fun _ -> Cards_state.advance_phase st)
              | None ->
                Lui_elements.scoped (fun context ->
-                 let revision = Workspace_sdk.Answer_footer.revision context in
+                 let revision = Workspace.Answer_footer.revision context in
                  match show_due with
                  | None -> reactive (fun _ -> rating_buttons st view.actions true) revision
                  | Some visible -> reactive (fun _ due -> rating_buttons st view.actions due) revision visible) ])

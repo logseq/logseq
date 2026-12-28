@@ -6,8 +6,7 @@ import { fileURLToPath } from 'node:url'
 const root = dirname(fileURLToPath(import.meta.url))
 const sources = readdirSync(root, { recursive: true }).filter(file => /\.mli?$/.test(file))
 
-// Host builds link plugin UI modules together. Reject direct imports between
-// plugins, including in tests, before running the suites in separate processes.
+// Check plugin ownership in tests and platform-specific code as well as UI libraries.
 const owners = new Map()
 for (const file of sources) {
   const name = basename(file).split('.')[0]
@@ -28,5 +27,6 @@ for (const line of graph.trim().split(/\r?\n/)) {
 
 const output = join(root, '../deps/ui/_build/default/test/ui_test/test')
 const suites = ['layout', 'sidebar', 'flashcards', 'chats', 'terminal']
-execFileSync(process.execPath, ['--test', ...suites.map(name => join(output, name + '_test.js'))],
-  { stdio: 'inherit' })
+const tests = suites.map(name => join(output, name, name + '_test.js'))
+tests.push(join(output, 'test_drive_sidebar.js'))
+execFileSync(process.execPath, ['--test', ...tests], { stdio: 'inherit' })

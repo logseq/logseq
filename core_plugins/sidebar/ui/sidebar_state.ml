@@ -1,3 +1,4 @@
+open Plugin_api
 (* Sidebar state — favorites, recents, and sticky-nav prefs. Area signals live on the app scheduler (Signal.signal_owner (ms)); async
    loads publish via Runtime.signal_set so the DOM updates outside the LUI
    event loop.
@@ -6,15 +7,13 @@
    - dispatches `ls:open-dialog` CustomEvent {detail: {name: <string>}}
      for dialogs owned by other areas: "settings", "import",
      "export-graph", "login", "delete-page", "plugins".
-   - dispatches `ls:open-cards` (no detail) for the flashcards modal —
-     cljs `[:modal/show-cards]` is its own event, not a named dialog.
    - refresh: subscribes to the "sync-db-changes" broadcast via
      Runtime.on_sync and re-fetches sidebar data + the current route. *)
 
 open Promise_ext
 let t = I18n.t
 
-let default_navs = [ "flashcards"; "all-pages" ]
+let default_navs () = Slots.navigation_keys () @ [ "all-pages" ]
 
 type favorite_drop =
   { drop_source : string
@@ -52,8 +51,6 @@ let last_page_key : string option ref = ref None
 
 (* ---------- dom event helpers (host ops via the Ui_services dom group) ---------- *)
 
-let closest (target : Ui_services.el) sel = target.Ui_services.closest sel
-
 let prevent_default (ev : Ui_services.ev) = ev.Ui_services.prevent_default ()
 
 (* open state for the left-sidebar link-item menu: (page ref, is-recent,
@@ -87,10 +84,7 @@ let open_lp_menu st ~target ~ax ~atop ~abot =
   lp_ctx := Some (target, ax, atop, abot);
   Runtime.signal_set st.open_menu ("lp-" ^ target)
 
-let click_target sel (ev : Ui_services.ev) =
-  match ev.Ui_services.target with
-  | Some tgt -> tgt.Ui_services.closest sel
-  | None -> None
+let click_target = Navigation.click_target
 
 (* ---------- docked-split geometry ----------
    The width is stored in pixels. *)
@@ -239,9 +233,9 @@ let nav_checked_of_storage () =
         match Edn.parse s with
         | Wire.List xs | Wire.Array xs | Wire.Set xs ->
             List.filter_map Wire.as_keyword xs
-        | _ -> default_navs
-      with _ -> default_navs)
-  | None -> default_navs
+        | _ -> default_navs ()
+      with _ -> default_navs ())
+  | None -> default_navs ()
 
 let persist_nav_checked xs =
   Ui_services.storage_set "ls-sidebar-navigations"
@@ -252,26 +246,7 @@ let rec take n xs =
   | 0, _ | _, [] -> []
   | n, x :: tl -> x :: take (n - 1) tl
 
-let recent_ids_of_storage repo =
-  match Ui_services.storage_get "recent-pages" with
-  | Some s -> (
-      try
-        match Edn.parse s with
-        | Wire.Map kvs -> (
-            match
-              List.find_map
-                (fun (k, v) ->
-                  match k with
-                  | Wire.String r | Wire.Keyword r | Wire.Symbol r ->
-                      if r = repo then Some v else None
-                  | _ -> None)
-                kvs
-            with
-            | Some v -> List.filter_map Wire.as_int (Wire.elems v)
-            | None -> [])
-        | _ -> []
-      with _ -> [])
-  | None -> []
+let recent_ids_of_storage = Navigation.recent_ids_of_storage
 
 let push_recent repo id =
   let previous = recent_ids_of_storage repo in
@@ -399,12 +374,6 @@ let load_nav_tag_uuids repo st =
 
 let open_dialog name = Ui_services.dom_open_dialog name
 
-let open_cards () =
-  if Model.flashcards_enabled (Runtime.model ()) then
-    Ui_services.dom_dispatch "ls:open-cards"
-
-let toggle_cards () = Ui_services.dom_dispatch "ls:toggle-cards"
-
 (* ---------- favorites ---------- *)
 
 let favorite_order ~source ~target uuids =
@@ -512,13 +481,7 @@ let unfavorite st uuid =
 
 (* affected-keys gating: page-set tags (membership/lookup/rename/
    journal/recycle/class changes) refresh the lists. *)
-let page_set_tags =
-  [ "page-membership"; "page-lookup"; "route-page"; "journals"
-  ; "recycle-roots"; "class-tree" ]
-
-let page_set_hits affected =
-  affected = [] || List.exists (fun key ->
-    Option.exists (fun tag -> List.mem tag page_set_tags) (Subs_state.key_tag key)) affected
+let page_set_hits = Navigation.page_set_hits
 
 let navigation_hits affected pages =
   let hit uuid = List.mem (Subs_state.watch_key_uuid "entity" uuid) affected in
@@ -637,25 +600,9 @@ let on_doc_contextmenu st ev =
   | None -> ()
 ;;
 
-let page_ref_target ev = click_target "a.page-ref, a.tag" ev
-
-let page_ref_destination el =
-  (* UUID refs carry data-uuid since their resolved titles can change.
-     Tag chips keep the UUID on the .block-tag wrapper. *)
-  match el.Ui_services.attr "data-uuid" with
-  | Some u when u <> "" -> Some u
-  | _ ->
-      match
-        Option.bind (closest el ".block-tag[data-tag-uuid]")
-          (fun chip -> chip.Ui_services.attr "data-tag-uuid")
-      with
-      | Some u when u <> "" -> Some u
-      | _ -> el.Ui_services.attr "data-ref"
-
-let open_ref_in_tab ref_ =
-  Page_ops.cancel_title_navigation ();
-  Option.iter (fun lst -> Layout_state.open_in_new_workspace lst (Layout_model.Page ref_))
-    !Layout_state.st_ref
+let page_ref_target = Navigation.page_ref_target
+let page_ref_destination = Navigation.page_ref_destination
+let open_ref_in_tab = Navigation.open_ref_in_tab
 
 let on_doc_auxclick (ev : Ui_services.ev) =
   if ev.button = 1 && not ev.default_prevented && click_target "[data-cmdk-owner]" ev = None then
@@ -672,8 +619,7 @@ let on_doc_auxclick (ev : Ui_services.ev) =
 (* workspace tab gesture vocabulary — aligned with browsers/Obsidian:
    plain click navigates in place, mod+click opens a new tab, shift+click
    opens a split *)
-let tab_modifier ~ctrl ~meta =
-  Option.is_some !Layout_state.st_ref && (if Ui_services.env_is_mac () then meta else ctrl)
+let tab_modifier = Navigation.tab_modifier
 
 let activate_page_ref_gesture ~ctrl ~shift ~meta ref_ =
   if shift && tab_modifier ~ctrl ~meta then Page_ops.open_ref_in_new_window ref_
@@ -682,7 +628,7 @@ let activate_page_ref_gesture ~ctrl ~shift ~meta ref_ =
     Page_ops.cancel_title_navigation ();
     Layout_state.open_beside ref_
   end else
-    Page_ops.after_title_edit (fun () -> Page_navigation.navigate_to_page ref_)
+    Page_ops.after_title_edit (fun () -> Navigation.navigate_to_page ref_)
 
 let activate_page_ref (ev : Ui_services.ev) ref_ =
   activate_page_ref_gesture ~ctrl:ev.ctrl ~shift:ev.shift ~meta:ev.meta ref_
@@ -888,3 +834,14 @@ let toggle_nav st nav checked =
   in
   Runtime.signal_set st.nav_checked next;
   persist_nav_checked next
+
+let register () =
+  Slots.register_sidebar {
+    favorites = (fun () ->
+      Option.map (fun (st : t) -> {
+        Slots.pages = Signal.value st.favorites;
+        toggle = toggle_favorite_uuid st;
+        toggle_current = (fun () -> toggle_favorite st);
+      }) (current ()));
+    viewport_width = (fun ms -> Signal.value (ensure ms).viewport_w);
+  }

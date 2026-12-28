@@ -186,7 +186,7 @@ let page_column ?(node_page = false) children =
           if node_page || Settings_state.storage_bool "wide-mode" ~default:false
           then int_of_float width else int_of_float Pane_motion.reading_column)
           (Signal.value (Settings_state.state ()))
-          (Signal.value (Sidebar_state.ensure (Runtime.model_signal ())).Sidebar_state.viewport_w))
+          (Plugin_slots.viewport_width (Runtime.model_signal ())))
         children ]
 
 (* Pages render their title, tabs, outline and references. Blocks render

@@ -108,7 +108,7 @@ let log fmt = Printf.printf (fmt ^^ "\n%!")
 let warn fmt = Printf.eprintf (fmt ^^ "\n%!")
 
 let desktop_server_control =
-  Native_server_control.init
+  Native_server_control.init ~loopback:Native_plugins.loopback
     ~lifecycle:(function
       | `Quit -> Host.enqueue Sdl.push_quit_event
       | `Relaunch -> Host.enqueue Ui_services.doc_restart)

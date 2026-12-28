@@ -1,3 +1,4 @@
+open Plugin_api
 open Lui_elements
 open Promise_ext
 module G = Chats_graph
@@ -26,7 +27,7 @@ let conversations = Hashtbl.create 4
 let reconcile repo layout =
   let module L = Layout_model in
   Hashtbl.filter_map_inplace (fun (graph, id) value ->
-    let live (leaf : L.leaf) = leaf.leaf_id = id && leaf.payload = Core_plugins.chats in
+    let live (leaf : L.leaf) = leaf.leaf_id = id && leaf.payload = Catalog.chats in
     if Some graph = repo && List.exists (fun (w : L.workspace) ->
       List.exists live (L.workspace_leaves w) ||
       List.exists (fun (f : L.floating) -> live f.flo_leaf) w.floating) layout.L.workspaces
@@ -35,7 +36,7 @@ let reconcile repo layout =
 let observe_layout context ms layout =
   let chat_graph = Logseq_el.own context (Signal.cutoff ( = )
     (Logseq_el.own context (Signal.map (fun (m : Model.t) ->
-       if Core_plugins.enabled Chats m then m.repo else None) ms))) in
+       if Catalog.enabled Chats m then m.repo else None) ms))) in
   let chats = Signal.subscribe ~emit_initial:true
     (Logseq_el.own context (Signal.map2 (fun repo current -> repo, current)
        chat_graph (Signal.value layout.Layout_state.layout)))
@@ -59,7 +60,7 @@ let conversation leaf_id repo ctx ~frame =
   let state initial = Signal.state ctx.Lui_ui.ui_scheduler initial in
   let id suffix = Printf.sprintf "chats-%d-%s" leaf_id suffix in
   let alive = ref true and cancel = ref ignore in
-  let current () = !alive && Runtime.repo () = repo && Core_plugins.enabled Chats (Runtime.model ()) in
+  let current () = !alive && Runtime.repo () = repo && Catalog.enabled Chats (Runtime.model ()) in
   let saved = match Hashtbl.find_opt conversations (repo, leaf_id) with
     | Some saved -> saved
     | None ->
@@ -486,7 +487,7 @@ let conversation leaf_id repo ctx ~frame =
           ~background:Ui_navigation.field_background
           [(match note.uuid with
             | Some uuid -> button ~icon:(`app "link") ("source-" ^ key) label
-                (fun () -> Page_navigation.navigate_to_page uuid)
+                (fun () -> Navigation.navigate_to_page uuid)
             | None -> hint label);
            chrome_icon ~key:("forget-" ^ key) ~icon:"x" ~label:(tr "chats/remove-note")
              ~accessibility_identifier:(id ("forget-" ^ key))
@@ -640,5 +641,5 @@ let view ~frame leaf_id _ =
   reactive ~equal:(fun a b -> a.Model.repo = b.Model.repo)
     (fun model -> match model.Model.repo with
       | Some repo -> scoped (fun ctx -> conversation leaf_id repo ctx ~frame)
-      | None -> frame None (Pane_plugins.unavailable ()))
+      | None -> frame None (Panes.unavailable ()))
     (Runtime.model_signal ())

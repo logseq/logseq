@@ -1,3 +1,4 @@
+open Plugin_api
 open Lui_elements
 module C = Chats_client
 module D = Chats_draft

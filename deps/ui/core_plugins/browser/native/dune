@@ -1,0 +1,8 @@
+(copy_files ../../../../../core_plugins/browser/native/*.ml*)
+
+(library
+ (name core_browser_native)
+ (wrapped false)
+ (modes native)
+ (libraries logseq_plugin_api_native)
+ (preprocess (pps lui.ppx)))

@@ -1,3 +1,4 @@
+open Plugin_api
 let open_channel receive =
   let dispatch = Chats_channel.create (fun json ->
     Host.enqueue (fun () -> receive (Some (Native_json.js_of_yojson json)))) in

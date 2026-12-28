@@ -1,3 +1,4 @@
+open Plugin_api
 open Lui_elements
 
 let overlay = Cards_view.render
@@ -88,3 +89,20 @@ let pane leaf_id =
             ~retry:(fun st -> Cards_state.start_all_cards st) st
         | slot -> invalid_arg ("Unknown Flashcards slot: " ^ slot))
         (Cards_state.descriptor ()).slots))
+
+let register () =
+  Panes.register Flashcards ~icon:"cards" ~create:(fun () -> Catalog.cards)
+    (fun ~frame id _ -> frame None (pane id));
+  Slots.register_navigation {
+    key = "flashcards"; label = "nav/flashcards"; icon = "cards";
+    shortcut = "go/flashcards"; enabled = Model.flashcards_enabled;
+    activate = (fun () ->
+      if Model.flashcards_enabled (Runtime.model ()) then begin
+        Workspace_badges.update_due_count ();
+        Ui_services.dom_dispatch "ls:open-cards"
+      end);
+    badge = Workspace_badges.Due_count.signal;
+    mount = (fun ctx ->
+      Workspace_badges.Due_count.mount ctx 0;
+      Workspace_badges.update_due_count ());
+  }

@@ -3,6 +3,7 @@ module Lui_text = Host_platform.Text
 open Lui_protocol
 
 let () =
+  Native_plugins.install (Lui_extension.registry ());
   Native_code_runtime.install ();
   Option.iter (fun dir -> Host_platform.register_font_directories [dir])
     (Sys.getenv_opt "LOGSEQ_NATIVE_FONT_DIR")

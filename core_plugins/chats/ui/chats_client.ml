@@ -1,3 +1,4 @@
+open Plugin_api
 module J = Js.Json
 module H = Chats_host
 

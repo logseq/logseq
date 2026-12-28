@@ -1,3 +1,4 @@
+open Plugin_api
 (* A header tab owns a workspace. Each split document has its own editing
    scope and scroll container. The focused pane drives the route. *)
 
@@ -129,7 +130,7 @@ let geometry_input (layout, preview) width =
   max 0 (width - inset layout), Layout_state.columns layout preview
 
 let arrange (width, columns) =
-  let rectangles = Workspace_sdk.Layout.arrange ~width (List.map snd columns) in
+  let rectangles = Workspace.Layout.arrange ~width (List.map snd columns) in
   let places = List.map2 (fun (id, _) rect -> id, rect) columns rectangles in
   let right = List.fold_left (fun edge (_, (x, w)) -> max edge (x + w)) 0 places in
   { width = max width right; places }
@@ -144,7 +145,7 @@ let geometry_signal ctx st =
       (Signal.value st.Layout_state.layout) (Signal.value st.preview)))
     (Signal.value st.canvas_width)))) in
   own (Signal.map2 (fun input _ -> arrange input) inputs
-    (Workspace_sdk.Layout.revision ctx))
+    (Workspace.Layout.revision ctx))
 
 let measure_canvas st (frame : frame) =
   let width = int_of_float frame.width in
@@ -198,7 +199,7 @@ let pane_view st canvas ~places id =
             | false, _ -> pane_header st id toolbar
             | true, None ->
                 (match L.find_leaf_in (Runtime.signal_get st.layout) id with
-                 | Some leaf when Core_plugins.is_handbook leaf.payload -> pane_header ~solo:true st id None
+                 | Some leaf when Catalog.is_handbook leaf.payload -> pane_header ~solo:true st id None
                  | _ -> Logseq_el.nothing)
             | true, Some controls -> standalone_toolbar controls) lone
         ; column ~key:"document" ~grow:1. ~min_height:0 ~min_width:0 ~style_class:"ls-pane-document"
@@ -271,9 +272,9 @@ let fold_style = function
   | L.Terminal _ -> "terminal", "slate"
   | L.Pdf _ -> "file-type-pdf", "tomato"
   | L.Plugin ("logseq.handbook", _) -> "help", "teal"
-  | L.Plugin _ as p when p = Core_plugins.chats -> "messages", "purple"
-  | L.Plugin _ as p when p = Core_plugins.cards -> "cards", "orange"
-  | L.Plugin _ as p when p = Core_plugins.picker -> "search", "slate"
+  | L.Plugin _ as p when p = Catalog.chats -> "messages", "purple"
+  | L.Plugin _ as p when p = Catalog.cards -> "cards", "orange"
+  | L.Plugin _ as p when p = Catalog.picker -> "search", "slate"
   | L.Plugin _ -> "puzzle", "purple"
   | L.Page _ | L.Anchored_page _ -> "book-2", "blue"
   | L.File _ | L.Screen _ -> "file", "slate"
@@ -466,7 +467,7 @@ let split_canvas st canvas =
 
 let single_tool_leaf layout =
   match (L.active layout).root with
-  | L.Leaf leaf when Core_plugins.owns_pane leaf.L.payload -> Some leaf
+  | L.Leaf leaf when Catalog.owns_pane leaf.L.payload -> Some leaf
   | _ -> None
 
 let single_tool_key layout =
@@ -506,7 +507,7 @@ let single_canvas st canvas =
                     match single_tool_leaf l with
                     | Some leaf -> canvas.Layout_plugin.pane_content leaf.L.leaf_id
                         ~frame:(fun toolbar body -> match toolbar with
-                          | None when Core_plugins.is_handbook leaf.payload ->
+                          | None when Catalog.is_handbook leaf.payload ->
                               column ~grow:1. ~min_height:0
                                 [pane_header ~solo:true st leaf.leaf_id None; body]
                           | None -> body
@@ -725,7 +726,7 @@ let workspace_tab st (w : L.workspace) ~active ~closable ~hovered_tab
   let key = Printf.sprintf "ws-%d" w.ws_id in
   let label = workspace_label w in
   let paired = is_split w in
-  let badge = Workspace_sdk.Tab.badge ~id:w.ws_id ~index:(window.first + index)
+  let badge = Workspace.Tab.badge ~id:w.ws_id ~index:(window.first + index)
       ~active ~paired ~closable in
   Lui_elements.scoped (fun context ->
     let hover = Logseq_el.own context
@@ -851,7 +852,7 @@ let tab_window (layout : L.t) width previous =
   let total = List.length layout.workspaces in
   let active = List.find_index (fun (w : L.workspace) -> w.ws_id = layout.active_ws)
       layout.workspaces |> Option.get in
-  let plan = Workspace_sdk.Layout.tabs ~count:total ~active ~width ~previous in
+  let plan = Workspace.Layout.tabs ~count:total ~active ~width ~previous in
   { first = plan.first;
     visible = List.take plan.count (List.drop plan.first layout.workspaces);
     limit = plan.limit; show_more = plan.show_more; show_new = plan.show_new }
@@ -881,7 +882,7 @@ let render_tab_strip ctx : t =
     let dismiss () = Signal.set menu false in
     let start = ref 0 in
     let viewport = Logseq_el.own context (Signal.map2 (fun width rev -> width, rev)
-      gestures.width (Workspace_sdk.Layout.revision context)) in
+      gestures.width (Workspace.Layout.revision context)) in
     let window = Logseq_el.own context (Signal.map2 (fun layout (width, _) ->
       let window = tab_window layout width !start in
       gestures.check_window window;
@@ -922,17 +923,17 @@ let render_tab_strip ctx : t =
           in
           row ~key:"ws-items" ~cross:`center ~gap:tab_gap ~padding_horizontal:strip_padding ~min_width:0
             items)
-          window (title_revision context st) journals (Workspace_sdk.Tab.revision context) ])
+          window (title_revision context st) journals (Workspace.Tab.revision context) ])
 
 let render_canvas ctx canvas : t =
   let st = ctx.Layout_plugin.state in
   let split l =
     let tiled = L.tiled (L.active l) and tool = Option.is_some (single_tool_leaf l) in
-    Workspace_sdk.Layout.canvas ~tiled ~tool = `Panes in
+    Workspace.Layout.canvas ~tiled ~tool = `Panes in
   Lui_elements.scoped (fun context ->
     (* Read the owner when its restored layout is published. The app model
        switches graphs before the new layout is ready. *)
     let mode = Logseq_el.own context (Signal.map2 (fun l _ -> st.repo, split l)
-      (Signal.value st.Layout_state.layout) (Workspace_sdk.Layout.revision context)) in
+      (Signal.value st.Layout_state.layout) (Workspace.Layout.revision context)) in
     reactive ~equal:( = )
       (fun (_, panes) -> if panes then split_canvas st canvas else single_canvas st canvas) mode)

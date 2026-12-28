@@ -1,3 +1,4 @@
+open Plugin_api
 val cards_body :
   ?scope:string -> ?min_height:int -> ?show_due:bool Signal.signal ->
   ?retry:(Cards_state.t -> unit) ->

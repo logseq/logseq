@@ -1,3 +1,4 @@
+open Plugin_api
 type deck = { deck_eid : int; deck_uuid : string; deck_label : string; }
 type status = Closed | Opening | Loading | Ready | Failed
 
@@ -37,11 +38,11 @@ val start_review : t -> int option -> unit
 val start_all_cards : t -> unit
 val open_cards : int option -> unit
 val has_cloze : string -> bool
-val descriptor : unit -> Workspace_sdk.Pane.descriptor
+val descriptor : unit -> Workspace.Pane.descriptor
 type review = { next: string; children: bool; reveal: bool;
                 prompt: string option; actions: string list }
 val review_view : bool -> string -> review
-val ratings : unit -> Workspace_sdk.Pane.action list
+val ratings : unit -> Workspace.Pane.action list
 val next_phase : bool -> string -> string
 val advance_phase : t -> unit
 val install_modal_listeners : scope:Signal.scope -> t -> unit

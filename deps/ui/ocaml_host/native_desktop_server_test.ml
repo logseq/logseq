@@ -207,7 +207,7 @@ let test_server_control () =
   Unix.putenv "LOGSEQ_SERVER_CONFIG" path;
   Native_server_config.save ~path
     { Native_server_config.default with port = 0; autostart = false };
-  let control = Native_server_control.init ~lifecycle:unexpected_lifecycle fake_invoke in
+  let control = Native_server_control.init ~loopback:Native_plugins.loopback ~lifecycle:unexpected_lifecycle fake_invoke in
   check
     ((Native_server_control.get_state control).server_status = "stopped")
     "server control did not begin stopped";
@@ -853,7 +853,7 @@ let test_scoped_server () =
 
 let test_chats_route () =
   let module C = Native_server_control in
-  let control = C.init ~lifecycle:unexpected_lifecycle fake_invoke in
+  let control = C.init ~loopback:Native_plugins.loopback ~lifecycle:unexpected_lifecycle fake_invoke in
   ignore (C.stop control);
   Unix.putenv "LOGSEQ_CHATS_ORIGIN" "http://localhost:3001/";
   check (Result.is_error (C.start control) && (C.get_state control).server_status = "error")
@@ -862,7 +862,7 @@ let test_chats_route () =
   check (C.start control = Ok () && (C.get_state control).server_status = "running")
     "could not retry after correcting the Chats origin";
   ignore (C.stop control);
-  let server = Native_desktop_server.create ~lifecycle:ignore fake_invoke in
+  let server = Native_desktop_server.create ~loopback:Native_plugins.loopback ~lifecycle:ignore fake_invoke in
   let config = {Native_server_config.default with host="127.0.0.1"; port=0} in
   let port = Result.get_ok (Native_desktop_server.start server config) in
   Fun.protect ~finally:(fun () -> Native_desktop_server.stop server) (fun () ->

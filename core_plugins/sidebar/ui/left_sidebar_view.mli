@@ -1,3 +1,4 @@
+open Plugin_api
 module D = Logseq_el
 module P = Lui_protocol
 val nav_edit_menu :

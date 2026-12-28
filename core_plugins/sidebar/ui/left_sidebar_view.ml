@@ -1,3 +1,4 @@
+open Plugin_api
 (* Left sidebar contents — mirrors components/left_sidebar.cljs DOM
    contract (docs/e2e-contract.md §3.2):
 
@@ -78,9 +79,10 @@ let menu_sc caps =
 
 (* ---------- nav edit (checkbox) menu ---------- *)
 
-let nav_labels =
-  [ ("flashcards", "nav/flashcards")
-  ; ("all-pages", "nav.all-pages/label")
+let nav_labels () =
+  List.map (fun (item : Slots.navigation) -> item.key, item.label)
+    (Slots.navigation ()) @
+  [ ("all-pages", "nav.all-pages/label")
   ; ("tag/tasks", "nav/tasks")
   ; ("tag/assets", "nav/assets")
   ]
@@ -119,7 +121,7 @@ let nav_edit_menu st =
           ~transition:Ui_components.popover_transition
           ~style_class:"ui__dropdown-menu-content"
           ~on_dismiss:(fun _ -> Sidebar_state.close_menu st)
-          (List.map mk nav_labels)) ]
+          (List.map mk (nav_labels ()))) ]
 
 (* ---------- plugins dropdown (toolbar-plugins-manager) ---------- *)
 
@@ -509,11 +511,11 @@ let tag_nav ~active_route class_ label uuids =
            ~active:(active_route = Model.Page uuid)
            ~title:(t label) ~icon_name:"hash"
            ~on_click:(fun () ->
-             Page_ops.after_title_edit (fun () -> Page_navigation.navigate_to_page uuid))
+             Page_ops.after_title_edit (fun () -> Navigation.navigate_to_page uuid))
            ())
   | None -> None
 
-let due_count_badge () =
+let count_badge signal =
   reactive
     (fun (n : int) ->
       if n > 0 then
@@ -521,27 +523,13 @@ let due_count_badge () =
           ~padding_vertical:2 ~font_size:"0.75rem" ~font_weight:500 ~corner_radius:9999
           []
       else Logseq_el.nothing)
-    (Workspace_badges.Due_count.signal ())
+    signal
 
 (* active nav per route — cljs sidebar-navigations-loaded *)
-let nav_items ~active_route ~flashcards (checked, tag_uuids) =
+let nav_items ~active_route ~model (checked, tag_uuids) =
   List.filter_map
     (fun nav ->
       match nav with
-      | "flashcards" -> (
-          (* cljs: hidden unless :feature/enable-flashcards?, and a
-             due-count pill rides the item *)
-          if not flashcards then None
-          else
-            Some
-              (nav_link ~key:"nl-flashcards" ~class_:"flashcards-nav"
-                 ~active:false ~title:(t "nav/flashcards") ~icon_name:"cards"
-                 ~shortcut:"go/flashcards" ~opens_dialog:true
-                 ~on_click:(fun () ->
-                   Workspace_badges.update_due_count ();
-                   Sidebar_state.open_cards ())
-                 ~more:(due_count_badge ())
-                 ()))
       | "all-pages" ->
           Some
             (nav_route ~class_:all_pages_nav_id ~shortcut:"go/all-pages"
@@ -550,15 +538,19 @@ let nav_items ~active_route ~flashcards (checked, tag_uuids) =
       | "tag/tasks" -> tag_nav ~active_route "tasks" "nav/tasks" tag_uuids
       | "tag/assets" ->
           tag_nav ~active_route "assets" "nav/assets" tag_uuids
-      | _ -> None)
+      | key ->
+          Option.map (fun (item : Slots.navigation) ->
+            nav_link ~key:("nl-" ^ key) ~class_:(key ^ "-nav")
+              ~active:false ~title:(t item.label) ~icon_name:item.icon
+              ~shortcut:item.shortcut ~opens_dialog:true
+              ~on_click:item.activate ~more:(count_badge (item.badge ())) ())
+            (Slots.navigation_item model key))
     checked
 
 let nav_group ms st =
  Lui_elements.scoped (fun ctx ->
-  (* sidebar badge cell — idle until the nav mounts it *)
-  Workspace_badges.Due_count.mount ctx 0;
-  if not (Workspace_badges.Due_count.ready ()) then ()
-  else Workspace_badges.update_due_count ();
+  List.iter (fun (item : Slots.navigation) -> item.mount ctx)
+    (Slots.navigation ());
   let native = Ui_services.env_native_block_controls () in
   let hovered = Signal.state ctx.ui_scheduler false in
   let show_edit button =
@@ -627,7 +619,7 @@ let nav_group ms st =
                                 (Router.go_to_journals_target ()))))
                        ())
                     :: nav_items ~active_route:route
-                         ~flashcards:(Model.flashcards_enabled model)
+                         ~model
                          (checked, tag_uuids)
                   ))
                 ms (Signal.value st.Sidebar_state.nav_checked) (Signal.value st.nav_tag_uuids)
@@ -648,7 +640,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
     else
       (* cljs page-name -> redirect-to-page! prefers :block/uuid so the
          hash is #/page/<uuid>, matching master's recent/favorite clicks. *)
-      Page_navigation.navigate_to_page
+      Navigation.navigate_to_page
         ?open_known:(if Ui_services.env_native_block_controls () then Some Router.open_sidebar_page else None)
         lp_ref
   in
@@ -1102,7 +1094,7 @@ let when_enabled ms render =
 let panel ms st ~graph =
   Lui_elements.scoped (fun context ->
     reactive (fun _ ->
-      match Workspace_sdk.Sidebar.content () with
+      match Workspace.Sidebar.content () with
       | `Surface key ->
           column ~grow:1. ~min_height:0
             [ Plugin_popup_view.widgets Sidebar_widget; Plugin_popup_view.sidebar ~key ]
@@ -1118,7 +1110,7 @@ let panel ms st ~graph =
           Ui_components.with_props [Ui_components.Prop.position `relative]
             (column ~key:"ls-wrap" ~grow:1. ~min_height:0 ~margin_top:4 ~style_class:"wrap"
               (slots @ [contents ms body])))
-      (Workspace_sdk.Sidebar.revision context))
+      (Workspace.Sidebar.revision context))
 
 let menus (ms : Model.t Signal.signal) : t =
   let st = Sidebar_state.ensure ms in

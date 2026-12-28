@@ -3004,8 +3004,8 @@ let on_click ev =
                            entry, leaving history.back() stuck on the
                            zoom route *)
                         ev.Ui_services.prevent_default ();
-                        if Sidebar_state.tab_modifier ~ctrl:ev.ctrl ~meta:ev.meta then
-                          Sidebar_state.open_ref_in_tab u
+                        if Page_navigation.tab_modifier ~ctrl:ev.ctrl ~meta:ev.meta then
+                          Page_navigation.open_ref_in_tab u
                         else if ev.Ui_services.shift then Layout_state.open_beside u
                         else A.zoom_to u
                     | None -> ())

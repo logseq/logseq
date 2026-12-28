@@ -1,18 +1,23 @@
-(copy_files ../../../core_plugins/layout/test/layout_test.ml)
-(copy_files ../../../core_plugins/sidebar/test/*.ml)
-(copy_files ../../../core_plugins/flashcards/test/flashcards_test.ml)
-(copy_files ../../../core_plugins/chats/test/chats_test.ml)
-(copy_files ../../../core_plugins/terminal/test/terminal_test.ml)
+(copy_files ../../../core_plugins/sidebar/test/test_drive_sidebar.ml)
+
+(library
+ (name plugin_test_support)
+ (wrapped false)
+ (modes melange)
+ (modules test_check stub_dom fake_worker plugin_test)
+ (libraries logseq_ui_web_services logseq_ui_host_web melange.js)
+ (preprocess (pps melange.ppx)))
 
 (melange.emit
  (target ui_test)
- (modules test_main test_check plugin_test
-         layout_test sidebar_test flashcards_test chats_test terminal_test stub_dom fake_worker test_drive
+ (modules test_main test_drive
          test_drive_sidebar test_lui_apply unicode_edits edit_model_test edit_view_test
          edit_view_web_test edit_flow_test editor_bench editor_probe views_drive
          shared_ui_regression_test ui_dom_web_regression_test theme_web_test bug_report_drive handbook_scenarios handbook_drive
          parity_drive_test structure_sync_test)
  (module_systems commonjs)
- (libraries logseq_ui_web_services logseq_ui logseq_subs logseq_ui_scenarios melange.js)
+ (libraries plugin_test_support
+   core_layout_tests core_sidebar_tests core_flashcards_tests core_chats_tests core_terminal_tests
+   logseq_ui_web_services logseq_ui logseq_subs logseq_ui_scenarios melange.js)
  (preprocess
   (pps melange.ppx)))

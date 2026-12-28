@@ -1133,7 +1133,7 @@ let plugin_media_element ~is_video ~source ~width ~height : Lui_elements.t =
 
 let open_pdf_asset ?(shift = false) ~uuid ~ext ~(b : Model.block) mod_click =
   match b.block_asset_url with
-  | Some url when http_media_url url -> Browser_pane.open_link ~shift url
+  | Some url when http_media_url url -> Plugin_slots.open_link ~shift url
   | _ when mod_click -> Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
   | _ -> Pdf_assets.open_pdf_file ~uuid ~ext ~b
 
@@ -1507,7 +1507,7 @@ let open_table_file ~uuid ~ext ~label:_ ~shift ~new_window value =
     if ext = "pdf" then open_pdf_asset ~uuid ~ext ~b new_window
     else Platform.open_url (asset_source (uuid ^ "." ^ ext)) in
   match b.Model.block_asset_url with
-  | Some url when http_media_url url -> Browser_pane.open_link ~shift url
+  | Some url when http_media_url url -> Plugin_slots.open_link ~shift url
   | Some url when url <> "" ->
       if ext = "pdf" && Option.is_some (Pdf_assets.external_pdf_path url) then open_local ()
   | _ ->

@@ -1,3 +1,4 @@
+open Plugin_api
 (* Flashcards modal state — deck list (logseq.class/Cards blocks), the
    selected deck, and the due card blocks for it.
 
@@ -37,14 +38,14 @@ type t =
   ; session : int ref
   }
 
-module Pane = Workspace_sdk.Pane
+module Pane = Workspace.Pane
 let provider = lazy (Pane.describe "logseq.flashcards")
 let descriptor () = Lazy.force provider
 type review = { next: string; children: bool; reveal: bool;
                 prompt: string option; actions: string list }
 
 let review_view cloze phase =
-  let open Workspace_sdk in
+  let open Workspace in
   let data = Pane.view (descriptor ()) ["phase", String phase; "cloze", Bool cloze] in
   { next = string (member "next" data); children = boolean (member "children" data);
     prompt = Json.as_string (member "prompt" data);
@@ -487,7 +488,7 @@ let add_cards_block st =
            in
            if active st r session then (
              close st;
-             Page_navigation.navigate_to_page uuid);
+             Navigation.navigate_to_page uuid);
            Js.Promise.resolve ())
 
 let reset_review st =

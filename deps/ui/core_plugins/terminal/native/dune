@@ -1,0 +1,26 @@
+(copy_files ../../../../../core_plugins/terminal/native/*)
+
+(rule
+ (targets libghostty-vt.a (dir Headers))
+ (action
+  (bash "case '%{os_type}' in Win32) py=python;; *) py=python3;; esac; exec $py '%{dep:build_ghostty.py}' '%{os_type}' '%{system}' '%{architecture}'")))
+
+(rule
+ (target ghostty_link_flags.sexp)
+ (action
+  (with-stdout-to %{target}
+   (bash "case '%{os_type}' in Win32) printf '(-lntdll -lkernel32)';; *) printf '()';; esac"))))
+
+
+(library
+ (name core_terminal_native)
+ (wrapped false)
+ (modes native)
+ (foreign_archives ghostty-vt)
+ (c_library_flags (:standard (:include ghostty_link_flags.sexp)))
+ (foreign_stubs
+  (language c)
+  (names ghostty_stubs)
+  (extra_deps Headers) (flags (:standard -IHeaders)))
+ (libraries logseq_plugin_api_native lui.plugin_terminal)
+ (preprocess (pps lui.ppx)))

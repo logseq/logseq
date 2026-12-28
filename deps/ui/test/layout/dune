@@ -1,0 +1,8 @@
+(copy_files ../../../../core_plugins/layout/test/layout_test.ml)
+
+(library
+ (name core_layout_tests)
+ (wrapped false)
+ (modes melange)
+ (libraries plugin_test_support core_layout_web)
+ (preprocess (pps melange.ppx)))

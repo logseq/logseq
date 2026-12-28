@@ -22,13 +22,25 @@
 (library
  (name probe_support)
  (modules probe_support)
- (libraries logseq_ui_native unix threads.posix))
+ (libraries logseq_ui_host_native unix threads.posix))
 
-(executables
- (names ui_probe browser_probe chats_probe)
- (modules ui_probe browser_probe chats_probe)
+(executable
+ (name ui_probe)
+ (modules ui_probe)
  (modes native)
- (libraries probe_support logseq_ui_native unix threads.posix))
+ (libraries probe_support logseq_ui_native))
+
+(executable
+ (name browser_probe)
+ (modules browser_probe)
+ (modes native)
+ (libraries probe_support core_browser_native))
+
+(executable
+ (name chats_probe)
+ (modules chats_probe)
+ (modes native)
+ (libraries probe_support core_chats_native))
 
 (executable
  (name package_probe)
@@ -61,10 +73,16 @@
 (library
  (name workspace_bench)
  (modules workspace_bench)
- (libraries logseq_ui_native unix))
+ (libraries logseq_ui_host_native unix))
 
-(tests
- (names layout_provider_test flashcards_provider_test)
- (modules layout_provider_test flashcards_provider_test)
+(test
+ (name layout_provider_test)
+ (modules layout_provider_test)
  (modes native)
- (libraries workspace_bench logseq_ui_native unix threads.posix))
+ (libraries workspace_bench core_layout_native))
+
+(test
+ (name flashcards_provider_test)
+ (modules flashcards_provider_test)
+ (modes native)
+ (libraries workspace_bench core_flashcards_native))

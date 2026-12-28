@@ -92,8 +92,7 @@ let main root =
       Settings_view.apply_theme_dom (if dark then "dark" else "light"));
   Keyboard_capture.install ();
   Pane_driver_web.install ();
-  Pane_plugins.register Chats ~icon:"messages"
-    ~create:(fun () -> Core_plugins.chats) Chats_pane.view;
+  Installed_plugins.install ();
   install_error_reporting ();
   let registry = Lui_extension.registry () in
   Logseq_emoji.register registry;

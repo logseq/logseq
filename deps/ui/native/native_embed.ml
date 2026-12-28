@@ -725,17 +725,7 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
   Logseq_katex.register registry;
   Logseq_editor.register registry;
   Settings_server_view.agent_access := Agent_controls.mcp_view;
-  Pane_plugins.register Chats ~icon:"messages"
-    ~create:(fun () -> Core_plugins.chats) Chats_pane.view;
-  Browser_pane.register registry;
-  Pane_plugins.register Browser ~icon:"world"
-    ~create:(fun () -> Layout_model.Browser "") Browser_pane.view;
-  Terminal_pane.register registry;
-  Pane_plugins.register Terminal ~icon:"terminal"
-    ~create:(fun () -> Layout_model.Terminal (Ui_services.env_random_uuid ()))
-    (fun ~frame id session -> frame None
-      (Lui_elements.column ~grow:1. ~min_height:0 ~min_width:0 ~padding_horizontal:12
-        ~padding_vertical:6 [Terminal_pane.view id session]));
+  Native_plugins.install registry;
   let app =
     let view = match window with
       | Quick_capture _ -> View.quick_capture
@@ -780,7 +770,7 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
       | Some app -> Some (ext_snapshot (Lui_app.runtime app) id)
       | None -> None);
   Platform.pre_dispatch_hook := Dom_ext.note_input_event;
-  Platform.post_dispatch_hook := Dom_ext.default_event ~open_link:Browser_pane.open_link;
+  Platform.post_dispatch_hook := Dom_ext.default_event ~open_link:Plugin_slots.open_link;
   (match Sys.getenv_opt "LOGSEQ_DUMP" with
    | Some _ ->
        Platform.add_document_listener "click" (fun payload ->
@@ -1341,8 +1331,7 @@ let keyboard_event node payload values =
 let dispose () =
   with_entry_lock (fun () ->
     Agent_host.invalidate ();
-    Chats_pane.shutdown ();
-    Terminal_pane.shutdown ();
+    Native_plugins.shutdown ();
     Daemon_client.dispose ();
     Native_backup.stop ();
     Editor_actions.cancel_clipboard_actions ();

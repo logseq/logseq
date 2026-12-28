@@ -81,3 +81,7 @@ let run ~finish =
     (Runtime.signal_get st.open_menu = "");
   if not was_open then toggle ();
   class_navigation ~finish
+
+let () =
+  Installed_plugins.install ();
+  Plugin_test.run run

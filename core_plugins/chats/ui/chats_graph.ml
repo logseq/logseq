@@ -1,3 +1,4 @@
+open Plugin_api
 (* A thread is a direct child of Chats. Only the two visible message blocks
    form a turn. Read only the selected thread when opening history. *)
 open Promise_ext

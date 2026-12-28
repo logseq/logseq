@@ -1,3 +1,4 @@
+open Plugin_api
 (* A submission owns its attachments. The editor is immediately available for
    another draft, including while the previous answer is being committed. *)
 module C = Chats_client

@@ -58,3 +58,60 @@ let navigate_to_page ?open_known target =
             (* cljs treats a nil route-info as navigable *)
             go target;
             Js.Promise.resolve ()))
+
+let click_target sel (ev : Ui_services.ev) =
+  match ev.Ui_services.target with
+  | Some tgt -> tgt.Ui_services.closest sel
+  | None -> None
+
+let recent_ids_of_storage repo =
+  match Ui_services.storage_get "recent-pages" with
+  | Some s -> (
+      try
+        match Edn.parse s with
+        | Wire.Map kvs -> (
+            match
+              List.find_map
+                (fun (k, v) ->
+                  match k with
+                  | Wire.String r | Wire.Keyword r | Wire.Symbol r ->
+                      if r = repo then Some v else None
+                  | _ -> None)
+                kvs
+            with
+            | Some v -> List.filter_map Wire.as_int (Wire.elems v)
+            | None -> [])
+        | _ -> []
+      with _ -> [])
+  | None -> []
+
+let page_set_tags =
+  [ "page-membership"; "page-lookup"; "route-page"; "journals"
+  ; "recycle-roots"; "class-tree" ]
+
+let page_set_hits affected =
+  affected = [] || List.exists (fun key ->
+    Option.exists (fun tag -> List.mem tag page_set_tags) (Subs_state.key_tag key)) affected
+
+let page_ref_target ev = click_target "a.page-ref, a.tag" ev
+
+let page_ref_destination el =
+  (* UUID refs carry data-uuid since their resolved titles can change.
+     Tag chips keep the UUID on the .block-tag wrapper. *)
+  match el.Ui_services.attr "data-uuid" with
+  | Some u when u <> "" -> Some u
+  | _ ->
+      match
+        Option.bind (el.Ui_services.closest ".block-tag[data-tag-uuid]")
+          (fun chip -> chip.Ui_services.attr "data-tag-uuid")
+      with
+      | Some u when u <> "" -> Some u
+      | _ -> el.Ui_services.attr "data-ref"
+
+let open_ref_in_tab ref_ =
+  Page_ops.cancel_title_navigation ();
+  Option.iter (fun lst -> Layout_state.open_in_new_workspace lst (Layout_model.Page ref_))
+    !Layout_state.st_ref
+
+let tab_modifier ~ctrl ~meta =
+  Option.is_some !Layout_state.st_ref && (if Ui_services.env_is_mac () then meta else ctrl)

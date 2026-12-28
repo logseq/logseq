@@ -1,0 +1,8 @@
+(copy_files ../../../../core_plugins/sidebar/test/sidebar_test.ml)
+
+(library
+ (name core_sidebar_tests)
+ (wrapped false)
+ (modes melange)
+ (libraries plugin_test_support core_sidebar_web)
+ (preprocess (pps melange.ppx)))

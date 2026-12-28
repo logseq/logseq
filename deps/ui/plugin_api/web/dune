@@ -1,0 +1,8 @@
+(copy_files ../plugin_api.ml)
+
+(library
+ (name logseq_plugin_api_web)
+ (wrapped false)
+ (modes melange)
+ (libraries logseq_ui_host_web)
+ (preprocess (pps melange.ppx lui.ppx)))
