@@ -30,6 +30,9 @@ let graph_export_payload data =
       && (match pages with Some (Wire.Array _ | Wire.List _) | None -> true | _ -> false)
 
 let finish_import ~nav_at_start repo =
+  (* Acknowledge only after the imported graph is visible in durable local
+     metadata; navigation can be interrupted or delayed by the user. *)
+  Graphs_ops.remember_open repo;
   Toast.success (T.t "import/file-finished");
   Ui_services.timers_later ~ms:4000 (fun () ->
       ignore (Graphs_ops.refresh ());
