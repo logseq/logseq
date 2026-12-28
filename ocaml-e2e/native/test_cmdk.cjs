@@ -577,6 +577,9 @@ test('native-escape-clears-the-block-selection', () => withHost(async fixture =>
   };
   await check('a page');
   await send('click', { target: { identifier: 'split-add' } });
+  await splitInput(send);
+  await waitFor('recent pages', 3000, async () => (await contents()).length > 0);
+  assert.equal((await contents()).length, 1);
   await splitQuery(send, 'Contents');
   await send('key', { key: 'Return' });
   await delay(1200);
@@ -675,6 +678,9 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
   await key('Escape');
   await key('Escape');
   await send('click', { target: { identifier: 'split-add' } });
+  await splitInput(send);
+  await waitFor('recent pages', 3000, async () => (await contents()).length > 0);
+  assert.equal((await contents()).length, 1);
   await splitQuery(send, 'Contents');
   await key('Return');
   await delay(1000);
@@ -1914,6 +1920,25 @@ test('native-split-terminal-selection', { skip: process.platform !== 'darwin' },
     assert.equal(raw(), text + '\x03', 'pane shortcuts must not send escape sequences');
   }));
 
+test('New split offers Contents before searching or visiting the page', () => withHost(async fixture => {
+  const send = (op, fields) => request(fixture, op, fields);
+  const nodes = async () => (await send('tree', { visible: true })).nodes;
+  await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  await send('click', { target: { identifier: 'split-add' } });
+  await splitInput(send);
+  const contents = async () => (await nodes()).filter(n => n.identifier?.startsWith('split-result-') &&
+    (n.text === 'Contents' || n.label === 'Contents'));
+  await waitFor('Contents shortcut', 3000, async () => (await contents()).length === 1);
+  await send('click', { target: { id: (await contents())[0].id } });
+  await waitFor('Contents in the new pane', 5000, async () => paneTitle(await nodes(), 3) === 'Contents');
+  await send('click', { target: { identifier: 'split-add' } });
+  await splitInput(send);
+  await waitFor('recent pages', 3000, async () => (await contents()).length > 0);
+  assert.equal((await contents()).length, 1);
+  await splitQuery(send, 'Contents');
+  assert.equal((await contents()).length, 1);
+}));
+
 test('New split moves the highlight without flashing both rows', { skip: process.platform !== 'darwin' }, () =>
   withHost(async fixture => {
     const send = (op, fields = {}) => request(fixture, op, fields);
@@ -1937,10 +1962,34 @@ test('New split moves the highlight without flashing both rows', { skip: process
     await send('key', { key: 'Down' });
     await delay(40);
     assert.deepEqual(await backgrounds(), [plain, selected]);
+    await send('scroll', { ...pointIn(rows[0].rect), dy: 0 });
+    await send('wait');
+    assert.deepEqual(await backgrounds(), [selected, plain]);
+    await send('key', { key: 'Down' });
+    await send('wait');
+    assert.deepEqual(await backgrounds(), [plain, selected]);
   }, { prepare(dir) {
     captureDir = dir;
     return { LUI_GPU: 'cocoa', LOGSEQ_NATIVE_TREEDUMP: '1', LOGSEQ_NATIVE_SCENE_CAPTURE: join(dir, 'scene') };
   } }));
+
+test('hovering old split results during a search cannot change the new selection', () => withHost(async fixture => {
+  const send = (op, fields) => request(fixture, op, fields);
+  const visible = async () => (await send('tree', { visible: true })).nodes;
+  await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  await send('click', { target: { identifier: 'split-add' } });
+  const field = await splitInput(send);
+  const id = field.identifier.slice('split-search-'.length);
+  const old = await waitFor('last initial choice', 5000, async () =>
+    (await visible()).find(n => n.identifier?.startsWith('split-result-') && n.text === 'Contents'));
+  const title = 'Narrow results';
+  await send('type', { text: title });
+  await send('scroll', { ...pointIn(old.rect), dy: 0 });
+  await waitFor('new result', 5000, async () =>
+    (await visible()).some(n => n.identifier === 'split-result-' + id + '-0' && n.text?.includes(title)));
+  await send('key', { key: 'Return' });
+  await waitFor('new page', 5000, async () => paneTitle(await visible(), id) === title);
+}));
 
 test('native-split-search-keeps-results', () => withHost(async fixture => {
   const send = (op, args) => request(fixture, op, args);
