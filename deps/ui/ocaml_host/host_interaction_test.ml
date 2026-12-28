@@ -1380,3 +1380,34 @@ let () =
   let actions = Ui.handle ui store rects (Input.Key_down (Return, Input.mods_none, false)) in
   check "Enter after moving directly to Copy activates Copy"
     (List.exists (function Dispatch (Press 6) -> true | _ -> false) actions)
+
+let () =
+  (* A promoted popup escapes the scroll clip of every ancestor outside
+     itself, while ordinary content inside the popup stays clipped by the
+     popup surface when that surface scrolls. *)
+  let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1, Scroll); CreateNode (2, Popover); CreateNode (3, Column);
+      CreateNode (4, DropdownMenu); CreateNode (5, MenuItem); CreateNode (6, MenuItem);
+      CreateNode (7, Column);
+      InsertChild (1,2,0); InsertChild (2,3,0); InsertChild (3,4,0);
+      InsertChild (4,5,0); InsertChild (2,6,1); InsertChild (1,7,1) ];
+  let rect_of = function
+    | 1 -> Lui_scene.rect 0. 0. 800. 600.
+    | 2 -> Lui_scene.rect 10. 10. 100. 34.
+    | 4 -> Lui_scene.rect 120. 100. 80. 15.
+    | _ -> Lui_scene.rect 0. 0. 0. 0. in
+  let clip id frame = Host_interaction.clip_to_scroll_ancestors ~store ~rect_of id frame in
+  let item_frame = Lui_scene.rect 120. 100. 80. 20. in
+  check "A nested promoted popup escapes the collapsed parent popover clip"
+    (clip 4 item_frame = item_frame);
+  check "Menu items inside the nested popup escape the parent popover clip"
+    ((clip 5 item_frame).h > 0.);
+  check "Ordinary rows inside the popover stay clipped by its scroll frame"
+    ((clip 6 item_frame).h = 0.);
+  check "Ordinary content outside any popup keeps its ancestor scroll clip"
+    ((clip 7 (Lui_scene.rect 0. 590. 40. 40.)).h = 10.);
+  Lui_store.apply_op store (SetProp (4, Overflow, StringValue "scroll"));
+  let clipped_by_own_popup = clip 5 item_frame in
+  check "Items inside a scrollable popup are still clipped by the popup surface"
+    (clipped_by_own_popup.h = 15. && clipped_by_own_popup.x = 120.)
