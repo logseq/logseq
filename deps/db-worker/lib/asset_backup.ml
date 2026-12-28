@@ -25,6 +25,22 @@ let current repo =
   | Some display, Some confirmed -> Datascript.db display, Datascript.db confirmed
   | _ -> failwith "ZIP export requires an open graph"
 
+let required confirmed =
+  let open Datascript in
+  let files =
+    datoms confirmed Aevt ~a:"logseq.property.asset/type" ()
+    |> Seq.filter_map (fun (d : datom) ->
+        match find_datom confirmed Eavt ~e:d.e ~a:"logseq.property.asset/external-url" () with
+        | Some { v = String url; _ } when url <> "" -> None
+        | _ ->
+            match d.v, find_datom confirmed Eavt ~e:d.e ~a:"block/uuid" () with
+            | String ext, Some { v = (Uuid uuid | String uuid); _ } ->
+                Some (Wire.String (uuid ^ "." ^ ext))
+            | _ -> failwith "Invalid ZIP asset reference")
+    |> List.of_seq
+  in
+  Wire.Keyword "required-assets", Wire.Array files
+
 let exclusions repo (display, confirmed) =
   let open Datascript in
   let shown, stored = current repo in

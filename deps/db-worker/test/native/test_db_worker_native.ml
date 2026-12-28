@@ -2446,7 +2446,9 @@ let test_backup_undo_assets () =
     let conn = open_graph () in
     check "exclusion survives reopening" (excluded () = deleted);
     add conn "png";
-    check "undo restores file to backup" (excluded () = Some (Wire.Array []));
+    let restored = invoke "thread-api/export-zip-snapshot" [Wire.String repo] in
+    check "undo restores file to backup" (Wire.get "excluded-assets" restored = Some (Wire.Array []));
+    check "ZIP requires the restored local file" (Wire.get "required-assets" restored = deleted);
     let server = create_conn ~schema:(Db_schema.schema ()) () in
     Sync_state.set_server_conn repo server;
     Fun.protect ~finally:(fun () -> Sync_state.drop_server_conn repo) (fun () ->
