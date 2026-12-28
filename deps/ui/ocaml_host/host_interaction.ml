@@ -97,6 +97,17 @@ let context_anchor store menu pointer =
   if menu <> 0 && Lui_store.kind store menu = "context-menu" then Some pointer
   else None
 
+(* Closing a property submenu restores focus to its trigger for keyboard
+   navigation. Pointer dismissal must not paint that focus as a hover. *)
+let property_menu_paint_state store ~keyboard ~hovered id (state : Lui_paint.state) =
+  if (state.focused || state.hovered) && not keyboard && Lui_store.kind store id = "menu-item" then
+    match Lui_store.string_prop store id "accessibility-identifier" with
+    | Some name when String.starts_with ~prefix:"property-submenu-trigger-" name ->
+        let over = hovered = id || (hovered <> 0 && Lui_query.is_desc store hovered id) in
+        {state with hovered=over; focused=false; focus_within=false; focus_visible=false}
+    | _ -> state
+  else state
+
 (* Only rows inside an open menu can expand on hover. A gap between
    panels is not an exit. Crossing a sibling row closes the child. *)
 let hover_submenu ui store path =
