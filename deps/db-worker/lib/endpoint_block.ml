@@ -1470,7 +1470,9 @@ let wrap_parse_block ?(preserve_relations = false) ?cached_refs
       let inline_ast = lazy
         (Gp_mldoc.to_edn_format ~content:(Unicode.trim title) ~format:"markdown") in
       let parsed =
-        if Clj_value.truthy display_type_v || Unicode.trim title = "" then bm
+        (* Quotes are prose and carry ordinary content refs; only source
+           display types suppress extraction. *)
+        if code_or_math || Unicode.trim title = "" then bm
         else parse_block_extract ~user_config ?date_formatter db bm title
             (Lazy.force inline_ast)
       in
@@ -1487,6 +1489,12 @@ let wrap_parse_block ?(preserve_relations = false) ?cached_refs
         match Block_map.attr_value bm "block/uuid" with
         | Some u -> Block_map.put merged "block/uuid" u
         | None -> merged
+      in
+      let merged =
+        match Block_map.attr_value bm "logseq.property.node/display-type" with
+        | Some display_type when Clj_value.truthy display_type ->
+            Block_map.put merged "logseq.property.node/display-type" display_type
+        | _ -> merged
       in
       let merged =
         match Block_map.attr_value bm "block/level" with

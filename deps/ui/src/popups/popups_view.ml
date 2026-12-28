@@ -395,10 +395,11 @@ let ac_inner (st : S.t) : t =
                 box ~key:("grp" ^ g.g_key)
                   (text ~key:"ghdr"
                      ~style_class:"ui__ac-group-name" ~padding_horizontal:8
-                     ~padding_vertical:8
-                     ~font_size:"0.75rem" ~line_height:"1rem" ~font_weight:500
-                     ~foreground:"hsl(var(--popover-foreground) / 0.2)"
-                     ~value:(Option.value ~default:"" g.g_hdr)
+                     ~padding_vertical:6
+                     ~font_size:"0.75rem" ~line_height:"1rem" ~font_weight:600
+                     ~letter_spacing:0.5
+                     ~foreground:"hsl(var(--muted-foreground))"
+                     ~value:(String.uppercase_ascii (Option.value ~default:"" g.g_hdr))
                      []
                    :: List.map row g.g_items)) ] ])
   in

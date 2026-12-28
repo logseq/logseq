@@ -305,13 +305,12 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
     if items = [] then [] else section (I.t "ui/frequently-used") items
   in
   let render_row = function
-    | `Heading label ->
-      Ui_components.with_props
-        [Ui_components.Prop.line_height "16px"; Ui_components.Prop.padding_bottom 4]
-      (box ~height:22 ~min_height:22 ~shrink:0. ~margin_left:8 ~padding_horizontal:4 ~style_class:"hd"
+    | `Heading (first, label) ->
+      box ~height:24 ~min_height:24 ~shrink:0. ~margin_left:8
+        ~margin_top:(if first then 2 else 8) ~padding_horizontal:4 ~style_class:"hd"
         [text ~as_:`Strong ~style_class:"ls-ep-section-title" ~value:label
-          ~font_size:"0.75rem" ~line_height:"16px" ~font_weight:500
-          ~foreground:"var(--lx-gray-07, var(--ls-quaternary-background-color, var(--rx-gray-07)))" []])
+          ~font_size:"0.75rem" ~line_height:"16px" ~font_weight:600 ~letter_spacing:0.3
+          ~foreground:"hsl(var(--muted-foreground))" []]
     | `Cells items ->
       row ~gap:4 ~height:36 ~min_height:36 ~min_width:0 ~shrink:0.
         ~padding_horizontal:8 (List.map item_btn items)
@@ -403,10 +402,10 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
         if items = [] then []
         else section (I.tf "icon/matched-count" [string_of_int (List.length items)]) items
     in
-    let static_section (label, rows) =
+    let static_section ~first (label, rows) =
       let row_count = List.length rows in
       let body_height = 8 + (row_count * 36) + (Int.max 0 (row_count - 1) * 4) in
-      [render_row (`Heading label);
+      [render_row (`Heading (first, label));
        column ~gap:4 ~padding_vertical:4 ~height:body_height ~min_height:body_height ~shrink:0.
          (List.map (fun items -> render_row (`Cells items)) rows)]
     in
@@ -415,14 +414,16 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
         scroll ~grow:1. ~min_height:0 ~padding:0
           ~foreground_signal:(reactive (fun s ->
             Option.value s.preset ~default:"inherit") sv)
-          [column ~gap:0 (List.concat_map static_section rows)]
+          [column ~gap:0 (List.concat (List.mapi (fun i sec -> static_section ~first:(i = 0) sec) rows))]
       else
         match List.rev rows with
         | [] -> column ~grow:1. []
         | (label, items) :: prefix ->
+            let prefix = List.rev prefix in
             let sections =
-              List.concat_map (fun section -> static_section section @ [box ~height:4 ~min_height:4 ~shrink:0. []]) (List.rev prefix)
-              @ [render_row (`Heading label)]
+              List.concat (List.mapi (fun i sec ->
+                static_section ~first:(i = 0) sec @ [box ~height:4 ~min_height:4 ~shrink:0. []]) prefix)
+              @ [render_row (`Heading (prefix = [], label))]
             in
             if Lui_ui.host context = Lui_protocol.GenericHost then
               let groups = Array.mapi (fun index rows -> index, rows) (Array.of_list (chunks 4 items)) in

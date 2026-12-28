@@ -158,6 +158,12 @@ val thread_api_get_block_refs :
   block_id:Cli_primitive.db_id ->
   Melange_edn_melange.any Cli_effect.t
 
+val thread_api_get_tag_instance_count :
+  invoke_config ->
+  repo:Cli_primitive.repo ->
+  tag_id:Cli_primitive.db_id ->
+  int Cli_effect.t
+
 val thread_api_get_e2ee_password :
   invoke_config -> refresh_token:string -> Melange_edn_melange.any Cli_effect.t
 

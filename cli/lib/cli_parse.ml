@@ -314,7 +314,16 @@ let allowed_options_for_path path =
       |]
   else if path2 path "upsert" "property" then
     option_names
-      [| "id"; "name"; "type"; "cardinality"; "classes"; "hide"; "public" |]
+      [|
+        "id";
+        "name";
+        "type";
+        "cardinality";
+        "classes";
+        "ui-position";
+        "hide";
+        "public";
+      |]
   else if
     path2_any path "search"
       (option_names [| "block"; "page"; "property"; "tag" |])
@@ -592,6 +601,13 @@ let validate_option_values path options =
         validate_member_option "shell"
           (Vec.of_array [| "zsh"; "bash" |])
           options
+      else if path2 path "upsert" "property" then
+        (match Vec.assoc_opt "ui-position" options with
+        | Some None ->
+            Error (Error.invalid_options "--ui-position requires a value")
+        | _ ->
+            validate_member_option "ui-position" Property.ui_position_choices
+              options)
       else if path2 path "upsert" "task" then
         Error.bind (validate_pos_value options) (fun () ->
             Error.bind (validate_time_option "scheduled" options) (fun () ->
@@ -770,6 +786,9 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
                     (option_value "cardinality" options)
                     Property.cardinality_of_string;
                 classes_edn = option_value "classes" options;
+                ui_position =
+                  Option.bind (option_value "ui-position" options)
+                    Property.ui_position_of_string;
                 hide = bool_option_value "hide" options;
                 public = bool_option_value "public" options;
               }))

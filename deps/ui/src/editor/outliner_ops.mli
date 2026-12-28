@@ -212,6 +212,7 @@ val apply_and_refresh_result :
 val fetch_block_by_uuid : string -> string -> Model.block option Js.Promise.t
 val resync_open_editor : ?force:bool -> unit -> unit Js.Promise.t
 val flush_pending_save : unit -> unit Js.Promise.t
+val flush_pending_save_for_unload : unit -> unit Js.Promise.t
 val history_cursor : Wire.t -> Wire.t option
 val undo : ?owner:refresh_owner -> unit -> unit Js.Promise.t
 val redo : ?owner:refresh_owner -> unit -> unit Js.Promise.t

@@ -353,11 +353,33 @@ let prepare_input_block conn parse_options block =
         not (String.exists (String.contains "#`~$:{}()\\\r\n*_<>!|=^]-") title)
     | _ -> false
   in
+  let preserve_existing =
+    Cljs_map.get parse_options "logseq.outliner.input/preserve-existing-relations?"
+    = Some (Wire.Bool true)
+  in
   let parsed =
-    if plain then Block_map.put (Block_map.remove_attr block "block/tags") "block/refs" (Vector [])
+    let cached_refs = Option.fold ~none:[] ~some:(fun e ->
+        List.map input_ref_summary (Ldb.ref_ents e "block/refs")) existing in
+    if preserve_existing then
+      let cached_tags = Option.fold ~none:[] ~some:(fun e ->
+          List.map input_ref_summary (Ldb.ref_ents e "block/tags")) existing in
+      (* Autocomplete drafts are visible user input, but their active query is
+         not confirmed reference syntax. Freeze the previously committed
+         relations; the next ordinary save reparses and canonicalizes them. *)
+      let block =
+        match Block_map.string_attr block "block/title" with
+        | Some title ->
+            Block_map.put block "block/title"
+              (String (Db_content.title_ref_to_id_ref title cached_refs))
+        | None -> block
+      in
+      Block_map.put
+        (Block_map.put (Block_map.remove_attr block "block/tags")
+           "block/refs" (Vector cached_refs))
+        "block/tags" (Vector cached_tags)
+    else if plain then
+      Block_map.put (Block_map.remove_attr block "block/tags") "block/refs" (Vector [])
     else
-      let cached_refs = Option.fold ~none:[] ~some:(fun e ->
-          List.map input_ref_summary (Ldb.ref_ents e "block/refs")) existing in
       let user_config = Option.fold ~none:[] ~some:block_map_of_wire
           (Cljs_map.get parse_options "user-config") in
       let date_formatter = Option.value

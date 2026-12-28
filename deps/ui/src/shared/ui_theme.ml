@@ -629,5 +629,9 @@ let to_service (s : snapshot) : Ui_services.theme_snapshot =
   ; palette_overrides = s.palette_overrides
   }
 
+let apply_listeners : (string -> unit) list ref = ref []
+let on_apply f = apply_listeners := f :: !apply_listeners
+
 let apply effective =
-  Ui_services.theme_apply_snapshot (to_service (snapshot (mode_of_string effective)))
+  Ui_services.theme_apply_snapshot (to_service (snapshot (mode_of_string effective)));
+  List.iter (fun f -> f effective) !apply_listeners
