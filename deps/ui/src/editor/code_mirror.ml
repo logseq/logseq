@@ -636,6 +636,9 @@ let pick_lang uuid lang =
               (Wire.String lang) ]);
      Js.Promise.resolve ())
 
+(* Web selections already use the mode catalog's display name. *)
+let language_label lang = lang
+
 let open_lang_picker uuid =
   ignore
     (let* () = ensure_core () in

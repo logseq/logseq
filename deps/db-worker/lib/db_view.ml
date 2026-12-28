@@ -844,7 +844,7 @@ let prop_type_kw (property : entity option) : string option =
       | _ -> None)
 
 (* Node titles can be shared across pages. Keep distinct node identities. *)
-let distinct_choices ~property maps =
+let distinct_choices ~property ~property_ident maps =
   let field = if prop_type_kw property = Some "node" then "value" else "label" in
   let seen = Hashtbl.create 7 in
   Seq.filter
@@ -853,6 +853,8 @@ let distinct_choices ~property maps =
          match w with
          | Wire.Map _ ->
              (match Wire.get field w with
+              | Some (Wire.String s) when property_ident = "logseq.property.code/lang" ->
+                  Wire.String (Unicode.lowercase s)
               | Some l -> l
               | None -> Wire.Nil)
          | _ -> Wire.Nil
@@ -1119,7 +1121,7 @@ let property_values_seq db (property_ident : attr) ~view_id
           ; (Wire.Keyword "value", id_uuid_map_wire dv) ]) values
     | _ -> values
   in
-  distinct_choices ~property values
+  distinct_choices ~property ~property_ident values
 
 let get_property_values_impl db property_ident ~view_id ~query_entity_ids =
   List.of_seq (property_values_seq db property_ident ~view_id ~query_entity_ids)
@@ -1489,6 +1491,17 @@ let match_items (m : value) : value list =
 let value_mem (v : value) (xs : value list) : bool =
   List.exists (fun x -> Util.value_equal x v) xs
 
+(* Existing graphs may contain both the editor's language names and their
+   lowercase spellings. Keep ordinary property comparisons case-sensitive. *)
+let language_key = function
+  | String s -> String (Unicode.lowercase s)
+  | v -> v
+
+let matches_scalar_values ident values items =
+  List.exists (fun value ->
+    let key = if ident = "logseq.property.code/lang" then language_key value else value in
+    value_mem key items) values
+
 let closed_value_ents_of db (prop_eid : entity_id) : entity list =
   List.filter_map
     (fun (d : datom) -> Ldb.ent_of_id db d.e)
@@ -1805,7 +1818,11 @@ let no_filters = { vf_or = false; vf_clauses = []; vf_present = false }
 let parse_clause (v : value) : filter_clause =
   match v with
   | Vector [ Keyword k; Keyword o; m ] | List [ Keyword k; Keyword o; m ] ->
-      { f_ident = k; f_op = o; f_match = m }
+      let f_match =
+        if k = "logseq.property.code/lang" && (o = "is" || o = "is-not") then
+          match m with Set xs -> Set (List.map language_key xs) | _ -> language_key m
+        else m in
+      { f_ident = k; f_op = o; f_match }
   (* cljs destructures [property-ident operator match] — a clause the
      frontend persisted without a match keeps ident/operator and a nil
      match, which eid-clause-match? treats as match-all. *)
@@ -2006,7 +2023,7 @@ let row_matched row_cache filter_cache db (row : entity) (filters : view_filters
         if negate then not found else found
       in
       let raw_hit negate =
-        let found = List.exists (fun v -> value_mem v (match_items c.f_match)) value' in
+        let found = matches_scalar_values c.f_ident value' (match_items c.f_match) in
         if negate then not found else found
       in
       match c.f_op with
@@ -2790,9 +2807,6 @@ let clause_row db (eid : entity_id) (schema : attr_schema) (empty_id : entity_id
        | _ -> false)
   ; r_empty_values = empty_attr_values raw empty_id }
 
-let hits_values (vs : value list) (match_ : value list) : bool =
-  List.exists (fun v -> value_mem v match_) vs
-
 (* raw Ref/Int64 datom values matched against eid lists *)
 let hits_eids (vs : value list) (eids : entity_id list) : bool =
   List.exists
@@ -2818,8 +2832,8 @@ let match_is_clause (row : clause_row) (c : compiled_clause) : bool =
   | m when is_empty_coll m -> true
   | Set _ when row.r_ref ->
       if row.r_treat_as_entity then hits_eids row.r_raw c.c_match_eids
-      else hits_values row.r_contents c.c_match_contents
-  | _ -> hits_values (if row.r_ref then row.r_contents else row.r_raw) scalar_match
+      else matches_scalar_values c.c_schema.s_ident row.r_contents c.c_match_contents
+  | _ -> matches_scalar_values c.c_schema.s_ident (if row.r_ref then row.r_contents else row.r_raw) scalar_match
 
 (* view/match-is-not-clause *)
 let match_is_not_clause (row : clause_row) (c : compiled_clause) : bool =
@@ -2834,8 +2848,8 @@ let match_is_not_clause (row : clause_row) (c : compiled_clause) : bool =
   | m when (not (is_empty_coll m)) && coll_items m <> [] && row.r_empty_values -> true
   | Set _ when row.r_ref ->
       if row.r_treat_as_entity then not (hits_eids row.r_raw c.c_match_eids)
-      else not (hits_values row.r_contents c.c_match_contents)
-  | _ -> not (hits_values (if row.r_ref then row.r_contents else row.r_raw) scalar_match)
+      else not (matches_scalar_values c.c_schema.s_ident row.r_contents c.c_match_contents)
+  | _ -> not (matches_scalar_values c.c_schema.s_ident (if row.r_ref then row.r_contents else row.r_raw) scalar_match)
 
 (* view/number-compare-match — strict cljs number? on contents, JS
    coercion on match; nil match → true *)

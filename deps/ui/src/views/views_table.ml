@@ -395,15 +395,15 @@ let cell_value blk (c : V.column) : W.t =
   | "block/title" | "block.temp/refs-count" | "block/created-at"
   | "block/updated-at" | "block/page" | "block/tags" ->
       Option.value (W.get blk c.V.c_id) ~default:W.Nil
-  | id -> (
-      match W.get blk id with
-      | Some v -> v
-      | None ->
-          Option.value
-            (W.get
-               (Option.value (W.get blk "block/properties") ~default:W.Nil)
-               id)
-            ~default:W.Nil)
+  | id ->
+      let value = match W.get blk id with
+        | Some v -> v
+        | None -> Option.value (Option.bind (W.get blk "block/properties")
+            (fun props -> W.get props id)) ~default:W.Nil in
+      match value with
+      | W.String lang when id = "logseq.property.code/lang" ->
+          W.String (Code_mirror.language_label lang)
+      | _ -> value
 
 (* ---------- cells ---------- *)
 
@@ -502,6 +502,24 @@ let page_title_cell anchor =
     ; Ui_components.Prop.text_overflow `ellipsis ]
     anchor
 
+(* Code is source text, even when it contains macro or link syntax. *)
+let code_title block =
+  Decode.prop_label block "logseq.property.node/display-type" = Some "code"
+
+let code_caption value =
+  String.split_on_char '\n' value |> List.map String.trim |> String.concat " "
+
+let table_title ~uuid ~block value =
+  let plain =
+    if code_title block then Some (code_caption value) else Render_inline.plain_text value in
+  match plain with
+  | Some plain ->
+      text ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+        ~grow:1. ~value:plain []
+  | None ->
+      paragraph ~as_:`Span ~truncate:true ~grow:1.
+        (Render_inline.parse ~self:uuid ~table:true value)
+
 let block_title_cell inst item (c : V.column) : t =
   Lui_elements.scoped (fun context ->
   let hovered = Signal.state context.Lui_ui.ui_scheduler false in
@@ -527,20 +545,13 @@ let block_title_cell inst item (c : V.column) : t =
       ; block_title = if title <> "" then title else block.Model.block_title }
   in
   let content =
-    reactive (fun ((row_uuid, _) as current) ->
+    reactive (fun ((row_uuid, block) as current) ->
       Lui_elements.scoped (fun ctx ->
         let title = Editor_state.title_signal ctx (Some row_uuid) (caption current) in
         if (V.get inst).V.asset_class then
           text ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
             ~value:(reactive Fun.id title) []
-        else reactive (fun value ->
-          match Render_inline.plain_text value with
-          | Some plain ->
-              text ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
-                ~grow:1. ~value:plain []
-          | None ->
-              paragraph ~as_:`Span ~truncate:true ~grow:1.
-                (Render_inline.parse ~self:row_uuid ~table:true value)) title)) item in
+        else reactive (table_title ~uuid:row_uuid ~block) title)) item in
   (* Native dispatches to the deepest press target. Web button clicks
      bubble, so only the caption should handle editing there. *)
   let press = Ui_parts.pressable ~on_press:edit in
@@ -1315,7 +1326,8 @@ let fitted_label c row_uuid blk =
     if Asset_dom.is_image ext then "" else file_label ~row_uuid ~ext blk
   else
   let value = fmt_cell_value c (cell_value blk c) in
-  if c.V.c_id <> "block/title" || not (String.contains value '[') then value
+  if c.V.c_id = "block/title" && code_title blk then code_caption value
+  else if c.V.c_id <> "block/title" || not (String.contains value '[') then value
   else
     Edit_runs.runs value
     |> List.map (fun (run : Edit_runs.run) ->
@@ -1878,8 +1890,7 @@ let preview_row inst columns (uuid, block) =
           [text ~line_clamp:1 ~text_overflow:`ellipsis ~overflow:`hidden
              ~value:(fmt_cell_value c (cell_value block c)) []]
       | "block/title" ->
-          [paragraph ~as_:`Span ~truncate:true ~grow:1.
-             (Render_inline.parse ~self:uuid ~table:true (Wr.prop_text (cell_value block c)))]
+          [table_title ~uuid ~block (Wr.prop_text (cell_value block c))]
       | _ -> [cell_content inst ~row_uuid:uuid ~blk:block c] in
     Ui_components.with_props (cell_props c)
       (row ~width ~min_width:width ~cross:`center ~style_class:"ls-table-cell" content) in

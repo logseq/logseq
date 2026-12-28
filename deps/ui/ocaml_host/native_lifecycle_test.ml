@@ -1015,6 +1015,16 @@ let () = Native_embed.with_entry_lock (fun () ->
     check "File covers show the format without repeating the caption"
       (labels = ["ZIP"; "PDF"])))
 
+let () = Native_embed.with_entry_lock (fun () ->
+  let defaults lang =
+    Code_mirror_options.effective_options ~line_wrap_override:None
+      ~lang:(Code_mirror_options.normalize_lang lang)
+      ~surface_read_only:false ~ignore_user_read_only:false in
+  List.iter (fun name ->
+    check "Canonical Lisp names keep default bracket matching"
+      (defaults name).match_brackets) ["Clojure"; "ClojureScript"; "Scheme"];
+  check "Calculator output stays aligned with input" (not (defaults "calc").line_wrapping))
+
 let test_table_column_fit ?(file = false) ?(windowed = false) kind = Native_embed.with_entry_lock (fun () ->
   let module V = Views_state in
   let store = Lui_store.create () in
