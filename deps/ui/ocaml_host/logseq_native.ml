@@ -1735,7 +1735,13 @@ let () =
     end else None
   in
   if capture_window then style_quick_capture (Sdl.get_window_id !win);
-  if Settings_window.is_child then Sdl.set_window_minimum_size !win ~w:700 ~h:360;
+  (* The shell docks the left sidebar only at the existing 640px layout
+     breakpoint. Below that width the sidebar becomes an overlay whose graph
+     search and window actions lose usable hit targets, so keep the main
+     window out of that range. Reuse the Settings window's existing 360px
+     vertical floor for consistency; Quick Capture remains compact by design. *)
+  if Settings_window.is_child then Sdl.set_window_minimum_size !win ~w:700 ~h:360
+  else if not capture_window then Sdl.set_window_minimum_size !win ~w:640 ~h:360;
   (match position_override with
    | Some (x, y) ->
        let open Sdl3.Categories.Video in
