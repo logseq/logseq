@@ -7562,7 +7562,7 @@ let test_adjacent_tag_completion (h : host) =
   let day = "Dec 18th, 2024" in
   let journal = "22222222-2222-4222-8222-222222222222" in
   let entity uuid title = W.Map [W.kw "block/uuid", W.Uuid uuid;
-                                W.kw "block/name", W.String (String.lowercase_ascii title);
+                                W.kw "block/name", W.String (Ops.page_name_sanity_lc title);
                                 W.kw "block/title", W.String title] in
   let block_id = "33333333-3333-4333-8333-333333333333" in
   let refs = ref [] and type_during_lookup = ref false in
