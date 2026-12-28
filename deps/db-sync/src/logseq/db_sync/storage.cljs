@@ -170,8 +170,9 @@
                     (binding [*in-sql-transaction?* true]
                       (f))))))
 
-;; Format 2 includes the content digest of offloaded plaintext titles.
-(def ^:private checksum-format "2")
+;; Format 3 canonicalizes hydrated large titles through their object digest.
+;; Format 2 accepted the hydrated inline cache as checksum content.
+(def ^:private checksum-format "3")
 
 (defn verified-checksum? [sql]
   (and (= checksum-format (get-meta sql :checksum-format))
