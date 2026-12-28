@@ -211,7 +211,7 @@ let test_validate_repairs_asset_page_hybrid () =
   check "no errors after repair"
     (errors_empty (Worker_db_validate.validate_db conn))
 
-let test_validate_repair_moves_asset_namespace_children_to_library () =
+let test_validate_leaves_ambiguous_asset_namespace_hybrid_unchanged () =
   let conn = create_db_graph_conn () in
   let library =
     match Ldb.get_library_page (Datascript.db conn) with
@@ -240,19 +240,17 @@ let test_validate_repair_moves_asset_namespace_children_to_library () =
   let db = Datascript.db conn in
   let asset = ent_of_ref_exn db (Entity_id asset_id) in
   let child = ent_of_ref_exn db (Entity_id child_id) in
-  check "no errors in result" (errors_empty result);
-  check "asset is repaired as a block"
-    (Ldb.string_value asset "logseq.property.asset/type" = Some "txt"
-     && Ldb.value asset "block/name" = None
-     && not (Ldb.internal_page asset));
-  check "namespace child remains a page"
-    (Ldb.internal_page child);
-  check "namespace child moves to Library before asset page identity is removed"
+  check "ambiguous hybrid is not silently healed"
+    (not (errors_empty result));
+  check "asset page identity is preserved for manual migration"
+    (Ldb.string_value asset "block/name" = Some "asset"
+     && Ldb.internal_page asset);
+  check "namespace child remains under the hybrid"
     (match Ldb.ref_ent child "block/parent" with
-     | Some parent -> parent.id = library.id
+     | Some parent -> parent.id = asset.id
      | None -> false);
-  check "no errors after repair"
-    (errors_empty (Worker_db_validate.validate_db conn))
+  check "asset metadata is preserved"
+    (Ldb.string_value asset "logseq.property.asset/type" = Some "txt")
 
 (* validate-db-repairs-invalid-pages-properties-and-classes *)
 let test_repairs_invalid_pages_properties_and_classes () =
@@ -500,8 +498,8 @@ let () =
         ; Alcotest.test_case "validate-db-repairs-asset-page-hybrid"
             `Quick test_validate_repairs_asset_page_hybrid
         ; Alcotest.test_case
-            "validate-db-repair-moves-asset-namespace-children-to-library"
-            `Quick test_validate_repair_moves_asset_namespace_children_to_library
+            "validate-db-leaves-ambiguous-asset-namespace-hybrid-unchanged"
+            `Quick test_validate_leaves_ambiguous_asset_namespace_hybrid_unchanged
         ; Alcotest.test_case
             "validate-db-repairs-invalid-pages-properties-and-classes"
             `Quick test_repairs_invalid_pages_properties_and_classes
