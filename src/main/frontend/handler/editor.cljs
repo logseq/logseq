@@ -1495,22 +1495,203 @@
 
 (defonce ^:private *typed-after-press
   ;; Undos and redos pressed in the editor while a way out of it waits on
-  ;; its save, as they wait for it too
-  ;; (`history-pressed!`): the edit they're pressed in (`:edit`); for each,
-  ;; in turn, the editor's text as it's pressed, whether it's begun, and
-  ;; whether it's taken what's typed after it (`:pressed`); and the editor's
-  ;; text as it leaves that edit, or as the first of them is done (`:end`)
+  ;; its save, as they wait for it too (`history-pressed!`): the edit
+  ;; they're pressed in (`:edit`), its block (`:uuid`, `:container-id`),
+  ;; and its textarea, listened to till they're done with it (`:input`,
+  ;; `:unlisten`, `listen-typed!`); for each key, in turn (`:pressed`):
+  ;; the editor's text and caret as it's pressed (`:value`, `:caret`),
+  ;; what's typed after it till the next (`typing-synced`), and whether its
+  ;; undo or redo is begun, and has taken that (`:begun?`, `:taken?`); what
+  ;; the last key or input in the editor asked for (`:intent`); and the
+  ;; editor's text and caret as it leaves that edit, or as the first of
+  ;; them is done (`:end`, `:end-caret`)
   (atom nil))
+
+(def ^:private simple-text-re
+  ;; Text the editor puts in as it's typed, and nothing else (no pair, no
+  ;; menu, no property, no list): letters, digits, spaces, some
+  ;; punctuation, emoji
+  (js/RegExp. "^[\\p{L}\\p{M}\\p{N} ,!?'\\p{Extended_Pictographic}\\p{Emoji_Modifier}\\p{Regional_Indicator}\\u200d\\ufe0f]+$" "u"))
+
+(defn- simple-text?
+  [s]
+  (boolean (and (string? s) (not= "" s) (.test simple-text-re s))))
+
+(defn- typed-op
+  "The change of the editor's text from `text`, the caret at `at`, to
+   `value`, `intent` what was asked for (`typing-synced`), when it's one
+   that's done the same at any caret: a simple text (`simple-text?`) typed
+   at the caret, or Backspace there deleting a simple character, as
+   `[op caret]`, the caret after it. Nil if it's neither."
+  [text at intent value]
+  (let [{:keys [op data start end]} intent]
+    (when (= at start end)
+      (case op
+        :insert
+        (when (and (simple-text? data)
+                   (= value (str (subs text 0 at) data (subs text at))))
+          [[:insert data] (+ at (count data))])
+
+        :backspace
+        (when (pos? at)
+          (let [from (util/safe-dec-current-pos-from-end text at)]
+            (when (and (simple-text? (subs text from at))
+                       (= value (str (subs text 0 from) (subs text at))))
+              [[:backspace] from])))
+
+        nil))))
+
+(defn- last-pressed
+  [t]
+  (dec (count (:pressed t))))
+
+(defn- typed-kept
+  "What's typed after the last of the keys pressed `t` isn't typed again in
+   the editor its undo or redo opens, but kept as typed (`typed-content`)."
+  [t]
+  (assoc-in t [:pressed (last-pressed t) :keep?] true))
+
+(defn- typing-synced
+  "The keys pressed `t` (`*typed-after-press`), what's typed after the last
+   of them brought up to its textarea's text now: a change that's what
+   the last key or input asked for (`:intent`, `typed-op`) is one more of
+   its ops; any other, or a menu open, and it's kept as typed
+   (`typed-kept`)."
+  [t]
+  (let [^js input (:input t)
+        value (.-value input)
+        k (last-pressed t)
+        {:keys [text at keep?]} (get-in t [:pressed k])
+        [op at'] (when (and (not= value text) (not keep?))
+                   (typed-op text at (:intent t) value))
+        t (cond
+            (= value text) t
+            op (update-in t [:pressed k] #(-> %
+                                               (update :ops conj op)
+                                               (assoc :text value :at at' :changed? true)))
+            :else (-> t
+                      (update-in [:pressed k] assoc :text value :changed? true)
+                      (typed-kept)))]
+    (cond-> (dissoc t :intent)
+      (state/get-editor-action) (typed-kept))))
+
+(defn- key-typed
+  "A key down in the editor, `e`, after the keys pressed `t`
+   (`typing-synced`): Backspace, asked for (`typed-op`); a key typing a
+   simple text, its input's to tell; Ctrl+Z, Ctrl+Shift+Z, theirs
+   (`history-pressed!`); a modifier, nothing; any other, and what's typed
+   is kept as typed."
+  [t ^js e]
+  (let [key (.-key e)
+        ^js input (:input t)
+        ctrl? (or (.-ctrlKey e) (.-metaKey e))
+        mod? (or ctrl? (.-altKey e))]
+    (cond
+      (contains? #{"Shift" "Control" "Alt" "Meta" "CapsLock"} key)
+      t
+
+      (and ctrl? (not (.-altKey e)) (contains? #{"z" "Z" "y" "Y"} key))
+      t
+
+      (and (= "Backspace" key) (not mod?) (not (.-shiftKey e)) (not (.-isComposing e)))
+      (assoc t :intent {:op :backspace
+                        :start (.-selectionStart input)
+                        :end (.-selectionEnd input)})
+
+      (and (not mod?) (not (.-isComposing e))
+           (= 1 (.-length (js/Array.from key)))
+           (simple-text? key))
+      t
+
+      :else
+      (typed-kept t))))
+
+(defn- input-asked
+  "An input asked for in the editor, `e`, after the keys pressed `t`
+   (`typing-synced`): a simple text typed (`typed-op`); any other, and
+   what's typed is kept as typed."
+  [t ^js e]
+  (let [^js input (:input t)]
+    (if (and (= "insertText" (.-inputType e))
+             (not (.-isComposing e))
+             (simple-text? (.-data e)))
+      (assoc t :intent {:op :insert
+                        :data (.-data e)
+                        :start (.-selectionStart input)
+                        :end (.-selectionEnd input)})
+      (typed-kept t))))
+
+(defn- caret-checked
+  "The caret moved, the editor focused, other than by what's typed after
+   the keys pressed `t`: what's typed is kept as typed."
+  [t]
+  (let [^js input (:input t)
+        at (get-in t [:pressed (last-pressed t) :at])]
+    (if (and (identical? input js/document.activeElement)
+             (not (= at (.-selectionStart input) (.-selectionEnd input))))
+      (typed-kept t)
+      t)))
+
+(defn- listen-typed!
+  "Listens to the editor's textarea, `input`, for what's typed after the
+   keys pressed `id` (`*typed-after-press`), till what's typed is no longer
+   theirs: each key, input, change, composition, paste, cut, drop, blur
+   and move of the caret there. Returns what stops it."
+  [id ^js input]
+  (let [on (fn [f]
+             (fn [e]
+               (swap! *typed-after-press
+                      (fn [t]
+                        (if (and (= id (:id t)) (nil? (:end t)))
+                          (f (typing-synced t) e)
+                          t)))))
+        kept (on (fn [t _] (typed-kept t)))
+        listeners [["keydown" (on key-typed)]
+                   ["keyup" (on (fn [t _] t))]
+                   ["beforeinput" (on input-asked)]
+                   ["input" (on (fn [t _] (assoc-in t [:pressed (last-pressed t) :changed?] true)))]
+                   ;; the editor's own changes to its text (Backspace, a
+                   ;; pair, a paste) end with one
+                   ["change" (on (fn [t _] t))]
+                   ["compositionstart" kept]
+                   ["compositionupdate" kept]
+                   ["compositionend" kept]
+                   ["paste" kept]
+                   ["cut" kept]
+                   ["drop" kept]
+                   ["blur" kept]]
+        selection (on (fn [t _] (caret-checked t)))]
+    (doseq [[type f] listeners]
+      (.addEventListener input type f true))
+    (.addEventListener js/document "selectionchange" selection)
+    (fn []
+      (doseq [[type f] listeners]
+        (.removeEventListener input type f true))
+      (.removeEventListener js/document "selectionchange" selection))))
+
+(defn- pressed-slot
+  "An undo or redo, `kind`, pressed in the editor, its textarea `input`."
+  [kind ^js input]
+  (let [value (.-value input)
+        caret (.-selectionStart input)]
+    {:kind kind :value value :caret caret :text value :at caret :ops []}))
+
+(defn- typing-ended
+  "What's typed after the keys pressed `t` ends now, its textarea's text
+   and caret now."
+  [t]
+  (let [t (typing-synced t)
+        ^js input (:input t)]
+    ((:unlisten t))
+    (assoc t :end (.-value input) :end-caret (.-selectionStart input))))
 
 (defn- typing-left!
   "The editor leaves `edit`: what's typed there after an undo or redo
-   pressed in it (`*typed-after-press`) ends with its text now."
+   pressed in it (`*typed-after-press`) ends now."
   [edit]
-  (swap! *typed-after-press
-         (fn [typed]
-           (if (and typed (nil? (:end typed)) (= edit (:edit typed)))
-             (assoc typed :end (some-> (state/get-input) (gobj/get "value")))
-             typed))))
+  (let [t @*typed-after-press]
+    (when (and t (nil? (:end t)) (= edit (:edit t)))
+      (reset! *typed-after-press (typing-ended t)))))
 
 (defn- leave-edit-once-saved!
   "Saves the block being edited, then, the editor still in that `edit`,
@@ -1951,29 +2132,31 @@
    typed after it typed in the editor it opens, then saved as typed text
    is. So it is: what's typed after each such key pressed, in the edit
    it's pressed in, till the next one or till the editor leaves that edit,
-   is noted (`*typed-after-press`), put in the editor its undo or redo
-   opens once that's done, and saved (`typed-after-press!`, `with-typed`,
-   `typed-in!`). Returns the key's place among them, for its undo or redo,
-   nil if it's not one of them. Keys closer than the debounce
-   (`frontend.handler.history`) make one undo or redo: the place is
-   theirs, the text as the last is pressed. A redo while a way out that
-   leaves an editor waits isn't one of them: it saves nothing, nor finds
-   anything to redo, and that way out saves what's typed meanwhile, as
-   before; nor an undo, the editor's text one it can't save yet
-   (`editor-text-unsaveable?`)."
+   is followed, each key and input there (`listen-typed!`), and once its
+   undo or redo is done, typed again in the editor that opens, if it's
+   text typed, or deleted with Backspace, at the caret, and nothing else;
+   otherwise the editor's text is kept as typed, in that block
+   (`typed-after-press!`, `typed-content`, `typed-in!`). Returns the
+   key's place among them, for its undo or redo, nil if it's not one of
+   them. Keys closer than the debounce (`frontend.handler.history`) make
+   one undo or redo: the place is theirs, the text as the last is
+   pressed. A redo while a way out that leaves an editor waits isn't one
+   of them: it saves nothing, nor finds anything to redo, and that way
+   out saves what's typed meanwhile, as before; nor an undo, the editor's
+   text one it can't save yet (`editor-text-unsaveable?`)."
   [kind]
   (swap! *history-asked inc)
   (let [edit (current-edit)
-        value (some-> (state/get-input) (gobj/get "value"))
+        input (state/get-input)
         typed @*typed-after-press]
-    (when (and edit value)
+    (when (and edit input)
       (if (typing-held?)
-        (let [{:keys [id pressed]} typed
+        (let [{:keys [id pressed] :as t} (typing-synced typed)
               before (peek pressed)
               k (if (and (= kind (:kind before)) (not (:begun? before)))
                   (dec (count pressed))
                   (count pressed))]
-          (reset! *typed-after-press (assoc-in typed [:pressed k] {:kind kind :value value}))
+          (reset! *typed-after-press (assoc-in t [:pressed k] (pressed-slot kind input)))
           {:typed id :k k})
         (when-let [{:keys [closes?]} (way-out-pending)]
           (when (or closes?
@@ -1982,7 +2165,15 @@
             (let [id (random-uuid)]
               (when-not closes?
                 (save-current-block!))
-              (reset! *typed-after-press {:id id :edit edit :pressed [{:kind kind :value value}]})
+              (when (and typed (nil? (:end typed)))
+                ((:unlisten typed)))
+              (reset! *typed-after-press {:id id
+                                          :edit edit
+                                          :uuid (:block/uuid (state/get-edit-block))
+                                          :container-id (state/get-current-editor-container-id)
+                                          :input input
+                                          :unlisten (listen-typed! id input)
+                                          :pressed [(pressed-slot kind input)]})
               {:typed id :k 0})))))))
 
 (defn history-begun!
@@ -1993,50 +2184,38 @@
     (swap! *typed-after-press
            #(if (= typed (:id %)) (assoc-in % [:pressed k :begun?] true) %))))
 
-(defn- text-typed
-  "What turns `from` into `to`, as keys typed at the caret would: the
-   characters deleted before it, `:deleted`, and the text typed,
-   `:inserted`; nil if they're the same."
-  [from to]
-  (let [n (min (count from) (count to))
-        start (loop [i 0]
-                (if (and (< i n) (= (.charAt from i) (.charAt to i)))
-                  (recur (inc i))
-                  i))
-        end (loop [i 0]
-              (if (and (< i (- n start))
-                       (= (.charAt from (- (count from) i 1)) (.charAt to (- (count to) i 1))))
-                (recur (inc i))
-                i))
-        deleted (- (count from) start end)
-        inserted (subs to start (- (count to) end))]
-    (when (or (pos? deleted) (seq inserted))
-      {:deleted deleted :inserted inserted})))
-
 (defn typed-after-press!
   "Once the undo or redo of the key pressed `pressed` (`history-pressed!`)
    is done: what's typed after that key, in the edit it was pressed in,
-   till the next of them or till the editor left that edit, as keys typed
-   at the caret (`text-typed`), and whether another of them follows
-   (`:more?`); nil if nothing. Taken once. From when the first of them is
-   done, what's typed in the editor is no longer theirs."
+   till the next of them or till the editor left that edit, for the editor
+   it opens (`typed-content`): the editor's text and caret then, kept as
+   typed, in its block (`:keep`, `:keep-caret`, `:uuid`); and, when it was
+   all text typed, or deleted with Backspace, at the caret, nothing else
+   (`typing-synced`), those to do again there (`:ops`); and whether
+   another of them follows (`:more?`). Nil if nothing was typed. Taken
+   once. From when the first of them is done, what's typed in the editor
+   is no longer theirs."
   [pressed]
   (when-let [{:keys [typed k]} pressed]
     (let [t @*typed-after-press]
       (when (and (= typed (:id t)) (not (get-in t [:pressed k :taken?])))
-        (let [end (or (:end t)
-                      (if (= (:edit t) (current-edit))
-                        (some-> (state/get-input) (gobj/get "value"))
-                        (:value (peek (:pressed t)))))
-              t (-> t
-                    (assoc :end end)
+        (let [t (-> (if (:end t) t (typing-ended t))
                     (assoc-in [:pressed k :taken?] true))
-              pressed' (:pressed t)
-              more? (< (inc k) (count pressed'))
-              to (if more? (get-in pressed' [(inc k) :value]) end)]
-          (reset! *typed-after-press (when-not (every? :taken? pressed') t))
-          (some-> (text-typed (get-in pressed' [k :value]) (or to ""))
-                  (assoc :more? more?)))))))
+              {:keys [pressed end end-caret]} t
+              {:keys [value text at ops keep? changed?]} (get pressed k)
+              more? (< (inc k) (count pressed))
+              [to to-caret] (if more?
+                              ((juxt :value :caret) (get pressed (inc k)))
+                              [end end-caret])]
+          (reset! *typed-after-press (when-not (every? :taken? pressed) t))
+          (when (or changed? (not= value to))
+            (cond-> {:keep to
+                     :keep-caret to-caret
+                     :uuid (:uuid t)
+                     :container-id (:container-id t)
+                     :more? more?}
+              (and (seq ops) (not keep?) (= text to) (= at to-caret))
+              (assoc :ops ops))))))))
 
 (defn history-done!
   "The undo or redo of the key pressed `pressed` (`history-pressed!`) is
@@ -2045,30 +2224,94 @@
   (typed-after-press! pressed)
   nil)
 
-(defn with-typed
-  "The text `content`, and the caret at `pos` (as `edit-block!` takes it),
-   with `typed` (`typed-after-press!`) typed at that caret."
-  [content pos {:keys [deleted inserted]}]
+(defn- replayed
+  "The text `content`, the caret at `pos` (as `edit-block!` takes it), with
+   `ops` (`typed-after-press!`) done at that caret, as the editor would:
+   `[content caret]`. Nil should one of them do something else there:
+   Backspace deleting other than a simple character (a pair, the block
+   merged with the one above), or the text a numbered list's start."
+  [content pos ops]
   (let [content (or content "")
         caret (if (and (number? pos) (< pos (count content)))
                 (max 0 pos)
-                (count content))
-        start (max 0 (- caret deleted))]
-    [(str (subs content 0 start) inserted (subs content caret))
-     (+ start (count inserted))]))
+                (count content))]
+    (reduce (fn [[text at] [op data]]
+              (let [[text' :as done]
+                    (case op
+                      :insert
+                      [(str (subs text 0 at) data (subs text at)) (+ at (count data))]
+
+                      :backspace
+                      (when (pos? at)
+                        (let [from (util/safe-dec-current-pos-from-end text at)]
+                          (when (simple-text? (subs text from at))
+                            [(str (subs text 0 from) (subs text at)) from]))))]
+                (if (and done (not= "1. " text'))
+                  done
+                  (reduced nil))))
+            [content caret]
+            ops)))
+
+(defn typed-content
+  "What the editor an undo or redo opens holds, `typed`
+   (`typed-after-press!`) put in it, the undo or redo opening `block`, its
+   text `content`, the caret at `pos` (as `edit-block!` takes it), in
+   `container-id`: the text typed after its key typed again at that
+   caret, or deleted with Backspace there, as had the undo or redo been
+   done at once, when that's all it was and it can be (`replayed`).
+   Otherwise, it's the editor's text as typed (`:keep`), in the block
+   it's typed in. As `:block`, `:content`, `:pos`, `:container-id`, and
+   the caret where the typing began, had it been typed there (`:start`,
+   for `typed-in!`); nil if that block's gone."
+  [block content pos container-id {:keys [ops keep-caret uuid] :as typed}]
+  (let [content (or content "")
+        start (if (and (number? pos) (< pos (count content)))
+                (max 0 pos)
+                (count content))]
+    (if-let [[content pos] (when (seq ops) (replayed content pos ops))]
+      {:block block :content content :pos pos :container-id container-id :start start}
+      (when-let [kept-block (db/entity [:block/uuid uuid])]
+        (let [same? (= uuid (:block/uuid block))]
+          {:block kept-block
+           :content (:keep typed)
+           :pos keep-caret
+           :container-id (if same? container-id (:container-id typed))
+           :start (when same? start)})))))
+
+(defn- <exactly-in-editor!
+  "Once the editor of `block` is open, its text `content` exactly, the
+   caret at `pos`: opening it trims its text, but what's typed keeps its
+   whitespace, to type next to."
+  [block content pos]
+  (when (not= content (string/trim content))
+    (p/loop [n 0]
+      (let [^js input (state/get-input)]
+        (cond
+          (and input (= (:block/uuid block) (:block/uuid (state/get-edit-block))))
+          (when (= (string/trim content) (.-value input))
+            (util/set-change-value input content (count (subs content 0 (min pos (count content))))))
+
+          (< n 60)
+          (p/do! (p/delay 16) (p/recur (inc n))))))))
 
 (declare auto-save-later!)
 
 (defn typed-in!
-  "Text was put in the editor of `block`, as if typed (`with-typed`), its
-   text now `content`: it's saved as typed text is, once the editor is
-   idle; or at once, if another undo or redo follows (`more?`), which
-   would have saved it first."
-  [block content more?]
-  (if more?
-    (when-let [db-block (db/entity [:block/uuid (:block/uuid block)])]
-      (save-edit-block-once! db-block content {}))
-    (auto-save-later! (state/get-current-repo) content)))
+  "Text was put in the editor of `block`, as typed (`typed-content`), its
+   text now `content`, the caret at `pos`: it's in the editor exactly, and
+   saved as typed text is, once the editor is idle; or at once, if another
+   undo or redo follows (`more?`), which would have saved it first. Its
+   typing began at `start`, if given, as the editor notes for the undo of
+   that save (`state/get-editor-info`), as at the first key typed there."
+  [block content pos start more?]
+  (when start
+    (state/set-state! :editor/start-pos start))
+  (p/do!
+   (<exactly-in-editor! block content pos)
+   (if more?
+     (when-let [db-block (db/entity [:block/uuid (:block/uuid block)])]
+       (save-edit-block-once! db-block content {}))
+     (auto-save-later! (state/get-current-repo) content))))
 
 (defn- <saves-landed
   "Resolves once no save is on its way, each one settled, either way."

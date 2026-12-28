@@ -25,15 +25,16 @@
     (if (seq selected-blocks)
       (state/exit-editing-and-set-selected-blocks! selected-blocks selection-direction)
       (when-let [block (db/pull [:block/uuid block-uuid])]
-        (if typed
-          ;; what's typed after the key, the undo or redo waiting, is typed
-          ;; in the editor it opens, as with no wait
-          (let [[content pos] (editor/with-typed (or block-content (:block/title block)) pos typed)]
-            (p/do!
-             (editor/edit-block! block pos
-                                 {:container-id container-id
-                                  :custom-content content})
-             (editor/typed-in! block content (:more? typed))))
+        ;; what's typed after the key, the undo or redo waiting, is in the
+        ;; editor it opens: typed again there, as with no wait, or as typed
+        (if-let [{typed-block :block typed-pos :pos :keys [content start] :as in-editor}
+                 (when typed
+                   (editor/typed-content block (or block-content (:block/title block)) pos container-id typed))]
+          (p/do!
+           (editor/edit-block! typed-block typed-pos
+                               {:container-id (:container-id in-editor)
+                                :custom-content content})
+           (editor/typed-in! typed-block content typed-pos start (:more? typed)))
           (do
             (editor/edit-block! block pos
                                 {:container-id container-id
