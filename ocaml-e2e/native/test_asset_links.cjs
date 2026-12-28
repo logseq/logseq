@@ -20,10 +20,14 @@ async function journalEditor(fixture) {
   });
   const journal = journals[0].uuid;
   const add = async () => {
+    await waitFor('journal add button', 5000, async () =>
+      (await nodes()).some(n => n.parentBlockUuid === journal));
     await input('click', { target: { parentBlockUuid: journal } });
     return waitFor('new block', 5000, async () => {
       const { editing } = await state();
-      return editing?.text === '' && editing.uuid;
+      if (editing?.text !== '') return false;
+      const editors = await send('tree', { target: { kind: 'extension:logseq-editor' } });
+      return editors.nodes.some(n => n.focused) && editing.uuid;
     });
   };
   const finish = async () => {
