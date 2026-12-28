@@ -293,14 +293,6 @@ let invalid_options = function
       Some "--rename requires --id or --page"
   | Parsed_tag { name = Some name; _ } when normalize_tag_name name = None ->
       Some "tag name must not be blank"
-  | Parsed_property opts
-    when count_present
-           (Vec.of_array
-              [|
-                Option.map Int64.to_string opts.id; nonempty_trimmed opts.name;
-              |])
-         > 1 ->
-      Some "only one of --id or --name is allowed"
   | Parsed_property { name = Some name; _ } when String.trim name = "" ->
       Some "name must be non-empty"
   | Parsed_property { classes_edn = Some _; kind = Some kind; _ }
@@ -409,34 +401,9 @@ let repo_or_error config =
   | Some repo -> Ok (repo, Cli_config.repo_to_graph repo)
   | None -> Error (Error.missing_repo "repo is required for upsert")
 
-let ordinal value =
-  let suffix =
-    match value mod 100 with
-    | 11 | 12 | 13 -> "th"
-    | _ -> (
-        match value mod 10 with 1 -> "st" | 2 -> "nd" | 3 -> "rd" | _ -> "th")
-  in
-  string_of_int value ^ suffix
-
 let default_journal_title () =
   let year, month, day = Time.local_date (Time.now ()) in
-  let months =
-    [|
-      "Jan";
-      "Feb";
-      "Mar";
-      "Apr";
-      "May";
-      "Jun";
-      "Jul";
-      "Aug";
-      "Sep";
-      "Oct";
-      "Nov";
-      "Dec";
-    |]
-  in
-  months.(month - 1) ^ " " ^ ordinal day ^ ", " ^ string_of_int year
+  Add.journal_title year month day
 
 let block_target_of_parts target_id target_uuid target_page =
   match
@@ -1159,6 +1126,8 @@ let page_selector =
          kw "block/uuid";
          kw "block/name";
          kw "block/title";
+         kw "logseq.property/type";
+         Edn_util.map_vec (Vec.singleton (kw "block/tags", vector_vec (Vec.singleton (kw "db/ident"))));
          kw "logseq.property/deleted-at";
        |])
 
@@ -1280,12 +1249,7 @@ let lookup_of_tag = function
       vector_vec (Vec.of_array [| kw "block/uuid"; Edn_util.uuid uuid |])
 
 let apply_outliner_ops config repo ops =
-  Transport.thread_api_apply_outliner_ops config ~repo
-    ~ops:(Edn_util.vector_t_vec ops)
-    ~options:(Edn_util.map_t_vec
-      (if Vec.length ops > 1 then
-         Vec.singleton (kw "outliner-op", kw "apply-outliner-ops")
-       else Vec.empty))
+  Add.apply_outliner_ops config repo (Add.resolve_named_inputs ops)
 
 let create_tag_page config repo name =
   let op =
@@ -1641,7 +1605,7 @@ let resolve_property_assignments invoke_config repo assignments =
   Add.all_results
     (Vec.map
        (fun assignment ->
-         let need_type = Add.value_contains_string assignment.Property.value in
+         let need_type = Add.value_needs_type assignment.Property.value in
          bind
            (Add.resolve_property_ident_and_type ~resolve_unqualified_ident:true
               ~selector:property_selector ~not_found:property_not_found_error
@@ -2492,7 +2456,7 @@ let execute_create_property mode invoke_config repo name schema classes =
                              (Error.make Error.Property_not_found
                                 "property not found after upsert")))))
 
-let execute_update_property mode invoke_config repo id schema classes =
+let execute_update_property mode invoke_config repo id name schema classes =
   let open Cli_effect in
   bind (pull_entity_by_id invoke_config repo property_selector id)
     (fun entity ->
@@ -2511,7 +2475,7 @@ let execute_update_property mode invoke_config repo id schema classes =
               pure
                 (Cli_result.error ~command:Command_id.Upsert_property mode err)
           | Ok () ->
-              if schema_empty schema && Option.is_none classes then
+              if schema_empty schema && Option.is_none classes && Option.is_none name then
                 pure (ok_property_ids mode (Vec.singleton id))
               else
                 bind (resolve_property_classes invoke_config repo classes)
@@ -2522,8 +2486,11 @@ let execute_update_property mode invoke_config repo id schema classes =
                            mode err)
                   | Ok class_ids ->
                       let ident = ident_of_entity entity in
+                      let opts = Edn_util.map_vec (match name with
+                        | None -> Vec.empty
+                        | Some name -> Vec.singleton (kw "property-name", Edn_util.string name)) in
                       bind
-                        (upsert_property invoke_config repo ?class_ids ident
+                        (upsert_property invoke_config repo ~opts ?class_ids ident
                            schema) (fun _ ->
                           pure (ok_property_ids mode (Vec.singleton id))))))
 
@@ -2895,12 +2862,23 @@ let page_result_with_plan ?restore ?rename mode invoke_config repo page_id
         page_result_with_resolved_plan ?restore ?rename mode invoke_config repo
           page_id page_uuid resolved)
 
+let named_pages pages =
+  let matches = match Edn_util.as_seq pages with
+    | Some pages -> pages
+    | None -> invalid_arg "page query must return a sequence"
+  in
+  let ordinary = Vec.filter (fun e -> not (property_entity e || tag_entity e)) matches in
+  if Vec.is_empty ordinary && not (Vec.is_empty matches) then
+    Error (Error.invalid_options "Name belongs to a property or tag. Use upsert property or upsert tag.")
+  else Ok ordinary
+
 let execute_create_page mode invoke_config repo name restore plan =
   let open Cli_effect in
   bind (Add.pull_pages_by_name invoke_config repo name page_selector)
     (fun existing ->
-      match first_entity existing with
-      | Some page -> (
+      match Error.map (fun pages -> Vec.find_opt (fun _ -> true) pages) (named_pages existing) with
+      | Error err -> pure (Cli_result.error ~command:Command_id.Upsert_page mode err)
+      | Ok (Some page) -> (
           let recycled = recycled_entity page in
           if recycled && not restore then
             pure
@@ -2920,7 +2898,7 @@ let execute_create_page mode invoke_config repo name restore plan =
                 pure
                   (Cli_result.error ~command:Command_id.Upsert_page mode
                      (page_not_found ())))
-      | None ->
+      | Ok None ->
           bind (resolve_page_update_plan invoke_config repo plan) (function
             | Error err ->
                 pure (Cli_result.error ~command:Command_id.Upsert_page mode err)
@@ -2990,11 +2968,9 @@ let execute_rename_page_by_name mode invoke_config repo name rename restore plan
   let open Cli_effect in
   bind (Add.pull_pages_by_name invoke_config repo name page_selector)
     (fun pages ->
-      let matches =
-        match Edn_util.as_seq pages with
-        | Some pages -> pages
-        | None -> invalid_arg "page query must return a sequence"
-      in
+      match named_pages pages with
+      | Error err -> pure (Cli_result.error ~command:Command_id.Upsert_page mode err)
+      | Ok matches ->
       match Vec.length matches with
       | 0 ->
           pure
@@ -3259,13 +3235,13 @@ let execute_with_mode action config mode =
             pure (Cli_result.error ~command:Command_id.Upsert_property mode err)
         | Ok invoke_config ->
             execute_create_property mode invoke_config repo name schema classes)
-  | Upsert_property { repo; mode = Update; id = Some id; schema; classes; _ } ->
+  | Upsert_property { repo; mode = Update; id = Some id; name; schema; classes; _ } ->
       bind (Server_runtime.ensure_server config repo ~create_empty_db:false)
         (function
         | Error err ->
             pure (Cli_result.error ~command:Command_id.Upsert_property mode err)
         | Ok invoke_config ->
-            execute_update_property mode invoke_config repo id schema classes)
+            execute_update_property mode invoke_config repo id name schema classes)
   | Upsert_property _ ->
       pure
         (Cli_result.error ~command:Command_id.Upsert_property mode
