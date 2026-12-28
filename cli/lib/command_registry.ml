@@ -326,7 +326,7 @@ let options_for_command =
             ~multi:true;
         |]
   | List_asset -> common_list_options list_asset_sort_choices
-  | Remove_block -> selector_options
+  | Remove_block | Remove_asset -> selector_options
   | Remove_page ->
       Vec.of_array
         [|
