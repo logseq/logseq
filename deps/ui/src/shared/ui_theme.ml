@@ -618,9 +618,13 @@ module Contrast = struct
       match hex_digit s.[1], hex_digit s.[2], hex_digit s.[3] with
       | Some r, Some g, Some b -> Some { r = r * 17; g = g * 17; b = b * 17 }
       | _ -> None
-    else if len = 7 || len = 9 then
+    else if len = 7 then
       match hex_byte s 1, hex_byte s 3, hex_byte s 5 with
       | Some r, Some g, Some b -> Some { r; g; b }
+      | _ -> None
+    else if len = 9 then
+      match hex_byte s 1, hex_byte s 3, hex_byte s 5, hex_byte s 7 with
+      | Some r, Some g, Some b, Some 255 -> Some { r; g; b }
       | _ -> None
     else None
 
@@ -630,10 +634,12 @@ module Contrast = struct
     match open_idx, close_idx with
     | Some o, Some c when c > o ->
         let inner = String.sub s (o + 1) (c - o - 1) |> String.trim in
-        let before_slash =
+        let before_slash, slash_alpha =
           match String.index_opt inner '/' with
-          | Some i -> String.sub inner 0 i
-          | None -> inner
+          | Some i ->
+              ( String.sub inner 0 i
+              , Some (String.sub inner (i + 1) (String.length inner - i - 1) |> String.trim) )
+          | None -> inner, None
         in
         let parts =
           before_slash
@@ -641,16 +647,31 @@ module Contrast = struct
           |> String.split_on_char ' '
           |> List.filter (fun p -> p <> "")
         in
-        (match parts with
-         | r :: g :: b :: _ -> (
-             match float_of_string_opt r, float_of_string_opt g, float_of_string_opt b with
-             | Some rf, Some gf, Some bf ->
-                 Some
-                   { r = clamp_byte (int_of_float (Float.round rf))
-                   ; g = clamp_byte (int_of_float (Float.round gf))
-                   ; b = clamp_byte (int_of_float (Float.round bf))
-                   }
-             | _ -> None)
+        let alpha_opaque a_str =
+          let a_str = String.trim a_str in
+          if String.ends_with ~suffix:"%" a_str then
+            match float_of_string_opt (String.sub a_str 0 (String.length a_str - 1)) with
+            | Some pct -> pct >= 99.5
+            | None -> false
+          else
+            match float_of_string_opt a_str with
+            | Some a -> a >= 0.995
+            | None -> false
+        in
+        let rgb_of r g b =
+          match float_of_string_opt r, float_of_string_opt g, float_of_string_opt b with
+          | Some rf, Some gf, Some bf ->
+              Some
+                { r = clamp_byte (int_of_float (Float.round rf))
+                ; g = clamp_byte (int_of_float (Float.round gf))
+                ; b = clamp_byte (int_of_float (Float.round bf))
+                }
+          | _ -> None
+        in
+        (match parts, slash_alpha with
+         | [ r; g; b ], None -> rgb_of r g b
+         | [ r; g; b ], Some a when alpha_opaque a -> rgb_of r g b
+         | [ r; g; b; a ], None when alpha_opaque a -> rgb_of r g b
          | _ -> None)
     | _ -> None
 
@@ -874,22 +895,30 @@ let calibrate_colors (c : colors) : colors =
    stay in the active theme's hue family while satisfying
    [Contrast.wcag_surface_step] and [Contrast.wcag_tab_border]. *)
 let workspace_vars_for mode (c : colors) =
+  let fallback = colors mode in
+  let opaque_or default candidate =
+    match Contrast.parse_rgb candidate with
+    | Some _ -> candidate
+    | None -> default
+  in
+  let bg = opaque_or fallback.background c.background in
+  let raised = opaque_or fallback.background_raised c.background_raised in
   let pole, bg_t, hover_t, border_t =
     match mode with
     | Dark -> "#ffffff", 0.11, 0.065, 0.28
     | Light -> "#000000", 0.065, 0.04, 0.22
   in
-  let header_bgs = [ c.background; c.background_raised ] in
+  let header_bgs = [ bg; raised ] in
   let tab_bg =
     Contrast.ensure_multi_background_contrast
       ~target:Contrast.wcag_surface_step
-      ~backgrounds:header_bgs (Contrast.mix_hex c.background pole bg_t)
+      ~backgrounds:header_bgs (Contrast.mix_hex bg pole bg_t)
   in
-  let tab_hover_bg = Contrast.mix_hex c.background pole hover_t in
+  let tab_hover_bg = Contrast.mix_hex bg pole hover_t in
   let tab_border =
     Contrast.ensure_multi_background_contrast ~target:Contrast.wcag_tab_border
       ~backgrounds:(tab_bg :: header_bgs)
-      (Contrast.mix_hex c.background pole border_t)
+      (Contrast.mix_hex bg pole border_t)
   in
   [ "--lx-active-tab-bg", tab_bg
   ; "--lx-tab-hover-bg", tab_hover_bg
