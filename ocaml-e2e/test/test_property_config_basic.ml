@@ -288,3 +288,36 @@ let () =
     let* () = Pw.click_right env "div[data-testid='page title']" in
     let* _ = E2e_assert.is_visible env ".ls-context-menu-content" in
     Keyboard.esc env)
+
+let () =
+  Fest.Promise.test "positioned-property-chips-open-the-property-menu" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* page = Ls_page.get_page_name env in
+    let* block = Api.ls_api_call env "editor.insertBlock"
+        [| Api.str page; Api.str "Review" |] in
+    let* _ = Api.ls_api_call env "editor.upsertBlockProperty"
+        [| Api.get_raw block "uuid"; Api.str "Score"; Js.Json.number 95.;
+           Api.obj ["schema", Api.obj ["type", Api.str "number"]] |] in
+    let pill = ".bottom-properties-pills-strip .property-k:has-text('Score')" in
+    let move_to label =
+      let* () = Pw.hover_l (Util.get_by_text env "UI position" true) in
+      let* () = Pw.click_l (Util.get_by_text env label true) in
+      Util.double_esc env
+    in
+    let open_chip position =
+      let chip = Pw.q env (position ^ " .property-value-inner:has-text('95')") in
+      let* () = Pw.hover_l chip in
+      let* _ = E2e_assert.is_visible env "[role='tooltip'] :text-is('Score')" in
+      let* () = Pw.click_l ~button:"right" chip in
+      let* _ = E2e_assert.is_visible_l (menu_item env "UI position") in
+      E2e_assert.is_hidden env ".ls-context-menu-content"
+    in
+    let* () = Pw.click env pill in
+    let* () = move_to "End of the block" in
+    let* _ = open_chip ".block-right" in
+    let* () = move_to "Beginning of the block" in
+    let* _ = open_chip ".block-left" in
+    let* () = move_to "Below the block" in
+    let* _ = E2e_assert.is_visible env pill in
+    Fixtures.validate_graph env)
