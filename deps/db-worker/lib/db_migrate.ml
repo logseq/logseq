@@ -713,7 +713,8 @@ let migrate ?(target_version = Db_schema.version) (conn : conn) :
                        "Your app is using an outdated version that is \
                         incompatible with your current graph. Please update \
                         your app before editing this graph."
-                   ; Wire.keyword "error"; Wire.Bool false ] ]));
+                   ; Wire.keyword "error"; Wire.Bool false; Wire.Nil; Wire.Nil
+                   ; Wire.Map [Wire.keyword "i18n-key", Wire.keyword "storage/outdated-app"] ] ]));
      None)
   else (
     let updates =

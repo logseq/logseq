@@ -1596,7 +1596,7 @@ let save_block ?(orphan_cleanup = Immediate)
         raise
           (Outliner_validate.Notification
              (Outliner_validate.notification_payload
-                ~message:"Built-in nodes can't be modified" ~i18n_key:""
+                ~message:"Built-in nodes can't be modified" ~i18n_key:"node/built-in-cant-modify-error"
                 ~i18n_args:[]));
       let txs_state = new_txs_state () in
       let block' = Block_map.merge (Block_map.of_entity e) block in
@@ -3931,7 +3931,7 @@ let move_blocks (conn : conn) (blocks : entity list) (target_block : entity)
         raise
           (Outliner_validate.Notification
              (Outliner_validate.notification_payload
-                ~message:"Built-in nodes can't be modified" ~i18n_key:"" ~i18n_args:[])))
+                ~message:"Built-in nodes can't be modified" ~i18n_key:"node/built-in-cant-modify-error" ~i18n_args:[])))
     blocks;
   let db = Conn.db conn in
   let current_blocks =

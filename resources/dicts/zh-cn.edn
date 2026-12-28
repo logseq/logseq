@@ -1009,6 +1009,7 @@
  :graph.validation/config-preferred-format-warning "在 DB 图谱中不会使用，因为 DB 图谱只有 Markdown 模式。"
  :graph.validation/config-property-pages-enabled-warning "在 DB 图谱中不会使用，因为所有属性都有页面。"
  :graph.validation/config-unused-in-db-graphs-warning "在 DB 图谱中不会使用。"
+ :graph.validation/invalid-blocks "验证发现 {1} 个无效块。这些块可能存在问题。"
  :graph.validation/invalid-blocks-detected "验证发现 {1} 个无效块。这些块可能存在问题。正在尝试修复无效块。请再次运行验证以检查它们是否已被修复。"
  :graph.validation/name-reserved-characters-warning "知识库名称不能包含以下保留字符："
  :graph.validation/name-reserved-error "请换一个知识库名称。名称不能以“.”或“logseq_db_”开头，也不能使用保留名称“backup”或“Unlinked graphs”。"
@@ -1365,7 +1366,9 @@
  :nav.all-pages/title "页面"
 
  :node/built-in-cant-delete-error "无法删除内置项。"
+ :node/built-in-cant-modify-error "无法修改内置项。"
  :node/new "新建节点"
+ :node/private-built-in-cant-modify-error "无法修改内置私有项。"
 
  :notification/copied "已复制！"
 
@@ -1904,9 +1907,11 @@
  :property.status/in-review "审核中"
  :property.status/todo "待办"
 
+ :property.validation/built-in-attributes "无法更改内置属性的这些设置。"
  :property.validation/cant-convert-to-number "无法将“{1}”转换为数字。"
  :property.validation/cant-remove-required "无法移除必需的属性。"
  :property.validation/cant-set-self-value "无法将自身设为属性值。"
+ :property.validation/convert-many "无法转换多个属性值。"
  :property.validation/duplicate "属性“{1}”已存在。"
  :property.validation/invalid-name "这是无效的属性名称。属性名称不能以页面引用字符“#”或“[[”开头。"
  :property.validation/invalid-value "属性“{1}”具有无效值：{2}"
@@ -2210,6 +2215,7 @@
 
  :storage/db-worker-crashed-error "数据库进程意外停止，请重新加载应用。"
  :storage/invalid-data-writing "无效数据写入。"
+ :storage/outdated-app "当前版本的 Logseq 与此图谱不兼容。请先更新 Logseq 再编辑此图谱。"
  :storage/sqlitedb-error "SQLiteDB 错误：{1}"
  :storage/sqlitedb-import-error "SQLiteDB 导入错误：{1}"
  :storage/sqlitedb-save-error "SQLiteDB 保存错误：{1}"

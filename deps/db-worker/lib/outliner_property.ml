@@ -1661,6 +1661,10 @@ let convert_ref_property_values conn (property_id : string) (value : Wire.t)
                  ; (Wire.keyword "property-type", Wire.Keyword property_type)
                  ; (Wire.keyword "value", value)
                  ; (Wire.keyword "many?", Wire.Bool many)
+                 ; (Wire.keyword "payload", Wire.Map
+                     [ Wire.keyword "type", Wire.keyword "error"
+                     ; Wire.keyword "i18n-key", Wire.keyword "property.validation/convert-many"
+                     ; Wire.keyword "message", Wire.String "Failed to convert multiple property values." ])
                  ; (Wire.keyword "message",
                     Wire.String
                       ("Failed to convert many property values: "

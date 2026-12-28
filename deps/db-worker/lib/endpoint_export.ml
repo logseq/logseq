@@ -450,7 +450,9 @@ let post_export_error_notification () : unit =
 (* :thread-api/export-edn [repo options] *)
 let export_edn_endpoint args =
   let repo = repo_of args in
-  let options_v = value_arg args 1 in
+  let opts = Option.value (arg args 1) ~default:Wire.Nil in
+  let notify = Cljs_map.get opts "notify-clients?" <> Some (Wire.Bool false) in
+  let options_v = Ds_wire.value_of_transit (Cljs_map.dissoc opts "notify-clients?") in
   try
     match Worker_state.datascript_conn repo with
     | None -> failwith "graph not opened"
@@ -460,7 +462,7 @@ let export_edn_endpoint args =
         in
         Db_worker_effect.pure (Ds_wire.transit_of_value v)
   with e ->
-    post_export_error_notification ();
+    if notify then post_export_error_notification ();
     Db_worker_effect.pure
       (Wire.Map
          [ Wire.keyword "export-edn-error", Wire.String (Printexc.to_string e) ])
