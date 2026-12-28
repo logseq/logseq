@@ -199,7 +199,7 @@ let page_items (p : Model.page) =
             Page_ops.open_recycle ()) ]
   else if zoomed_block then fav @ publish_page
   else
-    fav @ rename @ copy_url @ del @ export_page @ publish_page @ public @ convert @ dev
+    fav @ rename @ copy_url @ export_page @ publish_page @ public @ del @ convert @ dev
     @ plugin_items
 
 (* Keep separators and the first/last non-separator graphemes intact. *)
