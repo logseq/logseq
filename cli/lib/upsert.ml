@@ -1135,6 +1135,7 @@ let property_selector =
   vector_vec
     (Vec.of_array
        [|
+         kw "logseq.property/built-in?";
          kw "db/id";
          kw "db/ident";
          kw "block/uuid";
@@ -2469,6 +2470,10 @@ let execute_update_property mode invoke_config repo id name schema classes =
           pure
             (Cli_result.error ~command:Command_id.Upsert_property mode
                (upsert_id_type_mismatch "Property" id))
+      | Some _ when Option.is_some name &&
+                    Edn_util.get_bool entity "logseq.property/built-in?" = Some true ->
+          pure (Cli_result.error ~command:Command_id.Upsert_property mode
+            (Error.invalid_options "Cannot rename a built-in property"))
       | Some id -> (
           match validate_existing_property_classes entity schema classes with
           | Error err ->

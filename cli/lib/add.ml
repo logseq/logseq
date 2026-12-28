@@ -753,11 +753,15 @@ let journal_lookup text =
   | _ -> Error (Error.invalid_options ("Invalid journal date: " ^ text))
 
 let resolve_named_inputs ops =
+  let rec contains_name value =
+    Option.is_some (block_name_lookup_ref value)
+    || Option.fold ~none:false ~some:(Vec.exists contains_name) (Edn_util.as_seq value)
+  in
   let needs_lookup op =
     match Option.map Vec.to_array (Edn_util.as_seq op) with
     | Some [|name; args|] when Edn_util.as_keyword name = Some "batch-set-property" ->
         (match Option.map Vec.to_array (Edn_util.as_seq args) with
-         | Some [|_; _; value; _|] -> Option.is_some (block_name_lookup_ref value)
+         | Some [|_; _; value; _|] -> contains_name value
          | _ -> false)
     | _ -> false
   in

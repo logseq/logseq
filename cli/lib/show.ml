@@ -610,26 +610,17 @@ let fetch_linked_references config repo root_id ~include_tagged =
           Vec.iter (fun id -> Hashtbl.replace seen id ()) linked;
           pure (Vec.append linked (Vec.filter (fun id -> not (Hashtbl.mem seen id)) tagged))
       in
-      let rec pull_blocks acc remaining =
-        match Vec.pop_front remaining with
-        | None -> pure acc
-        | Some (id, rest) ->
-            bind
-              (Transport.thread_api_pull config ~repo
-                 ~selector:
-                   (Edn_util.expect_vector_t "show pull selector" pull_selector)
-                 ~lookup:(Edn_util.int64 id))
-              (fun value ->
-                let acc =
-                  if missing_entity value || property_value_block value
-                     || Option.is_some (Edn_util.get value "logseq.property/deleted-at") then acc
-                  else Vec.push_back acc (Block.of_value value)
-                in
-                pull_blocks acc rest)
+      let pull id =
+        Transport.thread_api_pull config ~repo
+          ~selector:(Edn_util.expect_vector_t "show pull selector" pull_selector)
+          ~lookup:(Edn_util.int64 id)
       in
-      bind
-        (pull_blocks Vec.empty ids)
-        (fun blocks -> pure { count = Vec.length blocks; blocks }))
+      let* entities = map_s pull ids in
+      let blocks = Vec.filter_map (fun value ->
+        if missing_entity value || property_value_block value
+           || Option.is_some (Edn_util.get value "logseq.property/deleted-at")
+        then None else Some (Block.of_value value)) entities in
+      pure {count = Vec.length blocks; blocks})
 
 let attach_children config repo ?max_depth root =
   match id_of root with
