@@ -1160,7 +1160,7 @@ let enqueue_search st repo gen current work =
   | Some (graph, _) when graph = repo -> st.next_search := Some start
   | _ -> st.next_search := None; start ()
 
-let refresh ?(clear = true) ?(coalesce = false) st =
+let rec refresh ?(clear = true) ?(coalesce = false) st =
   let v = get st in
   let gen = Ui_effect.issue st.req in
   if clear then begin
@@ -1172,12 +1172,19 @@ let refresh ?(clear = true) ?(coalesce = false) st =
   | Some repo ->
       let revision = st.svs.Svs.search_revision () in
       let route = st.svs.Svs.route_page_uuid () in
-      let current () =
+      let same_request () =
         let now = get st in
         Ui_effect.is_current st.req gen && not !(st.composing) && now.open_
         && now.input = v.input && now.filter = v.filter && now.move_mode = v.move_mode
-        && st.svs.Svs.repo () = Some repo && st.svs.Svs.search_revision () = revision
+        && st.svs.Svs.repo () = Some repo
         && (v.filter <> Some G_current_page || st.svs.Svs.route_page_uuid () = route)
+      in
+      let current () =
+        same_request () && st.svs.Svs.search_revision () = revision
+      in
+      let retry_if_revision_changed () =
+        if same_request () && st.svs.Svs.search_revision () <> revision then
+          refresh ~clear:false ~coalesce:true st
       in
       let blank = query_is_blank v.input in
       let navigate = (clear || v.results_query <> v.input) && not blank && not v.move_mode && not (st.svs.Svs.publishing ())
@@ -1240,8 +1247,10 @@ let refresh ?(clear = true) ?(coalesce = false) st =
           if v.filter = None || v.filter = Some G_files then
             ignore (let* items = files in
                     if items <> [] || wait_for_files then publish rows total items;
+                    retry_if_revision_changed ();
                     Ui_task.resolve ())
         end;
+        retry_if_revision_changed ();
         Ui_task.resolve ()
       in
       let ready = ref (not coalesce) and verified = ref (not navigate) in
@@ -1257,6 +1266,7 @@ let refresh ?(clear = true) ?(coalesce = false) st =
             if rows <> [] then publish rows total [];
             verified := true;
             dispatch ();
+            retry_if_revision_changed ();
             Ui_task.resolve ())
       else dispatch ()
 
