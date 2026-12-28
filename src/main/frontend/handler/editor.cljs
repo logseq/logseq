@@ -1461,6 +1461,10 @@
   ;; How many undos and redos (Ctrl+Z, Ctrl+Shift+Z) were asked for
   (atom 0))
 
+(defonce ^:private *saves-failed
+  ;; How many of the editor's saves on their way (`saving!`) have failed
+  (atom 0))
+
 (defonce ^:private *way-out
   ;; A way out of the editor waiting on its save (`leave-once-saved`, a
   ;; select key), from when it begins until it leaves: the edit it's in, the
@@ -1504,7 +1508,9 @@
   ;; undo or redo is begun, and has taken that (`:begun?`, `:taken?`); what
   ;; the last key or input in the editor asked for (`:intent`); and the
   ;; editor's text and caret as it leaves that edit, or as the first of
-  ;; them is done (`:end`, `:end-caret`)
+  ;; them is done (`:end`, `:end-caret`); how many of the editor's saves
+  ;; had failed as the first was pressed (`:failed`, `*saves-failed`); and
+  ;; the save of the text typed before it, an undo's own (`:saved`)
   (atom nil))
 
 (def ^:private simple-text-re
@@ -1711,7 +1717,8 @@
    (`history-pressed!`). Nor, for a way out that leaves an editor, an undo
    pressed meanwhile in `edit` (`history-pressed!`): that saved the text
    typed before it, as an undo does, and what's typed after it is put in
-   the editor it opens.
+   the editor it opens. The editor leaves once that save of the undo's own
+   is in, and stays, its text as typed, should it fail.
    `anyway?`: `leave!` isn't the editor's to skip, but what a command does
    once its block is saved (edit the block it inserted): it runs even if
    the editor has left `edit` meanwhile, as it would have without the
@@ -1726,7 +1733,12 @@
            (not= asked @*history-asked)
            (or closes? (= edit (:edit @*typed-after-press))))
       (do (typing-left! edit)
-          (leave!))
+          (if-let [saved (when-not closes? (:saved @*typed-after-press))]
+            ;; the undo saved the text typed before it, a save of its own:
+            ;; once that's in. Should it fail, the editor stays, its text
+            ;; as typed
+            (p/do! saved (leave!))
+            (leave!)))
 
       (editor-text-unsaveable?)
       (p/do!
@@ -1904,12 +1916,14 @@
 (defn- saving!
   "Makes `result` the save on its way for `k` until it settles. Should it
    fail, the way out waiting on it doesn't leave, nor waits any longer
-   (`*way-out`)."
+   (`*way-out`), and the undos and redos waiting on it aren't done
+   (`*saves-failed`, `<saves-landed`)."
   [k result]
   (reset! *saving [k result])
   (p/handle result
             (fn [_ error]
               (when error
+                (swap! *saves-failed inc)
                 (reset! *way-out nil))
               (swap! *saving #(when-not (identical? result (second %)) %)))))
 
@@ -2157,14 +2171,17 @@
                   (dec (count pressed))
                   (count pressed))]
           (reset! *typed-after-press (assoc-in t [:pressed k] (pressed-slot kind input)))
-          {:typed id :k k})
+          {:typed id :k k :failed (:failed t)})
         (when-let [{:keys [closes?]} (way-out-pending)]
           (when (or closes?
                     ;; the text typed before it is saved now, if it can be
                     (and (= :undo kind) (not (editor-text-unsaveable?))))
-            (let [id (random-uuid)]
-              (when-not closes?
-                (save-current-block!))
+            (let [id (random-uuid)
+                  failed @*saves-failed
+                  [_ on-its-way] @*saving
+                  ;; the text typed before it, its own save, not the way
+                  ;; out's on its way, whose `then` may be that way out
+                  saved (when-not closes? (save-current-block!))]
               (when (and typed (nil? (:end typed)))
                 ((:unlisten typed)))
               (reset! *typed-after-press {:id id
@@ -2173,8 +2190,12 @@
                                           :container-id (state/get-current-editor-container-id)
                                           :input input
                                           :unlisten (listen-typed! id input)
-                                          :pressed [(pressed-slot kind input)]})
-              {:typed id :k 0})))))))
+                                          :pressed [(pressed-slot kind input)]
+                                          :failed failed
+                                          :saved (when (and (p/promise? saved)
+                                                            (not (identical? saved on-its-way)))
+                                                   saved)})
+              {:typed id :k 0 :failed failed})))))))
 
 (defn history-begun!
   "The undo or redo of the key pressed `pressed` (`history-pressed!`) is
@@ -2217,11 +2238,21 @@
               (and (seq ops) (not keep?) (= text to) (= at to-caret))
               (assoc :ops ops))))))))
 
+(declare auto-save-later!)
+
 (defn history-done!
   "The undo or redo of the key pressed `pressed` (`history-pressed!`) is
-   done, or has failed: what's typed after the key is no longer its own."
-  [pressed]
-  (typed-after-press! pressed)
+   done, or has failed (`error`): what's typed after the key is no longer
+   its own. Failed, the undo or redo not done (a save it waited on
+   failed, `<before-history!`), that text is still in the editor, as
+   typed, and saved as typed text is, as it would have been, once the
+   editor is idle."
+  [pressed error]
+  (let [{:keys [uuid]} (typed-after-press! pressed)]
+    (when-let [^js input (and error uuid
+                              (= uuid (:block/uuid (state/get-edit-block)))
+                              (state/get-input))]
+      (auto-save-later! (state/get-current-repo) (.-value input))))
   nil)
 
 (defn- replayed
@@ -2294,8 +2325,6 @@
           (< n 60)
           (p/do! (p/delay 16) (p/recur (inc n))))))))
 
-(declare auto-save-later!)
-
 (defn typed-in!
   "Text was put in the editor of `block`, as typed (`typed-content`), its
    text now `content`, the caret at `pos`: it's in the editor exactly, and
@@ -2313,12 +2342,20 @@
        (save-edit-block-once! db-block content {}))
      (auto-save-later! (state/get-current-repo) content))))
 
-(defn- <saves-landed
-  "Resolves once no save is on its way, each one settled, either way."
+(defn- save-failed
   []
+  (ex-info "A save the editor waited on failed" {:type ::save-failed}))
+
+(defn- <saves-landed
+  "Once no save is on its way, each one settled: resolves if none of the
+   editor's saves has failed since `failed` of them had
+   (`*saves-failed`), else rejects."
+  [failed]
   (if-let [[_ saving] @*saving]
-    (p/handle saving (fn [_ _] (<saves-landed)))
-    (p/resolved nil)))
+    (p/handle saving (fn [_ _] (<saves-landed failed)))
+    (if (< failed @*saves-failed)
+      (p/rejected (save-failed))
+      (p/resolved nil))))
 
 (defn <before-history!
   "Before an undo, `undo?`, or a redo, its key pressed `pressed`
@@ -2335,23 +2372,32 @@
    it takes, the editor as usable as ever meanwhile. Otherwise as before:
    an undo saves the block being edited first, which saves what's typed as
    its own step, and undoes it; pressed after the first while it waited,
-   once that save has landed."
+   once that save has landed.
+   Should a save it waits on fail, it rejects, and the undo or redo isn't
+   done, nor any other pressed while that way out waited (`:failed`, the
+   count of the editor's saves failed as the first was pressed,
+   `*saves-failed`): the editor stays open, its text as typed, what was
+   typed after the keys too, and the failure is the save's own
+   (`:worker-request-failed`), as when the save fails at once, the undo's
+   own save of the editor's text failing then. The history is as it was:
+   once a save goes through, an undo or redo does what it does."
   [undo? pressed]
-  (cond
-    (or (closing-way-out-waits?) (= 0 (:k pressed)))
-    (p/do!
-     (clear-block-auto-save-timeout!)
-     (<saves-landed)
-     (some-> @*way-out-leaving (p/handle (fn [_ _] nil)))
-     (<saves-landed))
+  (let [failed (or (:failed pressed) @*saves-failed)]
+    (cond
+      (or (closing-way-out-waits?) (= 0 (:k pressed)))
+      (p/do!
+       (clear-block-auto-save-timeout!)
+       (<saves-landed failed)
+       (some-> @*way-out-leaving (p/handle (fn [_ _] nil)))
+       (<saves-landed failed))
 
-    pressed
-    (p/do!
-     (when undo? (save-current-block!))
-     (<saves-landed))
+      pressed
+      (p/do!
+       (when undo? (save-current-block!))
+       (<saves-landed failed))
 
-    :else
-    (when undo? (save-current-block!))))
+      :else
+      (when undo? (save-current-block!)))))
 
 (defn delete-asset-of-block!
   [{:keys [repo asset-block full-text block-id local? delete-local?] :as _opts}]

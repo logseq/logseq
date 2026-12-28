@@ -6,6 +6,7 @@
             [frontend.state :as state]
             [frontend.util :as util]
             [goog.functions :refer [debounce]]
+            [lambdaisland.glogi :as log]
             [logseq.db :as ldb]
             [promesa.core :as p]))
 
@@ -71,14 +72,22 @@
   "Runs `action!`, an undo or redo, its key pressed `pressed`
    (`editor/history-pressed!`), once the one asked for before it is done,
    however long that waited: each undoes or redoes what the one before
-   left, as when each is quick, none taken twice or skipped."
+   left, as when each is quick, none taken twice or skipped. One not done,
+   a save it waited on failed (`editor/<before-history!`), doesn't stop
+   the next: that failure is the save's own, logged as it is."
   [action! pressed]
   (editor/history-begun! pressed)
   (let [action (p/handle (or @*last-action (p/resolved nil))
                          (fn [_ _] (action!)))]
     (reset! *last-action action)
-    (when pressed
-      (p/handle action (fn [_ _] (editor/history-done! pressed))))
+    (p/handle action
+              (fn [_ error]
+                (when pressed
+                  (editor/history-done! pressed error))
+                (when error
+                  (if (= ::editor/save-failed (:type (ex-data error)))
+                    (log/warn :history-not-done {:reason :save-failed})
+                    (log/error :history-failed error)))))
     action))
 
 (defn- undo-aux!
