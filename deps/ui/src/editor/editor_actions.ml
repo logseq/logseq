@@ -3404,15 +3404,14 @@ let copy_embed uuid =
          if not saved || not (current ()) then Js.Promise.reject Ui_task.Cancelled
          else
            let text = "[[" ^ uuid ^ "]]" in
-           let html = if custom then text
-             else "<span " ^ embed_marker uuid ^ ">" ^ text ^ "</span>" in
+           let html = "<span " ^ embed_marker uuid ^ ">" ^ text ^ "</span>" in
            Js.Promise.resolve
              { Ui_services.text; html; logseq = encode_embed_clipboard ~repo uuid })
       in
       let written = Ui_services.clipboard_write_blocks ~cut:false data in
       ignore (Ui_task.bind (after_clipboard_write ~current written ignore) (fun () ->
           Ui_task.bind data (fun content ->
-              if current () then S.clipboard := (if custom then None else Some content);
+              if current () then S.clipboard := Some content;
               Ui_task.resolve ())))
   | _ -> ()
 
@@ -3558,16 +3557,12 @@ let markdown_blocks text =
       let t = ltrim l in
       marker t || Str_util.starts_with t "```" || t = "$$")
 
-let index_sub hay needle =
+let contains_sub hay needle =
   let n = String.length hay and m = String.length needle in
-  let rec go i =
-    if i + m > n then None
-    else if String.sub hay i m = needle then Some i
-    else go (i + 1)
-  in
-  go 0
-
-let contains_sub hay needle = index_sub hay needle <> None
+  if m = 0 then true
+  else
+    let rec go i = i + m <= n && (String.sub hay i m = needle || go (i + 1)) in
+    go 0
 
 (* "(?:\r?\n){2,}" — a blank-line run separates pasted paragraphs *)
 let has_paragraph_break text = contains_sub text "\n\n"
@@ -4139,23 +4134,6 @@ let paste_blocks ~clipboard ev =
             ~text:(ev.Ui_services.clipboard_get "text/plain")
             ~html:(ev.Ui_services.clipboard_get "text/html"))
 
-let clipboard_payload_from_html html =
-  let attr = Ui_services.clipboard_html_payload_attr ^ "=\"" in
-  match index_sub html attr with
-  | None -> None
-  | Some pos ->
-      let start = pos + String.length attr in
-      let rec close i =
-        if i >= String.length html then None
-        else if html.[i] = '"' then Some i
-        else close (i + 1)
-      in
-      (match close start with
-       | None -> None
-       | Some finish ->
-           let encoded = String.sub html start (finish - start) in
-           (try Some (Ui_services.nav_decode_uri encoded) with _ -> None))
-
 let paste_from_clipboard ~cached ev =
   let repo = Runtime.repo () in
   let text = ev.Ui_services.clipboard_get "text/plain" in
@@ -4165,13 +4143,8 @@ let paste_from_clipboard ~cached ev =
     | payload -> payload
   in
   let data = ev.Ui_services.clipboard_get "application/logseq" in
-  let html_data =
-    match clipboard_payload_from_html (ev.Ui_services.clipboard_get "text/html") with
-    | Some payload -> payload
-    | None -> ""
-  in
+  let html = ev.Ui_services.clipboard_get "text/html" in
   if data <> "" then paste_blocks ~clipboard:(decode data) ev
-  else if html_data <> "" then paste_blocks ~clipboard:(decode html_data) ev
   else
   let cached =
     Option.bind cached (fun content ->
@@ -4179,7 +4152,7 @@ let paste_from_clipboard ~cached ev =
         else match decode content.logseq with
           (* A later ordinary copy can have exactly the same plain text. *)
           | Some (Clipboard_embed uuid)
-            when not (contains_sub (ev.Ui_services.clipboard_get "text/html") (embed_marker uuid)) ->
+            when not (contains_sub html (embed_marker uuid)) ->
               None
           | payload -> payload) in
   match cached, Ui_services.clipboard_read_blocks () with

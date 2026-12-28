@@ -303,16 +303,6 @@ let supports_logseq_clipboard () =
   has_clipboard_item () && Option.is_some (Js.Undefined.toOption has_supports)
   && supports_custom_format web_logseq_mime
 
-external encode_uri_component : string -> string = "encodeURIComponent"
-
-(* Standard HTML is the fallback transport for the structured packet:
-   hidden metadata preserves embeds and block identity when web custom
-   clipboard formats are unavailable or rejected. *)
-let clipboard_html_with_payload content =
-  "<span " ^ Ui_services.clipboard_html_payload_attr ^ "=\""
-  ^ encode_uri_component content.Ui_services.logseq ^ "\"></span>"
-  ^ content.Ui_services.html
-
 let clipboard_item ~include_logseq
     (data : Ui_services.block_clipboard Js.Promise.t) =
   let item = Js.Dict.empty () in
@@ -323,10 +313,7 @@ let clipboard_item ~include_logseq
        Js.Promise.resolve (clipboard_blob [|get content|] options))
   in
   put "text/plain" "text/plain" (fun content -> content.text);
-  put "text/html" "text/html"
-    (fun content ->
-      if include_logseq then content.Ui_services.html
-      else clipboard_html_with_payload content);
+  put "text/html" "text/html" (fun content -> content.Ui_services.html);
   if include_logseq then
     put web_logseq_mime logseq_mime (fun content -> content.logseq);
   clipboard_item item
@@ -345,7 +332,7 @@ let clipboard_write_with_fallback primary fallback timeout_ms =
   Js.Promise.catch (fun _error -> fallback ())
     (Js.Promise.race [|primary; clipboard_write_timeout timeout_ms|])
 
-let clipboard_write_blocks (data : Ui_services.block_clipboard Js.Promise.t) =
+let clipboard_write_blocks ~cut (data : Ui_services.block_clipboard Js.Promise.t) =
   if not (has_clipboard_item ()) then
     let* content = data in
     clipboard_write_text content.text
@@ -353,13 +340,19 @@ let clipboard_write_blocks (data : Ui_services.block_clipboard Js.Promise.t) =
     let include_logseq = supports_logseq_clipboard () in
     let primary = clipboard_write [|clipboard_item ~include_logseq data|] in
     if include_logseq then
-      (* Chromium can accept web custom formats in feature detection yet reject or
-         leave their clipboard-write promise pending forever on Linux. Keep the rich
-         write racing, but fall back to the standard formats so copy never
-         silently leaves stale clipboard contents behind. *)
-      clipboard_write_with_fallback primary
-        (fun () -> clipboard_write [|clipboard_item ~include_logseq:false data|])
-        500
+      if cut then
+        (* A plain/HTML cut cannot preserve block identity across tabs. Let the
+           structured write fail instead of deleting the originals and reporting
+           a lossy clipboard write as successful. *)
+        primary
+      else
+        (* Chromium can accept web custom formats in feature detection yet reject or
+           leave their clipboard-write promise pending forever on Linux. Keep the rich
+           write racing, but fall back to the standard formats so copy never
+           silently leaves stale clipboard contents behind. *)
+        clipboard_write_with_fallback primary
+          (fun () -> clipboard_write [|clipboard_item ~include_logseq:false data|])
+          500
     else primary
 
 let clipboard_read_blocks () =
@@ -391,6 +384,8 @@ let decode_graph_dir_name name =
          let decoded = decode_uri (String.concat "%" (String.split_on_char '~' name)) in
          if decoded <> "" && decoded = String.trim decoded then Some decoded else None
        with _ -> None)
+
+external encode_uri_component : string -> string = "encodeURIComponent"
 
 let media_url src = src
 (* ZIP data and generated dictionaries use byte strings, while DOM and
