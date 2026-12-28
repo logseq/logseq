@@ -70,6 +70,7 @@ let localization () =
        "library/add-existing-pages","Translated Add Pages";
        "library/add-pages","Translated Move";
        "view.table/select-column","Translated Select column";
+       "view/all","Translated All";
        "cmdk/current-page-badge","Translated Current Page badge"];
     Hashtbl.replace I18n.locale_tbls "zh-CN" (Some dictionary);
     Platform.local_storage_set "preferred-language" "\"zh-CN\"";
@@ -81,6 +82,18 @@ let localization () =
       (I18n.library_move_label 2);
     check "Locale fixture loads after application modules initialize"
       (I18n.t "settings/general"="Translated General");
+    let view_ent title =
+      Option.get (Views_wire.decode_view_ent (Wire.Map
+        [Wire.kw "block/uuid",Wire.Uuid "locale-view";
+         Wire.kw "db/id",Wire.Int 42;
+         Wire.kw "block/title",Wire.String title;
+         Wire.kw "logseq.property.view/feature-type",Wire.kw "all-pages"])) in
+    check "Default table view titles created in another locale render localized"
+      (Views_state.display_title (view_ent "All")="Translated All"
+       && Views_state.display_title (view_ent "Tous")="Translated All"
+       && Views_state.display_title (view_ent {js|全部|js})="Translated All");
+    check "Renamed table views keep their exact custom title"
+      (Views_state.display_title (view_ent "Project All")="Project All");
     List.iter (fun (operator,label) ->
       eqs "Numeric comparison labels remain mathematical symbols in every locale" label (I18n.operator_text operator))
       ["number-gt",">";"number-lt","<";"number-gte",">=";"number-lte","<="];
@@ -2852,6 +2865,8 @@ let run_views ~registry ~profile ~finish =
   ignore (Lui_app.dispose local_image.S.app);
   check "relative PDF names remain literal"
     (Pdf_assets.inline_asset_name "../assets/Reference%20Guide.pdf" = "Reference%20Guide.pdf");
+  check "relative PDF dot segments preserve literal Unicode paths"
+    (Pdf_assets.inline_asset_name {js|./课程/./😀%20.pdf|js} = {js|课程/😀%20.pdf|js});
   check "inline PDF URLs decode complete UTF-8 components once"
     (Pdf_assets.inline_asset_name "file:///assets/%E4%B8%AD%F0%9F%98%80%2520.pdf"
      = {js|中😀%20.pdf|js});
@@ -3501,7 +3516,7 @@ let run_views ~registry ~profile ~finish =
       {o_refresh=Views_head.load_ref_filters; o_select_view=(fun _ _ -> ());
        o_reconfigure=(fun _ _ _ -> ());
        o_refresh_src=(fun _ _ -> ()); o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ());
-       o_rename_box=(fun _ _ -> Lui_elements.spacer []); o_export=(fun _ -> ());
+       o_rename_box=(fun _ _ -> Lui_elements.spacer [], (fun () -> false)); o_export=(fun _ -> ());
        o_add_object=(fun ?title:_ _ -> ()); o_title_of_uuid=(fun _ uuid -> uuid);
        o_load_more=(fun _ -> ()); o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
     let rec next = function
@@ -6887,6 +6902,9 @@ let run_views ~registry ~profile ~finish =
        (nodes property_menu));
   let position_row = List.find (fun node ->
     M.string_prop node "accessibility-label" = Some (I18n.t "property/ui-position")) property_items in
+  check "UI position exposes the property submenu trigger identifier used by native painting"
+    (Option.fold ~none:false ~some:(String.starts_with ~prefix:"property-submenu-trigger-")
+       (M.string_prop position_row "accessibility-identifier"));
   let popover_count () = List.length (List.filter (fun node -> node.M.kind = "popover")
     (nodes property_menu)) in
   let window : Js.Json.t = Stub_dom.get_field Stub_dom.global "window" in
@@ -7810,7 +7828,7 @@ let run_views ~registry ~profile ~finish =
         {o_refresh=(fun _ -> incr refreshes); o_select_view=(fun _ _ -> ());
          o_reconfigure=(fun _ _ _ -> ());
          o_refresh_src=(fun _ _ -> ());
-         o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ()); o_rename_box=(fun _ _ -> Lui_elements.spacer []);
+         o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ()); o_rename_box=(fun _ _ -> Lui_elements.spacer [], (fun () -> false));
          o_export=(fun _ -> ()); o_add_object=(fun ?title:_ _ -> ());
          o_title_of_uuid=(fun _ uuid -> uuid); o_load_more=(fun _ -> ());
          o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
@@ -7879,6 +7897,27 @@ let run_views ~registry ~profile ~finish =
          Views_view.query_content inst {initial with loading=false;qsrc="(between [[Nov 18th, 2026]] [[Nov 20th, 2026]])"};
          popup_layer]))) in
   let inst = Option.get !sorting_inst in
+  let test_add_view (kind, pending) =
+    let instance = ref None in
+    let header = S.mount ~registry ~profile ~initial:Model.initial
+        ~reducer:(fun model () -> model)
+        ~view:(fun ctx _ _ ->
+          let page = Views_state.make ~sched:ctx.Lui_ui.ui_scheduler ~kind
+              ~feature:"test" ~owner:Wire.Nil in
+          instance := Some page;
+          Views_head.render_head page) () in
+    let disabled () =
+      let button = List.find (fun n -> class_has n "ls-add-view") (nodes header) in
+      Hashtbl.find_opt button.M.props "enabled" = Some (P.BoolValue false) in
+    check "Only pages that persist a default view wait before enabling Add view"
+      (disabled () = pending);
+    Views_state.update (Option.get !instance) (fun s ->
+      {s with views=(Views_state.get inst).views});
+    S.flush header;
+    check "Add view is enabled after the catalog loads" (not (disabled ()));
+    ignore (Lui_app.dispose header.S.app)
+  in
+  List.iter test_add_view Views_state.[KTagPage "tag", true; KPropertyPage "property", true; KLinkedRefs, false];
   let empty_query = {(Views_state.empty_vstate ()) with loading=false;qsrc="(between [[Nov 18th, 2026]] [[Nov 20th, 2026]])"} in
   check "Empty raw DSL results display Master's no-result message without a table"
     (Views_view.query_content_key empty_query=`Empty
@@ -8305,17 +8344,17 @@ let run_views ~registry ~profile ~finish =
   Views_popup.close_all ();
   let rename_error = ref "" in
   let rename =
-    try Some (mount (fun _ -> Views_view.rename_editor_box inst
-      (Option.get (Views_state.get inst).view_ent)))
+    try Some (mount (fun _ -> fst (Views_view.rename_editor_box inst
+      (Option.get (Views_state.get inst).view_ent))))
     with Invalid_argument reason -> rename_error:=reason;None in
   check ("view rename input only uses supported component properties: " ^ !rename_error) (Option.is_some rename);
   Option.iter (fun editor ->
     let input=List.find (fun n -> n.M.kind="input") (nodes editor) in
-    check "view rename uses a portable stretchable layout"
+    check "view rename uses a compact layout"
       (List.exists (fun n -> n.M.kind="column"
         && Hashtbl.find_opt n.M.props "padding"=Some (P.IntValue 0)) (nodes editor)
-       && Hashtbl.find_opt input.M.props "width"=Some (P.IntValue 168)
-       && Hashtbl.find_opt input.M.props "height"=Some (P.IntValue 28));
+       && Hashtbl.find_opt input.M.props "width"=Some (P.IntValue 144)
+       && Hashtbl.find_opt input.M.props "height"=Some (P.IntValue 24));
     S.text_changed editor input.M.id "Renamed view";
     check "view rename retains the focused input while typing"
       (List.exists (fun n -> n.M.id=input.M.id) (nodes editor));

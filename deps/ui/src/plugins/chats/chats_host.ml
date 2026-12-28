@@ -26,10 +26,14 @@ let proofs : string -> string -> string -> string array Js.Promise.t =
     }
   |}]
 
-let open_channel _ receive =
-  let secret = !code in
-  if String.length secret <> 32 then invalid_arg "Invalid pairing code";
-  let ws = connect "ws://127.0.0.1:11439" in
+let open_channel receive =
+  let port,secret = match String.split_on_char '.' !code with
+    | [p;secret] when String.length secret = 32 ->
+        let port = int_of_string p in
+        if port < 1 || port > 65535 then invalid_arg "Invalid port";
+        port,secret
+    | _ -> invalid_arg "Invalid pairing code" in
+  let ws = connect ("ws://127.0.0.1:" ^ string_of_int port ^ "/chats") in
   let ready = ref false and pending = Queue.create () in
   let timer = Ui_services.timers_timeout (fun () -> close ws) 5000 in
   on_message ws (fun event ->
@@ -49,7 +53,9 @@ let open_channel _ receive =
   on_close ws (fun () -> Ui_services.timers_clear_timeout timer; receive None);
   function
   | None -> close ws
-  | Some line -> if !ready then send ws line else Queue.add line pending
+  | Some cmd ->
+      let line = Js.Json.stringify cmd in
+      if !ready then send ws line else Queue.add line pending
 
 (* The browser never grants the local service access to the graph. *)
 type grant = unit
@@ -76,4 +82,4 @@ let listen scope id callback =
     ["paste"; "dragover"; "drop"]
 
 external origin : string = "origin" [@@mel.scope "location"]
-let command () = "node deps/ui/native/chats_server.mjs " ^ Filename.quote origin
+let command () = "cd deps/ui && opam exec -- dune exec chats/chats_server.exe -- " ^ Filename.quote origin

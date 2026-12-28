@@ -80,7 +80,7 @@ fi
 opam install -y logseq-native-http mcp-kit.0.2.0 lui moji moji-melange codemirror-ml logseq-native-modes ocaml-signal rrbvec melange-webapi melange-fetch \
   melange-transit-core melange-transit-melange melange-transit-native \
   melange-edn-core melange-edn-melange melange-edn-native \
-  yojson ptime uri digestif mtime markup base64 bigstringaf httpun httpun-ws
+  yojson ptime uri digestif spawn eqaf mtime markup base64 bigstringaf httpun httpun-ws ca-certs-nss domain-name tls mirage-crypto-pk
 # Path and git pins keep the same package version, so a switch restored
 # through the cache fallback keys would otherwise keep the previously
 # compiled artifacts even after the pin target changed (`opam install` is a

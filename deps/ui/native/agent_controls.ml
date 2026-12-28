@@ -62,6 +62,7 @@ let confirmation (s:A.session) (approval:A.approval) =
       column ~gap:2 ~margin_left:(item.depth * 12)
         (before @ [text ~white_space:`pre_wrap ~value:("•  " ^ item.title) []; identifier item.uuid]) in
     let label = match plan.operation with
+      | "insert-blocks" when plan.name = "createTasks" -> "agent-access/create-tasks"
       | "insert-blocks" -> "agent-access/insert"
       | "move-blocks" -> "agent-access/move"
       | _ -> "agent-access/upsert" in

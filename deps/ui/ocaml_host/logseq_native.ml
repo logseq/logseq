@@ -2591,7 +2591,8 @@ let () =
     match !host_cell with
     | Some host ->
         let store = Lui_host.store host in
-        let state = Ui.state_of ui store id in
+        let state = Host_interaction.property_menu_paint_state store
+            ~keyboard:(Ui.keyboard_input ui) ~hovered:(Ui.hovered ui) id (Ui.state_of ui store id) in
         (* Keyboard focus reveals hover actions. Only draw a ring when
            the button provides one explicitly. *)
         if state.focus_visible then
@@ -4123,7 +4124,14 @@ let () =
       []
     end else match handle_scrollbar_input input with
     | Some actions -> actions
-    | None -> handle_input_without_scrollbar input
+    | None ->
+        let keyboard = Ui.keyboard_input ui in
+        let actions = handle_input_without_scrollbar input in
+        (* The input method can change without moving focus or the hover target. *)
+        if keyboard <> Ui.keyboard_input ui
+           && Host_interaction.property_menu_trigger store (Ui.focused ui)
+        then repaint_node (Ui.focused ui);
+        actions
   in
   (* Swift spine contract stand-in: the Swift host fires "lazy-mount"
      on row spacers scrolling into view and "virt-end" when a virt list

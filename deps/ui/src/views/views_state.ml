@@ -689,8 +689,23 @@ let apply_view_entity s (v : Views_wire.view_ent) : vstate =
   ; group_desc = v.vgroup_desc
   }
 
+let default_view_title_key = function
+  | "linked-references" -> Some "view/linked-references"
+  | "unlinked-references" -> Some "view/unlinked-references"
+  | "class-objects" | "property-objects" | "all-pages" -> Some "view/all"
+  | _ -> None
+
+(* cljs display-view-title: default titles are persisted in the creation
+   locale. A title that still exactly matches one shipped translation of the
+   default is system-generated display text, so render it in the active
+   locale; any other title is user data and stays exactly as entered. *)
 let display_title (v : Views_wire.view_ent) =
-  if String.trim v.vtitle = "" then (I18n.t "view/new-view") else v.vtitle
+  if String.trim v.vtitle = "" then (I18n.t "view/new-view")
+  else
+    match default_view_title_key v.vfeature with
+    | Some key when I18n.is_default_view_title_translation key v.vtitle ->
+        I18n.t key
+    | _ -> v.vtitle
 
 (* Imported query tables used ordered-columns for their selected result
    properties. Until a visibility toggle materializes hidden-columns,
@@ -846,7 +861,7 @@ type ops =
   ; o_refresh_src : inst -> string -> unit
   ; o_create_view : inst -> on_created:(Views_wire.view_ent -> unit) -> unit
   ; o_move_view : inst -> string -> int -> unit
-  ; o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t
+  ; o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t * (unit -> bool)
   ; o_export : inst -> unit
   ; o_add_object : ?title:string -> inst -> unit
   ; o_title_of_uuid : inst -> string -> string

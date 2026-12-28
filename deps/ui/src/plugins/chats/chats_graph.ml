@@ -15,6 +15,64 @@ type turn = {
   answer_id : string;
 }
 
+let iter_page_refs text visit =
+  let rec ticks i stop =
+    if i < stop && text.[i] = '`' then ticks (i + 1) stop else i in
+  let prose start stop =
+    let unmatched = Hashtbl.create 2 in
+    let rec blank i =
+      i < stop && match text.[i] with
+      | '\n' -> true
+      | ' ' | '\t' | '\r' -> blank (i+1)
+      | _ -> false in
+    let rec close width i =
+      if i >= stop || (text.[i] = '\n' && blank (i+1)) then None
+      else if text.[i] <> '`' then close width (i + 1)
+      else
+        let next = ticks i stop in
+        if next - i = width then Some next else close width next in
+    let rec scan i =
+      if i < stop then match text.[i] with
+      | '\n' when blank (i+1) -> Hashtbl.clear unmatched; scan (i+1)
+      | '\\' -> scan (i + 2)
+      | '`' ->
+          let next = ticks i stop in
+          let width = next - i in
+          if Hashtbl.mem unmatched width then scan next
+          else (match close width next with
+            | Some after -> scan after
+            | None -> Hashtbl.add unmatched width (); scan next)
+      | '[' when i + 40 <= stop && text.[i+1] = '[' && Str_util.starts_at text (i+38) "]]" ->
+          let id = String.sub text (i+2) 36 in
+          if Block_parse.uuid_shaped id then (visit i id; scan (i+40))
+          else scan (i+1)
+      | _ -> scan (i+1) in
+    scan start in
+  let start = List.fold_left (fun from (first,last) ->
+    prose from first;
+    max from last) 0 (List.sort compare (Title_refs.source_ranges text)) in
+  prose start (String.length text)
+
+let display ~lookup text =
+  let titles = Hashtbl.create 4 and matches = ref [] in
+  iter_page_refs text (fun i id ->
+    match lookup id with
+    | None -> ()
+    | Some title -> Hashtbl.replace titles id title; matches := (i,title) :: !matches);
+  if !matches = [] then text else
+  let nested = lazy (
+    let refs = Hashtbl.fold (fun id name acc -> (Wire.Uuid id, Wire.String name) :: acc) titles [] in
+    Title_refs.breadcrumb_display ~refs:(Some (Wire.Map refs))) in
+  let out = Buffer.create (String.length text) and copied = ref 0 in
+  List.iter (fun (i,title) ->
+    Buffer.add_substring out text !copied (i - !copied);
+    if String.contains title '[' then
+      Buffer.add_string out ((Lazy.force nested) (String.sub text i 40))
+    else (Buffer.add_string out "[["; Buffer.add_string out title; Buffer.add_string out "]]");
+    copied := i+40) (List.rev !matches);
+  Buffer.add_substring out text !copied (String.length text - !copied);
+  Buffer.contents out
+
 let providers = ["ChatGPT"; "Claude"; "Ollama"]
 let prefix provider = provider ^ {js| · |js}
 let role_label provider = function User -> "**You**\n" | Assistant -> "**" ^ provider ^ "**\n"

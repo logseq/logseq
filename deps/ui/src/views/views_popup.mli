@@ -7,7 +7,7 @@ type menu_item =
       (unit -> unit) -> menu_item
   | MCheckGroup of string * string * bool * (bool -> unit)
   | MSub of string * menu_item list
-  | MCustom of string * Lui_elements.t
+  | MCustom of string * Lui_elements.t * (unit -> bool)
   | MSep
 type select_item = {
   si_label : string;

@@ -105,22 +105,29 @@ the root `pnpm css:build` compiles it with app styles.
 
 ## Chats
 
-Open Chats from the split picker. Native starts a local Node.js worker per
-provider. On the web, choose **Copy start command** and run it in the repository
-root on the same computer as the browser. For example, a local development tab
-at `http://localhost:3001` uses the following command.
+Open Chats from the split picker. Native runs each provider session in
+the desktop process, even when the HTTP API is off. Chats requires no Node.js
+runtime. Claude Code still requires the Claude CLI.
+
+For a browser tab, choose **Copy start command** and run it from the
+repository root with the native OCaml dependencies installed. For example,
+a local development tab at `http://localhost:3001` uses this command.
 
 ```sh
-node deps/ui/native/chats_server.mjs http://localhost:3001
+cd deps/ui && opam exec -- dune exec chats/chats_server.exe -- http://localhost:3001
 ```
 
-The optional macOS WebView package uses a custom origin and does not expose
-Chats. Use the native desktop host or a browser tab for Chats.
+The standalone executable only serves `/chats` on `127.0.0.1:11439`. To use
+the desktop HTTP server instead, launch the desktop process from a terminal
+with `LOGSEQ_CHATS_ORIGIN=http://localhost:3001` and start the HTTP server
+on `127.0.0.1`. This adds `/chats` on the configured port. No second listener
+is needed. Both modes print a temporary pairing code in the terminal.
+Paste the entire code into Chats. Restarting the service invalidates the
+code. The browser keeps it in memory.
 
-Use the exact origin of a trusted Logseq tab. The service listens on
-`127.0.0.1:11439` and accepts HTTPS origins or local HTTP origins. Paste the
-terminal's pairing code into Chats. Keep the terminal open while chatting.
-Stopping the service invalidates its code. The browser keeps the code in memory.
+Use the exact HTTPS or loopback HTTP origin of a trusted Logseq tab.
+Web Chats cannot call graph tools. The optional macOS WebView package
+uses a custom origin and does not expose Chats.
 
 - **Claude Code** uses the installed CLI and its login flow. Set
   `LOGSEQ_CLAUDE_BIN` to an absolute path for a nonstandard installation.

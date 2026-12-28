@@ -2497,8 +2497,13 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
       group_cells free
       @ (match add_property with
          | Some owner_uuid ->
+             let anchor_id =
+               Printf.sprintf "view-add-property-%d-%s" inst.V.id
+                 (Option.value group_key ~default:"")
+             in
              let add_property_button =
                Ui_components.button ~variant:`ghost ~size:`sm
+                 ~accessibility_identifier:anchor_id
                  ~icon:(`app "plus") ~text:(I.t "view/new-property")
                  ~grow:1. ~main:`start ~height:32 ~padding_horizontal:8
                  ~on_press:(fun _ ->
@@ -2506,7 +2511,10 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
                      ~alive:(fun () -> Ui_effect.alive scope)
                      owner_uuid
                      (fun owner_id owner_title ->
-                       Properties_dialog.open_dialog
+                       match Ui_services.dom_by_id anchor_id with
+                       | None -> ()
+                       | Some anchor ->
+                         Properties_dialog.open_for_anchor_el anchor
                          { Properties_dialog.uuid = owner_uuid
                          ; uuids = []
                          ; db_id = owner_id
