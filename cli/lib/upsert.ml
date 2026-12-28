@@ -2090,7 +2090,8 @@ let rec block_inline_property_ops block =
 
 let inline_property_ops blocks = Vec.concat_map block_inline_property_ops blocks
 
-let resolve_update_plan invoke_config repo plan =
+let resolve_update_plan ?(resolve_removals = resolve_property_keys)
+    invoke_config repo plan =
   let open Cli_effect in
   bind (resolve_tag_ids invoke_config repo plan.Property.update_tags) (function
     | Error err -> pure (Error (option_resolution_error "--update-tags" err))
@@ -2107,8 +2108,7 @@ let resolve_update_plan invoke_config repo plan =
                       (Error (option_resolution_error "--update-properties" err))
                 | Ok update_properties ->
                     bind
-                      (resolve_property_keys invoke_config repo
-                         plan.remove_properties) (function
+                      (resolve_removals invoke_config repo plan.remove_properties) (function
                       | Error err ->
                           pure
                             (Error
@@ -2122,14 +2122,14 @@ let resolve_update_plan invoke_config repo plan =
                                  update_properties,
                                  remove_properties ))))))
 
-let resolved_update_plan_ops block_uuids
+let resolved_update_plan_ops ?preserve_task_tag block_uuids
     (update_tag_ids, remove_tag_ids, update_properties, remove_properties) =
-  Update.property_ops block_uuids ~update_tag_ids ~remove_tag_ids
+  Update.property_ops ?preserve_task_tag block_uuids ~update_tag_ids ~remove_tag_ids
     ~update_properties ~remove_properties
 
-let apply_resolved_update_plan invoke_config repo block_uuids resolved =
+let apply_resolved_update_plan ?preserve_task_tag invoke_config repo block_uuids resolved =
   let open Cli_effect in
-  let ops = resolved_update_plan_ops block_uuids resolved in
+  let ops = resolved_update_plan_ops ?preserve_task_tag block_uuids resolved in
   if Vec.is_empty ops then pure (Ok Edn_util.nil)
   else
     bind (apply_outliner_ops invoke_config repo ops) (fun result ->
@@ -2807,11 +2807,14 @@ let resolve_task_plan invoke_config repo status_input assignments clear_properti
                   Error.bind resolved
                     (merge_task_plan task_tag_id status_ident assignments
                        clear_properties))
-                (resolve_update_plan invoke_config repo plan)))
+                (resolve_update_plan ~resolve_removals:resolve_schema_property_keys
+                   invoke_config repo plan)))
 
 let apply_task_plan mode invoke_config repo id uuid resolved =
   let open Cli_effect in
-  bind (apply_resolved_update_plan invoke_config repo (Vec.singleton uuid) resolved)
+  bind
+    (apply_resolved_update_plan ~preserve_task_tag:true invoke_config repo
+       (Vec.singleton uuid) resolved)
     (function
       | Error err -> pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
       | Ok _ -> pure (ok_task_ids mode (Vec.singleton id)))
@@ -3039,7 +3042,8 @@ let execute_task_create mode config repo target_page content resolved =
         (Cli_result.error ~command:Command_id.Upsert_task mode err)
   | Ok create_action ->
       let extra_ops =
-        resolved_update_plan_ops (block_uuids_of_add_action create_action) resolved
+        resolved_update_plan_ops ~preserve_task_tag:true
+          (block_uuids_of_add_action create_action) resolved
       in
       map (Cli_result.with_command Command_id.Upsert_task)
         (Add.execute_add_block ~extra_ops create_action config mode)

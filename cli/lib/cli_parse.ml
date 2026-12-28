@@ -538,6 +538,18 @@ let validate_selector_integer_values path options =
   then validate_integer_options (option_names [| "id"; "target-id" |]) options
   else Ok ()
 
+let validate_task_metadata_options options =
+  match
+    Vec.find_map
+      (function
+        | (("update-tags" | "remove-tags" | "update-properties"
+           | "remove-properties") as key), None -> Some key
+        | _ -> None)
+      options
+  with
+  | Some key -> Error (Error.invalid_options ("--" ^ key ^ " requires an EDN value"))
+  | None -> Ok ()
+
 let validate_option_values path options =
   Error.bind (validate_selector_integer_values path options) (fun () ->
       if path2 path "graph" "export" then Ok ()
@@ -563,9 +575,10 @@ let validate_option_values path options =
           (Vec.of_array [| "zsh"; "bash" |])
           options
       else if path2 path "upsert" "task" then
-        Error.bind (validate_pos_value options) (fun () ->
-            Error.bind (validate_time_option "scheduled" options) (fun () ->
-                validate_time_option "deadline" options))
+        Error.bind (validate_task_metadata_options options) (fun () ->
+            Error.bind (validate_pos_value options) (fun () ->
+                Error.bind (validate_time_option "scheduled" options) (fun () ->
+                    validate_time_option "deadline" options)))
       else if path2 path "upsert" "block" || path2 path "upsert" "asset" then
         validate_pos_value options
       else Ok ())

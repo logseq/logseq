@@ -3582,6 +3582,16 @@ let () =
           ()
       | _ -> fail_test "expected Upsert_property update action with classes");
 
+  test "upsert task requires an argument for every metadata option" (fun () ->
+      Array.iter
+        (fun flag ->
+          expect_parse_error_code flag "invalid-options"
+            [| "upsert"; "task"; "--content"; "Review"; flag |];
+          expect_parse_error_code flag "invalid-options"
+            [| "upsert"; "task"; "--id"; "42"; flag; "--status"; "todo" |])
+        [| "--update-tags"; "--remove-tags"; "--update-properties";
+           "--remove-properties" |]);
+
   test
     "CLI parity upsert task build preserves create update and clear semantics"
     (fun () ->

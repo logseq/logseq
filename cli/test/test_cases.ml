@@ -2017,6 +2017,8 @@ let () =
             match method_ with
             | "thread-api/pull" when Js.String.includes ~search:"logseq.class/Task" body ->
                 {|["^ ","~:db/id",77]|}
+            | "thread-api/pull" when Js.String.includes ~search:"user.property/estimate" body ->
+                {|["^ ","~:db/id",88,"~:db/ident","~:user.property/estimate","~:logseq.property/type","~:number"]|}
             | "thread-api/pull" ->
                 {|["^ ","~:db/id",42,"~:block/uuid","11111111-1111-1111-1111-111111111111"]|}
             | "thread-api/lookup-named" ->
@@ -2048,6 +2050,38 @@ let () =
           if !writes = 1 then Js.Promise.resolve pass
           else fail_promise "expected one write for task update"));
 
+  test_promise "upsert task preserves the Task tag when clearing status by name"
+    (fun () ->
+      let server =
+        invoke_server (fun method_ body ->
+            match method_ with
+            | "thread-api/pull" when Js.String.includes ~search:"logseq.class/Task" body ->
+                {|["^ ","~:db/id",77]|}
+            | "thread-api/lookup-named" ->
+                {|[["^ ","~:db/id",75,"~:db/ident","~:logseq.property/status"]]|}
+            | "thread-api/pull" ->
+                {|["^ ","~:db/id",42,"~:block/uuid","11111111-1111-1111-1111-111111111111"]|}
+            | "thread-api/apply-outliner-ops" ->
+                let ops =
+                  Transit_melange.Transit.Json.(of_string body |> to_edn)
+                  |> Melange_edn_melange.to_edn_string
+                in
+                expect_named_contains "task tag" ops ":block/tags 77";
+                expect_named_contains "clear status" ops
+                  ":logseq.property/status nil {:preserve-task-tag? true}";
+                "[]"
+            | _ ->
+                fail_test ("unexpected request: " ^ body);
+                "")
+      in
+      with_server server (fun base_url ->
+          let* output =
+            run_cli_p ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [| "-g"; "alpha"; "-o"; "json"; "upsert"; "task"; "--id"; "42";
+                 "--update-properties"; {|{"Status" nil}|} |]
+          in
+          Js.Promise.resolve (expect_cli_exit_zero "clear task status" output)));
+
   List.iter
     (fun (label, args, code) ->
       test_promise ("upsert task rejects " ^ label ^ " before creating a page")
@@ -2055,6 +2089,10 @@ let () =
           let server =
             invoke_server (fun method_ body ->
                 match method_ with
+                | "thread-api/pull" when Js.String.includes ~search:"user.property/typo" body ->
+                    "null"
+                | "thread-api/pull" when Js.String.includes ~search:"logseq.property/priority" body ->
+                    {|["^ ","~:db/id",82,"~:db/ident","~:logseq.property/priority","~:logseq.property/type","~:default"]|}
                 | "thread-api/pull" -> {|["^ ","~:db/id",77]|}
                 | "thread-api/lookup-named"
                   when Js.String.includes ~search:"missing" (String.lowercase_ascii body) -> "[]"
@@ -2078,6 +2116,11 @@ let () =
       ("missing tag", [| "--update-tags"; {|["Missing"]|} |], "tag-not-found");
       ("Task removal", [| "--remove-tags"; {|["Task"]|} |], "invalid-options");
       ("tag replacement", [| "--update-properties"; "{:block/tags [201]}" |], "invalid-options");
+      ("unknown property removal",
+       [| "--remove-properties"; "[:user.property/typo]" |], "property-not-found");
+      ("conflicting status clear",
+       [| "--no-status"; "--update-properties"; "{:logseq.property/status nil}" |],
+       "invalid-options");
       ("conflicting priority",
        [| "--priority"; "high"; "--remove-properties"; "[:logseq.property/priority]" |],
        "invalid-options");

@@ -524,8 +524,8 @@ let resolve_property_assignments invoke_config repo assignments =
   in
   loop Vec.empty assignments
 
-let property_ops block_uuids ~update_tag_ids ~remove_tag_ids ~update_properties
-    ~remove_properties =
+let property_ops ?(preserve_task_tag = false) block_uuids ~update_tag_ids
+    ~remove_tag_ids ~update_properties ~remove_properties =
   let uuid_values =
     Edn_util.vector_vec (block_uuids |> Vec.map (fun uuid -> Edn_util.uuid uuid))
   in
@@ -575,6 +575,14 @@ let property_ops block_uuids ~update_tag_ids ~remove_tag_ids ~update_properties
   let update_property_ops =
     Vec.map
       (fun (ident, value) ->
+        let opts =
+          if preserve_task_tag && Edn_util.is_null value
+             && Edn_util.keyword_to_string ident = "logseq.property/status"
+          then
+            Edn_util.map_vec
+              (Vec.singleton (kw "preserve-task-tag?", Edn_util.bool true))
+          else Edn_util.map_vec Vec.empty
+        in
         Edn_util.vector_vec
           (Vec.of_array
              [|
@@ -585,7 +593,7 @@ let property_ops block_uuids ~update_tag_ids ~remove_tag_ids ~update_properties
                       uuid_values;
                       Edn_util.any ident;
                       value;
-                      Edn_util.map_vec Vec.empty;
+                      opts;
                     |]);
              |]))
       update_properties
