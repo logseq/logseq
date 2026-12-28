@@ -3692,10 +3692,17 @@ let test_pdf_asset_link () =
     let previous = !Pdf_assets.current_asset_state in
     Pdf_assets.current_asset_state := None;
     let app = Lui_app.create_with_extensions backend registry Model.initial (fun model () -> model)
-        (fun _ model _ ->
+        (fun ctx model _ ->
           ignore (Layout_state.ensure model);
           ignore (Sidebar_state.ensure model);
-          Lui_elements.column [Asset_dom.content_view uuid block; Asset_dom.content_view remote_id remote]) in
+          let inst = Views_state.make ~sched:ctx.Lui_ui.ui_scheduler
+            ~kind:Views_state.KAllPages ~feature:"asset-table" ~owner:Wire.Nil in
+          let file = Wire.Map [Wire.Keyword "block/title", Wire.String "Table PDF";
+            Wire.Keyword "logseq.property.asset/type", Wire.String "pdf";
+            Wire.Keyword "logseq.property.asset/external-url", Wire.String url] in
+          Lui_elements.column [Asset_dom.content_view uuid block; Asset_dom.content_view remote_id remote;
+            Views_table.cell_content inst ~row_uuid:remote_id ~blk:file
+              { (Views_table.title_column ()) with c_id = "file" }]) in
     let old_parent = !Platform.dom_parent_of in
     Fun.protect ~finally:(fun () ->
       ignore (Lui_app.dispose app);
@@ -3706,7 +3713,7 @@ let test_pdf_asset_link () =
       ignore (Lui_app.flush app);
       let labels = List.filter_map (fun id -> Lui_store.string_prop store id "text")
           (Lui_store.preorder store) in
-      check "PDF asset renders the block title once" (labels = [title; remote.block_title]);
+      check "PDF asset renders the block title once" (labels = [title; remote.block_title; "Table PDF"]);
       let id = List.find (fun id -> Lui_store.string_prop store id "text" = Some title)
           (Lui_store.preorder store) in
       check "PDF asset uses the hand cursor"
@@ -3762,7 +3769,23 @@ let test_pdf_asset_link () =
                 | Split _ -> false);
           Layout_state.switch_workspace layout original.active_ws;
           check "Switching back keeps the source workspace intact"
-            (Layout_model.active (Runtime.signal_get layout.layout) = Layout_model.active original))))
+            (Layout_model.active (Runtime.signal_get layout.layout) = Layout_model.active original);
+          let table_node = List.find (fun node ->
+            Lui_store.string_prop store node "text" = Some "Table PDF") (Lui_store.preorder store) in
+          Fun.protect ~finally:(fun () -> Host.host_op := old_op) (fun () ->
+            Host.host_op := (fun op value -> if op = "open-url" then opened := value :: !opened);
+            let table_press modifiers =
+              let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
+              ignore (Lui_app.dispatch_event app (PressDetail (table_node, detail)));
+              ignore (Lui_app.flush app) in
+            opened := [];
+            table_press 0;
+            check "A remote PDF table click opens the system browser" (!opened = [url]);
+            table_press 2;
+            let workspace = Layout_model.active (Runtime.signal_get layout.layout) in
+            check "Shift-clicking a remote PDF table cell opens a browser split"
+              (!opened = [url] && List.exists (fun leaf -> leaf.Layout_model.payload = Layout_model.Browser url)
+                (Layout_model.leaves workspace.root))))))
 
 let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote () =
   with_test_entry (fun () ->

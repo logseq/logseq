@@ -828,8 +828,8 @@ let file_cell ?bind_edit ?bind_toggle inst c ~row_uuid blk =
   else
     let title = Option.value (W.map_get_string blk "block/title") ~default:"" in
     let label = Wr.asset_file_label ~title ~uuid:row_uuid ~ext in
-    let open_file ~new_window = Asset_dom.open_table_file ~uuid:row_uuid ~ext ~label ~new_window blk in
-    let activate () = open_file ~new_window:false in
+    let open_file = Asset_dom.open_table_file ~uuid:row_uuid ~ext ~label in
+    let activate () = open_file ~shift:false ~new_window:false blk in
     Lui_elements.scoped (fun ctx ->
       Option.iter (fun bind -> bind ctx.ui_scope activate) bind_edit;
       Option.iter (fun bind -> bind ctx.ui_scope activate) bind_toggle;
@@ -838,7 +838,7 @@ let file_cell ?bind_edit ?bind_toggle inst c ~row_uuid blk =
         ~on_press_detail:(fun detail ->
           if detail.button = 0 then
             let modifier = if Ui_services.env_is_mac () then 4 else 1 in
-            open_file ~new_window:(detail.modifiers land modifier <> 0)) []])
+            open_file ~shift:(detail.modifiers land 2 <> 0) ~new_window:(detail.modifiers land modifier <> 0) blk) []])
 
 let refresh_cell inst row_uuid =
   let view_uuid = (V.get inst).V.view_uuid and repo = Runtime.repo () in

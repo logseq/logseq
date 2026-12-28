@@ -1501,13 +1501,13 @@ let file_link ?(gallery = false) ~source ~label (block : Model.block) =
       else Lui_elements.link ~url:source ~style_class:"asset-container"
           ~text:label ~foreground ~on_press []
 
-let open_table_file ~uuid ~ext ~label:_ ~new_window value =
+let open_table_file ~uuid ~ext ~label:_ ~shift ~new_window value =
   let b = Decode.block_of_wire value in
   let open_local () =
     if ext = "pdf" then open_pdf_asset ~uuid ~ext ~b new_window
     else Platform.open_url (asset_source (uuid ^ "." ^ ext)) in
   match b.Model.block_asset_url with
-  | Some url when http_media_url url -> Platform.open_url url
+  | Some url when http_media_url url -> Browser_pane.open_link ~shift url
   | Some url when url <> "" ->
       if ext = "pdf" && Option.is_some (Pdf_assets.external_pdf_path url) then open_local ()
   | _ ->

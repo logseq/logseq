@@ -1023,7 +1023,7 @@ let block_view uuid (b : Model.block) : t =
   column ~key:("abw-" ^ uuid) ~style_class:"asset-block-wrap" ~grow:1.
     ([ box ~key:("abcc-" ^ uuid) ~grow:1. [ content_view uuid b ] ] @ title_row)
 
-let open_table_file ~uuid ~ext ~label ~new_window:_ value =
+let open_table_file ~uuid ~ext ~label ~shift:_ ~new_window:_ value =
   let b = Decode.block_of_wire value in
   let file = uuid ^ "." ^ ext and graph = repo () in
   let open_file url =
