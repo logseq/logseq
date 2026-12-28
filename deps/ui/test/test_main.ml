@@ -4059,6 +4059,20 @@ let test_views_state () =
   check "filters no filters key keeps or"
     (Views_state.filters_of_wire (wmap [ "or?", Wire.Bool true ])
      = ([], true));
+  check "scalar filter values render their property value"
+    (let scalar_uuid = "scalar-value" in
+     let blocks = Hashtbl.create 1 in
+     Hashtbl.replace blocks scalar_uuid
+       (wmap
+          [ "block/uuid", Wire.Uuid scalar_uuid
+          ; "logseq.property/value", Wire.Int 1 ]);
+     let label_inst = mk_view_inst "class-objects" in
+     Views_state.set label_inst
+       { (vget label_inst) with Views_state.blocks = blocks };
+     Views_head.filter_value_label label_inst
+       { Views_state.c_prop = "p/n"; c_op = "is"
+       ; c_val = Some (Wire.Set [ Wire.Uuid scalar_uuid ]) }
+     = "1");
   (* ctx_of: query-result emits row uuids; filters land when set *)
   let inst = mk_view_inst "query-result" in
   Views_state.set inst

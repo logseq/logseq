@@ -48,10 +48,22 @@ let row_uuids_of (d : Wr.view_data) : string list =
   | Wr.VEmpty -> []
 
 let title_of_uuid inst u =
+  let nonempty_prop_text v =
+    let text = Wr.prop_text v in
+    if text = "" then None else Some text
+  in
+  let fallback () =
+    Option.value (Hashtbl.find_opt (V.get inst).V.ref_titles u) ~default:u
+  in
   match Hashtbl.find_opt (V.get inst).V.blocks u with
   | Some b ->
-      Wr.prop_text (Option.value (W.get b "block/title") ~default:W.Nil)
-  | None -> Option.value (Hashtbl.find_opt (V.get inst).V.ref_titles u) ~default:u
+      (match nonempty_prop_text (Option.value (W.get b "block/title") ~default:W.Nil) with
+       | Some text -> text
+       | None ->
+           (match Option.bind (W.get b "logseq.property/value") nonempty_prop_text with
+            | Some text -> text
+            | None -> fallback ()))
+  | None -> fallback ()
 
 (* ---------- :view hiccup wire -> elements ---------- *)
 
