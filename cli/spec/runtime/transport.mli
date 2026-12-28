@@ -46,6 +46,14 @@ val thread_api_lookup_named :
   invoke_config -> repo:Cli_primitive.repo -> kind:string -> string ->
   Melange_edn_melange.any -> Melange_edn_melange.any Cli_effect.t
 
+val thread_api_get_favorite_pages :
+  invoke_config -> repo:Cli_primitive.repo -> Melange_edn_melange.any Cli_effect.t
+val thread_api_set_page_favorite :
+  invoke_config -> repo:Cli_primitive.repo -> uuid:string -> bool -> Melange_edn_melange.any Cli_effect.t
+val thread_api_reorder_choice :
+  invoke_config -> repo:Cli_primitive.repo -> ident:string -> source:string -> target:string ->
+  Melange_edn_melange.any Cli_effect.t
+
 val thread_api_get_property_closed_values :
   invoke_config -> repo:Cli_primitive.repo -> int64 -> Melange_edn_melange.any Cli_effect.t
 

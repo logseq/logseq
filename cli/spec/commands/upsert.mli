@@ -77,7 +77,16 @@ type property_opts = {
   public : bool option;
 }
 
+type settings = {
+  icon : string option;
+  favorite : bool option;
+  hide_empty : bool option;
+  history : bool option;
+  choices : string option;
+}
+
 type parsed =
+  | Parsed_settings of parsed * settings
   | Parsed_block of block_opts
   | Parsed_page of page_opts
   | Parsed_task of task_opts
@@ -127,7 +136,16 @@ type block_action =
   | Block_create of block_create
   | Block_update of block_update
 
+type choice = Put of string option * string | Drop of string
+
+type changes = {
+  properties : (string * Melange_edn_melange.any) Rrbvec.t;
+  pin : bool option;
+  edits : choice Rrbvec.t;
+}
+
 type action =
+  | With_settings of action * changes
   | Upsert_block of block_action
   | Upsert_page of {
       repo : Cli_primitive.repo;

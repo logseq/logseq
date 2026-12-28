@@ -77,7 +77,16 @@ type property_opts = {
   public : bool option;
 }
 
+type settings = {
+  icon : string option;
+  favorite : bool option;
+  hide_empty : bool option;
+  history : bool option;
+  choices : string option;
+}
+
 type parsed =
+  | Parsed_settings of parsed * settings
   | Parsed_block of block_opts
   | Parsed_page of page_opts
   | Parsed_task of task_opts
@@ -127,7 +136,16 @@ type block_action =
   | Block_create of block_create
   | Block_update of block_update
 
+type choice = Put of string option * string | Drop of string
+
+type changes = {
+  properties : (string * Melange_edn_melange.any) Rrbvec.t;
+  pin : bool option;
+  edits : choice Rrbvec.t;
+}
+
 type action =
+  | With_settings of action * changes
   | Upsert_block of block_action
   | Upsert_page of {
       repo : Cli_primitive.repo;
@@ -388,7 +406,8 @@ let invalid_options = function
       else None
   | _ -> None
 
-let command_id = function
+let rec command_id = function
+  | Parsed_settings (base, _) -> command_id base
   | Parsed_block _ -> Command_id.Upsert_block
   | Parsed_page _ -> Upsert_page
   | Parsed_task _ -> Upsert_task
@@ -1123,10 +1142,75 @@ let build_block repo (opts : block_opts) =
               (block_create_of_add_action ~update_plan:plan
                  ~dry_run:opts.dry_run action)))
 
-let build ?registry:_ config _globals parsed =
+let parse_settings (settings : settings) parsed =
+  let invalid message = raise (Invalid_argument message) in
+  let read label text =
+    match edn_value_of_string ~label text with Ok value -> value | Error e -> invalid e.message in
+  let label value = match Edn_util.as_string value with
+    | Some text when String.trim text <> "" -> String.trim text
+    | _ -> invalid "Choice labels must be non-empty strings" in
+  let icon text =
+    let value = read "icon" text in
+    match Option.bind (Edn_util.get value "type") Edn_util.as_keyword,
+          Option.bind (Edn_util.get value "id") Edn_util.as_string with
+    | Some ("emoji" | "tabler-icon"), Some id when String.trim id <> "" -> value
+    | _ -> invalid "Expected --icon '{:type :emoji :id \"books\"}' or a :tabler-icon map" in
+  let choices text =
+    let values = match Edn_util.as_vector (read "choices" text) with
+      | Some values when not (Vec.is_empty values) -> values
+      | _ -> invalid "Expected a non-empty --choices vector" in
+    let seen = Hashtbl.create 16 in
+    let unique value =
+      let name = label value in
+      if Hashtbl.mem seen name then invalid ("Duplicate choice " ^ name);
+      Hashtbl.add seen name ();
+      name in
+    Vec.map (fun item ->
+      match Edn_util.get item "from", Edn_util.get item "value", Edn_util.get item "remove" with
+      | Some before, Some after, None -> Put (Some (unique before), unique after)
+      | None, None, Some old -> Drop (unique old)
+      | None, None, None -> Put (None, unique item)
+      | _ -> invalid "Use a string, {:from old :value new} or {:remove old}") values in
+  try
+    let properties = Vec.empty in
+    let icon = Option.map icon settings.icon in
+    let with_icon existing value =
+      let props = match existing with
+        | None -> Edn_util.map_vec Vec.empty
+        | Some text -> read "update-properties" text in
+      if Option.is_none (Edn_util.as_map props) || Option.is_some (Edn_util.get props "logseq.property/icon")
+      then invalid "Expected a property map without a second icon";
+      Some (Melange_edn_melange.to_edn_string (Edn_util.assoc "logseq.property/icon" value props)) in
+    let parsed, properties = match parsed, icon with
+      | Parsed_block opts, Some value ->
+          Parsed_block { opts with update_properties_edn = with_icon opts.update_properties_edn value }, properties
+      | Parsed_page opts, Some value ->
+          Parsed_page { opts with update_properties_edn = with_icon opts.update_properties_edn value }, properties
+      | _, Some value -> parsed, Vec.singleton ("logseq.property/icon", value)
+      | _, None -> parsed, properties in
+    let add key value acc = match value with
+      | None -> acc | Some flag -> Vec.push_back acc (key, Edn_util.bool flag) in
+    let properties = properties
+      |> add "logseq.property/hide-empty-value" settings.hide_empty
+      |> add "logseq.property/enable-history?" settings.history in
+    let edits = Option.fold ~none:Vec.empty ~some:choices settings.choices in
+    (match parsed with
+     | Parsed_property {kind=Some kind; _} when not (Vec.is_empty edits) && kind <> Property.Default ->
+         invalid "Choices require a default property"
+     | _ -> ());
+    Ok (parsed, { properties; pin = settings.favorite; edits })
+  with Invalid_argument message -> Error (Error.invalid_options message)
+
+let rec build ?registry:_ config globals parsed =
   Error.bind (validate_parsed parsed) (fun () ->
       Error.bind (repo_or_error config) (fun (repo, graph) ->
           match parsed with
+          | Parsed_settings (base, settings) ->
+              Error.bind (parse_settings settings base) (fun (parsed, changes) ->
+                Error.map (fun action ->
+                  if Vec.is_empty changes.properties && changes.pin = None && Vec.is_empty changes.edits
+                  then action else With_settings (action, changes))
+                  (build config globals parsed))
           | Parsed_block opts -> build_block repo opts
           | Parsed_page opts -> build_page repo graph opts
           | Parsed_tag opts -> build_tag repo graph opts
@@ -3184,9 +3268,125 @@ let execute_create_block mode (action : block_create) config =
                     Add.execute_add_block ~extra_ops ~dry_run:action.dry_run
                       add_action config mode)))
 
-let execute_with_mode action config mode =
+let rec repo = function
+  | With_settings (action, _) -> repo action
+  | Upsert_block (Block_create a) -> a.repo
+  | Upsert_block (Block_update a) -> a.repo
+  | Upsert_page { repo; _ }
+  | Upsert_task { repo; _ }
+  | Upsert_asset { repo; _ }
+  | Upsert_tag { repo; _ }
+  | Upsert_property { repo; _ } ->
+      repo
+
+let rec graph = function
+  | With_settings (action, _) -> graph action
+  | Upsert_block (Block_create a) -> a.graph
+  | Upsert_block (Block_update a) -> a.graph
+  | Upsert_page { graph; _ }
+  | Upsert_task { graph; _ }
+  | Upsert_asset { graph; _ }
+  | Upsert_tag { graph; _ }
+  | Upsert_property { graph; _ } ->
+      graph
+
+let settings_op name args =
+  vector_vec (Vec.of_array [|kw name; vector_vec (Vec.of_array args)|])
+
+let choice_ops ident existing edits =
+  let by_name = Hashtbl.create 16 in
+  Vec.iter (fun value -> Hashtbl.add by_name (closed_value_display value)
+      (Option.get (uuid_of_entity value))) existing;
+  let lookup name = match Hashtbl.find_opt by_name name with
+    | Some uuid -> Edn_util.uuid uuid
+    | None -> invalid_arg ("Unknown choice " ^ name) in
+  try
+    Ok (Vec.filter_map (function
+      | Drop name -> Some (settings_op "delete-closed-value" [|kw ident; lookup name|])
+      | Put (None, name) when Hashtbl.mem by_name name -> None
+      | Put (before, name) ->
+          if Hashtbl.mem by_name name then invalid_arg ("Choice already exists: " ^ name);
+          let fields = Vec.singleton (kw "value", Edn_util.string name) in
+          let fields = match before with
+            | None -> fields
+            | Some old -> Vec.push_back fields (kw "id", lookup old) in
+          Some (settings_op "upsert-closed-value" [|kw ident; Edn_util.map_vec fields|])) edits)
+  with Invalid_argument message -> Error (Error.invalid_options message)
+
+let order_choices config repo id ident edits =
+  let open Cli_effect in
+  let ( let* ) = bind in
+  let* values = closed_values config repo id in
+  let choices = Option.get (Edn_util.as_seq values) in
+  let by_name = Hashtbl.create 16 in
+  Vec.iter (fun item -> Hashtbl.add by_name (closed_value_display item)
+    (Option.get (uuid_of_entity item))) choices;
+  let wanted = Vec.filter_map (function
+    | Drop _ -> None
+    | Put (_, name) -> Some (Hashtbl.find by_name name)) edits in
+  let ordered = Vec.mapi (fun i uuid ->
+    uuid_of_entity (Vec.nth choices i) = Some uuid) wanted |> Vec.for_all Fun.id in
+  if ordered then pure ()
+  else
+    let front = ref (Option.get (uuid_of_entity (Vec.peek_front choices))) in
+    let move source =
+      let target = !front in
+      front := source;
+      if source = target then pure ()
+      else map ignore (Transport.thread_api_reorder_choice config ~repo ~ident ~source ~target)
+    in
+    map ignore (map_s move (Vec.rev wanted))
+
+let apply_settings config repo id changes =
+  let open Cli_effect in
+  let ( let* ) = bind in
+  let selector = vector_vec (Vec.of_array [|kw "db/ident"; kw "block/uuid";
+    kw "logseq.property/type"; kw "logseq.property/built-in?"|]) in
+  let* entity = pull_entity_by_id config repo selector id in
+  let uuid = Option.get (uuid_of_entity entity) in
+  let props = Vec.map (fun (key, value) ->
+    settings_op "set-block-property" [|Edn_util.uuid uuid; kw key; value|]) changes.properties in
+  let* choices =
+    if Vec.is_empty changes.edits then pure (Ok (Vec.empty, None))
+    else if entity_property_type entity <> Some "default"
+         || Edn_util.get_bool entity "logseq.property/built-in?" = Some true then
+      pure (Error (Error.invalid_options "Choices require a user-defined default property"))
+    else
+      let ident = Option.get (Edn_util.get_string entity "db/ident") in
+      let* values = closed_values config repo id in
+      pure (Error.map (fun ops -> ops, Some ident)
+        (choice_ops ident (Option.get (Edn_util.as_seq values)) changes.edits))
+  in
+  match choices with
+  | Error err -> pure (Error err)
+  | Ok (choices, ident) ->
+      let ops = Vec.append props choices in
+      let* () = if Vec.is_empty ops then pure () else map ignore (apply_outliner_ops config repo ops) in
+      let* () = match ident with
+        | Some ident -> order_choices config repo id ident changes.edits
+        | None -> pure () in
+      let* () = match changes.pin with
+        | Some pin -> map ignore (Transport.thread_api_set_page_favorite config ~repo ~uuid pin)
+        | None -> pure () in
+      pure (Ok ())
+
+let rec execute_with_mode action config mode =
   let open Cli_effect in
   match action with
+  | With_settings (base, changes) ->
+      let ( let* ) = bind in
+      let* result = execute_with_mode base config mode in
+      if Cli_result.is_error result then pure result
+      else
+        let fail err = pure (Cli_result.error ?command:result.command mode err) in
+        let graph_repo = repo base in
+        let* server = Server_runtime.ensure_server config graph_repo ~create_empty_db:false in
+        (match server, result_ids_of_cli_result result with
+         | Error err, _ -> fail err
+         | Ok invoke_config, Some ids when Vec.length ids = 1 ->
+             let* applied = apply_settings invoke_config graph_repo (Vec.peek_front ids) changes in
+             (match applied with Ok () -> pure result | Error err -> fail err)
+         | _ -> fail (Error.invalid_options "Expected one entity for settings"))
   | Upsert_block (Block_create action) ->
       execute_create_block mode action config
   | Upsert_block (Block_update action) ->
@@ -3444,26 +3644,6 @@ let metadata () =
              |])
         Upsert_property "Upsert property";
     |]
-
-let repo = function
-  | Upsert_block (Block_create a) -> a.repo
-  | Upsert_block (Block_update a) -> a.repo
-  | Upsert_page { repo; _ }
-  | Upsert_task { repo; _ }
-  | Upsert_asset { repo; _ }
-  | Upsert_tag { repo; _ }
-  | Upsert_property { repo; _ } ->
-      repo
-
-let graph = function
-  | Upsert_block (Block_create a) -> a.graph
-  | Upsert_block (Block_update a) -> a.graph
-  | Upsert_page { graph; _ }
-  | Upsert_task { graph; _ }
-  | Upsert_asset { graph; _ }
-  | Upsert_tag { graph; _ }
-  | Upsert_property { graph; _ } ->
-      graph
 
 let execute action config =
   let (Output.Mode.Packed mode) = Output_mode.for_config config in

@@ -14,6 +14,7 @@ type page_opts = {
   include_built_in : bool option;
   include_journal : bool option;
   journal_only : bool;
+  favorites : bool;
   include_hidden : bool;
   updated_after : Js.Date.t option;
   created_after : Js.Date.t option;
@@ -801,6 +802,7 @@ let options_of_parsed = function
       |> add_bool "expand" opts.expand
       |> add_optional_bool "include-built-in" opts.include_built_in
       |> add_optional_bool "include-journal" opts.include_journal
+      |> add_bool "favorites" opts.favorites
       |> add_bool "journal-only" opts.journal_only
       |> add_bool "include-hidden" opts.include_hidden
       |> add_optional "updated-after"
@@ -914,6 +916,17 @@ let execute_with_mode action config mode =
                     | Some xs, _ | _, Some xs -> xs
                     | _ when Edn_util.is_null value -> Vec.empty
                     | _ -> Vec.singleton value
+                  in
+                  let ( let* ) = bind in
+                  let* items =
+                    if action.kind <> Page || not (bool_option action.options "favorites") then pure items
+                    else
+                      let* favorites = Transport.thread_api_get_favorite_pages invoke_config ~repo:action.repo in
+                      let ids = Hashtbl.create 16 in
+                      Vec.iter (fun item -> Option.iter (fun id -> Hashtbl.replace ids id ())
+                        (Edn_util.get_int64 item "db/id")) (Option.get (Edn_util.as_seq favorites));
+                      pure (Vec.filter (fun item -> Option.fold ~none:false ~some:(Hashtbl.mem ids)
+                        (Edn_util.get_int64 item "db/id")) items)
                   in
                   let items = prepare_items action.kind action.options items in
                   let items =

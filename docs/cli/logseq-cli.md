@@ -382,6 +382,18 @@ Inspect and edit commands:
 - `show --uuid <uuid> [--level <n>]` - show block tree
 - `show --id <id> [--level <n>]` - show block tree by db/id
 
+### Icons, favorites and property choices
+
+`upsert page`, `upsert block`, `upsert property` and `upsert tag` accept an EDN icon map. Use a keyword for the type and a string for the ID. Use `--favorite` and `--unfavorite` on a page, and `list page --favorites` to filter pages.
+
+```bash
+logseq upsert page -g work --page Library --icon '{:type :emoji :id "books"}' --favorite
+logseq upsert property -g work --name Stage --type default --hide-empty-value true --enable-history true --icon '{:type :tabler-icon :id "book"}' --choices '["Draft" "Review" "Complete"]'
+logseq upsert property -g work --name Stage --choices '["Review" {:from "Draft" :value "Writing"} {:remove "Complete"}]'
+```
+
+The second choice list puts Review first and renames Draft in place, preserving its ID. Omitted choices stay available. Only an explicit `:remove` entry removes a choice. The CLI applies settings and ordering after the entity upsert, so an error in those steps can leave earlier changes in place.
+
 ### Markdown block input
 
 `--blocks` takes Markdown text; `--blocks-file` reads that text from a file. Supply one input source per command. Both flags create new blocks. They do not accept EDN block maps, and they cannot be used with `--id` or `--uuid` to update an existing block. Use `--content` for a single editor block. Each run of a Markdown insert creates a new tree, even when the input is unchanged.

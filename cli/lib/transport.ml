@@ -137,6 +137,18 @@ let thread_api_lookup_named config ~repo ~kind name selector =
   invoke config (thread_api_method "lookup-named")
     (Vec.of_array [| repo_value repo; Edn_util.string kind; Edn_util.string name; selector |])
 
+let thread_api_get_favorite_pages config ~repo =
+  invoke config (thread_api_method "get-favorite-pages") (Vec.singleton (repo_value repo))
+
+let thread_api_set_page_favorite config ~repo ~uuid favorite =
+  invoke config (thread_api_method "set-page-favorite")
+    (Vec.of_array [|repo_value repo; Edn_util.uuid uuid; Edn_util.bool favorite|])
+
+let thread_api_reorder_choice config ~repo ~ident ~source ~target =
+  invoke config (thread_api_method "reorder-property-closed-value")
+    (Vec.of_array [|repo_value repo; Edn_util.keyword ident; Edn_util.uuid source;
+                    Edn_util.uuid target; Edn_util.bool false|])
+
 let thread_api_get_property_closed_values config ~repo id =
   invoke config (thread_api_method "get-property-closed-values")
     (Vec.of_array [| repo_value repo; Edn_util.int64 id |])
