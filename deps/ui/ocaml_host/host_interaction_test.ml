@@ -1317,7 +1317,7 @@ let () =
   List.iter (Lui_store.apply_op store)
     [ CreateNode (1, MenuItem);
       SetProp (1, AccessibilityIdentifier, StringValue "property-submenu-trigger-7");
-      CreateNode (2, MenuItem) ];
+      CreateNode (2, MenuItem); CreateNode (3, Text); InsertChild (1,3,0) ];
   let paint ?(hovered=0) ~keyboard id = Host_interaction.property_menu_paint_state store ~keyboard ~hovered id in
   let focused = {Lui_paint.state_neutral with focused=true; focus_within=true} in
   let keyboard = {focused with focus_visible=true} in
@@ -1325,6 +1325,10 @@ let () =
     (paint ~keyboard:false 1 {focused with hovered=true} = Lui_paint.state_neutral);
   check "Returning the pointer still highlights the trigger"
     (paint ~keyboard:false ~hovered:1 1 focused).hovered;
+  check "The trigger label is inside the hover area"
+    (paint ~keyboard:false ~hovered:3 1 focused).hovered;
+  check "Moving over another row clears the restored keyboard highlight"
+    (paint ~keyboard:false ~hovered:2 1 keyboard = Lui_paint.state_neutral);
   check "Keyboard navigation retains the trigger highlight"
     (paint ~keyboard:true 1 keyboard = keyboard);
   check "Other menu items keep their normal focus treatment"

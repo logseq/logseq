@@ -6902,6 +6902,9 @@ let run_views ~registry ~profile ~finish =
        (nodes property_menu));
   let position_row = List.find (fun node ->
     M.string_prop node "accessibility-label" = Some (I18n.t "property/ui-position")) property_items in
+  check "UI position exposes the property submenu trigger identifier used by native painting"
+    (Option.fold ~none:false ~some:(String.starts_with ~prefix:"property-submenu-trigger-")
+       (M.string_prop position_row "accessibility-identifier"));
   let popover_count () = List.length (List.filter (fun node -> node.M.kind = "popover")
     (nodes property_menu)) in
   let window : Js.Json.t = Stub_dom.get_field Stub_dom.global "window" in
