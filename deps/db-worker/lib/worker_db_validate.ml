@@ -119,6 +119,15 @@ let fix_invalid_blocks (conn : conn)
                    [ retract id "logseq.property/parent" ]
                  else if Ldb.is_class e && Ldb.value e "block/order" <> None
                  then [ retract id "block/order" ]
+                 else if Ldb.asset e && Ldb.internal_page e then
+                   (* Assets are not pages. Prefer their object type and
+                      placement over page identity accidentally added by
+                      block/page conversion. *)
+                   [ retract id "block/name"
+                   ; Wire.Array
+                       [ Wire.keyword "db/retract"; Wire.Int id
+                       ; Wire.keyword "block/tags"
+                       ; Wire.keyword "logseq.class/Page" ] ]
                  else if
                    (not (Ldb.is_page e))
                    && Ldb.string_value e "block/name" <> None

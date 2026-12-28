@@ -173,6 +173,44 @@ let test_repairs_file_entity_created_by_without_deleting_file () =
   check "no errors after repair"
     (errors_empty (Worker_db_validate.validate_db conn))
 
+let test_validate_repairs_asset_page_hybrid () =
+  let conn = create_db_graph_conn () in
+  let library =
+    match Ldb.get_library_page (Datascript.db conn) with
+    | Some page -> page
+    | None -> failwith "Library page missing"
+  in
+  let asset_uuid = Db_test_util.gen_uuid () in
+  let asset_tx =
+    Datascript.transact_conn_string conn
+      (Printf.sprintf
+         {|[{:db/id "asset" :block/uuid #uuid "%s" :block/created-at 1 :block/updated-at 1 :block/title "asset" :block/name "asset" :block/tags [:logseq.class/Asset :logseq.class/Page] :block/page %d :block/parent %d :block/order "a0" :logseq.property.asset/type "txt" :logseq.property.asset/size 3 :logseq.property.asset/checksum "abc"}]|}
+         asset_uuid library.id library.id)
+  in
+  let asset_id = List.assoc "asset" asset_tx.tempids in
+  check "asset page hybrid is invalid"
+    (db_error_count (Datascript.db conn) > 0);
+  let result =
+    with_transact_pipeline (fun () -> Worker_db_validate.validate_db conn)
+  in
+  let db = Datascript.db conn in
+  let asset = ent_of_ref_exn db (Entity_id asset_id) in
+  check "no errors in result" (errors_empty result);
+  check "asset metadata survives repair"
+    (Ldb.string_value asset "logseq.property.asset/type" = Some "txt");
+  check "asset remains a block in its page"
+    (match Ldb.ref_ent asset "block/page" with
+     | Some page -> page.id = library.id
+     | None -> false);
+  check "page identity removed from asset"
+    (Ldb.value asset "block/name" = None
+     && not (Ldb.internal_page asset));
+  check "asset tag survives repair"
+    (List.mem "logseq.class/Asset"
+       (List.filter_map Ldb.ident_of (Ldb.ref_ents asset "block/tags")));
+  check "no errors after repair"
+    (errors_empty (Worker_db_validate.validate_db conn))
+
 (* validate-db-repairs-invalid-pages-properties-and-classes *)
 let test_repairs_invalid_pages_properties_and_classes () =
   let conn = create_db_graph_conn () in
@@ -416,6 +454,8 @@ let () =
         ; Alcotest.test_case
             "validate-db-repairs-file-entity-created-by-without-deleting-file"
             `Quick test_repairs_file_entity_created_by_without_deleting_file
+        ; Alcotest.test_case "validate-db-repairs-asset-page-hybrid"
+            `Quick test_validate_repairs_asset_page_hybrid
         ; Alcotest.test_case
             "validate-db-repairs-invalid-pages-properties-and-classes"
             `Quick test_repairs_invalid_pages_properties_and_classes
