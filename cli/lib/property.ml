@@ -51,7 +51,9 @@ let parse_key value =
   with
   | Some id, _, _ -> Some (Key_id id)
   | _, Some key, _ -> Some (Key_ident key)
-  | _, _, Some name -> Some (Key_name name)
+  | _, _, Some name ->
+      let name = String.trim name in
+      if name = "" then None else Some (Key_name name)
   | _ -> None
 
 let kind_of_string = function

@@ -3171,6 +3171,8 @@ let () =
             if method_ = "thread-api/lookup-named" then
               "[[\"^ \
                \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
+            else if method_ = "thread-api/pull" then
+              {|["^ ","~:db/id",75,"~:db/ident","~:user.property/status","~:logseq.property/type","~:default"]|}
             else if
               method_ = "thread-api/apply-outliner-ops"
             then (
@@ -3220,11 +3222,11 @@ let () =
               (execute_with_output Upsert.execute action cfg Output.Mode.Human)
           in
           expect_bool "upsert restore ok" false (Cli_result.is_error result);
-          expect_int "restore then update calls" 2 (Vec.length !apply_calls);
+          expect_int "restore and update atomically" 1 (Vec.length !apply_calls);
           expect_named_contains "first op restores recycled page"
             (Vec.nth !apply_calls 0) "restore-recycled";
           expect_named_contains "second op updates restored page"
-            (Vec.nth !apply_calls 1) "batch-set-property";
+            (Vec.nth !apply_calls 0) "batch-set-property";
           Js.Promise.resolve pass));
 
   test_promise

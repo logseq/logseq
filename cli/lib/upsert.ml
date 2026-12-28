@@ -539,94 +539,19 @@ let normalize_page_name_input value =
   let value = String.trim value in
   if value = "" then None else Some value
 
-let strip_tag_prefix value =
-  let value = String.trim value in
-  let rec loop idx =
-    if idx < String.length value && value.[idx] = '#' then loop (idx + 1)
-    else idx
-  in
-  let start = loop 0 in
-  String.sub value start (String.length value - start) |> String.trim
-
-let tag_of_value value =
-  match
-    ( Edn_util.as_int64 value,
-      Edn_util.as_uuid value,
-      Edn_util.as_keyword_t value,
-      Edn_util.as_string value )
-  with
-  | Some id, _, _, _ -> Some (Selector.Tag_id id)
-  | _, Some uuid, _, _ -> Some (Tag_uuid uuid)
-  | _, _, Some ident, _ -> Some (Tag_ident ident)
-  | _, _, _, Some value ->
-      let value = strip_tag_prefix value in
-      if value = "" then None
-      else if Cli_primitive.is_uuid_string value then Some (Tag_uuid value)
-      else if value.[0] = ':' then Some (Tag_ident (Edn_util.keyword_t value))
-      else Some (Tag_name value)
-  | _ -> None
-
-let key_of_value = Property.parse_key
-
-let edn_value_of_string ~label text =
-  try Ok (Edn_util.of_edn_string text)
-  with Melange_edn_melange.Parse_error _ ->
-    Error (Error.invalid_options ("invalid " ^ label ^ " edn"))
-
-let parse_vector_edn ~label text =
-  Error.bind (edn_value_of_string ~label text) (fun parsed ->
-      match Edn_util.as_vector parsed with
-      | Some values -> Ok values
-      | _ -> Error (Error.invalid_options (label ^ " must be a vector")))
-
-let parse_tags_edn ~label = function
-  | None -> Ok Vec.empty
-  | Some text ->
-      Error.bind (parse_vector_edn ~label text) (fun values ->
-          let rec loop acc remaining =
-            match Vec.pop_front remaining with
-            | None -> Ok acc
-            | Some (value, rest) -> (
-                match tag_of_value value with
-                | Some tag -> loop (Vec.push_back acc tag) rest
-                | None ->
-                    Error
-                      (Error.invalid_options
-                         (label
-                        ^ " must contain strings, keywords, uuids, or ids")))
-          in
-          loop Vec.empty values)
-
-let parse_property_keys_edn ~label = function
-  | None -> Ok Vec.empty
-  | Some text ->
-      Error.bind (parse_vector_edn ~label text) (fun values ->
-          let rec loop acc remaining =
-            match Vec.pop_front remaining with
-            | None -> Ok acc
-            | Some (value, rest) -> (
-                match key_of_value value with
-                | Some key -> loop (Vec.push_back acc key) rest
-                | None ->
-                    Error
-                      (Error.invalid_options
-                         (label ^ " must contain property keys")))
-          in
-          loop Vec.empty values)
-
 let parse_tag_schema_properties opts =
   Error.bind
-    (parse_property_keys_edn ~label:"add-properties" opts.add_properties_edn)
+    (Update.parse_property_keys_edn ~label:"add-properties" opts.add_properties_edn)
     (fun add_properties ->
       Error.bind
-        (parse_property_keys_edn ~label:"remove-properties"
+        (Update.parse_property_keys_edn ~label:"remove-properties"
            opts.remove_properties_edn) (fun remove_properties ->
-          Error.bind (parse_tags_edn ~label:"extends" opts.extends_edn)
+          Error.bind (Update.parse_tags_edn ~label:"extends" opts.extends_edn)
             (fun extends ->
               Error.map
                 (fun remove_extends ->
                   (add_properties, remove_properties, extends, remove_extends))
-                (parse_tags_edn ~label:"remove-extends" opts.remove_extends_edn))))
+                (Update.parse_tags_edn ~label:"remove-extends" opts.remove_extends_edn))))
 
 let build_tag repo graph (opts : tag_opts) =
   Error.bind (parse_tag_schema_properties opts)
@@ -663,50 +588,9 @@ let build_tag repo graph (opts : tag_opts) =
       | None, None ->
           Error (Error.make Error.Missing_tag_name "tag name is required"))
 
-let parse_property_assignments_edn ~label = function
-  | None -> Ok Vec.empty
-  | Some text ->
-      Error.bind (edn_value_of_string ~label text) (fun parsed ->
-          match Edn_util.as_map parsed with
-          | Some fields ->
-              let rec loop acc remaining =
-                match Vec.pop_front remaining with
-                | None -> Ok acc
-                | Some ((key, value), rest) -> (
-                    match key_of_value key with
-                    | Some key ->
-                        loop (Vec.push_back acc { Property.key; value }) rest
-                    | None ->
-                        Error
-                          (Error.invalid_options
-                             (label ^ " must contain property keys")))
-              in
-              loop Vec.empty fields
-          | _ -> Error (Error.invalid_options (label ^ " must be a map")))
-
-let parse_update_plan ~update_tags_edn ~remove_tags_edn ~update_properties_edn
-    ~remove_properties_edn =
-  Error.bind (parse_tags_edn ~label:"update-tags" update_tags_edn)
-    (fun update_tags ->
-      Error.bind (parse_tags_edn ~label:"remove-tags" remove_tags_edn)
-        (fun remove_tags ->
-          Error.bind
-            (parse_property_assignments_edn ~label:"update-properties"
-               update_properties_edn) (fun update_properties ->
-              Error.bind
-                (parse_property_keys_edn ~label:"remove-properties"
-                   remove_properties_edn) (fun remove_properties ->
-                  Ok
-                    {
-                      Property.update_tags;
-                      remove_tags;
-                      update_properties;
-                      remove_properties;
-                    }))))
-
 let build_page repo graph (opts : page_opts) =
   Error.bind
-    (parse_update_plan ~update_tags_edn:opts.update_tags_edn
+    (Update.parse_update_plan ~update_tags_edn:opts.update_tags_edn
        ~remove_tags_edn:opts.remove_tags_edn
        ~update_properties_edn:opts.update_properties_edn
        ~remove_properties_edn:opts.remove_properties_edn)
@@ -756,7 +640,7 @@ let normalize_property_name value =
 let parse_property_classes_edn = function
   | None -> Ok None
   | Some _ as value ->
-      Error.map (fun tags -> Some tags) (parse_tags_edn ~label:"classes" value)
+      Error.map (fun tags -> Some tags) (Update.parse_tags_edn ~label:"classes" value)
 
 let build_property repo graph (opts : property_opts) =
   let schema = schema_of_property_opts opts in
@@ -988,7 +872,7 @@ let build_task_action repo graph (opts : task_opts) plan =
 
 let build_task repo graph (opts : task_opts) =
   Error.bind
-    (parse_update_plan ~update_tags_edn:opts.update_tags_edn
+    (Update.parse_update_plan ~update_tags_edn:opts.update_tags_edn
        ~remove_tags_edn:opts.remove_tags_edn
        ~update_properties_edn:opts.update_properties_edn
        ~remove_properties_edn:opts.remove_properties_edn)
@@ -996,14 +880,14 @@ let build_task repo graph (opts : task_opts) =
 
 let build_block repo (opts : block_opts) =
   Error.bind
-    (parse_update_plan ~update_tags_edn:opts.update_tags_edn
+    (Update.parse_update_plan ~update_tags_edn:opts.update_tags_edn
        ~remove_tags_edn:opts.remove_tags_edn
        ~update_properties_edn:opts.update_properties_edn
        ~remove_properties_edn:opts.remove_properties_edn)
     (fun plan ->
       if update_mode opts then
         Error.bind
-          (Update.build_action (update_opts_of_block_opts opts) repo)
+          (Update.build_action_with_plan (update_opts_of_block_opts opts) repo plan)
           (fun action ->
             Error.map
               (fun action -> Upsert_block (Block_update action))
@@ -1056,6 +940,8 @@ let tag_selector =
   vector_vec
     (Vec.of_array
        [|
+         kw "db/ident";
+         kw "logseq.property/deleted-at";
          kw "db/id";
          kw "block/uuid";
          kw "block/name";
@@ -1084,6 +970,8 @@ let property_selector =
   vector_vec
     (Vec.of_array
        [|
+         kw "logseq.property/deleted-at";
+         kw "db/cardinality";
          kw "logseq.property/built-in?";
          kw "db/id";
          kw "db/ident";
@@ -1201,35 +1089,19 @@ let lookup_of_tag = function
 let apply_outliner_ops config repo ops =
   Add.apply_outliner_ops config repo (Add.resolve_named_inputs ops)
 
-let create_tag_page config repo name =
-  let op =
-    Edn_util.vector_vec
-      (Vec.of_array
-         [|
-           kw "create-page";
-           Edn_util.vector_vec
-             (Vec.of_array
-                [|
-                  Edn_util.string name;
-                  Edn_util.map_vec
-                    (Vec.of_array [| (kw "class?", Edn_util.bool true) |]);
-                |]);
-         |])
+let create_page_op ?(is_tag = false) name uuid =
+  let options = Vec.singleton (kw "uuid", Edn_util.uuid uuid) in
+  let options =
+    if is_tag then Vec.push_back options (kw "class?", Edn_util.bool true)
+    else options
   in
-  apply_outliner_ops config repo (Vec.singleton op)
-
-let create_page config repo name =
-  let op =
-    Edn_util.vector_vec
-      (Vec.of_array
-         [|
-           kw "create-page";
-           Edn_util.vector_vec
-             (Vec.of_array
-                [| Edn_util.string name; Edn_util.map_vec Vec.empty |]);
-         |])
-  in
-  apply_outliner_ops config repo (Vec.singleton op)
+  let options = Edn_util.map_vec options in
+  vector_vec
+    (Vec.of_array
+       [|
+         kw "create-page";
+         vector_vec (Vec.of_array [| Edn_util.string name; options |]);
+       |])
 
 let rename_page_op uuid name =
   vector_vec
@@ -1370,29 +1242,45 @@ let recycled_entity value =
 let page_not_found () = Error.make Error.Page_not_found "page not found"
 let recycled_page_error () = Error.make Error.Recycled_page "page is recycled"
 
-let resolve_tag_id invoke_config repo tag =
+let unique_match label result =
+  match Edn_util.as_seq result with
+  | Some values when Vec.length values > 1 ->
+      Error (Error.invalid_options ("ambiguous selector: " ^ label))
+  | _ -> Ok (first_entity result)
+
+let tag_label = function
+  | Selector.Tag_name name | Tag_uuid name -> name
+  | Tag_id id -> Int64.to_string id
+  | Tag_ident ident -> Edn_util.keyword_to_string ident
+
+let resolve_tag_id ?(manual = false) invoke_config repo tag =
   let open Cli_effect in
-  match tag with
-  | Selector.Tag_name name ->
-      bind (Add.find_tag_by_name invoke_config repo name) (fun result ->
-          match Option.bind result id_of_entity with
-          | Some id -> pure (Ok id)
-          | None ->
-              pure (Error (Error.make Error.Tag_not_found "tag not found")))
-  | Tag_id _ | Tag_ident _ | Tag_uuid _ ->
-      bind
-        (pull_entity_by_lookup invoke_config repo tag_selector
-           (lookup_of_tag tag))
-        (fun result ->
-          match first_entity result with
-          | Some entity -> (
-              match id_of_entity entity with
-              | Some id when tag_entity entity -> pure (Ok id)
-              | Some id -> pure (Error (upsert_id_type_mismatch "Tag" id))
-              | None ->
-                  pure (Error (Error.make Error.Tag_not_found "tag not found")))
-          | None ->
-              pure (Error (Error.make Error.Tag_not_found "tag not found")))
+  let label = tag_label tag in
+  let lookup =
+    match tag with
+    | Selector.Tag_name name -> Add.pull_tag_by_name invoke_config repo name tag_selector
+    | _ -> pull_entity_by_lookup invoke_config repo tag_selector (lookup_of_tag tag)
+  in
+  let missing = Error.make Error.Tag_not_found ("tag not found: " ^ label) in
+  map (fun result ->
+      Error.bind (unique_match label result) (function
+        | None -> Error missing
+        | Some entity ->
+            match id_of_entity entity with
+            | None -> Error missing
+            | Some _ when recycled_entity entity -> Error missing
+            | Some id when not (tag_entity entity) ->
+                let err = upsert_id_type_mismatch "Tag" id in
+                Error { err with Error.message = label ^ ": " ^ err.Error.message }
+            | Some id ->
+                match Edn_util.get_string entity "db/ident" with
+                | Some ("logseq.class/Page" | "logseq.class/Property" | "logseq.class/Tag"
+                       | "logseq.class/Root" | "logseq.class/Asset" | "logseq.class/Journal"
+                       | "logseq.class/Whiteboard" | "logseq.class/Pdf-annotation"
+                       | "logseq.class/Comments" | "logseq.class/Comment") when manual ->
+                    Error (Error.invalid_options ("cannot manually change tag: " ^ label))
+                | _ -> Ok id))
+    lookup
 
 let property_key_label = function
   | Property.Key_ident ident ->
@@ -1412,20 +1300,6 @@ let resolved_property_ident key entity =
   | Some _, Some ident -> Ok ident
   | _ -> Error (property_not_found_error key)
 
-let resolved_property_ident_from_query key result =
-  match first_entity result with
-  | Some entity -> resolved_property_ident key entity
-  | None -> Error (property_not_found_error key)
-
-let resolved_schema_property_ident key entity =
-  if property_entity entity then resolved_property_ident key entity
-  else Error (property_not_found_error key)
-
-let resolved_schema_property_ident_from_query key result =
-  match first_entity result with
-  | Some entity -> resolved_schema_property_ident key entity
-  | None -> Error (property_not_found_error key)
-
 let resolved_property_ident_and_entity key result =
   match first_entity result with
   | Some entity -> (
@@ -1433,143 +1307,6 @@ let resolved_property_ident_and_entity key result =
       | Ok ident -> Ok (ident, entity)
       | Error err -> Error err)
   | None -> Error (property_not_found_error key)
-
-let resolve_property_ident invoke_config repo key =
-  let open Cli_effect in
-  match key with
-  | Property.Key_ident ident when qualified_property_ident ident ->
-      pure (Ok ident)
-  | Property.Key_ident ident ->
-      bind
-        (pull_entity_by_lookup invoke_config repo
-           (vector_vec (Vec.of_array [| kw "db/id" |]))
-           (vector_vec (Vec.of_array [| kw "db/ident"; Edn_util.any ident |])))
-        (fun result ->
-          match resolved_property_ident key result with
-          | Ok ident -> pure (Ok ident)
-          | Error _ when not (qualified_property_ident ident) ->
-              bind
-                (Add.pull_property_by_name invoke_config repo
-                   (property_key_label key) property_selector)
-                (fun result ->
-                  pure (resolved_property_ident_from_query key result))
-          | Error err -> pure (Error err))
-  | Key_id id ->
-      bind
-        (pull_entity_by_lookup invoke_config repo
-           (vector_vec (Vec.of_array [| kw "db/ident" |]))
-           (Edn_util.int64 id))
-        (fun result ->
-          match ident_of_entity result with
-          | Some ident -> pure (Ok ident)
-          | None -> pure (Error (property_not_found_error key)))
-  | Key_name name ->
-      bind (Add.pull_property_by_name invoke_config repo name property_selector)
-        (fun result ->
-          match resolved_property_ident_from_query key result with
-          | Ok ident -> pure (Ok ident)
-          | Error _ ->
-              let ident = Edn_util.keyword_t name in
-              bind
-                (pull_entity_by_lookup invoke_config repo
-                   (vector_vec (Vec.of_array [| kw "db/id" |]))
-                   (vector_vec
-                      (Vec.of_array [| kw "db/ident"; Edn_util.any ident |])))
-                (fun result ->
-                  if Option.is_some (id_of_entity result) then pure (Ok ident)
-                  else pure (Error (property_not_found_error key))))
-
-let resolve_schema_property_ident invoke_config repo key =
-  let open Cli_effect in
-  match key with
-  | Property.Key_ident ident ->
-      bind
-        (pull_entity_by_lookup invoke_config repo property_selector
-           (vector_vec (Vec.of_array [| kw "db/ident"; Edn_util.any ident |])))
-        (fun result ->
-          match resolved_schema_property_ident key result with
-          | Ok ident -> pure (Ok ident)
-          | Error _ when not (qualified_property_ident ident) ->
-              bind
-                (Add.pull_property_by_name invoke_config repo
-                   (property_key_label key) property_selector)
-                (fun result ->
-                  pure (resolved_schema_property_ident_from_query key result))
-          | Error err -> pure (Error err))
-  | Key_id id ->
-      bind
-        (pull_entity_by_lookup invoke_config repo property_selector
-           (Edn_util.int64 id))
-        (fun result -> pure (resolved_schema_property_ident key result))
-  | Key_name name ->
-      bind (Add.pull_property_by_name invoke_config repo name property_selector)
-        (fun result ->
-          match resolved_schema_property_ident_from_query key result with
-          | Ok ident -> pure (Ok ident)
-          | Error _ ->
-              let ident = Edn_util.keyword_t name in
-              bind
-                (pull_entity_by_lookup invoke_config repo property_selector
-                   (vector_vec
-                      (Vec.of_array [| kw "db/ident"; Edn_util.any ident |])))
-                (fun result -> pure (resolved_schema_property_ident key result)))
-
-let resolve_tag_ids invoke_config repo tags =
-  let open Cli_effect in
-  let rec loop acc remaining =
-    match Vec.pop_front remaining with
-    | None -> pure (Ok acc)
-    | Some (tag, rest) ->
-        bind (resolve_tag_id invoke_config repo tag) (function
-          | Error err -> pure (Error err)
-          | Ok id -> loop (Vec.push_back acc id) rest)
-  in
-  loop Vec.empty tags
-
-let resolve_property_keys invoke_config repo keys =
-  let open Cli_effect in
-  let rec loop acc remaining =
-    match Vec.pop_front remaining with
-    | None -> pure (Ok acc)
-    | Some (key, rest) ->
-        bind (resolve_property_ident invoke_config repo key) (function
-          | Error err -> pure (Error err)
-          | Ok ident -> loop (Vec.push_back acc ident) rest)
-  in
-  loop Vec.empty keys
-
-let resolve_schema_property_keys invoke_config repo keys =
-  let open Cli_effect in
-  let rec loop acc remaining =
-    match Vec.pop_front remaining with
-    | None -> pure (Ok acc)
-    | Some (key, rest) ->
-        bind (resolve_schema_property_ident invoke_config repo key) (function
-          | Error err -> pure (Error err)
-          | Ok ident -> loop (Vec.push_back acc ident) rest)
-  in
-  loop Vec.empty keys
-
-let resolve_property_assignments invoke_config repo assignments =
-  let open Cli_effect in
-  Add.all_results
-    (Vec.map
-       (fun assignment ->
-         let need_type = Add.value_needs_type assignment.Property.value in
-         bind
-           (Add.resolve_property_ident_and_type ~resolve_unqualified_ident:true
-              ~selector:property_selector ~not_found:property_not_found_error
-              invoke_config repo ~need_type assignment.Property.key)
-           (function
-           | Error err -> pure (Error err)
-           | Ok (ident, property_type) ->
-               map
-                 (function
-                   | Error err -> Error err
-                   | Ok value -> Ok (ident, value))
-                 (Add.resolve_property_value_refs ~property_type invoke_config
-                    repo assignment.value)))
-       assignments)
 
 let option_resolution_error option err =
   {
@@ -1584,8 +1321,134 @@ let option_resolution_error option err =
               |]));
   }
 
-(* Looks up the full property entity for a block-level key:: assignment so
-   the value can be coerced to the property's schema type. *)
+let writable_property ident =
+  match Edn_util.keyword_to_string ident with
+  | "logseq.property/description" | "logseq.property/status"
+  | "logseq.property/priority" | "logseq.property/scheduled"
+  | "logseq.property/deadline" | "logseq.property/assignee"
+  | "logseq.property/page-tags" | "logseq.property/exclude-from-graph-view"
+  | "logseq.property/publishing-public?" | "logseq.property/query"
+  | "logseq.property/template-applied-to" | "logseq.property/heading"
+  | "logseq.property/background-color" | "logseq.property/order-list-type"
+  | "logseq.property/icon" | "logseq.property.node/display-type"
+  | "logseq.property.code/lang" -> true
+  | name ->
+      match String.split_on_char '/' name with
+      | [ "user.property"; suffix ] -> String.trim suffix <> ""
+      | _ -> false
+
+let writable_property_error ident =
+  let name = Edn_util.keyword_to_string ident in
+  Error.invalid_options
+    (match name with
+     | "block/tags" -> "use --update-tags or --remove-tags for :block/tags"
+     | "block/title" -> "use --rename for page :block/title or --content for block text"
+     | _ -> "property cannot be modified: " ^ name)
+
+let resolve_writable_property invoke_config repo key =
+  let open Cli_effect in
+  let label = property_key_label key in
+  let missing = property_not_found_error key in
+  let by_name name = Add.pull_property_by_name invoke_config repo name property_selector in
+  let by_ident ident =
+    pull_entity_by_lookup invoke_config repo property_selector
+      (vector_vec (Vec.of_array [| kw "db/ident"; Edn_util.any ident |]))
+  in
+  let fallback lookup next =
+    bind lookup (fun result ->
+        match first_entity result with None -> next () | Some _ -> pure result)
+  in
+  let lookup =
+    match key with
+    | Property.Key_ident ident when qualified_property_ident ident -> by_ident ident
+    | Key_ident ident -> fallback (by_ident ident) (fun () -> by_name label)
+    | Key_name name -> fallback (by_name name) (fun () -> by_ident (Edn_util.keyword_t name))
+    | Key_id id -> pull_entity_by_lookup invoke_config repo property_selector (Edn_util.int64 id)
+  in
+  map (fun result ->
+      Error.bind (unique_match label result) (function
+        | Some entity when not (recycled_entity entity) ->
+            Error.bind (resolved_property_ident key entity) (fun ident ->
+                if not (writable_property ident) then Error (writable_property_error ident)
+                else if not (property_entity entity) then Error missing
+                else Ok (ident, entity))
+        | _ -> Error missing))
+    lookup
+
+let resolve_tag_ids ?manual invoke_config repo tags =
+  let open Cli_effect in
+  map (Error.map Add.unique)
+    (Add.all_results (Vec.map (resolve_tag_id ?manual invoke_config repo) tags))
+
+let resolve_writable_property_keys invoke_config repo keys =
+  let open Cli_effect in
+  Add.all_results
+    (Vec.map (fun key ->
+         map (Error.map fst) (resolve_writable_property invoke_config repo key)) keys)
+
+let validate_property_value ident entity value =
+  let name = Edn_util.keyword_to_string ident in
+  let invalid expected =
+    Error (Error.invalid_options (name ^ " expects " ^ expected))
+  in
+  let single =
+    Edn_util.get_string entity "db/cardinality" = Some "db.cardinality/one"
+  in
+  let lookup = Option.is_some (Add.block_uuid_lookup_ref value)
+               || Option.is_some (Add.block_name_lookup_ref value) in
+  let property_type = Edn_util.get_string entity "logseq.property/type" in
+  let scalar value =
+    match name, property_type with
+    | "logseq.property/heading", _ ->
+        (match Edn_util.as_int value, Edn_util.as_bool value with
+         | Some n, _ when n >= 1 && n <= 6 -> Ok ()
+         | _, Some true -> Ok ()
+         | _ -> invalid "a heading level from 1 to 6 or true")
+    | "logseq.property/order-list-type", _ ->
+        if Edn_util.as_string value = Some "number" then Ok () else invalid "number"
+    | "logseq.property.node/display-type", _ ->
+        (match Edn_util.as_keyword value with
+         | Some ("code" | "quote" | "math") -> Ok ()
+         | _ -> invalid ":code, :quote or :math")
+    | "logseq.property/background-color", _ when Edn_util.as_string value = None ->
+        invalid "a color string"
+    | _, Some "number"
+      when Edn_util.as_int64 value = None && Edn_util.as_float value = None ->
+        invalid "a number"
+    | _, Some "checkbox" when Edn_util.as_bool value = None -> invalid "a boolean"
+    | _, Some "datetime" when Edn_util.as_int64 value = None ->
+        invalid "a timestamp"
+    | _, Some "map" when Edn_util.as_map value = None -> invalid "a map"
+    | _, Some "string" when Edn_util.as_string value = None -> invalid "a string"
+    | _ -> Ok ()
+  in
+  if Edn_util.is_null value then Ok ()
+  else match Edn_util.as_seq value with
+    | Some _ when lookup -> scalar value
+    | Some _ when single -> invalid "a single value"
+    | Some values ->
+        Vec.fold_left (fun result v -> Error.bind result (fun () -> scalar v))
+          (Ok ()) values
+    | None -> scalar value
+
+let check_metadata_conflicts updates removals tags removed_tags =
+  let seen = Hashtbl.create (Vec.length updates + Vec.length removals) in
+  let duplicate key =
+    let name = Edn_util.keyword_to_string key in
+    if Hashtbl.mem seen name then Some name
+    else (Hashtbl.add seen name (); None)
+  in
+  match Vec.find_map duplicate (Vec.append updates removals) with
+  | Some name -> Error (Error.invalid_options ("property specified more than once: " ^ name))
+  | None ->
+      let added = Hashtbl.create (Vec.length tags) in
+      Vec.iter (fun id -> Hashtbl.replace added id ()) tags;
+      match Vec.find_map (fun id -> if Hashtbl.mem added id then Some id else None) removed_tags with
+      | None -> Ok ()
+      | Some id ->
+          Error (Error.invalid_options
+            ("cannot add and remove the same tag: " ^ Int64.to_string id))
+
 let resolve_property_entity invoke_config repo key =
   let open Cli_effect in
   match key with
@@ -1844,6 +1707,45 @@ let closed_value_of_result ~property_type result text value =
                 "unknown value \"%s\" for closed property; choices: %s" bare
                 choices))
 
+let resolve_property_assignments invoke_config repo assignments =
+  let open Cli_effect in
+  let resolve (assignment : Property.assignment) =
+    let ( let* ) request next =
+      bind request (function Error err -> pure (Error err) | Ok value -> next value)
+    in
+    let* (ident, entity) = resolve_writable_property invoke_config repo assignment.key in
+    let value = assignment.value in
+    let* () = pure (validate_property_value ident entity value) in
+    let property_type = Edn_util.get_string entity "logseq.property/type" in
+    let name = Edn_util.keyword_to_string ident in
+    let resolved =
+      match name, id_of_entity entity with
+      | ("logseq.property/status" | "logseq.property/priority"), Some id
+        when not (Edn_util.is_null value) ->
+          map (fun result ->
+              match Edn_util.as_string value with
+              | Some text -> closed_value_of_result ~property_type:"default" result text value
+              | None ->
+                  let matches choice =
+                    not (recycled_entity choice)
+                    && (match Edn_util.as_keyword value, Edn_util.as_int64 value with
+                        | Some key, _ -> Edn_util.get_string choice "db/ident" = Some key
+                        | _, Some id -> id_of_entity choice = Some id
+                        | _ -> false)
+                  in
+                  match Edn_util.as_seq result with
+                  | Some choices when Vec.exists matches choices -> Ok value
+                  | _ -> Error (Error.invalid_options "unknown choice"))
+            (closed_values invoke_config repo id)
+      | _ -> Add.resolve_property_value_refs ~property_type invoke_config repo value
+    in
+    map (function
+      | Ok value -> Ok (ident, value)
+      | Error err -> Error { err with Error.message = name ^ ": " ^ err.Error.message })
+      resolved
+  in
+  Add.all_results (Vec.map resolve assignments)
+
 let resolve_block_property_assignments ~entity_memo ~closed_memo
     invoke_config repo assignments =
   let open Cli_effect in
@@ -1994,37 +1896,23 @@ let rec block_inline_property_ops block =
 
 let inline_property_ops blocks = Vec.concat_map block_inline_property_ops blocks
 
-let resolve_update_plan ?(resolve_removals = resolve_property_keys)
-    invoke_config repo plan =
+let bind_metadata_option (option, request) next =
   let open Cli_effect in
-  bind (resolve_tag_ids invoke_config repo plan.Property.update_tags) (function
-    | Error err -> pure (Error (option_resolution_error "--update-tags" err))
-    | Ok update_tag_ids ->
-        bind (resolve_tag_ids invoke_config repo plan.remove_tags) (function
-          | Error err ->
-              pure (Error (option_resolution_error "--remove-tags" err))
-          | Ok remove_tag_ids ->
-              bind
-                (resolve_property_assignments invoke_config repo
-                   plan.update_properties) (function
-                | Error err ->
-                    pure
-                      (Error (option_resolution_error "--update-properties" err))
-                | Ok update_properties ->
-                    bind
-                      (resolve_removals invoke_config repo plan.remove_properties) (function
-                      | Error err ->
-                          pure
-                            (Error
-                               (option_resolution_error "--remove-properties"
-                                  err))
-                      | Ok remove_properties ->
-                          pure
-                            (Ok
-                               ( update_tag_ids,
-                                 remove_tag_ids,
-                                 update_properties,
-                                 remove_properties ))))))
+  bind request (function
+    | Error err -> pure (Error (option_resolution_error option err))
+    | Ok value -> next value)
+
+let resolve_update_plan invoke_config repo (plan : Property.update_plan) =
+  let ( let* ) = bind_metadata_option in
+  let tags = resolve_tag_ids ~manual:true invoke_config repo in
+  let* added = ("--update-tags", tags plan.update_tags) in
+  let* removed = ("--remove-tags", tags plan.remove_tags) in
+  let* updates = ("--update-properties",
+    resolve_property_assignments invoke_config repo plan.update_properties) in
+  let* clears = ("--remove-properties",
+    resolve_writable_property_keys invoke_config repo plan.remove_properties) in
+  Cli_effect.pure (Error.map (fun () -> (added, removed, updates, clears))
+    (check_metadata_conflicts (Vec.map fst updates) clears added removed))
 
 let resolved_update_plan_ops ?preserve_task_tag block_uuids
     (update_tag_ids, remove_tag_ids, update_properties, remove_properties) =
@@ -2039,23 +1927,8 @@ let apply_resolved_update_plan ?preserve_task_tag invoke_config repo block_uuids
     bind (apply_outliner_ops invoke_config repo ops) (fun result ->
         pure (Ok result))
 
-let resolve_page_update_plan invoke_config repo plan =
-  let open Cli_effect in
-  map
-    (function
-      | Error err -> Error err
-      | Ok ((_, _, update_properties, _) as resolved) ->
-          if
-            Vec.exists
-              (fun (ident, _) ->
-                Edn_util.keyword_to_string ident = "block/title")
-              update_properties
-          then
-            Error
-              (Error.invalid_options
-                 "page :block/title cannot be updated via --update-properties; \
-                  use --rename")
-          else Ok resolved)
+let resolve_update_ops invoke_config repo plan uuids =
+  Cli_effect.map (Error.map (resolved_update_plan_ops uuids))
     (resolve_update_plan invoke_config repo plan)
 
 let restore_recycled_page_op page_uuid =
@@ -2065,10 +1938,6 @@ let restore_recycled_page_op page_uuid =
          kw "restore-recycled";
          vector_vec (Vec.of_array [| Edn_util.uuid page_uuid |]);
        |])
-
-let restore_recycled_page invoke_config repo page_uuid =
-  apply_outliner_ops invoke_config repo
-    (Vec.singleton (restore_recycled_page_op page_uuid))
 
 let pull_created_page invoke_config repo name create_result =
   match Add.created_page_uuid create_result with
@@ -2161,33 +2030,15 @@ let tag_schema_property_ops tag_uuid ~add_properties ~remove_properties
 
 let resolve_tag_schema_plan invoke_config repo ~add_properties
     ~remove_properties ~extends ~remove_extends =
-  let open Cli_effect in
-  bind (resolve_schema_property_keys invoke_config repo add_properties)
-    (function
-    | Error err -> pure (Error (option_resolution_error "--add-properties" err))
-    | Ok add_properties ->
-        bind (resolve_schema_property_keys invoke_config repo remove_properties)
-          (function
-          | Error err ->
-              pure (Error (option_resolution_error "--remove-properties" err))
-          | Ok remove_properties ->
-              bind (resolve_tag_ids invoke_config repo extends) (function
-                | Error err ->
-                    pure (Error (option_resolution_error "--extends" err))
-                | Ok extends_ids ->
-                    bind (resolve_tag_ids invoke_config repo remove_extends)
-                      (function
-                      | Error err ->
-                          pure
-                            (Error
-                               (option_resolution_error "--remove-extends" err))
-                      | Ok remove_extends_ids ->
-                          pure
-                            (Ok
-                               ( add_properties,
-                                 remove_properties,
-                                 extends_ids,
-                                 remove_extends_ids ))))))
+  let ( let* ) = bind_metadata_option in
+  let keys = resolve_writable_property_keys invoke_config repo in
+  let tags = resolve_tag_ids invoke_config repo in
+  let* added = ("--add-properties", keys add_properties) in
+  let* removed = ("--remove-properties", keys remove_properties) in
+  let* parents = ("--extends", tags extends) in
+  let* detached = ("--remove-extends", tags remove_extends) in
+  Cli_effect.pure (Error.map (fun () -> (added, removed, parents, detached))
+    (check_metadata_conflicts added removed parents detached))
 
 let tag_schema_plan_ops tag_uuid
     (add_properties, remove_properties, extends_ids, remove_extends_ids) =
@@ -2261,15 +2112,18 @@ let execute_create_tag mode invoke_config repo name ~add_properties
             | Error err ->
                 pure (Cli_result.error ~command:Command_id.Upsert_tag mode err)
             | Ok plan ->
-                bind (create_tag_page invoke_config repo name) (fun _ ->
-                    bind
-                      (Add.pull_tag_by_name invoke_config repo name tag_selector)
-                      (fun page ->
+                let uuid = Add.generate_uuid () in
+                let ops = Vec.push_front (tag_schema_plan_ops uuid plan)
+                    (create_page_op ~is_tag:true name uuid) in
+                bind (apply_outliner_ops invoke_config repo ops) (fun _ ->
+                    map (fun page ->
                         match first_entity page with
-                        | Some entity ->
-                            apply_tag_result_with_schema_plan mode
-                              invoke_config repo entity plan
-                        | None -> pure (tag_not_found mode)))))
+                        | Some entity when tag_entity entity ->
+                            (match id_of_entity entity with
+                             | Some id -> ok_tag_ids mode (Vec.singleton id)
+                             | None -> tag_not_found mode)
+                        | _ -> tag_not_found mode)
+                      (Add.pull_tag_by_name invoke_config repo name tag_selector))))
 
 let execute_update_tag mode invoke_config repo id name ~add_properties
     ~remove_properties ~extends ~remove_extends =
@@ -2645,29 +2499,15 @@ let ensure_task_tag_id invoke_config repo =
           pure
             (Error (Error.make Error.Task_tag_not_found "task tag not found")))
 
-let ensure_task_page invoke_config repo page =
+let create_page_with_plan ?preserve_task_tag invoke_config repo name resolved =
   let open Cli_effect in
-  bind (Add.pull_pages_by_name invoke_config repo page task_selector) (fun result ->
-      match first_entity result with
-      | Some entity -> (
-          match (id_of_entity entity, uuid_of_entity entity) with
-          | Some id, Some uuid -> pure (Ok (id, uuid))
-          | _ ->
-              pure
-                (Error
-                   (Error.make Error.Page_not_found
-                      "page not found after upsert")))
-      | None ->
-          bind (create_page invoke_config repo page) (fun create_result ->
-              bind (pull_created_page invoke_config repo page create_result)
-                (fun entity ->
-                  match (id_of_entity entity, uuid_of_entity entity) with
-                  | Some id, Some uuid -> pure (Ok (id, uuid))
-                  | _ ->
-                      pure
-                        (Error
-                           (Error.make Error.Page_not_found
-                              "page not found after upsert")))))
+  let uuid = Add.generate_uuid () in
+  let metadata =
+    resolved_update_plan_ops ?preserve_task_tag (Vec.singleton uuid) resolved
+  in
+  let ops = Vec.push_front metadata (create_page_op name uuid) in
+  bind (apply_outliner_ops invoke_config repo ops) (fun result ->
+      map id_of_entity (pull_created_page invoke_config repo name result))
 
 let merge_task_plan task_tag_id status_ident assignments clear_properties
     (tags, removals, updates, clears) =
@@ -2690,19 +2530,25 @@ let merge_task_plan task_tag_id status_ident assignments clear_properties
     Vec.mem key clears || Vec.exists (fun (k, _) -> k = key) updates
   in
   if Vec.mem task_tag_id removals then
-    Error (Error.invalid_options "upsert task cannot remove the Task tag")
-  else if changes (Edn_util.keyword_t "block/tags") then
-    Error (Error.invalid_options "use --update-tags or --remove-tags for task tags")
-  else if Vec.exists changes removed
-          || Vec.exists (fun (key, _) -> changes key) builtins then
-    Error
-      (Error.invalid_options
-         "cannot change a task property with both task and property options")
-  else
+    Error (Error.invalid_options "upsert task cannot remove the Task tag with --remove-tags")
+  else match Vec.find_opt changes (Vec.append removed (Vec.map fst builtins)) with
+  | Some key ->
+      Error (Error.invalid_options
+        ("cannot change a task property with both task and property options: "
+         ^ Edn_util.keyword_to_string key))
+  | None ->
     let tags =
       if Vec.mem task_tag_id tags then tags else Vec.push_front tags task_tag_id
     in
-    Ok (tags, removals, Vec.append builtins updates, Vec.append removed clears)
+    let status = Edn_util.keyword_t "logseq.property/status" in
+    let clears = Vec.append removed clears in
+    let updates = Vec.append builtins updates in
+    let updates, clears =
+      if Vec.mem status clears then
+        (Vec.push_back updates (status, Edn_util.nil), Vec.filter ((<>) status) clears)
+      else (updates, clears)
+    in
+    Ok (tags, removals, updates, clears)
 
 let resolve_task_plan invoke_config repo status_input assignments clear_properties
     plan =
@@ -2718,7 +2564,7 @@ let resolve_task_plan invoke_config repo status_input assignments clear_properti
                   Error.bind resolved
                     (merge_task_plan task_tag_id status_ident assignments
                        clear_properties))
-                (resolve_update_plan ~resolve_removals:resolve_schema_property_keys
+                (resolve_update_plan
                    invoke_config repo plan)))
 
 let apply_task_plan mode invoke_config repo id uuid resolved =
@@ -2729,6 +2575,28 @@ let apply_task_plan mode invoke_config repo id uuid resolved =
     (function
       | Error err -> pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
       | Ok _ -> pure (ok_task_ids mode (Vec.singleton id)))
+
+let execute_task_page mode invoke_config repo page resolved =
+  let open Cli_effect in
+  let missing () =
+    pure
+      (Cli_result.error ~command:Command_id.Upsert_task mode
+         (Error.make Error.Page_not_found "page not found after upsert"))
+  in
+  bind (Add.pull_pages_by_name invoke_config repo page task_selector) (fun result ->
+      match first_entity result with
+      | Some entity -> (
+          match (id_of_entity entity, uuid_of_entity entity) with
+          | Some id, Some uuid ->
+              apply_task_plan mode invoke_config repo id uuid resolved
+          | _ -> missing ())
+      | None ->
+          bind
+            (create_page_with_plan ~preserve_task_tag:true invoke_config repo
+               page resolved)
+            (function
+              | Some id -> pure (ok_task_ids mode (Vec.singleton id))
+              | None -> missing ()))
 
 let pull_task_by_uuid invoke_config repo uuid =
   pull_entity_by_lookup invoke_config repo task_selector
@@ -2758,41 +2626,24 @@ let execute_task_update mode invoke_config repo id uuid resolved =
 let page_result_with_resolved_plan ?(restore = false) ?rename mode invoke_config
     repo page_id page_uuid resolved =
   let open Cli_effect in
-  let update_effect =
+  let ops = resolved_update_plan_ops (Vec.singleton page_uuid) resolved in
+  let ops =
     match rename with
-    | Some name ->
-        let ops =
-          Vec.push_front
-            (resolved_update_plan_ops (Vec.singleton page_uuid) resolved)
-            (rename_page_op page_uuid name)
-        in
-        let ops =
-          if restore then
-            Vec.push_front ops (restore_recycled_page_op page_uuid)
-          else ops
-        in
-        map
-          (fun result -> Ok result)
-          (apply_outliner_ops invoke_config repo ops)
-    | None ->
-        let restore_effect =
-          if restore then restore_recycled_page invoke_config repo page_uuid
-          else pure Edn_util.nil
-        in
-        bind restore_effect (fun _ ->
-            apply_resolved_update_plan invoke_config repo
-              (Vec.singleton page_uuid) resolved)
+    | Some name -> Vec.push_front ops (rename_page_op page_uuid name)
+    | None -> ops
   in
-  map
-    (function
-      | Error err -> Cli_result.error ~command:Command_id.Upsert_page mode err
-      | Ok _ -> ok_page_ids mode (Vec.singleton page_id))
-    update_effect
+  let ops =
+    if restore then Vec.push_front ops (restore_recycled_page_op page_uuid)
+    else ops
+  in
+  let result = ok_page_ids mode (Vec.singleton page_id) in
+  if Vec.is_empty ops then pure result
+  else map (fun _ -> result) (apply_outliner_ops invoke_config repo ops)
 
 let page_result_with_plan ?restore ?rename mode invoke_config repo page_id
     page_uuid plan =
   let open Cli_effect in
-  bind (resolve_page_update_plan invoke_config repo plan) (function
+  bind (resolve_update_plan invoke_config repo plan) (function
     | Error err ->
         pure (Cli_result.error ~command:Command_id.Upsert_page mode err)
     | Ok resolved ->
@@ -2836,24 +2687,17 @@ let execute_create_page mode invoke_config repo name restore plan =
                   (Cli_result.error ~command:Command_id.Upsert_page mode
                      (page_not_found ())))
       | Ok None ->
-          bind (resolve_page_update_plan invoke_config repo plan) (function
+          bind (resolve_update_plan invoke_config repo plan) (function
             | Error err ->
                 pure (Cli_result.error ~command:Command_id.Upsert_page mode err)
             | Ok resolved ->
-                bind (create_page invoke_config repo name) (fun create_result ->
-                    bind
-                      (pull_created_page invoke_config repo name create_result)
-                      (fun page ->
-                        match (id_of_entity page, uuid_of_entity page) with
-                        | Some id, Some uuid ->
-                            page_result_with_resolved_plan mode invoke_config
-                              repo id uuid resolved
-                        | Some id, None ->
-                            pure (ok_page_ids mode (Vec.singleton id))
-                        | _ ->
-                            pure
-                              (Cli_result.error ~command:Command_id.Upsert_page
-                                 mode (page_not_found ()))))))
+                bind (create_page_with_plan invoke_config repo name resolved)
+                  (function
+                    | Some id -> pure (ok_page_ids mode (Vec.singleton id))
+                    | None ->
+                        pure
+                          (Cli_result.error ~command:Command_id.Upsert_page mode
+                             (page_not_found ())))))
 
 let execute_update_page_entity ?rename mode invoke_config repo entity restore
     plan =
@@ -3017,7 +2861,7 @@ let execute_with_mode action config mode =
   | Upsert_block (Block_update action) ->
       map
         (Cli_result.with_command Command_id.Upsert_block)
-        (Update.execute (update_action_of_block_update action) config mode)
+        (Update.execute ~resolve_update_ops (update_action_of_block_update action) config mode)
   | Upsert_tag
       {
         repo;
@@ -3130,10 +2974,7 @@ let execute_with_mode action config mode =
               | Ok resolved ->
                   match (task_mode, page, create_action) with
                   | Page, Some page, _ ->
-                      bind (ensure_task_page invoke_config repo page) (function
-                        | Error err -> error err
-                        | Ok (page_id, page_uuid) ->
-                            apply_task_plan mode invoke_config repo page_id page_uuid resolved)
+                      execute_task_page mode invoke_config repo page resolved
                   | Create, _, Some action ->
                       execute_task_create mode config action resolved
                   | Update, _, _ ->

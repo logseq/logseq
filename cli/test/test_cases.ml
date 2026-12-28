@@ -2064,8 +2064,10 @@ let () =
             match method_ with
             | "thread-api/pull" when contains "logseq.class/task" ->
                 {|["^ ","~:db/id",77]|}
+            | "thread-api/pull" when contains "user.property/estimate" ->
+                {|["^ ","~:db/id",88,"~:db/ident","~:user.property/estimate","~:logseq.property/type","~:number"]|}
             | "thread-api/lookup-named" when contains "project" ->
-                {|[["^ ","~:db/id",201,"~:block/title","Project"]]|}
+                {|[["^ ","~:db/id",201,"~:block/title","Project","~:block/tags",[["^ ","~:db/ident","~:logseq.class/Tag"]]]]|}
             | "thread-api/lookup-named" when contains "home" ->
                 {|[["^ ","~:db/id",42,"~:block/uuid","11111111-1111-1111-1111-111111111111","~:block/name","home"]]|}
             | "thread-api/apply-outliner-ops" ->
@@ -2110,7 +2112,7 @@ let () =
             | "thread-api/pull" ->
                 {|["^ ","~:db/id",42,"~:block/uuid","11111111-1111-1111-1111-111111111111"]|}
             | "thread-api/lookup-named" ->
-                {|[["^ ","~:db/id",201,"~:block/title","Project"]]|}
+                {|[["^ ","~:db/id",201,"~:block/title","Project","~:block/tags",[["^ ","~:db/ident","~:logseq.class/Tag"]]]]|}
             | "thread-api/apply-outliner-ops" ->
                 incr writes;
                 let ops =
@@ -2146,7 +2148,7 @@ let () =
             | "thread-api/pull" when Js.String.includes ~search:"logseq.class/Task" body ->
                 {|["^ ","~:db/id",77]|}
             | "thread-api/lookup-named" ->
-                {|[["^ ","~:db/id",75,"~:db/ident","~:logseq.property/status"]]|}
+                {|[["^ ","~:db/id",75,"~:db/ident","~:logseq.property/status","~:logseq.property/type","~:default"]]|}
             | "thread-api/pull" ->
                 {|["^ ","~:db/id",42,"~:block/uuid","11111111-1111-1111-1111-111111111111"]|}
             | "thread-api/apply-outliner-ops" ->
@@ -2181,12 +2183,19 @@ let () =
                     "null"
                 | "thread-api/pull" when Js.String.includes ~search:"logseq.property/priority" body ->
                     {|["^ ","~:db/id",82,"~:db/ident","~:logseq.property/priority","~:logseq.property/type","~:default"]|}
+                | "thread-api/pull" when Js.String.includes ~search:"logseq.property/status" body ->
+                    {|["^ ","~:db/id",75,"~:db/ident","~:logseq.property/status","~:logseq.property/type","~:default"]|}
+                | "thread-api/pull" when Js.String.includes ~search:"~:block/tags" body ->
+                    {|["^ ","~:db/id",23,"~:db/ident","~:block/tags","~:logseq.property/type","~:class"]|}
                 | "thread-api/pull" -> {|["^ ","~:db/id",77]|}
                 | "thread-api/lookup-named"
                   when Js.String.includes ~search:"missing" (String.lowercase_ascii body) -> "[]"
                 | "thread-api/lookup-named"
+                  when Js.String.includes ~search:"project" (String.lowercase_ascii body) ->
+                    {|[["^ ","~:db/id",201,"~:block/title","Project","~:block/tags",[["^ ","~:db/ident","~:logseq.class/Tag"]]]]|}
+                | "thread-api/lookup-named"
                   when Js.String.includes ~search:"task" (String.lowercase_ascii body) ->
-                    {|[["^ ","~:db/id",77,"~:block/title","Task"]]|}
+                    {|[["^ ","~:db/id",77,"~:block/title","Task","~:block/tags",[["^ ","~:db/ident","~:logseq.class/Tag"]]]]|}
                 | _ ->
                     fail_test ("unexpected request: " ^ body);
                     "")
@@ -2212,6 +2221,14 @@ let () =
       ("conflicting priority",
        [| "--priority"; "high"; "--remove-properties"; "[:logseq.property/priority]" |],
        "invalid-options");
+      ("overlapping tag options",
+       [| "--update-tags"; {|["Project"]|}; "--remove-tags"; {|["#Project"]|} |],
+       "invalid-options");
+      ("unknown property clear",
+       [| "--update-properties"; "{:user.property/typo nil}" |], "property-not-found");
+      ("overlapping property options",
+       [| "--update-properties"; "{:logseq.property/priority nil}";
+          "--remove-properties"; "[:logseq.property/priority]" |], "invalid-options");
       ("malformed updates", [| "--update-properties"; "[]" |], "invalid-options");
     ];
 
@@ -2363,7 +2380,6 @@ let () =
 
   test_promise "upsert tag applies schema property outliner ops" (fun () ->
       let step = ref 0 in
-      let tag_uuid = "22222222-2222-4222-8222-222222222222" in
       let add_ident = "user.property/status" in
       let remove_ident = "user.property/owner" in
       let server =
@@ -2388,6 +2404,14 @@ let () =
               when method_ = "thread-api/apply-outliner-ops" ->
                 if not (Js.String.includes ~search:"create-page" body) then
                   fail_test ("missing tag create op: " ^ body);
+                if not (Js.String.includes ~search:"class-add-property" body)
+                then fail_test ("missing class-add-property op: " ^ body);
+                if not (Js.String.includes ~search:"class-remove-property" body)
+                then fail_test ("missing class-remove-property op: " ^ body);
+                if not (Js.String.includes ~search:add_ident body) then
+                  fail_test ("missing add property ident: " ^ body);
+                if not (Js.String.includes ~search:remove_ident body) then
+                  fail_test ("missing remove property ident: " ^ body);
                 "[]"
             | 5
               when method_ = "thread-api/lookup-named"
@@ -2395,19 +2419,6 @@ let () =
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"~u22222222-2222-4222-8222-222222222222\",\"~:block/name\",\"project\",\"~:block/tags\",[[\"^ \
                  \",\"~:db/ident\",\"~:logseq.class/Tag\"]]]]"
-            | 6
-              when method_ = "thread-api/apply-outliner-ops" ->
-                if not (Js.String.includes ~search:"class-add-property" body)
-                then fail_test ("missing class-add-property op: " ^ body);
-                if not (Js.String.includes ~search:"class-remove-property" body)
-                then fail_test ("missing class-remove-property op: " ^ body);
-                if not (Js.String.includes ~search:tag_uuid body) then
-                  fail_test ("missing tag uuid: " ^ body);
-                if not (Js.String.includes ~search:add_ident body) then
-                  fail_test ("missing add property ident: " ^ body);
-                if not (Js.String.includes ~search:remove_ident body) then
-                  fail_test ("missing remove property ident: " ^ body);
-                "[]"
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s" !step body);
@@ -2433,10 +2444,10 @@ let () =
               |]
           in
           ignore (expect_cli_exit_zero "upsert tag schema properties" output);
-          if !step = 6 then Js.Promise.resolve pass
+          if !step = 5 then Js.Promise.resolve pass
           else
             fail_promise
-              (Printf.sprintf "expected six invoke requests, got %d" !step)));
+              (Printf.sprintf "expected five invoke requests, got %d" !step)));
 
   test_promise "upsert tag resolves extends and remove-extends by tag name"
     (fun () ->
@@ -4407,7 +4418,7 @@ let () =
                  \",\"~:db/id\",233,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000233\"]"
             | 2 when method_ = "thread-api/lookup-named"
               ->
-                "[[\"^ \",\"~:db/id\",200,\"~:block/title\",\"Tag A\"]]"
+                {|[["^ ","~:db/id",200,"~:block/title","Tag A","~:block/tags",[["^ ","~:db/ident","~:logseq.class/Tag"]]]]|}
             | 3
               when method_ = "thread-api/apply-outliner-ops" ->
                 captured_apply_body := Some body;
