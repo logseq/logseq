@@ -5104,6 +5104,12 @@ let () =
      until the mouse moves. Re-hit after each layout. *)
   let last_ptr : (float * float) option ref = ref None in
   let previous_cursor_query = ref None in
+  let hover_hit_epoch = ref (-1) in
+  let hover_rehit_idle () =
+    !dom_buttons = 0 && Ui.pressed ui = 0 && Option.is_none !captured_pointer
+    && Option.is_none !scrollbar_drag
+    && not (Ui.drag_active ui) && not (Ui.resizing_split ui)
+  in
   let refresh_cursor () =
     match !last_ptr with
     | Some (x, y) ->
@@ -5113,20 +5119,16 @@ let () =
         previous_cursor_query := Some query;
         let spatial = spatial_index_at ~x:(x *. !scale_cell) ~y:(y *. !scale_cell) in
         let target = dom_hit ~spatial ~x ~y () in
-        update_cursor target;
-        (* Zooming into a block reuses its row at a new position. Refresh
-           the retained hover path when the bullet moves off the pointer. *)
-        let hovered = Ui.hovered ui in
-        if hovered <> 0 && hovered <> target && Ui.pressed ui = 0 && not (Ui.drag_active ui)
-           && Lui_store.mem store hovered then begin
-          let rec on_bullet id =
-            match Lui_store.string_prop store id "style-class" with
-            | Some cls when String.starts_with ~prefix:"bullet-container" cls -> true
-            | _ -> Option.exists on_bullet (Lui_store.parent store id)
-          in
-          if on_bullet hovered then
-            apply_actions (handle_pointer x y (Input.Move (x, y)))
-        end
+        update_cursor target
+      end;
+      (* Hover follows geometry, not only hardware motion: closing a tab or
+         scrolling can move another target under a stationary pointer. Re-enter
+         the logical move path once for each published hit epoch. This is not a
+         DOM mousemove, and it stays pending while a button, drag, selection,
+         capture or split owns the pointer. *)
+      if !hover_hit_epoch <> !hit_epoch && hover_rehit_idle () then begin
+        hover_hit_epoch := !hit_epoch;
+        apply_actions (handle_input (Input.Move (x, y)))
       end
     | None -> ()
   in
