@@ -1680,7 +1680,40 @@ let test_search_breadcrumb_bounds_adversarial_context () =
                        (List.exists
                           (fun (_, v) -> v = String (String.make 256 'r'))
                           entries)
-                 | _ -> check "breadcrumb ref titles present" false)
+                 | _ -> check "breadcrumb ref titles present" false);
+                let ref_uuid = block_uuid ref_page in
+                let crossing_title =
+                  String.make 230 'q' ^ "[[" ^ ref_uuid ^ "]]"
+                in
+                ignore
+                  (transact_conn_string conn
+                     (Printf.sprintf "[[:db/add %d :block/title %S]]"
+                        parent.id crossing_title));
+                (match
+                   call_result_to_block conn "target"
+                     (opts ~enable_snippet:false ~include_breadcrumb:true ()) r
+                 with
+                 | Some br ->
+                     (match br_get br "block.temp/breadcrumb" with
+                      | Some (List crumbs) ->
+                          let titles =
+                            List.filter_map
+                              (fun crumb ->
+                                 match crumb with
+                                 | Map pairs ->
+                                     List.find_map
+                                       (fun (k, v) ->
+                                          match k, v with
+                                          | Keyword "block/title", String s -> Some s
+                                          | _ -> None)
+                                       pairs
+                                 | _ -> None)
+                              crumbs
+                          in
+                          check "search breadcrumb does not cut inside page refs"
+                            (List.mem (String.make 230 'q') titles)
+                      | _ -> check "ref-crossing breadcrumb present" false)
+                 | None -> check "ref-crossing result produced" false)
             | _ -> check "breadcrumb present" false))
   | _ -> check "fixtures exist" false
 

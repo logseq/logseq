@@ -1693,9 +1693,32 @@ type block_result = (string * value) list
 let search_breadcrumb_text_max_units = 256
 let search_breadcrumb_text_max_bytes = 1024
 
+(* [[uuid]] page refs are expandable only as complete 40-byte tokens. When
+   the display budget falls inside one, keep the shorter prefix rather than
+   transporting a UUID fragment that renders as markup. *)
+let without_cut_page_ref_token original truncated =
+  let cut = String.length truncated in
+  if cut = String.length original then truncated
+  else
+    let starts_open pos =
+      pos + 1 < String.length original
+      && original.[pos] = '[' && original.[pos + 1] = '['
+    in
+    let rec scan pos =
+      if pos < 0 then cut
+      else if starts_open pos then
+        if cut > pos && cut < pos + 40 then
+          if pos > 0 && original.[pos - 1] = '#' then pos - 1 else pos
+        else cut
+      else scan (pos - 1)
+    in
+    let boundary = scan (cut - 1) in
+    if boundary = cut then truncated else String.sub original 0 boundary
+
 let compact_search_breadcrumb_text s =
   Worker_text.truncate_utf8 ~max_units:search_breadcrumb_text_max_units
     ~max_bytes:search_breadcrumb_text_max_bytes s
+  |> without_cut_page_ref_token s
 
 let compact_search_breadcrumb_crumb crumb =
   List.filter_map
