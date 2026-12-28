@@ -4,6 +4,7 @@ type key =
   | Key_name of string
 
 type cardinality = One | Many
+type ui_position = Properties | Block_left | Block_right | Block_below
 
 type kind =
   | Default
@@ -22,6 +23,7 @@ type kind =
 type schema = {
   kind : kind option;
   cardinality : cardinality option;
+  ui_position : ui_position option;
   hidden : bool option;
   public : bool option;
 }
@@ -40,3 +42,6 @@ val parse_key : Melange_edn_melange.any -> key option
 val kind_of_string : string -> kind option
 val string_of_kind : kind -> string
 val cardinality_of_string : string -> cardinality option
+val ui_position_choices : string Rrbvec.t
+val ui_position_of_string : string -> ui_position option
+val string_of_ui_position : ui_position -> string
