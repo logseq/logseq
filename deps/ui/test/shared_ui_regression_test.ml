@@ -70,6 +70,7 @@ let localization () =
        "library/add-existing-pages","Translated Add Pages";
        "library/add-pages","Translated Move";
        "view.table/select-column","Translated Select column";
+       "view/all","Translated All";
        "cmdk/current-page-badge","Translated Current Page badge"];
     Hashtbl.replace I18n.locale_tbls "zh-CN" (Some dictionary);
     Platform.local_storage_set "preferred-language" "\"zh-CN\"";
@@ -81,6 +82,18 @@ let localization () =
       (I18n.library_move_label 2);
     check "Locale fixture loads after application modules initialize"
       (I18n.t "settings/general"="Translated General");
+    let view_ent title =
+      Option.get (Views_wire.decode_view_ent (Wire.Map
+        [Wire.kw "block/uuid",Wire.Uuid "locale-view";
+         Wire.kw "db/id",Wire.Int 42;
+         Wire.kw "block/title",Wire.String title;
+         Wire.kw "logseq.property.view/feature-type",Wire.kw "all-pages"])) in
+    check "Default table view titles created in another locale render localized"
+      (Views_state.display_title (view_ent "All")="Translated All"
+       && Views_state.display_title (view_ent "Tous")="Translated All"
+       && Views_state.display_title (view_ent {js|全部|js})="Translated All");
+    check "Renamed table views keep their exact custom title"
+      (Views_state.display_title (view_ent "Project All")="Project All");
     List.iter (fun (operator,label) ->
       eqs "Numeric comparison labels remain mathematical symbols in every locale" label (I18n.operator_text operator))
       ["number-gt",">";"number-lt","<";"number-gte",">=";"number-lte","<="];
