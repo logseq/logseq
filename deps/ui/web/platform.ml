@@ -346,10 +346,11 @@ let clipboard_write_blocks ~cut (data : Ui_services.block_clipboard Js.Promise.t
       if cut then
         (* A plain/HTML cut cannot preserve block identity across tabs. Let the
            structured write fail instead of deleting the originals and reporting
-           a lossy clipboard write as successful. Bound the wait because a
-           rejected or permanently pending write must still surface as a failed
-           cut rather than a silent no-op. *)
-        clipboard_write_with_timeout primary 500
+           a lossy clipboard write as successful. Do not turn a slow write into
+           a failure here: the browser write cannot be cancelled, so a timeout
+           could race a late success. The editor separately warns while the
+           write remains pending. *)
+        primary
       else
         (* Chromium can accept web custom formats in feature detection yet reject or
            leave their clipboard-write promise pending forever on Linux. Keep the rich

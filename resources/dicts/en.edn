@@ -651,6 +651,7 @@
  :editor/cannot-embed-ancestor "You can’t embed a node inside itself or one of its descendants."
  :editor/click-to-edit "Click to edit"
  :editor/clipboard-write-error "Could not write to the clipboard."
+ :editor/clipboard-write-slow-warning "Clipboard write is taking longer than expected."
  :editor/code-language-placeholder "Choose language"
  :editor/collapse-block-children "Collapse all"
  :editor/cut "Cut"

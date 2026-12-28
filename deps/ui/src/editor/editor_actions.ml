@@ -3359,10 +3359,26 @@ let block_clipboard ?(include_page_content = false) ~repo ~cut ids =
        {Ui_services.text; html; logseq = encode_block_clipboard ~repo ~cut blocks})
 
 let after_clipboard_write ~current write on_written =
+  let settled = ref false in
+  let slow_timer = ref None in
+  let finish () =
+    settled := true;
+    match !slow_timer with
+    | Some timer ->
+        slow_timer := None;
+        Ui_services.timers_clear_timeout timer
+    | None -> ()
+  in
+  slow_timer := Some (Ui_services.timers_timeout (fun () ->
+      slow_timer := None;
+      if not !settled && current () then
+        Toast.warning (I18n.t "editor/clipboard-write-slow-warning")) 1000);
   let task = Ui_task.bind write (fun () ->
+      finish ();
       if not (current ()) then Ui_task.reject Ui_task.Cancelled
       else (on_written (); Ui_task.resolve ())) in
   ignore (Ui_task.catch task (fun error ->
+      finish ();
       (match error with Ui_task.Cancelled -> ()
        | _ ->
            Ui_services.log_error ("clipboard write failed", error);

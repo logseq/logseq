@@ -648,6 +648,7 @@
  :editor/cannot-embed-ancestor "不能将节点嵌入自身或其子孙节点中。"
  :editor/click-to-edit "点击以编辑"
  :editor/clipboard-write-error "无法写入剪贴板。"
+ :editor/clipboard-write-slow-warning "写入剪贴板的时间比预期长。"
  :editor/code-language-placeholder "选择语言"
  :editor/collapse-block-children "折叠所有子块"
  :editor/cut "剪切"
