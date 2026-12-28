@@ -8718,6 +8718,36 @@ let test_workflowy () =
   check "An empty Workflowy outline cannot create a graph"
     (try ignore (convert []); false with Invalid_argument _ -> true)
 
+let test_chat_registration () =
+  let module C = Chats_client in
+  let module J = Js.Json in
+  let sent = ref None in
+  let write line = sent := Option.map J.parseExn line in
+  let worker : C.worker = {provider=ChatGPT; write; pending=None} in
+  let login () =
+    Hashtbl.add C.workers ChatGPT worker;
+    let cancel = C.sign_in ChatGPT "" ignore in
+    Option.get !sent, cancel in
+  let register reconsent =
+    let request, cancel = login () in
+    C.handle worker (Some (C.obj ["type", J.string "registration"; "id", C.field "id" request;
+      "client", J.string "client"; "subject", J.string "user"; "reconsent", J.boolean reconsent]));
+    cancel ();
+    request in
+  Platform.local_storage_set "chats.host" "test-host";
+  ignore (register true);
+  let retry = register false in
+  check "Chat sign-in reuses the saved account and asks for missing consent"
+    (C.str "client" retry = "client" && C.str "subject" retry = "user"
+     && J.decodeBoolean (C.field "reconsent" retry) = Some true);
+  let granted, cancel = login () in
+  check "Chat sign-in stops requesting consent after approval"
+    (C.str "client" granted = "client" &&
+     Js.Dict.get (Option.get (J.decodeObject granted)) "reconsent" = None);
+  cancel ();
+  Platform.local_storage_remove "chats.host";
+  Platform.local_storage_remove C.registration
+
 let test_core_plugins () =
   let module C = Core_plugins in
   let module L = Layout_model in
@@ -8856,6 +8886,7 @@ let test_core_plugins () =
     (L.deserialize (L.serialize selected) = Some selected)
 
 let () =
+  test_chat_registration ();
   test_core_plugins ();
   test_notion ();
   test_roam ();

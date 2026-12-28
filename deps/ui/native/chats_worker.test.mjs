@@ -216,7 +216,7 @@ for (const [name, options, reason, attempts] of [
   ['exchange outage', { exchangeErrors: [[503, 'unavailable']] }, 'sign-in-exchange', 1],
   ['rate limit', { exchangeErrors: [[429, 'rate_limit']] }, 'limit', 1],
   ['account mismatch on retry', { switched: true, exchangeErrors: [[400, 'invalid_grant']] }, 'sign-in-account', 2],
-  ['model access rejected', { modelStatus: 401 }, 'sign-in-models', 1],
+  ['model access rejected', { modelStatus: 401 }, 'auth', 1],
   ['restricted account', { modelStatus: 403 }, 'sign-in-restricted', 1],
   ['empty model list', { emptyModels: true }, 'sign-in-models', 1],
 ]) {
