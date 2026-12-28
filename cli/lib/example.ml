@@ -156,6 +156,8 @@ let default_entries =
           "logseq upsert property --graph my-graph --name status --type \
            default --cardinality one";
           "logseq upsert property --graph my-graph --id 321 --hide true";
+          "logseq upsert property --graph my-graph --id 321 --ui-position \
+           block-right";
         |];
       entry [| "remove"; "block" |]
         [|
