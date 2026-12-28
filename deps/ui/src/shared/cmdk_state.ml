@@ -1137,15 +1137,21 @@ let search_debounce_ms = 30
 
 (* Queue only worker searches. File completion is independent and must never
    occupy the slot needed by the next committed query. *)
-let enqueue_search st repo gen current work =
+let enqueue_search st repo gen current ?on_error work =
   let owner = repo, gen in
   let start () =
     if current () then begin
       st.searching := Some owner;
+      let work_task () =
+        try work () with e -> Ui_task.reject e
+      in
       ignore
-        (let* () = Ui_task.catch (work ()) (fun e ->
+        (let* () = Ui_task.catch (work_task ()) (fun e ->
              if current () then st.pending_enter := None;
              st.svs.Svs.console_error "cmdk search failed" e;
+             (match on_error with
+              | Some recover -> recover ()
+              | None -> ());
              Ui_task.resolve ()) in
          if !(st.searching) = Some owner then begin
            st.searching := None;
@@ -1163,8 +1169,9 @@ let enqueue_search st repo gen current work =
 (* Revision freshness is best-effort: sustained writes can otherwise starve
    the palette forever, even though every worker reply is a coherent snapshot. *)
 let max_revision_retries = 3
+let max_error_retries = 1
 
-let rec refresh_with_revision_retries revision_retries ?(clear = true) ?(coalesce = false) st =
+let rec refresh_with_revision_retries revision_retries ?(clear = true) ?(coalesce = false) ?(error_retries = 0) st =
   let v = get st in
   let gen = Ui_effect.issue st.req in
   if clear then begin
@@ -1217,6 +1224,14 @@ let rec refresh_with_revision_retries revision_retries ?(clear = true) ?(coalesc
               pending.enter_fire ()
           | _ -> ()
         end
+      in
+      let recover_from_error () =
+        if current () then
+          if error_retries < max_error_retries then
+            refresh_with_revision_retries revision_retries ~clear:false ~coalesce:true
+              ~error_retries:(error_retries + 1) st
+          else publish [] 0 []
+        else retry_if_revision_changed ()
       in
       let body () =
         let files =
@@ -1272,11 +1287,11 @@ let rec refresh_with_revision_retries revision_retries ?(clear = true) ?(coalesc
       let ready = ref (not coalesce) and verified = ref (not navigate) in
       let dispatch () =
         if !ready && !verified && current_or_retry () then
-          enqueue_search st repo gen current_or_retry body
+          enqueue_search st repo gen current_or_retry ~on_error:recover_from_error body
       in
       if coalesce then st.svs.Svs.set_timeout (fun () -> ready := true; dispatch ()) search_debounce_ms;
       if navigate then
-        enqueue_search st repo gen current_or_retry (fun () ->
+        enqueue_search st repo gen current_or_retry ~on_error:recover_from_error (fun () ->
             let* rows, total = search_rows ~navigation:true st.svs repo v.input false
                 (nodes_limit false v.expanded) in
             let rows = List.filter (keep_cmdk_row v.input) rows in

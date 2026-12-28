@@ -2676,6 +2676,59 @@ let test_cmdk_revision_retry ~finish =
   in
   invalidate_round 0
 
+let test_cmdk_search_error_recovery ~finish =
+  let module C = Cmdk_state in
+  let previous_services = !C.services_ref in
+  let scheduler = Signal.scheduler () in
+  let base = Cmdk_host.services () in
+  let timers = ref [] and searches = ref 0 in
+  let services =
+    { base with
+      repo = (fun () -> Some "cmdk-fixture")
+    ; search_revision = (fun () -> 0, None, false)
+    ; set_input_value = (fun _ -> ())
+    ; focus_search_input = (fun () -> ())
+    ; scroll_row_index = (fun _ -> ())
+    ; reset_search_scroll = (fun () -> ())
+    ; set_timeout = (fun f ms -> timers := (ms, f) :: !timers)
+    ; invoke =
+        (fun name args ->
+          match name, args with
+          | "thread-api/search-blocks", [_; Wire.String _; _] ->
+              incr searches;
+              Ui_task.reject (Failure "boom")
+          | _ -> Ui_task.resolve (Wire.Array [])) }
+  in
+  C.services_ref := Some services;
+  let st = C.make ~register:false scheduler services in
+  let fire_debounce () =
+    let pending = List.rev !timers in
+    timers := [];
+    List.iter
+      (fun (ms, f) -> if ms = C.search_debounce_ms then f ())
+      pending
+  in
+  let settle f = ignore (Ui_services.timers_timeout f 0) in
+  let rec pump ticks f =
+    if ticks = 0 then f ()
+    else settle (fun () ->
+        fire_debounce ();
+        pump (ticks - 1) f)
+  in
+  let finish_test () =
+    C.services_ref := previous_services;
+    Signal.stabilize scheduler;
+    finish ()
+  in
+  C.set st
+    { C.initial_view with open_ = true; input = "needle"; results_query = ""
+                        ; move_mode = true; edited = true };
+  C.refresh ~clear:false ~coalesce:false st;
+  pump 8 (fun () ->
+      check "A rejected palette search retries and settles"
+        ((C.get st).results_query = "needle" && !searches = 2);
+      finish_test ())
+
 let test_cmdk_enter_pending ~finish =
   let module C = Cmdk_state in
   let previous_services = !C.services_ref in
@@ -9168,6 +9221,7 @@ let () =
     ; test_shared_card_grade
     ; test_cmdk_filter_dispatch
     ; test_cmdk_revision_retry
+    ; test_cmdk_search_error_recovery
     ; test_cmdk_enter_pending
     ; test_cmdk_block_reveal
     ; test_cmdk_empty_page_url
