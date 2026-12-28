@@ -389,7 +389,7 @@ let delete_comment conn (comment_block_ref : Wire.t) : unit =
                        [ Wire.keyword "delete-blocks"
                        ; Wire.Array
                            [ Wire.Array target_uuids; Wire.Map [] ] ] ])
-                Wire.Nil))
+                (Wire.kw_map [ "gen-undo-ops?", Wire.Bool true ])))
 
 let register_comment_write_endpoints () =
   Dispatcher.register "thread-api/ensure-comments-area" (fun args ->

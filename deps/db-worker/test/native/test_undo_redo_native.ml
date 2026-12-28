@@ -1176,10 +1176,7 @@ let test_undo_delete_comment_restores_created_by_ref () =
               (uuid_lit comment_uuid) (uuid_lit page_uuid)
               (uuid_lit comments_uuid) (uuid_lit user_uuid) now now));
       Undo_redo.clear_history test_repo;
-      ignore
-        (apply_ops_edn conn
-           (Printf.sprintf "[[:delete-blocks [[%s] {}]]]"
-              (uuid_lit comment_uuid)));
+      Endpoint_comment.delete_comment conn (Wire.Uuid comment_uuid);
       check "comment deleted" (ent_at_uuid (db_of conn) comment_uuid = None);
       let undo_result = Undo_redo.undo test_repo in
       check "undo result map"
