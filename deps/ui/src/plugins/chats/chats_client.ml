@@ -136,7 +136,10 @@ let sign_in provider endpoint receive =
         let saved = match Platform.local_storage_get registration with
           | None -> []
           | Some raw -> let data = J.parseExn raw in List.map (fun k -> k,field k data) ["client";"subject"] in
-        ["host",J.string host; "callbackText",J.string (I18n.t "chats/return")] @ saved in
+        let errors = List.map (fun reason -> reason, J.string (I18n.t ("chats/" ^ reason)))
+            ["auth"; "plan"; "limit"; "network"; "timeout"] in
+        ["host",J.string host; "callbackText",J.string (I18n.t "chats/return");
+         "callbackErrors",obj errors] @ saved in
   run provider "signin" fields receive
 
 let text_limit = 512 * 1024

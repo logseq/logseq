@@ -1,6 +1,7 @@
 // One private process per sign-in. Account credentials never cross the pipe.
 // Model tools are inert until the host validates and executes each call.
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { isUtf8 } from 'node:buffer'
 import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -25,6 +26,10 @@ function check(condition, reason = 'auth') {
 
 async function request(url, options, signal) {
   const res = await fetch(url, { ...options, redirect: 'error', signal })
+  return checkedResponse(url, res)
+}
+
+function checkedResponse(url, res) {
   if (res.status === 401) throw new Problem('auth')
   if (res.status === 429) throw new Problem('limit')
   if (res.status === 403) throw new Problem([issuer, resource].some(base => url.startsWith(base + '/')) ? 'plan' : 'auth')
@@ -54,58 +59,97 @@ async function identity(token, client, nonce, signal) {
   return id.sub
 }
 
-async function authorize({ host, client, subject, callbackText }, emit, signal) {
-  const state = random(), nonce = random(), verifier = random()
-  const server = createServer()
-  const { promise, resolve, reject } = Promise.withResolvers()
-  server.on('error', reject)
-  const abort = () => reject(signal.reason)
-  signal.addEventListener('abort', abort, { once: true })
-  server.listen(0, '127.0.0.1', () => {
-    const origin = '127.0.0.1:' + server.address().port
-    const redirect_uri = 'http://' + origin + '/auth/callback'
-    let used = false
-    server.on('request', (req, res) => {
-      const [path, query] = req.url.split('?')
-      const params = new URLSearchParams(query)
-      if (used || req.method !== 'GET' || req.headers.host !== origin ||
-          path !== '/auth/callback' || params.get('state') !== state) {
-        res.writeHead(400).end()
-        return
-      }
-      used = true
-      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', Connection: 'close' })
-      res.end(callbackText)
-      const issued = params.get('client_id') ?? client
-      if (params.has('error') || !params.get('code') || !issued ||
-          issued === dynamic || (client && client !== issued)) reject(new Problem('auth'))
-      else resolve({ code: params.get('code'), client_id: issued, redirect_uri })
-    })
-    const query = new URLSearchParams({
-      client_id: client || dynamic, ...(client ? {} : { agent_name_hint: 'Logseq' }),
-      ext_agent_host_id: host, response_type: 'code', resource, redirect_uri,
-      scope: 'openid profile email offline_access resource.invoke ' + direct,
-      nonce, state, code_challenge_method: 'S256',
-      code_challenge: createHash('sha256').update(verifier).digest('base64url')
-    })
-    emit({ type: 'open', url: issuer + '/api/accounts/authorize?' + query })
+function failureReason(err, signal) {
+  return signal.aborted ? 'timeout' : err instanceof Problem ? err.message : 'network'
+}
+
+async function authorize({ host, client, subject, callbackText, callbackErrors }, emit, signal) {
+  let origin, pending, response
+  const server = createServer((req, res) => {
+    const [path, query] = req.url.split('?')
+    const params = new URLSearchParams(query)
+    if (!pending || req.method !== 'GET' || req.headers.host !== origin ||
+        path !== '/auth/callback' || params.get('state') !== pending.state) {
+      res.writeHead(400).end()
+      return
+    }
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    res.setHeader('Connection', 'close')
+    response = res
+    pending.resolve(params)
+    pending = undefined
   })
-  const grant = await promise.finally(() => {
+  const abort = () => pending?.reject(signal.reason)
+  signal.addEventListener('abort', abort, { once: true })
+  try {
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening', { signal })
+    origin = '127.0.0.1:' + server.address().port
+    const redirect_uri = 'http://' + origin + '/auth/callback'
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted()
+      const state = random(), nonce = random(), verifier = random()
+      const query = new URLSearchParams({
+        client_id: client || dynamic, ...(client ? {} : { agent_name_hint: 'Logseq' }),
+        ext_agent_host_id: host, response_type: 'code', resource, redirect_uri,
+        scope: 'openid profile email offline_access resource.invoke ' + direct,
+        nonce, state, code_challenge_method: 'S256',
+        code_challenge: createHash('sha256').update(verifier).digest('base64url')
+      })
+      const url = issuer + '/api/accounts/authorize?' + query
+      pending = { state, ...Promise.withResolvers() }
+      if (response) response.writeHead(302, { Location: url }).end()
+      else emit({ type: 'open', url })
+      const params = await pending.promise
+      const issued = params.get('client_id') ?? client
+      const code = params.get('code')
+      check(!params.has('error') && code && issued && issued !== dynamic && (!client || client === issued))
+      client = issued
+      const tokens = await exchange({ code, client_id: client, redirect_uri,
+        grant_type: 'authorization_code', code_verifier: verifier }, signal)
+      // An expired code is single-use. Reauthorize once with the issued registration.
+      if (tokens === null && attempt === 0) continue
+      check(tokens)
+      const sub = await identity(tokens.id_token, client, nonce, signal)
+      check(!subject || subject === sub)
+      emit({ type: 'registration', client, subject: sub })
+      const account = session(client, tokens)
+      const models = await chatGPTModels(account, signal)
+      response.end(callbackText)
+      return { account, models }
+    }
+  } catch (err) {
+    if (response && !response.writableEnded) {
+      response.writeHead(400).end(callbackErrors[failureReason(err, signal)])
+    }
+    throw err
+  } finally {
     signal.removeEventListener('abort', abort)
     server.close()
     server.closeAllConnections()
-  })
-  const tokens = await exchange({ ...grant, grant_type: 'authorization_code', code_verifier: verifier }, signal)
-  const sub = await identity(tokens.id_token, grant.client_id, nonce, signal)
-  check(!subject || subject === sub)
-  emit({ type: 'registration', client: grant.client_id, subject: sub })
-  return session(grant.client_id, tokens)
+  }
 }
 
 async function exchange(params, signal) {
   const body = new URLSearchParams({ resource, ...params })
-  return (await request(tokenEndpoint, { method: 'POST', body }, signal)).json()
+  const response = await fetch(tokenEndpoint, { method: 'POST', body, redirect: 'error', signal })
+  if (params.grant_type === 'authorization_code' && response.status === 400) {
+    const { error } = await response.json()
+    if (error === 'invalid_grant') return null
+  }
+  return checkedResponse(tokenEndpoint, response).json()
+}
+
+async function chatGPTModels(account, signal) {
+  const res = await request(resource + '/models', {
+    headers: { Authorization: 'Bearer ' + account.access }
+  }, signal)
+  const models = (await res.json()).models.filter(m => m.visibility === 'list' && m.slug)
+    .map(m => ({ slug: m.slug, name: m.display_name || m.slug, contextWindow: windowSize(m.context_window ?? 128000) }))
+  check(models.length, 'plan')
+  return models
 }
 
 function session(client, tokens, previous) {
@@ -507,13 +551,9 @@ export function bridge(emit) {
         send({type:'connected', models})
       } else if (cmd.type === 'signin') {
         provider = 'chatgpt'
-        account = await authorize(cmd, send, signal)
-        const res = await request(resource + '/models', {
-          headers: { Authorization: 'Bearer ' + account.access }
-        }, signal)
-        models = (await res.json()).models.filter(m => m.visibility === 'list' && m.slug)
-          .map(m => ({ slug: m.slug, name: m.display_name || m.slug, contextWindow: windowSize(m.context_window ?? 128000) }))
-        check(models.length, 'plan')
+        const connection = await authorize(cmd, send, signal)
+        account = connection.account
+        models = connection.models
         send({ type: 'connected', models })
       } else {
         const model = models?.find(m => m.slug === cmd.model)
@@ -577,7 +617,7 @@ export function bridge(emit) {
       }
     } catch (err) {
       send({ type: 'error', reason: cmd.type === 'signout' ? 'revoke' :
-        signal.aborted ? 'timeout' : err instanceof Problem ? err.message : 'network' })
+        failureReason(err, signal) })
     } finally {
       if (active === controller) active = undefined
     }

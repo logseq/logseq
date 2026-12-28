@@ -50,7 +50,7 @@ const host = 'urn:uuid:05ecf526-00ce-4952-94cd-a923703abc74'
 const issuer = 'https://auth.openai.com'
 const resource = 'https://api.openai.com/v1'
 
-function setup(t, { badNonce, noPlan, switched, refuse } = {}) {
+function setup(t, { badNonce, noPlan, switched, refuse, expired } = {}) {
   const events = []
   const calls = []
   const local = globalThis.fetch
@@ -71,6 +71,9 @@ function setup(t, { badNonce, noPlan, switched, refuse } = {}) {
         return Response.json({ access_token: 'secret-new', refresh_token: 'secret-rotated', expires_in: 3600 })
       }
       assert.equal(body.get('redirect_uri'), query.get('redirect_uri'))
+      if (body.get('code') === 'expired') {
+        return Response.json({ error: 'invalid_grant' }, { status: 400 })
+      }
       assert.equal(createHash('sha256').update(body.get('code_verifier')).digest('base64url'), query.get('code_challenge'))
       const now = Date.now() / 1000
       const jwt = b64({ alg: 'RS256', kid: 'test' }) + '.' + b64({ sub: 'user', aud: client, iss: issuer,
@@ -115,7 +118,8 @@ function setup(t, { badNonce, noPlan, switched, refuse } = {}) {
     assert.fail(url)
   })
   const login = async () => {
-    const result = run({ id: 1, type: 'signin', host, callbackText: 'Return', ...(switched ? { client, subject: 'other' } : {}) })
+    const result = run({ id: 1, type: 'signin', host, callbackText: 'Return',
+      callbackErrors: {auth:'Failed', plan:'Permission required'}, ...(switched ? { client, subject: 'other' } : {}) })
     const url = await opened.promise
     query = url.searchParams
     assert.equal(url.origin + url.pathname, issuer + '/api/accounts/authorize')
@@ -129,7 +133,24 @@ function setup(t, { badNonce, noPlan, switched, refuse } = {}) {
     callback.searchParams.set('state', query.get('state'))
     callback.searchParams.set('client_id', client)
     callback.searchParams.set(refuse ? 'error' : 'code', refuse ? 'access_denied' : 'code')
-    assert.equal(await (await local(callback)).text(), 'Return')
+    if (expired) {
+      callback.searchParams.set('code', 'expired')
+      const retry = await local(callback, { redirect: 'manual' })
+      assert.equal(retry.status, 302)
+      const next = new URL(retry.headers.get('location'))
+      assert.equal(next.origin + next.pathname, issuer + '/api/accounts/authorize')
+      assert.equal(next.searchParams.get('client_id'), client)
+      for (const key of ['state', 'nonce', 'code_challenge']) {
+        assert.notEqual(next.searchParams.get(key), query.get(key))
+      }
+      query = next.searchParams
+      callback.searchParams.delete('client_id')
+      callback.searchParams.set('code', 'fresh')
+      callback.searchParams.set('state', query.get('state'))
+    }
+    const response = await local(callback)
+    assert.equal(await response.text(), noPlan ? 'Permission required' :
+      badNonce || switched || refuse ? 'Failed' : 'Return')
     await result
   }
   return { login, run, events, calls }
@@ -151,6 +172,12 @@ test('login, scoped model list, refresh rotation, stop, next request and revoke'
   await run({ id: 5, type: 'signout' })
   assert.equal(events.at(-1).type, 'signedOut')
   assert.doesNotMatch(JSON.stringify(events), /secret-|private/)
+})
+
+test('recover an expired code with a fresh authorization for the issued client', async t => {
+  const { login, events } = setup(t, { expired: true })
+  await login()
+  assert.equal(events.at(-1).type, 'connected')
 })
 
 for (const mode of ['badNonce', 'noPlan', 'switched', 'refuse']) {
