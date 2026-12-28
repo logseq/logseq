@@ -151,7 +151,7 @@ let loading_view (parent : D.el) =
    two-line body when a desc is supplied *)
 let ask_password ~(on_submit : string -> unit) : unit =
   Dialogs_state.prompt ~title:(I18n.t "pdf/password-required")
-    ~desc:(I18n.t "pdf/password-protected-desc")
+    ~desc:(I18n.t "pdf/password-protected-desc") ~secure:true
     ~on_submit:(fun pw ->
       Dialogs_state.close_prompt ();
       on_submit pw)
