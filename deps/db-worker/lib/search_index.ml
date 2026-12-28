@@ -678,6 +678,9 @@ let strip_edge_dots (s : string) : string =
   let n' = if n - i0 >= 3 && String.sub s (n - 3) 3 = "..." then n - 3 else n in
   String.sub s i0 (n' - i0)
 
+let within_snippet_budget text =
+  Unicode.js_length (strip_highlight_markers text) <= max_snippet_length
+
 let ensure_highlighted_snippet (snippet : string option) (title : string option)
     (q : string) : string option =
   let base = match snippet with Some s -> Some s | None -> title in
@@ -690,7 +693,8 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
   | Some base_s ->
       if is_blank q then base
       else if
-        enough_highlighted base_s expect_highlight_num
+        within_snippet_budget base_s
+        && enough_highlighted base_s expect_highlight_num
         && (match text with
             | Some t ->
                 (match snippet with

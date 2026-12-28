@@ -207,7 +207,18 @@ let test_ensure_highlighted_snippet_keeps_existing () =
        (Search_index.ensure_highlighted_snippet
           (Some ("Hi " ^ mk_open ^ "Logseq" ^ mk_close))
           (Some "Hi Logseq") "logseq")
-       ~default:"<nil>")
+       ~default:"<nil>");
+  let filler = repeat_str 2000 "x" in
+  let title = "needle " ^ filler ^ " terminal-tail" in
+  let highlighted = mk_open ^ "needle" ^ mk_close ^ " " ^ filler ^ " terminal-tail" in
+  let result =
+    Option.value
+      (Search_index.ensure_highlighted_snippet (Some highlighted) (Some title) "needle")
+      ~default:"<nil>"
+  in
+  check "oversized highlighted snippet is bounded" (String.length result < 1000);
+  check "oversized highlighted snippet keeps the match"
+    (re_find (mk_open ^ "needle" ^ mk_close) result)
 
 let test_ensure_highlighted_snippet_preserves_original_title_case () =
   let snippet =

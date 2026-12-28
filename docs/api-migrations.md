@@ -36,6 +36,12 @@ needed for title expansion. Consumers that need canonical ancestor entities or
 complete reference identities must load them through `block-breadcrumb` rather
 than relying on temporary search-result rows.
 
+Search display titles remain bounded by the existing 250 UTF-16 code-unit
+snippet budget even when the search backend supplies an oversized
+pre-highlighted snippet; the backend rebuilds a bounded highlighted window
+instead of transporting the whole title. `block.temp/original-title` still
+carries the untruncated canonical title needed for exact-match behavior.
+
 ## Selection placement identity in editor history cursors
 
 Selection-only entries in `editor-cursors` can now include an optional
