@@ -67,6 +67,7 @@ type block = {
   block_default_collapsed : bool;
   block_asset_type : string option;
   block_asset_url : string option;
+  block_asset_remote_metadata : bool;
   block_cover : string option;
   block_asset_width : int option;
   block_asset_height : int option;

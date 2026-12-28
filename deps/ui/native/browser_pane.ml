@@ -68,6 +68,14 @@ let valid_http_url value =
     | Some ("http" | "https"), Some host -> host <> ""
     | _ -> false
 
+let open_link ~shift url =
+  match !Layout_state.st_ref with
+  | Some st when shift && valid_http_url url && st.enabled
+      && Core_plugins.enabled Browser (Runtime.model ())
+      && Layout_state.can_split (Layout_model.active (Runtime.signal_get st.layout)) ->
+      Layout_state.open_split st (Layout_model.Browser url)
+  | _ -> Platform.open_url url
+
 let normalize_url raw =
   let input = String.trim raw in
   if input = "" then Error `Empty

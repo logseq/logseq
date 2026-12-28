@@ -69,7 +69,7 @@ val handle_editor_pointer :
 val mark_autofocus_claimed : int -> unit
 val claim_autofocus :
   Host_interaction.Node_ids.t -> Lui_protocol.patch_batch -> unit
-val flush_pending_focus : unit -> unit
+val flush_pending_focus : restore_editor:bool -> unit
 val windows_clipboard_paths : unit -> string list
 val linux_clipboard_paths : unit -> string list
 val clipboard_image : unit -> Js.Json.t option

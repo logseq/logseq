@@ -441,16 +441,27 @@ let install () : unit =
   (* ![alt](x.pdf) embeds in block text: resolve the pfs asset to an
      object URL, then open it in this viewer *)
   let open_inline open_url ~src =
-      ignore
-        ((let* url =
-            let* source = Js.Promise.resolve src in
-            let name = Pdf_assets.inline_asset_name source in
-            Asset_store.object_url ~repo:(Runtime.repo ()) ~name
-              ~mime:"application/pdf"
-          in
-          open_url ~original_path:src ~href:url;
-          Js.Promise.resolve ())
-         |> Js.Promise.catch (fun _ -> Js.Promise.resolve ())) in
+    match
+      try Ok (Pdf_assets.inline_asset_name src) with
+      | _ -> Error ()
+    with
+    | Error () ->
+        Ui_services.log_error ("Invalid inline PDF asset path", src)
+    | Ok name ->
+        let graph = Runtime.repo () in
+        ignore
+          ((let* url =
+              Asset_store.object_url ~repo:graph ~name
+                ~mime:"application/pdf"
+            in
+            if graph = Runtime.repo () then
+              open_url ~original_path:src ~href:url;
+            Js.Promise.resolve ())
+           |> Js.Promise.catch (fun error ->
+                  if graph = Runtime.repo () then (
+                    Ui_services.log_error ("Open inline PDF asset failed", error);
+                    Toast.warning (I18n.t1 "asset/missing-file" name));
+                  Js.Promise.resolve ())) in
   Render_inline.pdf_link_press := open_inline Pdf_assets.open_pdf_link;
   Render_inline.pdf_link_new_window_press :=
     Some (open_inline (fun ~original_path:_ ~href -> Ui_services.env_open_url href));

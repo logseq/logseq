@@ -2772,11 +2772,14 @@ let indent_or_outdent ~indent =
       (* cljs expand-collapsed-indent-target!: indenting under a
          collapsed sibling expands it — clear the local collapsed
          override so the indented block stays visible *)
-      if indent then
+      if indent then begin
+        let scope = S.interaction_scope () in
+        let owners = List.map (S.selected_owner_in_scope ~scope) uuids in
+        let moving = S.String_set.of_list (List.map fst owners) in
         List.iter
-          (fun u ->
-            let original, scope = S.selected_owner_in_scope ~scope:(S.interaction_scope ()) u in
+          (fun (original, scope) ->
             match S.prev_sibling ~scope original with
+            | Some s when Option.exists (fun id -> S.String_set.mem id moving) s.Model.block_uuid -> ()
             | Some s -> (
                 let target_scope = match s.Model.block_link with
                   | Some _ -> Some (Outliner_projection.embedded_scope ~scope s)
@@ -2796,7 +2799,8 @@ let indent_or_outdent ~indent =
                           })
                 | None -> ())
             | None -> ())
-          uuids;
+          owners
+      end;
       let caret = match S.editing () with
         | Some e when e.S.uuid = focus -> e.S.model.Edit_model.caret
         | _ -> 0
@@ -3359,12 +3363,30 @@ let block_clipboard ?(include_page_content = false) ~repo ~cut ids =
        {Ui_services.text; html; logseq = encode_block_clipboard ~repo ~cut blocks})
 
 let after_clipboard_write ~current write on_written =
+  let settled = ref false in
+  let slow_timer = ref None in
+  let finish () =
+    settled := true;
+    match !slow_timer with
+    | Some timer ->
+        slow_timer := None;
+        Ui_services.timers_clear_timeout timer
+    | None -> ()
+  in
+  slow_timer := Some (Ui_services.timers_timeout (fun () ->
+      slow_timer := None;
+      if not !settled && current () then
+        Toast.warning (I18n.t "editor/clipboard-write-slow-warning")) 1000);
   let task = Ui_task.bind write (fun () ->
+      finish ();
       if not (current ()) then Ui_task.reject Ui_task.Cancelled
       else (on_written (); Ui_task.resolve ())) in
   ignore (Ui_task.catch task (fun error ->
+      finish ();
       (match error with Ui_task.Cancelled -> ()
-       | _ -> Ui_services.log_error ("clipboard write failed", error));
+       | _ ->
+           Ui_services.log_error ("clipboard write failed", error);
+           if current () then Toast.error (I18n.t "editor/clipboard-write-error"));
       Ui_task.reject error));
   task
 

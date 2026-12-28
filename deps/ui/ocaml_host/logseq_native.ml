@@ -1328,8 +1328,6 @@ end
 
 external webview_edit : int -> string -> bool = "logseq_webview_edit"
 external webview_press_point : int -> float * float = "logseq_webview_press_point"
-external take_pane_drop : int -> (float * float * bool * string * string) option
-  = "logseq_take_pane_drop"
 
 type clipboard_asset = Clipboard_file of string | Clipboard_png of string
 
@@ -3358,7 +3356,7 @@ let () =
         !Native_embed.current_app;
       (* a set-input-focus request may have queued waiting on a sink
          that this batch just mounted *)
-      Host_requests.flush_pending_focus ();
+      Host_requests.flush_pending_focus ~restore_editor:(not (Host_webviews.has_keyboard_focus webviews));
       Renderer_metrics.record_phase metrics Patch_apply ((perf_s () -. started) *. 1000.)
     end
   in
@@ -3910,19 +3908,28 @@ let () =
     let attr id name = Option.bind (Lui_query.data_attr store id name)
       (function "" -> None | value -> Some value) in
     let pane = List.find_map (fun id ->
-      Option.bind (attr id "data-leaf-id") int_of_string_opt) path in
+      Option.bind (attr id Pane_driver.pane_attr) int_of_string_opt) path in
     let destination = List.find_map (fun id ->
       match attr id "data-parentblockid", attr id "data-containerid", attr id "data-page-uuid" with
       | Some parent, _, _ -> Some (parent, false)
       | _, Some block, _ -> Some (block, true)
       | _, _, Some page -> Some (page, false)
       | _ -> None) path in
-    match pane, destination with
-    | Some pane, Some (target, sibling) ->
+    let canvas = List.exists (fun id ->
+      has_class store id "ls-pane-scroll" ||
+      Lui_store.string_prop store id "accessibility-identifier" = Some "main-content-container") path in
+    match pane with
+    | Some pane when (Option.is_some destination || canvas)
+                     && Native_embed.enqueue_pane_drop ~pane destination content ->
+        Host_webviews.clear_focus webviews;
         Ui.set_focused ui store 0;
-        Native_embed.enqueue_pane_drop ~pane ~target ~sibling content
-    | _ -> ()
+        true
+    | _ -> false
   in
+  Callback.register "logseq_pane_drop" (fun (window_id, x, y, image, data, url) ->
+    window_id = Sdl.get_window_id !win &&
+    pane_drop ~x:(window_to_layout x) ~y:(window_to_layout y)
+      (if image then `Png data else `Text (data, Some url)));
   let handle_input_without_scrollbar input =
     (match input with
      | Input.Button_down (_, _, Input.Left, _, _) ->
@@ -3976,7 +3983,7 @@ let () =
       let terminal_owned, terminal_actions =
         if Ui.open_menu ui <> 0 || Ui.overlay_top ui <> 0 then false, [] else
         Host_terminal.handle_input store ~scale:!scale_cell
-          ~drop:(fun ~x ~y text -> pane_drop ~x ~y (`Text (text, None)))
+          ~drop:(fun ~x ~y text -> ignore (pane_drop ~x ~y (`Text (text, None))))
           ~rect_of:shifted_rect
           ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
           ~focused:(Ui.focused ui)
@@ -4248,6 +4255,7 @@ let () =
         (host_enabled && not (Host_webviews.has_keyboard_focus webviews))
   in
   let focused_text_input id =
+    if id <> 0 then Host_webviews.clear_focus webviews;
     let editable = id <> 0 && Lui_store.mem store id
                    && text_entry (Lui_store.kind store id) in
     request_text_input id ~editable;
@@ -4536,7 +4544,6 @@ let () =
       Lui_host.invalidate_paint host;
       push_window_size ()
     | Focus_changed id ->
-      if id <> 0 then Host_webviews.clear_focus webviews;
       if !video_timeline_focus <> Some id then video_timeline_focus := None;
       Dom_ext.note_active_node id;
       focused_text_input id;
@@ -6853,11 +6860,6 @@ let () =
         let event = Sdl.Event.value e in
         if event.window_id = Sdl.get_window_id !win then
           (match event.kind with
-           | Sdl.Event.User 0x4c535044 ->
-               Option.iter (fun (x, y, image, data, url) ->
-                 pane_drop ~x:(window_to_layout x) ~y:(window_to_layout y)
-                   (if image then `Png data else `Text (data, Some url)))
-                 (take_pane_drop event.window_id)
            | Sdl.Event.Drop_begin -> dropped_files := []
            | Sdl.Event.Drop_file path -> dropped_files := path :: !dropped_files
            | Sdl.Event.Drop_complete ->
@@ -8355,9 +8357,9 @@ let () =
         end;
         host_req_repaint := true;
         Some input_reply
-    | Webview_drop (x, y, text) ->
+    | Webview_drop (x, y, content) ->
         let point n = float_of_int n /. !backing_scale in
-        let accepted = webview_drop (Sdl.get_window_id !win) (point x) (point y) text in
+        let accepted = webview_drop (Sdl.get_window_id !win) (point x) (point y) content in
         Some (`Assoc ["accepted", `Bool accepted])
     | Input_area ->
         let module R = Sdl3.T.Rect in
@@ -8738,7 +8740,7 @@ let () =
     if Logseq_codemirror.layout ~rect_of:engine_rect ~scale:!scale_cell
          ~viewport_size:(content_width (), float !win_h) ~focused:(Ui.focused ui)
     then apply_actions (Ui.reveal_textarea_caret ui store);
-    Host_requests.flush_pending_focus ();
+    Host_requests.flush_pending_focus ~restore_editor:(not (Host_webviews.has_keyboard_focus webviews));
     let a11y_started = perf_s () in
     let layout_current = painted_layout = layout_key () in
     (* A restored draft can already fill the panel. Keep the initial
