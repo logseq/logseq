@@ -184,6 +184,8 @@ type uri = { encode_component : string -> string }
    the host confirms. copy is the fire-and-forget plain-text write. *)
 type block_clipboard = { text : string; html : string; logseq : string }
 
+let clipboard_html_payload_attr = "data-logseq-clipboard"
+
 type clipboard = {
   supports_html : bool;
   copy : string -> unit;
