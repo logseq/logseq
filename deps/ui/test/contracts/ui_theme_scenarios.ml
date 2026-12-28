@@ -342,4 +342,14 @@ let run () =
   check_min_contrast "calibrate_colors repairs broken foreground_muted"
     ~min:Ui_theme.Contrast.wcag_aa_large_text repaired.foreground_muted repaired.background;
   check_min_contrast "calibrate_colors repairs broken on_accent"
-    ~min:Ui_theme.Contrast.wcag_aa_normal_text repaired.on_accent repaired.accent
+    ~min:Ui_theme.Contrast.wcag_aa_normal_text repaired.on_accent repaired.accent;
+  (* Transparent custom canvas (#00000000) must not be treated as opaque black *)
+  let transparent_light =
+    { light.colors with background = "#00000000"; background_raised = "rgba(0, 0, 0, 0)" }
+  in
+  let transparent_vars = Ui_theme.workspace_vars_for Ui_theme.Light transparent_light in
+  (match find "--lx-tab-hover-bg" transparent_vars with
+   | Some hover_bg ->
+       check_min_contrast "transparent light canvas keeps readable tab hover"
+         ~min:Ui_theme.Contrast.wcag_aa_normal_text light.colors.foreground hover_bg
+   | None -> failwith "missing --lx-tab-hover-bg")
