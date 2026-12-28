@@ -2752,6 +2752,7 @@ let () =
               match method_ with
               | "thread-api/pull" ->
                   expect_named_contains "lookup" body value;
+                  expect_named_contains "containing page" body "block/page";
                   "[\"^ \"," ^ fields ^ "]"
               | "thread-api/apply-outliner-ops" ->
                   expect_named_contains "delete asset" body "delete-blocks";
@@ -2786,8 +2787,14 @@ let () =
             | _ -> fail_test "unexpected remove asset result");
             Js.Promise.resolve pass)
       in
-      let* _ = run "--id" "42" asset None in
-      let* _ = run "--uuid" uuid asset None in
+      let on_page fields =
+        asset ^ ",\"~:block/page\",[\"^ \",\"~:db/id\",21" ^ fields ^ "]"
+      in
+      let recycled = on_page ",\"~:logseq.property/deleted-at\",123" in
+      let* _ = run "--id" "42" recycled (Some "recycled-page") in
+      let* _ = run "--uuid" uuid recycled (Some "recycled-page") in
+      let* _ = run "--id" "42" (on_page "") None in
+      let* _ = run "--uuid" uuid (on_page "") None in
       let* _ = run "--id" "42" block (Some "not-asset") in
       let* _ =
         run "--id" "42" (asset ^ ",\"~:block/name\",\"home\"") (Some "not-asset")

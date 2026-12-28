@@ -207,6 +207,21 @@ let page_selector =
          kw "logseq.property/deleted-at";
        |])
 
+let asset_selector =
+  let nested key fields =
+    Edn_util.map_vec (Vec.singleton (kw key, vector_vec (Vec.of_array fields)))
+  in
+  vector_vec
+    (Vec.of_array
+       [|
+         kw "db/id";
+         kw "block/uuid";
+         kw "block/name";
+         kw "logseq.property/deleted-at";
+         nested "block/tags" [| kw "db/ident" |];
+         nested "block/page" [| kw "db/id"; kw "logseq.property/deleted-at" |];
+       |])
+
 let entity_selector =
   vector_vec
     (Vec.of_array
@@ -216,7 +231,6 @@ let entity_selector =
          kw "block/uuid";
          kw "block/name";
          kw "block/title";
-         kw "logseq.property/deleted-at";
          kw "logseq.property/type";
          kw "logseq.property/public?";
          kw "logseq.property/built-in?";
@@ -486,16 +500,21 @@ let execute_remove_asset mode invoke_config repo target =
     | Block_uuid uuid ->
         vector_vec (Vec.of_array [| kw "block/uuid"; Edn_util.uuid uuid |])
   in
-  bind (pull invoke_config repo entity_selector lookup) (fun entity ->
+  let recycled entity =
+    Option.is_some (Edn_util.get entity "logseq.property/deleted-at")
+  in
+  bind (pull invoke_config repo asset_selector lookup) (fun entity ->
       match uuid_of_entity entity with
       | None -> fail Error.Asset_not_found "asset not found"
-      | Some _
-        when not (has_id entity)
-             || Option.is_some (Edn_util.get entity "logseq.property/deleted-at") ->
+      | Some _ when not (has_id entity) || recycled entity ->
           fail Error.Asset_not_found "asset not found"
       | Some _
         when has_name entity || not (has_tag "logseq.class/Asset" entity) ->
           fail Error.Not_asset "selected entity is not an asset"
+      | Some _
+        when Option.fold ~none:false ~some:recycled
+               (Edn_util.get entity "block/page") ->
+          fail Error.Recycled_page "page is recycled"
       | Some uuid ->
           (* As on desktop, leave the file for undo and graph cleanup. *)
           delete_one_block command mode invoke_config repo uuid)
