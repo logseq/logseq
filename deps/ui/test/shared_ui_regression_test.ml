@@ -6105,6 +6105,32 @@ let run_views ~registry ~profile ~finish =
           n.M.kind = "icon" && M.string_prop n "foreground" = Some color) (nodes group))
           ["#858585"; "#5bb98c"]);
     ignore (Lui_app.dispose group.S.app);
+    List.iter (fun (title, id, color) ->
+      let ident = Wire.kw "logseq.property/priority" in
+      let value = Wire.Map [Wire.kw "db/id", Wire.Int 82; Wire.kw "block/title", Wire.String title;
+        Wire.kw "logseq.property/icon", Wire.Map [Wire.kw "id", Wire.String id]] in
+      let row = Wire.Map [Wire.kw "property-id", ident;
+        Wire.kw "property", Wire.Map [Wire.kw "db/ident", ident;
+          Wire.kw "logseq.property/type", Wire.kw "default";
+          Wire.kw "property/closed-values", Wire.Array [value]];
+        Wire.kw "value", value] in
+      let foreground kind session =
+        M.string_prop (List.find (fun n -> n.M.kind = kind) (nodes session)) "foreground" in
+      let inline = mount (fun _ -> Properties_value.view ~positioned:true ~hover:None ctx row) in
+      (* Medium already rests at the strongest ink. *)
+      if title <> "Medium" then check_icon_hover inline;
+      check ("Inline priority uses its own color: " ^ title) (foreground "button" inline = Some color);
+      ignore (Lui_app.dispose inline.S.app);
+      let labelled = mount (fun _ -> Properties_value.view ~positioned:false ~hover:None ctx row) in
+      check ("Labelled priority colors the icon, not the text: " ^ title)
+        (foreground "icon" labelled = Some color
+         && List.exists (fun n -> M.string_prop n "text" = Some title
+              && M.string_prop n "foreground" = None) (nodes labelled));
+      ignore (Lui_app.dispose labelled.S.app))
+      [ "Low", "priorityLvlLow", "var(--lx-gray-11, var(--rx-gray-11))"
+      ; "Medium", "priorityLvlMedium", "var(--lx-gray-12, var(--rx-gray-12))"
+      ; "High", "priorityLvlHigh", "var(--rx-orange-10)"
+      ; "Urgent", "priorityLvlUrgent", "var(--rx-red-09)" ];
     List.iter (fun (positioned,many,icon) ->
       let value=Wire.Map ([Wire.kw "db/id",Wire.Int 80;Wire.kw "block/title",Wire.String "High"]
         @ if icon then [Wire.kw "logseq.property/icon",Wire.Map
