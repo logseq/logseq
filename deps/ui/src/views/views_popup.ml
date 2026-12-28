@@ -190,11 +190,18 @@ let is_sub it = match it with MSub _ -> true | _ -> false
    level registers its own keydown handler; while a sub is open the
    parent handler delegates into the sub's (registered under its
    focusable index) so arrows/enter always hit the deepest menu. *)
-let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list) : t =
+let initial_menu_state = { mf = -1; msub = -1; sub_focus = false; mcheck = [] }
+
+let rec menu_level_scoped ?state ~scope ~cls ~register ~on_back (items : menu_item list) : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
-  let mst = Signal.state sched { mf = -1; msub = -1; sub_focus = false; mcheck = [] } in
-  let msig = (Signal.value (mst)) in
+  let mst = match state with
+    | None -> Signal.state sched initial_menu_state
+    | Some state ->
+        (* The parent menu owns the checks. Reopening starts with fresh navigation. *)
+        Signal.update state (fun st -> {initial_menu_state with mcheck = st.mcheck});
+        state in
+  let msig = Signal.value mst in
   let sub_keys : (int, U.ev -> unit) Hashtbl.t = Hashtbl.create 4 in
   let counter = ref 0 in
   let entries =
@@ -327,7 +334,9 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
          ~text:label [])
   in
   let check_item group label init on fidx =
-    upd (fun st -> { st with mcheck = (fidx, init) :: st.mcheck });
+    upd (fun st ->
+      if List.mem_assoc fidx st.mcheck then st
+      else { st with mcheck = (fidx, init) :: st.mcheck });
     check_row label fidx (fun _ ->
       match group with
       | Some group ->
@@ -393,6 +402,7 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
     | MCheckGroup (group, label, init, on) ->
         check_item (Some group) label init on fidx
     | MSub (label, children) ->
+        let state = Signal.state sched initial_menu_state in
         cls_of "ui__dropdown-menu-sub-trigger" fidx
           (Ui_components.with_props [Ui_components.Prop.accessibility_label label]
           (Ui_components.menu_item ~key:(item_rid scope fidx)
@@ -426,7 +436,7 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
                        ~data_attrs:
                          [ ("data-keep-selection", ""); ("tabindex", "-1") ]
                        ~on_dismiss:(fun _ -> upd (fun st -> { st with msub = -1 }))
-                       [ menu_level_scoped ~scope:(sub_rid scope fidx) ~cls
+                       [ menu_level_scoped ~state ~scope:(sub_rid scope fidx) ~cls
                            ~register:(fun h -> Hashtbl.replace sub_keys fidx h)
                            ~on_back:(Some (fun () ->
                              upd (fun st -> { st with msub = -1 });

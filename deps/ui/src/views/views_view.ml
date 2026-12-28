@@ -1703,15 +1703,18 @@ let rename_editor_box inst (v : Wr.view_ent) =
   let value = Signal.state (Signal.signal_owner (sig_of inst)) v.Wr.vtitle in
   let has_edits () = Signal.get_state value <> v.Wr.vtitle in
   let commit () =
+    let title = Signal.get_state value in
     P.close_all ();
-    Db.save_block_title v.Wr.vu (Signal.get_state value) (fun () ->
+    Db.save_block_title v.Wr.vu title (fun () ->
         load_views inst ~on_done:(fun () -> refresh inst))
   in
   let input_id = "view-rename-" ^ v.Wr.vu in
   let focus_input () =
     Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id input_id)
   in
-  (column ~style_class:"block-title-wrap" ~width:144 ~padding:0 ~cross:`stretch
+  Lui_elements.scoped (fun ctx ->
+    Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> Signal.set value v.Wr.vtitle);
+    column ~style_class:"block-title-wrap" ~width:144 ~padding:0 ~cross:`stretch
     [ Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.focus_shadow "none" ]
