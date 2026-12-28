@@ -45,6 +45,13 @@ type task_opts = {
   no_priority : bool;
   no_scheduled : bool;
   no_deadline : bool;
+  repeat : string option;
+  repeat_type : string option;
+  repeat_on : string option;
+  repeat_when : string option;
+  no_repeat : bool;
+  assignees : string Rrbvec.t;
+  no_assignee : bool;
   update_tags_edn : string option;
   update_properties_edn : string option;
   remove_tags_edn : string option;
@@ -154,6 +161,8 @@ type action =
       update_properties : Property.assignment Rrbvec.t;
       clear_properties : Property.key Rrbvec.t;
       status_input : string option;
+      repeat_when : string option;
+      assignees : string Rrbvec.t;
       plan : Property.update_plan;
     }
   | Upsert_asset of {
@@ -382,6 +391,11 @@ let invalid_options = function
         Some "--scheduled and --no-scheduled are mutually exclusive"
       else if Option.is_some opts.deadline && opts.no_deadline then
         Some "--deadline and --no-deadline are mutually exclusive"
+      else if opts.no_assignee && not (Vec.is_empty opts.assignees) then
+        Some "--assignee and --no-assignee are mutually exclusive"
+      else if opts.no_repeat && List.exists Option.is_some
+          [opts.repeat; opts.repeat_type; opts.repeat_on; opts.repeat_when] then
+        Some "--no-repeat conflicts with repeat settings"
       else None
   | _ -> None
 
@@ -760,14 +774,25 @@ let build_asset repo graph (opts : asset_opts) =
   | Some _, Some _, _ ->
       Error (Error.invalid_options "only one of --id or --uuid is allowed")
 
+let repeat_key field = "logseq.property.repeat/" ^ field
+
 let build_task_action repo graph (opts : task_opts) plan =
   let priority = Option.bind opts.priority normalize_priority in
-  match (opts.priority, priority) with
-  | Some value, None ->
+  let interval = Option.bind opts.repeat Time.parse_repeat_interval in
+  match opts.priority, priority, opts.repeat, interval with
+  | Some value, None, _, _ ->
       Error (Error.invalid_options (invalid_priority_message value))
+  | _, _, Some _, None ->
+      Error (Error.invalid_options "--repeat expects a positive interval such as 30min, 2h, 1d, 2w, 1m or 1y")
   | _ -> (
+      let assignee = Property.Key_ident (Edn_util.keyword_t "logseq.property/assignee") in
       let clear_properties =
-        let properties = Vec.empty in
+        let properties = if opts.no_assignee then Vec.singleton assignee else Vec.empty in
+        let properties =
+          if opts.no_repeat then Vec.push_back properties
+              (Property.Key_ident (Edn_util.keyword_t (repeat_key "temporal-property")))
+          else properties
+        in
         let properties =
           if opts.no_status then
             Vec.push_back properties
@@ -837,6 +862,32 @@ let build_task_action repo graph (opts : task_opts) plan =
         in
         properties
       in
+      let set_repeat field value properties =
+        let key = Property.Key_ident (Edn_util.keyword_t (repeat_key field)) in
+        Vec.push_back properties { Property.key; value }
+      in
+      let update_properties =
+        match interval with
+        | Some (frequency, unit_name) ->
+            update_properties
+            |> set_repeat "repeated?" (Edn_util.bool true)
+            |> set_repeat "recur-frequency" (Edn_util.int frequency)
+            |> set_repeat "recur-unit" (Edn_util.keyword (repeat_key ("recur-unit." ^ unit_name)))
+        | None when opts.no_repeat -> set_repeat "repeated?" (Edn_util.bool false) update_properties
+        | None -> update_properties
+      in
+      let update_properties =
+        match opts.repeat_type with
+        | Some kind -> set_repeat "repeat-type"
+            (Edn_util.keyword (repeat_key ("repeat-type." ^ kind))) update_properties
+        | None -> update_properties
+      in
+      let update_properties =
+        match opts.repeat_on with
+        | Some field -> set_repeat "temporal-property"
+            (Edn_util.keyword ("logseq.property/" ^ field)) update_properties
+        | None -> update_properties
+      in
       let task mode create_action =
         Upsert_task
           {
@@ -850,6 +901,8 @@ let build_task_action repo graph (opts : task_opts) plan =
             update_properties;
             clear_properties;
             status_input = opts.status;
+            repeat_when = opts.repeat_when;
+            assignees = Add.unique opts.assignees;
             plan;
           }
       in
@@ -1000,7 +1053,9 @@ let asset_selector =
 let task_selector =
   vector_vec
     (Vec.of_array
-       [| kw "db/id"; kw "block/uuid"; kw "block/name"; kw "block/title" |])
+       [| kw "db/id"; kw "block/uuid"; kw "block/name"; kw "block/title";
+          kw "logseq.property/scheduled"; kw "logseq.property/deadline";
+          kw (repeat_key "repeated?") |])
 
 let result_ids ids =
   Edn_util.map_vec
@@ -2551,22 +2606,118 @@ let merge_task_plan task_tag_id status_ident assignments clear_properties
     in
     Ok (tags, removals, updates, clears)
 
-let resolve_task_plan invoke_config repo status_input assignments clear_properties
-    plan =
+let resolve_repeat_when invoke_config repo input =
   let open Cli_effect in
-  bind (resolve_task_status invoke_config repo status_input) (function
+  let name = strip_keyword_prefix (String.trim input) in
+  let key =
+    match Int64.of_string_opt name with
+    | Some id -> Property.Key_id id
+    | None when String.lowercase_ascii name = "status" ->
+        Property.Key_ident (Edn_util.keyword_t "logseq.property/status")
+    | None when String.contains name '/' -> Property.Key_ident (Edn_util.keyword_t name)
+    | None -> Property.Key_name name
+  in
+  bind (resolve_writable_property invoke_config repo key) (function
     | Error err -> pure (Error err)
-    | Ok status_ident ->
-        bind (ensure_task_tag_id invoke_config repo) (function
-          | Error err -> pure (Error err)
-          | Ok task_tag_id ->
-              map
-                (fun resolved ->
-                  Error.bind resolved
-                    (merge_task_plan task_tag_id status_ident assignments
-                       clear_properties))
-                (resolve_update_plan
-                   invoke_config repo plan)))
+    | Ok (ident, entity) ->
+        let property = Edn_util.keyword_to_string ident in
+        let invalid = Error (Error.invalid_options
+            "expected Status, a checkbox or a property with checked and unchecked choices") in
+        if property = "logseq.property/status" then pure (Ok ident)
+        else if not (String.starts_with ~prefix:"user.property/" property) then pure invalid
+        else if Edn_util.get_string entity "logseq.property/type" = Some "checkbox" then
+          pure (Ok ident)
+        else
+          match id_of_entity entity with
+          | None -> pure invalid
+          | Some id ->
+              map (fun result ->
+                  let choices = Option.value ~default:Vec.empty (Edn_util.as_seq result) in
+                  let has state = Vec.exists (fun choice ->
+                      not (recycled_entity choice) &&
+                      Edn_util.get_bool choice "logseq.property/choice-checkbox-state" = Some state)
+                      choices in
+                  if has true && has false then Ok ident else invalid)
+                (closed_values invoke_config repo id))
+
+let resolve_assignee invoke_config repo input =
+  let name = strip_page_ref_syntax input in
+  let lookup =
+    if Cli_primitive.is_uuid_string name then
+      pull_entity_by_lookup invoke_config repo page_selector
+        (vector_vec (Vec.of_array [| kw "block/uuid"; Edn_util.uuid name |]))
+    else Add.pull_pages_by_name invoke_config repo name page_selector
+  in
+  Cli_effect.map (fun result ->
+      Error.bind (unique_match name result) (function
+        | Some page when page_entity page && not (recycled_entity page) ->
+            (match id_of_entity page with
+             | Some id -> Ok id
+             | None -> Error (page_not_found ()))
+        | _ -> Error (Error.make Error.Page_not_found ("page not found: " ^ name))))
+    lookup
+
+let resolve_task_plan invoke_config repo status_input repeat_when assignees assignments
+    clear_properties plan =
+  let open Cli_effect in
+  let ( let* ) request next =
+    bind request (function Error err -> pure (Error err) | Ok value -> next value)
+  in
+  let* status_ident = resolve_task_status invoke_config repo status_input in
+  let* task_tag_id = ensure_task_tag_id invoke_config repo in
+  let* resolved = resolve_update_plan invoke_config repo plan in
+  let* assignments =
+    if Vec.is_empty assignees then pure (Ok assignments)
+    else
+      let pages = Add.all_results (Vec.map (resolve_assignee invoke_config repo) assignees) in
+      bind_metadata_option ("--assignee", pages) (fun ids ->
+          let key = Property.Key_ident (Edn_util.keyword_t "logseq.property/assignee") in
+          let value = vector_vec (Vec.map Edn_util.int64 (Add.unique ids)) in
+          pure (Ok (Vec.push_back assignments { Property.key; value })))
+  in
+  let* assignments =
+    match repeat_when with
+    | None -> pure (Ok assignments)
+    | Some input ->
+        bind_metadata_option ("--repeat-when", resolve_repeat_when invoke_config repo input)
+          (fun ident ->
+             let key = Property.Key_ident (Edn_util.keyword_t (repeat_key "checked-property")) in
+             pure (Ok (Vec.push_back assignments { Property.key; value = Edn_util.any ident })))
+  in
+  pure (merge_task_plan task_tag_id status_ident assignments clear_properties resolved)
+
+(* Check the dates after merging dedicated options, generic edits and stored values. *)
+let with_task_dates mode entity ((tags, removed, updates, clears) as plan) apply =
+  let lookup name = Vec.assoc_opt (Edn_util.keyword_t name) updates in
+  let enabled = Option.bind (lookup (repeat_key "repeated?")) Edn_util.as_bool in
+  let setting field = Option.is_some (lookup (repeat_key field)) in
+  let error message =
+    Cli_effect.pure (Cli_result.error ~command:Command_id.Upsert_task mode
+                       (Error.invalid_options message))
+  in
+  if enabled = Some false ||
+     (enabled = None && not (List.exists setting ["repeat-type"; "temporal-property"; "checked-property"]))
+  then apply plan
+  else if enabled = None && Edn_util.get_bool entity (repeat_key "repeated?") <> Some true then
+    error "repeat settings require --repeat or an existing repeating task"
+  else
+    let has_date key =
+      match lookup key with
+      | Some value -> not (Edn_util.is_null value)
+      | None -> not (Vec.mem (Edn_util.keyword_t key) clears) &&
+                Option.is_some (Edn_util.get entity key)
+    in
+    let temporal = repeat_key "temporal-property" in
+    match Option.bind (lookup temporal) Edn_util.as_keyword with
+    | Some key when not (has_date key) -> error ("--repeat-on requires a date for " ^ key)
+    | Some _ -> apply plan
+    | None ->
+        match List.filter has_date ["logseq.property/scheduled"; "logseq.property/deadline"] with
+        | [] -> error "repeating tasks require a scheduled date or deadline"
+        | [key] when enabled = Some true ->
+            let updates = Vec.push_back updates (Edn_util.keyword_t temporal, kw key) in
+            apply (tags, removed, updates, clears)
+        | _ -> apply plan
 
 let apply_task_plan mode invoke_config repo id uuid resolved =
   let open Cli_effect in
@@ -2589,15 +2740,16 @@ let execute_task_page mode invoke_config repo page resolved =
       | Some entity -> (
           match (id_of_entity entity, uuid_of_entity entity) with
           | Some id, Some uuid ->
-              apply_task_plan mode invoke_config repo id uuid resolved
+              with_task_dates mode entity resolved (apply_task_plan mode invoke_config repo id uuid)
           | _ -> missing ())
       | None ->
-          bind
-            (create_page_with_plan ~preserve_task_tag:true invoke_config repo
-               page resolved)
-            (function
-              | Some id -> pure (ok_task_ids mode (Vec.singleton id))
-              | None -> missing ()))
+          with_task_dates mode Edn_util.nil resolved (fun resolved ->
+              bind
+                (create_page_with_plan ~preserve_task_tag:true invoke_config repo
+                   page resolved)
+                (function
+                  | Some id -> pure (ok_task_ids mode (Vec.singleton id))
+                  | None -> missing ())))
 
 let pull_task_by_uuid invoke_config repo uuid =
   pull_entity_by_lookup invoke_config repo task_selector
@@ -2614,7 +2766,8 @@ let execute_task_update mode invoke_config repo id uuid resolved =
   bind pulled (fun entity ->
       match (id_of_entity entity, uuid_of_entity entity) with
       | Some node_id, Some node_uuid ->
-          apply_task_plan mode invoke_config repo node_id node_uuid resolved
+          with_task_dates mode entity resolved
+            (apply_task_plan mode invoke_config repo node_id node_uuid)
       | Some _, None ->
           pure
             (Cli_result.error ~command:Command_id.Upsert_task mode
@@ -2962,22 +3115,23 @@ let execute_with_mode action config mode =
         (Cli_result.error ~command:Command_id.Upsert_asset mode
            (Error.make Error.Not_implemented "upsert asset is not implemented"))
   | Upsert_task { repo; mode = task_mode; id; uuid; page; create_action; status_input;
-                  update_properties; clear_properties; plan; _ } ->
+                  repeat_when; assignees; update_properties; clear_properties; plan; _ } ->
       let error err = pure (Cli_result.error ~command:Command_id.Upsert_task mode err) in
       bind (Server_runtime.ensure_server config repo ~create_empty_db:false)
         (function
         | Error err -> error err
         | Ok invoke_config ->
             bind
-              (resolve_task_plan invoke_config repo status_input update_properties
-                 clear_properties plan) (function
+              (resolve_task_plan invoke_config repo status_input repeat_when assignees
+                 update_properties clear_properties plan) (function
               | Error err -> error err
               | Ok resolved ->
                   match (task_mode, page, create_action) with
                   | Page, Some page, _ ->
                       execute_task_page mode invoke_config repo page resolved
                   | Create, _, Some action ->
-                      execute_task_create mode config action resolved
+                      with_task_dates mode Edn_util.nil resolved
+                        (execute_task_create mode config action)
                   | Update, _, _ ->
                       execute_task_update mode invoke_config repo id uuid resolved
                   | _ -> invalid_arg "invalid upsert task action"))
@@ -3040,8 +3194,9 @@ let metadata () =
                 --target-page Home --status todo --priority high --scheduled \
                 \"2026-02-10T08:00:00.000Z\" --deadline \
                 \"2026-02-12T18:00:00.000Z\"";
-               "logseq upsert task --graph my-graph --page Weekly Plan \
-                --status doing";
+               "logseq upsert task --graph my-graph --page \"Weekly Plan\" \
+                --status doing --scheduled 2027-01-04 --repeat 1w --repeat-type plus \
+                --repeat-on scheduled --assignee Alice --assignee Bob";
                "logseq upsert task --graph my-graph --id 123 --no-status \
                 --no-priority";
              |])

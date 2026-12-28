@@ -452,6 +452,8 @@ let property_ops ?(preserve_task_tag = false) block_uuids ~update_tag_ids
           then
             Edn_util.map_vec
               (Vec.singleton (kw "preserve-task-tag?", Edn_util.bool true))
+          else if Edn_util.keyword_to_string ident = "logseq.property.repeat/recur-frequency" then
+            Edn_util.map_vec (Vec.singleton (kw "entity-id?", Edn_util.bool false))
           else Edn_util.map_vec Vec.empty
         in
         Edn_util.vector_vec

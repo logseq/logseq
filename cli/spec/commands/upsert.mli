@@ -45,6 +45,13 @@ type task_opts = {
   no_priority : bool;
   no_scheduled : bool;
   no_deadline : bool;
+  repeat : string option;
+  repeat_type : string option;
+  repeat_on : string option;
+  repeat_when : string option;
+  no_repeat : bool;
+  assignees : string Rrbvec.t;
+  no_assignee : bool;
   update_tags_edn : string option;
   update_properties_edn : string option;
   remove_tags_edn : string option;
@@ -154,6 +161,8 @@ type action =
       update_properties : Property.assignment Rrbvec.t;
       clear_properties : Property.key Rrbvec.t;
       status_input : string option;
+      repeat_when : string option;
+      assignees : string Rrbvec.t;
       plan : Property.update_plan;
     }
   | Upsert_asset of {

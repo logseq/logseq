@@ -30,20 +30,12 @@ def main():
 
     for property_name in ("scheduled", "deadline"):
         property_ident = ":logseq.property/" + property_name
-        task_id = run("upsert", "block", "--target-page", "Home", "--content",
-                      "Repeating " + property_name)["result"][0]
-        run("upsert", "task", "--id", str(task_id), "--status", "todo")
-        initial_ms = int(datetime.datetime(2026, 11, 8, 12).timestamp() * 1000)
-        for assignment in (
-            f"{property_ident} {initial_ms}",
-            ":logseq.property.repeat/repeated? true",
-            ":logseq.property.repeat/recur-frequency 1",
-            ":logseq.property.repeat/recur-unit :logseq.property.repeat/recur-unit.week",
-            ":logseq.property.repeat/repeat-type :logseq.property.repeat/repeat-type.plus",
-            f":logseq.property.repeat/temporal-property {property_ident}",
-        ):
-            run("upsert", "block", "--id", str(task_id),
-                "--update-properties", "{" + assignment + "}")
+        initial = datetime.datetime(2026, 11, 8, 12).astimezone().isoformat()
+        task_id = run("upsert", "task", "--target-page", "Home", "--content",
+                      "Repeating " + property_name, "--status", "todo",
+                      "--" + property_name, initial, "--repeat", "1w",
+                      "--repeat-type", "plus", "--repeat-on", property_name,
+                      "--repeat-when", "Status")["result"][0]
         for day in (20261115, 20261122):
             run("upsert", "task", "--id", str(task_id), "--status", "done")
             value = query(f"[:find ?value . :where [{task_id} {property_ident} ?value]]")
