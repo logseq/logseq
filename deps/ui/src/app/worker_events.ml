@@ -288,14 +288,20 @@ let init () =
     Ui_services.dom_on_document_event ~capture:true event
       (fun _ -> Editor_state.note_ui_input ()))
     ["pointerdown"; "keydown"; "wheel"; "scroll"];
-  (* A hidden browser tab can suspend the debounce timer. Send the
+  (* A hidden or unloading document can suspend the debounce timer. Send the
      pending edit while the worker is still reachable. *)
-  Ui_services.dom_on_document_event "visibilitychange" (fun _ ->
-    if not (Ui_services.dom_document_visible ()) && not (Editor_state.structure_pending ()) then
+  let flush_pending_if_safe () =
+    if not (Editor_state.structure_pending ()) then
       match !Outliner_ops.pending_save with
       | Some save when not (!Outliner_ops.autocomplete_owns_save_block save.uuid) ->
           ignore (Outliner_ops.flush_pending_save ())
-      | _ -> ());
+      | _ -> ()
+  in
+  Ui_services.dom_on_document_event "visibilitychange" (fun _ ->
+    if not (Ui_services.dom_document_visible ()) then flush_pending_if_safe ());
+  List.iter
+    (fun event -> Ui_services.dom_on_window_event event (fun _ -> flush_pending_if_safe ()))
+    [ "pagehide"; "beforeunload" ];
   Ui_services.dom_on_document_event "ls:toast" (fun ev ->
       let text =
         Option.value (ev.Ui_services.detail "msg") ~default:""
