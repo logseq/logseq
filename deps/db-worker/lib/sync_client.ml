@@ -192,6 +192,13 @@ let clear_stale_ws_loop_timer (client : Sync_state.client) : unit =
       client.stale_kill_timer := None
   | None -> ()
 
+let clear_repair_retry_timer (client : Sync_state.client) : unit =
+  match !(client.repair_retry_timer) with
+  | Some timer ->
+      Timers.clear timer;
+      client.repair_retry_timer := None
+  | None -> ()
+
 let touch_last_ws_message (client : Sync_state.client) : unit =
   client.last_ws_message_ts := Time.monotonic_now ()
 
@@ -360,6 +367,7 @@ and stop_client (client : Sync_state.client) : unit =
   clear_stale_ws_loop_timer client;
   Sync_state.clear_journal_request client;
   clear_reconnect_timer client.reconnect;
+  clear_repair_retry_timer client;
   (* cljs detach-ws-handlers! — invalidate this ws's handlers so the close
      event (which still fires, no detach on the OCaml ws surface) can't
      schedule a reconnect that tears down a later client *)
@@ -605,7 +613,11 @@ let start repo : unit Db_worker_effect.t =
         ; "base", Option.value base ~default:"" ];
       Db_worker_effect.pure ()
 
-let repair_confirmed_base ?through repo (client : Sync_state.client) =
+let repair_retry_delay_ms attempt =
+  min 5000 (250 * (1 lsl min attempt 4))
+
+let rec repair_confirmed_base_with_retry ?through ?(retry_attempt = 0) repo
+    (client : Sync_state.client) =
   let generation = !(client.conn_gen) in
   let is_current () = client_is_active client && !(client.conn_gen) = generation in
   if not (is_current ()) then Db_worker_effect.pure ()
@@ -617,12 +629,44 @@ let repair_confirmed_base ?through repo (client : Sync_state.client) =
       | None -> Sync_apply.latest_remote_checksum repo
       | Some _ -> None
     in
-    Sync_download.repair_graph ?through ?expected_checksum ~is_current repo >>= fun _ ->
-    Sync_state.with_graph_access (fun () ->
-        (* Installing the replacement closes the previous client.
-           Preserve a session started while the graph was reopening. *)
-        if !Sync_state.db_sync_client = None then start repo
-        else Db_worker_effect.pure ())
+    Db_worker_effect.catch
+      (Sync_download.repair_graph ?through ?expected_checksum ~is_current repo
+       >>= fun _ ->
+       Sync_state.with_graph_access (fun () ->
+           clear_repair_retry_timer client;
+           (* Installing the replacement closes the previous client.
+              Preserve a session started while the graph was reopening. *)
+           if !Sync_state.db_sync_client = None then start repo
+           else Db_worker_effect.pure ()))
+      (fun error ->
+         let transient_change =
+           Wire.get "code" (Sync_util.ex_data error)
+           = Some (Wire.Keyword "snapshot-repair-concurrent-change")
+         in
+         if transient_change && is_current () then begin
+           (match !(client.repair_retry_timer) with
+            | Some _ -> ()
+            | None ->
+                let delay = repair_retry_delay_ms retry_attempt in
+                let timer =
+                  Timers.set_timeout delay (fun () ->
+                       client.repair_retry_timer := None;
+                       Sync_state.with_graph_access (fun () ->
+                           if client_is_active client && !(client.conn_gen) = generation then
+                             Db_worker_effect.async (fun () ->
+                                  repair_confirmed_base_with_retry ?through
+                                    ~retry_attempt:(retry_attempt + 1) repo client)))
+                in
+                client.repair_retry_timer := Some timer;
+                Worker_log.warn "db-sync/repair-retry-scheduled"
+                  [ "repo", repo
+                  ; "delay", string_of_int delay
+                  ; "attempt", string_of_int retry_attempt ]);
+           Db_worker_effect.pure ()
+         end else Db_worker_effect.error error)
+
+let repair_confirmed_base ?through repo client =
+  repair_confirmed_base_with_retry ?through ~retry_attempt:0 repo client
 
 (* The confirmed base was recomputed by confirmed_base_mismatch. If the
    server corrects its digest, continue the queued upload without a download. *)
