@@ -1900,9 +1900,15 @@ let build_fast_filter_pred db (filters : view_filters) (input : string) :
       when (f_op = "is" || f_op = "is-not")
            && items <> []
            && not (value_mem (Keyword "empty") items) ->
+        (* Identity matching is only valid for entity-valued refs. Closed-value
+           properties use per-row value entities, so equal contents must match
+           even when their entity ids differ. *)
         (match Ldb.ent_of_ref db (Ident f_ident) with
          | Some p
-           when Ldb.value p "db/valueType" = Some (Keyword "db.type/ref") ->
+           when Ldb.value p "db/valueType" = Some (Keyword "db.type/ref")
+                && (match prop_type_kw (Some p) with
+                    | Some t -> not (List.mem t closed_value_property_types)
+                    | None -> true) ->
              let match_ids = List.filter_map (filter_match_id db) items in
              (match match_ids with
               | [] -> None
