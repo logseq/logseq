@@ -2646,6 +2646,8 @@ let test_cmdk_revision_retry ~finish =
   revision := 1;
   release_first empty_results;
   settle (fun () ->
+      revision := 2;
+      fire_debounce ();
       fire_debounce ();
       settle (fun () ->
           check "A data revision change retries the open palette query"

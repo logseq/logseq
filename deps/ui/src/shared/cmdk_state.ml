@@ -1186,6 +1186,15 @@ let rec refresh ?(clear = true) ?(coalesce = false) st =
         if same_request () && st.svs.Svs.search_revision () <> revision then
           refresh ~clear:false ~coalesce:true st
       in
+      (* A queued attempt can be invalidated before it starts; that is
+         indistinguishable from a dropped retry unless startup requeues it. *)
+      let current_or_retry () =
+        if current () then true
+        else begin
+          retry_if_revision_changed ();
+          false
+        end
+      in
       let blank = query_is_blank v.input in
       let navigate = (clear || v.results_query <> v.input) && not blank && not v.move_mode && not (st.svs.Svs.publishing ())
         && (v.filter = None || v.filter = Some G_nodes) && not (starts_with_slash v.input) in
@@ -1255,11 +1264,12 @@ let rec refresh ?(clear = true) ?(coalesce = false) st =
       in
       let ready = ref (not coalesce) and verified = ref (not navigate) in
       let dispatch () =
-        if !ready && !verified && current () then enqueue_search st repo gen current body
+        if !ready && !verified && current_or_retry () then
+          enqueue_search st repo gen current_or_retry body
       in
       if coalesce then st.svs.Svs.set_timeout (fun () -> ready := true; dispatch ()) search_debounce_ms;
       if navigate then
-        enqueue_search st repo gen current (fun () ->
+        enqueue_search st repo gen current_or_retry (fun () ->
             let* rows, total = search_rows ~navigation:true st.svs repo v.input false
                 (nodes_limit false v.expanded) in
             let rows = List.filter (keep_cmdk_row v.input) rows in
