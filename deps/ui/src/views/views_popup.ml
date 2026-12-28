@@ -221,7 +221,26 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
     | Some el -> el.U.focus ()
     | None -> ()
   in
+  let close_timer = ref None in
+  let cancel_close () =
+    Option.iter U.timers_clear_timeout !close_timer;
+    close_timer := None
+  in
+  Signal.on_dispose context.ui_scope cancel_close;
+  let leave_sub i =
+    let state = Signal.get_state mst in
+    if state.msub = i && not state.sub_focus then (
+      cancel_close ();
+      (* Allow the pointer to cross from the trigger to the detached panel. *)
+      close_timer := Some (U.timers_timeout (fun () ->
+        close_timer := None;
+        let state = Signal.get_state mst in
+        if state.msub = i && not state.sub_focus then (
+          upd (fun st -> { st with msub = -1; mf = if st.mf = i then -1 else st.mf });
+          Runtime.flush ())) 300))
+  in
   let enter_sub ~focus i =
+    cancel_close ();
     let mounted = (Signal.get_state mst).msub = i in
     upd (fun st -> { st with mf = i; msub = i; sub_focus = focus });
     if mounted && focus then focus_sub i
@@ -382,6 +401,7 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
              ~data_attrs_signal:(row_attrs ~fidx ~role:"menuitem")
              ~on_press:(fun _ -> enter_sub ~focus:false fidx)
              ~on_pointer_enter:(fun _ -> enter_sub ~focus:false fidx)
+             ~on_pointer_leave:(fun _ -> leave_sub fidx)
              [ Menu_item.submenu_content ~label
              ; if_
                  ~test:(map (fun st -> st.msub = fidx) msig)
@@ -389,6 +409,10 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
                     (popover ~key:(sub_rid scope fidx)
                        ~transition:Ui_components.popover_transition
                        ~accessibility_identifier:(sub_rid scope fidx)
+                       ~on_pointer_enter:(fun _ ->
+                         cancel_close ();
+                         upd (fun st -> { st with sub_focus = false }))
+                       ~on_pointer_leave:(fun _ -> leave_sub fidx)
                        ~on_appear:(fun _ ->
                          let state = Signal.get_state mst in
                          if state.msub = fidx && state.sub_focus then focus_sub fidx)

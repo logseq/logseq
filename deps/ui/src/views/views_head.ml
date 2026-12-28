@@ -309,6 +309,12 @@ let tabs_el inst ~op ~show_actions : t =
     ; show_actions @@ Ui_parts.float_prop Lui_protocol.Opacity ~value_signal:op
         (Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~label:(I.t "view/add-new-view")
            ~style_class:"ls-add-view"
+           (* Prepared tables can render before their default view is persisted.
+              Its pending reload invalidates an overlapping create request. *)
+           ~disabled:(reactive (fun (s : V.vstate) ->
+             match inst.V.kind with
+             | V.KTagPage _ | V.KPropertyPage _ -> s.views = []
+             | _ -> false) (sig_of inst))
            ~transition:"opacity 300ms ease-in"
            ~height:28 ~min_height:28 ~padding_horizontal:4 ~padding_vertical:2
            ~margin_left:(-4)
