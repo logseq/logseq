@@ -193,7 +193,8 @@ test('native workspace opens the requested page over a saved Pages tab', () => w
     initialHash: '#/?graph-repo=' + encodeURIComponent(repo) + '&page=' + journal.uuid,
     expectedRoute: '/page/' + journal.uuid,
   });
-  assert.equal((await send('state')).page?.uuid, journal.uuid);
+  await waitFor('requested page loaded after restart', 5000, async () =>
+    (await send('state')).page?.uuid === journal.uuid);
   await waitFor('requested page in the restored tab', 5000, async () =>
     (await visible()).some(n => n.text === journal.title + ' · Contents'));
 }, { prepare }));
