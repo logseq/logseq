@@ -4087,7 +4087,18 @@ let test_display_type_content_ref_semantics () =
           check
             (Printf.sprintf "display-type %s canonical uuid content ref" display_type)
             (List.mem alpha.id (refs_sorted (db_of conn) id) = expect_ref))
-        [ "code", false; "math", false; "quote", true ])
+        [ "code", false; "math", false; "quote", true ];
+      let formula_id = Common_uuid.new_block_id () in
+      cli_apply conn
+        [ cli_insert_input_op
+            [ cli_block_wire formula_id "$$x^2$$"
+                [ "logseq.property.node/display-type", Wire.Keyword "quote" ] ]
+            (uuid_of home) ];
+      (match entity (db_of conn) (Lookup_ref ("block/uuid", Uuid formula_id)) with
+       | Some block ->
+           check "quote formula keeps quote display type"
+             (Ldb.value block "logseq.property.node/display-type" = Some (Keyword "quote"))
+       | None -> check "quote formula keeps quote display type" false))
 
 (* ---------- cli-batch-creates-task-and-tag-refs ---------- *)
 let test_cli_batch_creates_task_and_tag_refs () =

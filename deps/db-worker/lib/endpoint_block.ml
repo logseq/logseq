@@ -1491,6 +1491,12 @@ let wrap_parse_block ?(preserve_relations = false) ?cached_refs
         | None -> merged
       in
       let merged =
+        match Block_map.attr_value bm "logseq.property.node/display-type" with
+        | Some display_type when Clj_value.truthy display_type ->
+            Block_map.put merged "logseq.property.node/display-type" display_type
+        | _ -> merged
+      in
+      let merged =
         match Block_map.attr_value bm "block/level" with
         | Some l -> Block_map.put merged "block/level" l
         | None -> merged
