@@ -73,6 +73,7 @@ type property_opts = {
   kind : Property.kind option;
   cardinality : Property.cardinality option;
   classes_edn : string option;
+  ui_position : Property.ui_position option;
   hide : bool option;
   public : bool option;
 }
@@ -734,6 +735,7 @@ let schema_of_property_opts (opts : property_opts) =
   {
     Property.kind = opts.kind;
     cardinality = opts.cardinality;
+    ui_position = opts.ui_position;
     hidden = opts.hide;
     public = opts.public;
   }
@@ -1256,6 +1258,14 @@ let value_of_schema ?class_ids (schema : Property.schema) =
     | None -> fields
   in
   let fields =
+    match schema.ui_position with
+    | Some position ->
+        Vec.push_back fields
+          ( kw "logseq.property/ui-position",
+            kw (Property.string_of_ui_position position) )
+    | None -> fields
+  in
+  let fields =
     match schema.hidden with
     | Some hidden ->
         Vec.push_back fields (kw "logseq.property/hide?", Edn_util.bool hidden)
@@ -1279,7 +1289,7 @@ let value_of_schema ?class_ids (schema : Property.schema) =
 
 let schema_empty (schema : Property.schema) =
   schema.kind = None && schema.cardinality = None && schema.hidden = None
-  && schema.public = None
+  && schema.public = None && schema.ui_position = None
 
 let upsert_property_op ?(opts = Edn_util.map_vec Vec.empty) ?class_ids ident
     schema =
@@ -3350,6 +3360,8 @@ let metadata () =
                "logseq upsert property --graph my-graph --name status --type \
                 default --cardinality one";
                "logseq upsert property --graph my-graph --id 321 --hide true";
+               "logseq upsert property --graph my-graph --id 321 --ui-position \
+                block-right";
              |])
         Upsert_property "Upsert property";
     |]
