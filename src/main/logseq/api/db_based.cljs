@@ -63,6 +63,9 @@
   (reduce
    (fn [acc-p block]
      (p/let [acc acc-p
+             _ (when (and (some? (:embed block))
+                          (seq (:children block)))
+                 (throw (js/Error. "An embed block cannot have children.")))
              link (when (contains? block :embed)
                     (<resolve-embed-target (:embed block)))
              children (when (seq (:children block))

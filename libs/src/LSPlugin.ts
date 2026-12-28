@@ -94,6 +94,7 @@ export type IBatchBlock = {
   /**
    * UUID, page name, or entity id of the node to embed.
    * Creates a DB-graph node embed (`:block/link`) instead of `{{embed}}`.
+   * Mutually exclusive with `children`.
    */
   embed?: BlockIdentity | PageIdentity | EntityID
 

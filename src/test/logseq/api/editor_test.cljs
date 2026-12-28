@@ -564,8 +564,8 @@
                     result (api-editor/insert_batch_block
                             (str (:block/uuid alpha))
                             #js [#js {:content ""
-                                      :embed (str (:block/uuid bravo))
-                                      :children #js [#js {:content "nested-plain"}]}
+                                      :embed (str (:block/uuid bravo))}
+                                 #js {:content "nested-plain"}
                                  #js {:content ""
                                       :embed "Editor API Page"}]
                             #js {:sibling true})
@@ -578,6 +578,60 @@
               (is (nil? (link-target-id (second inserted))))
               (is (= "nested-plain" (:block/title (second inserted))))
               (is (= (:db/id page) (link-target-id (nth inserted 2)))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest insert-batch-block-rejects-embed-with-children
+  (async done
+    (load-editor-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [alpha (test-helper/find-block-by-content "alpha")
+                    bravo (test-helper/find-block-by-content "bravo")
+                    titles-before (<top-level-titles "Editor API Page")]
+              (-> (api-editor/insert_batch_block
+                   (str (:block/uuid alpha))
+                   #js [#js {:content ""
+                             :embed (str (:block/uuid bravo))
+                             :children #js [#js {:content "hidden-child"}]}]
+                   #js {:sibling true})
+                  (p/then (fn [_]
+                            (is false "embed with children should throw")))
+                  (p/catch (fn [error]
+                             (p/let [titles-after (<top-level-titles "Editor API Page")]
+                               (is (re-find #"cannot have children" (str error)))
+                               (is (= titles-before titles-after)
+                                   "failed embed batch must not insert any blocks"))))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
+(deftest append-and-prepend-reject-missing-embed-before-creating-page
+  (async done
+    (-> (api-test/with-plugin-api
+          (fn []
+            (let [missing (str (random-uuid))]
+              (-> (api-editor/append_block_in_page "New Embed Append Page"
+                                                   ""
+                                                   #js {:embed missing})
+                  (p/then (fn [_]
+                            (is false "missing embed append should throw")))
+                  (p/catch (fn [append-error]
+                             (p/let [appended-page (api-editor/get_page "New Embed Append Page")
+                                     _ (is (re-find #"Embed target not found" (str append-error)))
+                                     _ (is (nil? appended-page)
+                                           "failed embed append must not create the destination page")]
+                               (-> (api-editor/prepend_block_in_page "New Embed Prepend Page"
+                                                                     ""
+                                                                     #js {:embed missing})
+                                   (p/then (fn [_]
+                                             (is false "missing embed prepend should throw")))
+                                   (p/catch (fn [prepend-error]
+                                              (p/let [prepended-page (api-editor/get_page "New Embed Prepend Page")]
+                                                (is (re-find #"Embed target not found" (str prepend-error)))
+                                                (is (nil? prepended-page)
+                                                    "failed embed prepend must not create the destination page"))))))))))))
         (p/catch (fn [error]
                    (is false (str error))))
         (p/finally done))))

@@ -426,7 +426,9 @@
 
 (defn prepend_block_in_page
   [uuid-or-page-name content ^js opts]
-  (p/let [current-page-or-today (<get-current-page-or-today)
+  (p/let [opts (bean/->clj opts)
+          _ (db-based-api/<resolve-embed-target (:embed opts))
+          current-page-or-today (<get-current-page-or-today)
           uuid-or-page-name (or uuid-or-page-name current-page-or-today)
           block           (<get-block uuid-or-page-name)
           new-page        (when (and (not block) (not (util/uuid-string? uuid-or-page-name))) ; page not exists
@@ -434,7 +436,6 @@
                                                    {:redirect?           false
                                                     :format              (state/get-preferred-format)}))]
     (let [block (or block new-page)
-          opts (bean/->clj opts)
           opts' (assoc opts :before false :sibling false :start true)]
       (insert_block (str (:block/uuid block)) content (bean/->js opts')))))
 
@@ -452,27 +453,28 @@
      (p/let [current-page-or-today (get-current-page-or-today)]
        (append_block_in_page current-page-or-today uuid-or-page-name-or-content content-or-opts))))
   ([uuid-or-page-name content ^js opts]
-   (p/let [current-page-or-today (<get-current-page-or-today)
+   (p/let [opts (bean/->clj opts)
+           _ (db-based-api/<resolve-embed-target (:embed opts))
+           current-page-or-today (<get-current-page-or-today)
            uuid-or-page-name (or uuid-or-page-name current-page-or-today)
            _ (<ensure-page-loaded uuid-or-page-name)
-             page? (not (util/uuid-string? uuid-or-page-name))
-             repo (state/get-current-repo)
-             page (db-async/<get-block repo uuid-or-page-name {:children? false})
-             page-not-exist? (and page? (nil? page))
-             new-page (when page-not-exist?
-                        (page-handler/<create! uuid-or-page-name
-                                               {:redirect? false
-                                                :format (state/get-preferred-format)}))
-             block (or page new-page)
-             children (when page
-                        (db-async/<get-block-immediate-children repo (:block/uuid page)))]
-       (let [[target sibling?] (if (seq children)
-                                 [(last (ldb/sort-by-order children)) true]
-                                 [block false])
-             target-id (str (:block/uuid target))
-             opts (-> (bean/->clj opts)
-                      (assoc :sibling sibling?))]
-         (insert_block target-id content (bean/->js opts))))))
+           page? (not (util/uuid-string? uuid-or-page-name))
+           repo (state/get-current-repo)
+           page (db-async/<get-block repo uuid-or-page-name {:children? false})
+           page-not-exist? (and page? (nil? page))
+           new-page (when page-not-exist?
+                      (page-handler/<create! uuid-or-page-name
+                                             {:redirect? false
+                                              :format (state/get-preferred-format)}))
+           block (or page new-page)
+           children (when page
+                      (db-async/<get-block-immediate-children repo (:block/uuid page)))]
+     (let [[target sibling?] (if (seq children)
+                               [(last (ldb/sort-by-order children)) true]
+                               [block false])
+           target-id (str (:block/uuid target))
+           opts' (assoc opts :sibling sibling?)]
+       (insert_block target-id content (bean/->js opts'))))))
 
 (defn download_graph_db
   []
