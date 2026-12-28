@@ -139,8 +139,8 @@ let dispatch kind payload =
   | "db-worker/account-ui-request-ended" ->
       Option.iter Dialogs_state.expire_ui_request (Wire.as_string payload)
   | "asset-file-write-finish" -> (
-      (* worker finished writing a downloaded asset to pfs — set src on
-         any mounted img that requested the download *)
+      (* worker finished writing a downloaded asset to pfs — refresh any
+         mounted media that requested the download *)
       match
         ( Wire.map_get_string payload "repo"
         , Wire.map_get_string payload "asset-id" )

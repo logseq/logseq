@@ -1707,14 +1707,22 @@ let rename_editor_box inst (v : Wr.view_ent) : Lui_elements.t =
     Db.save_block_title v.Wr.vu (Signal.get_state value) (fun () ->
         load_views inst ~on_done:(fun () -> refresh inst))
   in
-  (column ~style_class:"block-title-wrap" ~padding:8 ~cross:`stretch
+  let input_id = "view-rename-" ^ v.Wr.vu in
+  let focus_input () =
+    Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id input_id)
+  in
+  (column ~style_class:"block-title-wrap" ~padding:0 ~cross:`stretch
     [ Ui_components.with_props
-        [ Ui_components.Prop.font_size "16px"
+        [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.focus_shadow "none" ]
-        (Ui_components.input ~padding:6 ~height:32
-           ~text:(reactive Fun.id (Signal.value value)) ~autofocus:true
+        (Ui_components.input ~accessibility_identifier:input_id
+           ~width:168 ~height:28
+           ~padding_horizontal:8 ~padding_vertical:4 ~corner_radius:4
            ~background:"transparent" ~border_width:0
-           ~foreground:"var(--ls-secondary-text-color)"
+           ~placeholder:(I.t "view/new-view")
+           ~text:(reactive Fun.id (Signal.value value)) ~autofocus:true
+           ~on_appear:(fun _ -> focus_input ())
+           ~foreground:"hsl(var(--popover-foreground))"
            ~on_input:(function
              | s -> Signal.set value s)
            ~on_submit:(fun _ -> commit ()) []) ]))

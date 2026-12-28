@@ -3483,24 +3483,32 @@ let () =
       Host_requests.pending_focus := [];
       check "The mounted editor did not accept focus"
         (Host_requests.try_set_input_focus env "focus-scroll" true);
-      Host_requests.flush_pending_focus ();
+      Host_requests.flush_pending_focus ~restore_editor:true;
       check "Focus scrolled using an unmeasured editor rectangle"
         (Lui_window.Ui.scroll_offset ui 1 = 0.);
       Hashtbl.replace rects 2 (Lui_scene.rect 0. 900. 800. 40.);
       Lui_window.Ui.notify_layout ui;
-      Host_requests.flush_pending_focus ();
+      Host_requests.flush_pending_focus ~restore_editor:true;
       check
         "A newly focused editor below the viewport was not revealed after \
          layout"
         (Lui_window.Ui.scroll_offset ui 1 = 340.);
       ignore (Lui_window.Ui.scroll_to ui store 1 0.);
-      Host_requests.flush_pending_focus ();
+      Host_requests.flush_pending_focus ~restore_editor:true;
       check "Idle focus recovery undid a manual scroll"
         (Lui_window.Ui.scroll_offset ui 1 = 0.);
+      Lui_window.Ui.set_focused ui store 0;
+      Host_requests.flush_pending_focus ~restore_editor:false;
+      check "A mounted editor reclaimed focus from the browser"
+        (Lui_window.Ui.focused ui = 0);
+      Host_requests.flush_pending_focus ~restore_editor:true;
+      check "The editor did not recover focus after leaving the browser"
+        (Lui_window.Ui.focused ui = 3);
+      ignore (Lui_window.Ui.scroll_to ui store 1 0.);
       ignore (Host_requests.try_set_input_focus env "focus-scroll" true);
       ignore (Host_requests.try_set_input_focus env "focus-scroll" false);
       Lui_store.apply_op store (DropNode 3);
-      Host_requests.flush_pending_focus ();
+      Host_requests.flush_pending_focus ~restore_editor:true;
       check "A blurred editor retained a pending scroll request"
         (Lui_window.Ui.scroll_offset ui 1 = 0.));
   print_endline "native deferred focus reveal: OK"

@@ -702,7 +702,12 @@ let reveal_pane id =
 let focus st leaf_id =
   let layout = Runtime.signal_get st.layout in
   if main_leaf_id layout <> leaf_id then begin
-    change_panes st (fun l -> L.focus_leaf l leaf_id);
+    (* Returning from a tool to its route owner only changes focus. Reloading
+       the same outline can supersede a drop that is about to update it. *)
+    let change l = L.focus_leaf l leaf_id in
+    if route_target layout = Some leaf_id && shows st (Runtime.route ()) then
+      apply ~save:flush_persist st change
+    else change_panes st change;
     if L.leaf_count layout > 2 then reveal_pane leaf_id
   end
 

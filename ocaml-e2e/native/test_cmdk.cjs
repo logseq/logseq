@@ -9,13 +9,13 @@ const { request, waitFor, withHost } = require('./native_runtime.cjs');
 const mod = process.platform === 'darwin' ? 'Meta' : 'Ctrl';
 let captureDir;
 
-function prepare(dir, nested = false, ratio = 0.5, focus = 3) {
+function prepare(dir, nested = false, ratio = 0.5, focus = 3, leftPayload = ['page', 'Contents'], rightPayload = ['home']) {
   // The saved split has Contents on the left and focus on the right journal.
   const pane = (id, payload) => ({ leaf: { id, payload, scroll: 0, back: [], fwd: [] } });
-  const contents = pane(2, ['page', 'Contents']);
+  const contents = pane(2, leftPayload);
   const left = nested ? { split: { id: 6, dir: 'h', ratio: 0.5,
     a: contents, b: pane(5, ['page', 'Task']) } } : contents;
-  const root = { split: { id: 4, dir: 'h', ratio, a: left, b: pane(3, ['home']) } };
+  const root = { split: { id: 4, dir: 'h', ratio, a: left, b: pane(3, rightPayload) } };
   const layout = {
     version: 2, active_ws: 1, next_id: nested ? 7 : 5, next_z: 1, strip: [],
     workspaces: [{ ws_id: 1, focus, zoomed: 0, root, floating: [] }],
@@ -1307,6 +1307,52 @@ test('native-split-terminal-keeps-session-while-minimized', () =>
     });
   }));
 
+test('unsupported pane drop preserves webview focus', { skip: process.platform !== 'darwin' }, async t => {
+  const server = createServer((req, res) => res.end('Browser fixture'));
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const url = 'http://127.0.0.1:' + server.address().port + '/';
+  await withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    const nodes = async () => (await send('tree', { visible: true })).nodes;
+    await waitFor('webview', 5000, async () => (await nodes()).some(n => n.identifier === 'browser-3-webview'));
+    assert.equal(paneTitle(await nodes(), 2), 'Pages');
+    await send('click', { target: { identifier: 'browser-3-webview' } });
+    await send('wait');
+    const result = await send('webviewDrop', { x: 320, y: 700, text: 'No target here' });
+    assert.equal(result.accepted, false);
+    const external = await send('webviewDrop', { x: 320, y: 700, externalText: 'External text' });
+    assert.equal(external.accepted, false);
+    await send('wait');
+    await send('key', { key: 'L', modifiers: [mod] });
+    await waitFor('rejected drop retains browser focus', 3000, async () =>
+      (await nodes()).some(n => n.identifier === 'browser-3-address' && n.focused));
+  }, { prepare: dir => prepare(dir, false, 0.5, 3, ['screen', 'all-pages'], ['browser', url]) });
+});
+
+test('Recycle rejects drops in blank space', { skip: process.platform !== 'darwin' }, () =>
+  withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+    await send('navigate', { path: '#/page/Recycle' });
+    await waitFor('Recycle', 5000, async () => (await send('state')).route === '/page/Recycle');
+    await send('wait');
+    const result = await send('webviewDrop', { x: 600, y: 700, externalText: 'Hidden text' });
+    assert.equal(result.accepted, false);
+  }));
+
+test('external text drops into a single journal without a browser pane', { skip: process.platform !== 'darwin' }, () =>
+  withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+    const empty = await send('webviewDrop', { x: 600, y: 700, externalText: '  ' });
+    assert.equal(empty.accepted, false);
+    const result = await send('webviewDrop', { x: 600, y: 700, externalText: 'External selection' });
+    assert.ok(result.accepted);
+    await waitFor('selection in journal', 3000, async () =>
+      (await send('state')).journals[0].blocks.some(b => b.title === 'External selection'));
+  }));
+
 test('native-split-browser-navigation-and-restore', { skip: process.platform !== 'darwin' }, () =>
   withHost(async fixture => {
     const hits = [];
@@ -1400,9 +1446,8 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
         hits.slice(beforeRestore).some(path => path.startsWith('/width/two/')) &&
         (await send('state')).journalsStatus === 'loaded');
       await click(control('webview'));
-      const drop = async (row, text) => {
-        const { x, y } = pointIn(row.rect);
-        const result = await send('webviewDrop', { x: Math.round(x), y: Math.round(y), text });
+      const drop = async ({ x, y }, payload) => {
+        const result = await send('webviewDrop', { x: Math.round(x), y: Math.round(y), ...payload });
         assert.ok(result.accepted);
       };
       await send('wait');
@@ -1410,18 +1455,51 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
         const journal = (await send('state')).journals[0];
         return journal && (await nodes()).find(n => n.parentBlockUuid === journal.uuid);
       });
-      await drop(note, 'Quotation from browser');
+      const journalRoute = (await send('state')).route;
+      await drop(pointIn(note.rect), { text: 'Quotation from browser' });
+      await send('wait');
+      assert.equal((await send('state')).route, journalRoute, 'returning focus keeps the current journal route');
       const quote = await waitFor('quoted text with source', 5000, async () => {
         const blocks = (await send('state')).journals[0].blocks;
         return blocks[0]?.title === 'Quotation from browser\n\n— ' + origin + '/two' &&
           (await nodes()).find(n => n.text === 'Quotation from browser');
       });
       await click(control('webview'));
-      await drop(quote);
+      await drop(pointIn(quote.rect));
       await waitFor('PNG stored under the asset block UUID', 5000, async () => {
         const asset = (await send('state')).journals[0].blocks[1];
         return asset && existsSync(join(captureDir, 'graphs', 'Demo', 'assets', asset.uuid + '.png'));
       });
+      await click(control('webview'));
+      await send('click', { target: { id: quote.id } });
+      const edit = await waitFor('journal owns the editor', 5000, async () =>
+        (await send('state')).editing);
+      await send('key', { key: edit.caret ? 'Left' : 'Right' });
+      await waitFor('arrow moves the graph caret after leaving the page', 3000, async () => {
+        const current = (await send('state')).editing;
+        return current?.uuid === edit.uuid && current.caret !== edit.caret;
+      });
+      await click(control('webview'));
+      await send('wait');
+      const active = (await send('state')).editing;
+      assert.equal(active?.uuid, edit.uuid);
+      const caret = active.caret;
+      assert.equal(typeof caret, 'number');
+      await send('key', { key: caret ? 'Left' : 'Right' });
+      await send('wait');
+      assert.equal((await send('state')).editing?.caret, caret);
+      const pane = (await nodes()).find(n => n.identifier === 'leaf-2').rect;
+      const blank = { x: pointIn(pane).x, y: pane.y + pane.height - 40 };
+      await drop(blank, { text: 'Near the bottom' });
+      await waitFor('drop into unused journal space', 3000, async () =>
+        (await send('state')).journals[0].blocks[2]?.title === 'Near the bottom\n\n— ' + origin + '/two');
+      const link = 'https://example.com/article';
+      await drop(blank, { url: link });
+      await waitFor('URL-only drag from the browser', 3000, async () =>
+        (await send('state')).journals[0].blocks[3]?.title === link + '\n\n— ' + origin + '/two');
+      await drop(blank, { externalText: 'First line\nSecond line' });
+      await waitFor('external selection keeps lines without attributing it to the open page', 3000, async () =>
+        (await send('state')).journals[0].blocks[4]?.title === 'First line\nSecond line');
       await click(control('address'));
       await waitFor('click restores the full committed URL', 5000, async () => {
         const input = await address();

@@ -2205,14 +2205,6 @@ void *logseq_pane_window(int window_id) {
   return logseq_cocoa_window(SDL_GetWindowFromID(window_id));
 }
 
-bool logseq_notify_pane_drop(int window_id) {
-  SDL_Event notice = {0};
-  notice.type = SDL_EVENT_USER;
-  notice.user.windowID = window_id;
-  notice.user.code = 0x4c535044; /* LSPD: pane drop */
-  return SDL_PushEvent(&notice);
-}
-
 extern void logseq_install_pane_drop(void *window, int window_id, Class cls);
 static IMP logseq_window_send_event_parent;
 static void logseq_window_send_event(id self, SEL selector, id event) {
