@@ -6946,6 +6946,22 @@ let test_asset_insert_placement (h : host) =
   let* () = A.commit_uploaded_assets upload [asset] in
   check "A stale asset upload does not mutate the newly navigated context" (!ops = []);
   h.restore before;
+  (* Drive the upload command through the real command boundary. Its exact
+     trigger range is the only slash text that may be removed; ordinary '/'
+     characters earlier in the block are user content. *)
+  let previous_host = !Editor_cmds.installed in
+  Editor_cmds.install_host (Editor_cmds_host.host ());
+  reset_editor ();
+  stage_page h [ block "asset-slash-text" "path/to/file" ];
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"asset-slash-text" ~buffer:"path/to/file /upload" ~caret:20 ~base:"path/to/file";
+  Editor_commands.run_editor_cmd "asset-slash-text" "upload" 13 20;
+  check "Slash upload removes only its exact command range"
+    (A.live_buffer "asset-slash-text" = "path/to/file ");
+  let body : Js.Json.t = Stub_dom.get_field (Stub_dom.document ()) "body" in
+  (match Stub_dom.find_el body "input[type=file]" with
+   | Some input -> Stub_dom.fire_on input "cancel"
+   | None -> check "Slash upload opens the asset picker" false);
   (* The native file picker steals window focus on Linux, which legitimately
      ends the captured editing session before the change event arrives. *)
   reset_editor ();
@@ -6953,9 +6969,9 @@ let test_asset_insert_placement (h : host) =
   install_worker ~repo:h.repo h;
   install_asset_picker_fs ();
   set_editing ~uuid:"asset-picker-target" ~buffer:"/upload" ~caret:7 ~base:"";
-  Ops.schedule_save "asset-picker-target" "/upload";
-  Asset_dom.pick_files ();
-  let body : Js.Json.t = Stub_dom.get_field (Stub_dom.document ()) "body" in
+  Editor_commands.run_editor_cmd "asset-picker-target" "upload" 0 7;
+  check "Slash upload clears an empty target's exact command range"
+    (A.live_buffer "asset-picker-target" = "");
   let input = Stub_dom.find_el body "input[type=file]" in
   A.blur_commit ();
   (match input with
@@ -6965,16 +6981,31 @@ let test_asset_insert_placement (h : host) =
    | None -> check "Asset picker input exists" false);
   let* () = h.wait_ms 150 in
   clear_asset_picker_fs ();
+  Editor_cmds.installed := previous_host;
   check "A picker-confirmed asset upload survives file-dialog focus loss"
     (List.exists (function
        | W.Array [ W.Keyword "insert-blocks"; W.Array [ _; W.Uuid "asset-picker-target"; opts ] ] ->
            W.map_get opts "replace-empty-target?" = Some (W.Bool true)
        | _ -> false) !ops);
-  check "Picker-consumed slash text is not saved over the inserted asset"
-    (not (List.exists (function
-       | W.Array [ W.Keyword "save-block"; W.Array (W.Map saved :: _) ]
-           when Wire.map_get_uuid (W.Map saved) "block/uuid" = Some "asset-picker-target" -> true
-       | _ -> false) !ops));
+  let rec target_save_after_insert seen_insert = function
+    | [] -> false
+    | op :: rest ->
+        let is_insert =
+          match op with
+          | W.Array [ W.Keyword "insert-blocks"; W.Array [ _; W.Uuid "asset-picker-target"; _ ] ] -> true
+          | _ -> false
+        in
+        let is_target_save =
+          match op with
+          | W.Array [ W.Keyword "save-block"; W.Array (W.Map saved :: _) ] ->
+              Wire.map_get_uuid (W.Map saved) "block/uuid" = Some "asset-picker-target"
+          | _ -> false
+        in
+        (seen_insert && is_target_save)
+        || target_save_after_insert (seen_insert || is_insert) rest
+  in
+  check "No slash-consumed empty save is submitted after asset insertion"
+    (not (target_save_after_insert false !ops));
   Js.Promise.resolve ()
 
 let test_breadcrumb_parent_loading (h : host) =

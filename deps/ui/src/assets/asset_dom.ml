@@ -178,34 +178,6 @@ let title_of_name name ext =
       f.hours f.minutes f.seconds
   else n
 
-(* cljs :editor/input "" {:last-pattern "/"} — cut from the last "/" up to
-   the caret so save-assets reads the cleared edit-content *)
-let clear_slash_text () =
-  match S.editing () with
-  | None -> ()
-  | Some e when S.is_draft e -> ()
-  | Some e ->
-      let m = e.S.model in
-      let v = m.Edit_model.source in
-      let pos = m.Edit_model.caret in
-      (match String.rindex_opt (String.sub v 0 pos) '/' with
-       | None -> ()
-       | Some i ->
-           Editor_actions.update_model e.S.uuid (fun m ->
-               let m' = Edit_model.splice m i pos "" in
-               Edit_model.select m' ~anchor:i ~focus:i);
-           (* Slash input is command syntax, not block content. When its
-              removal leaves an empty target, do not let the debounced
-              slash text or the cleared empty value commit after the
-              asynchronous picker; a late empty save can replace the asset
-              attributes inserted into this same block. Nonempty remaining
-              text is real content and keeps the normal save lifecycle. *)
-           if String.trim (Editor_actions.live_buffer e.S.uuid) = "" then begin
-             Option.iter Outliner_ops.release_save
-               (Outliner_ops.take_pending_save_for e.S.uuid);
-             Outliner_ops.invalidate_autosave e.S.uuid
-           end)
-
 let find_by_checksum ~upload checksum k =
   let repo = upload.Editor_actions.upload_repo in
   (let* w =
@@ -309,9 +281,7 @@ let collect_files upload files =
 let upload_files ?upload ?drop_target (files : Js.Json.t array) =
   let upload = match upload with
     | Some upload -> Some upload
-    | None ->
-        clear_slash_text ();
-        Editor_actions.capture_asset_upload ?drop_target () in
+    | None -> Editor_actions.capture_asset_upload ?drop_target () in
   match upload with
   | Some upload when Array.length files > 0 && Editor_actions.asset_upload_current upload ->
       ignore ((let* blocks = collect_files upload files in
@@ -338,7 +308,6 @@ let pick_property_files ~multiple upload =
   Web_dom.open_file_picker ~multiple (upload_picked_files upload)
 
 let pick_files () =
-  clear_slash_text ();
   Option.iter (fun upload -> Web_dom.open_file_picker (upload_picked_files upload))
     (Editor_actions.capture_asset_upload ())
 
