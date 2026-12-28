@@ -120,28 +120,20 @@ let fix_invalid_blocks (conn : conn)
                  else if Ldb.is_class e && Ldb.value e "block/order" <> None
                  then [ retract id "block/order" ]
                  else if Ldb.asset e && Ldb.internal_page e then
-                   (* Assets are not pages. Prefer their object type and
-                      placement over page identity accidentally added by
-                      block/page conversion. A hybrid that already owns
-                      namespace child pages is ambiguous: repairing it
-                      automatically would have to rewrite or redirect those
-                      pages, so leave it invalid for an explicit migration. *)
-                   let has_namespace_child_pages =
-                     List.exists
-                       (fun (d : datom) ->
-                         match Ldb.ent_of_id db d.e with
-                         | Some child -> Ldb.internal_page child
-                         | None -> false)
-                       (List.of_seq
-                          (datoms db Avet ~a:"block/parent" ~v:(Ref id) ()))
+                   (* Demotion needs a destination page and rewrites descendant
+                      ownership. Leave ambiguous assets for manual repair. *)
+                   let parent_page =
+                     Ldb.some_parent e (fun p ->
+                         if Ldb.is_page p then Some p.id else None)
                    in
-                   if has_namespace_child_pages then []
-                   else
-                     [ retract id "block/name"
-                     ; Wire.Array
-                         [ Wire.keyword "db/retract"; Wire.Int id
-                         ; Wire.keyword "block/tags"
-                         ; Wire.keyword "logseq.class/Page" ] ]
+                   (match parent_page with
+                    | Some pid when pid <> id ->
+                        let _, pages = Ldb.get_block_content_children_ids db id in
+                        if pages <> [] then []
+                        else
+                          [ retract id "block/name"
+                          ; retract_v id "block/tags" (Keyword "logseq.class/Page") ]
+                    | _ -> [])
                  else if
                    (not (Ldb.is_page e))
                    && Ldb.string_value e "block/name" <> None
