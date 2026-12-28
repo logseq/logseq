@@ -15,46 +15,71 @@ const issuer = 'https://auth.openai.com'
 const resource = 'https://api.openai.com/v1'
 const tokenEndpoint = issuer + '/api/accounts/oauth/token'
 const direct = 'chatgpt.tokens.use.direct'
+const hasDirect = scope => scope?.split(' ').includes(direct) === true
 const dynamic = 'dynamic_agent_client'
 const random = () => randomBytes(32).toString('base64url')
 const limit = 1024 * 1024
 class Problem extends Error {}
+class InvalidGrant extends Problem {
+  constructor() { super('sign-in-exchange') }
+}
 function check(condition, reason = 'auth') {
   if (!condition) throw new Problem(reason)
 }
 
 async function request(url, options, signal) {
   const res = await fetch(url, { ...options, redirect: 'error', signal })
-  if (res.status === 401) throw new Problem('auth')
   if (res.status === 429) throw new Problem('limit')
+  if (!res.ok && url === tokenEndpoint && options.body.get('grant_type') === 'authorization_code') {
+    if (res.status === 400) {
+      const response = await res.json().catch(() => null)
+      const error = response?.error
+      if (error === 'invalid_grant' || error?.code === 'invalid_grant') throw new InvalidGrant()
+    }
+    throw new Problem('sign-in-exchange')
+  }
+  if (url === resource + '/models' && res.status === 403) throw new Problem('sign-in-restricted')
+  if (res.status === 401) throw new Problem('auth')
   if (res.status === 403) throw new Problem([issuer, resource].some(base => url.startsWith(base + '/')) ? 'plan' : 'auth')
   check(res.ok, url === tokenEndpoint ? 'auth' : 'network')
   return res
 }
 
 async function identity(token, client, nonce, signal) {
+  const valid = condition => check(condition, 'sign-in-identity')
+  valid(typeof token === 'string')
   const parts = token.split('.')
-  check(parts.length === 3)
-  const decode = part => JSON.parse(Buffer.from(part, 'base64url').toString('utf8'))
+  valid(parts.length === 3)
+  const decode = part => {
+    try {
+      return JSON.parse(Buffer.from(part, 'base64url').toString('utf8'))
+    } catch {
+      throw new Problem('sign-in-identity')
+    }
+  }
   const header = decode(parts[0])
-  check(header.alg === 'RS256' && !!header.kid)
+  valid(header?.alg === 'RS256' && !!header.kid)
   const { keys } = await (await request(issuer + '/.well-known/jwks.json', {}, signal)).json()
   const jwk = keys.find(k => k.kid === header.kid && k.kty === 'RSA' &&
     (!k.use || k.use === 'sig') && (!k.alg || k.alg === 'RS256'))
-  check(jwk && verify('RSA-SHA256', Buffer.from(parts[0] + '.' + parts[1]),
+  valid(jwk && verify('RSA-SHA256', Buffer.from(parts[0] + '.' + parts[1]),
     createPublicKey({ key: jwk, format: 'jwk' }), Buffer.from(parts[2], 'base64url')))
   const id = decode(parts[1])
   const now = Date.now() / 1000
+  valid(id && typeof id === 'object')
   const audience = [id.aud].flat()
-  check(id.iss === issuer && audience.includes(client) &&
+  valid(id.iss === issuer && audience.includes(client) &&
     (audience.length === 1 && !id.azp || id.azp === client) &&
     typeof id.sub === 'string' && !!id.sub && id.nonce === nonce &&
-    Number.isFinite(id.exp) && id.exp > now && id.iat <= now + 60 &&
-    (id.nbf === undefined || id.nbf <= now))
+    Number.isFinite(id.exp) && Number.isFinite(id.iat) &&
+    (id.nbf === undefined || Number.isFinite(id.nbf)))
+  check(id.exp > now && id.iat <= now + 60 && (id.nbf === undefined || id.nbf <= now), 'sign-in-clock')
   return id.sub
 }
 
-async function authorize({ host, client, subject, callbackText }, emit, signal) {
+async function authorize(cmd, emit, signal, retry) {
+  signal.throwIfAborted()
+  const { host, client, subject, callbackText, failureText, planText, reconsent } = cmd
   const state = random(), nonce = random(), verifier = random()
   const server = createServer()
   const { promise, resolve, reject } = Promise.withResolvers()
@@ -74,16 +99,24 @@ async function authorize({ host, client, subject, callbackText }, emit, signal) 
         return
       }
       used = true
-      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', Connection: 'close' })
-      res.end(callbackText)
       const issued = params.get('client_id') ?? client
-      if (params.has('error') || !params.get('code') || !issued ||
-          issued === dynamic || (client && client !== issued)) reject(new Problem('auth'))
-      else resolve({ code: params.get('code'), client_id: issued, redirect_uri })
+      const code = params.get('code')
+      const failed = params.has('error') || !code || !issued ||
+        issued === dynamic || (client && client !== issued)
+      res.writeHead(failed ? 400 : 200, { 'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', Connection: 'close' })
+      if (failed) {
+        const denied = params.get('error') === 'access_denied'
+        res.end(denied ? planText : failureText)
+        reject(new Problem(denied ? 'plan' : 'auth'))
+        return
+      }
+      res.end(callbackText)
+      resolve({ code, client_id: issued, redirect_uri })
     })
     const query = new URLSearchParams({
       client_id: client || dynamic, ...(client ? {} : { agent_name_hint: 'Logseq' }),
+      ...(client && reconsent === true ? { prompt: 'consent' } : {}),
       ext_agent_host_id: host, response_type: 'code', resource, redirect_uri,
       scope: 'openid profile email offline_access resource.invoke ' + direct,
       nonce, state, code_challenge_method: 'S256',
@@ -96,10 +129,16 @@ async function authorize({ host, client, subject, callbackText }, emit, signal) 
     server.close()
     server.closeAllConnections()
   })
-  const tokens = await exchange({ ...grant, grant_type: 'authorization_code', code_verifier: verifier }, signal)
+  let tokens
+  try {
+    tokens = await exchange({ ...grant, grant_type: 'authorization_code', code_verifier: verifier }, signal)
+  } catch (error) {
+    if (!retry || !(error instanceof InvalidGrant)) throw error
+    return authorize({ ...cmd, client: grant.client_id }, emit, signal, false)
+  }
   const sub = await identity(tokens.id_token, grant.client_id, nonce, signal)
-  check(!subject || subject === sub)
-  emit({ type: 'registration', client: grant.client_id, subject: sub })
+  check(!subject || subject === sub, 'sign-in-account')
+  emit({ type: 'registration', client: grant.client_id, subject: sub, reconsent: !hasDirect(tokens.scope) })
   return session(grant.client_id, tokens)
 }
 
@@ -110,8 +149,8 @@ async function exchange(params, signal) {
 
 function session(client, tokens, previous) {
   const scope = tokens.scope ?? previous?.scope
-  check(scope?.split(' ').includes(direct), 'plan')
-  check(tokens.access_token && tokens.expires_in > 0)
+  check(hasDirect(scope), 'plan')
+  check(tokens.access_token && tokens.expires_in > 0, previous ? 'auth' : 'sign-in-exchange')
   return { client, scope, access: tokens.access_token,
     refresh: tokens.refresh_token ?? previous?.refresh,
     expires: Date.now() + tokens.expires_in * 1000 }
@@ -463,7 +502,7 @@ async function claudeTurn(model, prepared, send, signal, measure) {
   return result.result
 }
 
-export function bridge(emit) {
+export function bridge(emit, { retryApproval = false } = {}) {
   let account, active, models, waiting, provider, endpoint
   return async function handle(cmd) {
     if (cmd.type === 'result') {
@@ -507,13 +546,13 @@ export function bridge(emit) {
         send({type:'connected', models})
       } else if (cmd.type === 'signin') {
         provider = 'chatgpt'
-        account = await authorize(cmd, send, signal)
+        account = await authorize(cmd, send, signal, retryApproval)
         const res = await request(resource + '/models', {
           headers: { Authorization: 'Bearer ' + account.access }
         }, signal)
         models = (await res.json()).models.filter(m => m.visibility === 'list' && m.slug)
           .map(m => ({ slug: m.slug, name: m.display_name || m.slug, contextWindow: windowSize(m.context_window ?? 128000) }))
-        check(models.length, 'plan')
+        check(models.length, 'sign-in-models')
         send({ type: 'connected', models })
       } else {
         const model = models?.find(m => m.slug === cmd.model)
@@ -585,7 +624,7 @@ export function bridge(emit) {
 }
 
 if (process.argv[1] === '--logseq-chats') {
-  const handle = bridge(event => process.stdout.write(JSON.stringify(event) + '\n'))
+  const handle = bridge(event => process.stdout.write(JSON.stringify(event) + '\n'), { retryApproval: true })
   const lines = createInterface({ input: process.stdin })
   lines.on('line', line => void handle(JSON.parse(line)))
   lines.on('close', () => { void handle({type:'cancel'}); process.exitCode = 0 })

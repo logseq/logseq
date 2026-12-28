@@ -35,6 +35,12 @@ let number id = J.number (float_of_int id)
 let array items = J.array (Array.of_list items)
 let send w data = w.write (Some (J.stringify (obj data) ^ "\n"))
 
+let registration_fields data =
+  let account = List.map (fun k -> k, J.string (str k data)) ["client"; "subject"] in
+  match Js.Dict.get (Option.get (J.decodeObject data)) "reconsent" with
+  | Some value when J.decodeBoolean value = Some true -> ("reconsent", value) :: account
+  | _ -> account
+
 let handle w data =
   match w.pending, data with
   | None, None -> close w
@@ -53,8 +59,7 @@ let handle w data =
           if String.starts_with ~prefix:"https://auth.openai.com/api/accounts/authorize?" url
           then Ui_services.env_open_url url else fail "auth"
       | "registration" ->
-          let fields = List.map (fun k -> k, J.string (read k)) ["client";"subject"] in
-          Platform.local_storage_set registration (J.stringify (obj fields))
+          Platform.local_storage_set registration (J.stringify (obj (registration_fields response)))
       | "connected" ->
           let capability k m =
             w.provider = ChatGPT || J.decodeBoolean (field k m) = Some true in
@@ -135,8 +140,9 @@ let sign_in provider endpoint receive =
               Platform.local_storage_set "chats.host" id; id in
         let saved = match Platform.local_storage_get registration with
           | None -> []
-          | Some raw -> let data = J.parseExn raw in List.map (fun k -> k,field k data) ["client";"subject"] in
-        ["host",J.string host; "callbackText",J.string (I18n.t "chats/return")] @ saved in
+          | Some raw -> registration_fields (J.parseExn raw) in
+        ["host", J.string host; "callbackText", J.string (I18n.t "chats/return");
+         "failureText", J.string (I18n.t "chats/auth"); "planText", J.string (I18n.t "chats/plan")] @ saved in
   run provider "signin" fields receive
 
 let text_limit = 512 * 1024
