@@ -7427,6 +7427,79 @@ let test_scoped_keyboard_selection () =
           (A.selected_uuids () = expected))
         [["linked"; "between"]; ["linked"; "between"; "target"]])
 
+let test_page_delta_cyclic_embed_source ~finish =
+  Page_delta.reset ();
+  let donor_shell =
+    {(block "donor" "Donor") with Model.block_db_id = Some 42}
+  in
+  let before = block "before" "Before child" in
+  let cyclic_host =
+    {(block "host" "") with Model.block_link = Some 42}
+  in
+  let embedded_parent =
+    {(block ~children:[before; cyclic_host] "parent" "Parent")
+      with Model.block_order = Some "parent-order"}
+  in
+  let embedded_donor =
+    {donor_shell with Model.block_children = [embedded_parent]}
+  in
+  let host =
+    {(block "host" "") with Model.block_link = Some 42;
+      block_embed_children = [embedded_donor]}
+  in
+  let parent =
+    {(block ~children:[before; host] "parent" "Parent")
+      with Model.block_order = Some "parent-order"}
+  in
+  let donor = {donor_shell with Model.block_children = [parent]} in
+  let anchor = block "anchor" "Anchor" in
+  let canon_parent = Wire.Map
+    [ Wire.kw "block/uuid", Wire.Uuid "parent"
+    ; Wire.kw "block/title", Wire.String "Parent"
+    ; Wire.kw "block/order", Wire.String "parent-order" ] in
+  let pair uuid order = Wire.Array [Wire.Uuid uuid; Wire.String order] in
+  let patch remove upsert = Wire.Map
+    [ Wire.kw "base-rev", Wire.Int 0
+    ; Wire.kw "remove", Wire.Array remove
+    ; Wire.kw "upsert", Wire.Array upsert ] in
+  let delta = Wire.Map
+    [ Wire.kw "rev", Wire.Int 77
+    ; Wire.kw "blocks", Wire.Map [Wire.Uuid "parent", canon_parent]
+    ; Wire.kw "deleted", Wire.Map []
+    ; Wire.kw "children", Wire.Map
+        [ Wire.Uuid "donor", patch [pair "parent" "parent-order"] []
+        ; Wire.Uuid "anchor", patch [] [pair "parent" "parent-order"] ]
+    ; Wire.kw "affected-keys", Wire.List [] ] in
+  let helpers =
+    { Page_delta.resolve = (fun bs -> Ui_task.resolve bs)
+    ; fill_embeds = (fun bs -> Ui_task.resolve bs)
+    ; merge_collapsed = (fun _ _ -> ())
+    ; refresh_page_fields = (fun p -> Ui_task.resolve p) } in
+  let complete outcome =
+    (match outcome with
+     | Page_delta.Applied page' ->
+         let rec find uuid blocks =
+           List.find_map (fun (b : Model.block) ->
+             if b.block_uuid = Some uuid then Some b else find uuid b.block_children)
+             blocks in
+         let moved = Option.bind (find "anchor" page'.Model.page_blocks)
+           (fun anchor -> find "parent" anchor.Model.block_children) in
+         let embedded_host = Option.bind moved (fun parent ->
+           find "host" parent.Model.block_children) in
+         check "Undo moves the structural parent out of a cyclic embed"
+           (match embedded_host with
+            | Some host -> host.Model.block_embed_children <> []
+            | None -> false)
+     | Page_delta.Unchanged | Page_delta.Failed ->
+         check "Cyclic embed undo delta applies to its page" false);
+    Page_delta.reset ();
+    finish ();
+    Ui_task.resolve () in
+  ignore (Ui_task.bind
+    (Page_delta.apply_to_page ~strict:false helpers
+       (page [donor; anchor]) delta)
+    complete)
+
 let test_embedded_undo ~finish =
   let module S = Editor_state in
   let module A = Editor_actions in
@@ -9075,6 +9148,7 @@ let () =
     ; Ui_dom_web_regression_test.desktop_create_reservation
     ; Ui_dom_web_regression_test.page_rename_route
     ; Theme_web_test.custom_css_graph_switch
+    ; test_page_delta_cyclic_embed_source
     ; test_embedded_undo
     ; test_embedded_enter
     ; test_annotation_writes
