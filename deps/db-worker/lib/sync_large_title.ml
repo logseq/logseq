@@ -384,12 +384,15 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
                       in
                       (* A replacement object can arrive while the confirmed
                          conn still holds the previous hydrated title. That
-                         value is stale server state, not a local edit, so
-                         the confirmed conn is always eligible while its
-                         object still matches. The display projection only
-                         inherits the download when it still has the same
-                         pre-download server value; a different value may be
-                         an unsynced local edit. *)
+                         value is stale server state, not a local edit. The
+                         confirmed conn is eligible while it still has the
+                         placeholder or another oversized title; a small
+                         inline title is newer authoritative content whose
+                         object removal can arrive in a later journal chunk.
+                         The display projection only inherits the download
+                         when it still has the same pre-download server
+                         value; a different value may be an unsynced local
+                         edit. *)
                       let server_title_before =
                         List.find_map
                           (fun (target, is_server) ->
@@ -412,9 +415,17 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
                               | Some before, Some current -> before = current
                               | _ -> false
                             in
+                            let server_has_large_title =
+                              is_server
+                              &&
+                              match title_string db eid with
+                              | Some title -> Db_sync_checksum.oversized_title title
+                              | None -> false
+                            in
                             if object_matches
-                               && (is_server || has_title_placeholder db eid
-                                   || display_matches_server)
+                               && (has_title_placeholder db eid
+                                   || display_matches_server
+                                   || server_has_large_title)
                             then Some eid
                             else None)
                       in
