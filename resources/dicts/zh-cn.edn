@@ -2408,6 +2408,7 @@
  :view/results "结果："
  :view/unlinked-references "未链接的引用"
 
+ :view.filter/add "添加筛选条件"
  :view.filter/clear "清除筛选条件"
  :view.filter/custom-date "自定义日期"
  :view.filter/empty "空"
