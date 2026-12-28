@@ -335,6 +335,8 @@ let () =
       [ {expr|(clojure.string/split "a::b::" #"::")|expr}, [ "a"; "b" ]
       ; {expr|(clojure.string/split "a  b\tc" #"\s+")|expr}, [ "a"; "b"; "c" ]
       ; {expr|(clojure.string/split "a.b" #"\.")|expr}, [ "a"; "b" ]
+      ; {expr|(clojure.string/split "a,b;c" #"(,|;)" 2)|expr}, [ "a"; "b;c" ]
+      ; {expr|(clojure.string/split "a,a,a" #"(?<=a)(,)" 3)|expr}, [ "a"; "a"; "a" ]
       ; {expr|(clojure.string/split "a:b:c" #":" 2)|expr}, [ "a"; "b:c" ]
       ; {expr|(clojure.string/split "a::" #":" -1)|expr}, [ "a"; ""; "" ]
       ; {expr|(clojure.string/split "abc" #"")|expr}, [ ""; "a"; "b"; "c" ]

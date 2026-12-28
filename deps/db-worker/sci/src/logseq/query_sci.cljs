@@ -17,6 +17,11 @@
   (-invoke [this k default] (-lookup this k default))
   IEquiv
   (-equiv [_ other] (and (instance? Entity other) (= eid (.-eid other))))
+  IComparable
+  (-compare [_ other]
+    (if (instance? Entity other)
+      (compare eid (.-eid other))
+      (throw (js/Error. "Cannot compare an entity with a non-entity"))))
   IHash
   (-hash [_] (hash eid)))
 
@@ -50,16 +55,31 @@
                   :transform (fn [v]
                                (if (and (sequential? v) (not (vector? v)))
                                  (let [items (vec (bounded check! v))]
-                                   (if (identical? v result)
-                                     items
-                                     (transit/tagged-value "list" items)))
+                                   (if (and (list? v) (not (identical? v result)))
+                                     (transit/tagged-value "list" items)
+                                     items))
                                  v))})]
     (transit/write writer result)))
 
+;; With captures re-find returns a vector. Use the complete match and
+;; restart on each suffix so anchored patterns keep their semantics.
+(defn- split-limited [check! s re limit]
+  (loop [remaining s parts []]
+    (if (= (inc (count parts)) limit)
+      (conj parts remaining)
+      (do
+        (check!)
+        (set! (.-lastIndex re) 0)
+        (if-let [match (.exec re remaining)]
+          (let [i (.-index match)]
+            (recur (subs remaining (+ i (count (aget match 0))))
+                   (conj parts (subs remaining 0 i))))
+          (conj parts remaining))))))
+
 ;; JavaScript split without the Unicode flag can cut a surrogate pair.
 (defn- split
-  ([s re] (split s re 0))
-  ([s re limit]
+  ([check! s re] (split check! s re 0))
+  ([check! s re limit]
    (cond
      (= "" re) (vec (js/Array.from s))
 
@@ -73,8 +93,11 @@
          (not (zero? limit)) (conj (into [""] chars) "")
          :else (into [""] chars)))
 
-     (and (regexp? re) (not (.-unicode re)))
-     (str/split s (js/RegExp. (.-source re) (str (.-flags re) "u")) limit)
+     (regexp? re)
+     (let [pattern (if (.-unicode re) re (js/RegExp. (.-source re) (str (.-flags re) "u")))]
+       (if (pos? limit)
+         (split-limited check! s pattern limit)
+         (str/split s pattern limit)))
 
      :else (str/split s re limit))))
 
@@ -116,7 +139,7 @@
                 'average #(/ (reduce + %) (count %))})
         ctx (sci/init {:interrupt-fn check!
                        :ns-aliases {'string 'clojure.string}
-                       :namespaces {'clojure.string {'split split}
+                       :namespaces {'clojure.string {'split (partial split check!)}
                                     'clojure.core {'= query-equal?
                                                    'not= (complement query-equal?)
                                                    'range (guard range)

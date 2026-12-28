@@ -4259,6 +4259,10 @@ let test_query_view_uses_normalized_rows () =
   check_projection "(pull ?b [*]) ?title" (Wire.Array [ uuid; title ]);
   check_projection "?title"
     ~transform:(kw "result-transform-edn",
+      Wire.String "(fn [rows] (map #(map string/upper-case %) rows))")
+    (Wire.String "RESOURCE BLOCK");
+  check_projection "?title"
+    ~transform:(kw "result-transform-edn",
       Wire.String "(fn [rows] [(list (first (first rows)))])")
     (Wire.Array [ title ])
 

@@ -340,6 +340,25 @@ let () =
     in
     Fest.deep_equal (apply {js|中文😀|js}) (Wire.Array [row 1]) Fest.expect;
     Fest.deep_equal (apply "changed") (Wire.Array [row 1; row 2; row 3]) Fest.expect);
+  Fest.test "SCI orders entity tuples by database id" (fun () ->
+    let row id = Wire.Array [Wire.Tagged ("datascript/Entity", Wire.Int id)] in
+    let result = Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+        "(fn [rows] (sort-by first rows))" [row 12; row 2] in
+    Fest.deep_equal result (Wire.Array [row 2; row 12]) Fest.expect;
+    let rejected source =
+      try
+        ignore (Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil) source [row 1]);
+        false
+      with Failure _ -> true
+    in
+    Fest.equal (rejected "(fn [[[e]]] (compare e 1))") true Fest.expect;
+    Fest.equal (rejected "(fn [[[e]]] (compare 1 e))") true Fest.expect);
+  Fest.test "SCI lazy rows use query arrays and explicit lists retain their tag" (fun () ->
+    let result = Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+        {|(fn [rows] (concat (map #(map string/upper-case %) rows) [(list "literal")]))|}
+        [Wire.Array [Wire.String "notes"]] in
+    Fest.deep_equal result
+      (Wire.Array [Wire.Array [Wire.String "NOTES"]; Wire.List [Wire.String "literal"]]) Fest.expect);
   Fest.test "SCI compares entity idents in either operand position" (fun () ->
     let entity_attr _ = function
       | "db/ident" -> Datascript.Keyword "logseq.class/Page"
