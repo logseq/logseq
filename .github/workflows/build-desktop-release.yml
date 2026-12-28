@@ -268,37 +268,16 @@ jobs:
           prefix: ${{ steps.switch.outputs.prefix }}
           key: ${{ steps.switch.outputs.key }}
           restore-keys: ${{ steps.switch.outputs.restore }}
-      - uses: ocaml/setup-ocaml@v3
-        if: runner.os == 'Windows' && !steps.deps.outputs.cache-matched-key
+      - name: Set up OCaml compiler and build tools
+        uses: ./.github/actions/setup-desktop-compiler
         with:
-          ocaml-compiler: ${{ env.OCAML_VERSION }}
-          windows-compiler: mingw
-          windows-environment: cygwin
-          opam-pin: false
-      - name: Install pinned opam and select local switch
-        if: runner.os != 'Windows' || steps.deps.outputs.cache-matched-key
-        env:
-          CACHE_HIT: ${{ steps.deps.outputs.cache-matched-key != '' }}
-        run: bash .github/scripts/desktop-opam.sh
-      - name: Make the OCaml tools independent of the Dune sandbox PATH
-        if: runner.os == 'Windows' && !steps.deps.outputs.cache-matched-key
-        shell: pwsh
-        run: |
-          # The virtual-library inspection action runs ocamlobjinfo without
-          # the switch PATH. Keep its imported libzstd beside the compiler.
-          $bin = (opam var bin).Trim()
-          $zstd = (opam exec -- where.exe libzstd.dll | Select-Object -First 1)
-          if (!$zstd) { throw 'Missing OCaml compression runtime' }
-          if ((Split-Path $zstd) -ne $bin) { Copy-Item $zstd $bin }
-          $env:PATH = "$env:SystemRoot\System32"
-          & "$bin\ocamlobjinfo.opt.exe" -help
+          source: desktop
+          exact: ${{ steps.deps.outputs.cache-hit }}
+          restored: ${{ steps.deps.outputs.cache-matched-key != '' }}
       - name: Install native theme generator dependencies
         run: pnpm install --dev --ignore-scripts --frozen-lockfile
       - name: Install workspace plugin bundler
         run: pnpm --dir deps/ui install --ignore-workspace --ignore-scripts --frozen-lockfile
-      - name: Pin Dune 3.24.2
-        if: steps.deps.outputs.cache-hit != 'true'
-        run: opam pin add --no-action --yes dune 3.24.2
       - name: Install worker dependencies
         id: worker
         if: steps.deps.outputs.cache-hit != 'true' && !startsWith(steps.deps.outputs.cache-matched-key, 'worker-')
@@ -356,6 +335,7 @@ jobs:
           # from the packaged apps. Dune rechecks sources on every build.
           path: &dune-path ${{ runner.temp }}/${{ steps.switch.outputs.family && 'native-build' || 'desktop-dune' }}
           key: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-${{ hashFiles('deps/ui/ocaml_host/dune', 'deps/ui/native/dune', 'deps/db-worker/bin/dune') }}
+          restore-keys: desktop-dune-${{ steps.switch.outputs.family }}${{ steps.switch.outputs.key }}-
       - name: Import Developer ID
         if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
         uses: apple-actions/import-codesign-certs@v3

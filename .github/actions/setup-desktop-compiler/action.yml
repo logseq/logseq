@@ -1,0 +1,73 @@
+name: Set up desktop OCaml compiler
+description: Reuse a clean compiler and build tools when no project switch is available.
+inputs:
+  restored:
+    description: A full or partial project switch was restored
+    required: true
+  exact:
+    description: The restored project switch already has all locked dependencies
+    required: true
+  source:
+    description: Trusted workflow for compiler archives (ci or desktop)
+    required: true
+outputs:
+  key:
+    description: Compiler identity for incremental builds
+    value: ${{ steps.compiler.outputs.key }}
+runs:
+  using: composite
+  steps:
+    - id: compiler
+      shell: bash
+      run: bash .github/scripts/desktop-compiler-key.sh >> "$GITHUB_OUTPUT"
+    - id: base
+      if: inputs.restored != 'true'
+      uses: ./.github/actions/restore-desktop-switch
+      with:
+        compiler-source: ${{ inputs.source }}
+        key: ${{ steps.compiler.outputs.key }}
+    - uses: ocaml/setup-ocaml@v3
+      if: runner.os == 'Windows' && inputs.restored != 'true' && steps.base.outputs.cache-hit != 'true'
+      with:
+        ocaml-compiler: ${{ env.OCAML_VERSION }}
+        windows-compiler: mingw
+        windows-environment: cygwin
+        opam-pin: false
+    - name: Install pinned opam and select local switch
+      if: runner.os != 'Windows' || inputs.restored == 'true' || steps.base.outputs.cache-hit == 'true'
+      shell: bash
+      env:
+        CACHE_HIT: ${{ inputs.restored == 'true' || steps.base.outputs.cache-hit == 'true' }}
+      run: bash .github/scripts/desktop-opam.sh
+    - name: Make the OCaml tools independent of the Dune sandbox PATH
+      if: runner.os == 'Windows' && inputs.restored != 'true' && steps.base.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        $bin = (opam var bin).Trim()
+        $zstd = (opam exec -- where.exe libzstd.dll | Select-Object -First 1)
+        if (!$zstd) { throw 'Missing OCaml compression runtime' }
+        if ((Split-Path $zstd) -ne $bin) { Copy-Item $zstd $bin }
+        $env:PATH = "$env:SystemRoot\System32"
+        & "$bin\ocamlobjinfo.opt.exe" -help
+    - name: Refresh package metadata for new dependencies
+      if: inputs.exact != 'true' && (inputs.restored == 'true' || steps.base.outputs.cache-hit == 'true')
+      shell: bash
+      run: opam update --repositories
+    - name: Pin Dune
+      if: inputs.exact != 'true' && steps.base.outputs.cache-hit != 'true'
+      shell: bash
+      run: opam pin add --no-action --yes dune 3.24.2
+    - name: Bootstrap Dune and Melange before project pins
+      if: inputs.restored != 'true' && steps.base.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        MELANGE: ${{ steps.compiler.outputs.melange }}
+      run: |
+        opam install --yes dune "melange.$MELANGE"
+        opam clean --download-cache --logs --repo-cache
+    - name: Archive clean build tools
+      continue-on-error: true
+      if: inputs.restored != 'true' && steps.base.outputs.cache-hit != 'true' && (inputs.source == 'desktop' || (github.event_name == 'push' && env.SUITE == 'native'))
+      uses: ./.github/actions/save-desktop-switch
+      with:
+        key: ${{ steps.compiler.outputs.key }}

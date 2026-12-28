@@ -259,10 +259,13 @@ jobs:
         run: bash .github/scripts/desktop-switch-archive.sh restore
 
       - &setup-ocaml
-        name: Install opam and select local switch
-        env:
-          CACHE_HIT: ${{ steps.opam-cache.outputs.cache-matched-key != '' || steps.unpack.outcome == 'success' }}
-        run: bash .github/scripts/desktop-opam.sh
+        name: Set up OCaml compiler and build tools
+        id: compiler
+        uses: ./.github/actions/setup-desktop-compiler
+        with:
+          source: ci
+          exact: ${{ steps.opam-cache.outputs.cache-hit == 'true' || steps.unpack.outcome == 'success' }}
+          restored: ${{ steps.opam-cache.outputs.cache-matched-key != '' || steps.unpack.outcome == 'success' }}
 
       - &root-deps
         name: Root pnpm deps
@@ -277,7 +280,6 @@ jobs:
         env:
           OPAM_INSTALL_LOCKED_PINS: '1'
         run: |
-          opam pin add --no-action --yes dune 3.24.2
           (cd deps/db-worker && sh scripts/install-opam-deps.sh)
           (cd deps/ui && sh scripts/install-opam-deps.sh)
           opam exec -- ocamlfind query lui.host
@@ -286,7 +288,7 @@ jobs:
       - &save-opam
         name: Save opam switch cache
         uses: actions/cache/save@v4
-        if: steps.opam-cache.outputs.cache-hit != 'true' && env.SUITE == 'native'
+        if: github.event_name != 'pull_request' && steps.opam-cache.outputs.cache-hit != 'true' && env.SUITE == 'native'
         with:
           path: |
             ~/.opam
@@ -356,7 +358,7 @@ jobs:
           path: &sdk-paths |
             deps/db-worker/_build/quickjs-sdk
             deps/ui/_build/quickjs-sdk
-          key: quickjs-${{ steps.opam-cache.outputs.cache-primary-key }}
+          key: quickjs-${{ steps.compiler.outputs.key }}
 
       - &quickjs
         name: QuickJS SDK contract
@@ -380,7 +382,7 @@ jobs:
       - &save-build
         name: Save incremental build cache
         uses: actions/cache/save@v4
-        if: steps.build-cache.outputs.cache-hit != 'true' && env.SUITE == 'native'
+        if: github.event_name != 'pull_request' && steps.build-cache.outputs.cache-hit != 'true' && env.SUITE == 'native'
         with:
           path: |
             deps/db-worker/_build
