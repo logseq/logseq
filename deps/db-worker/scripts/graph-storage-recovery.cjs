@@ -54,7 +54,7 @@ const query = (repo) =>
     let once = true
     DatabaseSync.prototype.prepare = function (sql) {
       const stmt = originalPrepare.call(this, sql)
-      if (once && /insert or replace into kvs/i.test(sql)) {
+      if (once && /insert into kvs/i.test(sql)) {
         once = false
         return {
           run(...args) {
@@ -110,7 +110,7 @@ const query = (repo) =>
       if (
         injection &&
         fault === 'insert' &&
-        /insert or replace into kvs/i.test(sql)
+        /insert into kvs/i.test(sql)
       ) {
         injection = false
         return {

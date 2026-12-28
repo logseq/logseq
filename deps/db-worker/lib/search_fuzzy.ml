@@ -6,7 +6,9 @@
    worker search path never calls them.
 *)
 (* transcribed verbatim from node_modules remove-accents@0.5.0 index.js characterMap *)
-let accent_map = [
+(* A list literal emits 460 nested objects and overflows the WebKit
+   worker parser before SQLite can initialize. *)
+let accent_map = [|
   ("À", "A");
   ("Á", "A");
   ("Â", "A");
@@ -466,18 +468,18 @@ let accent_map = [
   ("Й", "И");
   ("ё", "е");
   ("Ё", "Е");
-]
+|]
 
 (* Preserve the map's leftmost-first replacement order within each
    first-character bucket, including keys made of multiple codepoints. *)
 let accent_candidates =
   let buckets = Hashtbl.create 32 in
-  List.iter
-    (fun (key, replacement) ->
-       let first = key.[0] in
-       let candidates = Option.value (Hashtbl.find_opt buckets first) ~default:[] in
-       Hashtbl.replace buckets first ((key, replacement) :: candidates))
-    (List.rev accent_map);
+  for i = Array.length accent_map - 1 downto 0 do
+    let key, replacement = accent_map.(i) in
+    let first = key.[0] in
+    let candidates = Option.value (Hashtbl.find_opt buckets first) ~default:[] in
+    Hashtbl.replace buckets first ((key, replacement) :: candidates)
+  done;
   buckets
 
 let rec accent_key_matches s offset key j =

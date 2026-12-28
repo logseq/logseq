@@ -134,7 +134,7 @@ def main():
         "--ocaml-source", HERE.parent / "src/core/desktop_commands.ml",
         "--commands", HERE / "desktop_app.ml")
     if windows:
-        for name in ["logseq-db-worker.exe", "libffi-6.dll", "libgmp-10.dll", "libsqlite3-0.dll"]:
+        for name in ["logseq-db-worker.exe", "libffi-6.dll", "libgmp-10.dll", "libsqlite3-0.dll", "libzstd.dll"]:
             shutil.copy2(arguments.native_bin / name, app / name)
         print(app)
         return

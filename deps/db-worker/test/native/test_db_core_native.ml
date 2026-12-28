@@ -4093,7 +4093,8 @@ let kv_value_of_conn conn ident =
   | None -> None
 
 let sql_text = function
-  | Sqlite.Text s | Sqlite.Blob s -> normalize_embedded_uuids s
+  | Sqlite.Text s -> normalize_embedded_uuids s
+  | Sqlite.Blob b -> normalize_embedded_uuids (Sqlite.blob_to_string b)
   | Sqlite.Integer n -> Int64.to_string n
   | Sqlite.Float f -> string_of_float f
   | Sqlite.Null -> "null"

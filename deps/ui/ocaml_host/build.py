@@ -487,7 +487,7 @@ def build(output, lui_source=None, build_root=None, identity=None):
             opam_root = Path(subprocess.check_output(
                 ["opam", "var", "root"], text=True, env=build_environment).strip())
             mingw_bin = opam_root / ".cygwin/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin"
-            for library in ("libffi-6.dll", "libgmp-10.dll", "libsqlite3-0.dll"):
+            for library in ("libffi-6.dll", "libgmp-10.dll", "libsqlite3-0.dll", "libzstd.dll"):
                 shutil.copy2(mingw_bin / library, binaries)
             strip = opam_root / ".cygwin/root/bin/x86_64-w64-mingw32-strip.exe"
             if not strip.is_file():

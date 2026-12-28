@@ -52,6 +52,16 @@
     (fn read-transit-str* [s]
       (transit/read reader s))))
 
+(defn read-node-content
+  "Read local SQLite graph rows returned by better-sqlite3."
+  [content]
+  (read-transit-str
+   (if (string? content)
+     content
+     (.toString (.zstdDecompressSync (js/require "node:zlib") content
+                                     #js {:maxOutputLength 16777216})
+                "utf8"))))
+
 (defn db-based-graph?
   [graph-name]
   (when graph-name

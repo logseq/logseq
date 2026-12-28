@@ -802,6 +802,22 @@ let () =
      rtc-ws-url/server-list-file fields at all — the cljs nil?
      assertions become unnecessary; the kept keys are checked. *)
 
+  Fest.test "master graph content upgrades and reopens as UTF-8" (fun () ->
+      let path = Filename.concat (create_tmp_dir "zstd") "db.sqlite" in
+      let db = Sqlite.open_db ~path in
+      Graph_store.create_kvs_table db;
+      let text = String.make 4096 'x' ^ {js|中文🌏|js} in
+      Sqlite.exec db ~sql:"insert into kvs values (0,?,null),(1,'[]',null)"
+        ~bind:[|Sqlite.Text text|];
+      Graph_store.migrate db;
+      Sqlite.close db;
+      let db = Sqlite.open_db ~path in
+      Graph_store.migrate db;
+      let rows = Sync_upload.fetch_kvs_rows db (-1) 500 in
+      let formats = Sqlite.query db ~sql:"select typeof(content) from kvs order by addr" ~bind:[||] in
+      Sqlite.close db;
+      Fest.expect |> Fest.ok (rows = [0, text, None; 1, "[]", None]);
+      Fest.expect |> Fest.ok (formats = [[|Sqlite.Text "blob"|]; [|Sqlite.Text "text"|]]));
   Fest.test "db-worker-node-parse-args-ignores-host-and-port" (fun () ->
       reset_daemon_state ();
       let result =

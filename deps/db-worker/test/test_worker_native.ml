@@ -693,6 +693,61 @@ let graph_store_memory_tests () =
   Sqlite.close sql;
   Sys.remove path
 
+let graph_store_master_migration_test () =
+  let open Datascript in
+  let path = Filename.temp_file "master_graph" ".sqlite" in
+  let with_db f =
+    let sql = Sqlite.open_db ~path in
+    Fun.protect ~finally:(fun () -> Sqlite.close sql) (fun () -> f sql)
+  in
+  let title = String.make 2048 'x' ^ "中文🌏" in
+  let root = {|["^ ","~:schema",["^ "],"~:max-eid",1,"~:max-tx",536870913,"~:eavt",2,"~:aevt",3,"~:avet",4,"~:max-addr",5,"~:branching-factor",32,"~:ref-type","~:weak"]|} in
+  let keys = Printf.sprintf {|["^ ","~:keys",[[1,"~:probe/title","%s",536870913]]]|} title in
+  let reopen sql =
+    let conn = Option.get (Common_sqlite.restore_storage_conn (Graph_store.storage sql)) in
+    check "master title" (datoms (db conn) Eavt ~e:1 ~a:"probe/title" ()
+        |> Seq.exists (fun d -> d.v = String title));
+    conn
+  in
+  Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
+      with_db (fun sql ->
+          Common_sqlite.enable_wal ~manual_checkpoint:true sql;
+          Graph_store.create_kvs_table sql;
+          (* Master stores the branch addresses separately from its keys. *)
+          Sqlite.exec sql ~sql:{|insert into kvs values
+            (0,?,null),(1,'[]',null),(2,?,'[5]'),(3,?,null),(4,'["^ ","~:keys",[]]',null),(5,?,null)|}
+            ~bind:[|Sqlite.Text root; Sqlite.Text keys; Sqlite.Text keys; Sqlite.Text keys|];
+          ignore (reopen sql);
+          Sqlite.exec sql ~sql:"create trigger stop_upgrade before update on kvs when new.addr=3 \
+                                begin select raise(abort,'stop'); end" ~bind:[||];
+          (match Graph_store.migrate sql with
+           | exception Sqlite.Sqlite_error _ -> ()
+           | () -> failwith "migration should have rolled back");
+          check "no partial upgrade"
+            (Sqlite.query sql ~sql:"select 1 from kvs where typeof(content)='blob'" ~bind:[||] = []);
+          Sqlite.exec sql ~sql:"drop trigger stop_upgrade" ~bind:[||];
+          (* A surrounding transaction prevents VACUUM. The converted rows
+             remain readable and the next open retries space reclamation. *)
+          Sqlite.transaction sql (fun () -> Graph_store.migrate sql);
+          check "deferred vacuum"
+            (Sqlite.query sql ~sql:"select vacuum_pending from kvs_storage" ~bind:[||]
+             = [[|Sqlite.Integer 1L|]]);
+          check "branch addresses and frame"
+            (Sqlite.query sql ~sql:"select addresses,hex(substr(content,1,4)) from kvs where addr=2"
+               ~bind:[||] = [[|Sqlite.Text "[5]"; Sqlite.Text "28B52FFD"|]]);
+          check "all references resolve" (Sqlite_debug.find_missing_addresses sql = []));
+      with_db (fun sql ->
+          Graph_store.migrate sql;
+          check "vacuum completed on retry"
+            (Sqlite.query sql ~sql:"select vacuum_pending from kvs_storage" ~bind:[||]
+             = [[|Sqlite.Integer 0L|]]);
+          let conn = reopen sql in
+          ignore (transact_conn_string conn "[[:db/add 2 :probe/value 7]]"));
+      with_db (fun sql ->
+          let conn = reopen sql in
+          check "post-upgrade edit persisted" (datoms (db conn) Eavt ~e:2 ~a:"probe/value" ()
+              |> Seq.exists (fun d -> d.v = Int64 7L))))
+
 let graph_store_bulk_retract_test () =
   let open Datascript in
   let sql = Sqlite.open_db ~path:":memory:" in
@@ -1167,6 +1222,7 @@ let () =
   search_build_memory_tests ();
   agent_read_tests ();
   search_dirty_rebuild_test ();
+  graph_store_master_migration_test ();
   graph_store_bulk_retract_test ();
   graph_store_durability_tests ();
   graph_store_batch_listener_tests ();

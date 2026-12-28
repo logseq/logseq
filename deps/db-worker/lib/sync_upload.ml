@@ -41,16 +41,16 @@ let fetch_kvs_rows (db : Sqlite.db) last_addr limit
     ~bind:
       [| Sqlite.Integer (Int64.of_int last_addr)
        ; Sqlite.Integer (Int64.of_int limit) |]
-  |> List.filter_map (fun (row : Sqlite.row) ->
-         match row.(0), row.(1), row.(2) with
-         | Sqlite.Integer addr, Sqlite.Text content, addresses ->
-             Some
-               ( Int64.to_int addr
-               , content
-               , (match addresses with
-                  | Sqlite.Text a -> Some a
-                  | _ -> None) )
-         | _ -> None)
+  |> List.map (function
+         | [| Sqlite.Integer addr; content; addresses |] ->
+             let children =
+               match addresses with
+               | Sqlite.Text a -> Some a
+               | Sqlite.Null -> None
+               | _ -> failwith "Invalid snapshot addresses"
+             in
+             Int64.to_int addr, Sqlite.unpack_content content, children
+         | _ -> failwith "Invalid snapshot row")
 
 let count_kvs_rows (db : Sqlite.db) : int =
   match

@@ -3,14 +3,23 @@
    in callers, not here. *)
 type db
 
+type blob
+
 type bind =
   | Null
   | Integer of int64
   | Float of float
   | Text of string
-  | Blob of string
+  | Blob of blob
 
 type row = bind array
+
+val blob : string -> bind
+val blob_to_string : blob -> string
+
+(* Local graph content only. Text is uncompressed UTF-8 Transit, blobs are Zstd frames. *)
+val pack_content : string array -> bind array
+val unpack_content : bind -> string
 
 exception Sqlite_error of string
 

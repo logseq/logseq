@@ -2,6 +2,7 @@
   "Primary ns to interact with DB files with node.js based CLIs"
   (:require ["better-sqlite3" :as sqlite3]
             ["path" :as node-path]
+            ["node:zlib" :as zlib]
             [cljs-bean.core :as bean]
             [clojure.string :as string]
             [datascript.storage :refer [IStorage]]
@@ -23,7 +24,7 @@
   "Upsert addr+data-seq. Should be functionally equivalent to db-worker/upsert-addr-content!"
   [^js db data]
   (assert db ::upsert-addr-content!)
-  (let [insert (.prepare db "INSERT INTO kvs (addr, content, addresses) values ($addr, $content, $addresses) on conflict(addr) do update set content = $content, addresses = $addresses")
+  (let [insert (.prepare db "INSERT INTO kvs (addr, content, addresses) values ($addr, $content, $addresses) on conflict(addr) do update set content = $content, addresses = $addresses where kvs.content is not excluded.content or kvs.addresses is not excluded.addresses")
         insert-many (.transaction ^object db
                                   (fn [data]
                                     (doseq [item data]
@@ -35,10 +36,8 @@
   [db addr]
   (when-let [result (-> (query db (str "select content, addresses from kvs where addr = " addr))
                         first)]
-    (let [{:keys [content addresses]} (bean/->clj result)
-          addresses (when addresses
-                      (js/JSON.parse addresses))
-          data (sqlite-util/read-transit-str content)]
+    (let [addresses (some-> (.-addresses ^js result) js/JSON.parse)
+          data (sqlite-util/read-node-content (.-content ^js result))]
       (if (and addresses (map? data))
         (assoc data :addresses addresses)
         data))))
@@ -46,6 +45,15 @@
 (def store-profile-state
   "Optional map. When set, each sqlite -store records {:ms :n :nodes :series}."
   (atom nil))
+
+(defn- pack-content [data]
+  (let [text (sqlite-util/write-transit-str data)
+        size (js/Buffer.byteLength text)]
+    (if (<= 128 size 16777216)
+      (let [level (.-ZSTD_c_compressionLevel zlib/constants)
+            frame (zlib/zstdCompressSync text #js {:params (js-obj level 3)})]
+        (if (< (.-length frame) size) frame text))
+      text)))
 
 (defn- store-addr-content!
   [db addr+data-seq]
@@ -56,7 +64,7 @@
                                   (when-let [addresses (:addresses data)]
                                     (js/JSON.stringify (bean/->js addresses))))]
                   #js {:addr addr
-                       :content (sqlite-util/write-transit-str data')
+                       :content (pack-content data')
                        :addresses addresses}))
               addr+data-seq)]
     (upsert-addr-content! db data)))

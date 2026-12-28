@@ -1,10 +1,5 @@
-(* kvs-format storage, byte-compatible with
-   frontend.worker.db-core/new-sqlite-storage:
-
-     kvs (addr INTEGER primary key, content TEXT, addresses JSON)
-
-   content   = transit-encoded storage payload
-   addresses = JSON array of child node addrs (branch payloads only)
+(* Keep the master kvs layout. Local content can also be a Zstd frame.
+   The separate addresses column stays JSON so GC can traverse it directly.
 
    cljs-written branches store children only in the `addresses`
    column; OCaml stores them in content too. Restore merges the
@@ -32,10 +27,58 @@ let row_addr row =
 let row_text row i =
   match row.(i) with
   | Sqlite.Text s -> Some s
-  | Sqlite.Blob s -> Some s
+  | Sqlite.Blob s -> Some (Sqlite.blob_to_string s)
   | _ -> None
 
-let store db addr_payloads =
+(* Mark the format in the same transaction as the rewrites. A failed
+   migration leaves the old rows intact. Only client graphs are upgraded. *)
+let migrate db =
+  let rec rewrite after changed =
+    let rows =
+      Sqlite.query db
+        ~sql:"select addr, content from kvs where addr > ? and typeof(content)='text' \
+              order by addr limit 300"
+        ~bind:[| after |]
+      |> Array.of_list
+    in
+    if Array.length rows = 0 then changed
+    else begin
+      let packed = Sqlite.pack_content (Array.map (fun row -> Sqlite.unpack_content row.(1)) rows) in
+      let wrote = ref changed in
+      Array.iteri (fun i -> function
+        | Sqlite.Blob _ as frame ->
+            Sqlite.exec db ~sql:"update kvs set content=? where addr=?"
+              ~bind:[| frame; rows.(i).(0) |];
+            wrote := true
+        | _ -> ()) packed;
+      rewrite rows.(Array.length rows - 1).(0) !wrote
+    end
+  in
+  Sqlite.exec db ~sql:"create table if not exists kvs_storage \
+                       (version integer primary key, vacuum_pending integer not null)" ~bind:[||];
+  let vacuum_pending =
+    match Sqlite.query db ~sql:"select vacuum_pending from kvs_storage where version=1" ~bind:[||] with
+    | [[| Sqlite.Integer n |]] -> n <> 0L
+    | [] ->
+        Sqlite.transaction db (fun () ->
+            let changed = rewrite (Sqlite.Integer (-1L)) false in
+            Sqlite.exec db ~sql:"insert into kvs_storage values (1, ?)"
+              ~bind:[| Sqlite.Integer (if changed then 1L else 0L) |];
+            changed)
+    | _ -> failwith "Invalid graph storage version"
+  in
+  (* VACUUM needs extra disk space. Keep the converted graph usable and
+     retry reclamation on the next open if that space is unavailable. *)
+  if vacuum_pending then
+    try
+      Sqlite.checkpoint db;
+      Sqlite.exec db ~sql:"vacuum" ~bind:[||];
+      Sqlite.exec db ~sql:"update kvs_storage set vacuum_pending=0 where version=1" ~bind:[||];
+      Sqlite.checkpoint db
+    with Sqlite.Sqlite_error message ->
+      Worker_log.warn "graph-storage/vacuum-deferred" [ "error", message ]
+
+let store ~compressed db addr_payloads =
   (* cljs upsert-addr-content! wraps the batch in a single sqlite
      transaction — one fsync for all rows. Multi-row inserts keep the
      prepare/step count low; a per-row exec pays a fresh statement each
@@ -43,22 +86,27 @@ let store db addr_payloads =
      commit by hundreds of ms. Chunks stay under the sqlite variable
      limit (999) — 300 rows * 3 columns. *)
   let insert_chunk payload_chunk =
+    let texts = Array.of_list (List.map (fun (_, p) -> Storage_codec.encode p) payload_chunk) in
+    let contents =
+      if compressed then Sqlite.pack_content texts else Array.map (fun s -> Sqlite.Text s) texts
+    in
     let rows =
-      List.map
-        (fun (addr, payload) ->
-           let content = Storage_codec.encode payload in
+      List.mapi
+        (fun i (addr, payload) ->
            let addresses =
              match payload with
              | Storage_node (Persistent_sorted_set.Branch (_, children)) ->
                  Sqlite.Text (Storage_codec.encode_addresses (Array.to_list children))
              | _ -> Sqlite.Null
            in
-           [| Sqlite.Integer (Int64.of_string addr); Sqlite.Text content; addresses |])
+           [| Sqlite.Integer (Int64.of_string addr); contents.(i); addresses |])
         payload_chunk
     in
     let sql =
-      "insert or replace into kvs (addr, content, addresses) values "
+      "insert into kvs (addr, content, addresses) values "
       ^ String.concat "," (List.map (fun _ -> "(?, ?, ?)") rows)
+      ^ " on conflict(addr) do update set content=excluded.content, addresses=excluded.addresses \
+          where kvs.content is not excluded.content or kvs.addresses is not excluded.addresses"
     in
     Sqlite.exec db ~sql ~bind:(Array.concat rows)
   in
@@ -87,9 +135,10 @@ let restore_sized db addr =
   match rows with
   | [] -> None
   | row :: _ ->
-      (match row_text row 0 with
-       | None -> None
-       | Some content ->
+      (match row.(0) with
+       | Sqlite.Null -> None
+       | value ->
+           let content = Sqlite.unpack_content value in
            let payload = Storage_codec.decode content in
            (* cljs-written branch nodes have no :children in content;
               merge the addresses column. *)
@@ -147,7 +196,7 @@ let delete db addrs =
    (tail append) payload, so we buffer entries until one arrives and
    flush them as a single transaction. Reads during a buffered batch see
    pending payloads first. *)
-let storage db =
+let storage ?(compressed = true) db =
   (* Keep the batch separate from the committed read-through cache.
      Reversed entries preserve write order without repeated list append. *)
   let pending = ref [] in
@@ -250,7 +299,7 @@ let storage db =
     if !pending <> [] then begin
       let entries = List.rev !pending in
       persist (fun () ->
-          store db entries;
+          store ~compressed db entries;
           if List.exists (fun (addr, _) -> addr = "0") entries then
             root_cache := None;
           pending := [];

@@ -543,6 +543,7 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
                   must never remove that creator's storage. *)
                fresh_creation := Some preserve
              end;
+             Graph_store.migrate db;
              let sync_download = opt_bool "sync-download-graph?" false opts in
              (* cljs db-fix/check-and-fix-schema! right after
                 get-storage-conn, before datoms/initial-data. Skipped on

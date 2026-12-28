@@ -140,7 +140,7 @@ let read_blank_snapshot () =
     Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () ->
         Graph_store.create_kvs_table db;
         let conn = create_conn ~schema:(Db_schema.schema ()) () in
-        ignore (store ~storage:(Graph_store.storage db) (Conn.db conn));
+        ignore (store ~storage:(Graph_store.storage ~compressed:false db) (Conn.db conn));
         let rows =
           Sqlite.query db ~sql:"select addr, content, addresses from kvs order by addr" ~bind:[||]
           |> List.map (fun row ->
@@ -2729,7 +2729,8 @@ let rehydrate_fixture n =
         let obj_wire = Sync_large_title.large_title_object_wire (string_of_int eid) "txt" in
         ignore
           (Datascript.transact_conn conn
-             [ Add (Entity_id eid, Sync_large_title.large_title_object_attr,
+             [ Add (Entity_id eid, "block/title", String "")
+             ; Add (Entity_id eid, Sync_large_title.large_title_object_attr,
                     Ds_wire.value_of_transit obj_wire) ]);
         Wire.Array
           [ kw "db/add"; Wire.Int eid
@@ -2800,7 +2801,7 @@ let () =
      | _ -> false);
   let db = Datascript.db conn in
   check "a missing large title does not block later batches"
-    (title_of db 1 = None
+    (title_of db 1 = Some ""
      && List.for_all (fun eid -> title_of db eid = Some "title")
           (List.init 10 (fun i -> i + 2)))
 
@@ -2844,7 +2845,7 @@ let () =
   check "rehydration preserves local edits and replaced references"
     (title_of db 1 = Some "already restored"
      && title_of db 2 = Some "edited"
-     && title_of db 3 = None
+     && title_of db 3 = Some ""
      && title_of db 4 = Some "downloaded")
 
 let () =

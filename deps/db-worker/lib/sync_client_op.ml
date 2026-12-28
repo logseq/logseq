@@ -150,12 +150,13 @@ let col (r : Sqlite.row) i =
 let col_text r i =
   match col r i with
   | Sqlite.Text s -> s
-  | Sqlite.Blob s -> s
+  | Sqlite.Blob s -> Sqlite.blob_to_string s
   | _ -> invalid_arg "expected text column"
 
 let col_text_opt r i =
   match col r i with
-  | Sqlite.Text s | Sqlite.Blob s -> Some s
+  | Sqlite.Text s -> Some s
+  | Sqlite.Blob s -> Some (Sqlite.blob_to_string s)
   | _ -> None
 
 let col_int64 r i =

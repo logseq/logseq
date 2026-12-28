@@ -389,7 +389,7 @@ let rows_as_strings rows =
               | Sqlite.Integer n -> Int64.to_string n
               | Sqlite.Float f -> string_of_float f
               | Sqlite.Null -> "<null>"
-              | Sqlite.Blob b -> b))
+              | Sqlite.Blob b -> Sqlite.blob_to_string b))
     rows
 
 (* (deftest exec-sql-string-creates-schema-and-writes-data ...) *)
