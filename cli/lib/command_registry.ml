@@ -414,7 +414,7 @@ let options_for_command =
       Vec.of_array
         [|
           value "id" "id" "Property id";
-          value "name" "name" "Property name";
+          value "name" "name" "Property name (use with --id to rename)";
           value "type" "type" "Property type" ~choices:property_type_choices;
           value "cardinality" "cardinality" "Property cardinality"
             ~choices:cardinality_choices;

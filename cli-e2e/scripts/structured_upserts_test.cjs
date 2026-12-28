@@ -53,3 +53,29 @@ test('task dates, tag membership and inclusive ranges survive projection and pag
   assert.equal(cli('show', '--id', tag, '--linked-references', 'false')['linked-references'], undefined)
   assert.match(run(['show', '--page', 'Plan'], 'human'), /Scheduled: 2026-12-19/)
 })
+
+test('named page writes protect schemas and date properties resolve to journals', t => {
+  const { cli, run } = graph(t)
+  const [prop] = cli('upsert', 'property', '--name', 'Purchase', '--type', 'date').result
+  cli('upsert', 'tag', '--name', 'Inventory')
+  for (const name of ['Purchase', 'Inventory']) {
+    assert.throws(() => cli('upsert', 'page', '--page', name, '--update-tags', '["Task"]'), /property or tag/)
+  }
+  const show = () => cli('show', '--id', prop).root
+  assert.equal(show()['block/tags'].length, 1)
+  const ident = show()['db/ident']
+  cli('upsert', 'page', '--page', 'Phone', '--update-properties', '{"Purchase" "2020-10-24"}')
+  const page = () => cli('show', '--page', 'Phone').root
+  const original = page()[ident]['db/id']
+  assert.match(run(['show', '--page', 'Phone'], 'human'), /Oct 24th, 2020/)
+  cli('upsert', 'property', '--id', prop, '--name', 'Bought')
+  assert.equal(show()['block/title'], 'Bought')
+  assert.equal(show()['db/ident'], ident)
+  assert.equal(page()[ident]['db/id'], original)
+  cli('upsert', 'page', '--page', 'Phone', '--update-properties', '{"Bought" 20201025}')
+  const updated = page()[ident]['db/id']
+  assert.notEqual(updated, original)
+  assert.throws(() => cli('upsert', 'page', '--page', 'Phone',
+    '--update-properties', '{"Bought" 20200231}'), /Invalid journal date/)
+  assert.equal(page()[ident]['db/id'], updated)
+})
