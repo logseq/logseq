@@ -75,7 +75,8 @@ let current_lang () =
    and runtime strings already use the host's text representation. *)
 let tbl_of arr =
   let h = Hashtbl.create (Array.length arr) in
-  Array.iter (fun (k, v) -> Hashtbl.replace h k (Platform.decode_utf8_bytes v)) arr;
+  let decode s = Ui_text.of_utf8 s |> Ui_text.to_string in
+  Array.iter (fun (k, v) -> Hashtbl.replace h (decode k) (decode v)) arr;
   h
 
 let en_tbl = lazy (tbl_of Dicts_gen.en)
