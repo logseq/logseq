@@ -3262,8 +3262,8 @@ let handle_block_properties (block : BM.t) (db : db)
   in
   (block''', properties_tx @ pvalues_tx)
 
-(* Apply a title rewrite outside inline code and literal blocks. *)
-let map_outside_code format title transform =
+(* Imports preserve inline code. Editor input can resolve page links in it. *)
+let map_outside_code ?(inline_code = Fun.id) format title transform =
   let fields = Gp_mldoc.default_config_map format in
   let config =
     Json.stringify (Gp_mldoc.wire_obj (("inline_type_with_pos", Wire.Bool true) :: fields))
@@ -3271,9 +3271,9 @@ let map_outside_code format title transform =
   let source = Gp_utf8.encode title in
   let output = Buffer.create (String.length title) in
   let cursor = ref 0 in
-  let preserve start stop =
+  let emit rewrite start stop =
     Buffer.add_string output (transform (Gp_utf8.slice source !cursor ~end_:start ()));
-    Buffer.add_string output (Gp_utf8.slice source start ~end_:stop ());
+    Buffer.add_string output (rewrite (Gp_utf8.slice source start ~end_:stop ()));
     cursor := stop
   in
   let iter_nodes raw f =
@@ -3287,12 +3287,12 @@ let map_outside_code format title transform =
   in
   iter_nodes (Gp_mldoc.parse_json ~content:title ~config) (fun node start stop ->
     match node with
-    | String ("Src" | "Example") :: _ -> preserve start stop
+    | String ("Src" | "Example") :: _ -> emit Fun.id start stop
     | _ ->
       let text = Gp_utf8.slice source start ~end_:stop () in
       iter_nodes (Gp_mldoc.inline_parse_json ~text ~config) (fun inline lo hi ->
         match inline with
-        | String ("Code" | "Verbatim") :: _ -> preserve (start + lo) (start + hi)
+        | String ("Code" | "Verbatim") :: _ -> emit inline_code (start + lo) (start + hi)
         | _ -> ()));
   Buffer.add_string output (transform (Gp_utf8.slice source !cursor ()));
   Buffer.contents output

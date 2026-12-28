@@ -313,11 +313,32 @@ let resolve_input_refs conn parsed refs cached inline_ast =
       Gp_block.map_tag_tokens text rewrite_tags
     else rewrite_tags text
   in
+  (* Markdown omits links inside code spans from its reference list.
+     Desktop resolves those links while keeping source blocks literal. *)
+  let code_refs = ref [] in
+  let inline_code text =
+    Regexp.replace_all Db_content.page_ref_without_nested_re text
+      ~f:(fun ~match_ ~groups ~offset:_ ~input:_ ->
+        let name = Unicode.trim (Option.get groups.(1)) in
+        if name = "" then match_
+        else
+          let uuid =
+            if Ldb.is_uuid_string name then Some name
+            else Option.bind (input_page conn name) (fun page -> Ldb.uuid_value page "block/uuid")
+          in
+          match uuid with
+          | None -> match_
+          | Some uuid ->
+              code_refs := Vector [ Keyword "block/uuid"; Uuid uuid ] :: !code_refs;
+              Db_content.page_ref uuid)
+  in
   let title =
-    if (inline_tags <> [] || page_refs <> [])
-       && (String.contains title '`' || Common_util.str_includes title "~~~") then
-      Gp_exporter.map_outside_code "markdown" title rewrite
-    else rewrite title
+    match Block_map.attr_value parsed "logseq.property.node/display-type" with
+    | Some (Keyword ("code" | "math") | String ("code" | "math")) -> title
+    | _ when (inline_tags <> [] || page_refs <> [] || Common_util.str_includes title "[[")
+             && (String.contains title '`' || Common_util.str_includes title "~~~") ->
+        Gp_exporter.map_outside_code ~inline_code "markdown" title rewrite
+    | _ -> rewrite title
   in
   (* Hand the outliner resolved UUIDs so its title-based tag repair
      cannot conflate pages and classes with the same name. *)
@@ -327,7 +348,8 @@ let resolve_input_refs conn parsed refs cached inline_ast =
     | None -> ref_
   in
   let parsed = Block_map.put parsed "block/tags" (Vector (List.map by_uuid inline_tags)) in
-  let refs = Endpoint_block.dedupe_refs (List.map by_uuid (page_refs @ inline_tags)) in
+  let refs = Endpoint_block.dedupe_refs
+      (List.map by_uuid (page_refs @ inline_tags) @ List.rev !code_refs) in
   Block_map.put parsed "block/title" (String title), refs
 
 let prepare_input_block conn parse_options block =
