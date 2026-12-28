@@ -49,6 +49,11 @@ test('task dates, tag membership and inclusive ranges survive projection and pag
   assert.match(run(['list', 'task', ...both], 'human'), /2026-12-19.*2027-11-10/)
   const refs = cli('show', '--id', tag)['linked-references']
   assert.equal(refs.count, 1)
+  cli('upsert', 'page', '--page', 'Archive')
+  cli('upsert', 'block', '--target-page', 'Archive', '--content', 'Gone', '--update-tags', '["Q2"]')
+  assert.equal(cli('show', '--id', tag)['linked-references'].count, 2)
+  cli('remove', 'page', '--page', 'Archive')
+  assert.equal(cli('show', '--id', tag)['linked-references'].count, 1)
   assert.equal(refs.blocks[0]['db/id'], id)
   assert.equal(cli('show', '--id', tag, '--linked-references', 'false')['linked-references'], undefined)
   assert.match(run(['show', '--page', 'Plan'], 'human'), /Scheduled: 2026-12-19/)
@@ -78,4 +83,12 @@ test('named page writes protect schemas and date properties resolve to journals'
   assert.throws(() => cli('upsert', 'page', '--page', 'Phone',
     '--update-properties', '{"Bought" 20200231}'), /Invalid journal date/)
   assert.equal(page()[ident]['db/id'], updated)
+  const status = cli('list', 'property', '--include-built-in', 'true').items
+    .find(p => p['db/ident'] === 'logseq.property/status')
+  assert.throws(() => cli('upsert', 'property', '--id', status['db/id'], '--name', 'Changed'), /built-in/)
+  cli('upsert', 'property', '--name', 'Dates', '--type', 'date', '--cardinality', 'many')
+  cli('upsert', 'page', '--page', 'Phone', '--update-properties', '{"Dates" ["2024-02-29" 20250101]}')
+  const text = run(['show', '--page', 'Phone'], 'human')
+  assert.match(text, /Feb 29th, 2024/)
+  assert.match(text, /Jan 1st, 2025/)
 })
