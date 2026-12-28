@@ -270,18 +270,20 @@
   []
   (when-let [block (state/get-edit-block)]
     ;; text typed while the block becomes the comments area is saved first:
-    ;; it's the area's title
+    ;; it's the area's title. Should the block's save fail, the editor
+    ;; stays, its text as typed
     (let [reveal! (editor-handler/leave-once-saved
                    (fn []
                      (state/clear-edit!)
                      (reveal-comments-area! block {:focus-editor? true})
                      block)
-                   {:closes? true})]
-      (editor-handler/save-current-block!)
+                   {:closes? true})
+          saved (editor-handler/save-current-block!)]
       (p/do!
        (db-property-handler/set-block-property! (:db/id block)
                                                 :block/tags
                                                 comments-model/comments-tag-ident)
+       saved
        (reveal!)))))
 
 (defn add-comment-to-blocks!
@@ -299,10 +301,15 @@
            (current-edit-block-blank?))
     (set-current-block-as-comments-area!)
     (let [comment-targets (comment-shortcut-targets)]
-      (when (state/editing?)
-        (editor-handler/save-current-block!)
-        (state/clear-edit!))
-      (add-comment-to-blocks! comment-targets))))
+      (if (state/editing?)
+        ;; once the block's save has landed, text typed meanwhile saved
+        ;; first; should it fail, the editor stays, its text as typed
+        (editor-handler/save-current-block-then!
+         (fn []
+           (state/clear-edit!)
+           (add-comment-to-blocks! comment-targets))
+         {:closes? true})
+        (add-comment-to-blocks! comment-targets)))))
 
 (defn insert-comment!
   [comments-block content]
