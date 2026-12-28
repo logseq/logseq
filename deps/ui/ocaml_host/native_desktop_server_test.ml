@@ -852,7 +852,16 @@ let test_scoped_server () =
   pass "isolated scoped MCP access, revocation and server shutdown"
 
 let test_chats_route () =
+  let module C = Native_server_control in
+  let control = C.init ~lifecycle:unexpected_lifecycle fake_invoke in
+  ignore (C.stop control);
+  Unix.putenv "LOGSEQ_CHATS_ORIGIN" "http://localhost:3001/";
+  check (Result.is_error (C.start control) && (C.get_state control).server_status = "error")
+    "invalid Chats origin did not publish a startup error";
   Unix.putenv "LOGSEQ_CHATS_ORIGIN" "https://logseq.example";
+  check (C.start control = Ok () && (C.get_state control).server_status = "running")
+    "could not retry after correcting the Chats origin";
+  ignore (C.stop control);
   let server = Native_desktop_server.create ~lifecycle:ignore fake_invoke in
   let config = {Native_server_config.default with host="127.0.0.1"; port=0} in
   let port = Result.get_ok (Native_desktop_server.start server config) in

@@ -610,6 +610,12 @@ let browser_commit_probe scheduler =
   Runtime.current_repo := saved_repo
 
 let chat_context_probe () =
+  let id = "040c13cc-2240-425b-8c71-f204940812ff" in
+  let page = "[[" ^ id ^ "]]" in
+  let prefix = String.make 8192 'x' ^ " `" ^ page ^ "` " in
+  let lookup key = if key = id then Some "Tasks" else None in
+  check "native Chats resolves late references outside inline code"
+    (Chats_graph.display ~lookup (prefix ^ page) = prefix ^ "[[Tasks]]");
   let module C = Chats_client in
   let module G = Chats_graph in
   let module P = Chats_context in

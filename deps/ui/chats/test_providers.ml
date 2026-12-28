@@ -18,6 +18,7 @@ let ollama () =
     H.write_head res ~status ~headers:["Connection","close"];
     (match H.req_url req with
      | "/error" -> H.write res "not JSON\n"
+     | "/done" -> H.write res "data: {\"text\":\"Done\"}\n\n"
      | "/api/tags" -> H.write res {|{"models":[{"name":"local"},{"name":"external"}]}|}
      | "/api/ps" -> H.write res {|{"models":[{"name":"local","context_length":8192}]}|}
      | "/api/show" when str "model" (Yojson.Safe.from_string body) = "external" ->
@@ -37,6 +38,7 @@ let ollama () =
     let job = job ~seconds:5. in
     let endpoint = Printf.sprintf "http://127.0.0.1:%d" port in
     expect "auth" (fun () -> stream job ~ndjson:true (endpoint ^ "/error") `Null (fun _ -> assert false));
+    assert (stream job (endpoint ^ "/done") `Null (fun data -> Some (str "text" data)) = "Done");
     let models,ask = P.connect job (`Assoc ["provider",`String "ollama"; "endpoint",`String endpoint]) in
     assert (List.map (str "slug") models = ["local"]);
     let model = List.hd models in
@@ -44,6 +46,17 @@ let ollama () =
     assert (ask job model prepared ignore = ("Hi!",Some 7));
     Atomic.set truncated true;
     expect "incomplete" (fun () -> ask job model prepared ignore))
+
+let completed_stream () =
+  List.iter (fun (ndjson, packet) ->
+    let job = job ~seconds:5. in
+    set_transport job (fun _ ~url:_ ~headers:_ ~body:_ ~include_errors:_ emit ->
+      emit packet;
+      raise (Problem "network"));
+    let run handle = stream job ~ndjson "http://localhost" `Null handle in
+    assert (run (fun data -> Some (str "text" data)) = "Done");
+    expect "timeout" (fun () -> run (fun _ -> cancel job; Some "Done")))
+    [false, "data: {\"text\":\"Done\"}\n\n"; true, "{\"text\":\"Done\"}\n"]
 
 let anthropic () =
   Unix.putenv "ANTHROPIC_API_KEY" "fixture";
@@ -71,6 +84,20 @@ let anthropic () =
   stopped := false;
   expect "incomplete" (fun () -> run 123)
 
+let cancel_during_setup () =
+  let job = job ~seconds:5. and resources = ref None in
+  expect "timeout" (fun () ->
+    Chats_cli.with_setup (fun cwd ((a,_),(b,_)) ((c,_),(d,_)) e ->
+      resources := Some (cwd,[a;b;c;d;e]);
+      cancel job;
+      with_cancel job ignore (fun () -> assert false)));
+  let cwd, fds = Option.get !resources in
+  assert (not (Sys.file_exists cwd));
+  List.iter (fun fd ->
+    match Unix.fstat fd with
+    | exception Unix.Unix_error (Unix.EBADF,_,_) -> ()
+    | _ -> assert false) fds
+
 let cli () =
   let path = Filename.temp_file "chats-test" ".sh" in
   Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
@@ -84,6 +111,7 @@ echo '{"type":"result","subtype":"success","result":"Done","usage":{"input_token
 |});
     Unix.chmod path 0o700;
     Unix.putenv "LOGSEQ_CLAUDE_BIN" path;
+    cancel_during_setup ();
     let job = job ~seconds:5. in
     let models,ask = P.connect job (`Assoc ["provider",`String "claude"]) in
     assert (ask job (List.hd models) prepared ignore = ("Done",Some 10)))
@@ -92,4 +120,5 @@ let () =
   ollama ();
   anthropic ();
   if not Sys.win32 then cli ();
+  completed_stream ();
   print_endline "Ollama HTTP, Anthropic streaming and isolated CLI tests passed"

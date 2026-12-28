@@ -283,9 +283,10 @@ let rec start t config =
   stop t;
   let max_body_bytes = 1024 * 1024 in
   update_config t config;
-  let chats = match Sys.getenv_opt "LOGSEQ_CHATS_ORIGIN" with
-    | Some origin when config.host = "127.0.0.1" -> Some (Chats_bridge.create origin)
-    | _ -> None in
+  let ( let* ) = Result.bind in
+  let* chats = match Sys.getenv_opt "LOGSEQ_CHATS_ORIGIN" with
+    | Some origin when config.host = "127.0.0.1" -> Result.map Option.some (Chats_bridge.create origin)
+    | _ -> Ok None in
   let server =
     Http_server.create ~max_body_bytes ~error_headers:cors_headers
       (fun req res ->

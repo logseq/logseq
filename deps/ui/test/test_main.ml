@@ -8742,6 +8742,27 @@ let test_workflowy () =
     (try ignore (convert []); false with Invalid_argument _ -> true)
 
 let test_chat_registration () =
+  let id = "040c13cc-2240-425b-8c71-f204940812ff" in
+  let page = "[[" ^ id ^ "]]" in
+  let display = Chats_graph.display ~lookup:(fun key -> if key = id then Some "Tasks" else None) in
+  let long = String.make 8192 'x' ^ " " in
+  check "Chats matches backticks only inside a paragraph"
+    (display ("`open\n\n" ^ page ^ "\n\nclose`") = "`open\n\n[[Tasks]]\n\nclose`");
+  let other = "040c13cc-2240-425b-8c71-f204940812fe" in
+  let ref2 = "[[" ^ other ^ "]]" in
+  let lookup key = if key = id then Some "Tasks" else if key = other then Some ("My " ^ page) else None in
+  check "Chats keeps nested titles when both references occur in prose"
+    (Chats_graph.display ~lookup (ref2 ^ page) = "[[My [[Tasks]]]][[Tasks]]");
+  check "Chats stops at cyclic titles"
+    (Chats_graph.display ~lookup:(fun _ -> Some page) page = "[[" ^ page ^ "]]");
+  check "Chats keeps unknown and escaped references literal"
+    (display (ref2 ^ "\\" ^ page) = ref2 ^ "\\" ^ page);
+  check "Chats resolves references throughout long replies"
+    (display (long ^ page ^ long ^ page) = long ^ "[[Tasks]]" ^ long ^ "[[Tasks]]");
+  List.iter (fun code ->
+    check ("Chats leaves code literal " ^ code)
+      (display (code ^ "\n" ^ page) = code ^ "\n[[Tasks]]"))
+    ["`" ^ page ^ "`"; "``a`" ^ page ^ "``"; "~~~\n" ^ page ^ "\n~~~"];
   let module C = Chats_client in
   let module J = Js.Json in
   let sent = ref None in
