@@ -2419,12 +2419,14 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
       end
     end
   in
-  let measured = Hashtbl.create (List.length cols) in
+  (* A data refresh can replace the handlers on retained headers without
+     changing their frames. Keep measurements for the lifetime of this view. *)
+  let header_id = header_cell_id ?group_key inst in
   let start_resize c ~owner ~x (s : V.vstate) =
     let group = if is_pinned s c then pinned else free in
     let flexible col = flex_column inst col && not (V.Smap.mem col.V.c_id s.sized) in
     let width col =
-      if flexible col then Hashtbl.find_opt measured col.V.c_id
+      if flexible col then Hashtbl.find_opt inst.V.header_widths (header_id col)
       else Some (column_width s col) in
     let rec collect prefix = function
       | [] -> s
@@ -2448,10 +2450,10 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
         | Some p -> p.Tab_reorder.from_index = index
         | None -> false in
       let on_frame =
-        if not (flex_column inst c) then None else
+        if preview || not (flex_column inst c) then None else
         Some (fun (frame : Lui_event_payloads.frame) ->
           if frame.width > 0. then
-            Hashtbl.replace measured c.V.c_id (int_of_float (Float.round frame.width))) in
+            Hashtbl.replace inst.V.header_widths (header_id c) (int_of_float (Float.round frame.width))) in
       let wrapper =
         Ui_components.with_props [ Ui_components.Prop.position `relative ]
           (box ?on_frame ~background:(reactive (fun p ->

@@ -1015,6 +1015,42 @@ let () = Native_embed.with_entry_lock (fun () ->
     check "File covers show the format without repeating the caption"
       (labels = ["ZIP"; "PDF"])))
 
+let () = Native_embed.with_entry_lock (fun () ->
+  let module V = Views_state in
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=generic_profile ();
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let refresh = ref (fun () -> ()) in
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+    (fun ctx _ _ ->
+      let inst = V.make ~sched:ctx.Lui_ui.ui_scheduler ~kind:(V.KTagPage "network")
+          ~feature:"class-objects" ~owner:Wire.Nil in
+      let column = Views_table.builtin_column "block/title" "Tailscale名称" "string" () in
+      let data rows = Views_wire.VGrouped
+        [{gv=Wire.String "a"; grows=rows}; {gv=Wire.String "b"; grows=[]}] in
+      Signal.set inst.st {(V.get inst) with view_uuid="network"; columns=[column]; loading=false; data=data []};
+      refresh := (fun () -> Signal.set inst.st {(V.get inst) with data=data ["laptop"]});
+      Views_view.body_el inst) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    let flush () = ignore (Lui_app.flush app) in
+    let handles () = List.filter (fun id -> Lui_store.string_prop store id "style-class" =
+      Some "ls-table-resize-handle") (Lui_store.preorder store) in
+    let header id = Option.get (Lui_store.parent store (Option.get (Lui_store.parent store id))) in
+    ignore (Lui_app.start app); flush ();
+    let initial = handles () in
+    List.iter2 (fun id width ->
+      ignore (Lui_app.dispatch_event app (FrameChanged (header id,0.,0.,width,32.))))
+      initial [139.; 186.];
+    !refresh (); flush ();
+    check "Loading rows retains the header nodes" (handles () = initial);
+    let handle = List.hd (handles ()) in
+    let pointer x = Lui_protocol.{x;y=10.;button=0;modifiers=0;target_class=""} in
+    ignore (Lui_app.dispatch_event app (PointerDown (handle, pointer 135.)));
+    ignore (Lui_app.dispatch_event app (PointerMove (handle, pointer 155.)));
+    flush ();
+    check "Refreshed flexible headers resize from their own group's measured width"
+      (Lui_store.int_prop store (header handle) "width" = Some 159)))
+
 let test_table_column_fit ?(file = false) ?(windowed = false) kind = Native_embed.with_entry_lock (fun () ->
   let module V = Views_state in
   let store = Lui_store.create () in
