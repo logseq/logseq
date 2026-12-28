@@ -209,19 +209,21 @@ let () =
   Fest.Promise.test "partial-query-result-transform-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* _journals = seed_journals env in
+    let* journals = seed_journals env in
     let* () =
       create_query env
         "{:query [:find (pull ?p [:block/journal-day]) :where [?p \
          :block/journal-day ?day] [(<= 20200101 ?day 20200103)]] \
-         :result-transform (fn [rows] (filter (fn [row] (= 20200102 \
-         (:block/journal-day row))) rows))}"
+         :result-transform (fn [rows] (letfn [(keep-day? [row] \
+         (= 20200102 (:block/journal-day row)))] \
+         (into [] (filter keep-day?) rows)))}"
     in
     let* _ = assert_query_count env 1 in
     let* () = select_view env "Table View" in
     let* () =
       E2e_assert.have_count env ".custom-query-results .ls-table-row" 1
     in
+    let* _ = E2e_assert.is_visible_l (row_with env (journal_title (List.nth journals 1))) in
     Fixtures.validate_graph env)
 
 let () =

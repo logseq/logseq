@@ -309,6 +309,8 @@ jobs:
         if: env.SUITE == 'sdk' || env.SUITE == 'native'
         run: pnpm --dir libs install --ignore-workspace --frozen-lockfile
 
+      - uses: ./.github/actions/setup-query-sci
+
       - &restore-build
         name: Restore incremental build cache
         if: env.SUITE != 'sdk'
@@ -335,7 +337,7 @@ jobs:
         run: |
           opam exec -- dune build test/test_worker_native.exe test/native/test_search_native.exe
           _build/default/test/test_worker_native.exe
-          _build/default/test/native/test_db_native.exe test '^(misc-publish|outliner-core|gp-mldoc|gp-block|markdown-mirror|db-worker)$'
+          _build/default/test/native/test_db_native.exe test '^(misc-publish|outliner-core|gp-mldoc|gp-block|markdown-mirror|db-worker|render-resource)$'
           _build/default/test/native/test_search_native.exe
 
       - name: Configure Linux OCaml shared-object linking
@@ -429,21 +431,6 @@ jobs:
         env:
           LOGSEQ_UI_TEST_URL: http://localhost:3002
         run: node --test --test-name-pattern='Unicode page lookups|Zoom titles|editable title length|Only the zoomed' deps/ui/test/graph_config_browser_test.mjs
-
-      - name: Set up Java for db-sync
-        if: matrix.suite != 'sdk'
-        uses: actions/setup-java@v4
-        with:
-          distribution: zulu
-          java-version: '21'
-          cache: maven
-          cache-dependency-path: 'deps/**/deps.edn'
-
-      - name: Set up Clojure for db-sync
-        if: matrix.suite != 'sdk'
-        uses: DeLaGuardo/setup-clojure@13.5
-        with:
-          cli: '1.12.4.1618'
 
       - name: Resolve db-sync dependencies
         if: matrix.suite != 'sdk'
@@ -610,6 +597,8 @@ jobs:
       - *archive-switch
 
       - *js-deps
+
+      - uses: ./.github/actions/setup-query-sci
 
       - *restore-build
 

@@ -349,6 +349,7 @@ let regenerate ~serialize ~png ~pdf st =
 let save_text state =
   match state.content with
   | None -> ()
+  | Some content when String.trim content = "" -> ()
   | Some content ->
       let ext, mime =
         match state.fmt with

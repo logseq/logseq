@@ -316,6 +316,11 @@ let options_for_command =
           value "status" "status" "Task status";
           value "priority" "priority" "Task priority";
           value "content" "text" "Task content filter";
+          value "tags" "tags" "Require all comma-separated tags";
+          value "scheduled-from" "YYYY-MM-DD" "Scheduled on or after (inclusive)";
+          value "scheduled-to" "YYYY-MM-DD" "Scheduled on or before (inclusive)";
+          value "deadline-from" "YYYY-MM-DD" "Due on or after (inclusive)";
+          value "deadline-to" "YYYY-MM-DD" "Due on or before (inclusive)";
         |]
   | List_node ->
       Vec.append_array
@@ -326,7 +331,7 @@ let options_for_command =
             ~multi:true;
         |]
   | List_asset -> common_list_options list_asset_sort_choices
-  | Remove_block -> selector_options
+  | Remove_block | Remove_asset -> selector_options
   | Remove_page ->
       Vec.of_array
         [|
@@ -410,7 +415,7 @@ let options_for_command =
       Vec.of_array
         [|
           value "id" "id" "Property id";
-          value "name" "name" "Property name";
+          value "name" "name" "Property name (use with --id to rename)";
           value "type" "type" "Property type" ~choices:property_type_choices;
           value "cardinality" "cardinality" "Property cardinality"
             ~choices:cardinality_choices;

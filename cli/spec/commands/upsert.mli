@@ -150,7 +150,7 @@ type action =
       id : Cli_primitive.db_id option;
       uuid : Cli_primitive.uuid option;
       page : string option;
-      content : string option;
+      create_action : block_create option;
       update_properties : Property.assignment Rrbvec.t;
       clear_properties : Property.key Rrbvec.t;
       status_input : string option;

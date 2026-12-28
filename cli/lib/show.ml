@@ -596,29 +596,31 @@ let linked_ref_ids value =
         refs
   | _ -> Vec.empty
 
-let fetch_linked_references config repo root_id =
+let fetch_linked_references config repo root_id ~include_tagged =
   let open Cli_effect in
   bind (Transport.thread_api_get_block_refs config ~repo ~block_id:root_id)
     (fun refs ->
-      let rec pull_blocks acc remaining =
-        match Vec.pop_front remaining with
-        | None -> pure acc
-        | Some (id, rest) ->
-            bind
-              (Transport.thread_api_pull config ~repo
-                 ~selector:
-                   (Edn_util.expect_vector_t "show pull selector" pull_selector)
-                 ~lookup:(Edn_util.int64 id))
-              (fun value ->
-                let acc =
-                  if missing_entity value || property_value_block value then acc
-                  else Vec.push_back acc (Block.of_value value)
-                in
-                pull_blocks acc rest)
+      let ( let* ) = bind in
+      let* ids =
+        let linked = linked_ref_ids refs in
+        if not include_tagged then pure linked
+        else
+          let* tagged = Tagged_nodes.ids config repo (Vec.singleton (Edn_util.int64 root_id)) in
+          let seen = Hashtbl.create (Vec.length linked) in
+          Vec.iter (fun id -> Hashtbl.replace seen id ()) linked;
+          pure (Vec.append linked (Vec.filter (fun id -> not (Hashtbl.mem seen id)) tagged))
       in
-      bind
-        (pull_blocks Vec.empty (linked_ref_ids refs))
-        (fun blocks -> pure { count = Vec.length blocks; blocks }))
+      let pull id =
+        Transport.thread_api_pull config ~repo
+          ~selector:(Edn_util.expect_vector_t "show pull selector" pull_selector)
+          ~lookup:(Edn_util.int64 id)
+      in
+      let* entities = map_s pull ids in
+      let blocks = Vec.filter_map (fun value ->
+        if missing_entity value || property_value_block value
+           || Option.is_some (Edn_util.get value "logseq.property/deleted-at")
+        then None else Some (Block.of_value value)) entities in
+      pure {count = Vec.length blocks; blocks})
 
 let attach_children config repo ?max_depth root =
   match id_of root with
@@ -777,20 +779,11 @@ let rec resolve_linked_blocks ?(depth = 1) ?(visited = Vec.empty) config
       in
       if Vec.is_empty children then pure root
       else
-        let rec resolve_all acc remaining =
-          match Vec.pop_front remaining with
-          | None -> pure acc
-          | Some (child, rest) ->
-              bind
-                (resolve_linked_blocks ~depth:(depth + 1) ~visited config action
-                   child)
-                (fun child -> resolve_all (Vec.push_back acc child) rest)
-        in
-        bind (resolve_all Vec.empty children) (fun children ->
-            pure
-              (Edn_util.assoc "block/children"
-                 (Edn_util.vector_vec children)
-                 root))
+        map
+          (fun resolved ->
+            Edn_util.assoc "block/children" (Edn_util.vector_vec resolved) root)
+          (map_s (resolve_linked_blocks ~depth:(depth + 1) ~visited config action)
+             children)
 
 let nonblank_string = function
   | Some text when String.trim text <> "" -> Some text
@@ -1266,7 +1259,12 @@ let property_line metadata (key, _, value) =
   match property_title metadata key with
   | None -> None
   | Some title -> (
-      match property_value_items metadata value with
+      let values =
+        match Format_types.task_date_text key value with
+        | Some date -> Vec.singleton date
+        | None -> property_value_items metadata value
+      in
+      match values with
       | values when Vec.is_empty values -> None
       | values when Vec.length values = 1 ->
           Some (title ^ ": " ^ Vec.peek_front values)
@@ -1550,7 +1548,8 @@ let attach_linked_references config (action : action) root =
   else
     match id_of root with
     | Some root_id ->
-        bind (fetch_linked_references config action.repo root_id) (fun refs ->
+        bind (fetch_linked_references config action.repo root_id
+          ~include_tagged:(has_tag_ident root "logseq.class/Tag")) (fun refs ->
             pure (Some refs))
     | None -> pure (Some { count = 0; blocks = Vec.empty })
 
@@ -1558,17 +1557,10 @@ let resolve_linked_references config (action : action) = function
   | None -> Cli_effect.pure None
   | Some refs ->
       let open Cli_effect in
-      let rec resolve_all acc remaining =
-        match Vec.pop_front remaining with
-        | None -> pure acc
-        | Some (block, rest) ->
-            bind (resolve_linked_blocks config action block.Block.raw)
-              (fun raw ->
-                let block = Block.of_value raw in
-                resolve_all (Vec.push_back acc { block with Block.raw }) rest)
+      let resolve block =
+        map Block.of_value (resolve_linked_blocks config action block.Block.raw)
       in
-      bind (resolve_all Vec.empty refs.blocks) (fun blocks ->
-          pure (Some { refs with blocks }))
+      map (fun blocks -> Some { refs with blocks }) (map_s resolve refs.blocks)
 
 let rec collect_tree_ids root =
   let child_ids = children_of root |> Vec.concat_map collect_tree_ids in

@@ -110,12 +110,15 @@ let invoke config method_ args =
 
 let repo_value repo = Edn_util.string (Cli_primitive.string_of_repo repo)
 
+let caller_only options =
+  Edn_util.assoc "notify-clients?" (Edn_util.bool false) (Edn_util.any options)
+
 let thread_api_apply_outliner_ops config ~(repo : Cli_primitive.repo)
     ~(ops : Melange_edn_melange.vector Melange_edn_melange.t)
     ~(options : Melange_edn_melange.map Melange_edn_melange.t) =
   invoke config
     (thread_api_method "apply-outliner-ops")
-    (Vec.of_array [| repo_value repo; Edn_util.any ops; Edn_util.any options |])
+    (Vec.of_array [| repo_value repo; Edn_util.any ops; caller_only options |])
 
 let thread_api_backup_db_sqlite config ~(repo : Cli_primitive.repo) ~path =
   invoke config
@@ -245,7 +248,7 @@ let thread_api_export_edn config ~(repo : Cli_primitive.repo)
     ~(options : Melange_edn_melange.map Melange_edn_melange.t) =
   invoke config
     (thread_api_method "export-edn")
-    (Vec.of_array [| repo_value repo; Edn_util.any options |])
+    (Vec.of_array [| repo_value repo; caller_only options |])
 
 let thread_api_get_block_parents config ~(repo : Cli_primitive.repo) ~block_id =
   invoke config
@@ -311,7 +314,7 @@ let thread_api_validate_db config ~(repo : Cli_primitive.repo)
     ~(options : Melange_edn_melange.map Melange_edn_melange.t) =
   invoke config
     (thread_api_method "validate-db")
-    (Vec.of_array [| repo_value repo; Edn_util.any options |])
+    (Vec.of_array [| repo_value repo; caller_only options |])
 
 let thread_api_verify_and_save_e2ee_password config ~refresh_token ~password =
   invoke config

@@ -1015,33 +1015,43 @@ let () = Native_embed.with_entry_lock (fun () ->
     check "File covers show the format without repeating the caption"
       (labels = ["ZIP"; "PDF"])))
 
-let () = Native_embed.with_entry_lock (fun () ->
+let test_table_column_fit ?(file = false) ?(windowed = false) kind = Native_embed.with_entry_lock (fun () ->
   let module V = Views_state in
   let store = Lui_store.create () in
   let backend = Lui_protocol.{backend_profile=generic_profile ();
     apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
   let measure = !Platform.text_width_hook in
   let cell_id = ref "" in
-  let column = Views_table.builtin_column "block/title" "Value" "string" () in
+  let column = Views_table.builtin_column (if file then "file" else "block/title") "Value" "string" () in
+  let full = Views_wire.VFlat {rows=["a";"b"];count=2;previews=Hashtbl.create 0;qprops=[]} in
+  let saved_ops = !V.ops_ref in
+  if windowed then begin
+    Views_view.install_ops ();
+    V.install_ops { (V.ops ()) with o_full_action_rows = (fun _ done_ -> done_ (Ok full)) }
+  end;
   let app = Lui_app.create backend Model.initial (fun model _ -> model)
     (fun ctx _ _ ->
-      let inst = V.make ~sched:ctx.Lui_ui.ui_scheduler ~kind:(V.KQuery {block_uuid="query"})
-          ~feature:"query" ~owner:Wire.Nil in
+      let inst = V.make ~sched:ctx.Lui_ui.ui_scheduler ~kind
+          ~feature:(if windowed then "class-objects" else "query") ~owner:Wire.Nil in
       let state = V.get inst in
       List.iter (fun (id, value) -> Hashtbl.add state.blocks id
-        (Wire.Map [Wire.kw "block/title", Wire.String value]))
-        ["a", "narrow"; "b", "[wide](https://example.org/a-long-hidden-destination)"; "unrelated", "ignored"];
+        (Wire.Map [Wire.kw "block/title", Wire.String value;
+                   Wire.kw "logseq.property.asset/type", Wire.String "zip"]))
+        ["a", "narrow"; "b", (if file then "wide" else "[wide](https://example.org/a-long-hidden-destination)");
+         "unrelated", "ignored"];
       cell_id := Views_table.cell_id inst ~group_key:None "a" column.c_id;
       Signal.set inst.st {state with view_uuid="fit"; columns=[column]; sized=V.Smap.singleton column.c_id 180;
-        data=Views_wire.VFlat {rows=["a";"b"];count=2;previews=Hashtbl.create 0;qprops=[]}};
+        data=(if windowed then Views_wire.VFlat {rows=["a"];count=2;previews=Hashtbl.create 0;qprops=[]}
+              else full)};
       Views_table.table_el inst (V.get inst)) in
   Fun.protect ~finally:(fun () ->
+    V.ops_ref := saved_ops;
     Platform.text_width_hook := measure;
     ignore (Lui_app.dispose app)) (fun () ->
     let wide = ref 204.5 in
     Platform.text_width_hook := (fun ~font_family:_ ~font_size:_ labels ->
       Some (List.fold_left (fun w label -> max w (match label with
-        | "wide" -> !wide | "ignored" -> 700. | text when String.contains text '[' -> 700. | _ -> 32.)) 0. labels));
+        | "wide" | "wide.zip" -> !wide | "ignored" -> 700. | text when String.contains text '[' -> 700. | _ -> 32.)) 0. labels));
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
     let handle = List.find (fun id -> Lui_store.string_prop store id "style-class" =
       Some "ls-table-resize-handle") (Lui_store.preorder store) in
@@ -1081,6 +1091,11 @@ let () = Native_embed.with_entry_lock (fun () ->
     wide := 10.;
     click 220.; click 180.;
     check "A drag against the width limit cannot start a double-click" (width () = Some 500)))
+
+let () = test_table_column_fit ~file:true (Views_state.KTagPage "assets")
+let () = test_table_column_fit ~windowed:true (Views_state.KTagPage "tag")
+let () = List.iter (fun kind -> test_table_column_fit kind)
+  [Views_state.KQuery {block_uuid="query"}; Views_state.KTagPage "tag"]
 
 let () = Native_embed.with_entry_lock (fun () ->
   let module S = Editor_state in

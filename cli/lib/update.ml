@@ -508,7 +508,7 @@ let resolve_property_assignments invoke_config repo assignments =
     match Vec.pop_front remaining with
     | None -> pure (Ok acc)
     | Some (assignment, rest) ->
-        let need_type = Add.value_contains_string assignment.Property.value in
+        let need_type = Add.value_needs_type assignment.Property.value in
         bind
           (Add.resolve_property_ident_and_type ~selector:property_selector
              invoke_config repo ~need_type assignment.Property.key)
@@ -626,13 +626,8 @@ let resolve_update_ops invoke_config repo action block_uuids =
                                   ~remove_tag_ids ~update_properties
                                   ~remove_properties))))))
 
-let apply_outliner_ops invoke_config repo ops =
-  Transport.thread_api_apply_outliner_ops invoke_config ~repo
-    ~ops:(Edn_util.vector_t_vec ops)
-    ~options:(Edn_util.map_t_vec
-      (if Vec.length ops > 1 then
-         Vec.singleton (kw "outliner-op", kw "apply-outliner-ops")
-       else Vec.empty))
+let apply_outliner_ops config repo ops =
+  Add.apply_outliner_ops config repo (Add.resolve_named_inputs ops)
 
 let save_ops source_uuid = function
   | Some content ->

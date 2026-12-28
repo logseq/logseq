@@ -164,6 +164,12 @@ let default_entries =
           "logseq remove block --graph my-graph --uuid \
            7f0f4bb3-2e48-4b46-ae0f-18f52ef0f8be";
         |];
+      entry [| "remove"; "asset" |]
+        [|
+          "logseq remove asset --graph my-graph --id 123";
+          "logseq remove asset --graph my-graph --uuid \
+           7f0f4bb3-2e48-4b46-ae0f-18f52ef0f8be";
+        |];
       entry [| "remove"; "page" |]
         [|
           "logseq remove page --graph my-graph --page Home";

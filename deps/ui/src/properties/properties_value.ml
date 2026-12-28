@@ -679,7 +679,7 @@ let closed_value_popup ~on_dismiss content =
     [Ui_components.card_shadow;Ui_components.Prop.max_width_viewport 1.;
      Ui_components.Prop.max_height_viewport 1.;Ui_components.Prop.overflow `auto]
     (popover ~role:`dialog ~target:(Anchor { side = `below; source = Parent;
-                             align = `start; offset = (-3.); align_offset = 0. }) ~min_width:226 ~padding:0
+                             align = `start; offset = (-3.); align_offset = 0. }) ~min_width:128 ~max_width:320 ~padding:0
        ~background:"hsl(var(--popover))" ~foreground:"hsl(var(--popover-foreground))"
        ~border_color:"hsl(var(--border))" ~border_width:1 ~corner_radius:6
        ~style_class:"ui__popover-content ls-property-select-popup"
@@ -2140,7 +2140,7 @@ let closed_value_view ~panel ?(register_control = true) ?(icon_size = 18.) ~posi
                       Js.Promise.resolve ()))
              in
              load ();
-             (column ~min_width:224
+             (column ~min_width:128 ~max_width:320
                [ Sel.view ~compact:true ~show_empty_result:false
                    ~selected_keys:(Signal.value selected)
                    ~placeholder:(I18n.t1 "property/set-placeholder" (D.row_title row))

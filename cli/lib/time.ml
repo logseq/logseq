@@ -50,6 +50,15 @@ let utc_date_time time =
     int_of_float (Js.Date.getUTCMinutes time),
     int_of_float (Js.Date.getUTCSeconds time) )
 
+(* CLI date-only inputs use UTC midnight. File graph imports use local
+   midnight or a time of day. Display and range filters must agree. *)
+let task_date ms =
+  let time = time_of_epoch_ms ms in
+  if Int64.rem ms 86_400_000L = 0L then
+    let year, month, day, _, _, _ = utc_date_time time in
+    year, month, day
+  else local_date time
+
 let non_negative_diff ~start_time ~end_time =
   max 0. (Js.Date.getTime end_time -. Js.Date.getTime start_time)
 

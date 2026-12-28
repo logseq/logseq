@@ -228,11 +228,13 @@ let allowed_options_for_path path =
          [| "expand"; "include-built-in"; "with-classes"; "with-type" |])
   else if path2 path "list" "task" then
     Vec.append common_list_options
-      (option_names [| "status"; "priority"; "content" |])
+      (option_names [| "status"; "priority"; "content"; "tags"; "scheduled-from";
+                       "scheduled-to"; "deadline-from"; "deadline-to" |])
   else if path2 path "list" "node" then
     Vec.append common_list_options (option_names [| "tags"; "properties" |])
   else if path2 path "list" "asset" then common_list_options
-  else if path2 path "remove" "block" then option_names [| "id"; "uuid" |]
+  else if path2_any path "remove" (option_names [| "block"; "asset" |]) then
+    option_names [| "id"; "uuid" |]
   else if path2 path "remove" "page" then
     option_names [| "id"; "page"; "force" |]
   else if path2_any path "remove" (option_names [| "tag"; "property" |]) then
@@ -513,6 +515,23 @@ let validate_non_empty_csv_option key message options =
   | Some None -> Error (Error.invalid_options message)
   | _ -> Ok ()
 
+let validate_task_range field options =
+  let date key =
+    match option_value key options with
+    | None -> Ok None
+    | Some text -> (
+        match Time.parse_date_as_utc text with
+        | Some d when String.starts_with ~prefix:text (Time.rfc3339_millis d) ->
+            Ok (Some d)
+        | _ -> Error (Error.invalid_options ("--" ^ key ^ " expects YYYY-MM-DD")))
+  in
+  Error.bind (date (field ^ "-from")) (fun lower ->
+      Error.bind (date (field ^ "-to")) (fun upper ->
+          match lower, upper with
+          | Some a, Some b when Time.compare_time a b > 0 ->
+              Error (Error.invalid_options ("Reversed " ^ field ^ " date range"))
+          | _ -> Ok ()))
+
 let validate_list_node_values options =
   Error.bind
     (validate_non_empty_csv_option "tags"
@@ -552,7 +571,16 @@ let validate_task_metadata_options options =
 
 let validate_option_values path options =
   Error.bind (validate_selector_integer_values path options) (fun () ->
-      if path2 path "graph" "export" then Ok ()
+      if path2 path "remove" "asset" then
+        match
+          Vec.filter (fun (key, _) -> key = "id" || key = "uuid") options
+          |> Vec.to_list
+        with
+        | [] | [ (_, Some _) ] -> Ok ()
+        | _ ->
+            Error
+              (Error.invalid_options "Specify one --id or --uuid with a value")
+      else if path2 path "graph" "export" then Ok ()
       else if path2 path "list" "page" then
         Error.bind (validate_list_common_values list_page_sort_values options)
           (fun () ->
@@ -563,6 +591,11 @@ let validate_option_values path options =
       else if path2 path "list" "property" then
         validate_list_common_values list_property_sort_values options
       else if path2 path "list" "task" then
+        let ( let* ) = Error.bind in
+        let* () = validate_non_empty_csv_option "tags"
+          "list task --tags must include at least one non-empty value" options in
+        let* () = validate_task_range "scheduled" options in
+        let* () = validate_task_range "deadline" options in
         validate_list_common_values list_task_sort_values options
       else if path2 path "list" "node" then
         Error.bind (validate_list_node_values options) (fun () ->
@@ -600,14 +633,13 @@ let sync_config_key_or_error = function
       | None -> Error (Error.invalid_options ("unknown config key: " ^ raw)))
 
 let parsed_remove_command options = function
-  | "block" ->
+  | ("block" | "asset") as kind ->
+      let opts : Remove.block_opts =
+        { id_raw = option_value "id" options; uuid = option_value "uuid" options }
+      in
       Some
         (Cli_request.Remove
-           (Remove.Parsed_block
-              {
-                id_raw = option_value "id" options;
-                uuid = option_value "uuid" options;
-              }))
+           (if kind = "asset" then Remove.Parsed_asset opts else Parsed_block opts))
   | "page" ->
       Some
         (Remove
@@ -809,6 +841,11 @@ let parsed_list_command options = function
                 status = option_value "status" options;
                 priority = option_value "priority" options;
                 content = option_value "content" options;
+                tags = Option.fold ~none:Vec.empty ~some:parse_csv (option_value "tags" options);
+                scheduled_from = time_option "scheduled-from" options;
+                scheduled_to = time_option "scheduled-to" options;
+                deadline_from = time_option "deadline-from" options;
+                deadline_to = time_option "deadline-to" options;
               }))
   | "node" ->
       Some

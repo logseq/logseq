@@ -1014,6 +1014,7 @@
  :graph.validation/config-preferred-format-warning "is not used in DB graphs as there is only markdown mode."
  :graph.validation/config-property-pages-enabled-warning "is not used in DB graphs as all properties have pages."
  :graph.validation/config-unused-in-db-graphs-warning "is not used in DB graphs."
+ :graph.validation/invalid-blocks "Validation detected {1} invalid block(s). These blocks may be buggy."
  :graph.validation/invalid-blocks-detected "Validation detected {1} invalid block(s). These blocks may be buggy. Attempting to fix invalid blocks. Run validation again to see if they were fixed."
  :graph.validation/name-reserved-characters-warning "Graph name can't contain following reserved characters:"
  :graph.validation/name-reserved-error "Choose a different graph name. Names cannot start with “.” or “logseq_db_”, and “backup” and “Unlinked graphs” are reserved."
@@ -1379,7 +1380,9 @@
  :nav.all-pages/title "Pages"
 
  :node/built-in-cant-delete-error "Built-in nodes can't be deleted."
+ :node/built-in-cant-modify-error "Built-in nodes can't be modified."
  :node/new "New node"
+ :node/private-built-in-cant-modify-error "Built-in private nodes can't be modified."
 
  :notification/copied "Copied!"
 
@@ -1917,14 +1920,17 @@
  :property.status/in-review "In Review"
  :property.status/todo "Todo"
 
+ :property.validation/built-in-attributes "These attributes of a built-in property can't be changed."
  :property.validation/cant-convert-to-number "Can't convert \"{1}\" to a number."
  :property.validation/cant-remove-required "Can't remove required property."
  :property.validation/cant-set-self-value "Can't set this block itself as own property value."
+ :property.validation/convert-many "Failed to convert multiple property values."
  :property.validation/duplicate "Another property named \"{1}\" already exists."
  :property.validation/invalid-name "This is an invalid property name. A property name cannot start with page reference characters '#' or '[['."
  :property.validation/invalid-value "Property \"{1}\" has invalid value: {2}"
  :property.validation/many-to-one "This property can't change from multiple values to one value because it has existing data."
  :property.validation/protected "Property is protected and can't be deleted."
+ :property.validation/type-change-with-data "This property's type can't be changed because it has existing data."
 
  :property.view-type/gallery "Gallery View"
  :property.view-type/list "List View"
@@ -2224,6 +2230,7 @@
 
  :storage/db-worker-crashed-error "The database worker stopped unexpectedly. Please reload the app."
  :storage/invalid-data-writing "Invalid data writing to db!"
+ :storage/outdated-app "This version of Logseq is incompatible with your graph. Update Logseq before editing it."
  :storage/sqlitedb-error "SQLiteDB error: {1}"
  :storage/sqlitedb-import-error "SQLiteDB import error: {1}"
  :storage/sqlitedb-save-error "SQLiteDB save error: {1}"
