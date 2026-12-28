@@ -617,6 +617,19 @@ let start repo : unit Db_worker_effect.t =
 let repair_retry_delay_ms attempt =
   min 5000 (250 * (1 lsl min attempt 4))
 
+let recover_repair_failure (client : Sync_state.client) generation error =
+  Sync_state.with_graph_access (fun () ->
+      if client_is_active client && !(client.conn_gen) = generation then begin
+        Sync_util.set_last_sync_error client error;
+        match Wire.get "code" (Sync_util.ex_data error), client.ws with
+        | Some (Wire.Keyword "snapshot-journal-mismatch"), _ ->
+            (* Leave the socket open for a newer journal position. *)
+            broadcast_rtc_state_client client;
+            Db_worker_effect.pure ()
+        | _, Some ws -> Sync_state.ws_endpoint_close ws
+        | _, None -> Db_worker_effect.pure ()
+      end else Db_worker_effect.pure ())
+
 let rec repair_confirmed_base_with_retry ?through ?(retry_attempt = 0) repo
     (client : Sync_state.client) =
   let generation = !(client.conn_gen) in
@@ -655,8 +668,12 @@ let rec repair_confirmed_base_with_retry ?through ?(retry_attempt = 0) repo
                        Sync_state.with_graph_access (fun () ->
                            if client_is_active client && !(client.conn_gen) = generation then
                              Db_worker_effect.async (fun () ->
-                                  repair_confirmed_base_with_retry ?through
-                                    ~retry_attempt:(retry_attempt + 1) repo client)))
+                                  Db_worker_effect.catch
+                                    (repair_confirmed_base_with_retry ?through
+                                       ~retry_attempt:(retry_attempt + 1) repo client)
+                                    (fun error ->
+                                       recover_repair_failure client generation error
+                                       >>= fun () -> Db_worker_effect.error error))))
                 in
                 client.repair_retry_timer := Some timer;
                 Worker_log.warn "db-sync/repair-retry-scheduled"
@@ -698,17 +715,7 @@ let verify_upload_base repo (client : Sync_state.client) =
 let repair_upload_base repo (client : Sync_state.client) =
   let generation = !(client.conn_gen) in
   Db_worker_effect.catch (verify_upload_base repo client) (fun error ->
-      Sync_state.with_graph_access (fun () ->
-          if client_is_active client && !(client.conn_gen) = generation then begin
-            Sync_util.set_last_sync_error client error;
-            match Wire.get "code" (Sync_util.ex_data error), client.ws with
-            | Some (Wire.Keyword "snapshot-journal-mismatch"), _ ->
-                (* Leave the socket open for a newer journal position. *)
-                broadcast_rtc_state_client client;
-                Db_worker_effect.pure ()
-            | _, Some ws -> Sync_state.ws_endpoint_close ws
-            | _, None -> Db_worker_effect.pure ()
-          end else Db_worker_effect.pure ())
+      recover_repair_failure client generation error
       >>= fun () -> Db_worker_effect.error error)
 
 let wire_sync_repair () =
