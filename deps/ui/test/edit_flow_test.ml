@@ -5139,6 +5139,13 @@ let test_youtube_timestamp_selection (h : host) =
   |> Js.Promise.catch (fun _ -> Runtime.video_timestamp := previous;
     failwith "YouTube timestamp selection test failed")
 
+let wait_for_quick_add (h : host) uuid =
+  let rec wait remaining =
+    if Dialogs_state.is_open "quick-add" && S.editing_uuid () = Some uuid then Js.Promise.resolve true
+    else if remaining = 0 then Js.Promise.resolve false
+    else let* () = h.wait_ms 10 in wait (remaining - 1) in
+  wait 100
+
 let test_quick_add_opening (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -5164,10 +5171,8 @@ let test_quick_add_opening (h : host) =
     incr acquired; Some (fun () -> incr released));
   A.open_quick_add ();
   A.open_quick_add ();
-  let* () = h.wait_ms 25 in
-  let* () = settle h 40 in
-  check "Quick Add opens its dialog and edits its last existing note"
-    (Dialogs_state.is_open "quick-add" && S.editing_uuid () = Some "quick-note");
+  let* focused = wait_for_quick_add h "quick-note" in
+  check "Quick Add opens its dialog and edits its last existing note" focused;
   let support = !Keymap_data.quick_capture_support in
   let mac = Ui_services.env_is_mac () in
   let chord = EM.key_ev ~shift:true ~meta:mac ~ctrl:(not mac) "l" in
@@ -5317,7 +5322,8 @@ let test_quick_add_reuses_current_user_block (h : host) =
   let* () = Quick_add_state.refresh () in
   check "refresh keeps other authors' notes out of Quick Add"
     (draft_ids () = [ "offline"; "quick-note"; "second" ]);
-  let* () = h.wait_ms 25 in
+  let* focused = wait_for_quick_add h "second" in
+  check "Quick Add focuses the last draft before selecting it" focused;
   reset_editor ();
   A.select_single_in ~scope:"quick-add" "second";
   S.set (fun st -> { st with S.selected = S.String_set.add "nested" st.S.selected });
@@ -5376,7 +5382,8 @@ let test_quick_add_pending_indent (h : host) =
         worker.Worker_client.invoke_fn name args
     | _ -> worker.Worker_client.invoke_fn name args)};
   A.quick_add_open_dialog "qa-page" (tree ());
-  let* () = h.wait_ms 25 in
+  let* focused = wait_for_quick_add h note in
+  check "Quick Add focuses the note before indenting it" focused;
   let move ~shift text =
     Editor_keys.apply_input note (EI.Insert text);
     Editor_keys.apply_input note (EI.Key (EM.key_ev ~shift "Tab", false));
