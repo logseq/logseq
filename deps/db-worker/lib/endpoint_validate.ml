@@ -24,7 +24,9 @@ let validate_db_endpoint args =
              | _ -> true)
         | _ -> true
       in
-      Db_worker_effect.pure (Worker_db_validate.validate_db ~fix conn)
+      let notify = Option.bind (arg args 1) (fun opts -> Cljs_map.get opts "notify-clients?")
+        <> Some (Wire.Bool false) in
+      Db_worker_effect.pure (Worker_db_validate.validate_db ~notify ~fix conn)
 
 (* cljs checksum-diagnostics helper *)
 let checksum_diagnostics repo =

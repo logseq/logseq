@@ -764,6 +764,7 @@
         (throw (ex-info "Built-in nodes can't be modified"
                         {:type :notification
                          :payload {:message "Built-in nodes can't be modified"
+                                   :i18n-key :node/built-in-cant-modify-error
                                    :type :error}})))
       (let [*txs-state (atom [])
             block' (if (de/entity? block)
@@ -1753,6 +1754,7 @@
           (throw (ex-info "Built-in nodes can't be modified"
                           {:type :notification
                            :payload {:message "Built-in nodes can't be modified"
+                                     :i18n-key :node/built-in-cant-modify-error
                                      :type :error}})))))
     (let [db @conn
           current-blocks (map (fn [block]

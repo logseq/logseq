@@ -5773,9 +5773,12 @@ let () =
     (fun () ->
       let run_validate response_transit assert_result =
         let server =
-          invoke_server (fun method_ _body ->
-              if method_ = "thread-api/validate-db" then
-                response_transit
+          invoke_server (fun method_ body ->
+              if method_ = "thread-api/validate-db" then (
+                let args = expect_some "validation args" (Edn_util.as_seq (invoke_args body)) in
+                expect_bool "CLI validation stays in the calling terminal" true
+                  (Edn_util.get_bool (Vec.nth args 1) "notify-clients?" = Some false);
+                response_transit)
               else "null")
         in
         with_server server (fun base_url ->
@@ -6480,6 +6483,8 @@ let () =
                 expect_some "export args" (Edn_util.as_seq (invoke_args body))
               in
               let options = Vec.nth args 1 in
+              expect_bool "CLI export stays in the calling terminal" true
+                (Edn_util.get_bool options "notify-clients?" = Some false);
               let export_type =
                 expect_some "export type"
                   (Option.bind

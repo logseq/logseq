@@ -224,8 +224,8 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
      A stale preview must never modify editor history or reach sync. *)
   let expected = Cljs_map.get opts "outliner/expected-tx" in
   (* Request-local delivery preferences must not enter transaction metadata. *)
-  let notify = Cljs_map.get opts "notify-on-error?" <> Some (Wire.Bool false) in
-  let opts = Cljs_map.dissoc_list opts ["outliner/expected-tx"; "notify-on-error?"] in
+  let notify = Cljs_map.get opts "notify-clients?" <> Some (Wire.Bool false) in
+  let opts = Cljs_map.dissoc_list opts ["outliner/expected-tx"; "notify-clients?"] in
   if Option.fold ~none:false ~some:(fun tx -> tx <> Wire.Int (Conn.db conn).max_tx) expected then
     Db_worker_effect.pure (Wire.Map [Wire.keyword "result",
       Wire.Map [Wire.keyword "conflict", Wire.Bool true]])
