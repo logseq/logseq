@@ -1031,6 +1031,11 @@ let test_reference_preview (h : host) =
           [W.Array [W.kw "resource"; key], W.Map [W.kw "value", path;
              W.kw "watch", W.Map [W.kw "all?", W.Bool false;
                W.kw "keys", W.Array [Subs_state.watch_key_uuid "entity" parent]]]]])
+    | "thread-api/get-page-blocks-tree",[_;W.Int 61;_] ->
+        Js.Promise.resolve (W.Array [W.Map [
+          W.kw "db/id", W.Int 61; W.kw "block/uuid", W.Uuid target;
+          W.kw "logseq.property/heading", W.Bool true;
+          W.kw "block/children", W.Array [summary child "Nested block"] ]])
     | "thread-api/get-page-blocks-tree",_ ->
         if !failed_tree then h.reject_promise "preview tree transport"
         else Js.Promise.resolve (if !empty then W.Array [] else body)
@@ -1074,6 +1079,15 @@ let test_reference_preview (h : host) =
      | Some (repo, _, counts) -> repo = h.repo && Hashtbl.find_opt counts child = Some (Counts.Block_count 3)
      | None -> false);
   Counts.current := saved_counts;
+  let link = {(Test_check.block "link" "") with Model.block_link=Some 61} in
+  let* outline = Ops.fill_embed_children h.repo [] (ref Editor_state.String_set.empty)
+      [Test_check.block ~children:[link] parent "Containing Page"] in
+  check "Initial embed loading places the heading at its host depth and nests its child"
+    (match outline with
+     | [{block_children=[{block_embed_children=[root]; _}]; _}] ->
+         Model.heading_level root = Some 3 &&
+         List.map (fun (b : Model.block) -> b.block_level) root.block_children = [3]
+     | _ -> false);
   let check_embed size =
     requested_counts := [];
     let nested = List.init (size - 2) (fun index ->
