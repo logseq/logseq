@@ -325,17 +325,24 @@ let exclusive_kind = function
 
 (* Drag and invoke commands use singleton host-side input/promise state.
    Reject a second concurrent singleton operation while still letting reads
-   and short input commands bypass a long wait on another connection. *)
+   and short input commands bypass a long wait on another connection. A click
+   also conflicts with an active drag: its button release clears the shared
+   pointer state before the scripted drag finishes. *)
+let commands_conflict active cmd =
+  match active, cmd with
+  | Drag _, Click _ -> true
+  | _ ->
+      (match exclusive_kind active, exclusive_kind cmd with
+       | Some active_kind, Some cmd_kind -> active_kind = cmd_kind
+       | _ -> false)
+
 let exclusive_conflict server cmd =
-  match exclusive_kind cmd with
-  | None -> false
-  | Some kind ->
-      List.exists
-        (fun client ->
-           match client.stage with
-           | Running (other, _) when exclusive_kind other = Some kind -> true
-           | _ -> false)
-        server.clients
+  List.exists
+    (fun client ->
+       match client.stage with
+       | Running (active, _) -> commands_conflict active cmd
+       | _ -> false)
+    server.clients
 
 let max_clients = 8
 
