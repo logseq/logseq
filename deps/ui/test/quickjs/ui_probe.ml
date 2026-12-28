@@ -120,6 +120,46 @@ let runtime_urls application root =
   in
   List.rev (walk root [])
 
+let plugin_viewport_probe application scheduler =
+  let scope = Signal.scope "plugin-viewport-probe" in
+  let context = Lui_ui.context application scope in
+  let button icon children = Plugin_ui.Button {
+    label = "Send"; on_press = 1; variant = Primary; icon; children } in
+  let view token child = Plugin_ui.Scroll {
+    child; viewport = Some (`End, token); orientation = Scroll_vertical } in
+  let tree = view 0 (button None [||]) in
+  let state = Signal.state scheduler tree in
+  let dispatch ~slot:_ ~args:_ = () in
+  let root = Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value state) [] tree) in
+  let rec find prop node =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node
+          |> Option.map (Lui_protocol.Property_map.mem prop) with
+    | Some true -> Some node
+    | _ -> List.find_map (find prop) (Lui_runtime.children application node) in
+  let viewport () = Option.get (find Lui_protocol.ScrollEndPin root) in
+  let compact () =
+    match find Lui_protocol.HeightValue root with
+    | None -> false
+    | Some node ->
+        let props = Hashtbl.find application.Lui_runtime.runtime_properties node in
+        Lui_protocol.Property_map.find_opt Lui_protocol.HeightValue props = Some (Lui_protocol.IntValue 28) in
+  let update tree = Signal.set state tree; ignore (Lui_runtime.flush application) in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let original = viewport () in
+  check "plugin text button uses the compact height" (compact ());
+  update (view 0 (button (Some "plus") [||]));
+  check "plugin icon button uses the compact height" (compact ());
+  check "changing content preserves the viewport" (original = viewport ());
+  update (view 1 (button None [| probe_text "Preview" |]));
+  check "reset token replaces the viewport" (original <> viewport ());
+  check "composite buttons size to their content" (not (compact ()));
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state)
+
 let wheel_registration_probe application scheduler =
   let scope = Signal.scope "wheel-registration-probe" in
   let context = Lui_ui.context application scope in
@@ -128,7 +168,7 @@ let wheel_registration_probe application scheduler =
     | Plugin_ui.Canvas canvas -> Plugin_ui.Canvas { canvas with on_wheel = Some 0 }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
+  let tree = Plugin_ui.Scroll { child = canvas; viewport = None; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatch ~slot:_ ~args:_ = () in
   let root =
@@ -153,7 +193,7 @@ let wheel_delivery_probe application scheduler =
         Plugin_ui.Canvas { canvas with on_wheel = Some 0; offset_x = 10.; scale = 2. }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
+  let tree = Plugin_ui.Scroll { child = canvas; viewport = None; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatched = ref [] in
   let dispatch ~slot:_ ~args = dispatched := args :: !dispatched in
@@ -236,7 +276,7 @@ let wheel_zoom_probe application scheduler =
         Plugin_ui.Canvas { canvas with zoom_enabled = true; on_viewport = Some 0 }
     | _ -> assert false
   in
-  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
+  let tree = Plugin_ui.Scroll { child = canvas; viewport = None; orientation = Plugin_ui.Scroll_vertical } in
   let tree_state = Signal.state scheduler tree in
   let dispatched = ref [] in
   let dispatch ~slot:_ ~args = dispatched := args :: !dispatched in
@@ -569,11 +609,127 @@ let browser_commit_probe scheduler =
   Layout_state.st_ref := saved_state;
   Runtime.current_repo := saved_repo
 
+let chat_context_probe () =
+  let module C = Chats_client in
+  let module G = Chats_graph in
+  let module P = Chats_context in
+  let model : C.model = {provider=Anthropic; slug="tiny"; name="Tiny"; window=4096; vision=false; pdf=false} in
+  let contains s part = List.exists (String.starts_with ~prefix:part) (String.split_on_char '\n' s) in
+  let calls = ref [] and events = ref [] in
+  let worker : C.worker = {provider=Anthropic; pending=None; write=Option.iter (fun line ->
+    calls := Js.Json.parseExn line :: !calls)} in
+  Hashtbl.add C.workers Anthropic worker;
+  let call () = List.hd !calls in
+  let request () = Option.get worker.pending in
+  let input () = C.field "input" (call ()) |> Js.Json.decodeArray |> Option.get |> Array.to_list
+      |> List.map (C.str "content") in
+  let reply id text =
+    C.handle worker (Some (C.obj ["id", C.number id; "type", Js.Json.string "complete";
+                                  "text", Js.Json.string text])) in
+  let complete text = reply (request ()).id text in
+  let t = P.create () in
+  P.bind t model;
+  let pair i =
+    let body prefix = prefix ^ string_of_int i ^ " " ^ String.make 312 'x' in
+    [{G.role=User; text=body "question"}; {G.role=Assistant; text=body "answer"}] in
+  let history = List.init 10 pair |> List.concat in
+  let send history =
+    let run = Result.get_ok (P.prepare t ~model ~history ~grant:None ~files:[]
+      [{G.role=User; text="Live instructions"}]) in
+    run (fun event -> events := event :: !events) in
+  P.prefetch t model history;
+  let first = request () in
+  check "background compaction is tool-free and stays off the transcript"
+    (first.background && Js.Json.decodeArray (C.field "tools" (call ())) = Some [||] &&
+     Js.Json.decodeArray (C.field "files" (call ())) = Some [||] && !events = []);
+  let cancel = send history in
+  check "a foreground request preempts background work"
+    ((request ()).id <> first.id && C.str "type" (List.nth !calls 1) = "cancel" &&
+     List.length (input ()) = 21);
+  reply first.id "Stale";
+  check "late summary cannot replace a live request" (t.covered = 0 && !events = []);
+  cancel ();
+  P.prefetch t model history;
+  complete "Original decisions";
+  let covered = t.covered in
+  check "summary replaces complete old pairs only" (covered > 0 && covered mod 2 = 0 &&
+    List.drop 1 (P.project t history) = List.drop covered history && List.length history = 20);
+  let more = history @ List.concat (List.init 12 (fun i -> pair (i+10))) in
+  let cancel = send more in
+  let prompt = List.hd (input ()) in
+  check "incremental summary uses the previous summary and excludes live input"
+    (contains prompt "Original decisions" && not (contains prompt "question0 ") &&
+     not (contains prompt "Live instructions") && !events = []);
+  complete "Updated decisions";
+  if t.covered = covered then complete "Updated decisions";
+  check "only the actual request sees the summary, recent messages and current prompt"
+    (t.covered > covered && List.hd (List.rev (input ())) = "Live instructions" &&
+     contains (List.hd (input ())) "Updated decisions" &&
+     List.nth (List.rev (input ())) 1 = (List.hd (List.rev more)).text && !events = []);
+  cancel ();
+  P.bind t {model with slug="other"};
+  check "a model change drops the old summary" (P.project t history = history);
+  let cancel = send more in
+  let reject reason =
+    C.handle worker (Some (C.obj ["id",C.number (request ()).id; "type", Js.Json.string "error";
+                                   "reason",Js.Json.string reason])) in
+  reject "network";
+  check "a failed blocking summary never advances history"
+    (t.covered = 0 && worker.pending = None && !events = [C.Error "network"]);
+  cancel ();
+  events := [];
+  let run = Result.get_ok (P.prepare t ~model ~history ~grant:None ~files:[]
+    [{G.role=User; text="New prompt"}]) in
+  let cancel = run (fun event -> events := event :: !events) in
+  check "large cloud turns request a token count before inference"
+    (Js.Json.decodeNumber (C.field "countLimit" (call ())) = Some (float (P.budget model)));
+  reject "context-overflow";
+  check "token overflow triggers compaction before retrying" (contains (List.hd (input ())) "User: question0");
+  complete "Summary";
+  check "the retry is counted even if the estimate has fallen below the threshold"
+    (Js.Json.decodeNumber (C.field "countLimit" (call ())) = Some (float (P.budget model)));
+  reject "context-overflow";
+  check "repeated provider overflow stops without replaying the turn"
+    (worker.pending = None && !events = [C.Error "large"]);
+  cancel ();
+  P.reset t;
+  P.bind t model;
+  let long_pair = [{G.role=User; text="Old"}; {role=Assistant; text=String.make 6400 'a'}] in
+  P.prefetch t model long_pair;
+  complete (String.make 750 's');
+  let covered = t.covered in
+  let follow_up = String.make 8184 'x' in
+  let prepared = P.prepare t ~model ~history:long_pair ~grant:None ~files:[]
+    [{G.role=User; text=follow_up}] in
+  check "a fully summarized thread can shrink its cached summary" (covered = 2 && Result.is_ok prepared);
+  let cancel = Result.get_ok prepared (fun event -> events := event :: !events) in
+  check "a shorter summary uses only the previous summary"
+    (contains (List.hd (input ())) (String.make 750 's') &&
+     not (contains (List.hd (input ())) "User: Old"));
+  complete "Shorter";
+  check "shortening preserves coverage and sends the current question"
+    (t.covered = covered && contains (List.hd (input ())) "Shorter" && List.nth (input ()) 1 = follow_up);
+  cancel ();
+  P.reset t;
+  let draft = String.make 9200 'x' in
+  let run = Result.get_ok (P.prepare t ~model ~history:[] ~grant:None ~files:[]
+    [{G.role=User; text=draft}]) in
+  let cancel = run (fun event -> events := event :: !events) in
+  check "an estimated overflow reaches provider counting with the original draft"
+    (input () = [draft] && Js.Json.decodeNumber (C.field "countLimit" (call ())) = Some (float (P.budget model)));
+  reject "context-overflow";
+  check "an oversized current question cannot trigger an empty summary" (worker.pending = None);
+  cancel ();
+  P.reset t;
+  Hashtbl.remove C.workers Anthropic
+
 let chat_save_probe () =
   let open Lui_protocol in
   let turn = Chats_graph.turn None "Follow up" "Saved reply" in
   let saved : Chats_pane.conversation_state =
-    {draft=""; files=[]; model=None; note=None; thread=None; messages=[]; save=Some (turn, Js.Promise.reject (Failure "write failed"))} in
+    { (Chats_pane.empty_conversation ()) with
+      outgoing=Some {Chats_draft.empty with text=turn.question};
+      save=Some (turn, Js.Promise.reject (Failure "write failed")) } in
   let refresh = Runtime.hooks.refresh_after_ops and models = !Chats_client.models in
   let flush = !Runtime.app_flush and source = !Runtime.model_source in
   let gate, release, _ = Ui_task.pending () and committed = ref false in
@@ -591,7 +747,7 @@ let chat_save_probe () =
     ignore (Lui_app.start app);
     Runtime.flush_now ();
     app, store in
-  let fixture = {Chats_client.slug="fixture"; name="Fixture"; provider=ChatGPT; vision=true; pdf=true} in
+  let fixture = {Chats_client.slug="fixture"; name="Fixture"; provider=ChatGPT; vision=true; pdf=true; window=128000} in
   saved.model <- Some fixture;
   Chats_client.models := [fixture];
   Hashtbl.add Chats_pane.conversations (repo,42) saved;
@@ -619,17 +775,36 @@ let chat_save_probe () =
   check "next prompt uses the committed thread"
     (saved.thread = Some turn.thread && saved.messages = promise (Chats_graph.messages repo turn.thread));
   let module C = Chats_client in
-  let worker : C.worker = { provider=ChatGPT; write=ignore; pending=None } in
+  let sent = ref [] and cancelled = ref [] in
+  let worker : C.worker = { provider=ChatGPT; write=(fun line -> Option.iter (fun value ->
+    let data = Js.Json.parseExn value in
+    match C.str "type" data with
+    | "ask" -> sent := data :: !sent
+    | "cancel" -> cancelled := C.field "id" data :: !cancelled
+    | _ -> ()) line); pending=None } in
   Hashtbl.add C.workers ChatGPT worker;
   let writes = ref 0 in
   Runtime.hooks.refresh_after_ops <- (fun () -> incr writes; Ui_task.resolve ());
   C.models := [fixture];
   saved.model <- Some fixture;
-  saved.draft <- "Next question";
+  saved.editor <- {Chats_draft.empty with text="Next question"};
   let app, store = mount () in
   let press suffix =
     let button = Option.get (Lui_store.find_identifier store ("chats-42-" ^ suffix)) in
     ignore (Lui_app.dispatch_event app (Press button));
+    Runtime.flush_now () in
+  let draft = Option.get (Lui_store.find_identifier store "chats-42-draft") in
+  let type_text text =
+    ignore (Lui_app.dispatch_event app (TextChanged (draft, text)));
+    Runtime.flush_now () in
+  let enter () =
+    ignore (Lui_app.dispatch_event app (Submit draft));
+    Runtime.flush_now () in
+  let value () = Lui_store.string_prop store draft "text" in
+  let complete answer =
+    let request = Option.get worker.pending in
+    C.handle worker (Some (C.obj ["id", C.number request.id; "type", Js.Json.string "complete";
+                                  "text", Js.Json.string answer]));
     Runtime.flush_now () in
   let previous = saved.messages in
   let read () = promise (Chats_graph.messages repo turn.thread) in
@@ -645,15 +820,53 @@ let chat_save_probe () =
   check "preview does not write message blocks" (read () = previous && !writes = 0);
   press "stop";
   check "cancel discards streamed output" (read () = previous && !writes = 0);
-  press "send";
+  check "stopping returns the interrupted question" (value () = Some "Next question");
+  enter ();
   emit (C.Delta "First ");
   emit (C.Delta "second");
   check "multiple deltas stay in memory" (read () = previous && !writes = 0);
-  emit (C.Complete "First second");
+  let original = C.field "id" (List.hd !sent) in
+  type_text "Follow up";
+  enter ();
+  let prompt () =
+    let input = C.field "input" (List.hd !sent) |> Js.Json.decodeArray |> Option.get in
+    C.str "content" input.(Array.length input - 1) in
+  check "Enter cancels and immediately resends the combined question"
+    (List.hd !cancelled = original && List.length !sent = 3 &&
+     prompt () = "Next question\n\nFollow up" && value () = Some "" && !writes = 0);
+  C.handle worker (Some (C.obj ["id",original; "type",Js.Json.string "complete";
+                                "text",Js.Json.string "Late reply"]));
+  check "completion from a cancelled request is ignored"
+    (worker.pending <> None && read () = previous && !writes = 0);
+  type_text "One more detail";
+  press "steer";
+  let question = "Next question\n\nFollow up\n\nOne more detail" in
+  check "Steer immediately replaces the active request again"
+    (List.length !sent = 4 && List.length !cancelled = 3 && prompt () = question);
+  type_text "Another draft";
+  let write_gate, release_write, _ = Ui_task.pending () in
+  Runtime.hooks.refresh_after_ops <- (fun () -> incr writes; write_gate);
+  complete "Final answer";
   spin (fun () -> !writes > 0);
-  check "one transaction appends one question and one complete answer"
-    (read () = previous @ [{Chats_graph.role=User; text="Next question"};
-                           {Chats_graph.role=Assistant; text="First second"}] && !writes = 1);
+  check "only the combined question and final answer are committed once"
+    (read () = previous @ [{Chats_graph.role=User; text=question};
+                           {Chats_graph.role=Assistant; text="Final answer"}] && !writes = 1);
+  enter ();
+  check "saving cannot interrupt the graph write or schedule a follow-up"
+    (worker.pending = None && value () = Some "Another draft" && List.length !sent = 4);
+  release_write ();
+  spin (fun () -> Option.is_some (Lui_store.find_identifier store "chats-42-send"));
+  Runtime.flush_now ();
+  check "saving preserves the new draft without sending it"
+    (value () = Some "Another draft" && worker.pending = None && List.length !sent = 4);
+  enter ();
+  type_text "Keep this draft";
+  press "stop";
+  check "stopping preserves both drafts"
+    (value () = Some "Keep this draft" && worker.pending = None &&
+     Option.is_some (Lui_store.find_identifier store "chats-42-edit-held-0"));
+  press "edit-held-0";
+  check "the interrupted question can be restored" (value () = Some "Another draft");
   ignore (Lui_app.dispose app);
   Hashtbl.remove C.workers ChatGPT;
   C.models := [];
@@ -696,6 +909,15 @@ let chat_save_probe () =
   Chats_client.models := models
 
 let chat_preview_probe () =
+  let module D = Chats_draft in
+  let prefix = String.make (32 * 1024 - 7) 'x' in
+  check "short text pastes inline and 32 KiB becomes a UTF-8 attachment"
+    (D.pasted (prefix ^ "123456") = None &&
+     Option.map (fun (f:Ui_services.file) -> f.file_size)
+       (D.pasted (prefix ^ {js|中😀|js})) = Some 32768.);
+  check "native chat brackets preserve Unicode on both sides"
+    (Chats_picker.mention ~before:{js|中[😀|js} Closed {js|中[[page😀|js}
+     = Some (Mention {prefix={js|中|js}; suffix={js|😀|js}}, "page"));
   check "Chat history preserves Unicode text and provider separators"
     (Chats_graph.strip (Chats_graph.prefix "Claude") {js|Claude · 中😀|js} = Some {js|中😀|js});
   check "Chat drafts trim Unicode spaces without changing emoji"
@@ -766,9 +988,11 @@ let run path =
   Runtime.app_flush := (fun () -> ignore (Lui_runtime.flush application));
   Runtime.schedule_flush := (fun callback -> callback ());
   chat_preview_probe ();
+  chat_context_probe ();
   chat_save_probe ();
   browser_commit_probe scheduler;
   canvas_reconcile_probe application scheduler;
+  plugin_viewport_probe application scheduler;
   wheel_registration_probe application scheduler;
   wheel_delivery_probe application scheduler;
   wheel_zoom_probe application scheduler;

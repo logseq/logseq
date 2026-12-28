@@ -3483,24 +3483,32 @@ let () =
       Host_requests.pending_focus := [];
       check "The mounted editor did not accept focus"
         (Host_requests.try_set_input_focus env "focus-scroll" true);
-      Host_requests.flush_pending_focus ();
+      Host_requests.flush_pending_focus ~restore_editor:true;
       check "Focus scrolled using an unmeasured editor rectangle"
         (Lui_window.Ui.scroll_offset ui 1 = 0.);
       Hashtbl.replace rects 2 (Lui_scene.rect 0. 900. 800. 40.);
       Lui_window.Ui.notify_layout ui;
-      Host_requests.flush_pending_focus ();
+      Host_requests.flush_pending_focus ~restore_editor:true;
       check
         "A newly focused editor below the viewport was not revealed after \
          layout"
         (Lui_window.Ui.scroll_offset ui 1 = 340.);
       ignore (Lui_window.Ui.scroll_to ui store 1 0.);
-      Host_requests.flush_pending_focus ();
+      Host_requests.flush_pending_focus ~restore_editor:true;
       check "Idle focus recovery undid a manual scroll"
         (Lui_window.Ui.scroll_offset ui 1 = 0.);
+      Lui_window.Ui.set_focused ui store 0;
+      Host_requests.flush_pending_focus ~restore_editor:false;
+      check "A mounted editor reclaimed focus from the browser"
+        (Lui_window.Ui.focused ui = 0);
+      Host_requests.flush_pending_focus ~restore_editor:true;
+      check "The editor did not recover focus after leaving the browser"
+        (Lui_window.Ui.focused ui = 3);
+      ignore (Lui_window.Ui.scroll_to ui store 1 0.);
       ignore (Host_requests.try_set_input_focus env "focus-scroll" true);
       ignore (Host_requests.try_set_input_focus env "focus-scroll" false);
       Lui_store.apply_op store (DropNode 3);
-      Host_requests.flush_pending_focus ();
+      Host_requests.flush_pending_focus ~restore_editor:true;
       check "A blurred editor retained a pending scroll request"
         (Lui_window.Ui.scroll_offset ui 1 = 0.));
   print_endline "native deferred focus reveal: OK"
@@ -3685,13 +3693,24 @@ let test_pdf_asset_link () =
     let title = "Reading notes" in
     let block = { (Model.empty_block ~uuid ~title ~is_page:false) with
       block_asset_type = Some "pdf"; block_asset_url = Some "file:///docs/source.pdf" } in
+    let remote_id = "10000000-0000-4000-8000-000000000015" in
+    let url = "https://example.org/missing.pdf?edition=2#page=4" in
+    let remote = { block with block_uuid = Some remote_id; block_title = "Online notes";
+                              block_asset_url = Some url } in
     let previous = !Pdf_assets.current_asset_state in
     Pdf_assets.current_asset_state := None;
     let app = Lui_app.create_with_extensions backend registry Model.initial (fun model () -> model)
-        (fun _ model _ ->
+        (fun ctx model _ ->
           ignore (Layout_state.ensure model);
           ignore (Sidebar_state.ensure model);
-          Asset_dom.content_view uuid block) in
+          let inst = Views_state.make ~sched:ctx.Lui_ui.ui_scheduler
+            ~kind:Views_state.KAllPages ~feature:"asset-table" ~owner:Wire.Nil in
+          let file = Wire.Map [Wire.Keyword "block/title", Wire.String "Table PDF";
+            Wire.Keyword "logseq.property.asset/type", Wire.String "pdf";
+            Wire.Keyword "logseq.property.asset/external-url", Wire.String url] in
+          Lui_elements.column [Asset_dom.content_view uuid block; Asset_dom.content_view remote_id remote;
+            Views_table.cell_content inst ~row_uuid:remote_id ~blk:file
+              { (Views_table.title_column ()) with c_id = "file" }]) in
     let old_parent = !Platform.dom_parent_of in
     Fun.protect ~finally:(fun () ->
       ignore (Lui_app.dispose app);
@@ -3702,7 +3721,7 @@ let test_pdf_asset_link () =
       ignore (Lui_app.flush app);
       let labels = List.filter_map (fun id -> Lui_store.string_prop store id "text")
           (Lui_store.preorder store) in
-      check "PDF asset renders the block title once" (labels = [title]);
+      check "PDF asset renders the block title once" (labels = [title; remote.block_title; "Table PDF"]);
       let id = List.find (fun id -> Lui_store.string_prop store id "text" = Some title)
           (Lui_store.preorder store) in
       check "PDF asset uses the hand cursor"
@@ -3721,6 +3740,18 @@ let test_pdf_asset_link () =
           let current_uuid () =
             Option.bind !Pdf_state.current (fun asset -> asset.Model.pdf_block_uuid)
           in
+          let remote_node = List.find (fun node ->
+            Lui_store.string_prop store node "text" = Some remote.block_title) (Lui_store.preorder store) in
+          let old_op = !Host.host_op and opened = ref [] in
+          Fun.protect ~finally:(fun () -> Host.host_op := old_op) (fun () ->
+            Host.host_op := (fun op value -> if op = "open-url" then opened := value :: !opened);
+            List.iter (fun modifiers ->
+              let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
+              ignore (Lui_app.dispatch_event app (PressDetail (remote_node, detail)));
+              ignore (Lui_app.flush app)) [0; (if Ui_services.env_is_mac () then 4 else 1)];
+            check "Remote PDF clicks open the configured URL without requiring a graph file"
+              (!opened = [url; url] && current_uuid () = None && !windows = 0
+               && Runtime.signal_get layout.layout = original));
           press { x = 0.; y = 0.; modifiers = 0; button = 0; target_class = "" };
           check "Primary PDF click opens the viewer without a tab or another window"
             (current_uuid () = Some uuid && !windows = 0
@@ -3746,7 +3777,23 @@ let test_pdf_asset_link () =
                 | Split _ -> false);
           Layout_state.switch_workspace layout original.active_ws;
           check "Switching back keeps the source workspace intact"
-            (Layout_model.active (Runtime.signal_get layout.layout) = Layout_model.active original))))
+            (Layout_model.active (Runtime.signal_get layout.layout) = Layout_model.active original);
+          let table_node = List.find (fun node ->
+            Lui_store.string_prop store node "text" = Some "Table PDF") (Lui_store.preorder store) in
+          Fun.protect ~finally:(fun () -> Host.host_op := old_op) (fun () ->
+            Host.host_op := (fun op value -> if op = "open-url" then opened := value :: !opened);
+            let table_press modifiers =
+              let detail = { x = 0.; y = 0.; modifiers; button = 0; target_class = "" } in
+              ignore (Lui_app.dispatch_event app (PressDetail (table_node, detail)));
+              ignore (Lui_app.flush app) in
+            opened := [];
+            table_press 0;
+            check "A remote PDF table click opens the system browser" (!opened = [url]);
+            table_press 2;
+            let workspace = Layout_model.active (Runtime.signal_get layout.layout) in
+            check "Shift-clicking a remote PDF table cell opens a browser split"
+              (!opened = [url] && List.exists (fun leaf -> leaf.Layout_model.payload = Layout_model.Browser url)
+                (Layout_model.leaves workspace.root))))))
 
 let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote () =
   with_test_entry (fun () ->

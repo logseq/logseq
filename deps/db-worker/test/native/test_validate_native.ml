@@ -88,7 +88,9 @@ let test_count_fields_without_counts_wrapper () =
   check "validation copies a compact summary and stays open"
     (!notification = Some (Wire.Array [Wire.keyword "notification";
       Wire.Array [Wire.String ("Your graph is valid! {" ^ summary ^ "}");
-                  Wire.keyword "success"; Wire.Bool false]]));
+                  Wire.keyword "success"; Wire.Bool false; Wire.Nil; Wire.Nil;
+                  Wire.Map [Wire.keyword "i18n-key", Wire.keyword "graph.validation/valid";
+                    Wire.keyword "i18n-args", Wire.Array [Wire.String ("{" ^ summary ^ "}")]]]]));
   let kvs = wire_kvs result in
   List.iter
     (fun (k, n) -> check ("count :" ^ k) (wire_get k kvs = Some (Wire.Int n)))

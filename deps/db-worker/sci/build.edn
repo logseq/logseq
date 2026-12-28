@@ -1,0 +1,8 @@
+{:main logseq.query-sci
+ :closure-defines {sci.core/disable-jit true}
+ :optimizations :advanced
+ :output-wrapper true
+ :output-to "query_sci.js"
+ :output-dir "out"
+ :infer-externs true
+ :parallel-build true}

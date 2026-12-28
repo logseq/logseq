@@ -46,6 +46,15 @@ type ui_action_services = {
   show_toast : string -> string -> (string, Plugin_protocol.error) result Ui_task.t;
 }
 
+type channel_services = {
+  channel_open : string -> Plugin_protocol.local_services -> Plugin_protocol.channel_target ->
+    (int * (unit -> unit), Plugin_protocol.error) result;
+  channel_exec : string -> Plugin_protocol.local_services -> string -> string list ->
+    (Json.t, Plugin_protocol.error) result Ui_task.t;
+  channel_write : string -> int -> binary:bool -> string -> (unit, Plugin_protocol.error) result;
+  channel_close : string -> int -> bool;
+}
+
 type network_services = {
   network_fetch : allow_private:bool -> Plugin_protocol.network_request ->
     (Plugin_protocol.network_response, Plugin_protocol.error) result Ui_task.t;
@@ -105,6 +114,7 @@ val settings_load_hook : (Plugin_protocol.plugin_id -> (string * Json.t) list) r
 val settings_persist_hook : (Plugin_protocol.plugin_id -> string -> Json.t -> unit) ref
 val navigation_hook : (Plugin_protocol.navigation_target -> unit) option ref
 val asset_services_hook : (unit -> asset_services option) ref
+val channel_services_hook : channel_services option ref
 val network_services_hook : (unit -> network_services option) ref
 val ui_action_services_hook : (unit -> ui_action_services option) ref
 val workspace_hook : (titles:bool -> string -> string -> string ->

@@ -827,6 +827,41 @@ let block_below_pills ~scope ~uuid : t =
        (Signal.value st)
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.below = b.below)))
 
+let positioned_chip ?positioned_icon_size (ctx : V.ctx) r =
+  let data_attrs =
+    [ "data-positioned-property", Option.get (D.row_ident r)
+    ; "data-property-owner", ctx.block_uuid
+    ; "data-tooltip", D.row_title r ]
+  in
+  row ~gap:2 ~cross:`center ~style_class:"property-value-inner" ~data_attrs
+    [ (* Panel values grow to fill their column. A chip must hug its content. *)
+      Ui_components.with_props [ Ui_components.Prop.grow 0. ]
+        (V.view ~positioned:true ?positioned_icon_size ~hover:None ctx r) ]
+
+let positioned_reference_options = function
+  | None -> []
+  | Some (uuid, title) ->
+      [ Menu.menuitem ~icon:"share-3" (I18n.t1 "ui/open-named" title) (fun () ->
+          S.close_overlays ();
+          Runtime.mark_nav ();
+          Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ uuid)))
+      ; Menu.menuitem ~icon:"external-link" (I18n.t "context-menu/open-link-in-new-window")
+          (fun () ->
+            S.close_overlays ();
+            Page_ops.open_ref_in_new_window uuid) ]
+
+let open_positioned_menu ~reference (anchor : Ui_services.el) =
+  let owner_uuid = Option.get (anchor.attr "data-property-owner") in
+  let ident = anchor.attr "data-positioned-property" in
+  let key = block_key owner_uuid in
+  Option.iter (fun (area : S.area) ->
+    let data = Runtime.signal_get area.a_state in
+    List.find_opt (fun r -> D.row_ident r = ident) (data.left @ data.right)
+    |> Option.iter (Menu.open_menu ~anchor ~owner_uuid ~owner_id:None
+         ~more_options:(positioned_reference_options reference)
+         ~owner_is_tag:false ~owner_title:"" ~refresh:(fun () -> S.refresh_key key)))
+    (Hashtbl.find_opt S.areas key)
+
 (* left chips: .positioned-properties.block-left inline in
    .block-main-content *)
 let block_left_chips ~page_title ~first_line ~scope ~uuid : t =
@@ -846,20 +881,8 @@ let block_left_chips ~page_title ~first_line ~scope ~uuid : t =
               | None -> None, 15 in
             row ~gap:4 ~cross:`center ~margin_top ?min_height ~shrink:0.
               ~style_class:"positioned-properties block-left"
-              (List.map
-                 (fun r ->
-                   row ~gap:2 ~cross:`center
-                     ~style_class:"property-value-inner"
-                     [ (* value views carry ~grow:1.0 to fill their
-                          panel column — a positioned chip must hug its
-                          content instead, else the chip eats the whole
-                          block-row and crushes the title *)
-                       Ui_components.with_props
-                         [ Ui_components.Prop.grow 0. ]
-                         (V.view ~positioned:true
-                            ~positioned_icon_size:(if page_title then 24. else 18.)
-                            ~hover:None ctx r) ])
-                 d.left))
+              (List.map (positioned_chip
+                 ~positioned_icon_size:(if page_title then 24. else 18.) ctx) d.left))
        (Signal.value st)
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.left = b.left)))
 
@@ -937,14 +960,7 @@ let block_right_chips ~scope ~uuid : t =
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":right:" ^ key) uuid key in
             row ~gap:2 ~cross:`center
               ~style_class:"positioned-properties block-right"
-              (List.map
-                 (fun r ->
-                   row ~gap:2 ~cross:`center
-                     ~style_class:"property-value-inner"
-                     [ Ui_components.with_props
-                         [ Ui_components.Prop.grow 0. ]
-                         (V.view ~positioned:true ~hover:None ctx r) ])
-                 d.right))
+              (List.map (positioned_chip ctx) d.right))
        (Signal.value st)
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.right = b.right)))
 

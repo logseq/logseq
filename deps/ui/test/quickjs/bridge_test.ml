@@ -274,6 +274,56 @@ let execute case =
           failwith "stale invocation blocked the next callback";
         result)
 
+let channel_probe () =
+  let socket = "ws://127.0.0.1:8799/chord" in
+  let field name = Json.Array [|Json.String name|] in
+  let manifest services =
+    Plugin_manifest.validate (Json.Object [
+      "id", Json.String "local-test"; "name", Json.String "Local"; "version", Json.String "1";
+      "capabilities", field "local-services"; "localServices", Json.Object services])
+  in
+  let grant = match manifest ["commands", field "client"; "sockets", field socket] with
+    | Ok { capabilities = [Local_services grant]; _ } -> grant
+    | _ -> failwith "Local services manifest rejected" in
+  List.iter (fun invalid ->
+    if Result.is_ok (manifest invalid) then failwith "Unsafe service accepted")
+    [[]; ["commands", field "/bin/sh"]; ["sockets", field "ws://127.0.0.1:80@elsewhere.io/"];
+     ["sockets", field "ws://127.0.0.1:99999/"]; ["sockets", field "ws://localhost:9000/"]];
+  let decode op args = decode_request ~operation:op (Json.Array args) in
+  if decode 68 [|Json.String "client"; field "x\000y"|] <> Error Invalid_request ||
+     decode 71 [|Json.Number 1.5|] <> Error Invalid_request then failwith "Bad channel arguments";
+  let previous = !Plugin_broker.channel_services_hook in
+  let called = ref false and started = ref false in
+  Plugin_broker.channel_services_hook := Some {
+    channel_open = (fun owner _ target ->
+      if owner <> "local-test" || target <> Socket socket then failwith "Wrong owner or destination";
+      called := true; Ok (11, fun () -> started := true));
+    channel_exec = (fun _ _ _ _ -> failwith "Unexpected execution");
+    channel_write = (fun _ _ ~binary:_ _ -> Error Invalid_request);
+    channel_close = (fun _ _ -> false)
+  };
+  let broker = Plugin_broker.create () in
+  let services : Plugin_broker.services = {
+    get_editing_context = (fun () -> Ui_task.resolve (Ok context)); current = (fun () -> true) } in
+  let run grants request =
+    let session = Plugin_broker.open_session broker (get (plugin_id "local-test")) grants in
+    let invocation = Plugin_broker.begin_invocation broker session services in
+    let result = observe (Plugin_broker.dispatch broker session invocation request) in
+    flush ();
+    if !started then failwith "Started while the initiating invocation was active";
+    Plugin_broker.cancel broker invocation;
+    Plugin_broker.close_session broker session;
+    Option.get !result in
+  let grants = [Local_services grant] in
+  if run [] (Channel_open (Socket socket)) <> Error Permission_denied ||
+     run grants (Channel_open (Socket (socket ^ "/other"))) <> Error Permission_denied ||
+     run grants (Channel_exec ("other", [])) <> Error Permission_denied || !called
+  then failwith "Manifest scope not enforced";
+  ignore (get (run grants (get (decode 69 [|Json.String socket|]))));
+  if not (!started && !called) then failwith "Missing socket callback";
+  Plugin_broker.channel_services_hook := previous;
+  print_endline "PASS local service grants and deferred start"
+
 let network_probe () =
   let request_value ?(url = "https://api.example.com/v1/chat") ?body () =
     Json.Object
@@ -797,6 +847,7 @@ let () =
   invocation_survival_probe ();
   callback_slot_probe ();
   host_method_probe ();
+  channel_probe ();
   network_probe ();
   media_redirect_probe ();
   macro_generation_lifecycle_probe ();

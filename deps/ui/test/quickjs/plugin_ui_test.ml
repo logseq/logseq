@@ -150,6 +150,17 @@ let () =
   check_decode "block embed unknown key"
     (obj ["type", str "block"; "uuid", str "00000000-0000-0000-0000-000000000099";
        "html", str "evil"]) false;
+  let input kind multiline = obj ["type", str kind; "onChange", cb 1.; "multiline", multiline] in
+  check_decode "multiline" (input "text-input" (Json.Bool true)) true;
+  check_decode "invalid multiline" (input "text-input" (num 1.)) false;
+  check_decode "single-line search only" (input "search-field" (Json.Bool true)) false;
+  let transcript orientation token = obj ["type", str "scroll"; "orientation", str orientation;
+    "anchor", str "end"; "resetToken", num token; "child", obj ["type", str "divider"]] in
+  check_decode "end-pinned transcript" (transcript "vertical" 0.) true;
+  check_decode "no horizontal transcript" (transcript "horizontal" 1.) false;
+  check_decode "anchor required"
+    (obj ["type", str "scroll"; "resetToken", num 1.; "child", obj ["type", str "divider"]]) false;
+  check_decode "invalid token" (transcript "vertical" 0.5) false;
   check_decode "scroll child"
     (obj ["type", str "scroll"; "child", obj ["type", str "text"; "content", str "x"]]) true;
   check_decode "spacer px"

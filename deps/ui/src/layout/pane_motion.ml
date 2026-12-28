@@ -165,24 +165,26 @@ let at_rest t = Float.abs t.angle < 0.02 && Float.abs t.spin < 0.2
 
 (* ---------- columns ---------- *)
 
+let workspace_inset = 6
 let gap = 5.
 let min_pane = 320.
 
-(* Widths of the panes, which can add up to more than [width]. *)
+(* A share includes its trailing divider. Count a virtual divider at the
+   right edge so hiding a column cannot move unrelated dividers. *)
 let widths ~width shares =
   let n = List.length shares in
-  let room = Float.max (width -. gap *. float (n - 1)) (min_pane *. float n) in
-  if room = min_pane *. float n then List.map (fun _ -> min_pane) shares
+  let room = width +. gap and minimum = min_pane +. gap in
+  if room <= minimum *. float n then List.map (fun _ -> min_pane) shares
   else
     (* Once pinned, a column stays pinned. Work from smallest share up
        without searching the original list for every column. *)
     let rec scale left total = function
       | [] -> 0.
-      | share :: rest when share *. left /. total < min_pane -. 0.01 ->
-          scale (left -. min_pane) (total -. share) rest
+      | share :: rest when share *. left /. total < minimum -. 0.01 ->
+          scale (left -. minimum) (total -. share) rest
       | _ -> left /. total in
     let factor = scale room (List.fold_left ( +. ) 0. shares) (List.sort Float.compare shares) in
-    List.map (fun share -> Float.max min_pane (share *. factor)) shares
+    List.map (fun share -> Float.max min_pane (share *. factor -. gap)) shares
 
 let positions sizes =
   let _, placed = List.fold_left_map (fun x w -> x +. w +. gap, (x, w)) 0. sizes in

@@ -2850,6 +2850,37 @@ let run_views ~registry ~profile ~finish =
        node.M.kind = "image" && M.string_prop node "url" = Some "file:///tmp/image%2520.png")
        (nodes local_image));
   ignore (Lui_app.dispose local_image.S.app);
+  check "relative PDF names remain literal"
+    (Pdf_assets.inline_asset_name "../assets/Reference%20Guide.pdf" = "Reference%20Guide.pdf");
+  check "inline PDF URLs decode complete UTF-8 components once"
+    (Pdf_assets.inline_asset_name "file:///assets/%E4%B8%AD%F0%9F%98%80%2520.pdf"
+     = {js|中😀%20.pdf|js});
+  let pdf_key stem =
+    let path = "file:///" ^ stem ^ ".pdf" in
+    Option.get (Pdf_assets.inflate_asset ~original_path:path ~href:path
+      ~block_uuid:None ~block_db_id:None ~block_external_url:None) in
+  let prefix = String.make 252 'a' and suffix = String.make 14 'b' in
+  check "PDF key respects the UTF-8 byte budget"
+    ((pdf_key (prefix ^ {js|😀|js})).Model.pdf_key = prefix);
+  check "PDF identity skips a partial emoji"
+    ((pdf_key ({js|😀|js} ^ suffix)).Model.pdf_identity = suffix);
+  check "an interior assets directory belongs to the literal PDF filename"
+    (Pdf_assets.inline_asset_name "notes/assets/Reference%20Guide.pdf"
+     = "notes/assets/Reference%20Guide.pdf");
+  let previous = !Pdf_state.current and notify = !Pdf_state.open_request in
+  let highlight = !Pdf_state.ref_hl in
+  Fun.protect ~finally:(fun () ->
+      Pdf_state.current := previous;
+      Pdf_state.ref_hl := highlight;
+      Pdf_state.open_request := notify)
+    (fun () ->
+       let first = pdf_key (prefix ^ {js|😀|js}) in
+       let next = pdf_key (prefix ^ {js|😁|js}) in
+       Pdf_state.current := Some first;
+       Pdf_state.open_request := ignore;
+       Pdf_state.set_current (Some next);
+       check "two long PDF names with the same clipped label open different files"
+         (!Pdf_state.current = Some next));
   let pdf = Pdf_assets.inflate_asset ~original_path:file_pdf ~href:file_pdf
     ~block_uuid:None ~block_db_id:None ~block_external_url:None in
   check "Local PDF inflation uses the preview URL without changing its original identity"
@@ -7976,10 +8007,10 @@ let run_views ~registry ~profile ~finish =
   check "Empty and unavailable table groups do not fabricate reference links"
     (not (List.exists (fun n -> attr n "data-uuid"=Some "unavailable-group-fixture") (nodes sorting)));
   let handle = List.find (fun n -> class_has n "ls-table-resize-handle") (nodes sorting) in
-  check "The four-pixel resize handle extends one pixel beyond the header edge"
-    (Hashtbl.find_opt handle.M.props "width"=Some (P.IntValue 4)
-     && Hashtbl.find_opt handle.M.props "min-width"=Some (P.IntValue 4)
-     && Hashtbl.find_opt handle.M.props "inset-right"=Some (P.FloatValue (-1.)));
+  check "The full ten-pixel resize target stays inside the header"
+    (Hashtbl.find_opt handle.M.props "width"=Some (P.IntValue 10)
+     && Hashtbl.find_opt handle.M.props "min-width"=Some (P.IntValue 10)
+     && Hashtbl.find_opt handle.M.props "inset-right"=Some (P.FloatValue 0.));
   let updated_id = Views_table.header_cell_id inst (Views_table.updated_column ()) in
   let resize_handle = List.find (fun n ->
     class_has n "ls-table-resize-handle"
@@ -8281,7 +8312,9 @@ let run_views ~registry ~profile ~finish =
     let input=List.find (fun n -> n.M.kind="input") (nodes editor) in
     check "view rename uses a portable stretchable layout"
       (List.exists (fun n -> n.M.kind="column"
-        && Hashtbl.find_opt n.M.props "padding"=Some (P.IntValue 8)) (nodes editor));
+        && Hashtbl.find_opt n.M.props "padding"=Some (P.IntValue 0)) (nodes editor)
+       && Hashtbl.find_opt input.M.props "width"=Some (P.IntValue 168)
+       && Hashtbl.find_opt input.M.props "height"=Some (P.IntValue 28));
     S.text_changed editor input.M.id "Renamed view";
     check "view rename retains the focused input while typing"
       (List.exists (fun n -> n.M.id=input.M.id) (nodes editor));

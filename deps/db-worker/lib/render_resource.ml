@@ -972,24 +972,17 @@ let display_context_keys =
   ; "publishing?"; "state-hide-empty-properties?"; "show-empty-and-hidden-properties?" ]
 
 let require_display_context (context : Wire.t) : (string * bool) list =
+  let invalid () =
+    fail "Invalid block display properties context" [ (Wire.keyword "context", context) ]
+  in
   match context with
-  | Wire.Map kvs
-    when List.length kvs = 7
-         && List.for_all
-              (fun (k, v) ->
-                match k, v with
-                | Wire.Keyword k', Wire.Bool _ when List.mem k' display_context_keys ->
-                    true
-                | _ -> false)
-              kvs ->
-      List.map
-        (fun (k, v) ->
-          match k, v with
-          | Wire.Keyword k', Wire.Bool b -> (k', b)
-          | _ -> assert false)
-        kvs
-  | _ ->
-      fail "Invalid block display properties context" [ (Wire.keyword "context", context) ]
+  | Wire.Map kvs when List.length kvs = List.length display_context_keys ->
+      List.map (fun key ->
+          match List.assoc_opt (Wire.Keyword key) kvs with
+          | Some (Wire.Bool value) -> key, value
+          | _ -> invalid ())
+        display_context_keys
+  | _ -> invalid ()
 
 (* normalize-entity-value — returns (normalized wire, uuid list) *)
 let rec normalize_entity_value (v : Wire.t) : Wire.t * string list =
@@ -1691,7 +1684,7 @@ let rec normalize_query_cell ?(named_row = false) (w : Wire.t) db : Wire.t =
   | Wire.List xs -> Wire.Array (List.map (fun c -> normalize_query_cell c db) xs)
   | _ -> w
 
-(* cell wire encoding for the result-transform hook: Result_entity keeps
+(* cell wire encoding for SCI: Result_entity keeps
    its identity via the datascript/Entity tag. *)
 let wire_cell_of_query_result (r : query_result) : Wire.t =
   match r with
@@ -1846,8 +1839,6 @@ let query_exn_message_data = function
       (msg, Some (Wire.Map [ Wire.keyword "error", Wire.keyword "query/timeout" ]))
   | Dispatcher.Exn_info (msg, kvs) -> (msg, Some (Wire.Map kvs))
   | Invalid_argument msg | Failure msg -> (msg, None)
-  | Edn_eval.Eval_error msg -> (msg, None)
-  | Edn_eval.Throw_value v -> (Edn_util.pr_str v, None)
   | e -> (Printexc.to_string e, None)
 
 (* execute-query-spec — returns typed rows *)
@@ -2005,7 +1996,7 @@ let query_result_rows db ~kind ~query_forms (rows : query_result list list)
       |> List.map (fun c -> [ c ])
     else rows
   in
-  (* apply-result-transform — wire hook; rows encoded as arrays of cells
+  (* apply-result-transform — rows encoded as arrays of cells
      with entities tagged datascript/Entity. cljs hands the transform the
      flat cell list for block results, tuples otherwise. *)
   let entity_attr eid attr =
@@ -2034,7 +2025,7 @@ let query_result_rows db ~kind ~query_forms (rows : query_result list list)
           else
             List.map (fun row -> Wire.Array (List.map wire_cell_of_query_result row)) rows'
         in
-        let out = Render_deps.apply_result_transform ~entity_attr edn
+        let out = Edn_eval.apply_edn ~entity_attr edn
             (edn_rows ~normalized:false encoded) in
         (match out with
          | Wire.Array rs | Wire.List rs | Wire.Set rs -> rs
@@ -2062,7 +2053,7 @@ let query_result_rows db ~kind ~query_forms (rows : query_result list list)
              | None -> edn_rows ~normalized:true normalized_rows
              | Some _ -> normalized_rows
            in
-           let view = Render_deps.apply_result_transform ~entity_attr edn input in
+           let view = Edn_eval.apply_edn ~entity_attr edn input in
            [ Wire.keyword "view", normalize_query_cell view db ]
          with e ->
            let message, _ = query_exn_message_data e in

@@ -20,7 +20,7 @@ val drop_network_stream : t -> int -> unit
 val forget_instance : t -> unit
 val close_hook_ref : (t -> unit) ref
 val has_subscription : t -> Plugin_protocol.event_kind -> bool
-val fire_event : ?writes:Plugin_broker.write_services -> t -> Plugin_protocol.event_kind -> args:Json.t -> Plugin_broker.services -> Plugin_broker.read_services -> unit
+val fire_event : ?consumed:(unit -> unit) -> ?writes:Plugin_broker.write_services -> t -> Plugin_protocol.event_kind -> args:Json.t -> Plugin_broker.services -> Plugin_broker.read_services -> unit
 val invoke_event : ?writes:Plugin_broker.write_services -> t -> slot:int -> args:Json.t -> Plugin_broker.services -> Plugin_broker.read_services ->
   (Plugin_protocol.program, Plugin_protocol.error) result Ui_task.t
 val sync_panes : t -> repo:string option -> (string * int * bool) list Lazy.t -> (int * string * [ `Open | `Close | `Visibility of bool ]) list

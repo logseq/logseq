@@ -1,5 +1,6 @@
 module W = Wire
 module D = Web_dom
+val inline_asset_name : string -> string
 val open_pdf_file :
   original_path:string -> href:string -> b:Model.block -> unit
 val open_pdf_link : original_path:string -> href:string -> unit

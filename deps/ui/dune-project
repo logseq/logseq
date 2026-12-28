@@ -22,8 +22,12 @@
  (depends
   (ocaml (= 5.5.2))
   (melange (= 7.0.1-55))
+  base64
+  bigstringaf
   codemirror-ml
   digestif
+  httpun
+  httpun-ws
   imagelib
   logseq-native-http
   logseq-native-modes

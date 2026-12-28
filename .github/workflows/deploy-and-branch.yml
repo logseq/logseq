@@ -132,6 +132,8 @@ jobs:
         with:
           version: 10.33.0
 
+      - uses: ./.github/actions/setup-query-sci
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:

@@ -15,6 +15,7 @@ val zero_span : span
 val compare_span : span -> span -> int
 val add_span_value : span -> span -> span
 val add_span : date -> span -> date option
+val task_date : int64 -> int * int * int
 val local_date : date -> int * int * int
 val utc_date_time : date -> int * int * int * int * int * int
 val non_negative_diff : start_time:date -> end_time:date -> span

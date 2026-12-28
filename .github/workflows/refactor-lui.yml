@@ -259,10 +259,13 @@ jobs:
         run: bash .github/scripts/desktop-switch-archive.sh restore
 
       - &setup-ocaml
-        name: Install opam and select local switch
-        env:
-          CACHE_HIT: ${{ steps.opam-cache.outputs.cache-matched-key != '' || steps.unpack.outcome == 'success' }}
-        run: bash .github/scripts/desktop-opam.sh
+        name: Set up OCaml compiler and build tools
+        id: compiler
+        uses: ./.github/actions/setup-desktop-compiler
+        with:
+          source: ci
+          exact: ${{ steps.opam-cache.outputs.cache-hit == 'true' || steps.unpack.outcome == 'success' }}
+          restored: ${{ steps.opam-cache.outputs.cache-matched-key != '' || steps.unpack.outcome == 'success' }}
 
       - &root-deps
         name: Root pnpm deps
@@ -277,7 +280,6 @@ jobs:
         env:
           OPAM_INSTALL_LOCKED_PINS: '1'
         run: |
-          opam pin add --no-action --yes dune 3.24.2
           (cd deps/db-worker && sh scripts/install-opam-deps.sh)
           (cd deps/ui && sh scripts/install-opam-deps.sh)
           opam exec -- ocamlfind query lui.host
@@ -286,7 +288,7 @@ jobs:
       - &save-opam
         name: Save opam switch cache
         uses: actions/cache/save@v4
-        if: steps.opam-cache.outputs.cache-hit != 'true' && env.SUITE == 'native'
+        if: github.event_name != 'pull_request' && steps.opam-cache.outputs.cache-hit != 'true' && env.SUITE == 'native'
         with:
           path: |
             ~/.opam
@@ -306,6 +308,8 @@ jobs:
         # Native pane tests bundle their fixtures with the public SDK.
         if: env.SUITE == 'sdk' || env.SUITE == 'native'
         run: pnpm --dir libs install --ignore-workspace --frozen-lockfile
+
+      - uses: ./.github/actions/setup-query-sci
 
       - &restore-build
         name: Restore incremental build cache
@@ -333,7 +337,7 @@ jobs:
         run: |
           opam exec -- dune build test/test_worker_native.exe test/native/test_search_native.exe
           _build/default/test/test_worker_native.exe
-          _build/default/test/native/test_db_native.exe test '^(misc-publish|outliner-core|gp-mldoc|gp-block|markdown-mirror|db-worker)$'
+          _build/default/test/native/test_db_native.exe test '^(misc-publish|outliner-core|gp-mldoc|gp-block|markdown-mirror|db-worker|render-resource)$'
           _build/default/test/native/test_search_native.exe
 
       - name: Configure Linux OCaml shared-object linking
@@ -356,7 +360,7 @@ jobs:
           path: &sdk-paths |
             deps/db-worker/_build/quickjs-sdk
             deps/ui/_build/quickjs-sdk
-          key: quickjs-${{ steps.opam-cache.outputs.cache-primary-key }}
+          key: quickjs-${{ steps.compiler.outputs.key }}
 
       - &quickjs
         name: QuickJS SDK contract
@@ -380,7 +384,7 @@ jobs:
       - &save-build
         name: Save incremental build cache
         uses: actions/cache/save@v4
-        if: steps.build-cache.outputs.cache-hit != 'true' && env.SUITE == 'native'
+        if: github.event_name != 'pull_request' && steps.build-cache.outputs.cache-hit != 'true' && env.SUITE == 'native'
         with:
           path: |
             deps/db-worker/_build
@@ -427,21 +431,6 @@ jobs:
         env:
           LOGSEQ_UI_TEST_URL: http://localhost:3002
         run: node --test --test-name-pattern='Unicode page lookups|Zoom titles|editable title length|Only the zoomed' deps/ui/test/graph_config_browser_test.mjs
-
-      - name: Set up Java for db-sync
-        if: matrix.suite != 'sdk'
-        uses: actions/setup-java@v4
-        with:
-          distribution: zulu
-          java-version: '21'
-          cache: maven
-          cache-dependency-path: 'deps/**/deps.edn'
-
-      - name: Set up Clojure for db-sync
-        if: matrix.suite != 'sdk'
-        uses: DeLaGuardo/setup-clojure@13.5
-        with:
-          cli: '1.12.4.1618'
 
       - name: Resolve db-sync dependencies
         if: matrix.suite != 'sdk'
@@ -609,6 +598,8 @@ jobs:
 
       - *js-deps
 
+      - uses: ./.github/actions/setup-query-sci
+
       - *restore-build
 
       - *restore-sdk
@@ -654,9 +645,9 @@ jobs:
           # spurious casting failures ("Accessibility requires a Cocoa
           # content view"). The lane must exercise the bundled runtime.
           unset SDL3_LIBRARY
-          LUI_GPU=metal node --test --test-concurrency=1 ocaml-e2e/native/test_sdk_panes.cjs ocaml-e2e/native/test_plugin_navigation.cjs ocaml-e2e/native/test_browser_graph.cjs
+          LUI_GPU=metal node --test --test-concurrency=1 ocaml-e2e/native/test_sdk_panes.cjs ocaml-e2e/native/test_plugin_navigation.cjs ocaml-e2e/native/test_browser_graph.cjs ocaml-e2e/native/test_code_table.cjs
           LUI_GPU=metal node --test \
-            --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start|search-opens-created-page|saved-page-survives-restart|page-reference-appears-in-linked-references)|switching between single and split tabs keeps the header still|tool focus keeps navigation in the last active document|tool-only .*|native-(block-selection-scroll|code-block-opens-editor|search-result-keys|search-enter-after-restoring-split|split-editor-focus-and-inserts|split-divider-resizes-and-puts-a-pane-away|split-panes-move-by-their-handle|split-caret-is-painted|split-minimize-keeps-the-other-pane|split-keeps-folded-blocks|split-selects-in-any-pane|split-same-page-twice|split-create-page|page-first-input|escape-clears-the-block-selection|split-nested-widths|split-repeat-right|journal-first-input|split-browser-navigation-and-restore|workspace-number|split-search-keeps-results|split-terminal-(cursor|ime|selection)|split-terminal-starts-in-home|split-terminal-keeps-session-while-minimized))$' \
+            --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start|search-opens-created-page|saved-page-survives-restart|page-reference-appears-in-linked-references)|switching between single and split tabs keeps the header still|tool focus keeps navigation in the last active document|tool-only .*|native-(block-selection-scroll|code-block-opens-editor|search-result-keys|search-enter-after-restoring-split|split-editor-focus-and-inserts|split-divider-resizes-and-puts-a-pane-away|split-wraps-page-properties|split-panes-move-by-their-handle|split-caret-is-painted|split-minimize-keeps-the-other-pane|split-keeps-folded-blocks|split-selects-in-any-pane|split-same-page-twice|split-create-page|page-first-input|escape-clears-the-block-selection|split-nested-widths|split-repeat-right|journal-first-input|split-browser-navigation-and-restore|browser-navigation-recovery|workspace-number|split-search-keeps-results|split-terminal-(cursor|ime|selection)|split-terminal-starts-in-home|split-terminal-keeps-session-while-minimized))$' \
             ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js \
             ocaml-e2e/native/test_cmdk.cjs
 

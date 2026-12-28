@@ -268,13 +268,32 @@ let () =
      && near (shares restored) [0.35; 0.65]
      && (L.active restored).minimized = []);
   let two_down = L.minimize_leaf (L.minimize_leaf four (List.nth (ids four) 1)) right_id in
-  check "several panes can be minimized, and even columns stay even"
+  check "minimizing adjacent columns leaves the far column unchanged"
     (L.leaf_count two_down = 2 && List.length (L.active two_down).minimized = 2
-     && near (shares two_down) [0.5; 0.5]);
+     && near (shares two_down) [0.75; 0.25]);
   check "minimizing the last column focuses the one beside it"
     (focus_of (L.minimize_leaf (L.focus_leaf triple left_id) left_id) = extra);
-  let uneven = L.minimize_leaf (resize [0.2; 0.3; 0.5] triple) extra in
-  check "uneven columns pass the width to the next one" (near (shares uneven) [0.2; 0.8]);
+  let uneven = resize [0.2; 0.3; 0.5] triple in
+  let middle = L.minimize_leaf uneven extra in
+  check "uneven columns pass the width to the next one" (near (shares middle) [0.2; 0.8]);
+  List.iter (fun original ->
+    let main = List.hd (shares original) in
+    let check_widths st =
+      check "the main column keeps its width" (near (shares st) [main; 1. -. main]) in
+    List.iter (fun (first, second) ->
+      let down = L.minimize_leaf original first in
+      check_widths down;
+      let both = L.minimize_leaf down second in
+      let saved = Option.get (L.deserialize (L.serialize both)) in
+      List.iter (fun (a, b) ->
+        let one = L.restore_leaf saved a in
+        check_widths one;
+        let all = L.restore_leaf one b in
+        check "restoring in either order keeps the original columns, widths and focus"
+          (ids all = ids original && near (shares all) (shares original) && focus_of all = b))
+        [first, second; second, first])
+      [extra, left_id; left_id, extra])
+    [triple; uneven];
   check "a minimized pane can be closed without a visible change"
     (let st = L.close_leaf_real minimized right_id in
      (L.active st).minimized = [] && L.all_leaves st = L.all_leaves minimized);

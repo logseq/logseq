@@ -335,6 +335,8 @@ let () =
       [ {expr|(clojure.string/split "a::b::" #"::")|expr}, [ "a"; "b" ]
       ; {expr|(clojure.string/split "a  b\tc" #"\s+")|expr}, [ "a"; "b"; "c" ]
       ; {expr|(clojure.string/split "a.b" #"\.")|expr}, [ "a"; "b" ]
+      ; {expr|(clojure.string/split "a,b;c" #"(,|;)" 2)|expr}, [ "a"; "b;c" ]
+      ; {expr|(clojure.string/split "a,a,a" #"(?<=a)(,)" 3)|expr}, [ "a"; "a"; "a" ]
       ; {expr|(clojure.string/split "a:b:c" #":" 2)|expr}, [ "a"; "b:c" ]
       ; {expr|(clojure.string/split "a::" #":" -1)|expr}, [ "a"; ""; "" ]
       ; {expr|(clojure.string/split "abc" #"")|expr}, [ ""; "a"; "b"; "c" ]
@@ -343,6 +345,8 @@ let () =
       ; {expr|(clojure.string/split "中文" #"")|expr}, [""; "中"; "文"]
       ; {expr|(clojure.string/split "" #":")|expr}, [""]
       ; {expr|(clojure.string/split "a.b" ".")|expr}, ["a"; "b"]
+      ; {expr|(clojure.string/split "😀" "")|expr}, ["😀"]
+      ; {expr|(clojure.string/split "😀A" #"" 4)|expr}, [""; "😀"; "A"; ""]
       ; {expr|(clojure.string/split "😀x" #"x?" -1)|expr}, ["😀"; ""] ]);
   test "HTTP streaming" (fun () ->
     with_server ~headers:"Content-Length: 6\r\n" [0., "abc"; 0.4, "def"] (fun url ->

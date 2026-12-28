@@ -300,7 +300,14 @@ let on_mousemove (ev : Ui_services.ev) =
   match ev.Ui_services.target with
   | None -> hide ()
   | Some el -> (
-      match el.Ui_services.closest "[data-tooltip], [aria-label]" with
+      (* Positioned values omit the property key. Their inner buttons label
+         the value itself, so use the surrounding chip for the name. *)
+      let trigger =
+        match el.Ui_services.closest "[data-positioned-property]" with
+        | Some _ as chip -> chip
+        | None -> el.Ui_services.closest "[data-tooltip], [aria-label]"
+      in
+      match trigger with
       | Some trig when label_for trig <> None -> (
           match !armed_on with
           | Some cur when Properties_state.same_el cur trig -> ()

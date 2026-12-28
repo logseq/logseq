@@ -136,6 +136,33 @@ the selected provider for one turn. Only the prompt and completed reply are
 saved to the graph. Streaming previews and cancelled replies stay out of the
 graph. Graph tools require a separate grant in native ChatGPT sessions.
 
+Type `[[` to find a page or block, then select a result to attach its text.
+Use **+** to include the current page, selected blocks or selected text.
+References appear as removable chips above the draft. Click a linked chip to
+revisit its source. Pasting at least 32 KiB of UTF-8 text creates a text
+attachment within the usual file and message limits.
+
+Press Up in an empty draft to recall earlier questions and Down to move
+forward. Shift+Enter inserts a line break. While a reply is in progress,
+press Enter or click **Steer** to stop generation and immediately resend the
+original question, attachments and references with your new instructions.
+Only the combined question and final answer are saved. Stop keeps interrupted
+questions as drafts.
+Use the pencil to restore a draft or the cross to remove it.
+
+Long chats keep every saved question and answer in the graph. As the model's
+context fills, Chats asks the selected model to summarize older exchanges in
+the background. This can incur additional usage. A new message takes priority.
+If the history no longer fits, sending waits for a summary. Summaries stay in
+memory for the open conversation and model. They never receive graph tools,
+attachment data or reference payloads, only saved conversation text.
+
+Chats estimates UTF-8 text costs from reported input usage and reserves space
+for replies. Large ChatGPT and Anthropic API turns also use provider token
+counts. Ollama uses the running context length or the configured `num_ctx`,
+capped by the model's capacity. A cold model without a setting starts with
+a 4,096-token budget.
+
 ## macOS WebView desktop release
 
 The optional LUI desktop host loads the production Web frontend at

@@ -7,6 +7,8 @@ set -euo pipefail
 cd /tmp
 
 BABASHKA_VERSION="1.12.215"
+CLOJURE_VERSION="1.12.4.1618"
+CLOJURE_SHA256="4226e2570f7f32d925b34808e738ace8fd4f90af9b921b61dcb87ebc1ca9f2d5"
 OCAML_VERSION="5.5.2"
 OPAM_VERSION="2.6.1"
 OPAM_SHA256="2548f0592abfa728432c85ef6d08bf97c295c1859ddca61876e33884336c130c"
@@ -27,6 +29,16 @@ if ! command -v bb >/dev/null 2>&1 && ! command -v bb.exe >/dev/null 2>&1; then
   echo "${BB_SHA256}  /tmp/babashka.zip" | sha256sum -c -
   unzip -o /tmp/babashka.zip -d "${HOME}/bin"
   rm -f /tmp/babashka.zip
+fi
+
+# Dune needs an executable on PATH, not a PowerShell alias.
+if ! command -v clojure.exe >/dev/null 2>&1; then
+  curl -fsSL -o /tmp/deps.clj.zip \
+    "https://github.com/borkdude/deps.clj/releases/download/v${CLOJURE_VERSION}/deps.clj-${CLOJURE_VERSION}-windows-amd64.zip"
+  echo "${CLOJURE_SHA256}  /tmp/deps.clj.zip" | sha256sum -c -
+  unzip -p /tmp/deps.clj.zip deps.exe > "${HOME}/bin/clojure.exe"
+  chmod +x "${HOME}/bin/clojure.exe"
+  rm -f /tmp/deps.clj.zip
 fi
 
 if [ ! -x /c/msys64/usr/bin/pacman.exe ]; then
@@ -69,6 +81,7 @@ opam option --global 'wrap-build-commands=[]'
 opam option --global 'wrap-install-commands=[]'
 opam option --global 'wrap-remove-commands=[]'
 
+clojure -Srepro -Sdescribe
 bb --version
 node -v
 pnpm -v

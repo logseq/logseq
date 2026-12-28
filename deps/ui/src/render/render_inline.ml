@@ -234,6 +234,7 @@ let ref_meta_fields =
   [ "block/uuid"; "block/title"; "block/name"
   ; "logseq.property.node/display-type"; "logseq.property/icon"
   ; "logseq.property.asset/type"; "logseq.property.asset/external-url"
+  ; "logseq.property.asset/remote-metadata"
   ; "logseq.property.asset/width"; "logseq.property.asset/height"
   ; "logseq.property.asset/resize-metadata"; "logseq.property.asset/align"
   ; "logseq.property/ls-type"; "logseq.property.pdf/hl-page" ]
@@ -1727,22 +1728,40 @@ let dark_theme () =
   | "system" -> Ui_services.theme_prefers_dark ()
   | mode -> mode = "dark"
 
+let dark_theme_cells = ref []
+
+let dark_theme_signal scheduler =
+  match List.find_opt (fun (owner, _) -> owner == scheduler) !dark_theme_cells with
+  | Some (_, cell) -> Signal.value cell
+  | None ->
+      let cell = Signal.state scheduler (dark_theme ()) in
+      dark_theme_cells := (scheduler, cell) :: !dark_theme_cells;
+      Signal.value cell
+
+let () =
+  Ui_theme.on_apply (fun mode ->
+    let dark = mode = "dark" in
+    List.iter (fun (_, cell) -> Runtime.signal_set cell dark) !dark_theme_cells)
+
 let tweet_iframe id =
-  let dark = dark_theme () in
-  D.el ~tag:"iframe" ~style_class:"tweet-embed"
-    ~attrs:
-      [ ("credentialless", "")
-      ; ( "src"
-        , "https://platform.twitter.com/embed/Tweet.html?id=" ^ id
-          ^ if dark then "&theme=dark" else "" )
-      ; ("style", "border:0")
-      ; ("loading", "lazy")
-      ; ("allow", "encrypted-media; picture-in-picture")
-      ; ("allow-full-screen", "allowfullscreen") ]
-    ~ext_props:
-      [ ("width", Lui_protocol.StringValue "100%")
-      ; ("min-height", Lui_protocol.StringValue "240px") ]
-    []
+  Lui_elements.scoped (fun context ->
+    reactive
+      (fun dark ->
+        D.el ~tag:"iframe" ~style_class:"tweet-embed"
+          ~attrs:
+            [ ("credentialless", "")
+            ; ( "src"
+              , "https://platform.twitter.com/embed/Tweet.html?id=" ^ id
+                ^ if dark then "&theme=dark" else "" )
+            ; ("style", "border:0")
+            ; ("loading", "lazy")
+            ; ("allow", "encrypted-media; picture-in-picture")
+            ; ("allow-full-screen", "allowfullscreen") ]
+          ~ext_props:
+            [ ("width", Lui_protocol.StringValue "100%")
+            ; ("min-height", Lui_protocol.StringValue "240px") ]
+          [])
+      (dark_theme_signal context.Lui_ui.ui_scheduler))
 
 (* ---------- portable plugin macro slots ---------- *)
 

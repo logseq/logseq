@@ -47,14 +47,7 @@ let group_str m i = Option.value ~default:"" (group m i)
 
 (* re-seq over capture groups *)
 let find_all_groups re s : Regexp.re_match list =
-  let rec loop pos acc =
-    match Regexp.exec ~pos re s with
-    | None -> List.rev acc
-    | Some m ->
-        let next = if m.Regexp.last <= pos then pos + 1 else m.Regexp.last in
-        loop next (m :: acc)
-  in
-  loop 0 []
+  Regexp.matches re s |> List.of_seq
 
 (* re-matches: anchored full match *)
 let full_match re s : Regexp.re_match option =

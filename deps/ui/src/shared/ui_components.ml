@@ -303,11 +303,11 @@ let toned_button ~tone ~text ~label ?key ?accessibility_identifier ?style_class
          ~hover_foreground:Ui_theme.application_foreground ())
        ?disabled_signal ?tooltip ~on_press children)
 
-let icon_button ~icon ?icon_signal ?icon_placement ~label ?size =
+let icon_button ~icon ?icon_signal ?icon_placement ~label ?label_signal ?size =
   let size = Option.value size ~default:`default in
   button_recipe ~press_feedback:neutral_press ~has_text:false
     (Lui_elements.icon_button ?on_frame:None ~icon ?icon_signal ?icon_placement
-       ~label ?label_signal:None ?accessibility_hint:None ?size:(web_button_default size)) ~size
+       ~label ?label_signal ?accessibility_hint:None ?size:(web_button_default size)) ~size
 
 let toolbar_button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?size =
   let size = Option.value size ~default:`default in
@@ -1023,6 +1023,7 @@ let nav_item ~key ?icon_background ~data_id ~icon:icon_ ~text:label ~selected_si
     [
       Prop.hover_background row_hover;
       Prop.pressed_background control_pressed;
+      Prop.focus_shadow "inset 0 0 0 2px hsl(var(--ring))";
       Prop.cursor `pointer;
       Prop.font_size "0.875rem";
       Prop.line_height "1.25rem";

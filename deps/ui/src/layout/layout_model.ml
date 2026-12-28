@@ -564,11 +564,9 @@ let insert_nth index item list =
   List.take index list @ (item :: List.drop index list)
 
 (* A new column takes an even share. The others keep their proportions. *)
-let insert_columns ?share st index inserted =
+let insert_columns st index inserted =
   let current = fractions (active st).root in
-  let share = match share with
-    | Some share -> share
-    | None -> 1. /. float (List.length current + List.length inserted) in
+  let share = 1. /. float (List.length current + List.length inserted) in
   let rest = 1. -. share *. float (List.length inserted) in
   let current = List.map (fun (l, f) -> l, f *. rest) current in
   let index = max 0 (min index (List.length current)) in
@@ -594,34 +592,51 @@ let even columns =
   let share = 1. /. float (List.length columns) in
   List.for_all (fun (_, f) -> Float.abs (f -. share) < 0.01) columns
 
-(* Even columns stay even. Otherwise the next one takes the width. *)
-let take_column st leaf_id =
+(* Only detaching a pane rebalances even columns. Minimizing lends its
+   width to one neighbor so restoring can undo the transfer. *)
+let take_column ~detach st leaf_id =
   let columns = fractions (active st).root in
   match List.find_index (fun (l, _) -> l.leaf_id = leaf_id) columns with
   | Some index when List.length columns > 1 ->
       let leaf, share = List.nth columns index in
       let rest = List.filteri (fun i _ -> i <> index) columns in
       let heir = min index (List.length rest - 1) in
+      let balance = detach && even columns in
       let focused = (active st).focus = leaf_id in
       let st = with_columns st (List.mapi (fun i (l, f) ->
-        l, if even columns then 1. else if i = heir then f +. share else f) rest) in
+        l, if balance then 1. else if i = heir then f +. share else f) rest) in
       let st = if not focused then st else
         focus_leaf st (fst (List.nth rest heir)).leaf_id in
       Some ({ column = index; share; pane = leaf }, st)
   | _ -> None
 
 let minimize_leaf st leaf_id =
-  match take_column st leaf_id with
+  match take_column ~detach:false st leaf_id with
   | None -> st
   | Some (item, st) ->
       map_active st (fun w -> { w with minimized = w.minimized @ [ item ] })
 
+let restore_column item columns =
+  let neighbor = min item.column (List.length columns - 1) in
+  let room = snd (List.nth columns neighbor) in
+  (* A resize or close while minimized may have spent the saved space. *)
+  let share = if item.share < room then item.share else room /. 2. in
+  List.mapi (fun i (leaf, width) ->
+    leaf, if i = neighbor then width -. share else width) columns
+  |> insert_nth item.column (item.pane, share)
+
 let restore_leaf st leaf_id =
-  match List.partition (fun m -> m.pane.leaf_id = leaf_id) (active st).minimized with
-  | [ m ], minimized ->
-      let st = insert_columns ~share:m.share st m.column [ m.pane ] in
-      map_active st (fun w -> { w with minimized; focus = leaf_id })
-  | _ -> st
+  let w = active st in
+  match List.find_index (fun m -> m.pane.leaf_id = leaf_id) w.minimized with
+  | None -> st
+  | Some index ->
+      (* Each slot is relative to the panes visible at minimize time.
+         Unwind later folds, then put them back around the restored pane. *)
+      let earlier, restore = List.take index w.minimized, List.drop index w.minimized in
+      let columns = List.fold_right restore_column restore (fractions w.root) in
+      let st = map_active (with_columns st columns) (fun w -> { w with minimized = earlier }) in
+      let st = List.fold_left (fun st m -> minimize_leaf st m.pane.leaf_id) st (List.tl restore) in
+      focus_leaf st leaf_id
 
 let focus_offset st offset =
   match column_index st (active st).focus with
@@ -804,7 +819,7 @@ let extract_leaf ?before st leaf_id =
   let source = active st in
   let leaf, rest = match List.partition (fun m -> m.pane.leaf_id = leaf_id) source.minimized with
     | [ m ], minimized -> Some m.pane, map_active st (fun w -> { w with minimized; tiled = true })
-    | _ -> match take_column st leaf_id with
+    | _ -> match take_column ~detach:true st leaf_id with
       | Some (item, st) -> Some item.pane, st
       | None -> None, st in
   match leaf with

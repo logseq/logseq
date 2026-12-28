@@ -38,7 +38,7 @@
     "typecheck:quickjs": "tsc -p tsconfig.quickjs.json",
     "build:user": "webpack --mode production",
     "dev:user": "pnpm build:user -- --mode development --watch",
-    "build:core": "webpack --config webpack.config.core.js --mode production",
+    "build:core": "tsc -p tsconfig.user.json && webpack --config webpack.config.core.js --mode production",
     "dev:core": "pnpm build:core -- --mode development --watch",
     "generate:schema": "node scripts/extract-sdk-schema.js",
     "build": "tsc -p tsconfig.user.json && npm run build:user && npm run build:quickjs-sdk",

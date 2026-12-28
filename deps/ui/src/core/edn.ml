@@ -29,13 +29,16 @@ let rec skip_ws s i =
 
 exception Parse_error of string
 
-let read_string s i =
+let read_string ?(regex = false) s i =
   let b = Buffer.create 16 in
   let rec go j =
     if j >= String.length s then raise (Parse_error "Unterminated string")
     else
       match String.get s j with
       | '"' -> (Buffer.contents b, j + 1)
+      | '\\' when regex && j + 1 < String.length s ->
+          Buffer.add_substring b s j 2;
+          go (j + 2)
       | '\\' when j + 1 < String.length s && s.[j + 1] = 'u' ->
           let pos = ref (j + 2) in
           Ui_unicode.add_json_escape b s pos (Parse_error "Invalid Unicode escape");
@@ -104,6 +107,10 @@ let atom_to_wire a =
 let rec parse_value s i =
   match read_token s i with
   | Some (TStr v), j -> (Wire.String v, j)
+  | Some (TAtom "#"), j when j < String.length s && s.[j] = '"' ->
+      let pattern, next = read_string ~regex:true s j in
+      Wire.Tagged ("", Wire.String pattern), next
+  | Some (TAtom "#"), _ -> raise (Parse_error "Missing EDN tag")
   | Some (TAtom tag), j when String.starts_with ~prefix:"#" tag ->
       let value, j = parse_value s j in
       let tag = String.sub tag 1 (String.length tag - 1) in
@@ -201,6 +208,10 @@ let rec write b (w : Wire.t) =
           write b v)
         kvs;
       Buffer.add_char b '}'
+  | Wire.Tagged ("", Wire.String pattern) ->
+      Buffer.add_string b "#\"";
+      Buffer.add_string b pattern;
+      Buffer.add_char b '"'
   | Wire.Tagged (t, v) ->
       Buffer.add_string b ("#" ^ t ^ " ");
       write b v

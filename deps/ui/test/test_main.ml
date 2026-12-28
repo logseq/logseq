@@ -946,6 +946,14 @@ let test_edn2 () =
     check "EDN rejects invalid tagged values"
       (try ignore (Edn.parse source); false with Edn.Parse_error _ -> true))
     ["#uuid nil"; "#inst \"not a date\""];
+  let regex = {|#"\s+\uD83D\uDE00x"|} in
+  check "EDN preserves regex escapes across a query round trip"
+    (Edn.to_string (Edn.parse_exact regex) = regex);
+  check "browser backups isolate literal percent escapes"
+    (Asset_store.asset_dir "logseq_db_A B" = "/A B/assets"
+     && Asset_store.asset_dir "logseq_db_Field%2fNotes" = "/Field%2fNotes/assets"
+     && Asset_store.asset_dir "logseq_db_Field%41" = "/Field%41/assets"
+     && Asset_store.asset_dir "logseq_db_A%20B" = "/A%20B/assets-v2");
   check "EDN combines escaped surrogate pairs and keeps the next character"
     (Edn.parse_exact {|"\u4e2d\ud83d\ude00x"|} = Wire.String {js|中😀x|js});
   List.iter (fun source ->
@@ -8710,6 +8718,36 @@ let test_workflowy () =
   check "An empty Workflowy outline cannot create a graph"
     (try ignore (convert []); false with Invalid_argument _ -> true)
 
+let test_chat_registration () =
+  let module C = Chats_client in
+  let module J = Js.Json in
+  let sent = ref None in
+  let write line = sent := Option.map J.parseExn line in
+  let worker : C.worker = {provider=ChatGPT; write; pending=None} in
+  let login () =
+    Hashtbl.add C.workers ChatGPT worker;
+    let cancel = C.sign_in ChatGPT "" ignore in
+    Option.get !sent, cancel in
+  let register reconsent =
+    let request, cancel = login () in
+    C.handle worker (Some (C.obj ["type", J.string "registration"; "id", C.field "id" request;
+      "client", J.string "client"; "subject", J.string "user"; "reconsent", J.boolean reconsent]));
+    cancel ();
+    request in
+  Platform.local_storage_set "chats.host" "test-host";
+  ignore (register true);
+  let retry = register false in
+  check "Chat sign-in reuses the saved account and asks for missing consent"
+    (C.str "client" retry = "client" && C.str "subject" retry = "user"
+     && J.decodeBoolean (C.field "reconsent" retry) = Some true);
+  let granted, cancel = login () in
+  check "Chat sign-in stops requesting consent after approval"
+    (C.str "client" granted = "client" &&
+     Js.Dict.get (Option.get (J.decodeObject granted)) "reconsent" = None);
+  cancel ();
+  Platform.local_storage_remove "chats.host";
+  Platform.local_storage_remove C.registration
+
 let test_core_plugins () =
   let module C = Core_plugins in
   let module L = Layout_model in
@@ -8717,11 +8755,93 @@ let test_core_plugins () =
   let file : Chats_client.file =
     {filename="log.txt"; mime="text/plain"; data=""; size=600 * 1024} in
   let prompt = [{Chats_graph.role=User; text={js|中😀|js}}] in
+  let module D = Chats_draft in
+  let module P = Chats_picker in
+  let old = {js|中😀[ suffix|js} in
+  check "chat references preserve text after the cursor in a Unicode draft"
+    (P.mention ~before:old Closed {js|中😀[[notes suffix|js}
+     = Some (Mention {prefix={js|中😀|js};suffix=" suffix"}, "notes"));
+  check "chat reference search ignores brackets after the edit"
+    (List.for_all (fun suffix ->
+       let prefix = "Compare " in
+       let input fragment = prefix ^ fragment ^ suffix in
+       let step before mode text = P.mention ~before:(input before) mode (input text) in
+       let next mode before text = match step before mode text with
+         | Some (updated, _) -> updated | None -> P.Closed in
+       let one = next P.Closed "" "[" in
+       let two = next one "[" "[[" in
+       match step "[[" two "[[page" with
+       | Some (Mention m, "page") -> m.prefix ^ m.suffix = prefix ^ suffix
+       | _ -> false) [" with [figure]"; "[figure]"; {js|中😀 [[other]]|js}]);
+  check "only an open double bracket starts a chat reference"
+    (List.for_all (fun s -> P.mention ~before:"" Closed s = None)
+       ["@page"; "name@example.com"; "[one"; "[[closed]]"; "[[first\nsecond"]);
+  let paste_prefix = String.make (32 * 1024 - 7) 'x' in
+  check "chat paste threshold uses UTF-8 bytes including multibyte characters"
+    (D.pasted (paste_prefix ^ "123456") = None &&
+     Option.map (fun (f:Ui_services.file) -> f.file_size)
+       (D.pasted (paste_prefix ^ {js|中😀|js})) = Some 32768.);
+  let m : Chats_client.model =
+    {provider=Ollama; slug="text"; name="Text"; pdf=false; vision=false; window=4096} in
+  let photo = {file with mime="image/jpeg"} in
+  let note = D.citation None "Page" "Context" in
+  let first = {D.text=" Original "; files=[photo]; notes=[note]} in
+  let update = {D.text="Detail"; files=[photo]; notes=[note]} in
+  let combined = D.steer first update in
+  let vision = {m with vision=true} in
+  check "steering retains both sets of files and avoids duplicate references"
+    (combined.text = "Original\n\nDetail" && combined.files = [photo;photo] && combined.notes = [note]);
+  check "steering checks file and text budgets across both prompts"
+    (D.validate vision (D.steer first {update with files=List.init 8 (fun _ -> photo)}) = Error "chats/file-large"
+     && D.validate vision (D.steer first {update with files=[{photo with size=10 * 1024 * 1024}]}) = Error "chats/file-large"
+     && D.validate vision {combined with text=String.make Chats_client.text_limit 'a'} = Error "chats/text-large");
+  check "model capabilities block incompatible attachments without losing the draft"
+    (D.validate m {D.empty with text="Question"; files=[photo]} = Error "chats/unsupported"
+     && D.supports {m with vision=true} photo
+     && not (D.supports {m with vision=true} {file with mime="application/pdf"}));
+  let messages = prompt @ [{Chats_graph.role=Assistant; text="reply"};{role=User; text="More"}] in
+  check "chat recall skips assistant messages"
+    (D.recall messages 0 = Some "More" && D.recall messages 1 = Some {js|中😀|js} &&
+     D.recall messages 2 = None);
   check "Chats counts UTF-8 text against the prompt budget separately from images"
     (not (Chats_client.text_fits prompt [file])
      && Chats_client.text_fits prompt [{file with size=400 * 1024}]
      && Chats_client.text_fits prompt [{file with mime="image/png"}]
      && not (Chats_client.text_fits (prompt @ [{Chats_graph.role=User; text=String.make (512 * 1024 - 6) 'x'}]) []));
+  let module Context = Chats_context in
+  let ctx = Context.create () in
+  let large : Chats_graph.message list = [{role=User; text=String.make (500 * 1024) 'x'}] in
+  let history = List.concat (List.init 2 (fun _ ->
+    [{Chats_graph.role=User; text="Q"}; {role=Assistant; text=String.make 15000 'y'}])) in
+  let plan model history = Context.prepare ctx ~model ~history ~grant:None ~files:[] large in
+  check "a small model rejects oversized current input before interrupting a turn"
+    (plan m [] = Error "chats/large");
+  check "two images can reach a small vision model even with an uncertain image cost"
+    (Result.is_ok (Context.prepare ctx ~model:vision ~history:[] ~grant:None ~files:[photo;photo] prompt));
+  let cloud = {m with provider=ChatGPT; window=128000} in
+  check "a cloud estimate cannot veto a valid provider count"
+    (Result.is_ok (Context.prepare ctx ~model:cloud ~history:[] ~grant:None
+      ~files:[{file with size=380 * 1024}] prompt));
+  check "a large cloud turn can first compact history to meet the byte limit"
+    (Result.is_ok (plan cloud history));
+  check "provider counting cannot bypass the current turn's byte limit"
+    (Context.prepare ctx ~model:cloud ~history:[] ~grant:None ~files:[file] large = Error "chats/large");
+  let big = {m with window=200000} in
+  check "old history can be compacted to fit the transport budget"
+    (not (Chats_client.text_fits (history @ large) []) && Result.is_ok (plan big history));
+  Context.measure ctx 300 600;
+  check "measured usage calibrates this model's UTF-8 estimate"
+    (Context.tokens ctx 300 = 200);
+  Context.bind ctx m;
+  check "changing models resets usage estimates" (Context.tokens ctx 300 = 100);
+  let mixed = String.concat "" (List.init 30 (fun _ -> {js|中😀é|js})) in
+  let chunks = Context.batches 32 [{Chats_graph.role=Assistant; text=mixed}] in
+  let label = "\nAssistant: " in
+  let body s = String.sub s (String.length label) (String.length s - String.length label) in
+  check "oversize transcript chunks preserve Unicode scalars and speaker labels"
+    (List.length chunks > 1 &&
+     List.for_all (fun s -> String.starts_with ~prefix:label s && Chats_client.size s <= 32) chunks &&
+     String.concat "" (List.map body chunks) = mixed);
   check "Web exposes only the built-ins it can render"
     (List.map (fun (p : C.plugin) -> p.id) (C.available ()) = [C.Layout; C.Left_sidebar; C.Flashcards; C.Chats]);
   check "Chats can be disabled on web" (not (C.enabled Chats (off "feature/enable-chats?")));
@@ -8766,6 +8886,7 @@ let test_core_plugins () =
     (L.deserialize (L.serialize selected) = Some selected)
 
 let () =
+  test_chat_registration ();
   test_core_plugins ();
   test_notion ();
   test_roam ();

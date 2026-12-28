@@ -2,6 +2,7 @@ type t =
   | Version
   | Graph of Graph.action
   | List of List_command.action
+  | Batch of Cli_primitive.repo * Global_opts.t * string
   | Upsert of Upsert.action
   | Remove of Remove.action
   | Search of Search.action

@@ -1,20 +1,21 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { dirname, join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
+const { createServer } = require('node:http');
 const { request, waitFor, withHost } = require('./native_runtime.cjs');
 
 const mod = process.platform === 'darwin' ? 'Meta' : 'Ctrl';
 let captureDir;
 
-function prepare(dir, nested = false, ratio = 0.5, focus = 3) {
+function prepare(dir, nested = false, ratio = 0.5, focus = 3, leftPayload = ['page', 'Contents'], rightPayload = ['home']) {
   // The saved split has Contents on the left and focus on the right journal.
   const pane = (id, payload) => ({ leaf: { id, payload, scroll: 0, back: [], fwd: [] } });
-  const contents = pane(2, ['page', 'Contents']);
+  const contents = pane(2, leftPayload);
   const left = nested ? { split: { id: 6, dir: 'h', ratio: 0.5,
     a: contents, b: pane(5, ['page', 'Task']) } } : contents;
-  const root = { split: { id: 4, dir: 'h', ratio, a: left, b: pane(3, ['home']) } };
+  const root = { split: { id: 4, dir: 'h', ratio, a: left, b: pane(3, rightPayload) } };
   const layout = {
     version: 2, active_ws: 1, next_id: nested ? 7 : 5, next_z: 1, strip: [],
     workspaces: [{ ws_id: 1, focus, zoomed: 0, root, floating: [] }],
@@ -46,6 +47,19 @@ const splitQuery = async (send, title) => {
       (n.text === title || n.label === title));
   });
   return id;
+};
+
+const openBrowser = async send => {
+  await send('click', { target: { identifier: 'split-add' } });
+  const id = await splitQuery(send, 'Browser');
+  await send('key', { key: 'Return' });
+  return { id, control: name => `browser-${id}-${name}` };
+};
+
+const savedBrowserUrl = dir => {
+  const values = JSON.parse(readFileSync(join(dir, 'state/ui-state.json'), 'utf8'));
+  const layout = JSON.parse(values['ls-layout-state-v2-logseq_db_Demo']);
+  return layout.workspaces[0].root.split.b.leaf.payload[1];
 };
 
 const focusContents = async send => {
@@ -394,6 +408,51 @@ const panesOn = nodes => nodes.filter(n => /^leaf-\d+$/.test(n.identifier ?? '')
   .sort((a, b) => a.rect.x - b.rect.x);
 const pointIn = ({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 });
 
+test('native-split-wraps-page-properties', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  const visible = async () => (await send('tree', { visible: true })).nodes;
+  const { repo, journals } = await waitFor('journal', 15000, async () => {
+    const state = await send('state');
+    return state.journals.length && state;
+  });
+  const kw = kw => ({ kw });
+  const map = fields => ({ map: Object.entries(fields).map(([key, value]) => [kw(key), value]) });
+  const apply = (op, ...args) => send('invoke', {
+    name: 'thread-api/apply-outliner-ops', args: [repo, [[kw(op), args]], map({ 'outliner-op': kw(op) })],
+  });
+  const first = 'a'.repeat(107), second = 'b'.repeat(46);
+  for (const [name, value] of [['txtpro', first], ['txtpro2', second]]) {
+    const ident = kw('user.property/' + name);
+    await apply('upsert-property', ident, map({
+      'logseq.property/type': kw('default'), 'db/cardinality': kw('db.cardinality/one'),
+    }), map({ 'property-name': name }));
+    await apply('create-property-text-block', { uuid: journals[0].uuid }, ident, value,
+      map({ 'set-block-property?': true }));
+  }
+  await fixture.restart();
+  const rows = async () => {
+    const nodes = await visible();
+    const rect = text => nodes.find(n => n.text === text)?.rect;
+    const a = rect(first), b = rect(second), add = rect('Add property');
+    return a && b && add && { a, b, add };
+  };
+  const wide = await waitFor('restored page properties', 15000, rows);
+  const divider = async () => (await visible()).find(n => n.identifier === 'pane-divider-2').rect;
+  const resize = async x => {
+    const at = pointIn(await divider());
+    await send('drag', { x1: at.x, y1: at.y, x2: x, y2: at.y, steps: 12, holdMs: 60 });
+    await waitFor('resized journal', 5000, async () => Math.abs(pointIn(await divider()).x - x) <= 3);
+    return rows();
+  };
+  const start = pointIn(await divider()).x;
+  const narrow = await resize(start + 360);
+  assert.ok(narrow.a.height >= 3 * wide.a.height);
+  assert.ok(narrow.b.height > wide.b.height);
+  assert.ok(narrow.b.y >= narrow.a.y + narrow.a.height);
+  assert.ok(narrow.add.y >= narrow.b.y + narrow.b.height);
+  assert.deepEqual(await resize(start), wide);
+}, { prepare }));
+
 test('native-split-divider-resizes-and-puts-a-pane-away', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const visible = async () => (await send('tree', { visible: true })).nodes;
@@ -683,6 +742,30 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
   }
 }));
 
+test('Journals pane and tab follow the graph date format after restart', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  const { repo } = await waitFor('journal', 15000, async () => {
+    const state = await send('state');
+    return state.journals.length && state;
+  });
+  const kw = kw => ({ kw });
+  const invoke = async (name, ...args) =>
+    (await send('invoke', { name: 'thread-api/' + name, args: [repo, ...args] })).wire;
+  const journal = await invoke('pull', '[:block/uuid]', kw('logseq.class/Journal'));
+  const uuid = journal.map.find(([k]) => k.kw === 'block/uuid')[1];
+  const op = kw('set-block-property');
+  await invoke('apply-outliner-ops', [[op, [uuid, kw('logseq.property.journal/title-format'), 'yyyy-MM-dd']]],
+    { map: [[kw('outliner-op'), op]] });
+  await send('wait');
+  await fixture.restart();
+  const day = await waitFor('restored journal', 5000, async () => (await send('state')).journals[0]?.title);
+  assert.match(day, /^\d{4}-\d{2}-\d{2}$/);
+  await waitFor('journal date in the pane and tab', 5000, async () => {
+    const { nodes } = await send('tree', { visible: true });
+    return paneTitle(nodes, 3) === day && nodes.some(n => n.text === 'Contents · ' + day);
+  });
+}, { prepare }));
+
 test('native-split-nested-widths', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   await waitFor('restored journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
@@ -690,9 +773,19 @@ test('native-split-nested-widths', () => withHost(async fixture => {
   const [a, b, c] = panesOn((await send('tree', { visible: true })).nodes).map(n => n.rect);
   assert.ok(a.x + a.width <= b.x && b.x + b.width <= c.x);
   assert.ok(a.width >= 318 && b.width >= 318);
+  const widths = async count => waitFor('visible panes', 5000, async () => {
+    const panes = panesOn((await send('tree', { visible: true })).nodes);
+    return panes.length === count && panes.map(n => n.rect.width);
+  });
+  for (const id of [5, 3]) {
+    await send('click', { target: { identifier: 'pane-' + id + '-minimize' } });
+    assert.equal((await widths(2))[0], a.width);
+    await send('click', { target: { identifier: 'pane-thumb-' + id } });
+    assert.deepEqual(await widths(3), [a.width, b.width, c.width]);
+  }
 }, { prepare: dir => {
-  prepare(dir, true);
-  return { LOGSEQ_WIDTH: '1600' };
+  prepare(dir, true, 0.75);
+  return { LOGSEQ_WIDTH: '1200' };
 } }));
 
 test('native split search leaves focus and proportions intact on cancel and restart', () =>
@@ -1106,6 +1199,26 @@ test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGEN
     await clear();
     assert.equal(await height(), single);
 
+    await click(control('model'));
+    await click(control('picker-search'));
+    await send('type', { text: 'fixt' });
+    await click(control('pick-0'));
+    await click(draft);
+    await send('type', { text: '@mail' });
+    assert.ok(!(await send('tree', { visible: true })).nodes.some(n => n.identifier === control('close-picker')));
+    await clear();
+    await send('type', { text: 'Draft [[page' });
+    await node(control('close-picker'));
+    await send('key', { key: 'Return', modifiers: ['Shift'] });
+    assert.equal((await node(draft)).text, 'Draft [[page\n');
+    await send('type', { text: 'Next [[page' });
+    await node(control('close-picker'));
+    await click(control('new'));
+    await send('wait');
+    assert.ok(!(await send('tree', { visible: true })).nodes.some(n => n.identifier === control('close-picker')));
+    assert.equal((await node(draft)).text, '');
+    await click(draft);
+
     const dir = require('node:path').dirname(fixture.socketPath);
     const file = join(dir, 'Trip.md'), image = join(dir, 'Lake.png');
     writeFileSync(file, '中😀');
@@ -1239,12 +1352,58 @@ test('native-split-terminal-keeps-session-while-minimized', () =>
     });
   }));
 
+test('unsupported pane drop preserves webview focus', { skip: process.platform !== 'darwin' }, async t => {
+  const server = createServer((req, res) => res.end('Browser fixture'));
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const url = 'http://127.0.0.1:' + server.address().port + '/';
+  await withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    const nodes = async () => (await send('tree', { visible: true })).nodes;
+    await waitFor('webview', 5000, async () => (await nodes()).some(n => n.identifier === 'browser-3-webview'));
+    assert.equal(paneTitle(await nodes(), 2), 'Pages');
+    await send('click', { target: { identifier: 'browser-3-webview' } });
+    await send('wait');
+    const result = await send('webviewDrop', { x: 320, y: 700, text: 'No target here' });
+    assert.equal(result.accepted, false);
+    const external = await send('webviewDrop', { x: 320, y: 700, externalText: 'External text' });
+    assert.equal(external.accepted, false);
+    await send('wait');
+    await send('key', { key: 'L', modifiers: [mod] });
+    await waitFor('rejected drop retains browser focus', 3000, async () =>
+      (await nodes()).some(n => n.identifier === 'browser-3-address' && n.focused));
+  }, { prepare: dir => prepare(dir, false, 0.5, 3, ['screen', 'all-pages'], ['browser', url]) });
+});
+
+test('Recycle rejects drops in blank space', { skip: process.platform !== 'darwin' }, () =>
+  withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+    await send('navigate', { path: '#/page/Recycle' });
+    await waitFor('Recycle', 5000, async () => (await send('state')).route === '/page/Recycle');
+    await send('wait');
+    const result = await send('webviewDrop', { x: 600, y: 700, externalText: 'Hidden text' });
+    assert.equal(result.accepted, false);
+  }));
+
+test('external text drops into a single journal without a browser pane', { skip: process.platform !== 'darwin' }, () =>
+  withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+    const empty = await send('webviewDrop', { x: 600, y: 700, externalText: '  ' });
+    assert.equal(empty.accepted, false);
+    const result = await send('webviewDrop', { x: 600, y: 700, externalText: 'External selection' });
+    assert.ok(result.accepted);
+    await waitFor('selection in journal', 3000, async () =>
+      (await send('state')).journals[0].blocks.some(b => b.title === 'External selection'));
+  }));
+
 test('native-split-browser-navigation-and-restore', { skip: process.platform !== 'darwin' }, () =>
   withHost(async fixture => {
     const hits = [];
-    const server = require('node:http').createServer((req, res) => {
+    const server = createServer((req, res) => {
       hits.push(req.url);
-      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
       res.end(`<style>body{margin:0;min-width:${req.url.startsWith('/one') ? 980 : 0}px}</style>
         <p>Local browser fixture</p><script>
         function report() { fetch('/width/' + location.pathname.slice(1) + '/' + innerWidth); }
@@ -1254,22 +1413,23 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
     await new Promise(done => server.listen(0, '127.0.0.1', done));
     try {
       const origin = 'http://127.0.0.1:' + server.address().port;
+      const compact = new URL(origin).host;
+      const count = path => hits.filter(hit => hit === path).length;
       const send = (op, fields) => request(fixture, op, fields);
       const nodes = async () => (await send('tree', { visible: true })).nodes;
       const click = identifier => send('click', { target: { identifier } });
       await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
-      await click('split-add');
-      const id = await splitQuery(send, 'Browser');
-      await send('key', { key: 'Return' });
-      const control = name => `browser-${id}-${name}`;
+      const { id, control } = await openBrowser(send);
       const address = async () => (await nodes()).find(n => n.identifier === control('address'));
-      const at = path => waitFor('address ' + path, 5000, async () =>
-        (await address())?.text === origin + path);
+      const idleAt = path => waitFor('idle browser at ' + path, 5000, async () => {
+        const field = await address();
+        return field?.text === compact && !field.focused && savedBrowserUrl(captureDir) === origin + path;
+      });
       await waitFor('address input', 5000, async () => (await address())?.focused);
       await send('type', { text: origin + '/one' });
       await send('key', { key: 'Return' });
-      await waitFor('first document', 5000, () => hits.includes('/one'));
-      await at('/one');
+      await waitFor('first document', 5000, () => count('/one') === 1);
+      await idleAt('/one');
       const width = path => Number(hits.filter(p => p.startsWith('/width/' + path + '/')).at(-1)?.split('/').pop());
       await waitFor('fixed-width page fits', 5000, () => width('one') >= 979);
       const toolbar = await nodes();
@@ -1284,54 +1444,112 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
         const finished = log.indexOf('url=' + origin + '/one');
         return finished >= 0 && log.includes('webview layout', finished);
       });
-      assert.ok((await address()).focused);
-      await click(control('webview'));
-      await waitFor('WebKit owns text input', 5000, async () => (await address())?.focused === false);
+      // No click should be necessary for page keys to bypass Logseq shortcuts.
       const route = (await send('state')).route;
       for (const key of ['G', 'A', 'G', 'S', 'Down', 'Right']) await send('key', { key });
       await send('wait');
       assert.equal((await send('state')).route, route);
       assert.ok(!(await nodes()).some(n => n.text === 'Shortcuts'));
       await click(control('address'));
-      await waitFor('address bar regains focus', 5000, async () => (await address())?.focused);
+      await waitFor('click shows the full first URL', 5000, async () => {
+        const input = await address();
+        return input?.focused && input.text === origin + '/one';
+      });
+      await send('key', { key: 'End' });
       for (let i = 0; i < 3; i++) await send('key', { key: 'Backspace' });
       await send('type', { text: 'two' });
       await send('key', { key: 'Return' });
-      await waitFor('second document', 5000, () => hits.includes('/two'));
+      await waitFor('second document', 5000, () => count('/two') === 1);
+      await idleAt('/two');
       const tree = await send('tree', { visible: true });
       const viewport = tree.nodes.find(n => n.identifier === control('webview'));
       await waitFor('responsive page returns to normal size', 5000, () =>
         Math.abs(width('two') - viewport.rect.width / tree.backingScale) < 2);
       await click(control('back'));
-      await at('/one');
+      await idleAt('/one');
       await click(control('forward'));
-      await at('/two');
+      await idleAt('/two');
+      const beforeReload = count('/two');
       await click(control('reload'));
-      await waitFor('reload', 5000, () => hits.filter(p => p === '/two').length > 1);
+      await waitFor('reload', 5000, () => count('/two') > beforeReload);
+      await idleAt('/two');
+      await click(control('address'));
+      await waitFor('click shows the full second URL', 5000, async () => {
+        const input = await address();
+        return input?.focused && input.text === origin + '/two';
+      });
+      const beforeSameUrl = count('/two');
+      await send('key', { key: 'Return' });
+      await waitFor('same-url submit', 5000, () => count('/two') > beforeSameUrl);
+      await idleAt('/two');
+      await waitFor('same-url load complete', 5000, async () =>
+        (await nodes()).some(n => n.identifier === control('reload') && n.label === 'Reload'));
+      const beforeRestore = hits.length;
       await fixture.restart();
-      await at('/two');
-      await waitFor('restored page loaded', 5000, () => hits.filter(p => p === '/two').length > 2);
+      await idleAt('/two');
+      await waitFor('restored document ready for drag', 5000, async () =>
+        hits.slice(beforeRestore).some(path => path.startsWith('/width/two/')) &&
+        (await send('state')).journalsStatus === 'loaded');
       await click(control('webview'));
-      await waitFor('ready to drag', 5000, () => readFileSync(join(captureDir, 'host.log'), 'utf8').includes('url=' + origin + '/two'));
-      const drop = async (row, text) => {
-        const { x, y } = pointIn(row.rect);
-        const result = await send('webviewDrop', { x: Math.round(x), y: Math.round(y), text });
+      const drop = async ({ x, y }, payload) => {
+        const result = await send('webviewDrop', { x: Math.round(x), y: Math.round(y), ...payload });
         assert.ok(result.accepted);
       };
-      const note = (await nodes()).find(n => n.parentBlockUuid);
-      await drop(note, 'Quotation from browser');
+      await send('wait');
+      const note = await waitFor('current journal drop target', 5000, async () => {
+        const journal = (await send('state')).journals[0];
+        return journal && (await nodes()).find(n => n.parentBlockUuid === journal.uuid);
+      });
+      const journalRoute = (await send('state')).route;
+      await drop(pointIn(note.rect), { text: 'Quotation from browser' });
+      await send('wait');
+      assert.equal((await send('state')).route, journalRoute, 'returning focus keeps the current journal route');
       const quote = await waitFor('quoted text with source', 5000, async () => {
         const blocks = (await send('state')).journals[0].blocks;
         return blocks[0]?.title === 'Quotation from browser\n\n— ' + origin + '/two' &&
           (await nodes()).find(n => n.text === 'Quotation from browser');
       });
       await click(control('webview'));
-      await drop(quote);
+      await drop(pointIn(quote.rect));
       await waitFor('PNG stored under the asset block UUID', 5000, async () => {
         const asset = (await send('state')).journals[0].blocks[1];
         return asset && existsSync(join(captureDir, 'graphs', 'Demo', 'assets', asset.uuid + '.png'));
       });
+      await click(control('webview'));
+      await send('click', { target: { id: quote.id } });
+      const edit = await waitFor('journal owns the editor', 5000, async () =>
+        (await send('state')).editing);
+      await send('key', { key: edit.caret ? 'Left' : 'Right' });
+      await waitFor('arrow moves the graph caret after leaving the page', 3000, async () => {
+        const current = (await send('state')).editing;
+        return current?.uuid === edit.uuid && current.caret !== edit.caret;
+      });
+      await click(control('webview'));
+      await send('wait');
+      const active = (await send('state')).editing;
+      assert.equal(active?.uuid, edit.uuid);
+      const caret = active.caret;
+      assert.equal(typeof caret, 'number');
+      await send('key', { key: caret ? 'Left' : 'Right' });
+      await send('wait');
+      assert.equal((await send('state')).editing?.caret, caret);
+      const pane = (await nodes()).find(n => n.identifier === 'leaf-2').rect;
+      const blank = { x: pointIn(pane).x, y: pane.y + pane.height - 40 };
+      await drop(blank, { text: 'Near the bottom' });
+      await waitFor('drop into unused journal space', 3000, async () =>
+        (await send('state')).journals[0].blocks[2]?.title === 'Near the bottom\n\n— ' + origin + '/two');
+      const link = 'https://example.com/article';
+      await drop(blank, { url: link });
+      await waitFor('URL-only drag from the browser', 3000, async () =>
+        (await send('state')).journals[0].blocks[3]?.title === link + '\n\n— ' + origin + '/two');
+      await drop(blank, { externalText: 'First line\nSecond line' });
+      await waitFor('external selection keeps lines without attributing it to the open page', 3000, async () =>
+        (await send('state')).journals[0].blocks[4]?.title === 'First line\nSecond line');
       await click(control('address'));
+      await waitFor('click restores the full committed URL', 5000, async () => {
+        const input = await address();
+        return input?.focused && input.text === origin + '/two';
+      });
       const longQuery = '?q=' + 'logseq'.repeat(65);
       await send('type', { text: longQuery });
       await waitFor('full address is editable', 5000, async () => (await address())?.text.includes(longQuery));
@@ -1346,8 +1564,200 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
     return { LOGSEQ_NATIVE_WEBVIEW_DEBUG: '1' };
   } }));
 
+test('native-browser-navigation-recovery',
+  { skip: process.platform !== 'darwin' }, async t => {
+    let pending, failSlow = false, stopping = false, cancelled = false;
+    let firstAttempt = true, retryAllowed = false;
+    const server = createServer((req, res) => {
+      if (req.url === '/slow') {
+        if (failSlow) return req.socket.destroy();
+        pending = res;
+        return;
+      }
+      if (req.url === '/stop') {
+        stopping = true;
+        res.once('close', () => { cancelled = true; });
+        return;
+      }
+      if (req.url === '/one' && firstAttempt) return req.socket.destroy();
+      if (req.url.startsWith('/retry?') && !retryAllowed) return req.socket.destroy();
+      res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+      res.end('<p>Browser fixture</p>');
+    });
+    await new Promise(done => server.listen(0, '127.0.0.1', done));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    await withHost(async fixture => {
+      const send = (op, fields) => request(fixture, op, fields);
+      const nodes = async () => (await send('tree', { visible: true })).nodes;
+      const key = (key, modifiers = []) => send('key', { key, modifiers });
+      const type = text => send('type', { text });
+      await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+      const { control } = await openBrowser(send);
+      const node = async name => (await nodes()).find(n => n.identifier === control(name));
+      const saved = () => savedBrowserUrl(dirname(fixture.socketPath));
+      const editing = text => waitFor('editing ' + text, 5000, async () => {
+        const field = await node('address');
+        return field?.focused && field.text === text;
+      });
+      const idle = () => waitFor('compact address', 5000, async () => {
+        const field = await node('address');
+        return field?.text === new URL(origin).host && !field.focused;
+      });
+      const location = () => key('L', [mod]);
+      const invalidMessage = async () => (await nodes()).some(n => n.text === 'Enter a valid HTTP or HTTPS address.');
+      const submit = async path => { await type(origin + path); await key('Return'); };
+      const press = async name => {
+        await waitFor(name, 5000, () => node(name));
+        await send('click', { target: { identifier: control(name) } });
+      };
+      await editing('');
+      await submit('/stop');
+      await waitFor('first page pending', 5000, () => stopping);
+      assert.ok((await nodes()).some(n => n.text === 'Drag selected text into a note to include its source.'));
+      await press('reload');
+      await waitFor('first load stopped', 5000, () => cancelled);
+      stopping = cancelled = false;
+      await press('address');
+      await editing('');
+      await type('unsubmitted');
+      await key('Escape');
+      await editing('');
+      await type(origin + '/one');
+      await send('preedit', { text: 'zhong', cursor: 5 });
+      await key('Return');
+      await editing(origin + '/one');
+      await send('preedit', { text: '', cursor: 0 });
+      await key('Return');
+      await waitFor('first request failed', 5000, () => node('retry'));
+      await idle();
+      await location();
+      await editing(origin + '/one');
+      await type('not a url');
+      await key('Return');
+      await waitFor('only the invalid draft is actionable', 3000, async () =>
+        !(await node('retry')) && await invalidMessage());
+      await key('Escape');
+      await editing(origin + '/one');
+      await waitFor('cancel restores retry', 5000, () => node('retry'));
+      firstAttempt = false;
+      await press('retry');
+      await waitFor('first commit', 5000, () => saved() === origin + '/one');
+      await idle();
+      await location();
+      await editing(origin + '/one');
+      await type('not a url');
+      await key('Return');
+      await editing('not a url');
+      await key('Escape');
+      await idle();
+      await location();
+      await submit('/slow');
+      await waitFor('pending request', 5000, () => pending);
+      await location();
+      const draft = origin + '/newer?q=中😀';
+      await type(draft);
+      await editing(draft);
+      pending.end('<p>Slow page</p>');
+      await waitFor('slow commit', 5000, () => saved() === origin + '/slow');
+      await editing(draft);
+      await key('Escape');
+      await idle();
+      for (const fail of [true, false]) {
+        pending = undefined;
+        await location();
+        await submit('/slow');
+        await waitFor('reload before invalid draft', 5000, async () =>
+          pending && (await node('reload'))?.label === 'Stop loading');
+        await location();
+        await type('invalid draft');
+        await key('Return');
+        await waitFor('draft validation', 3000, invalidMessage);
+        failSlow = fail;
+        if (fail) pending.destroy();
+        else pending.end('<p>Finished loading</p>');
+        await waitFor('previous load settled', 5000, async () => (await node('reload'))?.label === 'Reload');
+        failSlow = false;
+        await editing('invalid draft');
+        assert.ok(await invalidMessage());
+        assert.equal(await node('retry'), undefined);
+        await key('Escape');
+        await idle();
+      }
+      await location();
+      await editing(origin + '/slow');
+      await key('Tab', ['Shift']);
+      await waitFor('focus back', 3000, async () => (await node('back'))?.focused);
+      await key('Right');
+      await waitFor('skip disabled forward', 3000, async () => (await node('reload'))?.focused);
+      const reload = await node('reload');
+      pending = undefined;
+      await key('Return');
+      await waitFor('reload in progress', 5000, () => pending);
+      const focusedAction = label => waitFor('focused ' + label, 3000, async () => {
+        const button = await node('reload');
+        return button?.id === reload.id && button.focused && button.label === label;
+      });
+      await focusedAction('Stop loading');
+      await key('Return');
+      await focusedAction('Reload');
+      assert.equal(await node('retry'), undefined);
+      await key('Tab');
+      await editing(origin + '/slow');
+      await key('Tab');
+      await idle();
+      await key('Tab', ['Shift']);
+      await editing(origin + '/slow');
+      await submit('/stop');
+      await waitFor('request to stop', 5000, () => stopping);
+      await waitFor('stop action', 5000, async () => (await node('reload'))?.label === 'Stop loading');
+      await press('reload');
+      await waitFor('request cancelled', 5000, () => cancelled);
+      await waitFor('reload available', 5000, async () => (await node('reload'))?.label === 'Reload');
+      assert.equal(await node('retry'), undefined);
+      assert.equal(saved(), origin + '/slow');
+      await press('address');
+      await location();
+      const destination = '/retry?query=private#section';
+      await submit(destination);
+      await waitFor('failed navigation', 5000, () => node('retry'));
+      assert.equal(saved(), origin + '/slow');
+      assert.ok((await nodes()).some(n => n.text === 'Couldn’t open ' + new URL(origin).host + '/retry.'));
+      await location();
+      await editing(origin + destination);
+      const retryFocused = () => waitFor('focused Retry', 3000, async () => (await node('retry'))?.focused);
+      await key('Tab');
+      await retryFocused();
+      await key('Tab', ['Shift']);
+      await editing(origin + destination);
+      await key('Tab');
+      await retryFocused();
+      await key('Tab');
+      await idle();
+      await key('Tab', ['Shift']);
+      await retryFocused();
+      retryAllowed = true;
+      await key('Return');
+      await waitFor('successful retry', 5000, () => saved() === origin + destination);
+      await idle();
+      await location();
+      await editing(origin + destination);
+      pending = undefined;
+      await submit('/slow');
+      await waitFor('second pending request', 5000, () => pending);
+      const note = (await nodes()).find(n => n.parentBlockUuid);
+      await send('click', { target: { id: note.id } });
+      await waitFor('journal editor', 5000, async () => (await send('state')).editing);
+      pending.end('<p>Late response</p>');
+      await waitFor('commit while editing journal', 5000, () => saved() === origin + '/slow');
+      await location();
+      await waitFor('editor inserts link', 5000, async () => (await send('state')).editing?.text === '[]()');
+      assert.equal((await node('address')).focused, false);
+    });
+  });
+
 // Run only with the dedicated offline provider build described in agent_sdk.
-test('native-agent-study-plan', { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(async fixture => {
+async function studyPlan(fixture, steer) {
   const send = (op, args = {}) => request(fixture, op, args);
   const nodes = async () => (await send('tree', { visible: true })).nodes;
   const find = prefix => waitFor(prefix, 6000, async () =>
@@ -1358,7 +1768,9 @@ test('native-agent-study-plan', { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, 
   };
   const key = key => send('key', { key });
   const titles = ['Active recall', 'Spaced repetition'];
-  const question = 'Turn my selection into a study plan and open it beside my notes.';
+  const prompt = 'Turn my selection into a study plan and open it beside my notes.';
+  const detail = 'Keep it short.';
+  const question = steer ? prompt + '\n\n' + detail : prompt;
   await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
   await send('navigate', { path: '#/page/Contents' });
   const add = await waitFor('Contents editor', 10000, async () =>
@@ -1380,7 +1792,9 @@ test('native-agent-study-plan', { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, 
     n.identifier?.startsWith('agent-source-') && n.identifier !== 'agent-source-' + id);
   assert.ok(source);
   await click(source.identifier);
-  for (const item of ['read', 'graph', 'write', 'navigate', 'once', 'issue']) await click('agent-' + item);
+  for (const item of ['read', 'graph', 'write', 'navigate']) await click('agent-' + item);
+  if (!steer) await click('agent-once');
+  await click('agent-issue');
   await find(chat('draft'));
   const selectNotes = async () => {
     const rows = (await nodes()).filter(n => titles.includes(n.text)).sort((a, b) => a.rect.y - b.rect.y);
@@ -1391,21 +1805,45 @@ test('native-agent-study-plan', { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, 
     await click(chat('draft'));
   };
   await selectNotes();
-  await send('type', { text: question });
-  await key('Return');
-  await find('agent-approve-');
-  await click(chat('stop'));
-  await waitFor('cancelled preview', 4000, async () =>
-    !(await nodes()).some(n => n.identifier?.startsWith('agent-approve-')));
-  assert.ok(!(await nodes()).some(n => n.text === 'Study plan'));
+  await click(chat('files'));
+  await click(chat('selection'));
+  await find(chat('source-0'));
+  await click(chat('forget-0'));
   await selectNotes();
+  await send('type', { text: prompt });
   await key('Return');
+  const previous = await find('agent-approve-');
+  if (steer) {
+    await click(chat('draft'));
+    await send('type', { text: detail });
+    await key('Return');
+    await waitFor('replacement approval', 6000, async () =>
+      (await nodes()).some(n => n.identifier?.startsWith('agent-approve-') && n.id !== previous.id));
+  } else {
+    await click(chat('stop'));
+    await waitFor('cancelled preview', 4000, async () =>
+      !(await nodes()).some(n => n.identifier?.startsWith('agent-approve-')));
+    await selectNotes();
+    await key('Return');
+  }
+  assert.ok(!(await nodes()).some(n => n.text === 'Study plan'));
   await click('agent-approve-');
   await waitFor('plan in source and new split', 12000, async () => {
     const rendered = await nodes();
     return rendered.filter(n => n.text === 'Recall without notes').length === 2 &&
       rendered.some(n => n.text === 'Study plan created');
   });
+  if (steer) {
+    await click(chat('access'));
+    await find('agent-issue');
+    assert.ok(!(await nodes()).some(n => n.identifier?.startsWith('agent-revoke-')));
+    await click(chat('access-back'));
+  }
+  await click(chat('draft'));
+  await key('Up');
+  assert.equal((await find(chat('draft'))).text, question);
+  await key('Down');
+  assert.equal((await find(chat('draft'))).text, '');
   await send('navigate', { path: '#/page/Chats' });
   const page = await waitFor('saved pair', 10000, async () => {
     const { page } = await send('state');
@@ -1414,7 +1852,12 @@ test('native-agent-study-plan', { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, 
   assert.equal(page.blocks.length, 1);
   assert.deepEqual(page.blocks[0].children.map(b => b.title),
     ['**You**\n' + question, '**ChatGPT**\n## Study plan created\n\nOpened beside the source.']);
-}));
+}
+
+for (const steer of [false, true]) {
+  test(steer ? 'native-agent-study-plan-steer' : 'native-agent-study-plan',
+    { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(fixture => studyPlan(fixture, steer)));
+}
 
 function capturePixels(fixture) {
   const scene = join(captureDir, 'scene');
@@ -1515,6 +1958,77 @@ test('native-split-terminal-selection', { skip: process.platform !== 'darwin' },
     await waitFor('terminal received Ctrl+C', 3000, () => raw().endsWith('\x03'));
     assert.equal(raw(), text + '\x03', 'pane shortcuts must not send escape sequences');
   }));
+
+test('New split offers Contents before searching or visiting the page', () => withHost(async fixture => {
+  const send = (op, fields) => request(fixture, op, fields);
+  const nodes = async () => (await send('tree', { visible: true })).nodes;
+  await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  await send('click', { target: { identifier: 'split-add' } });
+  await splitInput(send);
+  const contents = async () => (await nodes()).filter(n => n.identifier?.startsWith('split-result-') &&
+    (n.text === 'Contents' || n.label === 'Contents'));
+  await waitFor('Contents shortcut', 3000, async () => (await contents()).length === 1);
+  await send('click', { target: { id: (await contents())[0].id } });
+  await waitFor('Contents in the new pane', 5000, async () => paneTitle(await nodes(), 3) === 'Contents');
+  await send('click', { target: { identifier: 'split-add' } });
+  await splitInput(send);
+  await waitFor('recent pages', 3000, async () => (await contents()).length > 0);
+  assert.equal((await contents()).length, 1);
+  await splitQuery(send, 'Contents');
+  assert.equal((await contents()).length, 1);
+}));
+
+test('New split moves the highlight without flashing both rows', { skip: process.platform !== 'darwin' }, () =>
+  withHost(async fixture => {
+    const send = (op, fields = {}) => request(fixture, op, fields);
+    await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+    await send('click', { target: { identifier: 'split-add' } });
+    await splitInput(send);
+    await send('wait');
+    const { nodes } = await send('tree', { visible: true });
+    const rows = nodes.filter(n => n.identifier?.startsWith('split-result-')).slice(0, 2);
+    const pixels = capturePixels(fixture);
+    const backgrounds = async () => {
+      const frame = await pixels();
+      return rows.map(({ rect: r }) => {
+        const x = Math.floor(r.x + r.width * 0.8);
+        const y = Math.floor(r.y + r.height / 2);
+        return frame.readUInt32LE(4 * (y * nodes[0].rect.width + x));
+      });
+    };
+    const [selected, plain] = await backgrounds();
+    assert.notEqual(selected, plain);
+    await send('key', { key: 'Down' });
+    await delay(40);
+    assert.deepEqual(await backgrounds(), [plain, selected]);
+    await send('scroll', { ...pointIn(rows[0].rect), dy: 0 });
+    await send('wait');
+    assert.deepEqual(await backgrounds(), [selected, plain]);
+    await send('key', { key: 'Down' });
+    await send('wait');
+    assert.deepEqual(await backgrounds(), [plain, selected]);
+  }, { prepare(dir) {
+    captureDir = dir;
+    return { LUI_GPU: 'cocoa', LOGSEQ_NATIVE_TREEDUMP: '1', LOGSEQ_NATIVE_SCENE_CAPTURE: join(dir, 'scene') };
+  } }));
+
+test('hovering old split results during a search cannot change the new selection', () => withHost(async fixture => {
+  const send = (op, fields) => request(fixture, op, fields);
+  const visible = async () => (await send('tree', { visible: true })).nodes;
+  await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  await send('click', { target: { identifier: 'split-add' } });
+  const field = await splitInput(send);
+  const id = field.identifier.slice('split-search-'.length);
+  const old = await waitFor('last initial choice', 5000, async () =>
+    (await visible()).find(n => n.identifier?.startsWith('split-result-') && n.text === 'Contents'));
+  const title = 'Narrow results';
+  await send('type', { text: title });
+  await send('scroll', { ...pointIn(old.rect), dy: 0 });
+  await waitFor('new result', 5000, async () =>
+    (await visible()).some(n => n.identifier === 'split-result-' + id + '-0' && n.text?.includes(title)));
+  await send('key', { key: 'Return' });
+  await waitFor('new page', 5000, async () => paneTitle(await visible(), id) === title);
+}));
 
 test('native-split-search-keeps-results', () => withHost(async fixture => {
   const send = (op, args) => request(fixture, op, args);

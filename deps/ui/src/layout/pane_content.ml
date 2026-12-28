@@ -82,7 +82,10 @@ let payload_title item payload =
   (* fixed payloads label themselves; only entity payloads defer to the
      mounted item's resolved title *)
   match payload with
-  | L.Home -> Dates.today ()
+  | L.Home ->
+      let today = Dates.fields (Dates.date_now ()) in
+      Journal_format.formatter_of_date (Settings_state.value ()).date_format
+        (today.year, today.month, today.day)
   | L.File path -> path
   | L.Screen screen ->
       t (match screen with

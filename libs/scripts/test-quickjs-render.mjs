@@ -54,3 +54,16 @@ test('first publication catches pending writes and updates only dependent views'
   assert.equal(counts.get('static'), 1)
   assert.equal(counts.get('other'), 1)
 })
+
+test('viewport anchors and multiline input validate options before publication', () => {
+  const child = ui.text('latest')
+  for (const anchor of ['start', 'end']) {
+    assert.doesNotThrow(() => ui.viewport(child, { anchor, resetToken: 0 }))
+  }
+  for (const resetToken of [-1, 0.5, 2 ** 31, NaN]) {
+    assert.throws(() => ui.viewport(child, { anchor: 'end', resetToken }))
+  }
+  assert.throws(() => ui.viewport(child, { anchor: 'middle', resetToken: 1 }))
+  assert.throws(() => ui.input({ multiline: 1, onChange() {} }))
+  assert.doesNotThrow(() => ui.input({ multiline: true, onChange() {}, onSubmit() {} }))
+})

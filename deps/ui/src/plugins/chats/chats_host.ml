@@ -55,6 +55,7 @@ let open_channel _ receive =
 type grant = unit
 let grant _ : grant option = None
 let observe _ _ = ()
+let cancel_pending () = ()
 let finish _ = ()
 let revoke _ = ()
 let access _ _ = Lui_elements.spacer []

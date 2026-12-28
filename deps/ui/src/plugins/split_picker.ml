@@ -51,6 +51,14 @@ let search repo query =
       Wire.kw accents, Wire.Bool (Wire.get config accents <> Some (Wire.Bool false)) ] in
     Runtime.invoke "thread-api/search-blocks" [Wire.String repo; Wire.String query; options]
 
+let documents repo query =
+  let open Promise_ext in
+  let* rows = search repo query in
+  Js.Promise.resolve (Wire.elems rows |> List.filter_map (fun row ->
+    match document ~recent:(query = "") row with
+    | Some {title; target=Document payload; _} -> Some (title, payload)
+    | _ -> None))
+
 let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
   let state initial = Signal.state ctx.Lui_ui.ui_scheduler initial in
   let query = state "" and results = state Searching and cursor = state 0 in
@@ -66,7 +74,13 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
     let title_key = Ui_unicode.name_key title in
     let documents = match results with
       | Searching | Failed -> []
-      | Ready (_, rows) when title <> "" && not (List.exists (function
+      | Ready ("", rows) ->
+          let contents = { title = I18n.t "page/contents"; icon = "list";
+                           target = Document (L.Page "Contents") } in
+          contents :: List.filter (function
+            | { target = Document (L.Page _); title; _ } -> Fuzzy.lowercase_host title <> "contents"
+            | _ -> true) rows
+      | Ready (_, rows) when not (List.exists (function
           | { target = Document (L.Page _); title = name; _ } ->
               Ui_unicode.name_key name = title_key
           | _ -> false) rows) ->
@@ -76,11 +90,12 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
     plugins model title @ documents in
   (* Keep the entire previous list mounted until the matching answer arrives.
      Old results must never activate against a different input. *)
+  let matches_query = function
+    | Ready (q, _) -> q = String.trim (Runtime.signal_get query)
+    | Searching | Failed -> false in
   let current () =
-    match Runtime.signal_get results with
-    | Ready (q, _) as data when q = String.trim (Runtime.signal_get query) ->
-        choices (Runtime.model ()) data
-    | _ -> [] in
+    let data = Runtime.signal_get results in
+    if matches_query data then choices (Runtime.model ()) data else [] in
   let select item =
     invalidate ();
     match item.target with
@@ -185,10 +200,14 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
               | _ -> [] in
             column ~gap:2 (List.mapi (fun i item ->
               let key = "split-result-" ^ suffix ^ "-" ^ string_of_int i in
-              Ui_components.with_props Ui_components.Prop.[white_space `nowrap; overflow `hidden; text_overflow `ellipsis]
-              (Ui_components.button ~key ~accessibility_identifier:key
-                ~variant:`ghost ~main:`start ~text_alignment:`start ~height:36 ~min_width:0
-                ~background:(reactive (fun n -> if i = n then "var(--lx-gray-04)" else "transparent") (Signal.value cursor))
+              let background n = if i = n then "var(--lx-gray-04)" else "transparent" in
+              let button = Ui_components.button ~key ~accessibility_identifier:key
+                ~variant:`ghost ~transition:"color 150ms" ~main:`start ~text_alignment:`start ~height:36 ~min_width:0
+                ~background:(reactive background (Signal.value cursor))
+                ~on_pointer_enter:(fun _ -> if matches_query data then Signal.set cursor i)
                 ~icon:(`app item.icon) ~text:(result_label item.title) ~on_press:(fun () ->
-                  Option.iter select (List.nth_opt (current ()) i)) [])) rows @ notice))
+                  Option.iter select (List.nth_opt (current ()) i)) [] in
+              Ui_components.with_props Ui_components.Prop.[white_space `nowrap; overflow `hidden; text_overflow `ellipsis]
+                (Ui_parts.string_prop Lui_protocol.HoverBackground
+                   ~value:(reactive background (Signal.value cursor)) button)) rows @ notice))
             (Runtime.model_signal ()) (Signal.value results) destinations ] ])

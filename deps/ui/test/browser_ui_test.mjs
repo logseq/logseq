@@ -1194,8 +1194,9 @@ test('split panes keep separate visits, sizes and tabs across navigation and rel
   wait("document.querySelector('.block-add-button') !== null");
   visitPage('Task');
   workspaceAction('Open in split');
-  wait("document.querySelector('.cp__cmdk-search-input') !== null");
-  browser('fill', '.cp__cmdk-search-input', 'Prop');
+  const field = 'input[id^=split-search-]';
+  wait(`document.querySelector('${field}') !== null`);
+  browser('fill', field, 'Prop');
   browser('press', 'Escape');
   wait("!document.querySelector('.ls-pane') && document.activeElement?.id === 'split-add'");
   pickSplit('Property');

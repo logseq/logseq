@@ -709,7 +709,68 @@ let block_uuid_lookup_ref value = lookup_ref_value "block/uuid" value
 
 let block_name_lookup_ref value = lookup_ref_value "block/name" value
 
-let rec value_contains_string value =
+let ordinal value =
+  let suffix =
+    match value mod 100 with
+    | 11 | 12 | 13 -> "th"
+    | _ -> (
+        match value mod 10 with 1 -> "st" | 2 -> "nd" | 3 -> "rd" | _ -> "th")
+  in
+  string_of_int value ^ suffix
+
+let journal_title year month day =
+  let months =
+    [|
+      "Jan";
+      "Feb";
+      "Mar";
+      "Apr";
+      "May";
+      "Jun";
+      "Jul";
+      "Aug";
+      "Sep";
+      "Oct";
+      "Nov";
+      "Dec";
+    |]
+  in
+  months.(month - 1) ^ " " ^ ordinal day ^ ", " ^ string_of_int year
+
+let date_input value =
+  match Edn_util.as_int64 value, Edn_util.as_string value with
+  | Some n, _ when n >= 10000101L && n <= 99999999L ->
+      Some (Printf.sprintf "%04d-%02d-%02d" (Int64.to_int (Int64.div n 10000L))
+        (Int64.to_int (Int64.rem (Int64.div n 100L) 100L)) (Int64.to_int (Int64.rem n 100L)))
+  | _, Some s when String.length s = 10 && s.[4] = '-' && s.[7] = '-' -> Some s
+  | _ -> None
+
+let journal_lookup text =
+  match Time.parse_date_as_utc text with
+  | Some time when String.starts_with ~prefix:text (Time.rfc3339_millis time) ->
+      let year, month, day, _, _, _ = Time.utc_date_time time in
+      Ok (vector_vec (Vec.of_array [|kw "block/name"; Edn_util.string (journal_title year month day)|]))
+  | _ -> Error (Error.invalid_options ("Invalid journal date: " ^ text))
+
+let resolve_named_inputs ops =
+  let rec contains_name value =
+    Option.is_some (block_name_lookup_ref value)
+    || Option.fold ~none:false ~some:(Vec.exists contains_name) (Edn_util.as_seq value)
+  in
+  let needs_lookup op =
+    match Option.map Vec.to_array (Edn_util.as_seq op) with
+    | Some [|name; args|] when Edn_util.as_keyword name = Some "batch-set-property" ->
+        (match Option.map Vec.to_array (Edn_util.as_seq args) with
+         | Some [|_; _; value; _|] -> contains_name value
+         | _ -> false)
+    | _ -> false
+  in
+  if Vec.exists needs_lookup ops then
+    Vec.singleton (vector_vec (Vec.of_array
+      [|kw "logseq.outliner/apply-input-ops"; vector_vec (Vec.singleton (vector_vec ops))|]))
+  else ops
+
+let rec value_needs_type value =
   if
     Option.is_some (block_uuid_lookup_ref value)
     || Option.is_some (block_name_lookup_ref value)
@@ -718,8 +779,8 @@ let rec value_contains_string value =
     match value with
     | Melange_edn_melange.Any (Melange_edn_melange.String _) -> true
     | Any (Vector values) | Any (List values) | Any (Set values) ->
-        Vec.exists value_contains_string (Edn_util.vec_of_array values)
-    | _ -> false
+        Vec.exists value_needs_type (Edn_util.vec_of_array values)
+    | _ -> Option.is_some (date_input value)
 
 let resolve_block_uuid_ref invoke_config repo uuid =
   let open Cli_effect in
@@ -770,6 +831,9 @@ let resolve_node_page_ref invoke_config repo text =
 let rec resolve_property_value_refs ?(property_type = None) invoke_config repo
     value =
   let open Cli_effect in
+  match property_type, date_input value with
+  | Some "date", Some text -> pure (journal_lookup text)
+  | _ ->
   match block_uuid_lookup_ref value with
   | Some uuid -> resolve_block_uuid_ref invoke_config repo uuid
   | None -> (

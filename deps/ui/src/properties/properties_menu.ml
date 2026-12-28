@@ -775,7 +775,7 @@ let displayed_choices ctx show_hidden choices =
   let visible, hidden = partition_choices ctx choices in
   visible @ if show_hidden then hidden else []
 
-let choices_pane_view m hover ~close_menu : t =
+let choices_pane_view m hover ~default_choice_id ~close_menu : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let choices_st : W.t list Signal.state = Signal.state sched (closed_values m) in
@@ -856,8 +856,6 @@ let choices_pane_view m hover ~close_menu : t =
           publish (Option.map (fun (target, _, side) -> target, side) (candidate event)))
         ~drop ~on_cancel:clear_insertion)
   in
-  let default_choice_id = ref (Option.bind
-    (D.getf (prop_entity m) "logseq.property/default-value") D.entity_id_of) in
   let refresh () = S.refresh_all (); refetch () in
   let choice_children choice close ctx =
     let cid = D.entity_id_of choice in
@@ -875,11 +873,12 @@ let choices_pane_view m hover ~close_menu : t =
     in
     (match prop_type m, scoped_elsewhere, prop_uuid m, cid with
        | ("default" | "number"), false, Some pu, Some cid ->
-           let is_default = !default_choice_id = Some cid in
+           let selected id = id = Some cid in
            [ Ui_components.menu_item ~text:(I18n.t "property/set-default-choice")
-               ~checked:is_default
+               ~checked:(reactive selected (Signal.value default_choice_id))
                ~on_press:(fun _ ->
                  let ident = "logseq.property/default-value" in
+                 let is_default = selected (Runtime.signal_get default_choice_id) in
                  let write =
                    if is_default then D.remove_block_property ~block_uuid:pu ~ident
                    else D.set_block_property ~block_uuid:pu ~ident ~value:(W.Int cid)
@@ -887,7 +886,7 @@ let choices_pane_view m hover ~close_menu : t =
                  (* The worker broadcasts the localized validation toast. *)
                  ignore (let* result = write in
                    Outliner_ops.check_loader_result result;
-                   default_choice_id := (if is_default then None else Some cid);
+                   Runtime.signal_set default_choice_id (if is_default then None else Some cid);
                    close ();
                    refresh ();
                    Js.Promise.resolve ()))
@@ -1309,7 +1308,7 @@ let show_as_checkbox_item m : t =
             [ config_content ~icon_name:"checkbox" ~toggle:on title ]))
      (Signal.value checked)))
 
-let main_items coordinator context m ~update ~close =
+let main_items coordinator context m ~default_choice_id ~update ~close =
   let toggle_view label ident_key =
     let checked = Signal.state context.Lui_ui.ui_scheduler
       (D.getb (prop_entity m) ident_key) in
@@ -1385,7 +1384,7 @@ let main_items coordinator context m ~update ~close =
                  | vs -> I18n.t1 "property/choices-count" (string_of_int (List.length vs)))
           (fun hover ->
             let close_menu () = if Ui_effect.alive context.ui_scope then close () in
-            [choices_pane_view m hover ~close_menu]) ] else [])
+            [choices_pane_view m hover ~default_choice_id ~close_menu]) ] else [])
     @ (if D.row_supports_choices m.row
           && List.length (closed_values m) >= 2 then
       [ checkbox_mapping_item coordinator m ] else [])
@@ -1458,6 +1457,12 @@ let menu_body_view ?anchor ~more_options ~with_title m ~close : t =
             close ()
         | _ -> ());
     let row = Signal.state context.Lui_ui.ui_scheduler m.row in
+    (* The property page loads a raw reference, while display rows include the entity. *)
+    let default_choice_id = Signal.state context.ui_scheduler
+      (match D.getf (prop_entity m) "logseq.property/default-value" with
+       | Some (W.Int id) -> Some id
+       | Some entity -> D.entity_id_of entity
+       | None -> None) in
     let coordinator = submenu_coordinator () in
     let update changes =
       if Ui_effect.alive context.ui_scope then (
@@ -1475,7 +1480,7 @@ let menu_body_view ?anchor ~more_options ~with_title m ~close : t =
     reactive (fun row ->
       column ~gap:0 ~data_attrs:["data-property-menu-part", "root"]
         (title @ more_options
-          @ main_items coordinator context {m with row} ~update ~close))
+          @ main_items coordinator context {m with row} ~default_choice_id ~update ~close))
       (Signal.value row))
 
 let menu_view ~owner_uuid ~owner_id ~owner_is_tag ~owner_title ~refresh

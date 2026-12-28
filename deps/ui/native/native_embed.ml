@@ -780,7 +780,7 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
       | Some app -> Some (ext_snapshot (Lui_app.runtime app) id)
       | None -> None);
   Platform.pre_dispatch_hook := Dom_ext.note_input_event;
-  Platform.post_dispatch_hook := Dom_ext.default_event;
+  Platform.post_dispatch_hook := Dom_ext.default_event ~open_link:Browser_pane.open_link;
   (match Sys.getenv_opt "LOGSEQ_DUMP" with
    | Some _ ->
        Platform.add_document_listener "click" (fun payload ->
@@ -1110,20 +1110,48 @@ let prepare_window_close () =
   (* The window can accept another annotation while editor saves drain. *)
   Pdf.await_writes ()
 
+let pane_drop_target layout (leaf : Layout_model.leaf) hit =
+  let open Layout_model in
+  let editable page = not page.Model.page_recycled in
+  let document uuid = match hit with
+    | Some _ -> hit
+    | None -> Option.map (fun id -> id, false) uuid in
+  let journals () = match (Runtime.model ()).journals with
+    | [page] when editable page -> document page.page_uuid
+    | _ -> hit in
+  if not (tiled (active layout)) && Layout_state.route_target layout = Some leaf.leaf_id then
+    let model = Runtime.model () in
+    match model.route, model.route_page with
+    | Model.Home, _ | Model.Journals, _ -> journals ()
+    | Model.Page "Recycle", _ -> None
+    | (Model.Page _ | Model.Page_block _ | Model.Block_zoom _ | Model.Library), Some page
+      when editable page -> document page.page_uuid
+    | _ -> None
+  else
+    match Pane_items.find_item leaf.leaf_id with
+    | Some item when Option.for_all editable item.page -> document item.uuid
+    | None when leaf.payload = Home -> journals ()
+    | _ -> None
+
 (* Resolve the destination at mouse-up. A tool pane can own keyboard focus
    while an unrelated document is still the active route. *)
-let enqueue_pane_drop ~pane ~target ~sibling content =
-  Host.enqueue (fun () ->
+let enqueue_pane_drop ~pane hit content =
+  with_entry_lock (fun () ->
     let open Layout_model in
     let ( let* ) = Option.bind in
     let destination =
+      let* () = match content with
+        | `Text (text, _) when String.trim text = "" -> None
+        | _ -> Some () in
       let* st = !Layout_state.st_ref in
-      let* leaf = find_leaf_in (Runtime.signal_get st.layout) pane in
+      let layout = Runtime.signal_get st.layout in
+      let* leaf = find_leaf_in layout pane in
       match leaf.payload with
       | Home | Page _ | Anchored_page _ | Block _ when not (Ui_services.env_publishing ()) ->
-          Some st
+          let* target, sibling = pane_drop_target layout leaf hit in
+          Some (st, target, sibling)
       | _ -> None in
-    Option.iter (fun st ->
+    Option.iter (fun (st, target, sibling) -> Host.enqueue (fun () ->
       Layout_state.focus st pane;
       match content with
       | `Png bytes ->
@@ -1132,7 +1160,7 @@ let enqueue_pane_drop ~pane ~target ~sibling content =
               upload_empty = false } in
             Asset_dom.upload_png ~upload bytes)
             (Editor_actions.capture_asset_upload ~drop_target:target ())
-      | `Text (text, source) when String.trim text <> "" ->
+      | `Text (text, source) ->
           let title, props =
             match source with
             | Some url when String.starts_with ~prefix:"https://" url ||
@@ -1144,8 +1172,8 @@ let enqueue_pane_drop ~pane ~target ~sibling content =
             ([Wire.String "block/uuid", Wire.Uuid (Platform.random_uuid ());
               Wire.String "block/title", Wire.String title] @ props) in
           ignore (Outliner_ops.apply_and_refresh ~opts:(Outliner_ops.op_opts "insert-blocks")
-            [Outliner_ops.insert_blocks ~bottom:(not sibling) [block] target ~sibling])
-      | `Text _ -> ()) destination)
+            [Outliner_ops.insert_blocks ~bottom:(not sibling) [block] target ~sibling]))) destination;
+    Option.is_some destination)
 
 let enqueue_platform_event name payload =
   Host.enqueue (fun () -> Platform.emit_event name payload)

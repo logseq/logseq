@@ -51,6 +51,15 @@ type ui_action_services = {
   clipboard_write_text : string -> (unit, error) result Ui_task.t;
   show_toast : string -> string -> (string, error) result Ui_task.t;
 }
+type channel_services = {
+  channel_open : string -> Plugin_protocol.local_services -> Plugin_protocol.channel_target ->
+    (int * (unit -> unit), Plugin_protocol.error) result;
+  channel_exec : string -> Plugin_protocol.local_services -> string -> string list ->
+    (Json.t, Plugin_protocol.error) result Ui_task.t;
+  channel_write : string -> int -> binary:bool -> string -> (unit, Plugin_protocol.error) result;
+  channel_close : string -> int -> bool;
+}
+
 type network_services = {
   network_fetch : allow_private:bool -> network_request -> (network_response, error) result Ui_task.t;
   network_fetch_stream : plugin_id -> allow_private:bool -> network_request -> ((int * (unit -> unit)), error) result Ui_task.t;
@@ -156,6 +165,7 @@ let asset_services_hook : (unit -> asset_services option) ref = ref (fun () -> N
 (* None until the shell installs its platform HTTP service. Network requests
    fail closed with Unsupported before that; manifest capability and domain
    policy are broker-enforced before this hook is consulted. *)
+let channel_services_hook : channel_services option ref = ref None
 let network_services_hook : (unit -> network_services option) ref = ref (fun () -> None)
 
 (* Platform clipboard/toast hooks. These are generic host UI actions, not
@@ -356,6 +366,8 @@ let required_capabilities = function
   | Datascript_query _ | Simple_query _ -> [Graph_read; Db_query]
   | Workspace_request _ | Subscribe_event (Event_workspace_changed, _)
   | Register_editor_command _ | Register_chrome _ | Register_workspace _ -> [Editor_command]
+  | Subscribe_event (Event_channel, _) | Channel_open _ | Channel_exec _ | Channel_write _ | Channel_close _ ->
+      [Local_services { commands = []; sockets = []; source_hash = None }]
   | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
   | Subscribe_event (Event_link_hover, _) -> [Graph_read]
   | Subscribe_event (Event_db_changed, _) -> [Graph_read; Db_query]
@@ -1362,6 +1374,30 @@ let service t invocation request =
       match !asset_services_hook () with
       | None -> Ui_task.resolve (Error Unsupported)
       | Some store -> map (store.asset_delete path) (fun () -> Asset_deleted))
+  | (Channel_open _ | Channel_exec _ | Channel_write _ | Channel_close _) as operation ->
+      let owner = plugin_id_value invocation.session.plugin in
+      let grant = List.find_map (function Local_services g -> Some g | _ -> None) invocation.session.capabilities in
+      (match !channel_services_hook, grant with
+       | _, None -> Ui_task.resolve (Error Permission_denied)
+       | None, _ -> Ui_task.resolve (Error Unsupported)
+       | Some service, Some grant ->
+           match operation with
+           | Channel_open (Command (name, _)) | Channel_exec (name, _) when not (List.mem name grant.commands) ->
+               Ui_task.resolve (Error Permission_denied)
+           | Channel_open (Socket url) when not (valid_socket_url url && List.mem url grant.sockets) ->
+               Ui_task.resolve (Error Permission_denied)
+           | Channel_open target ->
+               Ui_task.resolve (Result.map (fun (id, start) ->
+                 invocation.cancel_hooks <- start :: invocation.cancel_hooks;
+                 Query_result (Json.Object ["channelId", Json.Number (float_of_int id)]))
+                 (service.channel_open owner grant target))
+           | Channel_exec (name, args) ->
+               map (service.channel_exec owner grant name args) (fun value -> Query_result value)
+           | Channel_write (id, binary, data) ->
+               Ui_task.resolve (Result.map (fun () -> Ui_tree_updated) (service.channel_write owner id ~binary data))
+           | Channel_close id ->
+               Ui_task.resolve (if service.channel_close owner id then Ok Ui_tree_updated else Error Invalid_request)
+           | _ -> assert false)
   | Network_fetch request -> (
       match !network_services_hook () with
       | None -> Ui_task.resolve (Error Unsupported)
@@ -1445,13 +1481,14 @@ let service t invocation request =
           | Navigate _ | Navigate_backward | Navigate_forward
           | Workspace_request _ | Get_host_info | Register_chrome _ | Register_workspace _
           | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _
+          | Channel_open _ | Channel_exec _ | Channel_write _ | Channel_close _
           | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _
           | Write_clipboard_text _ | Show_toast _
            | Subscribe_event _ | Set_surface_visible _ | Set_surface_anchor _ | Export_surface_png _ | Export_surface_svg _ | Set_bullet_threading _ -> assert false
 
 let capability_covers granted required =
   match granted, required with
-  | Network _, Network _ -> true
+  | Local_services _, Local_services _ | Network _, Network _ -> true
   | _ -> granted = required
 
 

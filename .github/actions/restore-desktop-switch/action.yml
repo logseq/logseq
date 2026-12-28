@@ -11,8 +11,11 @@ inputs:
     description: Compiler and SDK compatibility fingerprint
     default: ''
   root:
-    description: Global opam root
-    required: true
+    description: Global opam root for the project cache
+    default: ''
+  compiler-source:
+    description: Look up only an exact compiler archive from ci or desktop
+    default: ''
   restore-keys:
     description: Compatible cache keys
     default: ''
@@ -31,18 +34,25 @@ runs:
   steps:
     - id: find
       continue-on-error: true
-      if: inputs.prefix != ''
+      if: inputs.prefix != '' || inputs.compiler-source != ''
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
         SWITCH_FAMILY: ${{ inputs.family }}
         SWITCH_KEY: ${{ inputs.key }}
         SWITCH_PREFIX: ${{ inputs.prefix }}
-      run: python .github/scripts/desktop_toolchain.py
+        COMPILER_SOURCE: ${{ inputs.compiler-source }}
+      run: |
+        case "$COMPILER_SOURCE" in
+          ci) python3 .github/scripts/desktop_toolchain.py --ci --compiler ;;
+          desktop) python3 .github/scripts/desktop_toolchain.py --compiler ;;
+          '') python3 .github/scripts/desktop_toolchain.py ;;
+          *) exit 1 ;;
+        esac
     - id: download
       if: steps.find.outcome == 'success' && steps.find.outputs.artifact
       continue-on-error: true
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v7
       with:
         artifact-ids: ${{ steps.find.outputs.artifact }}
         run-id: ${{ steps.find.outputs.run }}
@@ -62,8 +72,8 @@ runs:
         bash .github/scripts/desktop-switch-archive.sh restore
         echo "key=$SWITCH_KEY" >> "$GITHUB_OUTPUT"
     - id: cache
-      if: steps.unpack.outcome != 'success'
-      uses: actions/cache/restore@v4
+      if: inputs.compiler-source == '' && steps.unpack.outcome != 'success'
+      uses: actions/cache/restore@v5
       with:
         path: |
           ${{ inputs.root }}

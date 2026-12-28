@@ -794,7 +794,7 @@ let test_query_macro_property_aggregates () =
   in
   check_result advanced "(sum :Number)" (Wire.Int 12)
 
-let test_query_macro_rejects_unsupported_map_arity () =
+let test_query_macro_isolates_unserializable_result () =
   let conn, _ = render_resource_fixture () in
   let r = call_resource (db_of conn)
       (wire_of_edn
@@ -4259,24 +4259,12 @@ let test_query_view_uses_normalized_rows () =
   check_projection "(pull ?b [*]) ?title" (Wire.Array [ uuid; title ]);
   check_projection "?title"
     ~transform:(kw "result-transform-edn",
+      Wire.String "(fn [rows] (map #(map string/upper-case %) rows))")
+    (Wire.String "RESOURCE BLOCK");
+  check_projection "?title"
+    ~transform:(kw "result-transform-edn",
       Wire.String "(fn [rows] [(list (first (first rows)))])")
     (Wire.Array [ title ])
-
-(* query-resource-renders-partial-block-pulls-as-blocks-test — the cljs
-   transform is SCI-evaluated; OCaml routes through
-   Render_deps.result_transform_fn, so a small evaluator for this exact EDN
-   form is injected (block-query rows arrive as flat cells, matching cljs). *)
-let eval_transform_filter_journal_day (rows : Wire.t list) : Wire.t =
-  Wire.Array
-    (List.filter
-       (fun row ->
-         match row with
-         | Wire.Map _ -> (
-             match slot_get (kw "block/journal-day") row with
-             | Some (Wire.Int 20200101) -> true
-             | _ -> false)
-         | _ -> false)
-       rows)
 
 let test_query_view_skips_empty_results () =
   let conn, _ = render_resource_fixture () in
@@ -4341,48 +4329,43 @@ let test_query_resource_renders_partial_block_pulls_as_blocks () =
         :where [?p :block/journal-day ?day]
         [(>= ?day ?start)] [(<= ?day ?end)]]" ]
   in
-  let saved = !Render_deps.result_transform_fn in
-  Render_deps.result_transform_fn :=
-    Some (fun ~entity_attr:_ _edn rows -> eval_transform_filter_journal_day rows);
-  Fun.protect ~finally:(fun () -> Render_deps.result_transform_fn := saved)
-    (fun () ->
-      List.iteri
-        (fun i q ->
-          let query = wire_of_edn q in
-          let resource_key =
-            wkey [ kw "query"
-                 ; Wire.Map
-                     [ kw "kind", kw "datalog"
-                     ; kw "query", query
-                     ; kw "inputs"
-                     , Wire.Array [ Wire.Int 20200101; Wire.Int 20200102 ] ] ]
-          in
-          let r = call_resource db resource_key in
-          (match get_in r.value [ kw "rows" ] with
-           | Some (Wire.Array xs) | Some (Wire.List xs) ->
-               check ("partial pulls rows " ^ string_of_int i)
-                 (wire_list_eq xs [ wu (u "journal-a"); wu (u "journal-b") ])
-           | _ -> check ("partial pulls rows " ^ string_of_int i) false);
-          let transformed_key =
-            match resource_key with
-            | Wire.Array [ tag; Wire.Map kvs ] ->
-                Wire.Array
-                  [ tag
-                  ; Wire.Map
-                      ( kvs
-                      @ [ ( kw "result-transform-edn"
-                          , Wire.String
-                              "(fn [rows] (filter #(= 20200101 (:block/journal-day %)) rows))" )
-                        ] ) ]
-            | _ -> resource_key
-          in
-          let r2 = call_resource db transformed_key in
-          match get_in r2.value [ kw "rows" ] with
-          | Some (Wire.Array xs) | Some (Wire.List xs) ->
-              check ("transformed rows " ^ string_of_int i)
-                (wire_list_eq xs [ wu (u "journal-a") ])
-          | _ -> check ("transformed rows " ^ string_of_int i) false)
-        queries)
+  List.iteri
+    (fun i q ->
+      let query = wire_of_edn q in
+      let resource_key =
+        wkey [ kw "query"
+             ; Wire.Map
+                 [ kw "kind", kw "datalog"
+                 ; kw "query", query
+                 ; kw "inputs"
+                 , Wire.Array [ Wire.Int 20200101; Wire.Int 20200102 ] ] ]
+      in
+      let r = call_resource db resource_key in
+      (match get_in r.value [ kw "rows" ] with
+       | Some (Wire.Array xs) | Some (Wire.List xs) ->
+           check ("partial pulls rows " ^ string_of_int i)
+             (wire_list_eq xs [ wu (u "journal-a"); wu (u "journal-b") ])
+       | _ -> check ("partial pulls rows " ^ string_of_int i) false);
+      let transformed_key =
+        match resource_key with
+        | Wire.Array [ tag; Wire.Map kvs ] ->
+            Wire.Array
+              [ tag
+              ; Wire.Map
+                  ( kvs
+                  @ [ ( kw "result-transform-edn"
+                      , Wire.String
+                          "(fn [rows] (filter #(= 20200101 (:block/journal-day %)) rows))" )
+                    ] ) ]
+        | _ -> resource_key
+      in
+      let r2 = call_resource db transformed_key in
+      match get_in r2.value [ kw "rows" ] with
+      | Some (Wire.Array xs) | Some (Wire.List xs) ->
+          check ("transformed rows " ^ string_of_int i)
+            (wire_list_eq xs [ wu (u "journal-a") ])
+      | _ -> check ("transformed rows " ^ string_of_int i) false)
+    queries
 
 (* partial-block-pull-filters-hidden-and-deleted-results-test *)
 let test_partial_block_pull_filters_hidden_and_deleted () =
@@ -4475,6 +4458,36 @@ let test_query_resource_applies_serialized_transform_and_top_level_filter () =
            [ ( kw "rows"
              , Wire.Array [ wu (u "journal-child-b"); wu (u "journal-child-a") ] ) ])
         (call_resource db resource_key))
+
+let test_query_resource_partition_by_transform_preserves_entities () =
+  let conn, _ = render_resource_fixture () in
+  let a, b, c = next_uuid (), next_uuid (), next_uuid () in
+  let title = "中文😀" in
+  let block uuid order title =
+    Printf.sprintf
+      "{:block/uuid %s :block/tx-id 43001 :block/title \"%s\" :block/order \"%s\"}"
+      (quid uuid) title order
+  in
+  tx conn ("[" ^ String.concat " " [block a "a0" title; block b "a1" title; block c "a2" "é"] ^ "]");
+  let key = wire_of_edn
+      {|[:query {:kind :datalog
+                 :query [:find ?b ?title :where [?b :block/tx-id 43001] [?b :block/title ?title]]
+                 :result-transform-edn "(fn [rows]
+                   (->> rows
+                        (sort-by (comp :block/order first))
+                        (partition-by (comp :block/title first))
+                        (map first)))"}]|}
+  in
+  let row uuid text = Wire.Array [wu uuid; Wire.String text] in
+  let check_rows label expected =
+    let result = call_resource (db_of conn) key in
+    check label (wire_eq result.value (Wire.kw_map ["rows", Wire.Array expected]))
+  in
+  check_rows "partition-by preserves entity identity" [row a title; row c "é"];
+  let decomposed = "e\u{301}" in
+  tx conn (Printf.sprintf "[[:db/add %s :block/title \"%s\"]]" (uref b) decomposed);
+  check_rows "the next query sees fresh attributes and distinct Unicode spellings"
+    [row a title; row b decomposed; row c "é"]
 
 (* query-resource-can-keep-nested-block-results-test *)
 let test_query_resource_can_keep_nested_block_results () =
@@ -4603,6 +4616,11 @@ let test_render_resource_dispatch_rejects_unknown_and_malformed_keys () =
              (fun (k, _) -> not (wire_eq k (kw "publishing?"))) kvs)
     | _ -> default_display_context
   in
+  let bad_context_duplicate =
+    match bad_context_missing with
+    | Wire.Map kvs -> Wire.Map ((kw "gallery-view?", Wire.Bool true) :: kvs)
+    | _ -> assert false
+  in
   let bad_context_extra =
     match default_display_context with
     | Wire.Map kvs -> Wire.Map (kvs @ [ kw "unknown?", Wire.Bool false ])
@@ -4623,6 +4641,8 @@ let test_render_resource_dispatch_rejects_unknown_and_malformed_keys () =
            ; bad_context_missing ]
     ; wkey [ kw "block-display-properties"; wu (u "resource-block")
            ; bad_context_extra ]
+    ; wkey [ kw "block-display-properties"; wu (u "resource-block")
+           ; bad_context_duplicate ]
     ; wkey [ kw "block-positioned-properties"; wu (u "resource-block")
            ; kw "properties" ]
     ; wkey [ kw "block-bidirectional-properties"; Wire.String "not-a-uuid" ]
@@ -4931,8 +4951,8 @@ let cases : unit Alcotest.test_case list =
       test_simple_dsl_query_resource_uses_attribute_watch_keys
   ; Alcotest.test_case "simple query macro property aggregates" `Quick
       test_query_macro_property_aggregates
-  ; Alcotest.test_case "query macro isolates unsupported map arity" `Quick
-      test_query_macro_rejects_unsupported_map_arity
+  ; Alcotest.test_case "query macro isolates unserializable result" `Quick
+      test_query_macro_isolates_unserializable_result
   ; Alcotest.test_case "property-choices-resource-tracks-choice-entity-updates-test" `Quick
       test_property_choices_resource_tracks_choice_entity_updates
   ; Alcotest.test_case "recycle-roots-resource-returns-newest-first-canonical-blocks-test" `Quick
@@ -5131,6 +5151,8 @@ let cases : unit Alcotest.test_case list =
       test_query_resource_keeps_pull_maps_without_uuid
   ; Alcotest.test_case "query-resource-applies-serialized-transform-and-top-level-filter-test" `Quick
       test_query_resource_applies_serialized_transform_and_top_level_filter
+  ; Alcotest.test_case "query-resource-partition-by-transform-preserves-entity-rows-test" `Quick
+      test_query_resource_partition_by_transform_preserves_entities
   ; Alcotest.test_case "query-resource-can-keep-nested-block-results-test" `Quick
       test_query_resource_can_keep_nested_block_results
   ; Alcotest.test_case "quoted-full-text-query-uses-worker-search-and-filters-results-test" `Quick

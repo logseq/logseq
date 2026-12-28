@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from desktop_toolchain import CI, api, select_toolchain
+from desktop_toolchain import CI, api, main, select_toolchain
 
 REPO = "logseq/logseq"
 BRANCH = "master"
@@ -51,6 +51,84 @@ class ToolchainApiTest(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     api("artifacts")
                 self.assertEqual(request.call_count, attempts)
+
+
+class CompilerToolchainTest(unittest.TestCase):
+    def test_intel_libffi_change_invalidates_artifacts_and_cache_fallback(self):
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            for tool in ("xcodebuild", "xcrun", "pkg-config"):
+                path = Path(tmp, tool)
+                path.write_text('#!/bin/sh\nfor arg do if [ "$arg" = libffi ]; then echo "$FFI"; fi; done\n')
+                path.chmod(0o755)
+
+            def keys(ffi):
+                env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], FFI=ffi,
+                           RUNNER_OS="macOS", RUNNER_ARCH="X64", ImageOS="macos15",
+                           OCAML_VERSION="5.5.2", PIN_HASH="pins", RECIPES="recipes")
+                result = subprocess.check_output(["bash", ".github/scripts/desktop-cache-key.sh"],
+                                                 env=env, cwd=root, text=True)
+                return dict(line.split("=", 1) for line in result.splitlines())
+
+            old, new = keys("3.8.3"), keys("3.4-rc1")
+            self.assertNotEqual(old["family"], new["family"])
+            self.assertFalse(old["key"].startswith(new["restore"]))
+
+    def test_project_recipe_does_not_invalidate_build_tools(self):
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = Path(tmp, "deps/db-worker")
+            worker.mkdir(parents=True)
+            manifest = worker / "logseq-db-worker.opam"
+            shutil.copy(root / "deps/db-worker/logseq-db-worker.opam", manifest)
+            shutil.copytree(root / ".github/actions/setup-desktop-compiler",
+                            Path(tmp, ".github/actions/setup-desktop-compiler"))
+            Path(tmp, ".github/scripts").mkdir()
+            shutil.copy(root / ".github/scripts/desktop-opam.sh", Path(tmp, ".github/scripts"))
+            env = dict(os.environ, RUNNER_OS="Linux", RUNNER_ARCH="ARM64", ImageOS="ubuntu24-arm64",
+                       OCAML_VERSION="5.5.2", PIN_HASH="old", RECIPES="old")
+
+            def keys(script):
+                result = subprocess.check_output(["bash", root / ".github/scripts" / script],
+                                                 env=env, cwd=tmp, text=True)
+                return dict(line.split("=", 1) for line in result.splitlines())
+
+            def compiler(**changes):
+                with patch.dict(env, changes):
+                    return keys("desktop-compiler-key.sh")["key"]
+
+            base = compiler()
+            old = keys("desktop-cache-key.sh")["key"]
+            manifest.write_text(manifest.read_text().replace("depends: [", 'depends: [\n  "new-package"'))
+            env.update(RECIPES="new")
+            self.assertNotEqual(old, keys("desktop-cache-key.sh")["key"])
+            self.assertEqual(base, compiler())
+            self.assertEqual(base, compiler(PIN_HASH="new"))
+            self.assertNotEqual(base, compiler(RUNNER_ARCH="X64"))
+            self.assertNotEqual(base, compiler(ImageOS="ubuntu26-arm64"))
+            self.assertNotEqual(base, compiler(OCAML_VERSION="5.6.0"))
+            version = keys("desktop-compiler-key.sh")["melange"]
+            manifest.write_text(manifest.read_text().replace(version, "8.0.0"))
+            self.assertNotEqual(base, compiler())
+
+    def test_only_exact_compiler_from_trusted_workflow(self):
+        key = "compiler-linux-a"
+        exact = make_artifact("toolchain-" + key)
+        for ci in (True, False):
+            run = make_run(path=CI[0], event=CI[1]) if ci else make_run()
+            argv = ["desktop_toolchain.py", "--compiler"] + (["--ci"] if ci else [])
+            for artifact in (exact, make_artifact(exact["name"] + "-other"), make_artifact(exact["name"], expired=True)):
+                with self.subTest(ci=ci, artifact=artifact), tempfile.TemporaryDirectory() as tmp:
+                    out = Path(tmp, "output")
+                    out.touch()
+                    with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_OUTPUT=str(out),
+                                    GITHUB_BASE_REF=BRANCH, GITHUB_REF_NAME="123/merge" if ci else BRANCH,
+                                    SWITCH_KEY=key), patch("sys.argv", argv), patch("desktop_toolchain.api") as api_mock:
+                        api_mock.side_effect = [{"workflow_runs": [run]}, {"artifacts": [artifact]}]
+                        main()
+                    self.assertEqual(api_mock.call_args_list[0].kwargs["branch"], BRANCH)
+                    api_mock.assert_called_with("artifacts", name=exact["name"], per_page=100)
+                    self.assertEqual(out.read_text(), f"run=1\nartifact=10\nkey={key}\n" if artifact == exact else "")
 
 
 class ArchiveToolchainTest(unittest.TestCase):

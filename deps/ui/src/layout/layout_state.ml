@@ -651,9 +651,22 @@ let separate_workspace st id =
 let extract_leaf ?before st id =
   change_panes ~focus:main_focus st (fun l -> L.extract_leaf ?before l id)
 
+let with_widths layout sizes =
+  L.with_columns layout
+    (List.map2 (fun leaf w -> leaf, w +. Pane_motion.gap) (L.all_leaves layout) sizes)
+
 let minimize_leaf st id =
   if L.leaf_count (Runtime.signal_get st.layout) > 1 then
-    arrange ~move:(Pane_driver.Minimize id) ~focus:main_focus st (fun l -> L.minimize_leaf l id)
+    arrange ~move:(Pane_driver.Minimize id) ~focus:main_focus st (fun layout ->
+      (* A pane at its minimum already takes more than its saved share.
+         Transfer its displayed width, just as a divider drag would. *)
+      let width = float (Runtime.signal_get st.canvas_width - 2 * Pane_motion.workspace_inset) in
+      let shares = List.map snd (L.fractions (L.active layout).root) in
+      let sizes = Pane_motion.widths ~width shares in
+      let layout =
+        if List.length shares > 2 && List.mem Pane_motion.min_pane sizes
+        then with_widths layout sizes else layout in
+      L.minimize_leaf layout id)
 
 let restore_leaf st id =
   arrange ~move:(Pane_driver.Restore id) ~focus:main_focus st (fun l -> L.restore_leaf l id)
@@ -689,7 +702,12 @@ let reveal_pane id =
 let focus st leaf_id =
   let layout = Runtime.signal_get st.layout in
   if main_leaf_id layout <> leaf_id then begin
-    change_panes st (fun l -> L.focus_leaf l leaf_id);
+    (* Returning from a tool to its route owner only changes focus. Reloading
+       the same outline can supersede a drop that is about to update it. *)
+    let change l = L.focus_leaf l leaf_id in
+    if route_target layout = Some leaf_id && shows st (Runtime.route ()) then
+      apply ~save:flush_persist st change
+    else change_panes st change;
     if L.leaf_count layout > 2 then reveal_pane leaf_id
   end
 
@@ -703,11 +721,8 @@ let focus_pane_offset st offset =
 (* Direct manipulation follows the pointer without motion. *)
 let set_widths st sizes =
   let layout = Runtime.signal_get st.layout in
-  let panes = L.all_leaves layout in
-  if List.compare_lengths panes sizes = 0 then begin
-    let total = List.fold_left ( +. ) 0. sizes in
-    Runtime.signal_set st.layout
-      (L.with_columns layout (List.map2 (fun leaf w -> leaf, w /. total) panes sizes));
+  if L.leaf_count layout = List.length sizes then begin
+    Runtime.signal_set st.layout (with_widths layout sizes);
     persist st
   end
 

@@ -215,6 +215,24 @@ let kvs_wire_rows_of_conn conn =
 
 (* ---------- close-db! ---------- *)
 
+let test_detached_graph_ownership () =
+  with_repo_env (fun () ->
+      let repo = "logseq_db_é" in
+      let dir = Endpoint_lifecycle.db_dir repo in
+      Unix.mkdir dir 0o700;
+      let file = Filename.concat dir "db.sqlite" in
+      Out_channel.with_open_bin file (fun out -> output_string out "original");
+      let blocked operation args =
+        match invoke ("thread-api/" ^ operation) (Wire.String repo :: args) with
+        | _ -> false
+        | exception Failure message -> String.starts_with ~prefix:"Ambiguous graph storage" message
+      in
+      check "refuse detached ambiguous database" (blocked "create-or-open-db" []);
+      check "do not delete a detached database" (blocked "unsafe-unlink-db" []);
+      check "do not overwrite a detached database" (blocked "import-db-binary" [Wire.Binary "other"]);
+      check "preserve original and sidecars"
+        (Sys.readdir dir = [|"db.sqlite"|] && In_channel.with_open_bin file In_channel.input_all = "original"))
+
 let test_unicode_graph_lifecycle () =
   with_repo_env ~prefix:"logseq-图😀-" (fun () ->
       let repo name = "logseq_db_图😀 " ^ name in
@@ -246,6 +264,12 @@ let test_unicode_graph_lifecycle () =
         (Endpoint_lifecycle.db_dir spaced <> Endpoint_lifecycle.db_dir escaped);
       check "literal mojibake and accented names stay distinct"
         (Endpoint_lifecycle.db_dir (repo "Ã©") <> Endpoint_lifecycle.db_dir (repo "é"));
+      let a = Uuid_gen.uuid () and b = Uuid_gen.uuid () in
+      let link = Db_content.replace_page_ref "[[Notes]] [[Noteſ]]" "Notes" a in
+      let link = Db_content.replace_page_ref link "Noteſ" b in
+      write (repo "refs") link;
+      check "save and reopen preserves both page targets"
+        (read (repo "refs") = Some ("[[" ^ a ^ "]] [[" ^ b ^ "]]"));
       write spaced "一😀";
       write escaped "二é";
       check "reopen preserves the original title" (read spaced = Some "一😀");
@@ -933,6 +957,26 @@ let test_import_finalize_rejects_stale () =
            ; Wire.String second ]);
       check "fresh import finalizes" true)
 
+let store_legacy_closed_value_schema_snapshot rows =
+  let snapshot = Db_test_util.create_conn_bare () in
+  ignore
+    (transact_conn snapshot
+       (Sqlite_create_graph.initial_tx_data ~db:(Conn.db snapshot)
+          ~config_content:Templates.config_edn ()));
+  ignore
+    (transact_conn snapshot
+       [ Entity
+           { db_id = None
+           ; attrs =
+               [ "db/ident", One_value (Keyword "block/closed-value-property")
+               ; "db/cardinality", One_value (Keyword "db.cardinality/one") ] } ]);
+  ignore (Datascript.store ~storage:(Graph_store.storage rows) (Conn.db snapshot))
+
+let closed_value_cardinality db =
+  match Datascript.entity db (Ident "block/closed-value-property") with
+  | Some e -> Ldb.value e "db/cardinality"
+  | None -> None
+
 (* (deftest db-sync-import-finalize-cleans-temp-pool-on-success-test ...)
    cljs uses a fake rows-db + fake pool; the port uses a real sqlite rows
    file, asserting close + removal + cleared state. *)
@@ -949,12 +993,12 @@ let test_import_finalize_cleans_temp_state () =
         Sqlite.open_db ~path:(Sync_download.import_rows_path repo)
       in
       Graph_store.create_kvs_table rows_db;
-      ignore (Datascript.store ~storage:(Graph_store.storage rows_db)
-                (Datascript.Conn.db (Db_test_util.create_conn_bare ())));
+      store_legacy_closed_value_schema_snapshot rows_db;
+      let conn = Db_test_util.create_conn_bare () in
       Sync_download.import_state :=
         Some
           { Sync_download.aes_key = Wire.Nil
-          ; conn = Db_test_util.create_conn_bare ()
+          ; conn
           ; graph_e2ee = false
           ; graph_id
           ; import_id
@@ -969,7 +1013,10 @@ let test_import_finalize_cleans_temp_state () =
       check "import state cleared" (!Sync_download.import_state = None);
       check "rows db closed" (closed rows_db);
       check "rows file removed"
-        (not (Sys.file_exists (Sync_download.import_rows_path repo))))
+        (not (Sys.file_exists (Sync_download.import_rows_path repo)));
+      check "final import repairs legacy closed-value cardinality"
+        (closed_value_cardinality (Conn.db conn)
+         = Some (Keyword "db.cardinality/many")))
 
 (* (deftest cancelled-import-closes-a-pool-that-is-still-opening ...)
    cljs rebinds <create-temp-sqlite-db! to a deferred pool opening and
@@ -1110,6 +1157,25 @@ let test_snapshot_candidate_does_not_schedule_wal_checkpoint () =
         ignore (await (Sync_download.build_downloaded_graph
           "0180a55d-0000-7000-0000-0000000000aa" false Wire.Nil rows candidate))));
     check "temporary snapshot has no idle checkpoint" (!timers = []))
+
+let test_snapshot_candidate_repairs_schema () =
+  let with_temp_db f =
+    let db = await (Sync_download.create_import_rows_db "snapshot-schema-repair") in
+    Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () -> f db)
+  in
+  with_temp_db (fun rows ->
+      (* Legacy snapshots can carry schema datoms that contradict the
+         canonical schema; new imports must repair them before install. *)
+      store_legacy_closed_value_schema_snapshot rows;
+      with_temp_db (fun candidate ->
+          let downloaded =
+            await
+              (Sync_download.build_downloaded_graph
+                 "0180a55d-0000-7000-0000-0000000000aa" false Wire.Nil rows candidate)
+          in
+          let cardinality = closed_value_cardinality downloaded in
+          if cardinality <> Some (Keyword "db.cardinality/many") then
+            Alcotest.fail "snapshot candidate keeps a non-canonical cardinality"))
 
 let test_redownload_preserves_existing_graph failure () =
   with_repo_env (fun () ->
@@ -2442,6 +2508,7 @@ let test_backup_compacts_snapshot () =
 
 let cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "delete-graph-directory" `Quick test_delete_graph_directory
+  ; Alcotest.test_case "detached-graph-ownership" `Quick test_detached_graph_ownership
   ; Alcotest.test_case "unicode-graph-lifecycle" `Quick test_unicode_graph_lifecycle
   ; Alcotest.test_case "close-db-clears-worker-state-test" `Quick
       test_close_db_clears_worker_state
@@ -2508,6 +2575,8 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "snapshot-candidate-does-not-schedule-wal-checkpoint" `Quick
       test_snapshot_candidate_does_not_schedule_wal_checkpoint
+  ; Alcotest.test_case "snapshot-candidate-repairs-schema" `Quick
+      test_snapshot_candidate_repairs_schema
   ; Alcotest.test_case "interrupted-redownload-keeps-existing-graph" `Quick
       (test_redownload_preserves_existing_graph `Interrupted)
   ; Alcotest.test_case "failed-snapshot-decryption-keeps-existing-graph" `Quick

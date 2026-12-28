@@ -55,7 +55,7 @@ pin_git() {
 if [ -n "${LUI_SOURCE:-}" ]; then
   opam pin add --kind=git -y -n lui "$LUI_SOURCE"
 else
-opam pin add -y -n lui git+https://github.com/logseq/lui.git#5503b394cfda7a80940b577ca4b79ee3b978ea95
+opam pin add -y -n lui git+https://github.com/logseq/lui.git#7d62b15712900d89755962e7eeb878d9900f1781
 fi
 moji_source=git+https://github.com/logseq/moji.git#a682256998f51d977e37d91300de6091c6e5fde8
 pin_git moji "$moji_source"
@@ -80,7 +80,7 @@ fi
 opam install -y logseq-native-http mcp-kit.0.2.0 lui moji moji-melange codemirror-ml logseq-native-modes ocaml-signal rrbvec melange-webapi melange-fetch \
   melange-transit-core melange-transit-melange melange-transit-native \
   melange-edn-core melange-edn-melange melange-edn-native \
-  yojson ptime uri digestif mtime markup
+  yojson ptime uri digestif mtime markup base64 bigstringaf httpun httpun-ws
 # Path and git pins keep the same package version, so a switch restored
 # through the cache fallback keys would otherwise keep the previously
 # compiled artifacts even after the pin target changed (`opam install` is a

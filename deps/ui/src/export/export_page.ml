@@ -49,8 +49,8 @@ let copied_flash (st : S.t Signal.state) p =
 (* cljs :on-click #(copy-to-clipboard content) — e2e reads the textarea *)
 let copy (st : S.t Signal.state) =
   match (S.cur st).content with
-  | Some c -> copied_flash st (clipboard_write c)
-  | None -> ()
+  | Some c when String.trim c <> "" -> copied_flash st (clipboard_write c)
+  | _ -> ()
 
 (* cljs ClipboardItem path for the png blob *)
 let copy_png (st : S.t Signal.state) =

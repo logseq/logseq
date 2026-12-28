@@ -177,8 +177,8 @@ let rec fingerprint node buffer =
       (match icon with None -> chr '-' | Some name -> num (String.length name); chr ':'; str name);
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Text_input { search; on_submit; _ } ->
-      chr (if search then 'F' else 'I'); str (match on_submit with Some _ -> "1" | None -> "0")
+  | Text_input { search; multiline; on_submit; _ } ->
+      chr (if search then 'F' else if multiline then 'A' else 'I'); str (match on_submit with Some _ -> "1" | None -> "0")
   | Checkbox { label; _ } -> chr 'C'; num (String.length label); chr ':'; str label
   | Link { label; url_target } ->
       chr 'L';
@@ -237,7 +237,8 @@ let rec fingerprint node buffer =
       chr 'G'; num columns; chr ','; num gap; chr ','; num padding; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Scroll { child; orientation } -> chr 'S'; chr (match orientation with Plugin_ui.Scroll_vertical -> 'v' | Plugin_ui.Scroll_horizontal -> 'h'); fingerprint child buffer
+  | Scroll { viewport = Some (anchor, _); _ } -> str (if anchor = `End then "Se" else "Ss")
+  | Scroll { child; orientation; viewport = None } -> chr 'S'; chr (match orientation with Plugin_ui.Scroll_vertical -> 'v' | Plugin_ui.Scroll_horizontal -> 'h'); fingerprint child buffer
   | Divider -> chr 'D'
   | Spacer { size } -> (
       chr 's';
@@ -866,12 +867,8 @@ let viewport_size_props width_viewport height_viewport =
      | None -> []
      | Some value -> [ Ui_components.Prop.height_viewport value ])
 
-(* Composite plugin buttons are clickable containers, not fixed-height
-   native text controls. The design-system recipe correctly gives plain
-   buttons a 40px control height, but applying that fixed height to a
-   composed subtree compresses tall content (notably fraction math) into
-   the remaining row space. Composed content must instead establish both
-   dimensions; label-button padding is not part of the composed content. *)
+(* Child content, including fractions and session rows, determines the
+   height of composite buttons independently of the compact control size. *)
 let content_sized_button children elem =
   if Array.length children > 0 then
     Ui_components.with_props
@@ -883,12 +880,12 @@ let content_sized_button children elem =
 let render_button ?(sidebar = false) ~label ~variant ~icon ~on_press children =
   let text = if children = [] && icon = None then label else "" in
   let icon = Option.map (fun name -> `app name) icon in
+  let tooltip = if children = [] && Option.is_some icon then Some label else None in
   let standard variant =
-    let size = if sidebar then `sm else `default in
-    Ui_components.button ~text ~label ~variant ~size ?icon ~text_alignment:`center
+    Ui_components.button ~text ~label ~variant ~size:`sm ?icon ?tooltip ~text_alignment:`center
       ?padding:(if children = [] then None else Some 0) ~on_press children in
   match variant with
-  | Plugin_ui.Toned tone -> Ui_components.toned_button ~tone ~text ~label ?icon ~on_press children
+  | Plugin_ui.Toned tone -> Ui_components.toned_button ~tone ~text ~label ?icon ?tooltip ~on_press children
   | Default -> standard (if sidebar then `ghost else `default)
   | Primary -> standard `primary
   | Secondary -> standard `secondary
@@ -1165,10 +1162,14 @@ let sidebar_fingerprint (node : Plugin_ui.node) =
     | other -> other in
   (if subtree_has_canvas node then "1" else "0") ^ fingerprint_string shape
 
-let render_input ~search ~text_signal ~placeholder ?placeholder_signal ~on_input ?on_submit () =
+let render_input ~multiline ~search ~text_signal ~placeholder ?placeholder_signal ~on_input ?on_submit () =
   if search then
     Ui_navigation.search ~text_signal ~placeholder ?placeholder_signal ~on_input ?on_submit
       ~clear_label:(I18n.t "view/clear-search") ()
+  else if multiline then
+    Ui_components.textarea ~min_height:36 ~max_height:116 ~padding:8
+      ~text_signal ~placeholder ?placeholder_signal ~on_input
+      ~submit_on_enter:(Option.is_some on_submit) ~submit_on_blur:false ?on_submit []
   else Ui_components.input ~text_signal ~placeholder ?placeholder_signal ~on_input ?on_submit []
 
 let render_navigation ?(sidebar = false) dispatch nav =
@@ -1242,7 +1243,7 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
         let current = Logseq_el.own ctx (Signal.map (fun tree ->
           match at_path tree path with Some (Button b) -> b.label | _ -> label) tree_s) in
         reactive ~equal:String.equal render current)
-  | Text_input { search; value; placeholder; on_submit; _ } ->
+  | Text_input { search; multiline; value; placeholder; on_submit; _ } ->
       let pending_echoes = ref [] in
       let local_value = ref value in
       let last_authoritative = ref value in
@@ -1269,7 +1270,7 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
         let placeholder_signal = Logseq_el.own ctx (Signal.map (fun tree ->
           match at_path tree path with
           | Some (Text_input input) -> input.placeholder | _ -> placeholder) tree_s) in
-        render_input ~search ~text_signal ~placeholder ~placeholder_signal
+        render_input ~multiline ~search ~text_signal ~placeholder ~placeholder_signal
         ~on_input:(fun value ->
           local_value := value;
           pending_echoes := value :: !pending_echoes;
@@ -1362,7 +1363,22 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       grid ~columns ~gap ~padding ?grow ?min_width ?min_height
         (render_children children)
-  | Scroll { child; orientation } ->
+  | Scroll { child; viewport = Some (anchor, token); _ } ->
+      (* Keep both viewport and sibling inputs mounted as messages arrive.
+         Only a new token resets a reader's scroll position. *)
+      let current tree =
+        match at_path tree path with
+        | Some (Scroll { child; viewport = Some (_, token); _ }) -> token, child
+        | _ -> token, child in
+      scoped (fun ctx ->
+        let state = Logseq_el.own ctx (Signal.map current tree_s) in
+        let version = Logseq_el.own ctx (Signal.map fst state) in
+        let content = Logseq_el.own ctx (Signal.map snd state) in
+        reactive (fun token ->
+          list ~key:("viewport-" ^ string_of_int token) ~scroll_end_pin:(anchor = `End) ~grow:1. ~min_height:0
+            [reactive ~equal:(fun a b -> fingerprint_string a = fingerprint_string b)
+               (fun node -> render_signaled ~sidebar dispatch content [] node) content]) version)
+  | Scroll { child; orientation; viewport = None } ->
       let grow, min_width, min_height = flex_fill (sidebar || subtree_has_canvas child) in
       scroll ~orientation:(match orientation with Plugin_ui.Scroll_vertical -> `vertical | Plugin_ui.Scroll_horizontal -> `horizontal) ?grow ?min_width ?min_height
         (render_children [|child|])
@@ -1650,9 +1666,9 @@ let render dispatch node =
           (render_button ~label ~variant ~icon
             ~on_press:(fun () -> dispatch ~slot:on_press ~args:Json.Null)
             (List.map static (Array.to_list children)))
-    | Text_input { search; value; placeholder; on_change; on_submit } ->
+    | Text_input { search; multiline; value; placeholder; on_change; on_submit } ->
         scoped (fun ctx ->
-          render_input ~search ~text_signal:(Signal.constant ctx.ui_scheduler value) ~placeholder
+          render_input ~multiline ~search ~text_signal:(Signal.constant ctx.ui_scheduler value) ~placeholder
           ~on_input:(fun value -> dispatch ~slot:on_change ~args:(json_string "value" value))
           ?on_submit:(match on_submit with
             | Some slot -> Some (fun () -> dispatch ~slot ~args:Json.Null)
@@ -1709,7 +1725,9 @@ let render dispatch node =
                 (List.map static (Array.to_list children))))
     | Grid { columns; gap; padding; children } ->
         grid ~columns ~gap ~padding (List.map static (Array.to_list children))
-    | Scroll { child; orientation } -> scroll ~orientation:(match orientation with Plugin_ui.Scroll_vertical -> `vertical | Plugin_ui.Scroll_horizontal -> `horizontal) [static child]
+    | Scroll { child; viewport = Some (anchor, _); _ } ->
+        list ~scroll_end_pin:(anchor = `End) ~grow:1. ~min_height:0 [static child]
+    | Scroll { child; orientation; viewport = None } -> scroll ~orientation:(match orientation with Plugin_ui.Scroll_vertical -> `vertical | Plugin_ui.Scroll_horizontal -> `horizontal) [static child]
     | Divider -> divider []
     | Spacer { size } -> (
         match size with

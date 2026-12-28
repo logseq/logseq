@@ -731,7 +731,7 @@ let fix_missing_internal_page_parent_orders (conn : conn) : unit =
       tx_data
   end
 
-let validate_db ?(fix = true) (conn : conn) : Wire.t =
+let validate_db ?(notify = true) ?(fix = true) (conn : conn) : Wire.t =
   if fix then begin
     fix_extends_cardinality conn;
     fix_icon_wrong_type conn;
@@ -763,6 +763,14 @@ let validate_db ?(fix = true) (conn : conn) : Wire.t =
   let errors_result =
     match result.dr_errors with [] -> Wire.nil | _ -> errors_wire
   in
+  let report kind key arg message =
+    Broadcast.to_clients ~kind:"notification"
+      ~transit_payload:(Transit_codec.to_string (Wire.Array
+        [ Wire.keyword "notification"
+        ; Wire.Array [Wire.String message; Wire.keyword kind; Wire.Bool false;
+            Wire.Nil; Wire.Nil; Wire.Map [Wire.keyword "i18n-key", Wire.keyword key;
+              Wire.keyword "i18n-args", Wire.Array [Wire.String arg]]] ]))
+  in
   if result.dr_errors <> [] then begin
     Broadcast.to_clients ~kind:"log"
       ~transit_payload:
@@ -774,39 +782,23 @@ let validate_db ?(fix = true) (conn : conn) : Wire.t =
                   ; Wire.Map
                       [ Wire.keyword "msg", Wire.String "Validation errors"
                       ; Wire.keyword "errors", errors_wire ] ] ]));
-    Broadcast.to_clients ~kind:"notification"
-      ~transit_payload:
-        (Transit_codec.to_string
-           (Wire.Array
-              [ Wire.keyword "notification"
-              ; Wire.Array
-                  [ Wire.String
-                      (Printf.sprintf
-                         "Validation detected %d invalid block(s). These \
-                          blocks may be buggy.%s"
-                         (List.length result.dr_errors)
-                         (if fix then
-                            " Attempting to fix invalid blocks. Run \
-                             validation again to see if they were fixed."
-                          else ""))
-                  ; Wire.keyword "warning"; Wire.Bool false ] ]))
+    if notify then begin
+      let count = string_of_int (List.length result.dr_errors) in
+      let key = if fix then "graph.validation/invalid-blocks-detected"
+        else "graph.validation/invalid-blocks" in
+      report "warning" key count
+        (Printf.sprintf "Validation detected %s invalid block(s). These blocks may be buggy.%s"
+           count (if fix then " Attempting to fix invalid blocks. Run validation again to see if they were fixed."
+                  else ""))
+    end
   end
-  else
-    Broadcast.to_clients ~kind:"notification"
-      ~transit_payload:
-        (Transit_codec.to_string
-           (Wire.Array
-              [ Wire.keyword "notification"
-              ; Wire.Array
-                  [ Wire.String
-                      (Printf.sprintf
-                         "Your graph is valid! {:entities %d, :pages %d, \
-                          :blocks %d, :classes %d, :properties %d, \
-                          :objects %d, :property-pairs %d, :datoms %d}"
-                         counts.entities counts.pages counts.blocks
-                         counts.classes counts.properties counts.objects
-                         counts.property_pairs counts.datoms)
-                  ; Wire.keyword "success"; Wire.Bool false ] ]));
+  else if notify then begin
+    let summary = Printf.sprintf
+        "{:entities %d, :pages %d, :blocks %d, :classes %d, :properties %d, :objects %d, :property-pairs %d, :datoms %d}"
+        counts.entities counts.pages counts.blocks counts.classes counts.properties counts.objects
+        counts.property_pairs counts.datoms in
+    report "success" "graph.validation/valid" summary ("Your graph is valid! " ^ summary)
+  end;
   Wire.Map
     [ Wire.keyword "errors", errors_result
     ; ( Wire.keyword "invalid-entity-ids"

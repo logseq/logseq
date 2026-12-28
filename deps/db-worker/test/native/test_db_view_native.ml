@@ -2317,6 +2317,93 @@ let test_query_ref_set_filter_matches_raw_ref_datoms () =
       (result_titles db result) expected)
     ["is", ["Apple"]; "is-not", ["Missing"; "Orange"]]
 
+let test_grouped_closed_value_filter_matches_equal_contents () =
+  let conn =
+    topic_conn
+      ~properties:
+        [ ("user.property/note", { default_property with p_type = "default" }) ]
+      (List.map
+         (fun (title, note) ->
+            { page =
+                { default_page with
+                  pg_title = Some title
+                ; pg_tags = [ "Topic" ]
+                ; pg_properties = [ "user.property/note", Str note ] }
+            ; blocks = [] })
+         [ ("Alpha", "Open"); ("Beta", "Open"); ("Gamma", "Closed") ])
+  in
+  let class_id = ident_eid (db_of conn) "user.class/Topic" in
+  let view = create_view_id conn ~view_for_id:class_id "class-objects" in
+  let db = db_of conn in
+  let alpha = Option.get (Ldb.get_page db (String "alpha")) in
+  let note = Option.get (Ldb.ref_ent alpha "user.property/note") in
+  let note_uuid =
+    match Ldb.value note "block/uuid" with
+    | Some (Uuid uuid) -> uuid
+    | _ -> failwith "Missing value UUID"
+  in
+  let result =
+    Db_view.get_view_data db (Some view)
+      (opts [ "view-feature-type", kw "class-objects"
+            ; "view-for-id", Wire.Int class_id
+            ; "group-by-property-ident", kw "user.property/note"
+            ; "filters",
+              filters ~or_:false
+                [ clause "user.property/note" "is" (Wire.Set [ Wire.Uuid note_uuid ]) ] ])
+  in
+  let grouped_ids =
+    List.concat_map
+      (fun w ->
+         match w with
+         | Wire.Array [ _group; Wire.Array rows ]
+         | Wire.List [ _group; Wire.Array rows ] ->
+             List.filter_map (function Wire.Int id -> Some id | _ -> None) rows
+         | _ -> [])
+      (data_wire result)
+  in
+  let titles =
+    List.sort_uniq String.compare
+      (List.filter_map
+         (fun id ->
+            match Ldb.ent_of_id db id with
+            | Some e ->
+                (match Ldb.value e "block/title" with
+                 | Some (String title) -> Some title
+                 | _ -> None)
+            | None -> None)
+         grouped_ids)
+  in
+  check "count includes every content match" (view_count result = 2);
+  str_list_eq' "group rows include every content match" titles [ "Alpha"; "Beta" ]
+
+let test_code_language_case () =
+  let conn = parity_conn () in
+  let ident = "logseq.property.code/lang" in
+  List.iter (fun (title, lang) ->
+    let row = Option.get (Ldb.get_page (db_of conn) (String title)) in
+    ignore (Datascript.transact_conn_string conn
+      (Printf.sprintf "[[:db/add %d :%s %S]]" row.id ident lang)))
+    ["apple", "go"; "orange", "Go"; "missing", "PowerShell"];
+  let view = create_view_id conn ~view_for_id:(ident_eid (db_of conn) "user.class/Topic") "class-objects" in
+  let choices = Db_view.get_property_values (db_of conn) ident ~view_id:(Some view) ~query_entity_ids:None in
+  check "Code Mode offers one choice per language" (List.length choices = 2);
+  let query_choices = Db_view.get_property_values (db_of conn) ident ~view_id:None ~query_entity_ids:None in
+  str_list_eq' "Query Builder keeps exact language spellings"
+    (List.filter_map (fun choice -> match Wire.get "value" choice with
+       | Some (Wire.String lang) -> Some lang | _ -> None) query_choices |> List.sort String.compare)
+    ["Go"; "PowerShell"; "go"];
+  List.iter (fun feature ->
+    let view = create_view_id conn feature in
+    let db = db_of conn in
+    let titles op lang =
+      let selection = Wire.Set [Wire.String lang] in
+      Db_view.get_view_data db (Some view) (opt_add (parity_options db feature)
+        ["filters", filters [clause ident op selection]]) |> result_titles db in
+    str_list_eq' (feature ^ " matches both spellings") (titles "is" "Go") ["Apple"; "Orange"];
+    str_list_eq' (feature ^ " excludes both spellings") (titles "is-not" "go") ["Missing"];
+    str_list_eq' (feature ^ " reads saved lowercase filters") (titles "is" "powershell") ["Missing"])
+    ["query-result"; "class-objects"]
+
 let test_boolean_filters_preserve_clojure_truthiness () =
   let conn = parity_conn () in
   List.iter (fun feature ->
@@ -2541,9 +2628,11 @@ let () =
         ; Alcotest.test_case "property-value-choices-preserve-numeric-content" `Quick test_property_value_choices_preserve_numeric_content
         ; Alcotest.test_case "text-not-contains-uses-case-folded-content" `Quick test_text_not_contains_uses_case_folded_content
         ; Alcotest.test_case "query-ref-set-filter-matches-raw-ref-datoms" `Quick test_query_ref_set_filter_matches_raw_ref_datoms
+        ; Alcotest.test_case "grouped-closed-value-filter-matches-equal-contents" `Quick test_grouped_closed_value_filter_matches_equal_contents
         ; Alcotest.test_case "text-filters-ignore-missing-ref-content" `Quick test_text_filters_ignore_missing_ref_content
         ; Alcotest.test_case "false-scalars-do-not-pass-number-or-text-filters" `Quick test_false_scalar_does_not_pass_number_or_text_filters
         ; Alcotest.test_case "sort-comparison-keeps-different-scalar-types-tied" `Quick test_sort_comparison_keeps_different_scalar_types_tied
+        ; Alcotest.test_case "code-language-case" `Quick test_code_language_case
         ; Alcotest.test_case "boolean-filters-preserve-clojure-truthiness" `Quick test_boolean_filters_preserve_clojure_truthiness
         ; Alcotest.test_case "missing-and-placeholder-sort-values-stay-last" `Quick test_missing_and_placeholder_sort_values_stay_last
         ; Alcotest.test_case "unlinked-references-ignore-node-ids-and-match-aliases" `Quick test_unlinked_references_ignore_node_ids_and_match_aliases

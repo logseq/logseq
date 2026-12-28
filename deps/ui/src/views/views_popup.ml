@@ -493,7 +493,7 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
     ?(show_check = false)
     ?(selected_values = [])
     ?(input_padding_horizontal = 8)
-    ?(width = 224) ?(fit_results = false) ?limit
+    ?width ?(fit_results = false) ?limit
     ?on_apply ?(extra : (unit -> t option) option)
     ?(wrap_cls = "") ?(align_end = false) ?(footer = [])
     ?(custom_content = fun _ -> None) ?(toggle = false)
@@ -597,9 +597,13 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
              else [])
             @ Option.fold ~none:[] ~some:(fun name -> [icon ~name ~point_size:16
                 ?foreground:(icon_color name) []]) (item_icon it)
-            @ [ text ~key:"label" ~value:it.si_label ~grow:1. ~min_width:0 [] ]
-            @ (if show_check && not multiple && List.mem it.si_value selected_values then
-                 [icon ~name:(Icons.name_ref "check") ~point_size:16 []] else [])) ]))
+            @ [ text ~key:"label" ~value:it.si_label ~grow:1. ~min_width:0 ~white_space:`nowrap [] ]
+            @ (if show_check && not multiple then
+                 [ row ~width:16 ~height:16 ~margin_left:8 ~main:`center ~cross:`center
+                     (if List.mem it.si_value selected_values then
+                        [ icon ~name:(Icons.name_ref "check") ~point_size:16 [] ]
+                      else []) ]
+               else [])) ]))
     in
     let results =
       reactive (fun visible ->
@@ -622,13 +626,17 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
       Ui_components.with_props
         (Ui_components.Prop.max_height_viewport 0.75 :: select_typography)
         (column ~key:("vpsel-" ^ string_of_int id)
-           ~style_class:"cp__select cp__select-main" ~width ~cross:`stretch
+           ~style_class:"cp__select cp__select-main"
+           ?width
+           ?min_width:(if Option.is_some width then None else Some 128)
+           ?max_width:(if Option.is_some width then None else Some 320)
+           ~cross:`stretch
            ([ Ui_components.with_props
                 (Ui_components.Prop.focus_shadow "none" :: select_typography)
                 (Ui_components.input ~key:input_id ~accessibility_identifier:input_id
                    ~style_class:"cp__select-input" ~placeholder
                    ~text:(reactive Fun.id qsig)
-                   ~autofocus:true ~height:32
+                   ~autofocus:true ~height:32 ~min_width:0
                    ?min_height:(if fit_results then Some 32 else None)
                    ~padding_horizontal:input_padding_horizontal ~padding_vertical:4
                    ~background:"transparent" ~border_width:0 ~corner_radius:0

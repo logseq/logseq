@@ -54,9 +54,10 @@ type grant = Agent_host.session
 let principal id = Agent_access.Chats id
 let grant id = List.nth_opt (Agent_host.for_caller (principal id)) 0
 let observe = Agent_host.observe
+let cancel_pending = Agent_host.cancel_pending
 let finish id =
   Option.iter (fun (s:grant) ->
-    Agent_host.cancel_pending s;
+    cancel_pending s;
     if s.once then Agent_host.revoke s) (grant id)
 let revoke id = List.iter Agent_host.revoke (Agent_host.for_caller (principal id))
 let access id on_grant = Agent_controls.view (principal id) ~on_grant
@@ -77,9 +78,9 @@ let receivers : (int, Ui_services.file list -> unit) Hashtbl.t = Hashtbl.create 
 let listen scope id callback =
   Hashtbl.replace receivers id callback;
   Signal.on_dispose scope (fun () -> Hashtbl.remove receivers id)
-let deliver id files =
-  Option.iter (fun f -> f (List.map Ui_dom_native.file_of_json files); Runtime.flush ())
-    (Hashtbl.find_opt receivers id)
+let deliver_files id files =
+  Option.iter (fun f -> f files; Runtime.flush ()) (Hashtbl.find_opt receivers id)
+let deliver id files = deliver_files id (List.map Ui_dom_native.file_of_json files)
 
 (* Reuse the editor's checked file opener. Read only after the composer has
    validated the file types and aggregate size and the user has confirmed. *)

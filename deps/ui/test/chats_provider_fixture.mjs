@@ -8,7 +8,7 @@ createInterface({ input: process.stdin }).on('line', command => {
   const send = event => console.log(JSON.stringify({ ...event, id }))
   const tool = (step, name, args) => send({ type: 'tool', step, name, args })
   const fail = () => send({ type: 'error', reason: 'incomplete' })
-  if (type === 'signin') return send({ type: 'connected', models: [{ slug: 'fixture', name: 'Fixture' }] })
+  if (type === 'signin') return send({ type: 'connected', models: [{ slug: 'fixture', name: 'Fixture', contextWindow: 128000 }] })
   if (type === 'cancel') { current = undefined; return }
   if (type === 'ask') {
     current = { id }

@@ -3,19 +3,21 @@ open Promise_ext
 module G = Chats_graph
 module C = Chats_client
 module H = Chats_host
+module D = Chats_draft
+module Context = Chats_context
 
 type panel = Chat | History of G.thread list | Account | Access | Preview of C.file
-type phase = Idle | Loading | Reading | Signing_in | Signing_out | Streaming | Saving | Unsaved of G.turn
+type phase = Idle | Loading | Signing_in | Signing_out | Streaming | Saving | Unsaved of G.turn
 
 (* A tab switch cancels the model request and revokes its grant. A local
    graph write can still complete, so the next mount observes the same result. *)
 type conversation_state = {
-  mutable draft : string;
-  mutable files : C.file list;
+  mutable editor : D.t;
+  mutable outgoing : D.t option;
+  mutable paused : D.t list;
   mutable model : C.model option;
   mutable thread : G.thread option;
   mutable messages : G.message list;
-  mutable note : (string * string) option;
   mutable save : (G.turn * unit Js.Promise.t) option;
 }
 
@@ -49,11 +51,9 @@ let set = Signal.set
 let muted = Ui_theme.gray_token 11
 let hint s = text ~font_size:"0.8125rem" ~foreground:muted ~white_space:`pre_wrap ~value:s []
 
-let attachment (p : Model.page) =
-  let rec blocks acc (b : Model.block) =
-    List.fold_left blocks (b.block_title :: acc) b.block_children in
-  let titles = List.fold_left blocks [Model.navigation_title p] p.page_blocks in
-  Ui_unicode.truncate_utf16 ~preserve_graphemes:true (String.concat "\n" (List.rev titles)) (Ui_unicode.utf16_budget 12000)
+let empty_conversation () =
+  { editor = D.empty; outgoing = None; paused = [];
+    model = List.nth_opt !C.models 0; thread = None; messages = []; save = None }
 
 let conversation leaf_id repo ctx ~frame =
   let state initial = Signal.state ctx.Lui_ui.ui_scheduler initial in
@@ -63,16 +63,22 @@ let conversation leaf_id repo ctx ~frame =
   let saved = match Hashtbl.find_opt conversations (repo, leaf_id) with
     | Some saved -> saved
     | None ->
-        let saved = {draft = ""; files = []; model = List.nth_opt !C.models 0; note = None; thread = None; messages = []; save = None} in
+        let saved = empty_conversation () in
         Hashtbl.add conversations (repo, leaf_id) saved;
         saved in
-  let files = state saved.files and wide = state false and recent = state [] in
-  saved.files <- [];
+  let files = state saved.editor.files and wide = state false and recent = state [] in
+  let notes = state saved.editor.notes and reading = state false and resolving = state false in
+  let paused = state saved.paused in
+  let recall = ref None in
   let endpoint = state (Option.value ~default:"http://localhost:11434"
     (Platform.local_storage_get "chats.ollama")) in
   let connections = state !C.models in
-  let draft = state saved.draft and note = state saved.note and problem = state "" in
-  let thread = state saved.thread and messages = state saved.messages and pending = state None in
+  let draft = state saved.editor.text and problem = state "" in
+  let thread = state saved.thread and messages = state saved.messages and pending = state saved.outgoing in
+  saved.editor <- D.empty;
+  saved.outgoing <- None;
+  saved.paused <- [];
+  let busy = Logseq_el.own ctx (Signal.map2 (||) (Signal.value reading) (Signal.value resolving)) in
   let preview = state [] and panel = state Chat and phase = state Idle in
   let module Stream = Chats_stream in
   let stream = Stream.create () and timer = ref None in
@@ -83,6 +89,7 @@ let conversation leaf_id repo ctx ~frame =
   let publish () = cancel_timer (); set preview (Stream.snapshot stream) in
   let model = state (if Option.exists (fun m -> List.mem m !C.models) saved.model then saved.model else None) in
   let ps = Signal.value phase and ms = Signal.value model in
+  let context = Context.create () in
   let grant () = H.grant leaf_id in
   let access_version = state 0 in
   H.observe ctx.ui_scope (fun () ->
@@ -90,40 +97,48 @@ let conversation leaf_id repo ctx ~frame =
   let finish_turn () = H.finish leaf_id in
   let revoke () = H.revoke leaf_id in
   let choose (m:C.model) =
+    Context.bind context m;
     if m.provider <> C.ChatGPT then revoke ();
     set model (Some m); set panel Chat; set problem "" in
+  let snapshot () = { D.text = get draft; files = get files; notes = get notes } in
+  let edit (item:D.t) =
+    recall := None;
+    set draft item.text; set files item.files; set notes item.notes in
+  let hold item = set paused (item :: get paused) in
+  let interrupt () =
+    Option.iter (fun item ->
+      if snapshot () = D.empty && not (get reading || get resolving) then edit item else hold item) (get pending);
+    set pending None in
   let stop () =
-    !cancel (); finish_turn ();
-    Option.iter (set draft) (get pending);
-    set pending None;
+    !cancel (); cancel := ignore; finish_turn ();
+    interrupt ();
     saved.save <- None;
     clear_stream ();
     set preview [];
-    set phase Idle
-  in
+    set phase Idle in
   Signal.on_dispose ctx.ui_scope (fun () ->
     alive := false;
+    Context.reset context;
     clear_stream ();
-    saved.draft <- (match saved.save with
-      | Some _ -> get draft
-      | None -> Option.value (get pending) ~default:(get draft));
+    if get phase = Streaming then interrupt ();
+    saved.editor <- snapshot ();
+    saved.outgoing <- get pending;
+    saved.paused <- get paused;
     saved.thread <- get thread;
     saved.messages <- get messages;
-    saved.note <- get note;
-    saved.files <- get files;
     saved.model <- get model;
     !cancel ();
     revoke ());
   C.observe ctx.ui_scope (fun () ->
     set connections !C.models;
     if Option.exists (fun m -> not (List.mem m !C.models)) (get model)
-    then (revoke (); set model None));
+    then (Context.reset context; revoke (); set model None));
   let button ?(variant=`ghost) ?icon name label on_press =
     Ui_components.button ~key:name ~accessibility_identifier:(id name)
       ~text:label ?icon ~variant ~size:`sm ~corner_radius:9 ~on_press [] in
   let header_control name icon label action =
     chrome_icon ~key:name ~icon ~label:(tr label)
-      ~accessibility_identifier:(id name) ~disabled_signal:(reactive ((<>) Idle) ps) action in
+      ~accessibility_identifier:(id name) ~disabled_signal:(reactive (fun phase busy -> phase <> Idle || busy) ps busy) action in
   let run f error =
     ignore (f () |> Js.Promise.catch (fun _ ->
       if current () then (error (); Runtime.flush ());
@@ -136,22 +151,12 @@ let conversation leaf_id repo ctx ~frame =
       if current () then (publish result; set phase Idle; Runtime.flush ());
       Js.Promise.resolve ())
       (fun () -> set problem (tr "chats/read-error"); set phase Idle) in
-  let select thread' items =
-    set thread thread'; set messages items; set panel Chat;
-    set draft ""; set note None; set files []; set problem "" in
-  let open_thread t =
-    if get phase = Idle then load (fun () -> G.messages repo t) (select (Some t)) in
   let refresh_recent () =
     run (fun () ->
       let* threads = G.history repo in
       if current () then (set recent (List.take 3 threads); Runtime.flush ());
       Js.Promise.resolve ()) (fun () -> set problem (tr "chats/read-error")) in
-  let history () =
-    match get panel with
-    | History _ -> set panel Chat
-    | _ -> load (fun () -> G.history repo) (fun threads -> set panel (History threads)) in
   let observe_save ((turn : G.turn), result) =
-    set pending (Some turn.question);
     set preview [turn.answer];
     set phase Saving;
     set problem "";
@@ -162,18 +167,21 @@ let conversation leaf_id repo ctx ~frame =
         set thread (Some turn.thread);
         set messages (get messages @ [{ G.role = User; text = turn.question };
                                        { G.role = Assistant; text = turn.answer }]);
-        set pending None; set preview []; set draft ""; set note None; set files [];
-        set phase Idle; Runtime.flush ()
+        set pending None; set preview [];
+        set phase Idle;
+        Runtime.flush ();
+        Option.iter (fun m -> Context.prefetch context m (get messages)) (get model)
       end;
       Js.Promise.resolve ())
       (fun () ->
         set phase (Unsaved turn);
-        set problem (tr "chats/save-error")) in
+        set problem (tr "chats/save-error"))
+  in
   let save turn =
     let attempt = turn, G.save repo ~current turn in
     saved.save <- Some attempt;
-    observe_save attempt in
-  Option.iter observe_save saved.save;
+    observe_save attempt
+  in
   let receive event =
     if current () then match event with
     | C.Connected m ->
@@ -191,35 +199,42 @@ let conversation leaf_id repo ctx ~frame =
           timer := Some (Ui_services.timers_timeout (fun () ->
             timer := None;
             if current () then (publish (); Runtime.flush ())) 40)
-    | C.Complete answer ->
+    | C.Complete (answer, _) ->
+        cancel := ignore;
         finish_turn ();
-        let question = Option.get (get pending) in
+        let question = Ui_unicode.trim_js_whitespace (Option.get (get pending)).text in
         clear_stream ();
-        save (G.turn ~provider:(C.name (Option.get (get model)).provider) (get thread) question answer) in
+        save (G.turn ~provider:(C.name (Option.get (get model)).provider) (get thread) question answer)
+  in
   let start task f =
     set problem ""; set phase task;
-    cancel := f receive in
-  let supports (m:C.model) (file:C.file) =
-    match file.mime with "text/plain" -> true | "application/pdf" -> m.pdf | _ -> m.vision in
-  let compatible m = List.for_all (supports m) (get files) in
+    cancel := f receive
+  in
+  Option.iter observe_save saved.save;
   let submit () =
-    match get phase, get model, Ui_unicode.trim_js_whitespace (get draft) with
-    | Idle, Some m, question when question <> "" && compatible m ->
-        let text = match get note with
-          | Some (_, notes) -> question ^ "\n\n" ^ G.quote_untrusted_notes notes
-          | None -> question in
-        let input = get messages @ [{ G.role = User; text }] in
-        if not (C.text_fits input (get files)) then set problem (tr "chats/text-large")
-        else begin
-          set pending (Some question);
-          set draft "";
-          start Streaming (C.ask ~grant:(grant ()) ~model:m ~files:(get files) input)
-        end
-    | _ -> () in
-  let queued = Queue.create () in
+    let update = snapshot () in
+    if D.ready update && not (get reading || get resolving) then
+      match get phase, get model with
+      | ((Idle | Streaming) as status), Some m ->
+          let item = if status = Streaming then D.steer (Option.get (get pending)) update else update in
+          (* Check the combined request before interrupting a valid stream. *)
+          (match Result.bind (D.validate m item)
+                   (Context.prepare context ~history:(get messages) ~grant:(grant ()) ~model:m ~files:item.files) with
+           | Error reason -> set problem (tr reason)
+           | Ok request ->
+               if status = Streaming then begin
+                 (* Keep the grant for this message, never its previous approval. *)
+                 !cancel (); Option.iter H.cancel_pending (grant ());
+                 clear_stream (); set preview []
+               end;
+               edit D.empty;
+               set pending (Some item);
+               start Streaming request)
+      | _ -> () in
+  let uploads = Queue.create () in
   let rec read_next () =
-    match Queue.take_opt queued with
-    | None -> set phase Idle; Runtime.flush ()
+    match Queue.take_opt uploads with
+    | None -> set reading false; Runtime.flush ()
     | Some selected ->
     let fail key = if current () then (set problem (tr key); read_next ()) in
     let mime (f:Ui_services.file) =
@@ -232,9 +247,9 @@ let conversation leaf_id repo ctx ~frame =
       let total = List.fold_left (fun n (f:C.file) -> n + f.size) 0 (get files) in
       let size = List.fold_left (fun n (f:Ui_services.file) -> n +. f.file_size) (float total) selected in
       if List.exists (fun f -> mime f = "") selected then fail "chats/file-invalid"
-      else if size > 10485760. || List.length selected + List.length (get files) > 8 then fail "chats/file-large"
+      else if not (D.files_fit (List.length selected + List.length (get files)) size) then fail "chats/file-large"
       else begin
-        set phase Reading;
+        set reading true;
         let read (f:Ui_services.file) =
           Ui_task.bind (f.file_binary ()) (fun payload ->
             let size = String.length payload in
@@ -244,7 +259,7 @@ let conversation leaf_id repo ctx ~frame =
         ignore (Ui_task.catch (Ui_task.bind task (fun items ->
           if current () then begin
             let combined = get files @ Array.to_list items in
-            if C.text_fits (get messages) combined then set files combined
+            if C.text_fits [] combined then set files combined
             else set problem (tr "chats/text-large");
             read_next ()
           end;
@@ -253,12 +268,55 @@ let conversation leaf_id repo ctx ~frame =
   let attach_files selected =
     if current () && get model <> None && get panel = Chat && selected <> [] then
       match get phase with
-      | Idle -> set problem ""; Queue.add selected queued; read_next ()
-      | Reading -> Queue.add selected queued
+      | Idle | Streaming | Saving | Unsaved _ ->
+          Queue.add selected uploads;
+          if not (get reading) then (set problem ""; read_next ())
       | _ -> () in
   H.listen ctx.ui_scope leaf_id attach_files;
+  if not Platform.desktop then
+    Ui_services.dom_subscribe_document_event ~scope:ctx.ui_scope ~capture:true "paste"
+      (fun ev ->
+        if not ev.has_files && Option.exists (fun (el:Ui_services.el) ->
+            el.closest ("#" ^ id "draft") <> None) ev.target then
+          Option.iter (fun file -> ev.prevent_default (); ev.stop_immediate (); attach_files [file])
+            (D.pasted (ev.clipboard_get "text/plain")));
   let pick () = Ui_services.files_pick_files ~multiple:true
       ~accept:".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.md,.markdown,.org,.json,.csv,.tsv,.log" attach_files in
+  let focus () = Ui_navigation.focus_control (id "draft") in
+  let cite citation =
+    if not (List.mem citation (get notes)) then set notes (get notes @ [citation]) in
+  let load_reference prefix item =
+    let before = get draft in
+    let* citation = D.load repo item in
+    if current () then begin
+      cite citation;
+      Option.iter (fun s -> if get draft = before then set draft s) prefix;
+      set resolving false;
+      Runtime.flush ()
+    end;
+    Js.Promise.resolve () in
+  let picker, add, model_picker, on_text, handle, accept_reference, close =
+    Chats_picker.create ctx ~id ~repo ~resolving ~connections ~model ~files ~choose ~pick
+      ~settings:(fun () -> set panel Account)
+      ~locked:(Logseq_el.own ctx (Signal.map ((<>) Idle) ps))
+      ~cite ~load:(fun prefix item ->
+        if not (get resolving) then begin
+          set resolving true;
+          run (fun () -> load_reference prefix item)
+            (fun () -> set resolving false; set problem (tr "chats/read-error"))
+        end) in
+  let select thread' items =
+    Context.reset context;
+    close ();
+    set thread thread'; set messages items; set panel Chat;
+    edit D.empty; set paused []; set problem "" in
+  let open_thread t =
+    if get phase = Idle && not (get reading || get resolving) then load (fun () -> G.messages repo t) (select (Some t)) in
+  let history () =
+    close ();
+    match get panel with
+    | History _ -> set panel Chat
+    | _ -> load (fun () -> G.history repo) (fun threads -> set panel (History threads)) in
   let header =
     row ~grow:1. ~cross:`center ~min_width:0 ~gap:2
       [ text ~grow:1. ~min_width:0 ~line_clamp:1 ~font_weight:550 ~font_size:"0.875rem"
@@ -268,7 +326,7 @@ let conversation leaf_id repo ctx ~frame =
       ; header_control "history" "history" "chats/history" history
       ; header_control "new" "square-plus" "chats/new" (fun () -> select None []; if get wide then refresh_recent ())
       ; header_control "account" "dots" "chats/settings"
-          (fun () -> set panel (if get panel = Account then Chat else Account))
+          (fun () -> close (); set panel (if get panel = Account then Chat else Account))
       ] in
   let connect provider =
     if get phase = Idle then start Signing_in (C.sign_in provider (Ui_unicode.trim_js_whitespace (get endpoint))) in
@@ -334,7 +392,7 @@ let conversation leaf_id repo ctx ~frame =
          reactive (function
            | None -> spacer []
            | Some prompt -> column ~gap:16
-               [question prompt;
+               [question (Ui_unicode.trim_js_whitespace prompt.D.text);
                 if_ ~test:(reactive ((=) []) (Signal.value preview)) (hint (tr "chats/thinking"));
                 keyed ~source:(reactive (List.mapi (fun i text -> i,text)) (Signal.value preview))
                   ~key:fst ~cmp:Int.compare
@@ -391,31 +449,38 @@ let conversation leaf_id repo ctx ~frame =
     | Chat -> reactive ~equal:Bool.equal (function true -> welcome () | false -> transcript ())
         (Signal.map2 (fun items prompt -> items = [] && prompt = None)
            (Signal.value messages) (Signal.value pending))) (Signal.value panel) in
-  let source (m : Model.t) =
-    match m.route, m.route_page with
-    | (Home | Journals), None -> None
-    | _, page -> page in
-  let attach =
-    reactive (function
-      | Some _ -> spacer []
-      | None ->
-          reactive ~equal:(fun a b -> Option.equal (==) (source a) (source b))
-            (fun m -> match source m with
-              | None -> spacer []
-              | Some p ->
-                  chrome_icon ~key:"attach" ~icon:"paperclip"
-                    ~label:(tr "chats/attach" ^ {js| · |js} ^ Model.navigation_title p)
-                    ~accessibility_identifier:(id "attach")
-                    (fun () -> set note (Some (Ui_unicode.truncate_utf16 ~preserve_graphemes:true (Model.navigation_title p) (Ui_unicode.utf16_budget 18), attachment p))))
-            (Runtime.model_signal ())) (Signal.value note) in
-  let disabled_signal = Logseq_el.own ctx (Signal.map ((<>) Idle) ps) in
+  let navigate = function
+    | "ArrowUp" when get draft = "" || !recall <> None ->
+        let index = Option.fold ~none:0 ~some:succ !recall in
+        (match D.recall (get messages) index with
+         | Some value -> recall := Some index; Runtime.signal_set draft value; true
+         | None -> false)
+    | "ArrowDown" when !recall <> None ->
+        let previous = Option.get !recall - 1 in
+        recall := (if previous < 0 then None else Some previous);
+        Runtime.signal_set draft (if previous < 0 then "" else Option.get (D.recall (get messages) previous));
+        true
+    | _ -> false in
+  Ui_services.dom_subscribe_field_key ~scope:ctx.ui_scope ~identifier:(id "draft")
+    (fun key -> handle key || navigate key);
   let file_row =
-    reactive (fun items ->
-      row ~gap:6 ~flex_wrap:`wrap (List.mapi (fun index (file:C.file) ->
+    reactive (fun items citations ->
+      let documents = List.mapi (fun index (note:D.citation) ->
         let key = string_of_int index in
-        let remove () = if get phase = Idle then
-          set files (List.filteri (fun i _ -> index <> i) (get files)) in
-        let show () = if get phase = Idle then set panel (Preview file) in
+        let label = "[[" ^ D.short 24 note.label ^ "]]" in
+        row ~key:("note-" ^ key) ~gap:2 ~padding:3 ~corner_radius:10 ~cross:`center
+          ~background:Ui_navigation.field_background
+          [(match note.uuid with
+            | Some uuid -> button ~icon:(`app "link") ("source-" ^ key) label
+                (fun () -> Sidebar_state.navigate_to_page uuid)
+            | None -> hint label);
+           chrome_icon ~key:("forget-" ^ key) ~icon:"x" ~label:(tr "chats/remove-note")
+             ~accessibility_identifier:(id ("forget-" ^ key))
+             (fun () -> set notes (List.filteri (fun i _ -> i <> index) (get notes)))]) citations in
+      let attachments = List.mapi (fun index (file:C.file) ->
+        let key = string_of_int index in
+        let remove () = set files (List.filteri (fun i _ -> index <> i) (get files)) in
+        let show () = set panel (Preview file) in
         let remove_key = "remove-" ^ key in
         let label = tr "chats/remove-file" and accessibility_identifier = id remove_key in
         if is_image file then
@@ -425,78 +490,104 @@ let conversation leaf_id repo ctx ~frame =
                   ~url:(file_url file) ~corner_radius:7 ~loading:`lazy_ ~alt:file.filename []];
              align `top_trailing
                (Ui_components.icon_button ~key:remove_key ~label ~tooltip:label ~accessibility_identifier
-                  ~variant:`outline ~size:`icon ~icon:(`app "x") ~width:20 ~height:20
-                  ~min_width:20 ~min_height:20 ~padding:3 ~corner_radius:10 ~border_width:0
-                  ~margin_right:2 ~margin_top:2 ~disabled_signal ~on_press:remove [])]
+                  ~variant:`outline ~size:`icon ~icon:(`app "x") ~width:24 ~height:24
+                  ~min_width:24 ~min_height:24 ~padding:4 ~corner_radius:12 ~border_width:0
+                  ~margin_right:2 ~margin_top:2 ~on_press:remove [])]
         else
           row ~key ~gap:2 ~padding:3 ~corner_radius:10 ~cross:`center
             ~background:Ui_navigation.field_background
-            [button ~icon:(`app "file-text") ("file-" ^ key)
-               (Ui_unicode.truncate_utf16 ~preserve_graphemes:true file.filename (Ui_unicode.utf16_budget 19)) show;
-             chrome_icon ~key:remove_key ~icon:"x" ~label ~disabled_signal
-               ~accessibility_identifier remove]) items))
-      (Signal.value files) in
+            [button ~icon:(`app "file-text") ("file-" ^ key) (D.short 19 file.filename) show;
+             chrome_icon ~key:remove_key ~icon:"x" ~label ~accessibility_identifier remove]) items in
+      match documents @ attachments with
+      | [] -> spacer []
+      | children ->
+          scroll ~key:"attachments" ~orientation:`horizontal ~height:52 ~min_width:0
+            ~accessibility_identifier:(id "attachments")
+            [row ~gap:6 ~cross:`center ~shrink:0. children])
+      (Signal.value files) (Signal.value notes) in
+  let drafts =
+    reactive (fun held ->
+      let entry index (item:D.t) =
+        let key = "held-" ^ string_of_int index in
+        let remove () = set paused (List.filteri (fun i _ -> i <> index) (get paused)) in
+        let restore () =
+          let previous = snapshot () in
+          remove ();
+          if previous <> D.empty then hold previous;
+          edit item; close (); focus () in
+        row ~key ~gap:4 ~cross:`center ~min_width:0
+          [text ~white_space:`nowrap ~font_size:"0.8125rem" ~foreground:muted ~value:(tr "chats/paused") [];
+           text ~grow:1. ~min_width:0 ~white_space:`nowrap ~text_overflow:`ellipsis ~overflow:`hidden ~value:item.text [];
+           chrome_icon ~key:("edit-" ^ key) ~icon:"pencil" ~label:(tr "chats/edit")
+             ~accessibility_identifier:(id ("edit-" ^ key))
+             ~disabled_signal:(reactive (||) (Signal.value reading) (Signal.value resolving)) restore;
+           chrome_icon ~key:("delete-" ^ key) ~icon:"x" ~label:(tr "chats/remove-draft")
+             ~accessibility_identifier:(id ("delete-" ^ key)) remove] in
+      match List.mapi entry held with
+      | [] -> spacer []
+      | rows -> scroll ~min_width:0 ~max_height:100 [column ~min_width:0 rows])
+      (Signal.value paused) in
   let incompatible = Logseq_el.own ctx (Signal.map2 (fun m fs ->
-    Option.exists (fun m -> not (List.for_all (supports m) fs)) m) ms (Signal.value files)) in
-  let model_picker =
-    reactive (fun selected choices -> match selected with
-      | None -> spacer []
-      | Some (m:C.model) ->
-          let items = List.map (fun (item:C.model) ->
-            Ui_components.dropdown_menu_item ~key:(C.key item.provider ^ item.slug)
-              ~text:(item.name ^ (if item.provider = C.Ollama then {js| · Ollama|js} else ""))
-              ~checked:(item = m) ~selection_placement:`leading
-              ~on_press:(fun _ -> choose item) []) choices in
-          box ~max_width:200 [menu_trigger ~key:"model" ~foreground:muted ~accessibility_identifier:(id "model")
-            ~label:m.name ~text:(Ui_unicode.truncate_utf16 ~preserve_graphemes:true m.name (Ui_unicode.utf16_budget 19))
-            ~icon:(`app "chevron-down") ~disabled_signal:(reactive ((<>) Idle) ps)
-            (Ui_components.dropdown_menu ~min_width:215
-              (items @ [Ui_components.dropdown_menu_item ~key:"account" ~text:(tr "chats/settings")
-                ~icon:(`app "settings") ~on_press:(fun _ -> set panel Account) []]))])
-      ms (Signal.value connections) in
+    Option.exists (fun m -> not (List.for_all (D.supports m) fs)) m) ms (Signal.value files)) in
   let composer =
     let line_height = 20 and padding = 5 in
     let draft_height lines = lines * line_height + 2 * padding in
+    let stopping = state false in
+    let submit_draft () =
+      if not (get resolving) then (close (); submit ()) in
+    let circle ?disabled_signal name icon label action =
+      Ui_components.icon_button ~key:name ~size:`icon ~variant:`default ~width:34 ~height:34
+        ~min_width:34 ~max_width:34 ~min_height:34 ~max_height:34
+        ~corner_radius:17 ~icon:(`app icon) ~label:(tr label) ~tooltip:(tr label)
+        ~accessibility_identifier:(id name) ?disabled_signal ~on_press:action [] in
+    let primary = reactive (function
+      | Streaming ->
+          circle "stop" "square" "chats/stop"
+            (fun () ->
+              set stopping true;
+              ignore (Ui_effect.timeout ~scope:ctx.ui_scope 500 (fun () -> Runtime.signal_set stopping false));
+              stop ())
+      | Saving -> hint (tr "chats/saving")
+      | Unsaved turn -> row [
+          button "retry" (tr "chats/retry") (fun () -> save turn);
+          chrome_icon ~key:"discard" ~accessibility_identifier:(id "discard")
+            ~label:(tr "chats/discard") ~icon:"x" (fun () -> stop (); set problem "")]
+      | _ ->
+          circle "send" "arrow-up" "chats/send"
+            ~disabled_signal:(reactive (fun d p blocked waiting cooldown ->
+              Ui_unicode.trim_js_whitespace d = "" || p <> Idle || blocked || waiting || cooldown)
+              (Signal.value draft) ps incompatible busy (Signal.value stopping))
+            submit_draft) ps in
     column ~shrink:0.
-      [Ui_components.with_props [Ui_components.Prop.focus_within_border (Ui_theme.gray_token 9)]
+      [drafts;
+       picker;
+       Ui_components.with_props [Ui_components.Prop.focus_within_border (Ui_theme.gray_token 9)]
        (column ~gap:5 ~padding:11 ~corner_radius:18 ~border_width:1 ~border_color:(Ui_theme.gray_token 6)
           ~background:Ui_theme.application_background
-          [reactive (function
-              | Some (label, _) -> row [button ~icon:(`app "x") "remove" label
-                  (fun () -> if get phase = Idle then set note None)]
-              | None -> spacer []) (Signal.value note);
-           file_row;
+          [file_row;
            if_ ~test:incompatible (hint (tr "chats/unsupported"));
+           if_ ~test:(Signal.value reading) (hint (tr "chats/reading"));
            Ui_components.with_props
              [Ui_components.Prop.focus_shadow "none";
               Ui_components.Prop.line_height (string_of_int line_height ^ "px")]
              (Ui_components.textarea ~key:"draft" ~accessibility_identifier:(id "draft")
-               ~autofocus:true ~min_height:(draft_height 1) ~max_height:(draft_height 6)
+               ~autofocus:true ~data_attrs:["data-search-keys","escape"] ~min_height:(draft_height 1) ~max_height:(draft_height 6)
                ~padding ~border_width:0 ~background:"transparent"
-               ~placeholder:(tr "chats/prompt") ~label:(tr "chats/prompt")
-               ~text_signal:(Signal.value draft) ~on_input:(set draft)
-               ~read_only:(reactive (function Idle | Reading -> false | _ -> true) ps)
-               ~submit_on_enter:true ~submit_on_blur:false ~on_submit:submit []);
-           row ~gap:4 ~cross:`center
-             [reactive (function
-               | Idle -> row ~cross:`center
-                   [chrome_icon ~key:"files" ~icon:"plus" ~label:(tr "chats/files")
-                      ~accessibility_identifier:(id "files") pick; attach]
-               | Streaming -> button ~icon:(`app "square") "stop" (tr "chats/stop") stop
-               | Unsaved turn -> row
-                   [button "retry" (tr "chats/retry") (fun () -> save turn);
-                    chrome_icon ~key:"discard" ~accessibility_identifier:(id "discard")
-                      ~label:(tr "chats/discard") ~icon:"x" (fun () -> stop (); set problem "")]
-               | Reading -> hint (tr "chats/reading")
-               | _ -> hint (tr "chats/saving")) ps;
-              model_picker; spacer ~grow:1. [];
-              Ui_components.icon_button ~size:`icon ~variant:`default ~width:34 ~height:34
-                ~min_width:34 ~max_width:34 ~min_height:34 ~max_height:34
-                ~corner_radius:17 ~icon:(`app "arrow-up") ~label:(tr "chats/send")
-                ~accessibility_identifier:(id "send")
-                ~disabled_signal:(reactive (fun d p blocked -> Ui_unicode.trim_js_whitespace d = "" || p <> Idle || blocked)
-                  (Signal.value draft) ps incompatible)
-                ~on_press:submit []]]);
+               ~placeholder:(reactive (function Streaming -> tr "chats/follow-up"
+                 | _ -> tr "chats/prompt") ps) ~label:(tr "chats/prompt")
+               ~text_signal:(Signal.value draft)
+               ~on_input:(fun value ->
+                 recall := None; set stopping false; on_text (get draft) value; set draft value)
+               ~submit_on_enter:true ~submit_on_blur:false ~on_submit:(fun () -> if not (accept_reference ()) then submit_draft ()) []);
+           row ~gap:4 ~cross:`center ~min_width:0
+             [add; model_picker; spacer ~grow:1. [];
+              if_ ~test:(reactive (fun p text -> p = Streaming && Ui_unicode.trim_js_whitespace text <> "")
+                ps (Signal.value draft))
+                (Ui_components.button ~key:"steer" ~variant:`ghost ~size:`sm ~text:(tr "chats/steer")
+                   ~accessibility_identifier:(id "steer") ~padding_horizontal:5
+                   ~disabled_signal:(reactive (||) busy incompatible) ~on_press:submit_draft []);
+              primary]]);
+
        reactive (function
          | Some (m:C.model) when m.provider = C.ChatGPT && Platform.desktop ->
              row ~height:32 ~margin_top:6 ~cross:`center

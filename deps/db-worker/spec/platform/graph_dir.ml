@@ -18,26 +18,9 @@ let str_replace_all s old_s new_s =
     Buffer.contents b
   end
 
-(* js/encodeURIComponent: everything except unreserved marks is
-   UTF-8 %-escaped. *)
-let uri_encode s =
-  let unreserved c =
-    (c >= 'A' && c <= 'Z')
-    || (c >= 'a' && c <= 'z')
-    || (c >= '0' && c <= '9')
-    || List.mem c [ '-'; '_'; '.'; '!'; '~'; '*'; '\''; '('; ')' ]
-  in
-  let b = Buffer.create (String.length s) in
-  String.iter
-    (fun c ->
-       if unreserved c then Buffer.add_char b c
-       else Buffer.add_string b (Printf.sprintf "%%%02X" (Char.code c)))
-    s;
-  Buffer.contents b
-
 (* encode-graph-dir-name *)
 let encode_graph_dir_name (graph_name : string) : string =
-  let encoded = uri_encode (String.trim graph_name) in
+  let encoded = Uri_codec.encode_component (String.trim graph_name) in
   encoded
   |> fun s -> str_replace_all s "%20" " "
   |> fun s -> str_replace_all s "~" "%7E"
@@ -95,51 +78,6 @@ let contains_substring (s : string) (sub : string) : bool =
   in
   m = 0 || find 0
 
-let valid_utf8 (s : string) : bool =
-  let n = String.length s in
-  let rec loop i =
-    i >= n
-    ||
-    (let dec = String.get_utf_8_uchar s i in
-     Uchar.utf_decode_is_valid dec
-     && loop (i + Uchar.utf_decode_length dec))
-  in
-  loop 0
-
-(* js/decodeURIComponent: %XX sequences are UTF-8 code units; malformed
-   percent escapes or invalid UTF-8 raise a URIError, mapped to [None]. *)
-let uri_decode (s : string) : string option =
-  let hex c =
-    match c with
-    | '0' .. '9' -> Some (Char.code c - Char.code '0')
-    | 'a' .. 'f' -> Some (Char.code c - Char.code 'a' + 10)
-    | 'A' .. 'F' -> Some (Char.code c - Char.code 'A' + 10)
-    | _ -> None
-  in
-  let n = String.length s in
-  let b = Buffer.create n in
-  let rec loop i =
-    if i >= n then Some ()
-    else
-      match s.[i] with
-      | '%' ->
-          if i + 2 < n then
-            (match hex s.[i + 1], hex s.[i + 2] with
-             | Some h1, Some h2 ->
-                 Buffer.add_char b (Char.chr ((h1 * 16) + h2));
-                 loop (i + 3)
-             | _ -> None)
-          else None
-      | c ->
-          Buffer.add_char b c;
-          loop (i + 1)
-  in
-  match loop 0 with
-  | None -> None
-  | Some () ->
-      let bytes = Buffer.contents b in
-      if valid_utf8 bytes then Some bytes else None
-
 (* decode-graph-dir-name — cljs rejects names carrying the legacy
    encodings ("++" or "+3A+") outright, then requires the decoded name to
    be canonical: equal to its own trim and non-empty. *)
@@ -147,7 +85,7 @@ let decode_graph_dir_name (dir_name : string) : string option =
   if contains_substring dir_name "++" || contains_substring dir_name "+3A+" then
     None
   else
-    match uri_decode (str_replace_all dir_name "~" "%") with
+    match Uri_codec.decode_component (str_replace_all dir_name "~" "%") with
     | None -> None
     | Some decoded ->
         let trimmed = String.trim decoded in
@@ -167,7 +105,7 @@ let decode_legacy_graph_dir_name (dir_name : string) : string option =
       |> fun s -> str_replace_all s "+3A+" ":"
       |> fun s -> str_replace_all s "++" "/"
     in
-    match uri_decode compat_name with
+    match Uri_codec.decode_component compat_name with
     | Some decoded ->
         let trimmed = String.trim decoded in
         if trimmed = "" then None else Some trimmed
@@ -179,7 +117,7 @@ let decode_legacy_graph_dir_name (dir_name : string) : string option =
 let decode_canonical_graph_dir_key (encoded : string) : string option =
   match decode_graph_dir_name encoded with
   | Some decoded
-    when not
+    when encode_graph_dir_name decoded = encoded && not
            (String.length decoded >= String.length db_version_prefix
             && String.sub decoded 0 (String.length db_version_prefix)
                = db_version_prefix) ->
