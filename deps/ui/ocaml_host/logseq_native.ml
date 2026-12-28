@@ -3320,7 +3320,7 @@ let () =
         !Native_embed.current_app;
       (* a set-input-focus request may have queued waiting on a sink
          that this batch just mounted *)
-      Host_requests.flush_pending_focus ();
+      Host_requests.flush_pending_focus ~restore_editor:(not (Host_webviews.has_keyboard_focus webviews));
       Renderer_metrics.record_phase metrics Patch_apply ((perf_s () -. started) *. 1000.)
     end
   in
@@ -3878,10 +3878,14 @@ let () =
       | _, Some block, _ -> Some (block, true)
       | _, _, Some page -> Some (page, false)
       | _ -> None) path in
-    match pane, destination with
-    | Some pane, Some (target, sibling) ->
+    let canvas = List.exists (fun id ->
+      has_class store id "ls-pane-scroll" ||
+      Lui_store.string_prop store id "accessibility-identifier" = Some "main-content-container") path in
+    match pane with
+    | Some pane when Option.is_some destination || canvas ->
+        Host_webviews.clear_focus webviews;
         Ui.set_focused ui store 0;
-        Native_embed.enqueue_pane_drop ~pane ~target ~sibling content
+        Native_embed.enqueue_pane_drop ~pane destination content
     | _ -> ()
   in
   let handle_input_without_scrollbar input =
@@ -4209,6 +4213,7 @@ let () =
         (host_enabled && not (Host_webviews.has_keyboard_focus webviews))
   in
   let focused_text_input id =
+    if id <> 0 then Host_webviews.clear_focus webviews;
     let editable = id <> 0 && Lui_store.mem store id
                    && text_entry (Lui_store.kind store id) in
     request_text_input id ~editable;
@@ -4497,7 +4502,6 @@ let () =
       Lui_host.invalidate_paint host;
       push_window_size ()
     | Focus_changed id ->
-      if id <> 0 then Host_webviews.clear_focus webviews;
       if !video_timeline_focus <> Some id then video_timeline_focus := None;
       Dom_ext.note_active_node id;
       focused_text_input id;
@@ -8316,9 +8320,9 @@ let () =
         end;
         host_req_repaint := true;
         Some input_reply
-    | Webview_drop (x, y, text) ->
+    | Webview_drop (x, y, content) ->
         let point n = float_of_int n /. !backing_scale in
-        let accepted = webview_drop (Sdl.get_window_id !win) (point x) (point y) text in
+        let accepted = webview_drop (Sdl.get_window_id !win) (point x) (point y) content in
         Some (`Assoc ["accepted", `Bool accepted])
     | Input_area ->
         let module R = Sdl3.T.Rect in
@@ -8699,7 +8703,7 @@ let () =
     if Logseq_codemirror.layout ~rect_of:engine_rect ~scale:!scale_cell
          ~viewport_size:(content_width (), float !win_h) ~focused:(Ui.focused ui)
     then apply_actions (Ui.reveal_textarea_caret ui store);
-    Host_requests.flush_pending_focus ();
+    Host_requests.flush_pending_focus ~restore_editor:(not (Host_webviews.has_keyboard_focus webviews));
     let a11y_started = perf_s () in
     let layout_current = painted_layout = layout_key () in
     (* A restored draft can already fill the panel. Keep the initial

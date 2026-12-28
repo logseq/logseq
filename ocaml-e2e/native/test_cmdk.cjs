@@ -1400,9 +1400,8 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
         hits.slice(beforeRestore).some(path => path.startsWith('/width/two/')) &&
         (await send('state')).journalsStatus === 'loaded');
       await click(control('webview'));
-      const drop = async (row, text) => {
-        const { x, y } = pointIn(row.rect);
-        const result = await send('webviewDrop', { x: Math.round(x), y: Math.round(y), text });
+      const drop = async ({ x, y }, payload) => {
+        const result = await send('webviewDrop', { x: Math.round(x), y: Math.round(y), ...payload });
         assert.ok(result.accepted);
       };
       await send('wait');
@@ -1410,18 +1409,45 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
         const journal = (await send('state')).journals[0];
         return journal && (await nodes()).find(n => n.parentBlockUuid === journal.uuid);
       });
-      await drop(note, 'Quotation from browser');
+      await drop(pointIn(note.rect), { text: 'Quotation from browser' });
       const quote = await waitFor('quoted text with source', 5000, async () => {
         const blocks = (await send('state')).journals[0].blocks;
         return blocks[0]?.title === 'Quotation from browser\n\n— ' + origin + '/two' &&
           (await nodes()).find(n => n.text === 'Quotation from browser');
       });
       await click(control('webview'));
-      await drop(quote);
+      await drop(pointIn(quote.rect));
       await waitFor('PNG stored under the asset block UUID', 5000, async () => {
         const asset = (await send('state')).journals[0].blocks[1];
         return asset && existsSync(join(captureDir, 'graphs', 'Demo', 'assets', asset.uuid + '.png'));
       });
+      await click(control('webview'));
+      await send('click', { target: { id: quote.id } });
+      const edit = await waitFor('journal owns the editor', 5000, async () =>
+        (await send('state')).editing);
+      await send('key', { key: edit.caret ? 'Left' : 'Right' });
+      await waitFor('arrow moves the graph caret after leaving the page', 3000, async () => {
+        const current = (await send('state')).editing;
+        return current?.uuid === edit.uuid && current.caret !== edit.caret;
+      });
+      await click(control('webview'));
+      await send('wait');
+      const caret = (await send('state')).editing?.caret;
+      await send('key', { key: caret ? 'Left' : 'Right' });
+      await send('wait');
+      assert.equal((await send('state')).editing?.caret, caret);
+      const pane = (await nodes()).find(n => n.identifier === 'leaf-2').rect;
+      const blank = { x: pointIn(pane).x, y: pane.y + pane.height - 40 };
+      await drop(blank, { text: 'Near the bottom' });
+      await waitFor('drop into unused journal space', 3000, async () =>
+        (await send('state')).journals[0].blocks[2]?.title === 'Near the bottom\n\n— ' + origin + '/two');
+      const link = 'https://example.com/article';
+      await drop(blank, { url: link });
+      await waitFor('URL-only drag from the browser', 3000, async () =>
+        (await send('state')).journals[0].blocks[3]?.title === link + '\n\n— ' + origin + '/two');
+      await drop(blank, { externalText: 'First line\nSecond line' });
+      await waitFor('external selection keeps lines without attributing it to the open page', 3000, async () =>
+        (await send('state')).journals[0].blocks[4]?.title === 'First line\nSecond line');
       await click(control('address'));
       await waitFor('click restores the full committed URL', 5000, async () => {
         const input = await address();

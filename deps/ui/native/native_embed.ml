@@ -1110,20 +1110,38 @@ let prepare_window_close () =
   (* The window can accept another annotation while editor saves drain. *)
   Pdf.await_writes ()
 
+(* An empty part of the scroller has no block under the pointer. Only
+   append when the displayed pane identifies one document. *)
+let pane_drop_root layout (leaf : Layout_model.leaf) =
+  let open Layout_model in
+  match Pane_items.find_item leaf.leaf_id with
+  | Some item -> item.uuid
+  | None when leaf.payload = Home ->
+      (match (Runtime.model ()).journals with
+       | [page] -> page.page_uuid
+       | _ -> None)
+  | None when not (tiled (active layout)) && Layout_state.route_target layout = Some leaf.leaf_id ->
+      Option.bind (Runtime.model ()).route_page (fun page -> page.page_uuid)
+  | None -> None
+
 (* Resolve the destination at mouse-up. A tool pane can own keyboard focus
    while an unrelated document is still the active route. *)
-let enqueue_pane_drop ~pane ~target ~sibling content =
+let enqueue_pane_drop ~pane hit content =
   Host.enqueue (fun () ->
     let open Layout_model in
     let ( let* ) = Option.bind in
     let destination =
       let* st = !Layout_state.st_ref in
-      let* leaf = find_leaf_in (Runtime.signal_get st.layout) pane in
+      let layout = Runtime.signal_get st.layout in
+      let* leaf = find_leaf_in layout pane in
       match leaf.payload with
       | Home | Page _ | Anchored_page _ | Block _ when not (Ui_services.env_publishing ()) ->
-          Some st
+          let* target, sibling = match hit with
+            | Some _ -> hit
+            | None -> Option.map (fun uuid -> uuid, false) (pane_drop_root layout leaf) in
+          Some (st, target, sibling)
       | _ -> None in
-    Option.iter (fun st ->
+    Option.iter (fun (st, target, sibling) ->
       Layout_state.focus st pane;
       match content with
       | `Png bytes ->

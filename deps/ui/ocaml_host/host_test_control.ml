@@ -3,7 +3,9 @@
 external control_gesture : int -> float -> float -> bool * bool
   = "logseq_native_test_control_gesture"
 
-external webview_drop : int -> float -> float -> string option -> bool
+type drop_content = Image | Text_drop of string | Url_drop of string | External_text of string
+
+external webview_drop : int -> float -> float -> drop_content -> bool
   = "logseq_native_test_webview_drop"
 
 type selector = Id of int | Kind of string | Identifier of string
@@ -17,7 +19,7 @@ type command =
   | Type of string
   | Preedit of string * int
   | Input_area
-  | Webview_drop of int * int * string option
+  | Webview_drop of int * int * drop_content
   | Keypress of string * string list
   | Navigate of string
   | Scroll of float * float * float * float * int
@@ -166,8 +168,14 @@ let parse line =
   | "type" -> Type (string (required "text"))
   | "preedit" -> Preedit (string (required "text"), nonnegative (required "cursor"))
   | "inputArea" -> Input_area
-  | "webviewDrop" -> Webview_drop (nonnegative (required "x"), nonnegative (required "y"),
-                                   Option.map string (field "text"))
+  | "webviewDrop" ->
+      let content = match field "text", field "url", field "externalText" with
+        | Some text, None, None -> Text_drop (string text)
+        | None, Some url, None -> Url_drop (string url)
+        | None, None, Some text -> External_text (string text)
+        | None, None, None -> Image
+        | _ -> invalid "A drop requires a single payload" in
+      Webview_drop (nonnegative (required "x"), nonnegative (required "y"), content)
   | "key" ->
       Keypress (string (required "key"), modifiers ())
   | "navigate" -> Navigate (string (required "path"))

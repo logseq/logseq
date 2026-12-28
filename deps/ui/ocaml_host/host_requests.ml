@@ -1321,7 +1321,7 @@ let flush_pending_multi_click e =
           end
       | _ -> ()
 
-let flush_pending_focus () =
+let flush_pending_focus ~restore_editor =
   match !env with
   | None -> ()
   | Some e ->
@@ -1334,7 +1334,7 @@ let flush_pending_focus () =
              pending_focus := (bid, focused) :: !pending_focus)
         (List.rev queued)
     end;
-    ensure_ed_focus_ e;
+    if restore_editor then ensure_ed_focus_ e;
     (match !pending_focus_reveal with
      | Some bid ->
        (match ed_ctx e bid with

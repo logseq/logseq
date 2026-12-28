@@ -34,12 +34,16 @@ extern bool logseq_notify_pane_drop(int windowID);
 
 static BOOL performDrop(NSWindow *window, SEL selector, id<NSDraggingInfo> sender) {
     WKWebView *view = webViewFor(sender.draggingSource);
-    if (!view || view.window != window)
+    NSPasteboard *board = sender.draggingPasteboard;
+    // AppKit supplies no source object for drags from another process.
+    // Leave files and other local drag sources to SDL.
+    if ((sender.draggingSource && view.window != window) ||
+        (!view && [board.types containsObject:NSPasteboardTypeFileURL]))
         return ((BOOL (*)(id, SEL, id))originalDrop)(window, selector, sender);
 
-    NSPasteboard *board = sender.draggingPasteboard;
     NSData *image = dragImage(board);
     NSString *text = image ? nil : [board stringForType:NSPasteboardTypeString];
+    if (!image && !text.length) text = [board stringForType:NSPasteboardTypeURL];
     if (!image.length && !text.length) return NO;
     NSURLComponents *source = view.URL ? [NSURLComponents componentsWithURL:view.URL resolvingAgainstBaseURL:NO] : nil;
     source.user = nil;
@@ -66,7 +70,7 @@ void logseq_install_pane_drop(void *ptr, int windowID, Class cls) {
         originalDrop = method_getImplementation(method);
         class_replaceMethod(cls, selector, (IMP)performDrop, method_getTypeEncoding(method));
     }
-    [window registerForDraggedTypes:@[NSPasteboardTypeString, NSPasteboardTypeFileURL,
+    [window registerForDraggedTypes:@[NSPasteboardTypeString, NSPasteboardTypeURL, NSPasteboardTypeFileURL,
         NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.jpeg"]];
 }
 
@@ -88,22 +92,27 @@ static WKWebView *testWebView(NSView *root) {
 @property(nonatomic) NSPoint draggingLocation;
 @end
 @implementation LogseqTestDrop
+- (NSDragOperation)draggingSourceOperationMask { return NSDragOperationCopy; }
 @end
 #endif
 
-CAMLprim value logseq_native_test_webview_drop(value windowID, value x, value y, value text) {
+CAMLprim value logseq_native_test_webview_drop(value windowID, value x, value y, value content) {
 #ifdef __APPLE__
     @autoreleasepool {
         NSWindow *window = (__bridge NSWindow *)logseq_pane_window(Int_val(windowID));
         LogseqTestDrop *drop = [LogseqTestDrop new];
         drop.draggingSource = testWebView(window.contentView);
         if (!drop.draggingSource) return Val_false;
+        BOOL externalText = Is_block(content) && Tag_val(content) == 2;
+        if (externalText) drop.draggingSource = nil;
         drop.draggingLocation = NSMakePoint(Double_val(x), NSHeight(window.contentView.bounds) - Double_val(y));
         NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
         drop.draggingPasteboard = board;
-        [board declareTypes:@[Is_some(text) ? NSPasteboardTypeString : NSPasteboardTypeTIFF] owner:nil];
-        if (Is_some(text)) {
-            [board setString:[NSString stringWithUTF8String:String_val(Some_val(text))] forType:NSPasteboardTypeString];
+        NSPasteboardType type = Is_long(content) ? NSPasteboardTypeTIFF :
+            Tag_val(content) == 1 ? NSPasteboardTypeURL : NSPasteboardTypeString;
+        [board declareTypes:@[type] owner:nil];
+        if (Is_block(content)) {
+            [board setString:[NSString stringWithUTF8String:String_val(Field(content, 0))] forType:type];
         } else {
             NSBitmapImageRep *pixel = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
                 pixelsWide:1 pixelsHigh:1 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
@@ -111,7 +120,11 @@ CAMLprim value logseq_native_test_webview_drop(value windowID, value x, value y,
             [pixel setColor:NSColor.redColor atX:0 y:0];
             [board setData:pixel.TIFFRepresentation forType:NSPasteboardTypeTIFF];
         }
-        BOOL accepted = [(id<NSDraggingDestination>)window performDragOperation:(id<NSDraggingInfo>)drop];
+        id<NSDraggingDestination> destination = (id<NSDraggingDestination>)window;
+        id<NSDraggingInfo> info = (id<NSDraggingInfo>)drop;
+        BOOL accepted = [destination draggingEntered:info] != NSDragOperationNone &&
+            [destination draggingUpdated:info] != NSDragOperationNone &&
+            [destination performDragOperation:info];
         [board releaseGlobally];
         return Val_bool(accepted);
     }
