@@ -3871,7 +3871,7 @@ let () =
     let attr id name = Option.bind (Lui_query.data_attr store id name)
       (function "" -> None | value -> Some value) in
     let pane = List.find_map (fun id ->
-      Option.bind (attr id "data-leaf-id") int_of_string_opt) path in
+      Option.bind (attr id Pane_driver.pane_attr) int_of_string_opt) path in
     let destination = List.find_map (fun id ->
       match attr id "data-parentblockid", attr id "data-containerid", attr id "data-page-uuid" with
       | Some parent, _, _ -> Some (parent, false)
@@ -3882,10 +3882,10 @@ let () =
       has_class store id "ls-pane-scroll" ||
       Lui_store.string_prop store id "accessibility-identifier" = Some "main-content-container") path in
     match pane with
-    | Some pane when Option.is_some destination || canvas ->
+    | Some pane when (Option.is_some destination || canvas)
+                     && Native_embed.enqueue_pane_drop ~pane destination content ->
         Host_webviews.clear_focus webviews;
-        Ui.set_focused ui store 0;
-        Native_embed.enqueue_pane_drop ~pane destination content
+        Ui.set_focused ui store 0
     | _ -> ()
   in
   let handle_input_without_scrollbar input =

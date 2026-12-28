@@ -101,10 +101,10 @@ CAMLprim value logseq_native_test_webview_drop(value windowID, value x, value y,
     @autoreleasepool {
         NSWindow *window = (__bridge NSWindow *)logseq_pane_window(Int_val(windowID));
         LogseqTestDrop *drop = [LogseqTestDrop new];
-        drop.draggingSource = testWebView(window.contentView);
-        if (!drop.draggingSource) return Val_false;
-        BOOL externalText = Is_block(content) && Tag_val(content) == 2;
-        if (externalText) drop.draggingSource = nil;
+        if (Is_long(content) || Tag_val(content) != 2) {
+            drop.draggingSource = testWebView(window.contentView);
+            if (!drop.draggingSource) return Val_false;
+        }
         drop.draggingLocation = NSMakePoint(Double_val(x), NSHeight(window.contentView.bounds) - Double_val(y));
         NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
         drop.draggingPasteboard = board;

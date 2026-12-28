@@ -9,13 +9,13 @@ const { request, waitFor, withHost } = require('./native_runtime.cjs');
 const mod = process.platform === 'darwin' ? 'Meta' : 'Ctrl';
 let captureDir;
 
-function prepare(dir, nested = false, ratio = 0.5, focus = 3) {
+function prepare(dir, nested = false, ratio = 0.5, focus = 3, leftPayload = ['page', 'Contents'], rightPayload = ['home']) {
   // The saved split has Contents on the left and focus on the right journal.
   const pane = (id, payload) => ({ leaf: { id, payload, scroll: 0, back: [], fwd: [] } });
-  const contents = pane(2, ['page', 'Contents']);
+  const contents = pane(2, leftPayload);
   const left = nested ? { split: { id: 6, dir: 'h', ratio: 0.5,
     a: contents, b: pane(5, ['page', 'Task']) } } : contents;
-  const root = { split: { id: 4, dir: 'h', ratio, a: left, b: pane(3, ['home']) } };
+  const root = { split: { id: 4, dir: 'h', ratio, a: left, b: pane(3, rightPayload) } };
   const layout = {
     version: 2, active_ws: 1, next_id: nested ? 7 : 5, next_z: 1, strip: [],
     workspaces: [{ ws_id: 1, focus, zoomed: 0, root, floating: [] }],
@@ -1307,6 +1307,37 @@ test('native-split-terminal-keeps-session-while-minimized', () =>
     });
   }));
 
+test('unsupported pane drop preserves webview focus', { skip: process.platform !== 'darwin' }, async t => {
+  const server = createServer((req, res) => res.end('Browser fixture'));
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const url = 'http://127.0.0.1:' + server.address().port + '/';
+  await withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    const nodes = async () => (await send('tree', { visible: true })).nodes;
+    await waitFor('webview', 5000, async () => (await nodes()).some(n => n.identifier === 'browser-3-webview'));
+    assert.equal(paneTitle(await nodes(), 2), 'Pages');
+    await send('click', { target: { identifier: 'browser-3-webview' } });
+    await send('wait');
+    const result = await send('webviewDrop', { x: 320, y: 700, text: 'No target here' });
+    assert.ok(result.accepted);
+    await send('wait');
+    await send('key', { key: 'L', modifiers: [mod] });
+    await waitFor('rejected drop retains browser focus', 3000, async () =>
+      (await nodes()).some(n => n.identifier === 'browser-3-address' && n.focused));
+  }, { prepare: dir => prepare(dir, false, 0.5, 3, ['screen', 'all-pages'], ['browser', url]) });
+});
+
+test('external text drops into a single journal without a browser pane', { skip: process.platform !== 'darwin' }, () =>
+  withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+    const result = await send('webviewDrop', { x: 600, y: 700, externalText: 'External selection' });
+    assert.ok(result.accepted);
+    await waitFor('selection in journal', 3000, async () =>
+      (await send('state')).journals[0].blocks.some(b => b.title === 'External selection'));
+  }));
+
 test('native-split-browser-navigation-and-restore', { skip: process.platform !== 'darwin' }, () =>
   withHost(async fixture => {
     const hits = [];
@@ -1432,7 +1463,10 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
       });
       await click(control('webview'));
       await send('wait');
-      const caret = (await send('state')).editing?.caret;
+      const active = (await send('state')).editing;
+      assert.equal(active?.uuid, edit.uuid);
+      const caret = active.caret;
+      assert.equal(typeof caret, 'number');
       await send('key', { key: caret ? 'Left' : 'Right' });
       await send('wait');
       assert.equal((await send('state')).editing?.caret, caret);

@@ -1127,7 +1127,7 @@ let pane_drop_root layout (leaf : Layout_model.leaf) =
 (* Resolve the destination at mouse-up. A tool pane can own keyboard focus
    while an unrelated document is still the active route. *)
 let enqueue_pane_drop ~pane hit content =
-  Host.enqueue (fun () ->
+  with_entry_lock (fun () ->
     let open Layout_model in
     let ( let* ) = Option.bind in
     let destination =
@@ -1141,7 +1141,7 @@ let enqueue_pane_drop ~pane hit content =
             | None -> Option.map (fun uuid -> uuid, false) (pane_drop_root layout leaf) in
           Some (st, target, sibling)
       | _ -> None in
-    Option.iter (fun (st, target, sibling) ->
+    Option.iter (fun (st, target, sibling) -> Host.enqueue (fun () ->
       Layout_state.focus st pane;
       match content with
       | `Png bytes ->
@@ -1163,7 +1163,8 @@ let enqueue_pane_drop ~pane hit content =
               Wire.String "block/title", Wire.String title] @ props) in
           ignore (Outliner_ops.apply_and_refresh ~opts:(Outliner_ops.op_opts "insert-blocks")
             [Outliner_ops.insert_blocks ~bottom:(not sibling) [block] target ~sibling])
-      | `Text _ -> ()) destination)
+      | `Text _ -> ())) destination;
+    Option.is_some destination)
 
 let enqueue_platform_event name payload =
   Host.enqueue (fun () -> Platform.emit_event name payload)
