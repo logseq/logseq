@@ -1166,14 +1166,15 @@ test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGEN
     await click('chats-' + id + '-signin');
     await click(draft);
     const control = name => 'chats-' + id + '-' + name;
+    const { scale } = await send('tree', { visible: true });
     const pane = (await node(control('pane'))).rect;
     const button = (await node(control('send'))).rect;
     assert.equal(button.width, button.height);
     const gap = pane.y + pane.height - button.y - button.height;
-    assert.ok(gap >= 0 && gap < 75, 'Composer stays at the bottom of an empty chat');
+    assert.ok(gap >= 0 && gap < 75 * scale, 'Composer stays at the bottom of an empty chat');
     const add = (await node(control('files'))).rect;
     const picker = (await node(control('model'))).rect;
-    assert.ok(picker.x >= add.x + add.width && picker.x < add.x + add.width + 16);
+    assert.ok(picker.x >= add.x + add.width && picker.x < add.x + add.width + 16 * scale);
 
     const height = async () => (await node(draft)).rect.height;
     const clear = async () => {
@@ -1228,9 +1229,9 @@ test('chat draft survives switching workspaces', { skip: process.env.LOGSEQ_AGEN
     await node(control('remove-1'));
     const remove = (await node(control('remove-0'))).rect;
     const thumb = (await send('tree', { visible: true })).nodes.find(n => n.dataAttrs?.includes('data-chat-attachment')).rect;
-    assert.ok(remove.y >= thumb.y && remove.y - thumb.y <= 4);
+    assert.ok(remove.y >= thumb.y && remove.y - thumb.y <= 4 * scale);
     const inset = thumb.x + thumb.width - remove.x - remove.width;
-    assert.ok(inset >= 0 && inset <= 4);
+    assert.ok(inset >= 0 && inset <= 4 * scale);
     await click(control('remove-0'));
     await node(control('file-0'));
     await click(draft);
