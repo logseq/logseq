@@ -51,9 +51,9 @@ let split_equals_option token =
       Option.map (fun key -> (key, value)) (normalize_key key)
 
 let boolean_option = function
-  | "favorites" | "favorite" | "unfavorite" | "hide-empty-value" | "enable-history"
   | "version" | "help" | "verbose" | "profile" | "enable-sync" | "expand"
   | "fix" | "force" | "include-built-in" | "include-journal" | "journal-only"
+  | "favorites" | "favorite" | "unfavorite" | "hide-empty-value" | "enable-history"
   | "include-hidden" | "with-properties" | "with-extends" | "with-classes"
   | "with-type" | "page-hierarchy" | "linked-references" | "ref-id-footer"
   | "progress" | "upload-keys" | "pretty-print" | "dry-run" | "no-repeat" ->
@@ -315,9 +315,10 @@ let allowed_options_for_path path =
         "remove-extends";
       |]
   else if path2 path "upsert" "property" then
+    let settings = option_names [| "hide-empty-value"; "enable-history"; "icon"; "choices" |] in
+    Vec.append settings @@
     option_names
-      [| "id"; "name"; "type"; "cardinality"; "classes"; "hide"; "public";
-         "hide-empty-value"; "enable-history"; "icon"; "choices" |]
+      [| "id"; "name"; "type"; "cardinality"; "classes"; "hide"; "public" |]
   else if
     path2_any path "search"
       (option_names [| "block"; "page"; "property"; "tag" |])

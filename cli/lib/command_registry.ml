@@ -416,10 +416,6 @@ let options_for_command =
       Vec.of_array
         [|
           value "id" "id" "Property id";
-          icon_option;
-          optional_value "hide-empty-value" "bool" "Hide empty values";
-          optional_value "enable-history" "bool" "Record property history";
-          value "choices" "edn" "Ordered choices, rename maps or explicit removals";
           value "name" "name" "Property name";
           value "type" "type" "Property type" ~choices:property_type_choices;
           value "cardinality" "cardinality" "Property cardinality"
@@ -427,6 +423,10 @@ let options_for_command =
           value "classes" "edn" "Allowed tag classes for node property";
           optional_value "hide" "bool" "Hide property";
           optional_value "public" "bool" "Make property public";
+          icon_option;
+          optional_value "hide-empty-value" "bool" "Hide empty values";
+          optional_value "enable-history" "bool" "Record property history";
+          value "choices" "edn" "Ordered choices, rename maps or explicit removals";
         |]
   | Search_block | Search_page | Search_property | Search_tag ->
       content_search_options

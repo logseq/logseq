@@ -184,6 +184,18 @@ Utility commands:
 - `skill install` - install built-in skill to `./.agents/skills/logseq-cli/SKILL.md`
 - `skill install --global` - install built-in skill to `~/.agents/skills/logseq-cli/SKILL.md`
 
+### Icons, favorites and property choices
+
+`upsert page`, `upsert block`, `upsert property` and `upsert tag` accept an EDN icon map. Use a keyword for the type and a string for the ID. Use `--favorite` and `--unfavorite` on a page, and `list page --favorites` to filter pages.
+
+```bash
+logseq upsert page -g work --page Library --icon '{:type :emoji :id "books"}' --favorite
+logseq upsert property -g work --name Stage --type default --hide-empty-value true --enable-history true --icon '{:type :tabler-icon :id "book"}' --choices '["Draft" "Review" "Complete"]'
+logseq upsert property -g work --name Stage --choices '["Review" {:from "Draft" :value "Writing"} {:remove "Complete"}]'
+```
+
+The second choice list puts Review first and renames Draft in place, preserving its ID. Omitted choices stay available. Only an explicit `:remove` entry removes a choice. The CLI applies settings and ordering after the entity upsert, so an error in those steps can leave earlier changes in place.
+
 ### Journal bots
 
 Run one listener per graph and bot. The listener requires a signed-in Codex CLI with App Server and `turn/steer` support.
@@ -381,18 +393,6 @@ Inspect and edit commands:
   - Use `--page-hierarchy true` to display child pages connected through page hierarchy instead of normal page content blocks.
 - `show --uuid <uuid> [--level <n>]` - show block tree
 - `show --id <id> [--level <n>]` - show block tree by db/id
-
-### Icons, favorites and property choices
-
-`upsert page`, `upsert block`, `upsert property` and `upsert tag` accept an EDN icon map. Use a keyword for the type and a string for the ID. Use `--favorite` and `--unfavorite` on a page, and `list page --favorites` to filter pages.
-
-```bash
-logseq upsert page -g work --page Library --icon '{:type :emoji :id "books"}' --favorite
-logseq upsert property -g work --name Stage --type default --hide-empty-value true --enable-history true --icon '{:type :tabler-icon :id "book"}' --choices '["Draft" "Review" "Complete"]'
-logseq upsert property -g work --name Stage --choices '["Review" {:from "Draft" :value "Writing"} {:remove "Complete"}]'
-```
-
-The second choice list puts Review first and renames Draft in place, preserving its ID. Omitted choices stay available. Only an explicit `:remove` entry removes a choice. The CLI applies settings and ordering after the entity upsert, so an error in those steps can leave earlier changes in place.
 
 ### Markdown block input
 

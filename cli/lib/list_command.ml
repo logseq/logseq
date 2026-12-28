@@ -739,6 +739,25 @@ let prepare_property_item options item =
   if fields_include options "description" then item
   else Edn_util.remove "logseq.property/description" item
 
+let list_pages config repo options =
+  let open Cli_effect in
+  let ( let* ) = bind in
+  let* pages = Transport.thread_api_cli_list_pages config ~repo ~options in
+  if not (bool_option (Edn_util.any options) "favorites") then pure pages
+  else
+    let* favorites = Transport.thread_api_get_favorite_pages config ~repo in
+    let ids = Hashtbl.create 16 in
+    let rows value = match Edn_util.as_seq value with
+      | Some rows -> rows
+      | None when Edn_util.is_null value -> Vec.empty
+      | None -> invalid_arg "Expected page rows" in
+    Vec.iter (fun item ->
+      Option.iter (fun id -> Hashtbl.replace ids id ()) (Edn_util.get_int64 item "db/id"))
+      (rows favorites);
+    pure (Edn_util.vector_vec (Vec.filter (fun item ->
+      Option.fold ~none:false ~some:(Hashtbl.mem ids) (Edn_util.get_int64 item "db/id"))
+      (rows pages)))
+
 let prepare_page_item item = Edn_util.remove "logseq.property/type" item
 
 let prepare_items kind options items =
@@ -894,8 +913,7 @@ let execute_with_mode action config mode =
               bind
                 (match action.kind with
                 | Page ->
-                    Transport.thread_api_cli_list_pages invoke_config
-                      ~repo:action.repo ~options
+                    list_pages invoke_config action.repo options
                 | Tag ->
                     Transport.thread_api_cli_list_tags invoke_config
                       ~repo:action.repo ~options
@@ -916,17 +934,6 @@ let execute_with_mode action config mode =
                     | Some xs, _ | _, Some xs -> xs
                     | _ when Edn_util.is_null value -> Vec.empty
                     | _ -> Vec.singleton value
-                  in
-                  let ( let* ) = bind in
-                  let* items =
-                    if action.kind <> Page || not (bool_option action.options "favorites") then pure items
-                    else
-                      let* favorites = Transport.thread_api_get_favorite_pages invoke_config ~repo:action.repo in
-                      let ids = Hashtbl.create 16 in
-                      Vec.iter (fun item -> Option.iter (fun id -> Hashtbl.replace ids id ())
-                        (Edn_util.get_int64 item "db/id")) (Option.get (Edn_util.as_seq favorites));
-                      pure (Vec.filter (fun item -> Option.fold ~none:false ~some:(Hashtbl.mem ids)
-                        (Edn_util.get_int64 item "db/id")) items)
                   in
                   let items = prepare_items action.kind action.options items in
                   let items =
