@@ -238,4 +238,5 @@ val to_service : snapshot -> Ui_services.theme_snapshot
 
 (** Deliver the snapshot for the effective mode string ("dark"/"light")
     through [Ui_services.theme_apply_snapshot]. Unknown modes raise. *)
+val on_apply : (string -> unit) -> unit
 val apply : string -> unit
