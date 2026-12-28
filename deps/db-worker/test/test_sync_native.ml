@@ -2850,6 +2850,55 @@ let () =
      && title_of db 4 = Some "downloaded"
      && title_of db 5 = None)
 
+(* Regression for plaintext sync repair loop: when an offloaded title is
+   replaced, the confirmed conn can still hold the previous hydrated large
+   title because the server journal only carries the object replacement.
+   That confirmed value is authoritative server state, not a local edit. *)
+let () =
+  let repo = "rehydrate-replaced-object-repo" in
+  let graph_id = fresh_uuid () in
+  let schema = Datascript.schema_of_edn_string "{}" in
+  let display = Datascript.create_conn ~schema () in
+  let confirmed = Datascript.create_conn ~schema () in
+  let eid = 1 in
+  let old_title = String.make 5000 'o' in
+  let new_title = String.make 5000 'n' in
+  let obj_wire = Sync_large_title.large_title_object_wire "replacement" "txt" in
+  List.iter
+    (fun conn ->
+       ignore
+         (Datascript.transact_conn conn
+            [ Add (Entity_id eid, "block/title", String old_title)
+            ; Add (Entity_id eid, Sync_large_title.large_title_object_attr,
+                   Ds_wire.value_of_transit obj_wire) ]))
+    [ display; confirmed ];
+  let item =
+    Wire.Array
+      [ kw "db/add"; Wire.Int eid
+      ; kw Sync_large_title.large_title_object_attr; obj_wire ]
+  in
+  let downloads = ref 0 in
+  let download_fn ~repo:_ ~graph_id:_ ~obj:_ ~aes_key:_ =
+    incr downloads;
+    Db_worker_effect.pure new_title
+  in
+  Sync_state.set_server_conn repo confirmed;
+  Fun.protect
+    ~finally:(fun () -> Sync_state.drop_server_conn repo)
+    (fun () ->
+       await
+         (Sync_large_title.rehydrate_large_titles repo
+            ~graph_id:(Some graph_id) ~tx_data:(Some [ item ]) ~download_fn
+            ~graph_e2ee:(fun () -> false)
+            ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
+            ~conn:(Some display));
+       check "a replaced large title object is downloaded once"
+         (!downloads = 1);
+       check "rehydration replaces the stale confirmed large title"
+         (title_of (Datascript.db confirmed) eid = Some new_title);
+       check "rehydration replaces the same stale displayed large title"
+         (title_of (Datascript.db display) eid = Some new_title))
+
 let () =
   let repo = "sync-publication-" ^ Uuid_gen.uuid () and name = "image.png" in
   let dir = Filename.dirname (Asset_store.path ~repo ~name) in

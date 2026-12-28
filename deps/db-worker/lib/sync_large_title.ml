@@ -374,20 +374,51 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
                   | Some _ ->
                       let targets =
                         match server_writes, Sync_state.server_conn repo with
-                        | true, Some confirmed -> [ confirmed; conn ]
-                        | _ -> [ conn ]
+                        | true, Some confirmed -> [ confirmed, true; conn, false ]
+                        | _ -> [ conn, false ]
                       in
-                      let placeholder target =
+                      let title_string db eid =
+                        match Db_sync_checksum.first_datom_v db eid "block/title" with
+                        | Some (String title) -> Some title
+                        | _ -> None
+                      in
+                      (* A replacement object can arrive while the confirmed
+                         conn still holds the previous hydrated title. That
+                         value is stale server state, not a local edit, so
+                         the confirmed conn is always eligible while its
+                         object still matches. The display projection only
+                         inherits the download when it still has the same
+                         pre-download server value; a different value may be
+                         an unsynced local edit. *)
+                      let server_title_before =
+                        List.find_map
+                          (fun (target, is_server) ->
+                             if not is_server then None
+                             else
+                               let db = Conn.db target in
+                               Option.bind (resolve_on db) (title_string db))
+                          targets
+                      in
+                      let rehydratable (target, is_server) =
                         let db = Conn.db target in
                         Option.bind (resolve_on db) (fun eid ->
-                            if Option.exists
-                                 (fun current -> Util.value_equal (Util.normalize_value current) obj_value)
-                                 (Db_sync_checksum.first_datom_v db eid large_title_object_attr)
-                               && has_title_placeholder db eid
+                            let object_matches =
+                              Option.exists
+                                (fun current -> Util.value_equal (Util.normalize_value current) obj_value)
+                                (Db_sync_checksum.first_datom_v db eid large_title_object_attr)
+                            in
+                            let display_matches_server =
+                              match server_title_before, title_string db eid with
+                              | Some before, Some current -> before = current
+                              | _ -> false
+                            in
+                            if object_matches
+                               && (is_server || has_title_placeholder db eid
+                                   || display_matches_server)
                             then Some eid
                             else None)
                       in
-                      if not (List.exists (fun target -> Option.is_some (placeholder target)) targets)
+                      if not (List.exists (fun target -> Option.is_some (rehydratable target)) targets)
                       then Db_worker_effect.pure ()
                       else
                         download_fn ~repo ~graph_id ~obj:obj_wire ~aes_key
@@ -399,15 +430,15 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
                                    Sync_util.fail_fast "db-sync/large-title-checksum-mismatch"
                                      (Wire.kw_map [ "repo", Wire.String repo; "obj", obj_wire ])
                                | _ -> ());
-                              (* Recheck the placeholder after the network request. *)
+                              (* Recheck eligibility after the network request. *)
                               List.iter (fun target ->
                                   Option.iter (fun eid ->
-                                      ignore (Db_transact.transact target
+                                      ignore (Db_transact.transact (fst target)
                                         [ Wire.Array [ Wire.Keyword "db/add"; Wire.Int eid
                                                      ; Wire.Keyword "block/title"; Wire.String title ] ]
                                         [ "rtc-tx?", Bool true; "persist-op?", Bool false
                                         ; "op", Keyword "large-title-rehydrate" ]))
-                                    (placeholder target))
+                                    (rehydratable target))
                                 targets
                             end);
                         Db_worker_effect.pure ())
