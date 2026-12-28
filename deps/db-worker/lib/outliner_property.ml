@@ -1042,6 +1042,7 @@ let update_property conn (db_ident : string) (property : entity)
                     Wire.String
                       "This property's type can't be changed because it has \
                        existing data.")
+                 ; (Wire.keyword "i18n-key", Wire.keyword "property.validation/type-change-with-data")
                  ; (Wire.keyword "type", Wire.keyword "error") ]) ]));
   if tx_data <> [] then
     Db_transact.transact conn tx_data

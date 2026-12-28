@@ -1912,6 +1912,7 @@
  :property.validation/invalid-value "属性“{1}”具有无效值：{2}"
  :property.validation/many-to-one "无法将多值属性改为单值属性。"
  :property.validation/protected "此属性受保护，无法修改。"
+ :property.validation/type-change-with-data "此属性已有数据，无法更改类型。"
 
  :property.view-type/gallery "画廊视图"
  :property.view-type/list "列表视图"

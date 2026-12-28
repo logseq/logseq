@@ -113,9 +113,12 @@ let repo_value repo = Edn_util.string (Cli_primitive.string_of_repo repo)
 let thread_api_apply_outliner_ops config ~(repo : Cli_primitive.repo)
     ~(ops : Melange_edn_melange.vector Melange_edn_melange.t)
     ~(options : Melange_edn_melange.map Melange_edn_melange.t) =
+  let options =
+    Edn_util.assoc "notify-on-error?" (Edn_util.bool false) (Edn_util.any options)
+  in
   invoke config
     (thread_api_method "apply-outliner-ops")
-    (Vec.of_array [| repo_value repo; Edn_util.any ops; Edn_util.any options |])
+    (Vec.of_array [| repo_value repo; Edn_util.any ops; options |])
 
 let thread_api_backup_db_sqlite config ~(repo : Cli_primitive.repo) ~path =
   invoke config
