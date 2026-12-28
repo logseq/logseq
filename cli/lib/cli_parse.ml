@@ -55,7 +55,8 @@ let boolean_option = function
   | "fix" | "force" | "include-built-in" | "include-journal" | "journal-only"
   | "include-hidden" | "with-properties" | "with-extends" | "with-classes"
   | "with-type" | "page-hierarchy" | "linked-references" | "ref-id-footer"
-  | "progress" | "upload-keys" | "pretty-print" | "dry-run" | "no-repeat" ->
+  | "progress" | "upload-keys" | "pretty-print" | "dry-run" | "no-repeat"
+  | "no-assignee" ->
       true
   | _ -> false
 
@@ -301,6 +302,11 @@ let allowed_options_for_path path =
         "no-priority";
         "no-scheduled";
         "no-deadline";
+        "repeat";
+        "repeat-when";
+        "no-repeat";
+        "assignee";
+        "no-assignee";
         "update-tags";
         "update-properties";
         "remove-tags";
@@ -567,7 +573,7 @@ let validate_selector_integer_values path options =
   then validate_integer_options (option_names [| "id"; "target-id" |]) options
   else Ok ()
 
-let validate_task_metadata_options options =
+let validate_metadata_options options =
   match
     Vec.find_map
       (function
@@ -578,6 +584,27 @@ let validate_task_metadata_options options =
   with
   | Some key -> Error (Error.invalid_options ("--" ^ key ^ " requires an EDN value"))
   | None -> Ok ()
+
+let validate_task_options options =
+  let seen = Hashtbl.create 6 in
+  let validate result (key, value) =
+    match result, key with
+    | Error _, _ -> result
+    | Ok (), _ when Hashtbl.mem seen key ->
+        Error (Error.invalid_options ("--" ^ key ^ " may only be specified once"))
+    | Ok (), ("repeat" | "repeat-when"
+              | "assignee" | "no-assignee" | "no-repeat") ->
+        if key <> "assignee" then Hashtbl.add seen key ();
+        (match value with
+         | Some text when String.trim text <> "" -> Ok ()
+         | _ -> Error (Error.invalid_options ("--" ^ key ^ " requires a value")))
+    | _ -> Ok ()
+  in
+  let ( let* ) = Error.bind in
+  let* () = Vec.fold_left validate (Ok ()) options in
+  let* () = validate_pos_value options in
+  let* () = validate_time_option "scheduled" options in
+  validate_time_option "deadline" options
 
 let validate_option_values path options =
   Error.bind (validate_selector_integer_values path options) (fun () ->
@@ -625,10 +652,7 @@ let validate_option_values path options =
             validate_member_option "ui-position" Property.ui_position_choices
               options)
       else if path2 path "upsert" "task" then
-        Error.bind (validate_task_metadata_options options) (fun () ->
-            Error.bind (validate_pos_value options) (fun () ->
-                Error.bind (validate_time_option "scheduled" options) (fun () ->
-                    validate_time_option "deadline" options)))
+        validate_task_options options
       else if path2 path "upsert" "block" || path2 path "upsert" "asset" then
         validate_pos_value options
       else Ok ())
@@ -638,7 +662,8 @@ let validate_options path options =
       Error.bind (validate_known_options path options) (fun () ->
           Error.bind (validate_boolean_option_values options) (fun () ->
               Error.bind (validate_global_values options) (fun () ->
-                  validate_option_values path options))))
+                  Error.bind (validate_metadata_options options) (fun () ->
+                      validate_option_values path options)))))
 
 let sync_config_key_or_error = function
   | None -> Ok None
@@ -774,6 +799,12 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
                 no_priority = option_present "no-priority" options;
                 no_scheduled = option_present "no-scheduled" options;
                 no_deadline = option_present "no-deadline" options;
+                repeat = option_value "repeat" options;
+                repeat_when = option_value "repeat-when" options;
+                no_repeat = bool_option_value "no-repeat" options = Some true;
+                assignees = Vec.filter_map
+                    (function "assignee", value -> value | _ -> None) options;
+                no_assignee = bool_option_value "no-assignee" options = Some true;
                 update_tags_edn = option_value "update-tags" options;
                 update_properties_edn = option_value "update-properties" options;
                 remove_tags_edn = option_value "remove-tags" options;

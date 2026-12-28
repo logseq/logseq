@@ -401,6 +401,13 @@ let options_for_command =
               flag "no-priority" "Remove priority";
               flag "no-scheduled" "Remove scheduled date";
               flag "no-deadline" "Remove deadline date";
+              value "repeat" "interval"
+                "Repeat +1w (advance once), ++1w (skip missed), .+1w (from completion) or 1w (keep mode, default ++). Units min/h/d/w/m/y";
+              value "repeat-when" "property" "Completion property (default: Status)";
+              flag "no-repeat" "Disable recurrence and unlink its date field";
+              value ~repeatable:true "assignee" "page"
+                "Set assignees by page name or UUID (repeat for multiple people)";
+              flag "no-assignee" "Clear all assignees";
             |];
           property_update_options;
         |]

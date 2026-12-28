@@ -441,7 +441,7 @@ let frequency_key = "logseq.property.repeat/recur-frequency"
 let unit_key = "logseq.property.repeat/recur-unit"
 let repeat_type_key = "logseq.property.repeat/repeat-type"
 let temporal_key = "logseq.property.repeat/temporal-property"
-let repeat_types = [ "+", "plus"; "++", "double-plus"; ".+", "dotted-plus" ]
+let repeat_types = Time.repeat_types
 
 let clear_repeat uuid =
   List.map (remove_property uuid)
