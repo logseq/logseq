@@ -12,6 +12,7 @@ type named_entity_opts = {
 
 type parsed =
   | Parsed_block of block_opts
+  | Parsed_asset of block_opts
   | Parsed_page of page_opts
   | Parsed_tag of named_entity_opts
   | Parsed_property of named_entity_opts
@@ -24,6 +25,11 @@ type action =
       ids : Cli_primitive.db_id Rrbvec.t;
       multi_id : bool;
       uuid : Cli_primitive.uuid option;
+    }
+  | Remove_asset of {
+      repo : Cli_primitive.repo;
+      graph : Cli_primitive.graph;
+      target : Selector.block;
     }
   | Remove_page of {
       repo : Cli_primitive.repo;
@@ -47,6 +53,7 @@ type action =
 
 let command_id = function
   | Parsed_block _ -> Command_id.Remove_block
+  | Parsed_asset _ -> Remove_asset
   | Parsed_page _ -> Remove_page
   | Parsed_tag _ -> Remove_tag
   | Parsed_property _ -> Remove_property
@@ -58,6 +65,7 @@ let count_some values =
 
 let invalid_options = function
   | Parsed_block opts
+  | Parsed_asset opts
     when count_some (Vec.of_array [| opts.id_raw; opts.uuid |]) > 1 ->
       Some "only one of --id or --uuid is allowed"
   | Parsed_page opts
@@ -123,6 +131,23 @@ let build_block repo graph (opts : block_opts) =
   | Some _, Some _ ->
       Error (Error.invalid_options "only one of --id or --uuid is allowed")
 
+let build_asset repo graph (opts : block_opts) =
+  let action target = Ok (Remove_asset { repo; graph; target }) in
+  match (opts.id_raw, opts.uuid) with
+  | Some raw, None -> (
+      match Int64.of_string_opt raw with
+      | Some id when Id_parse.valid_id id -> action (Selector.Block_id id)
+      | _ -> Error (Error.invalid_options "asset id must be a positive integer"))
+  | None, Some uuid when Cli_primitive.is_uuid_string uuid ->
+      action (Selector.Block_uuid (String.trim uuid))
+  | None, Some _ ->
+      Error (Error.invalid_options "Option uuid must be a valid UUID string")
+  | None, None ->
+      Error
+        (Error.make Error.Missing_asset_selector "asset id or uuid is required")
+  | Some _, Some _ ->
+      Error (Error.invalid_options "only one of --id or --uuid is allowed")
+
 let build_page repo graph (opts : page_opts) =
   match (opts.id, Option.map String.trim opts.page) with
   | None, None ->
@@ -153,6 +178,7 @@ let build ?registry:_ config _globals parsed =
       Error.bind (repo_or_error config) (fun (repo, graph) ->
           match parsed with
           | Parsed_block opts -> build_block repo graph opts
+          | Parsed_asset opts -> build_asset repo graph opts
           | Parsed_page opts -> build_page repo graph opts
           | Parsed_tag opts ->
               build_named
@@ -179,6 +205,21 @@ let page_selector =
          kw "block/name";
          kw "block/title";
          kw "logseq.property/deleted-at";
+       |])
+
+let asset_selector =
+  let nested key fields =
+    Edn_util.map_vec (Vec.singleton (kw key, vector_vec (Vec.of_array fields)))
+  in
+  vector_vec
+    (Vec.of_array
+       [|
+         kw "db/id";
+         kw "block/uuid";
+         kw "block/name";
+         kw "logseq.property/deleted-at";
+         nested "block/tags" [| kw "db/ident" |];
+         nested "block/page" [| kw "db/id"; kw "logseq.property/deleted-at" |];
        |])
 
 let entity_selector =
@@ -396,16 +437,11 @@ let ambiguous_error code label name matches =
     ("multiple " ^ plural_label label ^ " match name: " ^ name
    ^ "; rerun with --id")
 
-let tag_entity value =
+let has_tag ident value =
   match Option.bind (Edn_util.get value "block/tags") Edn_util.as_seq with
   | Some tags ->
       Vec.exists
-        (fun tag ->
-          match
-            Option.bind (Edn_util.get tag "db/ident") Edn_util.as_string_like
-          with
-          | Some "logseq.class/Tag" -> true
-          | _ -> false)
+        (fun tag -> Edn_util.get_string tag "db/ident" = Some ident)
         tags
   | None -> false
 
@@ -415,7 +451,7 @@ let property_entity value =
 let validate_tag_target entity =
   if not (has_id entity) then
     Error (Error.make Error.Tag_not_found "tag not found")
-  else if not (tag_entity entity) then
+  else if not (has_tag "logseq.class/Tag" entity) then
     Error (Error.make Error.Invalid_tag_target "target is not a tag")
   else if Edn_util.get_bool entity "logseq.property/built-in?" = Some true then
     Error (Error.make Error.Tag_built_in "built-in tag cannot be removed")
@@ -447,6 +483,42 @@ let target_name label action_name entity =
   | Some name -> name
   | None -> ( match entity_name entity with Some name -> name | None -> label)
 
+let delete_one_block command mode invoke_config repo uuid =
+  let open Cli_effect in
+  bind (delete_block_uuids invoke_config repo (Vec.singleton uuid)) (fun result ->
+      pure (Cli_result.ok ~command mode (Raw (result_value result))))
+
+let execute_remove_asset mode invoke_config repo target =
+  let open Cli_effect in
+  let command = Command_id.Remove_asset in
+  let fail code message =
+    pure (Cli_result.error ~command mode (Error.make code message))
+  in
+  let lookup =
+    match target with
+    | Selector.Block_id id -> Edn_util.int64 id
+    | Block_uuid uuid ->
+        vector_vec (Vec.of_array [| kw "block/uuid"; Edn_util.uuid uuid |])
+  in
+  let recycled entity =
+    Option.is_some (Edn_util.get entity "logseq.property/deleted-at")
+  in
+  bind (pull invoke_config repo asset_selector lookup) (fun entity ->
+      match uuid_of_entity entity with
+      | None -> fail Error.Asset_not_found "asset not found"
+      | Some _ when not (has_id entity) || recycled entity ->
+          fail Error.Asset_not_found "asset not found"
+      | Some _
+        when has_name entity || not (has_tag "logseq.class/Asset" entity) ->
+          fail Error.Not_asset "selected entity is not an asset"
+      | Some _
+        when Option.fold ~none:false ~some:recycled
+               (Edn_util.get entity "block/page") ->
+          fail Error.Recycled_page "page is recycled"
+      | Some uuid ->
+          (* As on desktop, leave the file for undo and graph cleanup. *)
+          delete_one_block command mode invoke_config repo uuid)
+
 let delete_resolved_block mode invoke_config repo entity =
   let open Cli_effect in
   if not (has_id entity) then
@@ -465,12 +537,7 @@ let delete_resolved_block mode invoke_config repo entity =
           (Cli_result.error ~command:Command_id.Remove_block mode
              (Error.make Error.Block_not_found "block uuid not found"))
     | Some uuid ->
-        bind
-          (delete_block_uuids invoke_config repo (Vec.singleton uuid))
-          (fun result ->
-            pure
-              (Cli_result.ok ~command:Command_id.Remove_block mode
-                 (Raw (result_value result))))
+        delete_one_block Command_id.Remove_block mode invoke_config repo uuid
 
 let execute_remove_block_id mode invoke_config repo id =
   let open Cli_effect in
@@ -675,6 +742,12 @@ let execute_with_mode action config mode =
       pure
         (Cli_result.error ~command:Command_id.Remove_block mode
            (Error.make Error.Missing_target "block is required"))
+  | Remove_asset { repo; target; _ } ->
+      bind (Server_runtime.ensure_server config repo ~create_empty_db:false)
+        (function
+        | Error err ->
+            pure (Cli_result.error ~command:Command_id.Remove_asset mode err)
+        | Ok invoke_config -> execute_remove_asset mode invoke_config repo target)
   | Remove_page { repo; id = Some id; force; _ } ->
       bind (Server_runtime.ensure_server config repo ~create_empty_db:false)
         (function
@@ -746,6 +819,15 @@ let metadata () =
                 7f0f4bb3-2e48-4b46-ae0f-18f52ef0f8be";
              |])
         Command_id.Remove_block "Remove blocks";
+      meta
+        ~examples:
+          (Vec.of_array
+             [|
+               "logseq remove asset --graph my-graph --id 123";
+               "logseq remove asset --graph my-graph --uuid \
+                7f0f4bb3-2e48-4b46-ae0f-18f52ef0f8be";
+             |])
+        Remove_asset "Remove an asset from the graph and keep its file for undo";
       meta
         ~examples:
           (Vec.of_array

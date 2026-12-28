@@ -34,6 +34,7 @@ type t =
   | Upsert_tag
   | Upsert_property
   | Remove_block
+  | Remove_asset
   | Remove_page
   | Remove_tag
   | Remove_property

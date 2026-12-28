@@ -2733,6 +2733,90 @@ let () =
             "00000000-0000-4000-8000-000000000190";
           Js.Promise.resolve pass));
 
+  test "remove asset requires a single positive id or UUID" (fun () ->
+      let build id_raw uuid =
+        Remove.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Remove.Parsed_asset { id_raw; uuid })
+      in
+      expect_error_code "no selector" "missing-asset-selector" (build None None);
+      expect_error_code "invalid uuid" "invalid-options" (build None (Some "x"));
+      List.iter
+        (fun id -> expect_error_code id "invalid-options" (build (Some id) None))
+        [ "0"; "[1,2]"; "abc" ];
+      expect_parse_error_code "conflicting selectors" "invalid-options"
+        [| "remove"; "asset"; "--id"; "42"; "--uuid";
+           "00000000-0000-4000-8000-000000000042" |];
+      expect_parse_error_code "missing value" "invalid-options"
+        [| "remove"; "asset"; "--uuid"; "--id"; "42" |];
+      expect_parse_error_code "duplicate ids" "invalid-options"
+        [| "remove"; "asset"; "--id"; "42"; "--id"; "43" |]);
+
+  test_promise "remove asset deletes only resolved asset blocks" (fun () ->
+      let uuid = "00000000-0000-4000-8000-000000000042" in
+      let block = "\"~:db/id\",42,\"~:block/uuid\",\"~u" ^ uuid ^ "\"" in
+      let asset =
+        block ^ ",\"~:block/tags\",[[\"^ \",\"~:db/ident\",\"~:logseq.class/Asset\"]]"
+      in
+      let run flag value fields error =
+        let deleted = ref false in
+        let server =
+          invoke_server (fun method_ body ->
+              match method_ with
+              | "thread-api/pull" ->
+                  expect_named_contains "lookup" body value;
+                  expect_named_contains "containing page" body "block/page";
+                  "[\"^ \"," ^ fields ^ "]"
+              | "thread-api/apply-outliner-ops" ->
+                  expect_named_contains "delete asset" body "delete-blocks";
+                  expect_named_contains "resolved UUID" body uuid;
+                  deleted := true;
+                  "[\"^ \",\"~:result\",true]"
+              | _ -> "null")
+        in
+        with_server server (fun base_url ->
+            let cfg =
+              { (config ~repo:"demo" ()) with base_url = Some base_url }
+            in
+            let request =
+              expect_parse_ok "remove asset" [| "remove"; "asset"; flag; value |]
+            in
+            let action =
+              match request.command with
+              | Cli_request.Remove parsed ->
+                  expect_ok "asset target" (Remove.build cfg request.globals parsed)
+              | _ -> failwith "expected remove asset"
+            in
+            let* result =
+              effect_to_promise
+                (execute_with_output Remove.execute action cfg Output.Mode.Json)
+            in
+            expect_bool "delete called only for assets" (Option.is_none error)
+              !deleted;
+            (match (error, result.Cli_result.error) with
+            | None, None -> ()
+            | Some code, Some err ->
+                expect_equal "asset error" code (Error.code_to_string err.Error.code)
+            | _ -> fail_test "unexpected remove asset result");
+            Js.Promise.resolve pass)
+      in
+      let on_page fields =
+        asset ^ ",\"~:block/page\",[\"^ \",\"~:db/id\",21" ^ fields ^ "]"
+      in
+      let recycled = on_page ",\"~:logseq.property/deleted-at\",123" in
+      let* _ = run "--id" "42" recycled (Some "recycled-page") in
+      let* _ = run "--uuid" uuid recycled (Some "recycled-page") in
+      let* _ = run "--id" "42" (on_page "") None in
+      let* _ = run "--uuid" uuid (on_page "") None in
+      let* _ = run "--id" "42" block (Some "not-asset") in
+      let* _ =
+        run "--id" "42" (asset ^ ",\"~:block/name\",\"home\"") (Some "not-asset")
+      in
+      let* _ =
+        run "--id" "42" (asset ^ ",\"~:logseq.property/deleted-at\",123")
+          (Some "asset-not-found")
+      in
+      run "--id" "42" "\"~:db/id\",42" (Some "asset-not-found"));
+
   test "CLI parity show target resolves stdin ids vectors ids uuid and pages"
     (fun () ->
       expect_equal "stdin trim" "42"

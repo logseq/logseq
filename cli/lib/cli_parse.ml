@@ -233,7 +233,8 @@ let allowed_options_for_path path =
   else if path2 path "list" "node" then
     Vec.append common_list_options (option_names [| "tags"; "properties" |])
   else if path2 path "list" "asset" then common_list_options
-  else if path2 path "remove" "block" then option_names [| "id"; "uuid" |]
+  else if path2_any path "remove" (option_names [| "block"; "asset" |]) then
+    option_names [| "id"; "uuid" |]
   else if path2 path "remove" "page" then
     option_names [| "id"; "page"; "force" |]
   else if path2_any path "remove" (option_names [| "tag"; "property" |]) then
@@ -554,7 +555,16 @@ let validate_selector_integer_values path options =
 
 let validate_option_values path options =
   Error.bind (validate_selector_integer_values path options) (fun () ->
-      if path2 path "graph" "export" then Ok ()
+      if path2 path "remove" "asset" then
+        match
+          Vec.filter (fun (key, _) -> key = "id" || key = "uuid") options
+          |> Vec.to_list
+        with
+        | [] | [ (_, Some _) ] -> Ok ()
+        | _ ->
+            Error
+              (Error.invalid_options "Specify one --id or --uuid with a value")
+      else if path2 path "graph" "export" then Ok ()
       else if path2 path "list" "page" then
         Error.bind (validate_list_common_values list_page_sort_values options)
           (fun () ->
@@ -606,14 +616,13 @@ let sync_config_key_or_error = function
       | None -> Error (Error.invalid_options ("unknown config key: " ^ raw)))
 
 let parsed_remove_command options = function
-  | "block" ->
+  | ("block" | "asset") as kind ->
+      let opts : Remove.block_opts =
+        { id_raw = option_value "id" options; uuid = option_value "uuid" options }
+      in
       Some
         (Cli_request.Remove
-           (Remove.Parsed_block
-              {
-                id_raw = option_value "id" options;
-                uuid = option_value "uuid" options;
-              }))
+           (if kind = "asset" then Remove.Parsed_asset opts else Parsed_block opts))
   | "page" ->
       Some
         (Remove
