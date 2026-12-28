@@ -1934,11 +1934,25 @@ let () =
           let* tree = run "human" show in
           let* local_table = run ~tz:"Asia/Shanghai" "human" list in
           let* local_tree = run ~tz:"Asia/Shanghai" "human" show in
+          let on_day tz scheduled deadline =
+            run ~tz "json" [| "list"; "task"; "--scheduled-from"; scheduled;
+              "--scheduled-to"; scheduled; "--deadline-from"; deadline;
+              "--deadline-to"; deadline |] in
+          let* shanghai = on_day "Asia/Shanghai" "2026-12-18" "2027-11-09" in
+          let* pacific = on_day "America/Los_Angeles" "2026-12-17" "2027-11-08" in
+          let* date_only = on_day "America/Los_Angeles" "2026-12-19" "2027-11-10" in
+          let* previous = on_day "Asia/Shanghai" "2026-12-17" "2027-11-08" in
           let* json = run "json" list in
           let* edn = run "edn" show in
           Array.iter
             (fun output -> ignore (expect_cli_exit_zero "task dates" output))
-            [| table; tree; local_table; local_tree; json; edn |];
+            [| table; tree; local_table; local_tree; json; edn;
+               shanghai; pacific; date_only; previous |];
+          expect_named_contains "Shanghai imported day" shanghai.stdout "Imported";
+          expect_named_contains "Pacific imported day" pacific.stdout "Imported";
+          expect_named_contains "Pacific date-only day" date_only.stdout "Ship";
+          expect_named_not_contains "previous day" previous.stdout "Imported";
+          expect_named_contains "filtered raw milliseconds" shanghai.stdout "1797523200000";
           expect_named_contains "task dates" table.stdout
             "2026-12-19  2027-11-10";
           expect_named_contains "scheduled" tree.stdout "Scheduled: 2026-12-19";

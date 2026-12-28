@@ -342,6 +342,9 @@ Inspect and edit commands:
 - `list tag [--expand] [--limit <n>] [--offset <n>] [--sort <field>] [--order asc|desc]` - list tags (defaults to `--sort updated-at --order desc`)
 - `list property [--expand] [--limit <n>] [--offset <n>] [--sort <field>] [--order asc|desc]` - list properties (defaults to `--sort updated-at --order desc`; `TYPE` and `CARDINALITY` are included by default even without `--expand`; missing schema cardinality is treated as `one`)
 - `list task [--status <status>] [--priority <low|medium|high|urgent>] [-c|--content <text>] [--fields <csv>] [--limit <n>] [--offset <n>] [--sort <field>] [--order asc|desc]` - list task nodes tagged with `#Task` (supports both pages and blocks; defaults to `--sort updated-at --order desc`)
+  - `--tags Task,Q2` requires all listed tags. Filters run before sorting and pagination.
+  - `--scheduled-from`, `--scheduled-to`, `--deadline-from` and `--deadline-to` accept inclusive `YYYY-MM-DD` bounds. Use both bounds with the same date for a single day.
+  - Filters use the day displayed by `list task` and `show`. Exact UTC midnight represents a date-only entry. Other timestamps use the local calendar day. JSON and EDN keep the original milliseconds.
   - `--status` is validated at runtime using values from the current graph; invalid values return an error that includes available values from that graph.
 - `list node [--tags <csv>] [--properties <csv>] [--fields <csv>] [--limit <n>] [--offset <n>] [--sort <field>] [--order asc|desc]` - list ordinary nodes (pages and blocks) filtered by tags/properties (supports selector forms id/uuid/ident/name; at least one of `--tags` or `--properties` is required; defaults to `--sort updated-at --order desc`)
   - `--tags` and `--properties` use **all-of** semantics, and when both are present they are combined with **AND**.

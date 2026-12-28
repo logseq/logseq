@@ -879,8 +879,9 @@ let items_value items =
 let filter_tasks config repo options items =
   let open Cli_effect in
   let matches_date field =
-    let lower = Edn_util.get_int64 options (field ^ "-from") in
-    let upper = Edn_util.get_int64 options (field ^ "-to") in
+    let bound suffix =
+      Option.map Time.task_date (Edn_util.get_int64 options (field ^ suffix)) in
+    let lower = bound "-from" and upper = bound "-to" in
     match lower, upper with
     | None, None -> fun _ -> true
     | _ ->
@@ -888,8 +889,9 @@ let filter_tasks config repo options items =
           match Edn_util.get_int64 item ("logseq.property/" ^ field) with
           | None -> false
           | Some ms ->
-              Option.fold ~none:true ~some:(fun start -> ms >= start) lower
-              && Option.fold ~none:true ~some:(fun stop -> ms < Int64.add stop 86400000L) upper
+              let day = Time.task_date ms in
+              Option.fold ~none:true ~some:(fun start -> day >= start) lower
+              && Option.fold ~none:true ~some:(fun stop -> day <= stop) upper
   in
   let scheduled = matches_date "scheduled" and deadline = matches_date "deadline" in
   let items = Vec.filter (fun item -> scheduled item && deadline item) items in
