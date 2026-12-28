@@ -122,12 +122,29 @@ let fix_invalid_blocks (conn : conn)
                  else if Ldb.asset e && Ldb.internal_page e then
                    (* Assets are not pages. Prefer their object type and
                       placement over page identity accidentally added by
-                      block/page conversion. *)
-                   [ retract id "block/name"
-                   ; Wire.Array
-                       [ Wire.keyword "db/retract"; Wire.Int id
-                       ; Wire.keyword "block/tags"
-                       ; Wire.keyword "logseq.class/Page" ] ]
+                      block/page conversion. Namespace children cannot remain
+                      under a block, so re-root them in Library first. *)
+                   let namespace_child_moves =
+                     match Ldb.get_library_page db with
+                     | None -> []
+                     | Some library ->
+                         List.filter_map
+                           (fun (d : datom) ->
+                             match Ldb.ent_of_id db d.e with
+                             | Some child when Ldb.internal_page child ->
+                                 Some
+                                   (add child.id "block/parent"
+                                      (Ref library.id))
+                             | _ -> None)
+                           (List.of_seq
+                              (datoms db Avet ~a:"block/parent" ~v:(Ref id) ()))
+                   in
+                   namespace_child_moves
+                   @ [ retract id "block/name"
+                     ; Wire.Array
+                         [ Wire.keyword "db/retract"; Wire.Int id
+                         ; Wire.keyword "block/tags"
+                         ; Wire.keyword "logseq.class/Page" ] ]
                  else if
                    (not (Ldb.is_page e))
                    && Ldb.string_value e "block/name" <> None
