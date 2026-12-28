@@ -355,8 +355,15 @@ let linked_references_value (refs : linked_references) =
                 refs.blocks) );
        |])
 
+let tag_instance_count_key = "show/tag-instance-count"
+
 let tree_data_value root linked_references =
   let fields = Vec.singleton (kw "root", sanitize_structured_value root) in
+  let fields =
+    match Edn_util.get root tag_instance_count_key with
+    | Some count -> Vec.push_back fields (kw "tag-instance-count", count)
+    | None -> fields
+  in
   let fields =
     match linked_references with
     | Some refs ->
@@ -458,7 +465,16 @@ let pull_entity config repo target =
     (Transport.thread_api_pull config ~repo
        ~selector:(Edn_util.expect_vector_t "show pull selector" pull_selector)
        ~lookup:(lookup_of_target target))
-    (fun value -> pure value)
+    (fun value ->
+      match Edn_util.get_int64 value "db/id" with
+      | Some tag_id
+        when has_tag_ident value "logseq.class/Tag" && not (recycled_page value)
+        ->
+          map
+            (fun count ->
+              Edn_util.assoc tag_instance_count_key (Edn_util.int count) value)
+            (Transport.thread_api_get_tag_instance_count config ~repo ~tag_id)
+      | _ -> pure value)
 
 let tree_block_selector =
   vector_vec
@@ -1305,6 +1321,12 @@ let render_tree_text_value ?(metadata = empty_render_metadata) root =
     append_label_lines !lines ~id_width ~id:root_id ~prefix:"" ~branch:""
       ~continuation_prefix:"" (label_of root);
   lines := append_property_lines !lines ~id_width ~prefix:"" metadata root;
+  Option.iter
+    (fun count ->
+      lines :=
+        Vec.push_back !lines
+          (String.make (id_width + 1) ' ' ^ "Instances: " ^ string_of_int count))
+    (Edn_util.get_int root tag_instance_count_key);
   let rec walk prefix node =
     let children = children_of node in
     let total = Vec.length children in

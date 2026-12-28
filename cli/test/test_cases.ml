@@ -4825,6 +4825,63 @@ let () =
               remove_tree root;
               Js.Promise.resolve pass)));
 
+  let tag_server count =
+    invoke_server (fun method_ _ ->
+        match method_ with
+        | "thread-api/pull" ->
+            {|["^ ","~:db/id",193,"~:block/title","Q2","~:block/name","q2","~:block/tags",[["^ ","~:db/ident","~:logseq.class/Tag","~:block/title","Tag"]]]|}
+        | "thread-api/get-page-blocks-tree" ->
+            {|["^ ","~:block/children",[]]|}
+        | "thread-api/get-view-data" ->
+            Printf.sprintf {|["^ ","~:count",%d,"~:data",[]]|} count
+        | "thread-api/get-block-refs" | "thread-api/q" -> "[]"
+        | _ -> failwith ("unexpected method: " ^ method_))
+  in
+  test_promise "show reports tag instances separately from linked references"
+    (fun () ->
+      with_server (tag_server 2) (fun base_url ->
+          let run = run_cli_p ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |] in
+          let* human =
+            run
+              [| "-g"; "alpha"; "show"; "--page"; "Q2";
+                 "--linked-references=false" |]
+          in
+          ignore (expect_cli_exit_zero "show tag by name" human);
+          expect_named_contains "tag instances" human.stdout "Instances: 2";
+          let* json =
+            run [| "-g"; "alpha"; "show"; "--id"; "193"; "-o"; "json" |]
+          in
+          ignore (expect_cli_exit_zero "show tag by id" json);
+          let data = json_data_object json.stdout in
+          let count fields key =
+            Option.bind (Js.Dict.get fields key) Js.Json.decodeNumber
+          in
+          assert_true "tag instance count"
+            (count data "tag-instance-count" = Some 2.) json.stdout;
+          let refs =
+            Option.bind (Js.Dict.get data "linked-references") Js.Json.decodeObject
+          in
+          assert_true "linked reference count"
+            (Option.bind refs (fun refs -> count refs "count") = Some 0.)
+            json.stdout;
+          expect_named_not_contains "internal annotation" json.stdout "show/";
+          Js.Promise.resolve pass));
+
+  test_promise "show includes a zero instance count for an empty tag"
+    (fun () ->
+      with_server (tag_server 0) (fun base_url ->
+          let* output =
+            run_cli_p
+              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [| "-g"; "alpha"; "show"; "--id"; "193"; "-o"; "edn";
+                 "--linked-references=false" |]
+          in
+          ignore (expect_cli_exit_zero "show empty tag" output);
+          expect_named_contains "empty tag" output.stdout ":tag-instance-count 0";
+          expect_named_not_contains "disabled references" output.stdout
+            ":linked-references";
+          Js.Promise.resolve pass));
+
   test_promise
     "show human tree preserves multiline guides and linked references"
     (fun () ->
