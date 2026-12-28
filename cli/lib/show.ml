@@ -777,20 +777,11 @@ let rec resolve_linked_blocks ?(depth = 1) ?(visited = Vec.empty) config
       in
       if Vec.is_empty children then pure root
       else
-        let rec resolve_all acc remaining =
-          match Vec.pop_front remaining with
-          | None -> pure acc
-          | Some (child, rest) ->
-              bind
-                (resolve_linked_blocks ~depth:(depth + 1) ~visited config action
-                   child)
-                (fun child -> resolve_all (Vec.push_back acc child) rest)
-        in
-        bind (resolve_all Vec.empty children) (fun children ->
-            pure
-              (Edn_util.assoc "block/children"
-                 (Edn_util.vector_vec children)
-                 root))
+        map
+          (fun resolved ->
+            Edn_util.assoc "block/children" (Edn_util.vector_vec resolved) root)
+          (map_s (resolve_linked_blocks ~depth:(depth + 1) ~visited config action)
+             children)
 
 let nonblank_string = function
   | Some text when String.trim text <> "" -> Some text
@@ -1558,17 +1549,10 @@ let resolve_linked_references config (action : action) = function
   | None -> Cli_effect.pure None
   | Some refs ->
       let open Cli_effect in
-      let rec resolve_all acc remaining =
-        match Vec.pop_front remaining with
-        | None -> pure acc
-        | Some (block, rest) ->
-            bind (resolve_linked_blocks config action block.Block.raw)
-              (fun raw ->
-                let block = Block.of_value raw in
-                resolve_all (Vec.push_back acc { block with Block.raw }) rest)
+      let resolve block =
+        map Block.of_value (resolve_linked_blocks config action block.Block.raw)
       in
-      bind (resolve_all Vec.empty refs.blocks) (fun blocks ->
-          pure (Some { refs with blocks }))
+      map (fun blocks -> Some { refs with blocks }) (map_s resolve refs.blocks)
 
 let rec collect_tree_ids root =
   let child_ids = children_of root |> Vec.concat_map collect_tree_ids in
