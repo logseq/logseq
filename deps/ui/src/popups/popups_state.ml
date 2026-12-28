@@ -2149,32 +2149,9 @@ let adjacent_tag_reference source pos =
   in
   if Str_util.starts_at source (pos - 2) "]]" then scan (pos - 3) else None
 
-(* Read the saved refs before a title save can resolve a displayed name
-   again. In particular, a journal and an ordinary page can share a title. *)
-let lookup_tag_reference graph uuid name =
-  let* known =
-    match Editor_state.find uuid with
-    | Some block when not (Wire.is_uuid_string name) &&
-                      Str_util.contains block.Model.block_title "[[" ->
-        let* source = Runtime.invoke3 "thread-api/pull" (Wire.String graph)
-          (Wire.String "[{:block/refs [:block/uuid :block/title :block/name]}]")
-          (Title_refs.uuid_lookup uuid) in
-        Outliner_ops.check_loader_result source;
-        let lookup = Fuzzy.lowercase_host name in
-        let matches node =
-          List.exists (fun field ->
-            Option.exists (fun label -> Fuzzy.lowercase_host label = lookup)
-              (Wire.map_get_string node field)) ["block/name"; "block/title"] in
-        Js.Promise.resolve (Option.bind (Wire.get source "block/refs")
-          (fun refs -> List.find_opt matches (Wire.elems refs)))
-    | _ -> Js.Promise.resolve None in
-  match known with
-  | Some target -> Js.Promise.resolve target
-  | None -> Sdk_util.get_by_id_for_repo graph (Wire.page_ref name)
-
 let resolve_tag_reference graph uuid raw =
   let name = S.trim raw in
-  let* target = lookup_tag_reference graph uuid name in
+  let* target = Outliner_ops.lookup_page_reference ~origin_repo:graph uuid name in
   Outliner_ops.check_loader_result target;
   if graph <> repo () then Js.Promise.resolve Wire.Nil else
   let target_id = Wire.map_get_uuid target "block/uuid" in
@@ -2182,9 +2159,17 @@ let resolve_tag_reference graph uuid raw =
     | Some id -> Some (raw, id)
     | None when raw <> name -> Some (raw, name)
     | None -> None in
-  let* saved = match Outliner_ops.take_pending_save_for uuid with
-    | Some save -> Outliner_ops.save_pending_result ?resolved_ref save
-    | None -> Js.Promise.resolve None in
+  (* A keystroke during parsing replaces the queued revision. Carry the
+     same identity into its replacement until the link is persisted. *)
+  let rec persist () =
+    match Outliner_ops.take_pending_save_for uuid with
+    | None -> Js.Promise.resolve None
+    | Some save ->
+        let* result = Outliner_ops.save_pending_result ?resolved_ref save in
+        if Option.is_none result && Option.is_some resolved_ref && graph = repo ()
+           && Option.is_some (Outliner_ops.pending_autosave_revision uuid)
+        then persist () else Js.Promise.resolve result in
+  let* saved = persist () in
   if Option.is_some target_id || graph <> repo () then Js.Promise.resolve target
   else
     (* A new link materializes on save. If more typing superseded that

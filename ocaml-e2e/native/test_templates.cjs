@@ -152,7 +152,7 @@ test('native empty template leaves the editor ready and explains how to add cont
 }));
 
 test('native tag completion targets only the immediately preceding reference', () => withHost(async fixture => {
-  const { state, type, key, add, tag, invoke, waitText, journal } = await editor(fixture);
+  const { state, type, key, add, tag, invoke, waitText, input, journal } = await editor(fixture);
   const task = await invoke('q', ['[:find ?t . :where [?t :db/ident :logseq.class/Task]]']);
   const field = (entity, name) => entity.map.find(([k]) => k.kw === name)?.[1];
   const lookup = name => invoke('get-case-page', name);
@@ -200,6 +200,20 @@ test('native tag completion targets only the immediately preceding reference', (
   const block = await lookup({ uuid });
   assert.equal(field(block, 'block/title'), '[[' + project.uuid + ']]');
   assert.equal(field(block, 'block/tags'), undefined);
+
+  // Master keeps the inline hashtag and still tags the adjacent reference.
+  await key('Escape');
+  await key('Escape');
+  await add(journal);
+  const inline = { uuid: (await state()).editing.uuid };
+  await type('[[Inline]]');
+  await type('#');
+  await type('Task');
+  await waitText('Task');
+  await input('key', { key: 'Return', modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl'] });
+  await waitFor('inline and adjacent tags', 5000, async () =>
+    await tagged('Inline') && await tagged(inline));
+  assert.equal((await state()).editing.text, '[[Inline]]#Task');
 }));
 
 test('native tag templates keep independent ordered copies on each target', () => withHost(async fixture => {

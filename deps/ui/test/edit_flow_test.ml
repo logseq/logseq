@@ -7562,7 +7562,10 @@ let test_adjacent_tag_completion (h : host) =
   let day = "Dec 18th, 2024" in
   let journal = "22222222-2222-4222-8222-222222222222" in
   let entity uuid title = W.Map [W.kw "block/uuid", W.Uuid uuid;
+                                W.kw "block/name", W.String (String.lowercase_ascii title);
                                 W.kw "block/title", W.String title] in
+  let block_id = "33333333-3333-4333-8333-333333333333" in
+  let refs = ref [] and type_during_lookup = ref false in
   let saved = ref None and ops = ref [] in
   Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
     match name, args with
@@ -7574,14 +7577,20 @@ let test_adjacent_tag_completion (h : host) =
         Js.Promise.resolve W.Nil
     | "thread-api/get-case-page", _ -> Js.Promise.resolve (entity page day)
     | "thread-api/pull", [_; _; W.Array [W.Keyword "block/uuid"; W.Uuid "b1"]] ->
-        Js.Promise.resolve (W.Map [W.kw "block/refs", W.List [entity page day]])
+        Js.Promise.resolve (W.Map [W.kw "block/refs", W.List !refs])
     | "thread-api/get-blocks", [_; W.Array [request]]
       when W.map_get_string request "id" = Some "Missing" ->
         Js.Promise.reject (Failure "reference lookup failed")
     | "thread-api/get-blocks", [_; W.Array [request]] ->
+        if !type_during_lookup && W.map_get_uuid request "id" = Some journal then begin
+          type_during_lookup := false;
+          Editor_actions.update_model "b1" (fun m -> Edit_model.splice m m.caret m.caret " more");
+          Ops.schedule_save "b1" (A.live_buffer "b1")
+        end;
         let target = match W.map_get_uuid request "id" with
           | Some id when id = day || id = journal -> entity journal day
           | Some id when id = page -> entity page day
+          | Some id when id = block_id -> entity block_id day
           | Some "Fresh" when Option.is_some !saved -> entity page "Fresh"
           | _ -> W.Nil in
         Js.Promise.resolve (W.List [W.Map [W.kw "block", target]])
@@ -7623,10 +7632,54 @@ let test_adjacent_tag_completion (h : host) =
     Js.Promise.resolve ()
   in
   let* () = collision day "" journal "a new journal link saves and tags the same day" in
+  refs := [entity journal day];
+  let text = "[[" ^ day ^ "]] more" in
+  Editor_actions.update_model "b1" (fun m -> Edit_model.splice m m.caret m.caret " more");
+  Ops.schedule_save "b1" text;
+  let* () = Ops.flush_pending_save () in
+  check "continued typing keeps the tagged journal UUID"
+    (!saved = Some ("[[" ^ journal ^ "]] more"));
+  let iso = "2024-12-18" in
+  refs := [entity journal iso];
+  let* () = collision iso ("[[" ^ journal ^ "]]") journal
+      "an existing journal keeps its UUID with a custom date format" in
+  Ops.schedule_save "b1" ("[[" ^ iso ^ "]] more");
+  let* () = Ops.flush_pending_save () in
+  check "continued typing preserves custom journal references"
+    (!saved = Some ("[[" ^ journal ^ "]] more"));
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "" ];
+  refs := [];
+  ops := [];
+  saved := None;
+  type_during_lookup := true;
+  choose day;
+  let* () = h.wait_ms 25 in
+  let* () = Ops.flush_pending_save () in
+  check "superseding the first save keeps the selected reference"
+    (tagged journal && !saved = Some ("[[" ^ journal ^ "]] more"));
+  refs := [W.Map [W.kw "block/uuid", W.Uuid block_id; W.kw "block/title", W.String day]];
+  let* () = collision day ("[[" ^ block_id ^ "]]") journal
+      "a saved UUID block with the same title cannot take a named page tag" in
+  refs := [entity page day];
   let* () = collision day ("[[" ^ page ^ "]]") page
       "a saved ordinary page reference wins over a same-title journal" in
+  refs := [entity page "movie"; entity journal "Movie"];
+  let* () = collision "Movie" ("[[" ^ page ^ "]] [[" ^ journal ^ "]]") journal
+      "case-distinct page titles keep separate tag targets" in
+  Ops.schedule_save "b1" "[[movie]] [[Movie]] more";
+  let* () = Ops.flush_pending_save () in
+  check "saving case-distinct page names preserves both identities"
+    (!saved = Some ("[[" ^ page ^ "]] [[" ^ journal ^ "]] more"));
+  refs := [];
   let* () = collision (" " ^ day ^ " ") "" journal
       "the saved reference and lookup both trim whitespace inside brackets" in
+  refs := [entity "44444444-4444-4444-8444-444444444444" day];
+  let* rejected =
+    (let* _ = Ops.block_map_parsed "b1" ("[[" ^ day ^ "]]") in Js.Promise.resolve false)
+    |> Js.Promise.catch (fun _ -> Js.Promise.resolve true) in
+  check "a disappeared stored target is never minted as a new page" rejected;
+  refs := [];
   ops := [];
   choose "Missing";
   let* () = h.wait_ms 25 in

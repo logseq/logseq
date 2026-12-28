@@ -30,6 +30,7 @@ val invalidate_autosave : string -> unit
 val saves_in_flight : string -> bool
 val after_saves : string -> (unit -> unit) -> unit
 val await_saves : string -> unit Js.Promise.t
+val lookup_page_reference : origin_repo:string -> string -> string -> Wire.t Js.Promise.t
 val block_map_parsed_source :
   ?page:bool ->
   origin_repo:string ->
