@@ -15821,6 +15821,9 @@ let test_offloaded_title_checksum_survives_hydration () =
   check_digest "server snapshot" "520f1b407ce46f48" offload;
   check_digest "hydrated client" "520f1b407ce46f48"
     (Datascript.with_tx offload.db_after [ Add (e, "block/title", String title) ]);
+  check_digest "stale hydrated cache" "520f1b407ce46f48"
+    (Datascript.with_tx offload.db_after
+       [ Add (e, "block/title", String (String.make 4101 'b')) ]);
   let legacy = Datascript.db_with [ Add (e, attr, Sync_large_title.large_title_object "old" "txt") ]
       offload.db_after in
   check_digest "legacy hydrated client" (Db_sync_checksum.recompute_checksum legacy)
