@@ -1455,7 +1455,10 @@ test('native-split-browser-navigation-and-restore', { skip: process.platform !==
         const journal = (await send('state')).journals[0];
         return journal && (await nodes()).find(n => n.parentBlockUuid === journal.uuid);
       });
+      const journalRoute = (await send('state')).route;
       await drop(pointIn(note.rect), { text: 'Quotation from browser' });
+      await send('wait');
+      assert.equal((await send('state')).route, journalRoute, 'returning focus keeps the current journal route');
       const quote = await waitFor('quoted text with source', 5000, async () => {
         const blocks = (await send('state')).journals[0].blocks;
         return blocks[0]?.title === 'Quotation from browser\n\n— ' + origin + '/two' &&
