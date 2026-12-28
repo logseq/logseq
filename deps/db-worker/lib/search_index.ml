@@ -1405,10 +1405,25 @@ let backfill_navigation db graph_db ~after ~last =
               (Datascript.entity graph_db (Lookup_ref ("block/uuid", Uuid id)))
         | _ -> ()) rows)
 
+let query_source_value (block : Ev.node) : bool =
+  let db =
+    match block with
+    | Ev.Batch (db, _, _, _) -> Some db
+    | Ev.E { db; _ } -> Some db
+    | Ev.P _ -> None
+  in
+  match db, Ev.value block "logseq.property/created-from-property" with
+  | Some db, Some (Ref property_id) -> (
+      match Seq.uncons (datoms db Eavt ~e:property_id ~a:"db/ident" ()) with
+      | Some (d, _) -> d.v = Keyword "logseq.property/query"
+      | None -> false)
+  | _ -> false
+
 let block_to_index ?(include_vector_title = false) (block : Ev.node) : index_item option =
   let uuid = Ev.uuid block in
   let title_raw = Ev.title block in
   if Ev.closed_value block
+     || query_source_value block
      || (match title_raw with Some t when Fz.utf16_length t > 10000 -> true | _ -> false)
      || is_blank_opt title_raw
   then None
