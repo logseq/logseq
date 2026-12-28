@@ -506,7 +506,13 @@ let reorder_retract_entity (tx_data : Wire.t list) : Wire.t list =
 let resolve_eid ?memo (db_before : db) (db_after : db) ~(retract : bool)
     (e : Wire.t) : Wire.t option =
   let compute () =
-    if retract then eid_lookup db_before e
+    if retract then
+      (* Derived pipeline retractions can target an entity created by the
+         original transaction. That entity is absent from db_before, so
+         resolve it from db_after instead of dropping the retraction. *)
+      match eid_lookup db_before e with
+      | Some _ as r -> r
+      | None -> eid_lookup db_after e
     else
       match eid_lookup db_before e with
       | Some _ as r -> r

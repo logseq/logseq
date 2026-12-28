@@ -18082,6 +18082,41 @@ let test_normalized_local_tx_preserves_schema_references () =
     (Db_sync_checksum.recompute_checksum (Conn.db source)
      = Db_sync_checksum.recompute_checksum (Conn.db replica))
 
+let test_normalized_tx_preserves_retraction_on_new_entity () =
+  let conn = Db_test_util.create_conn () in
+  let db_before = Conn.db conn in
+  let uuid = fresh_uuid () in
+  let creation =
+    Db_tx.with_report ~tx_meta:[] db_before
+      [ Add (Temp_id "new-block", "block/uuid", Uuid uuid)
+      ; Add (Temp_id "new-block", "block/title", String "temporary") ]
+  in
+  let created =
+    match entity creation.db_after (Lookup_ref ("block/uuid", Uuid uuid)) with
+    | Some e -> e
+    | None -> failwith "created entity missing"
+  in
+  let retraction =
+    Db_tx.with_report ~tx_meta:[] creation.db_after
+      [ Retract (Entity_id created.id, "block/title", None) ]
+  in
+  let normalized =
+    Db_normalize.normalize_tx_data retraction.db_after db_before
+      (Db_normalize.wire_of_datoms (creation.tx_data @ retraction.tx_data))
+  in
+  check "retraction on an entity created in the same transaction survives normalization"
+    (List.exists
+       (fun item ->
+          match item with
+          | Wire.Array (op :: target :: attr :: _)
+            when op = kw "db/retract" && attr = kw "block/title" -> (
+              match target with
+              | Wire.Array [ lookup_attr; Wire.Uuid u ] ->
+                  lookup_attr = kw "block/uuid" && u = uuid
+              | _ -> false)
+          | _ -> false)
+       normalized)
+
 let test_unicode_checksum_matches_cljs_replay () =
   let schema = Datascript.schema_of_edn_string "{:block/uuid {:db/unique :db.unique/identity}}" in
   let uuid = Uuid "0180a55d-0000-7000-0000-000000000001" in
@@ -22511,6 +22546,8 @@ let () =
     [ ( "checksum-invariants"
       , [ Alcotest.test_case "normalized-local-tx-preserves-schema-references" `Quick
             test_normalized_local_tx_preserves_schema_references
+        ; Alcotest.test_case "normalized-tx-preserves-retraction-on-new-entity" `Quick
+            test_normalized_tx_preserves_retraction_on_new_entity
         ; Alcotest.test_case "unicode-snapshot-and-journal-match-cljs" `Quick
             test_unicode_checksum_matches_cljs_replay
         ; Alcotest.test_case "incremental-counts-entity-with-two-uuids" `Quick
