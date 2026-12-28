@@ -2,6 +2,7 @@ type t =
   | Version
   | Graph of Graph.action
   | List of List_command.action
+  | Batch of Cli_primitive.repo * Global_opts.t * string
   | Upsert of Upsert.action
   | Remove of Remove.action
   | Search of Search.action
@@ -41,6 +42,10 @@ let build config request =
     | List parsed ->
         Error.bind (List_command.build config request.globals parsed)
           (fun action -> Ok (List action))
+    | Batch text -> (
+        match config.Cli_config.repo with
+        | Some repo -> Ok (Batch (repo, request.globals, text))
+        | None -> Error (Error.missing_repo "repo is required for upsert"))
     | Upsert parsed ->
         Error.bind (Upsert.build config request.globals parsed) (fun action ->
             Ok (Upsert action))
@@ -98,6 +103,7 @@ let execute action config =
            (Message (version_output ())))
   | Graph action -> Graph.execute action config
   | List action -> List_command.execute action config
+  | Batch (_, globals, text) -> Batch_upsert.execute config globals text mode
   | Upsert action -> Upsert.execute action config
   | Remove action -> Remove.execute action config
   | Search action -> Search.execute action config
@@ -124,12 +130,14 @@ let requires_missing_graph = function
 
 let repo = function
   | Graph a -> Graph.repo a
+  | Batch (repo, _, _) -> Some repo
   | Upsert a -> Some (Upsert.repo a)
   | Sync (Sync.Sync_download { repo; _ }) -> Some repo
   | _ -> None
 
 let graph = function
   | Graph a -> Graph.graph a
+  | Batch (repo, _, _) -> Some (Cli_config.repo_to_graph repo)
   | Upsert a -> Some (Upsert.graph a)
   | Sync (Sync.Sync_download { graph; _ }) -> Some graph
   | _ -> None

@@ -679,6 +679,7 @@ let shell_contents (ms : Model.t Signal.signal) : t =
     ; overlays ms
     ; Block_selection.marquee
     ; Drag_drop.Preview.view ~flush:Runtime.flush
+        ~font_family:Settings_state.application_font_family ~text_width:Platform.text_width
     ; Lui_elements.scoped (fun popup_ctx -> Plugin_popup_view.overlay popup_ctx)
     ; help_area ms
     ; reactive ~equal:(fun (a : Model.t) (b : Model.t) ->

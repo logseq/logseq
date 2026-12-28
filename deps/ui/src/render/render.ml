@@ -324,7 +324,7 @@ let code_block_actions ~self ~instance_key ~calc lang =
         ~style_class:"select-language"
         ~accessibility_identifier:("code-language-" ^ self)
         ~text:
-          (if lang <> "" then lang
+          (if lang <> "" then Code_mirror.language_label lang
            else I18n.t "editor/code-language-placeholder")
         ~icon:(`app "chevron-down") ~icon_placement:`trailing
         ~on_press:(fun _ -> Code_mirror.open_lang_picker self)

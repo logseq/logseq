@@ -118,4 +118,5 @@ Use `logseq` to inspect and edit graph entities, run Datascript queries, and con
 - `remove asset` accepts one asset block via `--id` or `--uuid`. It removes the block from the graph and leaves the file for undo and graph cleanup.
 - `show --id` and `remove block --id` accept one positive db/id or a bracketed list such as `'[123,456]'`. Their id parser splits integers on commas or whitespace; it does not parse EDN.
 - `upsert block` enters update mode when `--id` or `--uuid` is provided.
+- To embed block 194 in an existing block 195, run `logseq upsert block --graph my-graph --id 195 --update-properties '{:block/link 194}'`. Use the placeholder block's ID for `--id` and the source block's ID for `:block/link`. Both IDs must belong to the same graph.
 - If `logseq` reports that it doesn’t have read/write permission for `root-dir`, then check filesystem permissions or set `LOGSEQ_CLI_ROOT_DIR`.

@@ -1,7 +1,6 @@
 (* logseq.common.util — misc shared helpers used by the graph-parser port.
    1:1 ports of the corresponding cljs fns; several delegate to the platform
-   spec or to already-ported modules (Ldb.page_name_sanity_lc,
-   Date_time_util.time_ms). *)
+   spec or to already-ported modules (Date_time_util.time_ms). *)
 
 open Datascript
 
@@ -375,7 +374,10 @@ let wrapped_by_parens (v : string) : bool =
 let zero_pad (n : int) : string = if n < 10 then "0" ^ string_of_int n else string_of_int n
 
 (* common-util/remove-boundary-slashes *)
-let remove_boundary_slashes (s : string) : string = Ldb.remove_boundary_slashes s
+let remove_boundary_slashes s =
+  let s = if String.length s > 0 && s.[0] = '/' then String.sub s 1 (String.length s - 1) else s in
+  let n = String.length s in
+  if n > 0 && s.[n - 1] = '/' then String.sub s 0 (n - 1) else s
 
 (* common-util/split-namespace-pages *)
 let split_namespace_pages (title : string) : string list =
@@ -404,8 +406,9 @@ let decode_url_escapes (pathname : string) : string =
       | None -> encoded)
     pathname
 
-let page_name_sanity (s : string) : string = Ldb.page_name_sanity s
-let page_name_sanity_lc (s : string) : string = Ldb.page_name_sanity_lc s
+(* common-util/page-name-sanity: boundary slashes + NFC. *)
+let page_name_sanity s = Unicode.nfc (remove_boundary_slashes s)
+let page_name_sanity_lc s = page_name_sanity (Unicode.lowercase s)
 let safe_page_name_sanity_lc (s : string) : string = page_name_sanity_lc s
 
 (* common-util/capitalize-all *)

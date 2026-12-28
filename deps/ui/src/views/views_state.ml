@@ -173,6 +173,7 @@ type inst =
   ; watch_entities : (string, unit) Hashtbl.t
   ; gallery_display_request : Ui_effect.request
   ; gallery_asset_request : Ui_effect.request
+  ; header_widths : (string, int) Hashtbl.t
   ; gallery_width : int Signal.state
   }
 
@@ -277,6 +278,7 @@ let make_with_state ?staging_current ~sched ~kind ~feature ~owner state : inst =
   ; watch_entities = Hashtbl.create 64
   ; gallery_display_request = Ui_effect.request ()
   ; gallery_asset_request = Ui_effect.request ()
+  ; header_widths = Hashtbl.create 8
   ; gallery_width = Signal.state sched 0
   }
 

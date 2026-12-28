@@ -218,6 +218,7 @@ type inst = {
   watch_entities : (string, unit) Hashtbl.t;
   gallery_display_request : Ui_effect.request;
   gallery_asset_request : Ui_effect.request;
+  header_widths : (string, int) Hashtbl.t;
   gallery_width : int Signal.state;
 }
 val empty_vstate : unit -> vstate

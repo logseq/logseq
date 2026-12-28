@@ -77,11 +77,11 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
           let contents = { title = I18n.t "page/contents"; icon = "list";
                            target = Document (L.Page "Contents") } in
           contents :: List.filter (function
-            | { target = Document (L.Page _); title; _ } -> Fuzzy.lowercase title <> "contents"
+            | { target = Document (L.Page _); title; _ } -> Fuzzy.lowercase_host title <> "contents"
             | _ -> true) rows
       | Ready (_, rows) when not (List.exists (function
           | { target = Document (L.Page _); title = name; _ } ->
-              Fuzzy.lowercase name = Fuzzy.lowercase title
+              Fuzzy.lowercase_host name = Fuzzy.lowercase_host title
           | _ -> false) rows) ->
           rows @ [{ title = I18n.t1 "split.search/create-page" title;
              icon = "plus"; target = Create title }]

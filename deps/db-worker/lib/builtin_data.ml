@@ -244,6 +244,7 @@ let built_in_properties : builtin_property list =
     ; title = Some "Closed value property"
     ; attribute = Some "block/closed-value-property"
     ; schema = [ "type", Keyword "entity"
+      ; "cardinality", Keyword "many"
       ; "public?", Bool false
       ; "hide?", Bool true ]
     ; queryable = None
