@@ -1042,6 +1042,10 @@ let () =
   check "page identity distinguishes long s under Unicode matching"
     (Db_content.replace_page_ref "[[Notes]] [[Noteſ]] [[NOTES]]" "Notes" "id1"
      = "[[id1]] [[Noteſ]] [[id1]]");
+  check "page names normalize accents and trim one slash per boundary"
+    (Common_util.page_name_sanity "/Café/中😀/" = "Café/中😀"
+     && Ldb.page_name_sanity_lc "/Café/中😀/" = "café/中😀"
+     && Common_util.page_name_sanity "//Notes//" = "/Notes/");
   check "graph keys use UTF-8 and round trip"
     (Graph_dir.encode_graph_dir_name "中😀" = key
      && Graph_dir.decode_canonical_graph_dir_key key = Some "中😀"
@@ -1179,6 +1183,18 @@ let () =
   graph_store_cache_policy_restore_test ();
   graph_close_recovery_tests ();
   service_retry_tests ();
+  let log_rebase_error code =
+    let exn = Dispatcher.Exn_info ("rebase", [ Wire.keyword "error", Wire.keyword code ]) in
+    Db_tx.log_transact_failed
+      [ "db-sync/suppress-stale-rebase-transact-failed-log?", Datascript.Bool true ] [] exn
+  in
+  let before = Worker_log.entries () in
+  log_rebase_error "entity-id/missing";
+  check "stale rebase skips missing entity errors" (Worker_log.entries () = before);
+  log_rebase_error "transact/unique";
+  let after = Worker_log.entries () in
+  check "stale rebase logs other errors"
+    (after <> before && (List.hd (List.rev after)).message = "transact-failed");
   check "registered q" (Dispatcher.registered "thread-api/q");
   check "not registered" (not (Dispatcher.registered "thread-api/nope"));
   (* cljs (throw (ex-info "not found thread-api: ...")) — a synchronous
