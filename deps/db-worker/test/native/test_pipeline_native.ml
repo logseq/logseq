@@ -4100,6 +4100,47 @@ let test_display_type_content_ref_semantics () =
              (Ldb.value block "logseq.property.node/display-type" = Some (Keyword "quote"))
        | None -> check "quote formula keeps quote display type" false))
 
+(* ---------- cli-autocomplete-draft-preserves-existing-relations ---------- *)
+let test_cli_autocomplete_draft_preserves_existing_relations () =
+  let conn =
+    Db_test_util.create_pipeline_conn_with_blocks
+      ~pages_and_blocks:
+        [ Db_test_util.
+            { page = { default_page with pg_title = Some "Home" }; blocks = [] }
+        ; Db_test_util.
+            { page = { default_page with pg_title = Some "Alpha" }; blocks = [] } ]
+      ()
+  in
+  let home = Option.get (Ldb.get_page (db_of conn) (String "Home")) in
+  let alpha = Option.get (Ldb.get_page (db_of conn) (String "Alpha")) in
+  let id = Common_uuid.new_block_id () in
+  let draft_title = "[[Alpha]] draft #DraftTag" in
+  with_transact_pipeline (fun () ->
+      cli_apply conn
+        [ cli_insert_input_op [ cli_block_wire id "[[Alpha]]" [] ] (uuid_of home) ];
+      Alcotest.(check (list int)) "draft fixture starts with alpha ref"
+        [ alpha.id ] (refs_sorted (db_of conn) id);
+      let draft_opts =
+        Wire.kw_map
+          [ "outliner-op", Wire.Keyword "save-block"
+          ; "logseq.outliner.input/parse-options",
+            Wire.kw_map
+              [ "logseq.outliner.input/preserve-existing-relations?", Wire.Bool true ] ]
+      in
+      ignore
+        (Outliner_op.apply_ops_batch conn
+           [ cli_save_input_op id draft_title [] ] draft_opts);
+      let expected_title = Page_ref.to_page_ref (uuid_of alpha) ^ " draft #DraftTag" in
+      Alcotest.(check (option string)) "autocomplete draft title keeps the unconfirmed query"
+        (Some expected_title) (raw_title_of_uuid (db_of conn) id);
+      Alcotest.(check (list int)) "autocomplete draft preserves existing refs"
+        [ alpha.id ] (refs_sorted (db_of conn) id);
+      check "autocomplete draft does not materialize its tag query"
+        (List.length
+           (List.of_seq
+              (datoms (db_of conn) Avet ~a:"block/title" ~v:(String "DraftTag") ()))
+        = 0))
+
 (* ---------- cli-batch-creates-task-and-tag-refs ---------- *)
 let test_cli_batch_creates_task_and_tag_refs () =
   let conn =
@@ -5471,6 +5512,7 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "cli-missing-source-or-target-does-not-materialize-pages" `Quick test_cli_missing_source_or_target_does_not_materialize_pages;
     Alcotest.test_case "cli-updates-preserve-uuid-links-and-display-literals" `Quick test_cli_updates_preserve_uuid_links_and_display_literals;
     Alcotest.test_case "display-type-content-ref-semantics" `Quick test_display_type_content_ref_semantics;
+    Alcotest.test_case "cli-autocomplete-draft-preserves-existing-relations" `Quick test_cli_autocomplete_draft_preserves_existing_relations;
     Alcotest.test_case "cli-batch-creates-task-and-tag-refs" `Quick test_cli_batch_creates_task_and_tag_refs;
     Alcotest.test_case "cli-batch-rebuilds-multiple-node-properties-and-retracts-old-refs" `Quick test_cli_batch_rebuilds_multiple_node_properties_and_retracts_old_refs;
     Alcotest.test_case "cli-canonical-links-survive-ref-rebuilding" `Quick test_cli_canonical_links_survive_ref_rebuilding;
