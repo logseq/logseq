@@ -681,6 +681,17 @@ let strip_edge_dots (s : string) : string =
 let within_snippet_budget text =
   Unicode.js_length (strip_highlight_markers text) <= max_snippet_length
 
+let bound_plain_snippet text =
+  let total = Unicode.js_length text in
+  if total <= max_snippet_length then text
+  else
+    let content_len = max 0 (max_snippet_length - Array.length ellipsis_u) in
+    let units =
+      if Worker_text.native_utf8_strings then U16.sub_utf8 text total 0 content_len
+      else U16.sub_u (U16.of_string text) 0 content_len
+    in
+    U16.to_string units ^ snippet_ellipsis
+
 let ensure_highlighted_snippet (snippet : string option) (title : string option)
     (q : string) : string option =
   let base = match snippet with Some s -> Some s | None -> title in
@@ -803,7 +814,10 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                 && not (keep_result_tail result ends_with)
              then Some (result ^ "...")
              else Some result
-         | _ -> base)
+         | _ ->
+             (match text' with
+              | Some text_s -> Some (bound_plain_snippet text_s)
+              | None -> base))
 
 (* ---- fts match input ---- *)
 

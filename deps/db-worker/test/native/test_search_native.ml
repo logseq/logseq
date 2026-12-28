@@ -218,7 +218,15 @@ let test_ensure_highlighted_snippet_keeps_existing () =
   in
   check "oversized highlighted snippet is bounded" (String.length result < 1000);
   check "oversized highlighted snippet keeps the match"
-    (re_find (mk_open ^ "needle" ^ mk_close) result)
+    (re_find (mk_open ^ "needle" ^ mk_close) result);
+  let unmatched_title = "unrelated " ^ filler ^ " terminal-tail" in
+  let unmatched =
+    Option.value
+      (Search_index.ensure_highlighted_snippet None (Some unmatched_title) "needle")
+      ~default:"<nil>"
+  in
+  check "unmatched oversized title is bounded" (String.length unmatched < 1000);
+  check "unmatched oversized title ends with ellipsis" (ends_with unmatched ellipsis)
 
 let test_ensure_highlighted_snippet_preserves_original_title_case () =
   let snippet =
