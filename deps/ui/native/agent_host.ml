@@ -132,7 +132,7 @@ let start ~principal ~source ~permissions ~root ~once =
   session
 
 let implemented =
-  [Discover; Context; Panes; Focus; Plugin_actions; Open_plugin; Page; Block; Search; Pages; Tags; Properties; Open_page; Open_block; Insert; Move; Upsert]
+  [Discover; Context; Panes; Focus; Plugin_actions; Open_plugin; Page; Block; Search; Pages; Tags; Properties; Open_page; Open_block; Insert; Tasks; Move; Upsert]
 
 let focus_pane s id =
   if Option.is_none (find_pane s id) then reject Missing;
@@ -291,13 +291,13 @@ let execute ~select ~read_state ~focus ~valid session name args =
       | Page | Block | Search | Pages | Tags | Properties ->
           Agent_graph.query ~repo:s.repo ~root:g.root ~expired:(fun () -> not (valid ())) tool args
       | Open_page | Open_block -> navigate s session tool.op args guard
-      | Insert | Upsert | Move -> mutate session s guard tool args in
+      | Insert | Tasks | Upsert | Move -> mutate session s guard tool args in
     (match tool.op with
      | Open_page | Open_block | Focus | Open_plugin ->
          let after = read_state () in
          if binding after <> g.binding || not (Atomic.get g.live) then reject Stale;
          g.context <- None
-     | Insert | Upsert | Move -> ignore (guard ())
+     | Insert | Tasks | Upsert | Move -> ignore (guard ())
      | _ -> if guard () <> s then reject Stale);
     let output = checked_output tool value in
     if session.once && g.principal = Mcp && tool.op <> Discover then revoke session;
@@ -335,7 +335,7 @@ let expose session =
   let call name args =
     let cancelled = Native_mcp_transport.cancellation requests in
     let timeout = match List.find_opt (fun t -> t.name = name) tools with
-      | Some {op=(Insert|Move|Upsert); _} -> deadline_ms + approval_ms
+      | Some {op=(Insert|Tasks|Move|Upsert); _} -> deadline_ms + approval_ms
       | _ -> deadline_ms in
     let clock = Mtime_clock.counter () in
     let valid () = not (cancelled ()) && Mtime.Span.to_float_ns (Mtime_clock.count clock) < float timeout *. 1e6 in

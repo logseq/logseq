@@ -1859,6 +1859,49 @@ for (const steer of [false, true]) {
     { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(fixture => studyPlan(fixture, steer)));
 }
 
+test('native-agent-create-page-tasks-and-search',
+  { skip: process.env.LOGSEQ_AGENT_E2E !== '1' }, () => withHost(async fixture => {
+    const send = (op, args = {}) => request(fixture, op, args);
+    const nodes = async () => (await send('tree', { visible: true })).nodes;
+    const click = async prefix => {
+      const node = await waitFor(prefix, 8000, async () =>
+        (await nodes()).find(n => n.identifier?.startsWith(prefix)));
+      await send('click', { target: { identifier: node.identifier } });
+    };
+    await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+    const { repo } = await send('state');
+    await click('split-add');
+    const id = await splitQuery(send, 'Chats');
+    await send('key', { key: 'Return' });
+    await click('chats-' + id + '-signin');
+    await click('chats-' + id + '-access');
+    const source = (await nodes()).find(n => n.identifier?.startsWith('agent-source-') &&
+      n.identifier !== 'agent-source-' + id);
+    await click(source.identifier);
+    for (const item of ['read', 'graph', 'whole', 'write', 'issue']) await click('agent-' + item);
+    await click('chats-' + id + '-draft');
+    await send('type', { text: 'Create the launch page and tasks, then search.' });
+    await send('key', { key: 'Return' });
+    await click('agent-approve-');
+    await waitFor('task preview', 8000, async () => (await nodes()).some(n => n.text?.includes('Review launch notes')));
+    const count = async () => (await send('invoke', { name: 'thread-api/q', args: [repo, [
+      '[:find (count ?b) . :where [?b :block/page ?p] [?p :block/title "Launch checklist"] ' +
+      '[?b :logseq.property/status ?s] [?s :db/ident :logseq.property/status.todo]]',
+    ]] })).wire;
+    assert.ok(!(await count()));
+    await click('agent-approve-');
+    await waitFor('search results', 10000, async () => (await nodes()).some(n => n.text === 'Found both tasks'));
+    assert.equal(await count(), 2);
+    await click('chats-' + id + '-new');
+    await click('chats-' + id + '-history');
+    const saved = await waitFor('saved launch conversation', 5000, async () =>
+      (await nodes()).find(n => n.identifier?.startsWith('chats-' + id + '-') &&
+        n.text?.startsWith('Create the launch page')));
+    await click(saved.identifier);
+    await waitFor('page title in chat history', 5000, async () =>
+      (await nodes()).some(n => n.text === '[[Launch checklist]]'));
+  }));
+
 function capturePixels(fixture) {
   const scene = join(captureDir, 'scene');
   const pixels = async () => {

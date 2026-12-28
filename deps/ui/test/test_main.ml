@@ -8745,7 +8745,7 @@ let test_chat_registration () =
   let module C = Chats_client in
   let module J = Js.Json in
   let sent = ref None in
-  let write line = sent := Option.map J.parseExn line in
+  let write cmd = sent := cmd in
   let worker : C.worker = {provider=ChatGPT; write; pending=None} in
   let login () =
     Hashtbl.add C.workers ChatGPT worker;

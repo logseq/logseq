@@ -258,6 +258,7 @@
  :agent-access/write "Propose edits for my approval"
 
  :agent-access/ids "Block IDs"
+ :agent-access/create-tasks "Create tasks"
  :agent-access/insert "Insert outline"
  :agent-access/move "Move blocks"
  :agent-access/upsert "Create pages or update blocks"
@@ -301,7 +302,6 @@
  :chats/network "Couldn’t connect to the model service. Check the connection and try again."
  :chats/new "New chat"
  :chats/no-models "No local models found. Install a model in Ollama and try again."
- :chats/node "Chats needs Node.js 22 or later in a standard install location."
  :chats/ollama "Connect Ollama"
  :chats/pair "Pairing code"
  :chats/pair-info "Run the command from the Logseq repository on this computer, then paste the pairing code."

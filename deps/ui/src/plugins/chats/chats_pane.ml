@@ -311,7 +311,12 @@ let conversation leaf_id repo ctx ~frame =
     set thread thread'; set messages items; set panel Chat;
     edit D.empty; set paused []; set problem "" in
   let open_thread t =
-    if get phase = Idle && not (get reading || get resolving) then load (fun () -> G.messages repo t) (select (Some t)) in
+    let read () =
+      let* items = G.messages repo t in
+      let* () = Outliner_ops.prefetch_title_refs ~current repo
+          (List.map (fun (m:G.message) -> m.text) items) in
+      Js.Promise.resolve items in
+    if get phase = Idle && not (get reading || get resolving) then load read (select (Some t)) in
   let history () =
     close ();
     match get panel with
@@ -382,12 +387,23 @@ let conversation leaf_id repo ctx ~frame =
           ~padding_horizontal:14 ~padding_vertical:9 ~white_space:`pre_wrap ~value:s []] in
   let answer s =
     column ~gap:4 [Chats_markdown.render s; row [copy s]] in
+  (* Resolve stored page IDs only in the view. A follow-up prompt must not
+     gain access to page titles through the display cache. *)
+  let display text =
+    if not (String.contains text '[') then text else
+    let cache = Render_inline.repo_cache repo in
+    let names,_,_ = Title_refs.scan_title text in
+    let refs = List.filter_map (fun id ->
+      match Hashtbl.find_opt cache.c_uuid_meta id with
+      | Some meta when meta.is_page -> Some (Wire.Uuid id, Wire.String meta.title)
+      | _ -> None) names in
+    Title_refs.breadcrumb_display ~refs:(Some (Wire.Map refs)) text in
   let transcript () =
     list ~key:"messages" ~scroll_end_pin:true ~grow:1. ~min_height:0
       [column ~gap:20 ~padding_vertical:14
         [reactive (fun items ->
            column ~gap:18 (List.map (fun (m : G.message) ->
-             match m.role with User -> question m.text | Assistant -> answer m.text) items))
+             match m.role with User -> question (display m.text) | Assistant -> answer (display m.text)) items))
            (Signal.value messages);
          reactive (function
            | None -> spacer []
