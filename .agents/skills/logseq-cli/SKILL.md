@@ -117,4 +117,5 @@ Use `logseq` to inspect and edit graph entities, run Datascript queries, and con
 - Use `bot scheduled list --bot <name> --output json` to find a UUID. Use `bot scheduled update --bot <name> --uuid <uuid>` with `--content`, `--scheduled`, `--repeat` or `--no-repeat`. Use `bot scheduled cancel --bot <name> --uuid <uuid>` to clear the schedule and keep the source block.
 - `show --id` and `remove block --id` accept one positive db/id or a bracketed list such as `'[123,456]'`. Their id parser splits integers on commas or whitespace; it does not parse EDN.
 - `upsert block` enters update mode when `--id` or `--uuid` is provided.
+- To embed block 194 in an existing block 195, run `logseq upsert block --graph my-graph --id 195 --update-properties '{:block/link 194}'`. Use the placeholder block's ID for `--id` and the source block's ID for `:block/link`. Both IDs must belong to the same graph.
 - If `logseq` reports that it doesn’t have read/write permission for `root-dir`, then check filesystem permissions or set `LOGSEQ_CLI_ROOT_DIR`.
