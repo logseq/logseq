@@ -299,8 +299,12 @@ let init () =
   in
   Ui_services.dom_on_document_event "visibilitychange" (fun _ ->
     if not (Ui_services.dom_document_visible ()) then flush_pending_if_safe ());
+  let flush_pending_for_unload () =
+    if not (Editor_state.structure_pending ()) then
+      ignore (Outliner_ops.flush_pending_save_for_unload ())
+  in
   List.iter
-    (fun event -> Ui_services.dom_on_window_event event (fun _ -> flush_pending_if_safe ()))
+    (fun event -> Ui_services.dom_on_window_event event (fun _ -> flush_pending_for_unload ()))
     [ "pagehide"; "beforeunload" ];
   Ui_services.dom_on_document_event "ls:toast" (fun ev ->
       let text =
