@@ -2606,10 +2606,8 @@ let test_cmdk_revision_retry ~finish =
   let previous_services = !C.services_ref in
   let scheduler = Signal.scheduler () in
   let base = Cmdk_host.services () in
-  let timers = ref [] and searches = ref [] in
+  let timers = ref [] and searches = ref 0 and releases = ref [] in
   let revision = ref 0 in
-  let first_search, release_first, _ = Ui_task.pending () in
-  let second_search, release_second, _ = Ui_task.pending () in
   let empty_results = wmap [ "items", Wire.Array []; "matched-count", Wire.Int 0 ] in
   let services =
     { base with
@@ -2623,9 +2621,11 @@ let test_cmdk_revision_retry ~finish =
     ; invoke =
         (fun name args ->
           match name, args with
-          | "thread-api/search-blocks", [_; Wire.String q; _] ->
-              searches := q :: !searches;
-              if List.length !searches = 1 then first_search else second_search
+          | "thread-api/search-blocks", [_; Wire.String _; _] ->
+              incr searches;
+              let task, release, _ = Ui_task.pending () in
+              releases := !releases @ [ release ];
+              task
           | _ -> Ui_task.resolve (Wire.Array [])) }
   in
   C.services_ref := Some services;
@@ -2638,27 +2638,43 @@ let test_cmdk_revision_retry ~finish =
       pending
   in
   let settle f = ignore (Ui_services.timers_timeout f 0) in
+  let rec pump ticks f =
+    if ticks = 0 then f ()
+    else settle (fun () ->
+        fire_debounce ();
+        pump (ticks - 1) f)
+  in
+  let finish_test () =
+    C.services_ref := previous_services;
+    Signal.stabilize scheduler;
+    finish ()
+  in
   C.set st
-    { C.initial_view with open_ = true; input = "needle"; results_query = "needle"
-                        ; edited = true };
+    { C.initial_view with open_ = true; input = "needle"; results_query = ""
+                        ; move_mode = true; edited = true };
   C.refresh ~clear:false ~coalesce:false st;
-  check "revision fixture starts one search" (List.length !searches = 1);
-  revision := 1;
-  release_first empty_results;
-  settle (fun () ->
-      revision := 2;
-      fire_debounce ();
-      fire_debounce ();
-      settle (fun () ->
-          check "A data revision change retries the open palette query"
-            (List.length !searches = 2);
-          release_second empty_results;
-          settle (fun () ->
-              check "The retried palette query settles"
-                ((C.get st).results_query = "needle");
-              C.services_ref := previous_services;
-              Signal.stabilize scheduler;
-              finish ())))
+  let rec invalidate_round round =
+    if round > 8 then begin
+      check "A continuously invalidated palette query still settles" false;
+      finish_test ()
+    end else
+      pump 2 (fun () ->
+          match !releases with
+          | [] ->
+              check "Palette retry starts another search" false;
+              finish_test ()
+          | release :: rest ->
+              releases := rest;
+              revision := !revision + 1;
+              release empty_results;
+              pump 3 (fun () ->
+                  if (C.get st).results_query = "needle" then begin
+                    check "A continuously invalidated palette query still settles" true;
+                    check "Palette retries invalidated searches" (!searches > 1);
+                    finish_test ()
+                  end else invalidate_round (round + 1)))
+  in
+  invalidate_round 0
 
 let test_cmdk_enter_pending ~finish =
   let module C = Cmdk_state in

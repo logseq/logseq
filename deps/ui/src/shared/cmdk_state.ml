@@ -1160,7 +1160,11 @@ let enqueue_search st repo gen current work =
   | Some (graph, _) when graph = repo -> st.next_search := Some start
   | _ -> st.next_search := None; start ()
 
-let rec refresh ?(clear = true) ?(coalesce = false) st =
+(* Revision freshness is best-effort: sustained writes can otherwise starve
+   the palette forever, even though every worker reply is a coherent snapshot. *)
+let max_revision_retries = 3
+
+let rec refresh_with_revision_retries revision_retries ?(clear = true) ?(coalesce = false) st =
   let v = get st in
   let gen = Ui_effect.issue st.req in
   if clear then begin
@@ -1179,12 +1183,15 @@ let rec refresh ?(clear = true) ?(coalesce = false) st =
         && st.svs.Svs.repo () = Some repo
         && (v.filter <> Some G_current_page || st.svs.Svs.route_page_uuid () = route)
       in
+      let accept_stale_revision = revision_retries >= max_revision_retries in
       let current () =
-        same_request () && st.svs.Svs.search_revision () = revision
+        same_request ()
+        && (accept_stale_revision || st.svs.Svs.search_revision () = revision)
       in
       let retry_if_revision_changed () =
-        if same_request () && st.svs.Svs.search_revision () <> revision then
-          refresh ~clear:false ~coalesce:true st
+        if (not accept_stale_revision) && same_request ()
+           && st.svs.Svs.search_revision () <> revision then
+          refresh_with_revision_retries (revision_retries + 1) ~clear:false ~coalesce:true st
       in
       (* A queued attempt can be invalidated before it starts; that is
          indistinguishable from a dropped retry unless startup requeues it. *)
@@ -1279,6 +1286,9 @@ let rec refresh ?(clear = true) ?(coalesce = false) st =
             retry_if_revision_changed ();
             Ui_task.resolve ())
       else dispatch ()
+
+let refresh ?(clear = true) ?(coalesce = false) st =
+  refresh_with_revision_retries 0 ~clear ~coalesce st
 
 (* the create row must not depend on the worker search resolving *)
 let upsert_create ?(source_rows = []) v =
