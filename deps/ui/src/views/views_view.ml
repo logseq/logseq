@@ -1382,7 +1382,7 @@ let configured_query ~(page : Model.page) query : t =
   in
   let on_press _ = toggle_collapsed () in
   let caret =
-    Ui_components.with_props [ Ui_components.Prop.opacity 0.5 ]
+    Ui_components.with_props [ Ui_components.Prop.opacity 0.5; Ui_components.Prop.cursor `pointer ]
       (button ~key:"query-disclosure" ~variant:`ghost ~text:"" ~label:title_label
          ~style:(Slot_style.make ~cursor:`pointer ~hover_opacity:1.
                    ~hover_background:"transparent"
