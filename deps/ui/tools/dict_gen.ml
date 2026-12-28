@@ -1,11 +1,13 @@
 (* dict_gen — build-time generator for i18n dicts.
 
    Reads resources/dicts/*.edn (cljs tongue dicts) and emits
-   src/dicts_gen.ml: the `en` entries as a `(string * string) array` plus
-   `dict_files`, a (locale, edn filename) list for every other locale —
-   non-English dicts load lazily — shims/lazy_assets.mjs turns each edn
-   file into a bundler chunk that i18n.ml parses at runtime with Edn —
-   keeping ~4.4MB of string tables out of main.js.
+   src/dicts_gen.ml: the `en` entries as a `(string * string) array`,
+   `dict_files`, a (locale, edn filename) list for every other locale, and
+   the tiny default-view-title candidate sets that must recognize persisted
+   titles across locales. Non-English dicts otherwise load lazily —
+   shims/lazy_assets.mjs turns each edn file into a bundler chunk that
+   i18n.ml parses at runtime with Edn — keeping ~4.4MB of string tables out
+   of main.js.
 
    Only string-valued entries are emitted. cljs fn-valued entries
    (plural/rich templates like :graph/node-count) are skipped — their OCaml
@@ -207,19 +209,45 @@ let () =
         List.map
           (fun f ->
             let loc = locale_of_file f in
-            if loc = "en" then
-              emit_dict loc (parse_file (Filename.concat dicts_dir f));
-            (loc, f))
+            (loc, f, parse_file (Filename.concat dicts_dir f)))
           files
       in
+      List.iter
+        (fun (loc, _, entries) -> if loc = "en" then emit_dict loc entries)
+        locales;
       Buffer.add_string b
         "let dict_files : (string * string) list = [\n";
       List.iter
-        (fun (loc, f) ->
+        (fun (loc, f, _) ->
           if loc <> "en" then
             Buffer.add_string b (Printf.sprintf "  (%S, %S);\n" loc f))
         locales;
-      Buffer.add_string b "]\n";
+      Buffer.add_string b "]\n\n";
+      (* View titles are persisted user data. The display layer recognizes
+         untouched default titles written in any shipped locale, so keep only
+         those tiny candidate sets embedded while whole dictionaries remain lazy. *)
+      Buffer.add_string b
+        "let default_view_title_translations : (string * string) array = [|\n";
+      let emitted = Hashtbl.create 32 in
+      List.iter
+        (fun (_, _, entries) ->
+          List.iter
+            (fun key ->
+              match List.assoc_opt key entries with
+              | Some value
+                when not (Hashtbl.mem emitted (key, value)) ->
+                  Hashtbl.add emitted (key, value) ();
+                  Buffer.add_string b "  (";
+                  emit_string b key;
+                  Buffer.add_string b ", ";
+                  emit_string b value;
+                  Buffer.add_string b ");\n"
+              | _ -> ())
+            [ "view/all"
+            ; "view/linked-references"
+            ; "view/unlinked-references" ])
+        locales;
+      Buffer.add_string b "|]\n";
       let oc = open_out_bin out_path in
       Buffer.output_buffer oc b;
       close_out oc

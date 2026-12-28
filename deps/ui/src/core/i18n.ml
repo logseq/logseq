@@ -80,6 +80,18 @@ let tbl_of arr =
 
 let en_tbl = lazy (tbl_of Dicts_gen.en)
 
+let default_view_title_translations =
+  lazy
+    (Array.map
+       (fun (key, value) -> (key, Platform.decode_utf8_bytes value))
+       Dicts_gen.default_view_title_translations)
+
+let is_default_view_title_translation key title =
+  Array.exists
+    (fun (candidate_key, candidate) ->
+      candidate_key = key && candidate = title)
+    (Lazy.force default_view_title_translations)
+
 (* Dictionaries are loaded on demand through each platform. Unknown
    locales retain English; missing keys fall back to the English table.
    File, fetch and parse failures propagate rather than hiding an invalid
