@@ -149,7 +149,11 @@
 (defn- resolve-eid
   [db-before db-after retract? e]
   (if retract?
-    (eid->lookup db-before e)
+    ;; Derived retractions can target an entity created by the original
+    ;; transaction. That entity is absent from db-before, so resolve it
+    ;; from db-after instead of dropping the retraction.
+    (or (eid->lookup db-before e)
+        (eid->lookup db-after e))
     (or (eid->lookup db-before e)
         (eid->tempid db-after e))))
 

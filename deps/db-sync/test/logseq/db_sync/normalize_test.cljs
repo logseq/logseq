@@ -123,6 +123,26 @@
             lookup-retract]
            (vec (db-normalize/reorder-retract-entity tx-data))))))
 
+(deftest normalize-tx-data-preserves-retraction-on-new-entity-test
+  (let [conn (new-conn)
+        db-before @conn
+        block-uuid (random-uuid)
+        creation-report (d/with db-before
+                                [{:block/uuid block-uuid
+                                  :block/title "temporary"}])
+        created-id (:db/id (d/entity (:db-after creation-report)
+                                     [:block/uuid block-uuid]))
+        retraction-report (d/with (:db-after creation-report)
+                                  [[:db/retract created-id :block/title "temporary"]])
+        normalized (db-normalize/normalize-tx-data (:db-after retraction-report)
+                                                   db-before
+                                                   (concat (:tx-data creation-report)
+                                                           (:tx-data retraction-report)))
+        tx-data (mapv op-e-a-v normalized)]
+    (testing "keeps a retraction for an entity created by the same uploaded transaction"
+      (is (some #(= [:db/retract [:block/uuid block-uuid] :block/title "temporary"] %)
+                tx-data)))))
+
 (deftest normalize-tx-data-keeps-title-retract-without-replacement-test
   (let [conn (new-conn)
         page-uuid (create-page! conn "Page")
