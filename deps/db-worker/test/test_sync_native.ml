@@ -2899,6 +2899,57 @@ let () =
        check "rehydration replaces the same stale displayed large title"
          (title_of (Datascript.db display) eid = Some new_title))
 
+(* Reconnect recovery scans the confirmed conn rather than the journal
+   tx-data. A replacement object whose download was interrupted still has
+   only the older hydrated title; the object datom is newer than that
+   title, so recovery must download it instead of trusting the cache. *)
+let () =
+  let repo = "rehydrate-interrupted-replacement-repo" in
+  let graph_id = fresh_uuid () in
+  let schema = Datascript.schema_of_edn_string "{}" in
+  let display = Datascript.create_conn ~schema () in
+  let confirmed = Datascript.create_conn ~schema () in
+  let eid = 1 in
+  let old_title = String.make 5000 'o' in
+  let new_title = String.make 5000 'n' in
+  let old_obj = Sync_large_title.large_title_object_wire "old" "txt" in
+  let new_obj = Sync_large_title.large_title_object_wire "replacement" "txt" in
+  List.iter
+    (fun conn ->
+       ignore
+         (Datascript.transact_conn conn
+            [ Add (Entity_id eid, "block/title", String old_title)
+            ; Add (Entity_id eid, Sync_large_title.large_title_object_attr,
+                   Ds_wire.value_of_transit old_obj) ]);
+       ignore
+         (Datascript.transact_conn conn
+            [ Retract (Entity_id eid, Sync_large_title.large_title_object_attr,
+                       Some (Ds_wire.value_of_transit old_obj))
+            ; Add (Entity_id eid, Sync_large_title.large_title_object_attr,
+                   Ds_wire.value_of_transit new_obj) ]))
+    [ display; confirmed ];
+  let downloads = ref 0 in
+  let download_fn ~repo:_ ~graph_id:_ ~obj:_ ~aes_key:_ =
+    incr downloads;
+    Db_worker_effect.pure new_title
+  in
+  Sync_state.set_server_conn repo confirmed;
+  Fun.protect
+    ~finally:(fun () -> Sync_state.drop_server_conn repo)
+    (fun () ->
+       await
+         (Sync_large_title.rehydrate_large_titles repo
+            ~graph_id:(Some graph_id) ~tx_data:None ~download_fn
+            ~graph_e2ee:(fun () -> false)
+            ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
+            ~conn:(Some display));
+       check "reconnect recovery downloads an interrupted replacement"
+         (!downloads = 1);
+       check "reconnect recovery replaces the stale confirmed title"
+         (title_of (Datascript.db confirmed) eid = Some new_title);
+       check "reconnect recovery replaces the stale displayed title"
+         (title_of (Datascript.db display) eid = Some new_title))
+
 (* A large-title download can finish after a newer inline title was
    journaled but before the old object removal arrives in a later chunk.
    The object still matches during that window, so confirmed-state

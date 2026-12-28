@@ -71,6 +71,18 @@ let has_title_placeholder db eid =
   | Some (String "") -> true
   | _ -> false
 
+(* A replacement download can be interrupted after the object datom lands.
+   Its object row is then newer than the stale hydrated title row, while a
+   successful hydration writes the title after the object. *)
+let needs_title_download db eid object_tx =
+  match find_datom db Eavt ~e:eid ~a:"block/title" () with
+  | Some (title_datom : datom) ->
+      (match title_datom.v with
+       | String "" -> true
+       | String _ as title -> large_title title && object_tx > title_datom.tx
+       | _ -> false)
+  | None -> false
+
 let find_large_title_object_eid (db : db) (obj : value) : entity_id option =
   (* cljs (= obj (:v datom)) — map equality is entry-order-insensitive,
      so compare normalized values *)
@@ -312,7 +324,7 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
             let confirmed = Option.value (Sync_state.confirmed_conn repo) ~default:conn in
             let confirmed_db = Conn.db confirmed in
             large_title_object_datoms confirmed_db
-            |> Seq.filter (fun (d : datom) -> has_title_placeholder confirmed_db d.e)
+            |> Seq.filter (fun (d : datom) -> needs_title_download confirmed_db d.e d.tx)
             |> Seq.filter_map (fun (d : datom) ->
                    let obj_wire = Ds_wire.transit_of_value d.v in
                    match large_title_object_wire_of obj_wire with
