@@ -995,10 +995,25 @@ let fuzzy_candidate_limit limit =
 (* SQLite trigrams count Unicode scalars. Keep UTF-16 pairs together on
    both native and Melange, independently of the UTF-16 scoring rules. *)
 let low_surrogate u = u >= 0xDC00 && u <= 0xDFFF
+let high_surrogate u = u >= 0xD800 && u <= 0xDBFF
 
 let has_trigram s =
   Array.fold_left (fun n u -> if low_surrogate u then n else n + 1)
     0 (U16.of_string s) >= 3
+
+(* SQLite LIKE only prefilters candidates; the full fuzzy scorer makes the
+   final decision. A bounded prefix cannot drop a full-query match and stays
+   far below SQLite's LIKE pattern length limit. *)
+let fuzzy_like_max_units = 1024
+
+let bounded_fuzzy_units units =
+  let len = Array.length units in
+  if len <= fuzzy_like_max_units then units
+  else begin
+    let count = ref fuzzy_like_max_units in
+    if high_surrogate units.(!count - 1) then decr count;
+    Array.sub units 0 !count
+  end
 
 let like_escape ?(fuzzy = false) s =
   let wildcard = Char.code '%' and escape = Char.code '\\' in
@@ -1009,7 +1024,9 @@ let like_escape ?(fuzzy = false) s =
     in
     if fuzzy && not (low_surrogate u) then wildcard :: escaped else escaped
   in
-  Array.fold_right prepend (U16.of_string s) (if fuzzy then [ wildcard ] else [])
+  let units = U16.of_string s in
+  let units = if fuzzy then bounded_fuzzy_units units else units in
+  Array.fold_right prepend units (if fuzzy then [ wildcard ] else [])
   |> Array.of_list |> U16.to_string
 
 let fuzzy_like_pattern q = like_escape ~fuzzy:true q

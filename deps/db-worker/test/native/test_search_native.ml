@@ -1088,6 +1088,23 @@ let test_search_blocks_fuzzy_matches_sanitized_umlaut () =
   in
   check "umlaut fuzzy finds Grun" (result_titles (outcome_rows res) = [ "Grun" ])
 
+let test_search_blocks_fuzzy_bounds_like_pattern () =
+  (* The ffi ligature keeps the indexed block below the 10000 UTF-16-unit
+     index cutoff while NFKC expands it into a long ASCII fuzzy target. *)
+  let title = repeat_str 9000 "\u{fb03}" in
+  let normalized_title = repeat_str 9000 "ffi" in
+  let query_buffer = Buffer.create (String.length normalized_title) in
+  String.iteri
+    (fun i c -> if (i + 1) mod 101 <> 0 then Buffer.add_char query_buffer c)
+    normalized_title;
+  let query = Buffer.contents query_buffer in
+  let conn, sdb = graph_with_blocks [ title ] in
+  let res =
+    run_search conn sdb query ~opts:(opts ~limit:10 ~enable_snippet:false ()) ()
+  in
+  check "a very long fuzzy query still finds its indexed title"
+    (result_titles (outcome_rows res) = [ title ])
+
 let test_search_blocks_fuzzy_prioritizes_page_candidates () =
   (* page row (id=page) "New Project" + block "New Project task" *)
   let conn =
@@ -3293,6 +3310,7 @@ let () =
   test_search_blocks_fuzzy_matches_from_search_db ();
   test_search_blocks_fuzzy_matches_during_fuzzy_title_backfill ();
   test_search_blocks_fuzzy_matches_sanitized_umlaut ();
+  test_search_blocks_fuzzy_bounds_like_pattern ();
   test_search_blocks_fuzzy_prioritizes_page_candidates ();
   test_search_blocks_page_filter ();
   test_search_blocks_namespace_page_filter ();
