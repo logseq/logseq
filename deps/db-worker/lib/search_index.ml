@@ -994,8 +994,7 @@ let fuzzy_candidate_limit limit =
 
 (* SQLite trigrams count Unicode scalars. Keep UTF-16 pairs together on
    both native and Melange, independently of the UTF-16 scoring rules. *)
-let low_surrogate u = u >= 0xDC00 && u <= 0xDFFF
-let high_surrogate u = u >= 0xD800 && u <= 0xDBFF
+let low_surrogate = Worker_text.low
 
 let has_trigram s =
   Array.fold_left (fun n u -> if low_surrogate u then n else n + 1)
@@ -1010,7 +1009,7 @@ let has_trigram s =
 let fuzzy_like_max_scalars = 8192
 
 let fuzzy_scalar_width units i =
-  if i + 1 < Array.length units && high_surrogate units.(i)
+  if i + 1 < Array.length units && Worker_text.high units.(i)
      && low_surrogate units.(i + 1)
   then 2
   else 1
