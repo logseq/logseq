@@ -498,6 +498,27 @@ let remember_open repo =
   Graphs_meta.touch repo;
   refresh () |> ignore
 
+(* Delayed import opens are keyed by repository and generation so deleting
+   then re-importing the same name cannot let an older timer open the new
+   graph early. *)
+let pending_auto_open_req = ref 0
+let pending_auto_opens : (string, int) Hashtbl.t = Hashtbl.create 4
+
+let register_pending_auto_open repo =
+  incr pending_auto_open_req;
+  Hashtbl.replace pending_auto_opens repo !pending_auto_open_req;
+  !pending_auto_open_req
+
+let cancel_pending_auto_open repo = Hashtbl.remove pending_auto_opens repo
+
+let finish_pending_auto_open repo req =
+  match Hashtbl.find_opt pending_auto_opens repo with
+  | Some current when current = req -> Hashtbl.remove pending_auto_opens repo
+  | _ -> ()
+
+let is_pending_auto_open repo req =
+  Hashtbl.find_opt pending_auto_opens repo = Some req
+
 (* -- delete (remove-repo!) -- *)
 
 (* cljs <rtc-delete-graph!: renew the account token before the HTTP DELETE. *)
@@ -564,6 +585,7 @@ let handle_local_graph_gone repo =
 let () = Runtime.local_graph_gone := handle_local_graph_gone
 
 let delete_graph repo =
+  cancel_pending_auto_open repo;
   Hashtbl.replace locally_deleting repo ();
   let unlink () =
     let* ok =

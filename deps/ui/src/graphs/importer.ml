@@ -34,11 +34,24 @@ let finish_import ~nav_at_start repo =
      metadata; navigation can be interrupted or delayed by the user. *)
   Graphs_ops.remember_open repo;
   Toast.success (T.t "import/file-finished");
+  let auto_open_req = Graphs_ops.register_pending_auto_open repo in
   Ui_services.timers_later ~ms:4000 (fun () ->
-      ignore (Graphs_ops.refresh ());
-      if !Graphs_ops.nav_req = nav_at_start &&
+      let finish () = Graphs_ops.finish_pending_auto_open repo auto_open_req in
+      if Graphs_ops.is_pending_auto_open repo auto_open_req &&
+         !Graphs_ops.nav_req = nav_at_start &&
          not (Option.exists Editor_state.is_draft (Editor_state.editing ())) then
-        ignore (Graphs_ops.navigate_journal repo))
+        ignore
+          ((let* repos = Graphs_ops.refresh () in
+            let open_existing =
+              Graphs_ops.is_pending_auto_open repo auto_open_req &&
+              !Graphs_ops.nav_req = nav_at_start &&
+              not (Option.exists Editor_state.is_draft (Editor_state.editing ())) &&
+              List.mem repo repos
+            in
+            finish ();
+            if open_existing then ignore (Graphs_ops.navigate_journal repo);
+            Js.Promise.resolve ()))
+      else finish ())
 
 
 type import_activity =
