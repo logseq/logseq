@@ -100,7 +100,7 @@ let tags_column () : V.column =
   builtin_column "block/tags" (I.t "property.built-in/tags") "node" ~many:true ()
 
 let add_property_width = 160
-let handle_overhang = 1
+let handle_width = 10
 
 (* cljs get-column-size defaults *)
 let column_size (c : V.column) =
@@ -1336,6 +1336,7 @@ let resize_handle ~start_resize inst (c : V.column) : t =
  Lui_elements.custom (fun context parent ->
   let mounted_node = ref None in
   (* Box pointer events do not include the platform click count. *)
+  let can_fit = match inst.V.kind with V.KQuery _ | V.KTagPage _ -> true | _ -> false in
   let last_click = ref None in
   let dragged = ref false in
   let move owner x =
@@ -1344,9 +1345,7 @@ let resize_handle ~start_resize inst (c : V.column) : t =
        | Some resize when resize.resize_owner = owner && abs_float (x -. resize.resize_x) > 1. ->
            dragged := true
        | _ -> ());
-      match inst.V.kind with
-      | V.KQuery _ when not !dragged -> s
-      | _ -> V.move_table_resize s ~owner ~x)
+      if can_fit && not !dragged then s else V.move_table_resize s ~owner ~x)
   in
   let finish owner commit =
     let s = V.get inst in
@@ -1354,9 +1353,9 @@ let resize_handle ~start_resize inst (c : V.column) : t =
     | Some resize when resize.V.resize_owner = owner ->
         let previous = !last_click in
         last_click := None;
-        let result = match inst.V.kind with
-          | _ when not commit || resize.resize_view <> s.view_uuid -> None
-          | V.KQuery _ when not !dragged ->
+        let result =
+          if not commit || resize.resize_view <> s.view_uuid then None
+          else if can_fit && not !dragged then
               let now = Js.Date.now () in
               (match previous with
                | Some (view, time) when view = s.view_uuid && now -. time <= 500. ->
@@ -1364,8 +1363,8 @@ let resize_handle ~start_resize inst (c : V.column) : t =
                    Option.map (fun width -> {resize with resize_preview = width})
                      (fitted_column_width ~apple s c)
                | _ -> last_click := Some (s.view_uuid, now); None)
-          | _ when resize.resize_preview = resize.resize_width -> None
-          | _ -> Some resize in
+          else if resize.resize_preview = resize.resize_width then None
+          else Some resize in
         (match result with
          | None -> V.set inst (V.finish_table_resize s ~owner ~commit:false)
          | Some resized ->
@@ -1378,12 +1377,11 @@ let resize_handle ~start_resize inst (c : V.column) : t =
       (Ui_components.with_props
       [Ui_components.Prop.position `absolute
       ;Ui_components.Prop.inset_top 0.
-      ;Ui_components.Prop.inset_right (-. float_of_int handle_overhang)
-      ;Ui_components.Prop.hover_opacity 0.7
+      ;Ui_components.Prop.inset_right 0.
+      ;Ui_components.Prop.hover_opacity 0.85
       ;Ui_components.Prop.pressed_opacity 1.]
-      (box ~style_class:"ls-table-resize-handle" ~width:4 ~height:32
-        ~min_width:4 ~opacity:0. ~corner_radius:4
-        ~background:"var(--lx-accent-08, hsl(var(--accent) / 0.6))"
+      (row ~style_class:"ls-table-resize-handle" ~width:handle_width ~height:32
+        ~min_width:handle_width ~main:`end_ ~cross:`center ~opacity:0.28
         ~data_attrs:["data-no-dnd", "true"]
         ~pointer_capture:true
         ~on_pointer_down:(fun detail ->
@@ -1398,7 +1396,10 @@ let resize_handle ~start_resize inst (c : V.column) : t =
               let owner = Option.get !mounted_node in
               move owner detail.L.x;
               finish owner true)
-        ~on_pointer_cancel:(fun _ -> finish (Option.get !mounted_node) false) []))
+        ~on_pointer_cancel:(fun _ -> finish (Option.get !mounted_node) false)
+        [Ui_parts.hit_transparent
+           (box ~width:2 ~height:24 ~corner_radius:1
+              ~background:"var(--lx-accent-09, var(--ls-link-text-color))" [])]))
   in
   mounted_node := Some node;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
@@ -2238,8 +2239,7 @@ let resize_scroll_extent inst cols =
   let width (s : V.vstate) =
     match s.table_resize with
     | Some r when r.resize_preview < r.resize_width ->
-        let overhang = if Option.is_some (show_add_property inst) then 0 else handle_overhang in
-        overhang + table_min_width inst cols { s with table_resize = None }
+        table_min_width inst cols { s with table_resize = None }
     | _ -> 0 in
   Ui_parts.int_prop L.MinWidth ~value:(reactive width (sig_of inst)) (box ~height:0 [])
 
