@@ -1015,7 +1015,7 @@ let () = Native_embed.with_entry_lock (fun () ->
     check "File covers show the format without repeating the caption"
       (labels = ["ZIP"; "PDF"])))
 
-let () = Native_embed.with_entry_lock (fun () ->
+let test_table_column_fit kind = Native_embed.with_entry_lock (fun () ->
   let module V = Views_state in
   let store = Lui_store.create () in
   let backend = Lui_protocol.{backend_profile=generic_profile ();
@@ -1025,7 +1025,7 @@ let () = Native_embed.with_entry_lock (fun () ->
   let column = Views_table.builtin_column "block/title" "Value" "string" () in
   let app = Lui_app.create backend Model.initial (fun model _ -> model)
     (fun ctx _ _ ->
-      let inst = V.make ~sched:ctx.Lui_ui.ui_scheduler ~kind:(V.KQuery {block_uuid="query"})
+      let inst = V.make ~sched:ctx.Lui_ui.ui_scheduler ~kind
           ~feature:"query" ~owner:Wire.Nil in
       let state = V.get inst in
       List.iter (fun (id, value) -> Hashtbl.add state.blocks id
@@ -1081,6 +1081,9 @@ let () = Native_embed.with_entry_lock (fun () ->
     wide := 10.;
     click 220.; click 180.;
     check "A drag against the width limit cannot start a double-click" (width () = Some 500)))
+
+let () = List.iter test_table_column_fit
+  [Views_state.KQuery {block_uuid="query"}; Views_state.KTagPage "tag"]
 
 let () = Native_embed.with_entry_lock (fun () ->
   let module S = Editor_state in
