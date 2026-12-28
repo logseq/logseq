@@ -293,11 +293,9 @@ let breadcrumb_entity ?cache db (n : Ev.node) : (attr * value) list =
                           (shallow_ref_identity ?cache db r)))
                 refs)) ])
 
-(* block-breadcrumb db block depth *)
-let block_breadcrumb ?(depth = load_depth) db (block : Ev.node) :
-    (attr * value) list list =
+let breadcrumb_ancestor_nodes ?(depth = load_depth) db (block : Ev.node) :
+    Ev.node list =
   if depth <= 0 then fail "Invalid breadcrumb load depth" (string_of_int depth);
-  let cache = Hashtbl.create 17 in
   let block_uuid = Option.value (Ev.uuid block) ~default:"" in
   let parents = Ldb.get_block_parents db ~depth block_uuid in
   let page = Ev.ref_node block "block/page" in
@@ -312,10 +310,16 @@ let block_breadcrumb ?(depth = load_depth) db (block : Ev.node) :
     | Some p, Some pid when not (List.mem pid parent_ids) -> p :: List.map Entity_view.of_entity parents
     | _ -> List.map Entity_view.of_entity parents
   in
-  let crumbs = List.map (fun n -> breadcrumb_entity ~cache db n) ancestors in
   match Ev.ref_node block "logseq.property/created-from-property" with
-  | Some prop -> crumbs @ [ breadcrumb_entity ~cache db prop ]
-  | None -> crumbs
+  | Some prop -> ancestors @ [ prop ]
+  | None -> ancestors
+
+(* block-breadcrumb db block depth *)
+let block_breadcrumb ?(depth = load_depth) db (block : Ev.node) :
+    (attr * value) list list =
+  let cache = Hashtbl.create 17 in
+  List.map (fun n -> breadcrumb_entity ~cache db n)
+    (breadcrumb_ancestor_nodes ~depth db block)
 
 (* cljs breadcrumb-ref-titles — ref uuid -> title for every :block/refs
    target plus every [[uuid]] found inside entity titles. Id refs nested

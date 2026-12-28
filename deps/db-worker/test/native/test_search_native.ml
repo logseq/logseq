@@ -1605,6 +1605,85 @@ let test_search_result_includes_canonical_breadcrumb () =
             | _ -> check "breadcrumb present" false))
   | _ -> check "fixtures exist" false
 
+let test_search_breadcrumb_bounds_adversarial_context () =
+  let long_ref_title = String.make 300 'r' in
+  let parent_title = String.make 255 'p' ^ "😀 trailing" in
+  let conn =
+    T.create_conn_with_blocks
+      ~pages_and_blocks:
+        [ T.{ page = { default_page with pg_title = Some "Teams" }
+            ; blocks =
+                [ { T.default_block with b_title = Some parent_title }
+                ; { T.default_block with b_title = Some "Search target" } ] }
+        ; T.{ page = { default_page with pg_title = Some long_ref_title }
+            ; blocks = [] } ]
+      ()
+  in
+  let db = Datascript.db conn in
+  match
+    ( T.find_block_by_content db parent_title
+    , T.find_block_by_content db "Search target"
+    , T.find_page_by_title db long_ref_title )
+  with
+  | Some parent, Some target, Some ref_page ->
+      ignore
+        (transact_conn_string conn
+           (Printf.sprintf "[[:db/add %d :block/parent %d] [:db/add %d :block/refs %d]]"
+              target.id parent.id parent.id ref_page.id));
+      let page_uuid =
+        match Ldb.value target "block/page" with
+        | Some (Ref eid) ->
+            (match Ldb.ent_of_id db eid with
+             | Some p -> block_uuid p
+             | None -> "")
+        | _ -> ""
+      in
+      let r =
+        Search_index.result_of_row ~id:(block_uuid target) ~page:page_uuid
+          ~title:"Search target" ()
+      in
+      (match
+         call_result_to_block conn "target"
+           (opts ~enable_snippet:false ~include_breadcrumb:true ()) r
+       with
+       | None -> check "result produced" false
+       | Some br ->
+           (match br_get br "block.temp/breadcrumb" with
+            | Some (List crumbs) ->
+                let has_refs =
+                  List.exists
+                    (function
+                      | Map pairs -> List.exists (fun (k, _) -> k = Keyword "block/refs") pairs
+                      | _ -> false)
+                    crumbs
+                in
+                check "search breadcrumb omits bulky ancestor refs" (not has_refs);
+                let titles =
+                  List.filter_map
+                    (fun crumb ->
+                       match crumb with
+                       | Map pairs ->
+                           List.find_map
+                             (fun (k, v) ->
+                                match k, v with
+                                | Keyword "block/title", String s -> Some s
+                                | _ -> None)
+                             pairs
+                       | _ -> None)
+                    crumbs
+                in
+                check "search breadcrumb truncates titles on UTF-16 scalar boundaries"
+                  (List.mem (String.make 255 'p') titles);
+                (match br_get br "block.temp/breadcrumb-ref-titles" with
+                 | Some (Map entries) ->
+                     check "search breadcrumb truncates referenced titles"
+                       (List.exists
+                          (fun (_, v) -> v = String (String.make 256 'r'))
+                          entries)
+                 | _ -> check "breadcrumb ref titles present" false)
+            | _ -> check "breadcrumb present" false))
+  | _ -> check "fixtures exist" false
+
 let test_breadcrumb_resolves_page_uuid_and_ident_refs () =
   let conn = T.create_conn () in
   ignore
@@ -3311,6 +3390,7 @@ let () =
   test_search_blocks_can_return_matched_count ();
   test_search_result_omits_empty_optional_fields ();
   test_search_result_includes_canonical_breadcrumb ();
+  test_search_breadcrumb_bounds_adversarial_context ();
   test_breadcrumb_resolves_page_uuid_and_ident_refs ();
   test_breadcrumb_survives_every_named_page ();
   test_search_result_keeps_tag_identities ();

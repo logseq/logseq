@@ -1686,6 +1686,30 @@ let distinct_by (f : 'a -> string) (xs : 'a list) : 'a list =
 
 type block_result = (string * value) list
 
+(* Search breadcrumbs are single-line context labels. Keep the identity and
+   title fields consumed by palette search results, but do not transport the
+   canonical block-load expansion data (especially nested :block/refs) for
+   every ancestor. *)
+let search_breadcrumb_text_max_units = 256
+let search_breadcrumb_text_max_bytes = 1024
+
+let compact_search_breadcrumb_text s =
+  Worker_text.truncate_utf8 ~max_units:search_breadcrumb_text_max_units
+    ~max_bytes:search_breadcrumb_text_max_bytes s
+
+let compact_search_breadcrumb_crumb crumb =
+  List.filter_map
+    (fun ((a, v) as pair) ->
+       if List.mem a
+            [ "db/id"; "block/uuid"; "block/title"; "block/name"
+            ; "logseq.property/built-in?" ]
+       then
+         match v with
+         | String text -> Some (a, String (compact_search_breadcrumb_text text))
+         | _ -> Some pair
+       else None)
+    crumb
+
 let search_result_to_block_result ~(conn : conn) ~(q : string)
     ~(code_class : entity option) ~opts
     (r : result) : block_result option =
@@ -1783,9 +1807,16 @@ let search_result_to_block_result ~(conn : conn) ~(q : string)
             ?display_title:display_title
             (Some db) block
         in
-        let breadcrumb_ancestors =
-          if opts.opt_include_breadcrumb then Bb.block_breadcrumb db block
+        let breadcrumb_ancestor_nodes =
+          if opts.opt_include_breadcrumb then Bb.breadcrumb_ancestor_nodes db block
           else []
+        in
+        let breadcrumb_ancestors =
+          List.map
+            (fun n ->
+               Bb.shallow_ref_identity db n
+               @ (if Ev.built_in n then [ "logseq.property/built-in?", Bool true ] else []))
+            breadcrumb_ancestor_nodes
         in
         let base =
           [ ("db/id", Int64 (Int64.of_int (Option.value (Ev.db_id block) ~default:0)))
@@ -1814,13 +1845,18 @@ let search_result_to_block_result ~(conn : conn) ~(q : string)
                 List
                   (List.map
                      (fun crumbs ->
-                        Map (List.map (fun (a, v) -> (Keyword a, v)) crumbs))
+                        Map
+                          (List.map
+                             (fun (a, v) -> (Keyword a, v))
+                             (compact_search_breadcrumb_crumb crumbs)))
                      breadcrumb_ancestors))
              ; ( "block.temp/breadcrumb-ref-titles"
                , Map
                    (List.map
-                      (fun (u, t) -> (Uuid u, String t))
-                      (Bb.breadcrumb_ref_titles db ~nodes:[ block ]
+                      (fun (u, t) ->
+                         (Uuid u, String (compact_search_breadcrumb_text t)))
+                      (Bb.breadcrumb_ref_titles db
+                         ~nodes:(block :: breadcrumb_ancestor_nodes)
                          ~crumbs:breadcrumb_ancestors)) ) ]
            else [])
         @ (match block_page with Some p -> [ ("block/page", Uuid p) ] | None -> [])

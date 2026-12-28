@@ -22,6 +22,19 @@ that rendered a panel can register a popup:
 await logseq.UI.popup({ key: 'main', title: 'Outline' }, view)
 ```
 
+## Compact search-result breadcrumbs
+
+`thread-api/search-blocks` now returns compact `block.temp/breadcrumb` ancestor
+maps containing only the identity and display fields consumed by search
+results (`db/id`, `block/uuid`, `block/title`, `block/name`, and
+`logseq.property/built-in?`). It no longer expands nested `block/refs` inside
+those temporary ancestor maps, and breadcrumb/reference display titles are
+truncated to 256 UTF-16 code units or 1024 UTF-8 bytes on a scalar boundary.
+`block.temp/breadcrumb-ref-titles` still contains the UUID-to-title entries
+needed for title expansion. Consumers that need canonical ancestor entities or
+complete reference identities must load them through `block-breadcrumb` rather
+than relying on temporary search-result rows.
+
 ## Selection placement identity in editor history cursors
 
 Selection-only entries in `editor-cursors` can now include an optional
