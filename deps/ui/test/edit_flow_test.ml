@@ -7552,6 +7552,91 @@ let test_tag_creation_failure (h : host) =
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
 
+let test_adjacent_tag_completion (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let popup = Option.get !Popups_state.active in
+  let page = "11111111-1111-4111-8111-111111111111" in
+  let day = "Dec 18th, 2024" in
+  let journal = "22222222-2222-4222-8222-222222222222" in
+  let entity uuid title = W.Map [W.kw "block/uuid", W.Uuid uuid;
+                                W.kw "block/title", W.String title] in
+  let saved = ref None and ops = ref [] in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-case-page", [_; W.String "Fresh"] ->
+        if A.live_buffer "b1" = "[[Fresh]]" then begin
+          Editor_actions.update_model "b1" (fun m -> Edit_model.splice m m.caret m.caret " more");
+          Ops.schedule_save "b1" "[[Fresh]] more"
+        end;
+        Js.Promise.resolve W.Nil
+    | "thread-api/get-case-page", _ -> Js.Promise.resolve (entity page day)
+    | "thread-api/pull", [_; _; W.Array [W.Keyword "block/uuid"; W.Uuid "b1"]] ->
+        Js.Promise.resolve (W.Map [W.kw "block/refs", W.List [entity page day]])
+    | "thread-api/get-blocks", [_; W.Array [request]]
+      when W.map_get_string request "id" = Some "Missing" ->
+        Js.Promise.reject (Failure "reference lookup failed")
+    | "thread-api/get-blocks", [_; W.Array [request]] ->
+        let target = match W.map_get_uuid request "id" with
+          | Some id when id = day || id = journal -> entity journal day
+          | Some id when id = page -> entity page day
+          | Some "Fresh" when Option.is_some !saved -> entity page "Fresh"
+          | _ -> W.Nil in
+        Js.Promise.resolve (W.List [W.Map [W.kw "block", target]])
+    | "thread-api/apply-outliner-ops", [_; W.Array [op]; _] ->
+        (match op with
+         | W.Array [W.Keyword "save-block"; W.Array (block :: _)] ->
+             saved := W.map_get_string block "block/title"
+         | _ -> ());
+        ops := op :: !ops;
+        Js.Promise.resolve (W.Map [])
+    | _ -> worker.invoke_fn name args) };
+  let choose name =
+    let ref_text = "[[" ^ name ^ "]]" in
+    let buffer = ref_text ^ "#Atlas" in
+    set_editing ~uuid:"b1" ~buffer ~caret:(String.length buffer) ~base:"";
+    Popups_state.open_ac ~tpos:(String.length ref_text) popup Popups_state.Tag_search;
+    let ac = Option.get (Popups_state.get popup).ac in
+    let choice = Popups_state.{label="Atlas"; title="Atlas"; alias=None; class_id=42;
+                               flashcard_class=false; icon=None; show_chip=true} in
+    Popups_state.apply_tag popup ac ~existing:(Some choice) ~inline:false choice.title
+  in
+  let tagged id = List.mem (Ops.set_block_property id "block/tags" (W.Int 42)) !ops in
+  choose "Fresh";
+  check "an adjacent tag never previews on the source" (S.pending_tags_for "b1" = []);
+  let* () = h.wait_ms 25 in
+  let* () = Ops.flush_pending_save () in
+  let* () = h.wait_ms 25 in
+  check "typing through the initial save still tags the new page"
+    (Option.exists (String.ends_with ~suffix:"]] more") !saved && tagged page && not (tagged "b1"));
+  eqs "adjacent tags preserve later typing" "[[Fresh]] more" (A.live_buffer "b1");
+  let collision name title expected message =
+    reset_editor ();
+    stage_page h [ Test_check.block "b1" title ];
+    saved := None;
+    ops := [];
+    choose name;
+    let* () = h.wait_ms 25 in
+    check message (!saved = Some ("[[" ^ expected ^ "]]") && tagged expected);
+    Js.Promise.resolve ()
+  in
+  let* () = collision day "" journal "a new journal link saves and tags the same day" in
+  let* () = collision day ("[[" ^ page ^ "]]") page
+      "a saved ordinary page reference wins over a same-title journal" in
+  let* () = collision (" " ^ day ^ " ") "" journal
+      "the saved reference and lookup both trim whitespace inside brackets" in
+  ops := [];
+  choose "Missing";
+  let* () = h.wait_ms 25 in
+  check "failed reference lookup restores the query without tagging the source"
+    (A.live_buffer "b1" = "[[Missing]]#Atlas" && not (tagged "b1"));
+  ignore (Ops.take_pending_save ());
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
 let test_tag_attachment_failure (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "Notes" ];
@@ -7655,6 +7740,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_node_reference_suggestions h in
   let* () = test_tag_alias_completion h in
   let* () = test_tag_creation_failure h in
+  let* () = test_adjacent_tag_completion h in
   let* () = test_tag_attachment_failure h in
   let* () = test_query_selection_conversion h in
   let* () = test_query_navigation_conversion h in

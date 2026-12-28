@@ -164,6 +164,7 @@ val accept_save : ?opts:Wire.t -> String.t -> string -> queued_save
 val release_save : queued_save -> unit
 val save_pending_result :
   ?current:(unit -> bool) ->
+  ?resolved_ref:(string * string) ->
   ?refresh_quick_add:bool -> queued_save -> Wire.t option Js.Promise.t
 val save_pending :
   ?current:(unit -> bool) ->

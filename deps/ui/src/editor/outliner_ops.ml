@@ -1446,7 +1446,7 @@ let release_save save =
     Hashtbl.remove autosave_revisions (save.context.repo, save.uuid);
   notify_saves save.context.repo
 
-let save_pending_result ?current ?(refresh_quick_add = true) save =
+let save_pending_result ?current ?resolved_ref ?(refresh_quick_add = true) save =
   if not (save_current save) then Js.Promise.resolve None else
   let previous = Hashtbl.find_opt submitted_saves save.context.repo in
   let release_queue = ref (fun () -> ()) in
@@ -1466,9 +1466,14 @@ let save_pending_result ?current ?(refresh_quick_add = true) save =
   end in
   let submit () =
     if not (save_current save) then Js.Promise.resolve None else
+    (* Keep the editor's display title while saving the exact reference
+       selected by tag completion, even when titles collide. *)
+    let title = match resolved_ref with
+      | Some reference when not save.source -> Title_refs.rewrite_page_refs save.title [reference]
+      | _ -> save.title in
     let* bm =
       block_map_parsed_source ~origin_repo:(Option.get save.context.repo)
-        ~source:save.source save.uuid save.title
+        ~source:save.source save.uuid title
     in
     if not (save_current save) then Js.Promise.resolve None else
     let* result = submit_result ?current save.context save.opts [ op "save-block" [ bm; Wire.Map [] ] ] in
