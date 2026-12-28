@@ -46,7 +46,6 @@ type task_opts = {
   no_scheduled : bool;
   no_deadline : bool;
   repeat : string option;
-  repeat_type : string option;
   repeat_on : string option;
   repeat_when : string option;
   no_repeat : bool;

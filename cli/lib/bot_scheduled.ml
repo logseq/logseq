@@ -17,16 +17,10 @@ type action =
 
 let parse_repeat text =
   let invalid () = invalid_arg "Expected --repeat like ++1d, +2w or .+30min" in
-  let kind =
-    if String.starts_with ~prefix:"++" text then "++"
-    else if String.starts_with ~prefix:".+" text then ".+"
-    else if String.starts_with ~prefix:"+" text then "+"
-    else invalid ()
-  in
-  let start = String.length kind in
-  match Time.parse_repeat_interval (String.sub text start (String.length text - start)) with
-  | None -> invalid ()
-  | Some (frequency, unit_name) -> Bot_session.make_repeat ~unit_name ~frequency ~kind
+  match Time.parse_repeat_interval text with
+  | Some (Some (kind, _), frequency, unit_name) ->
+      Bot_session.make_repeat ~unit_name ~frequency ~kind
+  | _ -> invalid ()
 
 let parse_time text =
   let text = String.trim text in

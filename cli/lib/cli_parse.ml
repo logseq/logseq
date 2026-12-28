@@ -302,7 +302,6 @@ let allowed_options_for_path path =
         "no-scheduled";
         "no-deadline";
         "repeat";
-        "repeat-type";
         "repeat-on";
         "repeat-when";
         "no-repeat";
@@ -584,7 +583,7 @@ let validate_task_options options =
     | Error _, _ -> result
     | Ok (), _ when Hashtbl.mem seen key ->
         Error (Error.invalid_options ("--" ^ key ^ " may only be specified once"))
-    | Ok (), ("repeat" | "repeat-type" | "repeat-on" | "repeat-when"
+    | Ok (), ("repeat" | "repeat-on" | "repeat-when"
               | "assignee" | "no-assignee" | "no-repeat") ->
         if key <> "assignee" then Hashtbl.add seen key ();
         (match value with
@@ -597,8 +596,6 @@ let validate_task_options options =
   let* () = validate_pos_value options in
   let* () = validate_time_option "scheduled" options in
   let* () = validate_time_option "deadline" options in
-  let* () = validate_member_option "repeat-type"
-      (Vec.of_array [| "plus"; "double-plus"; "dotted-plus" |]) options in
   validate_member_option "repeat-on" (Vec.of_array [| "scheduled"; "deadline" |]) options
 
 let validate_option_values path options =
@@ -788,7 +785,6 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
                 no_scheduled = option_present "no-scheduled" options;
                 no_deadline = option_present "no-deadline" options;
                 repeat = option_value "repeat" options;
-                repeat_type = option_value "repeat-type" options;
                 repeat_on = option_value "repeat-on" options;
                 repeat_when = option_value "repeat-when" options;
                 no_repeat = bool_option_value "no-repeat" options = Some true;

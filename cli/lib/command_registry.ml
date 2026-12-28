@@ -398,9 +398,8 @@ let options_for_command =
               flag "no-priority" "Remove priority";
               flag "no-scheduled" "Remove scheduled date";
               flag "no-deadline" "Remove deadline date";
-              value "repeat" "interval" "Repeat every N min, h, d, w, m (month) or y, e.g. 2w";
-              value "repeat-type" "type" "Advance from the scheduled date, skip past dates or advance from completion"
-                ~choices:(Vec.of_array [| "plus"; "double-plus"; "dotted-plus" |]);
+              value "repeat" "interval"
+                "Repeat +1w (advance once), ++1w (skip missed), .+1w (from completion) or 1w (keep mode, default ++). Units min/h/d/w/m/y";
               value "repeat-on" "field" "Date field for recurrence"
                 ~choices:(Vec.of_array [| "scheduled"; "deadline" |]);
               value "repeat-when" "property" "Completion property (default: Status)";

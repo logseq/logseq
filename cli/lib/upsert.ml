@@ -46,7 +46,6 @@ type task_opts = {
   no_scheduled : bool;
   no_deadline : bool;
   repeat : string option;
-  repeat_type : string option;
   repeat_on : string option;
   repeat_when : string option;
   no_repeat : bool;
@@ -394,7 +393,7 @@ let invalid_options = function
       else if opts.no_assignee && not (Vec.is_empty opts.assignees) then
         Some "--assignee and --no-assignee are mutually exclusive"
       else if opts.no_repeat && List.exists Option.is_some
-          [opts.repeat; opts.repeat_type; opts.repeat_on; opts.repeat_when] then
+          [opts.repeat; opts.repeat_on; opts.repeat_when] then
         Some "--no-repeat conflicts with repeat settings"
       else None
   | _ -> None
@@ -783,7 +782,7 @@ let build_task_action repo graph (opts : task_opts) plan =
   | Some value, None, _, _ ->
       Error (Error.invalid_options (invalid_priority_message value))
   | _, _, Some _, None ->
-      Error (Error.invalid_options "--repeat expects a positive interval such as 30min, 2h, 1d, 2w, 1m or 1y")
+      Error (Error.invalid_options "--repeat expects a positive interval such as +1w, ++1w, .+1w or 1w")
   | _ -> (
       let assignee = Property.Key_ident (Edn_util.keyword_t "logseq.property/assignee") in
       let clear_properties =
@@ -868,18 +867,18 @@ let build_task_action repo graph (opts : task_opts) plan =
       in
       let update_properties =
         match interval with
-        | Some (frequency, unit_name) ->
+        | Some (prefix, frequency, unit_name) ->
             update_properties
             |> set_repeat "repeated?" (Edn_util.bool true)
             |> set_repeat "recur-frequency" (Edn_util.int frequency)
             |> set_repeat "recur-unit" (Edn_util.keyword (repeat_key ("recur-unit." ^ unit_name)))
+            |> (fun properties ->
+                 match prefix with
+                 | None -> properties
+                 | Some (_, kind) ->
+                     set_repeat "repeat-type"
+                       (Edn_util.keyword (repeat_key ("repeat-type." ^ kind))) properties)
         | None when opts.no_repeat -> set_repeat "repeated?" (Edn_util.bool false) update_properties
-        | None -> update_properties
-      in
-      let update_properties =
-        match opts.repeat_type with
-        | Some kind -> set_repeat "repeat-type"
-            (Edn_util.keyword (repeat_key ("repeat-type." ^ kind))) update_properties
         | None -> update_properties
       in
       let update_properties =
@@ -2696,7 +2695,7 @@ let with_task_dates mode entity ((tags, removed, updates, clears) as plan) apply
                        (Error.invalid_options message))
   in
   if enabled = Some false ||
-     (enabled = None && not (List.exists setting ["repeat-type"; "temporal-property"; "checked-property"]))
+     (enabled = None && not (setting "temporal-property" || setting "checked-property"))
   then apply plan
   else if enabled = None && Edn_util.get_bool entity (repeat_key "repeated?") <> Some true then
     error "repeat settings require --repeat or an existing repeating task"
@@ -3195,7 +3194,7 @@ let metadata () =
                 \"2026-02-10T08:00:00.000Z\" --deadline \
                 \"2026-02-12T18:00:00.000Z\"";
                "logseq upsert task --graph my-graph --page \"Weekly Plan\" \
-                --status doing --scheduled 2027-01-04 --repeat 1w --repeat-type plus \
+                --status doing --scheduled 2027-01-04 --repeat +1w \
                 --repeat-on scheduled --assignee Alice --assignee Bob";
                "logseq upsert task --graph my-graph --id 123 --no-status \
                 --no-priority";
