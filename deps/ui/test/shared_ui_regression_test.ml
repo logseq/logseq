@@ -7329,7 +7329,7 @@ let run_views ~registry ~profile ~finish =
   check "The retired property shortcut has no catalog entry or default binding"
     (not (List.mem "editor/jump" catalog_ids)
      && not (Keymap_data.Command_map.mem "editor/jump" Keymap_data.default_shortcuts));
-  eqi "Keymap All filter matches the catalog count" 113
+  eqi "Keymap All filter matches the catalog count" 114
     (Keymap_data.count Keymap_data.All);
   let chord_binding id =
     match Keymap_data.default_shortcut id with

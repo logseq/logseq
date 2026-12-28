@@ -83,18 +83,23 @@ let settled track =
   let g = track.target in
   near track.cx g.x && near track.cy g.y && near track.cw g.w && near track.ch g.h
 
-(* A new column grows out of the seam on its left. *)
+(* A new column grows out of the seam on its left, a stacked pane from below. *)
 let entry ~(bounds : rect) before after id =
   let rec left previous = function
     | [] -> previous
     | (other, _) :: _ when other = id -> previous
     | (other, _) :: rest ->
         left (match List.assoc_opt other before with None -> previous | r -> r) rest in
-  let x = match left None after with
-    | Some (r : rect) -> r.x +. r.w
-    | None -> bounds.x in
   let target : rect = List.assoc id after in
-  { target with x = Float.min x (bounds.x +. bounds.w); w = 0. }
+  let above (other, (r : rect)) =
+    Float.abs (r.x -. target.x) < 1. && r.y < target.y && List.mem_assoc other before in
+  if List.exists above after then
+    { target with y = bounds.y +. bounds.h; h = 0. }
+  else
+    let x = match left None after with
+      | Some (r : rect) -> r.x +. r.w
+      | None -> bounds.x in
+    { target with x = Float.min x (bounds.x +. bounds.w); w = 0. }
 
 (* The document is laid out once at its final width, and its frame clips
    it. The text keeps the margin it would have at the visible width, so it
@@ -185,6 +190,11 @@ let widths ~width shares =
       | _ -> left /. total in
     let factor = scale room (List.fold_left ( +. ) 0. shares) (List.sort Float.compare shares) in
     List.map (fun share -> Float.max min_pane (share *. factor -. gap)) shares
+
+(* Stacked panes share the height of their column and never overflow it. *)
+let min_row = 160.
+let heights ~height shares =
+  List.map (fun share -> Float.max 0. (share *. (height +. gap) -. gap)) shares
 
 let positions sizes =
   let _, placed = List.fold_left_map (fun x w -> x +. w +. gap, (x, w)) 0. sizes in

@@ -95,9 +95,13 @@ val split_leaf : ?initial_ratio:float -> ?balance:bool -> t -> id -> direction -
 val h_path_targets : id -> node -> (int * float) list
 val close_leaf_real : t -> id -> t
 val focus_leaf : t -> id -> t
-val fractions : node -> (leaf * float) list
-val with_columns : t -> (leaf * float) list -> t
+val fractions : node -> (node * float) list
+val rows : node -> (leaf * float) list
+val with_columns : t -> (node * float) list -> t
 val column_index : t -> id -> int option
+val column_count : t -> int
+val is_stacked : t -> id -> bool
+val row_split : t -> id -> (split * float) option
 val move_leaf : t -> id -> int -> t
 val equalize : t -> t
 val minimize_leaf : t -> id -> t

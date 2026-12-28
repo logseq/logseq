@@ -585,6 +585,7 @@ let browser_commit_probe scheduler =
     let layout = L.of_page (L.Browser ("https://example.org/" ^ path)) in
     let st = { Layout_state.layout = Signal.state scheduler layout;
       preview = Signal.state scheduler None; canvas_width = Signal.state scheduler 0;
+      canvas_height = Signal.state scheduler 0;
       gen = Signal.state scheduler 0; repo = Some repo; last_synced_route = None;
       enabled = true; restore_pending = false; persisted_layout = layout } in
     Layout_state.flush_persist st;

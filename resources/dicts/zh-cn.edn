@@ -580,6 +580,7 @@
  :command.tabs/select-8 "切换到第 8 个标签页"
  :command.tabs/select-last "切换到最后一个标签页"
  :command.tabs/split "在分屏中打开"
+ :command.tabs/split-down "在下方分屏中打开"
 
  :command.ui/clear-all-notifications "清除所有通知"
  :command.ui/customize-appearance "自定义外观"
@@ -2367,6 +2368,7 @@
  :ui/show-less "收起"
  :ui/show-more "更多"
  :ui/skip "跳过"
+ :ui/split-down "在下方分屏中打开"
  :ui/split-right "在分屏中打开"
  :ui/submit "提交"
  :ui/to "到："

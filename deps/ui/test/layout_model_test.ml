@@ -239,7 +239,7 @@ let () =
      | [_; child] -> child.ws_id = child_ws && child.opener = None
      | _ -> false);
   let resize shares st = L.with_columns st
-      (List.map2 (fun l share -> l, share) (L.all_leaves st) shares) in
+      (List.map2 (fun l share -> L.Leaf l, share) (L.all_leaves st) shares) in
   let resized = resize [0.35; 0.65] joined in
   let moved = L.move_leaf resized right_id 0 in
   check "moving a pane carries its width, history and focus"
@@ -580,3 +580,69 @@ let () =
   let hidden = saved (L.minimize_leaf split (focus_of split)) in
   check "minimized previews never enter the persisted workspace"
     (hidden.minimized = [] && (single_leaf hidden).leaf_id = doc)
+
+(* A column can hold a stack of panes. *)
+let () =
+  let ids st = List.map (fun (l : L.leaf) -> l.leaf_id) (L.all_leaves st) in
+  let near a b = List.length a = List.length b
+    && List.for_all2 (fun a b -> Float.abs (a -. b) < 0.001) a b in
+  let widths st = List.map snd (L.fractions (L.active st).root) in
+  let shape st = List.map (fun (column, _) ->
+    List.map (fun ((l : L.leaf), _) -> l.leaf_id) (L.rows column)) (L.fractions (L.active st).root) in
+  let base = L.of_page (pg "a") in
+  let a = focus_of base in
+  let pair = L.split_leaf ~initial_ratio:0.7 ~balance:false base a L.H (pg "b") in
+  let b = focus_of pair in
+  let st = L.split_leaf pair a L.V (pg "c") in
+  let c = focus_of st in
+  check "splitting down stacks the new pane under its source" (shape st = [[a; c]; [b]]);
+  check "splitting down keeps every column width" (near (widths st) [0.7; 0.3]);
+  check "accepting a stacked preview keeps every column width"
+    (near (widths (L.accept_split st c (pg "d"))) [0.7; 0.3]);
+  check "a stacked layout survives a save"
+    (match L.deserialize (L.serialize st) with
+     | Some saved -> shape saved = shape st && (L.active saved).root = (L.active st).root
+     | None -> false);
+  let beside = L.split_leaf st c L.H (pg "e") in
+  check "splitting right from a stack opens a column beside the whole stack"
+    (shape beside = [[a; c]; [focus_of beside]; [b]]);
+  check "resizing columns keeps a stack"
+    (let resized = L.with_columns st (List.map2 (fun (column, _) share -> column, share)
+       (L.fractions (L.active st).root) [0.4; 0.6]) in
+     shape resized = shape st && near (widths resized) [0.4; 0.6]);
+  check "equal widths keep a stack"
+    (shape (L.equalize st) = shape st && near (widths (L.equalize st)) [0.5; 0.5]);
+  check "the row divider moves only the heights of its stack"
+    (match L.row_split st a, L.row_split st c, L.row_split st b with
+     | Some (s, share), None, None ->
+         let moved = L.set_ratio st s.split_id 0.25 in
+         share = 1. && near (widths moved) (widths st)
+         && near (List.map snd (L.rows (fst (List.hd (L.fractions (L.active moved).root))))) [0.25; 0.75]
+     | _ -> false);
+  let three = L.split_leaf st c L.V (pg "f") in
+  check "each divider in a deep stack finds its own split"
+    (match L.row_split three a, L.row_split three c with
+     | Some (outer, whole), Some (inner, part) ->
+         outer.split_id <> inner.split_id && whole = 1. && near [part] [0.5]
+     | _ -> false);
+  check "closing a stacked pane gives its height to the stack"
+    (let closed = L.close_leaf_real st c in
+     shape closed = [[a]; [b]] && near (widths closed) [0.7; 0.3]);
+  check "focus walks down a stack before the next column"
+    (focus_of (L.focus_offset (L.focus_leaf st a) 1) = c
+     && focus_of (L.focus_offset (L.focus_leaf st c) 1) = b);
+  let out = L.move_leaf st c 0 in
+  check "a pane dragged out of a stack becomes a column and keeps focus"
+    (shape out = [[c]; [a]; [b]] && focus_of out = c);
+  check "a column moves with its stack untouched" (shape (L.move_leaf st b 0) = [[b]; [a; c]]);
+  let tab = L.extract_leaf st c in
+  check "a stacked pane can move to its own tab"
+    (ids tab = [c] && shape (L.switch_workspace tab (L.active st).ws_id) = [[a]; [b]]);
+  check "joining tabs keeps a stack"
+    (let other = L.open_workspace st (pg "g") in
+     let joined = L.join_workspace other (L.active st).ws_id in
+     List.mem [a; c] (shape joined));
+  check "a stacked pane stays in place when asked to minimize" (L.minimize_leaf st c = st);
+  check "minimizing a column beside a stack restores both"
+    (let back = L.restore_leaf (L.minimize_leaf st b) b in
+     shape back = shape st && near (widths back) (widths st))
