@@ -11175,6 +11175,23 @@ let () = with_test_entry (fun () ->
   print_endline "native table geometry and paint parity: OK")
 
 let () = with_test_entry (fun () ->
+  let scope = Signal.scope "title-picker" and commits = ref 0 in
+  let previous_click = !Platform.last_click_ms in
+  Fun.protect ~finally:(fun () ->
+    Signal.dispose_scope scope;
+    Platform.last_click_ms := previous_click) (fun () ->
+    Page_ops.register_title_commit ~scope ~editor_id:"title-editor"
+      (fun () -> incr commits; Js.Promise.resolve true);
+    let click attrs =
+      Platform.last_click_ms := neg_infinity;
+      Platform.emit_event "click" (Js.Json.JObject
+        ["target", Js.Json.JObject ["attrs", Js.Json.JObject attrs]]) in
+    click ["data-editor-popup-ref", Js.Json.JString "page-search-hashtag"];
+    check "Clicking the tag picker padding keeps the title draft open" (!commits = 0);
+    click [];
+    check "Clicking outside the title and picker commits once" (!commits = 1)))
+
+let () = with_test_entry (fun () ->
   let failures=ref [] in
   let expect label condition=if not condition then failures:=label::!failures in
   let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
