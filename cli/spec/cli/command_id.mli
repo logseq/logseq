@@ -27,6 +27,7 @@ type t =
   | Search_page
   | Search_property
   | Search_tag
+  | Upsert_batch
   | Upsert_block
   | Upsert_page
   | Upsert_task

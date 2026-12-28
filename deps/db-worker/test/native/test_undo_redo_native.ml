@@ -1158,37 +1158,68 @@ let test_undo_delete_page_restores_page_out_of_recycle () =
         (Ldb.value restored_page "logseq.property.recycle/original-order"
         = None))
 
-let test_undo_delete_comment_restores_created_by_ref () =
+let test_undo_redo_delete_comment () =
   with_worker_conns (fun () ->
-      Undo_redo.clear_history test_repo;
       let conn = conn () in
-      let page_uuid, _p, _c = seed_page_parent_child () in
+      let page_uuid, _, _ = seed_page_parent_child () in
       let user_uuid = Uuid_gen.uuid () in
       let comments_uuid = Uuid_gen.uuid () in
-      let comment_uuid = Uuid_gen.uuid () in
+      let first = Uuid_gen.uuid () and second = Uuid_gen.uuid () in
       let now = Time.epoch_ms_to_int64 (Time.now ()) in
+      let reply uuid title order =
+        Printf.sprintf
+          "{:block/uuid %s :block/title %S :block/order %S :block/page [:block/uuid %s] \
+            :block/parent [:block/uuid %s] :block/tags :logseq.class/Comment \
+            :logseq.property/created-by-ref [:block/uuid %s] :block/created-at %Ld :block/updated-at %Ld}"
+          (uuid_lit uuid) title order (uuid_lit page_uuid)
+          (uuid_lit comments_uuid) (uuid_lit user_uuid) now now
+      in
       ignore
         (transact_conn_string conn
            (Printf.sprintf
-              "[{:block/uuid %s :block/title \"Alice\" :block/name \"alice\" :block/tags :logseq.class/Page :block/created-at %Ld :block/updated-at %Ld} {:block/uuid %s :block/title \"Comments\" :block/page [:block/uuid %s] :block/parent [:block/uuid %s] :block/tags :logseq.class/Comments :block/created-at %Ld :block/updated-at %Ld} {:block/uuid %s :block/title \"hello\" :block/page [:block/uuid %s] :block/parent [:block/uuid %s] :block/tags :logseq.class/Comment :logseq.property/created-by-ref [:block/uuid %s] :block/created-at %Ld :block/updated-at %Ld}]"
+              "[{:block/uuid %s :block/title \"Alice\" :block/name \"alice\" :block/tags :logseq.class/Page \
+                 :block/created-at %Ld :block/updated-at %Ld} \
+                {:block/uuid %s :block/title \"Comments\" :block/page [:block/uuid %s] \
+                 :block/parent [:block/uuid %s] :block/tags :logseq.class/Comments \
+                 :block/created-at %Ld :block/updated-at %Ld} %s %s]"
               (uuid_lit user_uuid) now now (uuid_lit comments_uuid)
               (uuid_lit page_uuid) (uuid_lit page_uuid) now now
-              (uuid_lit comment_uuid) (uuid_lit page_uuid)
-              (uuid_lit comments_uuid) (uuid_lit user_uuid) now now));
+              (reply first "hello" "a1") (reply second "world" "a2")));
+      let find uuid = ent_at_uuid (db_of conn) uuid in
+      let check_replies label expected =
+        let page = Option.get (find page_uuid) in
+        check label
+          (match Endpoint_comment.comments_area_child page with
+           | Some area ->
+               ent_uuid_of area = comments_uuid
+               && List.map ent_uuid_of (Ldb.get_children area) = expected
+           | None -> false)
+      in
+      let undo_deletion uuid =
+        check "undo returns a result"
+          (match Undo_redo.undo test_repo with Wire.Map _ -> true | _ -> false);
+        let restored = Option.get (find uuid) in
+        check "undo preserves the original author"
+          (match Ldb.ref_ent restored "logseq.property/created-by-ref" with
+           | Some author -> ent_uuid_of author = user_uuid && ent_title_of author = Some "Alice"
+           | None -> false)
+      in
       Undo_redo.clear_history test_repo;
-      ignore
-        (apply_ops_edn conn
-           (Printf.sprintf "[[:delete-blocks [[%s] {}]]]"
-              (uuid_lit comment_uuid)));
-      check "comment deleted" (ent_at_uuid (db_of conn) comment_uuid = None);
-      let undo_result = Undo_redo.undo test_repo in
-      check "undo result map"
-        (match undo_result with Wire.Map _ -> true | _ -> false);
-      let restored = Option.get (ent_at_uuid (db_of conn) comment_uuid) in
-      check "created-by-ref title Alice"
-        (match Ldb.ref_ent restored "logseq.property/created-by-ref" with
-         | Some u -> ent_title_of u = Some "Alice"
-         | None -> false))
+      Endpoint_comment.delete_comment conn (Wire.Uuid first);
+      check "first reply deleted" (find first = None);
+      check_replies "only the second reply remains" [ second ];
+      undo_deletion first;
+      check_replies "undo restores reply order" [ first; second ];
+      ignore (Undo_redo.redo test_repo);
+      check_replies "redo leaves the sibling in place" [ second ];
+      Endpoint_comment.delete_comment conn (Wire.Uuid second);
+      check "deleting the last reply removes the thread"
+        (find second = None && find comments_uuid = None);
+      undo_deletion second;
+      check_replies "undo restores the original thread and its last reply" [ second ];
+      ignore (Undo_redo.redo test_repo);
+      check "redo removes the thread and its last reply"
+        (find second = None && find comments_uuid = None))
 
 let test_undo_delete_page_restores_class_property_and_today_page () =
   with_worker_conns (fun () ->
@@ -4403,8 +4434,8 @@ let cases =
       test_undo_cycle_todo_removes_task_class
   ; Alcotest.test_case "undo-delete-page-restores-page-out-of-recycle-test"
       `Quick test_undo_delete_page_restores_page_out_of_recycle
-  ; Alcotest.test_case "undo-delete-comment-restores-created-by-ref-test"
-      `Quick test_undo_delete_comment_restores_created_by_ref
+  ; Alcotest.test_case "undo-redo-delete-comment-test"
+      `Quick test_undo_redo_delete_comment
   ; Alcotest.test_case
       "undo-delete-page-restores-class-property-and-today-page-test" `Quick
       test_undo_delete_page_restores_class_property_and_today_page

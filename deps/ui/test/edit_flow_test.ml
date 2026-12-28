@@ -1031,6 +1031,11 @@ let test_reference_preview (h : host) =
           [W.Array [W.kw "resource"; key], W.Map [W.kw "value", path;
              W.kw "watch", W.Map [W.kw "all?", W.Bool false;
                W.kw "keys", W.Array [Subs_state.watch_key_uuid "entity" parent]]]]])
+    | "thread-api/get-page-blocks-tree",[_;W.Int 61;_] ->
+        Js.Promise.resolve (W.Array [W.Map [
+          W.kw "db/id", W.Int 61; W.kw "block/uuid", W.Uuid target;
+          W.kw "logseq.property/heading", W.Bool true;
+          W.kw "block/children", W.Array [summary child "Nested block"] ]])
     | "thread-api/get-page-blocks-tree",_ ->
         if !failed_tree then h.reject_promise "preview tree transport"
         else Js.Promise.resolve (if !empty then W.Array [] else body)
@@ -1074,6 +1079,15 @@ let test_reference_preview (h : host) =
      | Some (repo, _, counts) -> repo = h.repo && Hashtbl.find_opt counts child = Some (Counts.Block_count 3)
      | None -> false);
   Counts.current := saved_counts;
+  let link = {(Test_check.block "link" "") with Model.block_link=Some 61} in
+  let* outline = Ops.fill_embed_children h.repo [] (ref Editor_state.String_set.empty)
+      [Test_check.block ~children:[link] parent "Containing Page"] in
+  check "Initial embed loading places the heading at its host depth and nests its child"
+    (match outline with
+     | [{block_children=[{block_embed_children=[root]; _}]; _}] ->
+         Model.heading_level root = Some 3 &&
+         List.map (fun (b : Model.block) -> b.block_level) root.block_children = [3]
+     | _ -> false);
   let check_embed size =
     requested_counts := [];
     let nested = List.init (size - 2) (fun index ->
@@ -4739,7 +4753,7 @@ let test_code_conversion_focus (h : host) =
            exposes Clear heading); keep query empty so filter does not close. *)
         let block =
           let b = {(Test_check.block "b1" title) with Model.block_display_type=typed} in
-          if command = "clear-heading" then { b with Model.block_heading = Some 2 }
+          if command = "clear-heading" then { b with Model.block_heading = Some (`Level 2) }
           else b in
         stage_page h [block];
         let source = title ^ "/" ^ query in
@@ -5139,6 +5153,13 @@ let test_youtube_timestamp_selection (h : host) =
   |> Js.Promise.catch (fun _ -> Runtime.video_timestamp := previous;
     failwith "YouTube timestamp selection test failed")
 
+let wait_for_quick_add (h : host) uuid =
+  let rec wait remaining =
+    if Dialogs_state.is_open "quick-add" && S.editing_uuid () = Some uuid then Js.Promise.resolve true
+    else if remaining = 0 then Js.Promise.resolve false
+    else let* () = h.wait_ms 10 in wait (remaining - 1) in
+  wait 100
+
 let test_quick_add_opening (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -5164,10 +5185,8 @@ let test_quick_add_opening (h : host) =
     incr acquired; Some (fun () -> incr released));
   A.open_quick_add ();
   A.open_quick_add ();
-  let* () = h.wait_ms 25 in
-  let* () = settle h 40 in
-  check "Quick Add opens its dialog and edits its last existing note"
-    (Dialogs_state.is_open "quick-add" && S.editing_uuid () = Some "quick-note");
+  let* focused = wait_for_quick_add h "quick-note" in
+  check "Quick Add opens its dialog and edits its last existing note" focused;
   let support = !Keymap_data.quick_capture_support in
   let mac = Ui_services.env_is_mac () in
   let chord = EM.key_ev ~shift:true ~meta:mac ~ctrl:(not mac) "l" in
@@ -5317,7 +5336,8 @@ let test_quick_add_reuses_current_user_block (h : host) =
   let* () = Quick_add_state.refresh () in
   check "refresh keeps other authors' notes out of Quick Add"
     (draft_ids () = [ "offline"; "quick-note"; "second" ]);
-  let* () = h.wait_ms 25 in
+  let* focused = wait_for_quick_add h "second" in
+  check "Quick Add focuses the last draft before selecting it" focused;
   reset_editor ();
   A.select_single_in ~scope:"quick-add" "second";
   S.set (fun st -> { st with S.selected = S.String_set.add "nested" st.S.selected });
@@ -5376,7 +5396,8 @@ let test_quick_add_pending_indent (h : host) =
         worker.Worker_client.invoke_fn name args
     | _ -> worker.Worker_client.invoke_fn name args)};
   A.quick_add_open_dialog "qa-page" (tree ());
-  let* () = h.wait_ms 25 in
+  let* focused = wait_for_quick_add h note in
+  check "Quick Add focuses the note before indenting it" focused;
   let move ~shift text =
     Editor_keys.apply_input note (EI.Insert text);
     Editor_keys.apply_input note (EI.Key (EM.key_ev ~shift "Tab", false));
@@ -6752,7 +6773,11 @@ let test_page_block_deep_link (h : host) =
     | "thread-api/get-blocks", [ _; W.Array [ W.Map query ] ]
       when W.get (W.Map query) "id" = Some (W.Uuid uuid) ->
         Js.Promise.resolve
-          (W.List [ W.Map [ W.kw "block", target; W.kw "children", W.Array [] ] ])
+          (W.List [ W.Map [ W.kw "block", target; W.kw "children", W.Array [
+            W.Map [ W.kw "block/uuid", W.Uuid "00000000-0000-4000-8000-000000000302";
+              W.kw "block/parent-uuid", W.Uuid uuid;
+              W.kw "block/title", W.String "Nested heading";
+              W.kw "logseq.property/heading", W.Bool true ] ] ] ])
     | "thread-api/undo-redo-record-ui-state", [ _; W.String payload ] ->
         history_payloads := !history_payloads @ [ payload ];
         Js.Promise.resolve W.Nil
@@ -6766,6 +6791,10 @@ let test_page_block_deep_link (h : host) =
      && (match (Runtime.model ()).Model.route_page with
         | Some page -> page.Model.page_title = "Header 2"
         | None -> false));
+  check "A zoomed child has its structural heading level before the first edit"
+    (match (Runtime.model ()).Model.route_page with
+     | Some {page_blocks=[{block_children=[child]; _}]; _} -> Model.heading_level child = Some 3
+     | _ -> false);
   check "page-block deep link keeps its original hash"
     (Router.parse_hash () = Model.Page_block ("foo", "header 2"));
   let history_state =
@@ -7552,6 +7581,144 @@ let test_tag_creation_failure (h : host) =
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
 
+let test_adjacent_tag_completion (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let popup = Option.get !Popups_state.active in
+  let page = "11111111-1111-4111-8111-111111111111" in
+  let day = "Dec 18th, 2024" in
+  let journal = "22222222-2222-4222-8222-222222222222" in
+  let entity uuid title = W.Map [W.kw "block/uuid", W.Uuid uuid;
+                                W.kw "block/name", W.String (Ops.page_name_sanity_lc title);
+                                W.kw "block/title", W.String title] in
+  let block_id = "33333333-3333-4333-8333-333333333333" in
+  let refs = ref [] and type_during_lookup = ref false in
+  let saved = ref None and ops = ref [] in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-case-page", [_; W.String "Fresh"] ->
+        if A.live_buffer "b1" = "[[Fresh]]" then begin
+          Editor_actions.update_model "b1" (fun m -> Edit_model.splice m m.caret m.caret " more");
+          Ops.schedule_save "b1" "[[Fresh]] more"
+        end;
+        Js.Promise.resolve W.Nil
+    | "thread-api/get-case-page", _ -> Js.Promise.resolve (entity page day)
+    | "thread-api/pull", [_; _; W.Array [W.Keyword "block/uuid"; W.Uuid "b1"]] ->
+        Js.Promise.resolve (W.Map [W.kw "block/refs", W.List !refs])
+    | "thread-api/get-blocks", [_; W.Array [request]]
+      when W.map_get_string request "id" = Some "Missing" ->
+        Js.Promise.reject (Failure "reference lookup failed")
+    | "thread-api/get-blocks", [_; W.Array [request]] ->
+        if !type_during_lookup && W.map_get_uuid request "id" = Some journal then begin
+          type_during_lookup := false;
+          Editor_actions.update_model "b1" (fun m -> Edit_model.splice m m.caret m.caret " more");
+          Ops.schedule_save "b1" (A.live_buffer "b1")
+        end;
+        let target = match W.map_get_uuid request "id" with
+          | Some id when id = day || id = journal -> entity journal day
+          | Some id when id = page -> entity page day
+          | Some id when id = block_id -> entity block_id day
+          | Some "Fresh" when Option.is_some !saved -> entity page "Fresh"
+          | _ -> W.Nil in
+        Js.Promise.resolve (W.List [W.Map [W.kw "block", target]])
+    | "thread-api/apply-outliner-ops", [_; W.Array [op]; _] ->
+        (match op with
+         | W.Array [W.Keyword "save-block"; W.Array (block :: _)] ->
+             saved := W.map_get_string block "block/title"
+         | _ -> ());
+        ops := op :: !ops;
+        Js.Promise.resolve (W.Map [])
+    | _ -> worker.invoke_fn name args) };
+  let choose name =
+    let ref_text = "[[" ^ name ^ "]]" in
+    let buffer = ref_text ^ "#Atlas" in
+    set_editing ~uuid:"b1" ~buffer ~caret:(String.length buffer) ~base:"";
+    Popups_state.open_ac ~tpos:(String.length ref_text) popup Popups_state.Tag_search;
+    let ac = Option.get (Popups_state.get popup).ac in
+    let choice = Popups_state.{label="Atlas"; title="Atlas"; alias=None; class_id=42;
+                               flashcard_class=false; icon=None; show_chip=true} in
+    Popups_state.apply_tag popup ac ~existing:(Some choice) ~inline:false choice.title
+  in
+  let tagged id = List.mem (Ops.set_block_property id "block/tags" (W.Int 42)) !ops in
+  choose "Fresh";
+  check "an adjacent tag never previews on the source" (S.pending_tags_for "b1" = []);
+  let* () = h.wait_ms 25 in
+  let* () = Ops.flush_pending_save () in
+  let* () = h.wait_ms 25 in
+  check "typing through the initial save still tags the new page"
+    (Option.exists (String.ends_with ~suffix:"]] more") !saved && tagged page && not (tagged "b1"));
+  eqs "adjacent tags preserve later typing" "[[Fresh]] more" (A.live_buffer "b1");
+  let collision name title expected message =
+    reset_editor ();
+    stage_page h [ Test_check.block "b1" title ];
+    saved := None;
+    ops := [];
+    choose name;
+    let* () = h.wait_ms 25 in
+    check message (!saved = Some ("[[" ^ expected ^ "]]") && tagged expected);
+    Js.Promise.resolve ()
+  in
+  let* () = collision day "" journal "a new journal link saves and tags the same day" in
+  refs := [entity journal day];
+  let text = "[[" ^ day ^ "]] more" in
+  Editor_actions.update_model "b1" (fun m -> Edit_model.splice m m.caret m.caret " more");
+  Ops.schedule_save "b1" text;
+  let* () = Ops.flush_pending_save () in
+  check "continued typing keeps the tagged journal UUID"
+    (!saved = Some ("[[" ^ journal ^ "]] more"));
+  let iso = "2024-12-18" in
+  refs := [entity journal iso];
+  let* () = collision iso ("[[" ^ journal ^ "]]") journal
+      "an existing journal keeps its UUID with a custom date format" in
+  Ops.schedule_save "b1" ("[[" ^ iso ^ "]] more");
+  let* () = Ops.flush_pending_save () in
+  check "continued typing preserves custom journal references"
+    (!saved = Some ("[[" ^ journal ^ "]] more"));
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "" ];
+  refs := [];
+  ops := [];
+  saved := None;
+  type_during_lookup := true;
+  choose day;
+  let* () = h.wait_ms 25 in
+  let* () = Ops.flush_pending_save () in
+  check "superseding the first save keeps the selected reference"
+    (tagged journal && !saved = Some ("[[" ^ journal ^ "]] more"));
+  refs := [W.Map [W.kw "block/uuid", W.Uuid block_id; W.kw "block/title", W.String day]];
+  let* () = collision day ("[[" ^ block_id ^ "]]") journal
+      "a saved UUID block with the same title cannot take a named page tag" in
+  refs := [entity page day];
+  let* () = collision day ("[[" ^ page ^ "]]") page
+      "a saved ordinary page reference wins over a same-title journal" in
+  refs := [entity page "movie"; entity journal "Movie"];
+  let* () = collision "Movie" ("[[" ^ page ^ "]] [[" ^ journal ^ "]]") journal
+      "case-distinct page titles keep separate tag targets" in
+  Ops.schedule_save "b1" "[[movie]] [[Movie]] more";
+  let* () = Ops.flush_pending_save () in
+  check "saving case-distinct page names preserves both identities"
+    (!saved = Some ("[[" ^ page ^ "]] [[" ^ journal ^ "]] more"));
+  refs := [];
+  let* () = collision (" " ^ day ^ " ") "" journal
+      "the saved reference and lookup both trim whitespace inside brackets" in
+  refs := [entity "44444444-4444-4444-8444-444444444444" day];
+  let* rejected =
+    (let* _ = Ops.block_map_parsed "b1" ("[[" ^ day ^ "]]") in Js.Promise.resolve false)
+    |> Js.Promise.catch (fun _ -> Js.Promise.resolve true) in
+  check "a disappeared stored target is never minted as a new page" rejected;
+  refs := [];
+  ops := [];
+  choose "Missing";
+  let* () = h.wait_ms 25 in
+  check "failed reference lookup restores the query without tagging the source"
+    (A.live_buffer "b1" = "[[Missing]]#Atlas" && not (tagged "b1"));
+  ignore (Ops.take_pending_save ());
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
 let test_tag_attachment_failure (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "Notes" ];
@@ -7655,6 +7822,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_node_reference_suggestions h in
   let* () = test_tag_alias_completion h in
   let* () = test_tag_creation_failure h in
+  let* () = test_adjacent_tag_completion h in
   let* () = test_tag_attachment_failure h in
   let* () = test_query_selection_conversion h in
   let* () = test_query_navigation_conversion h in

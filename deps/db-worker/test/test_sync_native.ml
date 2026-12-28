@@ -2729,7 +2729,8 @@ let rehydrate_fixture n =
         let obj_wire = Sync_large_title.large_title_object_wire (string_of_int eid) "txt" in
         ignore
           (Datascript.transact_conn conn
-             [ Add (Entity_id eid, Sync_large_title.large_title_object_attr,
+             [ Add (Entity_id eid, "block/title", String "")
+             ; Add (Entity_id eid, Sync_large_title.large_title_object_attr,
                     Ds_wire.value_of_transit obj_wire) ]);
         Wire.Array
           [ kw "db/add"; Wire.Int eid
@@ -2800,7 +2801,7 @@ let () =
      | _ -> false);
   let db = Datascript.db conn in
   check "a missing large title does not block later batches"
-    (title_of db 1 = None
+    (title_of db 1 = Some ""
      && List.for_all (fun eid -> title_of db eid = Some "title")
           (List.init 10 (fun i -> i + 2)))
 
@@ -2808,10 +2809,11 @@ let () =
 let () =
   let repo = "rehydrate-edits-repo" in
   let graph_id = fresh_uuid () in
-  let conn, items = rehydrate_fixture 4 in
+  let conn, items = rehydrate_fixture 5 in
   ignore
     (Datascript.transact_conn conn
-       [ Add (Entity_id 1, "block/title", String "already restored") ]);
+       [ Add (Entity_id 1, "block/title", String "already restored")
+       ; Retract (Entity_id 5, "block/title", None) ]);
   let calls = ref [] in
   let download_fn ~repo:_ ~graph_id:_ ~obj ~aes_key:_ =
     (match Wire.get "asset-uuid" obj with
@@ -2839,13 +2841,14 @@ let () =
        ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
        ~conn:(Some conn));
   let db = Datascript.db conn in
-  check "rehydration skips already-restored titles"
+  check "rehydration skips restored and deleted titles"
     (List.rev !calls = [ "2"; "3"; "4" ]);
   check "rehydration preserves local edits and replaced references"
     (title_of db 1 = Some "already restored"
      && title_of db 2 = Some "edited"
-     && title_of db 3 = None
-     && title_of db 4 = Some "downloaded")
+     && title_of db 3 = Some ""
+     && title_of db 4 = Some "downloaded"
+     && title_of db 5 = None)
 
 let () =
   let repo = "sync-publication-" ^ Uuid_gen.uuid () and name = "image.png" in

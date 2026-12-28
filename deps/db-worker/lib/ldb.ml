@@ -204,15 +204,9 @@ let built_in (e : entity) = truthy (value e "logseq.property/built-in?")
 
 (* ---------- page name helpers (common-util) ---------- *)
 
-(* common-util/remove-boundary-slashes *)
-let remove_boundary_slashes s =
-  let s = if String.length s > 0 && s.[0] = '/' then String.sub s 1 (String.length s - 1) else s in
-  let n = String.length s in
-  if n > 0 && s.[n - 1] = '/' then String.sub s 0 (n - 1) else s
-
-(* common-util/page-name-sanity: boundary slashes + NFC. *)
-let page_name_sanity s = Unicode.nfc (remove_boundary_slashes s)
-let page_name_sanity_lc s = page_name_sanity (Unicode.lowercase s)
+let remove_boundary_slashes = Common_util.remove_boundary_slashes
+let page_name_sanity = Common_util.page_name_sanity
+let page_name_sanity_lc = Common_util.page_name_sanity_lc
 
 (* ---------- initial-data helpers ---------- *)
 

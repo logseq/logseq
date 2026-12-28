@@ -26,6 +26,8 @@
   bigstringaf
   codemirror-ml
   digestif
+  spawn
+  eqaf
   httpun
   httpun-ws
   imagelib
@@ -40,6 +42,10 @@
   melange-transit-melange
   melange-transit-native
   melange-webapi
+  ca-certs-nss
+  domain-name
+  tls
+  mirage-crypto-pk
   mirage-crypto-rng
   mldoc
   moji

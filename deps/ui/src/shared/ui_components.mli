@@ -1099,6 +1099,7 @@ val dropdown_menu :
   Lui_elements.dropdown_menu_item_el list ->
   [< `dropdown_menu | `general ] Lui_elements.el
 val menu_surface : ?max_height:int -> Lui_elements.t -> Lui_elements.t
+val nested_menu_side_offset : parent_padding:int -> float
 val submenu :
   ?key:string ->
   ?text:string ->

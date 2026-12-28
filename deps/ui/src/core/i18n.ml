@@ -75,10 +75,23 @@ let current_lang () =
    and runtime strings already use the host's text representation. *)
 let tbl_of arr =
   let h = Hashtbl.create (Array.length arr) in
-  Array.iter (fun (k, v) -> Hashtbl.replace h k (Platform.decode_utf8_bytes v)) arr;
+  let decode s = Ui_text.of_utf8 s |> Ui_text.to_string in
+  Array.iter (fun (k, v) -> Hashtbl.replace h (decode k) (decode v)) arr;
   h
 
 let en_tbl = lazy (tbl_of Dicts_gen.en)
+
+let default_view_title_translations =
+  lazy
+    (Array.map
+       (fun (key, value) -> (key, Platform.decode_utf8_bytes value))
+       Dicts_gen.default_view_title_translations)
+
+let is_default_view_title_translation key title =
+  Array.exists
+    (fun (candidate_key, candidate) ->
+      candidate_key = key && candidate = title)
+    (Lazy.force default_view_title_translations)
 
 (* Dictionaries are loaded on demand through each platform. Unknown
    locales retain English; missing keys fall back to the English table.

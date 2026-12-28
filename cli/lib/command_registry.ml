@@ -343,6 +343,9 @@ let options_for_command =
   | Remove_tag | Remove_property ->
       Vec.of_array
         [| value "id" "id" "Entity id"; value "name" "name" "Entity name" |]
+  | Upsert_batch ->
+      Vec.of_array [|value "file" "path" "JSON or EDN array of upserts";
+                     flag "stdin" "Read the array from standard input"|]
   | Upsert_block ->
       append_all
         [|
@@ -420,6 +423,8 @@ let options_for_command =
           value "cardinality" "cardinality" "Property cardinality"
             ~choices:cardinality_choices;
           value "classes" "edn" "Allowed tag classes for node property";
+          value "ui-position" "position" "Where to display the property"
+            ~choices:Property.ui_position_choices;
           optional_value "hide" "bool" "Hide property";
           optional_value "public" "bool" "Make property public";
         |]

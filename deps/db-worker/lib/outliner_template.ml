@@ -25,17 +25,6 @@ let date_with_day_offset (offset_days : int) : int64 =
 let journal_day_of_offset (offset_days : int) : int =
   Date_time_util.date_to_int (date_with_day_offset offset_days)
 
-(* Bound the offset before calendar arithmetic so oversized input stays text. *)
-let relative_day_re = Regexp.compile {|^in\s+([0-9]{1,6})\s+days?$|}
-
-let journal_offset = function
-  | "today" -> Some 0
-  | "yesterday" -> Some (-1)
-  | "tomorrow" -> Some 1
-  | variable ->
-      Option.bind (Regexp.exec relative_day_re variable) (fun m ->
-        Option.bind m.Regexp.groups.(1) int_of_string_opt)
-
 (* journal-page-or-title — either an entity or a title string *)
 type page_or_title =
   | Page_ent of entity
@@ -95,7 +84,7 @@ let dynamic_template_journal_days (blocks : Block_map.t list) : int list =
   blocks
   |> List.concat_map block_template_contents
   |> List.concat_map dynamic_template_matches
-  |> List.filter_map journal_offset
+  |> List.filter_map Date_time_util.journal_offset
   |> List.map journal_day_of_offset
   |> List.sort_uniq Stdlib.compare
 
@@ -108,7 +97,7 @@ let variable_rules (db : db) (target : entity) =
       (match target_page target with
        | Some page -> Some (page_ref_for (Page_ent page))
        | None -> Some (journal_ref 0))
-  | variable -> Option.map journal_ref (journal_offset variable)
+  | variable -> Option.map journal_ref (Date_time_util.journal_offset variable)
 
 let resolve_string (content : string) rules : string =
   Regexp.replace_all template_re

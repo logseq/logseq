@@ -126,7 +126,7 @@ let remote_invoke_binary_js =
                   [@u])
           (fun exn -> reject (rejection_of_exn name exn) [@u]))
 
-(* Transfer the SQLite buffer directly. Only the exclusion list needs Transit. *)
+(* Transfer the SQLite buffer directly. Only asset metadata needs Transit. *)
 let export_zip_snapshot_js =
   fun [@u] repo ->
     let name = "thread-api/export-zip-snapshot" in
@@ -134,10 +134,11 @@ let export_zip_snapshot_js =
         Db_worker_effect.on_any
           (Worker_core.remote_invoke_binary name repo None)
           (fun result ->
-            match Wire.get "database" result, Wire.get "excluded-assets" result with
-            | Some (Wire.Binary bytes), Some (Wire.Array _ as excluded) ->
+            match Wire.get "database" result, result with
+            | Some (Wire.Binary bytes), Wire.Map fields ->
                 let data = U8a.of_string bytes in
-                let pair = data, Transit_codec.to_string excluded in
+                let metadata = List.remove_assoc (Wire.Keyword "database") fields in
+                let pair = data, Transit_codec.to_string (Wire.Map metadata) in
                 resolve (comlink_transfer pair [| U8a.buffer data |]) [@u]
             | _ -> reject (rejection_of_exn name (Failure "Invalid ZIP snapshot")) [@u])
           (fun exn -> reject (rejection_of_exn name exn) [@u]))

@@ -1,0 +1,77 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { request, waitFor, withHost } = require('./native_runtime.cjs');
+
+test('native code tables preserve literal source and filter mixed language spellings', () => withHost(async fixture => {
+  const send = (op, args) => request(fixture, op, args);
+  const nodes = async () => (await send('tree', { visible: true })).nodes;
+  const journal = () => waitFor('journal', 15000, async () => {
+    const state = await send('state');
+    return state.journals.length && state;
+  });
+  const { repo, journals } = await journal();
+  const kw = kw => ({ kw });
+  const invoke = async (name, ...args) =>
+    (await send('invoke', { name: 'thread-api/' + name, args: [repo, ...args] })).wire;
+  const pull = async (entity, attr) =>
+    (await invoke('pull', '[:' + attr + ']', entity.uuid ? [kw('block/uuid'), entity] : entity)).map.find(([k]) => k.kw === attr)?.[1];
+  const tag = kw('logseq.class/Code-block');
+  const page = await pull(tag, 'block/uuid');
+  const source = '{{var}}{{var}}{{var}}\nreturn x';
+  const modes = ['Go', 'go', 'powershell', 'PowerShell', 'Élan'];
+  const ids = modes.map(() => ({ uuid: randomUUID() }));
+  const blocks = modes.map((lang, i) => ({ map: [
+    ['block/uuid', ids[i]], ['block/title', i === 1 ? source : 'sample ' + i],
+    ['block/tags', [tag]], ['logseq.property.node/display-type', kw('code')],
+    ['logseq.property.code/lang', lang],
+  ] }));
+  const op = kw('insert-blocks');
+  const opts = { map: [[kw('outliner-op'), op], [kw('sibling?'), false], [kw('keep-uuid?'), true]] };
+  await invoke('apply-outliner-ops', [[op, [blocks, { uuid: journals[0].uuid }, opts]]], opts);
+  await fixture.restart();
+  await journal();
+  const click = async (description, match) => {
+    const node = await waitFor(description, 5000, async () => (await nodes()).find(match));
+    await send('click', { target: { id: node.id } });
+    await send('wait');
+  };
+  const choose = label => click(label, n => /^ac-\d+$/.test(n.identifier) && n.label === label);
+  await click('language selector', n => n.identifier === 'code-language-' + ids[2].uuid);
+  await send('type', { text: 'powershell' });
+  await choose('PowerShell');
+  await waitFor('canonical language stored', 5000, async () =>
+    await pull(ids[2], 'logseq.property.code/lang') === 'PowerShell');
+  await send('navigate', { path: '#/page/' + page.uuid });
+  const visibleRows = async count => waitFor(count + ' code rows', 5000, async () => {
+    const tree = await nodes();
+    return tree.filter(n => n.identifier?.startsWith('table-title-')).length === count && tree;
+  });
+  const literal = n => n.text === source.replace('\n', ' ');
+  assert.ok((await visibleRows(5)).some(literal));
+  await click('filter', n => n.identifier?.startsWith('vfilter-'));
+  await choose('Code Mode');
+  await choose('Go');
+  const filtered = await visibleRows(2);
+  assert.ok(filtered.some(literal));
+  assert.ok(filtered.some(n => n.text === 'sample 0'));
+  assert.ok(!filtered.some(n => n.label === 'go'));
+  await send('key', { key: 'Escape' });
+  await click('saved language filter', n => n.identifier?.startsWith('vchip-value-'));
+  await choose('Go');
+  await visibleRows(5);
+  // Change only the spelling of a selected language after saving the filter.
+  await choose('Élan');
+  await visibleRows(1);
+  await send('key', { key: 'Escape' });
+  const change = kw('set-block-property');
+  await invoke('apply-outliner-ops', [[change, [ids[4], kw('logseq.property.code/lang'), 'élan']]],
+    { map: [[kw('outliner-op'), change]] });
+  await fixture.restart();
+  await visibleRows(1);
+  await click('reopen the saved filter', n => n.identifier?.startsWith('vchip-value-') && n.label === 'Élan');
+  await choose('élan');
+  await visibleRows(5);
+  assert.equal(await pull(ids[1], 'block/title'), source);
+  assert.equal(await pull(ids[1], 'logseq.property.code/lang'), 'go');
+}));

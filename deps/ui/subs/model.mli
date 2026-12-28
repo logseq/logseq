@@ -63,7 +63,7 @@ type block = {
   block_embed_children : block list;
   block_original : (string * string) option;
   block_is_page : bool;
-  block_heading : int option;
+  block_heading : [ `Auto | `Level of int ] option;
   block_default_collapsed : bool;
   block_asset_type : string option;
   block_asset_url : string option;
@@ -231,6 +231,7 @@ val sidebar_enabled : t -> bool
 val sidebar_visible : t -> bool
 val flashcards_enabled : t -> bool
 val initial : t
+val heading_level : block -> int option
 val empty_block : uuid:string -> title:string -> is_page:bool -> block
 val block_has_uuid : String.t -> block -> bool
 val block_followed_by : page -> before:String.t -> String.t -> block option

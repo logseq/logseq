@@ -610,14 +610,20 @@ let browser_commit_probe scheduler =
   Runtime.current_repo := saved_repo
 
 let chat_context_probe () =
+  let id = "040c13cc-2240-425b-8c71-f204940812ff" in
+  let page = "[[" ^ id ^ "]]" in
+  let prefix = String.make 8192 'x' ^ " `" ^ page ^ "` " in
+  let lookup key = if key = id then Some "Tasks" else None in
+  check "native Chats resolves late references outside inline code"
+    (Chats_graph.display ~lookup (prefix ^ page) = prefix ^ "[[Tasks]]");
   let module C = Chats_client in
   let module G = Chats_graph in
   let module P = Chats_context in
   let model : C.model = {provider=Anthropic; slug="tiny"; name="Tiny"; window=4096; vision=false; pdf=false} in
   let contains s part = List.exists (String.starts_with ~prefix:part) (String.split_on_char '\n' s) in
   let calls = ref [] and events = ref [] in
-  let worker : C.worker = {provider=Anthropic; pending=None; write=Option.iter (fun line ->
-    calls := Js.Json.parseExn line :: !calls)} in
+  let worker : C.worker = {provider=Anthropic; pending=None; write=Option.iter (fun cmd ->
+    calls := cmd :: !calls)} in
   Hashtbl.add C.workers Anthropic worker;
   let call () = List.hd !calls in
   let request () = Option.get worker.pending in
@@ -776,12 +782,11 @@ let chat_save_probe () =
     (saved.thread = Some turn.thread && saved.messages = promise (Chats_graph.messages repo turn.thread));
   let module C = Chats_client in
   let sent = ref [] and cancelled = ref [] in
-  let worker : C.worker = { provider=ChatGPT; write=(fun line -> Option.iter (fun value ->
-    let data = Js.Json.parseExn value in
+  let worker : C.worker = { provider=ChatGPT; write=(fun command -> Option.iter (fun data ->
     match C.str "type" data with
     | "ask" -> sent := data :: !sent
     | "cancel" -> cancelled := C.field "id" data :: !cancelled
-    | _ -> ()) line); pending=None } in
+    | _ -> ()) command); pending=None } in
   Hashtbl.add C.workers ChatGPT worker;
   let writes = ref 0 in
   Runtime.hooks.refresh_after_ops <- (fun () -> incr writes; Ui_task.resolve ());

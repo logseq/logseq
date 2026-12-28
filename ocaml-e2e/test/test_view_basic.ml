@@ -745,7 +745,7 @@ let () =
       let choose ?modifiers row =
         let* () = Pw.hover_l row in
         Pw.click_l ?modifiers (Pw.sub row "[aria-label='Select row']") in
-      let title row = Pw.text_of_l (Pw.sub row "a.page-ref") in
+      let title row = Pw.text_of_l (Pw.sub row "a.page-ref[data-uuid]") in
       let* start = title first in
       let* () = choose first in
       let* () = scroll `Bottom in
@@ -1212,8 +1212,22 @@ let () =
     let* () =
       Pw.click_l (has_text env "Rename" "[role='menuitem']")
     in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Pw.wait_for_hidden env ".block-title-wrap input" in
+    let* () = Pw.hover_l (has_text env "Rename" "[role='menuitem']") in
+    let* original = Pw.input_value env ".block-title-wrap input" in
+    let* () = Pw.fill env ".block-title-wrap input" "Discard this draft" in
+    let* () = Keyboard.esc env in
+    let* () = Pw.wait_for_hidden env ".block-title-wrap input" in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Pw.hover_l (has_text env "Rename" "[role='menuitem']") in
+    let* restored = Pw.input_value env ".block-title-wrap input" in
+    Fest.deep_equal restored original Fest.expect;
     let* () = Pw.click env "[role='menu'] .block-title-wrap" in
     let* () = Util.press_seq env view_title in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Util.wait_timeout env 450. in
+    let* _ = E2e_assert.is_visible env ".block-title-wrap input:focus" in
     let* () = Keyboard.enter env in
     let* _ =
       E2e_assert.is_visible_l (has_text env view_title ".views > button")
@@ -1454,6 +1468,38 @@ let () =
     Fixtures.validate_graph env)
 
 let () =
+  Fest.Promise.test "table-property-picker-anchors-and-submenus-dismiss-on-leave" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* _ = seed_table_view env "table-picker-controls" in
+    let trigger = "button[id^='view-add-property-']" in
+    let input = ".ls-property-select-input" in
+    let* () = Pw.click env trigger in
+    let* _ = E2e_assert.is_visible env input in
+    let* (anchored : bool) = Pw.eval_js env
+      {|(() => {
+        const button = document.querySelector("button[id^='view-add-property-']").getBoundingClientRect();
+        const picker = document.querySelector('.ls-property-select-input').getBoundingClientRect();
+        return picker.left < button.right && picker.right >= button.left - 32
+          && Math.abs(picker.top - button.bottom) < 40;
+      })()|} in
+    Fest.deep_equal anchored true Fest.expect;
+    let* () = Pw.fill env input "Table test field" in
+    let* () = Pw.click_l (Util.get_by_text env "New option:" false) in
+    let* () = Pw.click_l (Util.get_by_text env "Text" true) in
+    let* _ = E2e_assert.is_visible_l (has_text env "Table test field" ".ls-table-header-cell") in
+    let* () = open_view_more_actions env in
+    let* () = open_view_submenu env "Columns visibility" in
+    let* () = Pw.hover_l (has_text env "Status" "[role='menuitemcheckbox']") in
+    let* () = Util.wait_timeout env 450. in
+    let* _ = E2e_assert.is_visible_l (has_text env "Status" "[role='menuitemcheckbox']") in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Pw.wait_for_hidden env ~timeout:3000. "[role='menuitemcheckbox']" in
+    let* _ = E2e_assert.is_visible_l (has_text env "Columns visibility" "[role='menuitem']") in
+    let* () = Keyboard.esc env in
+    Fixtures.validate_graph env)
+
+let () =
   Fest.Promise.test "table-view-column-visibility-action-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
@@ -1469,12 +1515,17 @@ let () =
         (has_text env "Status" ".ls-table-header-cell")
         0
     in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Pw.wait_for_hidden env "[role='menuitemcheckbox']" in
+    let* () = Pw.hover_l (has_text env "Columns visibility" "[role='menuitem']") in
+    let* _ = E2e_assert.is_visible_l
+      (has_text env "Status" "[role='menuitemcheckbox'][aria-checked='false']") in
     let* () = Util.double_esc env in
     let* () = open_view_more_actions env in
     let* () = open_view_submenu env "Columns visibility" in
     let* () =
       Pw.click_l
-        (has_text env "Status" "[role='menuitemcheckbox']")
+        (has_text env "Status" "[role='menuitemcheckbox'][aria-checked='false']")
     in
     let* _ =
       E2e_assert.is_visible_l
@@ -1510,6 +1561,17 @@ let () =
         (has_text env "Closed" ".ls-view-body")
     in
     let* () = Util.double_esc env in
+    let* () = Pw.click_l (Playwright.locator_nth (Pw.q env "button[id^='view-add-property-']") 1) in
+    let* _ = E2e_assert.is_visible env ".ls-property-select-input" in
+    let* (second_header : bool) = Pw.eval_js env
+      {|(() => {
+        const buttons = document.querySelectorAll("button[id^='view-add-property-']");
+        const picker = document.querySelector('.ls-property-select-input').closest('.ls-property-dialog').getBoundingClientRect();
+        const button = buttons[1].getBoundingClientRect();
+        return Math.min(Math.abs(picker.top - button.bottom), Math.abs(picker.bottom - button.top)) < 24;
+      })()|} in
+    Fest.deep_equal second_header true Fest.expect;
+    let* () = Keyboard.esc env in
     let* () = open_view_more_actions env in
     let* () = open_view_submenu env "Sort groups by" in
     let* () =

@@ -105,7 +105,7 @@ let home_item (ms : Model.t Signal.signal) : t =
       && Sidebar_state.home_route_active a ha = Sidebar_state.home_route_active b hb)
     (fun (m : Model.t) home ->
       if m.route = Model.Home || Sidebar_state.home_route_active m home then
-        box ~key:"home-off" ~width:32 []
+        Logseq_el.nothing
       else home_btn ms)
     ms (Signal.value sidebar.Sidebar_state.home_page)
 
@@ -679,6 +679,7 @@ let shell_contents (ms : Model.t Signal.signal) : t =
     ; overlays ms
     ; Block_selection.marquee
     ; Drag_drop.Preview.view ~flush:Runtime.flush
+        ~font_family:Settings_state.application_font_family ~text_width:Platform.text_width
     ; Lui_elements.scoped (fun popup_ctx -> Plugin_popup_view.overlay popup_ctx)
     ; help_area ms
     ; reactive ~equal:(fun (a : Model.t) (b : Model.t) ->

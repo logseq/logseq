@@ -8,7 +8,7 @@ type model = {provider:provider; slug:string; name:string; vision:bool; pdf:bool
 type file = {filename:string; mime:string; data:string; size:int}
 type event = Connected of model | Signed_out | Reset | Delta of string | Complete of string * int option | Error of string
 type request = {id:int; kind:string; background:bool; grant:H.grant option; receive:event -> unit}
-type worker = {provider:provider; write:string option -> unit; mutable pending:request option}
+type worker = {provider:provider; write:J.t option -> unit; mutable pending:request option}
 
 let workers = Hashtbl.create 4
 let models : model list ref = ref []
@@ -33,7 +33,7 @@ let field k data = Option.bind (J.decodeObject data) (fun d -> Js.Dict.get d k) 
 let str k data = field k data |> J.decodeString |> Option.get
 let number id = J.number (float_of_int id)
 let array items = J.array (Array.of_list items)
-let send w data = w.write (Some (J.stringify (obj data) ^ "\n"))
+let send w data = w.write (Some (obj data))
 
 let registration_fields data =
   let account = List.map (fun k -> k, J.string (str k data)) ["client"; "subject"] in
@@ -89,7 +89,7 @@ let handle w data =
 
 let spawn provider =
   let receiver = ref ignore in
-  let write = H.open_channel (key provider) (fun data -> !receiver data) in
+  let write = H.open_channel (fun data -> !receiver data) in
   let w = {provider; write; pending=None} in
   receiver := (fun data -> if current w then (handle w data; Runtime.flush ()));
   Hashtbl.add workers provider w;

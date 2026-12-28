@@ -36,7 +36,7 @@ let () =
     let target = if field = "nodes" then [] else ["targetId", `String source] in
     let args = context_arg writer @ ["key", `String "empty"; field, `List []] @ target in
     expect "invalidArguments" (run writer name args))
-    ["insertBlockTree","blocks"; "upsertNodes","nodes"; "moveBlocks","blockIds"];
+    ["createTasks","titles"; "insertBlockTree","blocks"; "upsertNodes","nodes"; "moveBlocks","blockIds"];
   let plan : Agent_mutation.plan = {name="moveBlocks"; revision=7; destination=None;
     edits=[]; ops=[]; operation="move-blocks"} in
   let move = ["key", `String "move"; "targetId", `String source; "blockIds", `List [`String selected]] in
@@ -125,10 +125,12 @@ let () =
 let () =
   let full = session [App_read; Graph_read; Graph_write; Navigate] in
   let ops = run full "listCapabilities" [] |> member "operations" |> to_list in
-  assert (List.length ops = 15);
+  assert (List.length ops = 16);
   let names = List.map (fun op -> member "name" op |> to_string) ops in
+  assert (List.mem "createTasks" names);
   assert (List.sort_uniq String.compare names |> List.length = List.length names);
   let blocked = session [Graph_read] in
+  expect "denied" (run blocked "createTasks" []);
   expect "denied" (run blocked "insertBlockTree" []);
   let limited = session ~root:(Subtree source) [App_read; Graph_read] in
   expect "unsupported" (run limited "listPages" (context_arg limited));

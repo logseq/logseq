@@ -7,6 +7,7 @@
             [logseq.common.util :as common-util]
             [logseq.common.util.date-time :as date-time-util]
             [logseq.db :as ldb]
+            [logseq.db.frontend.content :as db-content]
             [logseq.graph-parser.block :as gp-block]
             [logseq.graph-parser.db-input :as db-input]
             [logseq.outliner.op :as outliner-op]
@@ -14,6 +15,7 @@
 
 (defkeywords
   ::parse-options {:doc "Graph configuration for raw editor input parsing."}
+  ::preserve-existing-relations? {:doc "Preserves committed block refs and tags while saving unconfirmed editor input."}
   :logseq.outliner/save-block-input {:doc "Saves raw editor input after resolving it in the transaction."}
   :logseq.outliner/insert-blocks-input {:doc "Inserts raw editor blocks after resolving them in the transaction."}
   :logseq.outliner/preview-ops {:doc "Evaluates an operation batch without committing graph changes."})
@@ -67,25 +69,34 @@
   (let [existing (when-let [id (:block/uuid block)] (d/entity @conn [:block/uuid id]))
         block (merge (select-keys existing [:logseq.property.node/display-type])
                      (dissoc block :block/refs))
-        parsed (if (plain-input? block)
-                 (assoc block :block/refs [] :block/tags [])
-                 (db-input/parse-block-input block
-                            (merge {:repo "logseq_db_editor"
-                                    :user-config {}
-                                    :date-formatter date-time-util/default-journal-title-formatter}
-                                   options
-                                   {:cached-refs (mapv ref-summary (:block/refs existing))
-                                    :resolve-refs (partial resolve-input-refs! conn)})))
-        resolved-tags (keep (fn [tag]
-                              (or (some (fn [ref]
-                                          (when (and (map? ref)
-                                                     (= (:block/title tag)
-                                                        (or (:block.temp/original-page-name ref) (:block/title ref)))) ref))
-                                        (:block/refs parsed))
-                                  (when (common-util/uuid-string? (:block/title tag))
-                                    (some-> (d/entity @conn [:block/uuid (uuid (:block/title tag))]) ref-summary))
-                                  tag))
-                            (:block/tags parsed))]
+        preserve? (boolean (::preserve-existing-relations? options))
+        existing-refs (mapv ref-summary (:block/refs existing))
+        parsed (if preserve?
+                 (-> block
+                     (assoc :block/refs existing-refs
+                            :block/tags (mapv ref-summary (:block/tags existing)))
+                     (update :block/title db-content/title-ref->id-ref existing-refs))
+                 (if (plain-input? block)
+                   (assoc block :block/refs [] :block/tags [])
+                   (db-input/parse-block-input block
+                              (merge {:repo "logseq_db_editor"
+                                      :user-config {}
+                                      :date-formatter date-time-util/default-journal-title-formatter}
+                                     options
+                                     {:cached-refs existing-refs
+                                      :resolve-refs (partial resolve-input-refs! conn)}))))
+        resolved-tags (if preserve?
+                        (:block/tags parsed)
+                        (keep (fn [tag]
+                                (or (some (fn [ref]
+                                            (when (and (map? ref)
+                                                       (= (:block/title tag)
+                                                          (or (:block.temp/original-page-name ref) (:block/title ref)))) ref))
+                                          (:block/refs parsed))
+                                    (when (common-util/uuid-string? (:block/title tag))
+                                      (some-> (d/entity @conn [:block/uuid (uuid (:block/title tag))]) ref-summary))
+                                    tag))
+                              (:block/tags parsed)))]
     ;; Desktop applies explicit metadata after parsing. Keep it alongside
     ;; canonical inline tags, including stable UUIDs in semantic history.
     (assoc parsed :block/tags (vec (distinct (concat (:block/tags block) resolved-tags))))))

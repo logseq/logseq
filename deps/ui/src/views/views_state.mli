@@ -218,6 +218,7 @@ type inst = {
   watch_entities : (string, unit) Hashtbl.t;
   gallery_display_request : Ui_effect.request;
   gallery_asset_request : Ui_effect.request;
+  header_widths : (string, int) Hashtbl.t;
   gallery_width : int Signal.state;
 }
 val empty_vstate : unit -> vstate
@@ -307,7 +308,7 @@ type ops = {
   o_refresh_src : inst -> string -> unit;
   o_create_view : inst -> on_created:(Views_wire.view_ent -> unit) -> unit;
   o_move_view : inst -> string -> int -> unit;
-  o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t;
+  o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t * (unit -> bool);
   o_export : inst -> unit;
   o_add_object : ?title:string -> inst -> unit;
   o_title_of_uuid : inst -> string -> string;

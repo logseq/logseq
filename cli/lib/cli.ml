@@ -76,7 +76,7 @@ let split_equals_option token =
       Option.map (fun key -> (key, value)) (normalize_key key)
 
 let boolean_option = function
-  | "version" | "help" | "verbose" | "profile" | "enable-sync" | "expand"
+  | "stdin" | "version" | "help" | "verbose" | "profile" | "enable-sync" | "expand"
   | "include-built-in" | "include-journal" | "journal-only" | "include-hidden"
   | "with-properties" | "with-extends" | "with-classes" | "with-type"
   | "page-hierarchy" | "linked-references" | "ref-id-footer" | "progress"
@@ -298,6 +298,10 @@ let parse_args : type marker.
       let input =
         match input.stdin with
         | Some _ -> input
+        | None when Vec.to_array positional = [| "upsert"; "batch" |]
+            && option_value "stdin" options = Some "true"
+            && not (option_present "file" options || option_present "help" options) ->
+            { input with stdin = Some (read_stdin_all ()) }
         | None when stdin_required_for_show_id input.argv ->
             { input with stdin = Some (read_stdin_all ()) }
         | None -> input

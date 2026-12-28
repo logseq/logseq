@@ -1,0 +1,59 @@
+(* Offline study-plan peer. This profile still exercises the real permission
+   checks, write previews, mutation ledger and navigation. *)
+open Chats_core
+
+let create emit =
+  let tasks = ref false in
+  let current = ref None and note = ref `Null and context = ref `Null and plan = ref `Null in
+  function
+  | None -> current := None
+  | Some cmd ->
+      let id = get "id" cmd in
+      let send kind fields = emit (`Assoc (("type",`String kind)::("id",id)::fields)) in
+      let tool step name args =
+        send "tool" ["step",`Int step; "name",`String name; "args",`Assoc args] in
+      let fail () = send "error" ["reason",`String "incomplete"] in
+      match str "type" cmd with
+      | "signin" -> send "connected" ["models",`List [`Assoc ["slug",`String "fixture";
+          "name",`String "Fixture"; "contextWindow",`Int 128000]]]
+      | "cancel" -> current := None
+      | "ask" ->
+          current := Some id;
+          tasks := (get "input" cmd |> items |> List.rev |> List.hd |> get "content") =
+                   `String "Create the launch page and tasks, then search.";
+          send "delta" ["text",`String "Transient progress"];
+          tool 0 "getAppContext" []
+      | "result" when !current = Some id ->
+          let value = get "value" cmd in
+          if get "error" value <> `Null then fail () else
+          (match int (get "step" cmd) with
+           | 0 when !tasks ->
+               tool 1 "upsertNodes" ["context",get "context" value; "key",`String "page";
+                 "nodes",`List [`Assoc ["uuid",`Null; "title",`String "Launch checklist"]]]
+           | 1 when !tasks ->
+               note := List.hd (items (get "changed" value)); tool 2 "getAppContext" []
+           | 2 when !tasks ->
+               tool 3 "createTasks" ["context",get "context" value; "key",`String "tasks";
+                 "targetId",!note; "titles",strings ["Review launch notes";"Publish launch notes"]]
+           | 3 when !tasks -> tool 4 "getAppContext" []
+           | 4 when !tasks -> tool 5 "searchBlocks" ["context",get "context" value; "query",`String "launch notes"]
+           | 5 when !tasks ->
+               if List.length (items (get "items" value)) = 2 then
+                 send "complete" ["text",`String "Found both tasks\n\n[[Launch checklist]]"] else fail ()
+           | 0 ->
+               (match items (get "selection" value) with
+                | [first;_] when get "selectionTruncated" value = `Bool false ->
+                    note := first; context := get "context" value;
+                    tool 1 "getBlock" ["context",!context; "uuid",first]
+                | _ -> fail ())
+           | 1 when str "title" (List.hd (items (get "items" value))) = "Active recall" ->
+               let row depth title = `Assoc ["title",`String title; "depth",`Int depth] in
+               tool 2 "insertBlockTree" ["context",!context; "key",`String "study-plan";
+                 "targetId",!note; "blocks",`List [row 0 "Study plan";row 1 "Recall without notes"]]
+           | 2 -> plan := List.hd (items (get "changed" value)); tool 3 "getAppContext" []
+           | 3 -> tool 4 "openBlock" ["uuid",!plan; "context",get "context" value;
+                     "paneId",get "sourcePaneId" value; "split",`Bool true]
+           | 4 when get "paneId" value <> `Null ->
+               send "complete" ["text",`String "## Study plan created\n\nOpened beside the source."]
+           | _ -> fail ())
+      | _ -> ()

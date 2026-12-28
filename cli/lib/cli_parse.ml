@@ -51,7 +51,7 @@ let split_equals_option token =
       Option.map (fun key -> (key, value)) (normalize_key key)
 
 let boolean_option = function
-  | "version" | "help" | "verbose" | "profile" | "enable-sync" | "expand"
+  | "stdin" | "version" | "help" | "verbose" | "profile" | "enable-sync" | "expand"
   | "fix" | "force" | "include-built-in" | "include-journal" | "journal-only"
   | "include-hidden" | "with-properties" | "with-extends" | "with-classes"
   | "with-type" | "page-hierarchy" | "linked-references" | "ref-id-footer"
@@ -239,6 +239,7 @@ let allowed_options_for_path path =
     option_names [| "id"; "page"; "force" |]
   else if path2_any path "remove" (option_names [| "tag"; "property" |]) then
     option_names [| "id"; "name" |]
+  else if path2 path "upsert" "batch" then option_names [| "file"; "stdin" |]
   else if path2 path "upsert" "block" then
     option_names
       [|
@@ -317,7 +318,16 @@ let allowed_options_for_path path =
       |]
   else if path2 path "upsert" "property" then
     option_names
-      [| "id"; "name"; "type"; "cardinality"; "classes"; "hide"; "public" |]
+      [|
+        "id";
+        "name";
+        "type";
+        "cardinality";
+        "classes";
+        "ui-position";
+        "hide";
+        "public";
+      |]
   else if
     path2_any path "search"
       (option_names [| "block"; "page"; "property"; "tag" |])
@@ -607,6 +617,13 @@ let validate_option_values path options =
         validate_member_option "shell"
           (Vec.of_array [| "zsh"; "bash" |])
           options
+      else if path2 path "upsert" "property" then
+        (match Vec.assoc_opt "ui-position" options with
+        | Some None ->
+            Error (Error.invalid_options "--ui-position requires a value")
+        | _ ->
+            validate_member_option "ui-position" Property.ui_position_choices
+              options)
       else if path2 path "upsert" "task" then
         Error.bind (validate_task_metadata_options options) (fun () ->
             Error.bind (validate_pos_value options) (fun () ->
@@ -790,6 +807,9 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
                     (option_value "cardinality" options)
                     Property.cardinality_of_string;
                 classes_edn = option_value "classes" options;
+                ui_position =
+                  Option.bind (option_value "ui-position" options)
+                    Property.ui_position_of_string;
                 hide = bool_option_value "hide" options;
                 public = bool_option_value "public" options;
               }))
@@ -1014,6 +1034,17 @@ let parse ?stdin argv =
         | Some command -> make [| "remove"; kind |] command
         | None ->
             Error (Error.unknown_command ("unknown command: remove " ^ kind)))
+    | [| "upsert"; "batch" |] -> (
+        let batch text = make [| "upsert"; "batch" |] (Batch text) in
+        match option_value "file" options, bool_option_value "stdin" options with
+        | Some file, None ->
+            (match Cli_unix.read_text_file file with
+             | text -> batch text
+             | exception _ -> Error (Error.invalid_options ("Cannot read batch file " ^ file)))
+        | None, Some true when not (option_present "file" options) ->
+            (match stdin with Some text -> batch text
+             | None -> Error (Error.invalid_options "Missing batch input"))
+        | _ -> Error (Error.invalid_options "Provide exactly one of --file or --stdin"))
     | [| "upsert"; kind |] -> (
         match parsed_upsert_command options kind with
         | Some command -> make [| "upsert"; kind |] command

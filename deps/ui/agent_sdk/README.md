@@ -60,7 +60,7 @@ directly. Current limits are 100 rows, depth 8, 64 KiB for a tool result,
 for approval. Send `notifications/cancelled` with the original request ID on
 the same authenticated session to cancel a pending request.
 
-An insertion uses preorder rows with zero-based depths. Moves append under the
+An insertion uses preorder rows with zero-based depths. `createTasks` takes a target UUID and plain titles and creates unchecked tasks in one approved transaction. Moves append under the
 destination. Upsert takes a null UUID for a new page or the UUID of an editable
 block for a title change. Use plain text. Each approval covers the displayed
 plan and its graph revision. A concurrent transaction requires a fresh preview.
@@ -74,7 +74,7 @@ chat leaves already approved edits in place. Ordinary undo can remove them.
 ```sh
 opam exec -- dune build @ocaml_host/agent_contract
 opam exec -- dune runtest --force ocaml_host/agent_access_test ocaml_host/agent_ledger_test ocaml_host/native_desktop_server_test
-node --test native/chats_worker.test.mjs
+opam exec -- dune runtest chats
 ../../libs/node_modules/.bin/tsc --strict --noEmit --target es2022 --module esnext --moduleResolution bundler --skipLibCheck agent_sdk/study-plan.ts
 ```
 
@@ -82,7 +82,7 @@ To regenerate the types after a contract change, run
 `opam exec -- dune exec ocaml_host/agent_bindings.exe > agent_sdk/agent.ts`.
 
 Use a separate build directory for the offline study-plan fixture. This profile
-replaces the account subprocess with a deterministic test peer. Never distribute
+replaces the provider session with a deterministic test peer. Never distribute
 the fixture build. Build the native worker first and supply the usual native
 runtime environment for your platform.
 
