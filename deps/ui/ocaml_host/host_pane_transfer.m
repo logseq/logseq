@@ -3,6 +3,10 @@
 #include <caml/memory.h>
 
 #ifdef __APPLE__
+#include <caml/callback.h>
+#include <caml/domain_state.h>
+#include <caml/printexc.h>
+#include <caml/threads.h>
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
@@ -29,32 +33,58 @@ static NSData *dragImage(NSPasteboard *board) {
 }
 
 static IMP originalDrop;
-static char pendingDrop, windowKey;
-extern bool logseq_notify_pane_drop(int windowID);
+static char windowKey;
+
+static BOOL deliverDrop(int windowID, NSPoint point, BOOL image, NSData *data, NSString *source) {
+    CAMLparam0();
+    CAMLlocal2(drop, result);
+    const value *callback = caml_named_value("logseq_pane_drop");
+    if (!callback) CAMLreturnT(BOOL, NO);
+    drop = caml_alloc_tuple(6);
+    Store_field(drop, 0, Val_int(windowID));
+    Store_field(drop, 1, caml_copy_double(point.x));
+    Store_field(drop, 2, caml_copy_double(point.y));
+    Store_field(drop, 3, Val_bool(image));
+    Store_field(drop, 4, caml_alloc_initialized_string(data.length, data.bytes));
+    Store_field(drop, 5, caml_copy_string(source.UTF8String));
+    result = caml_callback_exn(*callback, drop);
+    if (Is_exception_result(result)) {
+        char *message = caml_format_exception(Extract_exception(result));
+        fprintf(stderr, "Native pane drop failed: %s\n", message);
+        caml_stat_free(message);
+        CAMLreturnT(BOOL, NO);
+    }
+    CAMLreturnT(BOOL, Bool_val(result));
+}
 
 static BOOL performDrop(NSWindow *window, SEL selector, id<NSDraggingInfo> sender) {
     WKWebView *view = webViewFor(sender.draggingSource);
-    if (!view || view.window != window)
+    NSPasteboard *board = sender.draggingPasteboard;
+    // AppKit supplies no source object for drags from another process.
+    // Leave files and other local drag sources to SDL.
+    if ((sender.draggingSource && view.window != window) ||
+        (!view && [board.types containsObject:NSPasteboardTypeFileURL]))
         return ((BOOL (*)(id, SEL, id))originalDrop)(window, selector, sender);
 
-    NSPasteboard *board = sender.draggingPasteboard;
     NSData *image = dragImage(board);
     NSString *text = image ? nil : [board stringForType:NSPasteboardTypeString];
+    if (!image && !text.length) text = [board stringForType:NSPasteboardTypeURL];
     if (!image.length && !text.length) return NO;
     NSURLComponents *source = view.URL ? [NSURLComponents componentsWithURL:view.URL resolvingAgainstBaseURL:NO] : nil;
     source.user = nil;
     source.password = nil;
     NSPoint location = sender.draggingLocation;
     location.y = NSHeight(window.contentView.bounds) - location.y;
-    NSMutableArray *queue = objc_getAssociatedObject(window, &pendingDrop);
-    if (!queue) {
-        queue = [NSMutableArray array];
-        objc_setAssociatedObject(window, &pendingDrop, queue, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    [queue addObject:@[[NSValue valueWithPoint:location], image ?: text, source.string ?: @""]];
-    if (logseq_notify_pane_drop([objc_getAssociatedObject(window, &windowKey) intValue])) return YES;
-    [queue removeLastObject];
-    return NO;
+    NSData *data = image ?: [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (!data.length) return NO;
+    // AppKit needs the destination's answer before the drag ends. SDL can
+    // dispatch this callback while its event wait has released the runtime.
+    bool acquire = Caml_state_opt == NULL;
+    if (acquire) caml_acquire_runtime_system();
+    BOOL accepted = deliverDrop([objc_getAssociatedObject(window, &windowKey) intValue],
+                                location, image != nil, data, source.string ?: @"");
+    if (acquire) caml_release_runtime_system();
+    return accepted;
 }
 
 void logseq_install_pane_drop(void *ptr, int windowID, Class cls) {
@@ -66,7 +96,7 @@ void logseq_install_pane_drop(void *ptr, int windowID, Class cls) {
         originalDrop = method_getImplementation(method);
         class_replaceMethod(cls, selector, (IMP)performDrop, method_getTypeEncoding(method));
     }
-    [window registerForDraggedTypes:@[NSPasteboardTypeString, NSPasteboardTypeFileURL,
+    [window registerForDraggedTypes:@[NSPasteboardTypeString, NSPasteboardTypeURL, NSPasteboardTypeFileURL,
         NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.jpeg"]];
 }
 
@@ -88,22 +118,27 @@ static WKWebView *testWebView(NSView *root) {
 @property(nonatomic) NSPoint draggingLocation;
 @end
 @implementation LogseqTestDrop
+- (NSDragOperation)draggingSourceOperationMask { return NSDragOperationCopy; }
 @end
 #endif
 
-CAMLprim value logseq_native_test_webview_drop(value windowID, value x, value y, value text) {
+CAMLprim value logseq_native_test_webview_drop(value windowID, value x, value y, value content) {
 #ifdef __APPLE__
     @autoreleasepool {
         NSWindow *window = (__bridge NSWindow *)logseq_pane_window(Int_val(windowID));
         LogseqTestDrop *drop = [LogseqTestDrop new];
-        drop.draggingSource = testWebView(window.contentView);
-        if (!drop.draggingSource) return Val_false;
+        if (Is_long(content) || Tag_val(content) != 2) {
+            drop.draggingSource = testWebView(window.contentView);
+            if (!drop.draggingSource) return Val_false;
+        }
         drop.draggingLocation = NSMakePoint(Double_val(x), NSHeight(window.contentView.bounds) - Double_val(y));
         NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
         drop.draggingPasteboard = board;
-        [board declareTypes:@[Is_some(text) ? NSPasteboardTypeString : NSPasteboardTypeTIFF] owner:nil];
-        if (Is_some(text)) {
-            [board setString:[NSString stringWithUTF8String:String_val(Some_val(text))] forType:NSPasteboardTypeString];
+        NSPasteboardType type = Is_long(content) ? NSPasteboardTypeTIFF :
+            Tag_val(content) == 1 ? NSPasteboardTypeURL : NSPasteboardTypeString;
+        [board declareTypes:@[type] owner:nil];
+        if (Is_block(content)) {
+            [board setString:[NSString stringWithUTF8String:String_val(Field(content, 0))] forType:type];
         } else {
             NSBitmapImageRep *pixel = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
                 pixelsWide:1 pixelsHigh:1 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
@@ -111,38 +146,16 @@ CAMLprim value logseq_native_test_webview_drop(value windowID, value x, value y,
             [pixel setColor:NSColor.redColor atX:0 y:0];
             [board setData:pixel.TIFFRepresentation forType:NSPasteboardTypeTIFF];
         }
-        BOOL accepted = [(id<NSDraggingDestination>)window performDragOperation:(id<NSDraggingInfo>)drop];
+        id<NSDraggingDestination> destination = (id<NSDraggingDestination>)window;
+        id<NSDraggingInfo> info = (id<NSDraggingInfo>)drop;
+        BOOL accepted = [destination draggingEntered:info] != NSDragOperationNone &&
+            [destination draggingUpdated:info] != NSDragOperationNone &&
+            [destination performDragOperation:info];
         [board releaseGlobally];
         return Val_bool(accepted);
     }
 #else
     return Val_false;
-#endif
-}
-
-CAMLprim value logseq_take_pane_drop(value windowID) {
-    CAMLparam1(windowID);
-    CAMLlocal1(result);
-#ifdef __APPLE__
-    @autoreleasepool {
-        NSWindow *window = (__bridge NSWindow *)logseq_pane_window(Int_val(windowID));
-        NSMutableArray *queue = objc_getAssociatedObject(window, &pendingDrop);
-        NSArray *drop = queue.firstObject;
-        if (!drop) CAMLreturn(Val_none);
-        [queue removeObjectAtIndex:0];
-        NSPoint point = [drop[0] pointValue];
-        BOOL image = [drop[1] isKindOfClass:NSData.class];
-        NSData *data = image ? drop[1] : [drop[1] dataUsingEncoding:NSUTF8StringEncoding];
-        result = caml_alloc_tuple(5);
-        Store_field(result, 0, caml_copy_double(point.x));
-        Store_field(result, 1, caml_copy_double(point.y));
-        Store_field(result, 2, Val_bool(image));
-        Store_field(result, 3, caml_alloc_initialized_string(data.length, data.bytes));
-        Store_field(result, 4, caml_copy_string([drop[2] UTF8String]));
-        CAMLreturn(caml_alloc_some(result));
-    }
-#else
-    CAMLreturn(Val_none);
 #endif
 }
 
