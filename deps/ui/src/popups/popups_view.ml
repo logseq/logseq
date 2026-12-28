@@ -1562,6 +1562,12 @@ let handle_contextmenu st (ev : Ui_services.ev) =
   | Some el when el.Ui_services.closest ".property-k" <> None ->
       ev.Ui_services.prevent_default ()
   | Some el -> (
+      match el.Ui_services.closest "[data-positioned-property]" with
+      | Some anchor when not (Ui_services.env_publishing ()) ->
+          ev.prevent_default ();
+          ev.stop_propagation ();
+          Properties_area.open_positioned_menu anchor
+      | _ ->
       let scope = Editor_actions.scope_of_el el in
       let selected () =
         if Editor_state.selection_scope () = scope then
