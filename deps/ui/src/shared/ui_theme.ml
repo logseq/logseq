@@ -870,22 +870,25 @@ let calibrate_colors (c : colors) : colors =
   }
 
 (* Theme-harmonized workspace tab tokens derived once from [c.background]
-   so active and hovered tabs stay in the active theme's hue family while
-   satisfying [Contrast.wcag_surface_step] and [Contrast.wcag_tab_border]. *)
+   and [c.background_raised] (split-view header) so active and hovered tabs
+   stay in the active theme's hue family while satisfying
+   [Contrast.wcag_surface_step] and [Contrast.wcag_tab_border]. *)
 let workspace_vars_for mode (c : colors) =
   let pole, bg_t, hover_t, border_t =
     match mode with
     | Dark -> "#ffffff", 0.11, 0.065, 0.28
     | Light -> "#000000", 0.065, 0.04, 0.22
   in
+  let header_bgs = [ c.background; c.background_raised ] in
   let tab_bg =
-    Contrast.ensure_contrast ~target:Contrast.wcag_surface_step
-      ~background:c.background (Contrast.mix_hex c.background pole bg_t)
+    Contrast.ensure_multi_background_contrast
+      ~target:Contrast.wcag_surface_step
+      ~backgrounds:header_bgs (Contrast.mix_hex c.background pole bg_t)
   in
   let tab_hover_bg = Contrast.mix_hex c.background pole hover_t in
   let tab_border =
     Contrast.ensure_multi_background_contrast ~target:Contrast.wcag_tab_border
-      ~backgrounds:[ c.background; tab_bg ]
+      ~backgrounds:(tab_bg :: header_bgs)
       (Contrast.mix_hex c.background pole border_t)
   in
   [ "--lx-active-tab-bg", tab_bg
