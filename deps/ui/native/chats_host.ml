@@ -59,35 +59,46 @@ let find_node () =
        | _ -> None)
 
 let open_channel provider receive =
-  let node = Option.get (find_node ()) in
   let input, output = Unix.pipe ~cloexec:true () in
   let reader, child = Unix.pipe ~cloexec:true () in
-  let extra = match provider with
-    | "claude" -> ["LOGSEQ_CLAUDE_BIN"; "XDG_RUNTIME_DIR"; "DISPLAY"; "DBUS_SESSION_BUS_ADDRESS"]
-    | "anthropic" -> ["ANTHROPIC_API_KEY"]
-    | _ -> [] in
-  let env = (extra @ ["HOME"; "USERPROFILE"; "PATH"; "SystemRoot"; "TEMP"; "TMPDIR"; "LANG"]) |> List.filter_map (fun key ->
-    let value = if key = "PATH" then path_environment () else Sys.getenv_opt key in
-    Option.map (fun v -> key ^ "=" ^ v) value) |> Array.of_list in
-  let pid =
-    try Unix.create_process_env node
-      [|node; "--input-type=module"; "--eval"; Chats_worker.source; "--"; "--logseq-chats"|]
-      env input child Unix.stderr
-    with e -> List.iter Unix.close [input; output; reader; child]; raise e in
-  Unix.close input;
-  Unix.close child;
   let write = writer (Unix.out_channel_of_descr output) in
-  let channel = Unix.in_channel_of_descr reader in
+  let close_fd fd = try Unix.close fd with Unix.Unix_error _ -> () in
+  let fail () =
+    List.iter close_fd [input; reader; child];
+    write None;
+    Host.enqueue (fun () -> receive None)
+  in
+  (* Version managers can do real work before answering --version. Resolve
+     and spawn off the render thread; queued input is still ordered. *)
   ignore (Thread.create (fun () ->
-    (try
-       while true do
-         let data = Js.Json.parseExn (input_line channel) in
-         Host.enqueue (fun () -> receive (Some data))
-       done
-     with End_of_file | Sys_error _ | Yojson.Json_error _ -> ());
-    close_in_noerr channel;
-    Host.enqueue (fun () -> receive None);
-    ignore (Unix.waitpid [] pid)) ());
+    match find_node () with
+    | None -> fail ()
+    | Some node ->
+        let extra = match provider with
+          | "claude" -> ["LOGSEQ_CLAUDE_BIN"; "XDG_RUNTIME_DIR"; "DISPLAY"; "DBUS_SESSION_BUS_ADDRESS"]
+          | "anthropic" -> ["ANTHROPIC_API_KEY"]
+          | _ -> [] in
+        let env = (extra @ ["HOME"; "USERPROFILE"; "PATH"; "SystemRoot"; "TEMP"; "TMPDIR"; "LANG"]) |> List.filter_map (fun key ->
+          let value = if key = "PATH" then path_environment () else Sys.getenv_opt key in
+          Option.map (fun v -> key ^ "=" ^ v) value) |> Array.of_list in
+        try
+          let pid = Unix.create_process_env node
+            [|node; "--input-type=module"; "--eval"; Chats_worker.source; "--"; "--logseq-chats"|]
+            env input child Unix.stderr in
+          Unix.close input;
+          Unix.close child;
+          let channel = Unix.in_channel_of_descr reader in
+          ignore (Thread.create (fun () ->
+            (try
+               while true do
+                 let data = Js.Json.parseExn (input_line channel) in
+                 Host.enqueue (fun () -> receive (Some data))
+               done
+             with End_of_file | Sys_error _ | Yojson.Json_error _ -> ());
+            close_in_noerr channel;
+            Host.enqueue (fun () -> receive None);
+            ignore (Unix.waitpid [] pid)) ())
+        with _ -> fail ()) ());
   write
 let base64 = Platform.base64_encode
 let pairing = None
