@@ -88,7 +88,7 @@ val ensure_default_view :
   ?on_ready:(V.vstate * (current:(unit -> bool) -> unit) *
              (bool * int * string list) option -> unit) ->
   ?defer_creation:bool -> V.inst -> unit
-val rename_editor_box : V.inst -> Wr.view_ent -> Lui_elements.t
+val rename_editor_box : V.inst -> Wr.view_ent -> Lui_elements.t * (unit -> bool)
 val live : (int, V.inst) Hashtbl.t
 val install_ops : unit -> unit
 

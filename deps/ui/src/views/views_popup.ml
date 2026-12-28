@@ -20,7 +20,7 @@ type menu_item =
   | MLiveCheck : string * 'a Signal.signal * ('a -> bool) * (unit -> unit) -> menu_item
   | MCheckGroup of string * string * bool * (bool -> unit)
   | MSub of string * menu_item list
-  | MCustom of string * Lui_elements.t
+  | MCustom of string * Lui_elements.t * (unit -> bool)
   | MSep
 
 type select_item =
@@ -227,7 +227,7 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
     close_timer := None
   in
   Signal.on_dispose context.ui_scope cancel_close;
-  let leave_sub i =
+  let leave_sub i children =
     let state = Signal.get_state mst in
     if state.msub = i && not state.sub_focus then (
       cancel_close ();
@@ -235,7 +235,8 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
       close_timer := Some (U.timers_timeout (fun () ->
         close_timer := None;
         let state = Signal.get_state mst in
-        if state.msub = i && not state.sub_focus then (
+        let unsaved = function MCustom (_, _, has_edits) -> has_edits () | _ -> false in
+        if state.msub = i && not state.sub_focus && not (List.exists unsaved children) then (
           upd (fun st -> { st with msub = -1; mf = if st.mf = i then -1 else st.mf });
           Runtime.flush ())) 300))
   in
@@ -370,7 +371,7 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
         else
           Menu_item.separator ~key:(Printf.sprintf "%s-sep-%d" scope fidx)
             ~mv:4 ~mh:(-4) ()
-    | MCustom (_, content) -> content
+    | MCustom (_, content, _) -> content
     | MItem (label, on) ->
         cls_of "ui__dropdown-menu-item" fidx
           (Ui_components.menu_item ~key:(item_rid scope fidx)
@@ -401,7 +402,7 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
              ~data_attrs_signal:(row_attrs ~fidx ~role:"menuitem")
              ~on_press:(fun _ -> enter_sub ~focus:false fidx)
              ~on_pointer_enter:(fun _ -> enter_sub ~focus:false fidx)
-             ~on_pointer_leave:(fun _ -> leave_sub fidx)
+             ~on_pointer_leave:(fun _ -> leave_sub fidx children)
              [ Menu_item.submenu_content ~label
              ; if_
                  ~test:(map (fun st -> st.msub = fidx) msig)
@@ -412,7 +413,7 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
                        ~on_pointer_enter:(fun _ ->
                          cancel_close ();
                          upd (fun st -> { st with sub_focus = false }))
-                       ~on_pointer_leave:(fun _ -> leave_sub fidx)
+                       ~on_pointer_leave:(fun _ -> leave_sub fidx children)
                        ~on_appear:(fun _ ->
                          let state = Signal.get_state mst in
                          if state.msub = fidx && state.sub_focus then focus_sub fidx)
@@ -456,8 +457,8 @@ let rec native_menu_items : 'kind.
     | MCheckGroup (_, text, checked, on) ->
         menu_item ~key ~text ~checked
           ~on_press:(run (fun () -> if not checked then on true)) []
-    | MSub (text, [MCustom (_, content)])
-    | MCustom (text, content) ->
+    | MSub (text, [MCustom (_, content, _)])
+    | MCustom (text, content, _) ->
         menu_item ~key ~text
           ~on_press:(run (fun () -> open_form content)) []
     | MSub (text, items) ->

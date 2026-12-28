@@ -2497,7 +2497,10 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
       group_cells free
       @ (match add_property with
          | Some owner_uuid ->
-             let anchor_id = Printf.sprintf "view-add-property-%d" inst.V.id in
+             let anchor_id =
+               Printf.sprintf "view-add-property-%d-%s" inst.V.id
+                 (Option.value group_key ~default:"")
+             in
              let add_property_button =
                Ui_components.button ~variant:`ghost ~size:`sm
                  ~accessibility_identifier:anchor_id

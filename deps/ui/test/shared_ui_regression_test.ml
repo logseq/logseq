@@ -3516,7 +3516,7 @@ let run_views ~registry ~profile ~finish =
       {o_refresh=Views_head.load_ref_filters; o_select_view=(fun _ _ -> ());
        o_reconfigure=(fun _ _ _ -> ());
        o_refresh_src=(fun _ _ -> ()); o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ());
-       o_rename_box=(fun _ _ -> Lui_elements.spacer []); o_export=(fun _ -> ());
+       o_rename_box=(fun _ _ -> Lui_elements.spacer [], (fun () -> false)); o_export=(fun _ -> ());
        o_add_object=(fun ?title:_ _ -> ()); o_title_of_uuid=(fun _ uuid -> uuid);
        o_load_more=(fun _ -> ()); o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
     let rec next = function
@@ -7828,7 +7828,7 @@ let run_views ~registry ~profile ~finish =
         {o_refresh=(fun _ -> incr refreshes); o_select_view=(fun _ _ -> ());
          o_reconfigure=(fun _ _ _ -> ());
          o_refresh_src=(fun _ _ -> ());
-         o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ()); o_rename_box=(fun _ _ -> Lui_elements.spacer []);
+         o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ()); o_rename_box=(fun _ _ -> Lui_elements.spacer [], (fun () -> false));
          o_export=(fun _ -> ()); o_add_object=(fun ?title:_ _ -> ());
          o_title_of_uuid=(fun _ uuid -> uuid); o_load_more=(fun _ -> ());
          o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
@@ -7897,6 +7897,27 @@ let run_views ~registry ~profile ~finish =
          Views_view.query_content inst {initial with loading=false;qsrc="(between [[Nov 18th, 2026]] [[Nov 20th, 2026]])"};
          popup_layer]))) in
   let inst = Option.get !sorting_inst in
+  let test_add_view (kind, pending) =
+    let instance = ref None in
+    let header = S.mount ~registry ~profile ~initial:Model.initial
+        ~reducer:(fun model () -> model)
+        ~view:(fun ctx _ _ ->
+          let page = Views_state.make ~sched:ctx.Lui_ui.ui_scheduler ~kind
+              ~feature:"test" ~owner:Wire.Nil in
+          instance := Some page;
+          Views_head.render_head page) () in
+    let disabled () =
+      let button = List.find (fun n -> class_has n "ls-add-view") (nodes header) in
+      Hashtbl.find_opt button.M.props "enabled" = Some (P.BoolValue false) in
+    check "Only pages that persist a default view wait before enabling Add view"
+      (disabled () = pending);
+    Views_state.update (Option.get !instance) (fun s ->
+      {s with views=(Views_state.get inst).views});
+    S.flush header;
+    check "Add view is enabled after the catalog loads" (not (disabled ()));
+    ignore (Lui_app.dispose header.S.app)
+  in
+  List.iter test_add_view Views_state.[KTagPage "tag", true; KPropertyPage "property", true; KLinkedRefs, false];
   let empty_query = {(Views_state.empty_vstate ()) with loading=false;qsrc="(between [[Nov 18th, 2026]] [[Nov 20th, 2026]])"} in
   check "Empty raw DSL results display Master's no-result message without a table"
     (Views_view.query_content_key empty_query=`Empty
@@ -8323,17 +8344,17 @@ let run_views ~registry ~profile ~finish =
   Views_popup.close_all ();
   let rename_error = ref "" in
   let rename =
-    try Some (mount (fun _ -> Views_view.rename_editor_box inst
-      (Option.get (Views_state.get inst).view_ent)))
+    try Some (mount (fun _ -> fst (Views_view.rename_editor_box inst
+      (Option.get (Views_state.get inst).view_ent))))
     with Invalid_argument reason -> rename_error:=reason;None in
   check ("view rename input only uses supported component properties: " ^ !rename_error) (Option.is_some rename);
   Option.iter (fun editor ->
     let input=List.find (fun n -> n.M.kind="input") (nodes editor) in
-    check "view rename uses a portable stretchable layout"
+    check "view rename uses a compact layout"
       (List.exists (fun n -> n.M.kind="column"
         && Hashtbl.find_opt n.M.props "padding"=Some (P.IntValue 0)) (nodes editor)
-       && Hashtbl.find_opt input.M.props "width"=Some (P.IntValue 168)
-       && Hashtbl.find_opt input.M.props "height"=Some (P.IntValue 28));
+       && Hashtbl.find_opt input.M.props "width"=Some (P.IntValue 144)
+       && Hashtbl.find_opt input.M.props "height"=Some (P.IntValue 24));
     S.text_changed editor input.M.id "Renamed view";
     check "view rename retains the focused input while typing"
       (List.exists (fun n -> n.M.id=input.M.id) (nodes editor));
