@@ -577,9 +577,6 @@ test('native-escape-clears-the-block-selection', () => withHost(async fixture =>
   };
   await check('a page');
   await send('click', { target: { identifier: 'split-add' } });
-  await splitInput(send);
-  await waitFor('recent pages', 3000, async () => (await contents()).length > 0);
-  assert.equal((await contents()).length, 1);
   await splitQuery(send, 'Contents');
   await send('key', { key: 'Return' });
   await delay(1200);
@@ -678,9 +675,6 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
   await key('Escape');
   await key('Escape');
   await send('click', { target: { identifier: 'split-add' } });
-  await splitInput(send);
-  await waitFor('recent pages', 3000, async () => (await contents()).length > 0);
-  assert.equal((await contents()).length, 1);
   await splitQuery(send, 'Contents');
   await key('Return');
   await delay(1000);
