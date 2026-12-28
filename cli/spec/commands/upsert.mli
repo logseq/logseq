@@ -73,6 +73,7 @@ type property_opts = {
   kind : Property.kind option;
   cardinality : Property.cardinality option;
   classes_edn : string option;
+  ui_position : Property.ui_position option;
   hide : bool option;
   public : bool option;
 }

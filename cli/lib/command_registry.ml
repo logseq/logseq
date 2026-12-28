@@ -429,6 +429,8 @@ let options_for_command =
           value "cardinality" "cardinality" "Property cardinality"
             ~choices:cardinality_choices;
           value "classes" "edn" "Allowed tag classes for node property";
+          value "ui-position" "position" "Where to display the property"
+            ~choices:Property.ui_position_choices;
           optional_value "hide" "bool" "Hide property";
           optional_value "public" "bool" "Make property public";
           icon_option;
