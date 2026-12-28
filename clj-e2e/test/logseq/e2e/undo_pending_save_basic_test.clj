@@ -15,9 +15,15 @@
   paste, an IME composition, a pair the editor puts in) the editor might
   do otherwise there: the editor's text is kept as typed, and saved, a
   step of its own. The editor stays usable while the save is held, and
-  nothing is undone until it's in. These tests hold the db worker's
-  replies to the saves of a block's text, as a busy worker would be late
-  with them. (The harness is `leave-paths-rest-save-reply-basic-test`'s.)"
+  nothing is undone until it's in. Should that save fail (the db worker
+  throwing on it), the undo isn't done, nor any key pressed meanwhile, as
+  with the save quick, failing: the editor keeps its text as typed, what's
+  typed after the keys too, the failure is logged as a failed save's, and
+  the history is as it was, Ctrl+Z and Ctrl+Shift+Z doing what they do
+  once the worker saves again. These tests hold the db worker's replies to
+  the saves of a block's text, as a busy worker would be late with them,
+  and make the worker throw on saves, as `worker-call-reject-basic-test`
+  does. (The harness is `leave-paths-rest-save-reply-basic-test`'s.)"
   (:require [clojure.string :as string]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [logseq.e2e.assert :as assert]
@@ -28,7 +34,8 @@
             [logseq.e2e.util :as util]
             [wally.main :as w])
   (:import [com.google.gson JsonObject]
-           [com.microsoft.playwright Keyboard$TypeOptions]))
+           [com.microsoft.playwright ConsoleMessage Keyboard$TypeOptions]
+           [java.util.function Consumer]))
 
 (def ^:private hold-replies-js
   "Init script: counts the app's requests to the db worker to apply outliner
@@ -40,9 +47,19 @@
   also notes every message to and from a worker by animation frame
   (`frame`, `busy`), and every request still waiting for its reply
   (`pending`, numbered), for `wait-for-quiet!`. (As in
-  `leave-edit-save-reply-basic-test`.)"
+  `leave-edit-save-reply-basic-test`.) While `fault` is set (true, or a
+  string), it rewrites each such request's args (a transit list: repo,
+  ops, opts), all of them or those that include that string, with opts 1,
+  not a map: the thread-api throws on them, in the worker (`faulted`), and
+  the worker's reply, held as any other, is that throw (`thrown`). (As in
+  `worker-call-reject-basic-test`.) With `requests` set, until
+  `release()`, it holds those requests themselves, in order, before the
+  worker has them, as a worker busy with others would be late to start on
+  them: the UI's db doesn't have their transactions yet either."
   "(() => {
-     const s = window.__e2eReplies = { hold: false, saves: false, sent: 0, delivered: 0, held: [],
+     const s = window.__e2eReplies = { hold: false, saves: false, requests: false, heldRequests: [],
+                                       fault: null, sent: 0, delivered: 0, held: [],
+                                       faulted: 0, thrown: 0, error: null,
                                        frame: 0, busy: 0, seq: 0, mark: 0, pending: new Map() };
      const tick = () => {
        s.frame++;
@@ -57,10 +74,28 @@
          if (m && m.id) s.pending.set(m.id, ++s.seq);
          const args = m && m.type === 'APPLY' ? JSON.stringify(m.argumentList || []) : '';
          if (args.includes('thread-api/apply-outliner-ops')) {
-           ids.set(m.id, { save: args.includes('save-block') });
+           const op = { save: args.includes('save-block'), faulted: false };
+           ids.set(m.id, op);
            s.sent++;
+           if (s.fault === true || (typeof s.fault === 'string' && args.includes(s.fault))) {
+             const list = m.argumentList;
+             if (list[0].value !== 'thread-api/apply-outliner-ops') throw new Error('unexpected request: ' + args);
+             const parsed = JSON.parse(list[1].value);
+             const opArgs = parsed[0] === '~#list' ? parsed[1] : parsed;
+             if (opArgs.length !== 3) throw new Error('unexpected args: ' + list[1].value);
+             opArgs[2] = 1;
+             list[1].value = JSON.stringify(parsed);
+             op.faulted = true;
+             s.faulted++;
+           }
+           if (s.requests) {
+             const self = this;
+             s.heldRequests.push(() => post.call(self, m, ...rest));
+             s.busy = s.frame;
+             return;
+           }
          }
-       } catch (e) {}
+       } catch (e) { s.error = String(e); }
        s.busy = s.frame;
        return post.call(this, m, ...rest);
      };
@@ -72,13 +107,20 @@
          const id = ev.data && ev.data.id;
          const call = () => { s.pending.delete(id); s.busy = s.frame; fn.call(self, ev); };
          if (!id || !ids.has(id)) return call();
-         const op = ids.get(id);
-         const deliver = () => { if (ids.delete(id)) s.delivered++; call(); };
+         const op = ids.get(id), d = ev.data;
+         const deliver = () => {
+           if (ids.delete(id)) {
+             s.delivered++;
+             if (op.faulted && d.type === 'HANDLER' && d.name === 'throw') s.thrown++;
+           }
+           call();
+         };
          if (s.hold && (!s.saves || op.save)) s.held.push(deliver); else deliver();
        }, opts);
      };
-     s.release = () => { s.hold = false; s.saves = false; s.mark = s.seq;
-                         for (const deliver of s.held.splice(0)) deliver(); };
+     s.release = () => { s.hold = false; s.saves = false; s.requests = false; s.mark = s.seq;
+                         for (const deliver of s.held.splice(0)) deliver();
+                         for (const send of s.heldRequests.splice(0)) send(); };
    })();")
 
 (defn- with-held-replies
@@ -89,13 +131,15 @@
   (f))
 
 (defn- release-held-replies
-  "However the test ends, what's held goes through: the next test's page,
-  and the graph's validation, need the db worker."
+  "However the test ends, the worker saves again, and what's held goes
+  through: the next test's page, and the graph's validation, need the db
+  worker."
   [f]
   (try
     (f)
     (finally
-      (util/page-value "release what's held" "() => window.__e2eReplies.release()" nil))))
+      (util/page-value "the worker saves again, and release what's held"
+                       "() => { const s = window.__e2eReplies; s.fault = null; s.release(); }" nil))))
 
 (use-fixtures :once fixtures/open-page with-held-replies)
 
@@ -148,11 +192,13 @@
 (defn- mark!
   "Marks what's sent from here on for `wait-for-quiet!`, and holds the db
   worker's replies to outliner ops from here on with `hold`: :all, or
-  :saves, those to the saves of a block's text only."
+  :saves, those to the saves of a block's text only; or, with :requests,
+  the app's requests to apply them."
   [hold]
-  (util/page-value "mark what's sent from here on, and hold the db worker's replies if asked"
+  (util/page-value "mark what's sent from here on, and hold the db worker's replies, or the requests, if asked"
                    "(hold) => { const s = window.__e2eReplies; s.mark = s.seq;
-                                if (hold) { s.hold = true; s.saves = hold === 'saves'; } }"
+                                if (hold === 'requests') s.requests = true;
+                                else if (hold) { s.hold = true; s.saves = hold === 'saves'; } }"
                    (some-> hold name)))
 
 (defn- release!
@@ -168,7 +214,7 @@
   []
   (util/wait-for-page-fn! "the app quiet: every outliner op answered, no request to a worker on its way, three frames since the last message"
                           "() => { const s = window.__e2eReplies;
-                                   if (s.hold || s.held.length > 0 || s.delivered !== s.sent) return false;
+                                   if (s.hold || s.held.length > 0 || s.heldRequests.length > 0 || s.delivered !== s.sent) return false;
                                    for (const n of s.pending.values()) if (n > s.mark) return false;
                                    return s.frame - s.busy >= 3; }"
                           nil))
@@ -185,9 +231,11 @@
 
 (defn- held!
   "Waits until a reply is held, the db worker's to what the command sent,
-  and the editor is still on block `id`, its text `value`."
+  or the request itself, and the editor is still on block `id`, its text
+  `value`."
   [id value]
-  (util/wait-for-page-fn! "a reply held" "() => window.__e2eReplies.held.length > 0" nil)
+  (util/wait-for-page-fn! "a reply, or a request, held"
+                          "() => window.__e2eReplies.held.length > 0 || window.__e2eReplies.heldRequests.length > 0" nil)
   (frames! 3)
   (is (= {"editor" id "value" value} (select-keys (ui-state) ["editor" "value"]))
       "while the reply is held, the editor is still on the block, its text as typed"))
@@ -761,3 +809,383 @@
               {"alpha" "alpha" "beta" "beta one two" "editor" "beta"}]
              held)
           (format "the reply held: the same, in the block it's typed in (%s)" (pr-str held))))))
+
+;; ---------------------------------------------------------------------------
+;; The save failing, the db worker throwing on it. With the save quick, Esc
+;; leaves the editor open, its text as typed, the failure logged as a failed
+;; save's (`:worker-request-failed`); Ctrl+Z then saves the editor's text
+;; first, which fails too, and isn't done. So, the save's reply held, the
+;; undo waits for it, and, the save failed, isn't done, nor is any other
+;; key pressed meanwhile: the editor keeps its text as typed, what's typed
+;; after the keys too, and the history is as it was. Once the worker saves
+;; again, Esc saves that text, and Ctrl+Z and Ctrl+Shift+Z do what they do
+
+(defn- fault!
+  "With `on`, the db worker throws on the app's requests to apply outliner
+  ops from now on: on all of them (true), or on those that include `on`
+  (a string); with nil, on none."
+  [on]
+  (util/page-value (if on "the worker's saves throw" "the worker saves again")
+                   "(on) => { window.__e2eReplies.fault = on || null; }" on))
+
+(defn- fault-state
+  []
+  (util/page-value "the saves rewritten, and the worker's throws"
+                   "() => { const s = window.__e2eReplies;
+                            return { faulted: s.faulted, thrown: s.thrown, error: s.error }; }"
+                   nil))
+
+(defn- watch-page!
+  "Notes, from now on, the app's console messages saying a request to the
+  db worker failed (its save-failure log, `:worker-request-failed`), and
+  the errors left uncaught in the page. Returns a fn that stops noting and
+  returns them: {:failed-logs [...] :uncaught [...]}. (As in
+  `worker-call-reject-basic-test`.)"
+  []
+  (let [page (w/get-page)
+        failed-logs (atom [])
+        uncaught (atom [])
+        on-console (reify Consumer
+                     (accept [_ msg]
+                       (let [text (.text ^ConsoleMessage msg)]
+                         (when (string/includes? text "worker-request-failed")
+                           (swap! failed-logs conj text)))))
+        on-error (reify Consumer
+                   (accept [_ error]
+                     (swap! uncaught conj (str error))))]
+    (.onConsoleMessage page on-console)
+    (.onPageError page on-error)
+    (fn []
+      (.offConsoleMessage page on-console)
+      (.offPageError page on-error)
+      {:failed-logs @failed-logs :uncaught @uncaught})))
+
+(def ^:private fault-message
+  "What `thread-api/apply-outliner-ops` throws on opts 1, in the worker."
+  "No protocol method IAssociative.-assoc defined for type number: 1")
+
+(defn- failure-checked!
+  "Checks what the page logged, `logs` (`watch-page!`), and the saves the
+  worker threw on, `fault` (`fault-state`), for `what`: the failed saves
+  are logged as other failed saves are, the worker's error with the
+  thread-api's name, and nothing's thrown uncaught."
+  [what {:keys [failed-logs uncaught]} fault]
+  (println (format "E2E-NOTE: %s: saves %s; %d :worker-request-failed log(s)"
+                   what (pr-str fault) (count failed-logs)))
+  (is (nil? (get fault "error")) (str what ": the init script rewrote the saves"))
+  (is (and (pos? (get fault "faulted")) (= (get fault "faulted") (get fault "thrown")))
+      (str what ": the worker threw on each save rewritten"))
+  (is (seq failed-logs)
+      (str what ": the failed save is logged as other failed saves are (:worker-request-failed)"))
+  (is (every? #(and (string/includes? % (pr-str fault-message))
+                    (string/includes? % ":thread-api :thread-api/apply-outliner-ops"))
+              failed-logs)
+      (str what ": the error logged is the worker's, with the thread-api's name: " (pr-str (first failed-logs))))
+  (is (empty? uncaught) (str what ": nothing is thrown uncaught in the page: " (pr-str uncaught))))
+
+(defn- failed-then!
+  "From the history (`history!`), with `undone?` once Ctrl+Z has undone
+  beta's last step, edits beta, types \" UNSAVED\" at its end, the db
+  worker throwing on the saves, and presses Esc, whose save fails; then
+  does `steps` (as `esc-then!`'s). With `held?`, the reply to Esc's save,
+  the worker's throw, held until then: the editor still open, all the text
+  typed in it, nothing undone. Then, the worker saving again, does `then`,
+  each :esc, or `[key n]`. Returns what's observed once all is in (the
+  editor's own save of what's typed, 450 ms after the last key, failed as
+  well), then after each of `then`; what the page logged, and the saves
+  the worker threw on."
+  [held? steps then & {:keys [undone?]}]
+  (let [[_a b :as ids] (history!)
+        saved (if undone? "beta one" "beta one two")
+        typed (str saved " UNSAVED")]
+    (if undone?
+      ;; the undo opens the editor on beta
+      (do (presses! undo 1)
+          (settled!)
+          (util/wait-for-page-fn! "the undo done, the editor on beta, its text undone"
+                                  "([id, value]) => { const e = document.querySelector('.editor-wrapper textarea');
+                                                      return !!e && e.id === 'edit-block-' + id && e.value === value; }"
+                                  [b saved])
+          (util/move-cursor-to-end))
+      (edit-at-end! b saved))
+    (let [stop-watching! (watch-page!)]
+      (fault! true)
+      (util/press-seq " UNSAVED" {:delay 10})
+      (mark! (when held? :saves))
+      (k/esc)
+      (if held?
+        (held! b typed)
+        (settled!))
+      (doseq [step steps]
+        (if (string? step)
+          (type! step)
+          (let [[key n] step] (presses! key n)))
+        (when-not (or held? (string? step))
+          (settled!)))
+      (when held?
+        (frames! 10)
+        (is (= saved (db-title b)) "while the save's reply is held, nothing is undone")
+        (is (= {"editor" b "value" (apply str typed (filter string? steps))}
+               (select-keys (ui-state) ["editor" "value"]))
+            "while the save's reply is held, the editor is still open, all the text typed in it")
+        (release!))
+      (settled!)
+      ;; longer than the editor waits to save on its own
+      (frames! 40)
+      (settled!)
+      (let [failed (observed ids)
+            fault (fault-state)
+            _ (fault! nil)
+            seen (into [failed]
+                       (for [step then]
+                         (do (if (= :esc step)
+                               (k/esc)
+                               (let [[key n] step] (presses! key n)))
+                             (settled!)
+                             (observed ids))))]
+        {:seen seen :logs (stop-watching!) :fault fault}))))
+
+(defn- failed-as-with-the-save-quick!
+  "Runs `failed-then!` with the save quick, the control, then with its
+  reply held; checks both see the same, that the control saw `want` (each
+  of what's observed, in turn, the keys of `want`'s), and each failure."
+  [steps then want]
+  (let [control (failed-then! false steps then)
+        _ (fixtures/create-page)
+        held (failed-then! true steps then)]
+    (failure-checked! "the save quick" (:logs control) (:fault control))
+    (failure-checked! "the save's reply held" (:logs held) (:fault held))
+    (is (= want (mapv #(select-keys %1 (keys %2)) (:seen control) want))
+        (format "the control, the save quick (%s)" (pr-str (:seen control))))
+    (is (= (count want) (count (:seen control))) "the control: as much observed as wanted")
+    (is (= (:seen control) (:seen held))
+        (format "the save's reply held, the same keys do what they do with the save quick (%s)"
+                (pr-str (:seen held))))))
+
+(def ^:private recovered
+  "Once the worker saves again: Esc saves the text, Ctrl+Z twice undoes
+  that, then the step before, Ctrl+Shift+Z twice redoes them."
+  [:esc [undo 1] [undo 1] [redo 1] [redo 1]])
+
+(def ^:private recovered-want
+  [{"title" "beta one two UNSAVED" "editor" nil "selected" ["beta"]}
+   {"title" "beta one two" "editor" "beta" "value" "beta one two"}
+   {"title" "beta one" "editor" "beta" "value" "beta one"}
+   {"title" "beta one two" "editor" "beta" "value" "beta one two"}
+   {"title" "beta one two UNSAVED" "editor" "beta" "value" "beta one two UNSAVED"}])
+
+(deftest esc-its-save-failing-then-an-undo-while-the-reply-is-held-keeps-the-text-and-undoes-nothing
+  (testing "Esc, its save failing, Ctrl+Z, before the save's reply; then, the worker saving again, Esc, Ctrl+Z twice, Ctrl+Shift+Z twice"
+    (failed-as-with-the-save-quick!
+     [[undo 1]] recovered
+     (into [{"title" "beta one two" "editor" "beta" "value" "beta one two UNSAVED" "selected" []}]
+           recovered-want))))
+
+(deftest esc-its-save-failing-then-two-undos-while-the-reply-is-held-keep-the-text-and-undo-nothing
+  (testing "Esc, its save failing, Ctrl+Z twice, before the save's reply; then, the worker saving again, Esc, Ctrl+Z twice, Ctrl+Shift+Z twice"
+    (failed-as-with-the-save-quick!
+     [[undo 2]] recovered
+     (into [{"title" "beta one two" "editor" "beta" "value" "beta one two UNSAVED" "selected" []}]
+           recovered-want))))
+
+(deftest esc-its-save-failing-then-an-undo-then-typing-while-the-reply-is-held-keeps-all-the-text
+  (testing "Esc, its save failing, Ctrl+Z, typing, before the save's reply; then, the worker saving again, Esc, Ctrl+Z, Ctrl+Shift+Z"
+    (failed-as-with-the-save-quick!
+     [[undo 1] " kept"] [:esc [undo 1] [redo 1]]
+     [{"title" "beta one two" "editor" "beta" "value" "beta one two UNSAVED kept" "selected" []}
+      {"title" "beta one two UNSAVED kept" "editor" nil "selected" ["beta"]}
+      {"title" "beta one two" "editor" "beta" "value" "beta one two"}
+      {"title" "beta one two UNSAVED kept" "editor" "beta" "value" "beta one two UNSAVED kept"}])))
+
+(deftest esc-its-save-failing-then-an-undo-and-a-redo-while-the-reply-is-held-do-neither
+  ;; a redo, pressed meanwhile after the undo, the one the failed save
+  ;; waited for, isn't done either: there's one to redo (beta's last step,
+  ;; undone before the editing), which would replace the editor's text,
+  ;; never saved. With the save quick, the redo, saving nothing first, is
+  ;; done: the text typed before Esc is gone (as before, a redo with text
+  ;; in the editor that's not saved)
+  (testing "Ctrl+Z; then Esc, its save failing, Ctrl+Z, Ctrl+Shift+Z, before the save's reply; then, the worker saving again, Esc, Ctrl+Z, Ctrl+Shift+Z"
+    (let [control (failed-then! false [[undo 1] [redo 1]] [] :undone? true)
+          _ (fixtures/create-page)
+          held (failed-then! true [[undo 1] [redo 1]] [:esc [undo 1] [redo 1]] :undone? true)]
+      (println (format "E2E-NOTE: the save quick, the redo after the failed save: %s" (pr-str (:seen control))))
+      (failure-checked! "the save's reply held" (:logs held) (:fault held))
+      (is (= [{"title" "beta one" "editor" "beta" "value" "beta one UNSAVED" "selected" []}
+              {"title" "beta one UNSAVED" "editor" nil "value" nil "selected" ["beta"]}
+              {"title" "beta one" "editor" "beta" "value" "beta one" "selected" []}
+              {"title" "beta one UNSAVED" "editor" "beta" "value" "beta one UNSAVED" "selected" []}]
+             (mapv #(select-keys % ["title" "editor" "value" "selected"]) (:seen held)))
+          (format "the save failed: neither the undo nor the redo is done, the text kept as typed; once the worker saves again, Esc saves it, Ctrl+Z and Ctrl+Shift+Z undo and redo it (%s)"
+                  (pr-str (:seen held)))))))
+
+;; ArrowUp, which keeps an editor: Ctrl+Z, pressed while its save waits,
+;; saves the text typed before it, a save of its own; that one failing,
+;; the editor doesn't move to the block above, nor is the undo done: the
+;; text typed before and after Ctrl+Z is kept in the editor, as typed.
+;; With the save quick, the editor is in the block above by then, and the
+;; text typed there is kept there, the undo's save of it failing as well
+
+(defn- up-failed-then!
+  "From the history (`history!`), edits beta, types \" three\", presses
+  ArrowUp, types \"fresh\", presses Ctrl+Z, types \" kept\", the db worker
+  throwing on the saves of text with \"fresh\". With `held?`, the reply to
+  ArrowUp's save held until then. Then, the worker saving again, presses
+  Esc, then Ctrl+Z twice. Returns the blocks' saved texts, the block the
+  editor is on and its text, once all is in, then after each of those."
+  [held?]
+  (let [[a b] (history!)
+        named #(get {a "alpha" b "beta"} % %)
+        seen #(let [{:strs [editor value]} (ui-state)]
+                {"alpha" (db-title a) "beta" (db-title b) "editor" (named editor) "value" value})
+        stop-watching! (watch-page!)]
+    (edit-at-end! b "beta one two")
+    (util/press-seq " three" {:delay 10})
+    (fault! "fresh")
+    (mark! (when held? :saves))
+    (k/press "ArrowUp")
+    (if held?
+      (held! b "beta one two three")
+      (settled!))
+    (type! "fresh")
+    (presses! undo 1)
+    (when-not held?
+      (settled!))
+    (type! " kept")
+    (when held?
+      (frames! 10)
+      (is (= {"alpha" "alpha" "beta" "beta one two three" "editor" "beta" "value" "beta one two threefresh kept"}
+             (seen))
+          "while the save's reply is held (its transaction in the db), the editor is still on beta, all the text typed in it")
+      (release!))
+    (settled!)
+    (frames! 40)
+    (settled!)
+    (let [failed (seen)
+          fault (fault-state)]
+      (fault! nil)
+      {:seen (into [failed]
+                   (for [step [:esc [undo 1] [undo 1]]]
+                     (do (if (= :esc step)
+                           (k/esc)
+                           (let [[key n] step] (presses! key n)))
+                         (settled!)
+                         (select-keys (seen) ["alpha" "beta" "editor"]))))
+       :logs (stop-watching!)
+       :fault fault})))
+
+(deftest arrow-up-then-typing-then-an-undo-its-save-failing-while-the-reply-is-held-keeps-the-text
+  (testing "ArrowUp, typing, Ctrl+Z, its save failing, typing, before ArrowUp's save's reply; then, the worker saving again, Esc, Ctrl+Z twice"
+    (let [control (up-failed-then! false)
+          _ (fixtures/create-page)
+          held (up-failed-then! true)]
+      (failure-checked! "the save quick" (:logs control) (:fault control))
+      (failure-checked! "the save's reply held" (:logs held) (:fault held))
+      (is (= [{"alpha" "alpha" "beta" "beta one two three" "editor" "alpha" "value" "alphafresh kept"}
+              {"alpha" "alphafresh kept" "beta" "beta one two three" "editor" nil}
+              {"alpha" "alpha" "beta" "beta one two three" "editor" "alpha"}
+              {"alpha" "alpha" "beta" "beta one two" "editor" "beta"}]
+             (:seen control))
+          (format "the control: the editor moved, the text typed in the block above is kept there, the undo not done; once the worker saves again, Esc saves it, Ctrl+Z undoes it, then beta's save (%s)"
+                  (pr-str (:seen control))))
+      (is (= [{"alpha" "alpha" "beta" "beta one two three" "editor" "beta" "value" "beta one two threefresh kept"}
+              {"alpha" "alpha" "beta" "beta one two threefresh kept" "editor" nil}
+              {"alpha" "alpha" "beta" "beta one two three" "editor" "beta"}
+              {"alpha" "alpha" "beta" "beta one two" "editor" "beta"}]
+             (:seen held))
+          (format "the reply held: the same, the text kept in the block it's typed in, the editor not moved (%s)"
+                  (pr-str (:seen held)))))))
+
+(deftest esc-its-save-failing-then-an-undo-then-typing-the-worker-saving-again-saves-the-text-as-typed
+  ;; the failure passing: the worker saves again before the failed save's
+  ;; reply is in. The undo that waited on it isn't done; what's in the
+  ;; editor, the text typed after Ctrl+Z too, is saved as typed text is, a
+  ;; step of its own
+  (testing "Esc, its save failing, Ctrl+Z, typing, the worker saving again, then the save's reply; then Ctrl+Z, Ctrl+Shift+Z"
+    (let [[_a b :as ids] (history!)
+          stop-watching! (watch-page!)]
+      (edit-at-end! b "beta one two")
+      (fault! true)
+      (util/press-seq " UNSAVED" {:delay 10})
+      (mark! :saves)
+      (k/esc)
+      (held! b "beta one two UNSAVED")
+      (presses! undo 1)
+      (type! " kept")
+      (frames! 10)
+      (is (= "beta one two" (db-title b)) "while the save's reply is held, nothing is undone")
+      (fault! nil)
+      (release!)
+      (settled!)
+      (saved!)
+      (let [fault (fault-state)
+            seen (into [(observed ids)]
+                       (for [[key n] [[undo 1] [redo 1]]]
+                         (do (presses! key n)
+                             (settled!)
+                             (observed ids))))]
+        (failure-checked! "the save's reply held" (stop-watching!) fault)
+        (is (= [{"title" "beta one two UNSAVED kept" "editor" "beta" "value" "beta one two UNSAVED kept"}
+                {"title" "beta one two" "editor" "beta" "value" "beta one two"}
+                {"title" "beta one two UNSAVED kept" "editor" "beta" "value" "beta one two UNSAVED kept"}]
+               (mapv #(select-keys % ["title" "editor" "value"]) seen))
+            (format "the undo not done, the editor's text is saved as typed, a step Ctrl+Z undoes and Ctrl+Shift+Z redoes (%s)"
+                    (pr-str seen)))))))
+
+(defn- up-undo-then-type!
+  "From the history (`history!`), edits beta, types \" three\", presses
+  ArrowUp, then Ctrl+Z, nothing typed between, then types \" kept\".
+  With `held?`, the reply to ArrowUp's save held until then; with
+  :requests, its request itself, the UI's db without its transaction
+  yet: Ctrl+Z's save of the editor's text is then ArrowUp's, the one on
+  its way. Returns the blocks' saved texts, the block the editor is on and
+  its text, once all is in and saved, then after Ctrl+Z, then after
+  another."
+  [held?]
+  (let [[a b] (history!)
+        named #(get {a "alpha" b "beta"} % %)
+        seen #(let [{:strs [editor value]} (ui-state)]
+                {"alpha" (db-title a) "beta" (db-title b) "editor" (named editor) "value" value})]
+    (edit-at-end! b "beta one two")
+    (util/press-seq " three" {:delay 10})
+    (mark! (cond (= :requests held?) :requests held? :saves))
+    (k/press "ArrowUp")
+    (if held?
+      (held! b "beta one two three")
+      (settled!))
+    (presses! undo 1)
+    (when-not held?
+      (settled!))
+    (type! " kept")
+    (when held?
+      (frames! 10)
+      (release!))
+    (settled!)
+    (saved!)
+    (into [(seen)]
+          (for [_ (range 2)]
+            (do (presses! undo 1)
+                (settled!)
+                (saved!)
+                (select-keys (seen) ["alpha" "beta" "editor"]))))))
+
+(deftest arrow-up-then-an-undo-then-typing-while-the-save-reply-is-held-keeps-the-text-typed-after-it
+  ;; the save's request held, the UI's db without its transaction yet:
+  ;; Ctrl+Z's save of the editor's text is ArrowUp's own, on its way, and
+  ;; the move, run once that's in, waits on nothing more (not on that save,
+  ;; which waits on the move)
+  (testing "ArrowUp, Ctrl+Z, typing, before the save's reply, or before its request reaches the worker; then Ctrl+Z twice"
+    (let [control (up-undo-then-type! false)
+          _ (fixtures/create-page)
+          held (up-undo-then-type! true)
+          _ (fixtures/create-page)
+          requests-held (up-undo-then-type! :requests)]
+      (is (= [{"alpha" "alpha" "beta" "beta one two kept" "editor" "beta" "value" "beta one two kept"}
+              {"alpha" "alpha" "beta" "beta one two" "editor" "beta"}
+              {"alpha" "alpha" "beta" "beta one" "editor" "beta"}]
+             control)
+          (format "the control: the undo undoes the block's save, what's typed after it is typed in the editor it opens, and saved (%s)"
+                  (pr-str control)))
+      (is (= control held)
+          (format "the reply held: the same (%s)" (pr-str held)))
+      (is (= control requests-held)
+          (format "the request held: the same (%s)" (pr-str requests-held))))))
