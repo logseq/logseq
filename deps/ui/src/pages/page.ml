@@ -690,11 +690,11 @@ let page_title_el ?pane_scope (m : Model.t) (page : Model.page) : t =
        flex-col wrappers > .ls-page-title-container > .block-row >
        .block-content-wrapper(.ls-page-title-actions + content|editor) +
        .ls-block-right(.block-tags). Tags render while editing too. *)
-    [ (* flex-1: cljs .ls-block was the flex child directly; the wrapper
-         must fill .ls-page-title's row axis or the title collapses *)
+    [ (* Match flex-1's zero basis so the title and its properties are
+         measured at the allocated pane width, even when the title wraps. *)
       Ui_components.with_props
         [ Ui_components.Prop.position `relative ]
-        (box ~key:"pt-inner" ~grow:1.
+        (box ~key:"pt-inner" ~width:0 ~grow:1.
         [ (* TODO(component): .ls-block title row keeps the imperative
              block attr contract (blockid/containerid/data-… attrs) and
              a dynamic selected class — migrates with the block
