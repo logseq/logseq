@@ -314,8 +314,11 @@
     (fn [chosen-item]
       (let [pos (state/get-editor-last-pos)
             value (.-value input)
-            value' (str (common-util/safe-subs value 0 q)
-                        (common-util/safe-subs value (+ (count q) 4 pos)))]
+            ;; the block's text, the search (`q`, typed from `pos`) taken
+            ;; out: what's typed while the embed is on its way is saved
+            ;; with it
+            value' (str (common-util/safe-subs value 0 pos)
+                        (common-util/safe-subs value (+ pos (count q))))]
         (state/set-edit-content! (.-id input) value')
         (state/clear-editor-action!)
         (let [current-block (state/get-edit-block)

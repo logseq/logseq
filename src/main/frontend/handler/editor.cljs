@@ -585,6 +585,8 @@
                (clear-pending-new-block!)
                (throw e))))))
 
+(declare current-edit leave-once-saved)
+
 (defn api-insert-new-block!
   [content {:keys [page block-uuid
                    sibling? before? start? end?
@@ -650,27 +652,33 @@
                                           :else
                                           nil)]
             (when target-block
-              (p/do!
-               (let [new-block' (if (seq properties)
-                                  (into new-block properties)
-                                  new-block)]
-                 (ui-outliner-tx/transact!
-                  (cond->
-                   {:outliner-op :insert-blocks}
-                    (not= outliner-op :insert-blocks)
-                    (assoc :source-outliner-op outliner-op))
-                  (outliner-insert-block! config target-block new-block'
-                                          {:sibling? sibling?
-                                           :keep-uuid? true
-                                           :ordered-list? ordered-list?
-                                           :replace-empty-target? replace-empty-target?})))
-               (when edit-block?
-                 (if (and replace-empty-target?
-                          (string/blank? (:block/title last-block)))
-                   (edit-block! last-block :max)
-                   (edit-block! new-block :max)))
-               (when-let [id (:block/uuid new-block)]
-                 (db/entity [:block/uuid id]))))))))))
+              (let [;; text typed in the editor while the block is on its
+                    ;; way is saved before the editor goes to it, and
+                    ;; before whoever inserted it goes on
+                    edit! (when edit-block?
+                            (leave-once-saved
+                             #(if (and replace-empty-target?
+                                       (string/blank? (:block/title last-block)))
+                                (edit-block! last-block :max)
+                                (edit-block! new-block :max))
+                             {:anyway? true}))]
+                (p/do!
+                 (let [new-block' (if (seq properties)
+                                    (into new-block properties)
+                                    new-block)]
+                   (ui-outliner-tx/transact!
+                    (cond->
+                     {:outliner-op :insert-blocks}
+                      (not= outliner-op :insert-blocks)
+                      (assoc :source-outliner-op outliner-op))
+                    (outliner-insert-block! config target-block new-block'
+                                            {:sibling? sibling?
+                                             :keep-uuid? true
+                                             :ordered-list? ordered-list?
+                                             :replace-empty-target? replace-empty-target?})))
+                 (when edit! (edit!))
+                 (when-let [id (:block/uuid new-block)]
+                   (db/entity [:block/uuid id])))))))))))
 
 (defn get-selected-blocks
   []
@@ -1151,8 +1159,6 @@
         (route-handler/redirect-to-page! page)
         (state/pub-event! [:page/create page])))))
 
-(declare leave-once-saved)
-
 (defn follow-link-under-cursor!
   []
   (when-let [page (get-nearest-page-or-url)]
@@ -1448,63 +1454,93 @@
          (save-current-block!)
          (= selections @*selections))))))
 
+(defn- editor-text
+  []
+  (some-> (state/get-input) (gobj/get "value") string/trim))
+
 (defn- leave-edit-once-saved!
   "Saves the block being edited, then, the editor still in that `edit`,
    runs `leave!`, which leaves it. The editor closes without saving: text
    typed while the save was on its way is saved first, and so on until the
    editor has nothing new. Text the editor can't save yet (an IME
    composition, a menu open) waits for it to end, the editor open, and is
-   saved then."
-  [edit leave!]
-  (if (editor-text-unsaveable?)
-    (p/do!
-     (<editor-text-saveable edit)
-     ;; a choice in the menu closes it, then puts its text in from a
-     ;; promise of its own: that goes first
-     (p/delay 0)
-     (when (= edit (current-edit))
-       (leave-edit-once-saved! edit leave!)))
-    (let [value (some-> (state/get-input) (gobj/get "value"))]
+   saved then.
+   `anyway?`: `leave!` isn't the editor's to skip, but what a command does
+   once its block is saved (edit the block it inserted): it runs even if
+   the editor has left `edit` meanwhile, as it would have without the
+   text typed meanwhile."
+  [edit leave! {:keys [anyway?] :as opts}]
+  (let [;; not if the editor has left this edit meanwhile (Esc, another
+        ;; block edited): that editor isn't this one's to close
+        left! #(when anyway? (leave!))]
+    (if (editor-text-unsaveable?)
       (p/do!
-       (save-current-block!)
-       ;; not if the editor has left this edit meanwhile (Esc, another block
-       ;; edited): that editor isn't this one's to close
-       (when (= edit (current-edit))
-         (if (and (= value (some-> (state/get-input) (gobj/get "value")))
-                  (not (editor-text-unsaveable?)))
-           (leave!)
-           (leave-edit-once-saved! edit leave!)))))))
+       (<editor-text-saveable edit)
+       ;; a choice in the menu closes it, then puts its text in from a
+       ;; promise of its own: that goes first
+       (p/delay 0)
+       (if (= edit (current-edit))
+         (leave-edit-once-saved! edit leave! opts)
+         (left!)))
+      (let [value (some-> (state/get-input) (gobj/get "value"))]
+        (p/do!
+         (save-current-block!)
+         (if (= edit (current-edit))
+           (if (and (= value (some-> (state/get-input) (gobj/get "value")))
+                    (not (editor-text-unsaveable?)))
+             (leave!)
+             (leave-edit-once-saved! edit leave! opts))
+           (left!)))))))
 
 (defn- select-edit-block-once-saved!
   "Saves the block being edited, then, the editor still in that `edit`,
    leaves it and selects the block, `element`, as `leave-edit-once-saved!`."
   [edit element]
-  (leave-edit-once-saved! edit (fn []
-                                 (util/scroll-to-block element)
-                                 (state/exit-editing-and-set-selected-blocks! [element])
-                                 ::selected)))
+  (leave-edit-once-saved! edit
+                          (fn []
+                            (util/scroll-to-block element)
+                            (state/exit-editing-and-set-selected-blocks! [element])
+                            ::selected)
+                          nil))
 
-(defn- leave-once-saved
+(defn leave-once-saved
   "For a way out of the editor that saves the block being edited and, once
-   that save has landed, leaves with `leave!` (Esc, a click outside, an
-   arrow key to the block above or below, following a link, zooming): the
-   function to call once it has. The editor is still open while the save is
-   on its way, and leaving would lose what's typed there meanwhile: the
-   editor still in the edit it was in now, and its text changed since,
-   that's saved first, as a select key saves it (`leave-edit-once-saved!`),
+   that save has landed, leaves with `leave!`, or replaces the editor
+   (Esc, a click outside, an arrow key to the block above or below,
+   following a link, zooming, a command run on the block): the function to
+   call once it has. The editor is still open while the save is on its
+   way, and leaving would lose what's typed there meanwhile: the editor
+   still in the edit it was in now, and its text changed since, that's
+   saved first, as a select key saves it (`leave-edit-once-saved!`),
    waiting for an IME composition to end or a menu to close. Otherwise,
    `leave!` at once, as before. The text is compared as saved, trimmed: an
    arrow key's move runs within its own save (`save-edit-block-once!`'s
    `then`), and saving that same text again from there would wait for
-   itself."
-  [leave!]
-  (let [edit (current-edit)
-        text #(some-> (state/get-input) (gobj/get "value") string/trim)
-        value (text)]
-    (fn []
-      (if (and edit (= edit (current-edit)) (not= value (text)))
-        (leave-edit-once-saved! edit leave!)
-        (leave!)))))
+   itself.
+   `anyway?`: `leave!` runs even if the editor leaves the edit while that
+   text is saved (`leave-edit-once-saved!`)."
+  ([leave!]
+   (leave-once-saved leave! nil))
+  ([leave! {:keys [anyway?]}]
+   (let [edit (current-edit)
+         value (editor-text)]
+     (fn []
+       (if (and edit (= edit (current-edit)) (not= value (editor-text)))
+         (leave-edit-once-saved! edit leave! {:anyway? anyway?})
+         (leave!))))))
+
+(defn save-current-block-then!
+  "Saves the block being edited and, once that save has landed, runs
+   `then!`, which leaves the editor or replaces it, as `leave-once-saved`:
+   text typed while the save is on its way is saved first. `opts`: those
+   of `leave-once-saved`."
+  ([then!]
+   (save-current-block-then! then! nil))
+  ([then! opts]
+   (let [then! (leave-once-saved then! opts)]
+     (p/do!
+      (save-current-block!)
+      (then!)))))
 
 (defn- select-block-up-down
   [direction]
@@ -2626,13 +2662,22 @@
            (when element-id
              (insert-command! element-id "" format {:end-pattern commands/command-trigger}))
            (try
-             (p/let [result (ui-outliner-tx/transact!
-                             {:outliner-op :apply-template
-                              :created-from-journal-template? journal?}
-                             (when-not (string/blank? (state/get-edit-content))
-                               (save-current-block!))
-                             (outliner-op/apply-template! db-id target opts))]
-               (when result (edit-last-block-after-inserted! result)))
+             (let [*result (volatile! nil)
+                   ;; text typed while the template is on its way is saved
+                   ;; before the editor goes to its last block (in the
+                   ;; empty block it replaces, after what it put there,
+                   ;; which the editor shows once it's in the db)
+                   edit-last! (leave-once-saved #(edit-last-block-after-inserted! @*result)
+                                                {:anyway? true})]
+               (p/let [result (ui-outliner-tx/transact!
+                               {:outliner-op :apply-template
+                                :created-from-journal-template? journal?}
+                               (when-not (string/blank? (state/get-edit-content))
+                                 (save-current-block!))
+                               (outliner-op/apply-template! db-id target opts))]
+                 (when result
+                   (vreset! *result result)
+                   (edit-last!))))
 
              (catch :default ^js/Error e
                (notification/show!
@@ -4515,21 +4560,28 @@
   (when-let [block (some-> (state/get-edit-block)
                            :db/id
                            (db/entity))]
-    (p/do!
-     (save-current-block!)
-     (state/clear-edit!)
-     (p/let [query-block (or (:logseq.property/query block)
-                             (p/do!
-                              (property-handler/set-block-property! (:db/id block) :logseq.property/query "")
-                              (:logseq.property/query (db/entity (:db/id block)))))
-             current-query (:block/title (db/entity (:db/id block)))]
-       (p/do!
-        (ui-outliner-tx/transact!
-         {:outliner-op :save-block}
-         (property-handler/set-block-property! (:db/id block) :block/tags :logseq.class/Query)
-         (when query-block
-           (save-block-inner! query-block current-query {}))
-         (save-block-inner! block "" {})))))))
+    ;; the block's text becomes the query: text typed while its save is on
+    ;; its way is saved first, and is in it. The block becomes a query even
+    ;; if the editor has left it meanwhile (`:anyway?`), as before; the
+    ;; editor, if it's gone to another block, stays there
+    (let [edit (current-edit)]
+      (save-current-block-then!
+       (fn []
+         (when (= edit (current-edit))
+           (state/clear-edit!))
+         (p/let [query-block (or (:logseq.property/query block)
+                                 (p/do!
+                                  (property-handler/set-block-property! (:db/id block) :logseq.property/query "")
+                                  (:logseq.property/query (db/entity (:db/id block)))))
+                 current-query (:block/title (db/entity (:db/id block)))]
+           (p/do!
+            (ui-outliner-tx/transact!
+             {:outliner-op :save-block}
+             (property-handler/set-block-property! (:db/id block) :block/tags :logseq.class/Query)
+             (when query-block
+               (save-block-inner! query-block current-query {}))
+             (save-block-inner! block "" {})))))
+       {:anyway? true}))))
 
 (defn upload-global-asset!
   "Opens file picker and uploads selected files to #Asset page.
