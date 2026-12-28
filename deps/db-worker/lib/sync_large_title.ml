@@ -378,11 +378,9 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
                   in
                   match eid with
                   | None ->
-                      Sync_util.fail_fast "db-sync/large-title-entity-missing"
-                        (Wire.Map
-                           [ Wire.Keyword "repo", Wire.String repo
-                           ; Wire.Keyword "e", e
-                           ; Wire.Keyword "obj", obj_wire ])
+                      (* Journal rows commit before enrichment; a delete can
+                         remove the entity before its download starts. *)
+                      Db_worker_effect.pure ()
                   | Some _ ->
                       let targets =
                         match server_writes, Sync_state.server_conn repo with

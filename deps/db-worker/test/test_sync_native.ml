@@ -2805,6 +2805,43 @@ let () =
      && List.for_all (fun eid -> title_of db eid = Some "title")
           (List.init 10 (fun i -> i + 2)))
 
+(* A journal row is committed before its large-title enrichment runs. Random
+   editing can delete the block in that window, so an absent entity is an
+   obsolete download rather than a reason to abort the rest of the batch. *)
+let () =
+  let repo = "rehydrate-deleted-entity-repo" in
+  let graph_id = fresh_uuid () in
+  let conn, valid_items = rehydrate_fixture 1 in
+  let missing_obj = Sync_large_title.large_title_object_wire "missing-entity" "txt" in
+  let items =
+    Wire.Array
+      [ kw "db/add"; Wire.Int 999
+      ; kw Sync_large_title.large_title_object_attr; missing_obj ]
+    :: valid_items
+  in
+  let calls = ref [] in
+  let download_fn ~repo:_ ~graph_id:_ ~obj ~aes_key:_ =
+    (match Wire.get "asset-uuid" obj with
+     | Some (Wire.String uuid) -> calls := uuid :: !calls
+     | _ -> ());
+    Db_worker_effect.pure "title"
+  in
+  let outcome = ref None in
+  Db_worker_effect.on_any
+    (Sync_large_title.rehydrate_large_titles repo
+       ~graph_id:(Some graph_id) ~tx_data:(Some items) ~download_fn
+       ~graph_e2ee:(fun () -> false)
+       ~ensure_graph_aes_key:(fun ~graph_id:_ -> Db_worker_effect.pure Wire.Nil)
+       ~conn:(Some conn))
+    (fun v -> outcome := Some (Ok v))
+    (fun e -> outcome := Some (Error e));
+  check "a deleted large-title entity does not fail rehydration"
+    (match !outcome with
+     | Some (Ok ()) -> true
+     | _ -> false);
+  check "a deleted large-title entity does not block later titles"
+    (!calls = [ "1" ] && title_of (Datascript.db conn) 1 = Some "title")
+
 (* cljs rehydration-preserves-local-edits-and-replaced-references *)
 let () =
   let repo = "rehydrate-edits-repo" in
