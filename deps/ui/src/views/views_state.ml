@@ -64,6 +64,7 @@ type vstate =
   ; sorting : sort_item list
   ; filters_or : bool
   ; filters : filter_clause list
+  ; filters_open : bool option (* None follows the view's title *)
   ; input : string
   ; search_open : bool
   ; new_row_title : string option
@@ -184,6 +185,7 @@ let empty_vstate () : vstate =
   ; sorting = []
   ; filters_or = false
   ; filters = []
+  ; filters_open = None
   ; input = ""
   ; search_open = false
   ; new_row_title = None
@@ -650,7 +652,7 @@ let ctx_of ?state inst : W.t =
 let apply_view_entity s (v : Views_wire.view_ent) : vstate =
   let s = if s.view_uuid = v.vu then s else
     { (table_clear_selection s) with table_resize = None; table_flex_widths = Smap.empty;
-        edited_row = None; new_row_title = None } in
+        edited_row = None; new_row_title = None; filters_open = None } in
   let display_type =
     match v.vtype with
     | "logseq.property.view/type.list" -> "list"
@@ -706,6 +708,29 @@ let display_title (v : Views_wire.view_ent) =
     | Some key when I18n.is_default_view_title_translation key v.vtitle ->
         I18n.t key
     | _ -> v.vtitle
+
+(* Reference sections fade their toolbar and queries have no view tabs, so
+   neither can point to a hidden filter row. *)
+let filters_collapsible inst =
+  match inst.kind with
+  | KAllPages | KTagPage _ | KPropertyPage _ -> true
+  | KQuery _ | KLinkedRefs | KUnlinkedRefs -> false
+
+(* A title the user chose already describes the view, so its filter row starts
+   collapsed. An untitled or default view keeps its filters in sight. *)
+let filters_shown inst (s : vstate) =
+  let titled (v : Views_wire.view_ent) =
+    String.trim v.vtitle <> ""
+    && not (Option.fold (default_view_title_key inst.feature) ~none:false
+      ~some:(fun key -> I18n.is_default_view_title_translation key v.vtitle)) in
+  s.filters <> []
+  && (not (filters_collapsible inst)
+      ||
+      match s.filters_open with
+      | Some shown -> shown
+      | None ->
+          not (List.exists (fun (v : Views_wire.view_ent) ->
+            v.vu = s.view_uuid && titled v) s.views))
 
 (* Imported query tables used ordered-columns for their selected result
    properties. Until a visibility toggle materializes hidden-columns,

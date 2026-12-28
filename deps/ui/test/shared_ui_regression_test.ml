@@ -4336,6 +4336,55 @@ let run_views ~registry ~profile ~finish =
        "number-gt",Some (Wire.Int 2);"between",Some (Wire.Array [Wire.Int 2;Wire.Nil])];
     Runtime.worker:=previous_worker;Runtime.read_model:=previous_model
   in
+  let filter_row_visibility_check () =
+    let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model in
+    Runtime.worker:=Some {Worker_client.invoke_fn=(fun _ _ -> Js.Promise.resolve Wire.Nil);
+      on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    Runtime.read_model:=(fun () -> Model.initial);
+    let view uuid title =
+      Option.get (Views_wire.decode_view_ent (Wire.Map
+        [Wire.kw "block/uuid",Wire.Uuid uuid;Wire.kw "block/title",Wire.String title])) in
+    let named=view "named" "Journals" and other=view "other" "Projects" in
+    let filters=[{Views_state.c_prop="block/tags";c_op="is";c_val=None}] in
+    let with_view kind (view:Views_wire.view_ent) f =
+      let instance=ref None in
+      let session=mount (fun _ -> Lui_elements.scoped (fun context ->
+        let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler ~kind
+          ~feature:"all-pages" ~owner:Wire.Nil in
+        instance:=Some inst;
+        Views_state.update inst (fun s -> {s with view_uuid=view.vu;views=[view;other];filters});
+        Lui_elements.column [Views_head.render_head inst;Views_head.filters_row inst])) in
+      S.flush session;
+      f session (Option.get !instance);
+      ignore (Lui_app.dispose session.S.app) in
+    let shown session=List.exists (fun node -> class_has node "filters-row") (nodes session) in
+    let button session inst =
+      let id="vfilter-" ^ string_of_int inst.Views_state.id in
+      List.find (fun node -> M.string_prop node "accessibility-identifier"=Some id) (nodes session) in
+    List.iter (fun (title,expected) ->
+      with_view Views_state.KAllPages (view "named" title) (fun session _ ->
+        check ("filter row visibility follows the view title: " ^ title) (shown session=expected)))
+      ["",true;I18n.t "view/all",true;"Journals",false];
+    List.iter (fun kind -> with_view kind named (fun session _ ->
+      check "reference sections and queries always show their filters" (shown session)))
+      Views_state.[KLinkedRefs;KUnlinkedRefs;KQuery {block_uuid="q"}];
+    with_view Views_state.KAllPages named (fun session inst ->
+      let update f=Views_state.update inst f;S.flush session in
+      let counts ()=List.exists (fun node -> M.string_prop node "text"=Some "1") (nodes session) in
+      check "a collapsed filter row leaves its filter count on the button" (counts ());
+      S.press session (button session inst).M.id;S.flush session;
+      check "the filter button expands the row without changing filters"
+        (shown session && (Views_state.get inst).filters=filters);
+      S.press session (button session inst).M.id;S.flush session;
+      check "the filter button collapses the row again" (not (shown session));
+      S.press session (button session inst).M.id;S.flush session;
+      update (fun s -> Views_state.apply_view_entity s other);
+      update (fun s -> {(Views_state.apply_view_entity s named) with filters});
+      check "returning to a named view collapses its filter row" (not (shown session));
+      update (fun s -> {s with filters=[]});
+      check "a view without filters has no filter count" (not (counts ())));
+    Runtime.worker:=previous_worker;Runtime.read_model:=previous_model
+  in
   let filter_scope_check () =
     let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model in
     Runtime.worker:=Some {Worker_client.invoke_fn=(fun _ _ -> Js.Promise.resolve Wire.Nil);
@@ -8180,7 +8229,9 @@ let run_views ~registry ~profile ~finish =
   eqi "view actions include sort, filter, search, type and more" 5 (List.length toolbar_buttons);
   List.iter (fun n ->
     check "view actions match the reference's centered twenty-four-point hit area"
-      (Hashtbl.find_opt n.M.props "width" = Some (P.IntValue 24)
+      ((* The filter button grows with its count. *)
+       List.exists (fun prop -> Hashtbl.find_opt n.M.props prop = Some (P.IntValue 24))
+         ["width"; "min-width"]
        && Hashtbl.find_opt n.M.props "height" = Some (P.IntValue 24));
     check "view action glyphs use the effective eighteen-point reference size"
       (List.exists (fun child -> child.M.kind = "icon"
@@ -9281,7 +9332,7 @@ let run_views ~registry ~profile ~finish =
       Graphs_ops.on_repos_changed := repos_changed_before;
       builder_property_values_check (fun () ->
       async_selection_check (fun () -> reference_facet_check (fun () -> filter_value_check (fun () ->
-        linked_embed_hydration_check (fun () -> filter_reference_titles_check (fun () -> filter_edit_check (fun () -> filter_operator_check (fun () -> page_name_filter_check (fun () -> filter_input_check ();filter_scope_check ();config_boot_check (fun () -> config_save_check (fun () -> custom_date_check (fun () -> property_date_check (fun () -> type_choice_check (fun () -> Runtime.app_flush := previous_flush;finish ()))))))))))))));
+        linked_embed_hydration_check (fun () -> filter_reference_titles_check (fun () -> filter_edit_check (fun () -> filter_operator_check (fun () -> page_name_filter_check (fun () -> filter_input_check ();filter_row_visibility_check ();filter_scope_check ();config_boot_check (fun () -> config_save_check (fun () -> custom_date_check (fun () -> property_date_check (fun () -> type_choice_check (fun () -> Runtime.app_flush := previous_flush;finish ()))))))))))))));
       Js.Promise.resolve ()) (Js.Promise.resolve ()))))
 
 let popup_press (ev : Ui_services.ev) =
