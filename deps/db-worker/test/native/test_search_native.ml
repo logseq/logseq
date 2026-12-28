@@ -1105,6 +1105,30 @@ let test_search_blocks_fuzzy_bounds_like_pattern () =
   check "a very long fuzzy query still finds its indexed title"
     (result_titles (outcome_rows res) = [ title ])
 
+let test_search_blocks_fuzzy_long_query_survives_prefix_candidates () =
+  (* Prefix-only truncation must not let short-prefix candidates consume the
+     whole SQL candidate budget before the full-query match is scored. *)
+  let prefix = repeat_str 8192 "a" in
+  let query = prefix ^ repeat_str 100 "b" ^ "q" in
+  let filler = prefix ^ repeat_str 1000 "z" in
+  let target = query ^ "tail" in
+  let conn, sdb = graph_with_blocks [ target ] in
+  Search_index.truncate_table sdb;
+  let filler_items =
+    List.init 45 (fun i ->
+        Search_index.mk_index_item ~id:(test_uuid_string (i + 100))
+          ~page:(test_uuid_string 1) ~title:filler ())
+  in
+  Search_index.upsert_blocks sdb filler_items;
+  let target_items = Search_index.build_blocks_indice (Datascript.db conn) in
+  Search_index.upsert_blocks sdb target_items;
+  let rows =
+    Search_index.search_blocks_fuzzy_aux sdb ~q:query ~page:None ~limit:1
+      ~include_title:true
+  in
+  check "a long fuzzy query is not hidden by prefix-only candidates"
+    (List.filter_map (fun row -> row.Search_index.title) rows = [ target ])
+
 let test_search_blocks_fuzzy_prioritizes_page_candidates () =
   (* page row (id=page) "New Project" + block "New Project task" *)
   let conn =
@@ -3311,6 +3335,7 @@ let () =
   test_search_blocks_fuzzy_matches_during_fuzzy_title_backfill ();
   test_search_blocks_fuzzy_matches_sanitized_umlaut ();
   test_search_blocks_fuzzy_bounds_like_pattern ();
+  test_search_blocks_fuzzy_long_query_survives_prefix_candidates ();
   test_search_blocks_fuzzy_prioritizes_page_candidates ();
   test_search_blocks_page_filter ();
   test_search_blocks_namespace_page_filter ();

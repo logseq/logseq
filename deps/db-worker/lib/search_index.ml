@@ -1002,17 +1002,57 @@ let has_trigram s =
     0 (U16.of_string s) >= 3
 
 (* SQLite LIKE only prefilters candidates; the full fuzzy scorer makes the
-   final decision. A bounded prefix cannot drop a full-query match and stays
-   far below SQLite's LIKE pattern length limit. *)
-let fuzzy_like_max_units = 1024
+   final decision. When a query is too long for SQLite's pattern limit,
+   sampling scalars across the whole query preserves every full-query match
+   while retaining characters from the middle and end as evidence. At most
+   five UTF-8/wildcard bytes are needed per sampled scalar, so this bound
+   stays below SQLite's 50000-byte LIKE pattern limit. *)
+let fuzzy_like_max_scalars = 8192
+
+let fuzzy_scalar_width units i =
+  if i + 1 < Array.length units && high_surrogate units.(i)
+     && low_surrogate units.(i + 1)
+  then 2
+  else 1
 
 let bounded_fuzzy_units units =
   let len = Array.length units in
-  if len <= fuzzy_like_max_units then units
+  if len <= fuzzy_like_max_scalars then units
   else begin
-    let count = ref fuzzy_like_max_units in
-    if high_surrogate units.(!count - 1) then decr count;
-    Array.sub units 0 !count
+    let scalar_count =
+      let rec count i n =
+        if i >= len then n else count (i + fuzzy_scalar_width units i) (n + 1)
+      in
+      count 0 0
+    in
+    if scalar_count <= fuzzy_like_max_scalars then units
+    else begin
+      let starts = Array.make scalar_count 0 in
+      let rec fill i scalar_index =
+        if scalar_index < scalar_count then begin
+          starts.(scalar_index) <- i;
+          fill (i + fuzzy_scalar_width units i) (scalar_index + 1)
+        end
+      in
+      fill 0 0;
+      let selected_start k =
+        starts.(k * (scalar_count - 1) / (fuzzy_like_max_scalars - 1))
+      in
+      let out_len = ref 0 in
+      for k = 0 to fuzzy_like_max_scalars - 1 do
+        let start = selected_start k in
+        out_len := !out_len + fuzzy_scalar_width units start
+      done;
+      let out = Array.make !out_len 0 in
+      let out_pos = ref 0 in
+      for k = 0 to fuzzy_like_max_scalars - 1 do
+        let start = selected_start k in
+        let width = fuzzy_scalar_width units start in
+        Array.blit units start out !out_pos width;
+        out_pos := !out_pos + width
+      done;
+      out
+    end
   end
 
 let like_escape ?(fuzzy = false) s =
