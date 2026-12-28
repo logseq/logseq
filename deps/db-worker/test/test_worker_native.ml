@@ -1070,8 +1070,12 @@ let () =
   check "PDF annotation names preserve Unicode and remove control characters"
     (Gp_exporter.pdf_annotation_md_name "assets/中文😀.pdf" = "hls__中文😀.md");
   check "split preserves the text after a matched scalar"
-    (Edn_eval.split_regex "中A" "^." 0 = [Datascript.String ""; Datascript.String "A"]
-     && Edn_eval.split_regex "😀A" "(?=A)" 0 = [Datascript.String "😀"; Datascript.String "A"]);
+    (Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+       {expr|(fn [_] (clojure.string/split "中A" #"^."))|expr} []
+     = Wire.Array [ Wire.String ""; Wire.String "A" ]
+     && Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+          {expr|(fn [_] (clojure.string/split "😀A" #"(?=A)"))|expr} []
+        = Wire.Array [ Wire.String "😀"; Wire.String "A" ]);
   check "capitalize whole scalars in journal titles"
     (Date_time_util.capitalize_all "中文  éCOLE 𐐨" = "中文  École 𐐀");
   check "page titles compose across an ASCII prefix and adjacent Hangul jamo"
@@ -1102,8 +1106,9 @@ let () =
     (let prefix = String.make 254 'a' in
      Sanitize_filename.of_string (prefix ^ "中") = prefix);
   check "limited empty-pattern split keeps the suffix after an astral character"
-    (Edn_eval.split_regex "😀ab" "" 3 =
-     Datascript.[String ""; String "😀"; String "ab"]);
+    (Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+       {expr|(fn [_] (clojure.string/split "😀ab" #"" 3))|expr} []
+     = Wire.Array [ Wire.String ""; Wire.String "😀"; Wire.String "ab" ]);
   test_sqlite_parameterized_query_after_alter_table ();
   List.iter
     (fun (input, expected) ->

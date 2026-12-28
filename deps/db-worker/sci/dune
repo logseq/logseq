@@ -1,0 +1,4 @@
+(rule
+ (target query_sci.js)
+ (deps deps.edn build.edn (source_tree src))
+ (action (run clojure -Srepro -M -m cljs.main -co build.edn -c logseq.query-sci)))

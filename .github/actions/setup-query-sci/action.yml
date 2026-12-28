@@ -1,0 +1,14 @@
+name: Set up query SCI compiler
+description: Install the tools used to compile the shared worker evaluator
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: zulu
+        java-version: '21'
+        cache: maven
+        cache-dependency-path: 'deps/**/deps.edn'
+    - uses: DeLaGuardo/setup-clojure@13.5
+      with:
+        cli: '1.12.4.1618'

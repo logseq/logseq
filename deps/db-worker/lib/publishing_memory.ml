@@ -69,7 +69,6 @@ let register_publishing_endpoints () =
   Endpoint_view.init ();
   Endpoint_query.init ();
   Render_resource.init ();
-  Edn_eval.init ();
   Read_query.register "thread-api/search-blocks" search_blocks;
   Render_deps.search_blocks_fn := Some (fun ~repo:_ ~db query limit ->
     take limit (matches (Datascript.conn_from_db db) query Search_index.default_opts))
