@@ -301,6 +301,10 @@ let allowed_options_for_path path =
         "no-priority";
         "no-scheduled";
         "no-deadline";
+        "update-tags";
+        "update-properties";
+        "remove-tags";
+        "remove-properties";
       |]
   else if path2 path "upsert" "tag" then
     option_names
@@ -563,6 +567,18 @@ let validate_selector_integer_values path options =
   then validate_integer_options (option_names [| "id"; "target-id" |]) options
   else Ok ()
 
+let validate_task_metadata_options options =
+  match
+    Vec.find_map
+      (function
+        | (("update-tags" | "remove-tags" | "update-properties"
+           | "remove-properties") as key), None -> Some key
+        | _ -> None)
+      options
+  with
+  | Some key -> Error (Error.invalid_options ("--" ^ key ^ " requires an EDN value"))
+  | None -> Ok ()
+
 let validate_option_values path options =
   Error.bind (validate_selector_integer_values path options) (fun () ->
       if path2 path "remove" "asset" then
@@ -609,9 +625,10 @@ let validate_option_values path options =
             validate_member_option "ui-position" Property.ui_position_choices
               options)
       else if path2 path "upsert" "task" then
-        Error.bind (validate_pos_value options) (fun () ->
-            Error.bind (validate_time_option "scheduled" options) (fun () ->
-                validate_time_option "deadline" options))
+        Error.bind (validate_task_metadata_options options) (fun () ->
+            Error.bind (validate_pos_value options) (fun () ->
+                Error.bind (validate_time_option "scheduled" options) (fun () ->
+                    validate_time_option "deadline" options)))
       else if path2 path "upsert" "block" || path2 path "upsert" "asset" then
         validate_pos_value options
       else Ok ())
@@ -757,6 +774,10 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
                 no_priority = option_present "no-priority" options;
                 no_scheduled = option_present "no-scheduled" options;
                 no_deadline = option_present "no-deadline" options;
+                update_tags_edn = option_value "update-tags" options;
+                update_properties_edn = option_value "update-properties" options;
+                remove_tags_edn = option_value "remove-tags" options;
+                remove_properties_edn = option_value "remove-properties" options;
               }))
   | "tag" ->
       Some
