@@ -2686,21 +2686,28 @@ let with_task_dates mode entity ((tags, removed, updates, clears) as plan) apply
     Cli_effect.pure (Cli_result.error ~command:Command_id.Upsert_task mode
                        (Error.invalid_options message))
   in
-  if enabled = Some false ||
-     (enabled = None && Option.is_none (lookup (repeat_key "checked-property")))
-  then apply plan
-  else if enabled = None && Edn_util.get_bool entity (repeat_key "repeated?") <> Some true then
-    error "repeat settings require --repeat or an existing repeating task"
-  else
+  let dates = ["logseq.property/scheduled"; "logseq.property/deadline"] in
+  let cleared key = Vec.mem (Edn_util.keyword_t key) clears in
+  let date_changed key = Option.is_some (lookup key) || cleared key in
+  let repeating = Edn_util.get_bool entity (repeat_key "repeated?") = Some true in
+  let changing_trigger = Option.is_some (lookup (repeat_key "checked-property")) in
+  match enabled with
+  | Some false -> apply plan
+  | None when changing_trigger && not repeating ->
+      error "repeat settings require --repeat or an existing repeating task"
+  | None when not repeating || not (changing_trigger || List.exists date_changed dates) ->
+      apply plan
+  | _ ->
     let has_date key =
       match lookup key with
       | Some value -> not (Edn_util.is_null value)
-      | None -> not (Vec.mem (Edn_util.keyword_t key) clears) &&
-                Option.is_some (Edn_util.get entity key)
+      | None -> not (cleared key) && Option.is_some (Edn_util.get entity key)
     in
-    match List.filter has_date ["logseq.property/scheduled"; "logseq.property/deadline"] with
+    match List.filter has_date dates with
+    | [] when enabled = None ->
+        error "use --no-repeat when clearing the last scheduled date or deadline"
     | [] -> error "repeating tasks require a scheduled date or deadline"
-    | [key] when enabled = Some true ->
+    | [key] ->
         let temporal = Edn_util.keyword_t (repeat_key "temporal-property") in
         apply (tags, removed, Vec.push_back updates (temporal, kw key), clears)
     | _ -> apply plan

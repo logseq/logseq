@@ -24,6 +24,10 @@ def main():
     def query(expression):
         return run("query", "--query", expression)["result"]
 
+    def task_status(task_id):
+        return query(f"[:find ?ident . :where [{task_id} :logseq.property/status ?status] "
+                     "[?status :db/ident ?ident]]")
+
     def journal_refs(task_id):
         return sorted(query(f"[:find [?day ...] :where [{task_id} :block/refs ?journal] "
                             "[?journal :block/journal-day ?day]]"))
@@ -43,11 +47,17 @@ def main():
             print(f"{property_name}: date={actual_day}, journal refs={refs}", flush=True)
             assert actual_day == day, (property_name, actual_day, day)
             assert refs == [day], (property_name, refs, day)
-            status = query(f"[:find ?ident . :where [{task_id} :logseq.property/status ?status] "
-                           "[?status :db/ident ?ident]]")
+            status = task_status(task_id)
             assert status == "logseq.property/status.todo", status
         run("server", "restart")
         assert journal_refs(task_id) == [20261122], "Refs must survive a worker restart"
+        clear = ["upsert", "task", "--id", str(task_id), "--no-" + property_name]
+        rejected = subprocess.run(command + clear, text=True, capture_output=True)
+        assert rejected.returncode != 0 and "--no-repeat" in rejected.stdout, rejected
+        assert journal_refs(task_id) == [20261122]
+        run(*clear, "--no-repeat")
+        run("upsert", "task", "--id", str(task_id), "--status", "done")
+        assert task_status(task_id) == "logseq.property/status.done"
     print("Repeating task journal refs follow both dates and survive restart")
 
 
