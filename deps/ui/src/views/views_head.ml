@@ -608,6 +608,8 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
             List.mapi
               (fun index it ->
                 { P.si_label = (match W.get it "label" with
+                    | Some (W.String lang) when ident = "logseq.property.code/lang" ->
+                        Code_mirror.language_label lang
                     | Some label -> Wr.prop_text label
                     | None -> invalid_arg "view filter value lacks a label")
                 ; si_value = string_of_int index
@@ -629,10 +631,16 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
         let initial_values=match initial with
           | Some {V.c_val=Some (W.Set values | W.Array values | W.List values);_} -> values
           | _ -> [] in
+        let matches item selected =
+          match value item, selected with
+          | W.String a, W.String b when ident = "logseq.property.code/lang" ->
+              let key s = Ui_text.of_string_lossy s |> Moji.Case.lowercase |> Ui_text.to_string in
+              key a = key b
+          | a, b -> a = b in
         let selected_values=List.filter_map (fun item ->
-          if List.mem (value item) initial_values then Some item.P.si_value else None) items in
+          if List.exists (matches item) initial_values then Some item.P.si_value else None) items in
         let unlisted_values=List.filter (fun selected ->
-          not (List.exists (fun item -> value item=selected) items)) initial_values in
+          not (List.exists (fun item -> matches item selected) items)) initial_values in
         let position=ref index in
         let set_clause clause =
           let state=V.get inst in
@@ -1095,6 +1103,9 @@ let filter_value_label inst (f : V.filter_clause) =
           Printf.sprintf "%04d-%02d-%02d" f.year f.month f.day
       | W.Map _ -> Option.value (Wr.ref_title v) ~default:""
       | W.Uuid u -> title_of u
+      | (W.Array xs | W.Set xs | W.List xs) when f.c_prop = "logseq.property.code/lang" ->
+          List.map (fun x -> Code_mirror.language_label (Wr.prop_text x)) xs
+          |> List.sort_uniq String.compare |> String.concat ", "
       | W.Array xs | W.Set xs | W.List xs ->
           String.concat ", "
             (List.map
