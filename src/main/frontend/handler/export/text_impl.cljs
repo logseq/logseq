@@ -245,7 +245,7 @@
 
 (defn- block-displayed-math
   [ast-content]
-  [space (raw-text "$$" ast-content "$$") space])
+  [space (raw-text "$$" ast-content "$$") (newline* 1)])
 
 (defn- block-drawer
   [[name lines]]
