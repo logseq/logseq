@@ -2482,6 +2482,47 @@ let flush_pending_save () =
   | None -> Js.Promise.resolve ()
   | Some pending -> save_pending pending
 
+(* Unload cannot wait for renderer-side reference lookups. Raw input ops are
+   resolved inside the worker transaction, so the write request itself is the
+   only browser-side work needed before the page goes away. *)
+let flush_pending_save_for_unload () =
+  match take_pending_save () with
+  | None -> Js.Promise.resolve ()
+  | Some save ->
+      if not (save_current save) then Js.Promise.resolve ()
+      else begin
+        let bm =
+          Wire.Map
+            [ str "block/uuid" (Wire.Uuid save.uuid)
+            ; str "block/title" (Wire.String save.title) ]
+        in
+        let opts =
+          if not (!autocomplete_owns_save_block save.uuid) then save.opts
+          else
+            match save.opts with
+            | Wire.Map kvs ->
+                Wire.Map
+                  (Decode.map_assoc "logseq.outliner.input/parse-options"
+                     (Wire.Map
+                        [ Wire.kw "logseq.outliner.input/preserve-existing-relations?",
+                          Wire.Bool true ])
+                     kvs)
+            | _ -> save.opts
+        in
+        begin_save save.context.repo;
+        let write =
+          submit_result save.context opts
+            [ op "logseq.outliner/save-block-input" [ bm; Wire.Map [] ] ]
+        in
+        let complete () =
+          release_save save;
+          finish_save save.context.repo
+        in
+        write
+        |> Js.Promise.then_ (fun _ -> complete (); Js.Promise.resolve ())
+        |> Js.Promise.catch (fun _ -> complete (); Js.Promise.resolve ())
+      end
+
 let history_cursor result =
   match Wire.get result "editor-cursors" with
   | Some (Wire.List cursors | Wire.Array cursors) ->
