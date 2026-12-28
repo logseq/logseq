@@ -384,6 +384,15 @@ let resolve_config ?(env = [||]) globals =
 let mode_text (Output.Mode.Packed mode) = Output.Mode.to_string mode
 
 let () =
+  test "large reference lists resolve in order across pending reads" (fun () ->
+      let gate, resume = Cli_effect.wait () in
+      let values = Vec.init 10000 Fun.id in
+      let result = Cli_effect.map_s
+          (fun i -> if i = 5000 then gate else Cli_effect.pure i) values in
+      Cli_effect.wakeup resume 5000;
+      let actual = effect_result "reference traversal" result in
+      expect_bool "reference order" true (Vec.to_array actual = Vec.to_array values));
+
   test "CLI parity output modes parse and mark structured modes" (fun () ->
       let mode_name = function
         | Output.Mode.Packed mode -> Output.Mode.to_string mode
