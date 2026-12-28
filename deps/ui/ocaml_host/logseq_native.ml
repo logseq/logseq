@@ -4124,7 +4124,14 @@ let () =
       []
     end else match handle_scrollbar_input input with
     | Some actions -> actions
-    | None -> handle_input_without_scrollbar input
+    | None ->
+        let keyboard = Ui.keyboard_input ui in
+        let actions = handle_input_without_scrollbar input in
+        (* The input method can change without moving focus or the hover target. *)
+        if keyboard <> Ui.keyboard_input ui
+           && Host_interaction.property_menu_trigger store (Ui.focused ui)
+        then repaint_node (Ui.focused ui);
+        actions
   in
   (* Swift spine contract stand-in: the Swift host fires "lazy-mount"
      on row spacers scrolling into view and "virt-end" when a virt list
