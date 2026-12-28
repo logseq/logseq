@@ -45,6 +45,10 @@ type task_opts = {
   no_priority : bool;
   no_scheduled : bool;
   no_deadline : bool;
+  update_tags_edn : string option;
+  update_properties_edn : string option;
+  remove_tags_edn : string option;
+  remove_properties_edn : string option;
 }
 
 type asset_opts = {
@@ -150,6 +154,7 @@ type action =
       update_properties : Property.assignment Rrbvec.t;
       clear_properties : Property.key Rrbvec.t;
       status_input : string option;
+      plan : Property.update_plan;
     }
   | Upsert_asset of {
       repo : Cli_primitive.repo;
@@ -712,17 +717,18 @@ let parse_property_assignments_edn ~label = function
               loop Vec.empty fields
           | _ -> Error (Error.invalid_options (label ^ " must be a map")))
 
-let parse_update_plan (opts : page_opts) =
-  Error.bind (parse_tags_edn ~label:"update-tags" opts.update_tags_edn)
+let parse_update_plan ~update_tags_edn ~remove_tags_edn ~update_properties_edn
+    ~remove_properties_edn =
+  Error.bind (parse_tags_edn ~label:"update-tags" update_tags_edn)
     (fun update_tags ->
-      Error.bind (parse_tags_edn ~label:"remove-tags" opts.remove_tags_edn)
+      Error.bind (parse_tags_edn ~label:"remove-tags" remove_tags_edn)
         (fun remove_tags ->
           Error.bind
             (parse_property_assignments_edn ~label:"update-properties"
-               opts.update_properties_edn) (fun update_properties ->
+               update_properties_edn) (fun update_properties ->
               Error.bind
                 (parse_property_keys_edn ~label:"remove-properties"
-                   opts.remove_properties_edn) (fun remove_properties ->
+                   remove_properties_edn) (fun remove_properties ->
                   Ok
                     {
                       Property.update_tags;
@@ -732,7 +738,12 @@ let parse_update_plan (opts : page_opts) =
                     }))))
 
 let build_page repo graph (opts : page_opts) =
-  Error.bind (parse_update_plan opts) (fun plan ->
+  Error.bind
+    (parse_update_plan ~update_tags_edn:opts.update_tags_edn
+       ~remove_tags_edn:opts.remove_tags_edn
+       ~update_properties_edn:opts.update_properties_edn
+       ~remove_properties_edn:opts.remove_properties_edn)
+    (fun plan ->
       match (opts.id, Option.bind opts.page normalize_page_name_input) with
       | Some id, page ->
           Ok
@@ -893,7 +904,7 @@ let build_asset repo graph (opts : asset_opts) =
   | Some _, Some _, _ ->
       Error (Error.invalid_options "only one of --id or --uuid is allowed")
 
-let build_task repo graph (opts : task_opts) =
+let build_task_action repo graph (opts : task_opts) plan =
   let priority = Option.bind opts.priority normalize_priority in
   match (opts.priority, priority) with
   | Some value, None ->
@@ -985,6 +996,7 @@ let build_task repo graph (opts : task_opts) =
                  update_properties;
                  clear_properties;
                  status_input = opts.status;
+                 plan;
                })
       | None, Some id, None, _ ->
           Ok
@@ -1000,6 +1012,7 @@ let build_task repo graph (opts : task_opts) =
                  update_properties;
                  clear_properties;
                  status_input = opts.status;
+                 plan;
                })
       | None, None, Some uuid, _ ->
           Ok
@@ -1015,6 +1028,7 @@ let build_task repo graph (opts : task_opts) =
                  update_properties;
                  clear_properties;
                  status_input = opts.status;
+                 plan;
                })
       | None, None, None, Some content when String.trim content <> "" -> (
           match
@@ -1041,6 +1055,7 @@ let build_task repo graph (opts : task_opts) =
                      update_properties;
                      clear_properties;
                      status_input = opts.status;
+                     plan;
                    })
           | None, None, None, None ->
               Ok
@@ -1056,6 +1071,7 @@ let build_task repo graph (opts : task_opts) =
                      update_properties;
                      clear_properties;
                      status_input = opts.status;
+                     plan;
                    })
           | _ ->
               Error
@@ -1064,27 +1080,21 @@ let build_task repo graph (opts : task_opts) =
       | _ -> Error (Error.make Error.Missing_target "block or page is required")
       )
 
-let parse_block_update_plan (opts : block_opts) =
-  Error.bind (parse_tags_edn ~label:"update-tags" opts.update_tags_edn)
-    (fun update_tags ->
-      Error.bind (parse_tags_edn ~label:"remove-tags" opts.remove_tags_edn)
-        (fun remove_tags ->
-          Error.bind
-            (parse_property_assignments_edn ~label:"update-properties"
-               opts.update_properties_edn) (fun update_properties ->
-              Error.bind
-                (parse_property_keys_edn ~label:"remove-properties"
-                   opts.remove_properties_edn) (fun remove_properties ->
-                  Ok
-                    {
-                      Property.update_tags;
-                      remove_tags;
-                      update_properties;
-                      remove_properties;
-                    }))))
+let build_task repo graph (opts : task_opts) =
+  Error.bind
+    (parse_update_plan ~update_tags_edn:opts.update_tags_edn
+       ~remove_tags_edn:opts.remove_tags_edn
+       ~update_properties_edn:opts.update_properties_edn
+       ~remove_properties_edn:opts.remove_properties_edn)
+    (build_task_action repo graph opts)
 
 let build_block repo (opts : block_opts) =
-  Error.bind (parse_block_update_plan opts) (fun plan ->
+  Error.bind
+    (parse_update_plan ~update_tags_edn:opts.update_tags_edn
+       ~remove_tags_edn:opts.remove_tags_edn
+       ~update_properties_edn:opts.update_properties_edn
+       ~remove_properties_edn:opts.remove_properties_edn)
+    (fun plan ->
       if update_mode opts then
         Error.bind
           (Update.build_action (update_opts_of_block_opts opts) repo)
@@ -2748,108 +2758,88 @@ let ensure_task_page invoke_config repo page =
                            (Error.make Error.Page_not_found
                               "page not found after upsert")))))
 
-let execute_task_plan_on_uuids invoke_config repo block_uuids task_tag_id
-    status_ident update_property_assignments clear_properties =
-  let update_properties =
+let merge_task_plan task_tag_id status_ident assignments clear_properties
+    (tags, removals, updates, clears) =
+  let builtin_ident = function
+    | Property.Key_ident ident -> ident
+    | _ -> invalid_arg "expected a built-in task property"
+  in
+  let builtins =
+    Vec.map (fun a -> (builtin_ident a.Property.key, a.value)) assignments
+  in
+  let builtins =
     match status_ident with
     | Some ident ->
-        Vec.singleton
+        Vec.push_front builtins
           (Edn_util.keyword_t "logseq.property/status", Edn_util.any ident)
-    | None -> Vec.empty
+    | None -> builtins
   in
-  let update_properties =
-    Vec.append update_properties
-      (Vec.filter_map
-         (fun assignment ->
-           match assignment.Property.key with
-           | Property.Key_ident ident -> Some (ident, assignment.value)
-           | _ -> None)
-         update_property_assignments)
+  let removed = Vec.map builtin_ident clear_properties in
+  let changes key =
+    Vec.mem key clears || Vec.exists (fun (k, _) -> k = key) updates
   in
-  let remove_properties =
-    Vec.filter_map
-      (function Property.Key_ident ident -> Some ident | _ -> None)
-      clear_properties
-  in
-  apply_resolved_update_plan invoke_config repo block_uuids
-    (Vec.singleton task_tag_id, Vec.empty, update_properties, remove_properties)
+  if Vec.mem task_tag_id removals then
+    Error (Error.invalid_options "upsert task cannot remove the Task tag")
+  else if changes (Edn_util.keyword_t "block/tags") then
+    Error (Error.invalid_options "use --update-tags or --remove-tags for task tags")
+  else if Vec.exists changes removed
+          || Vec.exists (fun (key, _) -> changes key) builtins then
+    Error
+      (Error.invalid_options
+         "cannot change a task property with both task and property options")
+  else
+    let tags =
+      if Vec.mem task_tag_id tags then tags else Vec.push_front tags task_tag_id
+    in
+    Ok (tags, removals, Vec.append builtins updates, Vec.append removed clears)
 
-let execute_task_plan_on_uuid invoke_config repo block_uuid task_tag_id
-    status_ident update_property_assignments clear_properties =
-  execute_task_plan_on_uuids invoke_config repo (Vec.singleton block_uuid)
-    task_tag_id status_ident update_property_assignments clear_properties
-
-let execute_task_page mode invoke_config repo page status_input
-    update_properties clear_properties =
+let resolve_task_plan invoke_config repo status_input assignments clear_properties
+    plan =
   let open Cli_effect in
   bind (resolve_task_status invoke_config repo status_input) (function
-    | Error err ->
-        pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
+    | Error err -> pure (Error err)
     | Ok status_ident ->
         bind (ensure_task_tag_id invoke_config repo) (function
-          | Error err ->
-              pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
+          | Error err -> pure (Error err)
           | Ok task_tag_id ->
-              bind (ensure_task_page invoke_config repo page) (function
-                | Error err ->
-                    pure
-                      (Cli_result.error ~command:Command_id.Upsert_task mode err)
-                | Ok (page_id, page_uuid) ->
-                    bind
-                      (execute_task_plan_on_uuid invoke_config repo page_uuid
-                         task_tag_id status_ident update_properties
-                         clear_properties) (function
-                      | Error err ->
-                          pure
-                            (Cli_result.error ~command:Command_id.Upsert_task
-                               mode err)
-                      | Ok _ -> pure (ok_task_ids mode (Vec.singleton page_id))))))
+              map
+                (fun resolved ->
+                  Error.bind resolved
+                    (merge_task_plan task_tag_id status_ident assignments
+                       clear_properties))
+                (resolve_update_plan invoke_config repo plan)))
+
+let apply_task_plan mode invoke_config repo id uuid resolved =
+  let open Cli_effect in
+  bind (apply_resolved_update_plan invoke_config repo (Vec.singleton uuid) resolved)
+    (function
+      | Error err -> pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
+      | Ok _ -> pure (ok_task_ids mode (Vec.singleton id)))
 
 let pull_task_by_uuid invoke_config repo uuid =
   pull_entity_by_lookup invoke_config repo task_selector
     (vector_vec (Vec.of_array [| kw "block/uuid"; Edn_util.uuid uuid |]))
 
-let execute_task_update mode invoke_config repo id uuid status_input
-    update_properties clear_properties =
+let execute_task_update mode invoke_config repo id uuid resolved =
   let open Cli_effect in
-  bind (resolve_task_status invoke_config repo status_input) (function
-    | Error err ->
-        pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
-    | Ok status_ident ->
-        bind (ensure_task_tag_id invoke_config repo) (function
-          | Error err ->
-              pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
-          | Ok task_tag_id ->
-              let pulled =
-                match (id, uuid) with
-                | Some id, _ ->
-                    pull_entity_by_id invoke_config repo task_selector id
-                | None, Some uuid -> pull_task_by_uuid invoke_config repo uuid
-                | None, None -> pure Edn_util.nil
-              in
-              bind pulled (fun entity ->
-                  match (id_of_entity entity, uuid_of_entity entity) with
-                  | Some node_id, Some node_uuid ->
-                      bind
-                        (execute_task_plan_on_uuid invoke_config repo node_uuid
-                           task_tag_id status_ident update_properties
-                           clear_properties) (function
-                        | Error err ->
-                            pure
-                              (Cli_result.error ~command:Command_id.Upsert_task
-                                 mode err)
-                        | Ok _ ->
-                            pure (ok_task_ids mode (Vec.singleton node_id)))
-                  | Some _, None ->
-                      pure
-                        (Cli_result.error ~command:Command_id.Upsert_task mode
-                           (Error.make Error.Upsert_id_not_found
-                              "task uuid not found"))
-                  | None, _ ->
-                      pure
-                        (Cli_result.error ~command:Command_id.Upsert_task mode
-                           (upsert_id_not_found "task"
-                              (Option.value id ~default:0L))))))
+  let pulled =
+    match (id, uuid) with
+    | Some id, _ -> pull_entity_by_id invoke_config repo task_selector id
+    | None, Some uuid -> pull_task_by_uuid invoke_config repo uuid
+    | None, None -> pure Edn_util.nil
+  in
+  bind pulled (fun entity ->
+      match (id_of_entity entity, uuid_of_entity entity) with
+      | Some node_id, Some node_uuid ->
+          apply_task_plan mode invoke_config repo node_id node_uuid resolved
+      | Some _, None ->
+          pure
+            (Cli_result.error ~command:Command_id.Upsert_task mode
+               (Error.make Error.Upsert_id_not_found "task uuid not found"))
+      | None, _ ->
+          pure
+            (Cli_result.error ~command:Command_id.Upsert_task mode
+               (upsert_id_not_found "task" (Option.value id ~default:0L))))
 
 let page_result_with_resolved_plan ?(restore = false) ?rename mode invoke_config
     repo page_id page_uuid resolved =
@@ -3024,105 +3014,35 @@ let update_plan_empty (plan : Property.update_plan) =
   && Vec.is_empty plan.update_properties
   && Vec.is_empty plan.remove_properties
 
-let result_ids_of_cli_result result =
-  match Cli_result.data_value result with
-  | Some value -> (
-      match Option.bind (Edn_util.get value "result") Edn_util.as_seq with
-      | Some values ->
-          let ids = Vec.filter_map Edn_util.as_int64 values in
-          if Vec.length ids = Vec.length values then Some ids else None
-      | _ -> None)
-  | _ -> None
-
-let resolve_block_uuids_by_id invoke_config repo ids =
-  let open Cli_effect in
-  let rec loop acc remaining =
-    match Vec.pop_front remaining with
-    | None -> pure (Ok acc)
-    | Some (id, rest) ->
-        bind
-          (pull_entity_by_id invoke_config repo
-             (vector_vec (Vec.of_array [| kw "db/id"; kw "block/uuid" |]))
-             id)
-          (fun entity ->
-            match uuid_of_entity entity with
-            | None -> pure (Error (upsert_id_not_found "block" id))
-            | Some uuid -> loop (Vec.push_back acc uuid) rest)
-  in
-  loop Vec.empty ids
-
 let block_uuids_of_add_action action =
   Vec.filter_map (fun block -> block.Block.uuid) action.Add.blocks
 
-let execute_task_create mode config invoke_config repo target_page content
-    status_input update_properties clear_properties =
+let execute_task_create mode config repo target_page content resolved =
   let open Cli_effect in
-  bind (resolve_task_status invoke_config repo status_input) (function
-    | Error err ->
-        pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
-    | Ok status_ident ->
-        bind (ensure_task_tag_id invoke_config repo) (function
-          | Error err ->
-              pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
-          | Ok task_tag_id -> (
-              let add_opts =
-                {
-                  Add.target_id = None;
-                  target_uuid = None;
-                  target_page_name = Some target_page;
-                  pos = None;
-                  status = None;
-                  tags_edn = None;
-                  properties_edn = None;
-                  content = Some content;
-                  blocks_markdown = None;
-                  blocks_file = None;
-                }
-              in
-              match Add.build_add_block_action add_opts Vec.empty repo with
-              | Error err ->
-                  pure
-                    (Cli_result.error ~command:Command_id.Upsert_task mode err)
-              | Ok create_action ->
-                  bind (Add.execute_add_block ~extra_ops:Vec.empty create_action config mode)
-                    (fun result ->
-                      if Cli_result.is_error result then
-                        pure
-                          (Cli_result.with_command Command_id.Upsert_task result)
-                      else
-                        match result_ids_of_cli_result result with
-                        | None ->
-                            pure
-                              (Cli_result.error ~command:Command_id.Upsert_task
-                                 mode
-                                 (Error.make Error.Add_id_resolution_failed
-                                    "unable to resolve created ids"))
-                        | Some ids ->
-                            let block_uuids =
-                              block_uuids_of_add_action create_action
-                            in
-                            let resolved_uuids =
-                              if Vec.is_empty block_uuids then
-                                resolve_block_uuids_by_id invoke_config repo ids
-                              else pure (Ok block_uuids)
-                            in
-                            bind resolved_uuids (function
-                              | Error err ->
-                                  pure
-                                    (Cli_result.error
-                                       ~command:Command_id.Upsert_task mode err)
-                              | Ok block_uuids ->
-                                  bind
-                                    (execute_task_plan_on_uuids invoke_config
-                                       repo block_uuids task_tag_id status_ident
-                                       update_properties clear_properties)
-                                    (function
-                                    | Error err ->
-                                        pure
-                                          (Cli_result.error
-                                             ~command:Command_id.Upsert_task
-                                             mode err)
-                                    | Ok _ -> pure (ok_task_ids mode ids)))))))
+  let add_opts =
+    {
+      Add.target_id = None;
+      target_uuid = None;
+      target_page_name = Some target_page;
+      pos = None;
+      status = None;
+      tags_edn = None;
+      properties_edn = None;
+      content = Some content;
+      blocks_markdown = None;
+      blocks_file = None;
+    }
+  in
+  match Add.build_add_block_action add_opts Vec.empty repo with
+  | Error err ->
+      pure
+        (Cli_result.error ~command:Command_id.Upsert_task mode err)
+  | Ok create_action ->
+      let extra_ops =
+        resolved_update_plan_ops (block_uuids_of_add_action create_action) resolved
+      in
+      map (Cli_result.with_command Command_id.Upsert_task)
+        (Add.execute_add_block ~extra_ops create_action config mode)
 
 let execute_create_block mode (action : block_create) config =
   let open Cli_effect in
@@ -3291,63 +3211,29 @@ let execute_with_mode action config mode =
       pure
         (Cli_result.error ~command:Command_id.Upsert_asset mode
            (Error.make Error.Not_implemented "upsert asset is not implemented"))
-  | Upsert_task
-      {
-        repo;
-        mode = Page;
-        page = Some page;
-        status_input;
-        update_properties;
-        clear_properties;
-        _;
-      } ->
+  | Upsert_task { repo; mode = task_mode; id; uuid; page; content; status_input;
+                  update_properties; clear_properties; plan; _ } ->
+      let error err = pure (Cli_result.error ~command:Command_id.Upsert_task mode err) in
       bind (Server_runtime.ensure_server config repo ~create_empty_db:false)
         (function
-        | Error err ->
-            pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
+        | Error err -> error err
         | Ok invoke_config ->
-            execute_task_page mode invoke_config repo page status_input
-              update_properties clear_properties)
-  | Upsert_task
-      {
-        repo;
-        mode = Create;
-        page = Some target_page;
-        content = Some content;
-        status_input;
-        update_properties;
-        clear_properties;
-        _;
-      } ->
-      bind (Server_runtime.ensure_server config repo ~create_empty_db:false)
-        (function
-        | Error err ->
-            pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
-        | Ok invoke_config ->
-            execute_task_create mode config invoke_config repo target_page
-              content status_input update_properties clear_properties)
-  | Upsert_task
-      {
-        repo;
-        mode = Update;
-        id;
-        uuid;
-        status_input;
-        update_properties;
-        clear_properties;
-        _;
-      } ->
-      bind (Server_runtime.ensure_server config repo ~create_empty_db:false)
-        (function
-        | Error err ->
-            pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
-        | Ok invoke_config ->
-            execute_task_update mode invoke_config repo id uuid status_input
-              update_properties clear_properties)
-  | Upsert_task _ ->
-      pure
-        (Cli_result.error ~command:Command_id.Upsert_task mode
-           (Error.make Error.Not_implemented "upsert task is not implemented"))
+            bind
+              (resolve_task_plan invoke_config repo status_input update_properties
+                 clear_properties plan) (function
+              | Error err -> error err
+              | Ok resolved ->
+                  match (task_mode, page, content) with
+                  | Page, Some page, _ ->
+                      bind (ensure_task_page invoke_config repo page) (function
+                        | Error err -> error err
+                        | Ok (page_id, page_uuid) ->
+                            apply_task_plan mode invoke_config repo page_id page_uuid resolved)
+                  | Create, Some target_page, Some content ->
+                      execute_task_create mode config repo target_page content resolved
+                  | Update, _, _ ->
+                      execute_task_update mode invoke_config repo id uuid resolved
+                  | _ -> invalid_arg "invalid upsert task action"))
 
 let meta ?(examples = Vec.empty) id doc =
   {

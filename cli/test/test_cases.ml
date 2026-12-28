@@ -1965,6 +1965,125 @@ let () =
               (expect_named_contains "ragged placeholder" output.stdout "-");
             Js.Promise.resolve pass)));
 
+  test_promise "upsert task creates a tagged task with custom properties in one write"
+    (fun () ->
+      let writes = ref 0 in
+      let server =
+        invoke_server (fun method_ body ->
+            let contains search =
+              Js.String.includes ~search (String.lowercase_ascii body)
+            in
+            match method_ with
+            | "thread-api/pull" when contains "logseq.class/task" ->
+                {|["^ ","~:db/id",77]|}
+            | "thread-api/lookup-named" when contains "project" ->
+                {|[["^ ","~:db/id",201,"~:block/title","Project"]]|}
+            | "thread-api/lookup-named" when contains "home" ->
+                {|[["^ ","~:db/id",42,"~:block/uuid","11111111-1111-1111-1111-111111111111","~:block/name","home"]]|}
+            | "thread-api/apply-outliner-ops" ->
+                incr writes;
+                let ops =
+                  Transit_melange.Transit.Json.(of_string body |> to_edn)
+                  |> Melange_edn_melange.to_edn_string
+                in
+                expect_named_contains "insert" ops "logseq.outliner/insert-blocks-input";
+                expect_named_contains "task tag" ops ":block/tags 77";
+                expect_named_contains "additional tag" ops ":block/tags 201";
+                expect_named_contains "task priority" ops "logseq.property/priority.high";
+                expect_named_contains "estimate" ops ":user.property/estimate 60";
+                {|["^ ","~:cli/created-block-ids",[10]]|}
+            | _ ->
+                fail_test ("unexpected request: " ^ body);
+                "")
+      in
+      with_server server (fun base_url ->
+          let* output =
+            run_cli_p ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [| "-g"; "alpha"; "-o"; "json"; "upsert"; "task";
+                 "--target-page"; "Home"; "--content"; "Review";
+                 "--priority"; "high"; "--update-tags"; {|["Project"]|};
+                 "--update-properties"; "{:user.property/estimate 60}" |]
+          in
+          expect_cli_exit_zero "create task" output;
+          expect_named_contains "created id" output.stdout {|"result":[10]|};
+          if !writes = 1 then Js.Promise.resolve pass
+          else fail_promise "expected one write for task creation"));
+
+  test_promise "upsert task removes tags and properties while keeping the Task tag"
+    (fun () ->
+      let writes = ref 0 in
+      let server =
+        invoke_server (fun method_ body ->
+            match method_ with
+            | "thread-api/pull" when Js.String.includes ~search:"logseq.class/Task" body ->
+                {|["^ ","~:db/id",77]|}
+            | "thread-api/pull" ->
+                {|["^ ","~:db/id",42,"~:block/uuid","11111111-1111-1111-1111-111111111111"]|}
+            | "thread-api/lookup-named" ->
+                {|[["^ ","~:db/id",201,"~:block/title","Project"]]|}
+            | "thread-api/apply-outliner-ops" ->
+                incr writes;
+                let ops =
+                  Transit_melange.Transit.Json.(of_string body |> to_edn)
+                  |> Melange_edn_melange.to_edn_string
+                in
+                expect_named_contains "remove tag" ops "batch-delete-property-value";
+                expect_named_contains "project id" ops ":block/tags 201";
+                expect_named_contains "remove property" ops "batch-remove-property";
+                expect_named_contains "estimate" ops "user.property/estimate";
+                expect_named_contains "task tag" ops ":block/tags 77";
+                "[]"
+            | _ ->
+                fail_test ("unexpected request: " ^ body);
+                "")
+      in
+      with_server server (fun base_url ->
+          let* output =
+            run_cli_p ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [| "-g"; "alpha"; "-o"; "json"; "upsert"; "task"; "--id"; "42";
+                 "--remove-tags"; {|["Project"]|};
+                 "--remove-properties"; "[:user.property/estimate]" |]
+          in
+          expect_cli_exit_zero "update task" output;
+          if !writes = 1 then Js.Promise.resolve pass
+          else fail_promise "expected one write for task update"));
+
+  List.iter
+    (fun (label, args, code) ->
+      test_promise ("upsert task rejects " ^ label ^ " before creating a page")
+        (fun () ->
+          let server =
+            invoke_server (fun method_ body ->
+                match method_ with
+                | "thread-api/pull" -> {|["^ ","~:db/id",77]|}
+                | "thread-api/lookup-named"
+                  when Js.String.includes ~search:"missing" (String.lowercase_ascii body) -> "[]"
+                | "thread-api/lookup-named"
+                  when Js.String.includes ~search:"task" (String.lowercase_ascii body) ->
+                    {|[["^ ","~:db/id",77,"~:block/title","Task"]]|}
+                | _ ->
+                    fail_test ("unexpected request: " ^ body);
+                    "")
+          in
+          with_server server (fun base_url ->
+              let* output =
+                run_cli_p ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+                  (Array.append
+                     [| "-g"; "alpha"; "-o"; "json"; "upsert"; "task";
+                        "--page"; "New page" |] args)
+              in
+              if output.code = 0 then fail_promise "expected a rejected task"
+              else Js.Promise.resolve (expect_named_contains label output.stdout code))))
+    [
+      ("missing tag", [| "--update-tags"; {|["Missing"]|} |], "tag-not-found");
+      ("Task removal", [| "--remove-tags"; {|["Task"]|} |], "invalid-options");
+      ("tag replacement", [| "--update-properties"; "{:block/tags [201]}" |], "invalid-options");
+      ("conflicting priority",
+       [| "--priority"; "high"; "--remove-properties"; "[:logseq.property/priority]" |],
+       "invalid-options");
+      ("malformed updates", [| "--update-properties"; "[]" |], "invalid-options");
+    ];
+
   test_promise "upsert task sends scheduled and deadline as epoch millis"
     (fun () ->
       let step = ref 0 in

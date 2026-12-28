@@ -394,6 +394,7 @@ let options_for_command =
               flag "no-scheduled" "Remove scheduled date";
               flag "no-deadline" "Remove deadline date";
             |];
+          property_update_options;
         |]
   | Upsert_tag ->
       Vec.of_array

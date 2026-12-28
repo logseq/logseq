@@ -298,6 +298,10 @@ let allowed_options_for_path path =
         "no-priority";
         "no-scheduled";
         "no-deadline";
+        "update-tags";
+        "update-properties";
+        "remove-tags";
+        "remove-properties";
       |]
   else if path2 path "upsert" "tag" then
     option_names
@@ -708,6 +712,10 @@ let parsed_upsert_command ?(args = Vec.empty) options = function
                 no_priority = option_present "no-priority" options;
                 no_scheduled = option_present "no-scheduled" options;
                 no_deadline = option_present "no-deadline" options;
+                update_tags_edn = option_value "update-tags" options;
+                update_properties_edn = option_value "update-properties" options;
+                remove_tags_edn = option_value "remove-tags" options;
+                remove_properties_edn = option_value "remove-properties" options;
               }))
   | "tag" ->
       Some

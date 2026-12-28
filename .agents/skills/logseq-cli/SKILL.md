@@ -51,7 +51,7 @@ Use `logseq` to inspect and edit graph entities, run Datascript queries, and con
 - Use `list task`, `upsert task`, and other `... task` commands before block/page-level alternatives.
 - Only fall back to `upsert block`/`list page` style workflows when task commands cannot satisfy the requested operation.
 - For any task state, create/update the task with `upsert task --status <status>` and keep status markers out of `--content`.
-- If the same task block also needs additional tags, use explicit tag association separately, for example `upsert block --id <task-block-id> --update-tags '["AI-GENERATED" "CLI"]'`.
+- Add or remove extra tags and properties directly with `upsert task` using `--update-tags`, `--remove-tags`, `--update-properties`, and `--remove-properties`. The Task tag is required. Use only one option to change each built-in task property.
 
 ## Examples policy
 

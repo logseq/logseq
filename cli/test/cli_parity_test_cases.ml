@@ -2942,6 +2942,10 @@ let () =
                    no_priority = false;
                    no_scheduled = false;
                    no_deadline = false;
+                   update_tags_edn = None;
+                   update_properties_edn = None;
+                   remove_tags_edn = None;
+                   remove_properties_edn = None;
                  }))));
 
   test "CLI parity upsert page parses restore option" (fun () ->
@@ -3599,6 +3603,10 @@ let () =
           no_priority = false;
           no_scheduled = false;
           no_deadline = false;
+          update_tags_edn = None;
+          update_properties_edn = None;
+          remove_tags_edn = None;
+          remove_properties_edn = None;
         }
       in
       let build_task name opts =
