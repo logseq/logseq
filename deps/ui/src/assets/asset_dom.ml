@@ -641,30 +641,6 @@ let ready_for uuid ext context : bool Signal.state =
       Hashtbl.replace ready_sigs uuid (repo (), ext, st);
       st
 
-(* worker wrote assets/<uuid>.<ext> to pfs after a remote download —
-   re-resolve the object URL and flip the img on *)
-let on_asset_write_finish ~repo' ~asset_id =
-  if repo' = repo () then (
-    Hashtbl.remove download_requested asset_id;
-    match Hashtbl.find_opt ready_sigs asset_id with
-    | Some (_, ext, st) ->
-        resolve_img asset_id (asset_id ^ "." ^ ext) ext st
-    | None -> ())
-
-(* a download request issued before db-sync-start has a live client is a
-   silent no-op on the worker — on each rtc-sync-state broadcast re-resolve
-   every still-pending img so it asks again once the client exists *)
-let retry_pending () =
-  let r = repo () in
-  if r <> "" then
-    Hashtbl.iter
-      (fun uuid (repo', ext, st) ->
-        if repo' = r && not (Runtime.signal_get st) then begin
-          Hashtbl.remove download_requested uuid;
-          resolve_img uuid (uuid ^ "." ^ ext) ext st
-        end)
-      ready_sigs
-
 let missing_file_warning uuid ext ~on_retry =
   let file = "assets/" ^ uuid ^ "." ^ ext in
   row ~key:("amf-" ^ uuid) ~style_class:"asset-missing-file warning"
@@ -873,6 +849,63 @@ let asset_url_sig ~mime file context =
       Hashtbl.replace A.media_signals key state;
       refresh_media_url ~repo ~name:file ~mime state;
       state
+
+let media_file_entries repo uuid =
+  let prefix = uuid ^ "." in
+  Hashtbl.fold
+    (fun (owner, name) state acc ->
+      if owner = repo && Str_util.starts_with name prefix then (name, state) :: acc
+      else acc)
+    A.media_signals []
+
+let refresh_downloaded_media repo uuid =
+  List.iter
+    (fun (name, state) ->
+      let _, ext = asset_file_identity name in
+      refresh_media_url ~repo ~name ~mime:(mime_of_ext ext) state)
+    (media_file_entries repo uuid)
+
+(* worker wrote assets/<uuid>.<ext> to pfs after a remote download —
+   re-resolve the object URL and flip mounted media back on *)
+let on_asset_write_finish ~repo' ~asset_id =
+  if repo' = repo () then begin
+    Hashtbl.remove download_requested asset_id;
+    (match Hashtbl.find_opt ready_sigs asset_id with
+     | Some (_, ext, st) ->
+         resolve_img asset_id (asset_id ^ "." ^ ext) ext st
+     | None -> ());
+    refresh_downloaded_media repo' asset_id
+  end
+
+(* a download request issued before db-sync-start has a live client is a
+   silent no-op on the worker — on each rtc-sync-state broadcast re-resolve
+   every still-pending asset so it asks again once the client exists *)
+let retry_pending () =
+  let r = repo () in
+  if r <> "" then begin
+    let requested =
+      Hashtbl.fold (fun uuid ext acc -> (uuid, ext) :: acc) download_requested []
+    in
+    List.iter
+      (fun (uuid, ext) ->
+        let file = uuid ^ "." ^ ext in
+        let image =
+          match Hashtbl.find_opt ready_sigs uuid with
+          | Some (repo', _, st) when repo' = r && not (Runtime.signal_get st) -> Some st
+          | _ -> None
+        in
+        let media =
+          match Hashtbl.find_opt A.media_signals (A.cache_key r file) with
+          | Some state when Runtime.signal_get state = "" -> Some state
+          | _ -> None
+        in
+        if image <> None || media <> None then begin
+          Hashtbl.remove download_requested uuid;
+          Option.iter (resolve_img uuid file ext) image;
+          Option.iter (refresh_media_url ~repo:r ~name:file ~mime:(mime_of_ext ext)) media
+        end)
+      requested
+  end
 
 let retry_missing_file uuid ext =
   let r = repo () and file = uuid ^ "." ^ ext in
