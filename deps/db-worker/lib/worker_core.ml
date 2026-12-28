@@ -45,7 +45,6 @@ let init () =
     Sync_replay.init ();
     Db_listener.init ();
     Render_snapshot.init ();
-    Edn_eval.init ();
     Endpoint_db.init ();
     Endpoint_state.init ();
     Endpoint_import.init ();

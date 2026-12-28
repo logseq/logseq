@@ -343,6 +343,8 @@ let () =
       ; {expr|(clojure.string/split "中文" #"")|expr}, [""; "中"; "文"]
       ; {expr|(clojure.string/split "" #":")|expr}, [""]
       ; {expr|(clojure.string/split "a.b" ".")|expr}, ["a"; "b"]
+      ; {expr|(clojure.string/split "😀" "")|expr}, ["😀"]
+      ; {expr|(clojure.string/split "😀A" #"" 4)|expr}, [""; "😀"; "A"; ""]
       ; {expr|(clojure.string/split "😀x" #"x?" -1)|expr}, ["😀"; ""] ]);
   test "HTTP streaming" (fun () ->
     with_server ~headers:"Content-Length: 6\r\n" [0., "abc"; 0.4, "def"] (fun url ->
