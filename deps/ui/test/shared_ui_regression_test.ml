@@ -2740,7 +2740,7 @@ let run_views ~registry ~profile ~finish =
       (Render.horizontal_rule source = expected))
     ["---",true;"* * *",true;"___",true;"",false;"--",false;"--x",false];
   let legacy = { (Test_check.block "legacy" "## [[2026-12-27]]") with
-    Model.block_heading = Some 2 } in
+    Model.block_heading = Some (`Level 2) } in
   let row = mount (fun _ -> Tree.block_row_static ~collapse_scope:"template"
     ~persist_collapse:false legacy) in
   let source = List.find_map (fun node ->
@@ -8144,6 +8144,7 @@ let run_views ~registry ~profile ~finish =
     (nodes sorting) in
   eqi "both page and view fold controls share the fixture" 2 (List.length fold_controls);
   List.iter (fun n ->
+    check "fold controls use a pointer cursor" (M.string_prop n "cursor" = Some "pointer");
     check "fold controls include the reference's block-control geometry"
       (Hashtbl.find_opt n.M.props "width" = Some (P.IntValue 22)
        && Hashtbl.find_opt n.M.props "height" = Some (P.IntValue 22)

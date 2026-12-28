@@ -409,7 +409,7 @@ let rec splice_children ?(links = ISet.empty) ?(incoming = SMap.empty)
         match c.Model.block_uuid with
         | Some u ->
             splice_children ~links ~incoming env (Some u) c.Model.block_children
-              (c.Model.block_level + 1)
+              (child_level + 1)
         | None -> c.Model.block_children
       in
       (* embed children render the linked page's blocks — membership
@@ -418,8 +418,7 @@ let rec splice_children ?(links = ISet.empty) ?(incoming = SMap.empty)
          row's own patch a second time *)
       let embed_children' =
         if loop_linked then [] else
-        splice_children ~links ~incoming env None c.Model.block_embed_children
-          (c.Model.block_level + 1)
+        splice_children ~links ~incoming env None c.Model.block_embed_children child_level
       in
       let c =
         if children' == c.Model.block_children then c

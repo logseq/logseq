@@ -600,14 +600,17 @@ let resolve_embed_ref_counts repo blocks =
    fetched trees; [ancestors] is the chain of linked db ids guarding
    self-embed loops, [collapsed] accumulates :block/collapsed? flags from
    the embed wires (Decode drops the flag). *)
-let rec fill_embed_children ?(current = fun () -> true) repo ancestors collapsed
+let rec fill_embed_children_at ?level ~current repo ancestors collapsed
     (blocks : Model.block list) : Model.block list Js.Promise.t =
   (* siblings fetch their children/embed trees in parallel —
      Promise.all preserves list order; the ancestors set still guards
      self-embed loops *)
   let item_p (b : Model.block) =
+    (* Zoomed rows can arrive without levels. Ordinary children nest one
+       level deeper, while the linked root replaces its host in place. *)
+    let level = Option.value level ~default:b.block_level in
     let children_p =
-      fill_embed_children ~current repo ancestors collapsed
+      fill_embed_children_at ~level:(level + 1) ~current repo ancestors collapsed
         b.Model.block_children
     in
     let embed_p =
@@ -645,19 +648,23 @@ let rec fill_embed_children ?(current = fun () -> true) repo ancestors collapsed
           in
           if not (current ()) then Js.Promise.resolve [] else
           let* roots = resolve_embed_ref_counts repo roots in
-          fill_embed_children ~current repo (link_id :: ancestors) collapsed roots
+          fill_embed_children_at ~level ~current repo (link_id :: ancestors) collapsed roots
           end
       | _ -> Js.Promise.resolve []
     in
     let* a = Js.Promise.all [| children_p; embed_p |] in
     Js.Promise.resolve
       { b with
-        Model.block_children = a.(0)
+        Model.block_level = level
+      ; block_children = a.(0)
       ; block_embed_children = a.(1)
       }
   in
   let* arr = Js.Promise.all (Array.of_list (List.map item_p blocks)) in
   Js.Promise.resolve (Array.to_list arr)
+
+let fill_embed_children ?(current = fun () -> true) repo ancestors collapsed blocks =
+  fill_embed_children_at ~current repo ancestors collapsed blocks
 
 let ancestors_of (page : Model.page) =
   match page.Model.page_db_id with Some id -> [ id ] | None -> []

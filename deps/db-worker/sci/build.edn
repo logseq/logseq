@@ -1,7 +1,8 @@
 {:main logseq.query-sci
  :closure-defines {sci.core/disable-jit true}
  :optimizations :advanced
- :output-wrapper true
+ ;; Closure reads this || self. Strict Node bundles have no self.
+ :output-wrapper ";(function(){\n%s\n}).call(globalThis);\n"
  :output-to "query_sci.js"
  :output-dir "out"
  :infer-externs true

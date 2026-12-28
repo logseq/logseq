@@ -105,7 +105,7 @@ let home_item (ms : Model.t Signal.signal) : t =
       && Sidebar_state.home_route_active a ha = Sidebar_state.home_route_active b hb)
     (fun (m : Model.t) home ->
       if m.route = Model.Home || Sidebar_state.home_route_active m home then
-        box ~key:"home-off" ~width:32 []
+        Logseq_el.nothing
       else home_btn ms)
     ms (Signal.value sidebar.Sidebar_state.home_page)
 

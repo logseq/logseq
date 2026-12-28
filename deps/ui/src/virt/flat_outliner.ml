@@ -294,7 +294,7 @@ let outline_preview ~journals ~library item height =
                           && not b.block_is_query && Render.title_outer_kind b = Some `inline ->
                   Ui_components.with_props [Ui_components.Prop.pointer_enabled false]
                     (row ~min_height:24 ~min_width:0 ~cross:`center ~flex_wrap:`wrap
-                       [Render.content ?heading:b.block_heading ~self:uuid title])
+                       [Render.content ?heading:(Model.heading_level b) ~self:uuid title])
               | None ->
                   box ~margin_top:8 ~width:(min 420 (String.length title * 7))
                     ~height:12 ~corner_radius:4 ~background:"hsl(var(--secondary))" [] in

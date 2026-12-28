@@ -252,7 +252,7 @@ let initial_extra_height row =
       let title = block.block_title in
       let single_line = not (String.contains title '\n') in
       let heading =
-        match block.block_heading with
+        match Model.heading_level block with
         | Some 1 -> 44.
         | Some 2 -> 36.
         | Some 3 -> 24.
