@@ -2591,7 +2591,8 @@ let () =
     match !host_cell with
     | Some host ->
         let store = Lui_host.store host in
-        let state = Ui.state_of ui store id in
+        let state = Host_interaction.property_menu_paint_state store
+            ~keyboard:(Ui.keyboard_input ui) ~hovered:(Ui.hovered ui) id (Ui.state_of ui store id) in
         (* Keyboard focus reveals hover actions. Only draw a ring when
            the button provides one explicitly. *)
         if state.focus_visible then
