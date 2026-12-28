@@ -1711,13 +1711,13 @@ let rename_editor_box inst (v : Wr.view_ent) : Lui_elements.t =
   let focus_input () =
     Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id input_id)
   in
-  (column ~style_class:"block-title-wrap" ~padding:0 ~cross:`stretch
+  (column ~style_class:"block-title-wrap" ~width:144 ~padding:0 ~cross:`stretch
     [ Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.focus_shadow "none" ]
         (Ui_components.input ~accessibility_identifier:input_id
-           ~width:168 ~height:28
-           ~padding_horizontal:8 ~padding_vertical:4 ~corner_radius:4
+           ~width:144 ~height:24
+           ~padding_horizontal:6 ~padding_vertical:2 ~corner_radius:4
            ~background:"transparent" ~border_width:0
            ~placeholder:(I.t "view/new-view")
            ~text:(reactive Fun.id (Signal.value value)) ~autofocus:true
