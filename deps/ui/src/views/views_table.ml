@@ -819,6 +819,10 @@ let table_cell_navigation ?activate ?edit inst ~group_key ~row_uuid ~rows ~colum
            (fun cell -> cell.Ui_services.closest ".ls-table-row"))
   | _ -> ()
 
+let file_label ~row_uuid ~ext blk =
+  let title = Option.value (W.map_get_string blk "block/title") ~default:"" in
+  Wr.asset_file_label ~title ~uuid:row_uuid ~ext
+
 let file_cell ?bind_edit ?bind_toggle inst c ~row_uuid blk =
   let ext = Option.value (W.map_get_string blk "logseq.property.asset/type") ~default:"" in
   if Asset_dom.is_image ext then
@@ -826,8 +830,7 @@ let file_cell ?bind_edit ?bind_toggle inst c ~row_uuid blk =
       (fun s -> Asset_dom.gallery_cover ~width:(max 1 (column_width s c - 1)) ~height:30 blk)
       (sig_of inst)
   else
-    let title = Option.value (W.map_get_string blk "block/title") ~default:"" in
-    let label = Wr.asset_file_label ~title ~uuid:row_uuid ~ext in
+    let label = file_label ~row_uuid ~ext blk in
     let open_file = Asset_dom.open_table_file ~uuid:row_uuid ~ext ~label in
     let activate () = open_file ~shift:false ~new_window:false blk in
     Lui_elements.scoped (fun ctx ->
@@ -1306,7 +1309,11 @@ let header_cell_id ?group_key inst (c : V.column) =
   let group = match group_key with Some key -> key ^ "-" | None -> "" in
   "vhc-" ^ string_of_int inst.V.id ^ "-" ^ group ^ c.V.c_id
 
-let fitted_label c blk =
+let fitted_label c row_uuid blk =
+  if c.V.c_id = "file" then
+    let ext = Option.value (W.map_get_string blk "logseq.property.asset/type") ~default:"" in
+    if Asset_dom.is_image ext then "" else file_label ~row_uuid ~ext blk
+  else
   let value = fmt_cell_value c (cell_value blk c) in
   if c.V.c_id <> "block/title" || not (String.contains value '[') then value
   else
@@ -1320,7 +1327,7 @@ let fitted_label c blk =
 
 let fitted_column_width ~apple (s : V.vstate) (c : V.column) =
   let labels = all_row_uuids s |> List.filter_map (fun uuid ->
-    Option.map (fitted_label c) (Hashtbl.find_opt s.blocks uuid)) in
+    Option.map (fitted_label c uuid) (Hashtbl.find_opt s.blocks uuid)) in
   let font_family = Settings_state.application_font_family ~apple () in
   let measure = Platform.text_width ~font_family in
   match measure ~font_size:"0.875rem" [c.c_name], measure ~font_size:"1rem" labels with
@@ -1332,11 +1339,32 @@ let fitted_column_width ~apple (s : V.vstate) (c : V.column) =
       Some (max 40 (min 500 (content + 17)))
   | _ -> None
 
+(* Measure the complete tag result without expanding the viewport or its cache. *)
+let fit_rows inst (state : V.vstate) ~current fit =
+  if not (V.more_object_rows inst state.data) then fit state
+  else
+    (V.ops ()).V.o_full_action_rows inst (function
+      | Ok data when current () ->
+          let full = {state with V.data} in
+          let missing = List.filter (fun id -> not (Hashtbl.mem full.blocks id))
+            (all_row_uuids full) in
+          if missing = [] then fit full
+          else Views_db.get_blocks missing ~metadata:true (fun entities ->
+            if current () then begin
+              let blocks = Hashtbl.copy full.blocks in
+              List.iter (fun entity ->
+                Option.iter (fun id -> Hashtbl.replace blocks id entity)
+                  (W.map_get_uuid entity "block/uuid")) entities;
+              if List.for_all (Hashtbl.mem blocks) missing then fit {full with blocks}
+            end)
+      | _ -> ())
+
 let resize_handle ~start_resize inst (c : V.column) : t =
  Lui_elements.custom (fun context parent ->
   let mounted_node = ref None in
   (* Box pointer events do not include the platform click count. *)
   let can_fit = match inst.V.kind with V.KQuery _ | V.KTagPage _ -> true | _ -> false in
+  let fit_request = ref 0 in
   let last_click = ref None in
   let dragged = ref false in
   let move owner x =
@@ -1353,23 +1381,29 @@ let resize_handle ~start_resize inst (c : V.column) : t =
     | Some resize when resize.V.resize_owner = owner ->
         let previous = !last_click in
         last_click := None;
-        let result =
-          if not commit || resize.resize_view <> s.view_uuid then None
-          else if can_fit && not !dragged then
-              let now = Js.Date.now () in
-              (match previous with
-               | Some (view, time) when view = s.view_uuid && now -. time <= 500. ->
-                   let apple = Lui_ui.host context = L.SwiftUIHost in
-                   Option.map (fun width -> {resize with resize_preview = width})
-                     (fitted_column_width ~apple s c)
-               | _ -> last_click := Some (s.view_uuid, now); None)
-          else if resize.resize_preview = resize.resize_width then None
-          else Some resize in
-        (match result with
-         | None -> V.set inst (V.finish_table_resize s ~owner ~commit:false)
-         | Some resized ->
-             V.set inst (V.finish_table_resize {s with table_resize = Some resized} ~owner ~commit:true);
-             V.persist_sized inst)
+        let cancel () = V.set inst (V.finish_table_resize s ~owner ~commit:false) in
+        let save state width =
+          let table_resize = Some {resize with resize_preview = width} in
+          V.set inst (V.finish_table_resize {state with V.table_resize} ~owner ~commit:true);
+          V.persist_sized inst in
+        if not commit || resize.resize_view <> s.view_uuid then cancel ()
+        else if can_fit && not !dragged then begin
+          cancel ();
+          let now = Js.Date.now () in
+          match previous with
+          | Some (view, time) when view = s.view_uuid && now -. time <= 500. ->
+              let apple = Lui_ui.host context = L.SwiftUIHost in
+              let request = !fit_request and gen = !(inst.V.data_gen) in
+              let current () =
+                let live = V.get inst in
+                request = !fit_request && V.fetch_fresh inst gen && live.view_uuid = view
+                && live.table_resize = None && live.sized == s.sized in
+              fit_rows inst s ~current (fun full ->
+                Option.iter (save (V.get inst)) (fitted_column_width ~apple full c))
+          | _ -> last_click := Some (s.view_uuid, now)
+        end
+        else if resize.resize_preview = resize.resize_width then cancel ()
+        else save s resize.resize_preview
     | _ -> ()
   in
   let node =
@@ -1387,6 +1421,7 @@ let resize_handle ~start_resize inst (c : V.column) : t =
         ~on_pointer_down:(fun detail ->
           if detail.L.button = 0 then
               let owner = Option.get !mounted_node in
+              incr fit_request;
               dragged := false;
               V.update inst (start_resize c ~owner ~x:detail.L.x))
         ~on_pointer_move:(fun detail ->
@@ -1403,6 +1438,7 @@ let resize_handle ~start_resize inst (c : V.column) : t =
   in
   mounted_node := Some node;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
+    incr fit_request;
     let s = V.get inst in
     match s.V.table_resize with
     | Some resize when resize.V.resize_owner = node ->
