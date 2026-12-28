@@ -122,22 +122,22 @@ let format_buttons ctx state =
     ~padding:3 ~gap:2 (List.map button items)
 
 let copy_save_row ctx =
-  let waiting (st : S.t) = match st.fmt with
+  let unavailable (st : S.t) = match st.fmt with
     | S.Png -> st.png = None && not st.png_ready
     | S.Pdf -> st.pdf_status <> S.Pdf_ready
-    | _ -> st.content = None in
+    | _ -> (match st.content with Some c -> String.trim c = "" | None -> true) in
   row ~key:"export-btns" ~gap:8 ~main:`end_ ~style_class:"export-btns"
     [ if_ ~test:(reactive (fun st -> st.S.fmt <> S.Pdf) (st_sig ctx))
         (Ui_components.button ~key:"export-copy" ~variant:`outline ~size:`sm ~height:34
            ~icon:(reactive (fun st -> if st.S.copied then `app "check" else `app "copy") (st_sig ctx))
-           ~disabled:(reactive waiting (st_sig ctx))
+           ~disabled:(reactive unavailable (st_sig ctx))
            ~on_press:(fun () ->
              let st = S.st ctx in
              if (S.cur st).fmt = S.Png then P.copy_png st else P.copy st)
            ~text:(reactive (fun st -> if st.S.copied then I18n.t "export/copied-to-clipboard"
              else I18n.t "ui/copy") (st_sig ctx)) [])
     ; Ui_components.button ~key:"export-save" ~variant:`primary ~size:`sm ~height:34
-        ~icon:(`app "download") ~disabled:(reactive waiting (st_sig ctx))
+        ~icon:(`app "download") ~disabled:(reactive unavailable (st_sig ctx))
         ~text:(I18n.t "export/save-to-file")
         ~on_press:(fun () -> P.save_to_file (S.st ctx)) [] ]
 
