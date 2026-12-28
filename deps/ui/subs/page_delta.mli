@@ -170,6 +170,7 @@ val checkpoint_current : apply_checkpoint -> bool
 val restore_unpublished : apply_checkpoint -> bool
 val stash_deferred : Wire.t -> unit
 val drain_deferred : unit -> Wire.t list
+val deferred_empty : unit -> bool
 val reset : unit -> unit
 val with_apply_queue : (unit -> 'a Ui_task.t) -> 'a Ui_task.t
 val note_applied : ISet.elt -> unit

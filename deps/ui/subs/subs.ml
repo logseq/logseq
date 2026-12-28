@@ -113,6 +113,19 @@ let perf_time_p name p =
   end
   else p
 
+(* A broadcast echo whose delta the initiating operation has already
+   spliced cannot republish or reload the route. It still carries the
+   invalidation needed by independent stores (live queries, properties,
+   sidebars), so the editor-activity route guard must not hold it back.
+   Unapplied or deferred deltas keep the guard: applying them can still
+   rebuild the page underneath the editor. *)
+let already_applied_echo_batch () =
+  !pending_deltas <> []
+  && (not !pending_unknown_delta)
+  && (not !pending_apply_template)
+  && Page_delta.deferred_empty ()
+  && List.for_all Page_delta.delta_already_applied !pending_deltas
+
 let rec schedule_reload () =
   reload_last_ms := Ui_services.time_now ();
   if !reload_first_ms = 0.0 then reload_first_ms := !reload_last_ms;
@@ -130,12 +143,17 @@ and fire_reload gen =
       now -. !reload_last_ms < reload_debounce_ms
       && now -. !reload_first_ms < reload_max_wait_ms
     in
-    if flood_active || h.ui_busy ~now ~last_fire:!reload_last_fire_ms
+    let echo_batch = already_applied_echo_batch () in
+    if flood_active
+       || (h.ui_busy ~now ~last_fire:!reload_last_fire_ms
+           && not echo_batch)
     then h.schedule (fun () -> fire_reload gen)
     else (
       reload_pending := false;
       reload_first_ms := 0.0;
-      reload_last_fire_ms := now;
+      (* Echo-only invalidation did not pay or risk a route reload, so it
+         must not reset the editing-session route reload cadence. *)
+      if not echo_batch then reload_last_fire_ms := now;
       Ui_services.perf_mark "reload:fire";
       ignore (apply_pending ()))
 

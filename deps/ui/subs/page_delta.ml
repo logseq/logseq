@@ -154,6 +154,8 @@ let drain_deferred () =
   deferred := [];
   ds
 
+let deferred_empty () = !deferred = []
+
 let reset () =
   incr materialization_epoch;
   basis := None;
