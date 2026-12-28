@@ -27,6 +27,10 @@ case "$RUNNER_OS-$RUNNER_ARCH" in
     ;;
   *)
     prefix="desktop-opam-v1-$ImageOS-$RUNNER_ARCH-$OCAML_VERSION-"
+    if [[ "$RUNNER_OS" == macOS ]]; then
+      # Intel switches built against Homebrew libffi cannot use the SDK library.
+      prefix="${prefix}sdk-ffi-$(pkg-config --modversion libffi)-"
+    fi
     key="$prefix$PIN_HASH-$RECIPES"
     if [[ "$RUNNER_OS" == Windows || "$RUNNER_OS" == macOS ]]; then
       # Allow revision bumps, but never carry removed pins or a different

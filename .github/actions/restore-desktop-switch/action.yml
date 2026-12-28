@@ -52,7 +52,7 @@ runs:
     - id: download
       if: steps.find.outcome == 'success' && steps.find.outputs.artifact
       continue-on-error: true
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v7
       with:
         artifact-ids: ${{ steps.find.outputs.artifact }}
         run-id: ${{ steps.find.outputs.run }}
@@ -73,7 +73,7 @@ runs:
         echo "key=$SWITCH_KEY" >> "$GITHUB_OUTPUT"
     - id: cache
       if: inputs.compiler-source == '' && steps.unpack.outcome != 'success'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v5
       with:
         path: |
           ${{ inputs.root }}
