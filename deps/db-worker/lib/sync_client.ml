@@ -693,6 +693,17 @@ let retry_asset_upload repo : unit Db_worker_effect.t =
    | None -> ());
   Db_worker_effect.pure ()
 
+let repair_asset_upload repo asset_uuid : unit Db_worker_effect.t =
+  (match Worker_state.datascript_conn repo with
+   | Some conn ->
+       let t = (Conn.db conn).max_tx + 1 in
+       Sync_client_op.add_asset_ops repo
+         [ Wire.Array
+             [ Wire.Keyword "update-asset"; Wire.Int t
+             ; Wire.Map [ Wire.Keyword "block-uuid", Wire.Uuid asset_uuid ] ] ]
+   | None -> ());
+  retry_asset_upload repo
+
 let rehydrate_large_titles_from_db repo graph_id =
   Sync_apply.rehydrate_large_titles_from_db repo graph_id
 

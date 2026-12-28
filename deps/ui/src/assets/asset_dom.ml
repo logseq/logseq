@@ -223,8 +223,8 @@ let repair_duplicate_asset_payload ~upload ~uuid ~asset_type ~u8 =
         ~name:(uuid ^ "." ^ asset_type) ~u8
     in
     ignore
-      (Runtime.invoke1 "thread-api/db-sync-retry-asset-upload"
-         (W.String upload.Editor_actions.upload_repo)
+      (Runtime.invoke2 "thread-api/db-sync-retry-asset-upload"
+         (W.String upload.Editor_actions.upload_repo) (W.String uuid)
        |> Js.Promise.catch (fun error ->
             Ui_services.log_error ("Asset upload retry scheduling failed", error);
             Js.Promise.resolve Wire.Nil));
