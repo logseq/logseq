@@ -464,6 +464,7 @@ let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
   ; block_asset_type = Wire.map_get_string w "logseq.property.asset/type"
   ; block_asset_url =
       Wire.map_get_string w "logseq.property.asset/external-url"
+  ; block_asset_remote_metadata = Wire.get w "logseq.property.asset/remote-metadata" <> None
   ; block_asset_width = num_prop "logseq.property.asset/width"
   ; block_asset_height = num_prop "logseq.property.asset/height"
   ; block_asset_resize = resize_w

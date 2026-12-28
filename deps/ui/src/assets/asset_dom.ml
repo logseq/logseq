@@ -553,6 +553,37 @@ let ready_sigs
 
 let download_requested : (string, string) Hashtbl.t = Hashtbl.create 17
 
+type missing_entry =
+  { missing_state : bool Signal.state
+  ; mutable missing_eligible : bool
+  }
+
+let missing_sigs : (string * string, missing_entry) Hashtbl.t = Hashtbl.create 17
+
+let asset_missing_eligible (b : Model.block) =
+  (match b.Model.block_asset_url with
+   | Some url -> String.trim url = ""
+   | None -> true)
+  && not b.Model.block_asset_remote_metadata
+
+let missing_for uuid context eligible : bool Signal.state =
+  let key = repo (), uuid in
+  match Hashtbl.find_opt missing_sigs key with
+  | Some entry ->
+      entry.missing_eligible <- eligible;
+      if not eligible then Runtime.signal_set entry.missing_state false;
+      entry.missing_state
+  | None ->
+      let state = Signal.state context.Lui_ui.ui_scheduler false in
+      Hashtbl.replace missing_sigs key { missing_state = state; missing_eligible = eligible };
+      state
+
+let mark_missing repo uuid missing =
+  match Hashtbl.find_opt missing_sigs (repo, uuid) with
+  | Some entry when entry.missing_eligible || not missing ->
+      Runtime.signal_set entry.missing_state (missing && entry.missing_eligible)
+  | _ -> ()
+
 (* cljs maybe-request-remote-asset-download! — the worker no-ops when the
    asset lacks remote-metadata or the file already exists *)
 let request_remote_download uuid ext =
@@ -578,9 +609,11 @@ let resolve_img uuid file ext st =
   ignore
     ((let* _ = A.object_url ~repo:(repo ()) ~name:file ~mime:(mime_of_ext ext) in
      Runtime.signal_set st true;
+     mark_missing (repo ()) uuid false;
      Js.Promise.resolve ())
      |> Js.Promise.catch (fun _ ->
             request_remote_download uuid ext;
+            mark_missing (repo ()) uuid true;
             Js.Promise.resolve ()))
 
 let ready_for uuid ext context : bool Signal.state =
@@ -591,29 +624,16 @@ let ready_for uuid ext context : bool Signal.state =
       Hashtbl.replace ready_sigs uuid (repo (), ext, st);
       st
 
-(* worker wrote assets/<uuid>.<ext> to pfs after a remote download —
-   re-resolve the object URL and flip the img on *)
-let on_asset_write_finish ~repo' ~asset_id =
-  if repo' = repo () then (
-    Hashtbl.remove download_requested asset_id;
-    match Hashtbl.find_opt ready_sigs asset_id with
-    | Some (_, ext, st) ->
-        resolve_img asset_id (asset_id ^ "." ^ ext) ext st
-    | None -> ())
-
-(* a download request issued before db-sync-start has a live client is a
-   silent no-op on the worker — on each rtc-sync-state broadcast re-resolve
-   every still-pending img so it asks again once the client exists *)
-let retry_pending () =
-  let r = repo () in
-  if r <> "" then
-    Hashtbl.iter
-      (fun uuid (repo', ext, st) ->
-        if repo' = r && not (Runtime.signal_get st) then begin
-          Hashtbl.remove download_requested uuid;
-          resolve_img uuid (uuid ^ "." ^ ext) ext st
-        end)
-      ready_sigs
+let missing_file_warning uuid ext ~on_retry =
+  let file = "assets/" ^ uuid ^ "." ^ ext in
+  row ~key:("amf-" ^ uuid) ~style_class:"asset-missing-file warning"
+    ~cross:`center ~gap:8
+    [ icon ~key:"amfi" ~name:(`app "alert-triangle") ~point_size:16 []
+    ; text ~key:"amft" ~value:(I18n.t1 "asset/missing-file" file)
+        ~font_size:"0.875rem" ~grow:1. ~min_width:0 []
+    ; Ui_components.button ~key:"amfr" ~variant:`outline ~size:`sm
+        ~icon:(`app "refresh") ~text:(I18n.t "asset/reload-file")
+        ~label:(I18n.t "asset/reload-file") ~on_press:on_retry [] ]
 
 (* record asset/width+height once the img decodes — cljs measure-image! *)
 let measure_on_load ~instance uuid (b : Model.block) =
@@ -701,6 +721,7 @@ let image_block ?reference uuid (b : Model.block) : t =
     let controls = not (Ui_services.env_publishing ()) && reference <> Some Render_inline.Preview in
     let w, h = img_dims b in
     let ready = ready_for uuid ext context in
+    let missing = missing_for uuid context (asset_missing_eligible b) in
     let main =
       match b.Model.block_asset_align with
       | Some "center" -> `center
@@ -711,31 +732,48 @@ let image_block ?reference uuid (b : Model.block) : t =
        resolve_img uuid file ext ready);
     (* the lightbox press lives on the img branch only — clicks on the
        action bar (sibling, outside the pressable) must not open it *)
+    let image_content () =
+      row ~key:("acw-" ^ uuid) ~main
+        [ column ~key:("aci-" ^ uuid) ~width:w
+            ~accessibility_identifier:("asset-col-" ^ instance)
+            ([ reactive (fun r ->
+                  match r, cached_file_url file with
+                  | true, Some url ->
+                    row ~width:w ~height:h
+                      ~accessibility_identifier:("asset-row-" ^ instance)
+                      [ overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
+                        ~accessibility_identifier:("asset-resize-" ^ instance)
+                        ~style_class:"ls-resize-image"
+                        ~on_pointer_enter:(fun _ -> hover true)
+                        ~on_pointer_leave:(fun _ -> hover false)
+                        (lightbox_trigger uuid (asset_img ~instance uuid b url)
+                         :: if not controls then [] else
+                           let height = max 30 (h * 15 / 100) in
+                           List.map (resize_handle ~centered:(main = `center)
+                             ~instance ~scope:context.ui_scope
+                             ~hovered:(Signal.value hovered) ~height uuid)
+                             [`Left; `Right]) ]
+                  | _ -> box ~key:"acph" ~width:w ~height:h ~corner_radius:4
+                         ~background:Render_inline.image_backdrop [])
+                (Signal.value ready)
+             ] @ (if controls then [ action_bar ~instance ~allow_delete:(Option.is_none reference) uuid b ] else [])) ]
+    in
     (box ~key:("ac-" ^ uuid) ~style_class:"asset-container"
-       [ row ~key:("acw-" ^ uuid) ~main
-           [ column ~key:("aci-" ^ uuid) ~width:w
-               ~accessibility_identifier:("asset-col-" ^ instance)
-               ([ reactive (fun r ->
-                     match r, cached_file_url file with
-                     | true, Some url ->
-                       row ~width:w ~height:h
-                         ~accessibility_identifier:("asset-row-" ^ instance)
-                       [ overlay ~key:("rim-" ^ uuid) ~corner_radius:6 ~width:w ~height:h
-                         ~accessibility_identifier:("asset-resize-" ^ instance)
-                         ~style_class:"ls-resize-image"
-                         ~on_pointer_enter:(fun _ -> hover true)
-                         ~on_pointer_leave:(fun _ -> hover false)
-                         (lightbox_trigger uuid (asset_img ~instance uuid b url)
-                          :: if not controls then [] else
-                            let height = max 30 (h * 15 / 100) in
-                            List.map (resize_handle ~centered:(main = `center)
-                              ~instance ~scope:context.ui_scope
-                              ~hovered:(Signal.value hovered) ~height uuid)
-                              [`Left; `Right]) ]
-                     | _ -> box ~key:"acph" ~width:w ~height:h ~corner_radius:4
-                            ~background:Render_inline.image_backdrop [])
-                   (Signal.value (ready))
-               ] @ (if controls then [ action_bar ~instance ~allow_delete:(Option.is_none reference) uuid b ] else [])) ] ]))
+       [ reactive (fun missing ->
+             if missing then
+               let warning =
+                 missing_file_warning uuid ext
+                   ~on_retry:(fun _ ->
+                     request_remote_download uuid ext;
+                     resolve_img uuid file ext ready)
+               in
+               if controls then
+                 row ~key:("amfw-" ^ uuid) ~cross:`center
+                   [ box ~key:"amfwb" ~grow:1. ~min_width:0 [ warning ]
+                   ; action_bar ~instance ~allow_delete:(Option.is_none reference) uuid b ]
+               else warning
+             else image_content ())
+           (Signal.value missing) ]))
 
 let asset_container uuid b = image_block uuid b
 
@@ -754,13 +792,30 @@ let mime_of_ext ext =
   | "pdf" -> "application/pdf"
   | _ -> "application/octet-stream"
 
+let asset_file_identity name =
+  let base = Filename.basename name in
+  match String.rindex_opt base '.' with
+  | Some i when i > 0 ->
+      String.sub base 0 i, String.sub base (i + 1) (String.length base - i - 1)
+  | _ -> base, ""
+
+let mark_media_missing repo name missing =
+  let uuid, ext = asset_file_identity name in
+  if uuid <> "" then begin
+    if missing then request_remote_download uuid ext;
+    mark_missing repo uuid missing
+  end
+
 let refresh_media_url ~repo ~name ~mime state =
   ignore
     ((let* url = A.object_url ~repo ~name ~mime in
       if Hashtbl.find_opt A.url_cache (A.cache_key repo name) = Some url then
         Runtime.signal_set state url;
+      mark_media_missing repo name false;
       Js.Promise.resolve ())
-     |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
+     |> Js.Promise.catch (fun _ ->
+            mark_media_missing repo name true;
+            Js.Promise.resolve ()))
 
 (* Plugin writes update a mounted preview in place. *)
 let () =
@@ -784,6 +839,75 @@ let asset_url_sig ~mime file context =
       Hashtbl.replace A.media_signals key state;
       refresh_media_url ~repo ~name:file ~mime state;
       state
+
+let media_file_entries repo uuid =
+  let prefix = uuid ^ "." in
+  Hashtbl.fold
+    (fun (owner, name) state acc ->
+      if owner = repo && Str_util.starts_with name prefix then (name, state) :: acc
+      else acc)
+    A.media_signals []
+
+let refresh_downloaded_media repo uuid =
+  List.iter
+    (fun (name, state) ->
+      let _, ext = asset_file_identity name in
+      refresh_media_url ~repo ~name ~mime:(mime_of_ext ext) state)
+    (media_file_entries repo uuid)
+
+(* worker wrote assets/<uuid>.<ext> to pfs after a remote download —
+   re-resolve the object URL and flip mounted media back on *)
+let on_asset_write_finish ~repo' ~asset_id =
+  if repo' = repo () then begin
+    Hashtbl.remove download_requested asset_id;
+    (match Hashtbl.find_opt ready_sigs asset_id with
+     | Some (_, ext, st) ->
+         resolve_img asset_id (asset_id ^ "." ^ ext) ext st
+     | None -> ());
+    refresh_downloaded_media repo' asset_id
+  end
+
+(* a download request issued before db-sync-start has a live client is a
+   silent no-op on the worker — on each rtc-sync-state broadcast re-resolve
+   every still-pending asset so it asks again once the client exists *)
+let retry_pending () =
+  let r = repo () in
+  if r <> "" then begin
+    let requested =
+      Hashtbl.fold (fun uuid ext acc -> (uuid, ext) :: acc) download_requested []
+    in
+    List.iter
+      (fun (uuid, ext) ->
+        let file = uuid ^ "." ^ ext in
+        let image =
+          match Hashtbl.find_opt ready_sigs uuid with
+          | Some (repo', _, st) when repo' = r && not (Runtime.signal_get st) -> Some st
+          | _ -> None
+        in
+        let media =
+          match Hashtbl.find_opt A.media_signals (A.cache_key r file) with
+          | Some state when Runtime.signal_get state = "" -> Some state
+          | _ -> None
+        in
+        if image <> None || media <> None then begin
+          Hashtbl.remove download_requested uuid;
+          Option.iter (resolve_img uuid file ext) image;
+          Option.iter (refresh_media_url ~repo:r ~name:file ~mime:(mime_of_ext ext)) media
+        end)
+      requested
+  end
+
+let retry_missing_file uuid ext =
+  let r = repo () and file = uuid ^ "." ^ ext in
+  if r <> "" then begin
+    request_remote_download uuid ext;
+    (match Hashtbl.find_opt A.media_signals (A.cache_key r file) with
+     | Some state -> refresh_media_url ~repo:r ~name:file ~mime:(mime_of_ext ext) state
+     | None -> ());
+    match Hashtbl.find_opt ready_sigs uuid with
+    | Some (_, _, st) -> resolve_img uuid file ext st
+    | None -> ()
+  end
 
 let audio_exts =
   [ "mp3"; "ogg"; "mpeg"; "wav"; "m4a"; "flac"; "wma"; "aac" ]
@@ -813,6 +937,7 @@ let file_block ?(captioned = false) uuid (b : Model.block) : t =
  Lui_elements.scoped (fun context ->
   let ext = Option.value b.Model.block_asset_type ~default:"" in
   let file = uuid ^ "." ^ ext in
+  let missing = missing_for uuid context (asset_missing_eligible b) in
   (* cljs shows the human title (e.g. sample.docx), not the stored
      <uuid>.ext path *)
   let label =
@@ -840,7 +965,7 @@ let file_block ?(captioned = false) uuid (b : Model.block) : t =
     Logseq_el.attrs_signal url (fun u ->
         if u = "" then base else ("src", u) :: base)
   in
-  let body =
+  let body () =
     if is_audio then
       (* cljs audio-cp: <audio controls> — m4a carries a typed
          <source> child instead of a src attr *)
@@ -867,28 +992,62 @@ let file_block ?(captioned = false) uuid (b : Model.block) : t =
                else [ ("href", u); ("download", label) ]))
         []
   in
-  (box ~key:("af-" ^ uuid) [ body ]))
+  (box ~key:("af-" ^ uuid)
+     [ reactive (fun missing ->
+           if missing then
+             missing_file_warning uuid ext
+               ~on_retry:(fun _ -> retry_missing_file uuid ext)
+           else body ())
+         (Signal.value missing) ]))
 
 (* cljs a.asset-ref.is-pdf — data-url resolves to the blob object URL
    async via the same url signal *)
+
+let open_local_asset_file ~uuid ~ext ~label ~open_file =
+  let file = uuid ^ "." ^ ext and graph = repo () in
+  ignore (Js.Promise.catch (fun error ->
+    if graph = repo () then (
+      Ui_services.log_error ("Open asset file failed", error);
+      request_remote_download uuid ext;
+      Toast.warning (I18n.t1 "asset/missing-file" label));
+    Js.Promise.resolve ())
+    (let* url = A.object_url ~repo:graph ~name:file ~mime:(mime_of_ext ext) in
+     if graph = repo () then open_file url;
+     Js.Promise.resolve ()))
 
 let pdf_block ?(captioned = false) uuid (b : Model.block) : t =
  Lui_elements.scoped (fun context ->
   let file = uuid ^ ".pdf" in
   let href = "../assets/" ^ file in
+  let missing = missing_for uuid context (asset_missing_eligible b) in
   let st = asset_url_sig ~mime:"application/pdf" file context in
-  (* cljs a.asset-ref.is-pdf — the click opens the in-app pdf viewer (not
-     a navigation), and data-href/data-url have no readers, so this is a
-     pressable label, not a link *)
-  Ui_components.with_props [Ui_components.Prop.cursor `pointer] @@
-  (Ui_parts.pressable ~on_press:(fun _ ->
-       let url = Runtime.signal_get st in
-       Pdf_assets.open_pdf_file ~original_path:href
-         ~href:(if url = "" then href else url) ~b)
-     (text ~key:("pdf-" ^ uuid)
-         ~value:(if captioned then String.uppercase_ascii (Option.get b.Model.block_asset_type)
-                 else b.Model.block_title)
-         [])))
+  let label =
+    let title = String.trim b.Model.block_title in
+    if title = "" then file else title
+  in
+  let open_pdf url =
+    Pdf_assets.open_pdf_file ~original_path:href ~href:url ~b
+  in
+  let link () =
+    (* cljs a.asset-ref.is-pdf — the click opens the in-app pdf viewer (not
+       a navigation), and data-href/data-url have no readers, so this is a
+       pressable label, not a link *)
+    Ui_components.with_props [Ui_components.Prop.cursor `pointer] @@
+    (Ui_parts.pressable ~on_press:(fun _ ->
+         let url = Runtime.signal_get st in
+         if url <> "" then open_pdf url
+         else open_local_asset_file ~uuid ~ext:"pdf" ~label ~open_file:open_pdf)
+       (text ~key:("pdf-" ^ uuid)
+           ~value:(if captioned then String.uppercase_ascii (Option.get b.Model.block_asset_type)
+                   else b.Model.block_title)
+           []))
+  in
+  reactive (fun missing ->
+      if missing then
+        missing_file_warning uuid "pdf"
+          ~on_retry:(fun _ -> retry_missing_file uuid "pdf")
+      else link ())
+    (Signal.value missing))
 
 (* whiteboard asset types map to their webview-island plugin — the
    trust model is the pdf/media embed one: the host decides how an
@@ -1008,7 +1167,7 @@ let block_view uuid (b : Model.block) : t =
 
 let open_table_file ~uuid ~ext ~label ~new_window:_ value =
   let b = Decode.block_of_wire value in
-  let file = uuid ^ "." ^ ext and graph = repo () in
+  let file = uuid ^ "." ^ ext in
   let open_file url =
     if ext = "pdf" then
       Pdf_assets.open_pdf_file ~original_path:("../assets/" ^ file) ~href:url ~b
@@ -1020,16 +1179,7 @@ let open_table_file ~uuid ~ext ~label ~new_window:_ value =
   in
   match b.Model.block_asset_url with
   | Some url when url <> "" -> Option.iter open_file (external_http_media_url url)
-  | _ ->
-      ignore (Js.Promise.catch (fun error ->
-        if graph = repo () then (
-          Ui_services.log_error ("Open asset file failed", error);
-          request_remote_download uuid ext;
-          Toast.warning (I18n.t1 "asset/missing-file" label));
-        Js.Promise.resolve ())
-        (let* url = A.object_url ~repo:graph ~name:file ~mime:(mime_of_ext ext) in
-         if graph = repo () then open_file url;
-         Js.Promise.resolve ()))
+  | _ -> open_local_asset_file ~uuid ~ext ~label ~open_file
 
 let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (value : W.t) : t =
   let block = Decode.block_of_wire value in

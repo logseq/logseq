@@ -234,6 +234,7 @@ let ref_meta_fields =
   [ "block/uuid"; "block/title"; "block/name"
   ; "logseq.property.node/display-type"; "logseq.property/icon"
   ; "logseq.property.asset/type"; "logseq.property.asset/external-url"
+  ; "logseq.property.asset/remote-metadata"
   ; "logseq.property.asset/width"; "logseq.property.asset/height"
   ; "logseq.property.asset/resize-metadata"; "logseq.property.asset/align"
   ; "logseq.property/ls-type"; "logseq.property.pdf/hl-page" ]

@@ -64,6 +64,7 @@ let block ?(children = []) uuid title : Model.block =
   ; block_default_collapsed = false
   ; block_asset_type = None
   ; block_asset_url = None
+  ; block_asset_remote_metadata = false
   ; block_asset_width = None
   ; block_asset_height = None
   ; block_asset_resize = None
