@@ -1196,7 +1196,7 @@ let styled_menu_item make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_
   let defaults = if variant = Some `destructive then destructive_menu_item_style else menu_item_style in
   let style = match style with None -> defaults | Some style -> Slot_style.merge defaults style in
   let default_fg =
-    if variant = Some `destructive then Ui_theme.Semantic.danger else "inherit"
+    if variant = Some `destructive then Ui_theme.Semantic.danger_text else "inherit"
   in
   make ?style:(Some style)
     ?key ?gap ?main:(Some (default main `start)) ?cross
