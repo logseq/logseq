@@ -80,7 +80,7 @@ external clipboard_blob : string array -> string Js.Dict.t -> Webapi.Blob.t
 val has_clipboard_item : unit -> bool
 val supports_logseq_clipboard : unit -> bool
 val clipboard_write_blocks :
-  Ui_services.block_clipboard Js.Promise.t -> unit Js.Promise.t
+  cut:bool -> Ui_services.block_clipboard Js.Promise.t -> unit Js.Promise.t
 val clipboard_read_blocks : unit -> string option Js.Promise.t
 val copy_to_clipboard : string -> unit
 external decode_uri : string -> string = "decodeURIComponent"
