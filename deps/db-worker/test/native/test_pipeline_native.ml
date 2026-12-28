@@ -4078,9 +4078,7 @@ let test_display_type_content_ref_semantics () =
       List.iter
         (fun (display_type, expect_ref) ->
           let id = Common_uuid.new_block_id () in
-          let title =
-            display_type ^ " content " ^ Page_ref.to_page_ref (uuid_of alpha)
-          in
+          let title = display_type ^ " content [[Alpha]]" in
           cli_apply conn
             [ cli_insert_input_op
                 [ cli_block_wire id title
