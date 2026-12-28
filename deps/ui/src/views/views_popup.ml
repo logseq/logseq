@@ -393,7 +393,9 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
                          let state = Signal.get_state mst in
                          if state.msub = fidx && state.sub_focus then focus_sub fidx)
                        ~target:(Anchor { side = `right; source = Parent;
-                         align = `start; offset = (-4.); align_offset = 0. }) ~role:`menu ~min_width:128
+                         align = `start
+                       ; offset = Ui_components.nested_menu_side_offset ~parent_padding:4
+                       ; align_offset = 0. }) ~role:`menu ~min_width:128
                        ~padding:4 ~background:"hsl(var(--popover))"
                        ~border_color:"hsl(var(--border))" ~border_width:1
                        ~corner_radius:6

@@ -1228,6 +1228,13 @@ let menu_surface_style ?max_height () =
        ?max_height_viewport:(match max_height with None -> Some 1. | Some _ -> None)
        ~overflow:`auto ())
 
+(* A submenu trigger row sits inside its parent surface's padding and
+   border. Add that inset to the standard 4px inter-menu gap so the
+   child's edge clears the parent surface rather than merely clearing
+   the trigger row. All callers here use the standard 1px menu border. *)
+let nested_menu_side_offset ~parent_padding =
+  float_of_int (parent_padding + 1) +. 4.
+
 let dropdown_menu ?style ?key ?gap ?grow ?padding ?padding_horizontal ?padding_vertical ?margin ?margin_horizontal ?margin_vertical ?margin_top ?margin_right ?margin_bottom ?margin_left ?background ?foreground ?border_color ?border_width ?corner_radius ?width ?height ?min_width ?max_width ?min_height ?max_height ?container_relative_frame ?container_relative_frame_inset ?accessibility_identifier ?accessibility_identifier_signal ?foreground_signal ?background_signal ?style_class ?data_attrs ?data_attrs_signal ?on_appear ?on_pointer_enter ?on_pointer_leave ?target ?target_signal ?on_dismiss ?transition children =
   let default value fallback = Option.value value ~default:fallback in
   let defaults = menu_surface_style ?max_height () in
