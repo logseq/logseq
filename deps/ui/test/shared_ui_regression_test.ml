@@ -6851,13 +6851,19 @@ let run_views ~registry ~profile ~finish =
     ignore (Lui_app.dispose terminal.S.app)) [false;true];
   restore_storage "ls-icons-used" previous_used;
   let menu_row_style row =
+    let is_destructive = M.string_prop row "variant" = Some "destructive" in
+    let expected_bg =
+      if is_destructive then Ui_theme.Semantic.danger_bg
+      else "var(--lx-gray-05, hsl(var(--muted)))"
+    in
+    let expected_fg =
+      if is_destructive then Ui_theme.Semantic.danger_text else "inherit"
+    in
     Hashtbl.find_opt row.M.props "corner-radius" = Some (P.IntValue 4)
     && M.string_prop row "font-size" = Some "0.875rem"
-    && M.string_prop row "hover-background" = Some "var(--lx-gray-05, hsl(var(--muted)))"
-    && M.string_prop row "hover-foreground" = Some
-      (if M.string_prop row "variant" = Some "destructive"
-       then "var(--color-destructive)" else "inherit")
-    && M.string_prop row "focus-within-background" = Some "var(--lx-gray-05, hsl(var(--muted)))"
+    && M.string_prop row "hover-background" = Some expected_bg
+    && M.string_prop row "hover-foreground" = Some expected_fg
+    && M.string_prop row "focus-within-background" = Some expected_bg
   in
   let property_row = Wire.Map
     [ Wire.Keyword "property-id", Wire.Keyword "user.property/T98MenuNumber"
