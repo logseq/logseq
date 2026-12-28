@@ -400,8 +400,6 @@ let options_for_command =
               flag "no-deadline" "Remove deadline date";
               value "repeat" "interval"
                 "Repeat +1w (advance once), ++1w (skip missed), .+1w (from completion) or 1w (keep mode, default ++). Units min/h/d/w/m/y";
-              value "repeat-on" "field" "Date field for recurrence"
-                ~choices:(Vec.of_array [| "scheduled"; "deadline" |]);
               value "repeat-when" "property" "Completion property (default: Status)";
               flag "no-repeat" "Disable recurrence and unlink its date field";
               value ~repeatable:true "assignee" "page"

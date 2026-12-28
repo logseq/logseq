@@ -46,7 +46,6 @@ type task_opts = {
   no_scheduled : bool;
   no_deadline : bool;
   repeat : string option;
-  repeat_on : string option;
   repeat_when : string option;
   no_repeat : bool;
   assignees : string Rrbvec.t;
@@ -393,7 +392,7 @@ let invalid_options = function
       else if opts.no_assignee && not (Vec.is_empty opts.assignees) then
         Some "--assignee and --no-assignee are mutually exclusive"
       else if opts.no_repeat && List.exists Option.is_some
-          [opts.repeat; opts.repeat_on; opts.repeat_when] then
+          [opts.repeat; opts.repeat_when] then
         Some "--no-repeat conflicts with repeat settings"
       else None
   | _ -> None
@@ -879,12 +878,6 @@ let build_task_action repo graph (opts : task_opts) plan =
                      set_repeat "repeat-type"
                        (Edn_util.keyword (repeat_key ("repeat-type." ^ kind))) properties)
         | None when opts.no_repeat -> set_repeat "repeated?" (Edn_util.bool false) update_properties
-        | None -> update_properties
-      in
-      let update_properties =
-        match opts.repeat_on with
-        | Some field -> set_repeat "temporal-property"
-            (Edn_util.keyword ("logseq.property/" ^ field)) update_properties
         | None -> update_properties
       in
       let task mode create_action =
@@ -2689,13 +2682,12 @@ let resolve_task_plan invoke_config repo status_input repeat_when assignees assi
 let with_task_dates mode entity ((tags, removed, updates, clears) as plan) apply =
   let lookup name = Vec.assoc_opt (Edn_util.keyword_t name) updates in
   let enabled = Option.bind (lookup (repeat_key "repeated?")) Edn_util.as_bool in
-  let setting field = Option.is_some (lookup (repeat_key field)) in
   let error message =
     Cli_effect.pure (Cli_result.error ~command:Command_id.Upsert_task mode
                        (Error.invalid_options message))
   in
   if enabled = Some false ||
-     (enabled = None && not (setting "temporal-property" || setting "checked-property"))
+     (enabled = None && Option.is_none (lookup (repeat_key "checked-property")))
   then apply plan
   else if enabled = None && Edn_util.get_bool entity (repeat_key "repeated?") <> Some true then
     error "repeat settings require --repeat or an existing repeating task"
@@ -2706,17 +2698,12 @@ let with_task_dates mode entity ((tags, removed, updates, clears) as plan) apply
       | None -> not (Vec.mem (Edn_util.keyword_t key) clears) &&
                 Option.is_some (Edn_util.get entity key)
     in
-    let temporal = repeat_key "temporal-property" in
-    match Option.bind (lookup temporal) Edn_util.as_keyword with
-    | Some key when not (has_date key) -> error ("--repeat-on requires a date for " ^ key)
-    | Some _ -> apply plan
-    | None ->
-        match List.filter has_date ["logseq.property/scheduled"; "logseq.property/deadline"] with
-        | [] -> error "repeating tasks require a scheduled date or deadline"
-        | [key] when enabled = Some true ->
-            let updates = Vec.push_back updates (Edn_util.keyword_t temporal, kw key) in
-            apply (tags, removed, updates, clears)
-        | _ -> apply plan
+    match List.filter has_date ["logseq.property/scheduled"; "logseq.property/deadline"] with
+    | [] -> error "repeating tasks require a scheduled date or deadline"
+    | [key] when enabled = Some true ->
+        let temporal = Edn_util.keyword_t (repeat_key "temporal-property") in
+        apply (tags, removed, Vec.push_back updates (temporal, kw key), clears)
+    | _ -> apply plan
 
 let apply_task_plan mode invoke_config repo id uuid resolved =
   let open Cli_effect in
@@ -3195,7 +3182,7 @@ let metadata () =
                 \"2026-02-12T18:00:00.000Z\"";
                "logseq upsert task --graph my-graph --page \"Weekly Plan\" \
                 --status doing --scheduled 2027-01-04 --repeat +1w \
-                --repeat-on scheduled --assignee Alice --assignee Bob";
+                --assignee Alice --assignee Bob";
                "logseq upsert task --graph my-graph --id 123 --no-status \
                 --no-priority";
              |])

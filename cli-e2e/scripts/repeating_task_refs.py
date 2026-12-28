@@ -34,7 +34,6 @@ def main():
         task_id = run("upsert", "task", "--target-page", "Home", "--content",
                       "Repeating " + property_name, "--status", "todo",
                       "--" + property_name, initial, "--repeat", "+1w",
-                      "--repeat-on", property_name,
                       "--repeat-when", "Status")["result"][0]
         for day in (20261115, 20261122):
             run("upsert", "task", "--id", str(task_id), "--status", "done")
