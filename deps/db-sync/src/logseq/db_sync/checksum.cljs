@@ -114,12 +114,28 @@
       (and uuid-value (lookup-ref db-after [:block/uuid uuid-value]))
       (conj (lookup-ref db-after [:block/uuid uuid-value])))))
 
+(def ^:private large-title-byte-limit 4096)
+(def ^:private text-encoder (js/TextEncoder.))
+
+(defn- utf8-byte-length
+  [value]
+  (.-byteLength (.encode text-encoder value)))
+
+(defn- oversized-title?
+  [title]
+  (let [length (.-length title)]
+    (cond
+      (> length large-title-byte-limit) true
+      (<= (* length 3) large-title-byte-limit) false
+      :else (> (utf8-byte-length title) large-title-byte-limit))))
+
 (defn- normalize-checksum-value
   [db eid attr value]
   (case attr
     :block/parent (get-block-uuid db value)
     :block/page (get-block-uuid db value)
-    :block/title (if (= "" value)
+    :block/title (if (and (string? value)
+                          (or (= "" value) (oversized-title? value)))
                    (let [{:keys [asset-type title-checksum]}
                          (:v (first (d/datoms db :eavt eid :logseq.property.sync/large-title-object)))]
                      (if (and (= "txt" asset-type) (valid-checksum? title-checksum))

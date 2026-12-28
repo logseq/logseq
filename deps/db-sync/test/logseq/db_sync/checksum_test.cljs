@@ -109,7 +109,11 @@
                     [[:db/add 1 :logseq.property.sync/large-title-object
                       {:asset-type "txt" :asset-uuid "title-2" :title-checksum "94521b08dcca334b"}]])]
     (is (= "520f1b407ce46f48" (:checksum stored)))
-    (is (not= (:checksum stored) (:checksum next-title)))))
+    (is (not= (:checksum stored) (:checksum next-title)))
+    (let [hydrated (d/db-with (:db stored)
+                              [[:db/add 1 :block/title (apply str (repeat 4097 "x"))]])]
+      (is (= (checksum/recompute-checksum (:db stored))
+             (checksum/recompute-checksum hydrated))))))
 
 (deftest incremental-checksum-matches-recompute-on-rebased-retract-entity-log-repro-test
   (testing "incremental checksum should equal full recompute on rebased retract-entity replay payload"

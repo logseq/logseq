@@ -1,5 +1,15 @@
 # Plugin API Migrations
 
+## Canonical checksum for hydrated large titles
+
+Plaintext RTC checksums canonicalize an offloaded large block title through
+its object `title-checksum` whenever the inline value is empty or oversized,
+including after the title has been rehydrated into the local database. The
+inline title is a display cache, not checksum content. Sync clients and server
+integrations must use the same object-digest rule when comparing or repairing
+checksums; graphs that stored the older hydrated-title checksum can require
+one checksum verification/repair cycle after upgrading.
+
 ## Right sidebar removal
 
 The right sidebar no longer exists. Pages and blocks open beside each other
