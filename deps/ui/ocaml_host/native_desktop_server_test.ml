@@ -851,6 +851,25 @@ let test_scoped_server () =
     check (not (Atomic.get final)) "server shutdown kept a live grant");
   pass "isolated scoped MCP access, revocation and server shutdown"
 
+let test_chats_route () =
+  Unix.putenv "LOGSEQ_CHATS_ORIGIN" "https://logseq.example";
+  let server = Native_desktop_server.create ~lifecycle:ignore fake_invoke in
+  let config = {Native_server_config.default with host="127.0.0.1"; port=0} in
+  let port = Result.get_ok (Native_desktop_server.start server config) in
+  Fun.protect ~finally:(fun () -> Native_desktop_server.stop server) (fun () ->
+    let get path = http_request ~port ~meth:"GET" ~path () in
+    check ((get "/").status = 200) "Chats replaced the desktop route";
+    check ((get "/chats").status = 403) "Chats accepted a request without an origin";
+    let fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+    let input = Unix.in_channel_of_descr fd in
+    Fun.protect ~finally:(fun () -> close_in_noerr input) (fun () ->
+      Unix.setsockopt_float fd Unix.SO_RCVTIMEO 3.;
+      Unix.connect fd (Unix.ADDR_INET (Unix.inet_addr_loopback, port));
+      write_all fd (Printf.sprintf
+        "GET /chats HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nOrigin: https://logseq.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n" port);
+      check (String.starts_with ~prefix:"HTTP/1.1 101" (input_line input)) "Chats upgrade failed"));
+  pass "Chats shares the desktop port and checks its origin"
+
 let test_port_in_use () =
   let holder = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   Fun.protect
@@ -885,4 +904,5 @@ let () =
   test_mcp_disabled ();
   test_scoped_server ();
   test_port_in_use ();
+  test_chats_route ();
   print_endline "native_desktop_server_test: all tests passed"

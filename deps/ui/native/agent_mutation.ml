@@ -67,20 +67,36 @@ let prepare ~repo ~root (tool:tool) args =
   let build endpoint fields =
     Runtime.invoke2 endpoint (Wire.String repo) (Wire.Map fields) in
   match tool.op with
-  | Insert | Move ->
+  | Insert | Tasks | Move ->
       let target = args |> member "targetId" |> to_string in
-      let moving = if tool.op = Insert then [] else
+      let moving = if tool.op <> Move then [] else
         List.map to_string (nonempty "blockIds" args) in
       distinct (target :: moving);
       let* revision, nodes = inspect (target :: moving) in
       let destination = Some (List.hd nodes) in
       if List.exists (fun (n:G.node) -> n.built_in) nodes then reject Denied;
       let base = Wire.kw "targetId", Wire.String target in
-      if tool.op = Insert then (
-        let edits, blocks = outline ~fresh target (nonempty "blocks" args) in
+      if tool.op <> Move then (
+        let rows = if tool.op = Tasks then
+            List.map (fun title -> `Assoc ["title", title; "depth", `Int 0]) (nonempty "titles" args)
+          else nonempty "blocks" args in
+        let edits, blocks = outline ~fresh target rows in
         let* plan = build "thread-api/api-build-insert-block-tree" [base; Wire.kw "blocks",blocks] in
         if Wire.get plan "pages" <> Some (Wire.Array []) then reject Denied;
         let ops,_ = Sdk_api.build_inserts plan false in
+        let* ops = if tool.op <> Tasks then Js.Promise.resolve ops else (
+          let prop = "logseq.property/status" in
+          let* values = Runtime.invoke2 "thread-api/get-property-closed-values"
+              (Wire.String repo) (Wire.kw prop) in
+          let todo = List.find_map (fun row ->
+            let row = Properties_data.untag row in
+            if Properties_data.getk row "db/ident" = Some (prop ^ ".todo")
+            then Properties_data.geti row "db/id" else None) (Wire.elems values) in
+          match todo with
+          | None -> reject Missing
+          | Some id ->
+              let ids = List.map (fun e -> e.uuid) edits in
+              Js.Promise.resolve (ops @ [Outliner_ops.batch_set_property ids prop (Wire.Int id) ~entity_id:true])) in
         Js.Promise.resolve {name; revision; destination; edits; ops; operation="insert-blocks"})
       else (
         let edits = List.map (fun (n:G.node) ->
@@ -127,7 +143,7 @@ let receipt key plan revision =
 let reconcile ~repo ~root key plan =
   (* A matching parent and a newer graph revision cannot prove that a
      last-child reorder committed. Keep the receipt uncertain. *)
-  if plan.operation = "move-blocks" then reject Conflict;
+  if plan.operation = "move-blocks" || plan.name = "createTasks" then reject Conflict;
   let* revision, nodes = G.inspect ~repo ~root (changed plan) in
   if revision <= plan.revision || not (List.for_all2 (fun (n:G.node) edit ->
       n.title = edit.title && n.parent = edit.parent) nodes plan.edits)

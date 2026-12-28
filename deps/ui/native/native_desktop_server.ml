@@ -283,9 +283,16 @@ let rec start t config =
   stop t;
   let max_body_bytes = 1024 * 1024 in
   update_config t config;
+  let chats = match Sys.getenv_opt "LOGSEQ_CHATS_ORIGIN" with
+    | Some origin when config.host = "127.0.0.1" -> Some (Chats_bridge.create origin)
+    | _ -> None in
   let server =
     Http_server.create ~max_body_bytes ~error_headers:cors_headers
-      (fun req res -> route t req res)
+      (fun req res ->
+        match chats, Mutex.protect t.lock (fun () -> t.bound_port) with
+        | Some bridge, Some port when Http_server.req_url req = "/chats" ->
+            Chats_bridge.route bridge ~port req res
+        | _ -> route t req res)
   in
   match Http_server.listen server ~port:config.Native_server_config.port ~host:config.host with
   | Error (Unix.Unix_error (error, _, _)) ->
@@ -303,6 +310,7 @@ let rec start t config =
       t.transport <- Some transport;
       t.bound_port <- Some port;
       Mutex.unlock t.lock;
+      Option.iter (fun bridge -> Chats_bridge.announce bridge port) chats;
       Ok port
 
 and stop t =
