@@ -3493,6 +3493,12 @@ let () =
                (Vec.peek_front update.update_properties).Property.key)
       | _ -> fail_test "expected Upsert_block update action");
 
+  test "upsert property rejects invalid or missing display positions" (fun () ->
+      expect_parse_error_code "unknown position" "invalid-options"
+        [| "upsert"; "property"; "--name"; "Score"; "--ui-position"; "left" |];
+      expect_parse_error_code "missing position" "invalid-options"
+        [| "upsert"; "property"; "--id"; "42"; "--ui-position" |]);
+
   test "CLI parity upsert tag parses schema property and extends vectors"
     (fun () ->
       let action =
@@ -3563,6 +3569,7 @@ let () =
                   cardinality = Some Property.Many;
                   classes_edn = Some "[\"Person\" :user.class/team]";
                   hide = None;
+                  ui_position = None;
                   public = None;
                 }))
       in
@@ -3583,6 +3590,7 @@ let () =
                 cardinality = None;
                 classes_edn = Some "{\"Person\" true}";
                 hide = None;
+                ui_position = None;
                 public = None;
               }));
       let implicit_node_property =
@@ -3596,6 +3604,7 @@ let () =
                   cardinality = None;
                   classes_edn = Some "[\"Person\"]";
                   hide = None;
+                  ui_position = None;
                   public = None;
                 }))
       in
@@ -3615,6 +3624,7 @@ let () =
                 cardinality = None;
                 classes_edn = Some "[\"Person\"]";
                 hide = None;
+                ui_position = None;
                 public = None;
               }));
       expect_error_code "classes with explicit default type" "invalid-options"
@@ -3627,6 +3637,7 @@ let () =
                 cardinality = None;
                 classes_edn = Some "[]";
                 hide = None;
+                ui_position = None;
                 public = None;
               }));
       expect_error_code "classes with explicit datetime type" "invalid-options"
@@ -3639,6 +3650,7 @@ let () =
                 cardinality = None;
                 classes_edn = Some "[\"Person\"]";
                 hide = None;
+                ui_position = None;
                 public = None;
               }));
       expect_error_code "update by id classes with explicit non-node type"
@@ -3652,6 +3664,7 @@ let () =
                 cardinality = None;
                 classes_edn = Some "[\"Person\"]";
                 hide = None;
+                ui_position = None;
                 public = None;
               }));
       let update_classes_action =
@@ -3665,6 +3678,7 @@ let () =
                   cardinality = None;
                   classes_edn = Some "[\"Person\"]";
                   hide = None;
+                  ui_position = None;
                   public = None;
                 }))
       in

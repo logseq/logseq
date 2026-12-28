@@ -2413,6 +2413,53 @@ let () =
             fail_promise
               (Printf.sprintf "expected two invoke requests, got %d" !step)));
 
+  Array.iter
+    (fun (label, args, expected) ->
+      test_promise ("upsert property " ^ label) (fun () ->
+          let written = ref false in
+          let server =
+            invoke_server (fun method_ body ->
+                match method_ with
+                | "thread-api/lookup-named" -> "[]"
+                | "thread-api/pull" ->
+                    "[\"^ \",\"~:db/id\",42,\"~:db/ident\",\"~:user.property/score\",\"~:logseq.property/type\",\"~:number\"]"
+                | "thread-api/apply-outliner-ops" ->
+                    written := true;
+                    (match expected with
+                    | Some position ->
+                        expect_named_contains label body
+                          ("\"~:logseq.property/ui-position\",\"~:" ^ position ^ "\"")
+                    | None ->
+                        if Js.String.includes ~search:"logseq.property/ui-position" body
+                        then fail_test ("unexpected position update: " ^ body));
+                    "[\"^ \",\"~:result\",[\"^ \",\"~:db/id\",42]]"
+                | _ ->
+                    fail_test ("unexpected request: " ^ method_);
+                    "")
+          in
+          with_server server (fun base_url ->
+              let* output =
+                run_cli_p
+                  ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+                  (Array.append [| "-g"; "alpha"; "upsert"; "property" |] args)
+              in
+              ignore (expect_cli_exit_zero label output);
+              if !written then Js.Promise.resolve pass
+              else fail_promise "missing property write")))
+    [|
+      ( "sets position on creation",
+        [| "--name"; "Score"; "--type"; "number"; "--ui-position"; "block-right" |],
+        Some "block-right" );
+      ( "updates position alone",
+        [| "--id"; "42"; "--ui-position"; "block-left" |], Some "block-left" );
+      ( "moves the property below the block",
+        [| "--id"; "42"; "--ui-position"; "block-below" |], Some "block-below" );
+      ( "restores the default position",
+        [| "--id"; "42"; "--ui-position"; "properties" |], Some "properties" );
+      ( "leaves an omitted position alone",
+        [| "--id"; "42"; "--hide"; "true" |], None );
+    |];
+
   test_promise "upsert property resolves classes by tag name" (fun () ->
       let step = ref 0 in
       let server =
