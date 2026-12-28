@@ -2722,11 +2722,22 @@ let test_cmdk_search_error_recovery ~finish =
   in
   C.set st
     { C.initial_view with open_ = true; input = "needle"; results_query = ""
-                        ; move_mode = true; edited = true };
+                        ; edited = true };
   C.refresh ~clear:false ~coalesce:false st;
   pump 8 (fun () ->
+      let v = C.get st in
+      let has_create =
+        List.exists
+          (fun (g : C.group) ->
+             List.exists
+               (fun (it : C.item) ->
+                  match it.C.act with C.Create_page _ | C.Create_tag _ -> true | _ -> false)
+               g.C.gitems)
+          v.C.groups
+      in
       check "A rejected palette search retries and settles"
-        ((C.get st).results_query = "needle" && !searches = 2);
+        (v.C.results_query = "needle" && !searches = 2);
+      check "A failed palette search does not offer creation" (not has_create);
       finish_test ())
 
 let test_cmdk_enter_pending ~finish =
