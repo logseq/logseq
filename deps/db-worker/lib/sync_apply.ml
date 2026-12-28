@@ -2662,20 +2662,39 @@ let upload_aes_key repo (client : Sync_state.client) (tx_entries : Wire.t list)
   else Db_worker_effect.pure Wire.Nil
 
 (* A fresh ciphertext cannot match a stored value. Retract the attribute
-   only for a removal, never for the old half of a replacement. An offloaded
-   title is represented by both its placeholder and its object reference. *)
+   only for a net removal, never for the old half of a replacement. The two
+   halves can use different normalized entity forms for a new block, so
+   compare canonical UUID identity rather than the raw wire terms. An
+   offloaded title is represented by both its placeholder and object reference. *)
+let encrypted_entity_attr_key (e : Wire.t) (a : Wire.t) : string =
+  let entity_key =
+    match entity_pos_uuid e with
+    | Some u -> "u" ^ Datascript.Util.uuid_canonicalize u
+    | None -> "w" ^ Transit_codec.to_string e
+  in
+  let attr_key =
+    match a with
+    | Wire.Keyword s | Wire.String s -> s
+    | _ -> Transit_codec.to_string a
+  in
+  entity_key ^ "\000" ^ attr_key
+
 let encrypted_text_retractions tx_data =
-  let adds = Hashtbl.create 17 in
+  let asserted = Hashtbl.create 17 in
   List.iter (fun item ->
       let attr = tx_item_attr item in
       if tx_item_add item && Sync_crypt.in_encrypt_attr_set attr then
-        Hashtbl.replace adds (tx_item_entity item, attr) ()) tx_data;
+        Hashtbl.replace asserted
+          (encrypted_entity_attr_key (tx_item_entity item) attr)
+          ()) tx_data;
   let retract e a = Wire.Array [ Wire.Keyword "db.fn/retractAttribute"; e; a ] in
   List.concat_map (fun item ->
       match item with
       | Wire.Array (Wire.Keyword "db/retract" :: e :: a :: _ :: _)
       | Wire.List (Wire.Keyword "db/retract" :: e :: a :: _ :: _)
-        when Sync_crypt.in_encrypt_attr_set a && not (Hashtbl.mem adds (e, a)) ->
+        when Sync_crypt.in_encrypt_attr_set a
+             && not
+                  (Hashtbl.mem asserted (encrypted_entity_attr_key e a)) ->
           if a = Wire.Keyword "block/title" || a = Wire.String "block/title" then
             [ retract e a; retract e (Wire.Keyword Sync_large_title.large_title_object_attr) ]
           else [ retract e a ]

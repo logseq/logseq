@@ -255,14 +255,15 @@ let replace_attr_retract_with_retract_entity ?memo (db_after : db)
   in
   loop [] tx_data
 
-(* sort-datoms — properties first (stable) *)
+(* sort-datoms — schema properties and identity assertions first (stable) *)
 let sort_datoms (datoms : Wire.t list) : Wire.t list =
   let rank item =
     match nth_wire item 1 with
     | Wire.Keyword "db/ident" -> 0
     | Wire.Keyword "db/valueType" -> 1
     | Wire.Keyword "db/cardinality" -> 2
-    | _ -> 3
+    | Wire.Keyword "block/uuid" when nth_wire item 4 = Wire.Bool true -> 3
+    | _ -> 4
   in
   List.stable_sort (fun a b -> compare (rank a) (rank b)) datoms
 

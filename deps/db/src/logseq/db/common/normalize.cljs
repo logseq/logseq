@@ -78,18 +78,21 @@
       (str id))))
 
 (defn- sort-datoms
-  "Properties first"
+  "Schema properties and identity assertions first"
   [datoms]
   (sort-by
    (fn [item]
-     (case (nth item 1)
-       :db/ident
-       0
-       :db/valueType
-       1
-       :db/cardinality
-       2
-       3))
+     (if (and (= :block/uuid (nth item 1))
+              (nth item 4 false))
+       3
+       (case (nth item 1)
+         :db/ident
+         0
+         :db/valueType
+         1
+         :db/cardinality
+         2
+         4)))
    datoms))
 
 (defn remove-conflict-datoms
