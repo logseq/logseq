@@ -64,8 +64,16 @@ let open_channel provider receive =
   let write = writer (Unix.out_channel_of_descr output) in
   let close_fd fd = try Unix.close fd with Unix.Unix_error _ -> () in
   let fail () =
-    List.iter close_fd [input; reader; child];
     write None;
+    List.iter close_fd [reader; child];
+    (* Keep the stdin pipe open while the writer drains, then close it only
+       after output reaches end-of-file. Closing it first can make a queued
+       write raise SIGPIPE and terminate the native process. *)
+    let drain = Unix.in_channel_of_descr input in
+    (try
+       while true do ignore (input_byte drain) done
+     with End_of_file | Sys_error _ -> ());
+    close_in_noerr drain;
     Host.enqueue (fun () -> receive None)
   in
   (* Version managers can do real work before answering --version. Resolve
