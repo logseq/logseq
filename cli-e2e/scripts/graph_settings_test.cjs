@@ -63,3 +63,19 @@ test('icons, favorite pages and ordered property choices', t => {
   assert.throws(() => cli('upsert', 'page', '--page', 'Library', '--favorite', '--unfavorite'), /Choose/)
   assert.throws(() => cli('upsert', 'page', '--page', 'Library', '--icon', '{}'), /Expected/)
 })
+
+test('converting open values to choices reuses values promoted by the worker', t => {
+  const { cli, run } = graph(t)
+  const [prop] = cli('upsert', 'property', '--name', 'Phase', '--type', 'default').result
+  for (const name of ['Draft', 'Done']) {
+    cli('upsert', 'page', '--page', name, '--update-properties', '{"Phase" "' + name + '"}')
+  }
+  cli('upsert', 'property', '--id', prop, '--choices', '["New" "Draft" "Done" "Later"]')
+  const rows = cli('query', '--query',
+    '[:find ?name ?ord :where [?e :block/closed-value-property ' + prop +
+    '] [?e :block/order ?ord] [?e :block/title ?name]]').result
+  assert.deepEqual(rows.sort((a, b) => a[1] < b[1] ? -1 : 1).map(r => r[0]),
+    ['New', 'Draft', 'Done', 'Later'])
+  assert.match(run(['show', '--page', 'Draft'], 'human'), /Phase: Draft/)
+  assert.match(run(['show', '--page', 'Done'], 'human'), /Phase: Done/)
+})

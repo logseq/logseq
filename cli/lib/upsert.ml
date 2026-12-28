@@ -3353,9 +3353,19 @@ let apply_settings config repo id changes =
       pure (Error (Error.invalid_options "Choices require a user-defined default property"))
     else
       let ident = Option.get (Edn_util.get_string entity "db/ident") in
-      let* values = closed_values config repo id in
-      pure (Error.map (fun ops -> ops, Some ident)
-        (choice_ops ident (Option.get (Edn_util.as_seq values)) changes.edits))
+      let load () =
+        let* values = closed_values config repo id in
+        let existing = Option.get (Edn_util.as_seq values) in
+        pure (Vec.is_empty existing, choice_ops ident existing changes.edits) in
+      let* empty, planned = load () in
+      let* planned = match planned with
+        | Ok ops when empty && Vec.length ops > 1 ->
+            (* The first choice promotes values already held by the graph.
+               Re-read that result before inserting the remaining labels. *)
+            let* _ = apply_outliner_ops config repo (Vec.singleton (Vec.peek_front ops)) in
+            map snd (load ())
+        | _ -> pure planned in
+      pure (Error.map (fun ops -> ops, Some ident) planned)
   in
   match choices with
   | Error err -> pure (Error err)
