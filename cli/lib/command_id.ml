@@ -27,6 +27,7 @@ type t =
   | Search_page
   | Search_property
   | Search_tag
+  | Upsert_batch
   | Upsert_block
   | Upsert_page
   | Upsert_task
@@ -107,6 +108,7 @@ let table =
       (Search_page, "search-page", path [| "search"; "page" |]);
       (Search_property, "search-property", path [| "search"; "property" |]);
       (Search_tag, "search-tag", path [| "search"; "tag" |]);
+      (Upsert_batch, "upsert-batch", path [| "upsert"; "batch" |]);
       (Upsert_block, "upsert-block", path [| "upsert"; "block" |]);
       (Upsert_page, "upsert-page", path [| "upsert"; "page" |]);
       (Upsert_task, "upsert-task", path [| "upsert"; "task" |]);
@@ -162,7 +164,7 @@ let to_path t =
   p
 
 let is_write = function
-  | Graph_create | Graph_switch | Graph_remove | Graph_import | Upsert_block
+  | Graph_create | Graph_switch | Graph_remove | Graph_import | Upsert_batch | Upsert_block
   | Upsert_page | Upsert_task | Upsert_asset | Upsert_tag | Upsert_property
   | Remove_block | Remove_page | Remove_tag | Remove_property | Sync_start
   | Sync_stop | Sync_upload | Sync_download | Sync_asset_download
