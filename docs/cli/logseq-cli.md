@@ -397,7 +397,7 @@ Run `logseq upsert batch -g work --file ops.json -o json` or pipe a JSON or EDN 
 ]
 ```
 
-An `as` name binds a single result ID. Only `id` and `target-id` expand earlier names. Supply graph and output options once on the command line. File-based Markdown and dry runs are excluded from batch entries.
+An `as` name binds a single result ID. For named blocks use `content`, since Markdown trees can return multiple IDs. Only `id` and `target-id` expand earlier names. Supply graph and output options once on the command line. File-based Markdown and dry runs are excluded from batch entries.
 
 The CLI validates options and reference order before writing. It runs entries in order on one graph server and returns their results in the same order. Each entry commits independently. A runtime failure stops execution and leaves earlier writes in place.
 

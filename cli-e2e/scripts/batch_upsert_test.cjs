@@ -49,6 +49,17 @@ test('batch upserts use earlier IDs, keep literal content and preflight malforme
   assert.throws(() => cli('show', '--page', 'Untouched'), /page not found/)
   assert.throws(() => batch([{op: 'page', page: 'Bad', graph: 'other'}]), /Unsupported batch option/)
   assert.throws(() => batch([]), /non-empty/)
+  const id = rows[4].result[0]
+  batch([{op: 'task', id, priority: 'high', 'no-deadline': false}])
+  assert.equal(cli('show', '--id', id).root['logseq.property/deadline'], Date.parse('2027-01-02'))
+  assert.throws(() => batch([{op: 'block', id, content: {text: 'bad'}}]), /must be a string/)
+  assert.equal(cli('show', '--id', id).root['block/title'], 'Task $parent')
+  const tree = {op: 'block', 'target-page': 'Imports', blocks: '- Extra\n  - Child'}
+  assert.throws(() => batch([{...tree, as: 'tree'}]), /named item/)
+  assert.doesNotMatch(run(['show', '--page', 'Imports'], 'human'), /Extra/)
+  assert.equal(batch([tree])[0].result.length, 2)
+  batch([{op: 'task', id, 'no-deadline': true}])
+  assert.equal(cli('show', '--id', id).root['logseq.property/deadline'], undefined)
   const { writeFileSync } = require('node:fs')
   const dir = mkdtempSync(join(tmpdir(), 'logseq-ops-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

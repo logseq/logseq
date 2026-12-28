@@ -17,14 +17,31 @@ let decode text =
   | _ -> invalid "Expected a non-empty array of upserts"
 
 let option_text ids key value =
-  let text = match Edn_util.as_string_like value with
+  let literal () = Melange_edn_melange.to_edn_string value in
+  let string () = match Edn_util.as_string value with
     | Some text -> text
-    | None -> Melange_edn_melange.to_edn_string value in
-  if (key = "id" || key = "target-id") && String.starts_with ~prefix:"$" text then
-    match Hashtbl.find_opt ids text with
-    | Some id -> Int64.to_string id
-    | None -> invalid ("Unknown earlier item " ^ text)
-  else text
+    | None -> invalid (key ^ " must be a string") in
+  let boolean () = match Edn_util.as_bool value with
+    | Some flag -> flag
+    | None -> invalid (key ^ " must be a boolean") in
+  match key with
+  | "restore" | "no-status" | "no-priority" | "no-scheduled" | "no-deadline" ->
+      if boolean () then Some "true" else None
+  | "hide" | "public" -> Some (string_of_bool (boolean ()))
+  | "id" | "target-id" ->
+      let text = if Option.is_some (Edn_util.as_int64 value) then literal () else string () in
+      if not (String.starts_with ~prefix:"$" text) then Some text
+      else (match Hashtbl.find_opt ids text with
+        | Some id -> Some (Int64.to_string id)
+        | None -> invalid ("Unknown earlier item " ^ text))
+  | "scheduled" | "deadline" when Option.is_some (Edn_util.as_int64 value) -> Some (literal ())
+  | "update-tags" | "remove-tags" | "update-properties" | "remove-properties"
+  | "classes" | "extends" | "remove-extends" | "add-properties" ->
+      Some (Option.value (Edn_util.as_string value) ~default:(literal ()))
+  | "content" | "blocks" | "page" | "target-page" | "name" | "rename" -> Some (string ())
+  | _ -> (match Edn_util.as_string_like value with
+      | Some text -> Some text
+      | None -> invalid ("Invalid value for " ^ key))
 
 let build config globals ids item =
   let kind = match Edn_util.get_string item "op" with
@@ -37,6 +54,8 @@ let build config globals ids item =
         | Some name when String.trim name <> "" && not (Hashtbl.mem ids ("$" ^ name)) ->
             Some ("$" ^ name)
         | _ -> invalid "Expected a unique non-empty name in as") in
+  if alias <> None && Option.is_some (Edn_util.get item "blocks") then
+    invalid "Use content instead of blocks for a named item";
   let path = Vec.of_array [| "upsert"; kind |] in
   let allowed = Cli_parse.allowed_options_for_path path in
   let fields = match Edn_util.as_map item with
@@ -46,7 +65,7 @@ let build config globals ids item =
     | Some ("op" | "as") -> None
     | Some key when Vec.mem key allowed && key <> "dry-run" && key <> "blocks-file" ->
         if Edn_util.is_null value then invalid ("Null option " ^ key);
-        Some (key, Some (option_text ids key value))
+        Option.map (fun text -> key, Some text) (option_text ids key value)
     | Some key -> invalid ("Unsupported batch option " ^ key)
     | None -> invalid "Expected string or keyword option keys") fields in
   unwrap (Cli_parse.validate_options path options);
@@ -60,7 +79,8 @@ let execute config globals text mode =
   let ids = Hashtbl.create 16 in
   let index = ref 0 in
   let fail (err : Error.t) =
-    let message = Printf.sprintf "Batch item %d: %s" !index err.message in
+    let message = if !index = 0 then err.message
+      else Printf.sprintf "Batch item %d: %s" !index err.message in
     pure (Cli_result.error ~command mode {err with message}) in
   try
     let items = decode text in
