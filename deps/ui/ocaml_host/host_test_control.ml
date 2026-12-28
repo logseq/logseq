@@ -246,6 +246,7 @@ let parse line =
 
 type stage =
   | Reading of Buffer.t
+  | Queued of command * float * float
   | Running of command * float
   | Writing of string * int
 
@@ -324,10 +325,10 @@ let exclusive_kind = function
   | _ -> None
 
 (* Drag and invoke commands use singleton host-side input/promise state.
-   Reject a second concurrent singleton operation while still letting reads
-   and short input commands bypass a long wait on another connection. A click
-   also conflicts with an active drag: its button release clears the shared
-   pointer state before the scripted drag finishes. *)
+   Queue a concurrent conflicting operation while still letting reads and
+   nonconflicting short input commands bypass a long wait on another
+   connection. A click also conflicts with an active drag: its button release
+   clears the shared pointer state before the scripted drag finishes. *)
 let commands_conflict active cmd =
   match active, cmd with
   | Drag _, Click _ -> true
@@ -387,12 +388,21 @@ let tick server ~now ~run ~expire =
                          cadence, plus slack for a busy host *)
                       float_of_int hold_ms /. 1000. +. (float_of_int steps /. 30.) +. 2.
                   | _ -> 0. in
-                if exclusive_conflict server cmd then
-                  fail "busy" "Another singleton control operation is already running";
-                client.stage <- Running (cmd, now +. timeout);
+                client.stage <-
+                  (if exclusive_conflict server cmd then
+                     Queued (cmd, timeout, now +. write_idle_timeout)
+                   else Running (cmd, now +. timeout));
                 advance ()
               end
             end
+          end
+      | Queued (cmd, timeout, queue_deadline) ->
+          if now >= queue_deadline then begin
+            error client now "timeout" "Timed out waiting for a conflicting control operation";
+            advance ()
+          end else if not (exclusive_conflict server cmd) then begin
+            client.stage <- Running (cmd, now +. timeout);
+            advance ()
           end
       | Running (cmd, deadline) ->
           (match run cmd with
