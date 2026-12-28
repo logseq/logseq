@@ -1217,6 +1217,9 @@ let () =
     let* () = Pw.hover_l (has_text env "Rename" "[role='menuitem']") in
     let* () = Pw.click env "[role='menu'] .block-title-wrap" in
     let* () = Util.press_seq env view_title in
+    let* () = Playwright.mouse_move (Playwright.page_mouse (Pw.page env)) 20. 20. in
+    let* () = Util.wait_timeout env 450. in
+    let* _ = E2e_assert.is_visible env ".block-title-wrap input:focus" in
     let* () = Keyboard.enter env in
     let* _ =
       E2e_assert.is_visible_l (has_text env view_title ".views > button")
@@ -1545,6 +1548,17 @@ let () =
         (has_text env "Closed" ".ls-view-body")
     in
     let* () = Util.double_esc env in
+    let* () = Pw.click_l (Playwright.locator_nth (Pw.q env "button[id^='view-add-property-']") 1) in
+    let* _ = E2e_assert.is_visible env ".ls-property-select-input" in
+    let* (second_header : bool) = Pw.eval_js env
+      {|(() => {
+        const buttons = document.querySelectorAll("button[id^='view-add-property-']");
+        const picker = document.querySelector('.ls-property-select-input').closest('.ls-property-dialog').getBoundingClientRect();
+        const button = buttons[1].getBoundingClientRect();
+        return Math.min(Math.abs(picker.top - button.bottom), Math.abs(picker.bottom - button.top)) < 24;
+      })()|} in
+    Fest.deep_equal second_header true Fest.expect;
+    let* () = Keyboard.esc env in
     let* () = open_view_more_actions env in
     let* () = open_view_submenu env "Sort groups by" in
     let* () =

@@ -1699,9 +1699,9 @@ let ensure_default_view ?on_ready ?defer_creation inst =
    holds a block-container title editor (inline rename). The head mounts
    the returned box as MCustom inside the Rename MSub; the popup layer
    focuses the input when the sub-content opens. *)
-let rename_editor_box inst (v : Wr.view_ent) : Lui_elements.t =
- Lui_elements.scoped (fun context ->
-  let value = Signal.state context.Lui_ui.ui_scheduler v.Wr.vtitle in
+let rename_editor_box inst (v : Wr.view_ent) =
+  let value = Signal.state (Signal.signal_owner (sig_of inst)) v.Wr.vtitle in
+  let has_edits () = Signal.get_state value <> v.Wr.vtitle in
   let commit () =
     P.close_all ();
     Db.save_block_title v.Wr.vu (Signal.get_state value) (fun () ->
@@ -1725,7 +1725,7 @@ let rename_editor_box inst (v : Wr.view_ent) : Lui_elements.t =
            ~foreground:"hsl(var(--popover-foreground))"
            ~on_input:(function
              | s -> Signal.set value s)
-           ~on_submit:(fun _ -> commit ()) []) ]))
+           ~on_submit:(fun _ -> commit ()) []) ]), has_edits
 
 let export_rows_wire (data : Wr.view_data) : W.t =
   W.Array (List.map (fun uuid -> W.Uuid uuid) (dedupe_uuids (row_uuids_of data)))
