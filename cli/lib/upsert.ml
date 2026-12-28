@@ -3272,6 +3272,8 @@ let meta ?(examples = Vec.empty) id doc =
 let metadata () =
   Vec.of_array
     [|
+      meta ~examples:(Vec.singleton "logseq upsert batch --graph my-graph --file ops.json")
+        Command_id.Upsert_batch "Run ordered upserts, stopping on error. Earlier writes remain committed.";
       meta
         ~examples:
           (Vec.of_array

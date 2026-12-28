@@ -385,6 +385,25 @@ Inspect and edit commands:
 - `show --uuid <uuid> [--level <n>]` - show block tree
 - `show --id <id> [--level <n>]` - show block tree by db/id
 
+### Batch upserts
+
+Run `logseq upsert batch -g work --file ops.json -o json` or pipe a JSON or EDN vector to `logseq upsert batch -g work --stdin`. Each object selects a page, tag, property, block or task with `op`. Use the corresponding command's option names without leading dashes. Supply arrays and maps directly.
+
+```json
+[
+  {"op":"page","page":"Release","as":"plan"},
+  {"op":"tag","name":"Backlog"},
+  {"op":"property","name":"Estimate","type":"number"},
+  {"op":"block","target-id":"$plan","content":"Milestone","as":"parent"},
+  {"op":"block","target-id":"$parent","content":"Publish","update-tags":["Backlog"],"update-properties":{"Estimate":3},"as":"child"},
+  {"op":"task","id":"$child","status":"todo","deadline":"2027-01-02"}
+]
+```
+
+An `as` name binds a single result ID. For named blocks use `content`, since Markdown trees can return multiple IDs. Only `id` and `target-id` expand earlier names. Supply graph and output options once on the command line. File-based Markdown and dry runs are excluded from batch entries.
+
+The CLI validates options and reference order before writing. It runs entries in order on one graph server and returns their results in the same order. Each entry commits independently. A runtime failure stops execution and leaves earlier writes in place.
+
 ### Markdown block input
 
 `--blocks` takes Markdown text; `--blocks-file` reads that text from a file. Supply one input source per command. Both flags create new blocks. They do not accept EDN block maps, and they cannot be used with `--id` or `--uuid` to update an existing block. Use `--content` for a single editor block. Each run of a Markdown insert creates a new tree, even when the input is unchanged.

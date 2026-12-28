@@ -2,6 +2,7 @@ type parsed_command =
   | Version
   | Graph of Graph.parsed
   | List of List_command.parsed
+  | Batch of string
   | Upsert of Upsert.parsed
   | Remove of Remove.parsed
   | Search of Search.parsed
@@ -32,6 +33,7 @@ let command_id t =
   | Version -> Command_id.Version
   | Graph p -> Graph.command_id p
   | List p -> List_command.command_id p
+  | Batch _ -> Command_id.Upsert_batch
   | Upsert p -> Upsert.command_id p
   | Remove p -> Remove.command_id p
   | Search p -> Search.command_id p
