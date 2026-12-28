@@ -8007,10 +8007,10 @@ let run_views ~registry ~profile ~finish =
   check "Empty and unavailable table groups do not fabricate reference links"
     (not (List.exists (fun n -> attr n "data-uuid"=Some "unavailable-group-fixture") (nodes sorting)));
   let handle = List.find (fun n -> class_has n "ls-table-resize-handle") (nodes sorting) in
-  check "The four-pixel resize handle extends one pixel beyond the header edge"
-    (Hashtbl.find_opt handle.M.props "width"=Some (P.IntValue 4)
-     && Hashtbl.find_opt handle.M.props "min-width"=Some (P.IntValue 4)
-     && Hashtbl.find_opt handle.M.props "inset-right"=Some (P.FloatValue (-1.)));
+  check "The full ten-pixel resize target stays inside the header"
+    (Hashtbl.find_opt handle.M.props "width"=Some (P.IntValue 10)
+     && Hashtbl.find_opt handle.M.props "min-width"=Some (P.IntValue 10)
+     && Hashtbl.find_opt handle.M.props "inset-right"=Some (P.FloatValue 0.));
   let updated_id = Views_table.header_cell_id inst (Views_table.updated_column ()) in
   let resize_handle = List.find (fun n ->
     class_has n "ls-table-resize-handle"

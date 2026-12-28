@@ -1580,26 +1580,9 @@ select.form-select {
   opacity: 1;
 }
 
-/* cljs .ls-table-resize-handle: absolute col-resize grip on the cell's
-   right edge, invisible until hover */
 .ls-table-resize-handle {
-  position: absolute;
-  top: 0;
-  right: -0.125rem;
-  width: 0.25rem;
-  height: 100%;
   cursor: col-resize;
-  background: var(--accent-08, var(--ls-accent-color));
-  border-radius: 0.25rem;
-  opacity: 0;
-}
-
-.ls-table-resize-handle:hover {
-  opacity: 0.7;
-}
-
-.ls-table-resize-handle:active {
-  opacity: 1;
+  touch-action: none;
 }
 
 .ls-table-row div,

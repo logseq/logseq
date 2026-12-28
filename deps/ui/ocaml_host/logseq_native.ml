@@ -1733,7 +1733,21 @@ let () =
     end else None
   in
   if capture_window then style_quick_capture (Sdl.get_window_id !win);
-  if Settings_window.is_child then Sdl.set_window_minimum_size !win ~w:700 ~h:360;
+  (* Use the shell's existing 640px breakpoint as a conservative physical
+     desktop floor for SDL window coordinates, paired with the existing
+     360px Settings height floor. This is not a guarantee that the sidebar
+     stays docked: the responsive overlay below the 640-unit layout
+     breakpoint remains deliberate under display scaling and content zoom.
+     Apply the minimum exactly once here. SDL_SetWindowMinimumSize also
+     issues a size request from SDL's last floating size, so rewriting it
+     during resize or zoom can disturb compositor- or user-chosen geometry.
+     PDF popouts are not exempt: the same window can navigate from a PDF to
+     the normal graph workspace (the Annotations page or a linked
+     highlight), and popouts open at the same 1440x900 primary size anyway.
+     Quick Capture stays exempt because it is a compact capture-only
+     window. *)
+  if Settings_window.is_child then Sdl.set_window_minimum_size !win ~w:700 ~h:360
+  else if not capture_window then Sdl.set_window_minimum_size !win ~w:640 ~h:360;
   (match position_override with
    | Some (x, y) ->
        let open Sdl3.Categories.Video in
