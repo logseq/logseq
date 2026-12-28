@@ -277,8 +277,12 @@ let run () =
     let tab_border = var_of "--lx-active-tab-border" in
     check_min_contrast (mode_name ^ ".active_tab_bg vs background")
       ~min:Ui_theme.Contrast.wcag_surface_step tab_bg c.background;
+    check_min_contrast (mode_name ^ ".active_tab_bg vs background_raised")
+      ~min:Ui_theme.Contrast.wcag_surface_step tab_bg c.background_raised;
     check_min_contrast (mode_name ^ ".active_tab_border vs background")
       ~min:Ui_theme.Contrast.wcag_tab_border tab_border c.background;
+    check_min_contrast (mode_name ^ ".active_tab_border vs background_raised")
+      ~min:Ui_theme.Contrast.wcag_tab_border tab_border c.background_raised;
     check_min_contrast (mode_name ^ ".active_tab_border vs active_tab_bg")
       ~min:Ui_theme.Contrast.wcag_tab_border tab_border tab_bg;
     let danger_bg = var_of "--lx-danger-bg" in

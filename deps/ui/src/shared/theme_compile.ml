@@ -703,7 +703,8 @@ let compile_mode mode document tree =
       ; editor = e
       ; scene
       ; components = Ui_theme.components c
-      ; vars = base.vars @ canonical @ opt_in_vars
+      ; vars =
+          base.vars @ canonical @ Ui_theme.workspace_vars_for mode c @ opt_in_vars
       ; palette_overrides = List.rev !palette
       } )
 

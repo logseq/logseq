@@ -297,6 +297,7 @@ end
     in [Contrast]. Runs once per theme snapshot at startup or theme switch —
     never during component render or paint. *)
 val calibrate_colors : colors -> colors
+val workspace_vars_for : mode -> colors -> (string * string) list
 
 val base_snapshot : mode -> snapshot
 val snapshot : mode -> snapshot
