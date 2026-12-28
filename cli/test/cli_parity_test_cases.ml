@@ -1984,6 +1984,9 @@ let () =
             status = Some "todo";
             priority = Some "bad";
             content = None;
+            tags = Vec.empty;
+            scheduled_from = None; scheduled_to = None;
+            deadline_from = None; deadline_to = None;
           }
       in
       expect_error_code "task bad priority" "invalid-options"

@@ -316,6 +316,11 @@ let options_for_command =
           value "status" "status" "Task status";
           value "priority" "priority" "Task priority";
           value "content" "text" "Task content filter";
+          value "tags" "tags" "Require all comma-separated tags";
+          value "scheduled-from" "YYYY-MM-DD" "Scheduled on or after (UTC)";
+          value "scheduled-to" "YYYY-MM-DD" "Scheduled on or before (UTC)";
+          value "deadline-from" "YYYY-MM-DD" "Due on or after (UTC)";
+          value "deadline-to" "YYYY-MM-DD" "Due on or before (UTC)";
         |]
   | List_node ->
       Vec.append_array

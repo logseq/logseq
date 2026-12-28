@@ -1,0 +1,55 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { spawnSync } = require('node:child_process')
+const { mkdtempSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { resolve, join } = require('node:path')
+
+const bin = resolve(__dirname, '../../cli/_build/default/dist/logseq-cli.js')
+function graph(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'logseq-structured-'))
+  function run(args, format, input) {
+    const result = spawnSync(process.execPath,
+      [bin, '--root-dir', dir, '--graph', 'test', '-o', format, ...args],
+      { encoding: 'utf8', input, timeout: 30000 })
+    assert.ifError(result.error)
+    if (result.status !== 0) throw new Error(result.stdout + result.stderr)
+    return result.stdout
+  }
+  const cli = (...args) => JSON.parse(run(args, 'json')).data
+  t.after(() => {
+    try { cli('server', 'stop') } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+  cli('graph', 'create')
+  return { cli, run }
+}
+
+test('task dates, tag membership and inclusive ranges survive projection and pagination', t => {
+  const { cli, run } = graph(t)
+  const [tag] = cli('upsert', 'tag', '--name', 'Q2').result
+  cli('upsert', 'page', '--page', 'Plan')
+  const [id] = cli('upsert', 'task', '--target-page', 'Plan', '--content', 'Ship',
+    '--scheduled', '2026-12-19', '--deadline', '2027-11-10', '--status', 'todo').result
+  cli('upsert', 'block', '--id', id, '--update-tags', '["Q2"]')
+  cli('upsert', 'task', '--target-page', 'Plan', '--content', 'Unscheduled')
+  const tasks = (...args) => cli('list', 'task', ...args).items
+  const both = ['--tags', 'Task,Q2', '--scheduled-from', '2026-12-19', '--scheduled-to',
+    '2026-12-19', '--deadline-from', '2027-11-10', '--deadline-to', '2027-11-10']
+  const rows = tasks(...both, '--limit', 1)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0]['db/id'], id)
+  assert.equal(rows[0]['logseq.property/scheduled'], Date.parse('2026-12-19'))
+  assert.equal(rows[0]['logseq.property/deadline'], Date.parse('2027-11-10'))
+  assert.equal(tasks('--tags', 'Q2').length, 1)
+  assert.equal(tasks('--tags', 'Task,Q2').length, 1)
+  assert.equal(tasks('--scheduled-to', '2026-12-18').length, 0)
+  assert.equal(tasks('--deadline-from', '2027-11-11').length, 0)
+  assert.throws(() => tasks('--scheduled-from', '2026-02-31'), /YYYY-MM-DD/)
+  assert.throws(() => tasks('--deadline-from', '2027-11-10', '--deadline-to', '2027-11-09'), /range/)
+  assert.match(run(['list', 'task', ...both], 'human'), /2026-12-19.*2027-11-10/)
+  const refs = cli('show', '--id', tag)['linked-references']
+  assert.equal(refs.count, 1)
+  assert.equal(refs.blocks[0]['db/id'], id)
+  assert.equal(cli('show', '--id', tag, '--linked-references', 'false')['linked-references'], undefined)
+  assert.match(run(['show', '--page', 'Plan'], 'human'), /Scheduled: 2026-12-19/)
+})
