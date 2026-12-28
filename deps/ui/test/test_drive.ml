@@ -503,10 +503,18 @@ let test_workspace_tab_active_style () =
     flush ();
     (* Before measurement only the current tab is mounted. *)
     List.iter (fun mode ->
-      let vars = (Ui_theme.base_snapshot mode).vars in
-      check "Active tabs use a neutral fill and border in both themes"
-        (List.assoc "--lx-active-tab-bg" vars = Ui_theme.gray_token 5 &&
-         List.assoc "--lx-active-tab-border" vars = Ui_theme.gray_token 6))
+      let snap = Ui_theme.base_snapshot mode in
+      let tab_bg = List.assoc "--lx-active-tab-bg" snap.vars in
+      let tab_border = List.assoc "--lx-active-tab-border" snap.vars in
+      let ok min a b =
+        match Ui_theme.Contrast.contrast_ratio_css a b with
+        | Some r -> r >= min -. 0.01
+        | None -> false
+      in
+      check "Active tabs use theme-harmonized calibrated fill and border in both themes"
+        (ok Ui_theme.Contrast.wcag_surface_step tab_bg snap.colors.background &&
+         ok Ui_theme.Contrast.wcag_tab_border tab_border snap.colors.background &&
+         ok Ui_theme.Contrast.wcag_tab_border tab_border tab_bg))
       [Ui_theme.Light; Ui_theme.Dark];
     let check_active id =
       match find_attr "data-workspace-id" (string_of_int id) with
