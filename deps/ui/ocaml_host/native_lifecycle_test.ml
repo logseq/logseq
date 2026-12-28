@@ -881,6 +881,44 @@ let () = Native_embed.with_entry_lock (fun () ->
       check "Tab and Return activate each available file exactly once"
         (!opened = [file; remote]))))
 
+let () = Native_embed.with_entry_lock (fun () ->
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=generic_profile ();
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let measurements = ref 0 in
+  let text_width ~font_family:_ ~font_size:_ labels =
+    incr measurements;
+    match labels with
+    | ["short"] -> Some 48.5
+    | ["long"] -> Some 396.
+    | ["A B"] -> Some 24.
+    | ["unmeasured"] -> None
+    | _ -> Some 5000. in
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+    (fun _ _ _ -> Drag_drop.Preview.view ~flush:(fun () -> ())
+      ~font_family:Settings_state.application_font_family ~text_width) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    let preview = Option.get (Lui_store.find_identifier store "drag-preview") in
+    let show label x =
+      Drag_drop.Preview.show ~label ~x ~y:80.;
+      ignore (Lui_app.flush app);
+      Option.get (Lui_store.int_prop store preview "width") in
+    check "Short drag labels fit without excess space" (show "short" 50. = 71);
+    check "Motion reuses the label measurement" (show "short" 70. = 71 && !measurements = 1);
+    check "Long labels expand the preview" (show "long" 70. = 418);
+    let viewport = Ui_services.dom_viewport_width () in
+    let left () = Lui_store.float_prop store preview "inset-left" in
+    check "Long labels stay inside the right edge"
+      (show "long" viewport = 418 && left () = Some (viewport -. 430.));
+    check "Oversized labels stay within the window"
+      (show "oversized" viewport = int_of_float viewport - 12 && left () = Some 0.);
+    check "Measure a single visible line" (show "A  \n\t B" 50. = 46);
+    check "Without measurement the preview stays near the pointer"
+      (show "unmeasured" 50. = 200 && left () = Some 64.);
+    Drag_drop.Preview.hide ()))
+
 let test_image_resize ~align ~start_width ~minimum = Native_embed.with_entry_lock (fun () ->
   let store = Lui_store.create () in
   let backend = Lui_protocol.{backend_profile=profile MacOS GenericHost;

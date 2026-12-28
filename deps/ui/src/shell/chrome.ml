@@ -604,7 +604,8 @@ let shell (ms : Model.t Signal.signal) : t =
     ; overlays ms
     ; (if Ui_services.env_publishing () then Logseq_el.nothing else Block_selection.marquee)
     ; (if Ui_services.env_publishing () then Logseq_el.nothing
-       else Drag_drop.Preview.view ~flush:Runtime.flush)
+       else Drag_drop.Preview.view ~flush:Runtime.flush
+        ~font_family:Settings_state.application_font_family ~text_width:Platform.text_width)
     ; Lui_elements.scoped (fun popup_ctx -> Plugin_popup_view.overlay popup_ctx)
     ; (if Ui_services.env_publishing () then Logseq_el.nothing else help_area ms)
     ; reactive
