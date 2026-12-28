@@ -6952,22 +6952,29 @@ let test_asset_insert_placement (h : host) =
   stage_page h [ block "asset-picker-target" "" ];
   install_worker ~repo:h.repo h;
   install_asset_picker_fs ();
-  set_editing ~uuid:"asset-picker-target" ~buffer:"" ~caret:0 ~base:"";
+  set_editing ~uuid:"asset-picker-target" ~buffer:"/upload" ~caret:7 ~base:"";
+  Ops.schedule_save "asset-picker-target" "/upload";
   Asset_dom.pick_files ();
   let body : Js.Json.t = Stub_dom.get_field (Stub_dom.document ()) "body" in
   let input = Stub_dom.find_el body "input[type=file]" in
-  reset_editor ();
+  A.blur_commit ();
   (match input with
    | Some input ->
        Stub_dom.set_field input "files" [| picker_file () |];
        Stub_dom.fire_on input "change"
    | None -> check "Asset picker input exists" false);
-  let* () = h.wait_ms 100 in
+  let* () = h.wait_ms 150 in
   clear_asset_picker_fs ();
   check "A picker-confirmed asset upload survives file-dialog focus loss"
     (List.exists (function
-       | W.Array [ W.Keyword "insert-blocks"; W.Array [ _; W.Uuid "asset-picker-target"; _ ] ] -> true
+       | W.Array [ W.Keyword "insert-blocks"; W.Array [ _; W.Uuid "asset-picker-target"; opts ] ] ->
+           W.map_get opts "replace-empty-target?" = Some (W.Bool true)
        | _ -> false) !ops);
+  check "Picker-consumed slash text is not saved over the inserted asset"
+    (not (List.exists (function
+       | W.Array [ W.Keyword "save-block"; W.Array (W.Map saved :: _) ]
+           when Wire.map_get_uuid (W.Map saved) "block/uuid" = Some "asset-picker-target" -> true
+       | _ -> false) !ops));
   Js.Promise.resolve ()
 
 let test_breadcrumb_parent_loading (h : host) =

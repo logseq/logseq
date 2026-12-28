@@ -184,18 +184,27 @@ let clear_slash_text () =
   match S.editing () with
   | None -> ()
   | Some e when S.is_draft e -> ()
-  | Some e -> (
+  | Some e ->
       let m = e.S.model in
       let v = m.Edit_model.source in
-      match Edit_model.selection_range m with
-      | Some (pos, _) -> (
-          match String.rindex_opt (String.sub v 0 pos) '/' with
-          | None -> ()
-          | Some i ->
-              Editor_actions.update_model e.S.uuid (fun m ->
-                  let m' = Edit_model.splice m i pos "" in
-                  Edit_model.select m' ~anchor:i ~focus:i))
-      | None -> ())
+      let pos = m.Edit_model.caret in
+      (match String.rindex_opt (String.sub v 0 pos) '/' with
+       | None -> ()
+       | Some i ->
+           Editor_actions.update_model e.S.uuid (fun m ->
+               let m' = Edit_model.splice m i pos "" in
+               Edit_model.select m' ~anchor:i ~focus:i);
+           (* Slash input is command syntax, not block content. When its
+              removal leaves an empty target, do not let the debounced
+              slash text or the cleared empty value commit after the
+              asynchronous picker; a late empty save can replace the asset
+              attributes inserted into this same block. Nonempty remaining
+              text is real content and keeps the normal save lifecycle. *)
+           if String.trim (Editor_actions.live_buffer e.S.uuid) = "" then begin
+             Option.iter Outliner_ops.release_save
+               (Outliner_ops.take_pending_save_for e.S.uuid);
+             Outliner_ops.invalidate_autosave e.S.uuid
+           end)
 
 let find_by_checksum ~upload checksum k =
   let repo = upload.Editor_actions.upload_repo in
