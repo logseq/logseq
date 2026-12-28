@@ -129,6 +129,10 @@
       (<= (* length 3) large-title-byte-limit) false
       :else (> (utf8-byte-length title) large-title-byte-limit))))
 
+(defn- title-content-checksum
+  [title]
+  (state->checksum (digest-string [fnv-offset djb-offset] title)))
+
 (defn- normalize-checksum-value
   [db eid attr value]
   (case attr
@@ -136,11 +140,16 @@
     :block/page (get-block-uuid db value)
     :block/title (if (and (string? value)
                           (or (= "" value) (oversized-title? value)))
-                   (let [{:keys [asset-type title-checksum]}
-                         (:v (first (d/datoms db :eavt eid :logseq.property.sync/large-title-object)))]
-                     (if (and (= "txt" asset-type) (valid-checksum? title-checksum))
+                   (let [object (:v (first (d/datoms db :eavt eid :logseq.property.sync/large-title-object)))
+                         {:keys [asset-type title-checksum]} object]
+                     (cond
+                       (not= "txt" asset-type) value
+                       (not (contains? object :title-checksum)) ""
+                       (and (valid-checksum? title-checksum)
+                            (or (= "" value)
+                                (= title-checksum (title-content-checksum value))))
                        (keyword "logseq.sync.large-title" title-checksum)
-                       value))
+                       :else value))
                    value)
     value))
 

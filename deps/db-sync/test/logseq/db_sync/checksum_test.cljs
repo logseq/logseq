@@ -110,10 +110,15 @@
                       {:asset-type "txt" :asset-uuid "title-2" :title-checksum "94521b08dcca334b"}]])]
     (is (= "520f1b407ce46f48" (:checksum stored)))
     (is (not= (:checksum stored) (:checksum next-title)))
-    (let [hydrated (d/db-with (:db stored)
-                              [[:db/add 1 :block/title (apply str (repeat 4097 "x"))]])]
+    (let [matching-title (apply str (repeat 4101 "a"))
+          hydrated (d/db-with (:db stored)
+                              [[:db/add 1 :block/title matching-title]])
+          stale-hydrated (d/db-with (:db stored)
+                                    [[:db/add 1 :block/title (str matching-title "stale")]])]
       (is (= (checksum/recompute-checksum (:db stored))
-             (checksum/recompute-checksum hydrated))))))
+             (checksum/recompute-checksum hydrated)))
+      (is (not= (checksum/recompute-checksum (:db stored))
+                (checksum/recompute-checksum stale-hydrated))))))
 
 (deftest incremental-checksum-matches-recompute-on-rebased-retract-entity-log-repro-test
   (testing "incremental checksum should equal full recompute on rebased retract-entity replay payload"
