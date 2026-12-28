@@ -1629,7 +1629,11 @@ let () =
       theme = Sdl3.Sdl.system_theme_dark ||
       (gnome && theme = Sdl3.Sdl.system_theme_unknown && gnome_prefers_dark ()))
   in
-  let init_sdl () = sdl_ok (Sdl.init Sdl.Init.(video + events)) in
+  let init_sdl () =
+    let priority = Sdl3.T.(hint_priority_to_enum HINT_OVERRIDE) in
+    sdl_ok (Sdl3.Sdl.Hint.set_with_priority "SDL_VIDEO_ALLOW_SCREENSAVER" "1" priority);
+    sdl_ok (Sdl.init Sdl.Init.(video + events))
+  in
   let prefers_dark =
     if linux then begin
       init_sdl ();
