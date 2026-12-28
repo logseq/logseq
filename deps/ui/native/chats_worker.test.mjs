@@ -50,16 +50,18 @@ const host = 'urn:uuid:05ecf526-00ce-4952-94cd-a923703abc74'
 const issuer = 'https://auth.openai.com'
 const resource = 'https://api.openai.com/v1'
 
-function setup(t, { badNonce, noPlan, switched, refuse } = {}) {
+function setup(t, { badNonce, noPlan, switched, refuse, incomplete, clock, missingKey,
+  exchangeErrors = [], modelStatus, emptyModels, cancelRetry, expiredRefresh, malformedId, missingAccess } = {}) {
   const events = []
   const calls = []
+  const codes = []
   const local = globalThis.fetch
-  const opened = Promise.withResolvers()
+  let opened
   const run = bridge(e => {
     events.push(e)
     if (e.type === 'open') opened.resolve(new URL(e.url))
   })
-  let query
+  let query, planGranted = !noPlan
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const { body, headers, signal } = options
     calls.push(url)
@@ -68,22 +70,31 @@ function setup(t, { badNonce, noPlan, switched, refuse } = {}) {
       assert.equal(body.get('resource'), resource)
       if (body.get('grant_type') === 'refresh_token') {
         assert.equal(body.get('refresh_token'), 'secret-refresh')
+        if (expiredRefresh) return Response.json({ error: 'invalid_grant' }, { status: 400 })
         return Response.json({ access_token: 'secret-new', refresh_token: 'secret-rotated', expires_in: 3600 })
       }
       assert.equal(body.get('redirect_uri'), query.get('redirect_uri'))
       assert.equal(createHash('sha256').update(body.get('code_verifier')).digest('base64url'), query.get('code_challenge'))
-      const now = Date.now() / 1000
+      codes.push(body.get('code'))
+      if (exchangeErrors.length) {
+        const [status, error] = exchangeErrors.shift()
+        return Response.json({ error, error_description: 'private' }, { status })
+      }
+      const now = Date.now() / 1000 + (clock ? 120 : 0)
       const jwt = b64({ alg: 'RS256', kid: 'test' }) + '.' + b64({ sub: 'user', aud: client, iss: issuer,
         iat: now, exp: now + 3600, nonce: badNonce ? 'wrong' : query.get('nonce') })
-      return Response.json({ id_token: jwt + '.' + sign('RSA-SHA256', Buffer.from(jwt), privateKey).toString('base64url'),
-        scope: noPlan ? 'openid' : 'openid chatgpt.tokens.use.direct', access_token: 'secret-original',
+      if (query.get('prompt') === 'consent') planGranted = true
+      return Response.json({ id_token: malformedId ? 'bad.id.token' : jwt + '.' + sign('RSA-SHA256', Buffer.from(jwt), privateKey).toString('base64url'),
+        scope: planGranted ? 'openid chatgpt.tokens.use.direct' : 'openid', access_token: missingAccess ? undefined : 'secret-original',
         refresh_token: 'secret-refresh', expires_in: 2 })
     }
     if (url === issuer + '/.well-known/jwks.json') {
-      return Response.json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'test' }] })
+      return Response.json({ keys: missingKey ? [] : [{ ...publicKey.export({ format: 'jwk' }), kid: 'test' }] })
     }
     if (url === resource + '/models') {
       assert.equal(headers.Authorization, 'Bearer secret-original')
+      if (modelStatus) return new Response('private', { status: modelStatus })
+      if (emptyModels) return Response.json({ models: [] })
       return Response.json({ models: [{ slug: 'sample', visibility: 'list' }, { slug: 'hidden' }] })
     }
     if (url === resource + '/responses/input_tokens') {
@@ -114,25 +125,41 @@ function setup(t, { badNonce, noPlan, switched, refuse } = {}) {
     }
     assert.fail(url)
   })
-  const login = async () => {
-    const result = run({ id: 1, type: 'signin', host, callbackText: 'Return', ...(switched ? { client, subject: 'other' } : {}) })
-    const url = await opened.promise
-    query = url.searchParams
-    assert.equal(url.origin + url.pathname, issuer + '/api/accounts/authorize')
-    assert.equal(query.get('ext_agent_host_id'), host)
-    assert.equal(query.get('client_id'), switched ? client : 'dynamic_agent_client')
-    assert.equal(query.get('code_challenge_method'), 'S256')
-    const callback = new URL(query.get('redirect_uri'))
-    assert.equal(callback.hostname, '127.0.0.1')
-    callback.searchParams.set('state', 'wrong')
-    assert.equal((await local(callback)).status, 400)
-    callback.searchParams.set('state', query.get('state'))
-    callback.searchParams.set('client_id', client)
-    callback.searchParams.set(refuse ? 'error' : 'code', refuse ? 'access_denied' : 'code')
-    assert.equal(await (await local(callback)).text(), 'Return')
-    await result
+  const login = async (saved = switched ? { client, subject: 'other' } : {}) => {
+    opened = Promise.withResolvers()
+    const result = run({ id: 1, type: 'signin', host, callbackText: 'Return',
+      failureText: 'Sign-in failed', planText: 'Allow ChatGPT plan usage', ...saved })
+    let attempt = 0
+    for (;;) {
+      const url = await Promise.race([opened.promise, result])
+      if (!url) break
+      opened = Promise.withResolvers()
+      attempt++
+      assert.ok(attempt <= 2)
+      query = url.searchParams
+      assert.equal(url.origin + url.pathname, issuer + '/api/accounts/authorize')
+      assert.equal(query.get('ext_agent_host_id'), host)
+      assert.equal(query.get('client_id'), attempt === 1 ? saved.client ?? 'dynamic_agent_client' : client)
+      assert.equal(query.get('code_challenge_method'), 'S256')
+      if (attempt === 2 && cancelRetry) {
+        await run({ type: 'cancel', id: 1 })
+        await result
+        break
+      }
+      const callback = new URL(query.get('redirect_uri'))
+      assert.equal(callback.hostname, '127.0.0.1')
+      callback.searchParams.set('state', 'wrong')
+      assert.equal((await local(callback)).status, 400)
+      callback.searchParams.set('state', query.get('state'))
+      if (attempt === 1 && !saved.client && !incomplete) callback.searchParams.set('client_id', client)
+      callback.searchParams.set(refuse ? 'error' : 'code', refuse ? 'access_denied' : 'code-' + attempt)
+      const response = await local(callback)
+      assert.equal(response.status, refuse || incomplete ? 400 : 200)
+      assert.equal(await response.text(), refuse ? 'Allow ChatGPT plan usage' : incomplete ? 'Sign-in failed' : 'Return')
+    }
+    return query
   }
-  return { login, run, events, calls }
+  return { login, run, events, calls, codes }
 }
 
 test('login, scoped model list, refresh rotation, stop, next request and revoke', async t => {
@@ -153,15 +180,83 @@ test('login, scoped model list, refresh rotation, stop, next request and revoke'
   assert.doesNotMatch(JSON.stringify(events), /secret-|private/)
 })
 
-for (const mode of ['badNonce', 'noPlan', 'switched', 'refuse']) {
+for (const [mode, reason] of [
+  ['badNonce', 'sign-in-identity'], ['missingKey', 'sign-in-identity'], ['clock', 'sign-in-clock'],
+  ['switched', 'sign-in-account'], ['noPlan', 'plan'], ['refuse', 'plan'], ['incomplete', 'auth'],
+]) {
   test('reject ' + mode + ' before inference', async t => {
     const { login, calls, events } = setup(t, { [mode]: true })
     await login()
-    assert.equal(events.at(-1).reason, mode === 'noPlan' ? 'plan' : 'auth')
+    assert.equal(events.at(-1).reason, reason)
     assert.ok(!calls.some(url => url.startsWith(resource)))
-    if (mode === 'refuse') assert.equal(calls.length, 0)
+    if (mode === 'refuse' || mode === 'incomplete') assert.equal(calls.length, 0)
+    if (mode !== 'noPlan') assert.ok(!events.some(e => e.type === 'registration'))
   })
 }
+
+test('invalid_grant requests fresh approval with the issued client and never replays the code', async t => {
+  const { login, events, codes } = setup(t, { exchangeErrors: [[400, 'invalid_grant']] })
+  await login()
+  assert.deepEqual(events.map(e => e.type), ['open', 'open', 'registration', 'connected'])
+  const [initial, retry] = events.slice(0, 2).map(e => new URL(e.url).searchParams)
+  assert.equal(retry.has('agent_name_hint'), false)
+  for (const field of ['state', 'nonce', 'code_challenge']) {
+    assert.ok(retry.get(field))
+    assert.notEqual(retry.get(field), initial.get(field))
+  }
+  assert.deepEqual(codes, ['code-1', 'code-2'])
+  assert.doesNotMatch(JSON.stringify(events), /secret-|private/)
+})
+
+for (const [name, options, reason, attempts] of [
+  ['repeated rejection', { exchangeErrors: [[400, {code:'invalid_grant'}], [400, 'invalid_grant']] }, 'sign-in-exchange', 2],
+  ['malformed ID token', { malformedId: true }, 'sign-in-identity', 1],
+  ['missing access token', { missingAccess: true }, 'sign-in-exchange', 1],
+  ['other code error', { exchangeErrors: [[400, 'invalid_client']] }, 'sign-in-exchange', 1],
+  ['exchange outage', { exchangeErrors: [[503, 'unavailable']] }, 'sign-in-exchange', 1],
+  ['rate limit', { exchangeErrors: [[429, 'rate_limit']] }, 'limit', 1],
+  ['account mismatch on retry', { switched: true, exchangeErrors: [[400, 'invalid_grant']] }, 'sign-in-account', 2],
+  ['model access rejected', { modelStatus: 401 }, 'sign-in-models', 1],
+  ['restricted account', { modelStatus: 403 }, 'sign-in-restricted', 1],
+  ['empty model list', { emptyModels: true }, 'sign-in-models', 1],
+]) {
+  test('approved callback stops after ' + name, async t => {
+    const { login, events, codes } = setup(t, options)
+    await login()
+    assert.deepEqual(events.at(-1), { id: 1, type: 'error', reason })
+    assert.equal(codes.length, attempts)
+    assert.doesNotMatch(JSON.stringify(events), /secret-|private/)
+  })
+}
+
+test('cancelling fresh approval stops before the second exchange', async t => {
+  const { login, events, codes } = setup(t, { cancelRetry: true, exchangeErrors: [[400, 'invalid_grant']] })
+  await login()
+  assert.deepEqual(events.map(e => e.type), ['open', 'open'])
+  assert.deepEqual(codes, ['code-1'])
+})
+
+test('an expired refresh grant never launches a browser during a chat', async t => {
+  const { login, run, events } = setup(t, { expiredRefresh: true })
+  await login()
+  await run({ id: 2, type: 'ask', model: 'sample', input: [{ role: 'user', content: 'test' }] })
+  assert.equal(events.filter(e => e.type === 'open').length, 1)
+  assert.deepEqual(events.at(-1), { id: 2, type: 'error', reason: 'auth' })
+})
+
+test('retry requests plan consent only until the saved account grants it', async t => {
+  const { login, events } = setup(t, { noPlan: true })
+  const registration = () => {
+    const { client, subject, reconsent } = events.findLast(e => e.type === 'registration')
+    return { client, subject, reconsent }
+  }
+  assert.equal((await login()).has('prompt'), false)
+  assert.equal(events.at(-1).reason, 'plan')
+  assert.equal((await login(registration())).get('prompt'), 'consent')
+  assert.equal(events.at(-1).type, 'connected')
+  assert.equal((await login(registration())).has('prompt'), false)
+  assert.equal(events.at(-1).type, 'connected')
+})
 
 const response = output => Readable.from([packet({ type: 'response.completed', response: {
   status: 'completed', output,
