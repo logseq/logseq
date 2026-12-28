@@ -173,10 +173,11 @@ let view_tab_menu inst (v : Wr.view_ent) anchor =
       | Some i when i + step >= 0 && i + step < List.length current ->
           (V.ops ()).V.o_move_view inst v.Wr.vu (i + step)
       | _ -> ()) in
+  let editor, has_edits = (V.ops ()).V.o_rename_box inst v in
   P.show_menu ~anchor
     ((* cljs Rename is a dropdown-menu-sub with an inline block-container
         editor, not a flat item *)
-     P.MSub ((I.t "view/rename"), [ P.MCustom (I.t "view/rename", (V.ops ()).V.o_rename_box inst v) ])
+     P.MSub ((I.t "view/rename"), [ P.MCustom (I.t "view/rename", editor, has_edits) ])
      :: (if index > 0 then [ move (I18n.t "view/move-left") (-1) ] else [])
      @ (if index < last then [ move (I18n.t "view/move-right") 1 ] else [])
      @ (* cljs only offers Delete when >1 view exists *)
@@ -199,7 +200,7 @@ let view_tab_menu inst (v : Wr.view_ent) anchor =
 let rename_new_view inst (v : Wr.view_ent) =
   Ui_services.timers_later ~ms:0 (fun () ->
     Option.iter (fun anchor ->
-      P.show_custom ~anchor ~cls:"" ((V.ops ()).V.o_rename_box inst v))
+      P.show_custom ~anchor ~cls:"" (fst ((V.ops ()).V.o_rename_box inst v)))
       (Ui_services.dom_by_id (view_tab_anchor_id inst v)))
 
 let view_tab inst gestures (v_sig : Wr.view_ent Signal.signal) : t =
@@ -309,6 +310,12 @@ let tabs_el inst ~op ~show_actions : t =
     ; show_actions @@ Ui_parts.float_prop Lui_protocol.Opacity ~value_signal:op
         (Ui_components.button ~text:"" ~variant:`ghost ~size:`sm ~label:(I.t "view/add-new-view")
            ~style_class:"ls-add-view"
+           (* Prepared tables can render before their default view is persisted.
+              Its pending reload invalidates an overlapping create request. *)
+           ~disabled:(reactive (fun (s : V.vstate) ->
+             match inst.V.kind with
+             | V.KTagPage _ | V.KPropertyPage _ -> s.views = []
+             | _ -> false) (sig_of inst))
            ~transition:"opacity 300ms ease-in"
            ~height:28 ~min_height:28 ~padding_horizontal:4 ~padding_vertical:2
            ~margin_left:(-4)
@@ -891,7 +898,7 @@ let gallery_menu_items inst =
         [ preset "default" (I.t "view.gallery/default-size")
         ; preset "compact" (I.t "view.gallery/compact-size")
         ; P.MCustom (I.t "view.gallery/custom-size",
-            gallery_custom_size inst cancel_custom_size_persist) ]) ]
+            gallery_custom_size inst cancel_custom_size_persist, (fun () -> false)) ]) ]
 
 let more_actions_anchor_id inst = "vmore-" ^ inst.V.collapse_scope
 

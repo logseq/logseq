@@ -9,8 +9,8 @@ open Promise_ext
 
 
 (* cljs dropdown-menu-item renders its :icon before the title *)
-let icon_item ?(data_attrs = []) ?disabled key label icon_name on_click =
-  Menu_item.el ~key ~label ~data_attrs ?disabled
+let icon_item ?(data_attrs = []) ?disabled ?(destructive = false) key label icon_name on_click =
+  Menu_item.el ~key ~label ~data_attrs ?disabled ~destructive
     ~icon:(Icons.name_ref icon_name)
     ~on_click ()
   |> Ui_components.with_props [Ui_components.Prop.disabled_opacity 0.5]
@@ -45,7 +45,7 @@ let page_items (p : Model.page) =
     if p.page_built_in || String.lowercase_ascii p.page_title = "contents"
        || Ui_services.env_publishing () then []
     else
-      [ icon_item "del" (I18n.t "page/delete") "trash" (fun () ->
+      [ icon_item ~destructive:true "del" (I18n.t "page/delete") "trash" (fun () ->
             match p.page_uuid with
             | Some u ->
                 (* cljs: permanent wording for class/property entities
@@ -199,7 +199,7 @@ let page_items (p : Model.page) =
             Page_ops.open_recycle ()) ]
   else if zoomed_block then fav @ publish_page
   else
-    fav @ rename @ copy_url @ del @ export_page @ publish_page @ public @ convert @ dev
+    fav @ rename @ copy_url @ export_page @ publish_page @ public @ del @ convert @ dev
     @ plugin_items
 
 (* Keep separators and the first/last non-separator graphemes intact. *)

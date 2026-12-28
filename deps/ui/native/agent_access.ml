@@ -138,7 +138,7 @@ let authorize ~implemented g s name args =
   if String.length (J.to_string args) > max_input then reject Limit;
   validate tool.input args;
   (match tool.op with
-   | Discover | Context | Insert | Move | Upsert -> ()
+   | Discover | Context | Insert | Tasks | Move | Upsert -> ()
    | _ -> require_current g s J.Util.(args |> member "context" |> to_string));
   tool, operations
 

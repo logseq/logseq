@@ -1930,10 +1930,10 @@ static id menu_alloc(Class cls) {
   return ((id(*)(Class, SEL))objc_msgSend)(cls, sel_registerName("alloc"));
 }
 
-static id new_menu(const char *title) {
+static id new_menu(id title) {
   return ((id(*)(id, SEL, id))objc_msgSend)(
       menu_alloc(objc_getClass("NSMenu")),
-      sel_registerName("initWithTitle:"), menu_nsstr(title));
+      sel_registerName("initWithTitle:"), title);
 }
 
 static void menu_add_sep(id menu) {
@@ -1967,7 +1967,7 @@ static id menu_add_submenu(id main, const char *title) {
       menu_alloc(objc_getClass("NSMenuItem")),
       sel_registerName("initWithTitle:action:keyEquivalent:"),
       menu_nsstr(title), (SEL)NULL, menu_nsstr(""));
-  id sub = new_menu(title);
+  id sub = new_menu(menu_nsstr(title));
   ((void (*)(id, SEL, id))objc_msgSend)(
       item, sel_registerName("setSubmenu:"), sub);
   ((void (*)(id, SEL, id))objc_msgSend)(
@@ -2011,7 +2011,7 @@ CAMLprim value logseq_native_install_menus(value workspace) {
     const unsigned long modShift = 1UL << 17, modOpt = 1UL << 19,
                         modCmd = 1UL << 20;
 
-    id main = new_menu("");
+    id main = new_menu(menu_nsstr(""));
 
     id appm = menu_add_submenu(main, "Logseq");
     menu_add_item(appm, "About Logseq", "", 0, kMenuAbout);
@@ -3247,10 +3247,9 @@ CAMLprim value logseq_native_software_dispose(value id_v) {
 
 /* ============ in-app native NSMenu popup (experiment) ============
 
-   The app serializes its overlay menus to a JSON spec (see
-   popups_state's cm_native_spec) and hands it here through the
-   "native-menu-popup" host request; we build a real NSMenu whose items
-   carry custom views drawing the Logseq chrome (18px tabler icons,
+   Host_requests converts both Host_interaction.native_menu_spec and
+   "native-menu-popup" requests to a menu_value. We build an NSMenu
+   with standard items or custom views drawing the Logseq chrome (18px tabler icons,
    color dots, right-aligned kbd keycaps, group headers, composite
    swatch/heading rows) and run it modally through
    +[NSMenu popUpContextMenu:withEvent:forView:]. The picked
@@ -3272,7 +3271,7 @@ CAMLprim value logseq_native_software_dispose(value id_v) {
 extern void *objc_autoreleasePoolPush(void);
 extern void objc_autoreleasePoolPop(void *);
 
-/* ---- minimal JSON reader for the host-generated spec ---- */
+/* ---- copy the host-generated menu before releasing the OCaml runtime ---- */
 
 typedef struct {
   double x, y;
@@ -3280,17 +3279,13 @@ typedef struct {
 
 typedef struct jsv jsv;
 struct jsv {
-  int t; /* 'o','a','s','n','b','0' null */
+  int t; /* object, array, string, display text, number, bool, null */
+  CFStringRef text;
   char *s;
   double n;
   jsv **k;
   int nk;
 };
-
-static void js_ws(const char **p) {
-  while (**p == ' ' || **p == '\t' || **p == '\n' || **p == '\r')
-    (*p)++;
-}
 
 static jsv *js_new(int t) {
   jsv *v = calloc(1, sizeof(jsv));
@@ -3303,149 +3298,67 @@ static void js_push(jsv *o, jsv *kid) {
   o->k[o->nk++] = kid;
 }
 
-static void js_utf8(char **b, int *n, int *cap, unsigned cp) {
-  if (*n + 4 >= *cap) {
-    *cap += 64;
-    *b = realloc(*b, *cap);
-  }
-  if (cp < 0x80) (*b)[(*n)++] = (char)cp;
-  else if (cp < 0x800) {
-    (*b)[(*n)++] = (char)(0xc0 | (cp >> 6));
-    (*b)[(*n)++] = (char)(0x80 | (cp & 63));
-  } else if (cp < 0x10000) {
-    (*b)[(*n)++] = (char)(0xe0 | (cp >> 12));
-    (*b)[(*n)++] = (char)(0x80 | ((cp >> 6) & 63));
-    (*b)[(*n)++] = (char)(0x80 | (cp & 63));
-  } else {
-    (*b)[(*n)++] = (char)(0xf0 | (cp >> 18));
-    (*b)[(*n)++] = (char)(0x80 | ((cp >> 12) & 63));
-    (*b)[(*n)++] = (char)(0x80 | ((cp >> 6) & 63));
-    (*b)[(*n)++] = (char)(0x80 | (cp & 63));
-  }
-}
-
-static unsigned js_hex4(const char **p) {
-  unsigned v = 0;
-  for (int i = 0; i < 4; i++) {
-    char c = **p;
-    v <<= 4;
-    if (c >= '0' && c <= '9') v += c - '0';
-    else if (c >= 'a' && c <= 'f') v += c - 'a' + 10;
-    else if (c >= 'A' && c <= 'F') v += c - 'A' + 10;
-    if (*p) (*p)++;
-  }
+static jsv *js_string(value s) {
+  jsv *v = js_new('s');
+  v->s = strdup(String_val(s));
   return v;
 }
 
-static jsv *js_parse(const char **p);
-
-static char *js_string(const char **p) {
-  (*p)++; /* opening quote */
-  char *b = malloc(64);
-  int n = 0, cap = 64;
-  while (**p && **p != '"') {
-    char c = **p;
-    if (c == '\\') {
-      (*p)++;
-      c = **p;
-      switch (c) {
-      case 'n': js_utf8(&b, &n, &cap, '\n'); break;
-      case 't': js_utf8(&b, &n, &cap, '\t'); break;
-      case 'r': js_utf8(&b, &n, &cap, '\r'); break;
-      case 'b': js_utf8(&b, &n, &cap, '\b'); break;
-      case 'f': js_utf8(&b, &n, &cap, '\f'); break;
-      case 'u': {
-        (*p)++;
-        js_utf8(&b, &n, &cap, js_hex4(p));
-        continue;
-      }
-      default: js_utf8(&b, &n, &cap, (unsigned char)c); break;
-      }
-      (*p)++;
-    } else {
-      if (n + 1 >= cap) {
-        cap += 64;
-        b = realloc(b, cap);
-      }
-      b[n++] = c;
-      (*p)++;
+/* Mirrors Host_requests.menu_value. No OCaml allocations or callbacks
+   while walking the spec; the modal popup must not retain OCaml pointers. */
+static jsv *menu_value(value spec) {
+  if (Is_long(spec)) return js_new('0');
+  value arg = Field(spec, 0);
+  switch (Tag_val(spec)) {
+  case 0: { /* Menu_object */
+    jsv *obj = js_new('o');
+    for (; arg != Val_emptylist; arg = Field(arg, 1)) {
+      value pair = Field(arg, 0);
+      js_push(obj, js_string(Field(pair, 0)));
+      js_push(obj, menu_value(Field(pair, 1)));
     }
+    return obj;
   }
-  if (**p == '"') (*p)++;
-  if (n + 1 >= cap) {
-    cap += 1;
-    b = realloc(b, cap);
+  case 1: { /* Menu_array */
+    jsv *array = js_new('a');
+    for (; arg != Val_emptylist; arg = Field(arg, 1))
+      js_push(array, menu_value(Field(arg, 0)));
+    return array;
   }
-  b[n] = 0;
-  return b;
-}
-
-static jsv *js_parse(const char **p) {
-  js_ws(p);
-  char c = **p;
-  if (c == '{') {
-    jsv *o = js_new('o');
-    (*p)++;
-    js_ws(p);
-    while (**p && **p != '}') {
-      jsv *kv = js_new('s');
-      kv->s = js_string(p);
-      js_ws(p);
-      if (**p == ':') (*p)++;
-      js_push(o, kv);
-      js_push(o, js_parse(p));
-      js_ws(p);
-      if (**p == ',') {
-        (*p)++;
-        js_ws(p);
-      }
+  case 2: return js_string(arg); /* Menu_string */
+  case 3: { /* Menu_text */
+    jsv *v = js_new('t');
+    mlsize_t n = Wosize_val(arg);
+    if (!n) {
+      v->text = CFSTR("");
+      return v;
     }
-    if (**p == '}') (*p)++;
-    return o;
-  }
-  if (c == '[') {
-    jsv *a = js_new('a');
-    (*p)++;
-    js_ws(p);
-    while (**p && **p != ']') {
-      js_push(a, js_parse(p));
-      js_ws(p);
-      if (**p == ',') {
-        (*p)++;
-        js_ws(p);
-      }
-    }
-    if (**p == ']') (*p)++;
-    return a;
-  }
-  if (c == '"') {
-    jsv *s = js_new('s');
-    s->s = js_string(p);
-    return s;
-  }
-  if (!strncmp(*p, "true", 4)) {
-    *p += 4;
-    jsv *v = js_new('b');
-    v->n = 1;
+    UniChar *units = malloc(n * sizeof(*units));
+    if (!units) caml_raise_out_of_memory();
+    for (mlsize_t i = 0; i < n; i++) units[i] = Int_val(Field(arg, i));
+    v->text = CFStringCreateWithCharacters(NULL, units, n);
+    free(units);
     return v;
   }
-  if (!strncmp(*p, "false", 5)) {
-    *p += 5;
-    return js_new('b');
+  case 4: { /* Menu_number */
+    jsv *v = js_new('n');
+    v->n = Double_val(arg);
+    return v;
   }
-  if (!strncmp(*p, "null", 4)) {
-    *p += 4;
-    return js_new('0');
+  case 5: { /* Menu_bool */
+    jsv *v = js_new('b');
+    v->n = Bool_val(arg);
+    return v;
   }
-  jsv *v = js_new('n');
-  v->n = strtod(*p, (char **)p);
-  return v;
+  default: caml_invalid_argument("Invalid native menu value");
+  }
 }
 
 static void js_free(jsv *v) {
   if (!v) return;
   for (int i = 0; i < v->nk; i++) js_free(v->k[i]);
   free(v->k);
+  if (v->text) CFRelease(v->text);
   free(v->s);
   free(v);
 }
@@ -3461,6 +3374,11 @@ static jsv *js_get(jsv *o, const char *key) {
 static const char *js_str(jsv *o, const char *key) {
   jsv *v = js_get(o, key);
   return (v && v->t == 's') ? v->s : NULL;
+}
+
+static id js_label(jsv *o) {
+  jsv *label = js_get(o, "label");
+  return label && label->text ? (id)label->text : menu_nsstr("");
 }
 
 static double js_num(jsv *o, const char *key, double d) {
@@ -4062,15 +3980,14 @@ static id mp_row_view(jsv *it, double w, double h, int scroll_mode) {
     else kind = "i";
   }
   mp_set(v, &k_mp_kind, mp_str(kind));
-  const char *label = js_str(it, "label");
-  if (label != NULL) mp_set(v, &k_mp_label, mp_str(label));
+  mp_set(v, &k_mp_label, js_label(it));
   jsv *caps = js_get(it, "kbd");
   if (caps != NULL && caps->t == 'a' && caps->nk > 0) {
     id arr = mp_new("NSMutableArray");
     for (int i = 0; i < caps->nk; i++)
-      if (caps->k[i]->t == 's')
+      if (caps->k[i]->text)
         ((void (*)(id, SEL, id))objc_msgSend)(
-            arr, sel_registerName("addObject:"), mp_str(caps->k[i]->s));
+            arr, sel_registerName("addObject:"), (id)caps->k[i]->text);
     mp_set(v, &k_mp_caps, arr);
   }
   id img = mp_icon(it);
@@ -4154,22 +4071,22 @@ static double mp_item_w(jsv *it, id attrs, id kattrs) {
   if (t == NULL) return 200.0;
   if (!strcmp(t, "sep")) return 200.0;
   if (!strcmp(t, "header")) {
-    const char *l = js_str(it, "label");
-    return 12.0 + (l ? mp_text_w(mp_str(l), kattrs) : 0) + 12.0;
+    id l = js_label(it);
+    return 12.0 + mp_text_w(l, kattrs) + 12.0;
   }
   if (!strcmp(t, "row")) {
     jsv *cells = js_get(it, "cells");
     int n = cells != NULL && cells->t == 'a' ? cells->nk : 1;
     return 28.0 + n * 30.0 + (n - 1) * 8.0;
   }
-  const char *l = js_str(it, "label");
-  double w = 30.0 + (l ? mp_text_w(mp_str(l), attrs) : 0) + 18.0;
+  id l = js_label(it);
+  double w = 30.0 + mp_text_w(l, attrs) + 18.0;
   jsv *caps = js_get(it, "kbd");
   if (caps != NULL && caps->t == 'a' && caps->nk > 0) {
     w += 10.0;
     for (int i = 0; i < caps->nk; i++)
-      if (caps->k[i]->t == 's')
-        w += mp_text_w(mp_str(caps->k[i]->s), kattrs) + 11.0;
+      if (caps->k[i]->text)
+        w += mp_text_w((id)caps->k[i]->text, kattrs) + 11.0;
   }
   if (!strcmp(t, "sub")) w += 14.0;
   return w;
@@ -4192,7 +4109,7 @@ static void mp_add_item(id menu, jsv *it, double w, int scroll_mode) {
   id item = ((id(*)(id, SEL, id, SEL, id))objc_msgSend)(
       mp_alloc("NSMenuItem"),
       sel_registerName("initWithTitle:action:keyEquivalent:"),
-      mp_str(js_str(it, "label")), (SEL)NULL, mp_str(""));
+      js_label(it), (SEL)NULL, mp_str(""));
   long tag = (long)js_num(it, "tag", -1);
   ((void (*)(id, SEL, long))objc_msgSend)(
       item, sel_registerName("setTag:"), tag);
@@ -4202,7 +4119,7 @@ static void mp_add_item(id menu, jsv *it, double w, int scroll_mode) {
   ((void (*)(id, SEL, id))objc_msgSend)(
       item, sel_registerName("setView:"), v);
   if (t != NULL && !strcmp(t, "sub") && !scroll_mode) {
-    id sub = new_menu(js_str(it, "label"));
+    id sub = new_menu(js_label(it));
     jsv *items = js_get(it, "items");
     if (items != NULL && items->t == 'a')
       for (int i = 0; i < items->nk; i++)
@@ -4334,7 +4251,7 @@ static void mp_pin_menu_appearance(id menu) {
 /* build an NSMenu for a spec items array; scroll_mode forces the
    single-scroll-item layout */
 static id mp_build(jsv *items, double w, int scroll_mode, double maxh) {
-  id menu = new_menu("");
+  id menu = new_menu(menu_nsstr(""));
   ((void (*)(id, SEL, double))objc_msgSend)(
       menu, sel_registerName("setMinimumWidth:"), w);
   if (scroll_mode) {
@@ -4420,7 +4337,7 @@ static void mp_select_native_item(id self, SEL cmd, id item) {
                         | ((flags & (1ul << 20)) ? 4 : 0); /* Command */
 }
 
-static id mp_native_items(jsv *items, const char *title, id target) {
+static id mp_native_items(jsv *items, id title, id target) {
   id menu = new_menu(title);
   ((void (*)(id, SEL, int))objc_msgSend)(menu, sel_registerName("setAutoenablesItems:"), 0);
   if (items == NULL || items->t != 'a') return menu;
@@ -4432,12 +4349,11 @@ static id mp_native_items(jsv *items, const char *title, id target) {
       menu_add_sep(menu);
       continue;
     }
-    const char *label = js_str(entry, "label");
-    if (label == NULL) label = "";
+    id label = js_label(entry);
     int submenu = !strcmp(kind, "sub");
     id item = ((id (*)(id, SEL, id, SEL, id))objc_msgSend)(
         mp_alloc("NSMenuItem"), sel_registerName("initWithTitle:action:keyEquivalent:"),
-        mp_str(label), submenu ? NULL : sel_registerName("choose:"), mp_str(""));
+        label, submenu ? NULL : sel_registerName("choose:"), mp_str(""));
     ((void (*)(id, SEL, int))objc_msgSend)(item, sel_registerName("setEnabled:"),
         js_bool(entry, "enabled", 1));
     ((void (*)(id, SEL, long))objc_msgSend)(item, sel_registerName("setState:"),
@@ -4510,7 +4426,7 @@ static int mp_show_native_items(jsv *items, double x, double y, jsv *anchor) {
     objc_registerClassPair(target_class);
   }
   id target = ((id (*)(Class, SEL))objc_msgSend)(target_class, sel_registerName("new"));
-  id menu = mp_native_items(items, "", target);
+  id menu = mp_native_items(items, mp_str(""), target);
   mp_pin_menu_appearance(menu);
   mp_sel = -1;
   mp_selected_modifiers = 0;
@@ -4605,7 +4521,7 @@ CAMLprim value logseq_native_text_menu(value window_v, value x, value y, value t
   id edit = nil;
   if (Bool_val(editing)) {
     ensure_menu_target();
-    edit = new_menu("");
+    edit = new_menu(menu_nsstr(""));
     menu_add_edit_items(edit, false);
   }
   caml_enter_blocking_section();
@@ -4616,21 +4532,16 @@ CAMLprim value logseq_native_text_menu(value window_v, value x, value y, value t
   CAMLreturn(Val_bool(copy));
 }
 
-/* OCaml entry: json spec string -> selected tag (or -1) */
+/* OCaml entry: menu spec -> selected tag (or -1) */
 CAMLprim value logseq_native_menu_popup(value spec_v) {
   CAMLparam1(spec_v);
-  const char *src = String_val(spec_v);
-  const char *p = src;
-  jsv *root = js_parse(&p);
-  int sel = -1;
-  if (root != NULL) {
-    caml_enter_blocking_section();
-    void *pool = objc_autoreleasePoolPush();
-    sel = mp_popup(root);
-    objc_autoreleasePoolPop(pool);
-    caml_leave_blocking_section();
-  }
-  if (root != NULL) js_free(root);
+  jsv *root = menu_value(spec_v);
+  caml_enter_blocking_section();
+  void *pool = objc_autoreleasePoolPush();
+  int sel = mp_popup(root);
+  objc_autoreleasePoolPop(pool);
+  js_free(root);
+  caml_leave_blocking_section();
   CAMLreturn(Val_int(sel));
 }
 

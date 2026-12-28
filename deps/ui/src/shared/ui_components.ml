@@ -38,15 +38,6 @@ let dialog_transition =
 let block_transition =
   "transform 0.3s ease, background-color 0.2s cubic-bezier(0, 1, 0, 1)"
 
-let foldable_control ?key ?on_pointer_enter ?on_pointer_leave
-    ?(retain_scroll_position = false) children : t =
-  let attrs = ["tabindex", "0"] in
-  let attrs = if retain_scroll_position then ("data-retain-scroll-position", "true") :: attrs else attrs in
-  box ?key ?on_pointer_enter ?on_pointer_leave ~data_attrs:attrs
-    ~foreground:"var(--ls-primary-text-color)"
-    ~style_class:"ls-foldable-title-control block-control"
-    ~width:22 ~height:22 ~padding:2 ~margin_top:1 ~margin_left:(-27) children
-
 (* Typed prop binds — see Ui_parts.Prop. *)
 module Prop = Ui_parts.Prop
 
@@ -59,6 +50,16 @@ let with_props (binds : Prop.t list) (elem : t) : t =
   ignore (Ui_parts.standard_kind ctx node);
   List.iter (Prop.set ctx node) binds;
   node)
+
+let foldable_control ?key ?on_pointer_enter ?on_pointer_leave
+    ?(retain_scroll_position = false) children : t =
+  let attrs = ["tabindex", "0"] in
+  let attrs = if retain_scroll_position then ("data-retain-scroll-position", "true") :: attrs else attrs in
+  with_props [Prop.cursor `pointer] @@
+  box ?key ?on_pointer_enter ?on_pointer_leave ~data_attrs:attrs
+    ~foreground:"var(--ls-primary-text-color)"
+    ~style_class:"ls-foldable-title-control block-control"
+    ~width:22 ~height:22 ~padding:2 ~margin_top:1 ~margin_left:(-27) children
 
 let block_bullet_color =
   "var(--lx-gray-08, var(--ls-block-bullet-color, var(--rx-gray-08)))"
@@ -206,8 +207,8 @@ let button_template =
       if textless then bare else match size with `sm -> compact | `lg -> big | _ -> normal in
   let primary = template "hsl(var(--primary) / 0.9)" "hsl(var(--primary-foreground))"
       "hsl(var(--primary))" "hsl(var(--primary-foreground))" 0.9 in
-  let destructive = template "hsl(var(--destructive) / 0.9)" "hsl(var(--destructive-foreground))"
-      "hsl(var(--destructive))" "hsl(var(--destructive-foreground))" 0.9 in
+  let destructive = template Ui_theme.Semantic.danger Ui_theme.Semantic.danger_foreground
+      Ui_theme.Semantic.danger Ui_theme.Semantic.danger_foreground 0.85 in
   let secondary = template "hsl(var(--secondary) / 0.7)" "hsl(var(--secondary-foreground))"
       "hsl(var(--secondary))" "hsl(var(--secondary-foreground))" 0.8 in
   let outline = template "hsl(var(--background))" control_foreground
@@ -1183,7 +1184,10 @@ let menu_item_style =
 
 let destructive_menu_item_style =
   Slot_style.merge menu_item_style
-    (Slot_style.make ~hover_foreground:"var(--color-destructive)" ())
+    (Slot_style.make
+       ~hover_background:Ui_theme.Semantic.danger_bg
+       ~hover_foreground:Ui_theme.Semantic.danger_text
+       ~focus_within_background:Ui_theme.Semantic.danger_bg ())
 
 let property_menu_width = 260
 let property_menu_padding = 6
@@ -1192,12 +1196,15 @@ let styled_menu_item make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_
   let default value fallback = Option.value value ~default:fallback in
   let defaults = if variant = Some `destructive then destructive_menu_item_style else menu_item_style in
   let style = match style with None -> defaults | Some style -> Slot_style.merge defaults style in
+  let default_fg =
+    if variant = Some `destructive then Ui_theme.Semantic.danger_text else "inherit"
+  in
   make ?style:(Some style)
     ?key ?gap ?main:(Some (default main `start)) ?cross
     ?grow ?padding ?padding_horizontal:(Some (default padding_horizontal 8)) ?padding_vertical:(Some (default padding_vertical 6))
     ?margin ?margin_horizontal ?margin_vertical ?margin_top
     ?margin_right ?margin_bottom ?margin_left ?background
-    ?foreground:(Some (default foreground "inherit")) ?border_color ?border_width ?corner_radius:(Some (default corner_radius 4))
+    ?foreground:(Some (default foreground default_fg)) ?border_color ?border_width ?corner_radius:(Some (default corner_radius 4))
     ?width ?height ?min_width ?max_width
     ?min_height ?max_height ?container_relative_frame ?container_relative_frame_inset
     ?accessibility_identifier ?accessibility_identifier_signal ?foreground_signal ?background_signal

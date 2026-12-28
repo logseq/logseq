@@ -734,7 +734,7 @@ let empty_value_button ?data_attrs row ~on_press () : t =
     | Some node_icon -> Icon_picker.icon_el ~size:14. node_icon
     | None ->
         icon ~name:(`app "line-dashed") ~point_size:14
-          ~foreground:"var(--lx-gray-09)" []
+          ~foreground:Ui_theme.Semantic.text_muted []
   in
   Ui_components.with_props [Ui_components.Prop.height_auto]
     (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start
@@ -1672,7 +1672,7 @@ let many_dates_view ~register_control ~hover ctx row : t =
   Lui_elements.row ~gap:4 ~cross:`center ~flex_wrap:`wrap ~min_width:0
     (List.concat_map (fun (index, value) ->
       let label = date_display value in
-      (if index = 0 then [] else [text ~value:"," ~foreground:"var(--lx-gray-09)" []])
+      (if index = 0 then [] else [text ~value:"," ~foreground:Ui_theme.Semantic.text_muted []])
       @ [match D.ref_uuid value with
          | Some uuid -> link ~url:("#/page/" ^ uuid) ~target:`self_ ~text:(reactive label (Settings_state.signal ())) []
          | None when Ui_services.env_publishing () -> text ~value:(reactive label (Settings_state.signal ())) []
@@ -2049,7 +2049,7 @@ let closed_value_view ~panel ?(register_control = true) ?(icon_size = 18.) ~posi
     | None -> [ Ui_components.Prop.hover_background "var(--lx-gray-03)"
               ; Ui_components.Prop.hover_foreground "inherit" ] in
   let render_item index (icon_id, title) =
-    (if index = 0 then [] else [text ~value:"," ~foreground:"var(--lx-gray-09)" []])
+    (if index = 0 then [] else [text ~value:"," ~foreground:Ui_theme.Semantic.text_muted []])
     @ (match icon_id, icons with
        | None, _ -> []
        | Some id, Some (`Single _) ->

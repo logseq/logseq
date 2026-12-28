@@ -260,6 +260,26 @@ let thread_api_get_block_refs config ~(repo : Cli_primitive.repo) ~block_id =
     (thread_api_method "get-block-refs")
     (Vec.of_array [| repo_value repo; Edn_util.int64 block_id |])
 
+let thread_api_get_tag_instance_count config ~repo ~tag_id =
+  (* Use the tag page's visibility and inheritance rules without fetching rows
+     or applying a saved view's filters. *)
+  let options =
+    Edn_util.map_vec
+      (Vec.of_array
+         [|
+           (Edn_util.keyword "view-feature-type", Edn_util.keyword "class-objects");
+           (Edn_util.keyword "view-for-id", Edn_util.int64 tag_id);
+           (Edn_util.keyword "require-uuid?", Edn_util.bool true);
+           (Edn_util.keyword "row-limit", Edn_util.int 0);
+         |])
+  in
+  invoke config (thread_api_method "get-view-data")
+    (Vec.of_array [| repo_value repo; Edn_util.nil; options |])
+  >>= fun view ->
+  match Edn_util.get_int view "count" with
+  | Some count when count >= 0 -> Cli_effect.pure count
+  | _ -> Cli_effect.error (Failure "Worker did not return a tag instance count")
+
 let thread_api_get_e2ee_password config ~refresh_token =
   invoke config
     (thread_api_method "get-e2ee-password")

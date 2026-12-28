@@ -1031,6 +1031,11 @@ let test_reference_preview (h : host) =
           [W.Array [W.kw "resource"; key], W.Map [W.kw "value", path;
              W.kw "watch", W.Map [W.kw "all?", W.Bool false;
                W.kw "keys", W.Array [Subs_state.watch_key_uuid "entity" parent]]]]])
+    | "thread-api/get-page-blocks-tree",[_;W.Int 61;_] ->
+        Js.Promise.resolve (W.Array [W.Map [
+          W.kw "db/id", W.Int 61; W.kw "block/uuid", W.Uuid target;
+          W.kw "logseq.property/heading", W.Bool true;
+          W.kw "block/children", W.Array [summary child "Nested block"] ]])
     | "thread-api/get-page-blocks-tree",_ ->
         if !failed_tree then h.reject_promise "preview tree transport"
         else Js.Promise.resolve (if !empty then W.Array [] else body)
@@ -1074,6 +1079,15 @@ let test_reference_preview (h : host) =
      | Some (repo, _, counts) -> repo = h.repo && Hashtbl.find_opt counts child = Some (Counts.Block_count 3)
      | None -> false);
   Counts.current := saved_counts;
+  let link = {(Test_check.block "link" "") with Model.block_link=Some 61} in
+  let* outline = Ops.fill_embed_children h.repo [] (ref Editor_state.String_set.empty)
+      [Test_check.block ~children:[link] parent "Containing Page"] in
+  check "Initial embed loading places the heading at its host depth and nests its child"
+    (match outline with
+     | [{block_children=[{block_embed_children=[root]; _}]; _}] ->
+         Model.heading_level root = Some 3 &&
+         List.map (fun (b : Model.block) -> b.block_level) root.block_children = [3]
+     | _ -> false);
   let check_embed size =
     requested_counts := [];
     let nested = List.init (size - 2) (fun index ->
@@ -4739,7 +4753,7 @@ let test_code_conversion_focus (h : host) =
            exposes Clear heading); keep query empty so filter does not close. *)
         let block =
           let b = {(Test_check.block "b1" title) with Model.block_display_type=typed} in
-          if command = "clear-heading" then { b with Model.block_heading = Some 2 }
+          if command = "clear-heading" then { b with Model.block_heading = Some (`Level 2) }
           else b in
         stage_page h [block];
         let source = title ^ "/" ^ query in
@@ -5139,6 +5153,13 @@ let test_youtube_timestamp_selection (h : host) =
   |> Js.Promise.catch (fun _ -> Runtime.video_timestamp := previous;
     failwith "YouTube timestamp selection test failed")
 
+let wait_for_quick_add (h : host) uuid =
+  let rec wait remaining =
+    if Dialogs_state.is_open "quick-add" && S.editing_uuid () = Some uuid then Js.Promise.resolve true
+    else if remaining = 0 then Js.Promise.resolve false
+    else let* () = h.wait_ms 10 in wait (remaining - 1) in
+  wait 100
+
 let test_quick_add_opening (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -5164,10 +5185,8 @@ let test_quick_add_opening (h : host) =
     incr acquired; Some (fun () -> incr released));
   A.open_quick_add ();
   A.open_quick_add ();
-  let* () = h.wait_ms 25 in
-  let* () = settle h 40 in
-  check "Quick Add opens its dialog and edits its last existing note"
-    (Dialogs_state.is_open "quick-add" && S.editing_uuid () = Some "quick-note");
+  let* focused = wait_for_quick_add h "quick-note" in
+  check "Quick Add opens its dialog and edits its last existing note" focused;
   let support = !Keymap_data.quick_capture_support in
   let mac = Ui_services.env_is_mac () in
   let chord = EM.key_ev ~shift:true ~meta:mac ~ctrl:(not mac) "l" in
@@ -5317,7 +5336,8 @@ let test_quick_add_reuses_current_user_block (h : host) =
   let* () = Quick_add_state.refresh () in
   check "refresh keeps other authors' notes out of Quick Add"
     (draft_ids () = [ "offline"; "quick-note"; "second" ]);
-  let* () = h.wait_ms 25 in
+  let* focused = wait_for_quick_add h "second" in
+  check "Quick Add focuses the last draft before selecting it" focused;
   reset_editor ();
   A.select_single_in ~scope:"quick-add" "second";
   S.set (fun st -> { st with S.selected = S.String_set.add "nested" st.S.selected });
@@ -5376,7 +5396,8 @@ let test_quick_add_pending_indent (h : host) =
         worker.Worker_client.invoke_fn name args
     | _ -> worker.Worker_client.invoke_fn name args)};
   A.quick_add_open_dialog "qa-page" (tree ());
-  let* () = h.wait_ms 25 in
+  let* focused = wait_for_quick_add h note in
+  check "Quick Add focuses the note before indenting it" focused;
   let move ~shift text =
     Editor_keys.apply_input note (EI.Insert text);
     Editor_keys.apply_input note (EI.Key (EM.key_ev ~shift "Tab", false));
@@ -6752,7 +6773,11 @@ let test_page_block_deep_link (h : host) =
     | "thread-api/get-blocks", [ _; W.Array [ W.Map query ] ]
       when W.get (W.Map query) "id" = Some (W.Uuid uuid) ->
         Js.Promise.resolve
-          (W.List [ W.Map [ W.kw "block", target; W.kw "children", W.Array [] ] ])
+          (W.List [ W.Map [ W.kw "block", target; W.kw "children", W.Array [
+            W.Map [ W.kw "block/uuid", W.Uuid "00000000-0000-4000-8000-000000000302";
+              W.kw "block/parent-uuid", W.Uuid uuid;
+              W.kw "block/title", W.String "Nested heading";
+              W.kw "logseq.property/heading", W.Bool true ] ] ] ])
     | "thread-api/undo-redo-record-ui-state", [ _; W.String payload ] ->
         history_payloads := !history_payloads @ [ payload ];
         Js.Promise.resolve W.Nil
@@ -6766,6 +6791,10 @@ let test_page_block_deep_link (h : host) =
      && (match (Runtime.model ()).Model.route_page with
         | Some page -> page.Model.page_title = "Header 2"
         | None -> false));
+  check "A zoomed child has its structural heading level before the first edit"
+    (match (Runtime.model ()).Model.route_page with
+     | Some {page_blocks=[{block_children=[child]; _}]; _} -> Model.heading_level child = Some 3
+     | _ -> false);
   check "page-block deep link keeps its original hash"
     (Router.parse_hash () = Model.Page_block ("foo", "header 2"));
   let history_state =

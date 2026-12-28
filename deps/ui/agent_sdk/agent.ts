@@ -77,6 +77,11 @@ export interface Operations {
     input: { context: string; key: string; targetId: string; blocks: Array<{ title: string; depth: number }> }
     output: { key: string; changed: Array<string>; revision: string }
   }
+  /** Create unchecked TODO tasks under a page or block. Requires user approval. */
+  createTasks: {
+    input: { context: string; key: string; targetId: string; titles: Array<string> }
+    output: { key: string; changed: Array<string>; revision: string }
+  }
   /** Create a page with null UUID or update a plain block title. Requires user approval. */
   upsertNodes: {
     input: { context: string; key: string; nodes: Array<{ uuid: string | null; title: string }> }

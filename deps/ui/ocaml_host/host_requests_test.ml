@@ -7116,7 +7116,7 @@ let () = with_test_entry (fun () ->
       let child = Model.empty_block ~uuid:"guide-child" ~title:"Child" ~is_page:false in
       let block = {(Model.empty_block ~uuid:"guide-parent" ~title:"Parent" ~is_page:false)
         with Model.block_children=[child;{child with block_uuid=Some "guide-second"}];
-             block_heading=heading;
+             block_heading=Option.map (fun n -> `Level n) heading;
              block_order_list=(if ordered then Some "number" else None);
              block_order_index=(if ordered then Some 1 else None)} in
       let block_state = ref None in
@@ -7178,7 +7178,7 @@ let () = with_test_entry (fun () ->
   let parent = Model.empty_block ~uuid:"flat-parent" ~title:"Parent" ~is_page:false in
   Properties_state.prime_empty_block_areas ["flat-parent"; "flat-child"];
   let row heading =
-    P.Block {block={parent with block_heading=heading; block_children=[child]};
+    P.Block {block={parent with block_heading=Option.map (fun n -> `Level n) heading; block_children=[child]};
       scope="main"; row_key="flat-parent"; header_key="header"; page_uuid=None;
       depth=0; ancestors=[]} in
   let source = ref None in
