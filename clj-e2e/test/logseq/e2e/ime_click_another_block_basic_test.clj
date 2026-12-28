@@ -5,9 +5,10 @@
   the block's yet and nothing is saved mid-composition. Once it has ended
   (the browser commits it as the click takes the focus away, or the IME
   does), the block is saved with the text committed and the editor goes to
-  the block clicked, unless the user has selected blocks meanwhile: that
-  selection stays theirs. A composition that never ends holds nothing: the
-  editor stays usable, and the user can go elsewhere.
+  the block clicked, unless the user has selected (or unselected) blocks
+  meanwhile, even if as before again: that selection stays theirs. A
+  composition that never ends holds nothing: the editor stays usable, and
+  the user can go elsewhere.
   The composition is either Chromium's own IME, driven over the DevTools
   protocol (`Input.imeSetComposition`), as in
   `popup-ime-save-reply-basic-test`, or synthetic composition events, which
@@ -337,6 +338,13 @@
             "the editor stays on the block clicked last")
         (is (= "alpha你好" (db-title a)) "the block composed in has the text committed")))))
 
+(defn- ctrl-click!
+  "Ctrl/Cmd+click on block `id`: selects it, or unselects it if selected."
+  [id]
+  (.click (w/-query (block-content id))
+          (doto (com.microsoft.playwright.Locator$ClickOptions.)
+            (.setModifiers [com.microsoft.playwright.options.KeyboardModifier/CONTROLORMETA]))))
+
 (deftest a-click-mid-composition-then-a-block-selected-keeps-that-selection-with-the-text-saved
   ;; the selection, made since, is where the user is: the click, late,
   ;; doesn't take them from it
@@ -346,9 +354,7 @@
       (let [n (count (ops-sent))]
         (composing! a "alpha")
         (w/click (block-content b))
-        (.click (w/-query (block-content c))
-                (doto (com.microsoft.playwright.Locator$ClickOptions.)
-                  (.setModifiers [com.microsoft.playwright.options.KeyboardModifier/CONTROLORMETA])))
+        (ctrl-click! c)
         (is (ui-is? (format "block %s selected" c) {"selected" [c]})
             (format "the Ctrl/Cmd+click selects block C (%s)" (pr-str (ui-state))))
         (waits-mid-composition! a "alphani" b n)
@@ -359,6 +365,32 @@
           (is (= {"selected" [c] "composing" false} (select-keys s ["selected" "composing"]))
               (format "once the composition ends, block C is still selected (%s)" (pr-str s)))
           (is (not= b (get s "editor")) (format "the editor doesn't go to block B (%s)" (pr-str s))))
+        (is (= "alpha你好" (db-title a)) "the block composed in has the text committed")
+        (is (= "beta" (db-title b)) "the block clicked is as it was")
+        (is (none-saved-with n "alphani") "nothing saved mid-composition")))))
+
+(deftest a-click-mid-composition-then-a-block-selected-and-unselected-goes-no-further-with-the-text-saved
+  ;; nothing selected again, as at the click: the user went on all the same
+  (testing "a composition in block A, a click into block B, block C selected, then unselected (Ctrl/Cmd+click twice), then the composition committed"
+    (let [[a b c] (blocks! ["alpha" "beta" "gamma"])]
+      (edit-at-end! a "alpha")
+      (let [n (count (ops-sent))]
+        (composing! a "alpha")
+        (w/click (block-content b))
+        (ctrl-click! c)
+        (is (ui-is? (format "block %s selected" c) {"selected" [c]})
+            (format "the first Ctrl/Cmd+click selects block C (%s)" (pr-str (ui-state))))
+        (ctrl-click! c)
+        (is (ui-is? "nothing selected" {"selected" []})
+            (format "the second unselects it (%s)" (pr-str (ui-state))))
+        (waits-mid-composition! a "alphani" b n)
+        (is (commit! "你好") "the composition's textarea is still there to end it in")
+        (wait-for-quiet!)
+        (frames! 10)
+        (let [s (ui-state)]
+          (is (= {"editor" a "value" "alpha你好" "selected" [] "composing" false}
+                 (select-keys s ["editor" "value" "selected" "composing"]))
+              (format "once the composition ends, the editor doesn't go to block B: it stays on block A, nothing selected (%s)" (pr-str s))))
         (is (= "alpha你好" (db-title a)) "the block composed in has the text committed")
         (is (= "beta" (db-title b)) "the block clicked is as it was")
         (is (none-saved-with n "alphani") "nothing saved mid-composition")))))

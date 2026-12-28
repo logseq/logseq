@@ -97,6 +97,14 @@
   (state/clear-editor-action!)
   (state/set-editor-in-composition! false))
 
+(defn- select!
+  "The blocks of ids `ids` selected (as Ctrl/Cmd+click selects them), none
+   without ids"
+  [& ids]
+  (reset! (:selection/blocks @state/state)
+          (when (seq ids)
+            (mapv (fn [id] #js {:getAttribute (fn [_] id)}) ids))))
+
 (defn- waiting-on-the-editor?
   "Whether a way out still waits for the editor to be able to save its
    text: for the composition to end, the menu to close, or the edit to end."
@@ -364,31 +372,77 @@
    (editor-clear!)))
 
 (deftest-async a-click-mid-composition-goes-no-further-once-blocks-are-selected-meanwhile
-  (let [*selected (atom [])]
-    (p/do!
-     (p/with-redefs [state/get-selection-block-ids #(deref *selected)]
-       (with-editor
-         []
-         (fn [{:keys [edit! type! did saved editing]}]
-           (p/do!
-            (edit! "b3")
-            (type! " edited")
-            (state/set-editor-in-composition! true)
-            (type! "你")
-            (let [click (editor/<save-to-edit-another-block!)]
-              (p/do!
-               (p/delay 10)
-               (is (= [] (did)) "mid-composition, nothing saved: the click waits")
-               ;; a block selected meanwhile (Ctrl/Cmd+click)
-               (reset! *selected [(random-uuid)])
-               (type! "好")
-               (state/set-editor-in-composition! false)
-               (p/let [go? click]
-                 (is (false? go?) "once it has ended, the click goes no further: the selection is the user's")
-                 (is (= [[:save "b3"]] (did)) "the block is saved all the same")
-                 (is (= ["b3 edited你好"] (saved)) "with the text committed")
-                 (is (= "b3" (editing)) "the editor is still on the block"))))))))
-     (editor-clear!))))
+  (p/do!
+   (with-editor
+     []
+     (fn [{:keys [edit! type! did saved editing]}]
+       (p/do!
+        (edit! "b3")
+        (type! " edited")
+        (state/set-editor-in-composition! true)
+        (type! "你")
+        (let [click (editor/<save-to-edit-another-block!)]
+          (p/do!
+           (p/delay 10)
+           (is (= [] (did)) "mid-composition, nothing saved: the click waits")
+           ;; a block selected meanwhile (Ctrl/Cmd+click)
+           (select! (str (random-uuid)))
+           (type! "好")
+           (state/set-editor-in-composition! false)
+           (p/let [go? click]
+             (is (false? go?) "once it has ended, the click goes no further: the selection is the user's")
+             (is (= [[:save "b3"]] (did)) "the block is saved all the same")
+             (is (= ["b3 edited你好"] (saved)) "with the text committed")
+             (is (= "b3" (editing)) "the editor is still on the block")))))))
+   (select!)
+   (editor-clear!)))
+
+(deftest-async a-click-mid-composition-goes-no-further-once-blocks-are-selected-and-unselected-meanwhile
+  (p/do!
+   (with-editor
+     []
+     (fn [{:keys [edit! type! did saved editing]}]
+       (p/do!
+        (edit! "b3")
+        (type! " edited")
+        (state/set-editor-in-composition! true)
+        (type! "你")
+        (let [click (editor/<save-to-edit-another-block!)]
+          (p/do!
+           (p/delay 10)
+           ;; a block selected, then unselected (Ctrl/Cmd+click twice):
+           ;; none selected, as before
+           (select! (str (random-uuid)))
+           (select!)
+           (type! "好")
+           (state/set-editor-in-composition! false)
+           (p/let [go? click]
+             (is (false? go?) "once it has ended, the click goes no further: the user went on meanwhile")
+             (is (= [[:save "b3"]] (did)) "the block is saved all the same")
+             (is (= ["b3 edited你好"] (saved)) "with the text committed")
+             (is (= "b3" (editing)) "the editor is still on the block")))))))
+   (editor-clear!)))
+
+(deftest-async a-click-mid-composition-goes-on-once-a-selection-of-none-is-cleared
+  ;; the app clearing no selection (none, then nil) isn't the user's doing
+  (p/do!
+   (with-editor
+     []
+     (fn [{:keys [edit! type! did]}]
+       (p/do!
+        (edit! "b3")
+        (reset! (:selection/blocks @state/state) [])
+        (state/set-editor-in-composition! true)
+        (type! "你")
+        (let [click (editor/<save-to-edit-another-block!)]
+          (p/do!
+           (p/delay 10)
+           (reset! (:selection/blocks @state/state) nil)
+           (state/set-editor-in-composition! false)
+           (p/let [go? click]
+             (is (true? go?) "once it has ended, the click goes on")
+             (is (= [[:save "b3"]] (did)) "the block saved first")))))))
+   (editor-clear!)))
 
 (deftest-async a-click-mid-composition-goes-on-at-once-with-no-composition
   (with-editor
@@ -467,6 +521,44 @@
          (p/delay 0)
          (is (= [[:save "b3"]] (did)) "b3's save landed: nothing selected, b4's editor not left")
          (is (= "b4" (editing)) "b4 is still edited"))))))
+
+(deftest-async esc-whose-save-lands-once-blocks-were-selected-and-unselected-leaves-the-editor-selecting-nothing
+  (let [save (p/deferred)]
+    (p/do!
+     (with-editor
+       [save]
+       (fn [{:keys [edit! type! leave! did editing]}]
+         (p/do!
+          (edit! "b3")
+          (type! " edited")
+          (leave! #(editor/escape-editing {:select? true}))
+          ;; a block selected, then unselected (Ctrl/Cmd+click twice):
+          ;; none selected, as before
+          (select! (str (random-uuid)))
+          (select!)
+          (p/resolve! save true)
+          (p/delay 0)
+          (is (= [[:save "b3"] [:clear]] (did))
+              "the save landed, blocks (un)selected since: nothing selected, the editor left")
+          (is (nil? (editing)) "no block edited"))))
+     (select!))))
+
+(deftest-async esc-whose-save-lands-once-a-selection-of-none-is-cleared-selects-the-block
+  ;; the app clearing no selection (none, then nil) isn't the user's doing
+  (let [save (p/deferred)]
+    (with-editor
+      [save]
+      (fn [{:keys [edit! type! leave! did]}]
+        (p/do!
+         (edit! "b3")
+         (reset! (:selection/blocks @state/state) [])
+         (type! " edited")
+         (leave! #(editor/escape-editing {:select? true}))
+         (reset! (:selection/blocks @state/state) nil)
+         (p/resolve! save true)
+         (p/delay 0)
+         (is (= [[:save "b3"] [:select "b3"]] (did))
+             "the save landed: the block selected"))))))
 
 (deftest-async esc-whose-save-lands-on-another-page-leaves-the-editor-selecting-nothing
   (let [save (p/deferred)

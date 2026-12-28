@@ -1,8 +1,8 @@
 (ns logseq.e2e.late-esc-select-basic-test
   "Esc in the editor saves the block and, once that save has landed,
   selects it. Should the user move on meanwhile (edit another block,
-  select blocks, go to another page, open a dialog or the search, even if
-  they close it again), that
+  select or unselect blocks, go to another page, open a dialog or the
+  search, even if all is as it was again), that
   select, late, is left out: it would take them from where they went, and
   close the editor of a block they're typing in, losing what's typed. The
   editor, still in the block's edit, leaves it then, as Esc asks, text
@@ -274,19 +274,40 @@
       (wait-for-quiet!)
       (is (= "alphafresh" (db-title a)) "block A's text typed meanwhile is saved"))))
 
+(defn- ctrl-click!
+  "Ctrl/Cmd+click on block `id`: selects it, or unselects it if selected."
+  [id]
+  (.click (w/-query (block-content id))
+          (doto (com.microsoft.playwright.Locator$ClickOptions.)
+            (.setModifiers [com.microsoft.playwright.options.KeyboardModifier/CONTROLORMETA]))))
+
 (deftest esc-then-blocks-selected-keeps-that-selection
   ;; the click selecting leaves block B in its edit; Esc leaves it
   (testing "Esc in block B, its save's reply held; block A selected (Ctrl/Cmd+click); then the reply"
     (let [[a b] (blocks! ["alpha" "beta"])]
       (typed-then-held! b "beta" " edited" "Escape")
-      (.click (w/-query (block-content a))
-              (doto (com.microsoft.playwright.Locator$ClickOptions.)
-                (.setModifiers [com.microsoft.playwright.options.KeyboardModifier/CONTROLORMETA])))
+      (ctrl-click! a)
       (is (ui-is? (format "block %s selected" a) {"selected" [a]})
           (format "the Ctrl/Cmd+click selects block A (%s)" (pr-str (ui-state))))
       (release-and-settle!)
       (is (ui-is? (format "no editor, block %s still selected" a) {"editor" nil "selected" [a]})
           (format "the reply in, block A's selection is as the user left it, block B's edit left (%s)" (pr-str (ui-state))))
+      (is (= "beta edited" (db-title b)) "block B's text is saved"))))
+
+(deftest esc-then-a-block-selected-and-unselected-leaves-the-editor-selecting-nothing
+  ;; nothing selected again, as at the Esc: the user went on all the same
+  (testing "Esc in block B, its save's reply held; block A selected, then unselected (Ctrl/Cmd+click twice); then the reply"
+    (let [[a b] (blocks! ["alpha" "beta"])]
+      (typed-then-held! b "beta" " edited" "Escape")
+      (ctrl-click! a)
+      (is (ui-is? (format "block %s selected" a) {"selected" [a]})
+          (format "the first Ctrl/Cmd+click selects block A (%s)" (pr-str (ui-state))))
+      (ctrl-click! a)
+      (is (ui-is? "nothing selected" {"selected" []})
+          (format "the second unselects it (%s)" (pr-str (ui-state))))
+      (release-and-settle!)
+      (is (ui-is? "no editor, nothing selected" {"editor" nil "selected" []})
+          (format "the reply in, block B isn't selected: the editor leaves its edit, as Esc asks, selecting nothing (%s)" (pr-str (ui-state))))
       (is (= "beta edited" (db-title b)) "block B's text is saved"))))
 
 (defn- to-another-page-and-back!
@@ -350,6 +371,23 @@
       (util/exit-edit)
       (wait-for-quiet!)
       (is (= "beta edited again" (db-title b)) "block B's text typed meanwhile is saved"))))
+
+(deftest esc-then-another-block-edited-and-back-keeps-the-block-s-new-edit
+  ;; the editor on block B again, as at the Esc, nothing typed: but in an
+  ;; edit of its own, not Esc's to leave
+  (testing "Esc in block B, its save's reply held; a click into block A, then back into B, nothing typed; then the reply"
+    (let [[a b] (blocks! ["alpha" "beta"])]
+      (typed-then-held! b "beta" " edited" "Escape")
+      (w/click (block-content a))
+      (is (ui-is? (format "the editor on block %s" a) {"editor" a "value" "alpha"})
+          (format "the click edits block A (%s)" (pr-str (ui-state))))
+      (w/click (block-content b))
+      (is (ui-is? (format "the editor on block %s" b) {"editor" b "value" "beta edited"})
+          (format "the click edits block B anew (%s)" (pr-str (ui-state))))
+      (release-and-settle!)
+      (is (= {"editor" b "value" "beta edited" "selected" []} (select-keys (ui-state) ["editor" "value" "selected"]))
+          "the reply in, block B is still in its new edit, its text in it, nothing selected")
+      (is (= "beta edited" (db-title b)) "block B's text is saved"))))
 
 (def ^:private search-input-js
   "The search's input: its text, and whether it has the focus."

@@ -1409,6 +1409,17 @@
   ;; the editor to end (`<save-to-edit-another-block!`)
   (atom nil))
 
+(defonce ^:private *selections
+  ;; How many times the blocks selected have changed: blocks selected, then
+  ;; unselected again, are two changes, not none
+  (let [selections (atom 0)
+        ids (fn [blocks] (set (keep #(some-> % (dom/attr "blockid")) blocks)))]
+    (add-watch (:selection/blocks @state/state) ::selections
+               (fn [_ _ old new]
+                 (when (not= (ids old) (ids new))
+                   (swap! selections inc))))
+    selections))
+
 (defn <save-to-edit-another-block!
   "Saves the block being edited before a click into another block has the
    editor edit that one, and resolves to whether it still is to. Text in an
@@ -1420,13 +1431,14 @@
    that takes, nothing else waits on it. It's no longer to if, meanwhile,
    the editor has left that edit or its input is gone, or another such
    click came since: the user, or that click, moved on. Nor if blocks were
-   selected (or unselected) meanwhile: the editor going to the block
-   clicked would take the user from them; the text is saved all the same."
+   selected (or unselected) meanwhile, even if as before again: the editor
+   going to the block clicked would take the user from them; the text is
+   saved all the same."
   []
   (if-not (and (state/editor-in-composition?) (state/get-input))
     (do (save-current-block!) true)
     (let [edit (current-edit)
-          selected (set (state/get-selection-block-ids))
+          selections @*selections
           click (reset! *click-into-another-block (random-uuid))]
       (p/do!
        (<editor-text-saveable edit state/editor-in-composition?)
@@ -1434,7 +1446,7 @@
                   (= click @*click-into-another-block)
                   (state/get-input))
          (save-current-block!)
-         (= selected (set (state/get-selection-block-ids))))))))
+         (= selections @*selections))))))
 
 (defn- leave-edit-once-saved!
   "Saves the block being edited, then, the editor still in that `edit`,
@@ -4364,22 +4376,22 @@
    block's save: a function telling whether, since the Esc, the user has
    moved on, so that select, late, would take them from where they went
    (and close an editor they type in): editing another block, or the same
-   block anew, other blocks selected, another page (route), a dialog or
-   the search opened, even if closed again. The block an arrow key pressed
+   block anew, blocks (un)selected, another page (route), a dialog or
+   the search opened, even if undone again. The block an arrow key pressed
    before the Esc moves to once that save lands (`*moved-once-saved`) is
    the Esc's, as the arrow came first; so is a dialog the Esc's caller
    opens itself (`opens-dialog?`)."
   [opens-dialog?]
   (let [edit (current-edit)
         route (state/get-route-match)
-        selected (set (state/get-selection-block-ids))
+        selections @*selections
         dialog (open-dialog)
         opened (shui-dialog/opened-count)]
     (fn []
       (let [now (current-edit)]
         (not (and (or (= edit now) (= [edit now] @*moved-once-saved))
                   (identical? route (state/get-route-match))
-                  (= selected (set (state/get-selection-block-ids)))
+                  (= selections @*selections)
                   (or opens-dialog?
                       (and (= dialog (open-dialog))
                            (= opened (shui-dialog/opened-count))))))))))
