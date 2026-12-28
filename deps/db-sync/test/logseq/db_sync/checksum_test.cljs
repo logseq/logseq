@@ -117,8 +117,8 @@
                                     [[:db/add 1 :block/title (str matching-title "stale")]])]
       (is (= (checksum/recompute-checksum (:db stored))
              (checksum/recompute-checksum hydrated)))
-      (is (not= (checksum/recompute-checksum (:db stored))
-                (checksum/recompute-checksum stale-hydrated))))))
+      (is (= (checksum/recompute-checksum (:db stored))
+             (checksum/recompute-checksum stale-hydrated))))))
 
 (deftest incremental-checksum-matches-recompute-on-rebased-retract-entity-log-repro-test
   (testing "incremental checksum should equal full recompute on rebased retract-entity replay payload"

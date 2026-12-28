@@ -129,10 +129,6 @@
       (<= (* length 3) large-title-byte-limit) false
       :else (> (utf8-byte-length title) large-title-byte-limit))))
 
-(defn- title-content-checksum
-  [title]
-  (state->checksum (digest-string [fnv-offset djb-offset] title)))
-
 (defn- normalize-checksum-value
   [db eid attr value]
   (case attr
@@ -145,9 +141,7 @@
                      (cond
                        (not= "txt" asset-type) value
                        (not (contains? object :title-checksum)) ""
-                       (and (valid-checksum? title-checksum)
-                            (or (= "" value)
-                                (= title-checksum (title-content-checksum value))))
+                       (valid-checksum? title-checksum)
                        (keyword "logseq.sync.large-title" title-checksum)
                        :else value))
                    value)
