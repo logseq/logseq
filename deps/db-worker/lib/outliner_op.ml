@@ -1072,6 +1072,27 @@ let resolve_input_names temp entries =
   in
   List.map rewrite entries
 
+(* Journals use a date-derived UUID. Resolve the planned target before
+   applying metadata and recording its operations for replay. *)
+let created_page_target db first result =
+  match op_of_entry first, result with
+  | Some ("create-page", [ _; options ]), Wire.Array [ _; Wire.Uuid actual ] ->
+      (match Cljs_map.get options "uuid" with
+       | Some (Wire.Uuid planned) when planned <> actual && entity_of_uuid db planned = None ->
+           let replace = function
+             | Wire.Uuid id when id = planned -> Wire.Uuid actual
+             | id -> id
+           in
+           (fun entry ->
+             match op_of_entry entry with
+             | Some (("batch-set-property" | "batch-remove-property"
+                     | "batch-delete-property-value") as op, targets :: args) ->
+                 let ids = Wire.Array (List.map replace (Wire.as_seq targets)) in
+                 Wire.Array [ Wire.Keyword op; Wire.Array (ids :: args) ]
+             | _ -> entry)
+       | _ -> Fun.id)
+  | _ -> Fun.id
+
 (* apply-ops! — collect temporary semantic ops, then commit once through
    the registered worker pipeline and batch-owned orphan finalizer. *)
 let apply_ops_batch ?(resolve_names = false) (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
@@ -1193,8 +1214,7 @@ let apply_ops_batch ?(resolve_names = false) (conn : conn) raw_entries (opts : W
             entries
           end else raw_entries
         in
-        List.iter
-          (fun entry ->
+        let apply_entry entry =
             match op_of_entry entry with
             | Some (wire_op, args) -> (
                 let before_parse = !collected in
@@ -1276,8 +1296,14 @@ let apply_ops_batch ?(resolve_names = false) (conn : conn) raw_entries (opts : W
                     semantic_ops := e :: !semantic_ops
                 | _ when raw_batch -> record_tx db_before_op before_op
                 | _ -> ())
-            | None -> ())
-          raw_entries;
+            | None -> ()
+        in
+        (match raw_entries with
+         | [] -> ()
+         | first :: rest ->
+             apply_entry first;
+             let resolve_target = created_page_target (Conn.db temp) first !result_ref in
+             List.iter (fun entry -> apply_entry (resolve_target entry)) rest);
         (match Cljs_map.get opts' "additional-tx" with
          | Some (Wire.Array txs) | Some (Wire.List txs) when txs <> [] ->
              let before = !collected in
