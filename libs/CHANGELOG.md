@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `Editor.insertBlock`, `appendBlockInPage`, `prependBlockInPage`, and `insertBatchBlock` accept an `embed` option (UUID, page name, or entity id) to create DB-graph node embeds.
+
 ## [0.3.6]
 
 ### Fixed

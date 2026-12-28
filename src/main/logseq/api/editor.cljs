@@ -260,7 +260,7 @@
   (this-as this
            (p/let [block (<get-block id)]
              (when-let [block-uuid (:block/uuid block)]
-               (p/let [{:keys [before start end sibling customUUID properties autoOrderedList schema]} (bean/->clj opts)
+               (p/let [{:keys [before start end sibling customUUID properties autoOrderedList schema embed]} (bean/->clj opts)
                        custom-uuid (or customUUID (:id properties))
                        custom-uuid (when custom-uuid (sdk-utils/uuid-or-throw-error custom-uuid))
                        existing-custom-block (when custom-uuid (<get-block custom-uuid {:children? false}))
@@ -289,7 +289,8 @@
                               :end? end
                               :edit-block? false
                               :custom-uuid custom-uuid
-                              :ordered-list? (if (boolean? autoOrderedList) autoOrderedList false)}]
+                              :ordered-list? (if (boolean? autoOrderedList) autoOrderedList false)
+                              :embed embed}]
                  (db-based-api/insert-block this content properties schema opts'))))))
 
 (def insert_batch_block
