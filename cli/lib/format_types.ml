@@ -316,11 +316,16 @@ let is_task_keyword_value_label label =
 let task_date_text key value =
   match strip_leading_colon key with
   | "logseq.property/scheduled" | "logseq.property/deadline" ->
-      (* Date-only task inputs are parsed at midnight UTC. *)
       Option.map
         (fun ms ->
-          let year, month, day, _, _, _ =
-            Time.utc_date_time (Time.time_of_epoch_ms ms)
+          let time = Time.time_of_epoch_ms ms in
+          (* CLI date-only inputs use UTC midnight. File graph imports use
+             local midnight with an optional time of day. *)
+          let year, month, day =
+            if Int64.rem ms 86_400_000L = 0L then
+              let year, month, day, _, _, _ = Time.utc_date_time time in
+              (year, month, day)
+            else Time.local_date time
           in
           Printf.sprintf "%04d-%02d-%02d" year month day)
         (Edn_util.as_int64 value)
