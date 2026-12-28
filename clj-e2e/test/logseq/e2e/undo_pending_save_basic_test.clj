@@ -9,11 +9,15 @@
   of them undo as many steps, none swallowed or doubled; a redo redoes the
   last. Text typed after Ctrl+Z, the reply still held, is kept: with the
   save quick, it's typed in the editor the undo opens, then saved; so, once
-  the undo is done, it's in that editor and saved, the same steps in the
-  history. The editor stays usable while the save is held, and nothing is
-  undone until it's in. These tests hold the db worker's replies to the
-  saves of a block's text, as a busy worker would be late with them. (The
-  harness is `leave-paths-rest-save-reply-basic-test`'s.)"
+  the undo is done, it's typed again in that editor and saved, the same
+  steps in the history, when it's text typed, or deleted with Backspace,
+  at the caret. Anything else typed after Ctrl+Z (a selection replaced, a
+  paste, an IME composition, a pair the editor puts in) the editor might
+  do otherwise there: the editor's text is kept as typed, and saved, a
+  step of its own. The editor stays usable while the save is held, and
+  nothing is undone until it's in. These tests hold the db worker's
+  replies to the saves of a block's text, as a busy worker would be late
+  with them. (The harness is `leave-paths-rest-save-reply-basic-test`'s.)"
   (:require [clojure.string :as string]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [logseq.e2e.assert :as assert]
@@ -23,7 +27,8 @@
             [logseq.e2e.playwright-page :as pw-page]
             [logseq.e2e.util :as util]
             [wally.main :as w])
-  (:import [com.microsoft.playwright Keyboard$TypeOptions]))
+  (:import [com.google.gson JsonObject]
+           [com.microsoft.playwright Keyboard$TypeOptions]))
 
 (def ^:private hold-replies-js
   "Init script: counts the app's requests to the db worker to apply outliner
@@ -305,13 +310,14 @@
 (defn- esc-then!
   "From the history (`history!`), edits beta, types \" three\" and presses
   Esc, which saves it, then leaves the editor; then does `steps`, each
-  text typed, or `[key n]`, a key pressed `n` times. With `held?`, the
-  reply to Esc's save held until then: the editor is still open, the text
-  typed in it, the keys pressed there; without, each key's undo or redo
-  done before the next step. Returns what's observed once all is in and
-  the editor's text saved, then after each of `then` pressed (each
-  `[key n]`), and the blocks' ids."
-  [held? steps & [then]]
+  text typed, `[key n]`, a key pressed `n` times, or a function, called.
+  With `held?`, the reply to Esc's save held until then: the editor is
+  still open, the text typed in it (`while-held`, by default the texts of
+  `steps` after beta's), the keys pressed there; without, each key's undo
+  or redo done before the next step. Returns what's observed once all is
+  in and the editor's text saved, then after each of `then` (each text
+  typed, or `[key n]` pressed), and the blocks' ids."
+  [held? steps & [then while-held]]
   (let [ids (history!)
         [_a b] ids]
     (edit-at-end! b "beta one two")
@@ -322,19 +328,19 @@
       (held! b "beta one two three")
       (settled!))
     (doseq [step steps]
-      (if (string? step)
-        (type! step)
-        (let [[key n] step]
-          (presses! key n)
-          ;; the save quick, the undo is done at once: what's typed next
-          ;; is typed after it (on a busy machine, the undo's own reply is
-          ;; late, and the keys typed meanwhile go to the editor it replaces)
-          (when-not held?
-            (settled!)))))
+      (cond
+        (string? step) (type! step)
+        (fn? step) (step)
+        :else (let [[key n] step] (presses! key n)))
+      ;; the save quick, the undo is done at once: what's typed next is
+      ;; typed after it (on a busy machine, the undo's own reply is late,
+      ;; and the keys typed meanwhile go to the editor it replaces)
+      (when-not (or held? (string? step))
+        (settled!)))
     (when held?
       (frames! 10)
       (is (= "beta one two three" (db-title b)) "while the save's reply is held, nothing is undone")
-      (is (= {"editor" b "value" (apply str "beta one two three" (filter string? steps))}
+      (is (= {"editor" b "value" (or while-held (apply str "beta one two three" (filter string? steps)))}
              (select-keys (ui-state) ["editor" "value"]))
           "while the save's reply is held, the editor is still open, all the text typed in it")
       (release!))
@@ -343,8 +349,10 @@
     (let [first-seen (observed ids)]
       {:ids ids
        :seen (into [first-seen]
-                   (for [[key n] then]
-                     (do (presses! key n)
+                   (for [step then]
+                     (do (if (string? step)
+                           (type! step)
+                           (let [[key n] step] (presses! key n)))
                          (settled!)
                          (saved!)
                          (observed ids))))})))
@@ -357,14 +365,18 @@
   `[key n]`), or with `:steps`, those steps, with the save quick, the
   control, then with its reply held; checks both see the same, and that
   the control saw `want` (each of what's observed, in turn: its title, and
-  the block the editor is on; and its text, if `want` has it)."
+  the block the editor is on; and its text, if `want` has it). The
+  editor's text while the reply is held: `while-held`, if given (see
+  `esc-then!`)."
   ([keys then want]
    (same-as-the-fast-save! (cons "fresh" keys) then want :steps))
   ([steps then want _]
+   (same-as-the-fast-save! steps then want :steps nil))
+  ([steps then want _ while-held]
    (let [control (:seen (esc-then! false steps then))
          ;; on a page of its own
          _ (fixtures/create-page)
-         held (:seen (esc-then! true steps then))]
+         held (:seen (esc-then! true steps then while-held))]
      (is (= want (mapv #(select-keys %1 (keys %2)) control want))
          (format "the control, the save quick (%s)" (pr-str control)))
      (is (= (count want) (count control)) "the control: as much observed as wanted")
@@ -448,6 +460,176 @@
                             [{"title" "beta one two three kept" "editor" "beta" "value" "beta one two three kept"}
                              {"title" "beta one two three" "editor" "beta" "value" "beta one two three"}]
                             :steps)))
+
+;; ---------------------------------------------------------------------------
+;; What's typed after Ctrl+Z, the reply held, that the editor the undo
+;; opens might do otherwise (a selection replaced, a paste, an IME
+;; composition, a pair put in, a key other than a character or Backspace)
+;; isn't typed again there: the editor's text is kept as typed, in its
+;; block, the caret where it was, and saved, a step of its own. All of the
+;; text replaced, that's the control's text; typed at the caret, it's the
+;; text as typed, what the undo took out in it, and Ctrl+Z then undoes
+;; that save, as with the save quick it undoes the typing's. Text typed,
+;; or deleted with Backspace, at the caret, nothing else, is typed again in
+;; the editor the undo opens, as above: emoji, and Backspace there, too;
+;; the spaces typed last kept, to type next to
+
+(def ^:private select-all ["ControlOrMeta+a" 1])
+
+(def ^:private clipboard-holds-js
+  "True once the system clipboard reads `want` (as `logseq.e2e.block`'s)."
+  "(want) => {
+     navigator.clipboard.readText().then(t => { window.__e2eClipboard = t; }, () => {});
+     return window.__e2eClipboard === want;
+   }")
+
+(defn- pasted
+  "A step: puts `text` in the clipboard, pastes it in the editor with
+  Ctrl+V, and waits for the editor to hold it (the app reads the clipboard
+  async)."
+  [text]
+  (fn []
+    (util/page-value "the clipboard: forget the read before, and write"
+                     "(t) => { window.__e2eClipboard = undefined; return navigator.clipboard.writeText(t); }"
+                     text)
+    (util/wait-for-page-fn! (format "the clipboard holds %s" text) clipboard-holds-js text)
+    (b/paste)
+    (util/wait-for-page-fn! (format "the editor holds %s, pasted" text)
+                            "(t) => { const e = document.querySelector('.editor-wrapper textarea');
+                                      return !!e && e.value.includes(t); }"
+                            text)))
+
+(defn- ime-typed
+  "A step: an IME composes `composing` in the editor, then commits
+  `committed`."
+  [composing committed]
+  (fn []
+    (let [cdp (.newCDPSession (.context (w/get-page)) (w/get-page))]
+      (.send cdp "Input.imeSetComposition"
+             (doto (JsonObject.)
+               (.addProperty "text" ^String composing)
+               (.addProperty "selectionStart" (int (count composing)))
+               (.addProperty "selectionEnd" (int (count composing)))))
+      (frames! 3)
+      (.send cdp "Input.insertText" (doto (JsonObject.) (.addProperty "text" ^String committed)))
+      (frames! 3)
+      (.detach cdp))))
+
+(defn- seen-both
+  "Runs `esc-then!` with `steps` and `then`, the save quick, the control,
+  then its reply held, the editor's text `while-held` meanwhile: what each
+  observed."
+  [steps then while-held]
+  (let [control (:seen (esc-then! false steps then))
+        ;; on a page of its own
+        _ (fixtures/create-page)
+        held (:seen (esc-then! true steps then while-held))]
+    {:control control :held held}))
+
+(deftest esc-then-an-undo-then-all-the-text-replaced-while-the-save-reply-is-held-keeps-it-as-typed
+  (testing "Esc, Ctrl+Z, Ctrl+A, the same text typed again, before the save's reply; then Ctrl+Z, Ctrl+Shift+Z"
+    ;; the text in the editor is the same as when Ctrl+Z was pressed, but
+    ;; typed after it: with the save quick, it replaces the undone text
+    (let [{:keys [control held]} (seen-both [[undo 1] select-all "beta one two three"] [[undo 1] [redo 1]]
+                                            "beta one two three")]
+      (is (= [{"title" "beta one two three" "editor" "beta" "value" "beta one two three"}
+              {"title" "beta one two" "editor" "beta" "value" "beta one two"}
+              {"title" "beta one two three" "editor" "beta" "value" "beta one two three"}]
+             (mapv #(select-keys % ["title" "editor" "value"]) control))
+          (format "the control, the save quick (%s)" (pr-str control)))
+      (is (= control held)
+          (format "the save's reply held, the text typed after Ctrl+Z kept, as with the save quick (%s)"
+                  (pr-str held))))))
+
+(defn- kept-as-typed!
+  "`seen-both` for `steps` typed after Ctrl+Z, then Ctrl+Z: checks the
+  control saw `control-want` then the undone text, and with the reply
+  held, the editor's text as typed, `as-typed`, in the editor and saved,
+  the caret at its end; then the same as the control (Ctrl+Z undoes the
+  save of that text, as it undoes the control's)."
+  [steps as-typed control-want]
+  (let [{:keys [control held]} (seen-both (into [[undo 1]] steps) [[undo 1]] as-typed)
+        text #(select-keys % ["title" "editor" "value"])]
+    (is (= [{"title" control-want "editor" "beta" "value" control-want}
+            {"title" "beta one two" "editor" "beta" "value" "beta one two"}]
+           (mapv text control))
+        (format "the control, the save quick (%s)" (pr-str control)))
+    (is (= {"title" as-typed "editor" "beta" "value" as-typed "caret" (count as-typed)}
+           (select-keys (first held) ["title" "editor" "value" "caret"]))
+        (format "the save's reply held: the text typed after Ctrl+Z kept as typed, in the editor and saved (%s)"
+                (pr-str held)))
+    (is (= (mapv text (rest control)) (mapv text (rest held)))
+        "then Ctrl+Z undoes the save of that text, as with the save quick")))
+
+(deftest esc-then-an-undo-then-a-paste-while-the-save-reply-is-held-keeps-it-as-typed
+  (testing "Esc, Ctrl+Z, Ctrl+A, a paste, before the save's reply: as with the save quick"
+    (let [{:keys [control held]} (seen-both [[undo 1] select-all (pasted "pasted words")] [[undo 1]]
+                                            "pasted words")]
+      (is (= [{"title" "pasted words" "editor" "beta" "value" "pasted words"}
+              {"title" "beta one two" "editor" "beta" "value" "beta one two"}]
+             (mapv #(select-keys % ["title" "editor" "value"]) control))
+          (format "the control, the save quick (%s)" (pr-str control)))
+      (is (= control held) (format "the save's reply held: as with the save quick (%s)" (pr-str held)))))
+  ;; on a page of its own
+  (fixtures/create-page)
+  (testing "Esc, Ctrl+Z, a space and a paste at the caret, before the save's reply: kept as typed"
+    (kept-as-typed! [" " (pasted "pasted")] "beta one two three pasted" "beta one two pasted")))
+
+(deftest esc-then-an-undo-then-an-ime-composition-while-the-save-reply-is-held-keeps-it-as-typed
+  (testing "Esc, Ctrl+Z, Ctrl+A, an IME composition, before the save's reply: as with the save quick"
+    (let [{:keys [control held]} (seen-both [[undo 1] select-all (ime-typed "にほん" "日本")] [[undo 1]]
+                                            "日本")]
+      (is (= [{"title" "日本" "editor" "beta" "value" "日本"}
+              {"title" "beta one two" "editor" "beta" "value" "beta one two"}]
+             (mapv #(select-keys % ["title" "editor" "value"]) control))
+          (format "the control, the save quick (%s)" (pr-str control)))
+      (is (= control held) (format "the save's reply held: as with the save quick (%s)" (pr-str held)))))
+  ;; on a page of its own
+  (fixtures/create-page)
+  (testing "Esc, Ctrl+Z, an IME composition at the caret, before the save's reply: kept as typed"
+    (kept-as-typed! [(ime-typed "にほん" "日本")] "beta one two three日本" "beta one two日本")))
+
+(deftest esc-then-an-undo-then-a-pair-typed-while-the-save-reply-is-held-keeps-it-as-typed
+  (testing "Esc, Ctrl+Z, Ctrl+A, Backspace, \"(x\", the editor putting in the pair, before the save's reply: as with the save quick"
+    ;; (no Ctrl+Z after: the control, on a busy machine, may save the
+    ;; empty block a step of its own before the pair's typed)
+    (let [{:keys [control held]} (seen-both [[undo 1] select-all ["Backspace" 1] "(x"] []
+                                            "(x)")]
+      (is (= [{"title" "(x)" "editor" "beta" "value" "(x)" "caret" 2}]
+             (mapv #(select-keys % ["title" "editor" "value" "caret"]) control))
+          (format "the control, the save quick (%s)" (pr-str control)))
+      (is (= control held) (format "the save's reply held: as with the save quick (%s)" (pr-str held)))))
+  ;; on a page of its own
+  (fixtures/create-page)
+  (testing "Esc, Ctrl+Z, \" (x\" at the caret, before the save's reply: kept as typed"
+    (let [{:keys [control held]} (seen-both [[undo 1] " (x"] [[undo 1]] "beta one two three (x)")]
+      (is (= {"title" "beta one two (x)" "editor" "beta" "value" "beta one two (x)"}
+             (select-keys (first control) ["title" "editor" "value"]))
+          (format "the control, the save quick (%s)" (pr-str control)))
+      (is (= {"title" "beta one two three (x)" "editor" "beta" "value" "beta one two three (x)"
+              "caret" (dec (count "beta one two three (x)"))}
+             (select-keys (first held) ["title" "editor" "value" "caret"]))
+          (format "the save's reply held: kept as typed, the caret where it was (%s)" (pr-str held)))
+      (is (= (map #(select-keys % ["title" "editor" "value"]) (rest control))
+             (map #(select-keys % ["title" "editor" "value"]) (rest held)))
+          "then Ctrl+Z undoes the save of that text, as with the save quick"))))
+
+(deftest esc-then-an-undo-then-emoji-and-backspace-while-the-save-reply-is-held-are-typed-again-as-with-the-save-quick
+  (testing "Esc, Ctrl+Z, \" ok 😀👍\", Backspace, before the save's reply; then Ctrl+Z"
+    (same-as-the-fast-save! [[undo 1] " ok 😀👍" ["Backspace" 1]] [[undo 1]]
+                            [{"title" "beta one two ok 😀" "editor" "beta" "value" "beta one two ok 😀"}
+                             {"title" "beta one two" "editor" "beta" "value" "beta one two"}]
+                            :steps "beta one two three ok 😀")))
+
+(deftest esc-then-an-undo-then-backspace-past-the-caret-and-typing-while-the-save-reply-is-held-are-typed-again-as-with-the-save-quick
+  (testing "Esc, Ctrl+Z, Backspace twice, \" kept \", before the save's reply; then \"x\" typed, Ctrl+Z"
+    ;; Backspace deletes the text the undo leaves before the caret, and the
+    ;; space typed last is there to type next to
+    (same-as-the-fast-save! [[undo 1] ["Backspace" 2] " kept "] ["x" [undo 1]]
+                            [{"title" "beta one t kept" "editor" "beta" "value" "beta one t kept "}
+                             {"title" "beta one t kept x" "editor" "beta" "value" "beta one t kept x"}
+                             {"title" "beta one t kept" "editor" "beta"}]
+                            :steps "beta one two thr kept ")))
 
 ;; ---------------------------------------------------------------------------
 ;; No hang: the undo waits for the save's reply, the editor usable meanwhile
