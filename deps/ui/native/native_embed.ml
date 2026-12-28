@@ -541,7 +541,7 @@ let maybe_autoload_plugins () =
    Entity ids cannot route: they are local to a session. *)
 let plugin_navigation_hook (target : Plugin_protocol.navigation_target) =
   let navigate target =
-    if Runtime.repo () <> "" then Sidebar_state.navigate_to_page target in
+    if Runtime.repo () <> "" then Page_navigation.navigate_to_page target in
   match target with
   | Navigate_journal date ->
       (* The title route creates a journal that does not exist yet. *)

@@ -16,11 +16,19 @@
  (modes native)
  (libraries logseq_ui_native unix threads.posix))
 
-(executable
- (name ui_probe)
- (modules ui_probe)
- (modes native)
+(copy_files ../../../../core_plugins/browser/test/browser_probe.ml)
+(copy_files ../../../../core_plugins/chats/test/chats_probe.ml)
+
+(library
+ (name probe_support)
+ (modules probe_support)
  (libraries logseq_ui_native unix threads.posix))
+
+(executables
+ (names ui_probe browser_probe chats_probe)
+ (modules ui_probe browser_probe chats_probe)
+ (modes native)
+ (libraries probe_support logseq_ui_native unix threads.posix))
 
 (executable
  (name package_probe)
@@ -45,3 +53,18 @@
  (modules local_services_probe)
  (modes native)
  (libraries logseq_ui_native unix threads.posix))
+
+
+(copy_files ../../../../core_plugins/layout/test/layout_provider_test.ml)
+(copy_files ../../../../core_plugins/flashcards/test/flashcards_provider_test.ml)
+
+(library
+ (name workspace_bench)
+ (modules workspace_bench)
+ (libraries logseq_ui_native unix))
+
+(tests
+ (names layout_provider_test flashcards_provider_test)
+ (modules layout_provider_test flashcards_provider_test)
+ (modes native)
+ (libraries workspace_bench logseq_ui_native unix threads.posix))

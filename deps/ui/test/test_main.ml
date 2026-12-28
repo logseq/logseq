@@ -3,8 +3,6 @@
 
 open Test_check
 
-let () = Layout_model_test.force
-
 (* pin the suite to a macOS platform string — decorate_binding renders
    mod as ⌘ on mac and ctrl elsewhere; node's real navigator.platform
    reports the host OS, making the check host-dependent *)
@@ -27,91 +25,6 @@ let test_clipboard_text () : string =
   [%mel.raw "globalThis.__luiTestClipboardText || ''"]
 
 let () = Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files
-
-(* Regression harness for layout scroll restoration: the scroller clamps like
-   a short DOM page, while timers are pumped manually so the stale retry runs
-   at the exact navigation boundary. *)
-let test_layout_scroll_restore_retry () =
-  let module L = Layout_model in
-  let initial = L.of_page (L.Page "short") in
-  let layout = L.set_scroll initial (L.active initial).focus 720. in
-  let scheduler = Signal.scheduler () in
-  let st =
-    { Layout_state.layout = Signal.state scheduler layout
-    ; preview = Signal.state scheduler None
-    ; canvas_width = Signal.state scheduler 0
-    ; gen = Signal.state scheduler 0
-    ; repo = None
-    ; last_synced_route = None
-    ; enabled = true
-    ; restore_pending = false
-    ; persisted_layout = layout
-    }
-  in
-  let scroller = Stub_dom.make_element "div" in
-  let scroll = ref 0. and scroll_max = ref 0. in
-  let descriptor = Js.Json.object_ (Js.Dict.empty ()) in
-  Stub_dom.set_field descriptor "configurable" true;
-  Stub_dom.set_field descriptor "get" (fun () -> !scroll);
-  Stub_dom.set_field descriptor "set"
-    (fun v -> scroll := Float.max 0. (Float.min v !scroll_max));
-  Stub_dom.define_prop scroller "scrollTop" descriptor;
-  Stub_dom.set_field scroller "clientHeight" 200.;
-  Stub_dom.set_field scroller "scrollHeight" 500.;
-  scroll_max := 300.;
-  let document = Stub_dom.document () and window = Stub_dom.window () in
-  let previous_by_id : string -> Js.Json.t = Stub_dom.get_field document "getElementById" in
-  let previous_timeout : (unit -> unit) -> int -> int = Stub_dom.get_field window "setTimeout" in
-  let pending = Queue.create () and delay = ref None in
-  Stub_dom.set_field document "getElementById"
-    (fun id -> if id = "main-content-container" then scroller else previous_by_id id);
-  Stub_dom.set_field window "setTimeout"
-    (fun f ms ->
-      delay := Some ms;
-      Queue.add f pending;
-      Queue.length pending);
-  let previous_hash = Ui_services.nav_hash () in
-  let restore () =
-    Ui_services.nav_replace_hash previous_hash;
-    Stub_dom.set_field document "getElementById" previous_by_id;
-    Stub_dom.set_field window "setTimeout" previous_timeout
-  in
-  let run_timer () = (Queue.take pending) () in
-  Fun.protect
-    ~finally:restore
-    (fun () ->
-      Ui_services.nav_replace_hash "#/page/short";
-      Layout_state.pane_loaded st (L.active layout).focus;
-      check "loading the main pane cache does not compete with route restoration"
-        (Queue.is_empty pending);
-      Layout_state.route_committed st (Model.Page "short");
-      check "the committed route restores on the next turn" (!delay = Some 0);
-      run_timer ();
-      check "a short page backs off between retries" (!delay = Some 60);
-      check "the growing page never jumps to a partial bottom"
-        ((Stub_dom.get_field scroller "scrollTop" : float) = 0.);
-      scroll_max := 1000.;
-      Stub_dom.set_field scroller "scrollHeight" 1200.;
-      run_timer ();
-      check "a ready page lands on the saved offset" (!scroll = 720.);
-      scroll := 0.;
-      Stub_dom.set_field scroller "scrollHeight" 500.;
-      Layout_state.route_committed st (Model.Page "short");
-      run_timer ();
-      Stub_dom.set_field scroller "scrollHeight" 1200.;
-      Ui_services.nav_replace_hash "#/page/long?anchor=ls-block-b";
-      Layout_state.sync_pane_from_route st (Model.Page "long");
-      run_timer ();
-      check "a stale scroll retry cannot cross into another visit"
-        ((Stub_dom.get_field scroller "scrollTop" : float) = 0.);
-      scroll := 120.;
-      Layout_state.route_committed st (Model.Page "long");
-      check "a fresh deep link leaves the anchor reveal in control" (Queue.is_empty pending);
-      Layout_state.route_committed ~context:Layout_state.Stored_position st (Model.Page "long");
-      run_timer ();
-      check "returning to a stored anchor restores an intentional zero" (!scroll = 0.))
-
-let () = test_layout_scroll_restore_retry ()
 
 (* Consume the native benchmark's Transit rows through the palette's actual
    visibility and grouping logic. Only selectable node UUIDs are scored. *)
@@ -310,12 +223,6 @@ let outcome_tag = function
   | Editor_cmds.Unimplemented c -> "unimplemented:" ^ c
   | Editor_cmds.Unknown c -> "unknown:" ^ c
   | Editor_cmds.No_target -> "no-target"
-
-let rec cmds_after n f =
-  ignore
-    (Js.Promise.(resolve () |> then_ (fun () ->
-         if n <= 0 then (f (); Js.Promise.resolve ())
-         else (cmds_after (n - 1) f; Js.Promise.resolve ()))))
 
 let test_editor_cmds () =
   let clip = ref [] and reveals = ref [] and dialogs = ref []
@@ -5054,49 +4961,6 @@ let test_properties_data () =
    | _ -> check "positioned row" false);
   check "positioned missing" (Properties_data.positioned_rows block_w "zzz" = [])
 
-(* ---- sidebar_state ---- *)
-
-let test_sidebar_favorite_order () =
-  let original = ["a"; "b"; "c"] in
-  check "favorite moves preserve every identity at the target's original index"
-    (List.for_all (fun (source, target, expected) ->
-       Sidebar_state.favorite_order ~source ~target original = expected)
-      [ ("a", "c", ["b"; "c"; "a"])
-      ; ("c", "a", ["c"; "a"; "b"])
-      ; ("a", "b", ["b"; "a"; "c"])
-      ; ("b", "a", ["b"; "a"; "c"])
-      ; ("b", "b", original)
-      ; ("gone", "b", original)
-      ; ("a", "gone", original) ]
-     && Sidebar_state.favorite_order ~source:"a" ~target:"b" [] = []);
-  check "favorite downward outside drop moves the source to the end"
-    (Sidebar_state.favorite_order_end ~source:"a" original = ["b"; "c"; "a"]
-     && Sidebar_state.favorite_order_end ~source:"c" original = original
-     && Sidebar_state.favorite_order_end ~source:"gone" original = original)
-
-let test_sidebar_recents () =
-  let previous = Ui_services.storage_get "recent-pages" in
-  Fun.protect
-    ~finally:(fun () ->
-      match previous with
-      | Some value -> Ui_services.storage_set "recent-pages" value
-      | None -> Ui_services.storage_remove "recent-pages")
-    (fun () ->
-      Ui_services.storage_set "recent-pages" "{}";
-      List.iter (Sidebar_state.push_recent "first") (List.init 16 (fun i -> i + 1));
-      Sidebar_state.push_recent "second" 99;
-      Sidebar_state.push_recent "first" 5;
-      check "recent navigation keeps insertion order, limit and graph isolation"
-        (Sidebar_state.recent_ids_of_storage "first" = List.init 15 (fun i -> 16 - i)
-         && Sidebar_state.recent_ids_of_storage "second" = [99]))
-
-let test_sidebar_state () =
-  let p = page [ block "b" "B" ] in
-  eqs "page_key uuid" "u:p" (Sidebar_state.page_key p);
-  eqs "page_key dbid" "d:5"
-    (Sidebar_state.page_key
-       { p with Model.page_uuid = None; page_db_id = Some 5 })
-
 let test_pane_document () =
   let child = block "child" "Child" in
   let document = Pane_document.of_page
@@ -5136,120 +5000,6 @@ let test_settings_state () =
     (Settings_state.map_dissoc "k" kvs = [ (Wire.String "s", Wire.Int 9) ]);
   check "map_dissoc keeps strings"
     (Settings_state.map_dissoc "s" kvs = kvs)
-
-let test_cards_state () =
-  check "cards elems"
-    (Wire.elems (Wire.Set [ Wire.Int 1 ]) = [ Wire.Int 1 ]);
-  check "cards elems other" (Wire.elems Wire.Nil = []);
-  (* uuid refs -> names; spaced names keep [[..]] *)
-  check "refs_to_names"
-    (Cards_state.refs_to_names "x [[u1]] #[[u2]] and #u3"
-       [ ("u1", "A"); ("u2", "B C"); ("u3", "D") ]
-     = "x [[A]] #[[B C]] and #u3");
-  check "refs_to_names untouched"
-    (Cards_state.refs_to_names "plain" [ ("u", "T") ] = "plain");
-  let saved = !model_stub in
-  let previous_cards = !Cards_state.st_ref in
-  let source = Signal.(value (state (scheduler ()) Model.initial)) in
-  let cards = Cards_state.init source in
-  Fun.protect
-    ~finally:(fun () ->
-      Cards_state.close cards;
-      model_stub := saved;
-      Cards_state.st_ref := previous_cards)
-    (fun () ->
-       let pane_cards = Cards_state.create (Signal.scheduler ()) in
-       model_stub := Model.initial;
-       Cards_state.start_all_cards pane_cards;
-       check "embedded review starts in the all-cards scope"
-         (Runtime.signal_get pane_cards.Cards_state.status = Cards_state.Ready
-          && Runtime.signal_get pane_cards.Cards_state.sel = -1
-          && !(pane_cards.Cards_state.selected_deck_eid) = None);
-       Cards_state.close pane_cards;
-       model_stub := {Model.initial with Model.graph_config =
-         Wire.Map [ Wire.kw "feature/enable-flashcards?", Wire.Bool false ]};
-       Cards_state.open_cards None;
-       check "disabled flashcards block the modal entry point"
-         (Runtime.signal_get cards.Cards_state.status = Cards_state.Closed);
-       Cards_state.start_all_cards pane_cards;
-       Runtime.signal_set pane_cards.Cards_state.phase "init";
-       Cards_state.advance_phase pane_cards;
-       Cards_state.select_deck pane_cards 0;
-       check "disabled flashcards gate pane startup and review callbacks"
-         (Runtime.signal_get pane_cards.Cards_state.status = Cards_state.Closed
-          && Runtime.signal_get pane_cards.Cards_state.phase = "init"
-          && Runtime.signal_get pane_cards.Cards_state.sel = -1))
-
-let test_shared_card_grade ~finish =
-  let saved = !model_stub and previous_worker = !Runtime.worker in
-  model_stub := {Model.initial with repo=Some "shared-review"};
-  let block = wmap ["db/id", Wire.Int 42; "block/title", Wire.String "Question";
-                    "block/uuid", Wire.Uuid "34284146-ab13-418f-95f2-ab3628b05131";
-                    "block/created-at", Wire.Int 1000] in
-  let writes = ref 0 in
-  ignore (Fake_worker.install (fun name _ -> match name with
-    | "thread-api/get-fsrs-due-card-block-ids" -> Wire.Array [Wire.Int 42]
-    | "thread-api/get-blocks" -> Wire.Array [wmap ["id", Wire.Int 42; "block", block]]
-    | "thread-api/pull" -> block
-    | "thread-api/apply-outliner-ops" -> incr writes; wmap []
-    | _ -> Wire.Array []));
-  let pane () = Cards_state.create (Signal.scheduler ()) in
-  let first = pane () and second = pane () in
-  List.iter Cards_state.start_all_cards [first; second];
-  let settle f = ignore (Js.Global.setTimeout ~f 0) in
-  settle (fun () ->
-    List.iter Cards_state.advance_phase [first; second];
-    Cards_state.rate first "good";
-    check "A pending grade disables ratings in both panes"
-      (Runtime.signal_get first.grading && Runtime.signal_get second.grading);
-    Cards_state.rate second "easy";
-    (* Re-enter the same deck before the asynchronous write completes. *)
-    Cards_state.start_all_cards first;
-    settle (fun () ->
-      check "Concurrent ratings write one schedule" (!writes = 1);
-      check "Both the reopened deck and its sibling finish the card"
-        (List.for_all (fun (st : Cards_state.t) ->
-           Runtime.signal_get st.pos = 1 && not (Runtime.signal_get st.grading)) [first; second]);
-      List.iter Cards_state.close [first; second];
-      Runtime.worker := previous_worker;
-      model_stub := saved;
-      finish ()))
-
-let test_cards_retry ~finish =
-  let saved = !model_stub and previous_cards = !Cards_state.st_ref
-  and previous_worker = !Runtime.worker in
-  Cards_state.st_ref := None;
-  model_stub := {Model.initial with repo=Some "flashcards-retry-fixture"};
-  let cards = Cards_state.init Signal.(value (state (scheduler ()) Model.initial)) in
-  let fail_decks = ref true in
-  let worker = Fake_worker.install (fun name _ ->
-    if name = "thread-api/get-fsrs-card-block-ids" then Wire.Int 0 else Wire.Array []) in
-  Runtime.worker := Some {worker with invoke_fn=(fun name args ->
-      if name = "thread-api/q" && !fail_decks then
-        Js.Promise.reject (Failure "deck fixture unavailable")
-      else worker.invoke_fn name args)};
-  Cards_state.open_cards None;
-  check "Flashcards waits for the first result before showing the modal"
-    (Runtime.signal_get cards.Cards_state.status = Cards_state.Opening);
-  ignore (Js.Global.setTimeout ~f:(fun () ->
-    check "A rejected deck load leaves Flashcards open with a retry state"
-      (Runtime.signal_get cards.Cards_state.status = Cards_state.Failed);
-    fail_decks := false;
-    Cards_state.reload cards;
-    ignore (Js.Global.setTimeout ~f:(fun () ->
-      check "Retry distinguishes an empty deck from a failed load"
-        (Runtime.signal_get cards.Cards_state.status = Cards_state.Ready
-         && not (Runtime.signal_get cards.Cards_state.has_cards));
-      Cards_state.close cards;
-      Cards_state.open_cards None;
-      model_stub := {Model.initial with repo=Some "another-graph"};
-      ignore (Js.Global.setTimeout ~f:(fun () ->
-        check "A pending flashcard session closes when the graph changes"
-          (Runtime.signal_get cards.Cards_state.status = Cards_state.Closed);
-        Cards_state.st_ref := previous_cards;
-        Runtime.worker := previous_worker;
-        model_stub := saved;
-        finish ()) 0)) 0)) 0)
 
 (* frontend.handler.search-test: the SDK search handler resolves a string
    page filter through the worker before invoking block search. *)
@@ -5985,99 +5735,6 @@ let test_collaborator_member_requests ~finish =
           Ui_services.log_error ("collaborator member request test failed", error);
           restore ();
           Js.Promise.resolve ()))
-
-(* frontend.handler.common.page-test/favorite-mutations-use-atomic-worker-commands:
-   favorite writes go through the worker's atomic set-page-favorite command,
-   not renderer-side transaction reconstruction. *)
-let test_favorite_atomic_mutations ~finish =
-  let repo = "favorite-atomic-fixture" in
-  let scheduler = Signal.scheduler () in
-  let ms =
-    Signal.value
-      (Signal.state scheduler
-         { Model.initial with Model.repo = Some repo })
-  in
-  let owner = Signal.signal_owner ms in
-  let st : Sidebar_state.t =
-    { favorites = Signal.state owner []
-    ; home_page = Signal.state owner None
-    ; favorite_drop = Signal.state owner None
-    ; recents = Signal.state owner []
-    ; nav_checked = Signal.state owner []
-    ; nav_tag_uuids = Signal.state owner []
-    ; open_menu = Signal.state owner ""
-    ; groups_collapsed = Signal.state owner []
-    ; left_width = Signal.state owner 0.
-    ; viewport_w = Signal.state owner 0.
-    }
-  in
-  let previous_worker = !Runtime.worker
-  and previous_model_signal = !Sidebar_state.model_signal
-  and previous_model = !model_stub in
-  let calls = ref [] in
-  let favorite = ref false in
-  ignore
-    (Fake_worker.install (fun name args ->
-         calls := !calls @ [ (name, args) ];
-         (match name, args with
-          | "thread-api/favorited-page?", _ -> Wire.Bool !favorite
-          | "thread-api/set-page-favorite", [ _; _; Wire.Bool value ] ->
-              favorite := value;
-              Wire.Nil
-          | _ -> Wire.Nil)));
-  Sidebar_state.model_signal := Some ms;
-  let uuid = "11111111-1111-1111-1111-111111111111" in
-  Sidebar_state.toggle_favorite_uuid st uuid;
-  cmds_after 12 (fun () ->
-    Sidebar_state.unfavorite st uuid;
-    cmds_after 12 (fun () ->
-      let operations =
-        List.filter_map
-          (fun (name, args) ->
-            match name, args with
-            | "thread-api/favorited-page?", [ Wire.String r; Wire.Uuid u ] ->
-                Some (`Read (r, u))
-            | ( "thread-api/set-page-favorite"
-              , [ Wire.String r; Wire.Uuid u; Wire.Bool value ] ) ->
-                Some (`Write (r, u, value))
-            | _ -> None)
-          !calls
-      in
-      check "Favorite mutations read state and use atomic worker commands"
-        (operations
-         = [ `Read (repo, uuid); `Write (repo, uuid, true)
-           ; `Write (repo, uuid, false) ]);
-      let other_uuid = "22222222-2222-2222-2222-222222222222" in
-      let favorite_page page_uuid =
-        { (Test_check.page []) with Model.page_uuid = Some page_uuid }
-      in
-      Runtime.signal_set st.favorites
-        [ favorite_page uuid; favorite_page other_uuid ];
-      calls := [];
-      model_stub := { !model_stub with Model.repo = Some repo };
-      Sidebar_state.finish_favorite_drag st ~repo
-        (Some
-           { Sidebar_state.drop_source = other_uuid
-           ; drop_target = uuid
-           ; drop_placement = Drag_drop.Before
-           ; drop_at_end = false });
-      check "Favorite reorder optimistically applies the dropped order"
-        (List.filter_map
-           (fun (page : Model.page) -> page.Model.page_uuid)
-           (Runtime.signal_get st.favorites)
-         = [ other_uuid; uuid ]);
-      cmds_after 12 (fun () ->
-        check "Favorite reorder uses the atomic worker command before refreshing"
-          (!calls
-           = [ ( "thread-api/reorder-favorites"
-               , [ Wire.String repo
-                 ; Wire.Array [ Wire.Uuid other_uuid; Wire.Uuid uuid ] ] )
-             ; ( "thread-api/get-favorite-pages"
-               , [ Wire.String repo ] ) ]);
-        Sidebar_state.model_signal := previous_model_signal;
-        Runtime.worker := previous_worker;
-        model_stub := previous_model;
-        finish ())))
 
 let test_graphs_ops () =
   check "invalid_chars"
@@ -8741,161 +8398,13 @@ let test_workflowy () =
   check "An empty Workflowy outline cannot create a graph"
     (try ignore (convert []); false with Invalid_argument _ -> true)
 
-let test_chat_registration () =
-  let id = "040c13cc-2240-425b-8c71-f204940812ff" in
-  let page = "[[" ^ id ^ "]]" in
-  let display = Chats_graph.display ~lookup:(fun key -> if key = id then Some "Tasks" else None) in
-  let long = String.make 8192 'x' ^ " " in
-  check "Chats matches backticks only inside a paragraph"
-    (display ("`open\n\n" ^ page ^ "\n\nclose`") = "`open\n\n[[Tasks]]\n\nclose`");
-  let other = "040c13cc-2240-425b-8c71-f204940812fe" in
-  let ref2 = "[[" ^ other ^ "]]" in
-  let lookup key = if key = id then Some "Tasks" else if key = other then Some ("My " ^ page) else None in
-  check "Chats keeps nested titles when both references occur in prose"
-    (Chats_graph.display ~lookup (ref2 ^ page) = "[[My [[Tasks]]]][[Tasks]]");
-  check "Chats stops at cyclic titles"
-    (Chats_graph.display ~lookup:(fun _ -> Some page) page = "[[" ^ page ^ "]]");
-  check "Chats keeps unknown and escaped references literal"
-    (display (ref2 ^ "\\" ^ page) = ref2 ^ "\\" ^ page);
-  check "Chats resolves references throughout long replies"
-    (display (long ^ page ^ long ^ page) = long ^ "[[Tasks]]" ^ long ^ "[[Tasks]]");
-  List.iter (fun code ->
-    check ("Chats leaves code literal " ^ code)
-      (display (code ^ "\n" ^ page) = code ^ "\n[[Tasks]]"))
-    ["`" ^ page ^ "`"; "``a`" ^ page ^ "``"; "~~~\n" ^ page ^ "\n~~~"];
-  let module C = Chats_client in
-  let module J = Js.Json in
-  let sent = ref None in
-  let write cmd = sent := cmd in
-  let worker : C.worker = {provider=ChatGPT; write; pending=None} in
-  let login () =
-    Hashtbl.add C.workers ChatGPT worker;
-    let cancel = C.sign_in ChatGPT "" ignore in
-    Option.get !sent, cancel in
-  let register reconsent =
-    let request, cancel = login () in
-    C.handle worker (Some (C.obj ["type", J.string "registration"; "id", C.field "id" request;
-      "client", J.string "client"; "subject", J.string "user"; "reconsent", J.boolean reconsent]));
-    cancel ();
-    request in
-  Platform.local_storage_set "chats.host" "test-host";
-  ignore (register true);
-  let retry = register false in
-  check "Chat sign-in reuses the saved account and asks for missing consent"
-    (C.str "client" retry = "client" && C.str "subject" retry = "user"
-     && J.decodeBoolean (C.field "reconsent" retry) = Some true);
-  let granted, cancel = login () in
-  check "Chat sign-in stops requesting consent after approval"
-    (C.str "client" granted = "client" &&
-     Js.Dict.get (Option.get (J.decodeObject granted)) "reconsent" = None);
-  cancel ();
-  Platform.local_storage_remove "chats.host";
-  Platform.local_storage_remove C.registration
-
 let test_core_plugins () =
   let module C = Core_plugins in
   let module L = Layout_model in
   let off key = { Model.initial with graph_config = Wire.Map [Wire.kw key, Wire.Bool false] } in
-  let file : Chats_client.file =
-    {filename="log.txt"; mime="text/plain"; data=""; size=600 * 1024} in
-  let prompt = [{Chats_graph.role=User; text={js|中😀|js}}] in
-  let module D = Chats_draft in
-  let module P = Chats_picker in
-  let old = {js|中😀[ suffix|js} in
-  check "chat references preserve text after the cursor in a Unicode draft"
-    (P.mention ~before:old Closed {js|中😀[[notes suffix|js}
-     = Some (Mention {prefix={js|中😀|js};suffix=" suffix"}, "notes"));
-  check "chat reference search ignores brackets after the edit"
-    (List.for_all (fun suffix ->
-       let prefix = "Compare " in
-       let input fragment = prefix ^ fragment ^ suffix in
-       let step before mode text = P.mention ~before:(input before) mode (input text) in
-       let next mode before text = match step before mode text with
-         | Some (updated, _) -> updated | None -> P.Closed in
-       let one = next P.Closed "" "[" in
-       let two = next one "[" "[[" in
-       match step "[[" two "[[page" with
-       | Some (Mention m, "page") -> m.prefix ^ m.suffix = prefix ^ suffix
-       | _ -> false) [" with [figure]"; "[figure]"; {js|中😀 [[other]]|js}]);
-  check "only an open double bracket starts a chat reference"
-    (List.for_all (fun s -> P.mention ~before:"" Closed s = None)
-       ["@page"; "name@example.com"; "[one"; "[[closed]]"; "[[first\nsecond"]);
-  let paste_prefix = String.make (32 * 1024 - 7) 'x' in
-  check "chat paste threshold uses UTF-8 bytes including multibyte characters"
-    (D.pasted (paste_prefix ^ "123456") = None &&
-     Option.map (fun (f:Ui_services.file) -> f.file_size)
-       (D.pasted (paste_prefix ^ {js|中😀|js})) = Some 32768.);
-  let m : Chats_client.model =
-    {provider=Ollama; slug="text"; name="Text"; pdf=false; vision=false; window=4096} in
-  let photo = {file with mime="image/jpeg"} in
-  let note = D.citation None "Page" "Context" in
-  let first = {D.text=" Original "; files=[photo]; notes=[note]} in
-  let update = {D.text="Detail"; files=[photo]; notes=[note]} in
-  let combined = D.steer first update in
-  let vision = {m with vision=true} in
-  check "steering retains both sets of files and avoids duplicate references"
-    (combined.text = "Original\n\nDetail" && combined.files = [photo;photo] && combined.notes = [note]);
-  check "steering checks file and text budgets across both prompts"
-    (D.validate vision (D.steer first {update with files=List.init 8 (fun _ -> photo)}) = Error "chats/file-large"
-     && D.validate vision (D.steer first {update with files=[{photo with size=10 * 1024 * 1024}]}) = Error "chats/file-large"
-     && D.validate vision {combined with text=String.make Chats_client.text_limit 'a'} = Error "chats/text-large");
-  check "model capabilities block incompatible attachments without losing the draft"
-    (D.validate m {D.empty with text="Question"; files=[photo]} = Error "chats/unsupported"
-     && D.supports {m with vision=true} photo
-     && not (D.supports {m with vision=true} {file with mime="application/pdf"}));
-  let messages = prompt @ [{Chats_graph.role=Assistant; text="reply"};{role=User; text="More"}] in
-  check "chat recall skips assistant messages"
-    (D.recall messages 0 = Some "More" && D.recall messages 1 = Some {js|中😀|js} &&
-     D.recall messages 2 = None);
-  check "Chats counts UTF-8 text against the prompt budget separately from images"
-    (not (Chats_client.text_fits prompt [file])
-     && Chats_client.text_fits prompt [{file with size=400 * 1024}]
-     && Chats_client.text_fits prompt [{file with mime="image/png"}]
-     && not (Chats_client.text_fits (prompt @ [{Chats_graph.role=User; text=String.make (512 * 1024 - 6) 'x'}]) []));
-  let module Context = Chats_context in
-  let ctx = Context.create () in
-  let large : Chats_graph.message list = [{role=User; text=String.make (500 * 1024) 'x'}] in
-  let history = List.concat (List.init 2 (fun _ ->
-    [{Chats_graph.role=User; text="Q"}; {role=Assistant; text=String.make 15000 'y'}])) in
-  let plan model history = Context.prepare ctx ~model ~history ~grant:None ~files:[] large in
-  check "a small model rejects oversized current input before interrupting a turn"
-    (plan m [] = Error "chats/large");
-  check "two images can reach a small vision model even with an uncertain image cost"
-    (Result.is_ok (Context.prepare ctx ~model:vision ~history:[] ~grant:None ~files:[photo;photo] prompt));
-  let cloud = {m with provider=ChatGPT; window=128000} in
-  check "a cloud estimate cannot veto a valid provider count"
-    (Result.is_ok (Context.prepare ctx ~model:cloud ~history:[] ~grant:None
-      ~files:[{file with size=380 * 1024}] prompt));
-  check "a large cloud turn can first compact history to meet the byte limit"
-    (Result.is_ok (plan cloud history));
-  check "provider counting cannot bypass the current turn's byte limit"
-    (Context.prepare ctx ~model:cloud ~history:[] ~grant:None ~files:[file] large = Error "chats/large");
-  let big = {m with window=200000} in
-  check "old history can be compacted to fit the transport budget"
-    (not (Chats_client.text_fits (history @ large) []) && Result.is_ok (plan big history));
-  Context.measure ctx 300 600;
-  check "measured usage calibrates this model's UTF-8 estimate"
-    (Context.tokens ctx 300 = 200);
-  Context.bind ctx m;
-  check "changing models resets usage estimates" (Context.tokens ctx 300 = 100);
-  let mixed = String.concat "" (List.init 30 (fun _ -> {js|中😀é|js})) in
-  let chunks = Context.batches 32 [{Chats_graph.role=Assistant; text=mixed}] in
-  let label = "\nAssistant: " in
-  let body s = String.sub s (String.length label) (String.length s - String.length label) in
-  check "oversize transcript chunks preserve Unicode scalars and speaker labels"
-    (List.length chunks > 1 &&
-     List.for_all (fun s -> String.starts_with ~prefix:label s && Chats_client.size s <= 32) chunks &&
-     String.concat "" (List.map body chunks) = mixed);
   check "Web exposes only the built-ins it can render"
     (List.map (fun (p : C.plugin) -> p.id) (C.available ()) = [C.Layout; C.Left_sidebar; C.Flashcards; C.Chats]);
   check "Chats can be disabled on web" (not (C.enabled Chats (off "feature/enable-chats?")));
-  check "Chat history preserves Unicode text and provider separators"
-    (Chats_graph.strip (Chats_graph.prefix "Claude") {js|Claude · 中😀|js} = Some {js|中😀|js});
-  check "Chat drafts trim Unicode spaces without changing emoji"
-    (Ui_unicode.trim_js_whitespace {js|　👩‍💻 |js} = {js|👩‍💻|js});
-  check "Truncating a chat label keeps graphemes intact"
-    (Ui_unicode.truncate_utf16 ~preserve_graphemes:true {js|a👩‍💻中|js} (Ui_unicode.utf16_budget 3) = "a");
-
   let disabled = { (off "feature/enable-left-sidebar?") with left_sidebar_open = true } in
   check "Sidebar can be disabled independently and remembers its open state"
     (not (C.enabled Left_sidebar disabled) && not (Model.sidebar_visible disabled)
@@ -8908,18 +8417,6 @@ let test_core_plugins () =
   check "Core plugins are independent of third-party plugin support"
     (C.enabled Layout (off "feature/enable-plugins?")
      && C.enabled Flashcards (off "feature/enable-plugins?"));
-  let layout = L.of_page (L.Page "first") in
-  let layout = L.split_leaf layout (L.active layout).focus L.H (L.Terminal "terminal-a") in
-  let terminal = (L.active layout).focus in
-  let minimized = L.minimize_leaf layout terminal in
-  let other = L.open_workspace minimized (L.Terminal "terminal-b") in
-  check "A minimized terminal in a different workspace stays alive"
-    (List.sort String.compare (C.terminal_ids other) = ["terminal-a"; "terminal-b"]);
-  let closed = L.close_workspace other other.active_ws in
-  check "Closing a workspace frees only its terminal"
-    (C.terminal_ids closed = ["terminal-a"]);
-  check "Closing a minimized pane releases its shell"
-    (C.terminal_ids (L.close_leaf_real closed terminal) = []);
   let initial = L.of_page (L.Page "unchanged") in
   let opened = L.split_leaf initial (L.active initial).focus L.H C.picker in
   let picker = (L.active opened).focus in
@@ -8930,7 +8427,6 @@ let test_core_plugins () =
     (L.deserialize (L.serialize selected) = Some selected)
 
 let () =
-  test_chat_registration ();
   test_core_plugins ();
   test_notion ();
   test_roam ();
@@ -9006,12 +8502,8 @@ let () =
   test_update2 ();
   test_decode_rtc ();
   test_properties_data ();
-  test_sidebar_recents ();
-  test_sidebar_favorite_order ();
-  test_sidebar_state ();
   test_pane_document ();
   test_settings_state ();
-  test_cards_state ();
   test_graphs_ops ();
   test_rtc_error ();
   test_boot ();
@@ -9087,17 +8579,14 @@ let () =
     ; test_rtc_upload_graph_flow
     ; test_collaborator_member_requests
     ; test_transfer_operation_mutex
-    ; test_favorite_atomic_mutations
     ; test_sdk_search_page_filter
-    ; test_cards_retry
-    ; test_shared_card_grade
     ; test_cmdk_filter_dispatch
     ; test_cmdk_enter_pending
     ; test_cmdk_block_reveal
     ; test_cmdk_empty_page_url
     ; Parity_drive_test.run
     ; Test_drive.run
-    ; (fun ~finish -> Handbook_scenarios.run ~check; Test_drive_sidebar.run ~finish)
+    ; (fun ~finish -> Handbook_scenarios.run ~check; finish ())
     ; Bug_report_drive.run
     ; Handbook_drive.run
     ; (fun ~finish -> Views_drive.run ~session:(Test_drive.s ()) ~finish)

@@ -465,6 +465,7 @@ jobs:
             node --test _build/default/test/test_node/test/test_worker_melange.js)
           (cd deps/ui && opam exec -- dune runtest test/contracts &&
             opam exec -- dune build @test/melange &&
+            opam exec -- node ../../core_plugins/test-web.mjs &&
             node _build/default/test/ui_test/test/test_main.js)
 
       - name: Upload Linux regression logs on failure

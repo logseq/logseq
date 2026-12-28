@@ -2,7 +2,7 @@ import { build } from 'vite'
 import { resolve } from 'node:path'
 import { writeFileSync } from 'node:fs'
 
-const sdk = resolve(process.env.DUNE_SOURCEROOT, '../../libs/src/LSPlugin.workspace.ts')
+const sdk = resolve('LSPlugin.workspace.ts')
 const [bundle] = await build({
   configFile: false,
   logLevel: 'error',

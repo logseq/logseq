@@ -33,18 +33,6 @@ val select_deck : t -> int -> unit
 val practice_again : t -> unit
 val close : t -> unit
 val add_cards_block : t -> unit
-module Due_count :
-  sig
-    val st : int Signal.state option ref
-    val mount : Lui_ui.ui_context -> int -> unit
-    val get_or_init : Signal.scheduler -> int -> int Signal.state
-    val ready : unit -> bool
-    val state : unit -> int Signal.state
-    val value : unit -> int
-    val signal : unit -> int Signal.signal
-    val set : (int -> int) -> unit
-  end
-val update_due_count : unit -> unit
 val start_review : t -> int option -> unit
 val start_all_cards : t -> unit
 val open_cards : int option -> unit

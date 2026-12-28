@@ -1,3 +1,5 @@
+(include ../core_plugins/ui.inc)
+(copy_files ../../../core_plugins/chats/web/*.ml*)
 
 (include_subdirs unqualified)
 
@@ -26,7 +28,9 @@
  (preprocess
   (pps melange.ppx lui.ppx)))
 
-(rule (copy ../core_plugins/web_bundle.ml workspace_runtime.ml))
+(rule (copy ../core_plugins/layout/web_bundle.ml layout_bundle.ml))
+(rule (copy ../core_plugins/sidebar/web_bundle.ml sidebar_bundle.ml))
+(rule (copy ../core_plugins/flashcards/web_bundle.ml flashcards_bundle.ml))
 
 ; Share the worker sources across the two Dune projects.
 (rule

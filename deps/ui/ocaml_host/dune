@@ -1,3 +1,6 @@
+(copy_files ../../../core_plugins/terminal/host/*.ml*)
+(copy_files ../../../core_plugins/terminal/test/ghostty_test.ml)
+(copy_files ../../../core_plugins/terminal/test/terminal_pty_test.ml)
 
 ; Experimental self-drawn host. Share the current native application and
 ; generated modules, while selecting the generic SDL host profile.

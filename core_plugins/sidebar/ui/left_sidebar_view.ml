@@ -509,7 +509,7 @@ let tag_nav ~active_route class_ label uuids =
            ~active:(active_route = Model.Page uuid)
            ~title:(t label) ~icon_name:"hash"
            ~on_click:(fun () ->
-             Page_ops.after_title_edit (fun () -> Sidebar_state.navigate_to_page uuid))
+             Page_ops.after_title_edit (fun () -> Page_navigation.navigate_to_page uuid))
            ())
   | None -> None
 
@@ -521,7 +521,7 @@ let due_count_badge () =
           ~padding_vertical:2 ~font_size:"0.75rem" ~font_weight:500 ~corner_radius:9999
           []
       else Logseq_el.nothing)
-    (Cards_state.Due_count.signal ())
+    (Workspace_badges.Due_count.signal ())
 
 (* active nav per route — cljs sidebar-navigations-loaded *)
 let nav_items ~active_route ~flashcards (checked, tag_uuids) =
@@ -538,7 +538,7 @@ let nav_items ~active_route ~flashcards (checked, tag_uuids) =
                  ~active:false ~title:(t "nav/flashcards") ~icon_name:"cards"
                  ~shortcut:"go/flashcards" ~opens_dialog:true
                  ~on_click:(fun () ->
-                   Cards_state.update_due_count ();
+                   Workspace_badges.update_due_count ();
                    Sidebar_state.open_cards ())
                  ~more:(due_count_badge ())
                  ()))
@@ -556,9 +556,9 @@ let nav_items ~active_route ~flashcards (checked, tag_uuids) =
 let nav_group ms st =
  Lui_elements.scoped (fun ctx ->
   (* sidebar badge cell — idle until the nav mounts it *)
-  Cards_state.Due_count.mount ctx 0;
-  if not (Cards_state.Due_count.ready ()) then ()
-  else Cards_state.update_due_count ();
+  Workspace_badges.Due_count.mount ctx 0;
+  if not (Workspace_badges.Due_count.ready ()) then ()
+  else Workspace_badges.update_due_count ();
   let native = Ui_services.env_native_block_controls () in
   let hovered = Signal.state ctx.ui_scheduler false in
   let show_edit button =
@@ -648,7 +648,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
     else
       (* cljs page-name -> redirect-to-page! prefers :block/uuid so the
          hash is #/page/<uuid>, matching master's recent/favorite clicks. *)
-      Sidebar_state.navigate_to_page
+      Page_navigation.navigate_to_page
         ?open_known:(if Ui_services.env_native_block_controls () then Some Router.open_sidebar_page else None)
         lp_ref
   in

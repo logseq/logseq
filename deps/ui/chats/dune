@@ -1,3 +1,6 @@
+(copy_files ../../../core_plugins/chats/server/*.ml*)
+(copy_files ../../../core_plugins/chats/test/test_*.ml)
+
 (library
  (name logseq_chats)
  (wrapped false)

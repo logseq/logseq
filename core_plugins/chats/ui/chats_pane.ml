@@ -486,7 +486,7 @@ let conversation leaf_id repo ctx ~frame =
           ~background:Ui_navigation.field_background
           [(match note.uuid with
             | Some uuid -> button ~icon:(`app "link") ("source-" ^ key) label
-                (fun () -> Sidebar_state.navigate_to_page uuid)
+                (fun () -> Page_navigation.navigate_to_page uuid)
             | None -> hint label);
            chrome_icon ~key:("forget-" ^ key) ~icon:"x" ~label:(tr "chats/remove-note")
              ~accessibility_identifier:(id ("forget-" ^ key))

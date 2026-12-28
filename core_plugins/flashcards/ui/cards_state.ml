@@ -355,8 +355,6 @@ let reload st =
     end
   end
 
-let refresh_due_count = ref (fun () -> ())
-
 let advance st graph =
   Runtime.signal_set st.grading false;
   set_phase st "init";
@@ -404,7 +402,7 @@ let rate st rating =
              let* () = Pane.apply (descriptor ()) ~now ~action:rating block in
              if repo () = graph then (
                complete_grade st session graph eid;
-               !refresh_due_count ());
+               Workspace_badges.update_due_count ());
              Js.Promise.resolve () in
          set_pending graph eid false;
          Js.Promise.resolve ())
@@ -454,7 +452,7 @@ let close st =
   Runtime.signal_set st.status Closed;
   Render_inline.cloze_reveal_all := false;
   Runtime.signal_set st.info_open false;
-  !refresh_due_count ()
+  Workspace_badges.update_due_count ()
 
 (* Append a Cards block to today's journal, then open the new block. *)
 let add_cards_block st =
@@ -489,7 +487,7 @@ let add_cards_block st =
            in
            if active st r session then (
              close st;
-             Sidebar_state.navigate_to_page uuid);
+             Page_navigation.navigate_to_page uuid);
            Js.Promise.resolve ())
 
 let reset_review st =
@@ -501,7 +499,7 @@ let reset_review st =
   Runtime.signal_set st.cur None;
   Runtime.signal_set st.crumbs [];
   set_phase st "init";
-  !refresh_due_count ()
+  Workspace_badges.update_due_count ()
 
 let start_review st eid_opt =
   if enabled () then begin
@@ -521,13 +519,8 @@ let start_all_cards st =
     else load_cards st r
   end
 
-(* due-count badge for the sidebar nav — cljs :srs/cards-due-count *)
-module Due_count = State_cell.Make (struct
-    type t = int
-    let name = "cards-due-count"
-  end)
-
 let () =
+  let open Workspace_badges in
   refresh_due_count :=
     fun () ->
       let r = repo () in
@@ -537,8 +530,6 @@ let () =
            Option.iter (fun count -> Due_count.set (fun _ -> count)) (Wire.as_int w);
          Js.Promise.resolve ())
         |> ignore
-
-let update_due_count () = !refresh_due_count ()
 
 let open_modal st eid_opt = start_review st eid_opt
 
