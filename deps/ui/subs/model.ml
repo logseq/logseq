@@ -75,7 +75,7 @@ type block =
     block_embed_children : block list
   ; block_original : (string * string) option (* projected embed's host UUID and scope *)
   ; block_is_page : bool
-  ; block_heading : int option (* resolved h1..h6 level *)
+  ; block_heading : [ `Auto | `Level of int ] option
     (* page-typed outline child (carries block/name; cljs entity/page?) *)
   ; block_default_collapsed : bool
     (* page children render collapsed outside the Library page
@@ -379,6 +379,14 @@ let initial =
   ; rtc_uploading = false
   ; data_gen = 0
   }
+
+(* Delta rows may omit their level. Resolve automatic headings only after
+   the block has its position in the displayed tree. *)
+let heading_level (b : block) =
+  match b.block_heading with
+  | None -> None
+  | Some `Auto -> Some (min 6 (b.block_level + 1))
+  | Some (`Level n) -> Some n
 
 let empty_block ~uuid ~title ~is_page : block =
   { block_uuid = Some uuid

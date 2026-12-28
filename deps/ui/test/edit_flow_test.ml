@@ -4739,7 +4739,7 @@ let test_code_conversion_focus (h : host) =
            exposes Clear heading); keep query empty so filter does not close. *)
         let block =
           let b = {(Test_check.block "b1" title) with Model.block_display_type=typed} in
-          if command = "clear-heading" then { b with Model.block_heading = Some 2 }
+          if command = "clear-heading" then { b with Model.block_heading = Some (`Level 2) }
           else b in
         stage_page h [block];
         let source = title ^ "/" ^ query in

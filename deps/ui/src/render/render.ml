@@ -986,7 +986,7 @@ let title ?heading ?(is_cards = false)
 let title_block ?(self = "") ?resolved ?(annot = false) ?query_function ?highlight
     ?(editable = true) (b : Model.block) : t list =
   let s = b.Model.block_title in
-  let heading = b.Model.block_heading in
+  let heading = Model.heading_level b in
   (* cljs block-title: Pdf-annotation ref blocks prepend .prefix-link
      (.hl-page "P<n>" + optional .hl-area) and stamp data-hl-type on
      .block-title-wrap *)

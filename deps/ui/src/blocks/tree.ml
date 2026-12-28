@@ -158,7 +158,7 @@ let row_attrs_of ~scope ~depth ~editable uuid (b : Model.block)
   ; ("data-containerid", uuid)
   ; ("data-block-title",
       if Outliner_ops.is_source_block b then b.block_title
-      else fst (Render.heading_content ?heading:b.block_heading b.block_title))
+      else fst (Render.heading_content ?heading:(Model.heading_level b) b.block_title))
   ; ("data-comment-item", string_of_bool b.Model.block_is_comment)
   ; ("data-comments-area"
     , string_of_bool (Comments.is_comments_area b))
@@ -196,7 +196,7 @@ let collapsed_sig ~scope (b : Model.block) =
    fixtures that store the literal "# " prefix keep block_heading=None)
    so fall back to Render.heading_level like the title renderer does *)
 let block_heading_lvl (b : Model.block) =
-  snd (Render.heading_content ?heading:b.block_heading b.block_title)
+  snd (Render.heading_content ?heading:(Model.heading_level b) b.block_title)
 
 let block_heading_tag b = Option.map (fun level -> "h" ^ string_of_int level) (block_heading_lvl b)
 
@@ -665,7 +665,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
       Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.42857"
-        ; Ui_components.Prop.cursor `default
+        ; Ui_components.Prop.cursor (if can_fold then `pointer else `default)
         ; Ui_components.Prop.user_select `none
         ; Ui_components.Prop.opacity 0.4
         ; Ui_components.Prop.pressed_opacity 0.3 ]

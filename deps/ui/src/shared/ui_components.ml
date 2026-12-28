@@ -38,15 +38,6 @@ let dialog_transition =
 let block_transition =
   "transform 0.3s ease, background-color 0.2s cubic-bezier(0, 1, 0, 1)"
 
-let foldable_control ?key ?on_pointer_enter ?on_pointer_leave
-    ?(retain_scroll_position = false) children : t =
-  let attrs = ["tabindex", "0"] in
-  let attrs = if retain_scroll_position then ("data-retain-scroll-position", "true") :: attrs else attrs in
-  box ?key ?on_pointer_enter ?on_pointer_leave ~data_attrs:attrs
-    ~foreground:"var(--ls-primary-text-color)"
-    ~style_class:"ls-foldable-title-control block-control"
-    ~width:22 ~height:22 ~padding:2 ~margin_top:1 ~margin_left:(-27) children
-
 (* Typed prop binds — see Ui_parts.Prop. *)
 module Prop = Ui_parts.Prop
 
@@ -59,6 +50,16 @@ let with_props (binds : Prop.t list) (elem : t) : t =
   ignore (Ui_parts.standard_kind ctx node);
   List.iter (Prop.set ctx node) binds;
   node)
+
+let foldable_control ?key ?on_pointer_enter ?on_pointer_leave
+    ?(retain_scroll_position = false) children : t =
+  let attrs = ["tabindex", "0"] in
+  let attrs = if retain_scroll_position then ("data-retain-scroll-position", "true") :: attrs else attrs in
+  with_props [Prop.cursor `pointer] @@
+  box ?key ?on_pointer_enter ?on_pointer_leave ~data_attrs:attrs
+    ~foreground:"var(--ls-primary-text-color)"
+    ~style_class:"ls-foldable-title-control block-control"
+    ~width:22 ~height:22 ~padding:2 ~margin_top:1 ~margin_left:(-27) children
 
 let block_bullet_color =
   "var(--lx-gray-08, var(--ls-block-bullet-color, var(--rx-gray-08)))"

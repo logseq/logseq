@@ -1521,25 +1521,21 @@ let test_decode4 () =
   check "block/name makes it a page"
     ((Decode.block_of_wire (wmap [ ("block/name", Wire.String "n") ]))
        .block_is_page);
-  (* heading: direct field, property int in range, bool -> level+1 *)
-  check "heading-level field"
-    ((Decode.block_of_wire
-        (wmap [ ("block/heading-level", Wire.Int 4) ])).block_heading
+  let heading value = Decode.block_of_wire (wmap [ "logseq.property/heading", value ]) in
+  check "heading-level field takes precedence"
+    (Model.heading_level (Decode.block_of_wire
+       (wmap [ "block/heading-level", Wire.Int 4; "logseq.property/heading", Wire.Bool true ]))
      = Some 4);
-  check "heading prop int"
-    ((Decode.block_of_wire
-        (wmap [ ("logseq.property/heading", Wire.Int 3) ])).block_heading
-     = Some 3);
+  let fixed = heading (Wire.Int 3) in
+  check "explicit heading is independent of nesting"
+    (Model.heading_level { fixed with block_level = 4 } = Some 3);
   check "heading prop out of range"
-    ((Decode.block_of_wire
-        (wmap [ ("logseq.property/heading", Wire.Int 9) ])).block_heading
-     = None);
-  check "heading bool -> level+1"
-    ((Decode.block_of_wire
-        (wmap
-           [ ("block/level", Wire.Int 2)
-           ; ("logseq.property/heading", Wire.Bool true) ])).block_heading
-     = Some 3)
+    (Model.heading_level (heading (Wire.Int 9)) = None);
+  let auto = heading (Wire.Bool true) in
+  check "automatic heading follows the level assigned after decoding"
+    (Model.heading_level auto = Some 2
+     && Model.heading_level { auto with block_level = 3 } = Some 4
+     && Model.heading_level { auto with block_level = 7 } = Some 6)
 
 let test_decode5 () =
   (* asset fields *)
@@ -8590,6 +8586,27 @@ let test_coalesced_root_insertions () =
      delta ~remove:[pair "start" "a0"] 1_203 1_205 "new-2" "b1";
      delta 1_203 1_205 "new-1" "b1"]
 
+let test_delta_auto_heading () =
+  let module D = Page_delta in
+  let heading = { (block "heading" "Original") with Model.block_heading = Some `Auto;
+    block_level = 3 } in
+  let nested = { (block "nested" "Nested") with Model.block_level = 2;
+    block_children = [heading] } in
+  let parent = { (block "parent" "Parent") with Model.block_children = [nested] } in
+  let canon_nodes = Hashtbl.create 2 in
+  Hashtbl.add canon_nodes "nested" {nested with block_children = []; block_level = 1};
+  Hashtbl.add canon_nodes "heading" {heading with block_title = "Edited"; block_level = 1};
+  let p : D.parsed = {rev=1;canon=D.SMap.empty;deleted=D.SSet.empty;
+    affected=[];patches=D.SMap.empty} in
+  let env : D.env = {p;destinations=D.destinations p;canon_nodes;
+    idx_nodes=Hashtbl.create 0;consumed=Hashtbl.create 1;failed=false} in
+  let updated = D.splice_children env (Some "page") [parent] 1 in
+  check "An edit without wire levels preserves nested Auto Heading depth"
+    (match updated with
+     | [{Model.block_children = [{block_children = [b]; _}]; _}] ->
+         b.block_title = "Edited" && Model.heading_level b = Some 4
+     | _ -> false)
+
 let test_delta_preserves_embed_children () =
   let module D = Page_delta in
   List.iter (fun membership ->
@@ -8893,6 +8910,7 @@ let () =
   test_workflowy ();
   test_delta_merge_sibling_order ();
   test_coalesced_root_insertions ();
+  test_delta_auto_heading ();
   test_delta_preserves_embed_children ();
   test_delta_recursive_embed ();
   test_pure_helpers ();
