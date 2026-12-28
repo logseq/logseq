@@ -778,10 +778,17 @@ let image_block ?reference uuid (b : Model.block) : t =
     (box ~key:("ac-" ^ uuid) ~style_class:"asset-container"
        [ reactive (fun missing ->
              if missing then
-               missing_file_warning uuid ext
-                 ~on_retry:(fun _ ->
-                   request_remote_download uuid ext;
-                   resolve_img uuid file ext ready)
+               let warning =
+                 missing_file_warning uuid ext
+                   ~on_retry:(fun _ ->
+                     request_remote_download uuid ext;
+                     resolve_img uuid file ext ready)
+               in
+               if controls then
+                 row ~key:("amfw-" ^ uuid) ~cross:`center
+                   [ box ~key:"amfwb" ~grow:1. ~min_width:0 [ warning ]
+                   ; action_bar ~instance ~allow_delete:(Option.is_none reference) uuid b ]
+               else warning
              else image_content ())
            (Signal.value missing) ]))
 
