@@ -899,13 +899,13 @@ let workspace_vars_for mode (c : colors) =
 let danger_vars_for mode (c : colors) =
   let bg, bg_hover, raw_text =
     match mode with
-    | Light -> "#fee2e2", "#fecaca", "#7f1d1d"
-    | Dark -> "#451a1a", "#5f1f23", "#fecaca"
+    | Light -> "#fee2e2", "#fecaca", "#b91c1c"
+    | Dark -> "#451a1a", "#5f1f23", "#f87171"
   in
   let text =
     Contrast.ensure_multi_background_contrast
       ~target:Contrast.wcag_aa_normal_text
-      ~backgrounds:[ bg; bg_hover ] raw_text
+      ~backgrounds:[ c.background; c.surface_elevated; bg; bg_hover ] raw_text
   in
   let fg = Contrast.readable_text_for_background ~background:c.danger () in
   [ "--lx-danger-bg", bg

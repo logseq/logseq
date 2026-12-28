@@ -285,6 +285,10 @@ let run () =
     let danger_bg_hover = var_of "--lx-danger-bg-hover" in
     let danger_text = var_of "--lx-danger-text" in
     let danger_fg = var_of "--lx-danger-foreground" in
+    check_min_contrast (mode_name ^ ".danger_text on background")
+      ~min:Ui_theme.Contrast.wcag_aa_normal_text danger_text c.background;
+    check_min_contrast (mode_name ^ ".danger_text on surface_elevated")
+      ~min:Ui_theme.Contrast.wcag_aa_normal_text danger_text c.surface_elevated;
     check_min_contrast (mode_name ^ ".danger_text on danger_bg")
       ~min:Ui_theme.Contrast.wcag_aa_normal_text danger_text danger_bg;
     check_min_contrast (mode_name ^ ".danger_text on danger_bg_hover")
