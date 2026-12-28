@@ -1257,7 +1257,12 @@ let property_line metadata (key, _, value) =
   match property_title metadata key with
   | None -> None
   | Some title -> (
-      match property_value_items metadata value with
+      let values =
+        match Format_types.task_date_text key value with
+        | Some date -> Vec.singleton date
+        | None -> property_value_items metadata value
+      in
+      match values with
       | values when Vec.is_empty values -> None
       | values when Vec.length values = 1 ->
           Some (title ^ ": " ^ Vec.peek_front values)

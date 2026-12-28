@@ -1882,6 +1882,68 @@ let () =
                  "priority.high");
             Js.Promise.resolve pass)));
 
+  test_promise "list task and show format built-in dates only in human output"
+    (fun () ->
+      let task =
+        {|{"~:db/id":2,"~:block/title":"Ship",
+           "~:logseq.property/scheduled":1797638400000,
+           "~:logseq.property/deadline":1825804800000,
+           "~:user.property/deadline":42}|}
+      in
+      let server =
+        invoke_server (fun method_ body ->
+            match method_ with
+            | "thread-api/cli-list-tasks" -> "[" ^ task ^ "]"
+            | "thread-api/get-page-blocks-tree" ->
+                {|{"~:block/children":[|} ^ task ^ "]}"
+            | "thread-api/pull" ->
+                if Js.String.includes ~search:"user.property/deadline" body then
+                  {|{"~:block/title":"Days","~:logseq.property/type":"~:number"}|}
+                else if
+                  Js.String.includes ~search:"logseq.property/deadline" body
+                then
+                  {|{"~:block/title":"Deadline","~:logseq.property/type":"~:datetime"}|}
+                else if
+                  Js.String.includes ~search:"logseq.property/scheduled" body
+                then
+                  {|{"~:block/title":"Scheduled","~:logseq.property/type":"~:datetime"}|}
+                else {|{"~:db/id":1,"~:block/title":"Plan","~:block/name":"plan"}|}
+            | _ ->
+                fail_test ("unexpected request: " ^ body);
+                "null")
+      in
+      with_server server (fun base_url ->
+          let run mode args =
+            run_cli_p
+              ~env:
+                [|
+                  ("LOGSEQ_CLI_BASE_URL", base_url);
+                  ("TZ", "America/Los_Angeles");
+                |]
+              (Array.append [| "--graph"; "alpha"; "-o"; mode |] args)
+          in
+          let list = [| "list"; "task" |] in
+          let show =
+            [| "show"; "--page"; "Plan"; "--linked-references=false" |]
+          in
+          let* table = run "human" list in
+          let* tree = run "human" show in
+          let* json = run "json" list in
+          let* edn = run "edn" show in
+          Array.iter
+            (fun output -> ignore (expect_cli_exit_zero "task dates" output))
+            [| table; tree; json; edn |];
+          expect_named_contains "task dates" table.stdout
+            "2026-12-19  2027-11-10";
+          expect_named_contains "scheduled" tree.stdout "Scheduled: 2026-12-19";
+          expect_named_contains "deadline" tree.stdout "Deadline: 2027-11-10";
+          expect_named_contains "custom property" tree.stdout "Days: 42";
+          expect_named_contains "JSON milliseconds" json.stdout
+            {|"logseq.property/scheduled":1797638400000|};
+          expect_named_contains "EDN milliseconds" edn.stdout
+            ":logseq.property/deadline 1825804800000";
+          Js.Promise.resolve pass));
+
   test "CLI exits quietly on stdout EPIPE" (fun () ->
       let root = temp_dir "logseq-cli-stdout-epipe-" in
       let script_path = Node.Path.join [| root; "emit-stdout-epipe.js" |] in
