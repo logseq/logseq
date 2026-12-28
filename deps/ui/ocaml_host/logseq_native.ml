@@ -6353,7 +6353,9 @@ let () =
     if viewport.Lui_scene.h > 0. then begin
       let origin = ((engine_rect list).Lui_scene.y -. viewport.y) /. !scale_cell in
       let height = viewport.h /. !scale_cell in
-      let geometry = list, origin, height in
+      (* A remounted list keeps its host node but starts without a viewport.
+         Its mount-time alias tells it apart from the previous list. *)
+      let geometry = list, !Platform.dom_handler_aliases list, origin, height in
       if offset <> None || !window_geometry <> Some geometry then begin
         window_geometry := Some geometry;
         let fields =
