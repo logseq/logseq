@@ -4728,12 +4728,24 @@ let () =
      1 middle, 2 right — map through Input.mouse_button. *)
   let input_state = Native_window.input_state ~keymod:(Sdl.get_mod_state ()) ~mac:Host_platform.is_macos in
   let dom_buttons = ref 0 in
+  (* DOM button delivery can be owned by an editor, media control, terminal,
+     PDF, webview or another component. Keep the pre-dispatch button mask
+     separately so geometry-triggered hover can tell that the physical
+     pointer is still captured by any of those owners. *)
+  let input_buttons = ref 0 in
   let dom_button_bit (b : Input.mouse_button) =
     match b with
     | Input.Left -> 1
     | Input.Right -> 2
     | Input.Middle -> 4
     | Input.Other n -> 1 lsl (n - 1)
+  in
+  let note_input_button_state = function
+    | Input.Button_down (_, _, button, _, _) ->
+        input_buttons := !input_buttons lor dom_button_bit button
+    | Input.Button_up (_, _, button, _) ->
+        input_buttons := !input_buttons land lnot (dom_button_bit button)
+    | _ -> ()
   in
   let dom_down = ref None in
   let dom_down_clicks = ref 0 in
@@ -5110,36 +5122,45 @@ let () =
   (* Cursor changes only on the next motion. A modal (search) that
      closes under a still pointer otherwise leaves the I-beam stuck
      until the mouse moves. Re-hit after each layout. *)
-  let last_ptr : (float * float) option ref = ref None in
+  (* Geometry refresh must use the physical window point with the conversion
+     ratio current at that frame. Layout coordinates captured before a zoom or
+     display-scale change would silently hit-test to its right/below. Edge
+     scroll re-enters DOM motion with logical coordinates, so only genuine
+     window motion updates this cache. *)
+  let last_window_ptr : (float * float) option ref = ref None in
+  let note_window_motion x y = last_window_ptr := Some (x, y) in
   let previous_cursor_query = ref None in
+  let hover_hit_epoch = ref (-1) in
+  let hover_rehit_idle () =
+    !input_buttons = 0 && !dom_buttons = 0 && Ui.pressed ui = 0
+    && Option.is_none !captured_pointer && Option.is_none !scrollbar_drag
+    && Option.is_none editor_pointer.drag
+    && not (Ui.drag_active ui) && not (Ui.resizing_split ui)
+  in
   let refresh_cursor () =
-    match !last_ptr with
-    | Some (x, y) ->
+    match !last_window_ptr with
+    | Some (window_x, window_y) ->
+      let x = window_to_layout window_x and y = window_to_layout window_y in
       let query = x, y, !scale_cell, !hit_epoch, Lui_store.revision store,
         Ui.resizing_split ui, cursor_shift () in
       if !previous_cursor_query <> Some query then begin
         previous_cursor_query := Some query;
         let spatial = spatial_index_at ~x:(x *. !scale_cell) ~y:(y *. !scale_cell) in
         let target = dom_hit ~spatial ~x ~y () in
-        update_cursor target;
-        (* Zooming into a block reuses its row at a new position. Refresh
-           the retained hover path when the bullet moves off the pointer. *)
-        let hovered = Ui.hovered ui in
-        if hovered <> 0 && hovered <> target && Ui.pressed ui = 0 && not (Ui.drag_active ui)
-           && Lui_store.mem store hovered then begin
-          let rec on_bullet id =
-            match Lui_store.string_prop store id "style-class" with
-            | Some cls when String.starts_with ~prefix:"bullet-container" cls -> true
-            | _ -> Option.exists on_bullet (Lui_store.parent store id)
-          in
-          if on_bullet hovered then
-            apply_actions (handle_pointer x y (Input.Move (x, y)))
-        end
+        update_cursor target
+      end;
+      (* Hover follows geometry, not only hardware motion: closing a tab or
+         scrolling can move another target under a stationary pointer. Re-enter
+         the logical move path once for each published hit epoch. This is not a
+         DOM mousemove, and it stays pending while a button, drag, selection,
+         capture or split owns the pointer. *)
+      if !hover_hit_epoch <> !hit_epoch && hover_rehit_idle () then begin
+        hover_hit_epoch := !hit_epoch;
+        apply_actions (handle_input (Input.Move (x, y)))
       end
     | None -> ()
   in
   let on_dom_motion ~x ~y ~rx ~ry ~mods =
-    last_ptr := Some (x, y);
     let node = dom_hit ~x ~y () in
     Option.iter (fun (captured, _) ->
       if Lui_store.mem store captured && pointer_capture_enabled captured then begin
@@ -6614,6 +6635,7 @@ let () =
                  (Native_embed.extension_event tgt "logseq-editor" "insert"
                     (Printf.sprintf {|{"text":%s}|} (jstr s))))
       | `move (window_x, window_y) ->
+          note_window_motion window_x window_y;
           let x = window_to_layout window_x and y = window_to_layout window_y in
           apply_actions (handle_input (Input.Move (x, y)));
           on_dom_motion ~x ~y ~rx:0.
@@ -6621,6 +6643,7 @@ let () =
       | `bdown (window_x, window_y, b, clicks) ->
           let x = window_to_layout window_x and y = window_to_layout window_y in
           let input = Input.Button_down (x, y, b, clicks, nomods) in
+          note_input_button_state input;
           note_input input;
           if b = Input.Left then Native_window.hold_pointer text_input true;
           if not (consume_backdrop_input input) then begin
@@ -6631,6 +6654,7 @@ let () =
       | `bup (window_x, window_y, b) ->
           let x = window_to_layout window_x and y = window_to_layout window_y in
           let input = Input.Button_up (x, y, b, nomods) in
+          note_input_button_state input;
           note_input input;
           if b = Input.Left then Native_window.hold_pointer text_input false;
           if not (consume_backdrop_input input) then begin
@@ -6961,6 +6985,8 @@ let () =
                 request_close ();
                 None
             | Some (Input.Move (x, y)), _ ->
+                if event.window_id = Sdl.get_window_id !win then
+                  note_window_motion x y;
                 Some (Input.Move (window_to_layout x, window_to_layout y))
             | Some (Input.Button_down (x, y, button, clicks, mods)), _ ->
                 Some (Input.Button_down
@@ -6977,6 +7003,12 @@ let () =
               Some (Input.Text_input "")
             | converted, _ -> converted
         in
+        if event.window_id = Sdl.get_window_id !win then
+          (match input with
+           | Some (Input.Button_down _ as button_input)
+           | Some (Input.Button_up _ as button_input) ->
+               note_input_button_state button_input
+           | _ -> ());
         let input =
           if Atomic.get renderer_reload_pending || !close_preparing then
             match input with
@@ -7073,6 +7105,7 @@ let () =
          then begin
            Host_terminal.cancel_drag ();
            dom_buttons := 0;
+           input_buttons := 0;
            dom_down := None;
            window_drag := None;
            Option.iter (fun (_, scroll, _) -> set_window_thumb scroll None) !window_thumb;
