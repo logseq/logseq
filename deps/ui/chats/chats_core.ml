@@ -110,10 +110,11 @@ let post job ?(headers=[]) url body =
   request job ~headers:(json_headers headers) ~body:(Yojson.Safe.to_string body) url
 
 (* Frame raw bytes first. A UTF-8 scalar may span any number of reads. *)
-let stream job ?(headers=[]) ?(ndjson=false) url body handle =
+let stream (type a) job ?(headers=[]) ?(ndjson=false) url body (handle : json -> a option) =
   let line = Buffer.create 1024 and event = Buffer.create 1024 in
-  let result = ref None in
-  let dispatch raw = if !result = None then result := handle (parse raw) in
+  let exception Complete of a in
+  let dispatch raw =
+    match handle (parse raw) with None -> () | Some value -> raise (Complete value) in
   let finish_line () =
     let s = Buffer.contents line in
     Buffer.clear line;
@@ -135,10 +136,12 @@ let stream job ?(headers=[]) ?(ndjson=false) url body handle =
       Option.iter (fun i -> finish_line (); loop (i+1)) newline
     in loop 0
   in
-  perform job ~headers:(json_headers headers) ~body:(Some (Yojson.Safe.to_string body))
-    ~exchange:false url feed;
-  if ndjson && Buffer.length line > 0 then finish_line ();
-  match !result with Some value -> value | None -> raise (Problem "incomplete")
+  try
+    perform job ~headers:(json_headers headers) ~body:(Some (Yojson.Safe.to_string body))
+      ~exchange:false url feed;
+    if ndjson && Buffer.length line > 0 then finish_line ();
+    raise (Problem "incomplete")
+  with Complete value -> poll job; value
 
 let check_input limit count =
   Option.iter (fun maximum ->

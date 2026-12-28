@@ -13,12 +13,12 @@ let websocket port origin f =
     let status = input_line input in
     let rec headers () = if input_line input <> "\r" then headers () in
     headers ();
-    let send s =
+    let send ?(opcode=129) s =
       let n = String.length s in
       let length = if n < 126 then String.make 1 (Char.chr (128+n))
         else Printf.sprintf "\254%c%c" (Char.chr (n lsr 8)) (Char.chr (n land 255)) in
       let mask = "mask" in
-      write ("\129" ^ length ^ mask ^
+      write (String.make 1 (Char.chr opcode) ^ length ^ mask ^
         String.mapi (fun i c -> Char.chr (Char.code c lxor Char.code mask.[i mod 4])) s) in
     let recv () =
       assert (input_byte input = 129);
@@ -30,7 +30,7 @@ let websocket port origin f =
 
 let () =
   let origin = "https://logseq.example" in
-  let bridge = Chats_bridge.create origin in
+  let bridge = Result.get_ok (Chats_bridge.create origin) in
   let port = ref 0 in
   let server = H.create (fun req res -> Chats_bridge.route bridge ~port:!port req res) in
   port := Result.get_ok (H.listen server ~host:"127.0.0.1" ~port:0);
@@ -42,17 +42,27 @@ let () =
       assert (String.starts_with ~prefix:"HTTP/1.1 101" status);
       f send recv (recv ())) in
     pair (fun send recv _ -> send "wrong"; disconnected recv);
-    pair (fun send recv nonce ->
+    pair (fun send recv _ ->
+      send ~opcode:1 (String.make Chats_bridge.pairing_size 'a');
+      send ~opcode:0 "b";
+      disconnected recv);
+    let authenticate fragmented = pair (fun send recv nonce ->
       let challenge = "040c13cc-2240-425b-8c71-f204940812ff" in
       let proof role =
         Digestif.SHA256.(hmac_string ~key:bridge.secret (String.concat ":" [role;nonce;challenge])
           |> to_raw_string |> Base64.encode_string) in
       let answer = challenge ^ ":" ^ proof "client" in
-      send answer;
+      assert (String.length answer = Chats_bridge.pairing_size);
+      if fragmented then (
+        send ~opcode:1 challenge;
+        send ~opcode:128 (":" ^ proof "client"))
+      else send answer;
       assert (recv () = proof "server");
       pair (fun replay read _ -> replay answer; disconnected read);
       send {|{"type":"signin","id":1,"provider":"ollama","endpoint":"https://other.example"}|};
       assert (get "reason" (Yojson.Safe.from_string (recv ())) = `String "endpoint");
       send {|{"type":"ask","id":2,"tools":[{"name":"graph"}]}|};
-      disconnected recv));
+      disconnected recv) in
+    authenticate false;
+    authenticate true);
   print_endline "Web Chats origin, mutual pairing, replay rejection and tool isolation passed"

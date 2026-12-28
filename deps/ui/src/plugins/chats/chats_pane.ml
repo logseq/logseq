@@ -392,12 +392,10 @@ let conversation leaf_id repo ctx ~frame =
   let display text =
     if not (String.contains text '[') then text else
     let cache = Render_inline.repo_cache repo in
-    let names,_,_ = Title_refs.scan_title text in
-    let refs = List.filter_map (fun id ->
+    G.display ~lookup:(fun id ->
       match Hashtbl.find_opt cache.c_uuid_meta id with
-      | Some meta when meta.is_page -> Some (Wire.Uuid id, Wire.String meta.title)
-      | _ -> None) names in
-    Title_refs.breadcrumb_display ~refs:(Some (Wire.Map refs)) text in
+      | Some meta when meta.is_page -> Some meta.title
+      | _ -> None) text in
   let transcript () =
     list ~key:"messages" ~scroll_end_pin:true ~grow:1. ~min_height:0
       [column ~gap:20 ~padding_vertical:14

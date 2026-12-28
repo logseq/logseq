@@ -12,11 +12,14 @@ let create origin =
      Uri.verbatim_query uri <> None || Uri.fragment uri <> None ||
      not (scheme = Some "https" ||
        (scheme = Some "http" && List.mem host [Some "localhost";Some "127.0.0.1";Some "::1"]))
-  then invalid_arg "Expected an exact HTTPS or loopback Logseq origin";
-  {origin;secret=random 24}
+  then Error "LOGSEQ_CHATS_ORIGIN must be an exact HTTPS or loopback Logseq origin"
+  else Ok {origin;secret=random 24}
 
 let announce t port =
   Printf.printf "Logseq Chats · %s\nPairing code: %d.%s\n%!" t.origin port t.secret
+
+let challenge_size = 36
+let pairing_size = challenge_size + 1 + 44 (* UUID, colon and Base64 SHA-256 proof *)
 
 let serve t fd =
   let nonce = random 24 and paired = ref false and started = ref false in
@@ -29,7 +32,7 @@ let serve t fd =
   let receive s =
     if not !paired then (
       match String.split_on_char ':' s with
-      | [challenge;response] when String.length challenge = 36 &&
+      | [challenge;response] when String.length challenge = challenge_size &&
           Eqaf.equal response (proof "client" challenge) ->
           enqueue (proof "server" challenge); paired := true
       | _ -> raise Exit)
@@ -49,12 +52,14 @@ let serve t fd =
     let message = Buffer.create 256 and fragmented = ref false in
     let frame ~opcode ~is_fin ~len payload =
       dispatched := true;
+      if len < 0 then raise Exit;
       let buf = match opcode with
-        | `Text when not !fragmented -> message
-        | `Continuation when !fragmented -> message
+        | (`Text | `Continuation) when (opcode = `Continuation) = !fragmented ->
+            let max_size = if !paired then 16 * limit else pairing_size in
+            if len > max_size - Buffer.length message then raise Exit;
+            message
         | (`Ping | `Pong | `Connection_close) when is_fin && len <= 125 -> Buffer.create len
         | _ -> raise Exit in
-      if len < 0 || len > 16 * limit - Buffer.length buf then raise Exit;
       let on_eof () =
         match opcode with
         | `Connection_close -> closed := true

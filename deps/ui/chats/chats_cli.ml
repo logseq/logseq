@@ -80,14 +80,30 @@ let strip_cr line =
   let length = String.length line in
   if length > 0 && line.[length - 1] = '\r' then String.sub line 0 (length - 1) else line
 
+let with_setup f =
+  let cwd = make_temp_dir () and cleanup = ref [] in
+  let own fd =
+    let closed = ref false in
+    let close () = if not !closed then (closed := true; close_noerr fd) in
+    cleanup := close :: !cleanup;
+    fd, close in
+  let pipe () =
+    let r, w = Unix.pipe ~cloexec:true () in
+    own r, own w in
+  Fun.protect ~finally:(fun () ->
+    List.iter (fun close -> close ()) !cleanup;
+    remove_tree_noerr cwd) (fun () ->
+    let input = pipe () in
+    let output = pipe () in
+    let null_device = if Sys.win32 then "NUL" else "/dev/null" in
+    let stderr, _ = own (Unix.openfile null_device [Unix.O_WRONLY] 0) in
+    f cwd input output stderr)
+
 let run job ?on_event ?max_output args input =
   poll job;
   let bin = binary () in
-  let cwd = make_temp_dir () in
-  let stdin_r, stdin_w = Unix.pipe ~cloexec:true () in
-  let stdout_r, stdout_w = Unix.pipe ~cloexec:true () in
-  let null_device = if Sys.win32 then "NUL" else "/dev/null" in
-  let stderr = Unix.openfile null_device [Unix.O_WRONLY] 0 in
+  with_setup (fun cwd ((stdin_r, close_read_end), (stdin_w, close_writer))
+      ((stdout_r, _), (stdout_w, close_write_end)) stderr ->
   let pid = Atomic.make None in
   let finished = Atomic.make false in
   let kill () =
@@ -125,38 +141,29 @@ let run job ?on_event ?max_output args input =
       ~finally:(fun () ->
         if !wait_status = None then kill ();
         (try ignore (reap ()) with Unix.Unix_error _ -> ());
-        join_writer ();
-        if !writer_thread = None then close_noerr stdin_w;
-        close_noerr stdout_r;
-        close_noerr stderr;
-        remove_tree_noerr cwd)
+        join_writer ())
       (fun () ->
         let child =
-          try
-            Spawn.spawn
-              ~env:(Spawn.Env.of_list (environment max_output))
-              ~cwd:(Spawn.Working_dir.Path cwd)
-              ~prog:bin
-              ~argv:(bin :: args)
-              ~stdin:stdin_r
-              ~stdout:stdout_w
-              ~stderr
-              ()
-          with exn ->
-            close_noerr stdin_r;
-            close_noerr stdout_w;
-            raise exn
+          Spawn.spawn
+            ~env:(Spawn.Env.of_list (environment max_output))
+            ~cwd:(Spawn.Working_dir.Path cwd)
+            ~prog:bin
+            ~argv:(bin :: args)
+            ~stdin:stdin_r
+            ~stdout:stdout_w
+            ~stderr
+            ()
         in
         Atomic.set pid (Some child);
-        close_noerr stdin_r;
-        close_noerr stdout_w;
+        close_read_end ();
+        close_write_end ();
         poll job;
         let write_input () =
           (try write_all stdin_w input 0
            with
            | Unix.Unix_error (Unix.EPIPE, _, _) -> ()
            | exn -> writer_error := Some exn);
-          close_noerr stdin_w
+          close_writer ()
         in
         writer_thread := Some (Thread.create write_input ());
         let output = Buffer.create 1024 in
@@ -206,4 +213,4 @@ let run job ?on_event ?max_output args input =
          | Some exn -> raise exn
          | None -> ());
         poll job;
-        {code; output=Buffer.contents output}))
+        {code; output=Buffer.contents output})))
