@@ -408,6 +408,51 @@ const panesOn = nodes => nodes.filter(n => /^leaf-\d+$/.test(n.identifier ?? '')
   .sort((a, b) => a.rect.x - b.rect.x);
 const pointIn = ({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 });
 
+test('native-split-wraps-page-properties', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  const visible = async () => (await send('tree', { visible: true })).nodes;
+  const { repo, journals } = await waitFor('journal', 15000, async () => {
+    const state = await send('state');
+    return state.journals.length && state;
+  });
+  const kw = kw => ({ kw });
+  const map = fields => ({ map: Object.entries(fields).map(([key, value]) => [kw(key), value]) });
+  const apply = (op, ...args) => send('invoke', {
+    name: 'thread-api/apply-outliner-ops', args: [repo, [[kw(op), args]], map({ 'outliner-op': kw(op) })],
+  });
+  const first = 'a'.repeat(107), second = 'b'.repeat(46);
+  for (const [name, value] of [['txtpro', first], ['txtpro2', second]]) {
+    const ident = kw('user.property/' + name);
+    await apply('upsert-property', ident, map({
+      'logseq.property/type': kw('default'), 'db/cardinality': kw('db.cardinality/one'),
+    }), map({ 'property-name': name }));
+    await apply('create-property-text-block', { uuid: journals[0].uuid }, ident, value,
+      map({ 'set-block-property?': true }));
+  }
+  await fixture.restart();
+  const rows = async () => {
+    const nodes = await visible();
+    const rect = text => nodes.find(n => n.text === text)?.rect;
+    const a = rect(first), b = rect(second), add = rect('Add property');
+    return a && b && add && { a, b, add };
+  };
+  const wide = await waitFor('restored page properties', 15000, rows);
+  const divider = async () => (await visible()).find(n => n.identifier === 'pane-divider-2').rect;
+  const resize = async x => {
+    const at = pointIn(await divider());
+    await send('drag', { x1: at.x, y1: at.y, x2: x, y2: at.y, steps: 12, holdMs: 60 });
+    await waitFor('resized journal', 5000, async () => Math.abs(pointIn(await divider()).x - x) <= 3);
+    return rows();
+  };
+  const start = pointIn(await divider()).x;
+  const narrow = await resize(start + 360);
+  assert.ok(narrow.a.height >= 3 * wide.a.height);
+  assert.ok(narrow.b.height > wide.b.height);
+  assert.ok(narrow.b.y >= narrow.a.y + narrow.a.height);
+  assert.ok(narrow.add.y >= narrow.b.y + narrow.b.height);
+  assert.deepEqual(await resize(start), wide);
+}, { prepare }));
+
 test('native-split-divider-resizes-and-puts-a-pane-away', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const visible = async () => (await send('tree', { visible: true })).nodes;
