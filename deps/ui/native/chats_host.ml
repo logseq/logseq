@@ -63,10 +63,10 @@ let open_channel provider receive =
   let input, output = Unix.pipe ~cloexec:true () in
   let reader, child = Unix.pipe ~cloexec:true () in
   let extra = match provider with
-    | "claude" -> ["HOME"; "USERPROFILE"; "LOGSEQ_CLAUDE_BIN"; "XDG_RUNTIME_DIR"; "DISPLAY"; "DBUS_SESSION_BUS_ADDRESS"]
+    | "claude" -> ["LOGSEQ_CLAUDE_BIN"; "XDG_RUNTIME_DIR"; "DISPLAY"; "DBUS_SESSION_BUS_ADDRESS"]
     | "anthropic" -> ["ANTHROPIC_API_KEY"]
     | _ -> [] in
-  let env = (extra @ ["PATH"; "SystemRoot"; "TEMP"; "TMPDIR"; "LANG"]) |> List.filter_map (fun key ->
+  let env = (extra @ ["HOME"; "USERPROFILE"; "PATH"; "SystemRoot"; "TEMP"; "TMPDIR"; "LANG"]) |> List.filter_map (fun key ->
     let value = if key = "PATH" then path_environment () else Sys.getenv_opt key in
     Option.map (fun v -> key ^ "=" ^ v) value) |> Array.of_list in
   let pid =
