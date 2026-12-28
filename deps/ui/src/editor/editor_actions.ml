@@ -2772,11 +2772,14 @@ let indent_or_outdent ~indent =
       (* cljs expand-collapsed-indent-target!: indenting under a
          collapsed sibling expands it — clear the local collapsed
          override so the indented block stays visible *)
-      if indent then
+      if indent then begin
+        let scope = S.interaction_scope () in
+        let owners = List.map (S.selected_owner_in_scope ~scope) uuids in
+        let moving = S.String_set.of_list (List.map fst owners) in
         List.iter
-          (fun u ->
-            let original, scope = S.selected_owner_in_scope ~scope:(S.interaction_scope ()) u in
+          (fun (original, scope) ->
             match S.prev_sibling ~scope original with
+            | Some s when Option.exists (fun id -> S.String_set.mem id moving) s.Model.block_uuid -> ()
             | Some s -> (
                 let target_scope = match s.Model.block_link with
                   | Some _ -> Some (Outliner_projection.embedded_scope ~scope s)
@@ -2796,7 +2799,8 @@ let indent_or_outdent ~indent =
                           })
                 | None -> ())
             | None -> ())
-          uuids;
+          owners
+      end;
       let caret = match S.editing () with
         | Some e when e.S.uuid = focus -> e.S.model.Edit_model.caret
         | _ -> 0

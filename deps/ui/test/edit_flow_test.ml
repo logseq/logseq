@@ -5720,18 +5720,23 @@ let test_scoped_indent_target (h : host) =
   install_worker ~repo:h.repo h;
   reset_editor ();
   let release =
-    S.register_block_source ~scope:"indent-test" ~kind:S.Outliner (fun () -> [ target; current ])
+    S.register_block_source ~scope:"indent-test" ~kind:S.Outliner (fun () -> [ target; current; Test_check.block "next" "next" ])
   in
   S.set_collapsed ~scope:"indent-test" "main-parent" true;
   S.set_collapsed ~scope:"indent-test" "local-parent" true;
+  S.set_collapsed ~scope:"indent-test" "local-child" true;
   A.select_single_in ~scope:"indent-test" "local-child";
+  S.set (fun st -> { st with S.selected = S.String_set.add "next" st.S.selected });
   A.indent_or_outdent ~indent:true;
+  check "indent preserves the fold of a sibling moving with the selection"
+    (S.is_collapsed_in ~scope:"indent-test" "local-child");
   check "indent reveals its scoped target and preserves unrelated collapse"
     (not (S.is_collapsed_in ~scope:"indent-test" "local-parent")
      && S.is_collapsed_in ~scope:"indent-test" "main-parent");
   let* () = settle h 40 in
   release ();
   S.set_collapsed ~scope:"indent-test" "main-parent" false;
+  S.set_collapsed ~scope:"indent-test" "local-child" false;
   S.set_collapsed ~scope:"indent-test" "local-parent" false;
   reset_editor ();
   Js.Promise.resolve ()
