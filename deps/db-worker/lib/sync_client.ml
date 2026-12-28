@@ -214,6 +214,7 @@ let send (ws : Sync_state.ws_endpoint) (message : Wire.t)
 
 let next_connection_generation (client : Sync_state.client) =
   incr client.conn_gen;
+  clear_repair_retry_timer client;
   Sync_apply.finish_upload_request client;
   (* A new socket starts with its own message queues. *)
   client.send_queue <- ref (Db_worker_effect.pure ());
