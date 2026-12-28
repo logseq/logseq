@@ -9019,7 +9019,8 @@ let () =
      | None -> ());
     previous_loop := Some t0;
     Lui_shell.pump ();
-    if Host_platform.is_macos then Host_deep_link.pump ();
+    (* New windows receive --initial-hash on every platform. *)
+    Host_deep_link.pump ();
     poll_network t0;
     if poll_theme t0 then Native_embed.enqueue_system_appearance ~refresh:true (sdl_prefers_dark ());
     if Atomic.exchange capture_close_requested false then request_quit ();
