@@ -3364,7 +3364,9 @@ let after_clipboard_write ~current write on_written =
       else (on_written (); Ui_task.resolve ())) in
   ignore (Ui_task.catch task (fun error ->
       (match error with Ui_task.Cancelled -> ()
-       | _ -> Ui_services.log_error ("clipboard write failed", error));
+       | _ ->
+           Ui_services.log_error ("clipboard write failed", error);
+           if current () then Toast.error (I18n.t "editor/clipboard-write-error"));
       Ui_task.reject error));
   task
 

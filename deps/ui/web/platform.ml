@@ -328,9 +328,12 @@ let clipboard_write_timeout timeout_ms : 'a Js.Promise.t =
          (fun () -> reject (Failure "clipboard write timed out") [@u])
          timeout_ms))
 
+let clipboard_write_with_timeout primary timeout_ms =
+  Js.Promise.race [|primary; clipboard_write_timeout timeout_ms|]
+
 let clipboard_write_with_fallback primary fallback timeout_ms =
   Js.Promise.catch (fun _error -> fallback ())
-    (Js.Promise.race [|primary; clipboard_write_timeout timeout_ms|])
+    (clipboard_write_with_timeout primary timeout_ms)
 
 let clipboard_write_blocks ~cut (data : Ui_services.block_clipboard Js.Promise.t) =
   if not (has_clipboard_item ()) then
@@ -343,8 +346,10 @@ let clipboard_write_blocks ~cut (data : Ui_services.block_clipboard Js.Promise.t
       if cut then
         (* A plain/HTML cut cannot preserve block identity across tabs. Let the
            structured write fail instead of deleting the originals and reporting
-           a lossy clipboard write as successful. *)
-        primary
+           a lossy clipboard write as successful. Bound the wait because a
+           rejected or permanently pending write must still surface as a failed
+           cut rather than a silent no-op. *)
+        clipboard_write_with_timeout primary 500
       else
         (* Chromium can accept web custom formats in feature detection yet reject or
            leave their clipboard-write promise pending forever on Linux. Keep the rich
