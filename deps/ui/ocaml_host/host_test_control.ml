@@ -250,7 +250,11 @@ type stage =
   | Writing of string * int
 
 type connection = { fd : Unix.file_descr; mutable stage : stage; mutable deadline : float }
-type t = { dir : string; listener : Unix.file_descr; mutable client : connection option; input : bytes }
+type t =
+  { dir : string
+  ; listener : Unix.file_descr
+  ; mutable clients : connection list
+  ; input : bytes }
 
 let start ~supported =
   match Sys.getenv_opt "LOGSEQ_NATIVE_TEST_DIR" with
@@ -282,7 +286,7 @@ let start ~supported =
       (try
          Unix.chmod path 0o600;
          Unix.set_nonblock listener;
-         Unix.listen listener 4
+         Unix.listen listener 8
        with exn -> cleanup (); raise exn);
       (* Disconnected clients can race writes. This applies only to test runs. *)
       Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
@@ -290,10 +294,10 @@ let start ~supported =
       (* Descendant windows keep the isolated profile and leave the
          control socket with the explicitly enabled host. *)
       Unix.unsetenv "LOGSEQ_NATIVE_TEST_DIR";
-      Some { dir; listener; client = None; input = Bytes.create 4096 }
+      Some { dir; listener; clients = []; input = Bytes.create 4096 }
 
 let close server client =
-  server.client <- None;
+  server.clients <- List.filter (fun candidate -> candidate != client) server.clients;
   Unix.close client.fd
 
 let write_idle_timeout = 10.
@@ -312,16 +316,45 @@ let error client now code message =
 
 let would_block = function Unix.EAGAIN | Unix.EWOULDBLOCK | Unix.EINTR -> true | _ -> false
 
+type exclusive_command = Exclusive_invoke | Exclusive_drag
+
+let exclusive_kind = function
+  | Invoke _ -> Some Exclusive_invoke
+  | Drag _ -> Some Exclusive_drag
+  | _ -> None
+
+(* Drag and invoke commands use singleton host-side input/promise state.
+   Reject a second concurrent singleton operation while still letting reads
+   and short input commands bypass a long wait on another connection. *)
+let exclusive_conflict server cmd =
+  match exclusive_kind cmd with
+  | None -> false
+  | Some kind ->
+      List.exists
+        (fun client ->
+           match client.stage with
+           | Running (other, _) when exclusive_kind other = Some kind -> true
+           | _ -> false)
+        server.clients
+
+let max_clients = 8
+
+let accept_clients server now =
+  let rec loop () =
+    if List.length server.clients >= max_clients then ()
+    else
+      try
+        let fd, _ = Unix.accept ~cloexec:true server.listener in
+        Unix.set_nonblock fd;
+        server.clients <- server.clients @ [ { fd; stage = Reading (Buffer.create 256); deadline = now +. 2. } ];
+        loop ()
+      with Unix.Unix_error (code, _, _) when would_block code || code = Unix.ECONNABORTED -> ()
+  in
+  loop ()
+
 let tick server ~now ~run ~expire =
-  (match server.client with
-   | Some _ -> ()
-   | None ->
-       try
-         let fd, _ = Unix.accept ~cloexec:true server.listener in
-         Unix.set_nonblock fd;
-         server.client <- Some { fd; stage = Reading (Buffer.create 256); deadline = now +. 2. }
-       with Unix.Unix_error (code, _, _) when would_block code || code = Unix.ECONNABORTED -> ());
-  Option.iter (fun client ->
+  accept_clients server now;
+  List.iter (fun client ->
     let rec advance () =
       match client.stage with
       | Reading buffer ->
@@ -347,6 +380,8 @@ let tick server ~now ~run ~expire =
                          cadence, plus slack for a busy host *)
                       float_of_int hold_ms /. 1000. +. (float_of_int steps /. 30.) +. 2.
                   | _ -> 0. in
+                if exclusive_conflict server cmd then
+                  fail "busy" "Another singleton control operation is already running";
                 client.stage <- Running (cmd, now +. timeout);
                 advance ()
               end
@@ -384,7 +419,7 @@ let tick server ~now ~run ~expire =
     with
     | Unix.Unix_error (code, _, _) when would_block code -> ()
     | Unix.Unix_error ((Unix.EPIPE | Unix.ECONNRESET), _, _) -> close server client)
-    server.client
+    server.clients
 
 let json_option encode = function None -> `Null | Some value -> encode value
 let json_int value = `Int value
