@@ -5,6 +5,7 @@
 #ifdef __APPLE__
 #include <caml/callback.h>
 #include <caml/domain_state.h>
+#include <caml/printexc.h>
 #include <caml/threads.h>
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
@@ -47,7 +48,13 @@ static BOOL deliverDrop(int windowID, NSPoint point, BOOL image, NSData *data, N
     Store_field(drop, 4, caml_alloc_initialized_string(data.length, data.bytes));
     Store_field(drop, 5, caml_copy_string(source.UTF8String));
     result = caml_callback_exn(*callback, drop);
-    CAMLreturnT(BOOL, !Is_exception_result(result) && Bool_val(result));
+    if (Is_exception_result(result)) {
+        char *message = caml_format_exception(Extract_exception(result));
+        fprintf(stderr, "Native pane drop failed: %s\n", message);
+        caml_stat_free(message);
+        CAMLreturnT(BOOL, NO);
+    }
+    CAMLreturnT(BOOL, Bool_val(result));
 }
 
 static BOOL performDrop(NSWindow *window, SEL selector, id<NSDraggingInfo> sender) {
