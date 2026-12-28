@@ -1328,8 +1328,6 @@ end
 
 external webview_edit : int -> string -> bool = "logseq_webview_edit"
 external webview_press_point : int -> float * float = "logseq_webview_press_point"
-external take_pane_drop : int -> (float * float * bool * string * string) option
-  = "logseq_take_pane_drop"
 
 type clipboard_asset = Clipboard_file of string | Clipboard_png of string
 
@@ -3885,9 +3883,14 @@ let () =
     | Some pane when (Option.is_some destination || canvas)
                      && Native_embed.enqueue_pane_drop ~pane destination content ->
         Host_webviews.clear_focus webviews;
-        Ui.set_focused ui store 0
-    | _ -> ()
+        Ui.set_focused ui store 0;
+        true
+    | _ -> false
   in
+  Callback.register "logseq_pane_drop" (fun (window_id, x, y, image, data, url) ->
+    window_id = Sdl.get_window_id !win &&
+    pane_drop ~x:(window_to_layout x) ~y:(window_to_layout y)
+      (if image then `Png data else `Text (data, Some url)));
   let handle_input_without_scrollbar input =
     (match input with
      | Input.Button_down (_, _, Input.Left, _, _) ->
@@ -3941,7 +3944,7 @@ let () =
       let terminal_owned, terminal_actions =
         if Ui.open_menu ui <> 0 || Ui.overlay_top ui <> 0 then false, [] else
         Host_terminal.handle_input store ~scale:!scale_cell
-          ~drop:(fun ~x ~y text -> pane_drop ~x ~y (`Text (text, None)))
+          ~drop:(fun ~x ~y text -> ignore (pane_drop ~x ~y (`Text (text, None))))
           ~rect_of:shifted_rect
           ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
           ~focused:(Ui.focused ui)
@@ -6818,11 +6821,6 @@ let () =
         let event = Sdl.Event.value e in
         if event.window_id = Sdl.get_window_id !win then
           (match event.kind with
-           | Sdl.Event.User 0x4c535044 ->
-               Option.iter (fun (x, y, image, data, url) ->
-                 pane_drop ~x:(window_to_layout x) ~y:(window_to_layout y)
-                   (if image then `Png data else `Text (data, Some url)))
-                 (take_pane_drop event.window_id)
            | Sdl.Event.Drop_begin -> dropped_files := []
            | Sdl.Event.Drop_file path -> dropped_files := path :: !dropped_files
            | Sdl.Event.Drop_complete ->

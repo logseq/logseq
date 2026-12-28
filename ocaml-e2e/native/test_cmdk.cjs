@@ -1320,7 +1320,9 @@ test('unsupported pane drop preserves webview focus', { skip: process.platform !
     await send('click', { target: { identifier: 'browser-3-webview' } });
     await send('wait');
     const result = await send('webviewDrop', { x: 320, y: 700, text: 'No target here' });
-    assert.ok(result.accepted);
+    assert.equal(result.accepted, false);
+    const external = await send('webviewDrop', { x: 320, y: 700, externalText: 'External text' });
+    assert.equal(external.accepted, false);
     await send('wait');
     await send('key', { key: 'L', modifiers: [mod] });
     await waitFor('rejected drop retains browser focus', 3000, async () =>
@@ -1328,10 +1330,23 @@ test('unsupported pane drop preserves webview focus', { skip: process.platform !
   }, { prepare: dir => prepare(dir, false, 0.5, 3, ['screen', 'all-pages'], ['browser', url]) });
 });
 
+test('Recycle rejects drops in blank space', { skip: process.platform !== 'darwin' }, () =>
+  withHost(async fixture => {
+    const send = (op, fields) => request(fixture, op, fields);
+    await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+    await send('navigate', { path: '#/page/Recycle' });
+    await waitFor('Recycle', 5000, async () => (await send('state')).route === '/page/Recycle');
+    await send('wait');
+    const result = await send('webviewDrop', { x: 600, y: 700, externalText: 'Hidden text' });
+    assert.equal(result.accepted, false);
+  }));
+
 test('external text drops into a single journal without a browser pane', { skip: process.platform !== 'darwin' }, () =>
   withHost(async fixture => {
     const send = (op, fields) => request(fixture, op, fields);
     await waitFor('journals', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+    const empty = await send('webviewDrop', { x: 600, y: 700, externalText: '  ' });
+    assert.equal(empty.accepted, false);
     const result = await send('webviewDrop', { x: 600, y: 700, externalText: 'External selection' });
     assert.ok(result.accepted);
     await waitFor('selection in journal', 3000, async () =>
