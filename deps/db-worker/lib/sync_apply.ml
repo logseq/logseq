@@ -2662,10 +2662,12 @@ let upload_aes_key repo (client : Sync_state.client) (tx_entries : Wire.t list)
   else Db_worker_effect.pure Wire.Nil
 
 (* A fresh ciphertext cannot match a stored value. Retract the attribute
-   only for a net removal, never for the old half of a replacement. The two
-   halves can use different normalized entity forms for a new block, so
-   compare canonical UUID identity rather than the raw wire terms. An
-   offloaded title is represented by both its placeholder and object reference. *)
+   only when the transaction's final plaintext state removes it, never for
+   the old half of a replacement. Canonical UUID identity recognizes the two
+   halves across normalized entity forms, and operation transaction ids
+   preserve logical order when independent conflict groups are reordered.
+   An offloaded title is represented by both its placeholder and object
+   reference. *)
 let encrypted_entity_attr_key (e : Wire.t) (a : Wire.t) : string =
   let entity_key =
     match entity_pos_uuid e with
@@ -2679,26 +2681,107 @@ let encrypted_entity_attr_key (e : Wire.t) (a : Wire.t) : string =
   in
   entity_key ^ "\000" ^ attr_key
 
+let tx_item_tx (item : Wire.t) : int =
+  match item_nth item 4 with
+  | Wire.Int tx -> tx
+  | _ -> 0
+
+let tx_item_value (item : Wire.t) : Wire.t = item_nth item 3
+
+let value_retraction_parts (item : Wire.t) : (Wire.t * Wire.t) option =
+  match item with
+  | Wire.Array (Wire.Keyword "db/retract" :: e :: a :: _ :: _)
+  | Wire.List (Wire.Keyword "db/retract" :: e :: a :: _ :: _) ->
+      Some (e, a)
+  | _ -> None
+
 let encrypted_text_retractions tx_data =
-  let asserted = Hashtbl.create 17 in
-  List.iter (fun item ->
+  let operations = Hashtbl.create 17 in
+  let last_indexes = Hashtbl.create 17 in
+  let value_retractions = Hashtbl.create 17 in
+  List.iteri (fun index item ->
       let attr = tx_item_attr item in
-      if tx_item_add item && Sync_crypt.in_encrypt_attr_set attr then
-        Hashtbl.replace asserted
-          (encrypted_entity_attr_key (tx_item_entity item) attr)
-          ()) tx_data;
+      if Sync_crypt.in_encrypt_attr_set attr then
+        let key = encrypted_entity_attr_key (tx_item_entity item) attr in
+        let items =
+          Option.value (Hashtbl.find_opt operations key) ~default:[]
+        in
+        Hashtbl.replace operations key
+          ((tx_item_tx item, index, item) :: items);
+        Hashtbl.replace last_indexes key index;
+        match value_retraction_parts item with
+        | Some (e, _) ->
+            if not (Hashtbl.mem value_retractions key) then
+              Hashtbl.replace value_retractions key e
+        | None -> ())
+    tx_data;
+  let final_values = Hashtbl.create 17 in
+  Hashtbl.iter
+    (fun key items ->
+       let ordered =
+         List.stable_sort
+           (fun (tx_a, index_a, _) (tx_b, index_b, _) ->
+              compare (tx_a, index_a) (tx_b, index_b))
+           items
+       in
+       let final =
+         List.fold_left
+           (fun current (_tx, _index, item) ->
+              if item_nth item 0 = Wire.Keyword "db.fn/retractAttribute" then None
+              else if tx_item_add item then Some (tx_item_value item)
+              else if tx_item_retract item then
+                let value = tx_item_value item in
+                match current with
+                | Some current_value when current_value = value -> None
+                | _ -> current
+              else current)
+           None ordered
+       in
+       Hashtbl.replace final_values key final)
+    operations;
+  let net_removal key =
+    Hashtbl.mem value_retractions key
+    && Hashtbl.find_opt final_values key = Some None
+  in
   let retract e a = Wire.Array [ Wire.Keyword "db.fn/retractAttribute"; e; a ] in
-  List.concat_map (fun item ->
-      match item with
-      | Wire.Array (Wire.Keyword "db/retract" :: e :: a :: _ :: _)
-      | Wire.List (Wire.Keyword "db/retract" :: e :: a :: _ :: _)
-        when Sync_crypt.in_encrypt_attr_set a
-             && not
-                  (Hashtbl.mem asserted (encrypted_entity_attr_key e a)) ->
-          if a = Wire.Keyword "block/title" || a = Wire.String "block/title" then
-            [ retract e a; retract e (Wire.Keyword Sync_large_title.large_title_object_attr) ]
-          else [ retract e a ]
-      | _ -> [ item ]) tx_data
+  let retraction_ops key =
+    match Hashtbl.find_opt value_retractions key with
+    | None -> []
+    | Some e ->
+        let e =
+          match entity_pos_uuid e with
+          | Some uuid ->
+              Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ]
+          | None -> e
+        in
+        let attr = tx_item_attr (List.nth tx_data (Hashtbl.find last_indexes key)) in
+        if attr = Wire.Keyword "block/title" || attr = Wire.String "block/title" then
+          [ retract e attr; retract e (Wire.Keyword Sync_large_title.large_title_object_attr) ]
+        else [ retract e attr ]
+  in
+  let output = ref [] in
+  List.iteri
+    (fun index item ->
+       let attr = tx_item_attr item in
+       let key =
+         if Sync_crypt.in_encrypt_attr_set attr then
+           Some (encrypted_entity_attr_key (tx_item_entity item) attr)
+         else None
+       in
+       let omit =
+         match key, value_retraction_parts item with
+         | Some key, Some _ -> net_removal key
+         | _ -> false
+       in
+       if not omit then output := item :: !output;
+       match key with
+       | Some key
+         when net_removal key
+              && Hashtbl.find_opt last_indexes key = Some index ->
+           output := List.rev_append (retraction_ops key) !output
+       | _ -> ())
+    tx_data;
+  List.rev !output
 
 (* cljs <encrypt-tx-entry *)
 let encrypt_tx_entry repo graph_id aes_key
@@ -2706,6 +2789,11 @@ let encrypt_tx_entry repo graph_id aes_key
   let tx_data =
     Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array [])
     |> tx_items_of
+  in
+  let tx_data =
+    match aes_key with
+    | Wire.Nil -> tx_data
+    | _ -> encrypted_text_retractions tx_data
   in
   offload_large_titles repo graph_id tx_data aes_key
   >>= fun tx_data' ->
@@ -2717,7 +2805,7 @@ let encrypt_tx_entry repo graph_id aes_key
           | Wire.Binary b -> b
           | Wire.String s -> s
           | _ -> invalid_arg "encrypt_tx_data: aes-key is not binary")
-         (encrypted_text_retractions tx_data'))
+         tx_data')
   >>= fun tx_data'' ->
   Db_worker_effect.pure
     (Wire.Map

@@ -13783,6 +13783,32 @@ let test_encrypted_upload_retracts_text_attributes_by_attr () =
       | _ ->
           failwith "unexpected encrypted tx shape")
 
+let test_encrypted_upload_retracts_canceled_title () =
+  preserve_state (fun () ->
+      let key = Wire.Binary (String.make 32 'k') in
+      let uuid = fresh_uuid () in
+      let lookup = block_uuid_lookup (Wire.Uuid uuid) in
+      let entry =
+        wire_map
+          [ "tx-data", Wire.Array
+              [ db_add (Wire.String uuid) "block/title" (Wire.String "canceled title")
+              ; db_retract lookup "block/title" (Wire.String "canceled title") ] ]
+      in
+      let prepared =
+        await_wire (Sync_apply.encrypt_tx_entry test_repo "graph-id" key entry)
+      in
+      match Wire.get "tx-data" prepared with
+      | Some (Wire.Array
+          [ Wire.Array (Wire.Keyword "db/add" :: _ :: Wire.Keyword "block/title" :: _)
+          ; Wire.Array [ Wire.Keyword "db.fn/retractAttribute"; e; a ]
+          ; Wire.Array [ Wire.Keyword "db.fn/retractAttribute"; _; object_attr ] ]) ->
+          check "same entity ref" (e = lookup);
+          check "same attribute" (a = Wire.Keyword "block/title");
+          check "offload object attribute retracted"
+            (object_attr = Wire.Keyword Sync_large_title.large_title_object_attr)
+      | _ ->
+          failwith "unexpected encrypted tx shape")
+
 let test_encrypted_upload_roundtrip_replacement_and_removal () =
   with_remote_upload (fun _display confirmed server client _sent parent child1 child2 child3 ->
       let key = Wire.Binary (String.make 32 'k') in
@@ -22990,6 +23016,8 @@ let () =
             test_encrypted_upload_roundtrip_replacement_and_removal
         ; Alcotest.test_case "encrypted-upload-retracts-text-attributes-by-attr" `Quick
             test_encrypted_upload_retracts_text_attributes_by_attr
+        ; Alcotest.test_case "encrypted-upload-retracts-canceled-title" `Quick
+            test_encrypted_upload_retracts_canceled_title
         ; Alcotest.test_case "encrypted-changed-text-add-first" `Quick
             (test_encrypted_journal_text_replacement ~attr:"block/title" ~same_text:false ~add_first:true)
         ; Alcotest.test_case "encrypted-identical-name-add-first" `Quick
