@@ -5436,6 +5436,47 @@ let test_cli_lookup_named_live_page_namespaces_and_recycled_ancestors () =
   check "bare name finds live nested page when another ancestor is recycled"
     (lookup_ids (db_of conn2) "Alpha" = [ live_nested_alpha.id ])
 
+
+(* ---------- asset-inserted-under-library-stays-asset-block-test ---------- *)
+let test_asset_inserted_under_library_stays_asset_block_test () =
+  let conn = Db_test_util.create_pipeline_conn () in
+  let library =
+    match Ldb.get_library_page (db_of conn) with
+    | Some l -> l
+    | None -> failwith "Library page missing"
+  in
+  let asset_uuid = Common_uuid.new_block_id () in
+  with_transact_pipeline (fun () ->
+      let tx_result, _ =
+        Outliner_core.insert_blocks (db_of conn)
+          [ [ "block/uuid", Uuid asset_uuid
+            ; "block/title", String "asset-under-library"
+            ; "block/tags", Vector [ Keyword "logseq.class/Asset" ]
+            ; "logseq.property.asset/type", String "txt"
+            ; "logseq.property.asset/size", Int64 10L
+            ; "logseq.property.asset/checksum", String "abc123" ] ]
+          (Block_map.of_entity library)
+          { Outliner_core.default_insert_opts with
+            keep_uuid = true
+          ; bottom = true
+          ; outliner_op = Some "insert-blocks" }
+      in
+      ignore
+        (transact ~tx_meta:[ "outliner-op", Keyword "insert-blocks" ]
+           conn tx_result.tx_data));
+  match entity (db_of conn) (Lookup_ref ("block/uuid", Uuid asset_uuid)) with
+  | None -> Alcotest.fail "asset missing"
+  | Some asset ->
+      check "library asset keeps asset type"
+        (Ldb.string_value asset "logseq.property.asset/type" = Some "txt");
+      check "library asset remains in Library as a block"
+        (match Ldb.ref_ent asset "block/page" with
+         | Some page -> page.id = library.id
+         | None -> false);
+      check "library asset does not become a page"
+        (Ldb.value asset "block/name" = None
+         && not (Ldb.internal_page asset))
+
 let cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "page-to-block-repoints-descendants" `Quick test_page_to_block_repoints_descendants;
     Alcotest.test_case "nested-insert-keeps-parent-revision-test" `Quick test_nested_insert_keeps_parent_revision_test;
@@ -5447,6 +5488,7 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "batch-import-edn-datom-format-with-shifted-builtin-eids-test" `Quick test_batch_import_edn_datom_format_with_shifted_builtin_eids_test;
     Alcotest.test_case "batch-import-edn-invalid-datom-format-does-not-change-db-test" `Quick test_batch_import_edn_invalid_datom_format_does_not_change_db_test;
     Alcotest.test_case "move-page-to-library-then-delete-clears-stale-namespace-test" `Quick test_move_page_to_library_then_delete_clears_stale_namespace_test;
+    Alcotest.test_case "asset-inserted-under-library-stays-asset-block-test" `Quick test_asset_inserted_under_library_stays_asset_block_test;
     Alcotest.test_case "move-page-under-page-registers-namespace-in-library-test" `Quick test_move_page_under_page_registers_namespace_in_library_test;
     Alcotest.test_case "top-level-insert-keeps-page-revision-test" `Quick test_top_level_insert_keeps_page_revision_test;
     Alcotest.test_case "referenced-entity-content-change-invalidates-owning-block-test" `Quick test_referenced_entity_content_change_invalidates_owning_block_test;

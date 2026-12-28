@@ -561,8 +561,10 @@ let toggle_page_and_block (db : db) (report : tx_report) : tx_op list =
           match block_after with
           | None -> []
           | Some ba ->
-              if move_to_library && not (Ldb.is_page ba) then
-                (* move non-page block to Library *)
+              let asset_ = Ldb.asset ba in
+              if move_to_library && not (Ldb.is_page ba) && not asset_ then
+                (* move non-page block to Library; asset objects must remain
+                   asset blocks rather than becoming page/asset hybrids *)
                 Block_map.to_tx_op db
                   [ "db/id", Int64 (Int64.of_int id)
                   ; "block/name",
@@ -577,7 +579,7 @@ let toggle_page_and_block (db : db) (report : tx_report) : tx_op list =
                 (* page moved under another page — register the
                    topmost namespace root in Library *)
                 move_parent_to_library_tx (Ldb.ref_ent ba "block/parent")
-              else if (not move_under_page) && d.added
+              else if (not move_under_page) && d.added && not asset_
                       && (match block_before with
                           | None -> true
                           | Some bb -> not (Ldb.is_page bb))
