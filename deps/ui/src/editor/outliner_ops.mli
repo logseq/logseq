@@ -30,6 +30,7 @@ val invalidate_autosave : string -> unit
 val saves_in_flight : string -> bool
 val after_saves : string -> (unit -> unit) -> unit
 val await_saves : string -> unit Js.Promise.t
+val lookup_page_reference : origin_repo:string -> string -> string -> Wire.t Js.Promise.t
 val block_map_parsed_source :
   ?page:bool ->
   origin_repo:string ->
@@ -164,6 +165,7 @@ val accept_save : ?opts:Wire.t -> String.t -> string -> queued_save
 val release_save : queued_save -> unit
 val save_pending_result :
   ?current:(unit -> bool) ->
+  ?resolved_ref:(string * string) ->
   ?refresh_quick_add:bool -> queued_save -> Wire.t option Js.Promise.t
 val save_pending :
   ?current:(unit -> bool) ->

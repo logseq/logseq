@@ -151,6 +151,71 @@ test('native empty template leaves the editor ready and explains how to add cont
   assert.equal(editing.text, '');
 }));
 
+test('native tag completion targets only the immediately preceding reference', () => withHost(async fixture => {
+  const { state, type, key, add, tag, invoke, waitText, input, journal } = await editor(fixture);
+  const task = await invoke('q', ['[:find ?t . :where [?t :db/ident :logseq.class/Task]]']);
+  const field = (entity, name) => entity.map.find(([k]) => k.kw === name)?.[1];
+  const lookup = name => invoke('get-case-page', name);
+  const tagged = async name => {
+    const entity = await lookup(name);
+    return entity != null && (field(entity, 'block/tags')?.set ?? []).includes(task);
+  };
+  const complete = async (text, target) => {
+    await add(journal);
+    const { uuid } = (await state()).editing;
+    await type(text);
+    await tag('Task');
+    await waitFor('Task on ' + (target ?? 'the editing block'), 5000, () => tagged(target ?? { uuid }));
+    assert.equal((await state()).editing.text, text);
+    await key('Escape');
+    await key('Escape');
+    return { uuid };
+  };
+
+  const source = await complete('[[Other]] [[新页面]]', '新页面');
+  assert.equal(await tagged(source), false);
+  assert.equal(await tagged('Other'), false);
+  const page = field(await lookup('Other'), 'block/uuid');
+  const spaced = await complete('[[Other]] ');
+  assert.equal(await tagged(page), false);
+  const existing = await complete('[[Other]]', page);
+  assert.equal(await tagged(existing), false);
+  const explicit = await complete('[[' + existing.uuid + ']]', existing);
+  assert.equal(await tagged(explicit), false);
+  assert.equal(await tagged(spaced), true);
+
+  await add(journal);
+  const { uuid } = (await state()).editing;
+  await type('[[Project]]');
+  await type('#');
+  await type('Fieldwork');
+  await waitText('New tag Fieldwork');
+  await key('Return');
+  await waitFor('new class attached to the new page', 5000, async () => {
+    const project = await lookup('Project');
+    const tag = await lookup('Fieldwork');
+    return project && tag && field(project, 'block/tags').set.includes(field(tag, 'db/id'));
+  });
+  const project = field(await lookup('Project'), 'block/uuid');
+  const block = await lookup({ uuid });
+  assert.equal(field(block, 'block/title'), '[[' + project.uuid + ']]');
+  assert.equal(field(block, 'block/tags'), undefined);
+
+  // Master keeps the inline hashtag and still tags the adjacent reference.
+  await key('Escape');
+  await key('Escape');
+  await add(journal);
+  const inline = { uuid: (await state()).editing.uuid };
+  await type('[[Inline]]');
+  await type('#');
+  await type('Task');
+  await waitText('Task');
+  await input('key', { key: 'Return', modifiers: [process.platform === 'darwin' ? 'Meta' : 'Ctrl'] });
+  await waitFor('inline and adjacent tags', 5000, async () =>
+    await tagged('Inline') && await tagged(inline));
+  assert.equal((await state()).editing.text, '[[Inline]]#Task');
+}));
+
 test('native tag templates keep independent ordered copies on each target', () => withHost(async fixture => {
   const { state, type, key, add, tag, template, invoke, op, journal } = await editor(fixture);
   const task = await invoke('q', ['[:find ?t . :where [?t :db/ident :logseq.class/Task]]']);

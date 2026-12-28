@@ -281,7 +281,7 @@ let tag_class_by_name ~origin_repo name =
   | uuid :: _ -> Sdk_util.get_by_id_for_repo origin_repo (Wire.Uuid uuid)
   | [] -> Js.Promise.resolve Wire.Nil
 
-let resolve_names ?staged ~origin_repo names tags hash =
+let resolve_names ?staged ~origin_repo ~resolve_page names tags hash =
   let* a =
     names
     |> List.map (fun name ->
@@ -289,7 +289,8 @@ let resolve_names ?staged ~origin_repo names tags hash =
            let is_hash = is_tag || List.mem name hash in
            let* w =
              if List.mem name hash then tag_class_by_name ~origin_repo name
-             else Sdk_util.get_entity_for_repo origin_repo name
+             else if is_tag then Sdk_util.get_entity_for_repo origin_repo name
+             else resolve_page name
            in
            Js.Promise.resolve
              (match Wire.map_get_uuid w "block/uuid" with
@@ -416,7 +417,8 @@ let rewrite_title ?(ranges = source_ranges) title resolved =
 
 type parsed = { title : string; refs : Wire.t list; tags : Wire.t list }
 
-let parse ?(query = false) ?staged ?(origin_repo = Sdk_util.repo ()) title =
+let parse ?(query = false) ?staged ?(origin_repo = Sdk_util.repo ())
+    ?(resolve_page = Sdk_util.get_entity_for_repo origin_repo) title =
   let ranges = if query then query_ranges else source_ranges in
   let cache_context_revision =
     let entry_model = Runtime.model () in
@@ -425,7 +427,7 @@ let parse ?(query = false) ?staged ?(origin_repo = Sdk_util.repo ()) title =
     else None
   in
   let names, tags, hash = scan_title ~ranges title in
-  let* resolved = resolve_names ?staged ~origin_repo names tags hash in
+  let* resolved = resolve_names ?staged ~origin_repo ~resolve_page names tags hash in
   let fresh_model = Runtime.model () in
   (* seed the render pull caches with the resolved metas: a remounted
      [[uuid]] anchor then paints its title immediately instead of
@@ -458,7 +460,8 @@ let parse ?(query = false) ?staged ?(origin_repo = Sdk_util.repo ()) title =
                resolved
     }
 
-let parser ~origin_repo () = parse ~origin_repo ~staged:(Hashtbl.create 32)
+let parser ~origin_repo () =
+  parse ~origin_repo ~staged:(Hashtbl.create 32) ?resolve_page:None
 
 (* block map kvs for block/refs + block/tags — omitted when empty so
    save-block merges do not clobber existing values *)
