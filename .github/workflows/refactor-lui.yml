@@ -398,6 +398,7 @@ jobs:
           browser_pid=$!
           pnpm gulp:build
           pnpm db-worker:build
+          node --test scripts/test/logseq/db-worker-node-startup.test.mjs
           pnpm ui:build
           wait "$browser_pid"
 
