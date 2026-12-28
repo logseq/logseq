@@ -10,7 +10,9 @@
             [promesa.core :as p]))
 
 (defn- restore-cursor!
-  [{:keys [editor-cursors block-content undo?]}]
+  "Returns, when there's `typed` (`editor/typed-after-press!`), what waits
+   for it to be in the editor."
+  [{:keys [editor-cursors block-content undo? typed]}]
   (let [cursor (if undo?
                  (first editor-cursors)
                  (or (last editor-cursors) (first editor-cursors)))
@@ -23,9 +25,20 @@
     (if (seq selected-blocks)
       (state/exit-editing-and-set-selected-blocks! selected-blocks selection-direction)
       (when-let [block (db/pull [:block/uuid block-uuid])]
-        (editor/edit-block! block pos
-                            {:container-id container-id
-                             :custom-content block-content})))))
+        (if typed
+          ;; what's typed after the key, the undo or redo waiting, is typed
+          ;; in the editor it opens, as with no wait
+          (let [[content pos] (editor/with-typed (or block-content (:block/title block)) pos typed)]
+            (p/do!
+             (editor/edit-block! block pos
+                                 {:container-id container-id
+                                  :custom-content content})
+             (editor/typed-in! block content (:more? typed))))
+          (do
+            (editor/edit-block! block pos
+                                {:container-id container-id
+                                 :custom-content block-content})
+            nil))))))
 
 (defn- restore-app-state!
   [state]
@@ -40,29 +53,35 @@
 (defn- restore-cursor-and-state!
   [result]
   (state/set-state! :history/paused? true)
-  (let [{:keys [ui-state-str undo?] :as data} result]
-    (if ui-state-str
-      (let [{:keys [old-state new-state]} (ldb/read-transit-str ui-state-str)]
-        (if undo? (restore-app-state! old-state) (restore-app-state! new-state)))
-      (restore-cursor! data)))
-  (state/set-state! :history/paused? false))
+  (let [{:keys [ui-state-str undo?] :as data} result
+        restored (if ui-state-str
+                   (let [{:keys [old-state new-state]} (ldb/read-transit-str ui-state-str)]
+                     (if undo? (restore-app-state! old-state) (restore-app-state! new-state))
+                     nil)
+                   (restore-cursor! data))]
+    (state/set-state! :history/paused? false)
+    restored))
 
 (defonce ^:private *last-action
   ;; The last undo or redo asked for, until it's done
   (atom nil))
 
 (defn- history-action!
-  "Runs `action!`, an undo or redo, once the one asked for before it is
-   done, however long that waited: each undoes or redoes what the one
-   before left, as when each is quick, none taken twice or skipped."
-  [action!]
+  "Runs `action!`, an undo or redo, its key pressed `pressed`
+   (`editor/history-pressed!`), once the one asked for before it is done,
+   however long that waited: each undoes or redoes what the one before
+   left, as when each is quick, none taken twice or skipped."
+  [action! pressed]
+  (editor/history-begun! pressed)
   (let [action (p/handle (or @*last-action (p/resolved nil))
                          (fn [_ _] (action!)))]
     (reset! *last-action action)
+    (when pressed
+      (p/handle action (fn [_ _] (editor/history-done! pressed))))
     action))
 
 (defn- undo-aux!
-  [e]
+  [e pressed]
   (when-not (:editor/code-block-context @state/state)
     (history-action!
      (fn []
@@ -70,46 +89,47 @@
          (util/stop e)
          (p/do!
           (state/set-state! [:editor/last-replace-ref-content-tx repo] nil)
-          (editor/<before-history! true)
+          (editor/<before-history! true pressed)
           (state/clear-editor-action!)
           ;; from here on, the editor the undo leaves isn't noted as one
           ;; edited (`frontend.handler.editor.lifecycle`)
           (state/set-state! :editor/op :undo)
           (p/let [result (state/<invoke-db-worker :thread-api/undo-redo-undo repo)]
-            (restore-cursor-and-state! result))))))))
+            (restore-cursor-and-state! (assoc result :typed (editor/typed-after-press! pressed)))))))
+     pressed)))
 (defonce ^:private undo-debounced (debounce undo-aux! 20))
 
 (defn- redo-aux!
-  [e]
+  [e pressed]
   (when-not (:editor/code-block-context @state/state)
     (history-action!
      (fn []
        (when-let [repo (state/get-current-repo)]
          (util/stop e)
          (p/do!
-          (editor/<before-history! false)
+          (editor/<before-history! false pressed)
           (state/clear-editor-action!)
           (state/set-state! :editor/op :redo)
           (p/let [result (state/<invoke-db-worker :thread-api/undo-redo-redo repo)]
-            (restore-cursor-and-state! result))))))))
+            (restore-cursor-and-state! (assoc result :typed (editor/typed-after-press! pressed)))))))
+     pressed)))
 (defonce ^:private redo-debounced (debounce redo-aux! 20))
 
-(defn- note-asked!
+(defn- pressed!
   "As the key is pressed, before the debounce: a way out of the editor
-   waiting on a save leaves without saving what's typed meanwhile
-   (`editor/<before-history!`)."
-  []
+   waiting on a save leaves without saving what's typed meanwhile, and
+   what's typed after the key is kept for the editor the undo or redo opens
+   (`editor/<before-history!`, `editor/history-pressed!`)."
+  [kind]
   (when-not (:editor/code-block-context @state/state)
-    (editor/note-history-asked!)))
+    (editor/history-pressed! kind)))
 
 (defn undo!
   ([] (undo! nil))
   ([e]
-   (note-asked!)
-   (undo-debounced e)))
+   (undo-debounced e (pressed! :undo))))
 
 (defn redo!
   ([] (redo! nil))
   ([e]
-   (note-asked!)
-   (redo-debounced e)))
+   (redo-debounced e (pressed! :redo))))

@@ -1461,34 +1461,29 @@
   ;; How many undos and redos (Ctrl+Z, Ctrl+Shift+Z) were asked for
   (atom 0))
 
-(defn note-history-asked!
-  "An undo or redo is asked for, as its key is pressed, before it waits for
-   anything (`frontend.handler.history`): see `leave-edit-once-saved!`."
-  []
-  (swap! *history-asked inc))
-
-(defonce ^:private *closing-way-out
-  ;; A way out of the editor that leaves no editor (Esc, a select key), from
-  ;; when it begins until it has left: the edit it's in, and the editor's
-  ;; text then, trimmed (`closing-way-out-waits?`)
+(defonce ^:private *way-out
+  ;; A way out of the editor waiting on its save (`leave-once-saved`, a
+  ;; select key), from when it begins until it leaves: the edit it's in, the
+  ;; editor's text then, trimmed, and whether it leaves no editor
+  ;; (`:closes?`: Esc, a select key) (`way-out-pending`)
   (atom nil))
 
 (defonce ^:private *way-out-leaving
-  ;; What such a way out's `leave!` returned, until that settles
+  ;; What a way out's `leave!` returned, until that settles
   (atom nil))
 
 (defn- editor-text
   []
   (some-> (state/get-input) (gobj/get "value") string/trim))
 
-(defn- closing-way-out!
-  "Notes the way out leaving no editor begun in `edit`, its text `value`,
-   until `result`, its leaving, settles (when given)."
-  [edit value result]
-  (let [way-out {:edit edit :value value}]
-    (reset! *closing-way-out way-out)
+(defn- way-out!
+  "Notes the way out begun in `edit`, its text `value`, leaving no editor
+   with `closes?`, until `result`, its leaving, settles (when given)."
+  [edit value closes? result]
+  (let [way-out {:edit edit :value value :closes? closes?}]
+    (reset! *way-out way-out)
     (when result
-      (p/handle result (fn [_ _] (swap! *closing-way-out #(when-not (identical? way-out %) %)))))
+      (p/handle result (fn [_ _] (swap! *way-out #(when-not (identical? way-out %) %)))))
     way-out))
 
 (defn- way-out-leaving!
@@ -1498,6 +1493,25 @@
     (p/handle result (fn [_ _] (swap! *way-out-leaving #(when-not (identical? result %) %)))))
   result)
 
+(defonce ^:private *typed-after-press
+  ;; Undos and redos pressed in the editor while a way out of it waits on
+  ;; its save, as they wait for it too
+  ;; (`history-pressed!`): the edit they're pressed in (`:edit`); for each,
+  ;; in turn, the editor's text as it's pressed, whether it's begun, and
+  ;; whether it's taken what's typed after it (`:pressed`); and the editor's
+  ;; text as it leaves that edit, or as the first of them is done (`:end`)
+  (atom nil))
+
+(defn- typing-left!
+  "The editor leaves `edit`: what's typed there after an undo or redo
+   pressed in it (`*typed-after-press`) ends with its text now."
+  [edit]
+  (swap! *typed-after-press
+         (fn [typed]
+           (if (and typed (nil? (:end typed)) (= edit (:edit typed)))
+             (assoc typed :end (some-> (state/get-input) (gobj/get "value")))
+             typed))))
+
 (defn- leave-edit-once-saved!
   "Saves the block being edited, then, the editor still in that `edit`,
    runs `leave!`, which leaves it. The editor closes without saving: text
@@ -1506,12 +1520,17 @@
    composition, a menu open) waits for it to end, the editor open, and is
    saved then.
    `closes?`: `leave!` leaves no editor (Esc, a select key). An undo or
-   redo asked for (`note-history-asked!`) since `asked` was the count then
+   redo asked for (`history-pressed!`) since `asked` was the count then
    wins over the text typed meanwhile: had the save been quick, the editor
    would have left before it was typed, and the undo would undo the
    block's save. So that text isn't saved again (`resave?`, the save to
    come is for it) and the editor leaves at once. The block's own save
-   isn't one of those.
+   isn't one of those. Nor is the text typed after the undo or redo was
+   pressed: that's put in the editor it opens, once it's done
+   (`history-pressed!`). Nor, for a way out that leaves an editor, an undo
+   pressed meanwhile in `edit` (`history-pressed!`): that saved the text
+   typed before it, as an undo does, and what's typed after it is put in
+   the editor it opens.
    `anyway?`: `leave!` isn't the editor's to skip, but what a command does
    once its block is saved (edit the block it inserted): it runs even if
    the editor has left `edit` meanwhile, as it would have without the
@@ -1522,8 +1541,11 @@
         ;; block edited): that editor isn't this one's to close
         left! #(when anyway? (leave!))]
     (cond
-      (and resave? closes? (not= asked @*history-asked))
-      (leave!)
+      (and resave?
+           (not= asked @*history-asked)
+           (or closes? (= edit (:edit @*typed-after-press))))
+      (do (typing-left! edit)
+          (leave!))
 
       (editor-text-unsaveable?)
       (p/do!
@@ -1556,7 +1578,7 @@
                                          (state/exit-editing-and-set-selected-blocks! [element])
                                          ::selected)
                                        {:closes? true :asked @*history-asked})]
-    (closing-way-out! edit (editor-text) result)
+    (way-out! edit (editor-text) true result)
     result))
 
 (defn leave-once-saved
@@ -1583,10 +1605,10 @@
    (let [edit (current-edit)
          value (editor-text)
          asked @*history-asked
-         way-out (when (and closes? edit) (closing-way-out! edit value nil))]
+         way-out (when edit (way-out! edit value (boolean closes?) nil))]
      (fn []
        (when way-out
-         (swap! *closing-way-out #(when-not (identical? way-out %) %)))
+         (swap! *way-out #(when-not (identical? way-out %) %)))
        (way-out-leaving!
         (if (and edit (= edit (current-edit)) (not= value (editor-text)))
           (leave-edit-once-saved! edit leave! {:closes? closes? :anyway? anyway? :asked asked :resave? true})
@@ -1701,13 +1723,13 @@
 (defn- saving!
   "Makes `result` the save on its way for `k` until it settles. Should it
    fail, the way out waiting on it doesn't leave, nor waits any longer
-   (`*closing-way-out`)."
+   (`*way-out`)."
   [k result]
   (reset! *saving [k result])
   (p/handle result
             (fn [_ error]
               (when error
-                (reset! *closing-way-out nil))
+                (reset! *way-out nil))
               (swap! *saving #(when-not (identical? result (second %)) %)))))
 
 (defonce ^:private *moved-once-saved
@@ -1892,13 +1914,161 @@
            (js/console.error error)
            (log/error :save-block-failed error)))))))
 
-(defn- closing-way-out-waits?
-  "Whether a way out of the editor that leaves no editor (`leave-once-saved`'s
-   `closes?`) waits on the save on its way, in the edit the editor is in,
-   text typed there since it began."
+(defn- way-out-pending
+  "The way out of the editor waiting on the save on its way, in the edit
+   the editor is in (`*way-out`), if any."
   []
-  (let [{:keys [edit value]} @*closing-way-out]
-    (boolean (and edit @*saving (= edit (current-edit)) (not= value (editor-text))))))
+  (let [{:keys [edit] :as way-out} @*way-out]
+    (when (and edit @*saving (= edit (current-edit)))
+      way-out)))
+
+(defn- closing-way-out-waits?
+  "Whether a way out of the editor that leaves no editor
+   (`leave-once-saved`'s `closes?`) waits on the save on its way, in the
+   edit the editor is in, text typed there since it began."
+  []
+  (let [{:keys [closes? value]} (way-out-pending)]
+    (boolean (and closes? (not= value (editor-text))))))
+
+(defn- typing-held?
+  "Whether what's typed in the editor now is typed after an undo or redo
+   pressed in it that waits on a way out of it (`history-pressed!`): put in
+   the editor the undo or redo opens once it's done, and saved then, not
+   before."
+  []
+  (let [{:keys [edit end]} @*typed-after-press]
+    (boolean (and edit (nil? end) (= edit (current-edit))))))
+
+(defn history-pressed!
+  "An undo or redo, `kind`, is asked for, as its key is pressed, before it
+   waits for anything (`frontend.handler.history`): see
+   `leave-edit-once-saved!`. Pressed while a way out of the editor waits
+   on its save (`way-out-pending`), one that leaves no editor, or an undo
+   while one that leaves an editor does, it waits for that save, and the
+   way out leaves first, the editor's text with it (an undo saves the
+   text typed before it at once, as it would have). Had the save been
+   quick, the undo or redo would have been done at once, and the text
+   typed after it typed in the editor it opens, then saved as typed text
+   is. So it is: what's typed after each such key pressed, in the edit
+   it's pressed in, till the next one or till the editor leaves that edit,
+   is noted (`*typed-after-press`), put in the editor its undo or redo
+   opens once that's done, and saved (`typed-after-press!`, `with-typed`,
+   `typed-in!`). Returns the key's place among them, for its undo or redo,
+   nil if it's not one of them. Keys closer than the debounce
+   (`frontend.handler.history`) make one undo or redo: the place is
+   theirs, the text as the last is pressed. A redo while a way out that
+   leaves an editor waits isn't one of them: it saves nothing, nor finds
+   anything to redo, and that way out saves what's typed meanwhile, as
+   before; nor an undo, the editor's text one it can't save yet
+   (`editor-text-unsaveable?`)."
+  [kind]
+  (swap! *history-asked inc)
+  (let [edit (current-edit)
+        value (some-> (state/get-input) (gobj/get "value"))
+        typed @*typed-after-press]
+    (when (and edit value)
+      (if (typing-held?)
+        (let [{:keys [id pressed]} typed
+              before (peek pressed)
+              k (if (and (= kind (:kind before)) (not (:begun? before)))
+                  (dec (count pressed))
+                  (count pressed))]
+          (reset! *typed-after-press (assoc-in typed [:pressed k] {:kind kind :value value}))
+          {:typed id :k k})
+        (when-let [{:keys [closes?]} (way-out-pending)]
+          (when (or closes?
+                    ;; the text typed before it is saved now, if it can be
+                    (and (= :undo kind) (not (editor-text-unsaveable?))))
+            (let [id (random-uuid)]
+              (when-not closes?
+                (save-current-block!))
+              (reset! *typed-after-press {:id id :edit edit :pressed [{:kind kind :value value}]})
+              {:typed id :k 0})))))))
+
+(defn history-begun!
+  "The undo or redo of the key pressed `pressed` (`history-pressed!`) is
+   begun: a key pressed from now on is another's."
+  [pressed]
+  (when-let [{:keys [typed k]} pressed]
+    (swap! *typed-after-press
+           #(if (= typed (:id %)) (assoc-in % [:pressed k :begun?] true) %))))
+
+(defn- text-typed
+  "What turns `from` into `to`, as keys typed at the caret would: the
+   characters deleted before it, `:deleted`, and the text typed,
+   `:inserted`; nil if they're the same."
+  [from to]
+  (let [n (min (count from) (count to))
+        start (loop [i 0]
+                (if (and (< i n) (= (.charAt from i) (.charAt to i)))
+                  (recur (inc i))
+                  i))
+        end (loop [i 0]
+              (if (and (< i (- n start))
+                       (= (.charAt from (- (count from) i 1)) (.charAt to (- (count to) i 1))))
+                (recur (inc i))
+                i))
+        deleted (- (count from) start end)
+        inserted (subs to start (- (count to) end))]
+    (when (or (pos? deleted) (seq inserted))
+      {:deleted deleted :inserted inserted})))
+
+(defn typed-after-press!
+  "Once the undo or redo of the key pressed `pressed` (`history-pressed!`)
+   is done: what's typed after that key, in the edit it was pressed in,
+   till the next of them or till the editor left that edit, as keys typed
+   at the caret (`text-typed`), and whether another of them follows
+   (`:more?`); nil if nothing. Taken once. From when the first of them is
+   done, what's typed in the editor is no longer theirs."
+  [pressed]
+  (when-let [{:keys [typed k]} pressed]
+    (let [t @*typed-after-press]
+      (when (and (= typed (:id t)) (not (get-in t [:pressed k :taken?])))
+        (let [end (or (:end t)
+                      (if (= (:edit t) (current-edit))
+                        (some-> (state/get-input) (gobj/get "value"))
+                        (:value (peek (:pressed t)))))
+              t (-> t
+                    (assoc :end end)
+                    (assoc-in [:pressed k :taken?] true))
+              pressed' (:pressed t)
+              more? (< (inc k) (count pressed'))
+              to (if more? (get-in pressed' [(inc k) :value]) end)]
+          (reset! *typed-after-press (when-not (every? :taken? pressed') t))
+          (some-> (text-typed (get-in pressed' [k :value]) (or to ""))
+                  (assoc :more? more?)))))))
+
+(defn history-done!
+  "The undo or redo of the key pressed `pressed` (`history-pressed!`) is
+   done, or has failed: what's typed after the key is no longer its own."
+  [pressed]
+  (typed-after-press! pressed)
+  nil)
+
+(defn with-typed
+  "The text `content`, and the caret at `pos` (as `edit-block!` takes it),
+   with `typed` (`typed-after-press!`) typed at that caret."
+  [content pos {:keys [deleted inserted]}]
+  (let [content (or content "")
+        caret (if (and (number? pos) (< pos (count content)))
+                (max 0 pos)
+                (count content))
+        start (max 0 (- caret deleted))]
+    [(str (subs content 0 start) inserted (subs content caret))
+     (+ start (count inserted))]))
+
+(declare auto-save-later!)
+
+(defn typed-in!
+  "Text was put in the editor of `block`, as if typed (`with-typed`), its
+   text now `content`: it's saved as typed text is, once the editor is
+   idle; or at once, if another undo or redo follows (`more?`), which
+   would have saved it first."
+  [block content more?]
+  (if more?
+    (when-let [db-block (db/entity [:block/uuid (:block/uuid block)])]
+      (save-edit-block-once! db-block content {}))
+    (auto-save-later! (state/get-current-repo) content)))
 
 (defn- <saves-landed
   "Resolves once no save is on its way, each one settled, either way."
@@ -1908,24 +2078,36 @@
     (p/resolved nil)))
 
 (defn <before-history!
-  "Before an undo, `undo?`, or a redo: what it waits for. Pressed while a
-   way out of the editor that leaves no editor waits on the block's save,
-   text typed meanwhile (`closing-way-out-waits?`), it's as had that save
-   been quick: the undo waits for the save, the way out leaves then
-   without saving that text (`leave-edit-once-saved!`), and the undo
-   undoes the block's save; a redo, after it, finds nothing to redo. Nor
-   does the editor save that text on its own meanwhile (450 ms after the
-   last key). That waits for the save's reply, however long it takes, the
-   editor as usable as ever meanwhile. Otherwise as before: an undo saves
-   the block being edited first, which saves what's typed as its own step,
-   and undoes it."
-  [undo?]
-  (if (closing-way-out-waits?)
+  "Before an undo, `undo?`, or a redo, its key pressed `pressed`
+   (`history-pressed!`): what it waits for. Pressed while a way out of the
+   editor that leaves no editor waits on the block's save, text typed
+   meanwhile (`closing-way-out-waits?`), or the first pressed while a way
+   out waits (`history-pressed!`), it's as had that save been quick: the
+   undo waits for the save, the way out leaves then without saving that
+   text (`leave-edit-once-saved!`), and the undo undoes the block's save;
+   a redo, after it, finds nothing to redo. Nor does the editor save that
+   text on its own meanwhile (450 ms after the last key), nor what's typed
+   after the key, which is put in the editor the undo opens
+   (`typed-after-press!`). That waits for the save's reply, however long
+   it takes, the editor as usable as ever meanwhile. Otherwise as before:
+   an undo saves the block being edited first, which saves what's typed as
+   its own step, and undoes it; pressed after the first while it waited,
+   once that save has landed."
+  [undo? pressed]
+  (cond
+    (or (closing-way-out-waits?) (= 0 (:k pressed)))
     (p/do!
      (clear-block-auto-save-timeout!)
      (<saves-landed)
      (some-> @*way-out-leaving (p/handle (fn [_ _] nil)))
      (<saves-landed))
+
+    pressed
+    (p/do!
+     (when undo? (save-current-block!))
+     (<saves-landed))
+
+    :else
     (when undo? (save-current-block!))))
 
 (defn delete-asset-of-block!
@@ -2487,23 +2669,31 @@
                                           :logseq.property.asset/resize-metadata
                                           size)))
 
+(defn- auto-save-later!
+  "Saves the block being edited, its text `value`, once the editor is idle
+   (450 ms after the last key). Not text typed after an undo or redo that
+   waits (`typing-held?`): that's saved once it's done (`typed-in!`)."
+  [repo value]
+  (clear-block-auto-save-timeout!)
+  (block-handler/mark-last-input-time! repo)
+  (when-not (typing-held?)
+    (reset! *auto-save-timeout
+            (js/setTimeout
+             (fn []
+               (when (and (state/input-idle? repo :diff 450)
+                          ;; don't auto-save block if it has tags
+                          (not (re-find #"#\S+" value)))
+                 ; don't auto-save for page's properties block
+                 (save-current-block! {:skip-properties? true})))
+             450))))
+
 (defn edit-box-on-change!
   [e block id]
   (when (= (:db/id block) (:db/id (state/get-edit-block)))
     (let [value (util/evalue e)
           repo (state/get-current-repo)]
       (state/set-edit-content! id value false)
-      (clear-block-auto-save-timeout!)
-      (block-handler/mark-last-input-time! repo)
-      (reset! *auto-save-timeout
-              (js/setTimeout
-               (fn []
-                 (when (and (state/input-idle? repo :diff 450)
-                          ;; don't auto-save block if it has tags
-                            (not (re-find #"#\S+" value)))
-                   ; don't auto-save for page's properties block
-                   (save-current-block! {:skip-properties? true})))
-               450)))))
+      (auto-save-later! repo value))))
 
 (defn- start-of-new-word?
   [input pos]
