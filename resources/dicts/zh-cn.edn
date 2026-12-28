@@ -298,7 +298,7 @@
  :chats/network "无法连接模型服务。请检查连接后重试。"
  :chats/new "新对话"
  :chats/no-models "未找到本地模型。请在 Ollama 中安装模型后重试。"
- :chats/node "聊天需要在标准安装目录中安装 Node.js 22 或更新版本。"
+ :chats/node "聊天需要在 PATH 中安装 Node.js 22 或更新版本。"
  :chats/ollama "连接 Ollama"
  :chats/pair "配对码"
  :chats/pair-info "在这台电脑的 Logseq 仓库中运行命令，然后粘贴配对码。"

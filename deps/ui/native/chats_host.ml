@@ -13,19 +13,62 @@ let writer output =
     close_out_noerr output) ());
   fun line -> Mutex.protect lock (fun () -> Queue.add line queue; Condition.signal ready)
 
+let regular_file path =
+  match Unix.stat path with
+  | stat -> stat.Unix.st_kind = Unix.S_REG
+  | exception Unix.Unix_error _ -> false
+
+let node_version path =
+  try
+    let channel = Unix.open_process_args_in path [|path; "--version"|] in
+    let line = try input_line channel with End_of_file -> "" in
+    match Unix.close_process_in channel, String.split_on_char '.' line with
+    | Unix.WEXITED 0, major :: _
+      when String.length major > 1 && major.[0] = 'v' ->
+        int_of_string_opt (String.sub major 1 (String.length major - 1))
+    | _ -> None
+  with Unix.Unix_error _ | Sys_error _ -> None
+
+let path_environment () =
+  match Sys.getenv_opt "PATH" with
+  | Some path -> Some path
+  | None when Sys.win32 ->
+      Unix.environment ()
+      |> Array.to_list
+      |> List.find_map (fun entry ->
+           if String.length entry > 5
+              && String.lowercase_ascii (String.sub entry 0 5) = "path="
+           then Some (String.sub entry 5 (String.length entry - 5))
+           else None)
+  | None -> None
+
+let find_node () =
+  let separator = if Sys.win32 then ';' else ':' in
+  let executable = if Sys.win32 then "node.exe" else "node" in
+  path_environment ()
+  |> Option.value ~default:""
+  |> String.split_on_char separator
+  |> List.filter_map (fun dir ->
+       if dir = "" then None
+       else
+         let path = Filename.concat dir executable in
+         if regular_file path then Some path else None)
+  |> List.find_map (fun path ->
+       match node_version path with
+       | Some major when major >= 22 -> Some path
+       | _ -> None)
+
 let open_channel provider receive =
-  let candidates =
-    if Sys.win32 then [Filename.concat (Sys.getenv "ProgramFiles") "nodejs/node.exe"]
-    else ["/opt/homebrew/bin/node"; "/usr/local/bin/node"; "/usr/bin/node"] in
-  let node = List.find Sys.file_exists candidates in
+  let node = Option.get (find_node ()) in
   let input, output = Unix.pipe ~cloexec:true () in
   let reader, child = Unix.pipe ~cloexec:true () in
   let extra = match provider with
-    | "claude" -> ["HOME"; "PATH"; "USERPROFILE"; "LOGSEQ_CLAUDE_BIN"; "XDG_RUNTIME_DIR"; "DISPLAY"; "DBUS_SESSION_BUS_ADDRESS"]
+    | "claude" -> ["HOME"; "USERPROFILE"; "LOGSEQ_CLAUDE_BIN"; "XDG_RUNTIME_DIR"; "DISPLAY"; "DBUS_SESSION_BUS_ADDRESS"]
     | "anthropic" -> ["ANTHROPIC_API_KEY"]
     | _ -> [] in
-  let env = (extra @ ["SystemRoot"; "TEMP"; "TMPDIR"; "LANG"]) |> List.filter_map (fun key ->
-    Option.map (fun v -> key ^ "=" ^ v) (Sys.getenv_opt key)) |> Array.of_list in
+  let env = (extra @ ["PATH"; "SystemRoot"; "TEMP"; "TMPDIR"; "LANG"]) |> List.filter_map (fun key ->
+    let value = if key = "PATH" then path_environment () else Sys.getenv_opt key in
+    Option.map (fun v -> key ^ "=" ^ v) value) |> Array.of_list in
   let pid =
     try Unix.create_process_env node
       [|node; "--input-type=module"; "--eval"; Chats_worker.source; "--"; "--logseq-chats"|]
