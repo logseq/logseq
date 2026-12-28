@@ -1416,7 +1416,8 @@ let validate_property_value ident entity value =
       when Edn_util.as_int64 value = None && Edn_util.as_float value = None ->
         invalid "a number"
     | _, Some "checkbox" when Edn_util.as_bool value = None -> invalid "a boolean"
-    | _, Some "datetime" when Edn_util.as_int64 value = None ->
+    | _, Some "datetime"
+      when Edn_util.as_int64 value = None && Edn_util.as_float value = None ->
         invalid "a timestamp"
     | _, Some "map" when Edn_util.as_map value = None -> invalid "a map"
     | _, Some "string" when Edn_util.as_string value = None -> invalid "a string"
