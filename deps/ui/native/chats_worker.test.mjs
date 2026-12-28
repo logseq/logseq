@@ -50,7 +50,7 @@ const host = 'urn:uuid:05ecf526-00ce-4952-94cd-a923703abc74'
 const issuer = 'https://auth.openai.com'
 const resource = 'https://api.openai.com/v1'
 
-function setup(t, { badNonce, noPlan, switched, refuse, incomplete, clock, missingKey,
+function setup(t, { web, badNonce, noPlan, switched, refuse, incomplete, clock, missingKey,
   exchangeErrors = [], modelStatus, emptyModels, cancelRetry, expiredRefresh, malformedId, missingAccess } = {}) {
   const events = []
   const calls = []
@@ -60,7 +60,7 @@ function setup(t, { badNonce, noPlan, switched, refuse, incomplete, clock, missi
   const run = bridge(e => {
     events.push(e)
     if (e.type === 'open') opened.resolve(new URL(e.url))
-  })
+  }, web ? undefined : { retryApproval: true })
   let query, planGranted = !noPlan
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const { body, headers, signal } = options
@@ -209,6 +209,7 @@ test('invalid_grant requests fresh approval with the issued client and never rep
 })
 
 for (const [name, options, reason, attempts] of [
+  ['web code rejection', { web: true, exchangeErrors: [[400, 'invalid_grant']] }, 'sign-in-exchange', 1],
   ['repeated rejection', { exchangeErrors: [[400, {code:'invalid_grant'}], [400, 'invalid_grant']] }, 'sign-in-exchange', 2],
   ['malformed ID token', { malformedId: true }, 'sign-in-identity', 1],
   ['missing access token', { missingAccess: true }, 'sign-in-exchange', 1],

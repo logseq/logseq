@@ -77,7 +77,7 @@ async function identity(token, client, nonce, signal) {
   return id.sub
 }
 
-async function authorize(cmd, emit, signal, retry = true) {
+async function authorize(cmd, emit, signal, retry) {
   signal.throwIfAborted()
   const { host, client, subject, callbackText, failureText, planText, reconsent } = cmd
   const state = random(), nonce = random(), verifier = random()
@@ -502,7 +502,7 @@ async function claudeTurn(model, prepared, send, signal, measure) {
   return result.result
 }
 
-export function bridge(emit) {
+export function bridge(emit, { retryApproval = false } = {}) {
   let account, active, models, waiting, provider, endpoint
   return async function handle(cmd) {
     if (cmd.type === 'result') {
@@ -546,7 +546,7 @@ export function bridge(emit) {
         send({type:'connected', models})
       } else if (cmd.type === 'signin') {
         provider = 'chatgpt'
-        account = await authorize(cmd, send, signal)
+        account = await authorize(cmd, send, signal, retryApproval)
         const res = await request(resource + '/models', {
           headers: { Authorization: 'Bearer ' + account.access }
         }, signal)
@@ -624,7 +624,7 @@ export function bridge(emit) {
 }
 
 if (process.argv[1] === '--logseq-chats') {
-  const handle = bridge(event => process.stdout.write(JSON.stringify(event) + '\n'))
+  const handle = bridge(event => process.stdout.write(JSON.stringify(event) + '\n'), { retryApproval: true })
   const lines = createInterface({ input: process.stdin })
   lines.on('line', line => void handle(JSON.parse(line)))
   lines.on('close', () => { void handle({type:'cancel'}); process.exitCode = 0 })
