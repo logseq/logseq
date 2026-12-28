@@ -5412,7 +5412,7 @@ let track_asset_upload upload promise =
 
 let asset_checksum_query upload =
   let filter = if Option.is_some upload.upload_property then active_asset_clauses else "" in
-  Wire.String ("[:find (pull ?b [:block/uuid :block/title]) . :in $ ?c \
+  Wire.String ("[:find (pull ?b [:block/uuid :block/title :logseq.property.asset/type]) . :in $ ?c \
                 :where [?b :logseq.property.asset/checksum ?c] " ^ filter ^ "]")
 
 let block_title_empty uuid =
