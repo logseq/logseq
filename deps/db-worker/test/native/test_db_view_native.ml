@@ -2387,6 +2387,11 @@ let test_code_language_case () =
   let view = create_view_id conn ~view_for_id:(ident_eid (db_of conn) "user.class/Topic") "class-objects" in
   let choices = Db_view.get_property_values (db_of conn) ident ~view_id:(Some view) ~query_entity_ids:None in
   check "Code Mode offers one choice per language" (List.length choices = 2);
+  let query_choices = Db_view.get_property_values (db_of conn) ident ~view_id:None ~query_entity_ids:None in
+  str_list_eq' "Query Builder keeps exact language spellings"
+    (List.filter_map (fun choice -> match Wire.get "value" choice with
+       | Some (Wire.String lang) -> Some lang | _ -> None) query_choices |> List.sort String.compare)
+    ["Go"; "PowerShell"; "go"];
   List.iter (fun feature ->
     let view = create_view_id conn feature in
     let db = db_of conn in

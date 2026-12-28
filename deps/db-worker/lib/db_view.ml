@@ -844,7 +844,7 @@ let prop_type_kw (property : entity option) : string option =
       | _ -> None)
 
 (* Node titles can be shared across pages. Keep distinct node identities. *)
-let distinct_choices ~property ~property_ident maps =
+let distinct_choices ~property ~fold_language_case maps =
   let field = if prop_type_kw property = Some "node" then "value" else "label" in
   let seen = Hashtbl.create 7 in
   Seq.filter
@@ -853,7 +853,7 @@ let distinct_choices ~property ~property_ident maps =
          match w with
          | Wire.Map _ ->
              (match Wire.get field w with
-              | Some (Wire.String s) when property_ident = "logseq.property.code/lang" ->
+              | Some (Wire.String s) when fold_language_case ->
                   Wire.String (Unicode.lowercase s)
               | Some l -> l
               | None -> Wire.Nil)
@@ -1055,7 +1055,9 @@ let property_values_seq db (property_ident : attr) ~view_id
     | Some vid ->
         get_view_property_values db property_ident ~view_id:vid ~query_entity_ids |> List.to_seq
     | None ->
-        datoms db Avet ~a:property_ident ()
+        (* Code Mode is a scalar attribute without a value index. *)
+        let index = if property_ident = "logseq.property.code/lang" then Aevt else Avet in
+        datoms db index ~a:property_ident ()
         |> Seq.map (fun (d : datom) -> d.v)
         (* cljs (distinct ...) — order-preserving first-occurrence dedupe *)
         |> (fun vs ->
@@ -1121,7 +1123,9 @@ let property_values_seq db (property_ident : attr) ~view_id
           ; (Wire.Keyword "value", id_uuid_map_wire dv) ]) values
     | _ -> values
   in
-  distinct_choices ~property ~property_ident values
+  (* Query Builder matches exact strings. Only view filters fold language names. *)
+  let fold_language_case = Option.is_some view_id && property_ident = "logseq.property.code/lang" in
+  distinct_choices ~property ~fold_language_case values
 
 let get_property_values_impl db property_ident ~view_id ~query_entity_ids =
   List.of_seq (property_values_seq db property_ident ~view_id ~query_entity_ids)
