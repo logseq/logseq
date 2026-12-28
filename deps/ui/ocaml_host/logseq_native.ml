@@ -1733,22 +1733,21 @@ let () =
     end else None
   in
   if capture_window then style_quick_capture (Sdl.get_window_id !win);
-  (* The shell docks the left sidebar only at the existing 640px layout
-     breakpoint. Below that width the sidebar becomes an overlay whose graph
-     search and window actions lose usable hit targets, so keep shell windows
-     out of that range. PDF popouts are not exempt: the same window can
-     navigate from a PDF to the normal graph workspace (the Annotations page
-     or a linked highlight), and popouts open at the same 1440x900 primary
-     size anyway. Quick Capture stays exempt because it is a compact
-     capture-only window. The width floor is applied scale-aware by
-     [apply_shell_width_floor] once the window scale helpers exist below:
-     the 640px breakpoint is in layout pixels while SDL window minimums are
-     in window coordinates, so the floor must track display scale, backing
-     scale and content zoom. The 360px height floor instead reuses the
-     Settings window's existing SDL-window-coordinate floor; it is not a
-     layout breakpoint, so it stays in window units. *)
-  let shell_width_floor = not capture_window && not Settings_window.is_child in
-  if Settings_window.is_child then Sdl.set_window_minimum_size !win ~w:700 ~h:360;
+  (* Use the shell's existing 640px breakpoint as a conservative physical
+     desktop floor for SDL window coordinates, paired with the existing
+     360px Settings height floor. This is not a guarantee that the sidebar
+     stays docked: the responsive overlay below the 640-unit layout
+     breakpoint remains deliberate under display scaling and content zoom.
+     Apply the minimum exactly once here. SDL_SetWindowMinimumSize also
+     issues a size request from SDL's last floating size, so rewriting it
+     during resize or zoom can disturb compositor- or user-chosen geometry.
+     PDF popouts are not exempt: the same window can navigate from a PDF to
+     the normal graph workspace (the Annotations page or a linked
+     highlight), and popouts open at the same 1440x900 primary size anyway.
+     Quick Capture stays exempt because it is a compact capture-only
+     window. *)
+  if Settings_window.is_child then Sdl.set_window_minimum_size !win ~w:700 ~h:360
+  else if not capture_window then Sdl.set_window_minimum_size !win ~w:640 ~h:360;
   (match position_override with
    | Some (x, y) ->
        let open Sdl3.Categories.Video in
@@ -1856,31 +1855,8 @@ let () =
       max 1 (int_of_float (Float.round (float pixels *. (backing /. scale)))) in
     to_layout w, to_layout h
   in
-  (* Keep at least 640 layout pixels of shell width available. [layout_size]
-     derives layout width as round(window_width * backing/scale), so invert
-     that ratio and round up far enough that the inverse conversion of the
-     chosen window width never lands below 640 layout pixels. Reapplied from
-     [sync_display_scale] because display scale, backing scale and content
-     zoom all move the ratio; this only raises the resize floor and never
-     resizes the user's existing window. *)
-  let apply_shell_width_floor () =
-    if shell_width_floor then begin
-      let backing, display_scale = window_scales () in
-      let scale = display_scale *. !content_zoom in
-      if scale > 0. then begin
-        let wide_enough w = fst (layout_size ~backing ~scale (w, 1)) >= 640 in
-        let approximate = int_of_float (Float.round (640. *. scale /. backing)) in
-        let width =
-          if wide_enough approximate then approximate
-          else approximate + 1
-        in
-        Sdl.set_window_minimum_size !win ~w:width ~h:360
-      end
-    end
-  in
   let backing, scale = window_scales () in
   if scale <= 0. then failwith ("Initial window display scale: " ^ Sdl.get_error ());
-  apply_shell_width_floor ();
   let display_scale_cell = ref scale in
   let scale = !display_scale_cell *. !content_zoom in
   let initial_layout_width, initial_layout_height =
@@ -3390,8 +3366,7 @@ let () =
        && !previous_scroll_scale = None then
       previous_scroll_scale := Some !scale_cell;
     scale_cell := scale;
-    Ui.set_scale ui scale;
-    apply_shell_width_floor ()
+    Ui.set_scale ui scale
   in
   let last_titlebar_insets = ref None in
   let emit_titlebar_insets () =
