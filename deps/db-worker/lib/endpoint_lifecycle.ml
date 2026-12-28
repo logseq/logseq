@@ -552,8 +552,8 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
                 the verbatim server eids the snapshot import writes — its
                 datoms assert a new :db/ident on the colliding entity while
                 leaving the marker's :kv/value residue behind.
-                heal_instant_values runs again post-import in
-                sync_download. *)
+                heal_instant_values and canonical schema repair run again
+                post-import in sync_download. *)
              (if not sync_download then begin
                 Worker_db_fix.check_and_fix_schema conn;
                 Worker_db_fix.heal_instant_values conn

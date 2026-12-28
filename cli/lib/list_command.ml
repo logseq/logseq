@@ -41,6 +41,11 @@ type task_opts = {
   status : string option;
   priority : string option;
   content : string option;
+  tags : string Rrbvec.t;
+  scheduled_from : Time.date option;
+  scheduled_to : Time.date option;
+  deadline_from : Time.date option;
+  deadline_to : Time.date option;
 }
 
 type node_opts = {
@@ -848,7 +853,14 @@ let options_of_parsed = function
       |> add_bool "with-type" opts.with_type
       |> Edn_util.map_vec
   | Parsed_task opts ->
+      let date = Option.map (fun time -> Edn_util.int64 (Time.time_to_epoch_ms time)) in
       common_options opts.common
+      |> add_optional "tags"
+           (if Vec.is_empty opts.tags then None else Some (value_of_string_list opts.tags))
+      |> add_optional "scheduled-from" (date opts.scheduled_from)
+      |> add_optional "scheduled-to" (date opts.scheduled_to)
+      |> add_optional "deadline-from" (date opts.deadline_from)
+      |> add_optional "deadline-to" (date opts.deadline_to)
       |> add_optional "status"
            (Option.map (fun value -> Edn_util.string value) opts.status)
       |> add_optional "priority"
@@ -885,6 +897,35 @@ let items_value items =
   Edn_util.map_t_vec
     (Vec.of_array [| (Edn_util.keyword "items", Edn_util.vector_vec items) |])
 
+let filter_tasks config repo options items =
+  let open Cli_effect in
+  let matches_date field =
+    let bound suffix =
+      Option.map Time.task_date (Edn_util.get_int64 options (field ^ suffix)) in
+    let lower = bound "-from" and upper = bound "-to" in
+    match lower, upper with
+    | None, None -> fun _ -> true
+    | _ ->
+        fun item ->
+          match Edn_util.get_int64 item ("logseq.property/" ^ field) with
+          | None -> false
+          | Some ms ->
+              let day = Time.task_date ms in
+              Option.fold ~none:true ~some:(fun start -> day >= start) lower
+              && Option.fold ~none:true ~some:(fun stop -> day <= stop) upper
+  in
+  let scheduled = matches_date "scheduled" and deadline = matches_date "deadline" in
+  let items = Vec.filter (fun item -> scheduled item && deadline item) items in
+  match Option.bind (Edn_util.get options "tag-ids") Edn_util.as_seq with
+  | None -> pure items
+  | Some ids ->
+      map (fun tagged ->
+          let found = Hashtbl.create (Vec.length tagged) in
+          Vec.iter (fun id -> Hashtbl.replace found id ()) tagged;
+          Vec.filter (fun item ->
+            Option.fold ~none:false ~some:(Hashtbl.mem found) (Edn_util.get_int64 item "db/id")) items)
+        (Tagged_nodes.ids config repo ids)
+
 let execute_with_mode action config mode =
   let open Cli_effect in
   bind (Server_runtime.ensure_server config action.repo ~create_empty_db:false)
@@ -896,7 +937,10 @@ let execute_with_mode action config mode =
           | Tag -> pure (Ok (normalize_tag_options action.options))
           | Property -> pure (Ok (normalize_property_options action.options))
           | Task ->
-              normalize_task_options invoke_config action.repo action.options
+              bind (normalize_task_options invoke_config action.repo action.options)
+                (function
+                | Error err -> pure (Error err)
+                | Ok options -> normalize_node_options invoke_config action.repo options)
           | Node ->
               normalize_node_options invoke_config action.repo action.options
           | Asset ->
@@ -935,6 +979,10 @@ let execute_with_mode action config mode =
                     | _ when Edn_util.is_null value -> Vec.empty
                     | _ -> Vec.singleton value
                   in
+                  let ( let* ) = bind in
+                  let* items = match action.kind with
+                    | Task -> filter_tasks invoke_config action.repo (Edn_util.any options) items
+                    | _ -> pure items in
                   let items = prepare_items action.kind action.options items in
                   let items =
                     postprocess_items action.kind action.options items

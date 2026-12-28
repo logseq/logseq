@@ -823,7 +823,7 @@ let query_day_offset today = function
             | "last" -> forward - 7
             | _ -> forward)
             (Array.find_index (String.equal weekday) Date_time_util.weekday_names)
-      | _ -> Outliner_template.journal_offset variable
+      | _ -> Date_time_util.journal_offset variable
 
 let variable_rules ~current_page_title ~today_day =
   (* An explicit today_day is a calendar day in its own tz; resolving the

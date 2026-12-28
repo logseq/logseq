@@ -270,7 +270,7 @@ let log_transact_failed (tx_meta : tx_meta) (tx_ops : tx_op list) (e : exn) :
           "db-sync/suppress-stale-rebase-transact-failed-log?"
         &&
         (match e with
-         | Dispatcher.Exn_info (_, kvs) ->
+         | Ex_info.Exn_info (_, kvs) ->
              List.assoc_opt (Wire.Keyword "error") kvs
              = Some (Wire.Keyword "entity-id/missing")
          | _ -> false))

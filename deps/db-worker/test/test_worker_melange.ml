@@ -291,6 +291,10 @@ let () =
     check "Unicode matching preserves distinct page names"
       (Db_content.replace_page_ref {js|[[Notes]] [[Noteſ]] [[NOTES]]|js} "Notes" "id1"
        = {js|[[id1]] [[Noteſ]] [[id1]]|js});
+    check "page names normalize accents and trim one slash per boundary"
+      (Common_util.page_name_sanity {js|/Café/中😀/|js} = {js|Café/中😀|js}
+       && Ldb.page_name_sanity_lc {js|/Café/中😀/|js} = {js|café/中😀|js}
+       && Common_util.page_name_sanity "//Notes//" = "/Notes/");
     check "graph keys use UTF-8 and round trip"
       (Graph_dir.encode_graph_dir_name {js|中😀|js} = key
        && Graph_dir.decode_canonical_graph_dir_key key = Some {js|中😀|js}
@@ -319,9 +323,68 @@ let () =
     check "PDF annotation names preserve Unicode and remove control characters"
       (Gp_exporter.pdf_annotation_md_name {js|assets/中文😀.pdf|js} = {js|hls__中文😀.md|js});
     check "split preserves the text after a matched scalar"
-      (Edn_eval.split_regex {js|中A|js} "^." 0 = [Datascript.String ""; Datascript.String "A"]
-       && Edn_eval.split_regex {js|😀A|js} "(?=A)" 0 = [Datascript.String {js|😀|js}; Datascript.String "A"]);
+      (Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+         {js|(fn [_] (clojure.string/split "中A" #"^."))|js} []
+       = Wire.Array [ Wire.String ""; Wire.String "A" ]
+       && Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+            {js|(fn [_] (clojure.string/split "😀A" #"(?=A)"))|js} []
+          = Wire.Array [ Wire.String {js|😀|js}; Wire.String "A" ]);
     ());
+  Fest.test "SCI partitions entity tuples using the current query snapshot" (fun () ->
+    let row id = Wire.Array [Wire.Tagged ("datascript/Entity", Wire.Int id); Wire.Int id] in
+    let transform =
+      {|(fn [rows] (->> rows (partition-by (fn [[e _]] (e :block/title))) (map first)))|}
+    in
+    let apply second =
+      let entity_attr id = function
+        | "block/title" -> Datascript.String (if id = 2 then second else {js|中文😀|js})
+        | _ -> Datascript.Nil
+      in
+      Edn_eval.apply_edn ~entity_attr transform [row 1; row 2; row 3]
+    in
+    Fest.deep_equal (apply {js|中文😀|js}) (Wire.Array [row 1]) Fest.expect;
+    Fest.deep_equal (apply "changed") (Wire.Array [row 1; row 2; row 3]) Fest.expect);
+  Fest.test "SCI orders entity tuples by database id" (fun () ->
+    let row id = Wire.Array [Wire.Tagged ("datascript/Entity", Wire.Int id)] in
+    let result = Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+        "(fn [rows] (sort-by first rows))" [row 12; row 2] in
+    Fest.deep_equal result (Wire.Array [row 2; row 12]) Fest.expect;
+    let rejected source =
+      try
+        ignore (Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil) source [row 1]);
+        false
+      with Failure _ -> true
+    in
+    Fest.equal (rejected "(fn [[[e]]] (compare e 1))") true Fest.expect;
+    Fest.equal (rejected "(fn [[[e]]] (compare 1 e))") true Fest.expect);
+  Fest.test "SCI lazy rows use query arrays and explicit lists retain their tag" (fun () ->
+    let result = Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+        {|(fn [rows] (concat (map #(map string/upper-case %) rows) [(list "literal")]))|}
+        [Wire.Array [Wire.String "notes"]] in
+    Fest.deep_equal result
+      (Wire.Array [Wire.Array [Wire.String "NOTES"]; Wire.List [Wire.String "literal"]]) Fest.expect);
+  Fest.test "SCI compares entity idents in either operand position" (fun () ->
+    let entity_attr _ = function
+      | "db/ident" -> Datascript.Keyword "logseq.class/Page"
+      | _ -> Datascript.Nil
+    in
+    let result = Edn_eval.apply_edn ~entity_attr
+        "(fn [[e]] [(= e :logseq.class/Page) (= :logseq.class/Page e) (not= e 1)])"
+        [Wire.Tagged ("datascript/Entity", Wire.Int 1)] in
+    Fest.deep_equal result (Wire.Array [Wire.Bool true; Wire.Bool true; Wire.Bool true]) Fest.expect);
+  Fest.test "SCI limits lazy functions and isolates query definitions" (fun () ->
+    let run source = Edn_eval.eval_function_macro [] source in
+    let fails source = try ignore (run source); false with Failure _ -> true in
+    Fest.equal (fails "(count (repeat 100001 1))") true Fest.expect;
+    Fest.equal (fails "(do (def query-local 1) (throw (ex-info \"stop\" {})))") true Fest.expect;
+    Fest.equal (fails "query-local") true Fest.expect;
+    Fest.deep_equal (run "(range 3)") (Wire.Array [Wire.Int 0; Wire.Int 1; Wire.Int 2]) Fest.expect);
+  Fest.test "SCI empty separators preserve astral characters" (fun () ->
+    let result = Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+        {js|(fn [_] [(string/split "😀ab" #"" 3) (string/split "😀" "")])|js} [] in
+    Fest.deep_equal result
+      (Wire.Array [Wire.Array [Wire.String ""; Wire.String {js|😀|js}; Wire.String "ab"];
+                   Wire.Array [Wire.String {js|😀|js}]]) Fest.expect);
   Fest.test "Node graph keys preserve literal escapes and lookalike names" (fun () ->
       let path repo = Asset_store.path ~repo ~name:"file" in
       List.iter (fun (a, b) ->
@@ -993,6 +1056,21 @@ let () =
           (Wire.Array [ Wire.Keyword "db/add"; Wire.Int (-1); Wire.Keyword "block/name"; Wire.String "x" ])
       in
       Fest.expect |> Fest.equal edn "[:db/add -1 :block/name \"x\"]");
+
+  Fest.test "stale rebase only suppresses missing entity errors" (fun () ->
+      let check name ok = if not ok then failwith name in
+      let log_rebase_error code =
+        let exn = Dispatcher.Exn_info ("rebase", [ Wire.keyword "error", Wire.keyword code ]) in
+        Db_tx.log_transact_failed
+          [ "db-sync/suppress-stale-rebase-transact-failed-log?", Datascript.Bool true ] [] exn
+      in
+      let before = Worker_log.entries () in
+      log_rebase_error "entity-id/missing";
+      check "stale rebase skips missing entity errors" (Worker_log.entries () = before);
+      log_rebase_error "transact/unique";
+      let after = Worker_log.entries () in
+      check "stale rebase logs other errors"
+        (after <> before && (List.hd (List.rev after)).message = "transact-failed"));
 
   Fest.test "dispatcher registers endpoints" (fun () ->
       Worker_core.init ();

@@ -313,12 +313,26 @@ let is_task_keyword_value_label label =
   | "status" | "priority" -> true
   | _ -> false
 
+let task_date_text key value =
+  match strip_leading_colon key with
+  | "logseq.property/scheduled" | "logseq.property/deadline" ->
+      Option.map
+        (fun ms ->
+          let year, month, day = Time.task_date ms in
+          Printf.sprintf "%04d-%02d-%02d" year month day)
+        (Edn_util.as_int64 value)
+  | _ -> None
+
 let list_cell_value_text command label value =
   let value = unquote_transit_value value in
   match command with
   | Command_id.List_task when is_task_keyword_value_label label -> (
       match Edn_util.as_keyword value with
       | Some keyword -> human_header_label keyword
+      | None -> value_text value)
+  | Command_id.List_task -> (
+      match task_date_text label value with
+      | Some date -> date
       | None -> value_text value)
   | _ -> value_text value
 

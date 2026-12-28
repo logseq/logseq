@@ -384,6 +384,15 @@ let resolve_config ?(env = [||]) globals =
 let mode_text (Output.Mode.Packed mode) = Output.Mode.to_string mode
 
 let () =
+  test "large reference lists resolve in order across pending reads" (fun () ->
+      let gate, resume = Cli_effect.wait () in
+      let values = Vec.init 10000 Fun.id in
+      let result = Cli_effect.map_s
+          (fun i -> if i = 5000 then gate else Cli_effect.pure i) values in
+      Cli_effect.wakeup resume 5000;
+      let actual = effect_result "reference traversal" result in
+      expect_bool "reference order" true (Vec.to_array actual = Vec.to_array values));
+
   test "CLI parity output modes parse and mark structured modes" (fun () ->
       let mode_name = function
         | Output.Mode.Packed mode -> Output.Mode.to_string mode
@@ -1977,6 +1986,9 @@ let () =
             status = Some "todo";
             priority = Some "bad";
             content = None;
+            tags = Vec.empty;
+            scheduled_from = None; scheduled_to = None;
+            deadline_from = None; deadline_to = None;
           }
       in
       expect_error_code "task bad priority" "invalid-options"
@@ -2723,6 +2735,90 @@ let () =
           expect_named_contains "delete uuid" body
             "00000000-0000-4000-8000-000000000190";
           Js.Promise.resolve pass));
+
+  test "remove asset requires a single positive id or UUID" (fun () ->
+      let build id_raw uuid =
+        Remove.build (config ~repo:"demo" ()) (Global_opts.create ())
+          (Remove.Parsed_asset { id_raw; uuid })
+      in
+      expect_error_code "no selector" "missing-asset-selector" (build None None);
+      expect_error_code "invalid uuid" "invalid-options" (build None (Some "x"));
+      List.iter
+        (fun id -> expect_error_code id "invalid-options" (build (Some id) None))
+        [ "0"; "[1,2]"; "abc" ];
+      expect_parse_error_code "conflicting selectors" "invalid-options"
+        [| "remove"; "asset"; "--id"; "42"; "--uuid";
+           "00000000-0000-4000-8000-000000000042" |];
+      expect_parse_error_code "missing value" "invalid-options"
+        [| "remove"; "asset"; "--uuid"; "--id"; "42" |];
+      expect_parse_error_code "duplicate ids" "invalid-options"
+        [| "remove"; "asset"; "--id"; "42"; "--id"; "43" |]);
+
+  test_promise "remove asset deletes only resolved asset blocks" (fun () ->
+      let uuid = "00000000-0000-4000-8000-000000000042" in
+      let block = "\"~:db/id\",42,\"~:block/uuid\",\"~u" ^ uuid ^ "\"" in
+      let asset =
+        block ^ ",\"~:block/tags\",[[\"^ \",\"~:db/ident\",\"~:logseq.class/Asset\"]]"
+      in
+      let run flag value fields error =
+        let deleted = ref false in
+        let server =
+          invoke_server (fun method_ body ->
+              match method_ with
+              | "thread-api/pull" ->
+                  expect_named_contains "lookup" body value;
+                  expect_named_contains "containing page" body "block/page";
+                  "[\"^ \"," ^ fields ^ "]"
+              | "thread-api/apply-outliner-ops" ->
+                  expect_named_contains "delete asset" body "delete-blocks";
+                  expect_named_contains "resolved UUID" body uuid;
+                  deleted := true;
+                  "[\"^ \",\"~:result\",true]"
+              | _ -> "null")
+        in
+        with_server server (fun base_url ->
+            let cfg =
+              { (config ~repo:"demo" ()) with base_url = Some base_url }
+            in
+            let request =
+              expect_parse_ok "remove asset" [| "remove"; "asset"; flag; value |]
+            in
+            let action =
+              match request.command with
+              | Cli_request.Remove parsed ->
+                  expect_ok "asset target" (Remove.build cfg request.globals parsed)
+              | _ -> failwith "expected remove asset"
+            in
+            let* result =
+              effect_to_promise
+                (execute_with_output Remove.execute action cfg Output.Mode.Json)
+            in
+            expect_bool "delete called only for assets" (Option.is_none error)
+              !deleted;
+            (match (error, result.Cli_result.error) with
+            | None, None -> ()
+            | Some code, Some err ->
+                expect_equal "asset error" code (Error.code_to_string err.Error.code)
+            | _ -> fail_test "unexpected remove asset result");
+            Js.Promise.resolve pass)
+      in
+      let on_page fields =
+        asset ^ ",\"~:block/page\",[\"^ \",\"~:db/id\",21" ^ fields ^ "]"
+      in
+      let recycled = on_page ",\"~:logseq.property/deleted-at\",123" in
+      let* _ = run "--id" "42" recycled (Some "recycled-page") in
+      let* _ = run "--uuid" uuid recycled (Some "recycled-page") in
+      let* _ = run "--id" "42" (on_page "") None in
+      let* _ = run "--uuid" uuid (on_page "") None in
+      let* _ = run "--id" "42" block (Some "not-asset") in
+      let* _ =
+        run "--id" "42" (asset ^ ",\"~:block/name\",\"home\"") (Some "not-asset")
+      in
+      let* _ =
+        run "--id" "42" (asset ^ ",\"~:logseq.property/deleted-at\",123")
+          (Some "asset-not-found")
+      in
+      run "--id" "42" "\"~:db/id\",42" (Some "asset-not-found"));
 
   test "CLI parity show target resolves stdin ids vectors ids uuid and pages"
     (fun () ->
@@ -3640,8 +3736,12 @@ let () =
           expect_bool "create mode" true (task.mode = Upsert.Create);
           expect_equal "create repo" "logseq_db_demo" (repo_text task.repo);
           expect_equal "create graph" "demo" (graph_text task.graph);
+          let create = expect_some "task creation" task.create_action in
           expect_equal "create content" "Task from CLI"
-            (expect_some "content" task.content);
+            (expect_some "content" (Vec.nth create.blocks 0).Block.title);
+          (match create.target with
+          | Upsert.Target_page page when page <> "" -> ()
+          | _ -> fail_test "expected default journal target");
           expect_equal "status input" "todo"
             (expect_some "status input" task.status_input);
           let property_keys =
@@ -3656,6 +3756,36 @@ let () =
           expect_bool "deadline update" true
             (Vec.mem "logseq.property/deadline" property_keys)
       | _ -> fail_test "expected Upsert_task create action");
+      let create_opts = { base_task_opts with content = Some "Child" } in
+      let check_target opts target pos =
+        match build_task "task placement" opts with
+        | Upsert.Upsert_task
+            { mode = Upsert.Create; create_action = Some action; _ } ->
+            expect_bool "task target" true (action.target = target);
+            expect_bool "task position" true (action.pos = pos)
+        | _ -> fail_test "expected a task creation"
+      in
+      check_target { create_opts with target_id = Some 42L }
+        (Upsert.Target_id 42L) Block.Last_child;
+      let uuid = "11111111-1111-4111-8111-111111111111" in
+      check_target
+        { create_opts with target_uuid = Some uuid; pos = Some Block.Sibling }
+        (Upsert.Target_uuid uuid) Block.Sibling;
+      check_target
+        { create_opts with target_page = Some "Home"; pos = Some Block.First_child }
+        (Upsert.Target_page "Home") Block.First_child;
+      Vec.iter
+        (fun opts ->
+          expect_error_code "invalid task placement" "invalid-options"
+            (Upsert.build (config ~repo:"demo" ()) (Global_opts.create ())
+               (Upsert.Parsed_task opts)))
+        (Vec.of_array
+           [|
+             { create_opts with target_id = Some 42L; target_uuid = Some uuid };
+             { create_opts with pos = Some Block.First_child };
+             { create_opts with target_page = Some "Home"; pos = Some Block.Sibling };
+             { base_task_opts with id = Some 42L; target_id = Some 43L };
+           |]);
       let updated =
         build_task "update task"
           {
@@ -5730,9 +5860,12 @@ let () =
     (fun () ->
       let run_validate response_transit assert_result =
         let server =
-          invoke_server (fun method_ _body ->
-              if method_ = "thread-api/validate-db" then
-                response_transit
+          invoke_server (fun method_ body ->
+              if method_ = "thread-api/validate-db" then (
+                let args = expect_some "validation args" (Edn_util.as_seq (invoke_args body)) in
+                expect_bool "CLI validation stays in the calling terminal" true
+                  (Edn_util.get_bool (Vec.nth args 1) "notify-clients?" = Some false);
+                response_transit)
               else "null")
         in
         with_server server (fun base_url ->
@@ -6437,6 +6570,8 @@ let () =
                 expect_some "export args" (Edn_util.as_seq (invoke_args body))
               in
               let options = Vec.nth args 1 in
+              expect_bool "CLI export stays in the calling terminal" true
+                (Edn_util.get_bool options "notify-clients?" = Some false);
               let export_type =
                 expect_some "export type"
                   (Option.bind

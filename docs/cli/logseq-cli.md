@@ -354,6 +354,9 @@ Inspect and edit commands:
 - `list tag [--expand] [--limit <n>] [--offset <n>] [--sort <field>] [--order asc|desc]` - list tags (defaults to `--sort updated-at --order desc`)
 - `list property [--expand] [--limit <n>] [--offset <n>] [--sort <field>] [--order asc|desc]` - list properties (defaults to `--sort updated-at --order desc`; `TYPE` and `CARDINALITY` are included by default even without `--expand`; missing schema cardinality is treated as `one`)
 - `list task [--status <status>] [--priority <low|medium|high|urgent>] [-c|--content <text>] [--fields <csv>] [--limit <n>] [--offset <n>] [--sort <field>] [--order asc|desc]` - list task nodes tagged with `#Task` (supports both pages and blocks; defaults to `--sort updated-at --order desc`)
+  - `--tags Task,Q2` requires all listed tags. Filters run before sorting and pagination.
+  - `--scheduled-from`, `--scheduled-to`, `--deadline-from` and `--deadline-to` accept inclusive `YYYY-MM-DD` bounds. Use both bounds with the same date for a single day.
+  - Filters use the day displayed by `list task` and `show`. Exact UTC midnight represents a date-only entry. Other timestamps use the local calendar day. JSON and EDN keep the original milliseconds.
   - `--status` is validated at runtime using values from the current graph; invalid values return an error that includes available values from that graph.
 - `list node [--tags <csv>] [--properties <csv>] [--fields <csv>] [--limit <n>] [--offset <n>] [--sort <field>] [--order asc|desc]` - list ordinary nodes (pages and blocks) filtered by tags/properties (supports selector forms id/uuid/ident/name; at least one of `--tags` or `--properties` is required; defaults to `--sort updated-at --order desc`)
   - `--tags` and `--properties` use **all-of** semantics, and when both are present they are combined with **AND**.
@@ -393,6 +396,25 @@ Inspect and edit commands:
   - Use `--page-hierarchy true` to display child pages connected through page hierarchy instead of normal page content blocks.
 - `show --uuid <uuid> [--level <n>]` - show block tree
 - `show --id <id> [--level <n>]` - show block tree by db/id
+
+### Batch upserts
+
+Run `logseq upsert batch -g work --file ops.json -o json` or pipe a JSON or EDN vector to `logseq upsert batch -g work --stdin`. Each object selects a page, tag, property, block or task with `op`. Use the corresponding command's option names without leading dashes. Supply arrays and maps directly.
+
+```json
+[
+  {"op":"page","page":"Release","as":"plan"},
+  {"op":"tag","name":"Backlog"},
+  {"op":"property","name":"Estimate","type":"number"},
+  {"op":"block","target-id":"$plan","content":"Milestone","as":"parent"},
+  {"op":"block","target-id":"$parent","content":"Publish","update-tags":["Backlog"],"update-properties":{"Estimate":3},"as":"child"},
+  {"op":"task","id":"$child","status":"todo","deadline":"2027-01-02"}
+]
+```
+
+An `as` name binds a single result ID. For named blocks use `content`, since Markdown trees can return multiple IDs. Only `id` and `target-id` expand earlier names. Supply graph and output options once on the command line. File-based Markdown and dry runs are excluded from batch entries.
+
+The CLI validates options and reference order before writing. It runs entries in order on one graph server and returns their results in the same order. Each entry commits independently. A runtime failure stops execution and leaves earlier writes in place.
 
 ### Markdown block input
 

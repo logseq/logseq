@@ -480,6 +480,49 @@ let test_apply_outliner_ops_returns_plain_block_map () =
   check "apply-outliner-ops cardinality"
     (wire_str "db/cardinality" block = Some "db.cardinality/one")
 
+let test_graph_notification_delivery () =
+  let conn = Db_test_util.create_conn_with_blocks ~pages_and_blocks:[] () in
+  register_conn conn;
+  let run notify =
+    let options = Wire.Map ([kw "fix", Wire.Bool false] @
+      if notify then [] else [kw "notify-clients?", Wire.Bool false]) in
+    let validated = api "validate-db" [Wire.String test_repo; options] in
+    check "validate returns counts" (Cljs_map.get validated "entities" <> None);
+    let failed = api "export-edn" [Wire.String "missing-export-repo"; options] in
+    check "export returns the error" (Cljs_map.get failed "export-edn-error" <> None)
+  in
+  with_broadcast_capture (fun captured ->
+    let notified key = List.exists (fun event ->
+      event.kind = "notification" && payload_has_i18n event.payload key) !captured in
+    run false;
+    check "CLI receives graph results without broadcasting to the app"
+      (not (List.exists (fun event -> event.kind = "notification") !captured));
+    run true;
+    check "interactive validation is localized" (notified "graph.validation/valid");
+    check "interactive export errors still notify" (notified "export/error-unexpected"))
+
+let test_validation_notification_delivery () =
+  let open Db_test_util in
+  let conn = create_conn_with_blocks ~pages_and_blocks:
+    [{ page = {default_page with pg_title = Some "Units"};
+       blocks = [{default_block with b_title = Some "Weight";
+                  b_properties = ["unit", Str "kg"]}] }] () in
+  register_conn conn;
+  let ops = Wire.Array [Wire.Array [kw "upsert-property"; Wire.Array
+    [kw "user.property/unit"; Wire.Map [kw "logseq.property/type", kw "number"]; Wire.Map []]]] in
+  let attempt options =
+    match api "apply-outliner-ops" [Wire.String test_repo; ops; Wire.Map options] with
+    | exception Outliner_validate.Notification _ -> ()
+    | _ -> Alcotest.fail "caller must receive validation failure" in
+  with_broadcast_capture (fun captured ->
+    attempt [kw "notify-clients?", Wire.Bool false];
+    check "CLI failure stays with the caller"
+      (not (List.exists (fun event -> event.kind = "notification") !captured));
+    attempt [];
+    check "interactive edits still publish the translated error"
+      (List.exists (fun event -> event.kind = "notification"
+         && payload_has_i18n event.payload "property.validation/type-change-with-data") !captured))
+
 (* (deftest apply-outliner-ops-rejects-missing-connection ...) *)
 let test_apply_outliner_ops_rejects_missing_connection () =
   let ops =
@@ -6812,6 +6855,8 @@ let cases =
       test_db_core_registers_all_db_core_thread_apis
   ; Alcotest.test_case "apply-outliner-ops-returns-plain-block-map" `Quick
       test_apply_outliner_ops_returns_plain_block_map
+  ; Alcotest.test_case "graph-notification-delivery" `Quick test_graph_notification_delivery
+  ; Alcotest.test_case "validation-notification-delivery" `Quick test_validation_notification_delivery
   ; Alcotest.test_case "apply-outliner-ops-rejects-missing-connection" `Quick
       test_apply_outliner_ops_rejects_missing_connection
   ; Alcotest.test_case "apply-outliner-ops-rejects-missing-indent-parent-original" `Quick

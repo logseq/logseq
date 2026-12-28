@@ -10,7 +10,12 @@ module.exports = (env, argv) => {
       rules: [
         {
           test: /\.tsx?$/,
-          use: 'ts-loader',
+          loader: 'ts-loader',
+          options: {
+            compiler: require.resolve('./quickjs-typescript.cjs'),
+            transpileOnly: true,
+            compilerOptions: { declaration: false },
+          },
           exclude: /node_modules/,
         },
       ],
@@ -33,7 +38,7 @@ module.exports = (env, argv) => {
 
   if (argv.mode === 'production') {
     delete config.devtool
-    config.plugins.push(new BundleAnalyzerPlugin())
+    if (env?.analyze) config.plugins.push(new BundleAnalyzerPlugin())
   }
 
   return config

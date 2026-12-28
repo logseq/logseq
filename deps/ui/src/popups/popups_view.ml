@@ -1548,6 +1548,13 @@ let place_editor_caret_at_point block_id x y =
   in
   attempt 4
 
+let property_ref_target (el : Ui_services.el) =
+  Option.bind (el.closest "[data-property-ref-uuid]") (fun chip ->
+    match chip.attr "data-property-ref-uuid" with
+    | Some uuid when Wire.is_uuid_string uuid ->
+        Some (uuid, Option.value (chip.attr "data-property-ref-title") ~default:uuid)
+    | _ -> None)
+
 let handle_contextmenu st (ev : Ui_services.ev) =
   (* Keep a preview that owns the menu, but dismiss a hover card over
      the source link before opening that link's menu. *)
@@ -1562,6 +1569,12 @@ let handle_contextmenu st (ev : Ui_services.ev) =
   | Some el when el.Ui_services.closest ".property-k" <> None ->
       ev.Ui_services.prevent_default ()
   | Some el -> (
+      match el.Ui_services.closest "[data-positioned-property]" with
+      | Some anchor when not (Ui_services.env_publishing ()) ->
+          ev.prevent_default ();
+          ev.stop_propagation ();
+          Properties_area.open_positioned_menu ~reference:(property_ref_target el) anchor
+      | _ ->
       let scope = Editor_actions.scope_of_el el in
       let selected () =
         if Editor_state.selection_scope () = scope then
@@ -1596,23 +1609,12 @@ let handle_contextmenu st (ev : Ui_services.ev) =
           let ax, atop, abot = S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y in
           S.open_cm_edit ~math_tex:tex st ~scope ~ax ~atop ~abot ~block_id:""
       | None ->
-      match el.Ui_services.closest "[data-property-ref-uuid]" with
-      | Some chip -> (
-          match chip.Ui_services.attr "data-property-ref-uuid" with
-          | Some ruuid when ruuid <> "" ->
-              ev.Ui_services.prevent_default ();
-              ev.Ui_services.stop_propagation ();
-              let title =
-                match chip.Ui_services.attr "data-property-ref-title" with
-                | Some title -> title
-                | None -> ruuid
-              in
-              let ax, atop, abot =
-                S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
-              in
-              S.open_cm_property_ref st ~scope ~ax ~atop ~abot
-                ~ref_uuid:ruuid ~ref_title:title
-          | _ -> ())
+      match property_ref_target el with
+      | Some (ref_uuid, ref_title) ->
+          ev.prevent_default ();
+          ev.stop_propagation ();
+          let ax, atop, abot = S.anchor_at_point ~x:ev.x ~y:ev.y in
+          S.open_cm_property_ref st ~scope ~ax ~atop ~abot ~ref_uuid ~ref_title
       | None ->
       match el.Ui_services.closest ".block-tag[data-tag-uuid]" with
       | Some chip -> (

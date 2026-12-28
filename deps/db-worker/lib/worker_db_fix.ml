@@ -133,7 +133,7 @@ let heal_instant_values (conn : conn) =
                       [ ("db/ident", One_value (Keyword instant_healed_ident))
                       ; ("kv/value", One_value (Bool true)) ] } ]))
 
-let check_and_fix_schema (conn : conn) =
+let check_and_fix_schema ?(tx_meta = []) (conn : conn) =
   let conn_schema = Datascript.schema (Datascript.db conn) in
   let canonical = Lazy.force canonical_entries in
   let diffs =
@@ -163,5 +163,5 @@ let check_and_fix_schema (conn : conn) =
              })
         diffs
     in
-    ignore (Datascript.transact_bang conn tx_ops)
+    ignore (Datascript.transact_bang ~tx_meta conn tx_ops)
   end

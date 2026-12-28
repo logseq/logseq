@@ -164,7 +164,7 @@ type action =
       id : Cli_primitive.db_id option;
       uuid : Cli_primitive.uuid option;
       page : string option;
-      content : string option;
+      create_action : block_create option;
       update_properties : Property.assignment Rrbvec.t;
       clear_properties : Property.key Rrbvec.t;
       status_input : string option;
@@ -311,14 +311,6 @@ let invalid_options = function
       Some "--rename requires --id or --page"
   | Parsed_tag { name = Some name; _ } when normalize_tag_name name = None ->
       Some "tag name must not be blank"
-  | Parsed_property opts
-    when count_present
-           (Vec.of_array
-              [|
-                Option.map Int64.to_string opts.id; nonempty_trimmed opts.name;
-              |])
-         > 1 ->
-      Some "only one of --id or --name is allowed"
   | Parsed_property { name = Some name; _ } when String.trim name = "" ->
       Some "name must be non-empty"
   | Parsed_property { classes_edn = Some _; kind = Some kind; _ }
@@ -428,34 +420,9 @@ let repo_or_error config =
   | Some repo -> Ok (repo, Cli_config.repo_to_graph repo)
   | None -> Error (Error.missing_repo "repo is required for upsert")
 
-let ordinal value =
-  let suffix =
-    match value mod 100 with
-    | 11 | 12 | 13 -> "th"
-    | _ -> (
-        match value mod 10 with 1 -> "st" | 2 -> "nd" | 3 -> "rd" | _ -> "th")
-  in
-  string_of_int value ^ suffix
-
 let default_journal_title () =
   let year, month, day = Time.local_date (Time.now ()) in
-  let months =
-    [|
-      "Jan";
-      "Feb";
-      "Mar";
-      "Apr";
-      "May";
-      "Jun";
-      "Jul";
-      "Aug";
-      "Sep";
-      "Oct";
-      "Nov";
-      "Dec";
-    |]
-  in
-  months.(month - 1) ^ " " ^ ordinal day ^ ", " ^ string_of_int year
+  Add.journal_title year month day
 
 let block_target_of_parts target_id target_uuid target_page =
   match
@@ -839,6 +806,26 @@ let invalid_priority_message value =
   "Invalid value for option :priority: " ^ value
   ^ ". Available values: low, medium, high, urgent"
 
+let build_single_block_create repo ~target_id ~target_uuid ~target_page ~pos
+    ~content =
+  let add_opts =
+    {
+      Add.target_id;
+      target_uuid;
+      target_page_name = target_page;
+      pos;
+      status = None;
+      tags_edn = None;
+      properties_edn = None;
+      content = Some content;
+      blocks_markdown = None;
+      blocks_file = None;
+    }
+  in
+  Error.bind (Add.build_add_block_action add_opts Vec.empty repo)
+    (block_create_of_add_action ~update_plan:Property.empty_update_plan
+       ~dry_run:false)
+
 let build_asset repo graph (opts : asset_opts) =
   let content = Option.bind opts.content normalize_content in
   match (opts.id, opts.uuid, opts.path) with
@@ -874,37 +861,22 @@ let build_asset repo graph (opts : asset_opts) =
         | Some content -> content
         | None -> Filename.basename path
       in
-      let add_opts =
-        {
-          Add.target_id = opts.target_id;
-          target_uuid = opts.target_uuid;
-          target_page_name = opts.target_page;
-          pos = opts.pos;
-          status = None;
-          tags_edn = None;
-          properties_edn = None;
-          content = Some title;
-          blocks_markdown = None;
-          blocks_file = None;
-        }
-      in
-      Error.bind (Add.build_add_block_action add_opts Vec.empty repo)
+      Error.map
         (fun create_action ->
-          Error.map
-            (fun create_action ->
-              Upsert_asset
-                {
-                  repo;
-                  graph;
-                  mode = Create;
-                  id = None;
-                  uuid = None;
-                  path = Some path;
-                  content = Some title;
-                  create_action = Some create_action;
-                })
-            (block_create_of_add_action ~update_plan:Property.empty_update_plan
-               ~dry_run:false create_action))
+          Upsert_asset
+            {
+              repo;
+              graph;
+              mode = Create;
+              id = None;
+              uuid = None;
+              path = Some path;
+              content = Some title;
+              create_action = Some create_action;
+            })
+        (build_single_block_create repo ~target_id:opts.target_id
+           ~target_uuid:opts.target_uuid ~target_page:opts.target_page
+           ~pos:opts.pos ~content:title)
   | None, None, None ->
       Error
         (Error.make Error.Missing_asset_selector
@@ -989,97 +961,35 @@ let build_task repo graph (opts : task_opts) =
         in
         properties
       in
+      let task mode create_action =
+        Upsert_task
+          {
+            repo;
+            graph;
+            mode;
+            id = opts.id;
+            uuid = opts.uuid;
+            page = opts.page;
+            create_action;
+            update_properties;
+            clear_properties;
+            status_input = opts.status;
+          }
+      in
       match (opts.page, opts.id, opts.uuid, opts.content) with
       | Some page, None, None, _ when String.trim page <> "" ->
-          Ok
-            (Upsert_task
-               {
-                 repo;
-                 graph;
-                 mode = Page;
-                 id = None;
-                 uuid = None;
-                 page = Some page;
-                 content = None;
-                 update_properties;
-                 clear_properties;
-                 status_input = opts.status;
-               })
-      | None, Some id, None, _ ->
-          Ok
-            (Upsert_task
-               {
-                 repo;
-                 graph;
-                 mode = Update;
-                 id = Some id;
-                 uuid = None;
-                 page = None;
-                 content = opts.content;
-                 update_properties;
-                 clear_properties;
-                 status_input = opts.status;
-               })
-      | None, None, Some uuid, _ ->
-          Ok
-            (Upsert_task
-               {
-                 repo;
-                 graph;
-                 mode = Update;
-                 id = None;
-                 uuid = Some uuid;
-                 page = None;
-                 content = opts.content;
-                 update_properties;
-                 clear_properties;
-                 status_input = opts.status;
-               })
-      | None, None, None, Some content when String.trim content <> "" -> (
-          match
-            (opts.target_id, opts.target_uuid, opts.target_page, opts.pos)
-          with
-          | Some _, _, _, _ | _, Some _, _, _ | _, _, _, Some _ ->
-              Error
-                (Error.make Error.Spec_blocker
-                   "upsert task create currently supports only --target-page \
-                    because spec/l3/upsert.mli does not carry target id, \
-                    target uuid, or pos in Upsert_task actions")
-          | None, None, Some target_page, None
-            when String.trim target_page <> "" ->
-              Ok
-                (Upsert_task
-                   {
-                     repo;
-                     graph;
-                     mode = Create;
-                     id = None;
-                     uuid = None;
-                     page = Some target_page;
-                     content = Some content;
-                     update_properties;
-                     clear_properties;
-                     status_input = opts.status;
-                   })
-          | None, None, None, None ->
-              Ok
-                (Upsert_task
-                   {
-                     repo;
-                     graph;
-                     mode = Create;
-                     id = None;
-                     uuid = None;
-                     page = Some (default_journal_title ());
-                     content = Some content;
-                     update_properties;
-                     clear_properties;
-                     status_input = opts.status;
-                   })
-          | _ ->
-              Error
-                (Error.make Error.Missing_target
-                   "target page is required when creating a task block"))
+          Ok (task Page None)
+      | None, Some _, None, _ | None, None, Some _, _ -> Ok (task Update None)
+      | None, None, None, Some content when String.trim content <> "" ->
+          let target_page =
+            match (opts.target_id, opts.target_uuid, opts.target_page) with
+            | None, None, None -> Some (default_journal_title ())
+            | _ -> opts.target_page
+          in
+          Error.map
+            (fun create_action -> task Create (Some create_action))
+            (build_single_block_create repo ~target_id:opts.target_id
+               ~target_uuid:opts.target_uuid ~target_page ~pos:opts.pos ~content)
       | _ -> Error (Error.make Error.Missing_target "block or page is required")
       )
 
@@ -1243,6 +1153,8 @@ let page_selector =
          kw "block/uuid";
          kw "block/name";
          kw "block/title";
+         kw "logseq.property/type";
+         Edn_util.map_vec (Vec.singleton (kw "block/tags", vector_vec (Vec.singleton (kw "db/ident"))));
          kw "logseq.property/deleted-at";
        |])
 
@@ -1250,6 +1162,7 @@ let property_selector =
   vector_vec
     (Vec.of_array
        [|
+         kw "logseq.property/built-in?";
          kw "db/id";
          kw "db/ident";
          kw "block/uuid";
@@ -1364,12 +1277,7 @@ let lookup_of_tag = function
       vector_vec (Vec.of_array [| kw "block/uuid"; Edn_util.uuid uuid |])
 
 let apply_outliner_ops config repo ops =
-  Transport.thread_api_apply_outliner_ops config ~repo
-    ~ops:(Edn_util.vector_t_vec ops)
-    ~options:(Edn_util.map_t_vec
-      (if Vec.length ops > 1 then
-         Vec.singleton (kw "outliner-op", kw "apply-outliner-ops")
-       else Vec.empty))
+  Add.apply_outliner_ops config repo (Add.resolve_named_inputs ops)
 
 let create_tag_page config repo name =
   let op =
@@ -1725,7 +1633,7 @@ let resolve_property_assignments invoke_config repo assignments =
   Add.all_results
     (Vec.map
        (fun assignment ->
-         let need_type = Add.value_contains_string assignment.Property.value in
+         let need_type = Add.value_needs_type assignment.Property.value in
          bind
            (Add.resolve_property_ident_and_type ~resolve_unqualified_ident:true
               ~selector:property_selector ~not_found:property_not_found_error
@@ -2576,7 +2484,7 @@ let execute_create_property mode invoke_config repo name schema classes =
                              (Error.make Error.Property_not_found
                                 "property not found after upsert")))))
 
-let execute_update_property mode invoke_config repo id schema classes =
+let execute_update_property mode invoke_config repo id name schema classes =
   let open Cli_effect in
   bind (pull_entity_by_id invoke_config repo property_selector id)
     (fun entity ->
@@ -2589,13 +2497,17 @@ let execute_update_property mode invoke_config repo id schema classes =
           pure
             (Cli_result.error ~command:Command_id.Upsert_property mode
                (upsert_id_type_mismatch "Property" id))
+      | Some _ when Option.is_some name &&
+                    Edn_util.get_bool entity "logseq.property/built-in?" = Some true ->
+          pure (Cli_result.error ~command:Command_id.Upsert_property mode
+            (Error.invalid_options "Cannot rename a built-in property"))
       | Some id -> (
           match validate_existing_property_classes entity schema classes with
           | Error err ->
               pure
                 (Cli_result.error ~command:Command_id.Upsert_property mode err)
           | Ok () ->
-              if schema_empty schema && Option.is_none classes then
+              if schema_empty schema && Option.is_none classes && Option.is_none name then
                 pure (ok_property_ids mode (Vec.singleton id))
               else
                 bind (resolve_property_classes invoke_config repo classes)
@@ -2606,8 +2518,11 @@ let execute_update_property mode invoke_config repo id schema classes =
                            mode err)
                   | Ok class_ids ->
                       let ident = ident_of_entity entity in
+                      let opts = Edn_util.map_vec (match name with
+                        | None -> Vec.empty
+                        | Some name -> Vec.singleton (kw "property-name", Edn_util.string name)) in
                       bind
-                        (upsert_property invoke_config repo ?class_ids ident
+                        (upsert_property invoke_config repo ~opts ?class_ids ident
                            schema) (fun _ ->
                           pure (ok_property_ids mode (Vec.singleton id))))))
 
@@ -2979,12 +2894,23 @@ let page_result_with_plan ?restore ?rename mode invoke_config repo page_id
         page_result_with_resolved_plan ?restore ?rename mode invoke_config repo
           page_id page_uuid resolved)
 
+let named_pages pages =
+  let matches = match Edn_util.as_seq pages with
+    | Some pages -> pages
+    | None -> invalid_arg "page query must return a sequence"
+  in
+  let ordinary = Vec.filter (fun e -> not (property_entity e || tag_entity e)) matches in
+  if Vec.is_empty ordinary && not (Vec.is_empty matches) then
+    Error (Error.invalid_options "Name belongs to a property or tag. Use upsert property or upsert tag.")
+  else Ok ordinary
+
 let execute_create_page mode invoke_config repo name restore plan =
   let open Cli_effect in
   bind (Add.pull_pages_by_name invoke_config repo name page_selector)
     (fun existing ->
-      match first_entity existing with
-      | Some page -> (
+      match Error.map (fun pages -> Vec.find_opt (fun _ -> true) pages) (named_pages existing) with
+      | Error err -> pure (Cli_result.error ~command:Command_id.Upsert_page mode err)
+      | Ok (Some page) -> (
           let recycled = recycled_entity page in
           if recycled && not restore then
             pure
@@ -3004,7 +2930,7 @@ let execute_create_page mode invoke_config repo name restore plan =
                 pure
                   (Cli_result.error ~command:Command_id.Upsert_page mode
                      (page_not_found ())))
-      | None ->
+      | Ok None ->
           bind (resolve_page_update_plan invoke_config repo plan) (function
             | Error err ->
                 pure (Cli_result.error ~command:Command_id.Upsert_page mode err)
@@ -3074,11 +3000,9 @@ let execute_rename_page_by_name mode invoke_config repo name rename restore plan
   let open Cli_effect in
   bind (Add.pull_pages_by_name invoke_config repo name page_selector)
     (fun pages ->
-      let matches =
-        match Edn_util.as_seq pages with
-        | Some pages -> pages
-        | None -> invalid_arg "page query must return a sequence"
-      in
+      match named_pages pages with
+      | Error err -> pure (Cli_result.error ~command:Command_id.Upsert_page mode err)
+      | Ok matches ->
       match Vec.length matches with
       | 0 ->
           pure
@@ -3138,7 +3062,7 @@ let resolve_block_uuids_by_id invoke_config repo ids =
 let block_uuids_of_add_action action =
   Vec.filter_map (fun block -> block.Block.uuid) action.Add.blocks
 
-let execute_task_create mode config invoke_config repo target_page content
+let execute_task_create mode config invoke_config repo create_action
     status_input update_properties clear_properties =
   let open Cli_effect in
   bind (resolve_task_status invoke_config repo status_input) (function
@@ -3148,65 +3072,47 @@ let execute_task_create mode config invoke_config repo target_page content
         bind (ensure_task_tag_id invoke_config repo) (function
           | Error err ->
               pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
-          | Ok task_tag_id -> (
-              let add_opts =
-                {
-                  Add.target_id = None;
-                  target_uuid = None;
-                  target_page_name = Some target_page;
-                  pos = None;
-                  status = None;
-                  tags_edn = None;
-                  properties_edn = None;
-                  content = Some content;
-                  blocks_markdown = None;
-                  blocks_file = None;
-                }
-              in
-              match Add.build_add_block_action add_opts Vec.empty repo with
-              | Error err ->
-                  pure
-                    (Cli_result.error ~command:Command_id.Upsert_task mode err)
-              | Ok create_action ->
-                  bind (Add.execute_add_block ~extra_ops:Vec.empty create_action config mode)
-                    (fun result ->
-                      if Cli_result.is_error result then
+          | Ok task_tag_id ->
+              let create_action = add_action_of_block_create create_action in
+              bind (Add.execute_add_block ~extra_ops:Vec.empty create_action config mode)
+                (fun result ->
+                  if Cli_result.is_error result then
+                    pure
+                      (Cli_result.with_command Command_id.Upsert_task result)
+                  else
+                    match result_ids_of_cli_result result with
+                    | None ->
                         pure
-                          (Cli_result.with_command Command_id.Upsert_task result)
-                      else
-                        match result_ids_of_cli_result result with
-                        | None ->
-                            pure
-                              (Cli_result.error ~command:Command_id.Upsert_task
-                                 mode
-                                 (Error.make Error.Add_id_resolution_failed
-                                    "unable to resolve created ids"))
-                        | Some ids ->
-                            let block_uuids =
-                              block_uuids_of_add_action create_action
-                            in
-                            let resolved_uuids =
-                              if Vec.is_empty block_uuids then
-                                resolve_block_uuids_by_id invoke_config repo ids
-                              else pure (Ok block_uuids)
-                            in
-                            bind resolved_uuids (function
-                              | Error err ->
-                                  pure
-                                    (Cli_result.error
-                                       ~command:Command_id.Upsert_task mode err)
-                              | Ok block_uuids ->
-                                  bind
-                                    (execute_task_plan_on_uuids invoke_config
-                                       repo block_uuids task_tag_id status_ident
-                                       update_properties clear_properties)
-                                    (function
-                                    | Error err ->
-                                        pure
-                                          (Cli_result.error
-                                             ~command:Command_id.Upsert_task
-                                             mode err)
-                                    | Ok _ -> pure (ok_task_ids mode ids)))))))
+                          (Cli_result.error ~command:Command_id.Upsert_task
+                             mode
+                             (Error.make Error.Add_id_resolution_failed
+                                "unable to resolve created ids"))
+                    | Some ids ->
+                        let block_uuids =
+                          block_uuids_of_add_action create_action
+                        in
+                        let resolved_uuids =
+                          if Vec.is_empty block_uuids then
+                            resolve_block_uuids_by_id invoke_config repo ids
+                          else pure (Ok block_uuids)
+                        in
+                        bind resolved_uuids (function
+                          | Error err ->
+                              pure
+                                (Cli_result.error
+                                   ~command:Command_id.Upsert_task mode err)
+                          | Ok block_uuids ->
+                              bind
+                                (execute_task_plan_on_uuids invoke_config
+                                   repo block_uuids task_tag_id status_ident
+                                   update_properties clear_properties)
+                                (function
+                                | Error err ->
+                                    pure
+                                      (Cli_result.error
+                                         ~command:Command_id.Upsert_task
+                                         mode err)
+                                | Ok _ -> pure (ok_task_ids mode ids))))))
 
 let execute_create_block mode (action : block_create) config =
   let open Cli_effect in
@@ -3469,13 +3375,13 @@ let rec execute_with_mode action config mode =
             pure (Cli_result.error ~command:Command_id.Upsert_property mode err)
         | Ok invoke_config ->
             execute_create_property mode invoke_config repo name schema classes)
-  | Upsert_property { repo; mode = Update; id = Some id; schema; classes; _ } ->
+  | Upsert_property { repo; mode = Update; id = Some id; name; schema; classes; _ } ->
       bind (Server_runtime.ensure_server config repo ~create_empty_db:false)
         (function
         | Error err ->
             pure (Cli_result.error ~command:Command_id.Upsert_property mode err)
         | Ok invoke_config ->
-            execute_update_property mode invoke_config repo id schema classes)
+            execute_update_property mode invoke_config repo id name schema classes)
   | Upsert_property _ ->
       pure
         (Cli_result.error ~command:Command_id.Upsert_property mode
@@ -3522,8 +3428,7 @@ let rec execute_with_mode action config mode =
       {
         repo;
         mode = Create;
-        page = Some target_page;
-        content = Some content;
+        create_action = Some create_action;
         status_input;
         update_properties;
         clear_properties;
@@ -3534,8 +3439,8 @@ let rec execute_with_mode action config mode =
         | Error err ->
             pure (Cli_result.error ~command:Command_id.Upsert_task mode err)
         | Ok invoke_config ->
-            execute_task_create mode config invoke_config repo target_page
-              content status_input update_properties clear_properties)
+            execute_task_create mode config invoke_config repo create_action
+              status_input update_properties clear_properties)
   | Upsert_task
       {
         repo;
@@ -3577,6 +3482,8 @@ let meta ?(examples = Vec.empty) id doc =
 let metadata () =
   Vec.of_array
     [|
+      meta ~examples:(Vec.singleton "logseq upsert batch --graph my-graph --file ops.json")
+        Command_id.Upsert_batch "Run ordered upserts, stopping on error. Earlier writes remain committed.";
       meta
         ~examples:
           (Vec.of_array
@@ -3585,6 +3492,8 @@ let metadata () =
                 --content \"New block\"";
                "logseq upsert block --graph my-graph --id 123 --content \
                 \"Updated content\"";
+               "logseq upsert block --graph my-graph --id 195 --update-properties \
+                '{:block/link 194}'";
                "logseq upsert block --graph my-graph --id 123 --target-page \
                 Home";
                "logseq upsert block --graph my-graph --target-page Meeting \

@@ -194,6 +194,7 @@
                       (merge
                        {:type :notification
                         :payload {:message "Can't change the given attributes for a built-in property"
+                                  :i18n-key :property.validation/built-in-attributes
                                   :type :error}}
                        {:property (:db/ident entity)
                         :disallowed-attributes disallowed}))))))
@@ -410,4 +411,5 @@
       (throw (ex-info "Built-in private nodes can't be modified"
                       {:type :notification
                        :payload {:message "Built-in private nodes can't be modified"
+                                 :i18n-key :node/private-built-in-cant-modify-error
                                  :type :error}})))))

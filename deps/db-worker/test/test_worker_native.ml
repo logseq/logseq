@@ -1042,6 +1042,10 @@ let () =
   check "page identity distinguishes long s under Unicode matching"
     (Db_content.replace_page_ref "[[Notes]] [[Noteſ]] [[NOTES]]" "Notes" "id1"
      = "[[id1]] [[Noteſ]] [[id1]]");
+  check "page names normalize accents and trim one slash per boundary"
+    (Common_util.page_name_sanity "/Café/中😀/" = "Café/中😀"
+     && Ldb.page_name_sanity_lc "/Café/中😀/" = "café/中😀"
+     && Common_util.page_name_sanity "//Notes//" = "/Notes/");
   check "graph keys use UTF-8 and round trip"
     (Graph_dir.encode_graph_dir_name "中😀" = key
      && Graph_dir.decode_canonical_graph_dir_key key = Some "中😀"
@@ -1070,8 +1074,12 @@ let () =
   check "PDF annotation names preserve Unicode and remove control characters"
     (Gp_exporter.pdf_annotation_md_name "assets/中文😀.pdf" = "hls__中文😀.md");
   check "split preserves the text after a matched scalar"
-    (Edn_eval.split_regex "中A" "^." 0 = [Datascript.String ""; Datascript.String "A"]
-     && Edn_eval.split_regex "😀A" "(?=A)" 0 = [Datascript.String "😀"; Datascript.String "A"]);
+    (Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+       {expr|(fn [_] (clojure.string/split "中A" #"^."))|expr} []
+     = Wire.Array [ Wire.String ""; Wire.String "A" ]
+     && Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+          {expr|(fn [_] (clojure.string/split "😀A" #"(?=A)"))|expr} []
+        = Wire.Array [ Wire.String "😀"; Wire.String "A" ]);
   check "capitalize whole scalars in journal titles"
     (Date_time_util.capitalize_all "中文  éCOLE 𐐨" = "中文  École 𐐀");
   check "page titles compose across an ASCII prefix and adjacent Hangul jamo"
@@ -1102,8 +1110,9 @@ let () =
     (let prefix = String.make 254 'a' in
      Sanitize_filename.of_string (prefix ^ "中") = prefix);
   check "limited empty-pattern split keeps the suffix after an astral character"
-    (Edn_eval.split_regex "😀ab" "" 3 =
-     Datascript.[String ""; String "😀"; String "ab"]);
+    (Edn_eval.apply_edn ~entity_attr:(fun _ _ -> Datascript.Nil)
+       {expr|(fn [_] (clojure.string/split "😀ab" #"" 3))|expr} []
+     = Wire.Array [ Wire.String ""; Wire.String "😀"; Wire.String "ab" ]);
   test_sqlite_parameterized_query_after_alter_table ();
   List.iter
     (fun (input, expected) ->
@@ -1174,6 +1183,18 @@ let () =
   graph_store_cache_policy_restore_test ();
   graph_close_recovery_tests ();
   service_retry_tests ();
+  let log_rebase_error code =
+    let exn = Dispatcher.Exn_info ("rebase", [ Wire.keyword "error", Wire.keyword code ]) in
+    Db_tx.log_transact_failed
+      [ "db-sync/suppress-stale-rebase-transact-failed-log?", Datascript.Bool true ] [] exn
+  in
+  let before = Worker_log.entries () in
+  log_rebase_error "entity-id/missing";
+  check "stale rebase skips missing entity errors" (Worker_log.entries () = before);
+  log_rebase_error "transact/unique";
+  let after = Worker_log.entries () in
+  check "stale rebase logs other errors"
+    (after <> before && (List.hd (List.rev after)).message = "transact-failed");
   check "registered q" (Dispatcher.registered "thread-api/q");
   check "not registered" (not (Dispatcher.registered "thread-api/nope"));
   (* cljs (throw (ex-info "not found thread-api: ...")) — a synchronous

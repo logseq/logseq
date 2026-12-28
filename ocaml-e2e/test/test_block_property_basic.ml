@@ -1013,6 +1013,17 @@ let () =
     let first_value = Pw.q env ".block-right :text-is('First maintainer')" in
     let second_value = Pw.q env ".block-right :text-is('Second maintainer')" in
     let picker = "input[placeholder='Set Maintainer']" in
+    let* () = Pw.click_l ~button:"right" second_value in
+    let item name = Pw.get_by_role env ~name "menuitem" in
+    let* () = Assert.is_visible_l (item "UI position") in
+    let* () = Assert.is_visible_l (item "Open Second maintainer") in
+    let popup = Playwright.wait_for_event (Env.page env) "popup" in
+    let* () = Pw.click_l (item "Open link in new window") in
+    let* page = popup in
+    let* () = Playwright.page_wait_for_url page
+      ("**" ^ Option.get (Api.get_string second "uuid") ^ "**") [%mel.obj { timeout = 5000 }] in
+    let* () = Playwright.page_close page in
+    let* _ = Assert.is_hidden env ".ls-property-dropdown" in
     let* () = Pw.click_l second_value in
     let* _ = Assert.is_visible env (picker ^ ":focus") in
     let* () = Pw.click env ".lui-list-item:has-text('Second maintainer')" in
@@ -1044,9 +1055,14 @@ let () =
       let* () = Pw.hover_l (Util.get_by_text env "UI position" true) in
       let* () = Pw.click_l (Util.get_by_text env "Beginning of the block" true) in
       let* () = Util.double_esc env in
+      let chip = Pw.q env ".ls-page-title .block-left :text-is('Release team')" in
+      let* () = Pw.click_l ~button:"right" chip in
+      let* () = Assert.is_visible_l (Pw.get_by_role env ~name:"UI position" "menuitem") in
+      let* () = Pw.click_l (Pw.get_by_role env ~name:"Open Release team" "menuitem") in
+      let* () = Pw.wait_for env "div[data-testid='page title'] .block-title-wrap:text-is('Release team')" in
+      let* () = Page.goto_page env "Ship plugin" in
       let* tabs = Pw.count env "[data-workspace-id]" in
-      let* () = Pw.click_l ~modifiers:[| "ControlOrMeta" |]
-        (Pw.q env ".ls-page-title .block-left :text-is('Release team')") in
+      let* () = Pw.click_l ~modifiers:[| "ControlOrMeta" |] chip in
       let* () = Assert.have_count env "[data-workspace-id]" (tabs + 1) in
       let* () = Pw.wait_for env "div[data-testid='page title'] .block-title-wrap:text-is('Release team')" in
       Fixtures.validate_graph env))

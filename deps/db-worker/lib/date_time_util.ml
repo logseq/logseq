@@ -145,6 +145,17 @@ let journal_day_local_range_ms (day : int) (future_days : int)
         , journal_day_to_local_ms end_day )
   | None -> None
 
+(* Bound the offset before calendar arithmetic so oversized input stays text. *)
+let relative_day_re = Regexp.compile {|^in\s+([0-9]{1,6})\s+days?$|}
+
+let journal_offset = function
+  | "today" -> Some 0
+  | "yesterday" -> Some (-1)
+  | "tomorrow" -> Some 1
+  | variable ->
+      Option.bind (Regexp.exec relative_day_re variable) (fun m ->
+        Option.bind m.Regexp.groups.(1) int_of_string_opt)
+
 (* ---------- journal title parsing ----------
 
    common-util/capitalize-all *)
