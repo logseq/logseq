@@ -76,6 +76,10 @@ exit(1)
 """, text=True, check=True)
         if processes("LogseqNative") != [pid]:
             raise RuntimeError("Closing or reopening replaced the application process")
+        assertions = subprocess.check_output(["pmset", "-g", "assertions"], text=True)
+        for line in assertions.splitlines():
+            if line.lstrip().startswith(f"pid {pid}(") and "PreventUserIdleDisplaySleep" in line:
+                raise RuntimeError(f"Logseq prevented idle display sleep: {line.strip()}")
 
     def quit_main():
         pid, = processes("LogseqNative")
