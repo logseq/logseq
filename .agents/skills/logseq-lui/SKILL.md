@@ -34,6 +34,27 @@ All view code in `deps/ui/src/**` and `deps/ui/native/**` is built from
 5. **The extension channel is only for genuinely platform-specific
    widgets** (editor surface, split/dock, pdf/media).
    Generic UI must not use extensions.
+6. **Theme colors & WCAG contrast (single owner: `Ui_theme`)**:
+   - **Forbidden**: Do not hardcode raw hex/rgb colors, Radix background steps
+     (`--lx-gray-01`..`--lx-gray-09`), or low-opacity foreground hacks
+     (e.g. `hsl(var(--popover-foreground) / 0.2)`) as text `~foreground` or
+     active tab chrome in view components. Do not render destructive actions
+     (delete, remove, revoke, reset) with plain neutral text or unstyled menu
+     items. Do not bake light/dark hex colors into cached resource URLs (such
+     as `logseq-math:`) or sample `dark_theme ()` once at mount time without
+     subscribing to theme updates. Do not call WCAG contrast calculations
+     inside per-widget render or paint paths.
+   - **Required**: Consume semantic tokens from `Ui_theme.Semantic`
+     (`text_primary`, `text_secondary`, `text_muted`, `text_strong`,
+     `surface_*`, `border_default`, `accent`, `danger`, `danger_bg`,
+     `danger_bg_hover`, `danger_text`, `danger_foreground`, `active_tab_bg`,
+     `active_tab_border`, `tab_hover_bg`, `success`, `warning`). Mark all
+     destructive buttons and menu items with `~variant:`destructive` (or
+     `~destructive:true` on `Menu_item.el`). Any new theme color role or WCAG
+     threshold belongs in `Ui_theme` (`Ui_theme.Contrast` +
+     `Ui_theme.calibrate_colors`) so calibration runs once at startup / theme
+     switch and is verified by `ui_theme_scenarios.ml` for both light and dark
+     modes.
 
 ## Reactive API (the only reactive vocabulary)
 
