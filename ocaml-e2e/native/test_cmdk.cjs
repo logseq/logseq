@@ -697,6 +697,30 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
   }
 }));
 
+test('Journals pane and tab follow the graph date format after restart', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  const { repo } = await waitFor('journal', 15000, async () => {
+    const state = await send('state');
+    return state.journals.length && state;
+  });
+  const kw = kw => ({ kw });
+  const invoke = async (name, ...args) =>
+    (await send('invoke', { name: 'thread-api/' + name, args: [repo, ...args] })).wire;
+  const journal = await invoke('pull', '[:block/uuid]', kw('logseq.class/Journal'));
+  const uuid = journal.map.find(([k]) => k.kw === 'block/uuid')[1];
+  const op = kw('set-block-property');
+  await invoke('apply-outliner-ops', [[op, [uuid, kw('logseq.property.journal/title-format'), 'yyyy-MM-dd']]],
+    { map: [[kw('outliner-op'), op]] });
+  await send('wait');
+  await fixture.restart();
+  const day = await waitFor('restored journal', 5000, async () => (await send('state')).journals[0]?.title);
+  assert.match(day, /^\d{4}-\d{2}-\d{2}$/);
+  await waitFor('journal date in the pane and tab', 5000, async () => {
+    const { nodes } = await send('tree', { visible: true });
+    return paneTitle(nodes, 3) === day && nodes.some(n => n.text === 'Contents · ' + day);
+  });
+}, { prepare }));
+
 test('native-split-nested-widths', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   await waitFor('restored journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
@@ -704,9 +728,19 @@ test('native-split-nested-widths', () => withHost(async fixture => {
   const [a, b, c] = panesOn((await send('tree', { visible: true })).nodes).map(n => n.rect);
   assert.ok(a.x + a.width <= b.x && b.x + b.width <= c.x);
   assert.ok(a.width >= 318 && b.width >= 318);
+  const widths = async count => waitFor('visible panes', 5000, async () => {
+    const panes = panesOn((await send('tree', { visible: true })).nodes);
+    return panes.length === count && panes.map(n => n.rect.width);
+  });
+  for (const id of [5, 3]) {
+    await send('click', { target: { identifier: 'pane-' + id + '-minimize' } });
+    assert.equal((await widths(2))[0], a.width);
+    await send('click', { target: { identifier: 'pane-thumb-' + id } });
+    assert.deepEqual(await widths(3), [a.width, b.width, c.width]);
+  }
 }, { prepare: dir => {
-  prepare(dir, true);
-  return { LOGSEQ_WIDTH: '1600' };
+  prepare(dir, true, 0.75);
+  return { LOGSEQ_WIDTH: '1200' };
 } }));
 
 test('native split search leaves focus and proportions intact on cancel and restart', () =>
@@ -1801,6 +1835,34 @@ test('native-split-terminal-selection', { skip: process.platform !== 'darwin' },
     await waitFor('terminal received Ctrl+C', 3000, () => raw().endsWith('\x03'));
     assert.equal(raw(), text + '\x03', 'pane shortcuts must not send escape sequences');
   }));
+
+test('New split moves the highlight without flashing both rows', { skip: process.platform !== 'darwin' }, () =>
+  withHost(async fixture => {
+    const send = (op, fields = {}) => request(fixture, op, fields);
+    await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+    await send('click', { target: { identifier: 'split-add' } });
+    await splitInput(send);
+    await send('wait');
+    const { nodes } = await send('tree', { visible: true });
+    const rows = nodes.filter(n => n.identifier?.startsWith('split-result-')).slice(0, 2);
+    const pixels = capturePixels(fixture);
+    const backgrounds = async () => {
+      const frame = await pixels();
+      return rows.map(({ rect: r }) => {
+        const x = Math.floor(r.x + r.width * 0.8);
+        const y = Math.floor(r.y + r.height / 2);
+        return frame.readUInt32LE(4 * (y * nodes[0].rect.width + x));
+      });
+    };
+    const [selected, plain] = await backgrounds();
+    assert.notEqual(selected, plain);
+    await send('key', { key: 'Down' });
+    await delay(40);
+    assert.deepEqual(await backgrounds(), [plain, selected]);
+  }, { prepare(dir) {
+    captureDir = dir;
+    return { LUI_GPU: 'cocoa', LOGSEQ_NATIVE_TREEDUMP: '1', LOGSEQ_NATIVE_SCENE_CAPTURE: join(dir, 'scene') };
+  } }));
 
 test('native-split-search-keeps-results', () => withHost(async fixture => {
   const send = (op, args) => request(fixture, op, args);

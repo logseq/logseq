@@ -194,7 +194,7 @@ let view ~leaf ~choose ~cancel : t = scoped (fun ctx ->
               let key = "split-result-" ^ suffix ^ "-" ^ string_of_int i in
               Ui_components.with_props Ui_components.Prop.[white_space `nowrap; overflow `hidden; text_overflow `ellipsis]
               (Ui_components.button ~key ~accessibility_identifier:key
-                ~variant:`ghost ~main:`start ~text_alignment:`start ~height:36 ~min_width:0
+                ~variant:`ghost ~transition:"color 150ms" ~main:`start ~text_alignment:`start ~height:36 ~min_width:0
                 ~background:(reactive (fun n -> if i = n then "var(--lx-gray-04)" else "transparent") (Signal.value cursor))
                 ~icon:(`app item.icon) ~text:(result_label item.title) ~on_press:(fun () ->
                   Option.iter select (List.nth_opt (current ()) i)) [])) rows @ notice))

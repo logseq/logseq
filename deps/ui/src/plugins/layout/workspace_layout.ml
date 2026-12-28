@@ -11,11 +11,15 @@ let t = I18n.t
    Its place comes from the column widths, so opening, closing, reordering
    and resizing never remount a document. *)
 
-let workspace_inset = 6
 let header_height = 36
 
 let leaf_title (leaf : L.leaf) =
   Pane_content.payload_title (Pane_items.find_item leaf.leaf_id) leaf.payload
+
+let title_revision ctx st =
+  let own = Logseq_el.own ctx in
+  own (Signal.cutoff ( = ) (own (Signal.map2 (fun gen (s : Settings_state.t) ->
+    gen, s.date_format) (Signal.value st.Layout_state.gen) (Settings_state.signal ()))))
 
 let surface = "var(--ls-primary-background-color, hsl(var(--background)))"
 
@@ -98,7 +102,7 @@ let pane_header ?(solo=false) st id toolbar =
               ~accessibility_identifier:(Printf.sprintf "pane-%d-title" id)
               ~on_pointer_down:(fun (d : pointer_detail) ->
                 if d.button = 0 then Layout_state.focus st id)
-              [ text ~value:(reactive title layout (Signal.value st.gen))
+              [ text ~value:(reactive title layout (title_revision ctx st))
                   ~font_size:"0.75rem" ~font_weight:500 ~min_width:0
                   ~truncate:true ~white_space:`nowrap ~text_overflow:`ellipsis [] ] ]))
       ; if solo then Logseq_el.nothing else row ~key:"tail" ~cross:`center ~gap:2 ~shrink:0. ~style_class:"ls-pane-tail"
@@ -119,7 +123,7 @@ let header_background ctx =
   Signal.map (fun layout -> if alone layout then surface else split_background)
     (Signal.value st.Layout_state.layout)
 
-let inset layout = if alone layout then 0 else 2 * workspace_inset
+let inset layout = if alone layout then 0 else 2 * Pane_motion.workspace_inset
 
 let geometry_input (layout, preview) width =
   max 0 (width - inset layout), Layout_state.columns layout preview
@@ -357,7 +361,7 @@ let fold st ~limit ~hover id =
   in
   Lui_elements.scoped (fun ctx ->
     let description = Logseq_el.own ctx (Signal.map2 describe
-      (Signal.value st.Layout_state.layout) (Signal.value st.gen)) in
+      (Signal.value st.Layout_state.layout) (title_revision ctx st)) in
     reactive ~equal:( = ) button description)
 
 let folds st =
@@ -918,7 +922,7 @@ let render_tab_strip ctx : t =
           in
           row ~key:"ws-items" ~cross:`center ~gap:tab_gap ~padding_horizontal:strip_padding ~min_width:0
             items)
-          window (Signal.value st.Layout_state.gen) journals (Workspace_sdk.Tab.revision context) ])
+          window (title_revision context st) journals (Workspace_sdk.Tab.revision context) ])
 
 let render_canvas ctx canvas : t =
   let st = ctx.Layout_plugin.state in
