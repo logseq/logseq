@@ -540,7 +540,7 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                        let custom_row = compact || node_picker in
                        let item_children =
                          if custom_row && not multiple_choices then
-                           [ row ~gap:0 ~cross:`center ~grow:1.0
+                           [ row ~gap:0 ~cross:`center ~grow:1.0 ~min_width:0
                                ((if it.it_icon = "" then [] else
                                    let slot = if property_name then 15 else 18 in
                                    let size = if it.it_icon = "x" && not property_name then 14 else slot in
@@ -548,7 +548,9 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                                        [ Icons.icon ~size:(float size) it.it_icon ] ])
                                 @ [ text ~value:title ~grow:1.0 ~min_width:0
                                       ~white_space:(if node_picker then `pre_wrap
-                                        else if property_name || compact then `nowrap else `normal) [] ]
+                                        else if property_name || compact then `nowrap else `normal)
+                                      ?overflow:(if node_picker then None else Some `hidden)
+                                      ?text_overflow:(if node_picker then None else Some `ellipsis) [] ]
                                 @ (if it.it_detail = "" then [] else
                                     [ Ui_components.with_props [Ui_components.Prop.margin_left 8]
                                         (text ~value:it.it_detail ~font_size:"12px"
