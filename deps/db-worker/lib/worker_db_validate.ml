@@ -119,6 +119,21 @@ let fix_invalid_blocks (conn : conn)
                    [ retract id "logseq.property/parent" ]
                  else if Ldb.is_class e && Ldb.value e "block/order" <> None
                  then [ retract id "block/order" ]
+                 else if Ldb.asset e && Ldb.internal_page e then
+                   (* Demotion needs a destination page and rewrites descendant
+                      ownership. Leave ambiguous assets for manual repair. *)
+                   let parent_page =
+                     Ldb.some_parent e (fun p ->
+                         if Ldb.is_page p then Some p.id else None)
+                   in
+                   (match parent_page with
+                    | Some pid when pid <> id ->
+                        let _, pages = Ldb.get_block_content_children_ids db id in
+                        if pages <> [] then []
+                        else
+                          [ retract id "block/name"
+                          ; retract_v id "block/tags" (Keyword "logseq.class/Page") ]
+                    | _ -> [])
                  else if
                    (not (Ldb.is_page e))
                    && Ldb.string_value e "block/name" <> None

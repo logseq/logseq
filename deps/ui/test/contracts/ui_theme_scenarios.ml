@@ -214,4 +214,142 @@ let run () =
   (match (try ignore (Ui_theme.apply "sepia"); None with
           | Invalid_argument _ -> Some ()) with
    | Some () -> ()
-   | None -> failwith "apply accepted an unknown mode")
+   | None -> failwith "apply accepted an unknown mode");
+  (* WCAG 2.1 contrast invariants: both built-in modes must meet normal-text
+     and large/muted-text contrast against every paired surface, and
+     Ui_theme.Contrast.ensure_contrast must lift broken low-contrast pairs
+     while leaving passing colors untouched. *)
+  let check_min_contrast label ~min fg bg =
+    match Ui_theme.Contrast.contrast_ratio_css fg bg with
+    | Some ratio ->
+        if ratio +. 0.01 < min then
+          failwith
+            (Printf.sprintf "%s: contrast %.2f < %.2f (fg=%s, bg=%s)"
+               label ratio min fg bg)
+    | None ->
+        failwith (Printf.sprintf "%s: unparseable colors (fg=%s, bg=%s)" label fg bg)
+  in
+  let check_mode_contrast mode_name (snap : Ui_theme.snapshot) =
+    let c = snap.colors in
+    let text_bgs =
+      [ "background", c.background
+      ; "background_raised", c.background_raised
+      ; "background_sunken", c.background_sunken
+      ; "surface_elevated", c.surface_elevated
+      ]
+    in
+    List.iter
+      (fun (bg_name, bg) ->
+        check_min_contrast (mode_name ^ ".foreground on " ^ bg_name)
+          ~min:Ui_theme.Contrast.wcag_aa_normal_text c.foreground bg;
+        check_min_contrast (mode_name ^ ".foreground_strong on " ^ bg_name)
+          ~min:Ui_theme.Contrast.wcag_aa_normal_text c.foreground_strong bg)
+      text_bgs;
+    List.iter
+      (fun (bg_name, bg) ->
+        check_min_contrast (mode_name ^ ".foreground_muted on " ^ bg_name)
+          ~min:Ui_theme.Contrast.wcag_aa_large_text c.foreground_muted bg;
+        check_min_contrast (mode_name ^ ".accent on " ^ bg_name)
+          ~min:Ui_theme.Contrast.wcag_aa_large_text c.accent bg;
+        check_min_contrast (mode_name ^ ".danger on " ^ bg_name)
+          ~min:Ui_theme.Contrast.wcag_aa_large_text c.danger bg;
+        check_min_contrast (mode_name ^ ".success on " ^ bg_name)
+          ~min:Ui_theme.Contrast.wcag_aa_large_text c.success bg;
+        check_min_contrast (mode_name ^ ".warning on " ^ bg_name)
+          ~min:Ui_theme.Contrast.wcag_aa_large_text c.warning bg)
+      [ "background", c.background
+      ; "background_raised", c.background_raised
+      ; "surface_elevated", c.surface_elevated
+      ];
+    check_min_contrast (mode_name ^ ".on_accent on accent")
+      ~min:Ui_theme.Contrast.wcag_aa_normal_text c.on_accent c.accent;
+    check_min_contrast (mode_name ^ ".on_active on active")
+      ~min:Ui_theme.Contrast.wcag_aa_normal_text c.on_active c.active;
+    check_min_contrast (mode_name ^ ".on_selection on selection")
+      ~min:Ui_theme.Contrast.wcag_aa_normal_text c.on_selection c.selection;
+    (* Theme-harmonized workspace tab chrome & theme-invariant danger palette *)
+    let var_of name =
+      match find name snap.vars with
+      | Some v -> v
+      | None -> failwith (mode_name ^ " missing var " ^ name)
+    in
+    let tab_bg = var_of "--lx-active-tab-bg" in
+    let tab_border = var_of "--lx-active-tab-border" in
+    check_min_contrast (mode_name ^ ".active_tab_bg vs background")
+      ~min:Ui_theme.Contrast.wcag_surface_step tab_bg c.background;
+    check_min_contrast (mode_name ^ ".active_tab_bg vs background_raised")
+      ~min:Ui_theme.Contrast.wcag_surface_step tab_bg c.background_raised;
+    check_min_contrast (mode_name ^ ".active_tab_border vs background")
+      ~min:Ui_theme.Contrast.wcag_tab_border tab_border c.background;
+    check_min_contrast (mode_name ^ ".active_tab_border vs background_raised")
+      ~min:Ui_theme.Contrast.wcag_tab_border tab_border c.background_raised;
+    check_min_contrast (mode_name ^ ".active_tab_border vs active_tab_bg")
+      ~min:Ui_theme.Contrast.wcag_tab_border tab_border tab_bg;
+    let danger_bg = var_of "--lx-danger-bg" in
+    let danger_bg_hover = var_of "--lx-danger-bg-hover" in
+    let danger_text = var_of "--lx-danger-text" in
+    let danger_fg = var_of "--lx-danger-foreground" in
+    check_min_contrast (mode_name ^ ".danger_text on background")
+      ~min:Ui_theme.Contrast.wcag_aa_normal_text danger_text c.background;
+    check_min_contrast (mode_name ^ ".danger_text on surface_elevated")
+      ~min:Ui_theme.Contrast.wcag_aa_normal_text danger_text c.surface_elevated;
+    check_min_contrast (mode_name ^ ".danger_text on danger_bg")
+      ~min:Ui_theme.Contrast.wcag_aa_normal_text danger_text danger_bg;
+    check_min_contrast (mode_name ^ ".danger_text on danger_bg_hover")
+      ~min:Ui_theme.Contrast.wcag_aa_normal_text danger_text danger_bg_hover;
+    check_min_contrast (mode_name ^ ".danger_foreground on danger")
+      ~min:Ui_theme.Contrast.wcag_aa_normal_text danger_fg c.danger
+  in
+  check_mode_contrast "light" light;
+  check_mode_contrast "dark" dark;
+  (* Contrast math & calibration unit checks *)
+  (match Ui_theme.Contrast.contrast_ratio_css "#ffffff" "#000000" with
+   | Some r -> check "white/black contrast is 21" (abs_float (r -. 21.0) < 0.01)
+   | None -> failwith "white/black contrast parse failed");
+  eqs "ensure_contrast preserves passing color"
+    (Ui_theme.Contrast.ensure_contrast
+       ~target:Ui_theme.Contrast.wcag_aa_normal_text
+       ~background:"#002b36" "#dfdfdf")
+    "#dfdfdf";
+  let lifted =
+    Ui_theme.Contrast.ensure_contrast
+      ~target:Ui_theme.Contrast.wcag_aa_normal_text
+      ~background:"#002b36" "#08404f"
+  in
+  check_min_contrast "ensure_contrast lifts low-contrast dark foreground"
+    ~min:Ui_theme.Contrast.wcag_aa_normal_text lifted "#002b36";
+  eqs "ensure_contrast leaves var() references untouched"
+    (Ui_theme.Contrast.ensure_contrast
+       ~target:Ui_theme.Contrast.wcag_aa_normal_text
+       ~background:"#002b36" "var(--ls-primary-text-color)")
+    "var(--ls-primary-text-color)";
+  (* Built-in snapshots are cached lazily (physical identity across calls) *)
+  check "base_snapshot Light is memoized"
+    (Ui_theme.base_snapshot Ui_theme.Light == Ui_theme.base_snapshot Ui_theme.Light);
+  check "base_snapshot Dark is memoized"
+    (Ui_theme.base_snapshot Ui_theme.Dark == Ui_theme.base_snapshot Ui_theme.Dark);
+  (* Calibration repairs a deliberately broken low-contrast color set *)
+  let broken =
+    { dark.colors with
+      foreground = "#063340"
+    ; foreground_muted = "#083a47"
+    ; on_accent = dark.colors.accent
+    }
+  in
+  let repaired = Ui_theme.calibrate_colors broken in
+  check_min_contrast "calibrate_colors repairs broken foreground"
+    ~min:Ui_theme.Contrast.wcag_aa_normal_text repaired.foreground repaired.background;
+  check_min_contrast "calibrate_colors repairs broken foreground_muted"
+    ~min:Ui_theme.Contrast.wcag_aa_large_text repaired.foreground_muted repaired.background;
+  check_min_contrast "calibrate_colors repairs broken on_accent"
+    ~min:Ui_theme.Contrast.wcag_aa_normal_text repaired.on_accent repaired.accent;
+  (* Transparent custom canvas (#00000000) must not be treated as opaque black *)
+  let transparent_light =
+    { light.colors with background = "#00000000"; background_raised = "rgba(0, 0, 0, 0)" }
+  in
+  let transparent_vars = Ui_theme.workspace_vars_for Ui_theme.Light transparent_light in
+  (match find "--lx-tab-hover-bg" transparent_vars with
+   | Some hover_bg ->
+       check_min_contrast "transparent light canvas keeps readable tab hover"
+         ~min:Ui_theme.Contrast.wcag_aa_normal_text light.colors.foreground hover_bg
+   | None -> failwith "missing --lx-tab-hover-bg")

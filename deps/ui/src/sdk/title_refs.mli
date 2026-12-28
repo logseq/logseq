@@ -31,7 +31,8 @@ type parsed = { title : string; refs : Wire.t list; tags : Wire.t list; }
 val parse :
   ?query:bool ->
   ?staged:(bool * String.t, string * Wire.t) Hashtbl.t ->
-  ?origin_repo:string -> string -> parsed Js.Promise.t
+  ?origin_repo:string -> ?resolve_page:(string -> Wire.t Js.Promise.t) ->
+  string -> parsed Js.Promise.t
 val parser :
   origin_repo:string -> unit -> ?query:bool -> string -> parsed Js.Promise.t
 val kvs_of_parsed : parsed -> (Wire.t * Wire.t) list
