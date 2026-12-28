@@ -3746,7 +3746,19 @@ let run_views ~registry ~profile ~finish =
                   (match uuid with "tag-a" -> "Journal" | "tag-b" -> "Page" | _ -> "Row")]]) requests
         | _ -> []
         else [] in
-      Js.Promise.resolve (Wire.List results));on_message=(fun _ _ -> ());
+      let window=Wire.Map
+        [Wire.kw "partition",Wire.kw "flat";Wire.kw "count",Wire.Int 1;
+         Wire.kw "table-rows",Wire.Array [Wire.Array
+           [Wire.String "row";Wire.Int 1;Wire.String "row";Wire.String "Row";Wire.Int 0;
+            Wire.Array [];Wire.Int 0;Wire.Int 0]]] in
+      Js.Promise.resolve (match method_,args with
+        | "thread-api/get-render-snapshots",[_;request] ->
+            let resources=match Wire.get request "resources" with
+              | Some (Wire.Array resources) -> resources
+              | _ -> invalid_arg "Snapshot request lacks resources" in
+            Wire.Map [Wire.kw "slots",Wire.Map (List.map (fun key ->
+              Wire.Array [Wire.kw "resource";key],Wire.Map [Wire.kw "value",window]) resources)]
+        | _ -> Wire.List results));on_message=(fun _ _ -> ());
       dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
     let instance=ref None in
     let selector=mount (fun _ -> Lui_elements.scoped (fun context ->
@@ -3768,8 +3780,14 @@ let run_views ~registry ~profile ~finish =
       check "hydrating reference titles updates the existing filter label"
         (List.exists (fun node -> node.M.id=retained_label.M.id
           && M.string_prop node "text"=Some "Journal, Page") (nodes selector));
-      ignore (Lui_app.dispose selector.S.app);Runtime.worker:=previous_worker;
-      Runtime.read_model:=previous_model;done_ ())
+      Views_state.update inst (fun state -> {state with blocks=Hashtbl.create 0});
+      Views_view.load_view_data inst ~after:(fun () ->
+        check "a row window keeps only its own rows"
+          (not (Hashtbl.mem (Views_state.get inst).Views_state.blocks "tag-a"));
+        check "a row window resolves the titles of filter references outside it"
+          (Views_head.filter_value_label inst clause="Journal, Page");
+        ignore (Lui_app.dispose selector.S.app);Runtime.worker:=previous_worker;
+        Runtime.read_model:=previous_model;done_ ()))
   in
   let linked_embed_hydration_check done_ =
     let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
