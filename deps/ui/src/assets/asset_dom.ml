@@ -889,19 +889,38 @@ let file_block ?(captioned = false) uuid (b : Model.block) : t =
 (* cljs a.asset-ref.is-pdf — data-url resolves to the blob object URL
    async via the same url signal *)
 
+let open_local_asset_file ~uuid ~ext ~label ~open_file =
+  let file = uuid ^ "." ^ ext and graph = repo () in
+  ignore (Js.Promise.catch (fun error ->
+    if graph = repo () then (
+      Ui_services.log_error ("Open asset file failed", error);
+      request_remote_download uuid ext;
+      Toast.warning (I18n.t1 "asset/missing-file" label));
+    Js.Promise.resolve ())
+    (let* url = A.object_url ~repo:graph ~name:file ~mime:(mime_of_ext ext) in
+     if graph = repo () then open_file url;
+     Js.Promise.resolve ()))
+
 let pdf_block ?(captioned = false) uuid (b : Model.block) : t =
  Lui_elements.scoped (fun context ->
   let file = uuid ^ ".pdf" in
   let href = "../assets/" ^ file in
   let st = asset_url_sig ~mime:"application/pdf" file context in
+  let label =
+    let title = String.trim b.Model.block_title in
+    if title = "" then file else title
+  in
+  let open_pdf url =
+    Pdf_assets.open_pdf_file ~original_path:href ~href:url ~b
+  in
   (* cljs a.asset-ref.is-pdf — the click opens the in-app pdf viewer (not
      a navigation), and data-href/data-url have no readers, so this is a
      pressable label, not a link *)
   Ui_components.with_props [Ui_components.Prop.cursor `pointer] @@
   (Ui_parts.pressable ~on_press:(fun _ ->
        let url = Runtime.signal_get st in
-       Pdf_assets.open_pdf_file ~original_path:href
-         ~href:(if url = "" then href else url) ~b)
+       if url <> "" then open_pdf url
+       else open_local_asset_file ~uuid ~ext:"pdf" ~label ~open_file:open_pdf)
      (text ~key:("pdf-" ^ uuid)
          ~value:(if captioned then String.uppercase_ascii (Option.get b.Model.block_asset_type)
                  else b.Model.block_title)
@@ -1025,7 +1044,7 @@ let block_view uuid (b : Model.block) : t =
 
 let open_table_file ~uuid ~ext ~label ~new_window:_ value =
   let b = Decode.block_of_wire value in
-  let file = uuid ^ "." ^ ext and graph = repo () in
+  let file = uuid ^ "." ^ ext in
   let open_file url =
     if ext = "pdf" then
       Pdf_assets.open_pdf_file ~original_path:("../assets/" ^ file) ~href:url ~b
@@ -1037,16 +1056,7 @@ let open_table_file ~uuid ~ext ~label ~new_window:_ value =
   in
   match b.Model.block_asset_url with
   | Some url when url <> "" -> Option.iter open_file (external_http_media_url url)
-  | _ ->
-      ignore (Js.Promise.catch (fun error ->
-        if graph = repo () then (
-          Ui_services.log_error ("Open asset file failed", error);
-          request_remote_download uuid ext;
-          Toast.warning (I18n.t1 "asset/missing-file" label));
-        Js.Promise.resolve ())
-        (let* url = A.object_url ~repo:graph ~name:file ~mime:(mime_of_ext ext) in
-         if graph = repo () then open_file url;
-         Js.Promise.resolve ()))
+  | _ -> open_local_asset_file ~uuid ~ext ~label ~open_file
 
 let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (value : W.t) : t =
   let block = Decode.block_of_wire value in
