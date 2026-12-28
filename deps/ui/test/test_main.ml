@@ -8605,6 +8605,12 @@ let test_delta_auto_heading () =
     (match updated with
      | [{Model.block_children = [{block_children = [b]; _}]; _}] ->
          b.block_title = "Edited" && Model.heading_level b = Some 4
+     | _ -> false);
+  let embed = { (block "embed" "") with Model.block_link = Some 41;
+    block_embed_children = [heading] } in
+  check "A linked heading replaces its host at the same depth during a delta"
+    (match D.splice_children env None [embed] 2 with
+     | [{block_embed_children=[target]; _}] -> Model.heading_level target = Some 3
      | _ -> false)
 
 let test_delta_preserves_embed_children () =

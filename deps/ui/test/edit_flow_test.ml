@@ -6752,7 +6752,11 @@ let test_page_block_deep_link (h : host) =
     | "thread-api/get-blocks", [ _; W.Array [ W.Map query ] ]
       when W.get (W.Map query) "id" = Some (W.Uuid uuid) ->
         Js.Promise.resolve
-          (W.List [ W.Map [ W.kw "block", target; W.kw "children", W.Array [] ] ])
+          (W.List [ W.Map [ W.kw "block", target; W.kw "children", W.Array [
+            W.Map [ W.kw "block/uuid", W.Uuid "00000000-0000-4000-8000-000000000302";
+              W.kw "block/parent-uuid", W.Uuid uuid;
+              W.kw "block/title", W.String "Nested heading";
+              W.kw "logseq.property/heading", W.Bool true ] ] ] ])
     | "thread-api/undo-redo-record-ui-state", [ _; W.String payload ] ->
         history_payloads := !history_payloads @ [ payload ];
         Js.Promise.resolve W.Nil
@@ -6766,6 +6770,10 @@ let test_page_block_deep_link (h : host) =
      && (match (Runtime.model ()).Model.route_page with
         | Some page -> page.Model.page_title = "Header 2"
         | None -> false));
+  check "A zoomed child has its structural heading level before the first edit"
+    (match (Runtime.model ()).Model.route_page with
+     | Some {page_blocks=[{block_children=[child]; _}]; _} -> Model.heading_level child = Some 3
+     | _ -> false);
   check "page-block deep link keeps its original hash"
     (Router.parse_hash () = Model.Page_block ("foo", "header 2"));
   let history_state =

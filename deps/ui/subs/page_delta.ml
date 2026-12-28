@@ -418,8 +418,7 @@ let rec splice_children ?(links = ISet.empty) ?(incoming = SMap.empty)
          row's own patch a second time *)
       let embed_children' =
         if loop_linked then [] else
-        splice_children ~links ~incoming env None c.Model.block_embed_children
-          (child_level + 1)
+        splice_children ~links ~incoming env None c.Model.block_embed_children child_level
       in
       let c =
         if children' == c.Model.block_children then c
