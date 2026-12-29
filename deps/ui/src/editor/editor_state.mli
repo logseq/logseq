@@ -195,6 +195,7 @@ val on_window_close :
 val on_edit_exit : (scope:string -> string -> unit) -> unit
 val notify_edit_exit : scope:string -> string -> unit
 val caret_changed : (string -> unit) ref
+val edit_markup_changed : (string -> unit) ref
 val premeasured_model : Edit_model.t option ref
 val scroll_key_into_view : (string -> unit) ref
 val defer_init : (t -> t) -> unit

@@ -35,8 +35,14 @@ let katex_render : D.el -> string -> bool -> unit =
     "function (el, tex, display) {\n\
     \  try {\n\
     \    window.katex.render(tex, el,\n\
-    \      {displayMode: display, throwOnError: false, strict: false});\n\
-    \  } catch (e) { console.error(e) }\n\
+    \      {displayMode: display, throwOnError: true, strict: false});\n\
+    \  } catch (e) {\n\
+    \    if (e && String(e.message || e).indexOf('KaTeX parse error:') >= 0) {\n\
+    \      el.textContent = tex;\n\
+    \      el.style.color = 'var(--color-destructive)';\n\
+    \      el.style.whiteSpace = 'pre-wrap';\n\
+    \    } else console.error(e)\n\
+    \  }\n\
     \  }"]
 
 let inject_script : string -> unit Js.Promise.t =
