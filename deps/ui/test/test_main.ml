@@ -5635,9 +5635,11 @@ let test_rtc_start_readiness_gate ~finish =
   and previous_worker = !Runtime.worker
   and previous_transfer = !Graphs_ops.active_transfer
   and previous_cache = !Graphs_ops.remote_cache
-  and previous_session = !Rtc_flows.graph_session_state in
+  and previous_session = !Rtc_flows.graph_session_state
+  and previous_graphs_meta = Ui_services.storage_get Graphs_meta.key in
   let restore () =
     restore_storage "id-token" previous_id;
+    restore_storage Graphs_meta.key previous_graphs_meta;
     Runtime.worker := previous_worker;
     Graphs_ops.set_transfer previous_transfer;
     Graphs_ops.remote_cache := previous_cache;
@@ -5692,6 +5694,12 @@ let test_rtc_start_readiness_gate ~finish =
       let* () = settle () in
       check "RTC start skips db-sync-start when the remote graph is not ready"
         ((not (start_requested ())) && stop_requested ());
+      calls := [];
+      Graphs_meta.remember_uuid repo "start-gate-graph";
+      Rtc_ops.start repo;
+      let* () = settle () in
+      check "RTC start resumes a linked graph whose repair snapshot is not ready"
+        (start_requested () && not (stop_requested ()));
       Graphs_ops.set_transfer None;
       restore ();
       Js.Promise.resolve ())
