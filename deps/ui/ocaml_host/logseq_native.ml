@@ -8430,9 +8430,15 @@ let () =
     | State (include_blocks, max_string_bytes) ->
         Native_embed.with_entry_lock (fun () ->
           let app = Option.get !Native_embed.current_app in
+          let settings_window = match Settings_window.status () with
+            | Settings_window.Open { pid; repo; presented } ->
+                `Assoc [ "open", `Bool true; "pid", `Int pid; "repo", `String repo;
+                        "presented", `Bool presented ]
+            | Settings_window.Closed -> `Assoc [ "open", `Bool false ]
+          in
           Some (state (Lui_app.model app) ~include_blocks ~max_string_bytes
                   ~route:(Router.route_path ()) ~frame:!frame
-                  ~selected_text:(selected_text ())))
+                  ~selected_text:(selected_text ()) ~settings_window))
     | Click (target, mouse_button, modifiers) ->
         let matching = Lui_store.preorder store |> List.filter_map (fun id ->
           if matches store target id then
@@ -9317,7 +9323,7 @@ let () =
      | None -> ());
     metrics.pump_ms <- (perf_s () -. pump_started) *. 1000.;
     if had_mailbox then Renderer_metrics.record_phase metrics Mailbox metrics.pump_ms;
-    if Settings_window.is_child then Settings_window.report_recording ~focused:!window_has_focus;
+    if Settings_window.is_child then Settings_window.report_frame ~focused:!window_has_focus ~frame:!frame;
     Option.iter (fun (update, _) ->
       update ~recording:(!Settings_window.recording || (!window_has_focus && Keyboard_capture.active ())) t0)
       capture_service;
