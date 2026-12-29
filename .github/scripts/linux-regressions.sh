@@ -63,7 +63,7 @@ web_rtc() {
 worker() {
   cd deps/db-worker
   _build/default/test/native/test_db_native.exe test '^undo-redo$'
-  _build/default/test/native/test_db_sync_sim_native.exe test 'history-|^editor-properties$'
+  _build/default/test/native/test_db_sync_sim_native.exe test 'history-|^editor-|^merge-node-reference$'
 }
 
 status=0

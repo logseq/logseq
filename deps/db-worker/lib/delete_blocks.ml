@@ -173,10 +173,20 @@ let new_property_history_retract_tx (db : db) (txs : tx_op list)
   let all = map_retract_tx @ vector_retract_tx in
   distinct_txs all
 
+(* The old graph identifies referrers. Only the resulting title is safe
+   to rewrite: the same edit may merge text into a surviving block. *)
+let rewritten_title blocks = function
+  | Some (String raw) ->
+      let title = List.fold_left
+          (fun title block -> replace_ref_with_deleted_block_title ~block title)
+          raw blocks in
+      if String.equal raw title then None else Some title
+  | _ -> None
+
 (* cljs build-retracted-tx: for each entity that :block/refs a retracted
    block, retract the ref and rewrite :block/title with the deleted block's
    title inlined. *)
-let build_retracted_tx ?(extra_retract_ids = Int_set.empty)
+let build_retracted_tx ~title_db ?(extra_retract_ids = Int_set.empty)
     (retracted_blocks : entity list) : tx_op list =
   let retract_ids =
     List.fold_left (fun s e -> Int_set.add e.id s) extra_retract_ids retracted_blocks
@@ -190,13 +200,9 @@ let build_retracted_tx ?(extra_retract_ids = Int_set.empty)
       let replaced_title =
         if Int_set.mem ref_e.id retract_ids then None
         else
-          match Ldb.raw_title ref_e.db ref_e with
-          | Some (String raw) ->
-            Some
-              (List.fold_left
-                 (fun title block -> replace_ref_with_deleted_block_title ~block title)
-                 raw retracted_blocks)
-          | _ -> None
+          let db = Lazy.force title_db in
+          Option.bind (Ldb.ent_of_id db ref_e.id) (Ldb.raw_title db)
+          |> rewritten_title retracted_blocks
       in
       List.concat_map
         (fun block -> [ Retract (Entity_id ref_e.id, "block/refs", Some (Ref block.id)) ])
@@ -274,7 +280,7 @@ let expand_delete_blocks_tx (db : db) (txs : tx_op list) ~(outliner_op : string)
     distinct_txs all
   else txs
 
-let direct_cleanup_tx (entities : entity list) : tx_op list =
+let direct_cleanup_tx ~title_db (entities : entity list) : tx_op list =
   let retracted_blocks = List.filter block_entity entities in
   let history_self = List.filter property_history_entity entities in
   let history_self_tx =
@@ -307,11 +313,12 @@ let direct_cleanup_tx (entities : entity list) : tx_op list =
     List.fold_left (fun s e -> Int_set.add e.id s) Int_set.empty
       (history_self @ reaction_entities @ view_entities @ history_entities)
   in
-  build_retracted_tx ~extra_retract_ids:cleanup_retract_ids retracted_blocks
+  build_retracted_tx ~title_db ~extra_retract_ids:cleanup_retract_ids retracted_blocks
   @ List.map (fun v -> RetractEntity (Entity_id v.id)) view_entities
   @ history_self_tx @ retract_history_tx @ retract_reactions_tx
 
 let build_cleanup_tx (db : db) (txs : tx_op list) : tx_op list =
+  let title_db = lazy (Datascript.db_with txs db) in
   let initial =
     retracted_entities db txs @ property_history_ref_retracted_entities db txs
   in
@@ -321,7 +328,7 @@ let build_cleanup_tx (db : db) (txs : tx_op list) : tx_op list =
     | [] -> cleanup_tx
     | _ ->
       let seen' = List.fold_left (fun s e -> Int_set.add e.id s) seen entities in
-      let next_tx = direct_cleanup_tx entities in
+      let next_tx = direct_cleanup_tx ~title_db entities in
       loop (retracted_entities db next_tx) seen' (cleanup_tx @ next_tx)
   in
   let cleanup = loop initial Int_set.empty
