@@ -2115,9 +2115,7 @@ let resolve_tag ~graph ~existing title =
             | Some id -> Js.Promise.resolve (Some id)
             | None -> invalid_arg "created class has no db/id"
 
-(* Page titles discard surrounding whitespace. Block editors keep the
-   separator before # so typing can continue at the insertion point. *)
-let trim_page_title_after_tag ac =
+let trim_page_title_after_cancel ac =
   match edit_model ac.auuid with
   | None -> ()
   | Some m ->
@@ -2194,7 +2192,6 @@ let apply_tag t ac ~existing ~inline title =
         | None when not in_ref -> adjacent_tag_reference before.source ac.tpos
         | _ -> None in
       insert_text ac text 0;
-      if Option.is_some ac.title_editor then trim_page_title_after_tag ac;
       close_ac t;
       if not in_ref then begin
         (* Consume the query before the next keystroke. A failed write
@@ -3209,7 +3206,7 @@ let dismiss_ac t =
    | Some ({ title_editor = Some _; _ } as ac)
      when ac_current ac && not (ac_position_closed ac) ->
        insert_text ac "" 0;
-       trim_page_title_after_tag ac
+       trim_page_title_after_cancel ac
    | _ -> ());
   close_ac t
 

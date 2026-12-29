@@ -182,9 +182,15 @@ test('native page title shows tag choices immediately after a space and #', () =
   const { tagged } = await taskTags(invoke);
   await waitFor('Task attached by click', 5000, () => tagged({ uuid: page.uuid }));
   assert.equal(await visible(`Page name can't include "#".`), false);
+  await type('#');
+  await type('TripNotes');
+  await waitText('New tag TripNotes');
+  await key('Return');
+  await waitText('TripNotes');
+  await type('today');
   await key('Return');
   await waitFor('the edited title without tag text', 5000, async () =>
-    (await state()).page?.title === title + ' revised');
+    (await state()).page?.title === title + ' revised today');
   await waitText('Task');
 }));
 
