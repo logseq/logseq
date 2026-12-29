@@ -4559,6 +4559,45 @@ let test_quoted_full_text_query_uses_worker_search () =
         (Wire.Map [ kw "rows", Wire.Array [ wu (u "resource-block"); wu child_uuid ] ])
         r)
 
+(* query-resource-samples-only-visible-block-results-test — query-source
+   value blocks match full-text clauses but are not displayable query rows;
+   they must not consume sample slots before the renderer filters them. *)
+let test_query_resource_samples_only_visible_block_results () =
+  let conn, _u = render_resource_fixture () in
+  let host_uuid = next_uuid () in
+  let internal_a = next_uuid () and internal_b = next_uuid () in
+  let visible_a = next_uuid () and visible_b = next_uuid () and visible_c = next_uuid () in
+  tx conn
+    (Printf.sprintf
+       "[{:db/id -1 :block/uuid %s :block/title \"\"}
+        {:db/id -2 :block/uuid %s :block/title \"(and \\\"sample-visible-token\\\" (sample 3))\" :block/parent -1 :logseq.property/created-from-property :logseq.property/query}
+        {:db/id -3 :block/uuid %s :block/title \"\\\"sample-visible-token\\\"\" :block/parent -1 :logseq.property/created-from-property :logseq.property/query}
+        {:block/uuid %s :block/title \"sample-visible-token visible a\"}
+        {:block/uuid %s :block/title \"sample-visible-token visible b\"}
+        {:block/uuid %s :block/title \"sample-visible-token visible c\"}]"
+       (quid host_uuid) (quid internal_a) (quid internal_b)
+       (quid visible_a) (quid visible_b) (quid visible_c));
+  let random_state = Random.get_state () in
+  Random.init 0;
+  Fun.protect ~finally:(fun () -> Random.set_state random_state)
+    (fun () ->
+      let db = db_of conn in
+      let resource_key =
+        wkey [ kw "query"
+             ; Wire.Map
+                 [ kw "kind", kw "dsl"
+                 ; kw "query", Wire.String "(and \"sample-visible-token\" (sample 3))" ] ]
+      in
+      let result = call_resource db resource_key in
+      let rows =
+        match get_in result.value [ kw "rows" ] with
+        | Some (Wire.Array rows) -> rows
+        | _ -> Alcotest.fail "query rows missing"
+      in
+      let expected = List.sort_uniq compare [ wu visible_a; wu visible_b; wu visible_c ] in
+      check "sample consumes only displayable rows"
+        (List.sort_uniq compare rows = expected))
+
 (* view-and-query-resources-reject-non-data-contracts-test *)
 let test_view_and_query_resources_reject_non_data_contracts () =
   let conn, u = render_resource_fixture () in
@@ -5157,6 +5196,8 @@ let cases : unit Alcotest.test_case list =
       test_query_resource_can_keep_nested_block_results
   ; Alcotest.test_case "quoted-full-text-query-uses-worker-search-and-filters-results-test" `Quick
       test_quoted_full_text_query_uses_worker_search
+  ; Alcotest.test_case "query-resource-samples-only-visible-block-results-test" `Quick
+      test_query_resource_samples_only_visible_block_results
   ; Alcotest.test_case "view-and-query-resources-reject-non-data-contracts-test" `Quick
       test_view_and_query_resources_reject_non_data_contracts
   ; Alcotest.test_case "block-sync-conflicts-resource-is-owned-by-the-sync-state-provider-test" `Quick
