@@ -291,8 +291,10 @@ let create_on_request_handler (client_channel : Broadcast_channel.t)
                  E.pure ()))
     | _ -> ()
 
-(* Armed from <slave-registered-handler — once the master acks a slave's
-   "slave-register", matching cljs. The pending-request check keeps the
+(* Arm this as soon as a client becomes a slave. Waiting for the master's
+   registration ack leaves a reload race: the old master can exit after the
+   initial lock check but before acking, so the slave would wait forever
+   without any lock watcher. The pending-request check keeps the
    exclusive-lock request single; when it resolves, the master has gone
    and the slave triggers a master re-check (which may re-register). *)
 let watch_master_lock ~service_name ~slave_client_id : unit E.t =
@@ -315,17 +317,13 @@ let watch_master_lock ~service_name ~slave_client_id : unit E.t =
                 E.pure ())))
     (Navigator_locks.query ())
 
-let slave_registered_handler ~service_name ~slave_client_id ~event
+let slave_registered_handler ~slave_client_id ~event
     ~(register_finish : (unit E.t * unit E.resolver) option ref) : unit =
   match Wire.get "slave-client-id" event with
   | Some (Wire.String sid) when sid = slave_client_id ->
-      E.async (fun () ->
-          E.bind (watch_master_lock ~service_name ~slave_client_id)
-            (fun () ->
-               (match !register_finish with
-                | Some (_, r) -> E.wakeup r ()
-                | None -> ());
-               E.pure ()))
+      (match !register_finish with
+       | Some (_, r) -> E.wakeup r ()
+       | None -> ())
   | _ -> ()
 
 let re_requests_in_flight_on_slave (client_channel : Broadcast_channel.t)
@@ -400,14 +398,15 @@ let on_become_slave ~slave_client_id ~service_name ~common_channel
                     re_requests_in_flight_on_slave client_channel;
                     E.pure ()))
         | Some "slave-registered" ->
-            slave_registered_handler ~service_name ~slave_client_id
-              ~event:data ~register_finish
+            slave_registered_handler ~slave_client_id ~event:data
+              ~register_finish
         | Some "slave-register" ->
             Worker_log.debug "shared-service/ignored-event"
               [ "event", Ds_wire.edn_of_transit data ]
         | _ ->
             Worker_log.error "shared-service/unknown-event"
               [ "event", Ds_wire.edn_of_transit data ]);
+    E.async (fun () -> watch_master_lock ~service_name ~slave_client_id);
     E.catch
       (register ())
       (fun e ->
