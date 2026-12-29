@@ -279,17 +279,18 @@ let set_window_controls ~maximized:value =
   Option.iter (fun enlarged ->
     Option.iter (fun state -> Signal.set state enlarged) !maximize_state) value
 
-let drag_gap = 32
 let window_padding = 8
 let tab_min_width = 50
 let actions_padding = 6
+let divider_width = 1
 let inline_min_width =
   (* Reserve Home, More and Split so navigation doesn't change the frame layout. *)
-  let page_actions = 3 * button_size + actions_padding in
-  let window_buttons = drag_gap + 3 * button_size + window_padding in
-  float_of_int (tab_min_width + page_actions + window_buttons)
+  let page_actions = 3 * button_size in
+  let divider = 2 * window_padding + divider_width in
+  let window_buttons = 3 * button_size + window_padding in
+  float_of_int (tab_min_width + page_actions + divider + window_buttons)
 
-let window_controls () =
+let window_controls ~inline =
   Lui_elements.scoped (fun ctx ->
     let state = Signal.state ctx.ui_scheduler (Option.get !maximized) in
     maximize_state := Some state;
@@ -299,8 +300,12 @@ let window_controls () =
       | _ -> ());
     let control name icon_name press =
       icon_btn ~key:("window-" ^ name) ~icon_name ~label:(I18n.t ("window/" ^ name)) press in
-    row ~key:"window-controls" ~cross:`center ~shrink:0. ~margin_left:drag_gap ~margin_right:window_padding
-      [ control "minimize" "minus" (fun () -> Platform.request_host "window-minimize" "")
+    row ~key:"window-controls" ~cross:`center ~shrink:0. ~margin_right:window_padding
+      [ (if inline then
+           box ~width:divider_width ~height:16 ~background:Ui_theme.Semantic.border_default
+             ~margin_left:(window_padding - actions_padding) ~margin_right:window_padding []
+         else Logseq_el.nothing)
+      ; control "minimize" "minus" (fun () -> Platform.request_host "window-minimize" "")
       ; reactive (fun enlarged ->
           if enlarged then control "restore" "copy" (fun () -> Platform.request_host "window-restore" "")
           else control "maximize" "square" (fun () -> Platform.request_host "window-maximize" ""))
@@ -319,7 +324,7 @@ let topbar ?separate_controls ~inset (ms : Model.t Signal.signal) : t =
            ~width:0 ~min_width:0 ~grow:1. ~cross:`center ~on_frame:measure
            [ Ui_components.with_props [Ui_components.Prop.overflow `hidden]
                (row ~width:0 ~min_width:0 ~grow:1. ~cross:`center items)
-           ; if_ ~test:(reactive not (Signal.value state)) (window_controls ()) ]]
+           ; if_ ~test:(reactive not (Signal.value state)) (window_controls ~inline:true) ]]
   in
   row ~key:"head" ~accessibility_identifier:"head"
       ~style_class:"cp__header" ~cross:`center ~main:`space_between
@@ -699,7 +704,7 @@ let shell_contents (ms : Model.t Signal.signal) : t =
            (Ui_components.with_props [Ui_components.Prop.position `relative; Ui_components.Prop.z_index 31]
              (row ~key:"window-titlebar" ~main:`end_ ~cross:`center
                 ~height:header_height ~min_height:header_height ~shrink:0.
-                ~data_attrs:["data-window-titlebar", "true"] [window_controls ()]))] in
+                ~data_attrs:["data-window-titlebar", "true"] [window_controls ~inline:false]))] in
   let workspace () =
     (* An inline PDF already separates the workspace from the system window buttons. *)
     let workspace_inset = Logseq_el.own context
