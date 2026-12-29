@@ -518,6 +518,21 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
     publish_change previous;
     outcome.prevent_default
   in
+  let conduit_key key =
+    let mount = !binding in
+    Option.exists (fun handler ->
+      let source = storage_text mount editor (Textarea.snapshot editor).text in
+      with_entry (fun () -> handler ~key ~source);
+      true) mount.key_event
+  in
+  let at_document_edge ~up =
+    let state = state () in
+    let selection = State.Editor_selection.main (State.Editor_state.selection state) in
+    let anchor = State.Selection_range.anchor selection in
+    let head = State.Selection_range.head selection in
+    if up then min anchor head = 0
+    else max anchor head = State.Text.length (State.Editor_state.doc state)
+  in
   let controller : Ui.textarea_controller =
     { snapshot = (fun () ->
         let snapshot = Textarea.snapshot editor in
@@ -560,11 +575,15 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
         | Input.Escape when not (mods.ctrl || mods.meta || mods.alt || mods.shift) ->
             (* Code blocks handle Escape through the conduit. File editors
                rely on native focus clearing to submit their draft on blur. *)
-            let mount = !binding in
-            Option.exists (fun handler ->
-              let source = storage_text mount editor (Textarea.snapshot editor).text in
-              with_entry (fun () -> handler ~key:"Escape" ~source);
-              true) mount.key_event
+            conduit_key "Escape"
+        | (Input.Arrow_left | Input.Arrow_up | Input.Arrow_right | Input.Arrow_down)
+          when not (mods.ctrl || mods.meta || mods.alt || mods.shift) ->
+            let up = key = Input.Arrow_left || key = Input.Arrow_up in
+            at_document_edge ~up && conduit_key (if up then "ArrowUp" else "ArrowDown")
+        | Input.Other (13 | 14 as scancode)
+          when mods.alt && mods.shift && not (mods.ctrl || mods.meta) ->
+            (* Alt+Shift+K / J leave the block from any caret position. *)
+            conduit_key (if scancode = 14 then "ArrowUp" else "ArrowDown")
         | _ -> false)
     }
   in

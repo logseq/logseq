@@ -22,6 +22,12 @@ let windows_window_shortcut (mods : Lui_window.Input.mods) ~repeat key =
     | "n", true -> Some `New_window
     | _ -> None
 
+(* Alt+Shift+K / J leave a native code block. macOS also reports Option
+   chords as text input, which must not reach the destination editor. *)
+let code_block_leave_chord (key : Lui_window.Input.key) (mods : Lui_window.Input.mods) =
+  mods.alt && mods.shift && not (mods.ctrl || mods.meta)
+  && match key with Lui_window.Input.Other (13 | 14) -> true | _ -> false
+
 let text_entry kind =
   match kind with
   | "input" | "search-field" | "text-field" | "secure-field"

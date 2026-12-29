@@ -35,6 +35,8 @@ let on_native_event uuid ~name ~value ~key =
          | Some "Shift-Enter" ->
              Editor_actions.sync_buffer uuid source;
              Editor_actions.insert_sibling_after ~force_sibling:true ~source uuid
+         | Some ("ArrowUp" | "ArrowDown") ->
+             ignore (Editor_actions.arrow_nav uuid (key = Some "ArrowUp"))
          | _ -> ())
     | _ -> ()
 
