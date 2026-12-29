@@ -580,8 +580,11 @@
          block-with-new-id (fn [block block-uuid]
                              (assoc block
                                     :block/uuid block-uuid
-                                    :block/parent (let [parent (:block/parent (d/entity db [:block/uuid block-uuid]))]
-                                                    [:block/uuid (:block/uuid parent)])))
+                                    ;; A subsequent offline delete can hide the entire pasted
+                                    ;; branch. Its recorded parent still describes the insert.
+                                    :block/parent (if-let [parent (:block/parent (d/entity db [:block/uuid block-uuid]))]
+                                                    [:block/uuid (:block/uuid parent)]
+                                                    (:block/parent block))))
          blocks* (if (or replaced-target? (seq created-uuids))
                    (if (or replaced-target?
                            (and (:replace-empty-target? opts)
