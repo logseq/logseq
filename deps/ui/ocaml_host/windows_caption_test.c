@@ -9,14 +9,32 @@ static SDL_HitTestResult SDLCALL drag(SDL_Window *window, const SDL_Point *p, vo
   return p->y < 48 ? SDL_HITTEST_DRAGGABLE : SDL_HITTEST_NORMAL;
 }
 
-static void paint(SDL_Renderer *renderer) {
+static void paint(SDL_Window *window, SDL_Renderer *renderer, HWND hwnd, int variant) {
+  SDL_Surface *surface = SDL_GetWindowSurface(window);
+  SDL_Texture *tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, surface->w, surface->h);
+  Uint32 *pixels = SDL_malloc(surface->w * surface->h * 4);
+  for (int j=0; j < surface->w * surface->h; j++) pixels[j] = 0xfffafafa;
+  SDL_UpdateTexture(tex, NULL, pixels, surface->w * 4);
+  SDL_free(pixels);
   for (int i = 0; i < 30; i++) {
     SDL_PumpEvents();
-    SDL_SetRenderDrawColor(renderer, 250, 250, 250, 255);
-    SDL_RenderClear(renderer);
+    SDL_RenderTexture(renderer,tex,NULL,NULL);
+    SDL_FlushRenderer(renderer);
+    SIZE size;
+    if (caption_bounds(hwnd, &size)) {
+      if (i == 29) printf("format %s pixel %x\n", SDL_GetPixelFormatName(surface->format), *(Uint32*)surface->pixels);
+      for(int y = 0; y < 48; y++) {
+        Uint32 *row = (Uint32*)((char*)surface->pixels + surface->pitch*y);
+        for(int x = 0; x < surface->w; x++) {
+          if (variant == 1 || variant == 2) row[x] |= 0xff000000;
+          if (variant == 2 && x >= surface->w - size.cx && y < size.cy) row[x] = 0;
+        }
+      }
+    }
     SDL_RenderPresent(renderer);
     SDL_Delay(20);
   }
+  SDL_DestroyTexture(tex);
 }
 
 static void snapshot(HWND hwnd, const char *path) {
@@ -54,20 +72,6 @@ static bool check_buttons(HWND hwnd) {
     return false;
   }
   printf("client %ld x %ld, caption %ld x %ld\n", client.right, client.bottom, size.cx, size.cy);
-  RECT r;
-  GetWindowRect(hwnd, &r);
-  TITLEBARINFOEX info = {0};
-  info.cbSize = sizeof(info);
-  SendMessage(hwnd, WM_GETTITLEBARINFOEX, 0, (LPARAM)&info);
-  RECT close = info.rgrect[5];
-  printf("origin %ld,%ld window %ld,%ld style %lx close %ld,%ld,%ld,%ld\n", origin.x, origin.y, r.left, r.top, (unsigned long)GetWindowLong(hwnd, GWL_STYLE),close.left,close.top,close.right,close.bottom);
-  for(int y = -8; y <= 40; y += 4) {
-    LPARAM p = MAKELPARAM(origin.x + client.right - 22, origin.y + y);
-    LRESULT res = 0;
-    int handled = DwmDefWindowProc(hwnd,WM_NCHITTEST,0,p,&res);
-    int hit = (int)SendMessageW(hwnd, WM_NCHITTEST, 0, p);
-    printf("row %d dwm %d/%d default %d hit %d\n", y, handled, (int)res, (int)DefWindowProcW(hwnd, WM_NCHITTEST,0,p), hit);
-  }
   bool ok = true;
   const int expected[] = {HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTCAPTION};
   for (int i = 0; i < 4; i++) {
@@ -91,26 +95,22 @@ int main(void) {
   }
   HWND hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
   if (!hwnd || !install_caption(hwnd)) return 1;
-  bool ok = false;
-  int heights[] = {1, 32, 48, 0};
-  for(int i=0;i<4;i++) {
-    printf("margin %d\n",heights[i]);
-    MARGINS m = {0,0,heights[i],0};
-    DwmExtendFrameIntoClientArea(hwnd, &m);
-    SDL_ShowWindow(window);
-    paint(renderer);
+  SDL_ShowWindow(window);
+  bool ok = true;
+  for(int i=0;i<3;i++) {
+    printf("variant %d\n",i);
+    paint(window,renderer,hwnd,i);
     char path[64];
-    snprintf(path, sizeof(path), "caption-window-%d.bmp", heights[i]);
+    snprintf(path, sizeof(path), "caption-window-%d.bmp", i);
     snapshot(hwnd, path);
-    bool pass = check_buttons(hwnd);
+    ok = check_buttons(hwnd) && ok;
     SDL_MaximizeWindow(window);
-    paint(renderer);
-    snprintf(path, sizeof(path), "caption-max-%d.bmp", heights[i]);
+    paint(window,renderer,hwnd,i);
+    snprintf(path, sizeof(path), "caption-max-%d.bmp", i);
     snapshot(hwnd, path);
-    pass = check_buttons(hwnd) && pass;
+    ok = check_buttons(hwnd) && ok;
     SDL_RestoreWindow(window);
-    paint(renderer);
-    ok = pass || ok;
+    paint(window,renderer,hwnd,i);
   }
   SDL_DestroyRenderer(renderer);
   SDL_DestroyWindow(window);
