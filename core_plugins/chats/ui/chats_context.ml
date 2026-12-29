@@ -1,3 +1,4 @@
+open Plugin_api
 (* The graph remains the transcript. This connection-local projection only
    covers a prefix of complete, committed turns in one open conversation. *)
 module C = Chats_client

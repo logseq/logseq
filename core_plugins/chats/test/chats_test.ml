@@ -1,3 +1,4 @@
+open Plugin_test
 open Test_check
 
 let test_chat_registration () =

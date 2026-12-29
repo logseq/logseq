@@ -39,7 +39,7 @@ let st_ref : t option ref = ref None
 
 (* the live model signal — stored at init so document-event handlers
    read current model state without a shadow ref of their own *)
-let model_signal = Runtime.model_source
+let model_signal : Model.t Signal.signal option ref = ref None
 
 let model () =
   match !model_signal with
@@ -220,7 +220,7 @@ let on_doc_touchend _ev =
     (* cljs: >40px rightward opens the closed sidebar; >30px leftward
        closes the open one *)
     if (not open_ && dx > 40.) || (open_ && dx < -30.) then
-      Runtime.send Action.Toggle_left_sidebar
+      Runtime.toggle_sidebar ()
   end;
   clear_touch_drag ()
 
@@ -635,7 +635,7 @@ let activate_page_ref (ev : Ui_services.ev) ref_ =
 
 (* native element presses reach the dispatcher through the render_inline
    hook *)
-let () = Render_inline.page_ref_gesture_press := activate_page_ref_gesture
+let () = Render_inline.register_page_gesture activate_page_ref_gesture
 
 let on_doc_click ev =
   (* in-app anchors all render href="#" (page-ref, tag, link-item,
@@ -665,7 +665,7 @@ let on_doc_click ev =
               "#left-sidebar .sidebar-navigations .item, \
                #left-sidebar .favorites .bd, \
                #left-sidebar .recent .bd, #left-sidebar .nav-header" ev <> None
-      then Runtime.send Action.Toggle_left_sidebar
+      then Runtime.toggle_sidebar ()
       else Option.iter Layout_state.open_beside (Block_selection.shift_page_title_uuid ev)
 
 (* Keyboard activations registered by rows whose press logic is a
@@ -731,12 +731,12 @@ let on_doc_keydown (ev : Ui_services.ev) =
               (* mirror the click path: below the sm breakpoint the open
                  sidebar is an overlay that must not cover the destination *)
               if sm_breakpoint () && (Model.sidebar_visible (model ())) then
-                Runtime.send Action.Toggle_left_sidebar
+                Runtime.toggle_sidebar ()
           | Some (`Action f) ->
               prevent_default ev;
               f ();
               if sm_breakpoint () && (Model.sidebar_visible (model ())) then
-                Runtime.send Action.Toggle_left_sidebar
+                Runtime.toggle_sidebar ()
           | None -> ())
       | _ -> ())
   | None -> ()

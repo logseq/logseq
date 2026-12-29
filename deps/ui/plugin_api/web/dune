@@ -4,5 +4,5 @@
  (name logseq_plugin_api_web)
  (wrapped false)
  (modes melange)
- (libraries logseq_ui_host_web)
+ (libraries logseq_ui_host_web (re_export logseq_ui_contracts_web) logseq_ui_shared_web logseq_subs logseq_ui_web_services melange.js)
  (preprocess (pps melange.ppx lui.ppx)))

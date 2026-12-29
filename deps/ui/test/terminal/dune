@@ -1,8 +1,0 @@
-(copy_files ../../../../core_plugins/terminal/test/terminal_test.ml)
-
-(library
- (name core_terminal_tests)
- (wrapped false)
- (modes melange)
- (libraries plugin_test_support)
- (preprocess (pps melange.ppx)))

@@ -1,3 +1,4 @@
+open Plugin_api
 (* Replies are untrusted. Never run graph macros, embeds or HTML. *)
 open Lui_elements
 

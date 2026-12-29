@@ -1,8 +1,0 @@
-(copy_files ../../../../../core_plugins/sidebar/ui/*.ml*)
-
-(library
- (name core_sidebar_native)
- (wrapped false)
- (modes native)
- (libraries logseq_plugin_api_native)
- (preprocess (pps lui.ppx)))

@@ -82,4 +82,4 @@ let listen scope id callback =
     ["paste"; "dragover"; "drop"]
 
 external origin : string = "origin" [@@mel.scope "location"]
-let command () = "cd deps/ui && opam exec -- dune exec chats/chats_server.exe -- " ^ Filename.quote origin
+let command () = "cd deps/ui && opam exec -- dune exec core_plugins/chats/server/chats_server.exe -- " ^ Filename.quote origin

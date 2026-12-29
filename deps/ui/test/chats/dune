@@ -1,8 +1,0 @@
-(copy_files ../../../../core_plugins/chats/test/chats_test.ml)
-
-(library
- (name core_chats_tests)
- (wrapped false)
- (modes melange)
- (libraries plugin_test_support core_chats_web)
- (preprocess (pps melange.ppx)))

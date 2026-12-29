@@ -30,3 +30,6 @@ let observe_layout context ms (layout : Layout_state.t) =
 let shutdown () =
   Installed_plugins.shutdown ();
   Terminal_pane.shutdown ()
+
+let browser_identifier = Browser_pane.identifier
+let retains_browser_leaf = Browser_pane.retains_leaf

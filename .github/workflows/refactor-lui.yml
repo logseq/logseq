@@ -615,7 +615,7 @@ jobs:
         run: |
           build_dir="$PWD/deps/ui/_build/quickjs-sdk"
           opam exec -- dune build --root deps/ui --build-dir="$build_dir" ocaml_host
-          opam exec -- dune runtest --root deps/ui --build-dir="$build_dir" ocaml_host -j 1 --force
+          opam exec -- dune runtest --root deps/ui --build-dir="$build_dir" ocaml_host core_plugins/terminal/test core_plugins/chats/test -j 1 --force
 
       - *save-sdk
 

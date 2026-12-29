@@ -18,7 +18,7 @@
  (wrapped false)
  (modes melange)
  (libraries moji-melange lui lui.web.dom melange-webapi melange.dom
-   melange-transit-melange melange-fetch logseq_subs logseq_ui_contracts_web logseq_ui_shared_web
+   melange-transit-melange melange-fetch (re_export logseq_subs) logseq_ui_contracts_web (re_export logseq_ui_shared_web)
    codemirror-ml.state codemirror-ml.view codemirror-ml.commands
    codemirror-ml.autocomplete codemirror-ml.language codemirror-ml.lezer_highlight
    codemirror-ml.melange codemirror-ml.regexp.melange
@@ -45,6 +45,6 @@
  (wrapped false)
  (modes melange)
  (modules installed_plugins chrome view layout_view pane_driver_web)
- (libraries logseq_ui_host_web
+ (libraries (re_export logseq_ui_host_web) logseq_plugin_api_web
    core_layout_web core_sidebar_web core_flashcards_web core_chats_web)
  (preprocess (pps melange.ppx lui.ppx)))

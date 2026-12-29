@@ -216,7 +216,7 @@ let sel_arg st =
 let set_phase st v =
   (* cljs {:show-cloze?} only past :init — Render_inline reads the flag
      when each cloze mounts *)
-  Render_inline.cloze_reveal_all := (review_view false v).reveal;
+  Render_inline.reveal_clozes (review_view false v).reveal;
   Runtime.signal_set st.phase v
 
 (* fetch the current card's block subtree + breadcrumb + due labels *)
@@ -451,7 +451,7 @@ let close st =
   Keymap_data.reset_chord card_keys;
   restart st;
   Runtime.signal_set st.status Closed;
-  Render_inline.cloze_reveal_all := false;
+  Render_inline.reveal_clozes false;
   Runtime.signal_set st.info_open false;
   Workspace_badges.update_due_count ()
 

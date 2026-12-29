@@ -46,3 +46,34 @@ let start_graph () =
   Runtime.app_flush := (fun () -> ignore (Lui_runtime.flush application));
   Runtime.schedule_flush := (fun callback -> callback ());
   scheduler, application
+
+module Fixture = struct
+  module Runtime = struct
+    let current_repo = Runtime.current_repo
+    let signal_get = Runtime.signal_get
+    let app_flush = Runtime.app_flush
+    let flush_now = Runtime.flush_now
+    let model_source = Runtime.model_source
+    let hooks = Runtime.hooks
+  end
+
+  module Layout_state = Plugin_api.Layout_state
+
+  module Layout_model = struct
+    include Plugin_api.Layout_model
+    let of_page = Layout_model.of_page
+  end
+
+  module Host = struct
+    let drain = Host.drain
+  end
+
+  module Dialogs_state = struct
+    let close_confirm = Dialogs_state.close_confirm
+    let confirm = Dialogs_state.confirm
+    let ensure = Dialogs_state.ensure
+  end
+
+  module Js = Plugin_api.Js
+  module Ui_unicode = Plugin_api.Ui_unicode
+end

@@ -27,6 +27,6 @@ for (const line of graph.trim().split(/\r?\n/)) {
 
 const output = join(root, '../deps/ui/_build/default/test/ui_test/test')
 const suites = ['layout', 'sidebar', 'flashcards', 'chats', 'terminal']
-const tests = suites.map(name => join(output, name, name + '_test.js'))
+const tests = suites.map(name => join(output, '../core_plugins', name, 'test', name + '_test.js'))
 tests.push(join(output, 'test_drive_sidebar.js'))
 execFileSync(process.execPath, ['--test', ...tests], { stdio: 'inherit' })

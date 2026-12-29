@@ -1,3 +1,4 @@
+open Plugin_test
 open Test_check
 
 let () = Plugin_test.run (fun ~finish ->

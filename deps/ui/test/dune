@@ -1,11 +1,9 @@
-(copy_files ../../../core_plugins/sidebar/test/test_drive_sidebar.ml)
-
 (library
  (name plugin_test_support)
  (wrapped false)
  (modes melange)
- (modules test_check stub_dom fake_worker plugin_test)
- (libraries logseq_ui_web_services logseq_ui_host_web melange.js)
+ (modules layout_fixture test_check stub_dom fake_worker plugin_test)
+ (libraries logseq_plugin_api_web logseq_subs logseq_ui_web_services logseq_ui_host_web melange.js)
  (preprocess (pps melange.ppx)))
 
 (melange.emit
@@ -16,7 +14,7 @@
          shared_ui_regression_test ui_dom_web_regression_test theme_web_test bug_report_drive handbook_scenarios handbook_drive
          parity_drive_test structure_sync_test)
  (module_systems commonjs)
- (libraries plugin_test_support
+ (libraries lui.web.dom logseq_ui_host_web logseq_plugin_api_web core_layout_web core_sidebar_web core_chats_web core_flashcards_web plugin_test_support
    core_layout_tests core_sidebar_tests core_flashcards_tests core_chats_tests core_terminal_tests
    logseq_ui_web_services logseq_ui logseq_subs logseq_ui_scenarios melange.js)
  (preprocess

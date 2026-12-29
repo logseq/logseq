@@ -1,3 +1,4 @@
+open Plugin_api
 open Lui_scene
 
 let extension_kind = "extension:" ^ Terminal_pane.identifier
@@ -29,7 +30,7 @@ let solid_fill rect color =
   }
 
 let monospace_font = lazy (
-  Host_platform.Text.create
+  Terminal_text.create
     ~families:[ "Fira Code"; "Monaco"; "Menlo"; "Consolas"; "monospace" ]
     ~weight:400 ~italic:false ~size:font_size ()
 )
@@ -46,14 +47,14 @@ let cell_metrics =
     | cached_scale, width, height when cached_scale = scale -> width, height
     | _ ->
       let font = Lazy.force monospace_font in
-      let lines = Host_platform.Text.shape font ascii in
+      let lines = Terminal_text.shape font ascii in
       let max_advance =
         Array.fold_left
-          (fun outer (line : Host_platform.Text.line) ->
+          (fun outer (line : Terminal_text.line) ->
              Array.fold_left
-               (fun inner (run : Host_platform.Text.run) ->
+               (fun inner (run : Terminal_text.run) ->
                   Array.fold_left
-                    (fun advance (glyph : Host_platform.Text.glyph) ->
+                    (fun advance (glyph : Terminal_text.glyph) ->
                        Float.max advance glyph.advance)
                     inner run.glyphs)
                outer line.runs)
@@ -103,12 +104,12 @@ let prune_unmounted store =
 let paper = Ui_theme.application_background
 
 let theme_rgb token =
-  let c = Option.get (Theme_vars.color_of token) in
+  let c = Option.get (Terminal_text.color_of token) in
   (c.r lsl 16) lor (c.g lsl 8) lor c.b
 
 let apply_theme ghost =
   let fg = theme_rgb Ui_theme.application_foreground and bg = theme_rgb paper in
-  let dark = !Theme_vars.mode = Lui_theme.Dark in
+  let dark = Terminal_text.mode () = Lui_theme.Dark in
   let ansi = Ui_theme.terminal_palette (if dark then Dark else Light) ~resolve:theme_rgb in
   Ghostty.set_theme ghost ~dark ~fg ~bg ~ansi
 
@@ -127,7 +128,7 @@ let paint ~blink_on ~ime ~measure ctx store node frame_rect =
    | Some session ->
      let cols = max 1 (int_of_float (frame_rect.w /. float cell_width)) in
      let rows = max 1 (int_of_float (frame_rect.h /. float cell_height)) in
-     Terminal_pane.apply_theme session !Theme_vars.generation apply_theme;
+     Terminal_pane.apply_theme session (Terminal_text.generation ()) apply_theme;
      Terminal_pane.resize session ~cols ~rows ~cell_width ~cell_height;
      (match Terminal_pane.frame session with
       | None ->
@@ -142,7 +143,7 @@ let paint ~blink_on ~ime ~measure ctx store node frame_rect =
           ccontinuous = false;
         });
         let cw = float cell_width and ch = float cell_height in
-        let selection = Option.get (Theme_vars.color_of "var(--ls-selection-background-color)") in
+        let selection = Option.get (Terminal_text.color_of "var(--ls-selection-background-color)") in
         let cell_colors cell =
           let fg = Option.value cell.Ghostty.foreground ~default:default_fg in
           let bg = Option.value cell.Ghostty.background ~default:default_bg in
@@ -195,7 +196,7 @@ let paint ~blink_on ~ime ~measure ctx store node frame_rect =
           let blink = frame.cursor.blinking && not composing in
           let cx = if not composing then cx else begin
             let text = ime.Lui_ime.marked_text in
-            let offset = Text_engine.utf8_cursor text ime.cursor in
+            let offset = Terminal_text.utf8_cursor text ime.cursor in
             let dx, _ = measure node_id (String.sub text 0 offset) in
             let width, _ = measure node_id text in
             let left = Float.max frame_rect.x (Float.min cx (frame_rect.x +. frame_rect.w -. width)) in

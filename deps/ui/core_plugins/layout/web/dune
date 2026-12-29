@@ -1,8 +1,0 @@
-(copy_files ../../../../../core_plugins/layout/ui/*.ml*)
-
-(library
- (name core_layout_web)
- (wrapped false)
- (modes melange)
- (libraries logseq_plugin_api_web)
- (preprocess (pps melange.ppx lui.ppx)))

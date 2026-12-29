@@ -39,7 +39,7 @@ let observe_layout context ms layout =
        if Catalog.enabled Chats m then m.repo else None) ms))) in
   let chats = Signal.subscribe ~emit_initial:true
     (Logseq_el.own context (Signal.map2 (fun repo current -> repo, current)
-       chat_graph (Signal.value layout.Layout_state.layout)))
+       chat_graph (Layout_state.layout layout)))
     (fun (repo, current) -> reconcile repo current) in
   Signal.on_dispose context.ui_scope (fun () -> Signal.dispose_subscription chats)
 

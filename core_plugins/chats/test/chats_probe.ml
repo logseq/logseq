@@ -1,4 +1,5 @@
 open Probe_support
+open Fixture
 
 let chat_context_probe () =
   let id = "040c13cc-2240-425b-8c71-f204940812ff" in

@@ -22,10 +22,10 @@ let body_target (ev : Ui_services.ev) =
       target.Ui_services.token = body.Ui_services.token
 
 let focused_leaf leaf_id =
-  match !Layout_state.st_ref with
+  match Layout_state.current () with
   | Some st ->
       Layout_state.main_leaf_id
-        (Runtime.signal_get st.Layout_state.layout) = leaf_id
+        (Layout_state.snapshot st) = leaf_id
   | None -> false
 
 let owns_key leaf_id (ev : Ui_services.ev) =
@@ -57,7 +57,7 @@ let header st =
 let pane leaf_id =
   Lui_elements.scoped (fun ctx ->
     let st = Cards_state.create ctx.Lui_ui.ui_scheduler in
-    let layout = Signal.value (Layout_state.get ()).layout in
+    let layout = Layout_state.layout (Layout_state.get ()) in
     let single = Logseq_el.own ctx (Signal.map Layout_state.single_pane layout) in
     let show_due = Logseq_el.own ctx (Signal.cutoff Bool.equal single) in
     let scope_name = "cards-pane-" ^ string_of_int leaf_id in

@@ -1,3 +1,4 @@
+open Plugin_api
 (* Treat streamed Markdown as inert content. In particular never mount
    Logseq macros, graph embeds, HTML or remote image loaders from a reply. *)
 open Lui_elements

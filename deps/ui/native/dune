@@ -590,8 +590,6 @@
  (copy ../src/layout/layout_plugin.mli layout_plugin.mli))
 
 (rule
- (copy ../src/layout/pane_motion.ml pane_motion.ml))
-(rule
  (copy ../src/layout/pane_driver.ml pane_driver.ml))
 (rule
  (copy ../src/layout/pane_drag.ml pane_drag.ml))
@@ -677,9 +675,9 @@
    lui.store
    lui.window
    logseq_ui_contracts
-   logseq_ui_native_services
-   logseq_ui_shared
-   logseq_plugin_quickjs
+   (re_export logseq_ui_native_services)
+   (re_export logseq_ui_shared)
+   (re_export logseq_plugin_quickjs)
    codemirror-ml.unicode
    ocaml-signal
    melange-transit-core
@@ -724,6 +722,6 @@
  (wrapped false)
  (modes native)
  (modules installed_plugins native_plugins chrome view layout_view)
- (libraries logseq_ui_host_native
+ (libraries (re_export logseq_ui_host_native) logseq_plugin_api_native
    core_layout_native core_sidebar_native core_flashcards_native core_chats_native core_browser_native core_terminal_native)
  (preprocess (pps lui.ppx)))

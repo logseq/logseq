@@ -1,3 +1,4 @@
+open Plugin_api
 open Lui_protocol
 
 module Pty = Lui_plugin_terminal.P

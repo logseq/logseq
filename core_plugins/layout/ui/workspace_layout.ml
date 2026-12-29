@@ -20,14 +20,14 @@ let leaf_title (leaf : L.leaf) =
 let title_revision ctx st =
   let own = Logseq_el.own ctx in
   own (Signal.cutoff ( = ) (own (Signal.map2 (fun gen (s : Settings_state.t) ->
-    gen, s.date_format) (Signal.value st.Layout_state.gen) (Settings_state.signal ()))))
+    gen, s.date_format) (Layout_state.generation st) (Settings_state.signal ()))))
 
 let surface = "var(--ls-primary-background-color, hsl(var(--background)))"
 
 (* ---------- pane header ---------- *)
 
 let pane_menu st id =
-  let layout = Runtime.signal_get st.Layout_state.layout in
+  let layout = Layout_state.snapshot st in
   let item key action = Views_popup.MItem (t key, action) in
   let count = L.leaf_count layout in
   match L.column_index layout id, Ui_services.dom_by_id (Printf.sprintf "pane-%d-grip" id) with
@@ -46,7 +46,7 @@ let pane_menu st id =
 let pane_grip st id =
   let pressed = ref None in
   let title () = Option.fold ~none:"" ~some:leaf_title
-      (L.find_leaf_in (Runtime.signal_get st.Layout_state.layout) id) in
+      (L.find_leaf_in (Layout_state.snapshot st) id) in
   Ui_components.with_props
     [ Ui_components.Prop.hover_background Ui_navigation.field_background ]
     (row ~key:"grip" ~accessibility_identifier:(Printf.sprintf "pane-%d-grip" id)
@@ -57,17 +57,17 @@ let pane_grip st id =
       ~on_pointer_down:(fun (d : pointer_detail) ->
         if d.button = 0 then pressed := Some (d.x, d.y))
       ~on_pointer_move:(fun (d : pointer_detail) ->
-        match !pressed, !Pane_drag.active with
-        | _, Some _ -> Pane_drag.move st d.x d.y
-        | Some (x, y), None when Float.hypot (d.x -. x) (d.y -. y) > 4. ->
+        match !pressed, Pane_drag.active () with
+        | _, true -> Pane_drag.move st d.x d.y
+        | Some (x, y), false when Float.hypot (d.x -. x) (d.y -. y) > 4. ->
             pressed := None;
-            let active = (Runtime.signal_get st.layout).active_ws in
+            let active = (Layout_state.snapshot st).active_ws in
             Pane_drag.start st ~cargo:(Pane id) ~leaf:id ~title:(title ()) ~return_to:active ~partner:active
               ~reveal:(fun ready -> ready ()) ~x:d.x ~y:d.y
         | _ -> ())
       ~on_pointer_up:(fun (d : pointer_detail) ->
         pressed := None;
-        if Option.is_some !Pane_drag.active then begin
+        if Pane_drag.active () then begin
           Pane_drag.move st d.x d.y;
           Pane_drag.finish st
         end else if d.button = 0 then pane_menu st id)
@@ -76,7 +76,7 @@ let pane_grip st id =
           ~foreground:"hsl(var(--muted-foreground))" [] ])
 
 let pane_header ?(solo=false) st id toolbar =
-  let layout = Signal.value st.Layout_state.layout in
+  let layout = Layout_state.layout st in
   let leaf l = L.find_leaf_in l id in
   let control ?disabled key label name action =
     Ui_navigation.toolbar_button ~key ~label:(t label) ~icon:name
@@ -122,7 +122,7 @@ let split_background = "var(--ls-secondary-background-color)"
 let header_background ctx =
   let st = ctx.Layout_plugin.state in
   Signal.map (fun layout -> if alone layout then surface else split_background)
-    (Signal.value st.Layout_state.layout)
+    (Layout_state.layout st)
 
 let inset layout = if alone layout then 0 else 2 * Pane_motion.workspace_inset
 
@@ -142,15 +142,14 @@ let geometry_signal ctx st =
   (* Scroll, navigation history and content changes leave geometry intact. *)
   let inputs = own (Signal.cutoff ( = ) (own (Signal.map2 geometry_input
     (own (Signal.map2 (fun l p -> l, p)
-      (Signal.value st.Layout_state.layout) (Signal.value st.preview)))
-    (Signal.value st.canvas_width)))) in
+      (Layout_state.layout st) (Layout_state.preview st)))
+    (Layout_state.canvas_width st)))) in
   own (Signal.map2 (fun input _ -> arrange input) inputs
     (Workspace.Layout.revision ctx))
 
 let measure_canvas st (frame : frame) =
   let width = int_of_float frame.width in
-  if width > 0 && width <> Signal.get_state st.Layout_state.canvas_width then
-    Signal.set st.canvas_width width
+  Layout_state.measure st width
 
 let at_place id pick places element =
   let find g = match List.assoc_opt id g.places with Some p -> pick p | None -> 0, 0 in
@@ -167,7 +166,7 @@ let standalone_toolbar controls =
   row ~height:header_height ~cross:`center ~padding_horizontal:8 [controls]
 
 let pane_view st canvas ~places id =
-  let layout = Signal.value st.Layout_state.layout in
+  let layout = Layout_state.layout st in
   (* A focus change must keep the control under the pointer mounted until click.
      Only route-only screens need to exchange the main renderer on activation. *)
   let carried preview = Option.bind preview (fun p -> p.Layout_state.carried) = Some id in
@@ -189,7 +188,7 @@ let pane_view st canvas ~places id =
       ~border_color:"var(--ls-pane-border, hsl(var(--border)))"
       ~background:surface
       (* The card shows the pane that is being dragged. *)
-      ~opacity:(reactive (fun p -> if carried p then 0. else 1.) (Signal.value st.preview))
+      ~opacity:(reactive (fun p -> if carried p then 0. else 1.) (Layout_state.preview st))
       ~data_attrs:(reactive (fun l ->
         [ "data-leaf-id", string_of_int id; Pane_driver.pane_attr, string_of_int id
         ; "data-active", string_of_bool (id = Layout_state.main_leaf_id l) ]) layout)
@@ -198,7 +197,7 @@ let pane_view st canvas ~places id =
         [ reactive (fun single -> match single, toolbar with
             | false, _ -> pane_header st id toolbar
             | true, None ->
-                (match L.find_leaf_in (Runtime.signal_get st.layout) id with
+                (match L.find_leaf_in (Layout_state.snapshot st) id with
                  | Some leaf when Catalog.is_handbook leaf.payload -> pane_header ~solo:true st id None
                  | _ -> Logseq_el.nothing)
             | true, Some controls -> standalone_toolbar controls) lone
@@ -215,9 +214,9 @@ let divider_reach = 3
 let pane_divider st ~places id =
   let gap = int_of_float Pane_motion.gap in
   let sizes () = List.map (fun (_, (_, w)) -> float w)
-      (geometry (Runtime.signal_get st.Layout_state.layout, None)
-        (Signal.get_state st.canvas_width)).places in
-  let index () = L.column_index (Runtime.signal_get st.layout) id in
+      (geometry (Layout_state.snapshot st, None)
+        (Layout_state.width st)).places in
+  let index () = L.column_index (Layout_state.snapshot st) id in
   let grab = ref None in
   let resize sizes index delta =
     match Pane_motion.resize sizes index delta with
@@ -225,7 +224,7 @@ let pane_divider st ~places id =
     | Collapse column ->
         grab := None;
         Option.iter (fun (leaf : L.leaf) -> Layout_state.minimize_leaf st leaf.leaf_id)
-          (List.nth_opt (L.all_leaves (Runtime.signal_get st.layout)) column) in
+          (List.nth_opt (L.all_leaves (Layout_state.snapshot st)) column) in
   let nudge delta = Option.iter (fun index ->
     let sizes = sizes () in
     let pair = List.nth sizes index +. List.nth sizes (index + 1) in
@@ -304,7 +303,7 @@ let fold_menu st id =
 
 (* Read only content already in memory. Never wake a terminal or web view for a preview. *)
 let fold_preview st id title name hue =
-  let detail = match L.find_leaf_in (Runtime.signal_get st.Layout_state.layout) id with
+  let detail = match L.find_leaf_in (Layout_state.snapshot st) id with
     | Some {payload = L.Plugin ("logseq.handbook", Some key); _} -> Handbook.topic_title key
     | Some {payload = L.File path; _} -> Some path
     | Some {payload = L.Browser url; _} when url <> "" -> Some url
@@ -314,7 +313,7 @@ let fold_preview st id title name hue =
             let line = String.trim block.block_title in
             if line = "" || line = title then None else Some (Pane_content.block_label line)) item.blocks)
     | _ -> None in
-  let width = min 252 (Runtime.signal_get st.canvas_width - 32) in
+  let width = min 252 (Layout_state.width st - 32) in
   let extra = match detail with
     | None -> []
     | Some value -> [Ui_components.with_props [Ui_components.Prop.opacity 0.72]
@@ -362,7 +361,7 @@ let fold st ~limit ~hover id =
   in
   Lui_elements.scoped (fun ctx ->
     let description = Logseq_el.own ctx (Signal.map2 describe
-      (Signal.value st.Layout_state.layout) (title_revision ctx st)) in
+      (Layout_state.layout st) (title_revision ctx st)) in
     reactive ~equal:( = ) button description)
 
 let folds st =
@@ -380,7 +379,7 @@ let folds st =
       | _ ->
           let key = "pane-folds-more" in
           let menu () =
-            let layout = Runtime.signal_get st.Layout_state.layout in
+            let layout = Layout_state.snapshot st in
             Option.iter (fun anchor ->
               Views_popup.show_menu ~anchor ~align_end:true
                 (List.filter_map (fun id ->
@@ -400,7 +399,7 @@ let folds st =
         let hover entry =
           cancel ();
           Runtime.signal_set peek None;
-          if Option.is_some entry && Runtime.signal_get st.canvas_width >= 180 then
+          if Option.is_some entry && Layout_state.width st >= 180 then
             timer := Some (Ui_services.timers_timeout (fun () ->
               timer := None; Runtime.signal_set peek entry; Runtime.flush ()) 320) in
         Ui_components.with_props
@@ -412,14 +411,14 @@ let folds st =
                 | Some (id, title, name, hue) -> fold_preview st id title name hue) (Signal.value peek)])))
   in
   Lui_elements.scoped (fun ctx ->
-    let layout = Signal.value st.Layout_state.layout in
-    let items = Logseq_el.own ctx (Signal.map2 describe layout (Signal.value st.canvas_width)) in
+    let layout = Layout_state.layout st in
+    let items = Logseq_el.own ctx (Signal.map2 describe layout (Layout_state.canvas_width st)) in
     reactive ~equal:( = ) render items)
 
-let split_canvas st canvas =
+let split_canvas ~model st canvas =
   Lui_elements.scoped (fun ctx ->
     let own s = Logseq_el.own ctx s in
-    let layout = Signal.value st.Layout_state.layout in
+    let layout = Layout_state.layout st in
     let places = geometry_signal ctx st in
     let ids f = own (Signal.cutoff ( = ) (own (Signal.map f layout))) in
     let leaf_ids l = List.map (fun (leaf : L.leaf) -> leaf.leaf_id) (L.all_leaves l) in
@@ -434,8 +433,8 @@ let split_canvas st canvas =
       fun (frame : frame) ->
         if frame.width <> !previous then begin
           previous := frame.width;
-          if !Pane_drag.active = None then
-            Layout_state.reveal_pane (Layout_state.main_leaf_id (Runtime.signal_get st.layout))
+          if not (Pane_drag.active ()) then
+            Layout_state.reveal_pane (Layout_state.main_leaf_id (Layout_state.snapshot st))
         end in
     Pane_drag.listen_for_escape ~scope:ctx.ui_scope st;
     Layout_state.persist_when_hidden ~scope:ctx.ui_scope st;
@@ -463,7 +462,7 @@ let split_canvas st canvas =
                     ~mount:(fun id -> pane_divider st ~places (Signal.get id))
                 ; actors ])) ]
       ; folds st
-      ; Selection_bar.view ~panes:true ~model:(Runtime.model_signal ()) () ]))))
+      ; Selection_bar.view ~panes:true ~model () ]))))
 
 let single_tool_leaf layout =
   match (L.active layout).root with
@@ -479,7 +478,7 @@ let single_tool_key layout =
 let single_canvas st canvas =
   Lui_elements.scoped (fun ctx ->
     let places = geometry_signal ctx st in
-    let layout = Signal.value st.Layout_state.layout in
+    let layout = Layout_state.layout st in
     let slot before =
       let width g = match g.places with
         | [ id, (_, w); _ ] when before && id = Layout_state.incoming -> w + 5
@@ -527,7 +526,7 @@ let render_split_controls ctx : t =
     (Ui_components.icon_button ~key:"split-add" ~accessibility_identifier:"split-add"
       ~variant:`ghost ~size:`icon ~width:32 ~height:32
       ~label:(t "ui/split-right") ~icon:(`app "layout-columns")
-      ~disabled:(reactive blocked (Signal.value st.layout))
+      ~disabled:(reactive blocked (Layout_state.layout st))
       ~data_attrs:(["data-tooltip", t "ui/split-right"] @ Keymap_data.tooltip_attrs "tabs/split")
       ~on_press:(fun () -> Layout_state.pick_split st) [])
 
@@ -620,19 +619,19 @@ let tab_gestures context st =
       ~error:(fun _ -> cancel ()) in
   let pull_distance = 26. in
   let move workspace (pointer : pointer_detail) =
-    if Option.is_some !Pane_drag.active then Pane_drag.move st pointer.x pointer.y else
+    if Pane_drag.active () then Pane_drag.move st pointer.x pointer.y else
     match !drag with
     | Some { workspace = ws; origin_y; partner = Some partner; _ }
       when ws = workspace && Float.abs (pointer.y -. origin_y) > pull_distance ->
         cancel ();
-        let layout = Runtime.signal_get st.Layout_state.layout in
+        let layout = Layout_state.snapshot st in
         Option.iter (fun (w : L.workspace) ->
           Option.iter (fun leaf ->
             Pane_drag.start st ~cargo:(Tab ws) ~leaf:w.focus ~title:(leaf_title leaf)
               ~return_to:ws ~partner ~x:pointer.x ~y:pointer.y ~reveal:(fun ready ->
                 let switch l = L.switch_workspace l partner in
-                !Layout_state.prepare (switch layout) (fun () ->
-                  if Option.is_some !Pane_drag.active then begin
+                Layout_state.prepare (switch layout) (fun () ->
+                  if Pane_drag.active () then begin
                     (Pane_driver.current ()).transition Cut
                       (fun () -> Layout_state.commit st switch);
                     ready ()
@@ -644,7 +643,7 @@ let tab_gestures context st =
         Option.iter (show d) d.slots
     | _ -> () in
   let drop workspace (pointer : pointer_detail) =
-    if Option.is_some !Pane_drag.active then begin
+    if Pane_drag.active () then begin
       Pane_drag.move st pointer.x pointer.y;
       Pane_drag.finish st
     end else
@@ -655,7 +654,7 @@ let tab_gestures context st =
         Option.iter (fun slots ->
           let p = tab_preview d slots in
           if p.Tab_reorder.from_index <> p.to_index then begin
-            let layout = Runtime.signal_get st.Layout_state.layout in
+            let layout = Layout_state.snapshot st in
             let others = List.filter (fun (w : L.workspace) -> w.ws_id <> workspace)
                 layout.L.workspaces in
             let before = match List.nth_opt others (d.window.first + p.to_index) with
@@ -677,7 +676,7 @@ let workspace_label (w : L.workspace) =
   String.concat {js| · |js} (List.map leaf_title (L.workspace_leaves w))
 
 let open_workspace_menu st ws_id =
-  let layout = Runtime.signal_get st.Layout_state.layout in
+  let layout = Layout_state.snapshot st in
   let active = ws_id = layout.L.active_ws in
   let item key action = Views_popup.MItem (t key, action) in
   let actions = match List.find_opt (fun (w : L.workspace) -> w.ws_id = ws_id) layout.workspaces with
@@ -704,7 +703,7 @@ let open_workspace_menu st ws_id =
 (* A pulled-out tab joins the tab it was picked up over. An active tab
    has no page under it, so it joins its opener or its nearest neighbor. *)
 let drag_partner st (w : L.workspace) =
-  let layout = Runtime.signal_get st.Layout_state.layout in
+  let layout = Layout_state.snapshot st in
   let accepts (other : L.workspace) = other.ws_id <> w.ws_id && Layout_state.can_split other in
   if List.length (L.workspace_leaves w) > 1 || w.floating <> [] || not (Layout_state.can_split w)
   then None
@@ -888,7 +887,7 @@ let render_tab_strip ctx : t =
       gestures.check_window window;
       start := window.first;
       layout, window)
-      (Signal.value st.Layout_state.layout) viewport) in
+      (Layout_state.layout st) viewport) in
     let new_tab () =
       Ui_components.icon_button ~key:"ws-new" ~accessibility_identifier:"ws-new"
         ~variant:`ghost ~size:`icon
@@ -933,7 +932,7 @@ let render_canvas ctx canvas : t =
   Lui_elements.scoped (fun context ->
     (* Read the owner when its restored layout is published. The app model
        switches graphs before the new layout is ready. *)
-    let mode = Logseq_el.own context (Signal.map2 (fun l _ -> st.repo, split l)
-      (Signal.value st.Layout_state.layout) (Workspace.Layout.revision context)) in
+    let mode = Logseq_el.own context (Signal.map2 (fun l _ -> Layout_state.repo st, split l)
+      (Layout_state.layout st) (Workspace.Layout.revision context)) in
     reactive ~equal:( = )
-      (fun (_, panes) -> if panes then split_canvas st canvas else single_canvas st canvas) mode)
+      (fun (_, panes) -> if panes then split_canvas ~model:ctx.model st canvas else single_canvas st canvas) mode)

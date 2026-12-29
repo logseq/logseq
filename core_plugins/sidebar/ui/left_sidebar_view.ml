@@ -135,21 +135,21 @@ let plugins_menu st =
       ~on_press:(fun _ -> Sidebar_state.close_menu st; run ())
       [box ~width:16 ~cross:`center [glyph]; text ~value:label []] in
   let extra_item key label icn = action ("pm-x-" ^ key) label (icon_ icn) in
-  let pinned = Plugin_host.pinned () in
-  let item_row (it : Plugin_host.ui_item) =
-    let key = Plugin_host.jstr it.it_opts "key" in
+  let pinned = Toolbar.pinned () in
+  let item_row (it : Toolbar.ui_item) =
+    let key = Toolbar.jstr it.it_opts "key" in
     let pkey = it.it_pid ^ ":" ^ key in
     let pinned_ = List.mem pkey pinned in
     Ui_parts.pressable
-      ~on_press:(fun _ -> Plugin_host.toggle_pinned pkey)
+      ~on_press:(fun _ -> Toolbar.toggle_pinned pkey)
       (row ~key:("pm-i-" ^ pkey) ~cross:`center
          ~style_class:"ui__dropdown-menu-item"
          ~data_attrs:[ ("role", "menuitem") ]
          [ row ~key:("wrap-" ^ pkey) ~cross:`center
              [ (* plugin UI injects into this slot by element id
-                  (Plugin_host.inject_toolbar_ui → get_element_by_id) *)
+                  (Toolbar.inject_toolbar_ui → get_element_by_id) *)
                box ~key:("slot-" ^ pkey)
-                 ~accessibility_identifier:(Plugin_host.slot_id it)
+                 ~accessibility_identifier:(Toolbar.slot_id it)
                  []
              ; text ~key:("lbl-" ^ pkey) ~value:key
                  ~padding_horizontal:2 []
@@ -159,7 +159,7 @@ let plugins_menu st =
          ])
   in
   let overflow_item item =
-    let descriptor = item.Plugin_host.chrome_descriptor in
+    let descriptor = item.Toolbar.chrome_descriptor in
     let id = item.chrome_plugin_id and key = Plugin_protocol.chrome_key descriptor in
     let identifier = "plugin-overflow-" ^ id ^ "-" ^ key in
     let glyph = match Plugin_protocol.chrome_text_of descriptor with
@@ -169,7 +169,7 @@ let plugins_menu st =
           icon ~point_size:16 ~name:(if Plugin_protocol.chrome_flip_of descriptor
             then Icons.name_ref_flip_h name else Icons.name_ref name) [] in
     action identifier (Plugin_protocol.chrome_label_of descriptor) glyph
-      (fun () -> Plugin_host.invoke_chrome_toolbar_click ~id ~key) in
+      (fun () -> Toolbar.invoke_chrome_toolbar_click ~id ~key) in
   box ~key:"plugins-menu"
     [ Ui_components.menu_surface (popover ~key:"menu-box" ~role:`menu
         ~target:(Anchor { source = Target "plugin-toolbar-plugins-manager";
@@ -180,13 +180,13 @@ let plugins_menu st =
         ~min_width:200 ~on_dismiss:(fun _ -> Sidebar_state.close_menu st)
         (reactive
            (fun _dirty ->
-             let _, overflow = Plugin_host.toolbar_groups () in
+             let _, overflow = Toolbar.toolbar_groups () in
              column ~key:"pm-body"
                ((if overflow = [] then [] else
                    [scroll ~orientation:`vertical ~max_height:320
                       [column (List.map overflow_item overflow)]])
-                @ List.map item_row (Plugin_host.toolbar_items ())))
-           (Plugin_host.dirty_value owner)
+                @ List.map item_row (Toolbar.toolbar_items ())))
+           (Toolbar.dirty_value owner)
         :: [ extra_item "plugins" (t "nav/plugins") "apps"
                (fun () -> Dialogs_state.open_ "plugins")
            ; extra_item "themes" (t "nav/themes") "palette"
@@ -863,10 +863,10 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
     (fun _dirty ->
       (* portable chrome: one toolbar button per contribution, press
          fires the owning plugin's registered callback *)
-      let portable_toolbar, overflow = Plugin_host.toolbar_groups () in
+      let portable_toolbar, overflow = Toolbar.toolbar_groups () in
       match
-        ( Plugin_host.toolbar_items () <> []
-        , Plugin_host.has_installed_plugins ()
+        ( Toolbar.toolbar_items () <> []
+        , Toolbar.has_installed_plugins ()
         , portable_toolbar = [] && overflow = [] )
       with
       | false, false, true -> Logseq_el.nothing
@@ -910,25 +910,25 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
           in
           let portable_button item =
             let key =
-              Plugin_protocol.chrome_key item.Plugin_host.chrome_descriptor
+              Plugin_protocol.chrome_key item.Toolbar.chrome_descriptor
             in
-            let descriptor = item.Plugin_host.chrome_descriptor in
+            let descriptor = item.Toolbar.chrome_descriptor in
             let on_press () =
-              Plugin_host.invoke_chrome_toolbar_click
-                ~id:item.Plugin_host.chrome_plugin_id ~key
+              Toolbar.invoke_chrome_toolbar_click
+                ~id:item.Toolbar.chrome_plugin_id ~key
             in
             let label = Plugin_protocol.chrome_label_of descriptor in
             match Plugin_protocol.chrome_text_of descriptor with
             | Some glyph ->
                 chrome_text_button ~key ~glyph ~label
-                  ~owner:item.Plugin_host.chrome_plugin_id on_press
+                  ~owner:item.Toolbar.chrome_plugin_id on_press
             | None ->
                 chrome_icon_button ~key
                   ~icon_name:(match Plugin_protocol.chrome_icon_of descriptor with
                     | Some name -> name
                     | None -> "puzzle")
                   ~flip:(Plugin_protocol.chrome_flip_of descriptor)
-                  ~label ~owner:item.Plugin_host.chrome_plugin_id on_press
+                  ~label ~owner:item.Toolbar.chrome_plugin_id on_press
           in
           (* Size the slot by all eligible actions, independent of which
              ones fit, so widening the window restores hidden buttons. *)
@@ -936,14 +936,14 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
           row ~key:"ui-items" ~cross:`center ~main:`end_ ~width:(32 * slots)
             ~shrink:1. ~min_width:32
             ~on_frame:(fun (frame : frame) ->
-              Plugin_host.set_toolbar_limit (int_of_float frame.width / 32 - 1))
+              Toolbar.set_toolbar_limit (int_of_float frame.width / 32 - 1))
             (List.map portable_button portable_toolbar
              @ [ chrome_icon_button ~key:"plugins-manager" ~icon_name:"puzzle"
                    ~label:(I18n.t "nav/plugins")
                    (fun () ->
                      Runtime.signal_set st.Sidebar_state.open_menu "plugins";
-                     Plugin_host.inject_toolbar_ui ()) ]))
-    (Plugin_host.dirty_value owner)
+                     Toolbar.inject_toolbar_ui ()) ]))
+    (Toolbar.dirty_value owner)
 
 (* ---------- root ---------- *)
 (* chrome.ml owns the #left-sidebar.cp__sidebar-left-layout shell +

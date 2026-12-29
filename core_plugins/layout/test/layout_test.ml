@@ -1,3 +1,4 @@
+open Plugin_test
 (* Pure-model tests for the workspace tiling layout: split-tree surgery,
    per-pane navigation history, column projection,
    workspace switching, serialization roundtrip. *)
@@ -584,18 +585,7 @@ let test_layout_scroll_restore_retry () =
   let initial = L.of_page (L.Page "short") in
   let layout = L.set_scroll initial (L.active initial).focus 720. in
   let scheduler = Signal.scheduler () in
-  let st =
-    { Layout_state.layout = Signal.state scheduler layout
-    ; preview = Signal.state scheduler None
-    ; canvas_width = Signal.state scheduler 0
-    ; gen = Signal.state scheduler 0
-    ; repo = None
-    ; last_synced_route = None
-    ; enabled = true
-    ; restore_pending = false
-    ; persisted_layout = layout
-    }
-  in
+  let st = Layout_fixture.create scheduler layout in
   let scroller = Stub_dom.make_element "div" in
   let scroll = ref 0. and scroll_max = ref 0. in
   let descriptor = Js.Json.object_ (Js.Dict.empty ()) in

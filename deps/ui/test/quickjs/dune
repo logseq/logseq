@@ -8,7 +8,7 @@
  (name sdk_read_probe)
  (modules sdk_read_probe)
  (modes native)
- (libraries logseq_ui_native unix threads.posix))
+ (libraries core_flashcards_native logseq_ui_native unix threads.posix))
 
 (executable
  (name sdk_command_probe)
@@ -16,31 +16,19 @@
  (modes native)
  (libraries logseq_ui_native unix threads.posix))
 
-(copy_files ../../../../core_plugins/browser/test/browser_probe.ml)
-(copy_files ../../../../core_plugins/chats/test/chats_probe.ml)
+(copy_files ../layout_fixture.ml)
 
 (library
  (name probe_support)
- (modules probe_support)
- (libraries logseq_ui_host_native unix threads.posix))
+ (wrapped false)
+ (modules probe_support layout_fixture)
+ (libraries logseq_ui_host_native logseq_plugin_api_native unix threads.posix))
 
 (executable
  (name ui_probe)
  (modules ui_probe)
  (modes native)
- (libraries probe_support logseq_ui_native))
-
-(executable
- (name browser_probe)
- (modules browser_probe)
- (modes native)
- (libraries probe_support core_browser_native))
-
-(executable
- (name chats_probe)
- (modules chats_probe)
- (modes native)
- (libraries probe_support core_chats_native))
+ (libraries unix threads.posix probe_support logseq_ui_native))
 
 (executable
  (name package_probe)
@@ -66,23 +54,7 @@
  (modes native)
  (libraries logseq_ui_native unix threads.posix))
 
-
-(copy_files ../../../../core_plugins/layout/test/layout_provider_test.ml)
-(copy_files ../../../../core_plugins/flashcards/test/flashcards_provider_test.ml)
-
 (library
  (name workspace_bench)
  (modules workspace_bench)
  (libraries logseq_ui_host_native unix))
-
-(test
- (name layout_provider_test)
- (modules layout_provider_test)
- (modes native)
- (libraries workspace_bench core_layout_native))
-
-(test
- (name flashcards_provider_test)
- (modules flashcards_provider_test)
- (modes native)
- (libraries workspace_bench core_flashcards_native))

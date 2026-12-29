@@ -70,10 +70,10 @@ let valid_http_url value =
     | _ -> false
 
 let open_link ~shift url =
-  match !Layout_state.st_ref with
-  | Some st when shift && valid_http_url url && st.enabled
+  match Layout_state.current () with
+  | Some st when shift && valid_http_url url && Layout_state.enabled st
       && Catalog.enabled Browser (Runtime.model ())
-      && Layout_state.can_split (Layout_model.active (Runtime.signal_get st.layout)) ->
+      && Layout_state.can_split (Layout_model.active (Layout_state.snapshot st)) ->
       Layout_state.open_split st (Layout_model.Browser url)
   | _ -> Platform.open_url url
 
@@ -99,21 +99,20 @@ module L = Layout_model
 let commit_url repo leaf_id url =
   if valid_http_url url then
     Option.iter (fun (st : Layout_state.t) ->
-      if st.repo = Some repo && (Runtime.current_repo ()) = Some repo then
-        let layout = Runtime.signal_get st.layout in
+      if Layout_state.repo st = Some repo && Runtime.current_repo () = Some repo then
+        let layout = Layout_state.snapshot st in
         match L.find_leaf_in layout leaf_id with
         | Some { payload = L.Browser previous; _ } when previous <> url ->
-            Runtime.signal_set st.layout (L.replace_payload layout leaf_id (L.Browser url));
-            Layout_state.flush_persist st
-        | _ -> ()) !Layout_state.st_ref
+            Layout_state.replace_payload st leaf_id (L.Browser url)
+        | _ -> ()) (Layout_state.current ())
 
 let retains_leaf leaf_id =
   let matches (leaf : L.leaf) =
     leaf.leaf_id = leaf_id &&
     match leaf.payload with L.Browser _ -> true | _ -> false in
-  match !Layout_state.st_ref with
+  match Layout_state.current () with
   | Some st when Catalog.enabled Browser (Runtime.model ()) ->
-    let layout = Runtime.signal_get st.Layout_state.layout in
+    let layout = Layout_state.snapshot st in
     List.exists (fun (w : L.workspace) ->
       List.exists matches (L.workspace_leaves w) ||
       List.exists (fun (f : L.floating) -> matches f.flo_leaf) w.floating)
