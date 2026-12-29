@@ -57,7 +57,7 @@ let find_by_checksum ~upload checksum k =
           ( W.map_get_uuid w "block/uuid"
           , W.map_get_string w "block/title" )
         with
-        | Some u, Some t -> Some (u, t)
+        | Some u, Some t -> Some (u, t, W.map_get_string w "logseq.property.asset/type")
         | _ -> None)
    in
    k v)
@@ -222,30 +222,26 @@ let prepare_asset_source ~upload ~seen ~retain (name, prepare) =
         let lookup = Js.Promise.then_ (fun () ->
           Editor_actions.check_asset_upload upload;
           if Hashtbl.mem seen checksum then
-            Js.Promise.resolve (Some (`Duplicate checksum))
+            Js.Promise.resolve (`Duplicate checksum)
           else find_by_checksum ~upload checksum (function
-            | Some (uuid, _) when Option.is_some upload.upload_property ->
-                Js.Promise.resolve (Some (`Existing uuid))
-            | Some (uuid, previous_title) ->
-                if Editor_actions.asset_upload_current upload then
-                  Toast.warning (I18n.asset_already_exists previous_title uuid);
-                Js.Promise.resolve None
-            | None -> Js.Promise.resolve (Some (`Asset (title, ext, asset)))))
+            | Some (uuid, previous_title, asset_type) ->
+                Js.Promise.resolve (`Existing (uuid, previous_title, asset_type, asset))
+            | None -> Js.Promise.resolve (`Asset (title, ext, asset))))
           (Js.Promise.resolve ()) in
         Js.Promise.chain lookup
           (fun candidate ->
             match candidate with
-            | Some (`Asset _) ->
+            | `Asset _ | `Existing _ ->
                 Editor_actions.check_asset_upload upload;
                 let* ready = asset.stage () in
                 if ready then (
-                  Hashtbl.add seen checksum ();
+                  (match candidate with `Asset _ -> Hashtbl.add seen checksum () | _ -> ());
                   retain asset;
-                  Js.Promise.resolve candidate)
+                  Js.Promise.resolve (Some candidate))
                 else (asset.release (); Js.Promise.resolve None)
-            | Some (`Duplicate _ | `Existing _) | None ->
+            | `Duplicate _ ->
                 asset.release ();
-                Js.Promise.resolve candidate)
+                Js.Promise.resolve (Some candidate))
           (fun error -> asset.release (); Js.Promise.reject error)
 
 (* cljs db-based-save-assets! — target = edit block when it exists, else
@@ -270,7 +266,22 @@ let upload_sources ?upload sources =
       let written = Hashtbl.create (Hashtbl.length seen) in
       let rec loop acc = function
         | [] -> Js.Promise.resolve (List.rev acc)
-        | `Existing uuid :: rest -> loop (W.Uuid uuid :: acc) rest
+        | `Existing (uuid, title, asset_type, asset) :: rest ->
+            let* () = match asset_type with
+              | None | Some "" -> Js.Promise.resolve ()
+              | Some ext ->
+                  let* () = asset.write ~name:(uuid ^ "." ^ ext) in
+                  ignore (Runtime.invoke2 "thread-api/db-sync-retry-asset-upload"
+                    (W.String upload.upload_repo) (W.String uuid)
+                    |> Js.Promise.catch (fun error ->
+                      Ui_services.log_error ("Asset upload retry scheduling failed", error);
+                      Js.Promise.resolve W.Nil));
+                  Js.Promise.resolve () in
+            if Option.is_some upload.upload_property then loop (W.Uuid uuid :: acc) rest
+            else (
+              if Editor_actions.asset_upload_current upload then
+                Toast.warning (I18n.asset_already_exists title uuid);
+              loop acc rest)
         | `Duplicate checksum :: rest ->
             let uuid, title = Hashtbl.find written checksum in
             Toast.warning (I18n.asset_already_exists title uuid);

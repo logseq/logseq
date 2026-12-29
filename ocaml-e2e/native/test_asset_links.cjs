@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
 const { randomUUID, createHash } = require('node:crypto');
 const { dirname, join } = require('node:path');
-const { writeFileSync, readFileSync } = require('node:fs');
+const { writeFileSync, readFileSync, unlinkSync, existsSync } = require('node:fs');
 const { request, waitFor, withHost } = require('./native_runtime.cjs');
 
 async function journalEditor(fixture) {
@@ -65,6 +65,31 @@ test('an image selected from autocomplete has a menu and an editable reference',
   await input('click', { target: { id: caption.id } });
   assert.equal((await state()).editing?.uuid, owner);
   assert.equal((await state()).editing?.text, '[[' + asset.uuid + ']]');
+}));
+
+test('duplicate drop restores the original asset file without creating a second asset', () => withHost(async fixture => {
+  const { state, input, add, finish, repo } = await journalEditor(fixture);
+  const dir = dirname(fixture.socketPath);
+  const source = join(dir, 'Report.txt');
+  const payload = 'Uploaded again with the same checksum';
+  writeFileSync(source, payload);
+  await add();
+  await input('drop-files', { paths: [source] });
+  const asset = await waitFor('first upload', 5000, async () =>
+    (await state()).journals[0].blocks.find(b => b.title === 'Report'));
+  await finish();
+  const file = join(dir, 'graphs', repo.replace(/^logseq_db_/, ''), 'assets', asset.uuid + '.txt');
+  assert.equal(readFileSync(file, 'utf8'), payload);
+  unlinkSync(file);
+  const retry = join(dir, 'Retry.md');
+  writeFileSync(retry, payload);
+  await add();
+  await input('drop-files', { paths: [retry] });
+  await waitFor('restored payload', 5000, () => existsSync(file) && readFileSync(file, 'utf8') === payload);
+  await finish();
+  const blocks = (await state()).journals[0].blocks;
+  assert.ok(!blocks.some(b => b.title === '[[' + asset.uuid + ']]'));
+  assert.deepEqual(blocks.filter(b => ['Report', 'Retry'].includes(b.title)).map(b => b.uuid), [asset.uuid]);
 }));
 
 async function remotePdf(fixture, repo, journal, url) {
