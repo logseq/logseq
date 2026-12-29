@@ -157,7 +157,6 @@ type parsed = {
   canon : Wire.t SMap.t;
   deleted : SSet.t;
   patches : patch SMap.t;
-  affected : Wire.t list;
 }
 val parse : Wire.t -> parsed option
 type apply_checkpoint = {

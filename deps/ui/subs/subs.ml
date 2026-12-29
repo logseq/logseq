@@ -113,12 +113,9 @@ let perf_time_p name p =
   end
   else p
 
-(* A broadcast echo whose delta the initiating operation has already
-   spliced cannot republish or reload the route. It still carries the
-   invalidation needed by independent stores (live queries, properties,
-   sidebars), so the editor-activity route guard must not hold it back.
-   Unapplied or deferred deltas keep the guard: applying them can still
-   rebuild the page underneath the editor. *)
+let notify_subscribers affected =
+  perf_time "sync_subs" (fun () -> Subs_state.run_sync_subs affected)
+
 let already_applied_echo_batch () =
   !pending_deltas <> []
   && (not !pending_unknown_delta)
@@ -143,17 +140,17 @@ and fire_reload gen =
       now -. !reload_last_ms < reload_debounce_ms
       && now -. !reload_first_ms < reload_max_wait_ms
     in
-    let echo_batch = already_applied_echo_batch () in
-    if flood_active
-       || (h.ui_busy ~now ~last_fire:!reload_last_fire_ms
-           && not echo_batch)
-    then h.schedule (fun () -> fire_reload gen)
+    let retry () = h.schedule (fun () -> fire_reload gen) in
+    if flood_active then retry ()
+    else if already_applied_echo_batch () then (
+      (* A full load can clear the applied revisions while the apply queue
+         is blocked. Never enqueue these echoes for a second splice. *)
+      let deltas = List.rev !pending_deltas in
+      clear_pending_deltas ();
+      notify_subscribers (List.concat_map Page_delta.delta_affected deltas))
+    else if h.ui_busy ~now ~last_fire:!reload_last_fire_ms then retry ()
     else (
-      reload_pending := false;
-      reload_first_ms := 0.0;
-      (* Echo-only invalidation did not pay or risk a route reload, so it
-         must not reset the editing-session route reload cadence. *)
-      if not echo_batch then reload_last_fire_ms := now;
+      reload_last_fire_ms := now;
       Ui_services.perf_mark "reload:fire";
       ignore (apply_pending ()))
 
@@ -172,7 +169,10 @@ and apply_pending () : unit Ui_task.t =
       Option.compare Int.compare (Wire.map_get_int a "rev") (Wire.map_get_int b "rev"))
   in
   let unknown = !pending_unknown_delta in
-  let apply_template = !pending_apply_template in
+  let all_dup =
+    not unknown && not !pending_apply_template
+    && List.for_all Page_delta.delta_already_applied deltas
+  in
   clear_pending_deltas ();
   (* unioned affected-keys of the batch; [] = unknown/no info -> sync
      subs run unfiltered *)
@@ -181,8 +181,7 @@ and apply_pending () : unit Ui_task.t =
     else List.concat_map Page_delta.delta_affected deltas
   in
   let finish ~resync () =
-    perf_time "sync_subs"
-      (fun () -> Subs_state.run_sync_subs affected);
+    notify_subscribers affected;
     if resync then h.resync_editing ()
   in
   (* The sidebar, tables and other subscriber stores are independent of
@@ -190,10 +189,6 @@ and apply_pending () : unit Ui_task.t =
      them when its broadcast arrives. *)
   match (!Subs_state.current_page, deltas, unknown) with
   | Some _, _ :: _, false -> (
-      let all_dup =
-        (not apply_template)
-        && List.for_all Page_delta.delta_already_applied deltas
-      in
       let prune () =
         h.prune_overrides
           (List.concat_map Page_delta.delta_uuids deltas)
@@ -290,10 +285,6 @@ and apply_pending () : unit Ui_task.t =
       if !Subs_state.current_journals <> [] && deltas <> []
          && not unknown
       then
-        let all_dup =
-          (not apply_template)
-          && List.for_all Page_delta.delta_already_applied deltas
-        in
         let* merged, start_js =
           Ui_task.catch
             (Page_delta.with_apply_queue (fun () ->
