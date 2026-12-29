@@ -317,25 +317,12 @@ let error client now code message =
 
 let would_block = function Unix.EAGAIN | Unix.EWOULDBLOCK | Unix.EINTR -> true | _ -> false
 
-type exclusive_command = Exclusive_invoke | Exclusive_drag
-
-let exclusive_kind = function
-  | Invoke _ -> Some Exclusive_invoke
-  | Drag _ -> Some Exclusive_drag
-  | _ -> None
-
-(* Drag and invoke commands use singleton host-side input/promise state.
-   Queue a concurrent conflicting operation while still letting reads and
-   nonconflicting short input commands bypass a long wait on another
-   connection. A click also conflicts with an active drag: its button release
-   clears the shared pointer state before the scripted drag finishes. *)
+(* The host has one pending invocation and one pointer. A click would
+   release an active drag before its final step. *)
 let commands_conflict active cmd =
   match active, cmd with
-  | Drag _, Click _ -> true
-  | _ ->
-      (match exclusive_kind active, exclusive_kind cmd with
-       | Some active_kind, Some cmd_kind -> active_kind = cmd_kind
-       | _ -> false)
+  | Invoke _, Invoke _ | Drag _, (Drag _ | Click _) -> true
+  | _ -> false
 
 let exclusive_conflict server cmd =
   List.exists

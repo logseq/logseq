@@ -145,6 +145,17 @@ test('native-search-enter-after-restoring-split', () => withHost(async fixture =
   await waitFor('Forward to All Pages', 10000, async () => (await send('state')).route === '/all-pages');
 }, { prepare }));
 
+test('native control accepts input while a palette wait is pending', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  await send('key', { key: 'k', modifiers: [mod] });
+  await send('wait', { cmdkQuery: '' });
+  await Promise.all([
+    send('wait', { cmdkQuery: 'Contents' }),
+    send('type', { text: 'Contents' }),
+  ]);
+}));
+
 test('native-workspace-number', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const active = async () => (await send('tree', { visible: true })).nodes
