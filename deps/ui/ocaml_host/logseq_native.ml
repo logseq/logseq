@@ -4109,8 +4109,10 @@ let () =
       | Input.Key_down (key, mods, repeat) ->
         if not repeat then Hashtbl.remove overlay_key_releases key;
         let overlay = Ui.overlay_top ui in
+        let focused = Ui.focused ui in
+        let is_code_editor = Text_engine.is_code_editor store focused in
         let code_key =
-          Text_engine.is_code_editor store (Ui.focused ui)
+          is_code_editor
           && match key with
              | Input.Return -> not (mods.Input.ctrl || mods.Input.meta || mods.Input.alt)
              | Input.Backspace | Input.Delete
@@ -4120,6 +4122,10 @@ let () =
                  (mods.Input.ctrl || mods.Input.meta) && not mods.Input.alt
              | _ -> false
         in
+        if key = Input.Escape then
+          Ui.set_escape_blurs_focus ui
+            (mods = Input.mods_none && is_code_editor
+             && Lui_store.bool_prop store focused "submit-on-blur");
         let actions = Ui.handle ~on_component_input ui store rects input in
         (* The action can dismiss the overlay and restore editor focus before
            the physical key is released. Keep the activation with the overlay. *)
@@ -5638,6 +5644,10 @@ let () =
     else if cmdk_activation key || sidebar_search_keydown key mods
             || focused_editor_escape key mods || search_field_key key
             || handbook_escape key || move_block_key key mods then true
+    else if Shortcut_key.context_menu
+      ~key:(match key with Input.Other code -> dom_key code | _ -> "")
+      ~alt:mods.Input.alt ~shift:mods.Input.shift ~meta:mods.Input.meta ~ctrl:mods.Input.ctrl
+    then true
     (* Give the configured tab shortcuts a chance to prevent native focus traversal. *)
     else if key = Input.Tab && mods.Input.ctrl && not (mods.Input.alt || mods.Input.meta)
     then not (Settings_window.is_child || capture_window) && Ui.overlay_top ui = 0

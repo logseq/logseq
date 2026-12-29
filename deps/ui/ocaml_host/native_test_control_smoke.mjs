@@ -336,6 +336,15 @@ const selectedRows = await drag(left, y, left, endY);
 assert.equal(selectedRows.editing, null);
 assert.deepEqual(selectedRows.selected.sort(), [firstBlock.uuid, linked.uuid].sort(),
   'A drag in the blank margin selects the rows it passes');
+await request('key', {key: 'M'});
+const selectionMenu = await until('the selection menu', async () =>
+  (await nodes({identifier: 'block-context-menu'}))[0]);
+assert.ok(Math.abs(centerX(selectionMenu) - (firstRow.x + firstRow.width / 2)) <= scale,
+  'The keyboard menu is centered on the first selected row');
+await request('key', {key: 'Escape'});
+await until('the selection menu to close', async () =>
+  !(await nodes({identifier: 'block-context-menu'})).length);
+assert.deepEqual((await request('state')).selected.sort(), selectedRows.selected);
 const selectedText = await drag(title.x + title.width - 2 * scale, y, title.x, y);
 assert.equal(selectedText.editing, null, 'Dragging a rendered title should not open the editor');
 assert.deepEqual(selectedText.selected, []);
