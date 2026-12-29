@@ -6532,7 +6532,7 @@ let () =
       | _ -> false in
   (* The fitted image and the scroll view have different geometry.
      Capture the image-space point now and use the next layout to place it. *)
-  let capture_lightbox_anchor (x, y) () =
+  let capture_lightbox_anchor ?pinch (x, y) () =
     let find = Lui_store.find_identifier store in
     let image = match find Asset_dom.lightbox_zoomed_image_id with
       | Some _ as zoomed -> zoomed
@@ -6540,8 +6540,15 @@ let () =
     match Option.bind image shifted_layout_rect with
     | Some before when not (Lui_scene.rect_empty before) ->
         let x = x *. !scale_cell and y = y *. !scale_cell in
-        let u = (x -. before.x) /. before.w in
-        let v = (y -. before.y) /. before.h in
+        (* Keep the original image point, but follow the moving midpoint. *)
+        let u, v =
+          match pinch with
+          | Some { contents = Some point } -> point
+          | _ ->
+              let point = (x -. before.x) /. before.w, (y -. before.y) /. before.h in
+              Option.iter (fun slot -> slot := Some point) pinch;
+              point
+        in
         Some (fun () ->
           match find Asset_dom.lightbox_scroll_id,
                 find Asset_dom.lightbox_zoomed_image_id with
@@ -6945,10 +6952,13 @@ let () =
   (* A key that moved focus belongs to the host through its release, even
      when its keydown has already handed the keyboard to a webview. *)
   let browser_keys = Hashtbl.create 4 in
-  let pdf_pinch = ref None in
+  let pdf_pinch = ref None and image_pinch = ref None in
   let pinch ~phase ~x ~y ~scale =
-    if phase <> `Update then pdf_pinch := None;
-    let capture_anchor = capture_lightbox_anchor (x, y) in
+    if phase <> `Update then begin
+      pdf_pinch := None;
+      image_pinch := None
+    end;
+    let capture_anchor = capture_lightbox_anchor ~pinch:image_pinch (x, y) in
     if Native_embed.with_entry_lock (fun () ->
          Asset_dom.pinch_lightbox ~capture_anchor ~phase ~scale) then
       host_req_repaint := true

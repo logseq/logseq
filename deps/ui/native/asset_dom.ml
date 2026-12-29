@@ -1351,18 +1351,12 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                                                (Signal.value zoom_scale))
                               (current_image "lb-zoomed-image" lightbox_zoomed_image_id) ]) ])) ])
   in
-  let rec pinch anchor ~capture_anchor ~phase ~scale =
+  lightbox_pinch_handler := Some (fun ~capture_anchor ~phase ~scale ->
     match phase with
-    | `Begin -> lightbox_pinch_handler := Some (pinch (capture_anchor ()))
-    | `Update when scale > 0. ->
-        let capture_anchor () = match anchor with None -> capture_anchor () | _ -> anchor in
-        set_zoom ~capture_anchor (Runtime.signal_get zoom_scale *. scale)
-    | `End ->
-        lightbox_pinch_handler := Some (pinch None);
-        if Runtime.signal_get zoom_scale < 1.05 then set_zoom 1.
-    | _ -> ()
-  in
-  lightbox_pinch_handler := Some (pinch None);
+    | `Begin -> ignore (capture_anchor ())
+    | `Update when scale > 0. -> set_zoom ~capture_anchor (Runtime.signal_get zoom_scale *. scale)
+    | `End when Runtime.signal_get zoom_scale < 1.05 -> set_zoom 1.
+    | _ -> ());
   let wheel_handler = Some (fun ~capture_anchor delta ->
     (* SDL wheel units are lines, with positive values scrolling up. *)
     set_zoom ~capture_anchor (Runtime.signal_get zoom_scale *. (2. ** (delta *. 0.05)))) in
