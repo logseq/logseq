@@ -259,7 +259,10 @@
 (defn jump-to-anchor!
   [anchor-text]
   (when anchor-text
-    (js/setTimeout #(ui-handler/highlight-element! anchor-text) 200)
+    (if (ui-handler/block-anchor-uuid anchor-text)
+      ;; Deep blocks on long pages mount lazily; wait for the row to exist.
+      (ui-handler/mount-and-highlight-anchor! anchor-text)
+      (js/setTimeout #(ui-handler/highlight-element! anchor-text) 200))
     (when-let [f (:editor/virtualized-scroll-fn (state/get-state))]
       (f))))
 
