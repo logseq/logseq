@@ -1116,19 +1116,20 @@ let edit_markup_watch :
   ref None
 
 let sync_edit_markup () =
-  match (value ()).editing with
-  | Some e ->
-      let markup =
-        match find e.uuid with
-        | Some b -> markup_of_display_type b.Model.block_display_type
-        | None -> e.model.Edit_model.markup
-      in
-      let model = Edit_model.set_markup e.model markup in
-      if model != e.model then begin
-        set (fun st -> { st with editing = Some (with_model e model) });
-        !edit_markup_changed e.uuid
-      end
-  | None -> ()
+  if ready () then
+    match (value ()).editing with
+    | Some e ->
+        let markup =
+          match find e.uuid with
+          | Some b -> markup_of_display_type b.Model.block_display_type
+          | None -> e.model.Edit_model.markup
+        in
+        let model = Edit_model.set_markup e.model markup in
+        if model != e.model then begin
+          set (fun st -> { st with editing = Some (with_model e model) });
+          !edit_markup_changed e.uuid
+        end
+    | None -> ()
 
 let install_edit_markup_watch () =
   match !Runtime.model_source with
@@ -1140,7 +1141,12 @@ let install_edit_markup_watch () =
           Option.iter (fun (_, sub) -> Signal.dispose_subscription sub) previous;
           let sub =
             Signal.subscribe ~emit_initial:false source (fun _ ->
-                sync_edit_markup ())
+                (* Model observers run inside signal stabilization; rebuild the
+                   editor state after that turn instead of reentering it. *)
+                ignore
+                  (Ui_task.bind (Ui_task.resolve ()) (fun () ->
+                       sync_edit_markup ();
+                       Ui_task.resolve ())))
           in
           edit_markup_watch := Some (source, sub))
 
