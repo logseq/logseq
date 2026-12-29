@@ -6539,6 +6539,93 @@ let test_drop_top_owner (h : host) =
       "graph changed", (fun () ->
           h.restore { (h.snapshot ()) with Model.repo = Some "different-graph" }), false ]
 
+let set_shortcut_test_platform : string -> unit =
+  [%mel.raw "platform => { globalThis.navigator.platform = platform }"]
+
+let test_settings_shortcuts (h : host) =
+  let saved = h.snapshot () in
+  let worker = !Runtime.worker in
+  let read_storage = !Keymap_data.read_storage in
+  let bindings = ref Keymap_data.Command_map.empty in
+  let configure configured =
+    bindings := Keymap_data.Command_map.of_list configured;
+    Keymap_data.reload_shortcuts ()
+  in
+  let send ?(ctrl = false) ?(meta = false) ?(alt = false) ?(shift = false)
+      ?target key =
+    let stopped = ref false in
+    let ev = { (popup_key key) with ctrl; meta; alt; shift; target;
+      stop_immediate = (fun () -> stopped := true) } in
+    Editor_keys.on_global_key ev;
+    if not !stopped then Editor_keys.on_keydown ev;
+    if not !stopped then
+      Option.iter (fun _ ->
+        Editor_keys.apply_input "zoom-child"
+          (EI.Key (EM.key_ev ~ctrl ~meta ~alt ~shift key, false))) target
+  in
+  let base = { (Ui_services.dom_body ()) with
+    Ui_services.editable = (fun () -> true);
+    attr = (function "data-block-id" -> Some "zoom-child" | _ -> None) } in
+  let target = { base with Ui_services.closest = (function
+    | ".ed-input" | ".ed-input, .CodeMirror, .code-editor" -> Some base
+    | _ -> None) } in
+  let begin_edit () =
+    set_editing ~uuid:"zoom-child" ~buffer:"child" ~caret:5 ~base:"child"
+  in
+  let zooms = ref 0 in
+  let disabled : (string * Keymap_data.shortcut) list =
+    [ "ui/toggle-settings", Disabled; "editor/zoom-out", Disabled ] in
+  reset_editor ();
+  stage_page h
+    [ Test_check.block ~children:[ Test_check.block "zoom-child" "child" ] "zoom-root" "root" ];
+  h.restore { (h.snapshot ()) with Model.route = Model.Block_zoom "zoom-root" };
+  ignore (Fake_worker.install (fun name args ->
+    if name = "thread-api/get-block-parent" then (incr zooms; W.Nil)
+    else h.base_handler name args));
+  Keymap_data.read_storage := (fun () -> !bindings, false, None);
+  Fun.protect ~finally:(fun () ->
+    reset_editor ();
+    Dialogs_state.close_named "settings";
+    Editor_keys.cancel_pending_chord ();
+    set_shortcut_test_platform "MacIntel";
+    Keymap_data.read_storage := read_storage;
+    Keymap_data.reload_shortcuts ();
+    Runtime.worker := worker;
+    h.restore saved)
+    (fun () ->
+      set_shortcut_test_platform "Linux";
+      configure disabled;
+      configure [];
+      send ~ctrl:true ",";
+      check "Unbound Ctrl+comma does not open Settings" (not (Dialogs_state.is_open "settings"));
+      send "t";
+      send "s";
+      check "The t s binding still opens Settings" (Dialogs_state.is_open "settings");
+      Dialogs_state.close_named "settings";
+      begin_edit ();
+      send ~target ~ctrl:true ",";
+      eqi "Unbound Ctrl+comma does not zoom out while editing" 0 !zooms;
+      send ~target ~alt:true "ArrowLeft";
+      eqi "Alt+Left still zooms out while editing" 1 !zooms;
+      reset_editor ();
+      set_shortcut_test_platform "MacIntel";
+      configure disabled;
+      send ~meta:true ",";
+      check "Disabled Cmd+comma does not open Settings" (not (Dialogs_state.is_open "settings"));
+      begin_edit ();
+      send ~target ~meta:true ",";
+      eqi "Disabled Cmd+comma does not zoom out while editing" 1 !zooms;
+      reset_editor ();
+      configure [];
+      send ~meta:true ~shift:true ",";
+      check "Cmd+Shift+comma does not open Settings" (not (Dialogs_state.is_open "settings"));
+      send ~meta:true ",";
+      check "The Cmd+comma binding still opens Settings" (Dialogs_state.is_open "settings");
+      Dialogs_state.close_named "settings";
+      begin_edit ();
+      send ~target ~meta:true ",";
+      eqi "The Cmd+comma binding still zooms out while editing" 2 !zooms)
+
 let test_zoom_out_origin (h : host) =
   let saved = h.snapshot () in
   let saved_hash = Ui_services.nav_hash () in
@@ -7925,6 +8012,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_alt_drag_appends_after_last_child h in
   let* () = test_drag_selection_state h in
   let* () = test_drop_top_owner h in
+  test_settings_shortcuts h;
   let* () = test_zoom_out_origin h in
   let* () = test_append_owner h in
   let* () = test_recent_pages_storage_order h in
