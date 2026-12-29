@@ -253,6 +253,13 @@ let finish_write (conn : conn) : unit =
   close_write_fd_locked conn;
   Mutex.unlock conn.conn_mu
 
+let shutdown_conn (conn : conn) : unit =
+  Mutex.lock conn.conn_mu;
+  if not conn.conn_fd_closed then
+    (try Unix.shutdown conn.conn_fd Unix.SHUTDOWN_ALL
+     with Unix.Unix_error _ -> ());
+  Mutex.unlock conn.conn_mu
+
 let write_conn (conn : conn) (data : string) : unit =
   if String.length data > 0 then begin
     Mutex.lock conn.conn_mu;
@@ -262,6 +269,9 @@ let write_conn (conn : conn) (data : string) : unit =
     if can_write then begin
       (try write_all conn.conn_write_fd data
        with exn ->
+         (* A failed streaming write otherwise leaves the peer waiting on a
+            connection that the server will never use again. *)
+         shutdown_conn conn;
          finish_write conn;
          raise exn);
       finish_write conn
@@ -288,13 +298,6 @@ let write_simple_response conn status body =
 
 let res_send_raw (res : res) (data : string) : unit =
   write_conn res.res_conn data
-
-let shutdown_conn (conn : conn) : unit =
-  Mutex.lock conn.conn_mu;
-  if not conn.conn_fd_closed then
-    (try Unix.shutdown conn.conn_fd Unix.SHUTDOWN_ALL
-     with Unix.Unix_error _ -> ());
-  Mutex.unlock conn.conn_mu
 
 let write_head (res : res) ~status ~headers : unit =
   Mutex.lock res.res_mu;
@@ -522,6 +525,11 @@ let accept_loop (server : server) (listen_fd : Unix.file_descr) : unit =
                    (try Unix.close client_fd with Unix.Unix_error _ -> ());
                    None
                | Some write_fd ->
+                   (* Bound the time one stalled loopback client can pin a
+                      streaming response writer. Slow consumers are dropped
+                      so event clients can reconnect and resynchronize. *)
+                   (try Unix.setsockopt_float write_fd Unix.SO_SNDTIMEO 5.0
+                    with Unix.Unix_error _ -> ());
                    let conn =
                      { conn_fd = client_fd
                      ; conn_write_fd = write_fd
