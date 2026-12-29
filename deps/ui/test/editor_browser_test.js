@@ -1218,6 +1218,39 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       + ' :embed-block? true :blocks [{:block/uuid #uuid "' + uuid + '"}]}');
     input().dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
   };
+  await test('Property menu keeps the name inline and reveals clipped text on hover', async () => {
+    const name = 'ProjectDeliveryScheduleAndOwnership' + crypto.randomUUID().replaceAll('-', '');
+    const {blocks} = await fixture(['Release notes']);
+    key('Escape');
+    await logseq.api.upsert_property(name, {type: 'number'});
+    await logseq.api.upsert_block_property(blocks[0].uuid, name, 12, {});
+    const trigger = () => document.querySelector('#ls-block-' + blocks[0].uuid + ' .property-k');
+    await wait(trigger);
+    trigger().click();
+    const field = () => [...document.querySelectorAll('.ls-property-dropdown .lui-text')]
+      .find(el => el.textContent === name);
+    await wait(field);
+    const value = field();
+    const item = value.closest('[role="menuitem"]');
+    const label = item.querySelector('.lui-text');
+    try {
+      await wait(() => value.scrollWidth > value.clientWidth);
+      const a = label.getBoundingClientRect(), b = value.getBoundingClientRect();
+      assert(a.right <= b.left && Math.abs(a.top + a.height / 2 - b.top - b.height / 2) < 1
+        && getComputedStyle(value).textOverflow === 'ellipsis', {a, b});
+      item.dispatchEvent(new PointerEvent('pointerenter', {pointerType: 'mouse'}));
+      value.dispatchEvent(new PointerEvent('pointerenter', {pointerType: 'mouse'}));
+      const tip = () => document.querySelector('.lui-tooltip[data-open]');
+      await wait(() => tip()?.textContent === name && tip().clientWidth > 0);
+      assert(tip().scrollWidth <= tip().clientWidth && document.querySelector('[data-property-menu-part="nested"]'),
+        {width: tip().clientWidth, contentWidth: tip().scrollWidth});
+    } finally {
+      value.dispatchEvent(new PointerEvent('pointerleave', {pointerType: 'mouse'}));
+      item.dispatchEvent(new PointerEvent('pointerleave', {pointerType: 'mouse'}));
+      await pause(350);
+      key('Escape');
+    }
+  });
   const blockMenu = () => document.getElementById('block-context-menu');
   const menuKey = (key, options = {}) => document.activeElement.dispatchEvent(
     new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true, ...options}));
