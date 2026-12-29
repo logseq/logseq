@@ -1215,6 +1215,19 @@ let () =
         Assert.have_count env
           ".ls-block[data-block-title='outside']:is(.is-order-list, :has([data-heading], .ls-icon-todo, [style*='highlight-color-yellow']))" 0);
 
+    t "selection-menu-escape-preserves-multi-selection" (fun env ->
+        let* () = B.new_blocks env [ "first"; "second" ] in
+        let* () = Util.exit_edit env in
+        let* () = Pw.click env ".block-title-wrap:text-is('first')" in
+        let* () = K.esc env in
+        let* () = K.shift_arrow_down env in
+        let* () = Assert.have_count env ".ls-block.selected" 2 in
+        let* () = Pw.click env ".selection-action-bar [aria-label='Show more']" in
+        let* () = Pw.wait_for env ".ls-context-menu-content" in
+        let* () = K.esc env in
+        let* () = Pw.wait_for_hidden env ".ls-context-menu-content" in
+        Assert.have_count env ".ls-block.selected" 2);
+
     t "block-context-menu-tab-does-not-overflow-test" (fun env ->
         let errs = Queue.create () in
         collect_page_errors env errs;
