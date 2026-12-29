@@ -1929,6 +1929,18 @@ let test_keyboard_context_menu (h : host) =
         Popups_state.close_cm popup)
         [ "m", false, false; "Enter", true, false;
           "F10", false, true; "ContextMenu", false, false ]);
+  A.select_single_in ~scope:"main" "b1";
+  A.extend_selection false;
+  Popups_state.active := Some popup;
+  Popups_state.open_cm ~keyboard:true popup ~scope:"main"
+    ~ax:0. ~atop:0. ~abot:0. ~block_id:"b1" ~multi:true;
+  Popups_state.restore_cm_focus ();
+  Popups_state.close_cm popup;
+  Popups_state.active := previous_popup;
+  let* () = settle h 40 in
+  check "dismissing a multi-block context menu preserves both selected blocks"
+    (A.selected_uuids () = [ "b1"; "b2" ]);
+  A.clear_selection ();
   Js.Promise.resolve ()
 
 let test_enter_split (h : host) =
