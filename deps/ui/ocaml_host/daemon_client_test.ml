@@ -83,6 +83,23 @@ let check_failure body =
     check_closed socket;
     close_in ic)
 
+let check_worker_stopped () =
+  let expect_stopped label (call : Wire.t Js.Promise.t) =
+    wait_for (label ^ " left invoke pending") (fun () -> call.state <> Pending);
+    match call.state with
+    | Rejected error when Worker_client.rejection error = Worker_client.Worker_stopped -> ()
+    | _ -> failwith (label ^ " is not reported as a stopped worker") in
+  let closed_base = with_daemon (fun listener _ base ->
+    let call = post_request base "thread-api/pull" [] in
+    let ((ic, _) as socket) = accept listener in
+    ignore (request socket);
+    close_in ic;
+    expect_stopped "connection closed without a reply" call;
+    base) in
+  expect_stopped "refused connection" (post_request closed_base "thread-api/pull" []);
+  if Worker_client.rejection (Failure "graph is locked") <> Failure "graph is locked" then
+    failwith "a worker error lost its message"
+
 (* Lifecycle-orchestration tests use an isolated root and a real loopback
    HTTP/SSE endpoint. The endpoint is only a wire-compatible worker: all
    attach, reuse, release, and subscription decisions under test are made by
@@ -1144,6 +1161,7 @@ let () =
   check_dispose_releases_graph_pin_without_shutdown ();
   check_asset_restore ();
   check_import_registration_gate ();
+  check_worker_stopped ();
   check_failure "Transfer-Encoding: chunked\r\n\r\na\r\n[";
   check_failure "Transfer-Encoding: chunked\r\n\r\n4\r\nnull\r\n";
   check_failure "Content-Length: 1\r\n\r\n[";

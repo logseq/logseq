@@ -1,4 +1,6 @@
 val supports_markdown_mirror : unit -> bool
+exception Worker_stopped
+val rejection : Js.Promise.error -> exn
 type message_handler = string -> Wire.t -> unit
 type t = {
   invoke_fn : string -> Wire.t list -> Wire.t Js.Promise.t;

@@ -10,12 +10,14 @@ module Journal_refs :
     val remember : ('a, entry) Hashtbl.t option -> 'a -> entry -> unit
   end
 val catch_quiet :
-  ?on_error:(unit -> unit) -> unit Js.Promise.t -> unit Js.Promise.t
+  ?on_error:(unit -> unit) ->
+  ?on_failure:(Js.Promise.error -> unit) -> unit Js.Promise.t -> unit Js.Promise.t
 val catch_write :
   ?current:(unit -> bool) ->
   ?on_error:(unit -> unit) -> unit Js.Promise.t -> unit Js.Promise.t
 val snapshots :
   ?on_error:(unit -> unit) ->
+  ?on_failure:(Js.Promise.error -> unit) ->
   ?f:(Wire.t -> unit) -> ?repo:string -> W.t list -> unit
 val snapshot_value :
   Views_wire.W.t -> Views_wire.W.t -> Views_wire.W.t option
@@ -32,6 +34,7 @@ val resource_query : W.t -> W.t
 val resource_ref_count : string -> W.t
 val pull_many :
   ?on_error:(unit -> unit) ->
+  ?on_failure:(Js.Promise.error -> unit) ->
   string -> string list -> (W.t list -> unit) -> unit
 val get_view_filter_data : ?opts:W.t -> W.t -> (Wire.t -> unit) -> unit
 val get_class_properties :

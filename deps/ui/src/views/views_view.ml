@@ -474,7 +474,7 @@ let share_journal_result =
 
 let fail_view inst gen () =
   if V.fetch_fresh inst gen then
-    V.update inst (fun s -> { s with V.loading = false; view_error = Some "" })
+    V.update inst (fun s -> { s with V.loading = false; view_error = Some (I.t "view/load-error") })
 
 let collapsed_updates_for_list_rows rows =
   let add = ref Editor_state.String_set.empty in
@@ -811,7 +811,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
     if row_offset > 0 then begin
       if fresh () then inst.V.pending_data := None
     end else
-      finish (fun s -> { s with V.loading = false; view_error = Some "" }) no_collapse
+      finish (fun s -> { s with V.loading = false; view_error = Some (I.t "view/load-error") }) no_collapse
   in
   let apply ?(windows = []) ?known_asset_class = function
     | _ when not (fresh ()) -> ()
@@ -1122,7 +1122,7 @@ let load_query_results ?visible_rows ?(built_in=false) ?(resume = fun f -> f ())
     let on_error () =
       if fresh () then begin
         V.update inst (fun s ->
-          { (Views_query.query_error "" (configure s)) with V.loading = false });
+          { (Views_query.query_error (I.t "view/load-error") (configure s)) with V.loading = false });
         after ()
       end in
     fetch_blocks ~fresh ~on_error state ~list_row_uuids:[] uuids (fun blocks list_models _ ->
@@ -1652,7 +1652,7 @@ let ensure_default_view_impl ?on_ready ?(defer_creation=false) ?(persist_only=fa
   in
   let on_error () =
     if current () then
-      settle (fun s -> { s with V.loading = false; view_error = Some "" })
+      settle (fun s -> { s with V.loading = false; view_error = Some (I.t "view/load-error") })
   in
   let load () =
     match on_ready with

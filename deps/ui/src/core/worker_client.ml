@@ -6,6 +6,15 @@
 open Promise_ext
 let supports_markdown_mirror = Lui_web_desktop.available
 
+(* The worker went away, so the call has no reply and no error text. *)
+exception Worker_stopped
+
+let rejection error =
+  match Js.Exn.anyToExnInternal error with
+  | Js.Exn.Error error ->
+      Failure (Option.value (Js.Exn.message error) ~default:(Js.String.make error))
+  | error -> error
+
 type message_handler = string -> Wire.t -> unit
 
 type t =
@@ -320,9 +329,8 @@ let create () =
     sink.emit <- (fun kind payload -> t.on_message kind payload);
     Comlink.set_onmessage worker (fun event -> onmessage sink worker event);
     Comlink.set_onerror worker (fun err ->
-        let error = Failure "db-worker crashed" in
-        Pending_calls.fail calls error;
-        !kill error;
+        Pending_calls.fail calls Worker_stopped;
+        !kill Worker_stopped;
         Ui_services.log_error ("db-worker error", err);
         !notify_worker_failure ());
     Comlink.set_onmessageerror worker (fun err ->

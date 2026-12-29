@@ -50,11 +50,13 @@ module Journal_refs = struct
     Js.Promise.resolve ()
 end
 
-let catch_quiet ?(on_error = fun () -> ()) (p : unit Js.Promise.t) =
+(* [on_failure] receives the rejection, for callers that show why it failed. *)
+let catch_quiet ?(on_error = fun () -> ()) ?(on_failure = fun _ -> on_error ())
+    (p : unit Js.Promise.t) =
   Js.Promise.catch
     (fun e ->
       Ui_services.log_error ("views worker call failed", e);
-      on_error ();
+      on_failure e;
       Js.Promise.resolve ())
     p
 
@@ -71,8 +73,8 @@ let catch_write ?(current = fun () -> true) ?(on_error = fun () -> ())
       Js.Promise.resolve ())
     p
 
-let snapshots ?(on_error = fun () -> ()) ?(f = fun _ -> ()) ?repo:repo_override
-    (resources : W.t list) =
+let snapshots ?(on_error = fun () -> ()) ?(on_failure = fun _ -> on_error ())
+    ?(f = fun _ -> ()) ?repo:repo_override (resources : W.t list) =
   let repo = match repo_override with Some repo -> repo | None -> repo () in
   (let* w =
     Runtime.invoke2 "thread-api/get-render-snapshots" (W.String repo)
@@ -86,7 +88,7 @@ let snapshots ?(on_error = fun () -> ()) ?(f = fun _ -> ()) ?repo:repo_override
   f w; Js.Promise.resolve ())
   |> Js.Promise.catch (fun e ->
       Ui_services.log_error ("views worker call failed", e);
-      on_error ();
+      on_failure e;
       Js.Promise.resolve ())
   |> ignore
 
@@ -123,7 +125,7 @@ let resource_query spec = res (key_query spec)
 
 let resource_ref_count uuid = res (key_ref_count uuid)
 
-let pull_many ?(on_error = fun () -> ()) selector_edn ids f =
+let pull_many ?on_error ?on_failure selector_edn ids f =
   (let* w =
     Runtime.invoke3 "thread-api/pull-many" (W.String (repo ()))
       (W.String selector_edn)
@@ -132,7 +134,7 @@ let pull_many ?(on_error = fun () -> ()) selector_edn ids f =
   in
   Outliner_ops.check_loader_result w;
   f (W.args_list w); Js.Promise.resolve ())
-  |> catch_quiet ~on_error
+  |> catch_quiet ?on_error ?on_failure
   |> ignore
 
 let get_view_filter_data ?(opts = W.Map []) property f =

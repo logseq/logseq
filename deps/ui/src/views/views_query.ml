@@ -190,6 +190,19 @@ let error_message error =
   | Some (W.Keyword "query/timeout") -> Some (I.t "query/timeout")
   | _ -> W.map_get_string error "message"
 
+(* The call itself failed, so the worker sent no query result to decode. *)
+let failure_message rejection =
+  let detail = function
+    | Outliner_ops.Worker_load_error value ->
+        Option.value (List.nth_opt (Rtc_error.texts_of value) 0)
+          ~default:(Edn.to_string value)
+    | Failure message -> message
+    | error -> Printexc.to_string error
+  in
+  match Worker_client.rejection rejection with
+  | Worker_client.Worker_stopped -> I.t "query/worker-stopped-error"
+  | error -> I.tf "query/run-error" [detail error]
+
 let decode_state (v : W.t) (s : V.vstate) =
   match W.get v "error" with
   | Some e -> query_error (Option.get (error_message e)) s
@@ -260,7 +273,7 @@ let run ?page_title ?(built_in=false) ?(resume = fun f -> f ()) ?source inst f =
             f update
           end)
       in
-      let fail () = finish (query_error "") in
+      let fail error = finish (query_error (failure_message error)) in
       match parse_src_result src with
       | Error message -> finish (query_error message)
       | Ok QBlank ->
@@ -283,12 +296,12 @@ let run ?page_title ?(built_in=false) ?(resume = fun f -> f ()) ?source inst f =
                 let spec = W.Map (add_function_spec inst pairs) in
                 let key = Db.key_query spec in
                 Db.snapshots
-                  ~on_error:fail
+                  ~on_failure:fail
                   ~f:(fun snap ->
                     if V.fetch_fresh inst gen then
                       match Db.snapshot_value snap key with
                       | Some v -> finish ?results:(W.get v "function-macros") (decode_state v)
-                      | None -> finish (query_error (I.t "query/error")))
+                      | None -> finish (query_error (I.t "view/load-error")))
                   [ Db.resource_query spec ]
             | Ok _ -> assert false
           in
@@ -297,7 +310,7 @@ let run ?page_title ?(built_in=false) ?(resume = fun f -> f ()) ?source inst f =
             |> Js.Promise.then_ (fun cfg ->
                    resume (fun () -> run_with_cfg cfg);
                    Js.Promise.resolve ())
-            |> Db.catch_quiet ~on_error:fail
+            |> Db.catch_quiet ~on_failure:fail
             |> ignore
           else run_with_cfg (W.Map []))
   | _ -> f Fun.id
@@ -332,9 +345,9 @@ let refresh_block inst f =
   | V.KQuery { block_uuid } ->
       let gen = V.new_fetch inst in
       Db.pull_many query_block_selector [ block_uuid ]
-        ~on_error:(fun () ->
+        ~on_failure:(fun error ->
           if V.fetch_fresh inst gen then begin
-            set_query_error inst "";
+            set_query_error inst (failure_message error);
             V.update inst (fun s -> { s with V.loading = false })
           end)
         (fun ents ->

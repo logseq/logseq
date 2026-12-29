@@ -1965,7 +1965,9 @@
  :query/examples-desc "Check more examples at {{Queries documentation}}."
  :query/examples-title "Query examples:"
  :query/results-for "Results for {1}"
+ :query/run-error "The query could not be run: {1}"
  :query/timeout "This query timed out. Try adding a filter to narrow the results."
+ :query/worker-stopped-error "The database worker stopped, so this query has no result. If this keeps happening, this query or another one on the page may be the cause."
 
  :query.builder/add-filter-or-operator-placeholder "Find filters, statuses, priorities…"
  :query.builder/all-values-label "ALL"
@@ -2419,6 +2421,7 @@
  :view/error "View error:"
  :view/export-edn "Export EDN"
  :view/linked-references "Linked references"
+ :view/load-error "The data for this view could not be loaded."
  :view/move-left "Move left"
  :view/move-right "Move right"
  :view/new "New"
