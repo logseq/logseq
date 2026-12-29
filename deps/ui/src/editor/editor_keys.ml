@@ -776,11 +776,16 @@ let between_code_fences (m : Edit_model.t) =
 let open_edit_context_menu uuid =
   match S.editing (), !Popups_state.active with
   | Some e, Some popup when e.S.uuid = uuid ->
-      Option.iter (fun (row : Ui_services.el) ->
-        let x, y, w, h = row.rect () in
+      let anchor =
+        match Ui_services.dom_by_id (S.row_id ~scope:e.S.scope uuid) with
+        | Some _ as row -> row
+        | None -> Ui_services.dom_active_element ()
+      in
+      Option.iter (fun (el : Ui_services.el) ->
+        let x, y, w, h = el.rect () in
         Popups_state.open_cm_edit ~keyboard:true popup ~scope:e.S.scope
           ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h) ~block_id:uuid)
-        (Ui_services.dom_by_id (S.row_id ~scope:e.S.scope uuid))
+        anchor
   | _ -> ()
 
 let edit_context_menu_key (key : Edit_model.key_event) =

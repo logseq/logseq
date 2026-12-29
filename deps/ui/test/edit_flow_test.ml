@@ -1921,6 +1921,26 @@ let test_keyboard_context_menu (h : host) =
          && menu (function Popups_state.Ci_item (_, _, "edit-cut") -> true | _ -> false) false
          && A.live_buffer "b1" = "abcd/");
       Popups_state.close_cm popup;
+      let owner = object
+        method asset_target = "comments-area"
+        method changed _ = ()
+        method current = true
+        method dismiss = ()
+        method submit _ = ()
+      end in
+      let draft = S.mk_editing ~owner:(S.Explicit_draft owner)
+        ~uuid:"comment-draft" ~scope:"main" ~buffer:"draft" ~base:"" () in
+      S.set (fun st -> { st with S.editing = Some draft });
+      let previous_active : Js.Json.t = Stub_dom.get_field document "activeElement" in
+      Fun.protect ~finally:(fun () -> Stub_dom.set_field document "activeElement" previous_active)
+        (fun () ->
+          Stub_dom.set_field document "activeElement" (Stub_dom.make_element "textarea");
+          Editor_keys.apply_input "comment-draft" (EI.Key (EM.key_ev ~alt:true "Enter", false)));
+      check "Alt+Enter opens the editing context menu in a comment draft without a block row"
+        (match (Popups_state.get popup).Popups_state.cm with
+         | Some cm -> cm.block_id = "comment-draft" && cm.highlighted <> None
+         | None -> false);
+      Popups_state.close_cm popup;
       reset_editor ();
       send_selection_key "m";
       check "m without a selected block does not open a context menu"
