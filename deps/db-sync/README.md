@@ -164,10 +164,12 @@ pnpm test:node-adapter
 ### Page history compatibility
 
 Build the Node adapter, CLI and Node DB worker in both checkouts. The master
-checkout supplies the original server and two unmodified clients. The test
-upgrades a temporary encrypted graph to the candidate service, exchanges
-offline edits, forces a rollback in history storage and checks that a new
-master client can still download the complete graph. All services run on
+checkout supplies the original server and two unmodified clients. Both
+client versions sync an encrypted graph before and after the server upgrade
+and exchange offline edits. One scenario forces a rollback in history storage.
+The other runs the master server again, writes an edit, then upgrades again.
+Both check that a fresh master client can download the complete graph and
+that all three checksums agree. All services run on
 loopback with a disposable test issuer. To run from `deps/db-sync`, use
 
 ```bash

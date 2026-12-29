@@ -681,7 +681,7 @@ let resolve_rows as_of_rows later_only current_rows : state_row list =
 type ref_resolver =
   { resolver_repo : string
   ; resolver_source : string
-  ; resolver_version : int
+  ; resolver_version : int option
   ; resolver_db : db
   ; resolver_cache : (string, Wire.t option) Hashtbl.t
   }
@@ -743,8 +743,11 @@ let prefetch_uuids resolver uuids =
   in
   if missing <> [] then begin
     let as_of, later_only =
-      boundary_query ~columns:boundary_columns resolver.resolver_repo
-        ~source:resolver.resolver_source missing ~version:resolver.resolver_version
+      match resolver.resolver_version with
+      | None -> [], Hashtbl.create 0
+      | Some version ->
+          boundary_query ~columns:boundary_columns resolver.resolver_repo
+            ~source:resolver.resolver_source missing ~version
     in
     let by_uuid = Hashtbl.create (List.length as_of) in
     List.iter (fun r -> Hashtbl.replace by_uuid r.state_uuid r) as_of;
@@ -1462,7 +1465,7 @@ let temporal_page_title repo ~source ~version ~db page_uuid =
       else live_title_by_uuid db page_uuid
 
 let page_tree_wire repo ~(db : db) ~source ~page_eid ~page_uuid ~cache_epoch ~version : Wire.t * Wire.t =
-  let resolver = make_ref_resolver repo ~source ~version ~db in
+  let resolver = make_ref_resolver repo ~source ~version:(Some version) ~db in
   let tree =
     rows_for_version repo ~db ~source ~page_eid ~page_uuid ~cache_epoch ~version
     |> outline_tree_of_rows ~page_uuid
@@ -1479,17 +1482,20 @@ let preview_row_wire node =
     ; Wire.keyword "db/id", Wire.Int row.state_eid
     ]
 
-let page_preview_wire repo ~(db : db) ~source ~page_eid ~page_uuid ~cache_epoch ~version : Wire.t * string option =
-  let outline =
-    rows_for_version ~slim:true repo ~db ~source ~page_eid ~page_uuid ~cache_epoch ~version
-    |> outline_tree_of_rows ~page_uuid
+let page_preview_wire repo ~(db : db) ~source ~page_eid ~page_uuid ~head_version ~version : Wire.t * string option =
+  let rows, title =
+    if version = head_version then current_state_rows db ~page_eid, live_title_by_uuid db page_uuid
+    else
+      rows_for_version ~slim:true repo ~db ~source ~page_eid ~page_uuid ~cache_epoch:head_version ~version,
+      temporal_page_title repo ~source ~version ~db page_uuid
   in
+  let outline = outline_tree_of_rows ~page_uuid rows in
   let rec add_flat node acc =
     let acc = preview_row_wire node :: acc in
     List.fold_left (fun acc child -> add_flat child acc) acc node.outline_children
   in
   ( Wire.Array (List.rev (List.fold_left (fun acc node -> add_flat node acc) [] outline))
-  , temporal_page_title repo ~source ~version ~db page_uuid )
+  , title )
 
 let clear repo =
   let db = History_store.db repo in

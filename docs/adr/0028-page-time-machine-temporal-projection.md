@@ -34,6 +34,13 @@ return HTTP 503 until the graph receives a fresh snapshot. Ordinary sync
 continues. Installing a replacement snapshot clears local history coverage,
 including on receipt-based repairs.
 
+The server writes `history-head` alongside `t` in graph-local metadata.
+An older server can advance `t` without updating this marker, or clear both
+markers during snapshot replacement while leaving history tables in place.
+When reopening a populated projection, a missing or mismatched marker signals
+a gap. The server checks for gaps after asynchronous sync admission and
+immediately before reading history.
+
 ### 1. Compact 10-column schema with uniform `version = 0` baselines
 
 The sync server stores the following ten columns in `history_entity_version`.
@@ -127,7 +134,8 @@ property areas.
 The sync server exposes:
 
 - `GET /sync/:graph-id/history/page`: page version metadata (including
-  `username` from `tx_log`) and activation `baseline-version`.
+  `username` from `tx_page`) and activation `baseline-version`. When the last
+  checkpoint fills a batch, the following response can contain only the baseline.
 - `GET /sync/:graph-id/history/page-projection?page=...&after=...&limit=...`:
   version-boundary paginated projection rows (default `limit = 512`, ~1.5 MiB
   byte cap, returning `has-more` and `next-after`). `after = 0` includes
@@ -146,7 +154,8 @@ have different meanings. For example, a worker that has covered transaction
 12 with checkpoint 10 still open resumes after 9 when the head advances.
 Within a single download it follows the response's pagination cursor.
 
-The worker gathers page rows and their referenced entities for one server
+At the current head, both previews and full reads use the confirmed graph.
+For earlier versions the worker gathers page rows and their referenced entities for one server
 head, including references from unchanged live members. It decrypts titles
 and loads large title objects before publication. Only the initiating graph
 generation can publish. Rows, reference metadata, coverage and pruning

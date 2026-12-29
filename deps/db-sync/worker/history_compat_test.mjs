@@ -52,10 +52,17 @@ async function eventually(check) {
 }
 
 const masterRoot = process.env.MASTER_ROOT && resolve(process.env.MASTER_ROOT);
-test("master and current clients keep syncing through a history failure", {
+const options = {
   skip: !masterRoot && "Set MASTER_ROOT to a built master checkout",
   timeout: 120000,
-}, async t => {
+};
+
+test("master and current clients keep syncing through a history failure", options,
+  t => verifySync(t, "rollback"));
+test("master and current clients keep syncing across server downgrade and re-upgrade", options,
+  t => verifySync(t, "downgrade"));
+
+async function verifySync(t, scenario) {
   const dir = await mkdtemp(join(tmpdir(), "history-sync-"));
   const { issuer, token } = await fixture(t);
   const candidate = resolve(import.meta.dirname, "../../..");
@@ -149,13 +156,21 @@ test("master and current clients keep syncing through a history failure", {
   await master("upsert page --page Both");
   await add(master, "Initial");
   const id = (await check(master))["graph-id"];
-  await master("server stop");
-  await stop();
-
-  await start(candidate);
-  await master("sync start" + pwd);
   await download(current);
   await check(master, current);
+  await add(current, "BeforeUpgrade");
+  await check(master, current);
+  async function switchServer(root) {
+    await current("server stop");
+    await master("server stop");
+    await stop();
+    await start(root);
+    await master("sync start" + pwd);
+    await current("sync start" + pwd);
+    await check(master, current);
+  }
+
+  await switchServer(candidate);
   await add(current, "FromCurrent");
   await check(master, current);
   await master("sync stop");
@@ -167,7 +182,9 @@ test("master and current clients keep syncing through a history failure", {
   const file = join(dir, "data/graphs", id, "db.sqlite");
   const db = new DatabaseSync(file);
   const page = db.prepare("select page_uuid from tx_page limit 1").get().page_uuid;
-  db.exec("create trigger fail_history before insert on history_entity_version begin select raise(rollback,'test projection failure'); end");
+  if (scenario === "rollback") {
+    db.exec("create trigger fail_history before insert on history_entity_version begin select raise(rollback,'test projection failure'); end");
+  }
   db.close();
   const history = () => fetch(base + "/sync/" + id + "/history/page-projection?page=" + page,
     { headers: { Authorization: "Bearer " + token } });
@@ -175,8 +192,10 @@ test("master and current clients keep syncing through a history failure", {
   assert.equal(response.status, 200);
   const projection = await response.json();
   assert.ok(projection["open-version"] > 0);
-  await add(master, "DuringFault");
+  if (scenario === "downgrade") await switchServer(masterRoot);
+  await add(master, "FromMaster");
   await check(master, current);
+  if (scenario === "downgrade") await switchServer(candidate);
   assert.equal((await history()).status, 503);
   await add(current, "AfterFault");
   await download(fresh);
@@ -191,4 +210,4 @@ test("master and current clients keep syncing through a history failure", {
   } finally {
     journal.close();
   }
-});
+}

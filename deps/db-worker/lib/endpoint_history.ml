@@ -121,25 +121,34 @@ let rec last_item = function
   | [ x ] -> Some x
   | _ :: rest -> last_item rest
 
-let append_baseline_wire ~limit rows baseline_version =
-  if rows = [] || List.length rows >= limit then rows
+let append_baseline_wire ~before ~limit rows baseline_version =
+  if List.length rows >= limit then rows
   else
     match baseline_version, Option.bind (last_item rows) wire_version_t with
+    | Some baseline, None when rows = [] && baseline >= 0 && baseline <= before ->
+        [ baseline_version_wire baseline ]
     | Some baseline, Some oldest_t when baseline >= 0 && baseline < oldest_t ->
         rows @ [ baseline_version_wire baseline ]
     | _ -> rows
 
-let local_versions_with_baseline repo ~source ~page_uuid ~limit versions =
+let local_versions_with_baseline repo ~source ~page_uuid ~before ~limit versions =
   let rows = List.map version_info_wire versions in
-  if versions = [] || List.length versions >= limit then rows
+  if List.length versions >= limit then rows
   else
-    match last_item versions with
+    let oldest =
+      match versions with
+      | [] ->
+          History_store.page_versions repo ~source ~page_uuid ~before:(before + 1) ~limit:1
+          |> List.find_opt (fun (v : History_store.version_info) -> v.version = before + 1)
+      | _ -> last_item versions
+    in
+    match oldest with
     | Some oldest ->
         let baseline =
           History_store.page_baseline_version repo ~source ~page_uuid
             ~oldest_t:oldest.version
         in
-        append_baseline_wire ~limit rows baseline
+        append_baseline_wire ~before ~limit rows baseline
     | None -> rows
 
 let list_page_history args =
@@ -158,7 +167,7 @@ let list_page_history args =
             History_sync.fetch_page_versions repo ~page_uuid:uuid ~before ~limit
             >>= fun (rows, baseline_version) ->
             let rows =
-              append_baseline_wire ~limit (List.map server_version_wire rows) baseline_version
+              append_baseline_wire ~before ~limit (List.map server_version_wire rows) baseline_version
             in
             Db_worker_effect.pure (Wire.Array rows)
           else
@@ -169,13 +178,13 @@ let list_page_history args =
             Db_worker_effect.pure
               (Wire.Array
                  (local_versions_with_baseline repo ~source:ctx.source
-                    ~page_uuid:uuid ~limit versions)))
+                    ~page_uuid:uuid ~before ~limit versions)))
 
 let temporal_tree repo (ctx : history_context) page_ref (page : entity) target =
   let page_uuid = Option.value (page_uuid_of_entity page) ~default:"" in
   if target = ctx.head_version then
     let resolver =
-      History_temporal.make_ref_resolver repo ~source:ctx.source ~version:target ~db:ctx.db
+      History_temporal.make_ref_resolver repo ~source:ctx.source ~version:None ~db:ctx.db
     in
     let page_wire = History_temporal.temporal_page_wire resolver page_uuid in
     let tree = Endpoint_read.page_blocks_tree_wire ctx.db (Some page_ref) (Wire.Map []) in
@@ -215,7 +224,7 @@ let temporal_preview repo (ctx : history_context) page target =
   let page_uuid = Option.value (page_uuid_of_entity page) ~default:"" in
   Db_worker_effect.pure
     (History_temporal.page_preview_wire repo ~db:ctx.db ~source:ctx.source
-       ~page_eid:page.id ~page_uuid ~cache_epoch:ctx.head_version ~version:target)
+       ~page_eid:page.id ~page_uuid ~head_version:ctx.head_version ~version:target)
 
 let get_page_history_preview args =
   let repo = repo_arg args in

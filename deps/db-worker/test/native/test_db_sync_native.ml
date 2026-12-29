@@ -3526,7 +3526,7 @@ let test_temporal_projection_lazy_baseline_compact_and_prune () =
         let rows, _ =
           History_temporal.page_preview_wire test_repo ~db
             ~source:History_store.source_local ~page_eid ~page_uuid
-            ~cache_epoch:db.max_tx ~version:v
+            ~head_version:db.max_tx ~version:v
         in
         history_preview_titles rows
       in
@@ -3585,11 +3585,11 @@ let test_temporal_projection_first_edit_exposes_baseline () =
       in
       History_temporal.record_local_tx_report ~created_at:ts1 test_repo r1;
       let v1 = r1.db_after.max_tx in
-      let list_versions page_uuid =
+      let list_versions ?(before = Wire.Nil) ?(limit = 50) page_uuid =
         let res =
           await_wire
             (Endpoint_history.list_page_history
-               [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Nil; Wire.Int 50 ])
+               [ Wire.String test_repo; Wire.Uuid page_uuid; before; Wire.Int limit ])
         in
         match res with
         | Wire.Array rows ->
@@ -3608,6 +3608,9 @@ let test_temporal_projection_first_edit_exposes_baseline () =
       in
       check "first edit exposes pre-edit baseline at version 0"
         (list_versions existing_page_uuid = [ (v1, false); (0, true) ]);
+      check "a full page of versions leaves the baseline for the next request"
+        (list_versions ~limit:1 existing_page_uuid = [ (v1, false) ]
+         && list_versions ~limit:1 ~before:(Wire.Int (v1 - 1)) existing_page_uuid = [ (0, true) ]);
       let baseline_version_wire =
         await_wire
           (Endpoint_history.get_page_history_version
@@ -3979,7 +3982,15 @@ let test_temporal_projection_paginated_hydration_and_reset () =
       check "hydrated version 0 resolves before-all" (titles_at 0 = [ "before-all" ]);
       check "hydrated version 1 resolves step-1" (titles_at 1 = [ "step-1" ]);
       check "hydrated version 3 resolves final" (titles_at 3 = [ "final" ]);
+      mark_graph_remote conn;
+      ignore (Datascript.transact_conn conn
+        [ Add (Entity_id block_eid, "block/title", String "received from master") ]);
       Sync_client_op.set_meta client_db "local-tx" "4";
+      let args = [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Int 4 ] in
+      let head_preview = await_wire (Endpoint_history.get_page_history_preview args) in
+      check "head preview uses the received edit even when a previous version is cached"
+        (Option.map history_preview_titles (Wire.get "rows" head_preview)
+         = Some [ "received from master" ]);
       with_pages ~head:4
         (fun req ->
           check "incremental fetch replays the mutable checkpoint" (String.ends_with ~suffix:"after=2" req.url);

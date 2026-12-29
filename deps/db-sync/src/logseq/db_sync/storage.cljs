@@ -13,7 +13,7 @@
    [logseq.db.frontend.schema :as db-schema]))
 
 (def ^:private text-encoder (js/TextEncoder.))
-(def ^:private text-decoder (js/TextDecoder.))
+(def ^:private text-decoder (js/TextDecoder. "utf-8" #js {:ignoreBOM true}))
 (def ^:private compress-min-chars 256)
 
 (defn- compress-text [value]
@@ -116,7 +116,14 @@
                         "child_uuid TEXT not null,"
                         "first_version INTEGER not null,"
                         "primary key (parent_uuid, child_uuid)"
-                        ") without rowid;")))
+                        ") without rowid;"))
+  ;; A server without history can advance the journal or replace a snapshot
+  ;; without clearing the projection tables.
+  (common/sql-exec sql
+                   (str "insert or ignore into sync_meta (key, value)"
+                        " select 'history-gap', '0' where exists (select 1 from history_entity_version)"
+                        " and not exists (select 1 from sync_meta h join sync_meta t on t.value = h.value"
+                        " where h.key = 'history-head' and t.key = 't')")))
 
 (defonce ^:private unavailable-history (js/WeakSet.))
 
@@ -251,8 +258,8 @@
                    (str v)))
 
 (defn history-ready? [sql]
-  (and (nil? (get-meta sql :history-gap))
-       (or (not (.has unavailable-history sql)) (try-init-history! sql))))
+  (and (or (not (.has unavailable-history sql)) (try-init-history! sql))
+       (nil? (get-meta sql :history-gap))))
 
 (defn reset-history! [sql]
   (try
@@ -274,7 +281,10 @@
       0)))
 
 (defn set-t! [sql t]
-  (set-meta! sql :t t))
+  (common/sql-exec sql
+                   (str "insert into sync_meta (key, value) values (?, ?), ('history-head', ?)"
+                        " on conflict(key) do update set value = excluded.value")
+                   "t" (str t) (str t)))
 
 (def ^:dynamic *history-writes* nil)
 
@@ -615,7 +625,10 @@
                           since-t))))
 
 (defn history-retention-before [sql created-before]
-  (or (some-> (select-one sql "select max(t) as version from tx_log where created_at < ?" created-before)
+  (or (some-> (select-one sql
+                          (str "select case when exists (select 1 from tx_log where created_at < ?)"
+                               " then (select max(t) from tx_log where created_at < ?) end as version")
+                          created-before created-before)
               (aget "version"))
       0))
 

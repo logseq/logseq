@@ -500,7 +500,7 @@
             page-uuid (random-uuid)
             pre-block-uuid (random-uuid)
             new-block-uuid (random-uuid)
-            long-title (apply str (repeat 40 "compressed-history-title-segment-"))
+            long-title (str "\uFEFF" (apply str (repeat 40 "compressed-history-title-segment-")))
             now-ms (atom 1000000)]
         (with-redefs [common/now-ms (fn [] @now-ms)]
           ;; Seed a pre-existing page and block outside the tx log (as in snapshot import).
@@ -597,6 +597,25 @@
         (is (= 7 (aget (first (common/get-sql-rows
                                (common/sql-exec sql "select contributor from tx_page where t = 7")))
                        "contributor")))))))
+
+(deftest history-does-not-cross-an-untracked-master-write-or-snapshot
+  (doseq [reset? [false true]]
+    (with-memory-sql
+      (fn [sql]
+        (let [conn (storage/open-conn sql)
+              page (random-uuid)]
+          (d/transact! conn [{:block/uuid page :block/name "page" :block/title "Old"}])
+          (storage/init-schema! sql)
+          (is (storage/history-ready? sql))
+          (when reset?
+            (doseq [table ["kvs" "tx_log" "sync_meta"]]
+              (common/sql-exec sql (str "delete from " table))))
+          (let [t (if reset? 1 2)]
+            (storage/append-tx! sql t "[]" (common/now-ms) nil nil)
+            (storage/set-meta! sql :t t)
+            (storage/init-schema! sql)
+            (is (false? (storage/history-ready? sql)))
+            (is (= t (storage/get-t sql)))))))))
 
 (deftest history-ddl-failure-does-not-block-master-journal
   (with-memory-sql
@@ -746,7 +765,12 @@
                         rp (sync-handler/handle-http
                             self (js/Request. (str "http://localhost/sync/graph-1/history/page?page=" page-uuid)))
                         rawp (.text rp)
-                        body-p (js->clj (js/JSON.parse rawp) :keywordize-keys true)]
+                        body-p (js->clj (js/JSON.parse rawp) :keywordize-keys true)
+                        last-page (sync-handler/handle-http
+                                   self (js/Request. (str "http://localhost/sync/graph-1/history/page?page="
+                                                          page-uuid "&before=0&limit=1")))
+                        last-body (.json last-page)]
+                  (is (= 0 (aget last-body "baseline-version")))
                   (is (= 200 (.-status r1) (.-status r2) (.-status re) (.-status rp)))
                   (is (= 3 (:head-version body-p)))
                   (is (= 3 (:open-version body1) (:open-version body2) (:open-version body-e)))
@@ -762,6 +786,29 @@
                   (storage/clear-history-tables! sql)
                   (is (empty? (storage/fetch-page-projection-rows sql (str page-uuid) 0)))
                   (is (empty? (storage/fetch-page-history-versions sql (str page-uuid) 10 0 50))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
+
+(deftest entity-history-projection-rechecks-history-after-admission-test
+  (async done
+    (-> (with-memory-sql-async
+          (fn [sql]
+            (let [conn (storage/open-conn sql)
+                  self #js {:sql sql :conn conn :schema-ready true}
+                  page-uuid (random-uuid)
+                  block-uuid (random-uuid)]
+              (d/transact! conn [{:db/id -1 :block/uuid page-uuid :block/name "pg" :block/title "PG"}
+                                 {:db/id -2 :block/uuid block-uuid :block/title "projected" :block/order "a0"
+                                  :block/page -1 :block/parent -1}])
+              (common/sql-exec sql "create trigger fail_history before insert on history_entity_version begin select raise(rollback, 'unavailable'); end")
+              (is (storage/history-ready? sql))
+              (let [pending (sync-handler/handle-http
+                             self (js/Request. (str "http://localhost/sync/graph-1/history/entity-projection?after=0&uuid=" block-uuid)))]
+                (d/transact! conn [[:db/add [:block/uuid block-uuid] :block/title "unprojected"]])
+                (is (= 2 (storage/get-t sql)))
+                (is (false? (storage/history-ready? sql)))
+                (p/let [response pending]
+                  (is (= 503 (.-status response))))))))
         (p/catch (fn [error] (is false (str error))))
         (p/finally done))))
 
