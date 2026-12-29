@@ -61,6 +61,57 @@ const state = await until('the isolated window', async () => {
 });
 await request('wait');
 
+if (!settings && !quickCapture && process.platform === 'linux') {
+  const key = (key, modifiers = []) => request('key', {key, modifiers});
+  const settingsStatus = async () => (await request('state')).settingsWindow;
+  const closeDetachedSettings = async () => {
+    const status = await settingsStatus();
+    if (status?.open && status.pid) {
+      try { process.kill(status.pid, 'SIGKILL'); } catch (error) {
+        if (error.code !== 'ESRCH') throw error;
+      }
+      await until('the detached Settings window to close', async () => !(await settingsStatus())?.open);
+      await delay(150);
+    }
+  };
+  const expectActivation = async (description, activate) => {
+    await closeDetachedSettings();
+    await activate();
+    const status = await until(`${description} to open detached Settings`, async () => {
+      const status = await settingsStatus();
+      return status?.open && status.repo === state.repo && status;
+    });
+    await delay(150);
+    assert.equal((await settingsStatus())?.pid, status.pid,
+      `${description} should leave the detached Settings process alive`);
+  };
+
+  await expectActivation('Ctrl+, outside editing', () => key(',', ['Ctrl']));
+
+  await expectActivation('command palette Return', async () => {
+    await key('p', ['Ctrl', 'Shift']);
+    await request('wait');
+    await request('type', {text: 'Toggle settings'});
+    await request('wait', {cmdkQuery: 'Toggle settings'});
+    await key('Return');
+  });
+
+  await expectActivation('command palette click', async () => {
+    await key('p', ['Ctrl', 'Shift']);
+    await request('wait');
+    await request('type', {text: 'Toggle settings'});
+    await request('wait', {cmdkQuery: 'Toggle settings'});
+    await request('click', {target: {cmdkItemKey: 'cmd-ui/toggle-settings'}});
+  });
+
+  await expectActivation('toolbar More Settings item', async () => {
+    await request('click', {target: {identifier: 'toolbar-dots-btn'}});
+    await until('the Settings menu item', async () => (await nodes({kind: 'menu-item', text: 'Settings'})).length);
+    await request('click', {target: {kind: 'menu-item', text: 'Settings'}});
+  });
+  await closeDetachedSettings();
+}
+
 if (quickCapture) {
   const draft = await until('the quick capture editor to have focus without a click', async () => {
     const {editing} = await request('state');

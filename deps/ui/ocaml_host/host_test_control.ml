@@ -529,7 +529,8 @@ let page ~include_blocks (page : Model.page) =
      ; "title", `String page.page_title ]
      @ if include_blocks then [ "blocks", `List (List.map block page.page_blocks) ] else [])
 
-let state (model : Model.t) ~include_blocks ~max_string_bytes ~route ~frame ~selected_text =
+let state (model : Model.t) ~include_blocks ~max_string_bytes ~route ~frame ~selected_text
+    ~settings_window =
   let bounded value =
     match max_string_bytes with
     | None -> value
@@ -558,6 +559,7 @@ let state (model : Model.t) ~include_blocks ~max_string_bytes ~route ~frame ~sel
     "frame", `Int frame; "phase", `String phase;
     "repo", json_option json_string model.repo; "route", `String route;
     "routeAnchor", json_option json_string (Ui_services.nav_hash_query_param "anchor");
+    "settingsWindow", settings_window;
     "rtc", rtc;
     "page", json_option (page ~include_blocks) model.route_page;
     "journals", `List (List.map (page ~include_blocks) model.journals);

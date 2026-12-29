@@ -8405,9 +8405,14 @@ let () =
     | State (include_blocks, max_string_bytes) ->
         Native_embed.with_entry_lock (fun () ->
           let app = Option.get !Native_embed.current_app in
+          let settings_window = match Settings_window.status () with
+            | Settings_window.Open { pid; repo } ->
+                `Assoc [ "open", `Bool true; "pid", `Int pid; "repo", `String repo ]
+            | Settings_window.Closed -> `Assoc [ "open", `Bool false ]
+          in
           Some (state (Lui_app.model app) ~include_blocks ~max_string_bytes
                   ~route:(Router.route_path ()) ~frame:!frame
-                  ~selected_text:(selected_text ())))
+                  ~selected_text:(selected_text ()) ~settings_window))
     | Click (target, mouse_button, modifiers) ->
         let matching = Lui_store.preorder store |> List.filter_map (fun id ->
           if matches store target id then

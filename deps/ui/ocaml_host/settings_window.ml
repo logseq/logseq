@@ -2,7 +2,15 @@
    and commands cross the pipe. Preferences stay in the locked profile. *)
 
 type child = { pid : int; repo : string; control : Unix.file_descr }
+
+type status = Closed | Open of { pid : int; repo : string }
+
 let current : child option ref = ref None
+
+let status () =
+  match !current with
+  | Some child -> Open { pid = child.pid; repo = child.repo }
+  | None -> Closed
 
 let repo =
   match Array.find_index (( = ) "--settings-window") Sys.argv with

@@ -289,7 +289,10 @@ the running user with mode 0700. Use canonical paths and disposable data.
 The host binds a mode-0600 Unix socket named `control.sock` in the test
 directory. Startup fails if a socket already occupies that path.
 Child windows use the same isolated profile. The socket belongs to the
-host process started with the opt-in.
+host process started with the opt-in. The main host's `state` response
+reports the detached Settings child as `settingsWindow` with `open`,
+`pid` and `repo` fields, because that window is a separate process and
+does not appear in the main window's semantic tree.
 
 After building the host and worker, run this from the repository root in
 an X11 session. For a private display, run the shell under
