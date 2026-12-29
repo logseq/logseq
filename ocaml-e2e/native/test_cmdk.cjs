@@ -1,4 +1,5 @@
 const { test } = require('node:test');
+const { randomUUID } = require('node:crypto');
 const assert = require('node:assert/strict');
 const { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { dirname, join } = require('node:path');
@@ -171,6 +172,79 @@ test('native-workspace-number', () => withHost(async fixture => {
   }), { mode: 0o600 });
 } }));
 
+for (const [surface, tiled, selection] of [
+  ['main editor', false, false],
+  ['pane editor', true, false],
+  ['pane selection', true, true],
+]) {
+  test('focused block navigation in ' + surface, () => withHost(async fixture => {
+    const send = (op, args) => request(fixture, op, args);
+    const nodes = async () => (await send('tree', { visible: true })).nodes;
+    const { repo, journals } = await waitFor('journal', 15000, async () => {
+      const state = await send('state');
+      return state.journals.length && state;
+    });
+    const kw = kw => ({ kw });
+    const op = kw('insert-blocks');
+    const opts = { map: [[kw('outliner-op'), op], [kw('sibling?'), false], [kw('keep-uuid?'), true]] };
+    const block = (uuid, title) => ({ map: [['block/uuid', uuid], ['block/title', title]] });
+    const insert = (parent, blocks) => send('invoke', {
+      name: 'thread-api/apply-outliner-ops', args: [repo, [[op, [blocks, parent, opts]]], opts],
+    });
+    const parent = { uuid: randomUUID() }, root = { uuid: randomUUID() };
+    await insert({ uuid: journals[0].uuid }, [block(parent, 'Research notes')]);
+    await insert(parent, [block(root, 'Working outline')]);
+    const count = 40;
+    const title = i => 'Project note ' + i;
+    const ids = Array.from({ length: count }, () => ({ uuid: randomUUID() }));
+    await insert(root, ids.map((id, i) => block(id, title(i + 1))));
+    if (tiled) {
+      await waitFor('split pane', 5000, async () => (await nodes()).some(n => n.identifier === 'pane-2-minimize'));
+      await send('click', { target: { identifier: 'pane-2-minimize' } });
+    }
+    await send('navigate', { path: '#/page/' + root.uuid });
+    const find = text => waitFor(text, 5000, async () => (await nodes()).find(n => n.text === text));
+    const key = key => send('key', { key });
+    const crumb = await find('Research notes');
+    if (!tiled) {
+      // With no prior selection, Up should mount and reveal the last child.
+      await key('Up');
+      await find(title(count));
+      assert.deepEqual((await send('state')).selected, [ids.at(-1).uuid]);
+      await key('Escape');
+      await key('Down');
+      await find('Research notes');
+      assert.deepEqual((await send('state')).selected, [root.uuid]);
+    }
+    const steady = await find(title(4));
+    await send('click', { target: { id: (await find(title(1))).id } });
+    const at = i => waitFor(title(i), 5000, async () => {
+      const state = await send('state');
+      return selection ? state.selected.includes(ids[i - 1].uuid) : state.editing?.text === title(i);
+    });
+    await waitFor('first editor', 5000, async () => (await send('state')).editing?.text === title(1));
+    if (selection) await key('Escape');
+    await at(1);
+    await key('Down');
+    await at(2);
+    assert.equal((await find(title(4))).rect.y, steady.rect.y);
+    for (let i = 2; i < count; i++) await key('Down');
+    await at(count);
+    const { rect: port } = (await nodes()).find(n => n.identifier === 'main-content-container');
+    const last = await find(title(count));
+    assert.ok(last.rect.y + last.rect.height * 2 <= port.y + port.height, 'Keep space after the final block');
+    for (let i = 0; i < count; i++) await key('Up');
+    await waitFor('focused root', 5000, async () => {
+      const state = await send('state');
+      return selection ? state.selected.includes(root.uuid) : state.editing?.text === 'Working outline';
+    });
+    const restored = await find('Research notes');
+    assert.equal(restored.rect.y, crumb.rect.y);
+    await send('click', { target: { id: restored.id } });
+    await waitFor('parent block', 5000, async () => (await send('state')).page?.uuid === parent.uuid);
+  }, tiled ? { prepare: dir => prepare(dir) } : {}));
+}
+
 test('native workspace opens the requested page over a saved Pages tab', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const visible = async () => (await send('tree', { visible: true })).nodes;
@@ -193,7 +267,8 @@ test('native workspace opens the requested page over a saved Pages tab', () => w
     initialHash: '#/?graph-repo=' + encodeURIComponent(repo) + '&page=' + journal.uuid,
     expectedRoute: '/page/' + journal.uuid,
   });
-  assert.equal((await send('state')).page?.uuid, journal.uuid);
+  await waitFor('requested page loaded after restart', 5000, async () =>
+    (await send('state')).page?.uuid === journal.uuid);
   await waitFor('requested page in the restored tab', 5000, async () =>
     (await visible()).some(n => n.text === journal.title + ' · Contents'));
 }, { prepare }));
