@@ -6028,6 +6028,9 @@ let test_move_block_chord (h : host) =
                       Test_check.block "b2" "middle"; Test_check.block "b3" "last" ];
         reset_editor ();
         install_worker ~repo:h.repo h;
+        let before_move = !S.before_row_move and retained = ref None in
+        S.before_row_move := (fun ~scope uuid ->
+          retained := Some (scope, uuid, Option.map snd (S.find_parent_in_scope ~scope uuid)));
         let key = if up then "ArrowUp" else "ArrowDown" in
         if editing then (
           set_editing ~uuid:"b2" ~buffer:"middle" ~caret:3 ~base:"middle";
@@ -6048,6 +6051,9 @@ let test_move_block_chord (h : host) =
               stop_propagation = (fun () -> ()); stop_immediate = (fun () -> ()) });
         let* () = h.wait_ms 25 in
         let* () = settle h 40 in
+        S.before_row_move := before_move;
+        check "a move retains the original row before its position changes"
+          (!retained = if moves then Some ("main", "b2", Some 1) else None);
         let expected_move = moves in
         check (Printf.sprintf "move chord mac=%b meta=%b alt=%b editing=%b up=%b"
             mac meta alt editing up)
