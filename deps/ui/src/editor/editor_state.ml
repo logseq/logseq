@@ -1124,9 +1124,14 @@ let sync_edit_markup () =
           | Some b -> markup_of_display_type b.Model.block_display_type
           | None -> e.model.Edit_model.markup
         in
-        let model = Edit_model.set_markup e.model markup in
-        if model != e.model then begin
-          set (fun st -> { st with editing = Some (with_model e model) });
+        if e.model.Edit_model.markup <> markup then begin
+          set (fun st ->
+              match st.editing with
+              | Some current when current.uuid = e.uuid && current.epoch == e.epoch ->
+                  let model = Edit_model.set_markup current.model markup in
+                  if model == current.model then st
+                  else { st with editing = Some (with_model current model) }
+              | _ -> st);
           !edit_markup_changed e.uuid
         end
     | None -> ()
