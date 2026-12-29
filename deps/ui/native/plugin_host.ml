@@ -389,7 +389,7 @@ let open_pdf_viewer (_ : Js.Json.t) (_ : Js.Json.t) (_ : Js.Json.t)
 
 type read_plugin = Plugin_runner.t
 let load_read_plugin = Plugin_runner.start_read
-let unload_read_plugin = Plugin_runner.close
+let unload_read_plugin = Plugin_runner.discard
 
 type command_plugin = { id : string; generation : int; runner : Plugin_runner.t;
   failed_panes : (string, int) Hashtbl.t;
@@ -429,8 +429,9 @@ let load_command_plugin ~renderers ~id ~grants ~source =
       | Some _ | None -> () in
     let activation = Plugin_runner.start_commands ~renderers ~id ~grants ~source in
     Ui_task.create ~cancel:(fun () ->
-      Option.iter (fun plugin -> Plugin_runner.close plugin.runner) !slot;
-      Ui_task.cancel activation; remove (); bump ())
+      remove ();
+      Ui_task.cancel_or_dispose activation (Result.iter Plugin_runner.discard);
+      bump ())
       (fun ~resolve ~reject ->
         ignore (Ui_task.catch
           (Ui_task.bind activation (fun result ->
@@ -440,7 +441,7 @@ let load_command_plugin ~renderers ~id ~grants ~source =
                   let reserved = match Hashtbl.find_opt command_plugins key with
                     | Some live -> live == slot | None -> false in
                   if not reserved then begin
-                    Plugin_runner.close runner; Error Plugin_protocol.Cancelled
+                    Error Plugin_protocol.Cancelled
                   end else begin
                     let plugin = { id=key; generation; runner; failed_panes=Hashtbl.create 4; pending_reveals=Hashtbl.create 4 } in
                     slot := Some plugin;
@@ -451,24 +452,21 @@ let load_command_plugin ~renderers ~id ~grants ~source =
           (fun error -> remove (); reject error; Ui_task.resolve ())))
   end
 
-let unload_command_plugin plugin =
-  Plugin_runner.close plugin.runner;
-  (* Surface ownership ends with the runtime. A crash/unload must not leave
-     a popup cell pointing at a dead plugin: the overlay would remain open
-     (or reappear anchored to nothing) with no live event or focus owner. *)
-  (match !(Popup_visible.st) with
-   | Some cell ->
-       (match Runtime.signal_get cell with
-        | Some (open_id, _, _) when open_id = plugin.id ->
-            Runtime.signal_set cell None
-        | _ -> ())
-   | None -> ());
+let retire_command_plugin shutdown plugin =
+  shutdown plugin.runner;
   (match Hashtbl.find_opt command_plugins plugin.id with
   | Some slot when Option.fold ~none:false
       ~some:(fun live -> live.generation = plugin.generation) !slot ->
-      Hashtbl.remove command_plugins plugin.id
+      Hashtbl.remove command_plugins plugin.id;
+      Option.iter (fun cell ->
+        match Runtime.signal_get cell with
+        | Some (open_id, _, _) when open_id = plugin.id -> Runtime.signal_set cell None
+        | _ -> ()) !(Popup_visible.st)
   | Some _ | None -> ());
   bump ()
+
+let close_command_plugin = retire_command_plugin Plugin_runner.close
+let unload_command_plugin = retire_command_plugin Plugin_runner.discard
 
 (* global fan-out to every live plugin's subscriptions of the kind.
    Graph events are rate-limited: tx batches land many times per second
@@ -626,17 +624,11 @@ let fire_db_hooks payload =
       let blocks = entries "blocks" and deleted = entries "deleted" in
       let report = match Wire.get payload "tx-data" with
         | Some (Wire.Array datoms) when List.length blocks + List.length deleted <= 512 ->
-            (* Preserve attribute namespaces in IDatom tuples. The entity
-               converter normally strips the block/ prefix from keywords. *)
-            let datom = function
-              | Wire.Array (eid :: Wire.Keyword attr :: rest) ->
-                  Wire.Array (eid :: Wire.String (":" ^ attr) :: rest)
-              | value -> value in
             let meta = Option.value (Wire.get payload "tx-meta") ~default:(Wire.Map []) in
             let value = Json.Object [
               "blocks", Sdk_convert.json_of_wire (Wire.Array (List.map snd blocks));
               "deletedBlockUuids", Sdk_convert.json_of_wire (Wire.Array (List.map fst deleted));
-              "txData", Sdk_convert.json_of_wire (Wire.Array (List.map datom datoms));
+              "txData", Sdk_convert.tx_data_json datoms;
               "txMeta", Sdk_convert.json_of_wire meta] in
             (match Plugin_protocol.validate_value value with Ok () -> Some value | Error _ -> None)
         | _ -> None in
@@ -812,13 +804,6 @@ let portable_commands () =
           (Plugin_runner.commands plugin.runner) @ result
     | Some _ | None -> result) command_plugins []
 
-let portable_chrome () =
-  Hashtbl.fold (fun _id slot result ->
-    match !slot with
-    | Some plugin when Plugin_runner.current plugin.runner ->
-        Plugin_runner.chrome plugin.runner @ result
-    | Some _ | None -> result) command_plugins []
-
 type portable_chrome_item = {
   chrome_plugin_id : string;
   chrome_descriptor : Plugin_protocol.chrome_descriptor;
@@ -868,13 +853,13 @@ let invoke_chrome ?writes ?event_args ~id ~key services reads =
       let invocation = Plugin_runner.invoke_chrome ?writes ?event_args plugin.runner ~key services reads in
       Ui_task.create ~cancel:(fun () ->
         Ui_task.cancel invocation;
-        if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin)
+        if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin)
         (fun ~resolve ~reject ->
           ignore (Ui_task.catch
             (Ui_task.bind invocation (fun result ->
-              if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin;
+              if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin;
               resolve result; Ui_task.resolve ()))
-            (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
+            (fun error -> close_command_plugin plugin; reject error; Ui_task.resolve ())))
 
 let command_instance handle =
   let id = Plugin_protocol.plugin_id_value (Plugin_protocol.command_plugin handle) in
@@ -902,13 +887,13 @@ let invoke_command ?writes handle services reads =
       let invocation = Plugin_runner.invoke ?writes plugin.runner ~key services reads in
       Ui_task.create ~cancel:(fun () ->
         Ui_task.cancel invocation;
-        if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin)
+        if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin)
         (fun ~resolve ~reject ->
           ignore (Ui_task.catch
             (Ui_task.bind invocation (fun result ->
-              if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin;
+              if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin;
               resolve result; Ui_task.resolve ()))
-            (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
+            (fun error -> close_command_plugin plugin; reject error; Ui_task.resolve ())))
 
 (* portable plugin management surface: every live instance with its
    settings schema and effective values, for the plugins view *)
@@ -1169,13 +1154,13 @@ let invoke_surface_event ?writes ~id ~slot ~args services reads =
       let invocation = Plugin_runner.invoke_event ?writes plugin.runner ~slot ~args services reads in
       Ui_task.create ~cancel:(fun () ->
         Ui_task.cancel invocation;
-        if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin)
+        if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin)
         (fun ~resolve ~reject ->
           ignore (Ui_task.catch
             (Ui_task.bind invocation (fun result ->
-              if not (Plugin_runner.current plugin.runner) then unload_command_plugin plugin;
+              if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin;
               resolve result; Ui_task.resolve ()))
-            (fun error -> unload_command_plugin plugin; reject error; Ui_task.resolve ())))
+            (fun error -> close_command_plugin plugin; reject error; Ui_task.resolve ())))
 
 let send_pane_event plugin (slot, key, event) =
   (* Failed creations have no instance to suspend or resume. Only Retry

@@ -45,7 +45,8 @@ let page_items (p : Model.page) =
     if p.page_built_in || String.lowercase_ascii p.page_title = "contents"
        || Ui_services.env_publishing () then []
     else
-      [ icon_item ~destructive:true "del" (I18n.t "page/delete") "trash" (fun () ->
+      [ icon_item ~destructive:true ~data_attrs:["data-page-action", "delete"]
+          "del" (I18n.t "page/delete") "trash" (fun () ->
             match p.page_uuid with
             | Some u ->
                 (* cljs: permanent wording for class/property entities
@@ -70,7 +71,8 @@ let page_items (p : Model.page) =
                   ~on_confirm:(fun () ->
                     if Runtime.repo () = repo then
                       ignore (Page_ops.delete u)) ()
-            | None -> ()) ]
+            | None -> ())
+        |> Ui_components.with_props [Ui_components.Prop.foreground "inherit"] ]
   in
   let fav =
     match Plugin_slots.favorites (), p.page_uuid with

@@ -1795,6 +1795,10 @@ let on_buffer_change ?before t ~deleted uuid =
   let title_input = title_editing uuid in
   match edit_model uuid with
   | None -> ()
+  | Some m when not m.Edit_model.markup ->
+      (match (get t).ac with
+       | Some ac when ac.auuid = uuid -> close_ac t
+       | _ -> ())
   | Some m ->
       let v = m.Edit_model.source in
       let pos, stop = Editor_actions.sel_span_of m in
@@ -1971,7 +1975,13 @@ let on_caret_move uuid =
        | _ -> ())
   | None -> ()
 
+let on_edit_markup_changed uuid =
+  match edit_model uuid with
+  | Some m when not m.Edit_model.markup -> close_ac_attached uuid
+  | _ -> ()
+
 let () = Editor_state.caret_changed := on_caret_move
+let () = Editor_state.edit_markup_changed := on_edit_markup_changed
 
 (* ---- events ---- *)
 

@@ -22,6 +22,7 @@ let with_shell shell _context model_source _send : t =
   Runtime.install_appearance_guard ~scope:ctx.Lui_ui.ui_state_scope;
   Settings_state.ensure ctx;
   Settings_state.bind_journal_format ctx model_source;
+  Editor_state.bind_edit_markup ctx.ui_scope model_source;
   Rtc_flows.bind_editor_presence ctx model_source;
   ignore (Outline_viewport_state.ensure ctx model_source);
   (Ui_parts.string_prop Lui_protocol.FontFamily

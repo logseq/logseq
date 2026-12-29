@@ -894,7 +894,7 @@
  :flashcard/select-cards "Select cards"
  :flashcard/shortcut-tooltip "Shortcut: {1}"
 
- :flashcard.empty/desc "You can add \"{1}\" to any block to turn it into a card or trigger \"/cloze\" to add some clozes."
+ :flashcard.empty/desc "You can add \"{1}\" to any block to turn it into a card, then trigger \"/cloze\" inside that card to add some clozes."
  :flashcard.empty/no-due-desc "You've reviewed all the cards for this query. Come back later or practice again now."
  :flashcard.empty/no-due-title "No cards due"
  :flashcard.empty/title "Time to create a card!"

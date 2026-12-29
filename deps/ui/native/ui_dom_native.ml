@@ -406,8 +406,25 @@ let next_interval_id () =
   decr interval_next;
   !interval_next
 
+(* Return to the app mailbox after the scene has been painted. A zero
+   timeout can run in the same mailbox turn as the edit. *)
+let pending_paint = Queue.create ()
+let has_pending_paint () = not (Queue.is_empty pending_paint)
+let waiting_for_layout = ref false
+let frame_painted ~layout_current =
+  (* Viewport feedback can require a follow-up layout. Yield once, so
+     continuous scrolling cannot starve pending work. *)
+  if not layout_current && has_pending_paint () && not !waiting_for_layout then
+    waiting_for_layout := true
+  else begin
+    waiting_for_layout := false;
+    Queue.iter Host.enqueue pending_paint;
+    Queue.clear pending_paint
+  end
+
 let timers : Ui_services.timers =
-  { Ui_services.timeout = (fun f ms -> Host.set_timeout f ms)
+  { Ui_services.after_paint = (fun f -> Queue.add f pending_paint)
+  ; timeout = (fun f ms -> Host.set_timeout f ms)
   ; clear_timeout = (fun id -> Host.clear_timeout id)
   ; interval =
       (fun f ms ->

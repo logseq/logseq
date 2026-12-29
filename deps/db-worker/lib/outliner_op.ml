@@ -426,6 +426,14 @@ let would_create_embed_cycle db host blocks =
       Option.exists (fun id -> Db_reference.IdSet.mem id (Lazy.force ancestors)) target)
     blocks
 
+let view_owner_missing db blocks =
+  List.exists
+    (fun block ->
+      match Block_map.ref_attr block "logseq.property/view-for" with
+      | Some owner_ref -> Option.is_none (entity db owner_ref)
+      | None -> false)
+    blocks
+
 (* apply-insert-blocks-op! *)
 let apply_insert_blocks_op ~prepared conn (blocks : Wire.t list)
     (target_block_id : Wire.t) (opts : Wire.t) : Wire.t option =
@@ -439,7 +447,16 @@ let apply_insert_blocks_op ~prepared conn (blocks : Wire.t list)
   | None -> None
   | Some target_block ->
       let blocks = List.map block_map_of_wire blocks in
-      if would_create_embed_cycle db target_block.id blocks then
+      let insert_opts = insert_opts_of opts in
+      if view_owner_missing db blocks then
+        (* Views are derived UI state. When the owner is deleted before
+           the write reaches the worker, cancel the stale write in the
+           same transaction boundary instead of committing an orphan view
+           or surfacing a dangling lookup-ref failure. Canonical sync
+           replay can rewrite the operation metadata to insert-blocks, so
+           the view ownership invariant must decide cancellation. *)
+        None
+      else if would_create_embed_cycle db target_block.id blocks then
         Some (Wire.Map [Wire.Keyword "embed-cycle?", Wire.Bool true])
       else
         (* Planned trees already contain resolved references. Parsing again
@@ -447,7 +464,6 @@ let apply_insert_blocks_op ~prepared conn (blocks : Wire.t list)
         let prepare = if refs_resolved then Fun.id else attach_title_page_refs conn in
         let blocks = List.map prepare blocks in
         let target_bm = Block_map.of_entity target_block in
-        let insert_opts = insert_opts_of opts in
         let r =
           Outliner_core.insert_blocks_conn conn blocks target_bm
             insert_opts (block_map_of_wire opts)

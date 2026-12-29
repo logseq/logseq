@@ -890,7 +890,7 @@
  :flashcard/select-cards "选择卡片"
  :flashcard/shortcut-tooltip "快捷键：{1}"
 
- :flashcard.empty/desc "你可以给任意块添加“{1}”将其变为闪卡，或使用“/cloze”添加填空。"
+ :flashcard.empty/desc "你可以给任意块添加“{1}”将其变为闪卡，然后在其中使用“/cloze”添加填空。"
  :flashcard.empty/no-due-desc "该查询的所有卡片都已复习完毕。稍后再来看看，或现在再练习一遍。"
  :flashcard.empty/no-due-title "没有待复习的卡片"
  :flashcard.empty/title "来创建一张闪卡吧！"

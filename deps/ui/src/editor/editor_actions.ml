@@ -1016,14 +1016,15 @@ let focus_or_enter_edit ?submit_on_enter ?reopen ~scope uuid caret =
       request_focus uuid e.S.model.Edit_model.caret
   | _ -> enter_edit ?submit_on_enter ?reopen ~scope uuid caret
 
+let committed_caret (e : S.editing) =
+  Ops.caret_after_title_trim e.uuid e.buffer e.model.caret
+
 (* Dialogs capture the editing record before their host commits and unmounts
    the textarea. Re-enter through the same session semantics used by search
    cancellation: transient owners recreate themselves and regular editors keep
    Enter behavior plus the post-trim logical caret. *)
 let restore_editing_session (e : S.editing) =
-  let caret =
-    Ops.caret_after_title_trim e.S.uuid e.S.buffer e.S.model.Edit_model.caret
-  in
+  let caret = committed_caret e in
   match e.S.reopen with
   | Some reopen -> reopen caret
   | None ->
@@ -1548,11 +1549,12 @@ let visible_scope ~scope ~matches ~target =
 
 (* Follow a moved row only while the original editor or selection still owns
    it. Check the refreshed outline because a rejected or no-op move stays put. *)
-let follow_move ~scope ~destination ~original ~owner uuid =
+let follow_move ?reveal ~scope ~destination ~original ~owner uuid =
   let editing = S.editing () and selected = S.selected () in
   let outline = S.selection_owner_scope scope in
-  fun () ->
-    if destination <> owner || scope <> outline then begin
+  let moved_scope () =
+    if destination = owner && scope = outline then Some scope
+    else
       let matches row =
         let block = row.Outliner_projection.block in
         Model.block_has_uuid uuid block &&
@@ -1563,20 +1565,25 @@ let follow_move ~scope ~destination ~original ~owner uuid =
         match row.Outliner_projection.block.block_original with
         | None -> row.scope = destination
         | Some (_, host) -> host = destination in
-      match visible_scope ~scope:outline ~matches ~target with
-      | None -> ()
-      | Some destination when destination = scope -> ()
-      | Some destination ->
-        match editing, S.editing () with
-        | Some old, Some current when current.S.epoch == old.S.epoch
-            && current.scope = scope && current.uuid = uuid ->
+      visible_scope ~scope:outline ~matches ~target in
+  fun () ->
+    let show () = Option.iter !(S.scroll_key_into_view) reveal in
+    match editing, S.editing () with
+    | Some old, Some current when current.S.epoch == old.S.epoch
+        && current.scope = scope && current.uuid = uuid ->
+        Option.iter (fun destination ->
+          if destination <> scope then begin
             S.set (fun st -> {st with S.editing = Some {current with scope = destination};
               selection_scope = destination});
             request_focus uuid current.model.caret
-        | None, None when S.selection_scope () = scope && S.selected () == selected ->
-            S.set (fun st -> {st with S.selection_scope = destination; selected_hosts = S.Hosts.empty})
-        | _ -> ()
-    end
+          end;
+          show ()) (moved_scope ())
+    | None, None when S.selection_scope () = scope && S.selected () == selected ->
+        Option.iter (fun destination ->
+          if destination <> scope then
+            S.set (fun st -> {st with S.selection_scope = destination; selected_hosts = S.Hosts.empty});
+          show ()) (moved_scope ())
+    | _ -> ()
 
 (* Only predict a single run of siblings. The worker resolves physical
    ancestry for mixed selections, which can include other copies in embeds. *)
@@ -2853,14 +2860,15 @@ let move_blocks_up_down ?uuid up =
       | [] -> Js.Promise.resolve ()
       | focus :: _ ->
           let original, owner = S.selected_owner_in_scope ~scope focus in
+          let reveal = if up then focus else List.hd (List.rev uuids) in
           let uuids = List.map (structural_uuid ~scope) uuids in
           let edge = if up then original else List.hd (List.rev uuids) in
           let destination = move_destination ~scope:owner edge up in
-          let follow = follow_move ~scope ~destination ~original ~owner focus in
+          let follow = follow_move ~reveal ~scope ~destination ~original ~owner focus in
           let opts = move_history_opts ~scope ~destination ~original ~owner
               (Ops.op_opts "move-blocks-up-down") in
-          optimistic_structure_edit (fun blocks ->
-              Model.reorder_in_blocks blocks uuids (if up then `Up else `Down));
+          optimistic_structure_edit ~before_publish:(fun () -> !(S.before_row_move) ~scope reveal)
+            (fun blocks -> Model.reorder_in_blocks blocks uuids (if up then `Up else `Down));
           let* saves =
             match uuid with
             | Some uuid ->
@@ -4891,7 +4899,10 @@ let move_to_neighbor ?(vertical_navigation = false) ~horizontal ~up ~position or
   let edit ~scope ~field uuid =
     (* Reveal the destination before replacing the current editor so the
        next frame already includes the new focus. *)
-    if Platform.desktop && vertical_navigation && Option.is_some (focused_outliner_root scope) then
+    let page_outline () =
+      if S.is_page_scope scope then Option.is_some (Runtime.model ()).Model.route_page
+      else Option.exists (fun source -> source.S.source_kind = S.Outliner) (S.block_source scope) in
+    if Platform.desktop && vertical_navigation && page_outline () then
       !(S.scroll_key_into_view) uuid;
     enter_edit_at ~vertical_navigation ~scope ~submit_on_enter:field uuid position;
     Some (Arrow_nav_block uuid) in
@@ -5332,7 +5343,9 @@ let quick_add () =
 
 (* Meta+Shift+. zoom: cljs keeps the zoomed block in edit mode across the
    redirect (state/set-editing-block-id! before redirect-to-page!) *)
-let pending_zoom : string option ref = ref None
+let pending_zoom : (string * int * string option) option ref = ref None
+
+let edit_after_navigation ?scope ?(caret = -1) uuid = pending_zoom := Some (uuid, caret, scope)
 
 let zoom_container uuid = "zoom-" ^ uuid
 
@@ -5342,7 +5355,7 @@ let zoom_to uuid =
      branch); a plain bullet click never re-enters the editor *)
   pending_zoom :=
     (match S.editing () with
-     | Some e when e.uuid = uuid -> Some uuid
+     | Some e when e.uuid = uuid -> Some (uuid, committed_caret e, None)
      | _ -> None);
   (* the zoomed block is the zoom container's root — it expands there
      while its page-level collapse stays *)
@@ -5351,7 +5364,7 @@ let zoom_to uuid =
      route-block for block entities *)
   Ui_services.nav_set_hash (Runtime.nav_hash ("#/page/" ^ uuid))
 
-let edit_after_navigation uuid = pending_zoom := Some uuid
+let has_pending_zoom () = Option.is_some !pending_zoom
 
 let consume_pending_zoom () =
   let z = !pending_zoom in
@@ -5362,8 +5375,8 @@ let consume_pending_zoom () =
    parent (block zoom or its page) while keeping the block in edit mode;
    editing on a plain page is a no-op; otherwise history.back *)
 let zoom_out () =
-  match S.editing_uuid () with
-  | Some edit_u -> (
+  match S.editing () with
+  | Some edit -> (
       match Runtime.route () with
       | Model.Block_zoom uuid -> (
           match Runtime.capture_reload_origin () with
@@ -5379,7 +5392,7 @@ let zoom_out () =
                     | Some pu ->
                         (* Publish the editor handoff only with its owned
                            navigation; unrelated routes must not consume it. *)
-                        pending_zoom := Some edit_u;
+                        edit_after_navigation ~caret:(committed_caret edit) edit.uuid;
                         Ui_services.nav_set_hash
                           (Runtime.nav_hash ("#/page/" ^ pu))
                     | None -> ());

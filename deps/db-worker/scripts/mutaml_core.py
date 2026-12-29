@@ -365,9 +365,13 @@ def main(argv: list[str]) -> int:
 
         report_json = DB_WORKER_ROOT / "mutaml-report.json"
         mutations_dir = DB_WORKER_ROOT / "_mutations"
+        runner_output_dir = mutations_dir / "lib"
         report_json.unlink(missing_ok=True)
-        if mutations_dir.exists():
-            shutil.rmtree(mutations_dir)
+        # Preserve all-module scan metadata and reports in sibling directories.
+        if runner_output_dir.is_symlink() or runner_output_dir.is_file():
+            runner_output_dir.unlink()
+        elif runner_output_dir.exists():
+            shutil.rmtree(runner_output_dir)
         test_command = shlex.quote(exe_text)
         run(
             [

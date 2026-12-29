@@ -802,13 +802,21 @@ let value_edit_view d prop : t =
       Js.Promise.resolve ()
     end
   in
-  let on_pick id = ignore (let* () = pick_value d prop id in read_selected ()) in
+  let on_pick id =
+    ignore
+      (Worker_client.recover_notification_rejection
+         (let* () = pick_value d prop id in
+          read_selected ()))
+  in
   let after_write task =
-    ignore (let* _ = task in
-      if owned () then (
-        S.refresh_all ();
-        if not (is_many prop) then close_current d);
-      read_selected ()) in
+    ignore
+      (Worker_client.recover_notification_rejection
+         (let* _ = task in
+          if owned () then (
+            S.refresh_all ();
+            if not (is_many prop) then close_current d);
+          read_selected ()))
+  in
   let write_new value = if owned () then
     after_write (D.batch_set_property ~block_uuids:(owners d) ~ident:(ident_of prop) ~value) in
   if not (List.mem ty ["checkbox"; "date"; "datetime"; "asset"])

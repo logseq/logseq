@@ -195,8 +195,10 @@ val on_window_close :
 val on_edit_exit : (scope:string -> string -> unit) -> unit
 val notify_edit_exit : scope:string -> string -> unit
 val caret_changed : (string -> unit) ref
+val edit_markup_changed : (string -> unit) ref
 val premeasured_model : Edit_model.t option ref
 val scroll_key_into_view : (string -> unit) ref
+val before_row_move : (scope:string -> string -> unit) ref
 val defer_init : (t -> t) -> unit
 val ensure : Lui_ui.ui_context -> unit
 type collapse_view = {
@@ -345,6 +347,8 @@ val embedded_occurrence_scope :
 val original_uuid_in_scope : scope:string -> String.t -> String.t
 val local_asset_file : string -> Model.block -> string option
 val find : String.t -> Model.block option
+val is_source_block : Model.block -> bool
+val bind_edit_markup : Signal.scope -> 'a Signal.signal -> unit
 type occurrence_registry = {
   source : editing option Signal.signal;
   listeners : (string, (unit -> unit) list) Hashtbl.t;

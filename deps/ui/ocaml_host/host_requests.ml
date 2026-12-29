@@ -1336,6 +1336,25 @@ let flush_pending_multi_click e =
           end
       | _ -> ()
 
+let rec scroll_parent store node =
+  match Lui_store.parent store node with
+  | Some parent when Ui.scrollable store parent -> Some parent
+  | Some parent -> scroll_parent store parent
+  | None -> None
+
+let reveal_focused_editor (e : env) editor =
+  match scroll_parent e.store editor with
+  | Some port when (e.rect_of editor).h > (e.rect_of port).h ->
+      (* Aligning an oversized editor to its bottom can hide the insertion point. *)
+      let view = e.rect_of port in
+      (match laid_out_editor_caret e with
+       | Some caret when caret.y < view.y ->
+           Ui.scroll_by e.ui e.store port (caret.y -. view.y)
+       | Some caret when caret.y +. caret.h > view.y +. view.h ->
+           Ui.scroll_by e.ui e.store port (caret.y +. caret.h -. view.y -. view.h)
+       | _ -> [])
+  | _ -> Ui.scroll_show e.ui e.store editor
+
 let flush_pending_focus ~restore_editor =
   match !env with
   | None -> ()
@@ -1358,7 +1377,7 @@ let flush_pending_focus ~restore_editor =
           if not (Lui_scene.rect_empty (Rects.get e.rects editor)) then begin
             pending_focus_reveal := None;
             let epoch = Ui.scroll_epoch e.ui in
-            e.apply_actions (Ui.scroll_show e.ui e.store editor);
+            e.apply_actions (reveal_focused_editor e editor);
             if Ui.scroll_epoch e.ui <> epoch then e.repaint ()
           end
         | _ -> ())
@@ -1519,16 +1538,11 @@ let save_download ~binary parsed =
         log "download save failed: %s" (Printexc.to_string error))
 
 let scroll_into_view ~(rect_of : int -> Lui_scene.rect) ui store (id, edge) =
-  let rec scroll_parent node =
-    match Lui_store.parent store node with
-    | Some parent when Ui.scrollable store parent -> Some parent
-    | Some parent -> scroll_parent parent
-    | None -> None in
   let nearest () = Ui.scroll_show ui store id in
   match edge with
   | None -> nearest ()
   | Some edge ->
-      match scroll_parent id with
+      match scroll_parent store id with
       | None -> []
       | Some port ->
           let viewport = rect_of port and target = rect_of id in

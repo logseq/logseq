@@ -697,7 +697,9 @@ let ops : Ui_services.dom =
   }
 
 let timers : Ui_services.timers =
-  { Ui_services.timeout = (fun f ms -> set_timeout_js f ms)
+  { Ui_services.after_paint = (fun f ->
+      Web_dom.request_animation_frame (fun () -> ignore (set_timeout_js f 0)))
+  ; timeout = (fun f ms -> set_timeout_js f ms)
   ; clear_timeout = (fun id -> clear_timeout_js id)
   ; interval = (fun f ms -> set_interval_js f ms)
   ; clear_interval = (fun id -> clear_interval_js id)

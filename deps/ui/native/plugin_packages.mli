@@ -1,14 +1,4 @@
-type loaded =
-    Command of Plugin_host.command_plugin * Plugin_manifest.t
-  | Read of Plugin_host.read_plugin * Plugin_manifest.t
-  | Theme
-type package = {
-  mutable manifest : Plugin_manifest.t;
-  mutable dir : string;
-  mutable loaded : loaded option;
-  mutable load_error : string option;
-  mutable attempted_stamp : (Plugin_manifest.t * (float * int) option) option;
-}
+type package
 type scan_error = { scan_dir : string; scan_error : string; }
 val theme_changed : (unit -> unit) ref
 val refresh_active_theme : unit -> unit

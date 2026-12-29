@@ -5109,7 +5109,7 @@ let () = with_test_entry (fun () ->
   Logseq_editor.register registry;
   let initial = {Model.initial with left_sidebar_open=true} in
   let page = {initial with route=Model.Page "tab-position"} in
-  Chrome.set_window_controls ~maximized:(Some false);
+  Chrome.set_window_controls (Some (Drawn false));
   Host.set_titlebar_left 80.;
   let previous_source = !Runtime.model_source in
   let app = Lui_app.create_with_extensions backend registry page
@@ -5207,14 +5207,14 @@ let () = with_test_entry (fun () ->
         (!requests = [name ^ "\n"]) in
     press "window-minimize";
     press "window-maximize";
-    Chrome.set_window_controls ~maximized:(Some true);
+    Chrome.set_window_controls (Some (Drawn true));
     ignore (Lui_app.flush app);
     Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
     press "window-restore";
     press "window-close";
     let st = Option.get (Sidebar_state.current ()) in
     let viewport = Signal.get_state st.viewport_w and dock = Signal.get_state st.left_width in
-    let resize width sidebar =
+    let layout_toolbar width sidebar =
       Signal.set st.viewport_w width;
       Signal.set st.left_width 460.;
       ignore (Lui_app.send app {page with left_sidebar_open=sidebar});
@@ -5224,7 +5224,9 @@ let () = with_test_entry (fun () ->
       ignore (Lui_app.dispatch_event app
         (FrameChanged (toggle "toolbar-space", 0., 0., r.w /. 3., r.h /. 3.)));
       ignore (Lui_app.flush app);
-      Lui_layout.sync ~scale:3. ~width:(width *. 3.) ~height:1200. layout store;
+      Lui_layout.sync ~scale:3. ~width:(width *. 3.) ~height:1200. layout store in
+    let resize width sidebar =
+      layout_toolbar width sidebar;
       let rects = Lui_window.Rects.create () in
       List.iter (fun id -> Option.iter (Hashtbl.replace rects id)
         (Lui_layout.rect layout id)) (Lui_store.preorder store);
@@ -5248,6 +5250,34 @@ let () = with_test_entry (fun () ->
     resize 640. true;
     resize 160. false;
     resize 1440. false;
+    let native_caption width height =
+      Chrome.set_window_controls (Some (Native {width; height}));
+      ignore (Lui_app.flush app);
+      Lui_layout.sync ~scale:3. ~width:4320. ~height:1200. layout store;
+      List.iter (fun name ->
+        check ("System captions must not duplicate " ^ name)
+          (Lui_store.find_identifier store name = None))
+        ["window-minimize"; "window-maximize"; "window-restore"; "window-close"];
+      let split = bounds "split-add" in
+      check (Printf.sprintf "Split at %.1f,%.1f w %.1f overlaps %dx%d caption" split.x split.y split.w width height)
+        (split.w > 0. && (split.y >= float height *. 3.
+          || split.x +. split.w <= 4320. -. float width *. 3.));
+      split in
+    let inline = native_caption 147 31 in
+    check "System caption buttons fit beside the toolbar" (inline.y < 48. *. 3.);
+    layout_toolbar 240. true;
+    check "The floating sidebar stays below native controls on narrow windows"
+      ((bounds "nav-fwd").y >= 31. *. 3.);
+    layout_toolbar 240. false;
+    check "The toolbar moves below native controls on narrow windows"
+      ((bounds "split-add").y >= 31. *. 3.);
+    layout_toolbar 1440. false;
+    let zoomed = native_caption 294 62 in
+    check "Zooming out moves the toolbar below taller system controls" (zoomed.y >= 62. *. 3.);
+    let fullscreen = native_caption 0 0 in
+    check "Fullscreen reclaims the native caption space"
+      (fullscreen.y = inline.y && fullscreen.x > inline.x);
+    Chrome.set_window_controls (Some (Drawn true));
     Signal.set st.viewport_w viewport;
     Signal.set st.left_width dock;
     ignore (Lui_app.flush app);
@@ -5708,7 +5738,7 @@ let () = with_test_entry (fun () ->
   ignore (Lui_app.dispose app);
   Runtime.model_source := previous_source;
   Host.set_titlebar_left 0.;
-  Chrome.set_window_controls ~maximized:None;
+  Chrome.set_window_controls None;
   print_endline "native shell resize bounds: OK")
 
 let () = with_test_entry (fun () ->

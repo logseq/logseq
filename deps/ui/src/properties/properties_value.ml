@@ -582,23 +582,24 @@ let create_node prop text =
 
 let new_node ?(on_created = fun _ _ -> ()) ctx row ~close text =
   ignore
-    (let* res =
-       create_node (D.row_prop row) text
-     in
-     match D.create_result_uuid res with
-       | Some uuid -> (
-           let* id = D.db_id_of_uuid uuid in
-           match id with
-           | Some id ->
-               let* _ = select_reference ctx row id in
-               ctx.refresh ();
-               (* master value.cljs swaps the created entity into the
-                  open picker's selected choices before closing *)
-               on_created id (String.trim text);
-               close ();
-               Js.Promise.resolve ()
-           | None -> Js.Promise.resolve ())
-       | None -> Js.Promise.resolve ())
+    (Worker_client.recover_notification_rejection
+       (let* res =
+          create_node (D.row_prop row) text
+        in
+        match D.create_result_uuid res with
+          | Some uuid -> (
+              let* id = D.db_id_of_uuid uuid in
+              match id with
+              | Some id ->
+                  let* _ = select_reference ctx row id in
+                  ctx.refresh ();
+                  (* master value.cljs swaps the created entity into the
+                     open picker's selected choices before closing *)
+                  on_created id (String.trim text);
+                  close ();
+                  Js.Promise.resolve ()
+              | None -> Js.Promise.resolve ())
+          | None -> Js.Promise.resolve ()))
 
 (* ---------- views ---------- *)
 
@@ -2368,23 +2369,25 @@ let open_node_picker ~context ~anchor_id ~ident ~many ~table_view ctx row =
              && origin = (Runtime.repo (), Runtime.route ()) in
            let close () = if alive () then S.remove_view_overlay key in
            on_pick := (fun id ->
-             ignore (let* block = D.entity_by_uuid ctx.block_uuid in
-               let value = Option.value (D.getf (D.untag block) ident) ~default:W.Nil in
-               let* keys = reference_keys value in
-               if not (alive ()) then Js.Promise.resolve () else
-                 let id_key = "entity-" ^ string_of_int id in
-                 let remove = many && List.mem id_key keys in
-                 let* _ = if remove then
-                   D.delete_property_value ~block_uuid:ctx.block_uuid ~ident ~value:(W.Int id)
-                 else select_reference ctx row id in
-                 if alive () then (
-                   Runtime.signal_set selected (if remove then List.filter ((<>) id_key) keys
-                     else if many then id_key :: keys else [id_key]);
-                   if not many || (table_view && remove
-                     && List.length (D.value_elems !opening_value) <= 1)
-                   then close ());
-                 ctx.refresh ();
-                 Js.Promise.resolve ()));
+             ignore
+               (Worker_client.recover_notification_rejection
+                  (let* block = D.entity_by_uuid ctx.block_uuid in
+                   let value = Option.value (D.getf (D.untag block) ident) ~default:W.Nil in
+                   let* keys = reference_keys value in
+                   if not (alive ()) then Js.Promise.resolve () else
+                     let id_key = "entity-" ^ string_of_int id in
+                     let remove = many && List.mem id_key keys in
+                     let* _ = if remove then
+                       D.delete_property_value ~block_uuid:ctx.block_uuid ~ident ~value:(W.Int id)
+                     else select_reference ctx row id in
+                     if alive () then (
+                       Runtime.signal_set selected (if remove then List.filter ((<>) id_key) keys
+                         else if many then id_key :: keys else [id_key]);
+                       if not many || (table_view && remove
+                         && List.length (D.value_elems !opening_value) <= 1)
+                       then close ());
+                     ctx.refresh ();
+                     Js.Promise.resolve ())));
            let load () =
              let opening, initial_choices, on_search, expand =
                node_items_source ~block_uuid:ctx.block_uuid

@@ -1631,18 +1631,41 @@ let test_db_listener_transact_writes_updated_page_mirror_test () =
       Db_listener.listen_db_changes repo conn
         ~handler_keys:[ "markdown-mirror" ];
       ignore (mirror_page db page ());
-      (* cljs (ldb/transact! conn [{...}] {:outliner-op :save-block}) —
-         the deferred listener queues the mirror job; flush drains it. *)
-      ignore
-        (Db_tx.transact conn
-           ~tx_meta:[ "outliner-op", Keyword "save-block" ]
-           [ Entity
-               { db_id = Some (Entity_id block.id)
-               ; attrs = [ "block/title", One_value (String "after") ] } ]);
-      ignore (flush_repo ());
-      check_file "db-listener transact writes updated mirror"
-        (page_path "pages/Page A.md")
-        (Some (page_marker page_uuid ^ "\n\n- after")))
+      let callbacks = Queue.create () in
+      let timer () = { Native_test_hooks.cancelled = false } in
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun _ callback ->
+          Queue.push callback callbacks;
+          timer ())
+        ~set_interval:(fun _ _ -> timer ());
+      Fun.protect
+        ~finally:(fun () -> Native_test_hooks.restore_timers ())
+        (fun () ->
+          let queued_job_count () =
+            match Hashtbl.find_opt MM.queued_page_jobs repo with
+            | Some (_, jobs) -> Hashtbl.length jobs
+            | None -> 0
+          in
+          (* cljs (ldb/transact! conn [{...}] {:outliner-op :save-block}) —
+             the whole mirror listener is deferred; its timer queues the
+             mirror job, then flush drains it. *)
+          ignore
+            (Db_tx.transact conn
+               ~tx_meta:[ "outliner-op", Keyword "save-block" ]
+               [ Entity
+                   { db_id = Some (Entity_id block.id)
+                   ; attrs = [ "block/title", One_value (String "after") ] } ]);
+          Alcotest.(check int) "commit does not queue mirror work" 0
+            (queued_job_count ());
+          Alcotest.(check bool) "mirror drain timer scheduled" true
+            (not (Queue.is_empty callbacks));
+          if not (Queue.is_empty callbacks) then Queue.pop callbacks ();
+          Alcotest.(check int) "timer queues mirror work" 1
+            (queued_job_count ());
+          ignore (flush_repo ());
+          check_file "db-listener transact writes updated mirror"
+            (page_path "pages/Page A.md")
+            (Some (page_marker page_uuid ^ "\n\n- after"))))
 
 (* (deftest disabling-setting-drops-queued-mirror-work-test ...) *)
 let test_disabling_setting_drops_queued_mirror_work_test () =

@@ -274,6 +274,58 @@ let outcome_tag = function
   | Editor_cmds.Unknown c -> "unknown:" ^ c
   | Editor_cmds.No_target -> "no-target"
 
+let test_db_hooks () =
+  let repo = "logseq_db_hooks" and uuid = "00000000-0000-0000-0000-000000000099" in
+  let previous = !Runtime.read_model in
+  let capture : (string -> Js.Json.t -> unit) -> (unit -> unit) =
+    [%mel.raw {|function (receive) {
+      const prior = window.LSPluginCore;
+      window.LSPluginCore = {hookDb(name, payload) { receive(name, payload) }};
+      return () => { window.LSPluginCore = prior };
+    }|}] in
+  let events = ref [] in
+  let restore = capture (fun name data ->
+    events := (name, Json.get "txData" (Sdk_json.of_js data)) :: !events) in
+  let block_key = "hook:db:block_" ^ String.map (function '-' -> '_' | c -> c) uuid in
+  let hook method_name key =
+    ignore ((List.assoc method_name Plugin_host.api_methods)
+      (Js.Json.string "hooks") (Js.Json.string key) Js.Json.null Js.Json.null) in
+  Runtime.read_model := (fun () -> { Model.initial with repo = Some repo });
+  Fun.protect ~finally:(fun () ->
+    hook "uninstall_plugin_hook" "all"; restore (); Runtime.read_model := previous) (fun () ->
+      let fire tx =
+        events := [];
+        let open Wire in
+        let block = Map [kw "block/uuid", Uuid uuid] in
+        Plugin_host.fire_db_hooks (Map [kw "repo", String repo; kw "tx-data", tx;
+          kw "delta", Map [kw "blocks", Map [Uuid uuid, block]]]) in
+      let both value = !events = ["block:" ^ uuid, Some value; "changed", Some value] in
+      fire Wire.Nil;
+      check "no DB hook work without subscribers" (!events = []);
+      hook "install_plugin_hook" block_key;
+      fire Wire.Nil;
+      check "a block listener alone gets the change" (!events = ["block:" ^ uuid, Some (Json.Array [||])]);
+      hook "install_plugin_hook" "hook:db:changed";
+      fire Wire.(Array [Array [Int 4; kw "block/tags"; Int 5; Int 8; Bool true];
+                        Array [Int 4; kw "block/title"; String "old"; Int 8; Bool false]]);
+      check "DB and block hooks preserve datom attributes and retractions"
+        (both Json.(Array [|Array [|Number 4.; String ":block/tags"; Number 5.; Number 8.; Bool true|];
+                           Array [|Number 4.; String ":block/title"; String "old"; Number 8.; Bool false|]|]));
+      fire Wire.Nil;
+      check "oversized transactions keep the block notification" (both (Json.Array [||])))
+
+let test_webview_activation () =
+  let messages () =
+    let window = Stub_dom.rec_r (Stub_dom.window ()) in
+    List.length (List.filter (fun l -> l.Stub_dom.l_name = "message") window.listeners) in
+  let before = messages () in
+  let register id = Webview_host.register_builtin ~id ~name:id ~entry:(id ^ ".html") [] in
+  register "webview-first";
+  eqi "first webview installs its transport" (before + 1) (messages ());
+  Webview_host.detach "webview-first";
+  register "webview-second";
+  eqi "webviews share one transport" (before + 1) (messages ())
+
 let test_editor_cmds () =
   let clip = ref [] and reveals = ref [] and dialogs = ref []
   and picked = ref 0 and plugs = ref [] and reports = ref [] in
@@ -333,6 +385,8 @@ let test_editor_cmds () =
               f ();
               Runtime.read_model := prev_model;
               ignore (Fake_worker.install Test_drive.worker_handler);
+              test_db_hooks ();
+              test_webview_activation ();
               Js.log
                 (Printf.sprintf
                    "%d checks, %d failures, %d expected-failures, %d unexpected-passes"

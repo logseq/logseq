@@ -843,7 +843,38 @@ let macro_generation_lifecycle_probe () =
       Plugin_broker.release_macro_slot plugin key);
   Printf.printf "PASS macro generation lifecycle broker probe\n%!"
 
+let settings_upgrade_probe () =
+  let module B = Plugin_broker in
+  let broker = B.create () in
+  let plugin = get (plugin_id "upgrade") in
+  let session = B.open_session broker plugin [] in
+  let invocation = B.begin_invocation broker session
+    { current = (fun () -> true); get_editing_context = (fun () -> Ui_task.resolve (Error Unsupported)) } in
+  let call request =
+    let result = observe (B.dispatch broker session invocation request) in
+    flush (); get (Option.get !result) in
+  let schema = Json.(Array [|Array [|
+    Object ["key", String "flag"; "type", String "boolean"; "default", Bool false];
+    Object ["key", String "color"; "type", String "enum"; "choices", Array [|String "red"|];
+            "default", String "red"];
+    Object ["key", String "count"; "type", String "number"; "default", Number 0.];
+    Object ["key", String "unset"; "type", String "string"]|]|]) in
+  let previous = !B.settings_load_hook in
+  Fun.protect ~finally:(fun () -> B.settings_load_hook := previous) (fun () ->
+    B.settings_load_hook := (fun _ ->
+      ["flag", Json.String "false"; "color", String "green"; "count", Number 7.;
+       "unset", Bool true; "removed", String "old"]);
+    ignore (call (get (decode_request ~operation:38 schema))));
+
+  let expected = ["flag", Json.Bool false; "color", Json.String "red"; "count", Json.Number 7.] in
+  if call Get_settings <> Settings (Json.Object expected) then failwith "incompatible stored settings";
+  let snapshot = B.settings_snapshot broker session |> List.map (fun (entry,v) -> settings_key entry, v) in
+  if snapshot <> expected @ ["unset", Json.Null] then failwith "manager disagrees with SDK";
+  B.close_session broker session;
+  print_endline "PASS settings upgrades retain compatible values and use declared defaults"
+
 let () =
+  settings_upgrade_probe ();
   invocation_survival_probe ();
   callback_slot_probe ();
   host_method_probe ();

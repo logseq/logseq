@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "type": "module",
+  "sideEffects": ["./layout.js", "./flashcards.js", "./navigation.js"]
+}

@@ -49,7 +49,7 @@ let pending_index_sql =
   "create index if not exists idx_client_ops_pending_created on client_ops(kind, pending, created_at, id)"
 
 let failed_index_sql =
-  "create index if not exists idx_client_ops_failed on client_ops(id) where kind = 'tx' and failed = 1"
+  "create index if not exists idx_client_ops_failed_tx on client_ops(kind, failed) where kind = 'tx' and failed = 1"
 
 let asset_index_sql =
   "create index if not exists idx_client_ops_asset_uuid on client_ops(kind, asset_uuid)"
@@ -210,6 +210,7 @@ let ensure_schema (db : Sqlite.db) =
           [ "history_page_entity"; "history_parent_child" ];
         Sqlite.exec db ~sql:history_created_at_index_sql ~bind:[||];
         Sqlite.exec db ~sql:pending_index_sql ~bind:[||];
+        Sqlite.exec db ~sql:"drop index if exists idx_client_ops_failed" ~bind:[||];
         Sqlite.exec db ~sql:failed_index_sql ~bind:[||];
         Sqlite.exec db ~sql:asset_index_sql ~bind:[||];
         Sqlite.exec db ~sql:sync_conflicts_index_sql ~bind:[||]);

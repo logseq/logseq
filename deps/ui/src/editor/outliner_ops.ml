@@ -163,7 +163,7 @@ let markdown_heading_level s =
   then Some i
   else None
 
-let strip_markdown_heading s lvl =
+let heading_bounds s lvl =
   let rec start i =
     if i < String.length s
        && List.mem s.[i] [ ' '; '\t'; '\n'; '\r'; '\012' ]
@@ -171,13 +171,13 @@ let strip_markdown_heading s lvl =
     else i
   in
   let i = start 0 in
-  let after = i + lvl + 1 in
+  i, i + lvl + 1
+
+let strip_markdown_heading s lvl =
+  let i, after = heading_bounds s lvl in
   String.sub s 0 i ^ String.sub s after (String.length s - after)
 
-let is_source_block (block : Model.block) =
-  match block.block_display_type with
-  | Some ("code" | "math") -> true
-  | _ -> false
+let is_source_block = S.is_source_block
 
 let source_block uuid = Option.fold ~none:false ~some:is_source_block (S.find uuid)
 
@@ -193,16 +193,24 @@ let trim_char = function
   | ' ' | '\t' | '\r' | '\n' | '\012' -> true
   | _ -> false
 
+(* A stored blank first line must remain reachable with Backspace. *)
+let leading_break_at title i =
+  i < String.length title &&
+  (title.[i] = '\n' || (title.[i] = '\r' && i + 1 < String.length title && title.[i + 1] = '\n'))
+
 (* Map a caret in the pre-commit edit buffer onto the title that remains
-   after the editing boundary trim. The removed characters are ASCII
-   whitespace, so their width is one unit in both editor unit kinds. *)
+   after trimming and converting a Markdown heading to a property. *)
 let caret_after_title_trim uuid title caret =
   if source_block uuid then caret
   else begin
     let len = String.length title in
     if caret < 0 || caret > len then invalid_arg "caret_after_title_trim";
     let rec first i = if i < len && trim_char title.[i] then first (i + 1) else i in
-    let first = first 0 in
+    let first = match markdown_heading_level title with
+      | Some level ->
+          let _, after = heading_bounds title level in
+          if leading_break_at title after then after else first after
+      | None -> first 0 in
     if first = len then 0
     else begin
       let rec last i = if trim_char title.[i] then last (i - 1) else i in
@@ -1227,6 +1235,17 @@ let fetch_unlinked_exists ~stale:(is_stale : unit -> bool)
                 Js.Promise.resolve ()))
   | _ -> ()
 
+(* Optimistic structure edits already splice each mounted outline.
+   Mirror only accepted worker results here, in the route's flush. *)
+let publish_pane_blocks_hook : (base:Model.page -> Model.page -> unit) ref =
+  ref (fun ~base:_ _ -> ())
+
+let publish_refreshed_page ?owner ~base page =
+  Runtime.publish_together (fun () ->
+    send_refresh ?owner (Action.Page_loaded page);
+    if Option.exists ((==) page) (Runtime.model ()).route_page then
+      !publish_pane_blocks_hook ~base page)
+
 (* Refresh calls pile up during rapid editing (each op's
    apply_and_refresh plus remote sync-db-changes). Every refresh that
    lands runs a full reconcile, and a reparented row is dropped+recreated
@@ -1241,7 +1260,7 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
     let* () = Quick_add_state.refresh ~current () in
     if current () then after () else Js.Promise.resolve ())
   else match context.Model.repo, context.Model.route_page with
-  | Some repo, Some page -> (
+  | Some repo, Some base -> (
       let reserved =
         match owner with
         | None -> incr Runtime.load_gen; true
@@ -1257,13 +1276,13 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
       if not reserved then Js.Promise.resolve () else (
       fetch_unlinked_exists
         ~stale:(fun () -> not (current ()))
-        page;
+        base;
       let blocks_p =
-        match context.route, page.Model.page_uuid with
+        match context.route, base.Model.page_uuid with
         | Model.Block_zoom _, Some u ->
             let* v = fetch_zoom_blocks repo u in
-            blocks_of_tree_wire_for ~current repo page v
-        | _ -> fetch_page_blocks_for ~current repo page
+            blocks_of_tree_wire_for ~current repo base v
+        | _ -> fetch_page_blocks_for ~current repo base
       in
       (let* blocks = blocks_p in
       (* a newer refresh superseded this fetch — a stale apply
@@ -1271,9 +1290,9 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
       if not (current ()) then Js.Promise.resolve ()
       else
         let page =
-          { page with
+          { base with
             Model.page_blocks =
-              Model.merge_blocks page.Model.page_blocks blocks
+              Model.merge_blocks base.Model.page_blocks blocks
           }
         in
         let* page =
@@ -1293,7 +1312,7 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
            refetch was in-flight — never
            overwrite the new route's page *)
         Ui_services.perf_mark "refresh:page-loaded";
-        send_refresh ?owner (Action.Page_loaded page);
+        publish_refreshed_page ?owner ~base page;
         (* Page_loaded advances the authoritative context once. A further
            transition during publication must not restore old history. *)
         if current () then after () else Js.Promise.resolve ()
@@ -1789,7 +1808,7 @@ let apply_queued ?owner _page delta =
                             | Some current -> current == base | None -> false) ->
                         let t0 = ms () in
                         Ui_services.perf_mark "splice:page-loaded";
-                        send_refresh ?owner (Action.Page_loaded page);
+                        publish_refreshed_page ?owner ~base page;
                         if perf then Printf.eprintf "[perf] op.send %.1fms\n%!" (ms () -. t0)
                     | _ -> ());
                    Ui_task.resolve (a, touched, deltas))
@@ -2365,10 +2384,7 @@ let title_for_edit (title : string) : string Js.Promise.t =
 let title_on_entry uuid title =
   if source_block uuid then Js.Promise.resolve title
   else
-    (* A stored blank first line must remain reachable with Backspace. *)
-    let leading_break = String.starts_with ~prefix:"\n" title
-                        || String.starts_with ~prefix:"\r\n" title in
-    title_for_edit (if leading_break then title else String.trim title)
+    title_for_edit (if leading_break_at title 0 then title else String.trim title)
 
 (* parse (uuid, title) pairs into save ops, prepend to rest, apply +
    splice the response delta *)

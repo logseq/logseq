@@ -1948,8 +1948,13 @@ let test_page_menu () =
         ~finally:(fun () -> ignore (Lui_app.dispose menu.S.app))
         (fun () ->
           S.flush menu;
-          check "normal page menu offers delete"
-            (List.mem (I18n.t "page/delete") (menu_texts ()));
+          let item label =
+            List.find (fun node -> texts node = Some (I18n.t label)) (M.all_nodes menu.S.tree)
+          in
+          let delete = item "page/delete" in
+          check "Delete page uses the normal menu color until hovered"
+            (M.string_prop delete "foreground" = M.string_prop (item "export/page") "foreground"
+             && M.string_prop delete "hover-foreground" = Some Ui_theme.Semantic.danger_text);
           check "normal page menu offers export"
             (List.mem (I18n.t "export/page") (menu_texts ()));
           check "normal page menu offers publish"
