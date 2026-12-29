@@ -2867,8 +2867,8 @@ let move_blocks_up_down ?uuid up =
           let follow = follow_move ~reveal ~scope ~destination ~original ~owner focus in
           let opts = move_history_opts ~scope ~destination ~original ~owner
               (Ops.op_opts "move-blocks-up-down") in
-          optimistic_structure_edit (fun blocks ->
-              Model.reorder_in_blocks blocks uuids (if up then `Up else `Down));
+          optimistic_structure_edit ~before_publish:(fun () -> !(S.before_row_move) ~scope reveal)
+            (fun blocks -> Model.reorder_in_blocks blocks uuids (if up then `Up else `Down));
           let* saves =
             match uuid with
             | Some uuid ->

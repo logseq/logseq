@@ -365,6 +365,7 @@ let premeasured_model : Edit_model.t option ref = ref None
    the editing row back into the virtual window when its editor can't
    mount (the row scrolled out or an insert landed below the edge) *)
 let scroll_key_into_view : (string -> unit) ref = ref (fun _ -> ())
+let before_row_move : (scope:string -> string -> unit) ref = ref (fun ~scope:_ _ -> ())
 
 (* state transforms deferred until the first block_row mounts the state —
    an empty page mounts no rows, so click-to-add on .block-add-button must

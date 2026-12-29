@@ -198,7 +198,8 @@ type window_bounds =
   ; pinned : string list }
 
 type window_view =
-  { update : rect_of:(int -> (float * float * float) option)
+  { mounted_target : scope:string -> string -> int option
+  ; update : rect_of:(int -> (float * float * float) option)
       -> height:float -> top:float -> pinned:(int -> bool) -> reveal:(int * [ `Start | `End ] option -> unit)
       -> anchor:([ `Row of int | `End of int ] -> unit) -> at_end:bool -> fast:bool -> bool
   ; export_begin : unit -> unit
@@ -207,7 +208,10 @@ type window_view =
 let windows : window_view list ref = ref []
 let windowed_rows_enabled = ref false
 
-let enable_windowed_rows () = windowed_rows_enabled := true
+let enable_windowed_rows ~before_move =
+  windowed_rows_enabled := true;
+  Editor_state.before_row_move := (fun ~scope uuid ->
+    before_move (List.find_map (fun view -> view.mounted_target ~scope uuid) !windows))
 
 let update_windows ?(at_end = false) ?(fast = false) ?(top = 0.) ?(anchor = ignore) ~rect_of ~height ~pinned ~reveal () =
   let changed = List.fold_left (fun changed view ->
@@ -750,7 +754,10 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
       | None -> ()
     end
   in
-  let view = {update; export_begin; export_end} in
+  let mounted_target ~scope uuid =
+    Option.bind (Outliner_projection.key_for_uuid (Signal.get source) ~scope ~uuid)
+      (fun id -> Option.map (reveal_node id) (Hashtbl.find_opt mounted id)) in
+  let view = {mounted_target; update; export_begin; export_end} in
   windows := view :: !windows;
   Signal.on_dispose ctx.ui_scope (fun () ->
     windows := List.filter (fun registered -> registered != view) !windows);

@@ -91,6 +91,7 @@ type window_bounds = {
   pinned : string list;
 }
 type window_view = {
+  mounted_target : scope:string -> string -> int option;
   update :
     rect_of:(int -> (float * float * float) option) ->
     height:float ->
@@ -102,7 +103,7 @@ type window_view = {
   export_begin : unit -> unit;
   export_end : unit -> unit;
 }
-val enable_windowed_rows : unit -> unit
+val enable_windowed_rows : before_move:(int option -> unit) -> unit
 val update_windows :
   ?at_end:bool ->
   ?fast:bool ->
