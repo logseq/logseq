@@ -33,6 +33,24 @@ let req_url = Shared.req_url
 let on_close = Shared.on_close
 let read_body req = E.pure (Shared.read_body req)
 let read_body_buffer req = E.pure (Shared.read_body_buffer req)
-let write_head = Shared.write_head
-let write = Shared.write
-let res_end = Shared.res_end
+let disconnected_client_error error =
+  match error with
+  | Unix.Unix_error ((Unix.EPIPE | Unix.ECONNRESET), "write", _) -> true
+  | _ -> false
+
+(* Node response writes do not synchronously fail request handling when
+   the peer disconnects. Match that boundary here: once the client is
+   gone there is no useful error response to send, and surfacing EPIPE
+   would only cascade into write-after-end noise in the generic invoke
+   error path. *)
+let ignoring_disconnected_write f =
+  try f () with error when disconnected_client_error error -> ()
+
+let write_head res ~status ~headers =
+  ignoring_disconnected_write (fun () -> Shared.write_head res ~status ~headers)
+
+let write res data =
+  ignoring_disconnected_write (fun () -> Shared.write res data)
+
+let res_end res =
+  ignoring_disconnected_write (fun () -> Shared.res_end res)

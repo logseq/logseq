@@ -1,0 +1,32 @@
+name: Windows caption controls
+
+on:
+  push:
+    paths:
+      - 'deps/ui/ocaml_host/windows_caption*'
+      - '.github/workflows/windows-caption.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  caption:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: deps/ui/ocaml_host
+      - name: Test borderless SDL window controls
+        shell: pwsh
+        run: |
+          $sdl = "SDL3-devel-3.4.18-mingw.tar.gz"
+          Invoke-WebRequest "https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/$sdl" -OutFile $sdl
+          if ((Get-FileHash $sdl).Hash -ne "049b9dd711e3fb3f8d84feb998dfec54a75e17cf539c4a80ff4d058d839771cf") { throw 'Invalid SDL3 archive' }
+          tar -xzf $sdl
+          $sdk = "SDL3-3.4.18/x86_64-w64-mingw32"
+          Copy-Item "$sdk/bin/SDL3.dll" .
+          gcc -Wall -Werror -I"$sdk/include" deps/ui/ocaml_host/windows_caption_test.c -L"$sdk/lib" -lSDL3 -ldwmapi -lcomctl32 -lgdi32 -o caption.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\caption.exe
