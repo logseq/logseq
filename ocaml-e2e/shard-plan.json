@@ -207,9 +207,10 @@
         "journals-linked-refs-remain-visible",
         "journals-list-uses-measured-spacing-without-item-margins",
         "arrow-up-down-move-the-caret-inside-a-block-test",
-        "language-select-shows-dropdown-indicator-test"
+        "language-select-shows-dropdown-indicator-test",
+        "block-context-menu-reaction-picker-fits-narrow-window"
       ],
-      "namePattern": "^(journals-list-rows-hold-no-pin-once-content-is-in|structured-and-plain-text-copy-test|consecutive-enter-and-delete-ops-complete-without-worker-errors|collapse-single-multiple-and-sidebar-test|parent-and-child-rapid-edits-keep-the-latest-child-title|journals-linked-refs-remain-visible|journals-list-uses-measured-spacing-without-item-margins|arrow-up-down-move-the-caret-inside-a-block-test|language-select-shows-dropdown-indicator-test)$",
+      "namePattern": "^(journals-list-rows-hold-no-pin-once-content-is-in|structured-and-plain-text-copy-test|consecutive-enter-and-delete-ops-complete-without-worker-errors|collapse-single-multiple-and-sidebar-test|parent-and-child-rapid-edits-keep-the-latest-child-title|journals-linked-refs-remain-visible|journals-list-uses-measured-spacing-without-item-margins|arrow-up-down-move-the-caret-inside-a-block-test|language-select-shows-dropdown-indicator-test|block-context-menu-reaction-picker-fits-narrow-window)$",
       "slow": false,
       "estSecs": 42.385557354
     },
