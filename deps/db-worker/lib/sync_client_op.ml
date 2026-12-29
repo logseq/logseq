@@ -49,7 +49,7 @@ let pending_index_sql =
   "create index if not exists idx_client_ops_pending_created on client_ops(kind, pending, created_at, id)"
 
 let failed_index_sql =
-  "create index if not exists idx_client_ops_failed on client_ops(kind, failed) where kind = 'tx' and failed = 1"
+  "create index if not exists idx_client_ops_failed_tx on client_ops(kind, failed) where kind = 'tx' and failed = 1"
 
 let asset_index_sql =
   "create index if not exists idx_client_ops_asset_uuid on client_ops(kind, asset_uuid)"
@@ -129,14 +129,7 @@ let ensure_schema (db : Sqlite.db) =
               where pending = 1 and history_id is null and undo_redo in ('undo', 'redo')|};
         Sqlite.exec db ~sql:sync_conflicts_sql ~bind:[||];
         Sqlite.exec db ~sql:pending_index_sql ~bind:[||];
-        (* The original partial index keyed only rowid, so SQLite preferred
-           idx_client_ops_pending_created for failed-count queries and scanned
-           every tx row on each RTC state broadcast. Replace it with a
-           selective covering index. *)
-        if Sqlite.query db
-             ~sql:"select 1 from sqlite_master where type = 'index' and name = 'idx_client_ops_failed' and sql like '%on client_ops(id)%'"
-             ~bind:[||] <> [] then
-          Sqlite.exec db ~sql:"drop index idx_client_ops_failed" ~bind:[||];
+        Sqlite.exec db ~sql:"drop index if exists idx_client_ops_failed" ~bind:[||];
         Sqlite.exec db ~sql:failed_index_sql ~bind:[||];
         Sqlite.exec db ~sql:asset_index_sql ~bind:[||];
         Sqlite.exec db ~sql:sync_conflicts_index_sql ~bind:[||]);
