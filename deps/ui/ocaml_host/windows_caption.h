@@ -66,12 +66,42 @@ static bool caption_bounds(HWND hwnd, SIZE *size) {
   return true;
 }
 
-/* DWM composites the buttons behind the extended client area. Clear the
-   software framebuffer after the opaque application texture is copied. */
-static bool reveal_caption(SDL_Renderer *renderer, int width, int height) {
+static void set_caption_theme(HWND hwnd, BOOL dark) {
+  BOOL previous;
+  if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                                      &previous, sizeof(previous))) && previous == dark)
+    return;
+  if (FAILED(DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark))))
+    return;
+  /* Older DWM versions cache frame colors until nonclient activation changes. */
+  BOOL active = GetForegroundWindow() == hwnd;
+  SendMessageW(hwnd, WM_NCACTIVATE, !active, 0);
+  SendMessageW(hwnd, WM_NCACTIVATE, active, 0);
+}
+
+/* DWM composites behind the client. Retain RGB over a black frame; over
+   white, let the frame supply the common white component of each pixel. */
+static bool reveal_caption(SDL_Renderer *renderer, int width, int height, bool dark) {
   if (!SDL_FlushRenderer(renderer)) return false;
   SDL_Surface *surface = SDL_GetWindowSurface(SDL_GetRenderWindow(renderer));
   if (!surface) return false;
   SDL_Rect rect = {surface->w - width, 0, width, height};
-  return SDL_FillSurfaceRect(surface, &rect, 0);
+  if (surface->format != SDL_PIXELFORMAT_XRGB8888 &&
+      surface->format != SDL_PIXELFORMAT_ARGB8888)
+    return SDL_FillSurfaceRect(surface, &rect, 0);
+  if (!SDL_LockSurface(surface)) return false;
+  for (int y = 0; y < SDL_min(height, surface->h); ++y) {
+    Uint32 *row = (Uint32 *)((Uint8 *)surface->pixels + y * surface->pitch);
+    for (int x = SDL_max(0, rect.x); x < surface->w; ++x) {
+      Uint32 rgb = row[x] & 0x00ffffff;
+      if (dark) {
+        row[x] = rgb;
+      } else {
+        Uint32 white = SDL_min(SDL_min(GetRValue(rgb), GetGValue(rgb)), GetBValue(rgb));
+        row[x] = (0xff000000u | rgb) - white * 0x01010101u;
+      }
+    }
+  }
+  SDL_UnlockSurface(surface);
+  return true;
 }

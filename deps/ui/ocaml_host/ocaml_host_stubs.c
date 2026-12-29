@@ -867,7 +867,7 @@ CAMLprim value logseq_windows_caption_size(value id_v, value dark_v) {
   SIZE size;
   if (!caption_bounds(hwnd, &size)) CAMLreturn(Val_none);
   BOOL dark = Bool_val(dark_v);
-  DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+  set_caption_theme(hwnd, dark);
   pair = caml_alloc_tuple(2);
   Store_field(pair, 0, Val_long(size.cx));
   Store_field(pair, 1, Val_long(size.cy));
@@ -7190,7 +7190,7 @@ CAMLprim value logseq_native_cpu_presenter_present(value window_id_v, value capt
     caml_failwith(SDL_GetError());
 #if defined(_WIN32)
   int width = Int_val(Field(caption_v, 0)), height = Int_val(Field(caption_v, 1));
-  if (width && !reveal_caption(presenter->renderer, width, height))
+  if (width && !reveal_caption(presenter->renderer, width, height, Bool_val(Field(caption_v, 2))))
     caml_failwith(SDL_GetError());
 #endif
   if (!SDL_RenderPresent(presenter->renderer)) caml_failwith(SDL_GetError());
