@@ -5555,12 +5555,15 @@ let () =
         | Some "cp__cmdk-search-only-clear" -> key = Input.Return
         | _ -> false)
   in
-  let search_field_key key =
+  let search_field_key key mods =
     match key with
-    | Input.Escape | Input.Return ->
+    | Input.Escape | Input.Return | Input.Arrow_up | Input.Arrow_down
+    | Input.Arrow_left | Input.Arrow_right ->
         (match Lui_query.data_attr store (dom_key_target ()) "data-search-keys" with
          | Some "escape" -> key = Input.Escape
-         | Some "escape-enter" -> true
+         | Some "escape-enter" -> key = Input.Escape || key = Input.Return
+         | Some "grid" -> key <> Input.Escape &&
+             not (mods.Input.ctrl || mods.meta || mods.alt || mods.shift)
          | _ -> false)
     | _ -> false
   in
@@ -5615,7 +5618,7 @@ let () =
             && not (mods.Input.meta || (mods.ctrl && mods.alt) || (mods.ctrl && key = Input.Tab))
     then false
     else if cmdk_activation key || sidebar_search_keydown key mods
-            || focused_editor_escape key mods || search_field_key key
+            || focused_editor_escape key mods || search_field_key key mods
             || handbook_escape key || move_block_key key mods then true
     else if Shortcut_key.context_menu
       ~key:(match key with Input.Other code -> dom_key code | _ -> "")

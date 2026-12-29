@@ -708,20 +708,18 @@ let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
       else
         Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
         Vertical_inside
-    else if up && first then (
-      let target = A.arrow_nav ~model:m uuid true in
-      Edit_model.clear_vertical_goal m,
-      (match target with
-       | Some (A.Arrow_nav_block target) -> Vertical_navigate target
-       | Some (A.Arrow_nav_title target) -> Vertical_title target
-       | None -> Vertical_noop))
-    else if (not up) && last then (
-      let target = A.arrow_nav ~model:m uuid false in
-      Edit_model.clear_vertical_goal m,
-      (match target with
-       | Some (A.Arrow_nav_block target) -> Vertical_navigate target
-       | Some (A.Arrow_nav_title target) -> Vertical_title target
-       | None -> Vertical_noop))
+    else if (if up then first else last) then (
+      let m = Edit_model.clear_vertical_goal m in
+      match A.arrow_nav ~model:m uuid up with
+      | Some (A.Arrow_nav_block target) -> m, Vertical_navigate target
+      | Some (A.Arrow_nav_title target) -> m, Vertical_title target
+      | None when Option.exists (fun e -> e.S.uuid = uuid) (S.editing ()) ->
+          (* At the outer edge, stay in the editor and move to the buffer
+             boundary. A property control or footer takes focus instead. *)
+          let caret = if up then 0 else String.length m.source in
+          if m.caret = caret then m, Vertical_noop
+          else Edit_model.select m ~anchor:caret ~focus:caret, Vertical_inside
+      | None -> m, Vertical_noop)
     else
       Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
       Vertical_inside
