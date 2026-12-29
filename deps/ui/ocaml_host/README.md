@@ -288,6 +288,12 @@ The host requires `LOGSEQ_ROOT_DIR`, `LOGSEQ_GRAPHS_DIR` and
 the running user with mode 0700. Use canonical paths and disposable data.
 The host binds a mode-0600 Unix socket named `control.sock` in the test
 directory. Startup fails if a socket already occupies that path.
+For two-window tests, launch a second host with the same test directory
+and `LOGSEQ_NATIVE_TEST_PEER=1`. It binds `peer.sock` in that directory.
+Both hosts have their own event stream and editor state. The test endpoint
+reports `editing.pendingAutosave` while the current block has a queued or
+in-flight save.
+
 Child windows use the same isolated profile. The socket belongs to the
 host process started with the opt-in. The main host's `state` response
 reports the detached Settings child as `settingsWindow` with `open`,

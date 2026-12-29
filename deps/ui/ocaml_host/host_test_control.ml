@@ -279,7 +279,11 @@ let start ~supported =
         check_private path)
         ["LOGSEQ_ROOT_DIR", "root"; "LOGSEQ_GRAPHS_DIR", "graphs";
          "LOGSEQ_UI_STATE_DIR", "state"];
-      let path = Filename.concat dir "control.sock" in
+      (* Two renderers can share the isolated graph without sharing a listener. *)
+      let socket_name =
+        if Sys.getenv_opt "LOGSEQ_NATIVE_TEST_PEER" = Some "1" then "peer.sock"
+        else "control.sock" in
+      let path = Filename.concat dir socket_name in
       let listener = Unix.socket ~cloexec:true Unix.PF_UNIX Unix.SOCK_STREAM 0 in
       (try Unix.bind listener (Unix.ADDR_UNIX path)
        with exn -> Unix.close listener; raise exn);
@@ -542,6 +546,7 @@ let state (model : Model.t) ~include_blocks ~max_string_bytes ~route ~frame ~sel
       "uuid", `String e.uuid; "scope", `String e.scope;
       "text", `String text; "textBytes", `Int (String.length e.buffer);
       "textTruncated", `Bool (text <> e.buffer);
+      "pendingAutosave", `Bool (Option.is_some (Outliner_ops.pending_autosave_revision e.uuid));
       "caret", `Int e.model.caret;
       "anchor", json_option json_int e.model.anchor]) (Editor_state.editing ()) in
   let phase = match model.phase with Booting -> "booting" | Ready -> "ready" | Failed _ -> "failed" in

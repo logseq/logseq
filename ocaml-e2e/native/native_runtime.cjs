@@ -231,25 +231,25 @@ async function withHost(run, { prepare } = {}) {
   // Keep the socket path short and canonical. macOS /tmp is a symlink.
   const dir = mkdtempSync(join(realpathSync('/tmp'), 'ls-e2e-'));
   const fixture = { socketPath: join(dir, 'control.sock'), clipboard: null, restart: null };
-  let host;
-  async function startingState() {
+  async function startingState(window) {
     try {
-      return await request(fixture, 'state', {});
+      return await request(window, 'state', {});
     } catch (error) {
       if (['ENOENT', 'ECONNREFUSED', 'ETIMEDOUT'].includes(error.code)) return false;
       throw error;
     }
   }
-  async function start(initialHash) {
+  async function start(window, initialHash) {
     const logFd = openSync(join(dir, 'host.log'), 'a', 0o600);
     try {
-      host = observe(spawn(hostBin, initialHash ? ['--initial-hash', initialHash] : [], {
+      window.host = observe(spawn(hostBin, initialHash ? ['--initial-hash', initialHash] : [], {
         detached: true,
         stdio: ['ignore', logFd, logFd],
         env: {
           ...hostEnv,
           HOME: dir,
           LOGSEQ_NATIVE_TEST_DIR: dir,
+          LOGSEQ_NATIVE_TEST_PEER: window === fixture ? '0' : '1',
           LOGSEQ_ROOT_DIR: join(dir, 'root'),
           LOGSEQ_GRAPHS_DIR: join(dir, 'graphs'),
           LOGSEQ_UI_STATE_DIR: join(dir, 'state'),
@@ -261,24 +261,34 @@ async function withHost(run, { prepare } = {}) {
             : {}),
         },
       }));
-      fixture.hostPid = host.child.pid;
-      fixture.hostExit = host.done;
+      window.hostPid = window.host.child.pid;
+      window.hostExit = window.host.done;
     } finally {
       closeSync(logFd);
     }
     await waitFor('the native control socket', 15_000, async () => {
-      if (host.status) throw new Error(`Native host: ${host.status}`);
-      return await startingState();
+      if (window.host.status) throw new Error(`Native host: ${window.host.status}`);
+      return await startingState(window);
     });
   }
+  fixture.withPeer = async (initialHash, runPeer) => {
+    const peer = { socketPath: join(dir, 'peer.sock') };
+    try {
+      await start(peer, initialHash);
+      return await runPeer(peer);
+    } finally {
+      await stop(peer.host, { group: true });
+      rmSync(peer.socketPath, { force: true });
+    }
+  };
   fixture.restart = async ({ initialHash, expectedRoute } = {}) => {
-    await stop(host, { group: true });
+    await stop(fixture.host, { group: true });
     rmSync(fixture.socketPath, { force: true });
-    await start(initialHash);
+    await start(fixture, initialHash);
     // phase=ready precedes the initial home-route load; interacting before
     // Journal_loaded can race the first navigation commit.
     await waitFor('native app boot after restart', 15_000, async () => {
-      const state = await startingState();
+      const state = await startingState(fixture);
       if (!state) return false;
       const { phase, repo, page, journalsStatus, route } = state;
       if (phase === 'failed') throw new Error('Native app boot failed after restart');
@@ -293,9 +303,10 @@ async function withHost(run, { prepare } = {}) {
       }), { mode: 0o600 });
     }
     if (prepare) Object.assign(hostEnv, await prepare(dir));
-    await start();
+    await start(fixture);
     return await run(fixture);
   } catch (error) {
+    const { host } = fixture;
     if (host) {
       // A socket EOF can arrive just before the child exit event.
       await Promise.race([host.done, delay(250, undefined, { ref: false })]);
@@ -311,7 +322,7 @@ async function withHost(run, { prepare } = {}) {
     try {
       await stop(fixture.clipboard);
     } finally {
-      await stop(host, { group: true });
+      await stop(fixture.host, { group: true });
       if (!process.env.LOGSEQ_NATIVE_E2E_KEEP) rmSync(dir, { recursive: true, force: true });
       else console.error(`kept native fixture ${dir}`);
     }

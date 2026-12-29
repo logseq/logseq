@@ -653,6 +653,10 @@ jobs:
             ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js \
             ocaml-e2e/native/test_cmdk.cjs
 
+      - name: Test concurrent page edits in two native windows
+        if: matrix.suite == 'native'
+        run: LUI_GPU=metal node --test ocaml-e2e/native/test_page_windows.cjs
+
       - name: Test templates in the packaged macOS app
         if: matrix.suite == 'native'
         run: LUI_GPU=metal node --test ocaml-e2e/native/test_templates.cjs
