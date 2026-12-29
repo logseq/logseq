@@ -855,7 +855,9 @@ test('native-reference-breadcrumbs', () => withApi(async ({ api, fixture, state 
       assert.ok(Math.abs(rect.y - previous.y) <= backingScale, 'the path stays on one line');
     }
     await request(fixture, 'click', { target: { id: crumbs[index].id } });
-    await waitFor('clicked ancestor opens', 5000, async () =>
-      (await state()).route === '/page/' + target.uuid);
+    await waitFor('clicked ancestor opens', 5000, async () => {
+      const { route, page: opened } = await state();
+      return route === '/page/' + target.uuid && opened?.uuid === target.uuid;
+    });
   }
 }));
