@@ -709,15 +709,16 @@ let display_title (v : Views_wire.view_ent) =
         I18n.t key
     | _ -> v.vtitle
 
-(* Reference sections fade their toolbar and queries have no view tabs, so
-   neither can point to a hidden filter row. *)
+(* Reference sections fade their toolbar, so nothing would point to a hidden
+   filter row there. *)
 let filters_collapsible inst =
   match inst.kind with
-  | KAllPages | KTagPage _ | KPropertyPage _ -> true
-  | KQuery _ | KLinkedRefs | KUnlinkedRefs -> false
+  | KAllPages | KTagPage _ | KPropertyPage _ | KQuery _ -> true
+  | KLinkedRefs | KUnlinkedRefs -> false
 
 (* A title the user chose already describes the view, so its filter row starts
-   collapsed. An untitled or default view keeps its filters in sight. *)
+   collapsed. An untitled or default view keeps its filters in sight. A query
+   has no view tabs; its own block is the view and carries the title. *)
 let filters_shown inst (s : vstate) =
   let titled (v : Views_wire.view_ent) =
     String.trim v.vtitle <> ""
@@ -729,8 +730,10 @@ let filters_shown inst (s : vstate) =
       match s.filters_open with
       | Some shown -> shown
       | None ->
-          not (List.exists (fun (v : Views_wire.view_ent) ->
-            v.vu = s.view_uuid && titled v) s.views))
+          let view = match inst.kind with
+            | KQuery _ -> s.view_ent
+            | _ -> List.find_opt (fun (v : Views_wire.view_ent) -> v.vu = s.view_uuid) s.views in
+          not (Option.exists titled view))
 
 (* Imported query tables used ordered-columns for their selected result
    properties. Until a visibility toggle materializes hidden-columns,
