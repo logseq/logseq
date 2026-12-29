@@ -5336,9 +5336,9 @@ let quick_add () =
 
 (* Meta+Shift+. zoom: cljs keeps the zoomed block in edit mode across the
    redirect (state/set-editing-block-id! before redirect-to-page!) *)
-let pending_zoom : (string * int) option ref = ref None
+let pending_zoom : (string * int * string option) option ref = ref None
 
-let edit_after_navigation ?(caret = -1) uuid = pending_zoom := Some (uuid, caret)
+let edit_after_navigation ?scope ?(caret = -1) uuid = pending_zoom := Some (uuid, caret, scope)
 
 let zoom_container uuid = "zoom-" ^ uuid
 
@@ -5348,7 +5348,7 @@ let zoom_to uuid =
      branch); a plain bullet click never re-enters the editor *)
   pending_zoom :=
     (match S.editing () with
-     | Some e when e.uuid = uuid -> Some (uuid, committed_caret e)
+     | Some e when e.uuid = uuid -> Some (uuid, committed_caret e, None)
      | _ -> None);
   (* the zoomed block is the zoom container's root — it expands there
      while its page-level collapse stays *)

@@ -615,19 +615,22 @@ let route_editor_scope () =
   | None -> Outline_viewport_state.scope_of_route (Runtime.route ())
 
 let finish_navigation_edit = function
-  | Some (uuid, caret) when Editor_state.ready () && Editor_state.editing () = None ->
-      let scope = route_editor_scope () in
-      let sections = Outline_viewport_state.sections (Runtime.model ()) in
+  | Some (uuid, caret, occurrence) when Editor_state.ready () && Editor_state.editing () = None ->
       let module P = Outliner_projection in
+      let owner = route_editor_scope () in
+      let scope = Option.value occurrence ~default:owner in
+      let sections = Outline_viewport_state.sections (Runtime.model ())
+        |> List.map (fun (section : P.section) -> {section with scope = owner}) in
       (match P.find_path ~children_of:Editor_state.children_of ~scope ~uuid sections with
-       | Some (_ :: ancestors) ->
+       | Some (row :: ancestors) when row.P.ancestor_scope = scope ->
            (* Returning from zoom must respect the enclosing page's folds. *)
            let folded = List.find_map (fun ancestor ->
              let block = ancestor.P.ancestor_block in
-             if Editor_state.effective_collapsed ~scope block then block.block_uuid else None)
+             if Editor_state.effective_collapsed ~scope:ancestor.ancestor_scope block
+             then block.block_uuid else None)
              (List.rev ancestors) in
            (match folded with
-            | Some parent -> Editor_actions.select_single_in ~scope parent
+            | Some parent -> Editor_actions.select_single_in ~scope:owner parent
             | None -> Editor_actions.enter_edit ~scope uuid caret)
        | _ -> ())
   | _ -> ()
@@ -1099,7 +1102,7 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
     | Some (hash, info) when Ui_services.nav_hash () = hash -> Some info
     | _ -> sidebar_page in
   let displayed = Runtime.route () in
-  if Option.fold ~none:false
+  if not (Editor_actions.has_pending_zoom ()) && Option.fold ~none:false
       ~some:(fun (repo, requested, _) -> repo = source_repo && requested = route)
       !pending_navigation
   then ()

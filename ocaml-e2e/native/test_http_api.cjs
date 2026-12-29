@@ -370,18 +370,25 @@ test('arrow navigation reveals both ends of an ordinary page', () =>
     await send('click', { target: { identifier: 'block-content-' + first } });
     for (const editing of [true, false]) {
       if (!editing) await key('Escape');
-      const at = uuid => waitFor('active block ' + uuid, 5000, async () => {
+      const at = uuid => waitFor((editing ? 'editor ' : 'selection ') + uuid, 5000, async () => {
         const s = await state();
         return (editing ? s.editing?.uuid === uuid : s.selected.includes(uuid)) && row(uuid);
       });
-      await at(first);
-      for (let i = 1; i < blocks.length; ++i) await key('Down');
-      await at(last);
+      // Each vertical edit needs layout before the next queued key can run.
+      // Check progress in bursts so the deadline covers a bounded number of frames.
+      const traverse = async (direction, rows) => {
+        await at(rows[0].uuid);
+        await send('wait');
+        for (let i = 1; i < rows.length; ++i) {
+          await key(direction);
+          if (i % 12 === 0 || i === rows.length - 1) await at(rows[i].uuid);
+        }
+      };
+      await traverse('Down', blocks);
       await send('wait');
       const end = await row(last);
       assert.ok(end.y + end.height < port.y + port.height, 'Show the space after the last block');
-      for (let i = 1; i < blocks.length; ++i) await key('Up');
-      await at(first);
+      await traverse('Up', [...blocks].reverse());
       await send('wait');
       assert.equal((await row(first)).y, start.y, 'Bring the page heading back into view');
     }
