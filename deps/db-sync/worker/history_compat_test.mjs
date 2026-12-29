@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
+import transit from "transit-js";
 
 const run = promisify(execFile);
 const host = "127.0.0.1";
@@ -49,6 +50,30 @@ async function eventually(check) {
       await sleep(200);
     }
   }
+}
+
+async function checkBaseline(current, page, expected) {
+  const server = (await current("server list")).servers.find(item => item.graph === "Mixed");
+  const get = (value, key) => value.get(transit.keyword(key));
+  async function invoke(method, ...args) {
+    const url = server["base-url"] + "/v1/invoke?method=" + encodeURIComponent("thread-api/" + method);
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/transit+json" },
+      body: transit.writer("json").write([server.repo, transit.uuid(page), ...args]),
+    });
+    const result = await response.text();
+    assert.equal(response.status, 200, result);
+    return transit.reader("json").read(result);
+  }
+  const versions = await invoke("list-page-history", null, 50);
+  const baseline = versions.find(row => get(row, "baseline?"));
+  assert.ok(baseline, "the page existed before the server upgrade");
+  const version = get(baseline, "t");
+  const preview = await invoke("get-page-history-preview", version);
+  const full = await invoke("get-page-history-version", version);
+  assert.deepEqual(get(preview, "rows").map(row => get(row, "title")).sort(), expected);
+  assert.deepEqual(get(full, "tree").map(row => get(row, "block/title")).sort(), expected);
 }
 
 const masterRoot = process.env.MASTER_ROOT && resolve(process.env.MASTER_ROOT);
@@ -99,7 +124,8 @@ async function verifySync(t, scenario) {
       '/sync/%s" :oauth-token-endpoint "' + issuer + '/token" :output-format :json}');
     return async (args, graph = "Mixed") => {
       const { stdout } = await run(process.execPath, [join(dist, "logseq-cli.js"), "--root-dir",
-        data, "--config", config, "--output", "json", "--graph", graph, ...args.split(" ")], {
+        data, "--config", config, "--output", "json", "--graph", graph,
+        ...(Array.isArray(args) ? args : args.split(" "))], {
         cwd: root, timeout: 30000, env: { ...process.env, CLI_E2E_TEST: "true", HOME: home,
           LOGSEQ_DB_WORKER_NODE_SCRIPT: join(dist, "db-worker-node.js") },
       });
@@ -122,6 +148,20 @@ async function verifySync(t, scenario) {
   async function add(c, title) {
     await c("upsert block --target-page Both --content " + title);
     expected.push(title);
+  }
+  async function blockId(c, title) {
+    const { root } = await c("show --page Both");
+    const block = root["block/children"].find(row => row["block/title"] === title);
+    assert.ok(block, title);
+    return block["db/id"];
+  }
+  async function edit(c, title, replacement) {
+    await c(`upsert block --id ${await blockId(c, title)} --content ${replacement}`);
+    expected[expected.indexOf(title)] = replacement;
+  }
+  async function remove(c, title) {
+    await c("remove block --id " + await blockId(c, title));
+    expected.splice(expected.indexOf(title), 1);
   }
   async function download(c) {
     await c("sync download" + pwd);
@@ -160,6 +200,7 @@ async function verifySync(t, scenario) {
   await check(master, current);
   await add(current, "BeforeUpgrade");
   await check(master, current);
+  const baseline = [...expected].sort();
   async function switchServer(root) {
     await current("server stop");
     await master("server stop");
@@ -179,9 +220,13 @@ async function verifySync(t, scenario) {
   await master("sync start" + pwd);
   await check(master, current);
 
+  await edit(current, "Initial", "Updated🛶");
+  await check(master, current);
+  const pageId = (await current("show --page Both")).root["db/id"];
+  const page = (await current(["query", "--query", `[:find ?u . :where [${pageId} :block/uuid ?u]]`])).result;
+  await checkBaseline(current, page, baseline);
   const file = join(dir, "data/graphs", id, "db.sqlite");
   const db = new DatabaseSync(file);
-  const page = db.prepare("select page_uuid from tx_page limit 1").get().page_uuid;
   if (scenario === "rollback") {
     db.exec("create trigger fail_history before insert on history_entity_version begin select raise(rollback,'test projection failure'); end");
   }
@@ -199,6 +244,12 @@ async function verifySync(t, scenario) {
   assert.equal((await history()).status, 503);
   await add(current, "AfterFault");
   await download(fresh);
+  await check(master, current, fresh);
+  await edit(master, "FromCurrent", "EditedByMaster");
+  await check(master, current, fresh);
+  await remove(current, "EditedByMaster");
+  await check(master, current, fresh);
+  await remove(fresh, "Updated🛶");
   const final = await check(master, current, fresh);
   const journal = new DatabaseSync(file, { readOnly: true });
   try {
