@@ -49,9 +49,9 @@ let section_of_row = function
   | P.Header section | P.Footer section -> section
   | _ -> invalid_arg "Projected section changed its semantic kind"
 
-let section_page_title route (page : Model.page) =
-  match route with
-  | Model.Block_zoom uuid ->
+let section_page_title (page : Model.page) =
+  match P.zoom_root page with
+  | Some uuid ->
       (* The zoom heading displays the block's text. Query inputs still use
          the containing page, even when the zoom root is itself a link. *)
       (* Breadcrumb ancestors are root first. The closest page is the
@@ -566,13 +566,12 @@ let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
         List.find_map (fun ancestor -> Tree.query_owner ancestor.P.ancestor_block)
           (block_of_row row).ancestors) source)
       ~source:block_source in
-  let route = (Signal.get state.Outline_viewport_state.model).Model.route in
   let projection = state.Outline_viewport_state.projection in
   let embed_page_title row projection =
     let row = block_of_row row in
     match P.row_for_key projection row.header_key with
     | Some (P.Header section) when row.scope <> section.scope ->
-        section_page_title route section.page
+        section_page_title section.page
     | _ -> None in
   let content =
     match embed_page_title (P.Block initial) (Signal.get projection) with
@@ -678,8 +677,8 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
           | _ -> 0) (Lazy.force state.rows)))))
     | _ -> None in
   let journals = Option.is_some section_minimum_height in
-  let zoom_root = match (Signal.get state.model).Model.route with
-    | Model.Block_zoom uuid -> Some uuid
+  let zoom_root = match (Signal.get state.projection).sections with
+    | [section] -> P.zoom_root section.section.page
     | _ -> None in
   let setup = reference_rows ?zoom_root ctx in
   let mount ?measured source =

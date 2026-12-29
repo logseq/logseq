@@ -39,10 +39,7 @@ let publish_leaf_blocks leaf_id src next =
        Hashtbl.replace items leaf_id
          { it with
            Pane_document.blocks = next
-         ; page =
-             Option.map
-               (fun page -> { page with Model.page_blocks = next })
-               it.Pane_document.page
+         ; page = { it.page with Model.page_blocks = next }
          }
    | None -> ());
   Runtime.signal_set src.state next
@@ -68,7 +65,7 @@ let ensure_leaf_source leaf_id ~repo (it : Pane_document.t) =
           in
           let scope = Layout_state.editing_scope leaf_id in
           let page_is_library =
-            Option.exists (fun page -> page.Model.page_is_library) it.page in
+            it.page.page_is_library in
           let unregister =
             Editor_state.register_block_source ~page_is_library ~scope ~kind:Editor_state.Outliner
               ?focused_root ~sync_committed_titles:true
