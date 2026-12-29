@@ -2229,6 +2229,12 @@
           (when (.-open ops-conn) (.close ops-conn)))
         (.rmSync fs dir #js {:recursive true :force true})))))
 
+(defn- offline-clients [db]
+  (mapv (fn [repo]
+          {:repo repo :conn (d/conn-from-db db) :online? true
+           :client (make-client repo) :ops-conn (new-client-ops-db)})
+        [repo-a repo-b repo-c]))
+
 (deftest offline-delete-with-escaped-subtree-test
   (let [rng (make-rng (or (env-seed) default-seed))
         gen #(rng-uuid rng)
@@ -2246,10 +2252,7 @@
     (create-page! db "Escape" dest)
     (doseq [[parent id] (map vector (cons page chain) chain)]
       (create-block! db (block db parent) (str id) id))
-    (let [[a b c :as clients] (mapv (fn [repo]
-                                      {:repo repo :conn (d/conn-from-db @db) :online? true
-                                       :client (make-client repo) :ops-conn (new-client-ops-db)})
-                                    [repo-a repo-b repo-c])
+    (let [[a b c :as clients] (offline-clients @db)
           order (if (zero? (rand-int! rng 2)) [b c a] [c b a])]
       (fault-log! "escape" (count chain) index (:repo (first order)))
       (with-test-repos (into {} (map (juxt :repo identity) clients))
@@ -2280,6 +2283,143 @@
             (doseq [{:keys [repo]} clients]
               (is (empty? (sync-apply/pending-txs repo)))
               (is (= (:t @server) (client-op/get-local-tx repo))))))))))
+
+(defn- exercise-stale-delete! [seed kind]
+  (let [rng (make-rng seed)
+        gen #(rng-uuid rng)
+        page (gen)
+        chain (vec (repeatedly (+ 4 (rand-int! rng 6)) gen))
+        leaf (peek chain)
+        added (gen)
+        other (gen)
+        later (gen)
+        server (make-server)
+        db (:conn @server)
+        block #(d/entity @%1 [:block/uuid %2])]
+    (ensure-base-page! db page)
+    (doseq [[parent id] (map vector (cons page chain) chain)]
+      (create-block! db (block db parent) (str id) id))
+    (create-block! db (block db page) "other root" other)
+    (let [[a b c :as clients] (offline-clients @db)
+          order (if (zero? (rand-int! rng 2)) [b c a] [c b a])
+          roots (cond-> [(first chain)] (= kind :both) (conj other))]
+      (fault-log! "stale-delete" seed kind (count chain) (:repo (first order)))
+      (with-test-repos (into {} (map (juxt :repo identity) clients))
+        (fn []
+          (doseq [{:keys [repo]} clients] (client-op/update-local-tx repo 0))
+          (apply-ops! (:conn a) [[:delete-blocks [roots {}]]] {:outliner-op :delete-blocks})
+          (is (nil? (block (:conn a) leaf)))
+          (create-block! (:conn a) (block (:conn a) page) "after delete" later)
+          (when (not= kind :insert) (update-title! (:conn b) leaf "edited offline"))
+          (when (not= kind :edit)
+            (create-block! (:conn c) (block (:conn c) leaf) "added offline" added))
+          (with-redefs [server-upload! worker-upload!]
+            (sync-loop! server (subvec order 0 2))
+            (let [ids (cond-> (conj chain other) (not= kind :edit) (conj added))
+                  expected (select-keys (user-facts @db) ids)]
+              (is (= (count ids) (count expected)))
+              (when (not= kind :insert) (is (= "edited offline" (:block/title (block db leaf)))))
+              (when (not= kind :edit) (is (= "added offline" (:block/title (block db added)))))
+              (sync-loop! server order)
+              (doseq [conn (cons db (map :conn clients))]
+                (is (= expected (select-keys (user-facts @conn) ids)) "preserve the complete branch")
+                (is (= "after delete" (:block/title (block conn later))) "independent write succeeds"))
+              (doseq [{:keys [repo]} clients]
+                (is (= (if (= repo repo-a) 1 0) (client-op/get-failed-local-tx-count repo)))
+                (is (empty? (sync-apply/pending-txs repo)))
+                (is (= (:t @server) (client-op/get-local-tx repo)))))))))))
+
+(deftest offline-delete-protects-remote-descendants-test
+  (let [seed (or (env-seed) default-seed)]
+    (doseq [kind [:edit :insert :both]]
+      (testing (str "seed=" seed " " kind)
+        (exercise-stale-delete! seed kind)))))
+
+(deftest local-subtree-delete-undo-redo-test
+  (let [seed (or (env-seed) default-seed)
+        rng (make-rng seed)
+        gen #(rng-uuid rng)
+        page (gen)
+        chain (vec (repeatedly (+ 4 (rand-int! rng 6)) gen))
+        leaf (peek chain)
+        extra (gen)
+        sibling (gen)
+        index (rand-int! rng (dec (count chain)))
+        conn (db-test/create-conn)
+        block #(d/entity @conn [:block/uuid %])]
+    (ensure-base-page! conn page)
+    (create-block! conn (block page) "unrelated" sibling)
+    (doseq [[parent id] (map vector (cons page chain) chain)]
+      (create-block! conn (block parent) (str id) id))
+    (with-test-repos {repo-a {:conn conn :ops-conn (new-client-ops-db)}}
+      (fn []
+        (let [before (editor-tree @conn)]
+          (update-title! conn leaf (str "local edit 📝 " seed))
+          (create-block! conn (block leaf) "new child" extra)
+          (let [edited (editor-tree @conn)
+                removed (apply dissoc edited (conj (subvec chain index) extra))]
+            (delete-block! conn (nth chain index))
+            (is (= removed (editor-tree @conn)))
+            (undo-redo/undo repo-a)
+            (is (= edited (editor-tree @conn)) "undo restores the edited branch")
+            (dotimes [_ 2] (undo-redo/undo repo-a))
+            (is (= before (editor-tree @conn)) "undo restores the initial tree")
+            (dotimes [_ 2] (undo-redo/redo repo-a))
+            (is (= edited (editor-tree @conn)))
+            (undo-redo/redo repo-a)
+            (is (= removed (editor-tree @conn)) "redo removes only the selected branch")))))))
+
+(deftest offline-delete-local-history-and-restart-test
+  (doseq [kind [:local :moved-in :fold]]
+    (testing (name kind)
+      (let [[page root leaf sibling] (repeatedly 4 random-uuid)
+            server (make-server)
+            db (:conn @server)
+            block #(d/entity @%1 [:block/uuid %2])
+            _ (ensure-base-page! db page)
+            _ (create-block! db (block db page) "parent" root)
+            _ (create-block! db (block db root) "leaf" leaf)
+            _ (create-block! db (block db page) "sibling" sibling)
+            fs (js/require "node:fs")
+            dir (.mkdtempSync fs (str (.tmpdir (js/require "node:os")) "/local-delete-"))
+            a (atom (fault-client dir repo-a root @db))
+            b {:repo repo-b :conn (d/conn-from-db @db) :online? true
+               :client (make-client repo-b) :ops-conn (new-client-ops-db)}
+            blocked? (not= kind :local)]
+        (try
+          (with-test-repos {repo-a @a repo-b b}
+            (fn []
+              (doseq [repo [repo-a repo-b]] (client-op/update-local-tx repo 0))
+              ;; A local edit followed by deletion must not conflict with itself.
+              (when-not blocked? (update-title! (:conn @a) leaf "my draft"))
+              (delete-block! (:conn @a) root)
+              (is (nil? (block (:conn @a) leaf)))
+              (swap! a (partial reopen-fault-client! dir))
+              (case kind
+                :local (update-title! (:conn b) sibling "unrelated")
+                :moved-in (move-block! (:conn b) (block (:conn b) sibling) (block (:conn b) leaf))
+                :fold (apply-ops! (:conn b) [[:collapse-expand-blocks
+                                              [[{:block/uuid leaf :block/collapsed? true}] {}]]] {}))
+              (with-redefs [server-upload! worker-upload!]
+                (sync-loop! server [b @a])
+                (swap! a (partial reopen-fault-client! dir))
+                (is (= (if blocked? 1 0) (client-op/get-failed-local-tx-count repo-a)))
+                (doseq [conn [db (:conn @a) (:conn b)]]
+                  (is (= blocked? (some? (block conn root))))
+                  (is (= blocked? (some? (block conn leaf))))
+                  (case kind
+                    :local (is (= "unrelated" (:block/title (block conn sibling))))
+                    :moved-in (is (= leaf (:block/uuid (:block/parent (block conn sibling)))))
+                    :fold (is (true? (:block/collapsed? (block conn leaf))))))
+                (update-title! (:conn @a) sibling "after restart")
+                (sync-loop! server [@a b])
+                (is (= "after restart" (:block/title (block (:conn b) sibling))))
+                (is (empty? (sync-apply/pending-txs repo-a)))
+                (is (= (if blocked? 1 0) (client-op/get-failed-local-tx-count repo-a))))))
+          (finally
+            (.close (:sql @a))
+            (when (.-open (:ops-conn @a)) (.close (:ops-conn @a)))
+            (.rmSync fs dir #js {:recursive true :force true})))))))
 
 (deftest independent-clients-faults-test
   (let [seed (or (env-seed) default-seed)]

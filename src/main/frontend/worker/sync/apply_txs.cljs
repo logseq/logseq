@@ -848,7 +848,7 @@
                                  (fn [conn]
                                    (reverse-local-txs! conn rejected-and-after)
                                    (reset! *rebase-results
-                                           (rebase-local-txs! repo conn rebase-txs rebase-db-before)))
+                                           (rebase-local-txs! nil conn rebase-txs rebase-db-before)))
                                  {:listen-db
                                   (fn [{:keys [tx-meta tx-data] :as tx-report}]
                                     (when (and (= :rebase (:outliner-op tx-meta))
@@ -1714,8 +1714,45 @@
               tx-data)
       tx-data)))
 
+(defn- block-delete-state
+  [db eid]
+  ;; Reversal can allocate different entity IDs and regenerate timestamps
+  ;; and order keys. Compare stable content, placement and property values.
+  (into #{}
+        (keep (fn [{:keys [a v]}]
+                (when-not (contains? #{:block/tx-id :block/updated-at :block/created-at
+                                       :block/order :block/refs :block/page} a)
+                  [a (if (ref-attr? db a)
+                       (let [target (d/entity db v)]
+                         (or (:block/uuid target) (:db/ident target) v))
+                       v)])))
+        (d/datoms db :eavt eid)))
+
+(defn- delete-snapshots
+  [local-txs reversals]
+  ;; Undoing each delete restores the tree as seen at that step, including
+  ;; earlier offline edits. Keep only the restored rows, not every database.
+  (into {}
+        (keep (fn [[tx {:keys [db-after tx-data]}]]
+                (when (some #(= :delete-blocks (first %)) (:forward-outliner-ops tx))
+                  [(:tx-id tx)
+                   (into {} (for [{:keys [e a v added]} tx-data
+                                  :when (and added (= :block/uuid a))]
+                              [v (block-delete-state db-after e)]))])))
+        (map vector (reverse local-txs) reversals)))
+
+(defn- check-replayed-deletes!
+  [original current datoms]
+  ;; Inspect the actual cascade before committing the temporary transaction.
+  ;; A child that moved away or was promoted by a merge is not retracted.
+  (doseq [{:keys [a v added]} datoms
+          :when (and (= :block/uuid a) (not added))
+          :let [eid (d/entid current [:block/uuid v])]
+          :when (and eid (not= (get original v) (block-delete-state current eid)))]
+    (invalid-rebase-op! :delete-blocks {:reason :remote-change :block/uuid v})))
+
 (defn- rebase-local-op!
-  [_repo conn local-tx rebase-db-before]
+  [delete-bases conn local-tx rebase-db-before]
   ;; Built-in schema repairs are queued for upload without changing the DB.
   (if (and (= :fix (:outliner-op local-tx))
            (empty? (:reversed-tx local-tx)))
@@ -1755,6 +1792,8 @@
                    (let [db-before-replay @conn]
                      (doseq [op forward-ops']
                        (replay-canonical-outliner-op! conn op rebase-db-before))
+                     (when-let [original (get delete-bases (:tx-id local-tx))]
+                       (check-replayed-deletes! original db-before-replay @*datoms))
                      (when (seq forward-ops)
                        (restore-rebased-block-metadata! conn db-before-replay (:tx local-tx)))
                      (when-let [fixups (seq (tx-sanitize/derive-block-page-fixups @conn @*datoms))]
@@ -1774,9 +1813,9 @@
              :status :failed}))))))
 
 (defn- rebase-local-txs!
-  [repo conn local-txs rebase-db-before]
+  [delete-bases conn local-txs rebase-db-before]
   (mapv (fn [local-tx]
-          (rebase-local-op! repo conn local-tx rebase-db-before))
+          (rebase-local-op! delete-bases conn local-tx rebase-db-before))
         local-txs))
 
 (defn- fix-tx!
@@ -1840,14 +1879,12 @@
                        conn
                        tx-meta
                        (fn [conn]
-                         (reverse-local-txs! conn local-txs)
-
-                         (reset! *remote-tx-results
-                                 (transact-remote-txs! conn remote-txs
-                                                       :db-before-local-reversal rebase-db-before))
-
-                         (reset! *rebase-results
-                                 (rebase-local-txs! repo conn local-txs rebase-db-before)))
+                         (let [delete-bases (delete-snapshots local-txs (reverse-local-txs! conn local-txs))]
+                           (reset! *remote-tx-results
+                                   (transact-remote-txs! conn remote-txs
+                                                         :db-before-local-reversal rebase-db-before))
+                           (reset! *rebase-results
+                                   (rebase-local-txs! delete-bases conn local-txs rebase-db-before))))
 
                        {:listen-db (fn [{:keys [tx-meta tx-data] :as tx-report}]
                                      (when (and (= :rebase (:outliner-op tx-meta))
