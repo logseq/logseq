@@ -166,6 +166,36 @@ let () =
             cell && inside(cell.getBoundingClientRect()) && hit(cell);
         }|} in
       Fest.deep_equal usable true Fest.expect;
+      (* Header chrome precedes the search input and result grid in focus
+         order, so keyboard users can reach and operate the compact category
+         control instead of walking every grid cell. *)
+      let* () = Pw.press env "Shift+Tab" in
+      let* (color_focused : bool) =
+        Pw.eval_js env
+          "document.activeElement?.classList.contains('color-picker') && !!document.querySelector('.ls-icon-picker')"
+      in
+      Fest.deep_equal color_focused true Fest.expect;
+      let* () = Pw.press env "Shift+Tab" in
+      let* (trigger_focused : bool) =
+        Pw.eval_js env
+          "document.activeElement?.classList.contains('category-trigger') && !!document.querySelector('.ls-icon-picker')"
+      in
+      Fest.deep_equal trigger_focused true Fest.expect;
+      let* () = Pw.press env "Enter" in
+      let* () = Pw.wait_for env ".category-options" in
+      let* () = Pw.press_all env [ "Tab"; "Tab"; "Tab" ] in
+      let* (icon_option_focused : bool) =
+        Pw.eval_js env
+          "document.activeElement?.classList.contains('cat-opt-icon') && !!document.querySelector('.category-options')"
+      in
+      Fest.deep_equal icon_option_focused true Fest.expect;
+      let* () = Pw.press env "Enter" in
+      let* () = Pw.wait_for env ".ls-icon-picker .ls-emoji-cell" in
+      let* (keyboard_icons_only : bool) =
+        Pw.eval_js env
+          "(() => { const picker = document.querySelector('.ls-icon-picker'); return !!picker && !picker.querySelector('.ls-emoji-preview') && !!picker.querySelector('.ls-emoji-cell'); })()"
+      in
+      Fest.deep_equal keyboard_icons_only true Fest.expect;
       (* one-column lane: the compact category trigger switches inventory
          from All to Icons to Emojis through the same tab state transition *)
       let* () = Pw.click env ".ls-icon-picker .category-trigger" in

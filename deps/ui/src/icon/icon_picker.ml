@@ -723,7 +723,9 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
   let ft =
     lane_padding 0 @@ Ui_components.with_props
       [ Ui_components.Prop.position `absolute
-      ; Ui_components.Prop.z_index 1
+      (* Keep the tab band above the search band in the small overlap now
+         that DOM order follows keyboard focus order. *)
+      ; Ui_components.Prop.z_index 2
       ; Ui_components.Prop.inset_top 0.
       ; Ui_components.Prop.inset_left 0.
       ; Ui_components.Prop.inset_right 0. ]
@@ -811,13 +813,13 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
     (column ~style_class:"cp__emoji-icon-picker"
         ~width:picker_width ~min_width:0 ~shrink:1.
         ~data_attrs:[ ("data-keep-selection", "true") ]
-        [ hd
+        [ ft
+        ; hd
         ; reactive
             ~equal:(fun (a, n) (b, m) ->
               n = m && a.q = b.q && a.tab = b.tab
               && a.emoji_results = b.emoji_results)
-            content_view sv (Signal.value columns)
-        ; ft ]))))
+            content_view sv (Signal.value columns) ]))))
 ;;
 
 (* `sub` positions the picker as a submenu (right edge of anchor);
