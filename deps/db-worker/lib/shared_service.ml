@@ -37,7 +37,7 @@ let master_re_check_watchers : (string * (string option -> unit)) list ref =
   ref []
 let common_channel : Broadcast_channel.t option ref = ref None
 let client_channel : Broadcast_channel.t option ref = ref None
-let master_slave_channels : Broadcast_channel.t list ref = ref []
+let master_slave_channels : (string * Broadcast_channel.t) list ref = ref []
 let common_channel_listener : Broadcast_channel.listener option ref =
   ref None
 let client_channel_listener : Broadcast_channel.listener option ref =
@@ -212,7 +212,11 @@ let check_master_or_slave_client ~service_name ~on_become_master
                  else begin
                    (* become slave *)
                    master_client := false;
-                   on_become_slave ()
+                   (* A re-check that loses to another master must not
+                      initialize the existing slave again; its listener
+                      already handles master-changed. *)
+                   if Option.is_some !client_channel then E.pure ()
+                   else on_become_slave ()
                  end)));
       E.pure ())
 
@@ -220,9 +224,11 @@ let clear_old_service () =
   release_master_client_lock ();
   master_client := false;
   List.iter
+    (fun (_, ch) -> Broadcast_channel.close ch)
+    !master_slave_channels;
+  List.iter
     (fun ch -> Broadcast_channel.close ch)
-    (!master_slave_channels
-     @ List.filter_map Fun.id [ !common_channel; !client_channel ]);
+    (List.filter_map Fun.id [ !common_channel; !client_channel ]);
   common_channel := None;
   client_channel := None;
   master_slave_channels := [];
@@ -296,7 +302,9 @@ let create_on_request_handler (client_channel : Broadcast_channel.t)
    initial lock check but before acking, so the slave would wait forever
    without any lock watcher. The pending-request check keeps the
    exclusive-lock request single; when it resolves, the master has gone
-   and the slave triggers a master re-check (which may re-register). *)
+   and the slave triggers a master re-check. If another master wins the
+   election, the existing slave listener handles its master-changed
+   announcement. *)
 let watch_master_lock ~service_name ~slave_client_id : unit E.t =
   E.map
     (fun (qr : Navigator_locks.query_result) ->
@@ -318,12 +326,12 @@ let watch_master_lock ~service_name ~slave_client_id : unit E.t =
     (Navigator_locks.query ())
 
 let slave_registered_handler ~slave_client_id ~event
-    ~(register_finish : (unit E.t * unit E.resolver) option ref) : unit =
+    ~(register_finish : (unit E.t * unit E.resolver) list ref) : unit =
   match Wire.get "slave-client-id" event with
   | Some (Wire.String sid) when sid = slave_client_id ->
-      (match !register_finish with
-       | Some (_, r) -> E.wakeup r ()
-       | None -> ())
+      let waiters = !register_finish in
+      register_finish := [];
+      List.iter (fun (_, r) -> E.wakeup r ()) waiters
   | _ -> ()
 
 let re_requests_in_flight_on_slave (client_channel : Broadcast_channel.t)
@@ -368,14 +376,17 @@ let on_become_slave ~slave_client_id ~service_name ~common_channel
     ~broadcast_data_types ~(status_ready : unit E.resolver) () : unit E.t =
   settle_status_ready status_ready (fun () ->
     let client_channel = ensure_client_channel slave_client_id service_name in
-    let register_finish : (unit E.t * unit E.resolver) option ref = ref None in
+    (* Registration acknowledgements carry no nonce. Any ack for this
+       slave proves that the current master knows it, so complete all
+       registration waits instead of overwriting the previous one. *)
+    let register_finish : (unit E.t * unit E.resolver) list ref = ref [] in
     let register () =
       Broadcast_channel.post_message common_channel
         (Wire.Map
            [ Wire.String "type", Wire.String "slave-register"
            ; Wire.String "slave-client-id", Wire.String slave_client_id ]);
       let t, r = E.wait () in
-      register_finish := Some (t, r);
+      register_finish := (t, r) :: !register_finish;
       t
     in
     listen_client_channel client_channel on_response_handler;
@@ -423,24 +434,34 @@ let on_become_master ~master_client_id ~service_name ~common_channel
     listen_common_channel common_channel (fun data ->
         match wire_string "type" data, wire_string "slave-client-id" data with
         | Some "slave-register", Some sid ->
-            let ch =
-              Broadcast_channel.create
-                (get_broadcast_channel_name sid service_name)
+            (* Failover can post duplicate registrations. They are
+               idempotent, but must not create duplicate request listeners. *)
+            let acknowledge () =
+              Broadcast_channel.post_message common_channel
+                (Wire.Map
+                   [ Wire.String "type", Wire.String "slave-registered"
+                   ; Wire.String "slave-client-id", Wire.String sid
+                   ; Wire.String "master-client-id", Wire.String master_client_id
+                   ; Wire.String "serviceName", Wire.String service_name ])
             in
-            master_slave_channels := ch :: !master_slave_channels;
-            do_not_wait
-              (Navigator_locks.request ~name:sid ~mode:"exclusive" (fun _ ->
-                   Worker_log.debug "shared-service/slave-has-gone"
-                     [ "slave-client-id", sid ];
-                   Broadcast_channel.close ch;
-                   E.pure ()));
-            listen_client_channel ch (create_on_request_handler ch target);
-            Broadcast_channel.post_message common_channel
-              (Wire.Map
-                 [ Wire.String "type", Wire.String "slave-registered"
-                 ; Wire.String "slave-client-id", Wire.String sid
-                 ; Wire.String "master-client-id", Wire.String master_client_id
-                 ; Wire.String "serviceName", Wire.String service_name ])
+            (match List.assoc_opt sid !master_slave_channels with
+             | Some _ -> acknowledge ()
+             | None ->
+                 let ch =
+                   Broadcast_channel.create
+                     (get_broadcast_channel_name sid service_name)
+                 in
+                 master_slave_channels := (sid, ch) :: !master_slave_channels;
+                 do_not_wait
+                   (Navigator_locks.request ~name:sid ~mode:"exclusive" (fun _ ->
+                        Worker_log.debug "shared-service/slave-has-gone"
+                          [ "slave-client-id", sid ];
+                        Broadcast_channel.close ch;
+                        master_slave_channels :=
+                          List.remove_assoc sid !master_slave_channels;
+                        E.pure ()));
+                 listen_client_channel ch (create_on_request_handler ch target);
+                 acknowledge ())
         | _ -> ());
     Broadcast_channel.post_message common_channel
       (Wire.Map
