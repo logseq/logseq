@@ -52,7 +52,7 @@ test('vertical sidebar preserves search, tab identity and keyboard focus', () =>
     await key('Escape');
     await query('');
     await key('Escape');
-    await query('', false);
+    await query('');
 
     const initial = await until('unfiltered tabs', tree => tabs(tree).length === 5 && tabs(tree));
     const hit = await until('pointer target', tree =>

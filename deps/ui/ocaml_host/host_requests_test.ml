@@ -12674,6 +12674,51 @@ let () = with_test_entry (fun () ->
   print_endline "native bulk property picker anchoring and viewport bounds: OK")
 
 
+let () =
+  let module W = Lui_window in
+  let module A = W.Assembly in
+  let surface = A.create ~layout:(module Lui_layout) ~scale_cell:(ref 1.)
+    ~text:{measure=(fun _ _ -> 0., 16.); text_ops=(fun _ _ _ _ -> []);
+      hit_text=(fun _ _ ~lx:_ ~ly:_ ~lw:_ ~lh:_ -> 0);
+      caret_ops=(fun _ _ ~lw:_ ~lh:_ ->
+        {W.Ui.c_before=Fun.id; c_after=Fun.id; c_up=Fun.id; c_down=Fun.id;
+         c_rect=(fun _ -> 0., 0., 16.)})}
+    ~renderer:{Lui_host.name="escape-focus-test"; render=(fun _ -> Bytes.empty)}
+    ~width:200 ~height:200 () in
+  let store = A.store surface and ui = A.ui surface in
+  let apply generation ops =
+    Lui_store.apply_batch store {generation; ops};
+    ignore (A.store_changed surface);
+    ignore (A.repaint surface) in
+  let escape () = A.handle surface (W.Input.Key_down (W.Input.Escape, W.Input.mods_none, false)) in
+  let expect_idle_focus () =
+    check "Idle Escape must not emit a focus change" (escape () = []);
+    check "Idle Escape must preserve control focus" (W.Ui.focused ui = 2) in
+  W.Ui.set_escape_blurs_focus ui false;
+  apply 1 [CreateNode (1, Root); CreateNode (2, Button); InsertChild (1, 2, 0)];
+  W.Ui.set_focused ~kbd:true ui store 2;
+  expect_idle_focus ();
+  apply 2
+    [CreateNode (3, Dialog); InsertChild (1, 3, 1);
+     CreateNode (4, Button); InsertChild (3, 4, 0);
+     SetProp (4, Autofocus, BoolValue true);
+     SetProp (4, AccessibilityIdentifier, StringValue "dialog-trigger")];
+  apply 3
+    [CreateNode (5, Popover); InsertChild (3, 5, 1);
+     SetProp (5, AnchorValue, StringValue "below");
+     SetProp (5, AnchorTarget, StringValue "dialog-trigger")];
+  let expect_dismiss target =
+    let events = List.filter_map (function W.Dispatch event -> Some event | _ -> None)
+      (escape ()) in
+    check "Escape must dismiss only the top layer" (events = [Dismiss target]) in
+  expect_dismiss 5;
+  apply 4 [DropNode 5];
+  expect_dismiss 3;
+  apply 5 [DropNode 3];
+  expect_idle_focus ();
+  print_endline "native Escape dismisses one layer and preserves idle focus: OK"
+
+
 let () = with_test_entry (fun () ->
   let module A = Lui_window.Assembly in
   let module W = Lui_window in
