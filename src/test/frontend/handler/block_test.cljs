@@ -99,7 +99,9 @@
           db @conn
           ancestor-id (:block/uuid (db-test/find-block-by-content db "ancestor"))
           leaf-id (:block/uuid (db-test/find-block-by-content db "leaf"))]
-      (p/with-redefs [db-async/<q (fn [_graph _opts query & inputs]
+      ;; `done` runs after p/with-redefs restores its vars, so the next test
+      ;; never has them restored under it
+      (-> (p/with-redefs [db-async/<q (fn [_graph _opts query & inputs]
                                   (p/resolved (apply d/q query db inputs)))
                      state/get-edit-block (constantly nil)
                      state/get-input (constantly nil)
@@ -107,8 +109,8 @@
         (-> (p/let [summaries (db-async/<get-block-summaries "graph" [leaf-id ancestor-id])]
               (is (= [ancestor-id]
                      (mapv :block/uuid (block-handler/get-top-level-blocks summaries)))))
-            (p/catch #(is false (str %)))
-            (p/finally done))))))
+            (p/catch #(is false (str %)))))
+          (p/finally done)))))
 
 (deftest edit-block-loads-target-through-worker-test
   (async done
@@ -117,7 +119,7 @@
                         :block/uuid block-id
                         :block/title "worker title"}
           calls (atom [])]
-      (p/with-redefs [state/get-current-repo (constantly "test")
+      (-> (p/with-redefs [state/get-current-repo (constantly "test")
                       db-async/<get-block
                       (fn [repo id opts]
                         (swap! calls conj [:get-block repo id opts])
@@ -164,8 +166,8 @@
                       @calls))))
             (p/catch
              (fn [error]
-               (is false (str error))))
-            (p/finally done))))))
+               (is false (str error))))))
+          (p/finally done)))))
 
 (deftest edit-block-with-loaded-data-updates-editor-synchronously-test
   (let [block-id #uuid "11111111-1111-1111-1111-111111111111"
@@ -200,7 +202,7 @@
                  :block/uuid block-id
                  :block/title "block"}
           calls (atom [])]
-      (p/with-redefs [block-handler/get-top-level-blocks (fn [_] [block])
+      (-> (p/with-redefs [block-handler/get-top-level-blocks (fn [_] [block])
                       state/get-selection-blocks (constantly nil)
                       state/get-edit-block (constantly block)
                       state/set-editing-block-id! (fn [value]
@@ -211,5 +213,5 @@
             (p/then (fn []
                       (is (empty? @calls))))
             (p/catch (fn [error]
-                       (is false (str error))))
-            (p/finally done))))))
+                       (is false (str error))))))
+          (p/finally done)))))
