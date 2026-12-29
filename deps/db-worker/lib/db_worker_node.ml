@@ -693,11 +693,6 @@ let exn_data (e : exn) : (Wire.t * Wire.t) list =
   | Outliner_validate.Notification (Wire.Map kvs) -> kvs
   | _ -> []
 
-let disconnected_client_error error =
-  match error with
-  | Unix.Unix_error ((Unix.EPIPE | Unix.ECONNRESET), "write", _) -> true
-  | _ -> false
-
 let log_invoke_error (res : Http_server.res) (error : exn)
     (method_label : string option) : unit =
   let data = exn_data error in
@@ -714,15 +709,11 @@ let log_invoke_error (res : Http_server.res) (error : exn)
     ; "error", Printexc.to_string error
     ; "message", message
     ; "method", Option.value method_label ~default:"" ];
-  if not (disconnected_client_error error) then
-    (* A client that already disconnected cannot receive an error response.
-       Attempting one after the partial response can only turn the original
-       transport failure into a secondary write_head protocol error. *)
-    send_transit res status
-      (Transit_codec.to_string
-         (Wire.Map
-            [ Wire.Keyword "code", code
-            ; Wire.Keyword "message", Wire.String message ]))
+  send_transit res status
+    (Transit_codec.to_string
+       (Wire.Map
+          [ Wire.Keyword "code", code
+          ; Wire.Keyword "message", Wire.String message ]))
 
 (* assert-lock-owner! — lifecycle/assertOwnership on the admission,
    JS errors rethrown as {:code :repo-locked}. *)
