@@ -26,8 +26,8 @@ external native_malloc_trim : unit -> bool = "logseq_native_malloc_trim"
 external native_titlebar_blend : unit -> unit
   = "logseq_native_titlebar_blend"
 
-external install_windows_caption : int -> unit = "logseq_install_windows_caption"
-external windows_caption_size : int -> bool -> (int * int) option = "logseq_windows_caption_size"
+external install_windows_caption : int -> bool = "logseq_install_windows_caption"
+external windows_caption_size : int -> bool -> (int * int * int) option -> (int * int) option = "logseq_windows_caption_size"
 
 external native_metal_noanim : int -> unit = "logseq_native_metal_noanim"
 
@@ -1715,6 +1715,7 @@ let () =
             (flags (not prefer_metal && not software_window && not use_cocoa))))
   in
   Daemon_client.boot_mark "window created";
+  let windows_caption = windows_caption && install_windows_caption (Sdl.get_window_id !win) in
   if Sys.win32 then begin
     let open Sdl3.Categories.Video in
     let scale = Window.get_display_scale !win in
@@ -1737,7 +1738,6 @@ let () =
       and y = read Sdl3.T.Rect.y_ + top + max 0 ((usable_h - top - bottom - h) / 2) in
       sdl_ok (Window.set_position !win x y)
     end;
-    if windows_caption then install_windows_caption (Sdl.get_window_id !win);
     Sdl.show_window !win
   end;
   let metal =
@@ -3416,17 +3416,19 @@ let () =
     Ui.set_scale ui scale
   in
   let last_titlebar_insets = ref None in
-  let last_maximized = ref false in
+  let last_maximized = ref None in
   let last_caption = ref None in
   let emit_titlebar_insets () =
     if windows_caption then begin
       let flags = Sdl3.Categories.Video.Window.get_flags !win in
       let dark = !Theme_vars.mode = Lui_theme.Dark in
+      let rgb = Option.map (fun (bg : Lui_theme.color) -> bg.r, bg.g, bg.b)
+        (Theme_vars.color_of (Chrome.current_caption_background ())) in
       let key = (Int64.logand flags Sdl3.Sdl.(Int64.logor window_fullscreen window_maximized),
-                 !window_size, !scale_cell, !display_scale_cell, dark) in
+                 !window_size, !scale_cell, !display_scale_cell, dark, rgb) in
       if !last_caption <> Some key then begin
         let size = if window_is_fullscreen () then Some (0, 0)
-          else windows_caption_size (Sdl.get_window_id !win) dark in
+          else windows_caption_size (Sdl.get_window_id !win) dark rgb in
         Option.iter (fun ((w, h) as pixels) ->
           last_caption := Some key;
           caption_pixels := pixels;
@@ -3437,8 +3439,8 @@ let () =
     end else if custom_titlebar then begin
       let flags = Sdl3.Categories.Video.Window.get_flags !win in
       let maximized = Int64.logand flags Sdl3.Sdl.window_maximized <> 0L in
-      if maximized <> !last_maximized then begin
-        last_maximized := maximized;
+      if Some maximized <> !last_maximized then begin
+        last_maximized := Some maximized;
         Host.enqueue (fun () -> Chrome.set_window_controls (Some (Drawn maximized)))
       end
     end else if Host_platform.is_macos then begin

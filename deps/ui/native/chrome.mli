@@ -1,4 +1,5 @@
 val header_height : int
+val current_caption_background : unit -> string
 type window_controls = Drawn of bool | Native of {width : int; height : int}
 type toolbar_controls
 val set_window_controls : window_controls option -> unit
