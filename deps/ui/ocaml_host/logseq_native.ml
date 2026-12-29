@@ -9272,8 +9272,8 @@ let () =
              Native_window.presentable (Sdl.get_window_id !win),
              Lui_host.wants_repaint host,perf_s () -. !last_render) []);
         if use_cocoa then
-          Out_channel.with_open_bin (path ^ ".bgra") (fun channel ->
-            output_bytes channel (Native_window.software_read (Sdl.get_window_id !win))))
+          let pixels = Native_window.software_read (Sdl.get_window_id !win) in
+          Platform_native.write_atomic_file (path ^ ".bgra") "scene-" (Bytes.unsafe_to_string pixels))
         (Sys.getenv_opt "LOGSEQ_NATIVE_SCENE_CAPTURE");
       dbg "icons=%d" (Host_icons.count ());
       let rec out depth id =
