@@ -207,6 +207,21 @@ let run () =
        eqs "delivered mode" snap.mode "dark";
        check "delivered vars" (snap.vars <> [])
    | None -> failwith "apply did not deliver a snapshot");
+  let tab_color () =
+    let snap = Option.get !Ui_services_scenarios.last_theme_snapshot in
+    List.assoc "--lx-active-tab-bg" snap.vars in
+  let classic = tab_color () in
+  Ui_theme.apply_accent "tomato";
+  let tomato = tab_color () in
+  check "Dark tabs track the neutral canvas of the chosen accent" (tomato <> classic);
+  Ui_theme.apply "light";
+  check "Accent tabs respond to the mode switch" (tab_color () <> tomato);
+  Ui_theme.apply "dark";
+  eqs "Dark accent survives a mode switch" (tab_color ()) tomato;
+  Ui_theme.apply_accent "none";
+  check "Uncolored tabs use the base palette" (tab_color () <> classic);
+  Ui_theme.apply_accent "logseq";
+  eqs "Restoring the classic accent restores the original tabs" (tab_color ()) classic;
   Ui_theme.apply "light";
   (match !Ui_services_scenarios.last_theme_snapshot with
    | Some snap -> eqs "delivered light mode" snap.mode "light"

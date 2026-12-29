@@ -4870,6 +4870,17 @@ let boundary_position ~up (m : Edit_model.t) =
     | Some (off, _) -> min off hi
     | None -> hi
 
+let first_page_block scope =
+  match S.outliner_blocks_in_scope scope with
+  | Some ({Model.block_uuid = Some uuid; _} :: _) ->
+      Some (Property_navigation.Field {scope; uuid})
+  | _ -> None
+
+let title_target ~horizontal (owner : Property_navigation.owner) =
+  match Property_navigation.edge owner ~up:false with
+  | None when not horizontal -> first_page_block owner.scope
+  | stop -> stop
+
 (* Move through the rendered properties between the owner and its first
    child. Horizontal movement reaches here only at an empty selection on
    a buffer edge. enter_edit saves the old draft and clamps the caret
@@ -4944,13 +4955,10 @@ let move_to_neighbor ?(vertical_navigation = false) ~horizontal ~up ~position or
     | _ -> None in
   let leave (owner : N.owner) =
     let scope = owner.scope in
-    let roots = S.outliner_blocks_in_scope scope in
     if N.page scope = Some owner then
       if up then (if S.is_page_scope scope then title () else None)
-      else (match roots with
-        | Some ({Model.block_uuid = Some uuid; _} :: _) -> edit ~scope ~field:false uuid
-        | _ -> None)
-    else match roots with
+      else Option.bind (first_page_block scope) visit
+    else match S.outliner_blocks_in_scope scope with
       | None -> None
       | Some _ when up -> edit ~scope ~field:false owner.container
       | Some _ -> neighbor ~scope owner.container in
@@ -4964,7 +4972,7 @@ let move_to_neighbor ?(vertical_navigation = false) ~horizontal ~up ~position or
     | `Stay -> None in
   match origin with
   | `Control (owner, id) -> adjacent owner (function N.Control c -> c.id = id | _ -> false)
-  | `Page owner -> Option.bind (N.edge owner ~up) visit
+  | `Page owner -> Option.bind (title_target ~horizontal owner) visit
   | `Block (scope, uuid) ->
       match N.field_owner scope with
       | Some owner ->
@@ -4973,6 +4981,10 @@ let move_to_neighbor ?(vertical_navigation = false) ~horizontal ~up ~position or
           match if up then None else N.edge (Property_navigation.owner ~scope ~container:uuid) ~up with
           | Some stop -> visit stop
           | None -> neighbor ~scope uuid
+
+let move_from_title ~horizontal owner model =
+  let position = if horizontal then (fun _ -> 0) else boundary_position ~up:false model in
+  move_to_neighbor ~horizontal ~up:false ~position (`Page owner)
 
 let move_boundary ~horizontal ~up ~caret origin =
   let position buffer =

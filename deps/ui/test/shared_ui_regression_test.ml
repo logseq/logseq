@@ -6933,7 +6933,7 @@ let run_views ~registry ~profile ~finish =
   S.press picker trigger.M.id;
   check "palette trigger closes presets" (presets () = []);
   S.press picker trigger.M.id;
-  (match List.find_opt (fun n -> M.string_prop n "background" = Some "#6e7b8b") (presets ()) with
+  (match List.find_opt (fun n -> button_label n = Some (I18n.t1 "icon/color-value" "#6e7b8b")) (presets ()) with
    | Some n -> S.press picker n.M.id
    | None -> check "gray preset exists" false);
   check "selecting a preset closes the palette" (presets () = []);
@@ -8167,6 +8167,10 @@ let run_views ~registry ~profile ~finish =
   check "Empty and unavailable table groups do not fabricate reference links"
     (not (List.exists (fun n -> attr n "data-uuid"=Some "unavailable-group-fixture") (nodes sorting)));
   let handle = List.find (fun n -> class_has n "ls-table-resize-handle") (nodes sorting) in
+  check "The resize indicator only appears on hover or press"
+    (Hashtbl.find_opt handle.M.props "opacity" = Some (P.FloatValue 0.)
+     && Hashtbl.find_opt handle.M.props "hover-opacity" = Some (P.FloatValue 0.85)
+     && Hashtbl.find_opt handle.M.props "pressed-opacity" = Some (P.FloatValue 1.));
   check "The full ten-pixel resize target stays inside the header"
     (Hashtbl.find_opt handle.M.props "width"=Some (P.IntValue 10)
      && Hashtbl.find_opt handle.M.props "min-width"=Some (P.IntValue 10)

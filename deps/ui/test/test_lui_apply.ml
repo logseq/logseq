@@ -698,7 +698,8 @@ let test_icon_palette_search_lifecycle () =
     window 0 12;
     for _ = 1 to 3 do
       send (Wv.Press (trigger ()));
-      let preset = find (fun id _ -> prop id Wv.BackgroundValue = Some (Wv.StringValue "#5e69d2")) in
+      let preset = find (fun id _ -> prop id Wv.AccessibilityLabel =
+        Some (Wv.StringValue (I18n.t1 "icon/color-value" "#5e69d2"))) in
       send (Wv.Press preset);
       let search = find (fun _ node -> Store.standard_kind node = Some Wv.SearchField) in
       send (Wv.TextChanged (search, "star"));
