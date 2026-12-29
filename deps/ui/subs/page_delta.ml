@@ -424,8 +424,12 @@ let rec splice_children ?(links = ISet.empty) ?(incoming = SMap.empty)
           | Some _, Some u, [] when not (SMap.is_empty env.destinations)
                                  && not (Hashtbl.mem env.canon_nodes u) ->
               (match Hashtbl.find_opt env.idx_nodes u with
-               | Some source when source.block_link = c.block_link -> source.block_embed_children
-               | _ -> [])
+               | Some source when source.block_link = c.block_link
+                                  && source.block_embed_children <> [] ->
+                   source.block_embed_children
+               | _ ->
+                   env.failed <- true;
+                   [])
           | _, _, children -> children in
         splice_children ~links ~incoming env None children child_level
       in

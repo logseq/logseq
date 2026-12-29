@@ -7514,6 +7514,9 @@ let test_page_delta_cyclic_embed_source ~finish =
         [outer; direct_embed] in
     let* () = check_embedded "An earlier donor embed cannot hide the restored donor"
         [direct_embed; outer] in
+    let* missing = apply [direct_embed; anchor] in
+    check "Moving out of the only cyclic copy requires a refetch"
+      (missing = Page_delta.Failed);
     (* Each projection of the same parent cuts a different link. *)
     let projection link =
       let linked uuid target =
