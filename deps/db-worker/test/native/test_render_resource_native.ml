@@ -4649,6 +4649,20 @@ let test_view_and_query_resources_reject_non_data_contracts () =
     [ wkey [ kw "query"; Wire.Map [kw "kind", kw "dsl"; kw "query-fn", wire_entity_tag] ]
     ; wkey [ kw "view-data"; wu (u "view-a"); Wire.Map [kw "filters", wire_entity_tag] ] ]
 
+let test_sci_entity_lookup_failure_recovers_in_same_runtime () =
+  let source = "(fn [rows] (mapv :block/title rows))" in
+  let run entity_attr = Edn_eval.apply_edn ~entity_attr source [wire_entity_tag] in
+  let failed_attr = ref None in
+  expect_thrown "raising entity lookup fails" (fun () ->
+    run (fun _ attr ->
+      failed_attr := Some attr;
+      failwith "lookup failed"));
+  check "raising lookup ran" (!failed_attr = Some "block/title");
+  let recovered =
+    run (fun _ attr -> Datascript.String ("recovered " ^ attr))
+  in
+  check "entity evaluation recovers in the same runtime"
+    (wire_eq recovered (Wire.Array [Wire.String "recovered block/title"]))
 
 let test_block_sync_conflicts_resource_owned_by_sync_state_provider () =
   let conn, u = render_resource_fixture () in
@@ -5232,6 +5246,8 @@ let cases : unit Alcotest.test_case list =
       test_query_resource_samples_only_visible_block_results
   ; Alcotest.test_case "view-and-query-resources-reject-non-data-contracts-test" `Quick
       test_view_and_query_resources_reject_non_data_contracts
+  ; Alcotest.test_case "sci-entity-lookup-failure-recovers-in-same-runtime-test" `Quick
+      test_sci_entity_lookup_failure_recovers_in_same_runtime
   ; Alcotest.test_case "block-sync-conflicts-resource-is-owned-by-the-sync-state-provider-test" `Quick
       test_block_sync_conflicts_resource_owned_by_sync_state_provider
   ; Alcotest.test_case "render-resource-dispatch-rejects-unknown-and-malformed-keys-test" `Quick

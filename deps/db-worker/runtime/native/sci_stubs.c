@@ -64,7 +64,6 @@ static void pass_turn(struct call *call, enum turn turn) {
     pthread_mutex_unlock(&call->mutex);
 }
 
-/* Return the turn that ended the wait. */
 static enum turn await_turn(struct call *call, int running) {
     pthread_mutex_lock(&call->mutex);
     while ((call->turn == RUNNING) != running) pthread_cond_wait(&call->changed, &call->mutex);
@@ -101,34 +100,47 @@ static double thread_cpu(void) {
 
 static value run_call(struct call *call, value lookup) {
     CAMLparam1(lookup);
-    CAMLlocal3(attr, reply, out);
+    CAMLlocal1(out);
+    CAMLlocalresult(reply);
     pthread_t thread;
     pthread_attr_t options;
-    pthread_mutex_init(&call->mutex, NULL);
-    pthread_cond_init(&call->changed, NULL);
-    pthread_attr_init(&options);
-    int error = pthread_attr_setstacksize(&options, JS_THREAD_STACK);
+    int error = pthread_mutex_init(&call->mutex, NULL);
+    if (error) caml_failwith(strerror(error));
+    error = pthread_cond_init(&call->changed, NULL);
+    if (error) goto destroy_mutex;
+    error = pthread_attr_init(&options);
+    if (error) goto destroy_cond;
+    error = pthread_attr_setstacksize(&options, JS_THREAD_STACK);
     if (!error) error = pthread_create(&thread, &options, js_thread, call);
     pthread_attr_destroy(&options);
     if (!error) {
         while (await_turn(call, 0) == LOOKUP) {
             double started = thread_cpu();
-            attr = caml_alloc_initialized_string(call->attr_len, call->attr);
-            reply = caml_callback2_exn(lookup, Val_int(call->eid), attr);
             call->reply = NULL;
-            if (!Is_exception_result(reply)) {
-                call->reply = String_val(reply);
-                call->reply_len = caml_string_length(reply);
-            } else reply = Val_unit;
-            /* Lookups count toward the CPU limit of the call. */
+            if (!caml_result_is_exception(reply))
+                reply = caml_callback_res(lookup, Val_int(call->eid));
+            if (!caml_result_is_exception(reply)) {
+                value lookup_reply = caml_get_value_or_raise(reply);
+                if (Is_some(lookup_reply)) {
+                    value reply_value = Some_val(lookup_reply);
+                    call->reply = String_val(reply_value);
+                    call->reply_len = caml_string_length(reply_value);
+                }
+            }
             call->deadline -= thread_cpu() - started;
             pass_turn(call, RUNNING);
         }
         pthread_join(thread, NULL);
     }
+destroy_cond:
     pthread_cond_destroy(&call->changed);
+destroy_mutex:
     pthread_mutex_destroy(&call->mutex);
     if (error) caml_failwith(strerror(error));
+    if (caml_result_is_exception(reply)) {
+        if (call->output) JS_FreeCString(call->ctx, call->output);
+        caml_get_value_or_raise(reply);
+    }
     if (!call->output) caml_failwith("Could not read SCI result");
     out = caml_alloc_initialized_string(call->output_len, call->output);
     JS_FreeCString(call->ctx, call->output);
@@ -160,6 +172,14 @@ CAMLprim value logseq_sci_create(value source) {
                          .input_len = caml_string_length(source) };
     run_call(&call, Val_unit);
     CAMLreturn(handle);
+}
+
+CAMLprim value logseq_sci_current_attr(value handle) {
+    CAMLparam1(handle);
+    JSContext *ctx = *(JSContext **)Data_custom_val(handle);
+    struct call *call = ctx ? JS_GetContextOpaque(ctx) : NULL;
+    if (!call || !call->attr) caml_invalid_argument("No active SCI entity lookup");
+    CAMLreturn(caml_alloc_initialized_string(call->attr_len, call->attr));
 }
 
 static JSValue lookup_attr(JSContext *ctx, JSValueConst self, int argc, JSValueConst *args) {
@@ -195,7 +215,6 @@ static void eval_payload(struct call *call) {
     };
     call->deadline = thread_cpu() + 2.0;
     JS_SetInterruptHandler(rt, expired, call);
-    /* The only host capability borrows the call for this synchronous run. */
     JS_SetContextOpaque(ctx, call);
     JSValue result = JS_IsException(args[0]) || JS_IsException(args[1]) ? JS_EXCEPTION
         : JS_Call(ctx, fn, JS_UNDEFINED, 2, args);
