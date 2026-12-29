@@ -143,13 +143,23 @@ let control_cache = Hashtbl.create 32
 let seen_control_generation = ref (-1)
 
 let window_controls_dark = ref false
+let use_adwaita_controls = ref false
 
 let window_control_metrics ~dark =
   window_controls_dark := dark;
-  if gtk3_controls_available ~dark then
-    Option.map (fun (width, height, gap, margin) ->
-      { Window_chrome.width; height; gap; margin }) (gtk3_metrics ())
-  else None
+  let native = Option.bind (Adwaita_controls.metrics ~dark)
+    (fun (m : Window_chrome.metrics) ->
+       Option.map (fun _ -> m) (Adwaita_controls.sheet ~dark ~geometry:(m.width, m.height, 1.))) in
+  use_adwaita_controls := Option.is_some native;
+  match native with
+  | Some _ ->
+      if Sys.getenv_opt "LOGSEQ_NATIVE_DEBUG" <> None then
+        Printf.eprintf "Window controls: GTK 4/libadwaita helper\n%!";
+      native
+  | None when gtk3_controls_available ~dark ->
+      Option.map (fun (width, height, gap, margin) ->
+        { Window_chrome.width; height; gap; margin }) (gtk3_metrics ())
+  | None -> None
 
 let set_window_controls_dark dark =
   if !window_controls_dark <> dark then begin
@@ -158,9 +168,22 @@ let set_window_controls_dark dark =
     gtk3_set_dark dark
   end
 
-let refresh_window_control_style () = Hashtbl.clear control_cache
+let refresh_window_control_style () =
+  Hashtbl.clear control_cache;
+  Adwaita_controls.clear_cache ()
 
-let window_control_image = gtk3_control_image
+let window_control_image role geometry state =
+  let dark = !window_controls_dark in
+  let fallback () =
+    if gtk3_controls_available ~dark then begin
+      gtk3_set_dark dark;
+      gtk3_control_image role geometry state
+    end else None in
+  if !use_adwaita_controls then
+    match Adwaita_controls.face ~dark ~geometry role state with
+    | Some _ as face -> face
+    | None -> fallback ()
+  else fallback ()
 
 let window_control_role = function
   | "app:window-control-minimize" -> Some 0

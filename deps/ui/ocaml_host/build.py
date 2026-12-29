@@ -8,6 +8,7 @@ from pathlib import Path
 import hashlib
 import platform
 import plistlib
+import shlex
 import shutil
 import struct
 import subprocess
@@ -237,6 +238,17 @@ def bundle_linux_file_chooser(resources):
     licenses = resources / "licenses/gtk3"
     licenses.mkdir(parents=True)
     shutil.copy2("/usr/share/doc/libgtk-3-common/copyright", licenses / "LICENSE")
+
+
+def build_linux_adwaita_controls(binaries, env):
+    package = "libadwaita-1"
+    if subprocess.run(["pkg-config", "--exists", package], env=env).returncode != 0:
+        return
+    flags = shlex.split(subprocess.check_output(
+        ["pkg-config", "--cflags", "--libs", package], text=True, env=env))
+    compiler = shlex.split(env.get("CC", "cc"))
+    run(*compiler, "-O2", HERE / "adwaita_controls.c", "-o",
+        binaries / "logseq-adwaita-controls", *flags, "-lm", env=env)
 
 
 def bundle_linux_decor(libraries, resources, env):
@@ -515,6 +527,7 @@ def build(output, lui_source=None, build_root=None, identity=None):
             for binary in (host, worker):
                 binary.chmod(binary.stat().st_mode | 0o200)
                 run("strip", "--strip-unneeded", binary, env=build_environment)
+            build_linux_adwaita_controls(binaries, build_environment)
             bundle_pdfium(PDFIUM_LINUX_ARCHIVES, "lib/libpdfium.so", staged / "lib", resources)
             bundle_little_cms(staged / "lib", resources, build_environment)
             bundle_linux_jpeg(host, staged / "lib", resources, build_environment)

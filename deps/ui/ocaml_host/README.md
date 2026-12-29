@@ -168,7 +168,8 @@ including Pango, Cairo, Fontconfig, SDL3, OpenGL, SQLite, libjpeg, libpng,
 Little CMS, libwebp-dev, libffi, and GMP. The bundle includes libjpeg-turbo,
 Little CMS and WebP and uses `patchelf` to locate them relative to the executable.
 Install the GTK 3 development headers (`libgtk-3-dev` on Debian and Ubuntu)
-when building the Linux host.
+when building the Linux host. Install the libadwaita development package
+(`libadwaita-1-dev`) to build the optional GTK 4 window-control renderer.
 For Wayland window controls, install `libdecor-0-dev` before building SDL3
 and both `libdecor-0-plugin-1-gtk` and `libdecor-0-plugin-1-cairo` before
 packaging. Rebuild cached SDL3 if it was compiled without libdecor support.

@@ -2118,8 +2118,9 @@ let () =
                     let rounded_window =
                       if Option.is_none csd_layout then None else
                       let dark = Theme_vars.current_dark () in
+                      let generation, sheet = Adwaita_controls.shadow ~dark in
                       let radius = Linux_decoration.update_shadow window_id Native_window.corner_radius
-                          dark 0 None in
+                          dark generation sheet in
                       if radius > 0 then Some (!window_size, radius) else None in
                     let key =
                       (video <> [], s.Lui_scene.width, s.Lui_scene.height, !overlay_viewport (),

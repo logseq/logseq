@@ -107,6 +107,14 @@ alongside the workspace tabs and follows the GNOME button layout. Settings
 shows only the close control when present. Quick Capture, other desktops
 and sessions without client decorations keep SDL's decoration negotiation.
 
+The optional GTK 4 helper uses the installed libadwaita theme to render
+controls and shadows and measure the corner radius. On Debian and Ubuntu
+the runtime packages are `libgtk-4-1` and `libadwaita-1-0`. Changes to the
+GTK theme or `gtk-4.0/gtk.css` refresh the artwork. When the helper is
+unavailable, the host uses GTK 3 controls and a fallback shadow. The shadow
+does not receive input. Tiled, maximized and fullscreen windows have square
+corners and no shadow.
+
 ## Global Quick Capture
 
 Bind `/absolute/path/to/bin/LogseqNative --quick-capture` in your desktop's
