@@ -1549,11 +1549,12 @@ let visible_scope ~scope ~matches ~target =
 
 (* Follow a moved row only while the original editor or selection still owns
    it. Check the refreshed outline because a rejected or no-op move stays put. *)
-let follow_move ~scope ~destination ~original ~owner uuid =
+let follow_move ?reveal ~scope ~destination ~original ~owner uuid =
   let editing = S.editing () and selected = S.selected () in
   let outline = S.selection_owner_scope scope in
-  fun () ->
-    if destination <> owner || scope <> outline then begin
+  let moved_scope () =
+    if destination = owner && scope = outline then Some scope
+    else
       let matches row =
         let block = row.Outliner_projection.block in
         Model.block_has_uuid uuid block &&
@@ -1564,20 +1565,25 @@ let follow_move ~scope ~destination ~original ~owner uuid =
         match row.Outliner_projection.block.block_original with
         | None -> row.scope = destination
         | Some (_, host) -> host = destination in
-      match visible_scope ~scope:outline ~matches ~target with
-      | None -> ()
-      | Some destination when destination = scope -> ()
-      | Some destination ->
-        match editing, S.editing () with
-        | Some old, Some current when current.S.epoch == old.S.epoch
-            && current.scope = scope && current.uuid = uuid ->
+      visible_scope ~scope:outline ~matches ~target in
+  fun () ->
+    let show () = Option.iter !(S.scroll_key_into_view) reveal in
+    match editing, S.editing () with
+    | Some old, Some current when current.S.epoch == old.S.epoch
+        && current.scope = scope && current.uuid = uuid ->
+        Option.iter (fun destination ->
+          if destination <> scope then begin
             S.set (fun st -> {st with S.editing = Some {current with scope = destination};
               selection_scope = destination});
             request_focus uuid current.model.caret
-        | None, None when S.selection_scope () = scope && S.selected () == selected ->
-            S.set (fun st -> {st with S.selection_scope = destination; selected_hosts = S.Hosts.empty})
-        | _ -> ()
-    end
+          end;
+          show ()) (moved_scope ())
+    | None, None when S.selection_scope () = scope && S.selected () == selected ->
+        Option.iter (fun destination ->
+          if destination <> scope then
+            S.set (fun st -> {st with S.selection_scope = destination; selected_hosts = S.Hosts.empty});
+          show ()) (moved_scope ())
+    | _ -> ()
 
 (* Only predict a single run of siblings. The worker resolves physical
    ancestry for mixed selections, which can include other copies in embeds. *)
@@ -2854,10 +2860,11 @@ let move_blocks_up_down ?uuid up =
       | [] -> Js.Promise.resolve ()
       | focus :: _ ->
           let original, owner = S.selected_owner_in_scope ~scope focus in
+          let reveal = if up then focus else List.hd (List.rev uuids) in
           let uuids = List.map (structural_uuid ~scope) uuids in
           let edge = if up then original else List.hd (List.rev uuids) in
           let destination = move_destination ~scope:owner edge up in
-          let follow = follow_move ~scope ~destination ~original ~owner focus in
+          let follow = follow_move ~reveal ~scope ~destination ~original ~owner focus in
           let opts = move_history_opts ~scope ~destination ~original ~owner
               (Ops.op_opts "move-blocks-up-down") in
           optimistic_structure_edit (fun blocks ->

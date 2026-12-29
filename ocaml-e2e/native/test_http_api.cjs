@@ -394,6 +394,56 @@ test('arrow navigation reveals both ends of an ordinary page', () =>
     }
   }));
 
+test('move a subtree through a long child list and drag it under another block', () =>
+  withApi(async ({ fixture, api, state }) => {
+    const send = (op, args) => request(fixture, op, args);
+    const key = (key, modifiers = []) => send('key', { key, modifiers });
+    const visible = async identifier =>
+      (await send('tree', { visible: true, target: { identifier } })).nodes[0]?.rect;
+    const page = await api('Editor.createPage', 'Reorder', {}, { redirect: false });
+    const parent = await api('Editor.appendBlockInPage', page.uuid, 'Parent');
+    const siblings = await api('Editor.insertBatchBlock', parent.uuid,
+      Array.from({ length: 40 }, (_, i) => ({ content: 'Child ' + i })));
+    const [moving, , , target] = siblings;
+    const [child] = await api('Editor.insertBatchBlock', moving.uuid, [{ content: 'Nested' }]);
+    const children = async () => (await api('Editor.getPageBlocksTree', page.uuid))[0].children;
+    const bullet = () => visible('dot-' + moving.uuid);
+    const move = async (direction, index) => {
+      for (let i = 1; i < siblings.length; ++i) {
+        await key(direction, [process.platform === 'darwin' ? 'Meta' : 'Alt', 'Shift']);
+      }
+      await waitFor('subtree at index ' + index, 15000, async () => {
+        const row = (await children())[index];
+        return row?.uuid === moving.uuid && row.children[0]?.uuid === child.uuid;
+      });
+      await send('wait');
+      await waitFor('moved block visible after ' + direction, 5000, bullet);
+    };
+    await send('navigate', { path: '#/page/Reorder' });
+    await waitFor('first child', 5000, bullet);
+    await send('click', { target: { identifier: 'block-content-' + moving.uuid } });
+    await waitFor('editing the subtree', 5000, async () => (await state()).editing?.uuid === moving.uuid);
+    await send('wait');
+    await key('Left');
+    await move('Down', siblings.length - 1);
+    await send('type', { text: 'X' });
+    await waitFor('typing after moving', 5000, async () => (await state()).editing?.text === 'Child X0');
+    await key('Escape');
+    await waitFor('selected subtree', 5000, async () => (await state()).selected.includes(moving.uuid));
+    await move('Up', 0);
+    assert.deepEqual((await state()).selected, [moving.uuid]);
+    const from = await bullet();
+    const to = await visible('block-content-' + target.uuid);
+    await send('drag', { x1: from.x + from.width / 2, y1: from.y + from.height / 2,
+      x2: to.x + 3 * to.height, y2: to.y + to.height * 0.7, steps: 20, holdMs: 100 });
+    await waitFor('drop with the entire subtree', 5000, async () => {
+      const rows = await children();
+      const nested = rows.find(row => row.uuid === target.uuid).children[0];
+      return rows.length === siblings.length - 1 && nested?.uuid === moving.uuid &&
+        nested.title === 'Child X0' && nested.children[0]?.uuid === child.uuid;
+    });
+  }));
+
 test('moving down into a block taller than the viewport keeps its first line visible', () =>
   withApi(async ({ fixture, api, state }) => {
     const send = (op, args) => request(fixture, op, args);
