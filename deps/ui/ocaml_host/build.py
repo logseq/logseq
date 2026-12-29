@@ -457,7 +457,10 @@ def build(output, lui_source=None, build_root=None, identity=None):
                 gmp_runtimes = sorted(switch_bin.glob("gmp*.dll"))
                 if not gmp_runtimes:
                     raise ValueError("The arm64 switch is missing the vcpkg GMP runtime")
-                for library in gmp_runtimes:
+                ffi_runtimes = sorted(switch_bin.glob("*ffi*.dll"))
+                if not ffi_runtimes:
+                    raise ValueError("The arm64 switch is missing the vcpkg libffi runtime")
+                for library in gmp_runtimes + ffi_runtimes:
                     shutil.copy2(library, binaries)
             else:
                 mingw_bin = opam_root / ".cygwin/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin"

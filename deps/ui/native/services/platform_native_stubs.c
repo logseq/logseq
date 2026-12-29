@@ -52,7 +52,11 @@ CAMLprim value logseq_native_network_online(value unit) {
                                     &IID_INetworkListManager, (void **)&manager);
   if (SUCCEEDED(status)) {
     // A connection to a local network is enough for navigator.onLine.
+#ifdef _MSC_VER
+    status = INetworkListManager_get_IsConnected(manager, &connected);
+#else
     status = INetworkListManager_IsConnected(manager, &connected);
+#endif
     INetworkListManager_Release(manager);
   }
   if (SUCCEEDED(init)) CoUninitialize();
