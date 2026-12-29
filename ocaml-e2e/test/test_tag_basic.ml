@@ -111,6 +111,8 @@ let () =
               (Ls_locator.filter env ~has_text:tag_name
                  "div[data-testid='page title'] .block-tag")
           in
+          let* draft = Pw.eval_js env "logseq.api.get_editing_block_content()" in
+          Fest.equal draft (page_name ^ " ") Fest.expect;
           let* () = Util.exit_edit env in
           let* name = Ls_page.get_page_name env in
           Fest.equal name page_name Fest.expect;

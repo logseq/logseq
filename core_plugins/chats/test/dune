@@ -31,3 +31,12 @@
  (modules chats_probe)
  (modes native)
  (libraries probe_support lui.store logseq_plugin_api_native core_chats_native))
+
+(test
+ (name test_chat_sign_in)
+ (modules test_chat_sign_in)
+ (action
+  (run python3 -c
+   "import os, subprocess, sys, tempfile\nwith tempfile.TemporaryDirectory(prefix='chat-sign-in-test-') as root:\n env = dict(os.environ, LOGSEQ_UI_STATE_DIR=root)\n sys.exit(subprocess.call([sys.argv[1]], env=env))"
+   %{exe:test_chat_sign_in.exe}))
+ (libraries logseq_plugin_api_native core_chats_native unix))

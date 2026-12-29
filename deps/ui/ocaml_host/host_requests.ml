@@ -1518,6 +1518,26 @@ let save_download ~binary parsed =
       with error ->
         log "download save failed: %s" (Printexc.to_string error))
 
+let scroll_into_view ~(rect_of : int -> Lui_scene.rect) ui store (id, edge) =
+  let rec scroll_parent node =
+    match Lui_store.parent store node with
+    | Some parent when Ui.scrollable store parent -> Some parent
+    | Some parent -> scroll_parent parent
+    | None -> None in
+  let nearest () = Ui.scroll_show ui store id in
+  match edge with
+  | None -> nearest ()
+  | Some edge ->
+      match scroll_parent id with
+      | None -> []
+      | Some port ->
+          let viewport = rect_of port and target = rect_of id in
+          let offset = match edge with `Start -> 0. | `End -> Ui.scroll_cap ui port in
+          (* Keep the target visible even when a header or footer fills the viewport. *)
+          let y = target.y -. viewport.y +. Ui.scroll_offset ui port -. offset in
+          if y >= 0. && y +. target.h <= viewport.h then Ui.scroll_to ui store port offset
+          else nearest ()
+
 let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
   let parsed =
     match J.from_string body with
@@ -1560,7 +1580,12 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
      | None -> ())
   | "scroll-into-view" | "scroll-to-node" ->
     (match target with
-     | Some id -> e.apply_actions (Ui.scroll_show e.ui e.store id)
+     | Some id ->
+         let edge = Option.map (function
+           | "start" -> `Start
+           | "end" -> `End
+           | _ -> invalid_arg "Unknown scroll edge") (jstr_opt "edge" parsed) in
+         e.apply_actions (scroll_into_view ~rect_of:e.rect_of e.ui e.store (id, edge))
      | None -> ())
   | "scroll-row-into-view" ->
     (match

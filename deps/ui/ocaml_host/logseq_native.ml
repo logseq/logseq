@@ -6353,7 +6353,9 @@ let () =
     if viewport.Lui_scene.h > 0. then begin
       let origin = ((engine_rect list).Lui_scene.y -. viewport.y) /. !scale_cell in
       let height = viewport.h /. !scale_cell in
-      let geometry = list, origin, height in
+      (* A remounted list keeps its host node but starts without a viewport.
+         Its mount-time alias tells it apart from the previous list. *)
+      let geometry = list, !Platform.dom_handler_aliases list, origin, height in
       if offset <> None || !window_geometry <> Some geometry then begin
         window_geometry := Some geometry;
         let fields =
@@ -8315,6 +8317,7 @@ let () =
      as hardware input. Wall-clock only paces the injection itself. *)
   let test_drag = ref None in
   let test_invoke : Wire.t Js.Promise.t option ref = ref None in
+  let test_rtc : (bool * Wire.t Js.Promise.t) option ref = ref None in
   let run_test_command ~idle =
     let open Host_test_control in
     let enqueue kind =
@@ -8451,13 +8454,30 @@ let () =
           Ui_services.nav_set_hash (Runtime.nav_hash path));
         Some input_reply
     | Rtc running ->
-        Native_embed.with_entry_lock (fun () ->
-          if running then
-            (match (Runtime.model ()).Model.repo with
-             | Some repo -> Rtc_ops.start repo
-             | None -> ())
-          else Rtc_ops.stop ());
-        Some input_reply
+        (match !test_rtc with
+         | None ->
+             let repo = Native_embed.with_entry_lock (fun () -> (Runtime.model ()).Model.repo) in
+             let promise =
+               match running, repo with
+               | true, None -> fail "rtc_unavailable" "RTC start requires an open graph"
+               | true, Some repo ->
+                   Native_embed.with_entry_lock (fun () -> Rtc_ops.start_observed repo)
+               | false, _ ->
+                   Native_embed.with_entry_lock (fun () -> Rtc_ops.stop_observed ())
+             in
+             test_rtc := Some (running, promise);
+             None
+         | Some (_, promise) ->
+             (match promise.Js.Promise.state with
+              | Js.Promise.Pending -> None
+              | Js.Promise.Resolved wire ->
+                  test_rtc := None;
+                  if Rtc_error.is_error wire then
+                    fail "rtc_failed" (Transit.to_string wire)
+                  else Some input_reply
+              | Js.Promise.Rejected error ->
+                  test_rtc := None;
+                  fail "rtc_failed" (Printexc.to_string error)))
     | Export_pdf (block_uuids, page_uuid) ->
         let target : Dom_ext.export_target =
           match block_uuids, page_uuid with
@@ -8748,12 +8768,15 @@ let () =
           let node, anchor = match target with
             | `Row row -> row, `Row (engine_rect row).Lui_scene.y
             | `End list -> list, `End (Ui.scroll_offset ui id) in
-          outline_scroll_anchor := Some (id, node, !scale_cell, anchor)) scroll)
+          (* A background pane also measures rows during this pass. *)
+          if vertical_scroll_ancestor node = id then
+            outline_scroll_anchor := Some (id, node, !scale_cell, anchor)) scroll)
         ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
           r.y /. !scale_cell, r.w /. !scale_cell, r.h /. !scale_cell)
           (shifted_layout_rect id))
-        ~reveal:(fun id ->
-          reveal_actions := List.rev_append (Ui.scroll_show ui store id) !reveal_actions) ());
+        ~reveal:(fun target ->
+          let actions = Host_requests.scroll_into_view ~rect_of:shifted_rect ui store target in
+          reveal_actions := List.rev_append actions !reveal_actions) ());
     apply_actions (List.rev !reveal_actions);
     refresh_cursor ();
     metrics.populate_ms <- (perf_s () -. populate_started) *. 1000.;
@@ -9600,6 +9623,7 @@ let () =
          Host_test_control.tick control ~now ~run:(run_test_command ~idle)
            ~expire:(function
              | Host_test_control.Invoke _ -> test_invoke := None
+             | Host_test_control.Rtc _ -> test_rtc := None
              | _ -> ()));
     (* Pre-link the code editor plugin once during the first quiet window
        after boot so scrolling past the first code block never stalls. *)

@@ -82,22 +82,24 @@ let invalid_chars name =
   List.rev !out
 
 let invalid_name name =
-  invalid_chars name <> [] || not (Platform.discoverable_graph_name name)
-  || Platform.graph_name_too_long name
+  invalid_chars name <> [] || Option.is_some (Platform.validate_graph_name name)
 
 let warn_invalid_name name =
-  if Platform.graph_name_too_long name then
-    Toast.show ~key:"graph-name-too-long" ~kind:"error" ~duration:3500
-      (T.t "graph.validation/name-too-long-error")
-  else if not (Platform.discoverable_graph_name name) then
-    Toast.error (T.t "graph.validation/name-reserved-error")
-  else
-    let lines =
-      List.map (fun (character, label) -> Printf.sprintf "%c (%s)" character label)
-        (reserved_characters ())
-    in
-    Toast.show ~key:Toast.reserved_graph_name_key ~kind:"warning" ~duration:0
-      (String.concat "\n" (T.t "graph.validation/name-reserved-characters-warning" :: lines))
+  match Platform.validate_graph_name name with
+  | Some Platform.Name_too_long ->
+      Toast.show ~key:"graph-name-too-long" ~kind:"error" ~duration:3500
+        (T.t "graph.validation/name-too-long-error")
+  | Some Platform.Db_version_prefix ->
+      Toast.error (T.t "graph.validation/name-db-prefix-browser-error")
+  | Some Platform.Reserved_name ->
+      Toast.error (T.t "graph.validation/name-reserved-error")
+  | None ->
+      let lines =
+        List.map (fun (character, label) -> Printf.sprintf "%c (%s)" character label)
+          (reserved_characters ())
+      in
+      Toast.show ~key:Toast.reserved_graph_name_key ~kind:"warning" ~duration:0
+        (String.concat "\n" (T.t "graph.validation/name-reserved-characters-warning" :: lines))
 
 let is_demo repo =
   let suffixed = "Demo" in
@@ -498,6 +500,27 @@ let remember_open repo =
   Graphs_meta.touch repo;
   refresh () |> ignore
 
+(* Delayed import opens are keyed by repository and generation so deleting
+   then re-importing the same name cannot let an older timer open the new
+   graph early. *)
+let pending_auto_open_req = ref 0
+let pending_auto_opens : (string, int) Hashtbl.t = Hashtbl.create 4
+
+let register_pending_auto_open repo =
+  incr pending_auto_open_req;
+  Hashtbl.replace pending_auto_opens repo !pending_auto_open_req;
+  !pending_auto_open_req
+
+let cancel_pending_auto_open repo = Hashtbl.remove pending_auto_opens repo
+
+let finish_pending_auto_open repo req =
+  match Hashtbl.find_opt pending_auto_opens repo with
+  | Some current when current = req -> Hashtbl.remove pending_auto_opens repo
+  | _ -> ()
+
+let is_pending_auto_open repo req =
+  Hashtbl.find_opt pending_auto_opens repo = Some req
+
 (* -- delete (remove-repo!) -- *)
 
 (* cljs <rtc-delete-graph!: renew the account token before the HTTP DELETE. *)
@@ -564,6 +587,7 @@ let handle_local_graph_gone repo =
 let () = Runtime.local_graph_gone := handle_local_graph_gone
 
 let delete_graph repo =
+  cancel_pending_auto_open repo;
   Hashtbl.replace locally_deleting repo ();
   let unlink () =
     let* ok =

@@ -445,6 +445,7 @@ module Platform = struct
   let is_mac = Platform.is_mac
   let local_storage_get = Platform.local_storage_get
   let local_storage_set = Platform.local_storage_set
+  let local_storage_remove = Platform.local_storage_remove
   let open_url = Platform.open_url
 end
 

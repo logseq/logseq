@@ -328,7 +328,7 @@ let icon_color = function
       | "search" -> Some "var(--rx-cyan-11)"
       | "calendar" -> Some "var(--rx-crimson-11)"
       | "dice" -> Some "var(--rx-plum-11)"
-      | _ -> Option.map snd (Icons.status_colors id))
+      | _ -> Option.map snd (Icons.choice_colors id))
   | _ -> None
 
 (* Journal ranges include both endpoints. Keep presets relative in the source. *)

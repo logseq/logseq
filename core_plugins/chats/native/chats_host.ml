@@ -6,6 +6,7 @@ let open_channel receive =
   fun cmd -> dispatch (Option.map yojson_of_js cmd)
 
 let base64 = base64_encode
+let refresh_preferences = Plugin_native.refresh_preferences
 let pairing = None
 let unavailable = "network"
 

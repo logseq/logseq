@@ -492,7 +492,7 @@ let ac_popover (st : S.t) : t =
          | Some { anchor = Some anchor; _ } -> Float.max 0. (height -. anchor.top -. 5.)
          | _ -> 0.)
        vs (Signal.value viewport_height))
-     ~on_dismiss:(fun _ -> S.close_ac st)
+     ~on_dismiss:(fun _ -> S.dismiss_ac st)
      [ Ui_parts.class_signal vs
          (fun (v : S.view) ->
            "ui__popover-content "

@@ -1,3 +1,4 @@
+let refresh_preferences () = Platform.with_state_lock Platform.reload_state_unlocked
 let base64_encode = Platform.base64_encode
 let enqueue = Host.enqueue
 let js_of_yojson = Native_json.js_of_yojson

@@ -890,13 +890,20 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
           match !blocks_ready, !columns_ready with
           | Some (blocks, list_models, collapse), Some (all_props, asset_class, columns)
               ->
-              let targets = List.concat_map (fun (clause : V.filter_clause) ->
-                if List.exists (fun c -> c.V.c_id = clause.c_prop && V.node_property c) columns
-                then Option.fold ~none:[] ~some:(wire_references []) clause.c_val
-                else []) state.V.filters
-                |> List.filter_map (fun uuid ->
-                  Option.bind (Hashtbl.find_opt blocks uuid) (fun block ->
-                    Option.map (fun title -> uuid, title) (W.map_get_string block "block/title"))) in
+              let references keep = List.concat_map (fun (clause : V.filter_clause) ->
+                if keep clause then Option.fold ~none:[] ~some:(wire_references []) clause.c_val
+                else []) state.V.filters in
+              let targets = match table_rows with
+                | Some (W.Array _) ->
+                    (* The row window carries only its own rows, so the
+                       filter values are not in [blocks]. *)
+                    List.map (fun uuid -> uuid, uuid) (references (fun _ -> true))
+                | _ ->
+                    references (fun clause ->
+                      List.exists (fun c -> c.V.c_id = clause.c_prop && V.node_property c) columns)
+                    |> List.filter_map (fun uuid ->
+                      Option.bind (Hashtbl.find_opt blocks uuid) (fun block ->
+                        Option.map (fun title -> uuid, title) (W.map_get_string block "block/title"))) in
               Db.pull_node_labels ~on_error targets (fun node_filter_labels ->
                 if fresh () then begin
                   commit_watch ();

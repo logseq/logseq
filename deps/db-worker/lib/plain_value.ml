@@ -684,7 +684,10 @@ let rec with_explicit_ref_fields_recursive (t : Wire.t) : Wire.t =
     | Wire.Map pairs ->
         Wire.Map
           (List.map
-             (fun (k, v) -> (k, with_explicit_ref_fields_recursive v))
+             (function
+               (* In the width map, :block/page identifies a column. *)
+               | (Wire.Keyword "logseq.property.table/sized-columns", _) as widths -> widths
+               | k, v -> k, with_explicit_ref_fields_recursive v)
              pairs)
     | Wire.Tagged (tag, rep) ->
         Wire.Tagged (tag, with_explicit_ref_fields_recursive rep)

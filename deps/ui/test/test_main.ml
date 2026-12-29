@@ -2536,6 +2536,72 @@ let test_cmdk_filter_dispatch ~finish =
       Signal.stabilize scheduler;
       finish ()))))) )
 
+let test_cmdk_search_completion ~finish =
+  let module C = Cmdk_state in
+  let previous_services = !C.services_ref and previous_model = !Runtime.read_model in
+  let scheduler = Signal.scheduler () in
+  let searches = ref [] in
+  let page = wmap [ "block/uuid", Wire.Uuid "match"
+                  ; "block/title", Wire.String "Needle result"
+                  ; "page?", Wire.Bool true ] in
+  let services =
+    { (Cmdk_host.services ()) with
+      repo = (fun () -> Some "cmdk-fixture")
+    ; set_timeout = (fun f _ -> f ())
+    ; reset_search_scroll = (fun () -> ())
+    ; invoke = (fun name args ->
+        match name, args with
+        | "thread-api/search-navigation", [_; Wire.String "needle"; _] ->
+            Ui_task.resolve (Wire.Array [page])
+        | "thread-api/search-blocks", [_; Wire.String q; _] ->
+            searches := q :: !searches;
+            (match q with
+             | "missing" -> failwith "dispatch failed"
+             | "needle" -> Ui_task.reject (Failure "search failed")
+             | _ ->
+                 let model = Runtime.model () in
+                 Runtime.read_model := (fun () ->
+                     { model with context_revision = model.context_revision + 1 });
+                 Ui_task.resolve (Wire.Array [page]))
+        | _ -> Ui_task.resolve (Wire.Array [])) }
+  in
+  C.services_ref := Some services;
+  let st = C.make ~register:false scheduler services in
+  let settle f = ignore (Ui_services.timers_timeout f 0) in
+  let has_create v =
+    Array.exists (fun (it : C.item) ->
+        match it.act with C.Create_page _ | C.Create_tag _ -> true | _ -> false)
+      (C.flat_items v)
+  in
+  let opens_match v =
+    Option.map (fun (it : C.item) -> it.act) (C.highlighted_item v)
+    = Some (C.Open_page "match")
+  in
+  C.set st { C.initial_view with open_ = true };
+  C.on_input st "missing";
+  C.run_highlighted st;
+  settle (fun () ->
+      let v = C.get st in
+      check "Dispatch failure settles without creating or replaying Enter"
+        (v.open_ && v.results_query = "missing" && not (has_create v)
+         && !(st.pending_enter) = None);
+      C.on_input st "needle";
+      settle (fun () ->
+          let v = C.get st in
+          check "A rejected full search retains the matching page and hides creation"
+            (v.results_query = "needle" && opens_match v && not (has_create v));
+          C.on_input st "Need";
+          settle (fun () ->
+              let v = C.get st in
+              check "A context update during search still publishes the current match"
+                (v.results_query = "Need" && opens_match v && has_create v);
+              check "Each query dispatches one full search"
+                (List.rev !searches = ["missing"; "needle"; "Need"]);
+              Runtime.read_model := previous_model;
+              C.services_ref := previous_services;
+              Signal.stabilize scheduler;
+              finish ())))
+
 let test_cmdk_enter_pending ~finish =
   let module C = Cmdk_state in
   let previous_services = !C.services_ref in
@@ -5795,8 +5861,15 @@ let test_graphs_ops () =
     (not (Graphs_ops.invalid_name (cjk ^ "ab")));
   check "new graph rejects 256 UTF-8 bytes before submitting"
     (Graphs_ops.invalid_name (cjk ^ {js|中|js}));
-  check "the graph storage limit accounts for the pool's stripped prefix"
-    (not (Graphs_ops.invalid_name ("notes-logseq_db_" ^ String.make 236 'x')));
+  check "web graph rejects the db storage prefix at the start"
+    (Graphs_ops.invalid_name "logseq_db_notes");
+  check "web graph rejects the db storage prefix when embedded"
+    (Graphs_ops.invalid_name "notes-logseq_db_suffix");
+  check "web validation reports invalid graph name reasons"
+    (List.map Platform.validate_graph_name
+       [ "notes-logseq_db_suffix"; "."; cjk ^ {js|中|js} ^ "logseq_db_"; "notes.v2" ]
+     = [ Some Platform.Db_version_prefix; Some Platform.Reserved_name
+       ; Some Platform.Name_too_long; None ]);
   check "new graph rejects a single dot path segment"
     (Graphs_ops.invalid_name ".");
   check "new graph rejects a parent directory path segment"
@@ -5807,11 +5880,17 @@ let test_graphs_ops () =
   let state = ref Model.initial in
   Fun.protect ~finally:(fun () -> Runtime.app_send := previous_send) (fun () ->
     Runtime.app_send := (fun action -> state := Update.update !state action; true);
-    for _ = 1 to 2 do Graphs_ops.warn_invalid_name (cjk ^ {js|中|js}) done);
-  check "repeated long names show one temporary warning"
-    (match !state.Model.toasts with
-     | [{Model.toast_duration = Some ms; _}] -> ms > 0
-     | _ -> false);
+    for _ = 1 to 2 do Graphs_ops.warn_invalid_name (cjk ^ {js|中|js}) done;
+    check "repeated long names show one temporary warning"
+      (match !state.Model.toasts with
+       | [{Model.toast_duration = Some ms; _}] -> ms > 0
+       | _ -> false);
+    Graphs_ops.warn_invalid_name "notes-logseq_db_suffix";
+    check "embedded db storage prefix keeps the browser warning"
+      (match !state.Model.toasts with
+       | {Model.toast_text = text; toast_kind = "error"; _} :: _ ->
+           text = I18n.t "graph.validation/name-db-prefix-browser-error"
+       | _ -> false));
   eqs "short_name" "MyGraph" (Graphs_ops.short_name "logseq_db_MyGraph");
   eqs "short_name other" "other" (Graphs_ops.short_name "other");
   check "is_demo exact" (Graphs_ops.is_demo "logseq_db_Demo");
@@ -7133,6 +7212,121 @@ let test_scoped_keyboard_selection () =
         check "Shift-Down skips duplicate selected occurrences and includes the next embed root"
           (A.selected_uuids () = expected))
         [["linked"; "between"]; ["linked"; "between"; "target"]])
+
+let test_page_delta_cyclic_embed_source ~finish =
+  let donor_shell =
+    {(block "donor" "Donor") with Model.block_db_id = Some 42}
+  in
+  (* The link back to the displayed page is cut in every occurrence. *)
+  let route_id = 44 in
+  let before = {(block "before" "") with Model.block_link = Some route_id} in
+  let cyclic_host =
+    {(block "host" "") with Model.block_link = Some 42}
+  in
+  let embedded_parent =
+    {(block ~children:[before; cyclic_host] "parent" "Parent")
+      with Model.block_order = Some "parent-order"}
+  in
+  let embedded_donor =
+    {donor_shell with Model.block_children = [embedded_parent]}
+  in
+  let host =
+    {(block "host" "") with Model.block_link = Some 42;
+      block_embed_children = [embedded_donor]}
+  in
+  let parent =
+    {(block ~children:[before; host] "parent" "Parent")
+      with Model.block_order = Some "parent-order"}
+  in
+  let donor = {donor_shell with Model.block_children = [parent]} in
+  let anchor = block "anchor" "Anchor" in
+  let canon_parent = Wire.Map
+    [ Wire.kw "block/uuid", Wire.Uuid "parent"
+    ; Wire.kw "block/title", Wire.String "Parent"
+    ; Wire.kw "block/order", Wire.String "parent-order" ] in
+  let pair uuid order = Wire.Array [Wire.Uuid uuid; Wire.String order] in
+  let patch remove upsert = Wire.Map
+    [ Wire.kw "base-rev", Wire.Int 0
+    ; Wire.kw "remove", Wire.Array remove
+    ; Wire.kw "upsert", Wire.Array upsert ] in
+  let delta = Wire.Map
+    [ Wire.kw "rev", Wire.Int 77
+    ; Wire.kw "blocks", Wire.Map [Wire.Uuid "parent", canon_parent]
+    ; Wire.kw "deleted", Wire.Map []
+    ; Wire.kw "children", Wire.Map
+        [ Wire.Uuid "donor", patch [pair "parent" "parent-order"] []
+        ; Wire.Uuid "anchor", patch [] [pair "parent" "parent-order"] ]
+    ; Wire.kw "affected-keys", Wire.List [] ] in
+  let helpers =
+    { Page_delta.resolve = (fun bs -> Ui_task.resolve bs)
+    ; fill_embeds = (fun bs -> Ui_task.resolve bs)
+    ; merge_collapsed = (fun _ _ -> ())
+    ; refresh_page_fields = (fun p -> Ui_task.resolve p) } in
+  let restored blocks =
+    let find uuid = List.find_opt (fun b -> b.Model.block_uuid = Some uuid) in
+    let find_child uuid b = find uuid b.Model.block_children in
+    let moved = Option.bind (find "anchor" blocks) (find_child "parent") in
+    match Option.bind moved (find_child "host") with
+    | Some {Model.block_embed_children = [linked]; _} ->
+        linked.block_uuid = Some "donor" && linked.block_children = []
+    | _ -> false in
+  let roots = [donor; anchor] in
+  let outer = {(block "outer" "") with Model.block_link = Some 43;
+    block_embed_children = roots} in
+  let apply blocks =
+    Page_delta.reset ();
+    let current = {(page blocks) with Model.page_db_id = Some route_id} in
+    Page_delta.apply_to_page ~strict:false helpers current delta in
+  let ( let* ) = Ui_task.bind in
+  ignore (
+    let* direct = apply roots in
+    check "Undo moves the structural parent out of a cyclic embed"
+      (match direct with
+       | Page_delta.Applied p -> restored p.Model.page_blocks
+       | _ -> false);
+    let direct_embed = {(block "other" "") with Model.block_link = Some 42;
+      block_embed_children = [embedded_donor]} in
+    let check_embedded label blocks =
+      let* result = apply blocks in
+      check label (match result with
+        | Page_delta.Applied p ->
+            List.exists (fun b -> b.Model.block_uuid = Some "outer"
+              && restored b.block_embed_children) p.Model.page_blocks
+        | _ -> false);
+      Ui_task.resolve () in
+    let* () = check_embedded "Undo restores the donor when the whole page is embedded"
+        [outer] in
+    let* () = check_embedded "A later donor embed cannot hide the restored donor"
+        [outer; direct_embed] in
+    let* () = check_embedded "An earlier donor embed cannot hide the restored donor"
+        [direct_embed; outer] in
+    let* missing = apply [direct_embed; anchor] in
+    check "Moving out of the only cyclic copy requires a refetch"
+      (missing = Page_delta.Failed);
+    (* Each projection of the same parent cuts a different link. *)
+    let projection link =
+      let linked uuid target =
+        let children = if target = link then [] else [block uuid "Linked"] in
+        {(block ("link-" ^ uuid) "") with Model.block_link = Some target;
+          block_embed_children = children} in
+      let copy = {parent with Model.block_children = [linked "a" 50; linked "b" 51]} in
+      let source = {donor_shell with Model.block_children = [copy]} in
+      {(block (string_of_int link) "") with Model.block_link = Some link;
+        block_embed_children = [source; anchor]} in
+    let* both = apply [projection 50; projection 51] in
+    let visible (root : Model.block) =
+      match root.block_embed_children with
+      | [_; {block_children = [moved]; _}] ->
+          List.concat_map (fun b -> b.Model.block_embed_children) moved.block_children
+          |> List.map (fun b -> b.Model.block_uuid)
+      | _ -> [] in
+    check "Each destination restores links outside its own cycle"
+      (match both with
+       | Page_delta.Applied p -> List.map visible p.Model.page_blocks = [[Some "b"]; [Some "a"]]
+       | _ -> false);
+    Page_delta.reset ();
+    finish ();
+    Ui_task.resolve ())
 
 let test_embedded_undo ~finish =
   let module S = Editor_state in
@@ -8617,6 +8811,7 @@ let () =
     ; Ui_dom_web_regression_test.desktop_create_reservation
     ; Ui_dom_web_regression_test.page_rename_route
     ; Theme_web_test.custom_css_graph_switch
+    ; test_page_delta_cyclic_embed_source
     ; test_embedded_undo
     ; test_embedded_enter
     ; test_annotation_writes
@@ -8631,6 +8826,7 @@ let () =
     ; test_transfer_operation_mutex
     ; test_sdk_search_page_filter
     ; test_cmdk_filter_dispatch
+    ; test_cmdk_search_completion
     ; test_cmdk_enter_pending
     ; test_cmdk_block_reveal
     ; test_cmdk_empty_page_url

@@ -29,7 +29,7 @@ native_ui() {
   xvfb-run -a -n 140 -s '-screen 0 1600x1000x24' node --test ocaml-e2e/smoke/linux-x11.cjs
   xvfb-run -a -n 140 node --test --test-concurrency=1 ocaml-e2e/native/test_sdk_panes.cjs ocaml-e2e/native/test_plugin_navigation.cjs
   local api_tests='^(scoped MCP reads|split search previews|Flashcards |SDK tab badge)'
-  local pane_tests='^(native workspace |native tab history |native split search |switching between single and split tabs |tool focus |tool-only |native-(workspace-number|core-plugin-toggles-and-search|chats-|search-enter-after-restoring-split|split-(terminal-|search-|selects-in-any-pane)))'
+  local pane_tests='^(native workspace |native tab history |native split search |focused block navigation |switching between single and split tabs |tool focus |tool-only |native-(workspace-number|core-plugin-toggles-and-search|chats-|search-enter-after-restoring-split|split-(terminal-|search-|selects-in-any-pane)))'
   xvfb-run -a -n 140 node --test --test-name-pattern="$api_tests" ocaml-e2e/native/test_http_api.cjs
   xvfb-run -a -n 140 node --test --test-name-pattern="$pane_tests" ocaml-e2e/native/test_cmdk.cjs
   fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'

@@ -905,6 +905,8 @@ let test_port_in_use () =
   pass "port-in-use error names the address"
 
 let () =
+  if Sys.getenv_opt "LOGSEQ_UI_STATE_DIR" = None then
+    failwith "Run the desktop server tests with an isolated LOGSEQ_UI_STATE_DIR";
   test_method_mapping ();
   test_config ();
   test_server_control ();

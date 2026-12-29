@@ -3521,6 +3521,16 @@ let () =
       Host_requests.flush_pending_focus ~restore_editor:true;
       check "Idle focus recovery undid a manual scroll"
         (Lui_window.Ui.scroll_offset ui 1 = 0.);
+      let reveal_end () =
+        Host_requests.dom_op env "scroll-into-view" {|{"ref":{"node-id":2},"edge":"end"}|} in
+      reveal_end ();
+      check "Revealing the last row includes space after the editor"
+        (Lui_window.Ui.scroll_offset ui 1 = 400.);
+      ignore (Lui_window.Ui.scroll_to ui store 1 0.);
+      Hashtbl.replace rects 2 (Lui_scene.rect 0. 200. 800. 40.);
+      reveal_end ();
+      check "A tall footer must not push the target out of view"
+        (Lui_window.Ui.scroll_offset ui 1 = 0.);
       Lui_window.Ui.set_focused ui store 0;
       Host_requests.flush_pending_focus ~restore_editor:false;
       check "A mounted editor reclaimed focus from the browser"
@@ -7570,7 +7580,7 @@ let () = with_test_entry (fun () ->
         Lazy_children.update_windows ~fast ~height:420. ~pinned:(fun id -> !keep = Some id)
           ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
             r.y -. !offset, r.w, r.h) (Lui_layout.rect layout id))
-          ~reveal:(fun id ->
+          ~reveal:(fun (id, _) ->
             incr reveals;
             offset := (Option.get (Lui_layout.rect layout id)).Lui_scene.y) () in
       update (); update ();
@@ -11203,6 +11213,23 @@ let () = with_test_entry (fun () ->
   print_endline "native table geometry and paint parity: OK")
 
 let () = with_test_entry (fun () ->
+  let scope = Signal.scope "title-picker" and commits = ref 0 in
+  let previous_click = !Platform.last_click_ms in
+  Fun.protect ~finally:(fun () ->
+    Signal.dispose_scope scope;
+    Platform.last_click_ms := previous_click) (fun () ->
+    Page_ops.register_title_commit ~scope ~editor_id:"title-editor"
+      (fun () -> incr commits; Js.Promise.resolve true);
+    let click attrs =
+      Platform.last_click_ms := neg_infinity;
+      Platform.emit_event "click" (Js.Json.JObject
+        ["target", Js.Json.JObject ["attrs", Js.Json.JObject attrs]]) in
+    click ["data-editor-popup-ref", Js.Json.JString "page-search-hashtag"];
+    check "Clicking the tag picker padding keeps the title draft open" (!commits = 0);
+    click [];
+    check "Clicking outside the title and picker commits once" (!commits = 1)))
+
+let () = with_test_entry (fun () ->
   let failures=ref [] in
   let expect label condition=if not condition then failures:=label::!failures in
   let previous_source = !Runtime.model_source in
@@ -11559,6 +11586,8 @@ let () = with_test_entry (fun () ->
             Js.Promise.resolve (map ["slots", Wire.Map slots])
         | "thread-api/get-class-properties",_ | "thread-api/get-all-properties",_
         | "thread-api/pull-many",_ -> Js.Promise.resolve (Wire.Array [])
+        | "thread-api/get-block-parents", [_; Wire.List [Wire.Keyword "block/uuid"; Wire.Uuid uuid]; _]
+          when Some uuid = !inserted -> Js.Promise.resolve (Wire.List [])
         | _ -> failwith ("Unexpected New object fixture request: " ^ method_));
         on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
       let host=Lui_host.create ~hooks:Lui_paint.default_hooks ~layout:(module Lui_layout)
