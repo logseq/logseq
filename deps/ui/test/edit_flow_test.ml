@@ -1877,12 +1877,16 @@ let test_keyboard_context_menu (h : host) =
   A.clear_selection ();
   install_worker ~repo:h.repo h;
   let document = Stub_dom.document () in
-  let previous_by_id : string -> Js.Json.t = Stub_dom.get_field document "getElementById" in
+  let body = Stub_dom.get_field document "body" in
   let row = menu_anchor_element ~x:80. ~y:140. ~width:360. ~height:24. in
   let draft_wrapper = menu_anchor_element ~x:120. ~y:215. ~width:300. ~height:26. in
+  let next_row = menu_anchor_element ~x:80. ~y:164. ~width:360. ~height:24. in
+  Stub_dom.set_field next_row "id" "ls-block-b2";
+  Stub_dom.set_field row "id" "ls-block-b1";
+  Stub_dom.append_child body row;
+  let previous_by_id : string -> Js.Json.t = Stub_dom.get_field document "getElementById" in
   Stub_dom.set_field document "getElementById"
     (function
-      | "ls-block-b1" -> row
       | "editor-edit-block-comment-draft" -> draft_wrapper
       | id -> previous_by_id id);
   let previous_popup = !Popups_state.active in
@@ -1912,6 +1916,8 @@ let test_keyboard_context_menu (h : host) =
   in
   let send_selection_key ?alt ?shift key = Editor_keys.on_normal_key (key_event ?alt ?shift key) in
   let cleanup () =
+    Stub_dom.detach row;
+    Stub_dom.detach next_row;
     Stub_dom.set_field document "getElementById" previous_by_id;
     Popups_state.active := previous_popup;
     reset_editor ();
@@ -1971,15 +1977,39 @@ let test_keyboard_context_menu (h : host) =
       send_selection_key ~shift:true "m";
       check "shift+m does not open the selection context menu"
         ((Popups_state.get popup).Popups_state.cm = None);
-      List.iter (fun (key, alt, shift) ->
-        send_selection_key ~alt ~shift key;
-        check (key ^ " opens the block menu without changing the selection")
-          (menu (function Popups_state.Ci_item _ | Popups_state.Ci_sub _ -> true | _ -> false) true
-           && S.editing () = None && A.selected_uuids () = [ "b1"; "b2" ]);
-        Popups_state.close_cm popup)
+      let rec check_selection_keys = function
+        | [] -> Js.Promise.resolve ()
+        | (key, alt, shift) :: rest ->
+            send_selection_key ~alt ~shift key;
+            let* () = h.wait_ms 1 in
+            check (key ^ " opens the block menu without changing the selection")
+              (menu (function Popups_state.Ci_item _ | Popups_state.Ci_sub _ -> true | _ -> false) true
+               && S.editing () = None && A.selected_uuids () = [ "b1"; "b2" ]);
+            Popups_state.close_cm popup;
+            check_selection_keys rest
+      in
+      let* () = check_selection_keys
         [ "m", false, false; "Enter", true, false;
-          "F10", false, true; "ContextMenu", false, false ];
+          "F10", false, true; "ContextMenu", false, false ] in
+      Stub_dom.detach row;
+      Stub_dom.append_child body next_row;
+      send_selection_key "m";
+      let* () = h.wait_ms 1 in
+      check "the first mounted row anchors a virtualized selection"
+        (match (Popups_state.get popup).Popups_state.cm with
+         | Some cm -> cm.block_id = "b2" && cm.multi && cm.atop = 164.
+         | None -> false);
+      Popups_state.close_cm popup;
+      Stub_dom.append_child body row;
+      send_selection_key "m";
+      A.clear_selection ();
+      let* () = h.wait_ms 1 in
+      check "a cleared selection cancels a pending keyboard menu"
+        ((Popups_state.get popup).Popups_state.cm = None);
+      A.select_single_in ~scope:"main" "b1";
+      A.extend_selection false;
       send_selection_key ~alt:true "Enter";
+      let* () = h.wait_ms 1 in
       Popups_view.handle_keydown popup (key_event "Escape");
       let* () = h.wait_ms 40 in
       check "Escape closes the multi-block context menu and preserves both selected blocks"

@@ -773,30 +773,49 @@ let between_code_fences (m : Edit_model.t) =
   let header = String.trim (String.sub m.source start (m.caret - start)) in
   Str_util.starts_with header "```" && not (String.contains_from header 3 '`')
 
+let with_menu_anchor popup ~current ~element targets open_menu =
+  let epoch = !(popup.Popups_state.cm_epoch) in
+  let rec find = function
+    | [] -> ()
+    | target :: rest ->
+        match element target with
+        | None -> find rest
+        | Some row ->
+            let bounds = Ui_task.bind (Ui_services.dom_measure_element row)
+              (fun rect -> Ui_task.resolve (Some rect)) in
+            let bounds = Ui_task.catch bounds (fun _ -> Ui_task.resolve None) in
+            ignore (Ui_task.bind bounds (fun bounds ->
+              if current () && !(popup.cm_epoch) = epoch
+                 && Option.exists (fun active -> active == popup) !Popups_state.active then
+                (match bounds with
+                 | Some (x, y, w, h) when w > 0. && h > 0. && row.connected () ->
+                     open_menu target ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h)
+                 | _ -> find rest);
+              Ui_task.resolve ()))
+  in
+  find targets
+
+let menu_row ~scope ~host uuid =
+  let original = if host = uuid then None else Some host in
+  Ui_services.dom_query_all ("#ls-block-" ^ uuid)
+  |> List.find_opt (fun row ->
+    row.Ui_services.attr "data-originalblockid" = original
+    && S.selection_owner_scope (A.scope_of_el row) = S.selection_owner_scope scope)
+
 let open_edit_context_menu uuid =
   match S.editing (), !Popups_state.active with
   | Some e, Some popup when e.S.uuid = uuid ->
-      let current () =
-        Option.exists (fun live -> live.S.epoch == e.S.epoch) (S.editing ())
-        && Option.exists (fun active -> active == popup) !Popups_state.active
-      in
-      let rec measure = function
-        | [] -> Ui_task.resolve ()
-        | id :: rest ->
-            let bounds = Ui_task.bind (Ui_services.dom_measure_rect id)
-              (fun rect -> Ui_task.resolve (Some rect)) in
-            let bounds = Ui_task.catch bounds (fun _ -> Ui_task.resolve None) in
-            Ui_task.bind bounds (fun bounds ->
-              if not (current ()) then Ui_task.resolve ()
-              else match bounds with
-              | Some (x, y, w, h) when w > 0. && h > 0. ->
-                  Popups_state.open_cm_edit ~keyboard:true popup ~scope:e.S.scope
-                    ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h) ~block_id:uuid;
-                  Ui_task.resolve ()
-              | _ -> measure rest)
-      in
+      let current () = Option.exists (fun live -> live.S.epoch == e.S.epoch) (S.editing ()) in
       let editor = "editor-edit-block-" ^ uuid in
-      ignore (measure (if S.is_draft e then [editor] else [S.row_id ~scope:e.S.scope uuid; editor]))
+      let element = function
+        | `Row ->
+            let host, scope = S.original_owner_in_scope ~scope:e.S.scope uuid in
+            menu_row ~scope ~host uuid
+        | `Editor -> Ui_services.dom_by_id editor
+      in
+      let targets = if S.is_draft e then [`Editor] else [`Row; `Editor] in
+      with_menu_anchor popup ~current ~element targets
+        (fun _ -> Popups_state.open_cm_edit ~keyboard:true popup ~scope:e.S.scope ~block_id:uuid)
   | _ -> ()
 
 let edit_context_menu_key (key : Edit_model.key_event) =
@@ -1496,18 +1515,19 @@ let quick_add_shortcut ~key ~meta ~ctrl ~shift ~alt =
 let open_selection_context_menu () =
   Option.iter (fun popup ->
     let selection = S.selection_state () in
+    let scope = selection.S.selection_scope in
     let uuids = A.selected_uuids () in
-    List.find_map (fun uuid ->
-      let id, scope =
-        Option.value (S.Hosts.find_opt uuid selection.S.selected_hosts)
-          ~default:(uuid, selection.S.selection_scope) in
-      Ui_services.dom_by_id (S.row_id ~scope id)
-      |> Option.map (fun row -> uuid, row)) uuids
-    |> Option.iter (fun (uuid, (row : Ui_services.el)) ->
-      let x, y, w, h = row.rect () in
-      Popups_state.open_cm ~keyboard:true popup ~scope:selection.S.selection_scope
-        ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h) ~block_id:uuid
-        ~multi:(List.length uuids >= 2)))
+    let current () =
+      let live = S.selection_state () in
+      live.selected == selection.selected && live.selected_hosts == selection.selected_hosts
+      && live.selection_scope = scope && live.editing = None
+    in
+    let element uuid =
+      let host, owner = S.selected_owner_in_scope ~scope uuid in
+      menu_row ~scope:owner ~host uuid
+    in
+    with_menu_anchor popup ~current ~element uuids (fun block_id ->
+      Popups_state.open_cm ~keyboard:true popup ~scope ~block_id ~multi:(List.length uuids >= 2)))
     !Popups_state.active
 
 let on_normal_key ev =
