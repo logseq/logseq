@@ -6002,7 +6002,7 @@ let test_search_build_skips_when_current () =
       check "skip rebuild returns version"
         (result = Wire.Int Endpoint_search.search_db_version))
 
-let test_search_spelling_upgrade () =
+let test_search_legacy_index_rebuild () =
   List.iter (fun version ->
       let repo = fresh_repo () in
       with_search_db repo (fun () ->
@@ -6023,10 +6023,10 @@ let test_search_spelling_upgrade () =
           Fun.protect ~finally:Native_test_hooks.restore_timers (fun () ->
               let result = api "search-build-blocks-indice-in-worker"
                   [ Wire.String repo; Wire.Bool false ] in
-              check "use the complete index while scheduling its upgrade"
-                (result = Wire.Int version && Queue.length deferred = 1);
+              check "schedule a rebuild instead of preserving stale rows"
+                (result = Wire.Keyword "started" && Queue.length deferred = 1);
               (Queue.pop deferred) ();
-              check "the migration marks folded names before publishing the new version"
+              check "the rebuild publishes the new version with folded names"
                 (Search_index.search_index_version db = Endpoint_search.search_db_version
                  && Worker_state.search_index_build_id repo = None
                  && Sqlite.query db ~bind:[||]
@@ -7139,7 +7139,7 @@ let cases =
       test_report_search_index_progress
   ; Alcotest.test_case "search-build-blocks-indice-in-worker-skips-rebuild-when-current-test" `Quick
       test_search_build_skips_when_current
-  ; Alcotest.test_case "search spelling upgrade" `Quick test_search_spelling_upgrade
+  ; Alcotest.test_case "search legacy index rebuild" `Quick test_search_legacy_index_rebuild
   ; Alcotest.test_case "search-build-blocks-indice-in-worker-starts-rebuild-for-version-two-test" `Quick
       test_search_build_starts_for_version_two
   ; Alcotest.test_case "search-upsert-blocks-and-search-blocks-fallback-test" `Quick
