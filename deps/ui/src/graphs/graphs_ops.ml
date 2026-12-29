@@ -647,7 +647,9 @@ let () =
              (fun graph -> "logseq_db_" ^ graph.name = repo)
              (remote_graphs ())
          with
-         | Some graph -> graph.ready
+         | Some graph ->
+             graph.ready
+             || Graphs_meta.uuid_of repo = Some graph.uuid
          (* The remote list can still be loading during startup. Do not
             treat absence from that incomplete cache as proof that the
             graph is local; otherwise a reload can stop an already-synced

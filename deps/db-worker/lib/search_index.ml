@@ -994,11 +994,50 @@ let fuzzy_candidate_limit limit =
 
 (* SQLite trigrams count Unicode scalars. Keep UTF-16 pairs together on
    both native and Melange, independently of the UTF-16 scoring rules. *)
-let low_surrogate u = u >= 0xDC00 && u <= 0xDFFF
+let low_surrogate = Worker_text.low
 
 let has_trigram s =
   Array.fold_left (fun n u -> if low_surrogate u then n else n + 1)
     0 (U16.of_string s) >= 3
+
+(* SQLite LIKE only prefilters candidates; the full fuzzy scorer makes the
+   final decision. When a query is too long for SQLite's pattern limit,
+   sampling scalars across the whole query preserves every full-query match
+   while retaining characters from the middle and end as evidence. At most
+   five UTF-8/wildcard bytes are needed per sampled scalar, so this bound
+   stays below SQLite's 50000-byte LIKE pattern limit. *)
+let fuzzy_like_max_scalars = 8192
+
+let bounded_fuzzy_units text units =
+  let len = Array.length units in
+  if len <= fuzzy_like_max_scalars then units
+  else
+    let scalars = ref 0 and escapes = ref 0 in
+    Array.iter (fun u ->
+        if not (low_surrogate u) then incr scalars;
+        if u = Char.code '%' || u = Char.code '_' || u = Char.code '\\' then incr escapes)
+      units;
+    if Unicode.utf8_length text + !scalars + !escapes + 1 <= 50000 then units
+    else
+      (* Carry the fractional stride instead of multiplying two potentially
+         large indices on platforms with 32-bit integers. *)
+      let intervals = fuzzy_like_max_scalars - 1 in
+      let stride = (!scalars - 1) / intervals and remainder = (!scalars - 1) mod intervals in
+      let out = Array.make (2 * fuzzy_like_max_scalars) 0 in
+      let rec sample src dst fraction remaining =
+        let width = Worker_text.scalar_width units src in
+        Array.blit units src out dst width;
+        let dst = dst + width in
+        if remaining = 1 then Array.sub out 0 dst
+        else
+          let fraction = fraction + remainder in
+          let next = ref src in
+          for _ = 1 to stride + fraction / intervals do
+            next := !next + Worker_text.scalar_width units !next
+          done;
+          sample !next dst (fraction mod intervals) (remaining - 1)
+      in
+      sample 0 0 0 fuzzy_like_max_scalars
 
 let like_escape ?(fuzzy = false) s =
   let wildcard = Char.code '%' and escape = Char.code '\\' in
@@ -1009,7 +1048,9 @@ let like_escape ?(fuzzy = false) s =
     in
     if fuzzy && not (low_surrogate u) then wildcard :: escaped else escaped
   in
-  Array.fold_right prepend (U16.of_string s) (if fuzzy then [ wildcard ] else [])
+  let units = U16.of_string s in
+  let units = if fuzzy then bounded_fuzzy_units s units else units in
+  Array.fold_right prepend units (if fuzzy then [ wildcard ] else [])
   |> Array.of_list |> U16.to_string
 
 let fuzzy_like_pattern q = like_escape ~fuzzy:true q

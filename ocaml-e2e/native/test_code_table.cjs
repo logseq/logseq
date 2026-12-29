@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { request, waitFor, withHost } = require('./native_runtime.cjs');
 
-test('native code tables preserve literal source and filter mixed language spellings', () => withHost(async fixture => {
+async function tableFixture(fixture) {
   const send = (op, args) => request(fixture, op, args);
   const nodes = async () => (await send('tree', { visible: true })).nodes;
   const journal = () => waitFor('journal', 15000, async () => {
@@ -16,6 +16,46 @@ test('native code tables preserve literal source and filter mixed language spell
     (await send('invoke', { name: 'thread-api/' + name, args: [repo, ...args] })).wire;
   const pull = async (entity, attr) =>
     (await invoke('pull', '[:' + attr + ']', entity.uuid ? [kw('block/uuid'), entity] : entity)).map.find(([k]) => k.kw === attr)?.[1];
+  const insert = async blocks => {
+    const op = kw('insert-blocks');
+    const opts = { map: [[kw('outliner-op'), op], [kw('sibling?'), false], [kw('keep-uuid?'), true]] };
+    await invoke('apply-outliner-ops', [[op, [blocks, { uuid: journals[0].uuid }, opts]]], opts);
+  };
+  return { send, nodes, journal, kw, invoke, pull, insert };
+}
+
+test('native task table shows one line for a multiline logbook and edits the full title', () => withHost(async fixture => {
+  const { send, nodes, kw, insert, pull } = await tableFixture(fixture);
+  const source = 'Due\n<2022-04-15 Fri>\n:LOGBOOK:\nCLOCK: [2022-04-15 Fri 12:44:15]\n:END:';
+  const uuid = randomUUID();
+  await insert([{ map: [
+    ['block/uuid', { uuid }], ['block/title', source], ['block/tags', [kw('logseq.class/Task')]],
+  ] }]);
+  await send('navigate', { path: '#/page/Task' });
+  const row = () => waitFor('task title', 5000, async () =>
+    (await nodes()).find(n => n.identifier?.startsWith('table-title-') && n.identifier.endsWith(uuid)));
+  await row();
+  const tree = await nodes();
+  const first = tree.find(n => n.text === 'Due');
+  const deadline = tree.find(n => n.text === '<2022-04-15 Fri>');
+  assert.ok(first && deadline, 'The title and timestamp should both be visible');
+  assert.equal(deadline.rect.y, first.rect.y, 'The preview must keep both lines on one baseline');
+  assert.ok(deadline.rect.x >= first.rect.x + first.rect.width, 'The deadline must not overlap the title');
+  await send('click', { target: { id: (await row()).id } });
+  await waitFor('original multiline title', 5000, async () =>
+    (await send('state')).editing?.text === source);
+  const suffix = ' reviewed';
+  await send('type', { text: suffix });
+  await send('key', { key: 'Return' });
+  await waitFor('saved multiline title', 5000, async () =>
+    !(await send('state')).editing && await pull({ uuid }, 'block/title') === source + suffix);
+  await send('click', { target: { id: (await row()).id } });
+  await waitFor('reopened multiline title', 5000, async () =>
+    (await send('state')).editing?.text === source + suffix);
+}));
+
+test('native code tables preserve literal source and filter mixed language spellings', () => withHost(async fixture => {
+  const { send, nodes, journal, kw, invoke, pull, insert } = await tableFixture(fixture);
   const tag = kw('logseq.class/Code-block');
   const page = await pull(tag, 'block/uuid');
   const source = '{{var}}{{var}}{{var}}\nreturn x';
@@ -26,9 +66,7 @@ test('native code tables preserve literal source and filter mixed language spell
     ['block/tags', [tag]], ['logseq.property.node/display-type', kw('code')],
     ['logseq.property.code/lang', lang],
   ] }));
-  const op = kw('insert-blocks');
-  const opts = { map: [[kw('outliner-op'), op], [kw('sibling?'), false], [kw('keep-uuid?'), true]] };
-  await invoke('apply-outliner-ops', [[op, [blocks, { uuid: journals[0].uuid }, opts]]], opts);
+  await insert(blocks);
   await fixture.restart();
   await journal();
   const click = async (description, match) => {
