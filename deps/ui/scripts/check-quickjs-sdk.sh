@@ -27,6 +27,7 @@ dune_in "$ui" build --build-dir="$ui/_build/quickjs-sdk" \
   core_plugins/browser/test/browser_probe.exe core_plugins/chats/test/chats_probe.exe test/quickjs/local_services_probe.exe
 node "$ui/test/quickjs/local_services_probe.mjs" "$ui/_build/quickjs-sdk/default/test/quickjs/local_services_probe.exe"
 dune_in "$ui" runtest --force --build-dir="$ui/_build/quickjs-sdk" test/quickjs core_plugins/layout/test core_plugins/flashcards/test
+sh "$ui/test/quickjs/melange/run.sh" "$ui/_build/quickjs-sdk"
 pnpm --dir "$root/libs" run build:quickjs \
   --env "plugin=$ui/test/quickjs/read_plugin.ts" --env "output=$run/plugin.mjs"
 env -i HOME="$run/state" PATH="$prefix/bin:$PATH" \

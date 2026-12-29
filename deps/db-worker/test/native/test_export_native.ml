@@ -4069,6 +4069,30 @@ let test_nested_pvalue_child_node_ref_preserves_target_uuid () =
   check (tname ^ ": reexported Target still has UUID")
     (map_get "block/uuid" target2 = Some (Uuid target_u))
 
+let test_markdown_file_format_decorate_boundaries () =
+  let decorate ?content status tags =
+    Markdown_file_format.decorate_block_content ~status ~tag_tokens:tags content
+  in
+  check "markdown decoration adds missing status and tags"
+    (decorate ?content:(Some "body") (Some "TODO") [ "#tag"; "#[[Complex Tag]]" ]
+     = "TODO body #tag #[[Complex Tag]]");
+  check "markdown decoration keeps an existing status marker"
+    (decorate ?content:(Some "TODO already") (Some "TODO") [] = "TODO already");
+  check "markdown decoration dedupes simple tags case-insensitively"
+    (decorate ?content:(Some "body #Tag") None [ "#tag" ] = "body #Tag");
+  check "markdown decoration dedupes bracketed tags"
+    (decorate ?content:(Some "body #[[Complex Tag]]") None [ "#[[Complex Tag]]" ]
+     = "body #[[Complex Tag]]");
+  let uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" in
+  let targets =
+    Markdown_file_format.content_ref_targets
+      ("[[" ^ uuid ^ "]] #" ^ uuid ^ " [[Page]] #tag")
+  in
+  check "markdown content refs ignore uuid-shaped targets"
+    (targets
+     = [ { Markdown_file_format.title = "Page"; tag = false }
+       ; { Markdown_file_format.title = "tag"; tag = true } ])
+
 (* ---------- runner ---------- *)
 
 let () = run "merge-export-maps" test_merge_export_maps
@@ -4130,6 +4154,7 @@ let () = run "import-graph-with-assets" test_import_graph_with_assets
 let () = run "validate-import-txs-tx-scope-validates-only-touched-entities" test_validate_import_txs_tx_scope_validates_only_touched_entities
 let () = run "validate-import-txs-tx-scope-rejects-invalid-tx" test_validate_import_txs_tx_scope_rejects_invalid_tx
 let () = run "graph-datoms-export-epoch-ms-as-number" test_graph_datoms_export_emits_epoch_ms_as_number
+let () = run "markdown-file-format-decorate-boundaries" test_markdown_file_format_decorate_boundaries
 
 let () =
   if !failures > 0 then begin
