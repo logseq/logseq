@@ -3,6 +3,7 @@ module Lui_text = Host_platform.Text
 open Lui_protocol
 
 let () =
+  Native_plugins.install (Lui_extension.registry ());
   Native_code_runtime.install ();
   Option.iter (fun dir -> Host_platform.register_font_directories [dir])
     (Sys.getenv_opt "LOGSEQ_NATIVE_FONT_DIR")
@@ -5109,8 +5110,11 @@ let () = with_test_entry (fun () ->
   let initial = {Model.initial with left_sidebar_open=true} in
   let page = {initial with route=Model.Page "tab-position"} in
   Host.set_titlebar_left 80.;
+  let previous_source = !Runtime.model_source in
   let app = Lui_app.create_with_extensions backend registry page
-      (fun _ next -> next) (fun _ model _ -> Chrome.shell model) in
+      (fun _ next -> next) (fun _ model _ ->
+        Runtime.model_source := Some model;
+        Chrome.shell model) in
   ignore (Lui_app.start app);
   ignore (Lui_app.flush app);
   let layout = Lui_layout.create () in
@@ -5618,6 +5622,7 @@ let () = with_test_entry (fun () ->
   check "Returning from a PDF restores history above Search"
     ((bounds "nav-fwd").x = (bounds "search-button").x);
   ignore (Lui_app.dispose app);
+  Runtime.model_source := previous_source;
   Host.set_titlebar_left 0.;
   print_endline "native shell resize bounds: OK")
 
@@ -11244,6 +11249,7 @@ let () = with_test_entry (fun () ->
 let () = with_test_entry (fun () ->
   let failures=ref [] in
   let expect label condition=if not condition then failures:=label::!failures in
+  let previous_source = !Runtime.model_source in
   let previous_worker= !Runtime.worker and previous_model= !Runtime.read_model
   and previous_send= !Runtime.app_send and previous_flush= !Runtime.app_flush
   and previous_editor= !Editor_state.st and previous_fields= !Editor_state.field_sigs_opt
@@ -11254,6 +11260,7 @@ let () = with_test_entry (fun () ->
   and previous_refresh=Runtime.hooks.refresh_after_ops
   and previous_properties=Runtime.hooks.refresh_property_areas in
   Fun.protect ~finally:(fun () ->
+    Runtime.model_source := previous_source;
     Runtime.worker:=previous_worker;Runtime.read_model:=previous_model;
     Runtime.app_send:=previous_send;Runtime.app_flush:=previous_flush;
     Editor_state.st:=previous_editor;Editor_state.field_sigs_opt:=previous_fields;
@@ -11294,6 +11301,7 @@ let () = with_test_entry (fun () ->
           | Action.Title_edit_done | Action.Title_edit_start -> Update.update model action
           | _ -> model)
         (fun context ms _ -> let open Lui_elements in
+          Runtime.model_source := Some ms;
           Editor_state.ensure context;
           column [reactive (fun model -> Page.page_title_el model page) ms]) in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
@@ -11396,10 +11404,12 @@ let () = with_test_entry (fun () ->
 let () = with_test_entry (fun () ->
   let failures=ref [] in
   let expect message condition=if not condition then failures:=message::!failures in
+  let previous_source = !Runtime.model_source in
   let previous_model= !Runtime.read_model and previous_worker= !Runtime.worker
   and previous_flush= !Runtime.app_flush and previous_editor= !Editor_state.st
   and previous_fields= !Editor_state.field_sigs_opt in
   Fun.protect ~finally:(fun () -> Runtime.read_model:=previous_model;Runtime.worker:=previous_worker;
+    Runtime.model_source := previous_source;
     Runtime.app_flush:=previous_flush;Editor_state.st:=previous_editor;
     Editor_state.field_sigs_opt:=previous_fields) (fun () ->
     Runtime.worker:=Some {Worker_client.invoke_fn=(fun _ _ -> Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()));
@@ -11419,7 +11429,8 @@ let () = with_test_entry (fun () ->
       let registry=Lui_extension.registry () in
       Logseq_el.register_all registry;Logseq_katex.register registry;Logseq_codemirror.register registry;Logseq_editor.register registry;
       let app=Lui_app.create_with_extensions (Lui_host.backend host (profile MacOS GenericHost))
-        registry model (fun value () -> value) (fun _ _ _ ->
+        registry model (fun value () -> value) (fun _ ms _ ->
+          Runtime.model_source := Some ms;
           Lui_elements.column ~gap:32 ~padding_horizontal:40
             ([Page.page_title_el model page] @ if icon then
               [Page.page_tabs_el model; Page.object_tabs_el ~key_prefix:"tabs-pane" page]
@@ -17480,6 +17491,7 @@ let () = with_test_entry (fun () ->
   let class_wire = map ["db/id",Wire.Int 7;"block/uuid",Wire.Uuid "class-page";
     "block/title",Wire.String "Fixture class"] in
   let page = {(Option.get (Decode.page_of_summary class_wire)) with Model.page_is_tag=true} in
+  let previous_source = !Runtime.model_source in
   let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
   and previous_send = !Runtime.app_send and previous_flush = !Runtime.app_flush
   and previous_page = !Subs_state.current_page and previous_route = !Subs_state.current_route in
@@ -17495,7 +17507,7 @@ let () = with_test_entry (fun () ->
       | "thread-api/get-block-property-areas" -> map ["areas", Wire.Map []; "properties", Wire.Map []]
       | "thread-api/get-blocks" -> Wire.Array (List.map (fun entity -> map ["block",entity])
           [class_wire;map ["db/id",Wire.Int 8;"block/title",Wire.String "Other tag"]])
-      | "thread-api/get-case-page" -> class_wire
+      | "thread-api/get-case-page" | "thread-api/get-page-route-info" -> class_wire
       | "thread-api/get-render-snapshots" -> map []
       | "thread-api/get-display-properties" ->
           Wire.Map [Wire.Keyword "full-properties", Wire.List []]
@@ -17503,6 +17515,7 @@ let () = with_test_entry (fun () ->
       | _ -> failwith ("Unexpected class-membership request: "^name)));
     on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
   Fun.protect ~finally:(fun () -> Runtime.worker:=previous_worker;
+    Runtime.model_source := previous_source;
     Runtime.read_model:=previous_model;Runtime.app_send:=previous_send;
     Runtime.app_flush:=previous_flush;Subs_state.current_page:=previous_page;
     Subs_state.current_route:=previous_route;Page_delta.reset ()) (fun () ->
@@ -17521,7 +17534,9 @@ let () = with_test_entry (fun () ->
     let app = Lui_app.create_with_extensions (A.backend surface (profile MacOS GenericHost)) registry
       {Model.initial with repo=Some "class-fixture";route=Model.Page "class-page";
         route_page=Some page} Update.apply
-      (fun _ model _ -> Page.page_view_ms model) in
+      (fun _ model _ ->
+        Runtime.model_source := Some model;
+        Page.page_view_ms model) in
     Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
       Runtime.read_model:=(fun () -> Lui_app.model app);
       Runtime.app_flush:=(fun () -> ignore (Lui_app.flush app));

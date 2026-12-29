@@ -383,7 +383,7 @@ jobs:
           sdl=$(cygpath -u "$SDL3_DIR")
           export PATH="$sdl/bin:$PATH"
           for test in ghostty_test terminal_pty_test; do
-            opam exec -- dune exec --profile release --build-dir "$RUNNER_TEMP/native-build/ui" "ocaml_host/$test.exe"
+            opam exec -- dune exec --profile release --build-dir "$RUNNER_TEMP/native-build/ui" "core_plugins/terminal/test/$test.exe"
           done
       - name: Persist validated desktop toolchains
         continue-on-error: true

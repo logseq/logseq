@@ -40,7 +40,7 @@ let document ~recent row =
 
 let search repo query =
   if query = "" then
-    let ids = Sidebar_state.recent_ids_of_storage repo |> List.map (fun i -> Wire.Int i) in
+    let ids = Page_navigation.recent_ids_of_storage repo |> List.map (fun i -> Wire.Int i) in
     Runtime.invoke "thread-api/get-recent-pages" [Wire.String repo; Wire.List ids]
   else
     let config = (Runtime.model ()).Model.graph_config in

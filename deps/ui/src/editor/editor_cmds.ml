@@ -384,7 +384,7 @@ let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome 
                 else targets
               in
               Export_state.arm_blocks uuids;
-              Sidebar_state.open_dialog "export-page";
+              Ui_services.dom_open_dialog "export-page";
               Handled
           | "cycle-todo" ->
               cycle_todos targets;

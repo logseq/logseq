@@ -6,7 +6,7 @@
   (language c)
   (names platform_native_stubs))
  (c_library_flags (:standard (:include network_link_flags.sexp)))
- (libraries logseq_ui_contracts logseq_ui_shared threads.posix unix yojson uri ptime mtime.clock.os moji codemirror-ml.regexp.native))
+ (libraries logseq_ui_contracts (re_export logseq_ui_shared) threads.posix unix yojson uri ptime mtime.clock.os moji codemirror-ml.regexp.native))
 
 (rule
  (target network_link_flags.sexp)

@@ -1668,9 +1668,9 @@ let handle_contextmenu st (ev : Ui_services.ev) =
               | None -> ())
           | _ -> ())
       | None ->
-      match Sidebar_state.page_ref_target ev with
+      match Page_navigation.page_ref_target ev with
       | Some link -> (
-          match Sidebar_state.page_ref_destination link with
+          match Page_navigation.page_ref_destination link with
           | Some target ->
               ev.Ui_services.prevent_default ();
               ev.Ui_services.stop_propagation ();

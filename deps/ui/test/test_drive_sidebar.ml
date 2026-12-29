@@ -1,6 +1,5 @@
 (* Melange host for the settings/sidebar merge scenarios in
-   Shared_scenarios_sidebar — reuses the session Test_drive mounts, so
-   run () must be invoked while that session is live. *)
+   Shared_scenarios_sidebar. *)
 
 open Test_check
 
@@ -56,6 +55,8 @@ let class_navigation ~finish =
   Test_drive.after 10 (fun () -> check_links Test_drive.sidebar_classes)
 
 let run ~finish =
+  ignore (Fake_worker.install Test_drive.worker_handler);
+  ignore (Test_drive.mount ());
   (* The recording host tests preferences and remounts without a bundler.
      Supply a loaded dictionary instead of relying on a swallowed loader error. *)
   let previous_dictionary=Hashtbl.find_opt I18n.locale_tbls "fr" in
@@ -80,3 +81,7 @@ let run ~finish =
     (Runtime.signal_get st.open_menu = "");
   if not was_open then toggle ();
   class_navigation ~finish
+
+let () =
+  Installed_plugins.install ();
+  Plugin_test.run run

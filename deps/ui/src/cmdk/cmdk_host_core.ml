@@ -63,11 +63,6 @@ let icon_choice = function
   | Icon_picker.Emoji id -> Svs.Icon_emoji id
   | Icon_picker.Tabler (id, color) -> Svs.Icon_tabler (id, color)
 
-let with_sidebar f =
-  match !Sidebar_state.st_ref with
-  | Some sst -> f sst
-  | None -> ()
-
 let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
   { Svs.publishing = env.publishing
   ; breadcrumb_titles = Title_refs.breadcrumb_titles
@@ -332,10 +327,10 @@ let services_with_env (env : env) ?(root = ".cp__cmdk__modal") () : Svs.t =
             Layout_state.open_in_new_workspace lst (Layout_model.Page uuid)
         | None -> ())
   ; layout_open_beside = (fun uuid -> Layout_state.open_beside uuid)
-  ; sidebar_toggle_cards = Sidebar_state.toggle_cards
+  ; sidebar_toggle_cards = (fun () -> Ui_services.dom_dispatch "ls:toggle-cards")
   ; sidebar_toggle_favorite =
-      (fun () -> with_sidebar Sidebar_state.toggle_favorite)
-  ; sidebar_recent_ids = Sidebar_state.recent_ids_of_storage
+      Plugin_slots.toggle_favorite
+  ; sidebar_recent_ids = Page_navigation.recent_ids_of_storage
   ; exit_edit = (fun () -> Editor_actions.exit_edit ~select:false)
   ; append_block = Editor_actions.append_block
   ; clear_selection = Editor_actions.clear_selection

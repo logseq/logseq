@@ -5,5 +5,5 @@
  (name logseq_ui_shared)
  (wrapped false)
  (modes byte native)
- (libraries moji lui logseq_ui_contracts)
+ (libraries moji (re_export logseq_ui_contracts))
  (preprocess (pps lui.ppx)))

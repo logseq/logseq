@@ -878,7 +878,8 @@ let backlink_count inst uuid =
           | _ -> fail ()) in
     reactive (function
       | Some n -> text ~value:(string_of_int n) []
-      | None -> Ui_components.button ~variant:`ghost ~size:`sm ~text:"500+"
+      | None -> Ui_components.button ~variant:`ghost ~size:`sm
+          ~text:(I.t1 "view.table/backlink-count-over-limit" "500")
           ~label:(I.t "view.table/show-backlink-count") ~padding_horizontal:0 ~on_press:load [])
       (Signal.value count))
 
