@@ -766,9 +766,15 @@ let lt_build_blocks_index repo search_db (conn : conn) build_id : unit E.t =
           else []
         in
         schedule_vector_index_rebuild repo build_id vector_blocks;
-        Sqlite.exec search_db
-          ~sql:(Printf.sprintf "PRAGMA user_version = %d" search_db_version)
-          ~bind:[||];
+        (* close-db-aux cancels active builds before invalidating a partially
+           indexed search db. Keep the active-build check and the completion
+           stamp in one sqlite transaction so a close cannot be overwritten
+           by a stale finishing build. *)
+        Sqlite.transaction search_db (fun () ->
+            ensure_active_search_index_build repo build_id;
+            Sqlite.exec search_db
+              ~sql:(Printf.sprintf "PRAGMA user_version = %d" search_db_version)
+              ~bind:[||]);
         E.map
           (fun _ -> ())
           (report_search_index_progress repo
