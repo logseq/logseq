@@ -422,8 +422,7 @@
                                                      (>= (count item) 2))
                                                 (second item)
 
-                                                ;; d/with-style datom maps after retractEntity
-                                                ;; can be used to recover deleted entity ids.
+                                                ;; Recover retracted UUIDs from d/with datom maps.
                                                 (and (map? item)
                                                      (false? (:added item))
                                                      (= :block/uuid (:a item)))
@@ -435,8 +434,7 @@
                                                      (= :block/uuid (:a item)))
                                                 (:e item)
 
-                                                :else
-                                                nil)))
+                                                :else nil)))
                                       distinct
                                       vec)
         ids-from-tx-data' (some->> deleted-ids-from-tx-data
