@@ -5157,6 +5157,79 @@ module Independent_clients = struct
       ["local", `Local; "edit", `Edit; "insert", `Insert; "move in", `Move_in; "move out", `Move_out;
        "fold", `Fold; "property", `Property; "tag", `Tag]
 
+  let property_clear batch kind interrupted () =
+    let rng = make_rng (Option.value (env_seed ()) ~default:default_seed) in
+    let gen () = rng_uuid rng in
+    let page = gen () and leaf = gen () and root = gen () and sibling = gen () in
+    let value = gen () and other = gen () and note = gen () in
+    let owners = if batch then [leaf, value; root, other] else [leaf, value] in
+    let conflict = kind = `Edit || kind = `Insert in
+    let server = make_server () in
+    let db = server.srv_conn in
+    ensure_base_page_bang db page;
+    create_block_bang db (block db page) "parent" root;
+    create_block_bang db (block db root) "leaf" leaf;
+    create_block_bang db (block db page) "sibling" sibling;
+    with_offline_clients server [|repo_a; repo_b|] (fun clients paths ->
+        let a () = clients.(0).conn and b = clients.(1) in
+        let apply name args =
+          ignore (apply_ops_bang (a ()) (Wire.Array [Wire.Array [kw name; Wire.Array args]])
+                    (wire_map ["outliner-op", kw name]))
+        in
+        let p = Option.get (ensure_property_bang (a ()) sim_default_property_title sim_default_property_schema) in
+        let ident = Option.get (Ldb.ident_of p) in
+        let title conn id = Option.bind (ent_at_uuid (db_of conn) id) ent_title_value in
+        let linked conn owner = Option.bind (Ldb.ref_ent (block conn owner) ident) ent_uuid in
+        List.iter (fun (owner, id) ->
+            apply "create-property-text-block"
+              [Wire.Uuid owner; kw ident; Wire.String "text value"; wire_map ["new-block-id", Wire.Uuid id]]) owners;
+        if kind = `Existing_child then create_block_bang (a ()) (block (a ()) value) "old note" note;
+        sync_loop_bang server [clients.(0); b];
+        List.iter (fun (owner, id) -> check "initial value" (linked db owner = Some id)) owners;
+        if batch then apply "batch-remove-property" [Wire.Array [Wire.Uuid leaf; Wire.Uuid root]; kw ident]
+        else apply "remove-block-property" [Wire.Uuid leaf; kw ident];
+        List.iter (fun (owner, _) -> check "offline clear" (linked (a ()) owner = None)) owners;
+        if interrupted then begin
+          update_title_bang b.conn sibling "first pull";
+          sync_loop_bang server [b];
+          let disconnect _ _ _ = false, server.srv_counter in
+          check "pulled without uploading" (sync_client_bang ~upload:disconnect server clients.(0))
+        end;
+        restart clients paths 0;
+        (match kind with
+         | `Edit -> update_title_bang b.conn value "peer edit"
+         | `Insert -> create_block_bang b.conn (block b.conn value) "peer note" note
+         | `Unrelated | `Existing_child -> update_title_bang b.conn sibling "unrelated");
+        sync_loop_bang server [b];
+        if kind = `Edit then check "peer edit accepted" (title db value = Some "peer edit");
+        if kind = `Insert then check "peer note accepted" (title db note = Some "peer note");
+        sync_loop_bang server [clients.(0); b];
+        restart clients paths 0;
+        update_title_bang (a ()) sibling "after restart";
+        sync_loop_bang server [clients.(0); b];
+        check "failed clear" (Sync_client_op.get_failed_local_tx_count repo_a = (if conflict then 1 else 0));
+        check "queue drained" (Sync_apply.pending_tx_rows repo_a () = []);
+        List.iter (fun conn ->
+            check "subsequent upload" (title conn sibling = Some "after restart");
+            List.iter (fun (owner, id) ->
+                check "owner link" (linked conn owner = (if conflict then Some id else None));
+                if conflict || (id = value && kind = `Existing_child) then
+                  check "value text" (title conn id = Some (if id = value && kind = `Edit then "peer edit" else "text value"))
+                else check "unused value removed" (ent_at_uuid (db_of conn) id = None)) owners;
+            if kind = `Insert || kind = `Existing_child then begin
+              check "note text" (title conn note = Some (if kind = `Insert then "peer note" else "old note"));
+              check "note parent" (Option.bind (Ldb.ref_ent (block conn note) "block/parent") ent_uuid = Some value)
+            end) [db; a (); b.conn])
+
+  let property_clear_cases =
+    List.concat_map (fun (mode, batch) ->
+        List.concat_map (fun (name, kind) ->
+            List.map (fun (suffix, interrupted) ->
+                Alcotest.test_case (mode ^ " " ^ name ^ suffix) `Quick (property_clear batch kind interrupted))
+              ["", false; " interrupted", true])
+          ["edit", `Edit; "insert", `Insert; "unrelated", `Unrelated; "existing child", `Existing_child])
+      ["single", false; "batch", true]
+
   let escaped_subtree seed =
     let rng = make_rng seed in
     let gen () = rng_uuid rng in
@@ -8642,6 +8715,7 @@ let () =
         [ "editor-backspace"; "editor-forward-delete" ]
     ; "delete-history", Independent_clients.delete_history_cases false
     ; "interrupted-history", Independent_clients.delete_history_cases true
+    ; "property-clear", Independent_clients.property_clear_cases
     ; "editor-faults",
       [ Alcotest.test_case "independent offline writers" `Quick
           (fun () -> Independent_clients.run (Option.value (env_seed ()) ~default:default_seed))
