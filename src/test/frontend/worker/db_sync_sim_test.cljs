@@ -2530,10 +2530,12 @@
 (defn- exercise-property-clear! [batch? kind interrupted? {:keys [server db a b block leaf root sibling restart!]}]
   (let [conn (:conn @a)
         property (:db/ident (ensure-property! conn sim-default-property-title sim-default-property-schema))
+        link (:db/ident (ensure-property! conn "Link Test" {:logseq.property/type :node
+                                                              :db/cardinality :db.cardinality/one}))
         value (random-uuid)
         other (random-uuid)
         note (random-uuid)
-        conflict? (contains? #{:edit :insert} kind)
+        conflict? (contains? #{:edit :insert :direct :wrapped} kind)
         owners (if batch? [[leaf value] [root other]] [[leaf value]])
         linked #(-> (block %1 %2) (get property) :block/uuid)]
     (doseq [[owner id] owners]
@@ -2556,19 +2558,30 @@
     (case kind
       :edit (update-title! (:conn b) value "peer edit")
       :insert (create-block! (:conn b) (block (:conn b) value) "peer note" note)
+      :direct (apply-ops! (:conn b) [[:set-block-property [sibling link (:db/id (block (:conn b) value))]]] {})
+      :wrapped (apply-ops! (:conn b) [[:set-block-property [sibling link (str value)]]] {})
+      :plain (update-title! (:conn b) sibling (str value))
       (update-title! (:conn b) sibling "unrelated"))
     (sync-loop! server [b])
-    (when conflict?
+    (when (#{:direct :wrapped} kind)
+      (is (= (if (= :direct kind) value (str value))
+             (get (get (block db sibling) link) (if (= :direct kind) :block/uuid :block/title)))))
+    (when (#{:edit :insert} kind)
       (is (= (if (= :edit kind) "peer edit" "peer note")
              (:block/title (block db (if (= :edit kind) value note))))))
     (sync-loop! server [@a b])
     (restart!)
-    (update-title! (:conn @a) sibling "after restart")
+    (update-title! (:conn @a) root "after restart")
     (sync-loop! server [@a b])
     (is (= (if conflict? 1 0) (client-op/get-failed-local-tx-count repo-a)))
     (is (empty? (sync-apply/pending-txs repo-a)))
     (doseq [replica [db (:conn @a) (:conn b)]]
-      (is (= "after restart" (:block/title (block replica sibling))))
+      (is (= "after restart" (:block/title (block replica root))))
+      (case kind
+        :direct (is (= value (:block/uuid (get (block replica sibling) link))))
+        :wrapped (is (= (str value) (:block/title (get (block replica sibling) link))))
+        :plain (is (= (str value) (:block/title (block replica sibling))))
+        nil)
       (doseq [[owner id] owners]
         (is (= (when conflict? id) (linked replica owner)))
         (if (or conflict? (and (= id value) (= :existing-child kind)))
@@ -2581,7 +2594,7 @@
 
 (deftest offline-property-clear-preserves-remote-work-test
   (doseq [batch? [false true]
-          kind [:edit :insert :unrelated :existing-child]
+          kind [:edit :insert :direct :wrapped :plain :unrelated :existing-child]
           interrupted? [false true]]
     (testing (str "batch=" batch? " " kind " interrupted=" interrupted?)
       (with-delete-clients (partial exercise-property-clear! batch? kind interrupted?)))))

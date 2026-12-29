@@ -1719,15 +1719,21 @@
   [db eid]
   ;; Reversal can allocate different entity IDs and regenerate timestamps
   ;; and order keys. Compare stable content, placement and property values.
-  (into #{}
-        (keep (fn [{:keys [a v]}]
-                (when-not (contains? #{:block/tx-id :block/updated-at :block/created-at
-                                       :block/order :block/refs :block/page} a)
-                  [a (if (ref-attr? db a)
-                       (let [target (d/entity db v)]
-                         (or (:block/uuid target) (:db/ident target) v))
-                       v)])))
-        (d/datoms db :eavt eid)))
+  (let [identity-of (fn [id]
+                      (let [target (d/entity db id)]
+                        (or (:block/uuid target) (:db/ident target) id)))
+        entity (d/entity db eid)
+        content (into #{}
+                      (keep (fn [{:keys [a v]}]
+                              (when-not (contains? #{:block/tx-id :block/updated-at :block/created-at
+                                                     :block/order :block/refs :block/page} a)
+                                [a (if (ref-attr? db a) (identity-of v) v)])))
+                      (d/datoms db :eavt eid))]
+    ;; A new link can keep a value alive without changing the value itself.
+    (if (:logseq.property/created-from-property entity)
+      (into content (map (fn [{:keys [e a]}] [:incoming a (identity-of e)]))
+            (outliner-property/value-block-references db entity))
+      content)))
 
 (defn- delete-snapshots
   [local-txs reversals]
