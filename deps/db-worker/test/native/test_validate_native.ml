@@ -58,6 +58,45 @@ let errors_empty (result : Wire.t) : bool =
 let db_error_count (db : db) : int =
   List.length (Db_validate.validate_db db).errors
 
+let test_property_type_value_contracts () =
+  let conn = create_db_graph_conn () in
+  let db = Datascript.db conn in
+  let validate type_ value =
+    Db_property_type.validate_value ~type_ ~db
+      ~opts:Db_property_type.default_validate_opts value
+  in
+  check "property validators enforce primitive value shapes"
+    (validate "keyword" (Keyword "x")
+     && not (validate "keyword" (String "x"))
+     && validate "coll" (Vector [])
+     && not (validate "coll" (Int64 1L))
+     && not (validate "any" Nil)
+     && validate "any" (Bool true)
+     && validate "datetime" (Int64 1L)
+     && validate "class" (Keyword "logseq.class/Page")
+     && not (validate "class" (Keyword "missing.class/NoSuchClass"))
+     && not (validate "unknown" (Int64 1L)));
+  let new_closed_opts =
+    { Db_property_type.default_validate_opts with new_closed_value = true }
+  in
+  check "new closed number values are direct numbers"
+    (Db_property_type.validate_value ~type_:"number" ~db
+       ~opts:new_closed_opts (Int64 1L)
+     && not
+          (Db_property_type.validate_value ~type_:"number" ~db
+             ~opts:new_closed_opts (String "1")));
+  check "property error messages are stable"
+    (Db_property_type.error_message_of_type "date"
+     = Some "should be a journal date"
+     && Db_property_type.error_message_of_type "unknown" = None
+     && Db_property_type.error_message_of_type "any" = None);
+  check "property type inference follows value precedence"
+    (Db_property_type.infer_property_type_from_value (Int64 1L) = "number"
+     && Db_property_type.infer_property_type_from_value
+          (String "https://example.com") = "url"
+     && Db_property_type.infer_property_type_from_value (Bool true) = "checkbox"
+     && Db_property_type.infer_property_type_from_value (String "plain") = "default")
+
 (* validate-db-returns-count-fields-without-counts-wrapper *)
 let test_count_fields_without_counts_wrapper () =
   let conn = create_db_graph_conn () in
@@ -547,4 +586,6 @@ let () =
         ; Alcotest.test_case "instant-scalar-attrs-validate-as-int"
             `Quick test_instant_scalar_attrs_validate_as_int
         ; Alcotest.test_case "validate-tolerates-duplicate-fact-datoms"
-            `Quick test_validate_tolerates_duplicate_fact_datoms ] ) ]
+            `Quick test_validate_tolerates_duplicate_fact_datoms
+        ; Alcotest.test_case "property-type-value-contracts" `Quick
+            test_property_type_value_contracts ] ) ]
