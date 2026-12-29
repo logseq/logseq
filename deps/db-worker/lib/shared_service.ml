@@ -297,33 +297,33 @@ let create_on_request_handler (client_channel : Broadcast_channel.t)
                  E.pure ()))
     | _ -> ()
 
-(* Arm this as soon as a client becomes a slave. Waiting for the master's
-   registration ack leaves a reload race: the old master can exit after the
-   initial lock check but before acking, so the slave would wait forever
-   without any lock watcher. The pending-request check keeps the
-   exclusive-lock request single; when it resolves, the master has gone
-   and the slave triggers a master re-check. If another master wins the
-   election, the existing slave listener handles its master-changed
-   announcement. *)
-let watch_master_lock ~service_name ~slave_client_id : unit E.t =
-  E.map
-    (fun (qr : Navigator_locks.query_result) ->
-       let already_watching =
-         List.exists
-           (fun (li : Navigator_locks.lock_info) ->
-              li.name = service_name && li.client_id = slave_client_id)
-           qr.pending
-       in
-       if not already_watching then
-         (* dont watch multiple times *)
-         do_not_wait
-           (Navigator_locks.request ~name:service_name ~mode:"exclusive"
-              (fun _lock ->
-                (* The master has gone, elect the new master *)
-                Worker_log.debug "shared-service/master-has-gone" [];
-                trigger_master_re_check "re-check";
-                E.pure ())))
-    (Navigator_locks.query ())
+(* Arm this as soon as a client becomes a slave, and again whenever a
+   replacement master is announced. Waiting for the master's registration
+   ack leaves a reload race: the old master can exit after the initial
+   lock check but before acking, so the slave would wait forever without
+   any lock watcher. The lock request is one-shot, so a slave that loses
+   the ensuing election must arm it again for the replacement master. *)
+let watch_master_lock ~service_name ~(watching : bool ref) : unit E.t =
+  if !watching then E.pure ()
+  else begin
+    watching := true;
+    do_not_wait
+      (E.catch
+         (E.bind (E.pure ()) (fun () ->
+              Navigator_locks.request ~name:service_name ~mode:"exclusive"
+                (fun _lock ->
+                  watching := false;
+                  (* The master has gone, elect the new master *)
+                  Worker_log.debug "shared-service/master-has-gone" [];
+                  trigger_master_re_check "re-check";
+                  E.pure ())))
+         (fun e ->
+            watching := false;
+            Worker_log.error "shared-service/watch-master-lock"
+              [ "error", Printexc.to_string e ];
+            E.pure ()));
+    E.pure ()
+  end
 
 let slave_registered_handler ~slave_client_id ~event
     ~(register_finish : (unit E.t * unit E.resolver) list ref) : unit =
@@ -380,14 +380,22 @@ let on_become_slave ~slave_client_id ~service_name ~common_channel
        slave proves that the current master knows it, so complete all
        registration waits instead of overwriting the previous one. *)
     let register_finish : (unit E.t * unit E.resolver) list ref = ref [] in
+    let registration_generation = ref 0 in
+    let watching_master = ref false in
+    let arm_master_watch () =
+      E.async (fun () ->
+          watch_master_lock ~service_name ~watching:watching_master)
+    in
     let register () =
+      incr registration_generation;
+      let generation = !registration_generation in
       Broadcast_channel.post_message common_channel
         (Wire.Map
            [ Wire.String "type", Wire.String "slave-register"
            ; Wire.String "slave-client-id", Wire.String slave_client_id ]);
       let t, r = E.wait () in
       register_finish := (t, r) :: !register_finish;
-      t
+      (t, generation)
     in
     listen_client_channel client_channel on_response_handler;
     listen_common_channel common_channel (fun data ->
@@ -402,11 +410,16 @@ let on_become_slave ~slave_client_id ~service_name ~common_channel
              | Some (Wire.String payload) -> Comlink.post_message payload
              | _ -> ())
         | Some "master-changed" ->
+            arm_master_watch ();
             E.async (fun () ->
                 Worker_log.debug
                   "shared-service/master-client-change-detected" [];
-                E.bind (register ()) (fun () ->
-                    re_requests_in_flight_on_slave client_channel;
+                let registered, generation = register () in
+                E.bind registered (fun () ->
+                    (* Several failovers can complete on one ack. Requeue
+                       only for the newest master registration. *)
+                    if generation = !registration_generation then
+                      re_requests_in_flight_on_slave client_channel;
                     E.pure ()))
         | Some "slave-registered" ->
             slave_registered_handler ~slave_client_id ~event:data
@@ -417,9 +430,9 @@ let on_become_slave ~slave_client_id ~service_name ~common_channel
         | _ ->
             Worker_log.error "shared-service/unknown-event"
               [ "event", Ds_wire.edn_of_transit data ]);
-    E.async (fun () -> watch_master_lock ~service_name ~slave_client_id);
+    arm_master_watch ();
     E.catch
-      (register ())
+      (fst (register ()))
       (fun e ->
          Worker_log.error "shared-service/on-become-slave"
            [ "error", Printexc.to_string e ];
