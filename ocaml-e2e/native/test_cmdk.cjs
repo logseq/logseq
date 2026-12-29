@@ -807,7 +807,9 @@ test('native-split-selects-in-any-pane', () => withHost(async fixture => {
     const add = (await visible()).find(n => n.parentBlockUuid && n.rect.x > rect.x && n.rect.x < rect.x + rect.width);
     await send('click', { target: { id: add.id } });
     for (const text of texts[pane]) {
+      await waitFor(`empty editor in pane ${pane}`, 5000, async () => (await send('state')).editing?.text === '');
       await send('type', { text });
+      await waitFor(`typed ${text}`, 5000, async () => (await send('state')).editing?.text === text);
       await key('Return');
     }
     await key('Escape');
@@ -815,7 +817,11 @@ test('native-split-selects-in-any-pane', () => withHost(async fixture => {
   }
   // The journal has focus now. Start in the other pane, then come back.
   for (const pane of [2, 3]) {
-    const rows = (await visible()).filter(n => texts[pane].includes(n.text)).sort((a, b) => a.rect.y - b.rect.y);
+    const rows = await waitFor(`three rows in pane ${pane}`, 5000, async () => {
+      const nodes = await visible();
+      const matches = texts[pane].map(text => nodes.find(n => n.text === text));
+      return matches.every(Boolean) && matches.sort((a, b) => a.rect.y - b.rect.y);
+    });
     const [first, last] = [rows[0].rect, rows[2].rect];
     await send('drag', { x1: first.x + 6, y1: first.y + first.height / 2,
       x2: last.x + 20, y2: last.y + last.height / 2, steps: 12, holdMs: 60 });
