@@ -4780,12 +4780,30 @@ let () =
   (* Give backdrop presses to the active modal, even with a child popup
      above it. The modal also owns the release so it cannot click through. *)
   let backdrop_pressed = ref false in
+  (* Drawn caption buttons are window actions, not backdrop presses. *)
+  let caption_press = ref None in
+  let caption_target x y =
+    List.find_opt (fun id ->
+      match Lui_store.string_prop store id "accessibility-identifier" with
+      | Some ("window-minimize" | "window-maximize" | "window-restore" | "window-close") -> true
+      | _ -> false) (dom_hit_path ~x ~y ())
+  in
   let consume_backdrop_input = function
+    | Input.Button_up (x, y, Input.Left, _) when Option.is_some !caption_press ->
+        let pressed = !caption_press in
+        caption_press := None;
+        Option.iter (fun id ->
+          if caption_target x y = Some id then apply_action (Dispatch (Lui_protocol.Press id))) pressed;
+        true
     | Input.Button_down (x, y, Input.Left, _, _) when Ui.overlay_top ui <> 0 ->
+        let caption = if custom_titlebar && not windows_caption then caption_target x y else None in
         let backdrop =
-          match Lui_overlay.top_scan ~modal_only:true ~fit_hidden:fit_child_hidden
+          match caption, Lui_overlay.top_scan ~modal_only:true ~fit_hidden:fit_child_hidden
                   store ~open_menu:(Ui.open_menu ui) with
-          | Some (modal, _, _)
+          | Some id, Some _ ->
+              caption_press := Some id;
+              None
+          | _, Some (modal, _, _)
             when Lui_query.data_attr store modal "data-dismiss-on-backdrop" = Some "true"
                  && (match dom_hit_path ~x ~y () with
                      | target :: _ -> not (Lui_query.in_scope store ~scope:modal target)
@@ -4795,7 +4813,7 @@ let () =
         in
         backdrop_pressed := Option.is_some backdrop;
         Option.iter (fun modal -> apply_action (Dispatch (Lui_protocol.Dismiss modal))) backdrop;
-        !backdrop_pressed
+        !backdrop_pressed || Option.is_some !caption_press
     | Input.Button_up (_, _, Input.Left, _) when !backdrop_pressed ->
         backdrop_pressed := false;
         true
@@ -7241,6 +7259,7 @@ let () =
            edge_scroll_stop ();
            fold_press := None;
            backdrop_pressed := false;
+           caption_press := None;
            cancel_captured_pointer ();
            (* A button-up outside the window never reaches us — release
               the text-input hold or wanted stays ignored forever. Window
