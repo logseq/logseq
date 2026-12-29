@@ -90,6 +90,17 @@
        f))
    tx-data))
 
+(defn- throw-if-block-is-own-parent!
+  [tx-data]
+  (when-let [d (some (fn [d] (when (and (:added d)
+                                        (= :block/parent (:a d))
+                                        (= (:e d) (:v d)))
+                               d))
+                     tx-data)]
+    (throw (ex-info "Block can't be its own parent"
+                    {:db/id (:e d)
+                     :tx-count (count tx-data)}))))
+
 (defn- throw-if-page-has-block-parent!
   [db tx-data]
   (when (some (fn [d] (and (:added d)
@@ -234,7 +245,8 @@
                 (throw (ex-info ":block/properties is a derived attribute" {})))
             validate-db? (and run-pipeline? (not (and (:rtc-tx? tx-meta) (:db-migrate? tx-meta))))
             _ (when validate-db?
-                (throw-if-page-has-block-parent! (:db-after tx-report) (:tx-data tx-report)))
+                (throw-if-page-has-block-parent! (:db-after tx-report) (:tx-data tx-report))
+                (throw-if-block-is-own-parent! (:tx-data tx-report)))
             [validate-result errors] (if (and validate-db? (not (:fix-db? tx-meta)))
                                        (db-validate/validate-tx-report tx-report nil)
                                        [true nil])]
