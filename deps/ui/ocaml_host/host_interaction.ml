@@ -640,15 +640,16 @@ let scroll_shifts ~store ~scroll_epoch ~scroll_x ~scroll_y =
 
 (* Both frames and ancestor viewports are in scroll-shifted device pixels. *)
 let rec clip_to_scroll_ancestors ~store ~rect_of id frame =
-  match Lui_store.parent store id with
-  | None -> frame
-  | Some parent ->
-    let frame =
-      if Lui_window.Ui.scrollable store parent then
-        Lui_scene.rect_intersect frame (rect_of parent)
-      else frame
-    in
-    clip_to_scroll_ancestors ~store ~rect_of parent frame
+  if Lui_paint.promotes store id (Lui_store.kind store id) then frame
+  else match Lui_store.parent store id with
+    | None -> frame
+    | Some parent ->
+      let frame =
+        if Lui_window.Ui.scrollable store parent then
+          Lui_scene.rect_intersect frame (rect_of parent)
+        else frame
+      in
+      clip_to_scroll_ancestors ~store ~rect_of parent frame
 
 let content_bounds = Lui_window.content_bounds
 
