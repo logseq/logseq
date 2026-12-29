@@ -4770,6 +4770,53 @@ let editor_case rng seed action =
           verify (name ^ " restored subtree") moved replica) replicas
       end)
 
+let test_merge_node_reference action linked =
+  let rng = make_rng 453124065 in
+  let gen () = rng_uuid rng in
+  let page = gen () in
+  let conn = create_remote_conn () and peer = create_remote_conn () in
+  let server = make_server () in
+  let clients = List.map (fun (repo, conn) ->
+      { repo; conn; client = make_client repo; online = true; gen_uuid = Some gen })
+      [ repo_a, conn; repo_b, peer ] in
+  with_test_repos
+    [ repo_a, { conn; ops_conn = Some (new_client_ops_db ()) }
+    ; repo_b, { conn = peer; ops_conn = Some (new_client_ops_db ()) } ]
+    (fun () ->
+      List.iter (fun repo -> Sync_client_op.update_local_tx repo 0) [ repo_a; repo_b ];
+      let left = gen () in
+      let right = gen () in
+      let child = gen () in
+      let ent c id = Option.get (ent_at_uuid (db_of_conn c) id) in
+      let eid id = (ent conn id).id in
+      let refs c = Ldb.ref_ents (ent c left) "block/refs" |> List.map ent_uuid_exn in
+      let apply str = ignore (apply_ops_bang conn (edn_wire str) (Wire.Map [])) in
+      with_worker_pipeline (fun () ->
+        ensure_base_page_bang conn page;
+        create_block_bang conn (ent conn page) "Beta" right;
+        create_block_bang conn (ent conn page) "Alpha-" left;
+        create_block_bang conn (ent conn right) "note" child;
+        let tag = Option.get (ensure_class_bang rng conn) in
+        apply (Printf.sprintf "[[:batch-set-property [[%d] :block/tags %d {}]]]" (eid right) tag.id);
+        let prop = Option.get (ensure_property_bang conn "Related"
+            (edn_wire "{:logseq.property/type :node :db/cardinality :db.cardinality/one}")) in
+        if linked then
+          apply (Printf.sprintf "[[:set-block-property [%d :%s %d]]]" (eid left)
+            (Option.get (Ldb.ident_of prop)) (eid right)));
+      sync_loop_bang server clients;
+      List.iter (fun c -> check "initial backlink" (List.mem right (refs c) = linked))
+        [conn; server.srv_conn; peer];
+      with_worker_pipeline (fun () ->
+        ignore (Option.get (op_editor action rng conn { pages = [page]; blocks = [right] } (Some gen))));
+      check "local merge" (ent_title_value (ent conn left) = Some "Alpha-Beta");
+      sync_loop_bang server clients;
+      List.iter (fun (name, c) ->
+        check (name ^ " child moved") (Option.bind (Ldb.ref_ent (ent c child) "block/parent") ent_uuid = Some left);
+        check (name ^ " right removed") (ent_at_uuid (db_of_conn c) right = None);
+        Alcotest.(check (option string)) (name ^ " merged title")
+          (Some "Alpha-Beta") (ent_title_value (ent c left)))
+        [ "server", server.srv_conn; "peer", peer; "writer", conn ])
+
 let test_editor_subtree_preservation_property () =
   let seed = Option.value (env_seed ()) ~default:default_seed in
   let rng = make_rng seed in
@@ -4789,8 +4836,7 @@ let user_facts conn =
 
 (* Take a snapshot before the ACK can overwrite the writer's display.
    With one writer, reconnect must preserve the entire accepted batch. *)
-let test_serial_edit_batches () =
-  let seed = Option.value (env_seed ()) ~default:default_seed in
+let serial_edit_batches seed =
   let rng = make_rng seed in
   let gen () = rng_uuid rng in
   let page = gen () in
@@ -8217,9 +8263,21 @@ let () =
     [ "history-properties", History_preservation.properties
     ; "history-preservation", History_preservation.cases
     ; "history-interleavings", History_preservation.nested_interleavings
+    ; "merge-node-reference",
+      List.concat_map (fun action ->
+        List.map (fun linked ->
+          Alcotest.test_case (Printf.sprintf "%s linked=%b" action linked) `Quick
+            (fun () -> test_merge_node_reference action linked)) [ false; true ])
+        [ "editor-backspace"; "editor-forward-delete" ]
+    ; "editor-regressions",
+      [ Alcotest.test_case "merging into a referrer preserves text" `Quick
+          (fun () -> serial_edit_batches 453124065)
+      ; Alcotest.test_case "a closed choice does not move an undo anchor" `Quick
+          (fun () -> serial_edit_batches 470292435) ]
     ; "editor-properties",
       [ Alcotest.test_case "editor subtree preservation" `Quick test_editor_subtree_preservation_property
-      ; Alcotest.test_case "serial edit batches" `Quick test_serial_edit_batches ]
+      ; Alcotest.test_case "serial edit batches" `Quick
+          (fun () -> serial_edit_batches (Option.value (env_seed ()) ~default:default_seed)) ]
     ; ( "db-sync-sim"
       , [ Alcotest.test_case "rapid-enter-burst-rebuild-cost" `Quick
             test_rapid_enter_burst_rebuild_cost
