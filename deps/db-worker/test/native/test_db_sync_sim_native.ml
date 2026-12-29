@@ -2852,6 +2852,84 @@ let op_cut_paste_block_with_child rng conn state _base_uuid : op_result option =
       | None -> None)
   | None -> None
 
+(* Exercise the same transaction boundaries as Editor_actions. Sending the
+   move and delete separately cannot expose stale subtree expansion. *)
+let op_editor action rng conn state gen_uuid : op_result option =
+  let title e = Option.value (ent_title_value e) ~default:"" in
+  let eligible block =
+    match action, Ldb.get_children block with
+    | "editor-paste", _ -> not (str_blank (title block))
+    | "editor-split", [] -> String.contains (title block) '-'
+    | "editor-split", _ -> false
+    | "editor-promote", first :: _ ->
+        str_blank (title block) && Ldb.get_children first = []
+    | _, [] -> false
+    | _ ->
+        (match Ldb.get_left_sibling block with
+         | Some prev ->
+             Ldb.get_children prev = [] && not (str_blank (title prev))
+             && not (str_blank (title block))
+         | None -> false)
+  in
+  let candidates = existing_blocks (db_of_conn conn) state.blocks |> List.filter eligible in
+  match rand_nth_bang rng candidates with
+  | None -> None
+  | Some block ->
+      let id = ent_uuid_exn block in
+      let children = List.map ent_uuid_exn (Ldb.get_children block) in
+      let op name args = Wire.Array [ kw name; Wire.Array args ] in
+      let ids uuids = Wire.Array (List.map (fun u -> Wire.Uuid u) uuids) in
+      let data u text = wire_map [ "block/uuid", Wire.Uuid u; "block/title", Wire.String text ] in
+      let save u text = op "save-block" [ data u text; Wire.Map [] ] in
+      let move us target sibling =
+        op "move-blocks" [ ids us; Wire.Uuid target; wire_map [ "sibling?", Wire.Bool sibling ] ]
+      in
+      let delete = op "delete-blocks" [ ids [ id ]; Wire.Map [] ] in
+      let apply tag ops =
+        ignore (apply_ops_bang conn (Wire.Array ops) (wire_map [ "outliner-op", kw tag ]))
+      in
+      (match action, children with
+       | "editor-paste", _ ->
+           let fresh = Option.value gen_uuid ~default:Uuid_gen.uuid in
+           let parent = fresh () in
+           let child = fresh () in
+           let nested = wire_map
+             [ "block/uuid", Wire.Uuid child; "block/title", Wire.String "nested"
+             ; "block/parent", Wire.Array [ kw "block/uuid"; Wire.Uuid parent ] ] in
+           apply "paste"
+             [ op "insert-blocks"
+                 [ Wire.Array [ data parent "pasted"; nested ]; Wire.Uuid id
+                 ; wire_map [ "sibling?", Wire.Bool true; "keep-uuid?", Wire.Bool true
+                            ; "outliner-op", kw "paste" ] ] ];
+           state.blocks <- set_add (set_add state.blocks parent) child
+       | "editor-split", [] ->
+           let fresh = (Option.value gen_uuid ~default:Uuid_gen.uuid) () in
+           let text = title block in
+           (* The delimiter is ASCII, so the cut is a UTF-8 boundary. *)
+           let cut = String.index text '-' + 1 in
+           let suffix = String.sub text cut (String.length text - cut) in
+           apply "insert-blocks"
+             [ save id (String.sub text 0 cut)
+             ; op "insert-blocks"
+                 [ Wire.Array [ data fresh suffix ]; Wire.Uuid id
+                 ; wire_map [ "sibling?", Wire.Bool true; "keep-uuid?", Wire.Bool true ] ] ];
+           state.blocks <- set_add state.blocks fresh
+       | "editor-promote", first :: rest ->
+           let moves = if rest = [] then [] else [ move rest first false ] in
+           apply "delete-blocks" (moves @ [ move [ first ] id true; delete ])
+       | ("editor-backspace" | "editor-forward-delete"), _ ->
+           let prev = Option.get (Ldb.get_left_sibling block) in
+           let target = ent_uuid_exn prev in
+           let write = save target (title prev ^ title block) in
+           let shift = move children target false in
+           apply "delete-blocks"
+             (if action = "editor-backspace" then [ shift; delete; write ]
+              else [ write; shift; delete ])
+       | _ -> invalid_arg action);
+      if action <> "editor-split" && action <> "editor-paste" then
+        state.blocks <- set_remove state.blocks id;
+      Some [ "op", kw action; "uuid", Wire.Uuid id; "children", ids children ]
+
 let op_undo _rng (repo : string option) : op_result option =
   match repo with
   | Some repo ->
@@ -3057,6 +3135,11 @@ let op_table : op_entry list =
   ; { op_name = "move-block"; op_weight = 6 }
   ; { op_name = "copy-paste-block-tree-into-empty-target"; op_weight = 4 }
   ; { op_name = "cut-paste-block-with-child"; op_weight = 4 }
+  ; { op_name = "editor-backspace"; op_weight = 1 }
+  ; { op_name = "editor-forward-delete"; op_weight = 1 }
+  ; { op_name = "editor-promote"; op_weight = 1 }
+  ; { op_name = "editor-split"; op_weight = 1 }
+  ; { op_name = "editor-paste"; op_weight = 1 }
   ; { op_name = "delete-block"; op_weight = 4 }
   ; { op_name = "update-title"; op_weight = 8 }
   ; { op_name = "tag-add"; op_weight = 3 }
@@ -3312,6 +3395,8 @@ let run_ops_bang (rng : unit -> float) (ctx : run_ctx) (steps : int)
           op_copy_paste_block_tree_into_empty_target rng ctx.conn ctx.state ctx.base_uuid
       | "cut-paste-block-with-child" ->
           op_cut_paste_block_with_child rng ctx.conn ctx.state ctx.base_uuid
+      | "editor-backspace" | "editor-forward-delete" | "editor-promote" | "editor-split" | "editor-paste" ->
+          op_editor name rng ctx.conn ctx.state ctx.gen_uuid
       | "delete-block" -> op_delete_block rng ctx.conn ctx.state
       | "tag-add" ->
           op_tag_add rng ctx.conn ctx.state ctx.base_uuid ctx.gen_uuid
@@ -4016,7 +4101,12 @@ let chaos_sync_loop_bang (rng : unit -> float) (server : server)
    its own display conn + pending-queue file, and runs the same chaos
    rolls; final asserts compare every client against every other AND
    against the sim server's own image *)
-let chaos_run_seed (repos : string list) (seed : int) : unit =
+(* Changing operation weights changes every subsequent choice. Preserve the
+   exact streams of the named regression seeds from before editor batches. *)
+let pre_editor_ops =
+  List.filter (fun op -> not (String.starts_with ~prefix:"editor-" op.op_name)) op_table
+
+let chaos_run_seed ?op_table_override (repos : string list) (seed : int) : unit =
   (* deterministic uuid draws: lib internals (outliner_page/property,
      sync_apply) fall back to Uuid_gen.uuid which is /dev/urandom-seeded,
      and block-id generation falls back to datascript squuid (wall-clock
@@ -4070,7 +4160,7 @@ let chaos_run_seed (repos : string list) (seed : int) : unit =
                    1 history
                    { pick_op_opts =
                        { enable_ops = None; disable_ops = None }
-                   ; op_table_override = None
+                   ; op_table_override
                    ; context =
                        Some
                          (wire_map
@@ -4094,7 +4184,7 @@ let chaos_run_seed (repos : string list) (seed : int) : unit =
                       (3 + rand_int_bang rng 6) history
                       { pick_op_opts =
                           { enable_ops = None; disable_ops = None }
-                      ; op_table_override = None
+                      ; op_table_override
                       ; context =
                           Some
                             (wire_map
@@ -4274,7 +4364,7 @@ let test_offline_subtree_inherits_moved_parent_page () =
     [parent; root; child]
 
 let test_three_clients_missing_reference_seeds () =
-  List.iter (chaos_run_seed [ repo_a; repo_b; repo_c ]) [ 159717; 175555; 191393; 246826; 270583 ]
+  List.iter (chaos_run_seed ~op_table_override:pre_editor_ops [ repo_a; repo_b; repo_c ]) [ 159717; 175555; 191393; 246826; 270583 ]
 
 (* ---------- tests (cljs deftest order) ---------- *)
 
@@ -4498,6 +4588,253 @@ let test_offline_delete_preserves_concurrent_move () =
             (Some "offline insert")
             (Option.bind insert (fun entity -> Ldb.string_value entity "block/title")))
         [ server.srv_conn; conn_a; conn_b ])
+
+let with_worker_pipeline (f : unit -> 'a) : 'a =
+  let previous = !Db_tx.transact_pipeline_fn in
+  Db_tx.transact_pipeline_fn := Some Worker_pipeline.transact_pipeline;
+  Fun.protect f
+    ~finally:(fun () -> Db_tx.transact_pipeline_fn := previous)
+
+let annotate_subtree conn child linked =
+  with_worker_pipeline (fun () ->
+    let prop = Option.get (ensure_property_bang conn "Related node"
+        (edn_wire "{:logseq.property/type :node :db/cardinality :db.cardinality/one}")) in
+    let ident = Option.get (Ldb.ident_of prop) in
+    let eid id = (Option.get (ent_at_uuid (db_of_conn conn) id)).id in
+    ignore (apply_ops_bang conn
+      (edn_wire (Printf.sprintf
+        "[[:set-block-property [%d :%s %d]] [:collapse-expand-blocks [[{:block/uuid %s :block/collapsed? true}] {}]]]"
+        (eid child) ident (eid linked) (uuid_lit child))) (Wire.Map []));
+    ident)
+
+(* The pre-edit tree and the intended edit determine the expected result.
+   Agreement between replicas alone allows every replica to lose a subtree. *)
+let editor_tree conn =
+  block_attr_map (db_of_conn conn)
+  |> UuidMap.filter_map (fun _ attrs ->
+       if attrs.a_page then None
+       else Some (attrs.a_title, attrs.a_parent, attrs.a_page_uuid))
+
+let editor_case rng seed action =
+  let gen () = rng_uuid rng in
+  let page = gen () in
+  let conn = create_remote_conn () and peer = create_remote_conn () in
+  let server = make_server () in
+  let clients =
+    List.map (fun (repo, conn) ->
+      { repo; conn; client = make_client repo; online = true; gen_uuid = Some gen })
+      [ repo_a, conn; repo_b, peer ]
+  in
+  with_test_repos
+    [ repo_a, { conn; ops_conn = Some (new_client_ops_db ()) }
+    ; repo_b, { conn = peer; ops_conn = Some (new_client_ops_db ()) } ]
+    (fun () ->
+      List.iter (fun repo -> Sync_client_op.update_local_tx repo 0) [ repo_a; repo_b ];
+      List.iter Sync_client_op.mark_pending_unapply_done [ repo_a; repo_b ];
+      ensure_base_page_bang conn page;
+      let add parent title =
+        let id = gen () in
+        create_block_bang conn (Option.get (ent_at_uuid (db_of_conn conn) parent)) title id;
+        id
+      in
+      let root = add page "untouched" in
+      let promote = action = "editor-promote" in
+      let b = add root (if promote then "" else "B") in
+      let a = add root "A-tail" in
+      let target = if action = "cut-paste-block-with-child" then Some (add a "") else None in
+      let child = add b "child" in
+      let leaf = ref child in
+      for i = 0 to rand_int_bang rng 4 do leaf := add !leaf (Printf.sprintf "depth-%d" i) done;
+      for i = 1 to rand_int_bang rng 4 do ignore (add b (Printf.sprintf "sibling-%d" i)) done;
+      let promoted = if promote then Some (add b "next") else None in
+      let linked = gen () in
+      create_page_bang conn "Linked page" linked;
+      let property = annotate_subtree conn child linked in
+      let split = gen () in
+      let nested = gen () in
+      let ids = Queue.of_seq (List.to_seq [ split; nested ]) in
+      sync_loop_bang server clients;
+      let before = editor_tree conn in
+      let children replica id =
+        Option.get (ent_at_uuid (db_of_conn replica) id) |> Ldb.get_children |> List.map ent_uuid_exn
+      in
+      let original_order = children conn b in
+      let row text parent = Some text, Some parent, Some page in
+      let reparent parent =
+        UuidMap.remove b before
+        |> UuidMap.map (fun (text, p, pg) -> text, (if p = Some b then Some parent else p), pg)
+      in
+      let expected, candidates =
+        match action, promoted, target with
+        | "editor-paste", _, _ ->
+            (before |> UuidMap.add split (row "pasted" root) |> UuidMap.add nested (row "nested" split)), [ a ]
+        | "editor-split", _, _ ->
+            (before |> UuidMap.add a (row "A-" root) |> UuidMap.add split (row "tail" root)), [ a ]
+        | _, Some next, _ ->
+            UuidMap.add next (row "next" root) (reparent next), [ b ]
+        | _, _, Some blank ->
+            UuidMap.add b (row "B" a) (UuidMap.remove blank before), [ b; blank ]
+        | _ -> UuidMap.add a (row "A-tailB" root) (reparent a), [ b ]
+      in
+      let history = ref [] in
+      let ctx =
+        { repo = Some repo_a; conn; base_uuid = Some page
+        ; state = { pages = [ page ]; blocks = candidates }; gen_uuid = Some (fun () -> Queue.take ids) }
+      in
+      let verify label model replica =
+        let prefix = Printf.sprintf "seed=%d %s %s " seed action label in
+        check (prefix ^ "tree") (UuidMap.equal ( = ) model (editor_tree replica));
+        let ent = Option.get (ent_at_uuid (db_of_conn replica) child) in
+        let targets attr = List.map ent_uuid_exn (Ldb.ref_ents ent attr) in
+        check (prefix ^ "property") (targets property = [ linked ]);
+        check (prefix ^ "backlink") (List.mem linked (targets "block/refs"));
+        check (prefix ^ "folded") (Ldb.value ent "block/collapsed?" = Some (Bool true))
+      in
+      let sync_and_verify model =
+        sync_loop_bang server clients;
+        verify "server" model server.srv_conn;
+        verify "uploader" model conn;
+        verify "peer" model peer
+      in
+      verify "fixture" before conn;
+      run_ops_bang rng ctx 1 history
+        { default_run_ops_opts with pick_op_opts = { enable_ops = Some [ action ]; disable_ops = None } };
+      check ("generated " ^ action) (op_count history action = 1);
+      verify "local" expected conn;
+      sync_and_verify expected;
+      let parent, order =
+        match action, promoted, target with
+        | ("editor-split" | "editor-paste"), _, _ -> root, [ a; split; b ]
+        | _, Some next, _ -> next, List.tl original_order
+        | _, _, Some _ -> b, original_order
+        | _ -> a, original_order
+      in
+      List.iter (fun replica ->
+        check (Printf.sprintf "seed=%d %s sibling order" seed action)
+          (children replica parent = order)) [ conn; peer; server.srv_conn ];
+      if Option.is_none target then begin
+        ignore (Undo_redo.undo repo_a);
+        verify "undo" before conn;
+        sync_and_verify before;
+        ignore (Undo_redo.redo repo_a);
+        verify "redo" expected conn;
+        sync_and_verify expected
+      end;
+      update_title_bang peer !leaf "edited on peer";
+      let edited = UuidMap.update !leaf (Option.map (fun (_, p, pg) -> Some "edited on peer", p, pg)) expected in
+      sync_and_verify edited;
+      (* A peer writes to the deepest descendant while A moves the subtree
+         to another page. Both writes must survive in either upload order. *)
+      let destination =
+        if action = "editor-paste" then
+          ent_uuid_exn (Option.get (sim_journal_page_bang rng conn))
+        else (
+          let id = gen () in
+          create_page_bang conn "Destination" id;
+          id)
+      in
+      sync_and_verify edited;
+      let moving = block_and_descendant_uuids (db_of_conn conn)
+          (Option.get (ent_at_uuid (db_of_conn conn) child)) in
+      move_block_bang conn child destination;
+      update_title_bang peer !leaf "offline draft";
+      update_title_bang peer !leaf "offline final";
+      let moved = UuidMap.mapi (fun id (title, parent, pg) ->
+        ( (if id = !leaf then Some "offline final" else title)
+        , (if id = child then Some destination else parent)
+        , (if UuidSet.mem id moving then Some destination else pg) )) edited in
+      (* Reopen the peer with two unacknowledged writes before reconnecting. *)
+      let reopened = restart_sim_client repo_b in
+      verify "offline restart"
+        (UuidMap.update !leaf (Option.map (fun (_, p, pg) -> Some "offline final", p, pg)) edited)
+        reopened;
+      let peer_client = { (List.nth clients 1) with conn = reopened } in
+      let writer = List.hd clients in
+      let order = if rand_int_bang rng 2 = 0 then [ peer_client; writer ] else [ writer; peer_client ] in
+      sync_loop_bang server order;
+      verify "reconnected server" moved server.srv_conn;
+      verify "reconnected uploader" moved conn;
+      verify "reconnected peer" moved reopened;
+      if action = "editor-forward-delete" then begin
+        let replicas = [ "writer", conn; "peer", reopened; "server", server.srv_conn ] in
+        delete_page_bang conn destination;
+        sync_loop_bang server order;
+        let recycled replica = List.mem destination (recycled_uuids (db_of_conn replica)) in
+        List.iter (fun (name, replica) -> check (name ^ " recycled") (recycled replica)) replicas;
+        ignore (apply_ops_bang reopened
+          (edn_wire (Printf.sprintf "[[:restore-recycled [%s]]]" (uuid_lit destination)))
+          (Wire.Map []));
+        sync_loop_bang server order;
+        List.iter (fun (name, replica) ->
+          check (name ^ " restored") (not (recycled replica));
+          verify (name ^ " restored subtree") moved replica) replicas
+      end)
+
+let test_editor_subtree_preservation_property () =
+  let seed = Option.value (env_seed ()) ~default:default_seed in
+  let rng = make_rng seed in
+  List.iter (editor_case rng seed)
+    [ "editor-backspace"; "editor-forward-delete"; "editor-promote"; "editor-split"
+    ; "editor-paste"; "cut-paste-block-with-child" ]
+
+(* Duplicate fractional keys may be repaired during sync. Compare the
+   ordered children a user sees, including a child's position after a move. *)
+let user_facts conn =
+  let db = db_of_conn conn in
+  UuidMap.mapi (fun id attrs ->
+    let ent = Option.get (ent_at_uuid db id) in
+    let children = List.map ent_uuid_exn (Ldb.get_children ent) in
+    ("children", children) :: List.remove_assoc "block/order" attrs)
+    (full_attr_map db)
+
+(* Take a snapshot before the ACK can overwrite the writer's display.
+   With one writer, reconnect must preserve the entire accepted batch. *)
+let test_serial_edit_batches () =
+  let seed = Option.value (env_seed ()) ~default:default_seed in
+  let rng = make_rng seed in
+  let gen () = rng_uuid rng in
+  let page = gen () in
+  let state = new_state page and history = ref [] in
+  let server = make_server () in
+  let clients =
+    List.map (fun repo ->
+      { repo; conn = create_remote_conn (); client = make_client repo
+      ; online = true; gen_uuid = Some gen }) [ repo_a; repo_b ]
+  in
+  with_test_repos
+    (List.map (fun (c : sim_client) -> c.repo, { conn = c.conn; ops_conn = Some (new_client_ops_db ()) }) clients)
+    (fun () ->
+      List.iter (fun (c : sim_client) -> Sync_client_op.update_local_tx c.repo 0) clients;
+      ensure_base_page_bang (List.hd clients).conn page;
+      sync_loop_bang server clients;
+      for batch = 1 to 12 do
+        let writer = Option.get (rand_nth_bang rng clients) in
+        let ctx =
+          { repo = Some writer.repo; conn = writer.conn; base_uuid = Some page
+          ; state; gen_uuid = Some gen }
+        in
+        let label = Printf.sprintf "before sync seed=%d batch=%d" seed batch in
+        (* Some actions have no eligible target. Count recorded edits, not draws. *)
+        let target = List.length !history + 1 + rand_int_bang rng 8 in
+        let rec fill attempts =
+          let remaining = target - List.length !history in
+          if remaining > 0 then begin
+            if attempts = 0 then failwith (label ^ " no eligible operations");
+            run_ops_bang rng ctx remaining history default_run_ops_opts;
+            fill (attempts - 1)
+          end
+        in
+        fill 32;
+        let expected = user_facts writer.conn in
+        sync_loop_bang server clients;
+        assert_full_attrs_bang seed history
+          ((label, expected) :: ("server", user_facts server.srv_conn)
+           :: List.map (fun (c : sim_client) -> c.repo, user_facts c.conn) clients);
+        List.iter (fun (c : sim_client) ->
+          check (label ^ " pending drained") (Sync_apply.pending_txs c.repo () = []);
+          check (label ^ " no failed edits") (Sync_client_op.get_failed_local_tx_count c.repo = 0))
+          clients
+      done)
 
 (* master db-sync-test/merge-delete-keeps-moved-children-on-server-and-other-clients-test.
    The LUI server journal is simulated here, but the oracle is unchanged:
@@ -7372,12 +7709,6 @@ let test_independent_concurrent_property_writes_merge () =
   run_case "different-blocks" `Different_blocks;
   run_case "task-dates" `Task_dates
 
-let with_worker_pipeline (f : unit -> 'a) : 'a =
-  let previous = !Db_tx.transact_pipeline_fn in
-  Db_tx.transact_pipeline_fn := Some Worker_pipeline.transact_pipeline;
-  Fun.protect f
-    ~finally:(fun () -> Db_tx.transact_pipeline_fn := previous)
-
 (* Derived block/refs are part of the synced fact stream even though they
    are generated from titles, tags, links, and property values. Concurrent
    semantic edits can therefore make an originally correct refs delta stale:
@@ -7886,6 +8217,9 @@ let () =
     [ "history-properties", History_preservation.properties
     ; "history-preservation", History_preservation.cases
     ; "history-interleavings", History_preservation.nested_interleavings
+    ; "editor-properties",
+      [ Alcotest.test_case "editor subtree preservation" `Quick test_editor_subtree_preservation_property
+      ; Alcotest.test_case "serial edit batches" `Quick test_serial_edit_batches ]
     ; ( "db-sync-sim"
       , [ Alcotest.test_case "rapid-enter-burst-rebuild-cost" `Quick
             test_rapid_enter_burst_rebuild_cost
@@ -7993,7 +8327,7 @@ let () =
         ; Alcotest.test_case "offline-subtree-inherits-moved-parent-page" `Quick
             test_offline_subtree_inherits_moved_parent_page
         ; Alcotest.test_case "three-clients-offline-subtree-seed" `Quick
-            (fun () -> chaos_run_seed [ repo_a; repo_b; repo_c ] 20364161)
+            (fun () -> chaos_run_seed ~op_table_override:pre_editor_ops [ repo_a; repo_b; repo_c ] 20364161)
         ; Alcotest.test_case "retry-after-pending-insert-failure" `Quick
             test_retry_after_pending_insert_failure
         ; Alcotest.test_case "retry-history-after-pending-failure" `Quick
