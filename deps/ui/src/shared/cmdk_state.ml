@@ -186,7 +186,7 @@ type view =
                     prior results stay visible while a new search runs,
                     but only items associated with [input] may activate *)
   ; results_error : bool (* terminal worker failure for [results_query];
-                    creation stays hidden because the graph was never searched *)
+                    a failed search cannot establish that a page is missing *)
   ; move_mode : bool
   ; editing_at_open : string option
   ; return_current : (unit -> bool) option
@@ -1039,7 +1039,10 @@ let apply_results ?(source_rows = []) ?files ?(keep_highlight = false)
   set_in st (fun v ->
       if v.input <> q then v (* stale — input moved on *)
       else
-        let v = { v with files = Option.value files ~default:v.files } in
+        let v =
+          { v with files = Option.value files ~default:v.files
+                 ; results_error = Option.value results_error ~default:v.results_error }
+        in
         let () = st.source_rows := source_rows in
         let () = st.source_total := total in
         let () = st.source_query := q in
@@ -1048,16 +1051,14 @@ let apply_results ?(source_rows = []) ?files ?(keep_highlight = false)
             Array.find_opt (fun (it : item) -> it.idx = v.hl) (flat_items v)
           else None
         in
-        let results_error = Option.value results_error ~default:v.results_error in
-        let result_view = { v with results_error } in
-        let all_groups = search_groups ~source_rows result_view q rows total in
+        let all_groups = search_groups ~source_rows v q rows total in
         let filter_results =
           if v.move_mode then None
           else if v.filter = None then List.find_opt (fun g -> g.gid = G_filters) all_groups
           else v.filter_results
         in
         let groups =
-          visible_groups result_view all_groups |> append_create_to_matches
+          visible_groups v all_groups |> append_create_to_matches
           |> List.filter (fun g -> g.gitems <> [])
           |> renumber
         in
@@ -1074,8 +1075,8 @@ let apply_results ?(source_rows = []) ?files ?(keep_highlight = false)
           | None, { gitems = it :: _; _ } :: _ -> it.idx
           | _ -> -1
         in
-        if provisional then { v with locked = false; groups; filter_results; hl = -1; results_query = ""; results_error }
-        else { v with groups; hl; filter_results; results_query = q; results_error })
+        if provisional then { v with locked = false; groups; filter_results; hl = -1; results_query = "" }
+        else { v with groups; hl; filter_results; results_query = q })
 
 (* cljs load-results :initial — recently-updated pages from storage ids *)
 
@@ -1152,9 +1153,8 @@ let enqueue_search st repo gen current ~on_error work =
       in
       ignore
         (let* () = Ui_task.catch (work_task ()) (fun e ->
-             if current () then st.pending_enter := None;
              st.svs.Svs.console_error "cmdk search failed" e;
-             on_error ();
+             if current () then on_error ();
              Ui_task.resolve ()) in
          if !(st.searching) = Some owner then begin
            st.searching := None;
@@ -1169,12 +1169,7 @@ let enqueue_search st repo gen current ~on_error work =
   | Some (graph, _) when graph = repo -> st.next_search := Some start
   | _ -> st.next_search := None; start ()
 
-(* Revision freshness is best-effort: sustained writes can otherwise starve
-   the palette forever, even though every worker reply is a coherent snapshot. *)
-let max_revision_retries = 3
-let max_error_retries = 1
-
-let rec refresh_with_revision_retries revision_retries ?(clear = true) ?(coalesce = false) ?(error_retries = 0) st =
+let refresh ?(clear = true) ?(coalesce = false) st =
   let v = get st in
   let gen = Ui_effect.issue st.req in
   if clear then begin
@@ -1184,7 +1179,6 @@ let rec refresh_with_revision_retries revision_retries ?(clear = true) ?(coalesc
   match st.svs.Svs.repo () with
   | None -> ()
   | Some repo ->
-      let revision = st.svs.Svs.search_revision () in
       let route = st.svs.Svs.route_page_uuid () in
       let same_request () =
         let now = get st in
@@ -1193,30 +1187,11 @@ let rec refresh_with_revision_retries revision_retries ?(clear = true) ?(coalesc
         && st.svs.Svs.repo () = Some repo
         && (v.filter <> Some G_current_page || st.svs.Svs.route_page_uuid () = route)
       in
-      let accept_stale_revision = revision_retries >= max_revision_retries in
-      let current () =
-        same_request ()
-        && (accept_stale_revision || st.svs.Svs.search_revision () = revision)
-      in
-      let retry_if_revision_changed () =
-        if (not accept_stale_revision) && same_request ()
-           && st.svs.Svs.search_revision () <> revision then
-          refresh_with_revision_retries (revision_retries + 1) ~clear:false ~coalesce:true st
-      in
-      (* A queued attempt can be invalidated before it starts; that is
-         indistinguishable from a dropped retry unless startup requeues it. *)
-      let current_or_retry () =
-        if current () then true
-        else begin
-          retry_if_revision_changed ();
-          false
-        end
-      in
       let blank = query_is_blank v.input in
       let navigate = (clear || v.results_query <> v.input) && not blank && not v.move_mode && not (st.svs.Svs.publishing ())
         && (v.filter = None || v.filter = Some G_nodes) && not (starts_with_slash v.input) in
       let publish ?(results_error = false) source_rows total files =
-        if current () then begin
+        if same_request () then begin
           let rows = List.mapi (fun i row -> item_of_row row i) source_rows in
           if v.input <> !(st.source_query) then st.svs.Svs.reset_search_scroll ();
           apply_results ~source_rows ~files ~keep_highlight:true ~results_error
@@ -1228,15 +1203,12 @@ let rec refresh_with_revision_retries revision_retries ?(clear = true) ?(coalesc
           | _ -> ()
         end
       in
-      let recover_from_error () =
-        if current () then
-          if error_retries < max_error_retries then
-            refresh_with_revision_retries revision_retries ~clear:false ~coalesce:true
-              ~error_retries:(error_retries + 1) st
-          else if !(st.source_query) = v.input && (get st).results_query = v.input then
-            publish ~results_error:true !(st.source_rows) !(st.source_total) (get st).files
-          else publish ~results_error:true [] 0 []
-        else retry_if_revision_changed ()
+      let on_error () =
+        st.pending_enter := None;
+        let now = get st in
+        if !(st.source_query) = v.input && now.results_query = v.input then
+          publish ~results_error:true !(st.source_rows) !(st.source_total) now.files
+        else publish ~results_error:true [] 0 []
       in
       let body () =
         let files =
@@ -1269,13 +1241,13 @@ let rec refresh_with_revision_retries revision_retries ?(clear = true) ?(coalesc
                      | None -> Wire.map_get_uuid node "block/uuid" in
                    match page with
                    | None -> Ui_task.resolve ([], 0)
-                   | Some page when current () ->
+                   | Some page when same_request () ->
                        search_rows ~page st.svs repo v.input false (current_page_limit v.expanded)
                    | Some _ -> Ui_task.resolve ([], 0))
           | Some G_codes -> search_rows ~code_only:true st.svs repo v.input false 20
           | _ -> search_rows st.svs repo v.input v.move_mode (nodes_limit v.move_mode v.expanded)
         in
-        if current () then begin
+        if same_request () then begin
           let rows = List.filter (keep_cmdk_row v.input) source_rows in
           (* With no nodes a file can still displace Create as the Enter target. *)
           let wait_for_files = v.filter = Some G_files || (v.filter = None && rows = []) in
@@ -1283,32 +1255,26 @@ let rec refresh_with_revision_retries revision_retries ?(clear = true) ?(coalesc
           if v.filter = None || v.filter = Some G_files then
             ignore (let* items = files in
                     if items <> [] || wait_for_files then publish rows total items;
-                    retry_if_revision_changed ();
                     Ui_task.resolve ())
         end;
-        retry_if_revision_changed ();
         Ui_task.resolve ()
       in
       let ready = ref (not coalesce) and verified = ref (not navigate) in
       let dispatch () =
-        if !ready && !verified && current_or_retry () then
-          enqueue_search st repo gen current_or_retry ~on_error:recover_from_error body
+        if !ready && !verified && same_request () then
+          enqueue_search st repo gen same_request ~on_error body
       in
       if coalesce then st.svs.Svs.set_timeout (fun () -> ready := true; dispatch ()) search_debounce_ms;
       if navigate then
-        enqueue_search st repo gen current_or_retry ~on_error:recover_from_error (fun () ->
+        enqueue_search st repo gen same_request ~on_error (fun () ->
             let* rows, total = search_rows ~navigation:true st.svs repo v.input false
                 (nodes_limit false v.expanded) in
             let rows = List.filter (keep_cmdk_row v.input) rows in
             if rows <> [] then publish rows total [];
             verified := true;
             dispatch ();
-            retry_if_revision_changed ();
             Ui_task.resolve ())
       else dispatch ()
-
-let refresh ?(clear = true) ?(coalesce = false) st =
-  refresh_with_revision_retries 0 ~clear ~coalesce st
 
 (* the create row must not depend on the worker search resolving *)
 let upsert_create ?(source_rows = []) v =

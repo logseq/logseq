@@ -2601,152 +2601,71 @@ let test_cmdk_filter_dispatch ~finish =
       Signal.stabilize scheduler;
       finish ()))))) )
 
-let test_cmdk_revision_retry ~finish =
+let test_cmdk_search_completion ~finish =
   let module C = Cmdk_state in
-  let previous_services = !C.services_ref in
+  let previous_services = !C.services_ref and previous_model = !Runtime.read_model in
   let scheduler = Signal.scheduler () in
-  let base = Cmdk_host.services () in
-  let timers = ref [] and searches = ref 0 and releases = ref [] in
-  let revision = ref 0 in
-  let empty_results = wmap [ "items", Wire.Array []; "matched-count", Wire.Int 0 ] in
+  let searches = ref [] in
+  let page = wmap [ "block/uuid", Wire.Uuid "match"
+                  ; "block/title", Wire.String "Needle result"
+                  ; "page?", Wire.Bool true ] in
   let services =
-    { base with
+    { (Cmdk_host.services ()) with
       repo = (fun () -> Some "cmdk-fixture")
-    ; search_revision = (fun () -> !revision, None, false)
-    ; set_input_value = (fun _ -> ())
-    ; focus_search_input = (fun () -> ())
-    ; scroll_row_index = (fun _ -> ())
+    ; set_timeout = (fun f _ -> f ())
     ; reset_search_scroll = (fun () -> ())
-    ; set_timeout = (fun f ms -> timers := (ms, f) :: !timers)
-    ; invoke =
-        (fun name args ->
-          match name, args with
-          | "thread-api/search-blocks", [_; Wire.String _; _] ->
-              incr searches;
-              let task, release, _ = Ui_task.pending () in
-              releases := !releases @ [ release ];
-              task
-          | _ -> Ui_task.resolve (Wire.Array [])) }
+    ; invoke = (fun name args ->
+        match name, args with
+        | "thread-api/search-navigation", [_; Wire.String "needle"; _] ->
+            Ui_task.resolve (Wire.Array [page])
+        | "thread-api/search-blocks", [_; Wire.String q; _] ->
+            searches := q :: !searches;
+            (match q with
+             | "missing" -> failwith "dispatch failed"
+             | "needle" -> Ui_task.reject (Failure "search failed")
+             | _ ->
+                 let model = Runtime.model () in
+                 Runtime.read_model := (fun () ->
+                     { model with context_revision = model.context_revision + 1 });
+                 Ui_task.resolve (Wire.Array [page]))
+        | _ -> Ui_task.resolve (Wire.Array [])) }
   in
   C.services_ref := Some services;
   let st = C.make ~register:false scheduler services in
-  let fire_debounce () =
-    let pending = List.rev !timers in
-    timers := [];
-    List.iter
-      (fun (ms, f) -> if ms = C.search_debounce_ms then f ())
-      pending
-  in
   let settle f = ignore (Ui_services.timers_timeout f 0) in
-  let rec pump ticks f =
-    if ticks = 0 then f ()
-    else settle (fun () ->
-        fire_debounce ();
-        pump (ticks - 1) f)
+  let has_create v =
+    Array.exists (fun (it : C.item) ->
+        match it.act with C.Create_page _ | C.Create_tag _ -> true | _ -> false)
+      (C.flat_items v)
   in
-  let finish_test () =
-    C.services_ref := previous_services;
-    Signal.stabilize scheduler;
-    finish ()
+  let opens_match v =
+    Option.map (fun (it : C.item) -> it.act) (C.highlighted_item v)
+    = Some (C.Open_page "match")
   in
-  C.set st
-    { C.initial_view with open_ = true; input = "needle"; results_query = ""
-                        ; move_mode = true; edited = true };
-  C.refresh ~clear:false ~coalesce:false st;
-  let rec invalidate_round round =
-    if round > 8 then begin
-      check "A continuously invalidated palette query still settles" false;
-      finish_test ()
-    end else
-      pump 2 (fun () ->
-          match !releases with
-          | [] ->
-              check "Palette retry starts another search" false;
-              finish_test ()
-          | release :: rest ->
-              releases := rest;
-              revision := !revision + 1;
-              release empty_results;
-              pump 3 (fun () ->
-                  if (C.get st).results_query = "needle" then begin
-                    check "A continuously invalidated palette query still settles" true;
-                    check "Palette retries invalidated searches" (!searches > 1);
-                    finish_test ()
-                  end else invalidate_round (round + 1)))
-  in
-  invalidate_round 0
-
-let test_cmdk_search_error_recovery ~finish =
-  let module C = Cmdk_state in
-  let previous_services = !C.services_ref in
-  let scheduler = Signal.scheduler () in
-  let base = Cmdk_host.services () in
-  let timers = ref [] and searches = ref 0 in
-  let services =
-    { base with
-      repo = (fun () -> Some "cmdk-fixture")
-    ; search_revision = (fun () -> 0, None, false)
-    ; set_input_value = (fun _ -> ())
-    ; focus_search_input = (fun () -> ())
-    ; scroll_row_index = (fun _ -> ())
-    ; reset_search_scroll = (fun () -> ())
-    ; set_timeout = (fun f ms -> timers := (ms, f) :: !timers)
-    ; invoke =
-        (fun name args ->
-          match name, args with
-          | "thread-api/search-navigation", [_; Wire.String "needle"; _] ->
-              Ui_task.resolve (Wire.Array
-                [ wmap [ "block/uuid", Wire.Uuid "match"
-                       ; "block/title", Wire.String "Needle result"
-                       ; "page?", Wire.Bool true ] ])
-          | "thread-api/search-blocks", [_; Wire.String _; _] ->
-              incr searches;
-              Ui_task.reject (Failure "boom")
-          | _ -> Ui_task.resolve (Wire.Array [])) }
-  in
-  C.services_ref := Some services;
-  let st = C.make ~register:false scheduler services in
-  let fire_debounce () =
-    let pending = List.rev !timers in
-    timers := [];
-    List.iter
-      (fun (ms, f) -> if ms = C.search_debounce_ms then f ())
-      pending
-  in
-  let settle f = ignore (Ui_services.timers_timeout f 0) in
-  let rec pump ticks f =
-    if ticks = 0 then f ()
-    else settle (fun () ->
-        fire_debounce ();
-        pump (ticks - 1) f)
-  in
-  let finish_test () =
-    C.services_ref := previous_services;
-    Signal.stabilize scheduler;
-    finish ()
-  in
-  C.set st
-    { C.initial_view with open_ = true; input = "needle"; results_query = ""
-                        ; edited = true };
-  C.refresh ~clear:false ~coalesce:false st;
-  pump 8 (fun () ->
+  C.set st { C.initial_view with open_ = true };
+  C.on_input st "missing";
+  C.run_highlighted st;
+  settle (fun () ->
       let v = C.get st in
-      let has_create =
-        List.exists
-          (fun (g : C.group) ->
-             List.exists
-               (fun (it : C.item) ->
-                  match it.C.act with C.Create_page _ | C.Create_tag _ -> true | _ -> false)
-               g.C.gitems)
-          v.C.groups
-      in
-      check "A rejected palette search retries and settles"
-        (v.C.results_query = "needle" && !searches = 2);
-      check "A failed palette search does not offer creation" (not has_create);
-      check "A failed full search keeps the matching page actionable"
-        (Option.map (fun (it : C.item) -> it.act) (C.highlighted_item v)
-         = Some (C.Open_page "match"));
-      finish_test ())
+      check "Dispatch failure settles without creating or replaying Enter"
+        (v.open_ && v.results_query = "missing" && not (has_create v)
+         && !(st.pending_enter) = None);
+      C.on_input st "needle";
+      settle (fun () ->
+          let v = C.get st in
+          check "A rejected full search retains the matching page and hides creation"
+            (v.results_query = "needle" && opens_match v && not (has_create v));
+          C.on_input st "Need";
+          settle (fun () ->
+              let v = C.get st in
+              check "A context update during search still publishes the current match"
+                (v.results_query = "Need" && opens_match v && has_create v);
+              check "Each query dispatches one full search"
+                (List.rev !searches = ["missing"; "needle"; "Need"]);
+              Runtime.read_model := previous_model;
+              C.services_ref := previous_services;
+              Signal.stabilize scheduler;
+              finish ())))
 
 let test_cmdk_enter_pending ~finish =
   let module C = Cmdk_state in
@@ -9239,8 +9158,7 @@ let () =
     ; test_cards_retry
     ; test_shared_card_grade
     ; test_cmdk_filter_dispatch
-    ; test_cmdk_revision_retry
-    ; test_cmdk_search_error_recovery
+    ; test_cmdk_search_completion
     ; test_cmdk_enter_pending
     ; test_cmdk_block_reveal
     ; test_cmdk_empty_page_url
