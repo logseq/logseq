@@ -2499,6 +2499,37 @@
 (defn- passthrough-compression-stream-constructor []
   (js* "function(_format){ return new TransformStream(); }"))
 
+(deftest index-collection-bounds-deletes-and-forgets-work-on-snapshot-replacement
+  (with-memory-sql
+    (fn [sql]
+      (storage/init-schema! sql)
+      (let [self #js {:sql sql :conn (d/create-conn db-schema/schema) :schema-ready true}
+            root! (fn [addr]
+                    (common/sql-exec sql "insert or replace into kvs(addr, content) values (0, ?)"
+                                     (common/write-transit {:eavt addr :aevt 3 :avet 4})))
+            addresses #(mapv (fn [row] (aget row "addr"))
+                             (common/get-sql-rows (common/sql-exec sql "select addr from kvs order by addr")))
+            collect! #(#'sync-handler/maybe-collect-index-rows! self 256)]
+        (root! 2)
+        (common/sql-exec sql
+                         (str "insert into kvs(addr, addresses) values (1,null),(2,'[5]'),(3,null),(4,null),"
+                              "(5,null),(6,null),(7,null),(8,null),(9,null),(10,null)"))
+        (with-redefs [sync-handler/kvs-delete-batch-size 2]
+          (collect!)
+          (is (= [0 1 2 3 4 5 8 9 10] (addresses)))
+          (set! (.-graph-readers self) 1)
+          (collect!)
+          (is (= [0 1 2 3 4 5 8 9 10] (addresses)))
+          (set! (.-graph-readers self) 0)
+          (collect!)
+          (is (= [0 1 2 3 4 5 10] (addresses)))
+          (testing "an address queued before a replacement can be live in its new root"
+            (root! 10)
+            (set! (.-conn self) (d/create-conn db-schema/schema))
+            (collect!)
+            (collect!)
+            (is (= [0 1 3 4 10] (addresses)))))))))
+
 (deftest snapshot-download-returns-the-current-journal-position-test
   (async done
     (with-memory-sql-async

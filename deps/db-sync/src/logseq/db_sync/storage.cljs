@@ -139,6 +139,8 @@
 
 (defn init-schema! [sql]
   (common/sql-exec sql "create table if not exists kvs (addr INTEGER primary key, content TEXT, addresses JSON)")
+  ;; Keep index walks off the much larger serialized node payloads.
+  (common/sql-exec sql "create index if not exists kvs_edges on kvs(addr, addresses)")
   (common/sql-exec sql
                    (str "create table if not exists tx_log ("
                         "t INTEGER primary key,"
@@ -161,12 +163,12 @@
   (mapv (fn [row] [(aget row "addr") (aget row "content") (aget row "addresses")])
         (common/get-sql-rows (apply common/sql-exec sql query args))))
 
-(def ^:private reachable-index-addresses-sql
+(defn- reachable-index-addresses-sql [use-edge-index?]
   (str "with recursive reachable(addr) as ("
        " select cast(value as integer) from json_each(?)"
        " union"
        " select cast(child.value as integer) from reachable"
-       " join kvs on kvs.addr = reachable.addr"
+       " join kvs" (when use-edge-index? " indexed by kvs_edges") " on kvs.addr = reachable.addr"
        " join json_each(kvs.addresses) as child"
        ") select addr from reachable"))
 
@@ -194,7 +196,7 @@
                    (catch :default _ nil))]
     (and (some? roots)
          (nil? (select-one sql
-                           (str "select reachable.addr from (" reachable-index-addresses-sql ") as reachable"
+                           (str "select reachable.addr from (" (reachable-index-addresses-sql false) ") as reachable"
                                 " left join kvs as node on node.addr = reachable.addr"
                                 " where node.content is null limit 1")
                            roots)))))
@@ -209,7 +211,7 @@
                        (mapv #(aget % "addr")
                              (common/get-sql-rows
                               (common/sql-exec sql
-                                               (str "select addr from (" reachable-index-addresses-sql ") order by addr")
+                                               (str "select addr from (" (reachable-index-addresses-sql false) ") order by addr")
                                                roots)))
                        [])}))
 
@@ -236,15 +238,23 @@
       (throw (ex-info "Missing DataScript snapshot node" {:addr (first addresses)})))
     rows))
 
-(defn collect-unused-index-rows!
-  "Reclaim nodes outside the persisted indexes. Call only between graph operations."
-  [sql]
+(defn unused-index-batches
+  "Bound both the work list and the amount of data deleted in one transaction."
+  [sql batch-size max-batches]
   (when-let [roots (some-> (select-one sql "select content from kvs where addr = 0")
                           (aget "content")
                           index-roots)]
-    (common/sql-exec sql
-                     (str "delete from kvs where addr > 1 and addr not in (" reachable-index-addresses-sql ")")
-                     roots)))
+    (mapv #(aget % "batch")
+          (common/get-sql-rows
+           (common/sql-exec sql
+                            (str "select json_group_array(addr) as batch from ("
+                                 " select addr, row_number() over (order by addr) as n from kvs"
+                                 " where addr > 1 and addr not in (" (reachable-index-addresses-sql true) ")"
+                                 " order by addr limit ?) group by (n - 1) / cast(? as integer)")
+                            roots (* batch-size max-batches) batch-size)))))
+
+(defn delete-index-batch! [sql batch]
+  (common/sql-exec sql "delete from kvs where addr in (select value from json_each(?))" batch))
 
 (defn get-meta [sql k]
   (when-let [row (select-one sql "select value from sync_meta where key = ?" (name k))]

@@ -25,6 +25,8 @@
 (def ^:private snapshot-download-batch-bytes (* 1024 1024))
 (def ^:private snapshot-upload-max-frame-bytes 1000000)
 (def ^:private kvs-collection-interval 256)
+(def ^:private kvs-delete-batch-size 256)
+(defonce ^:private index-collections (js/WeakMap.))
 ;; (def ^:private snapshot-cache-control "private, max-age=300")
 (def ^:private snapshot-content-type "application/transit+json")
 (def ^:private snapshot-content-encoding "gzip")
@@ -83,15 +85,19 @@
   (storage/get-checksum (.-sql self)))
 
 (defn- maybe-collect-index-rows! [^js self t]
-  (let [previous-t (or (.-last-kvs-collection-t self) 0)
-        collected-t (if (<= previous-t t) previous-t 0)]
-    ;; Semantic requests may retain a DB across awaits. Snapshot streams retain
-    ;; node addresses until their last batch has been read.
-    (when (and (>= (- t collected-t) kvs-collection-interval)
-               (zero? (or (.-graph-readers self) 0))
-               (snapshot-upload-finished? self))
-      (storage/collect-unused-index-rows! (.-sql self))
-      (set! (.-last-kvs-collection-t self) t))))
+  ;; Addresses are immutable and allocated monotonically within one connection.
+  ;; A replacement snapshot may reuse them, so never carry work across connections.
+  (when-let [conn (.-conn self)]
+    (let [[previous pending] (.get index-collections conn)
+          due? (>= (- t (or previous 0)) kvs-collection-interval)]
+      ;; Semantic reads and snapshot streams may still need old nodes.
+      (when (and (or pending due?) (zero? (or (.-graph-readers self) 0))
+                 (snapshot-upload-finished? self))
+        (let [sql (.-sql self)
+              batches (or pending (storage/unused-index-batches sql kvs-delete-batch-size kvs-collection-interval))]
+          (when-let [batch (first batches)]
+            (storage/delete-index-batch! sql batch))
+          (.set index-collections conn [(if pending previous t) (next batches)]))))))
 
 (defn- retain-graph-reader! [^js self]
   (set! (.-graph-readers self) (inc (or (.-graph-readers self) 0)))
