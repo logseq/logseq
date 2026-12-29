@@ -94,6 +94,9 @@ let sql_placeholder_count s = count_char '?' s
 
 let repeat_str n s = String.concat "" (List.init n (fun _ -> s))
 
+let visible_snippet_units s =
+  Unicode.js_length (Search_index.strip_highlight_markers s)
+
 (* ---------- pulled-node builders (cljs plain-map entities) ---------- *)
 
 let pscalar k v = (Keyword k, Pulled_scalar v)
@@ -227,6 +230,43 @@ let test_ensure_highlighted_snippet_keeps_existing () =
   in
   check "unmatched oversized title is bounded" (String.length unmatched < 1000);
   check "unmatched oversized title ends with ellipsis" (ends_with unmatched ellipsis)
+
+let test_ensure_highlighted_snippet_counts_tail_ellipsis_in_cap () =
+  let filler = repeat_str 300 "x" in
+  let title = "needle " ^ filler ^ " terminal-tail" in
+  let highlighted = mk_open ^ "needle" ^ mk_close ^ " " ^ filler ^ " terminal-tail" in
+  let result =
+    Option.value
+      (Search_index.ensure_highlighted_snippet (Some highlighted) (Some title) "needle")
+      ~default:"<nil>"
+  in
+  check "rebuilt highlighted snippet counts trailing ... toward the 250-unit cap"
+    (visible_snippet_units result <= 250);
+  check "rebuilt highlighted snippet still ends with trailing ..."
+    (ends_with (Search_index.strip_highlight_markers result) "...")
+
+let test_snippet_window_edges () =
+  let render title query =
+    Option.get (Search_index.ensure_highlighted_snippet None (Some title) query)
+  in
+  let both = render (repeat_str 50 "a" ^ "first" ^ repeat_str 187 "b"
+                     ^ "needle" ^ repeat_str 20 "c") "first needle" in
+  List.iter (fun term ->
+      check ("window retains " ^ term) (Ns_util.str_contains both (mk_open ^ term ^ mk_close)))
+    ["first"; "needle"];
+  List.iter (fun pos ->
+      let text = repeat_str pos "a" ^ "😀" ^ repeat_str (298 - pos) "a"
+                 ^ "needle" ^ repeat_str 87 "b" ^ "😀" ^ repeat_str 20 "c" in
+      check "window edges preserve scalars" (not (Ns_util.str_contains (render text "needle") "�")))
+    [49; 205]
+
+let test_unmatched_overlong_title_keeps_surrogate_pairs () =
+  let title = repeat_str 240 "a" ^ "😀" ^ repeat_str 20 "b" in
+  check_eq "unmatched overlong title does not split a surrogate pair"
+    (repeat_str 240 "a" ^ ellipsis)
+    (Option.value
+       (Search_index.ensure_highlighted_snippet None (Some title) "needle")
+       ~default:"<nil>")
 
 let test_ensure_highlighted_snippet_preserves_original_title_case () =
   let snippet =
@@ -374,8 +414,8 @@ let test_ensure_highlighted_snippet_multi_term_split () =
       (Search_index.ensure_highlighted_snippet None (Some text) "first last")
       ~default:"<nil>"
   in
-  check "split prefix ending inside a surrogate pair uses the replacement character"
-    (starts_with split (String.make 49 'a' ^ "�" ^ ellipsis));
+  check "split prefix stops before a surrogate pair"
+    (starts_with split (String.make 49 'a' ^ ellipsis));
   check "two distant hits survive astral character windows"
     (str_contains split (mk_open ^ "first" ^ mk_close)
      && str_contains split (mk_open ^ "last" ^ mk_close));
@@ -3403,6 +3443,9 @@ let () =
   test_search_blocks_preserves_mixed_chinese_preview ();
   test_ensure_highlighted_snippet_adds_marker ();
   test_ensure_highlighted_snippet_keeps_existing ();
+  test_ensure_highlighted_snippet_counts_tail_ellipsis_in_cap ();
+  test_snippet_window_edges ();
+  test_unmatched_overlong_title_keeps_surrogate_pairs ();
   test_ensure_highlighted_snippet_preserves_original_title_case ();
   test_ensure_highlighted_snippet_no_match ();
   test_ensure_highlighted_snippet_appends_tail_ellipsis ();

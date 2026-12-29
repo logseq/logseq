@@ -437,7 +437,6 @@ let truncate_table (db : Sqlite.db) : unit =
 
 let max_snippet_length = 250
 let snippet_prefix_length = 50
-let snippet_merge_distance = 200
 let snippet_highlight_start = "$pfts_2lqh>$"
 let snippet_highlight_end = "$<pfts_2lqh$"
 let snippet_ellipsis =
@@ -597,6 +596,12 @@ let highlight_ranges matches =
       | _ -> m :: ranges)
     [] matches
 
+let scalar_slice units start len =
+  let stop = min (Array.length units) (start + len) in
+  let start = if start < stop && Worker_text.low units.(start) then start + 1 else start in
+  let stop = if stop > start && Worker_text.high units.(stop - 1) then stop - 1 else stop in
+  if start = 0 && stop = Array.length units then units else Array.sub units start (stop - start)
+
 let snippet_window slice idx window_len =
   let before = min idx (window_len / 2) in
   let units = slice (idx - before) (before + window_len) in
@@ -605,12 +610,13 @@ let snippet_window slice idx window_len =
     else if List.mem units.(i) query_break_units then i + 1
     else after_break (i - 1)
   in
-  U16.sub_string units (after_break (before - 1)) window_len
+  let start = after_break (before - 1) in
+  let clipped = scalar_slice units start window_len in
+  let offset = if start < Array.length units && Worker_text.low units.(start) then 1 else 0 in
+  idx - before + start + offset + Array.length clipped, U16.to_string clipped
 
 let highlight_terms_u (text_u : U16.t) (terms : string list) (max_len : int) : string =
-  let clipped =
-    if max_len >= Array.length text_u then text_u else U16.sub_u text_u 0 max_len
-  in
+  let clipped = scalar_slice text_u 0 max_len in
   (* find-matches must see the clipped *string*: cljs clips the string
      then indexes it, so work on the clipped text's own unit array. *)
   let clipped_s = U16.to_string clipped in
@@ -686,11 +692,8 @@ let bound_plain_snippet text =
   if total <= max_snippet_length then text
   else
     let content_len = max 0 (max_snippet_length - Array.length ellipsis_u) in
-    let units =
-      if Worker_text.native_utf8_strings then U16.sub_utf8 text total 0 content_len
-      else U16.sub_u (U16.of_string text) 0 content_len
-    in
-    U16.to_string units ^ snippet_ellipsis
+    Worker_text.truncate_utf8 ~max_units:content_len ~max_bytes:(3 * content_len) text
+    ^ snippet_ellipsis
 
 let ensure_highlighted_snippet (snippet : string option) (title : string option)
     (q : string) : string option =
@@ -732,37 +735,40 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                  let text = U16.of_string text_s in
                  U16.length text, U16.sub_u text, U16.ends_with text
              in
-             let window = snippet_window units in
-             let slice start len = U16.to_string (units start len) in
+             let window idx len = snd (snippet_window units idx len) in
+             let slice start len = U16.to_string (scalar_slice (units start len) 0 len) in
              let prefix = slice 0 (min snippet_prefix_length text_len) in
+             let budget =
+               if text_len > max_snippet_length then max_snippet_length - 3
+               else max_snippet_length in
              let merged_window_len =
-               max 0 (max_snippet_length - snippet_prefix_length - Array.length ellipsis_u)
+               max 0 (budget - snippet_prefix_length - Array.length ellipsis_u)
              in
              let split_window_len =
                max 0
-                 ((max_snippet_length - snippet_prefix_length - (2 * Array.length ellipsis_u))
+                 ((budget - snippet_prefix_length - (2 * Array.length ellipsis_u))
                   / 2)
              in
              let match_terms = List.map (fun m -> m.term) ms in
              let m2 = match ms with _ :: m2 :: _ -> Some m2 | _ -> None in
              let use_window =
-               text_len > max_snippet_length
-               && (match m2 with Some m -> m.mend | None -> m1.mend) >= max_snippet_length
+               text_len > budget
+               && (match m2 with Some m -> m.mend | None -> m1.mend) >= budget
              in
-             let close =
-               match m2 with
-               | Some m -> m.mend - m1.idx <= snippet_merge_distance
-               | None -> false
+             let merged =
+               if not use_window then None
+               else
+                 let stop, snip = snippet_window units m1.idx merged_window_len in
+                 if Option.for_all (fun m -> m.mend <= stop) m2 then Some snip else None
              in
-             let use_merge = match m2 with None -> true | Some _ -> close in
              let term2 = match m2 with Some m -> [ m.term ] | None -> [] in
              let result =
-               if not use_window then highlight_terms text_s terms max_snippet_length
-               else if use_merge then
-                 let snip = window m1.idx merged_window_len in
+               match merged with
+               | None when not use_window -> highlight_terms text_s terms budget
+               | Some snip ->
                  prefix ^ snippet_ellipsis
                  ^ highlight_terms snip match_terms merged_window_len
-               else begin
+               | None -> begin
                  let prefix_len = U16.length (U16.of_string prefix) in
                  let prefix_full_hit = m1.idx < prefix_len && m1.mend <= prefix_len in
                  let cross_prefix_hit = m1.idx < prefix_len && m1.mend > prefix_len in
@@ -782,7 +788,7 @@ let ensure_highlighted_snippet (snippet : string option) (title : string option)
                    in
                    let cross_window_len =
                      max 0
-                       (max_snippet_length
+                       (budget
                         - U16.length (U16.of_string prefix_for_split)
                         - Array.length ellipsis_u)
                    in
