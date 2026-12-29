@@ -4872,8 +4872,9 @@ let boundary_position ~up (m : Edit_model.t) =
 
 let first_page_block scope =
   match S.outliner_blocks_in_scope scope with
-  | Some ({Model.block_uuid = Some uuid; _} :: _) ->
-      Some (Property_navigation.Field {scope; uuid})
+  | Some (first :: _) ->
+      let scope, block = Outliner_projection.displayed_block ~scope first in
+      Option.map (fun uuid -> Property_navigation.Field {scope; uuid}) block.block_uuid
   | _ -> None
 
 let title_target ~horizontal (owner : Property_navigation.owner) =

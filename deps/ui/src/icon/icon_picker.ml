@@ -175,6 +175,7 @@ let tabler_items entries = List.map (fun (display, name) -> Tabler_item (display
 
 let cell_size = 36
 let cell_gap = 4
+let row_extent = cell_size + 2 * cell_gap
 let row_padding = 8
 let picker_width = 380
 let header_height = 40
@@ -436,14 +437,31 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
     let _, rows = List.fold_left_map (fun start (label, lines) ->
       start + List.length lines, (label, List.mapi (fun i items -> start + i, items) lines))
       0 rows in
+    let viewport_id = search_id ^ "-results" in
+    let virtual_start = match List.rev rows with
+      | (_, (index, _) :: _) :: _ -> index
+      | _ -> 0 in
+    (* A wheel scroll can unmount the keyboard cursor. Bring its row back
+       into the virtual window before allowing Enter to commit it. *)
+    let reveal ((row, _) as pos) =
+      match Ui_services.dom_by_id (cell_id pos), Ui_services.dom_by_id viewport_id with
+      | None, Some view ->
+          view.set_scroll_top (float (max 0 (row - virtual_start) * row_extent));
+          false
+      | Some cell, Some view ->
+          let _, y, _, h = cell.rect () and _, top, _, height = view.rect () in
+          let visible = not (view.contains cell) || (y +. h > top && y < top +. height) in
+          cell.scroll_into_view_nearest ();
+          visible
+      | _ -> false
+    in
     let navigate key =
       let row, col = Signal.get_state cursor in
       let last r = List.length grid.(r) - 1 in
       let move r c =
         let pos = r, min c (last r) in
         Runtime.signal_set cursor pos;
-        Option.iter (fun el -> el.Ui_services.scroll_into_view_nearest ())
-          (Ui_services.dom_by_id (cell_id pos));
+        ignore (reveal pos);
         true
       in
       match key with
@@ -453,7 +471,9 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
       | "ArrowLeft" when row > 0 -> move (row - 1) (last (row - 1))
       | "ArrowDown" when row + 1 < Array.length grid -> move (row + 1) col
       | "ArrowUp" when row > 0 -> move (row - 1) col
-      | "Enter" -> pick (List.nth grid.(row) col); true
+      | "Enter" ->
+          if reveal (row, col) then pick (List.nth grid.(row) col);
+          true
       | _ -> false
     in
     Ui_services.dom_subscribe_field_key ~scope:body.ui_scope ~identifier:search_id
@@ -468,7 +488,7 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
     in
     let content =
       if s.tab = Tab_all && String.trim s.q = "" then
-        scroll ~grow:1. ~min_height:0 ~padding:0
+        scroll ~accessibility_identifier:viewport_id ~grow:1. ~min_height:0 ~padding:0
           ~foreground_signal:(reactive (fun s ->
             Option.value s.preset ~default:"inherit") sv)
           [column ~gap:0 (List.concat (List.mapi (fun i sec -> static_section ~first:(i = 0) sec) rows))]
@@ -484,18 +504,18 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
             in
             if Lui_ui.host context = Lui_protocol.GenericHost then
               let groups = Array.mapi (fun index rows -> index, rows) (Array.of_list (chunks 4 items)) in
-              scroll ~grow:1. ~min_height:0 ~padding:0
+              scroll ~accessibility_identifier:viewport_id ~grow:1. ~min_height:0 ~padding:0
                 ~foreground_signal:(reactive (fun s ->
                   Option.value s.preset ~default:"inherit") sv)
                 [ column ~gap:0
                     (sections
                      @ [ Virt_list.list ~key_of:(fun (index, _) -> string_of_int index)
-                           ~estimate_size:(fun _ -> 176.) ~initial_rows:2 ~overscan:2
+                           ~estimate_size:(fun _ -> float (4 * row_extent)) ~initial_rows:2 ~overscan:2
                            ~render:(fun (_, rows) ->
                              column ~gap:0
                                (List.map
                                   (fun items ->
-                                    box ~height:44 ~padding_vertical:4
+                                    box ~height:row_extent ~padding_vertical:cell_gap
                                       [render_row (`Cells items)])
                                   rows))
                            groups ]) ]
@@ -505,10 +525,10 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
                 ~foreground_signal:(reactive (fun s ->
                   Option.value s.preset ~default:"inherit") sv)
                 (sections
-                 @ [virtual_list ~key:("items-" ^ tab_name s.tab ^ "-" ^ s.q)
-                      ~grow:1. ~min_height:0 ~padding:0 ~gap:0 ~item_extent:44. ~overscan:2
+                 @ [virtual_list ~accessibility_identifier:viewport_id ~key:("items-" ^ tab_name s.tab ^ "-" ^ s.q)
+                      ~grow:1. ~min_height:0 ~padding:0 ~gap:0 ~item_extent:(float row_extent) ~overscan:2
                       [virtual_rows ~source ~key:fst ~cmp:Int.compare
-                        ~mount:(fun row -> box ~height:44 ~padding_vertical:4
+                        ~mount:(fun row -> box ~height:row_extent ~padding_vertical:cell_gap
                           [reactive (fun (_, items) -> render_row (`Cells items)) row]) ()]])
     in
     (* Master parity: tab footer band (40px) on top, search band below
