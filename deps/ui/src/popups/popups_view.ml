@@ -820,23 +820,11 @@ let block_menu_width = 280
 let picker_border = 1
 let picker_gutter = 8.
 
-(* The block menu is centered on cx until it reaches the viewport gutter.
-   Pick an axis that preserves a full grid row. LUI handles the flip and
-   height constraint relative to the live trigger on that axis. *)
-let cm_picker_target idx cx viewport =
-  let menu_width = float_of_int block_menu_width in
-  let menu_gutter = 5. and gap = 4. in
-  let side_room =
-    Float.min (viewport -. menu_width -. menu_gutter)
-      (Float.max cx (viewport -. cx) -. menu_width /. 2.)
-  in
-  let panel_width = float_of_int (Icon_picker.picker_width + 2 * picker_border) in
-  if side_room >= panel_width +. gap +. picker_gutter then cm_submenu_target idx
-  else
-    Anchor { side = `below; source = Target ("cm-sub-" ^ string_of_int idx)
-           ; align = `start; offset = gap; align_offset = 0. }
-
-let cm_sub_el (st : S.t) (idx : int) (cx, y)
+(* Pickers are nested menu surfaces even when their unconstrained grid is
+   wider than either horizontal lane. Keep the horizontal anchored target and
+   let LUI flip and measure the lane-constrained surface; choosing `below`
+   here would cover the parent menu before that collision logic can run. *)
+let cm_sub_el (st : S.t) (idx : int) (_cx, y)
     (block_id : string) (multi : bool) (sub : S.cm_sub) : t =
   match sub with
   | S.Sub_menu items ->
@@ -878,26 +866,23 @@ let cm_sub_el (st : S.t) (idx : int) (cx, y)
          | S.Picker_emoji, _ -> ());
         close_cm st
       in
-      Lui_elements.scoped (fun context ->
-        let viewport = Ui_services.viewport_width_signal
-            ~scheduler:context.ui_scheduler ~scope:context.ui_scope in
-        Ui_components.with_props
-          [ Ui_components.card_shadow; Ui_components.Prop.collision_padding picker_gutter ]
-          (popover ~transition:Ui_components.popover_transition
-             ~key:"cm-sub-picker" ~role:`dialog ~padding:0
-             ~target:(reactive (cm_picker_target idx cx) viewport) ~min_height:0
-             ~background:"hsl(var(--popover))"
-             ~foreground:"hsl(var(--popover-foreground))"
-             ~border_color:"hsl(var(--border))" ~border_width:picker_border ~corner_radius:6
-             ~style_class:"ui__popover-content ls-icon-picker"
-             ~data_attrs:
-               [ ("data-keep-selection", "true")
-               ; ("data-popup-owner", "block-context-menu") ]
-             ~on_dismiss:(fun _ -> cm_close_sub st)
-             [ row ~min_width:0 ~min_height:0 ~shrink:1.
-                 [ Icon_picker.picker_view ~del:false
-                     ~emoji_only:(picker = S.Picker_emoji) ~on_chosen
-                     ~close:(fun () -> cm_close_sub st) ] ]))
+      Ui_components.with_props
+        [ Ui_components.card_shadow; Ui_components.Prop.collision_padding picker_gutter ]
+        (popover ~transition:Ui_components.popover_transition
+           ~key:"cm-sub-picker" ~role:`dialog ~padding:0
+           ~target:(cm_submenu_target idx) ~min_height:0
+           ~background:"hsl(var(--popover))"
+           ~foreground:"hsl(var(--popover-foreground))"
+           ~border_color:"hsl(var(--border))" ~border_width:picker_border ~corner_radius:6
+           ~style_class:"ui__popover-content ls-icon-picker"
+           ~data_attrs:
+             [ ("data-keep-selection", "true")
+             ; ("data-popup-owner", "block-context-menu") ]
+           ~on_dismiss:(fun _ -> cm_close_sub st)
+           [ row ~min_width:0 ~min_height:0 ~shrink:1.
+               [ Icon_picker.picker_view ~del:false
+                   ~emoji_only:(picker = S.Picker_emoji) ~on_chosen
+                   ~close:(fun () -> cm_close_sub st) ] ])
 ;;
 
 (* Keep only values needed to position/apply a child so highlight changes

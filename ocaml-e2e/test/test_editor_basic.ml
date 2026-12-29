@@ -56,7 +56,7 @@ let open_block_context_menu env =
   let* () = Util.exit_edit env in
   let* () =
     Pw.click_right env
-      "#main-content-container .ls-block:not(.block-add-button) .bullet-container"
+      "#main-content-container .ls-block:not(.block-add-button) a.block-control"
   in
   Pw.wait_for env ".ls-context-menu-content"
 
@@ -68,6 +68,7 @@ let () =
     Fixtures.with_page_open (fun env ->
       let* () = Fixtures.new_logseq_page env in
       let* () = set_viewport_size (Pw.page env) [%mel.obj {width = 640; height = 620}] in
+      let* () = open_left_sidebar env in
       let* () = open_block_context_menu env in
       let check_picker label =
         let item = "[role='menuitem']:has-text('" ^ label ^ "')" in
@@ -76,15 +77,18 @@ let () =
         let* () = Pw.wait_for env ".ls-icon-picker .ls-emoji-preview" in
         let* fits = Pw.eval_on_element env item {|
           item => {
-            const trigger = item.getBoundingClientRect();
             const picker = document.querySelector('.ls-icon-picker');
             const panel = picker.getBoundingClientRect();
+            const menu = document.querySelector('.ls-context-menu-content').getBoundingClientRect();
             const cells = [...picker.querySelectorAll('.ls-emoji-preview')].slice(0, 9);
-            return (panel.bottom <= trigger.top || panel.top >= trigger.bottom) &&
+            const firstRow = cells.filter(cell =>
+              cell.getBoundingClientRect().top === cells[0]?.getBoundingClientRect().top);
+            const horizontalSideLane = panel.right <= menu.left || panel.left >= menu.right;
+            return (picker.dataset.side === 'left' || picker.dataset.side === 'right') &&
+              horizontalSideLane &&
               panel.left >= 0 && panel.right <= innerWidth &&
-              panel.top >= 0 && panel.bottom <= innerHeight && cells.length === 9 &&
-              cells.every(cell => cell.getBoundingClientRect().top === cells[0].getBoundingClientRect().top) &&
-              [picker.querySelector('input'), ...cells].every(control => {
+              panel.top >= 0 && panel.bottom <= innerHeight && firstRow.length >= 4 &&
+              [picker.querySelector('input'), ...firstRow].every(control => {
                 const rect = control.getBoundingClientRect();
                 const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
                 return rect.left >= panel.left && rect.right <= panel.right && control.contains(hit);
