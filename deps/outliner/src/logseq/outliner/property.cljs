@@ -691,7 +691,7 @@
                  blocks)]
         (ldb/transact! conn txs tx-meta)))))
 
-(defn value-block-references
+(defn ^:api value-block-references
   "Incoming datoms that keep a property value alive, including node
   property wrappers that store the target UUID in their title."
   [db value]
