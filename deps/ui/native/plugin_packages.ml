@@ -412,11 +412,14 @@ let scan () =
     stale;
   (match active_theme_pref () with
    | Some id when not (Hashtbl.mem packages id) ->
-       if not (theme_directory_present id) then write_active_theme_pref None;
        if Ui_theme.active_theme_id () = Some id then begin
          clear_theme_generation ();
          reapply_theme ()
-       end
+       end;
+       if not (theme_directory_present id) then
+         (try write_active_theme_pref None with
+          | (Sys_error _ | Yojson.Json_error _) as error ->
+              Ui_services.log_error ("Failed to clear removed theme " ^ id, error))
    | _ -> ());
   Hashtbl.fold (fun _ pkg acc -> pkg :: acc) packages []
   |> List.sort (fun a b -> String.compare a.manifest.Plugin_manifest.id b.manifest.Plugin_manifest.id)

@@ -168,6 +168,27 @@ let check_activation_races command_source read_source =
   check "uninstall during read activation" (task pending = cancelled && not (live read_id));
   Package_host.uninstall id
 
+let check_theme_cleanup_failure command_source =
+  let id = "startup" in
+  check "install startup fixture"
+    (Plugin_packages.install_files ~theme_text:None ~manifest_text:(manifest ~id ())
+       ~main_text:command_source = Ok id);
+  Hashtbl.remove Plugin_packages.packages id;
+  Plugin_packages.write_active_theme_pref (Some "missing-theme");
+  (* A directory at the lock path prevents updates even as root. *)
+  let lock = Plugin_packages.prefs_path () ^ ".lock" in
+  Sys.remove lock;
+  Unix.mkdir lock 0o700;
+  Fun.protect ~finally:(fun () -> Unix.rmdir lock) (fun () ->
+    check "failed theme cleanup does not interrupt cold startup"
+      (task (Plugin_packages.autoload ()) = []
+       && List.mem "lifecycle-echo" (portable_command_keys ())
+       && Ui_theme.active_theme_id () = None
+       && Plugin_packages.active_theme_pref () = Some "missing-theme"));
+  ignore (Plugin_packages.scan ());
+  check "the next scan retries cleanup" (Plugin_packages.active_theme_pref () = None);
+  Plugin_packages.uninstall id
+
 let run command_source read_source url_base =
   check "owned plugin home" (Daemon_client.home () = Sys.getenv "LOGSEQ_ROOT_DIR");
   check "owned graph root"
@@ -184,6 +205,7 @@ let run command_source read_source url_base =
   check "Electron blank preferences accept a theme" (Plugin_packages.active_theme_pref () = Some "night-owl-test");
   Plugin_packages.write_active_theme_pref None;
   let command_source = read_file command_source in
+  check_theme_cleanup_failure command_source;
   check_activation_races command_source (read_file read_source);
 
   let contribute id broken =
