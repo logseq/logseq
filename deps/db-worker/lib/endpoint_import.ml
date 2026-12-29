@@ -1246,16 +1246,30 @@ let terminal_result_publishable result =
    worker: the normal open fast path would otherwise return that in-memory
    partial conn before lifecycle cleanup can run.  Drop the datascript conn
    before the full close so even a close failure cannot re-expose it through
-   the Ready short-circuit. *)
+   the Ready short-circuit.
+
+   Browser sqlite-wasm caches OPFS pool initialization by VFS name and
+   pauseVfs does not invalidate that cache.  While the import lifecycle
+   lock is still held, remove the create-only target's pool through
+   removeVfs as well: this both retires the unpublishable storage and
+   drops the cached initialization before another worker can reclaim the
+   directory.  The pending marker lives outside the pool directory and is
+   deliberately preserved for idempotent rollback/list cleanup. *)
 let close_pending_import_graph_resources repo : unit Eff.t =
   Import_lifecycle.pending repo >>= fun pending ->
   if not pending then Eff.pure ()
   else begin
     Worker_state.drop_datascript_conn repo;
-    try
-      !Worker_state.close_graph_resources_fn repo;
-      Eff.pure ()
-    with exn -> Eff.error exn
+    let close_result =
+      try
+        !Worker_state.close_graph_resources_fn repo;
+        Eff.pure ()
+      with exn -> Eff.error exn
+    in
+    Eff.finally close_result (fun () ->
+        if Runtime_env.kind () = Runtime_env.Browser_worker then
+          Sqlite.remove_vfs ~repo
+        else Eff.pure ())
   end
 
 let close_unpublishable_import_then_release repo : unit Eff.t =
