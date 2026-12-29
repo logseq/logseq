@@ -1481,3 +1481,16 @@ color validation as container backgrounds. It represents host-rendered inline
 highlighting (for example a matched search term) rather than a general HTML
 style channel. Older hosts reject runs containing `background`; omit the field
 when targeting them.
+
+## Native test RTC control reports asynchronous completion
+
+The Linux/macOS native test-control `rtc` operation now waits for the underlying
+`db-sync-start` or `db-sync-stop` invocation instead of returning after only
+queueing it. A successful start still resolves with the normal empty control
+result once the worker accepts the request. Missing authentication, a closed
+graph, an unavailable graph state, worker error transits, and asynchronous
+exceptions are reported as control errors rather than indistinguishable success.
+The operation is still test-only and does not change end-user RTC behavior;
+automation that relied on fire-and-forget `rtc` replies should expect the call
+to remain pending briefly while sync starts, and should treat `rtc_failed` or
+`rtc_unavailable` as actionable synchronization setup failures.
