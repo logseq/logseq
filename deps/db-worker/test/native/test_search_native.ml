@@ -1129,6 +1129,28 @@ let test_search_blocks_fuzzy_long_query_survives_prefix_candidates () =
   check "a long fuzzy query is not hidden by prefix-only candidates"
     (List.filter_map (fun row -> row.Search_index.title) rows = [ target ])
 
+let test_search_blocks_fuzzy_preserves_scalars_within_like_byte_budget () =
+  let prefix = repeat_str 8191 "a" in
+  let query = prefix ^ "bq" in
+  let filler = prefix ^ "zq" in
+  let target = "x" ^ prefix ^ "xbq" in
+  let conn, sdb = graph_with_blocks [ target ] in
+  Search_index.truncate_table sdb;
+  let filler_items =
+    List.init 45 (fun i ->
+        Search_index.mk_index_item ~id:(test_uuid_string (i + 100))
+          ~page:(test_uuid_string 1) ~title:filler ())
+  in
+  Search_index.upsert_blocks sdb filler_items;
+  let target_items = Search_index.build_blocks_indice (Datascript.db conn) in
+  Search_index.upsert_blocks sdb target_items;
+  let rows =
+    Search_index.search_blocks_fuzzy_aux sdb ~q:query ~page:None ~limit:1
+      ~include_title:true
+  in
+  check "a fuzzy pattern within the byte budget keeps every scalar"
+    (List.filter_map (fun row -> row.Search_index.title) rows = [ target ])
+
 let test_search_blocks_fuzzy_prioritizes_page_candidates () =
   (* page row (id=page) "New Project" + block "New Project task" *)
   let conn =
@@ -3336,6 +3358,7 @@ let () =
   test_search_blocks_fuzzy_matches_sanitized_umlaut ();
   test_search_blocks_fuzzy_bounds_like_pattern ();
   test_search_blocks_fuzzy_long_query_survives_prefix_candidates ();
+  test_search_blocks_fuzzy_preserves_scalars_within_like_byte_budget ();
   test_search_blocks_fuzzy_prioritizes_page_candidates ();
   test_search_blocks_page_filter ();
   test_search_blocks_namespace_page_filter ();

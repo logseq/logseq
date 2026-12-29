@@ -1008,51 +1008,36 @@ let has_trigram s =
    stays below SQLite's 50000-byte LIKE pattern limit. *)
 let fuzzy_like_max_scalars = 8192
 
-let fuzzy_scalar_width units i =
-  if i + 1 < Array.length units && Worker_text.high units.(i)
-     && low_surrogate units.(i + 1)
-  then 2
-  else 1
-
-let bounded_fuzzy_units units =
+let bounded_fuzzy_units text units =
   let len = Array.length units in
   if len <= fuzzy_like_max_scalars then units
-  else begin
-    let scalar_count =
-      let rec count i n =
-        if i >= len then n else count (i + fuzzy_scalar_width units i) (n + 1)
+  else
+    let scalars = ref 0 and escapes = ref 0 in
+    Array.iter (fun u ->
+        if not (low_surrogate u) then incr scalars;
+        if u = Char.code '%' || u = Char.code '_' || u = Char.code '\\' then incr escapes)
+      units;
+    if Unicode.utf8_length text + !scalars + !escapes + 1 <= 50000 then units
+    else
+      (* Carry the fractional stride instead of multiplying two potentially
+         large indices on platforms with 32-bit integers. *)
+      let intervals = fuzzy_like_max_scalars - 1 in
+      let stride = (!scalars - 1) / intervals and remainder = (!scalars - 1) mod intervals in
+      let out = Array.make (2 * fuzzy_like_max_scalars) 0 in
+      let rec sample src dst fraction remaining =
+        let width = Worker_text.scalar_width units src in
+        Array.blit units src out dst width;
+        let dst = dst + width in
+        if remaining = 1 then Array.sub out 0 dst
+        else
+          let fraction = fraction + remainder in
+          let next = ref src in
+          for _ = 1 to stride + fraction / intervals do
+            next := !next + Worker_text.scalar_width units !next
+          done;
+          sample !next dst (fraction mod intervals) (remaining - 1)
       in
-      count 0 0
-    in
-    if scalar_count <= fuzzy_like_max_scalars then units
-    else begin
-      let starts = Array.make scalar_count 0 in
-      let rec fill i scalar_index =
-        if scalar_index < scalar_count then begin
-          starts.(scalar_index) <- i;
-          fill (i + fuzzy_scalar_width units i) (scalar_index + 1)
-        end
-      in
-      fill 0 0;
-      let selected_start k =
-        starts.(k * (scalar_count - 1) / (fuzzy_like_max_scalars - 1))
-      in
-      let out_len = ref 0 in
-      for k = 0 to fuzzy_like_max_scalars - 1 do
-        let start = selected_start k in
-        out_len := !out_len + fuzzy_scalar_width units start
-      done;
-      let out = Array.make !out_len 0 in
-      let out_pos = ref 0 in
-      for k = 0 to fuzzy_like_max_scalars - 1 do
-        let start = selected_start k in
-        let width = fuzzy_scalar_width units start in
-        Array.blit units start out !out_pos width;
-        out_pos := !out_pos + width
-      done;
-      out
-    end
-  end
+      sample 0 0 0 fuzzy_like_max_scalars
 
 let like_escape ?(fuzzy = false) s =
   let wildcard = Char.code '%' and escape = Char.code '\\' in
@@ -1064,7 +1049,7 @@ let like_escape ?(fuzzy = false) s =
     if fuzzy && not (low_surrogate u) then wildcard :: escaped else escaped
   in
   let units = U16.of_string s in
-  let units = if fuzzy then bounded_fuzzy_units units else units in
+  let units = if fuzzy then bounded_fuzzy_units s units else units in
   Array.fold_right prepend units (if fuzzy then [ wildcard ] else [])
   |> Array.of_list |> U16.to_string
 
