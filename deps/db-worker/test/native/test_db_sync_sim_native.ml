@@ -5084,7 +5084,11 @@ module Independent_clients = struct
               check "offline redo" (not (present (a ()) root))
             end
           end
-        end else change (a ());
+        end else begin
+          change (a ());
+          let id, text = if kind = `Edit then leaf, "remote edit" else added, "remote child" in
+          check "offline write applied" (ent_title_value (block (a ()) id) = Some text)
+        end;
         let pending = Sync_apply.pending_tx_rows repo_a () in
         if interrupted then begin
           update_title_bang b.conn sibling "first pull";
@@ -5105,7 +5109,7 @@ module Independent_clients = struct
         restart clients paths 0;
         let failed = Sync_client_op.get_failed_local_tx_count repo_a in
         if not change_first then begin
-          check "committed delete retained" (not (present db leaf));
+          check "committed delete retained" (not (present db root || present db leaf));
           if kind = `Edit then begin
             let row = List.hd pending in
             check "offline edit retained in failed history" (failed = 1 &&
@@ -5129,6 +5133,11 @@ module Independent_clients = struct
         update_title_bang (a ()) sibling "after restart";
         sync_loop_bang server [clients.(0); b];
         check "follow-up saved" (ent_title_value (block b.conn sibling) = Some "after restart");
+        if not change_first && kind = `Edit then begin
+          let row = List.hd pending in
+          check "failed payload survives subsequent upload"
+            ((Option.get (Sync_client_op.get_local_tx_entry repo_a row.tx_id)).tx = row.tx)
+        end;
         check "no additional failures" (Sync_client_op.get_failed_local_tx_count repo_a = failed);
         check "peer writes accepted" (Sync_client_op.get_failed_local_tx_count repo_b = 0);
         List.iter (fun repo ->
@@ -5143,7 +5152,7 @@ module Independent_clients = struct
     in
     List.concat_map (fun (label, kind) ->
         let actions = ["delete", `Delete; "undo", `Undo; "redo", `Redo] in
-        let actions = if not interrupted && (kind = `Edit || kind = `Insert) then ("delete first", `Delete_first) :: actions else actions in
+        let actions = if kind = `Edit || kind = `Insert then ("delete first", `Delete_first) :: actions else actions in
         List.map (case label kind) actions)
       ["local", `Local; "edit", `Edit; "insert", `Insert; "move in", `Move_in; "move out", `Move_out;
        "fold", `Fold; "property", `Property; "tag", `Tag]
