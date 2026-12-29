@@ -6136,8 +6136,15 @@ let test_graphs_ops () =
     (not (Graphs_ops.invalid_name (cjk ^ "ab")));
   check "new graph rejects 256 UTF-8 bytes before submitting"
     (Graphs_ops.invalid_name (cjk ^ {js|中|js}));
-  check "the graph storage limit accounts for the pool's stripped prefix"
-    (not (Graphs_ops.invalid_name ("notes-logseq_db_" ^ String.make 236 'x')));
+  check "web graph rejects the db storage prefix at the start"
+    (Graphs_ops.invalid_name "logseq_db_notes");
+  check "web graph rejects the db storage prefix when embedded"
+    (Graphs_ops.invalid_name "notes-logseq_db_suffix");
+  check "web validation reports invalid graph name reasons"
+    (List.map Platform.validate_graph_name
+       [ "notes-logseq_db_suffix"; "."; cjk ^ {js|中|js} ^ "logseq_db_"; "notes.v2" ]
+     = [ Some Platform.Db_version_prefix; Some Platform.Reserved_name
+       ; Some Platform.Name_too_long; None ]);
   check "new graph rejects a single dot path segment"
     (Graphs_ops.invalid_name ".");
   check "new graph rejects a parent directory path segment"
@@ -6148,11 +6155,17 @@ let test_graphs_ops () =
   let state = ref Model.initial in
   Fun.protect ~finally:(fun () -> Runtime.app_send := previous_send) (fun () ->
     Runtime.app_send := (fun action -> state := Update.update !state action; true);
-    for _ = 1 to 2 do Graphs_ops.warn_invalid_name (cjk ^ {js|中|js}) done);
-  check "repeated long names show one temporary warning"
-    (match !state.Model.toasts with
-     | [{Model.toast_duration = Some ms; _}] -> ms > 0
-     | _ -> false);
+    for _ = 1 to 2 do Graphs_ops.warn_invalid_name (cjk ^ {js|中|js}) done;
+    check "repeated long names show one temporary warning"
+      (match !state.Model.toasts with
+       | [{Model.toast_duration = Some ms; _}] -> ms > 0
+       | _ -> false);
+    Graphs_ops.warn_invalid_name "notes-logseq_db_suffix";
+    check "embedded db storage prefix keeps the browser warning"
+      (match !state.Model.toasts with
+       | {Model.toast_text = text; toast_kind = "error"; _} :: _ ->
+           text = I18n.t "graph.validation/name-db-prefix-browser-error"
+       | _ -> false));
   eqs "short_name" "MyGraph" (Graphs_ops.short_name "logseq_db_MyGraph");
   eqs "short_name other" "other" (Graphs_ops.short_name "other");
   check "is_demo exact" (Graphs_ops.is_demo "logseq_db_Demo");
