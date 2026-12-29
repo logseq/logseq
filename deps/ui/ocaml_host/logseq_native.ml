@@ -2205,6 +2205,7 @@ let () =
   let ui = Ui.create () in
   Ui.set_scale ui scale;
   Ui.set_cocoa_text_keys ui Host_platform.is_macos;
+  Ui.set_escape_blurs_focus ui false;
   let window_to_layout v = v *. (!backing_scale /. !scale_cell) in
   let window_coverage () =
     Host_platform.display_coverage ~software_window (Sdl.get_window_id !win)
