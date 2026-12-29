@@ -974,7 +974,28 @@ let check_attach_retries_unresponsive_live_worker () =
       if base <> daemon.fake_base then failwith "attach did not reuse the live worker after it answered";
       let probes, _, _, _, _ = fake_counts daemon in
       if probes < 2 then
-        failwith "attach did not retry an unresponsive live worker")
+        failwith "attach did not retry an unresponsive live worker";
+      release_runtime repo;
+      let reader = install_owned_attachment daemon repo in
+      Fun.protect ~finally:(fun () -> Unix.close reader) (fun () ->
+          let probes_before, _, _, _, _ = fake_counts daemon in
+          fake_mutate daemon (fun () -> daemon.fake_health_delay_s <- 0.8);
+          let owned_ready_timer =
+            Thread.create
+              (fun () ->
+                 wait_for "owned unresponsive worker was not reprobed"
+                   (fun () ->
+                      let probes, _, _, _, _ = fake_counts daemon in
+                      probes > probes_before);
+                 fake_mutate daemon (fun () -> daemon.fake_health_delay_s <- 0.0))
+              ()
+          in
+          let owned_base = runtime_base repo in
+          Thread.join owned_ready_timer;
+          if owned_base <> daemon.fake_base then
+            failwith "owned attach did not reuse the live worker after it answered";
+          if pipe_closed reader then
+            failwith "an unresponsive probe closed the owned worker lifetime pipe"))
 
 (* Post-attach deletion counterpart relevant to master's generation and
    invalidation cases: a worker-published local-graph-gone event invalidates

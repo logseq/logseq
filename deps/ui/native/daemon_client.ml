@@ -582,6 +582,19 @@ let probe_daemon ~pid ~port ~key =
   in
   probe ()
 
+let wait_for_unresponsive_probe ~pid ~port ~key =
+  let deadline = Unix.gettimeofday () +. 15. in
+  let rec wait () =
+    match probe_daemon ~pid ~port ~key with
+    | Probe_unresponsive ->
+        if Unix.gettimeofday () >= deadline then
+          failwith "Timed out waiting for the graph worker to become ready or stop";
+        Unix.sleepf 0.05;
+        wait ()
+    | result -> result
+  in
+  wait ()
+
 let request_daemon_shutdown ~(port : int) : unit =
   try
     let addr =
@@ -776,31 +789,47 @@ let ensure_attached ?generation (repo : string) =
         | None, _ -> ()
       in
       assert_requested_generation ();
+      let use_cached base =
+        assert_requested_generation ();
+        base, None
+      in
+      let rediscover () =
+        detach key;
+        let daemon, spawned =
+          match find_live_daemon key with
+          | Some (pid, port, base) ->
+              boot_mark ("reuse daemon " ^ base);
+              { pid; port; base; lifetime = None }, None
+          | None ->
+              let daemon, exited = spawn_daemon ?generation repo in
+              daemon, Some exited
+        in
+        (try assert_requested_generation () with
+         | exn ->
+             Option.iter
+               (fun lifetime ->
+                  try Unix.close lifetime with Unix.Unix_error _ -> ())
+               daemon.lifetime;
+             raise exn);
+        Hashtbl.replace attached key daemon;
+        daemon.base, spawned
+      in
       match Hashtbl.find_opt attached key with
+      | Some { pid; port; base; lifetime = Some _ } -> (
+          match probe_daemon ~pid ~port ~key with
+          | Probe_reusable -> use_cached base
+          | Probe_unresponsive -> (
+              (* Closing the owned lifetime pipe before rediscovery can make
+                 a prewarmed worker shut down while it is merely busy. Keep
+                 ownership pinned while waiting for this exact worker. *)
+              match wait_for_unresponsive_probe ~pid ~port ~key with
+              | Probe_reusable -> use_cached base
+              | _ -> rediscover ())
+          | _ -> rediscover ())
       | Some { pid; port; base; _ }
         when probe_daemon ~pid ~port ~key = Probe_reusable ->
-          assert_requested_generation ();
-          base, None
-      | _ ->
-          detach key;
-          let daemon, spawned =
-            match find_live_daemon key with
-            | Some (pid, port, base) ->
-                boot_mark ("reuse daemon " ^ base);
-                { pid; port; base; lifetime = None }, None
-            | None ->
-                let daemon, exited = spawn_daemon ?generation repo in
-                daemon, Some exited
-          in
-          (try assert_requested_generation () with
-           | exn ->
-               Option.iter
-                 (fun lifetime ->
-                    try Unix.close lifetime with Unix.Unix_error _ -> ())
-                 daemon.lifetime;
-               raise exn);
-          Hashtbl.replace attached key daemon;
-          daemon.base, spawned)
+          use_cached base
+      | _ -> rediscover ())
 
 (* Cold-start overlap: spawn the graph's daemon on a background thread
    while the app is still booting, so the runtime ipc later attaches to
