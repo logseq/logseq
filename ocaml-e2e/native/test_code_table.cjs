@@ -25,24 +25,33 @@ async function tableFixture(fixture) {
 }
 
 test('native task table shows one line for a multiline logbook and edits the full title', () => withHost(async fixture => {
-  const { send, nodes, kw, insert } = await tableFixture(fixture);
-  const source = 'File report\n<2022-04-15 Fri 15:00>\n:LOGBOOK:\nCLOCK: [2022-04-15 Fri 12:44:15]\n:END:';
+  const { send, nodes, kw, insert, pull } = await tableFixture(fixture);
+  const source = 'Due\n<2022-04-15 Fri>\n:LOGBOOK:\nCLOCK: [2022-04-15 Fri 12:44:15]\n:END:';
   const uuid = randomUUID();
   await insert([{ map: [
     ['block/uuid', { uuid }], ['block/title', source], ['block/tags', [kw('logseq.class/Task')]],
   ] }]);
   await send('navigate', { path: '#/page/Task' });
-  const row = await waitFor('task title', 5000, async () =>
+  const row = () => waitFor('task title', 5000, async () =>
     (await nodes()).find(n => n.identifier?.startsWith('table-title-') && n.identifier.endsWith(uuid)));
+  await row();
   const tree = await nodes();
-  const first = tree.find(n => n.text === 'File report');
-  const deadline = tree.find(n => n.text === '<2022-04-15 Fri 15:00>');
+  const first = tree.find(n => n.text === 'Due');
+  const deadline = tree.find(n => n.text === '<2022-04-15 Fri>');
   assert.ok(first && deadline, 'The title and timestamp should both be visible');
   assert.equal(deadline.rect.y, first.rect.y, 'The preview must keep both lines on one baseline');
   assert.ok(deadline.rect.x >= first.rect.x + first.rect.width, 'The deadline must not overlap the title');
-  await send('click', { target: { id: row.id } });
+  await send('click', { target: { id: (await row()).id } });
   await waitFor('original multiline title', 5000, async () =>
     (await send('state')).editing?.text === source);
+  const suffix = ' reviewed';
+  await send('type', { text: suffix });
+  await send('key', { key: 'Return' });
+  await waitFor('saved multiline title', 5000, async () =>
+    !(await send('state')).editing && await pull({ uuid }, 'block/title') === source + suffix);
+  await send('click', { target: { id: (await row()).id } });
+  await waitFor('reopened multiline title', 5000, async () =>
+    (await send('state')).editing?.text === source + suffix);
 }));
 
 test('native code tables preserve literal source and filter mixed language spellings', () => withHost(async fixture => {

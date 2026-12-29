@@ -935,7 +935,7 @@ let date_label ?title y m d =
    literal <YYYY-MM-DD ...> text inline (active attr marks <..> vs [..]) *)
 let timestamp_text_el ?source_start literal =
   (* cljs span.timestamp[active] — the active attr has no readers *)
-  text ~style_class:"timestamp" ~padding_horizontal:4
+  text ~style_class:"timestamp" ~margin_horizontal:4
     ?data_attrs:(Option.map read_source_attrs source_start) ~value:literal []
 
 (* ---------- cloze ---------- *)
