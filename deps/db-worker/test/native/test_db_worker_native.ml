@@ -1395,7 +1395,7 @@ let test_redownload_preserves_existing_graph failure () =
       end)
 
 let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position = 3)
-    ~encrypted ~fail_client_ops () =
+    ?(concurrent_change = false) ~encrypted ~fail_client_ops () =
   with_repo_env (fun () ->
       let repo = "snapshot-repair-" ^ Uuid_gen.uuid () in
       let graph_id = Uuid_gen.uuid () in
@@ -1482,6 +1482,7 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
           end);
       Sync_deps.http_send_stream := Some (fun _ on_response ->
           incr snapshot_requests;
+          let first_snapshot = !snapshot_requests = 1 in
           if trigger = `Journal then
             check "the failed pull's deadline has ended before the repair stream"
               (Option.exists (fun client -> Sync_state.pending_pull_since client = None)
@@ -1489,7 +1490,12 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
           let next = ref (Some frame) in
           on_response 200 [ "x-snapshot-t", string_of_int snapshot_position; "x-snapshot-checksum", digest;
                             "x-snapshot-row-count", string_of_int (List.length rows) ]
-            (fun () -> let chunk = !next in next := None; Db_worker_effect.pure chunk));
+            (fun () ->
+               let chunk = !next in
+               next := None;
+               if concurrent_change && first_snapshot && chunk <> None then
+                 Sync_client_op.update_local_tx repo 2;
+               Db_worker_effect.pure chunk));
       Sync_deps.fetch_graph_aes_key_for_download := Some (fun _ _ -> Db_worker_effect.pure key);
       let before_token = Option.value (Worker_state.state_get "auth/id-token") ~default:Wire.Nil in
       Worker_state.merge_state (Wire.kw_map [ "auth/id-token", Wire.String "test-token" ]);
@@ -1528,7 +1534,15 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
                ~on_close:(fun () -> ()) ());
              let previous_client = !Sync_state.db_sync_client in
              let previous_key = !Sync_deps.ensure_graph_aes_key in
+             let retry_timers = ref [] in
+             if concurrent_change then
+               Native_test_hooks.install_timers
+                 ~set_timeout:(fun ms callback ->
+                   retry_timers := (ms, callback) :: !retry_timers;
+                   { Native_test_hooks.cancelled = false })
+                 ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
              Fun.protect ~finally:(fun () ->
+                 if concurrent_change then Native_test_hooks.restore_timers ();
                  Sync_state.db_sync_client := previous_client;
                  Sync_deps.ensure_graph_aes_key := previous_key)
                (fun () ->
@@ -1561,7 +1575,17 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
                   in
                   await (Sync_handle_message.handle_message_effect repo client
                     (Json_codec.encode message));
-                  await !(client.send_queue));
+                  await !(client.send_queue);
+                  if concurrent_change then begin
+                    check "the first repair is interrupted by the concurrent cursor change"
+                      (!snapshot_requests = 1);
+                    match !retry_timers with
+                    | (_, retry) :: _ ->
+                        retry ();
+                        check "the retry downloads against the changed graph basis"
+                          (!snapshot_requests = 2)
+                    | [] -> Alcotest.fail "missing snapshot repair retry timer"
+                  end);
              check "sync repair does not announce a separate graph download" (not !announced_download)
            end else ignore (await (repair ()));
            let reopen () = Endpoint_lifecycle.close_db_aux repo; open_graph () in
@@ -2446,7 +2470,9 @@ let test_backup_undo_assets () =
     let conn = open_graph () in
     check "exclusion survives reopening" (excluded () = deleted);
     add conn "png";
-    check "undo restores file to backup" (excluded () = Some (Wire.Array []));
+    let restored = invoke "thread-api/export-zip-snapshot" [Wire.String repo] in
+    check "undo restores file to backup" (Wire.get "excluded-assets" restored = Some (Wire.Array []));
+    check "ZIP requires the restored local file" (Wire.get "required-assets" restored = deleted);
     let server = create_conn ~schema:(Db_schema.schema ()) () in
     Sync_state.set_server_conn repo server;
     Fun.protect ~finally:(fun () -> Sync_state.drop_server_conn repo) (fun () ->
@@ -2599,6 +2625,9 @@ let cases : unit Alcotest.test_case list =
       (test_repair_preserves_unsent_edits ~encrypted:true ~fail_client_ops:true)
   ; Alcotest.test_case "divergent-upload-repairs-before-invalidating-the-outbox" `Quick
       (test_repair_preserves_unsent_edits ~trigger:`Upload ~encrypted:true ~fail_client_ops:false)
+  ; Alcotest.test_case "snapshot-repair-retries-a-concurrent-change" `Quick
+      (test_repair_preserves_unsent_edits ~trigger:`Upload ~concurrent_change:true
+         ~encrypted:false ~fail_client_ops:false)
   ; Alcotest.test_case "missing-journal-block-repairs-while-server-is-ahead" `Quick
       (test_repair_preserves_unsent_edits ~trigger:`Journal ~encrypted:false ~fail_client_ops:false)
   ; Alcotest.test_case "encrypted-missing-journal-block-repairs-while-server-is-ahead" `Quick

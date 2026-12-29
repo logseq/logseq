@@ -180,7 +180,8 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
   let key_id = id in
   let trigger_id = Printf.sprintf "property-submenu-trigger-%d" key_id in
   let panel_id = Printf.sprintf "property-submenu-panel-%d" key_id in
-  (* The panel overlaps its trigger, so entering either can precede leaving the other. *)
+  (* The panel sits beside its parent menu; either side may be entered
+     first while the pointer crosses between them. *)
   let over_trigger = ref false in
   let over_panel = ref false in
   let close_timer = ref None in
@@ -308,7 +309,10 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
      ; if_ ~test:(Signal.value open_)
          (popover ~key:("property-submenu-" ^ string_of_int key_id)
             ~target:(Anchor { side = `right; source = Target trigger_id;
-                       align = `start; offset = (-4.); align_offset = 0. }) ~role ~min_width:128 ?width ~padding
+                       align = `start
+                     ; offset = Ui_components.nested_menu_side_offset
+                         ~parent_padding:Ui_components.property_menu_padding
+                     ; align_offset = 0. }) ~role ~min_width:128 ?width ~padding
             ~data_attrs:(("data-property-menu-part", "nested")
                :: (if native_menu then ["data-app-menu", "true"] else []))
             ~accessibility_identifier:panel_id

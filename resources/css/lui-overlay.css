@@ -448,21 +448,8 @@
 /* the 280px/240px widths moved onto the popover emitters as ~width
    (page_menu.ml, popups_view.ml) */
 
-/* color swatch row + heading row inside the block context menu */
-.ls-cm-colors,
-.ls-cm-headings {
-  display: flex;
-  flex-direction: row;
-  justify-content: space-between;
-  align-items: center;
-  padding-left: 0.5rem;
-  padding-right: 0.5rem;
-}
-
-.ls-cm-headings {
-  padding-top: 0.25rem;
-  padding-bottom: 0.5rem;
-}
+/* Color swatch and heading row geometry is typed in popups_view.ml so
+   web and native use the same menu-row metrics. */
 
 /* ---- cmdk palette ----------------------------------------------------- */
 

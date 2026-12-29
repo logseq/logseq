@@ -1549,11 +1549,11 @@ let test_cm_submenu st =
   P.close_cm st
 
 let test_cm_submenu_target () =
-  check "block submenus anchor beside their trigger"
+  check "block submenus clear the parent menu edge"
     (Popups_view.cm_submenu_target 7
      = Lui_elements.Anchor
          { side = `right; source = Lui_elements.Target "cm-sub-7"
-         ; align = `start; offset = (-4.); align_offset = (-4.) })
+         ; align = `start; offset = 9.; align_offset = (-4.) })
 ;;
 
 (* menu keyboard traversal — ArrowUp/Down/Home/End walk the interactive

@@ -630,7 +630,7 @@ let cm_color_row (st : S.t) : t =
       ~style_class:"ls-cm-swatch" ~background:"transparent"
       ~label:(U.t ("color/" ^ c))
       ~on_press:(fun _ -> run_cm_color st c)
-      [ box ~key:"bg" ~style_class:"heading-bg" ~width:18 ~height:18
+      [ box ~key:"bg" ~style_class:"heading-bg" ~width:20 ~height:20
           ~corner_radius:9999 ~background:hex [] ]
   in
   let remove =
@@ -638,20 +638,17 @@ let cm_color_row (st : S.t) : t =
       ~style_class:"ls-cm-swatch" ~background:"transparent"
       ~label:(U.t "ui/remove-background")
       ~on_press:(fun _ -> run_cm_color st "")
-      [ row ~key:"bg" ~style_class:"heading-bg remove" ~width:18
-          ~height:18 ~corner_radius:9999 ~main:`center ~cross:`center
+      [ row ~key:"bg" ~style_class:"heading-bg remove" ~width:20
+          ~height:20 ~corner_radius:9999 ~main:`center ~cross:`center
           ~border_width:1
           ~border_color:"var(--lx-gray-07, hsl(var(--border)))"
-          [ text ~key:"t" ~value:"-" ~font_size:"inherit" ~line_height:"1"
-              [] ] ]
+          [ box ~key:"line" ~width:8 ~height:1 ~corner_radius:1
+              ~background:"var(--lx-gray-09, hsl(var(--foreground)))" [] ] ]
   in
   row ~key:"colors" ~style_class:"ls-cm-colors" ~main:`space_between
-    ~cross:`center ~padding_vertical:4 ~padding_horizontal:8
-    [ (* web: inner flex-1 mx-2 justify-between — fixed gaps overflow
-         the 238px lane; space-between fits the lane exactly *)
-      row ~key:"colors-row" ~style_class:"ls-cm-colors-row"
+    ~cross:`center ~padding_vertical:1 ~padding_horizontal:8
+    [ row ~key:"colors-row" ~style_class:"ls-cm-colors-row"
         ~main:`space_between ~cross:`center ~grow:1.
-        ~margin_top:8 ~margin_horizontal:8
         (List.map swatch S.colors @ [ remove ]) ]
 ;;
 
@@ -677,15 +674,13 @@ let cm_heading_row (st : S.t) : t =
           (icon ~key:"ic" ~name:(Icons.name_ref ("h-" ^ n)) ~point_size:18
              ~style_class:"ui__icon" []))
   in
-  (* web: pt-1 px-2 pb-2 outer, inner flex-1 mx-2 — a data_attrs style
-     string is dead on the native host, so the padding rides typed
-     props (4 top / 8 sides / 8 bottom via inner margin_bottom) *)
+  (* Match the ordinary menu rows' 32px height and horizontal inset;
+     the 30px glyph buttons supply the row's vertical content. *)
   row ~key:"headings" ~style_class:"ls-cm-headings"
     ~main:`space_between ~cross:`center
-    ~padding_vertical:4 ~padding_horizontal:8
+    ~padding_vertical:1 ~padding_horizontal:8
     [ row ~key:"headings-row" ~style_class:"ls-cm-headings-row"
         ~main:`space_between ~cross:`center ~grow:1.
-        ~margin_horizontal:8 ~margin_bottom:4
         (hs
         @ [ cm_heading_btn st "h-auto" (U.t "editor/auto-heading") "auto"
               (icon ~key:"ic" ~name:(Icons.name_ref "h-auto") ~point_size:18
@@ -817,7 +812,9 @@ let cm_sub_item_el (st : S.t) idx (it : S.cm_item) : t =
    dismissal and Escape follow the nested layer ownership. *)
 let cm_submenu_target idx : Lui_elements.popover_target =
   Anchor { side = `right; source = Target ("cm-sub-" ^ string_of_int idx)
-         ; align = `start; offset = (-4.); align_offset = (-4.) }
+         ; align = `start
+         ; offset = Ui_components.nested_menu_side_offset ~parent_padding:4
+         ; align_offset = (-4.) }
 
 let cm_sub_el (st : S.t) (idx : int) (y : float)
     (block_id : string) (multi : bool) (sub : S.cm_sub) : t =
@@ -864,8 +861,7 @@ let cm_sub_el (st : S.t) (idx : int) (y : float)
       Ui_components.with_props [ Ui_components.card_shadow ]
         (popover ~transition:Ui_components.popover_transition
            ~key:"cm-sub-picker" ~role:`dialog ~padding:0
-           ~target:(Anchor { side = `right; source = Target ("cm-sub-" ^ string_of_int idx);
-             align = `start; offset = (-4.); align_offset = (-4.) })
+           ~target:(cm_submenu_target idx)
            ~background:"hsl(var(--popover))"
            ~foreground:"hsl(var(--popover-foreground))"
            ~border_color:"hsl(var(--border))" ~border_width:1 ~corner_radius:6
@@ -1849,7 +1845,9 @@ let cm_open_sub_at st (trg : Ui_services.el) (idx : int) =
   match S.cm_sub_at st idx with
   | Some (S.Sub_menu _ | S.Sub_picker _) ->
       let tx, ty, tw, _th = trg.Ui_services.rect () in
-      S.open_cm_sub st ~index:idx ~x:(tx +. tw -. 4.) ~y:(ty -. 4.)
+      S.open_cm_sub st ~index:idx
+        ~x:(tx +. tw +. Ui_components.nested_menu_side_offset ~parent_padding:4)
+        ~y:(ty -. 4.)
   | None -> ()
 ;;
 

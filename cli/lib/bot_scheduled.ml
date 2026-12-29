@@ -15,28 +15,12 @@ type action =
     }
   | Cancel of string
 
-let units =
-  [ "min", "minute"; "h", "hour"; "d", "day"; "w", "week"; "m", "month"; "y", "year" ]
-
 let parse_repeat text =
   let invalid () = invalid_arg "Expected --repeat like ++1d, +2w or .+30min" in
-  let kind =
-    if String.starts_with ~prefix:"++" text then "++"
-    else if String.starts_with ~prefix:".+" text then ".+"
-    else if String.starts_with ~prefix:"+" text then "+"
-    else invalid ()
-  in
-  match List.find_opt (fun (suffix, _) -> String.ends_with ~suffix text) units with
-  | None -> invalid ()
-  | Some (suffix, unit_name) ->
-      let start = String.length kind in
-      let length = String.length text - start - String.length suffix in
-      if length <= 0 then invalid ();
-      let digits = String.sub text start length in
-      if not (String.for_all (function '0' .. '9' -> true | _ -> false) digits) then invalid ();
-      match int_of_string_opt digits with
-      | Some frequency when frequency > 0 -> Bot_session.make_repeat ~unit_name ~frequency ~kind
-      | _ -> invalid ()
+  match Time.parse_repeat_interval text with
+  | Some (Some (kind, _), frequency, unit_name) ->
+      Bot_session.make_repeat ~unit_name ~frequency ~kind
+  | _ -> invalid ()
 
 let parse_time text =
   let text = String.trim text in
@@ -69,7 +53,7 @@ let repeat_label raw =
       Option.bind (property Graph.frequency_key "logseq.property/value") Edn_util.as_int
       |> Option.value ~default:1
     in
-    let unit = choice Graph.unit_key units |> Option.value ~default:"d" in
+    let unit = choice Graph.unit_key Time.repeat_units |> Option.value ~default:"d" in
     Some (kind ^ string_of_int frequency ^ unit)
 
 let row ((node : Graph.node), scheduled_ms) =

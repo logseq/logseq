@@ -145,6 +145,17 @@ test('native-search-enter-after-restoring-split', () => withHost(async fixture =
   await waitFor('Forward to All Pages', 10000, async () => (await send('state')).route === '/all-pages');
 }, { prepare }));
 
+test('native control accepts input while a palette wait is pending', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  await send('key', { key: 'k', modifiers: [mod] });
+  await send('wait', { cmdkQuery: '' });
+  await Promise.all([
+    send('wait', { cmdkQuery: 'Contents' }),
+    send('type', { text: 'Contents' }),
+  ]);
+}));
+
 test('native-workspace-number', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const active = async () => (await send('tree', { visible: true })).nodes
@@ -170,6 +181,34 @@ test('native-workspace-number', () => withHost(async fixture => {
     }),
   }), { mode: 0o600 });
 } }));
+
+test('native workspace opens the requested page over a saved Pages tab', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  const visible = async () => (await send('tree', { visible: true })).nodes;
+  const { repo, journals: [journal] } = await waitFor('journal in the focused pane', 15000, async () => {
+    const state = await send('state');
+    return state.journals?.length && (await visible()).some(n => n.identifier === 'pane-2-minimize') && state;
+  });
+  await send('click', { target: { identifier: 'pane-2-minimize' } });
+  await waitFor('minimized Contents', 5000, async () =>
+    (await visible()).some(n => n.identifier === 'pane-thumb-2'));
+  await send('navigate', { path: '#/all-pages' });
+  await waitFor('saved Pages tab', 5000, () => {
+    const values = JSON.parse(readFileSync(join(dirname(fixture.socketPath), 'state/ui-state.json'), 'utf8'));
+    const layout = JSON.parse(values['ls-layout-state-v2-' + repo]);
+    return layout.workspaces[0].root.leaf?.payload[1] === 'all-pages';
+  });
+
+  // Replay the child window's launch argument with the same graph and saved layout.
+  await fixture.restart({
+    initialHash: '#/?graph-repo=' + encodeURIComponent(repo) + '&page=' + journal.uuid,
+    expectedRoute: '/page/' + journal.uuid,
+  });
+  await waitFor('requested page entity after restart', 5000, async () =>
+    (await send('state')).page?.uuid === journal.uuid);
+  await waitFor('requested page in the restored tab', 5000, async () =>
+    (await visible()).some(n => n.text === journal.title + ' · Contents'));
+}, { prepare }));
 
 test('native workspace tabs keep independent destinations and history', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
@@ -305,7 +344,9 @@ test('native tab history preserves search anchors and survives graph switches', 
   await send('wait');
   await click('graph-selector');
   await clickText('Demo');
-  await at('/graphs', 'logseq_db_Demo');
+  // The chooser is transient rather than Demo's restorable destination.
+  await at('/', 'logseq_db_Demo');
+  await navigate('/graphs');
   await clickText('TabGraph', true);
   await at('/all-pages', 'logseq_db_TabGraph');
   await click('nav-fwd');
