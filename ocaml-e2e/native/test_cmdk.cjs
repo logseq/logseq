@@ -332,7 +332,9 @@ test('native tab history preserves search anchors and survives graph switches', 
   await send('wait');
   await click('graph-selector');
   await clickText('Demo');
-  await at('/graphs', 'logseq_db_Demo');
+  // The chooser is transient rather than Demo's restorable destination.
+  await at('/', 'logseq_db_Demo');
+  await navigate('/graphs');
   await clickText('TabGraph', true);
   await at('/all-pages', 'logseq_db_TabGraph');
   await click('nav-fwd');
