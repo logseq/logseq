@@ -142,6 +142,14 @@ val handle_key :
   ?key_name:string -> Lui_window.Input.t -> bool
 val handle_pointer_press : focused:int -> hit_path:(unit -> int list) -> bool
 val note_pointer : float -> float -> unit
+type pinch_anchor
+val handle_gesture :
+  ?pinch:pinch_anchor option ref ->
+  Lui_store.t ->
+  scale:float ->
+  rect_of:(int -> Lui_scene.rect) ->
+  hit_path:(x:float -> y:float -> int list) -> x:float -> y:float ->
+  [ `Zoom of float | `Scroll of float * float ] -> bool
 val handle_input :
   Lui_store.t ->
   scale:float ->
