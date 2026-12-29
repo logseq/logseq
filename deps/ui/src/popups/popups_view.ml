@@ -626,34 +626,49 @@ let dismiss_cm st cm =
   S.restore_cm_focus ();
   close_cm_with ~keep_selection:cm.S.multi st
 
-let cm_target_blocks (st : S.t) =
+let cm_page_target_props uuid =
+  match Properties_state.primed_area (Properties_state.page_area_key uuid) with
+  | None -> None
+  | Some data -> Some (data.owner_bg_color, data.owner_heading)
+;;
+
+let cm_target_props (st : S.t) =
   match (S.get st).S.cm with
   | Some cm ->
       let uuids =
         if cm.S.multi then Editor_actions.selected_uuids ()
         else [ cm.S.block_id ]
       in
-      List.filter_map Editor_state.find uuids
+      List.map
+        (fun uuid ->
+          match Editor_state.find uuid with
+          | Some b -> Some (b.Model.block_bg_color, b.Model.block_heading)
+          | None -> cm_page_target_props uuid)
+        uuids
   | None -> []
 ;;
 
-let uniform_block_value f blocks =
-  match blocks with
+let uniform_target_value f targets =
+  match targets with
   | [] -> None
-  | first :: rest ->
-      let value = f first in
-      if List.for_all (fun b -> f b = value) rest then Some value else None
+  | first :: rest -> (
+      match first with
+      | None -> None
+      | Some first ->
+          let value = f first in
+          if
+            List.for_all
+              (function
+                | Some target -> f target = value
+                | None -> false)
+              rest
+          then Some value
+          else None)
 ;;
 
-let cm_color_state st =
-  uniform_block_value (fun (b : Model.block) -> b.Model.block_bg_color)
-    (cm_target_blocks st)
-;;
+let cm_color_state st = uniform_target_value fst (cm_target_props st);;
 
-let cm_heading_state st =
-  uniform_block_value (fun (b : Model.block) -> b.Model.block_heading)
-    (cm_target_blocks st)
-;;
+let cm_heading_state st = uniform_target_value snd (cm_target_props st);;
 
 let cm_heading_selected current value =
   match current with
