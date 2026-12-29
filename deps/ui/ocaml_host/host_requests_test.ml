@@ -6984,6 +6984,8 @@ let () = with_test_entry (fun () ->
        Wire.kw "logseq.property.asset/external-url", Wire.String "https://example.org/map.png"]) in
   prime uuid "Trail map" 220 140;
   prime tiny "Marker" 16 16;
+  let untitled = ["10000000-0000-4000-8000-000000000128"; "10000000-0000-4000-8000-000000000129"] in
+  List.iter (fun id -> prime id "" 220 140) untitled;
   let formatted editable =
     Render.title ~editable ~heading:2 source
     @ Render.title ~editable ~heading:2 ("Map\n" ^ source)
@@ -7001,7 +7003,8 @@ let () = with_test_entry (fun () ->
          @ Render.title ~editable:false source
          @ Render.title ~editable:true ("Map: [[" ^ tiny ^ "]]")
          @ [Lui_elements.column ~accessibility_identifier:"editable-formatted" (formatted true);
-            Lui_elements.column ~accessibility_identifier:"readonly-formatted" (formatted false)])) in
+            Lui_elements.column ~accessibility_identifier:"readonly-formatted" (formatted false)]
+         @ List.map (Render_inline.page_ref ~asset_reference:Editor_reference ~refs:[] ~self:owner) untitled)) in
   Fun.protect ~finally:(fun () ->
     ignore (Lui_app.dispose app);
     Runtime.read_model := previous_read;
@@ -7030,13 +7033,14 @@ let () = with_test_entry (fun () ->
     let images = matching "asset-img-" and menus = matching "asset-menu-btn-" in
     let named name id = Lui_store.string_prop store id "text" = Some name in
     let count pred items = List.length (List.filter pred items) in
+    check "Untitled images have distinct filenames when editing references"
+      (List.for_all (fun id -> List.exists (named ("[[" ^ id ^ ".png]]")) nodes) untitled);
     check "Editable headings, quotes, nested formatting and video segments keep image controls"
       (count editable images = 6 && count editable menus = 6);
-    check "Only the image-only heading and quote receive a caption"
-      (count (fun id -> editable id && named "Trail map" id) nodes = 2);
+    check "Image references never duplicate the original asset caption"
+      (not (List.exists (named "Trail map") nodes));
     check "Read-only formatted references stay previews"
-      (count readonly images = 6 && count readonly menus = 0
-       && not (List.exists (fun id -> readonly id && named "Trail map" id) nodes));
+      (count readonly images = 6 && count readonly menus = 0);
     let images = List.filter regular images and menus = List.filter regular menus in
     check "Standalone and mixed references have menus, read-only previews do not"
       (List.length images = 3 && List.length menus = 2);
@@ -7055,19 +7059,17 @@ let () = with_test_entry (fun () ->
       (List.exists (fun id -> named "Marker" id && (rect id).x >= tiny_menu.x +. tiny_menu.w) nodes);
     check "The reference cannot delete the original image"
       (not (List.exists (named (I18n.t "asset/delete")) nodes));
-    let captions = List.filter (fun id -> regular id && named "Trail map" id) nodes in
-    check "Only the editable standalone reference adds a caption" (List.length captions = 1);
-    let caption = List.hd captions in
-    check "An image-only reference keeps its caption below the preview"
-      ((rect caption).y >= image.y +. image.h);
+    let content = Option.get (Lui_store.find_identifier store ("block-content-" ^ owner)) in
+    check "An image-only block leaves an edit target below the lightbox"
+      ((rect content).y +. (rect content).h > image.y +. image.h);
     let click id =
       let target = Native_embed.ext_snapshot (Lui_app.runtime app) id in
       Editor_keys.on_click (Ui_dom_native.ev_of (Js.Json.JObject ["target",target]));
       ignore (Lui_app.flush app) in
     click (List.hd images);
     check "The lightbox target does not edit the reference" (Editor_state.editing () = None);
-    click caption;
-    check "The caption edits the containing block and preserves its reference"
+    click content;
+    check "Clicking outside the image edits the containing block and preserves its reference"
       (Option.exists (fun e -> e.Editor_state.uuid = owner && e.model.source = source) (Editor_state.editing ()));
     print_endline "native image reference editing and controls: OK"))
 

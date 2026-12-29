@@ -1644,14 +1644,17 @@ let image_menu ~allow_delete uuid (b : Model.block) ~source ~file ~image_node =
            ; item ~variant:`destructive "trash" "asset/delete" confirm_delete ]
          else []))
 
+let image_alignment (b : Model.block) =
+  match b.block_asset_align with
+  | Some "center" -> `center | Some "right" -> `end_ | _ -> `start
+
 let resizable_image context uuid b ~width_state ~drag ~trigger ~action_menu =
   let open Lui_elements in
   let hovered = Signal.state context.Lui_ui.ui_scheduler false in
   let width_s = Signal.value width_state in
   let width = Runtime.signal_get width_state in
   let grip_width = if width < 48 then 10 else 16 in
-  let main = match b.Model.block_asset_align with
-    | Some "center" -> `center | Some "right" -> `end_ | _ -> `start in
+  let main = image_alignment b in
   (* When the user drags the aligned edge, hold the opposite edge still
      until release. Centered images instead expand equally on both sides. *)
   let offset active w =
@@ -1931,9 +1934,16 @@ let content_view = asset_view ~image_mode:`Read_only
 
 let reference_view kind uuid (b : Model.block) =
   let preview = asset_view ~image_mode:(`Reference kind) uuid b in
-  if Option.exists is_image b.block_asset_type then
-    Render_inline.image_reference kind ~title:b.block_title preview
-  else preview
+  match kind, b.block_asset_type with
+  | Render_inline.Editor_reference, Some ext when is_image ext ->
+      let title = if String.trim b.block_title = "" then uuid ^ "." ^ ext else b.block_title in
+      Lui_elements.text ~value:("[[" ^ title ^ "]]") []
+  | (Standalone_reference | Inline_reference), Some ext when is_image ext ->
+      (* Keep the image hit target tight and leave space to edit the block,
+         even when the image fills the available width. *)
+      Ui_components.with_props [Ui_components.Prop.padding_bottom 8] @@
+      Lui_elements.column ~container_relative_frame:`horizontal ~cross:(image_alignment b) [preview]
+  | _ -> preview
 
 let installed = ref false
 

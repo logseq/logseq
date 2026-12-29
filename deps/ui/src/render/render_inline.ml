@@ -291,19 +291,21 @@ let nested_asset_context = function
   | Inline_reference | Standalone_reference -> Inline_reference
 
 let image_reference kind ~title preview =
-  (* Keep the caption outside the lightbox target so a full-width image
-     still leaves a click target for editing its containing block. *)
   match kind with
-  | Editor_reference -> text ~value:("[[" ^ title ^ "]]") []
   | Standalone_reference ->
       column ~gap:4
         [ preview
         ; text ~value:title ~min_height:24 ~font_size:"0.75rem"
             ~foreground:"var(--ls-secondary-text-color)" [] ]
-  | Inline_reference | Preview -> preview
+  | Inline_reference | Editor_reference | Preview -> preview
 
 (* Installed by the platform asset view, which depends on the editor. *)
 let inline_asset_renderer : (asset_reference -> string -> Model.block -> t) option ref = ref None
+
+let render_asset kind uuid block =
+  match !inline_asset_renderer with
+  | Some render -> render kind uuid block
+  | None -> invalid_arg "Inline asset renderer is not installed"
 
 type pull_cache =
   { c_name_uuid : (string, string) Hashtbl.t
@@ -550,7 +552,8 @@ let uuid_meta_state context uuid ~fallback ?(miss = None) () =
             ~ref_wire:(Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ])
             (fun w ->
               match ref_meta_of_wire w with
-              | Some meta when String.trim meta.title <> "" ->
+              | Some meta when String.trim meta.title <> ""
+                               || (Ui_services.env_native_block_controls () && Option.is_some meta.asset) ->
                   Hashtbl.replace cache.c_uuid_meta uuid meta;
                   Hashtbl.remove minted_meta uuid;
                   Runtime.signal_set st meta
@@ -2835,9 +2838,7 @@ and resolved_ref ~asset_reference ?label ~refs ~self ?(table = false) uuid : t =
     let render_meta { title; is_page; is_math; node_icon; asset; hl_page } =
       match asset with
       | Some b when b.Model.block_asset_type <> None ->
-          (match !inline_asset_renderer with
-           | Some render -> render asset_reference uuid b
-           | None -> invalid_arg "Inline asset renderer is not installed")
+          render_asset asset_reference uuid b
       | _ ->
       (* data-ref/data-uuid/tabindex/draggable are delegated-event +
          dnd hooks (a.page-ref) *)

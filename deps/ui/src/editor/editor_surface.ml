@@ -19,6 +19,16 @@ open Lui_elements
 
 module S = Editor_state
 
+let editor_image uuid =
+  Lui_elements.scoped (fun ctx ->
+    let meta = Render_inline.uuid_meta_state ctx uuid
+        ~fallback:(Render_inline.plain_ref_meta "" false false) () in
+    reactive (fun (value : Render_inline.ref_meta) ->
+      match value.asset with
+      | Some b when Option.exists Asset_dom.is_image b.block_asset_type ->
+          Render_inline.render_asset Standalone_reference uuid b
+      | _ -> Logseq_el.nothing) (Signal.value meta))
+
 let mount ?(cls = "") ?owner ?left_gutter ?typography uuid scope : t =
  Lui_elements.scoped (fun ctx ->
   let accepts (e : S.editing) =
@@ -104,5 +114,16 @@ let mount ?(cls = "") ?owner ?left_gutter ?typography uuid scope : t =
           [ Ui_components.Prop.margin_left (-inset)
           ; Ui_components.Prop.padding_left inset ] editor
   in
-  (Ui_parts.editor_wrapper ~key:("ew-" ^ uuid)
-    ~id:("editor-edit-block-" ^ uuid) [editor_with_gutter]))
+  let wrapper = Ui_parts.editor_wrapper ~key:("ew-" ^ uuid)
+      ~id:("editor-edit-block-" ^ uuid) [editor_with_gutter] in
+  if not (Ui_services.env_native_block_controls ()) then wrapper
+  else
+    (* Keep previews outside the text runs so pointer and caret offsets
+       continue to describe the reference token and the text below it. *)
+    let runs = Edit_view.own ctx (Signal.map (fun m -> m.Edit_model.runs) model_sig) in
+    let runs = Edit_view.own ctx (Signal.cutoff ( == ) runs) in
+    let ids = Edit_view.own ctx (Signal.map (List.filter_map (fun run ->
+      if Edit_model.is_block_ref run && run.display <> uuid then Some run.display else None)) runs) in
+    column ~grow:1. ~min_width:0 ~cross:`stretch
+      [ reactive ~equal:( = ) (fun ids -> Logseq_el.fragment (List.map editor_image ids)) ids
+      ; wrapper ])
