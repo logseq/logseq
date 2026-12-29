@@ -103,7 +103,12 @@ let item_of_payload repo payload : Pane_document.t option Js.Promise.t =
 (* Each mounted document owns its request. Removing the entry invalidates
    late results even if a graph reuses the same leaf id and payload. *)
 type load_state = Idle | Loading_item | Refresh_pending
-type document = { repo : string; payload : L.payload; mutable state : load_state }
+type document =
+  { repo : string
+  ; payload : L.payload
+  ; mutable state : load_state
+  ; mutable pending_rows : (Model.block list * Model.block list) option
+  }
 
 let documents : (L.id, document) Hashtbl.t = Hashtbl.create 8
 
@@ -159,7 +164,10 @@ let rec load st id doc =
             Js.Promise.resolve (Some fresh)
       in
       if current () then begin
-        Option.iter (install st id doc) result;
+        (* A local edit can replace this snapshot while the read is in
+           flight. Let the pending read reconcile it without rewinding. *)
+        if doc.state <> Refresh_pending || Option.equal (==) previous (find_item id) then
+          Option.iter (install st id doc) result;
         finish ();
         if previous = None then Layout_state.pane_loaded st id
       end;
@@ -170,6 +178,74 @@ let rec load st id doc =
          finish ()
        end;
        Js.Promise.resolve ()))
+
+let refresh st id doc =
+  match doc.state with
+  | Idle -> load st id doc
+  | Loading_item | Refresh_pending -> doc.state <- Refresh_pending
+
+(* Deltas can omit the page lookup and reaction load flag on either
+   side. Compare all known values, reaction data and child order. *)
+let rec same_outline_row (base : Model.block) (pane : Model.block) =
+  let compatible a b = a = None || b = None || a = b in
+  base == pane ||
+  (compatible base.block_page_name pane.block_page_name &&
+   compatible base.block_page_uuid pane.block_page_uuid &&
+   { base with
+     block_page_name = pane.block_page_name
+   ; block_page_uuid = pane.block_page_uuid
+   ; block_reactions_loaded = pane.block_reactions_loaded
+   ; block_children = pane.block_children
+   } = pane && List.equal same_outline_row base.block_children pane.block_children)
+
+let publish_rows id doc src blocks =
+  if doc.state <> Idle then doc.state <- Refresh_pending;
+  publish_leaf_blocks id src (Model.merge_blocks !(src.blocks) blocks)
+
+(* A full read may have already delivered the edit, or a newer remote
+   change. Only reuse rows when the previous outline still matches. *)
+let update_rows st id doc src ~base blocks =
+  if List.equal same_outline_row base !(src.blocks) then
+    publish_rows id doc src blocks
+  else if List.equal same_outline_row blocks !(src.blocks) then begin
+    (* A title save can update the pane before its delta arrives. Protect
+       that snapshot from an older read even though it already matches. *)
+    if doc.state <> Idle then publish_rows id doc src !(src.blocks)
+  end else refresh st id doc
+
+(* Keep one pending update per mounted document. Removing the document
+   drops the work, even if the same pane ID is reused before paint. *)
+let publish_pane_blocks st =
+  let scheduled = ref false in
+  let flush () =
+    scheduled := false;
+    Runtime.publish_together (fun () ->
+      Hashtbl.iter (fun id doc ->
+        match doc.pending_rows, Hashtbl.find_opt leaf_sources id with
+        | Some (base, blocks), Some src when src.repo = Runtime.repo () ->
+            doc.pending_rows <- None;
+            update_rows st id doc src ~base blocks
+        | _ -> ()) documents) in
+  fun ~base:(page_before : Model.page) (page : Model.page) ->
+    let focused = (L.active (Runtime.signal_get st.Layout_state.layout)).focus in
+    let base = page_before.page_blocks and blocks = page.page_blocks in
+    Hashtbl.iter (fun id doc ->
+      match page.page_uuid, find_item id, Hashtbl.find_opt leaf_sources id with
+      | Some uuid, Some it, Some src when it.uuid = Some uuid && src.repo = Runtime.repo () ->
+          if id = focused then begin
+            doc.pending_rows <- None;
+            update_rows st id doc src ~base blocks
+          end else begin
+            let start = match doc.pending_rows with
+              | Some (start, previous) when previous == base -> start
+              | _ -> base in
+            doc.pending_rows <- Some (start, blocks);
+            if not !scheduled then begin
+              scheduled := true;
+              Ui_services.after_paint flush
+            end
+          end
+      | _ -> ()) documents
 
 let independent = function
   | L.Plugin _ | L.Browser _ | L.Terminal _ -> true
@@ -196,7 +272,7 @@ let ensure_loads st layout =
     List.iter (fun (leaf : L.leaf) ->
       let id = leaf.leaf_id in
       if not (Hashtbl.mem documents id) then begin
-        let doc = { repo; payload = leaf.payload; state = Idle } in
+        let doc = { repo; payload = leaf.payload; state = Idle; pending_rows = None } in
         Hashtbl.add documents id doc;
         match Hashtbl.find_opt prepared (repo, leaf.payload) with
         | Some it -> install st id doc it
@@ -242,6 +318,7 @@ let init st =
   | previous ->
       Option.iter (fun (_, dispose) -> dispose ()) previous;
       Layout_state.prepare := prepare st;
+      Outliner_ops.publish_pane_blocks_hook := publish_pane_blocks st;
       let layout = Signal.value st.Layout_state.layout in
       scheduler_ref := Some (Signal.signal_owner layout);
       let sync_panes () =
@@ -270,9 +347,7 @@ let init st =
           (* Before the first response we do not know the watched subtree.
              Coalesce broadcasts during a request into one subsequent read. *)
           if Option.fold ~none:(doc.state <> Idle) ~some:hits (find_item id) then
-            match doc.state with
-            | Idle -> load st id doc
-            | Loading_item | Refresh_pending -> doc.state <- Refresh_pending)
+            refresh st id doc)
           documents) in
       subscription := Some (st, fun () ->
         Signal.dispose_subscription plugins;

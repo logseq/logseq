@@ -8881,6 +8881,7 @@ let () =
     Host_requests.flush_pending_focus ~restore_editor:(not (Host_webviews.has_keyboard_focus webviews));
     let a11y_started = perf_s () in
     let layout_current = painted_layout = layout_key () in
+    Ui_dom_native.frame_painted ~layout_current;
     (* A restored draft can already fill the panel. Keep the initial
        frame hidden until its drawable matches the measured content. *)
     let first_capture = capture_window && not offscreen_test && not !capture_visible
@@ -9488,6 +9489,7 @@ let () =
     in
     let media_dirty = media_ids <> [] in
     if !pending_startup_fullscreen && !frame < 2 then host_req_repaint := true;
+    if Ui_dom_native.has_pending_paint () then host_req_repaint := true;
     let ordinary_dirty = Ui.want_frame ui host || !host_req_repaint || media_dirty in
     (match input_change with
      | Some id -> Lui_host.note_paint host id; host_req_repaint := true

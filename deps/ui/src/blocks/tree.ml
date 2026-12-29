@@ -194,9 +194,11 @@ let collapsed_sig ~scope (b : Model.block) =
 (* #..###### markdown prefix on the raw title is the heading too — the
    model only carries block_heading when the property normalized (e.g.
    fixtures that store the literal "# " prefix keep block_heading=None)
-   so fall back to Render.heading_level like the title renderer does *)
+   so fall back to Render.heading_level like the title renderer does.
+   Source blocks never use Markdown block chrome for their literal text. *)
 let block_heading_lvl (b : Model.block) =
-  snd (Render.heading_content ?heading:(Model.heading_level b) b.block_title)
+  if Outliner_ops.is_source_block b then None
+  else snd (Render.heading_content ?heading:(Model.heading_level b) b.block_title)
 
 let block_heading_tag b = Option.map (fun level -> "h" ^ string_of_int level) (block_heading_lvl b)
 
@@ -1092,15 +1094,17 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
                 content_wrapper ?page_title ?query_function ?highlight ~mirror ~scope ~editable uuid b
           | _ ->
               if editing && editable then
-                (match block_heading_tag b with
-                 | Some tag ->
-                     editor_el ~cls:(" uniline-block " ^ tag)
-                       ~typography:(Render.heading_typography_props tag) uuid scope
-                 | None ->
-                     let editor = editor_el uuid scope in
-                     if b.block_display_type <> Some "quote" && Render.quote_body b.block_title <> None
-                     then Render.quote_surface ~key:("quote-editor-" ^ uuid) [editor]
-                     else editor)
+                if Outliner_ops.is_source_block b then editor_el uuid scope
+                else
+                  (match block_heading_tag b with
+                   | Some tag ->
+                       editor_el ~cls:(" uniline-block " ^ tag)
+                         ~typography:(Render.heading_typography_props tag) uuid scope
+                   | None ->
+                       let editor = editor_el uuid scope in
+                       if Render.quote_body b.block_title <> None
+                       then Render.quote_surface ~key:("quote-editor-" ^ uuid) [editor]
+                       else editor)
               else content_wrapper ?page_title ?query_function ?highlight ~mirror ~scope ~editable uuid b))
     editing
 

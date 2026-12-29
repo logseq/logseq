@@ -247,6 +247,7 @@ type env = {
 (* Host timers — the same setTimeout/clearTimeout contract the DOM API
    exposes, so shared code never reaches for window.*)
 type timers = {
+  after_paint : (unit -> unit) -> unit;
   timeout : (unit -> unit) -> int -> int;
   clear_timeout : int -> unit;
   interval : (unit -> unit) -> int -> int;
@@ -678,6 +679,7 @@ let dom_scroll_table_cell_into_view cell =
   (get ()).dom.scroll_table_cell_into_view cell
 let dom_ensure_fixups () = (get ()).dom.ensure_fixups ()
 
+let after_paint f = (get ()).timers.after_paint f
 let timers_timeout f ms = (get ()).timers.timeout f ms
 
 let with_measured_rects ~is_current ~pending f =

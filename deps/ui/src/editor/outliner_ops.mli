@@ -131,6 +131,7 @@ val fetch_page_blocks :
   string -> Model.page -> Model.block list Js.Promise.t
 val fetch_page_parents : string -> string -> Model.block list Js.Promise.t
 val fetch_unlinked_exists : stale:(unit -> bool) -> Model.page -> unit
+val publish_pane_blocks_hook : (base:Model.page -> Model.page -> unit) ref
 val refresh_page_then :
   ?owner:refresh_owner -> (unit -> unit Js.Promise.t) -> unit Js.Promise.t
 val refresh_page : unit -> unit Js.Promise.t
