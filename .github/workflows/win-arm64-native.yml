@@ -241,18 +241,18 @@ jobs:
           key: win-arm64-opam-deps-${{ env.OCAML_VERSION }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh') }}
 
       - name: Archive opam deps artifact
-        if: steps.opam-deps-cache.outputs.cache-hit != 'true'
+        if: steps.opam-deps-cache.outputs.cache-hit != 'true' || github.event.inputs['deps-only'] == 'true'
         run: |
           archive_dir=$(cygpath -u "$RUNNER_TEMP")
           rm -f "$archive_dir/opamroot.tar.zst"
           # GitHub's repository-wide cache quota evicts this large tree too
           # quickly. Keep the same bootstrapping payload as a short-lived
           # artifact so the host workflow can recover even after cache eviction.
-          tar -h --use-compress-program='zstd -T0 -3'             -cf "$archive_dir/opamroot.tar.zst" -C /cygdrive/d opamroot
+          tar --use-compress-program='zstd -T0 -3'             -cf "$archive_dir/opamroot.tar.zst" -C /cygdrive/d opamroot
           ls -lh "$archive_dir/opamroot.tar.zst"
 
       - name: Upload opam deps artifact
-        if: steps.opam-deps-cache.outputs.cache-hit != 'true'
+        if: steps.opam-deps-cache.outputs.cache-hit != 'true' || github.event.inputs['deps-only'] == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: win-arm64-opam-deps-${{ env.OCAML_VERSION }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh') }}
