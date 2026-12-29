@@ -403,13 +403,15 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
                          when it still has the same pre-download server
                          value; a different value may be an unsynced local
                          edit. *)
-                      let server_title_before =
+                      let previous_large_title =
                         List.find_map
                           (fun (target, is_server) ->
                              if not is_server then None
                              else
                                let db = Conn.db target in
-                               Option.bind (resolve_on db) (title_string db))
+                               match Option.bind (resolve_on db) (title_string db) with
+                               | Some title when Db_sync_checksum.oversized_title title -> Some title
+                               | _ -> None)
                           targets
                       in
                       let rehydratable (target, is_server) =
@@ -421,7 +423,8 @@ let rehydrate_large_titles ?(is_current = fun () -> true) repo ~(graph_id : stri
                                 (Db_sync_checksum.first_datom_v db eid large_title_object_attr)
                             in
                             let display_matches_server =
-                              match server_title_before, title_string db eid with
+                              not is_server &&
+                              match previous_large_title, title_string db eid with
                               | Some before, Some current -> before = current
                               | _ -> false
                             in

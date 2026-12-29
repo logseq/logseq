@@ -2991,7 +2991,7 @@ let () =
    journaled but before the old object removal arrives in a later chunk.
    The object still matches during that window, so confirmed-state
    eligibility must not overwrite the inline title. *)
-let () =
+let check_inline_title_race ~before_download ~local_edit =
   let repo = "rehydrate-inline-race-repo" in
   let graph_id = fresh_uuid () in
   let schema = Datascript.schema_of_edn_string "{}" in
@@ -3014,13 +3014,21 @@ let () =
       [ kw "db/add"; Wire.Int eid
       ; kw Sync_large_title.large_title_object_attr; obj_wire ]
   in
-  let download_fn ~repo:_ ~graph_id:_ ~obj:_ ~aes_key:_ =
+  let update_inline () =
     List.iter
       (fun conn ->
          ignore
            (Datascript.transact_conn conn
               [ Add (Entity_id eid, "block/title", String inline_title) ]))
       [ display; confirmed ];
+    if local_edit then
+      ignore (Datascript.transact_conn display
+                [ Add (Entity_id eid, "block/title", String "local edit") ])
+  in
+  if before_download then update_inline ();
+  let download_fn ~repo:_ ~graph_id:_ ~obj:_ ~aes_key:_ =
+    check "a newer inline title skips the stale download" (not before_download);
+    if not before_download then update_inline ();
     Db_worker_effect.pure (String.make 5000 'n')
   in
   Sync_state.set_server_conn repo confirmed;
@@ -3036,7 +3044,12 @@ let () =
        check "a stale large-title download does not overwrite a newer inline confirmed title"
          (title_of (Datascript.db confirmed) eid = Some inline_title);
        check "a stale large-title download does not overwrite a newer inline displayed title"
-         (title_of (Datascript.db display) eid = Some inline_title))
+         (title_of (Datascript.db display) eid = Some (if local_edit then "local edit" else inline_title)))
+
+let () =
+  check_inline_title_race ~before_download:false ~local_edit:false;
+  check_inline_title_race ~before_download:true ~local_edit:false;
+  check_inline_title_race ~before_download:true ~local_edit:true
 
 let () =
   let repo = "sync-publication-" ^ Uuid_gen.uuid () and name = "image.png" in
