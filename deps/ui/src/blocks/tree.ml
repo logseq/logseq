@@ -1590,8 +1590,7 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
     (column ~key:("ls-" ^ scope ^ "-" ^ key)
        ~accessibility_identifier:("ls-block-" ^ key)
        ~padding_vertical:2
-       ~transition:(if flat && Ui_services.env_native_block_controls () then
-         "transform 0.3s ease" else Ui_components.block_transition)
+       ~transition:Ui_components.block_transition
        ~corner_radius:4
        ~data_attrs:(reactive (fun (b : Model.block) collapse depth _settings ->
            let attrs = row_attrs_of ~scope ~depth ~editable

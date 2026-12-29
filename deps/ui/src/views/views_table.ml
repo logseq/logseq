@@ -1428,7 +1428,7 @@ let resize_handle ~start_resize inst (c : V.column) : t =
       ;Ui_components.Prop.hover_opacity 0.85
       ;Ui_components.Prop.pressed_opacity 1.]
       (row ~style_class:"ls-table-resize-handle" ~width:handle_width ~height:32
-        ~min_width:handle_width ~main:`end_ ~cross:`center ~opacity:0.28
+        ~min_width:handle_width ~main:`end_ ~cross:`center ~opacity:0.
         ~data_attrs:["data-no-dnd", "true"]
         ~pointer_capture:true
         ~on_pointer_down:(fun detail ->

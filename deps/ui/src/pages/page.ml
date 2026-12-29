@@ -226,6 +226,14 @@ let page_icon_picker (page : Model.page) (anchor : string) =
 let scope_of_route (r : Model.route) =
   match r with Model.Block_zoom u -> "zoom-" ^ u | _ -> "main"
 
+let same_page_route (a : Model.t) (b : Model.t) =
+  a.route = b.route
+  || match a.route, b.route, a.route_page, b.route_page with
+     | Model.Page old_title, Model.Page new_title, Some old_page, Some new_page
+       when old_title <> "Recycle" && new_title <> "Recycle" ->
+         old_page.page_uuid <> None && old_page.page_uuid = new_page.page_uuid
+     | _ -> false
+
 let title_editor ~page_scope (page : Model.page) : t =
  Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
@@ -355,7 +363,7 @@ let title_editor ~page_scope (page : Model.page) : t =
     not (Edit_model.composing m || Edit_model.has_selection m)
     && (if key = "ArrowDown" then Edit_model.last_line m
         else key = "ArrowRight" && m.caret = String.length m.source)
-    && Option.is_some (Property_navigation.edge owner ~up:false)
+    && Option.is_some (Editor_actions.title_target ~horizontal:(key = "ArrowRight") owner)
   in
   let on_input ev =
     (match ev with Edit_input.Focus | Edit_input.Blur -> () | _ -> placing_click := false);
@@ -363,12 +371,13 @@ let title_editor ~page_scope (page : Model.page) : t =
     | Edit_input.Blur -> ignore (commit ())
     | Edit_input.Key ({key; shift=false; ctrl=false; meta=false; alt=false; _}, _)
         when leaves_title key ->
-        let caret = (read_model ()).caret in
-        let origin = Runtime.repo (), Runtime.route () in
+        let model = read_model () in
+        let repo = Runtime.repo () and origin = Runtime.model () in
         ignore (let* result = commit () in
-          if result = `Saved && origin = (Runtime.repo (), Runtime.route ()) then
-            ignore (Editor_actions.move_boundary ~horizontal:(key = "ArrowRight")
-                      ~up:false ~caret (`Page owner));
+          let current = Runtime.model () in
+          if result = `Saved && repo = Runtime.repo () && same_page_route origin current
+             && not current.editing_title && S.editing () = None then
+            ignore (Editor_actions.move_from_title ~horizontal:(key = "ArrowRight") owner model);
           Js.Promise.resolve ())
     | _ ->
         let before = read_model () in
@@ -1494,14 +1503,6 @@ let top_key ~editing (p : Model.page option) =
         , p.page_journal_day, p.page_internal, p.page_built_in, p.page_add_object
         , (if editing then None else Some (title_tags p)) )
   | None -> None
-
-let same_page_route (a : Model.t) (b : Model.t) =
-  a.route = b.route
-  || match a.route, b.route, a.route_page, b.route_page with
-     | Model.Page old_title, Model.Page new_title, Some old_page, Some new_page
-       when old_title <> "Recycle" && new_title <> "Recycle" ->
-         old_page.page_uuid <> None && old_page.page_uuid = new_page.page_uuid
-     | _ -> false
 
 let top_eq (a : Model.t) (b : Model.t) =
   same_page_route a b

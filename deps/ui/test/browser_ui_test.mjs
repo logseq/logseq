@@ -93,6 +93,25 @@ test('Emoji header actions keep popup focus and never enter title editing', () =
   assert.equal(evaluate("document.querySelector('.ls-page-title .editor-wrapper') !== null"), false);
 });
 
+test('Arrow keys move the emoji highlight and Enter selects the same result', () => {
+  open();
+  browser('open', `${origin.replace(/#.*$/, '')}#/page/Task`);
+  browser('wait', '--fn', "document.querySelector('.ls-page-icon-btn') !== null");
+  button('Set icon');
+  browser('fill', '.cp__emoji-icon-picker input', 'happy');
+  browser('wait', '--fn', "document.querySelector('.cp__emoji-icon-picker .ls-ep-section-title')?.textContent.includes('Matched') === true");
+  const second = evaluate("document.querySelectorAll('.ls-emoji-preview em-emoji')[1].id");
+  const colors = () => evaluate("Array.from(document.querySelectorAll('.ls-emoji-preview')).slice(0, 2).map(el => getComputedStyle(el).backgroundColor)");
+  const [active, idle] = colors();
+  assert.notEqual(active, idle);
+  browser('press', 'ArrowRight');
+  assert.deepEqual(colors(), [idle, active]);
+  browser('press', 'Enter');
+  browser('wait', '--fn', `document.querySelector('.ls-page-icon-btn em-emoji')?.id === '${second}'`);
+  browser('click', '.ls-page-icon-btn em-emoji');
+  button('Delete');
+});
+
 test('Icon color search stays usable and node results preserve contextual icons', () => {
   open();
   browser('open', `${origin.replace(/#.*$/, '')}#/page/Task`);
