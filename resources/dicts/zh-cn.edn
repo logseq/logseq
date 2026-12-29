@@ -2408,10 +2408,12 @@
  :view/results "结果："
  :view/unlinked-references "未链接的引用"
 
+ :view.filter/add "添加筛选条件"
  :view.filter/clear "清除筛选条件"
  :view.filter/custom-date "自定义日期"
  :view.filter/empty "空"
  :view.filter/filter "筛选"
+ :view.filter/filter-count "筛选（{1}）"
  :view.filter/from "从"
  :view.filter/is-empty "为空"
  :view.filter/is-not-empty "不为空"

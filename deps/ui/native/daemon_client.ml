@@ -1721,6 +1721,12 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
   | None, "thread-api/db-sync-list-remote-graphs", [_; _] ->
       if t.base_url = "" || not (graph_db_exists t.repo) then post_account_request t name args
       else post_invoke t.base_url name args
+  | None, ("thread-api/db-sync-start" | "thread-api/db-sync-stop"), _
+    when t.base_url = "" ->
+      (* The generic startup queue resolves immediately and flushes during
+         graph opening. RTC transitions must either reach the attached worker
+         or fail explicitly; otherwise callers cannot observe their outcome. *)
+      Js.Promise.reject (Failure "RTC control requires an attached graph worker")
   | None, "thread-api/validate-export", [_] -> post_account_request t name args
   | None, ("thread-api/scan-file-graph" | "thread-api/discard-file-graph-scan"), _ ->
       post_account_request t name args

@@ -2424,10 +2424,12 @@
  :view/results "Results:"
  :view/unlinked-references "Unlinked references"
 
+ :view.filter/add "Add filter"
  :view.filter/clear "Clear filters"
  :view.filter/custom-date "Custom date"
  :view.filter/empty "Empty"
  :view.filter/filter "Filter"
+ :view.filter/filter-count "Filter ({1})"
  :view.filter/from "from"
  :view.filter/is-empty "Is Empty"
  :view.filter/is-not-empty "Is Not Empty"
