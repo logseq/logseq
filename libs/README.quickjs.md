@@ -288,6 +288,47 @@ Each plugin ID and surface key identifies one reactive tree shared by all
 openings when using `UI.pane`. A pane and popup cannot share a key.
 Popup visibility and anchor operations reject pane keys.
 
+### Lay out the children of a column
+
+A native QuickJS plugin with `editor-command` can register a measured layout
+during activation. Check `logseq.baseInfo.workspace?.operations.includes('UI.registerLayout')`
+for host support. Register before publishing the view. Keys are unique within
+a plugin instance. This API does not change workspace panes or tabs.
+
+```ts
+await logseq.UI.registerLayout('pair', {
+  widths({ width, count }) {
+    return Array(count).fill(width >= 400 && count === 2 ? width / 2 : width)
+  },
+  layout({ width, sizes }) {
+    let height = 0
+    const frames = sizes.map((size, i) => {
+      const x = size.width < width ? i * size.width : 0
+      const y = x ? 0 : height
+      height = Math.max(height, y + size.height)
+      return { x, y, ...size }
+    })
+    return { height, frames }
+  },
+})
+await logseq.UI.pane({ key: 'notes', title: 'Notes' }, () =>
+  ui.column({ layout: 'pair' }, [ui.text('Inbox'), ui.text('Today')]))
+```
+
+The first call assigns a positive width to each visible child. The host
+measures each child at that width, then calls `layout` with the measurements
+in source order. Return one rectangle per child relative to the content box,
+with its allocated width and at least its measured height. Include gaps in
+the coordinates. Use logical pixels and keep all rectangles inside the
+reported bounds. The host retains control identity, focus and painting.
+
+Both callbacks must be pure, synchronous and independent of state changes.
+Use the inputs to compute each result. They share a 5 ms JavaScript budget
+per window frame, including repeat measurements. Avoid host calls and promises.
+An empty column skips the callbacks. A column accepts at most 512 children.
+Invalid output, missing runtime callbacks and timeouts use the ordinary
+column and its authored gap. An unregistered key rejects the UI update.
+
 ### Give each opening its own state
 
 ```ts

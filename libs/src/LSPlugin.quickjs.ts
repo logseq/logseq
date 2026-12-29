@@ -195,7 +195,21 @@ export interface FooterPresentation {
   readonly showIntervals: boolean
 }
 
+export interface LayoutSize { readonly width: number; readonly height: number }
+export interface LayoutFrame extends LayoutSize { readonly x: number; readonly y: number }
+/** Pure synchronous callbacks. Coordinates are logical units in child order. */
+export interface ColumnLayout {
+  widths(input: { width: number; count: number }): readonly number[]
+  layout(input: { width: number; sizes: readonly LayoutSize[] }): {
+    height: number
+    frames: readonly LayoutFrame[]
+  }
+}
+
 type WorkspaceRequests = {
+  'ui.layout': {
+    [K in keyof ColumnLayout]: { method: K; input: Parameters<ColumnLayout[K]>[0] }
+  }[keyof ColumnLayout]
   layout: {
     [K in keyof LayoutProvider]: { method: K; input: Parameters<LayoutProvider[K]>[0] }
   }[keyof LayoutProvider]
@@ -1380,10 +1394,11 @@ const stackKeys = ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'ma
   'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth',
   'height', 'widthViewport', 'heightViewport', 'shrink', 'children']
 const rowKeys = [...stackKeys, 'flexWrap']
+const columnKeys = [...stackKeys, 'layout']
 
 function stack(kind: 'row' | 'column', props: RowProps | UiTree[], children?: UiTree[]): UiTree {
   if (Array.isArray(props)) return frozenNode(kind, { children: props })
-  checkedKeys(props, kind === 'row' ? rowKeys : stackKeys)
+  checkedKeys(props, kind === 'row' ? rowKeys : columnKeys)
   if (props.flexWrap !== undefined && typeof props.flexWrap !== 'boolean' && !stateRefs.has(props.flexWrap))
     throw new TypeError('row.flexWrap must be a boolean')
   for (const key of ['width', 'maxWidth', 'height'] as const) {
@@ -1544,7 +1559,7 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['label', 'url'])
     return frozenNode('link', props as UiProps)
   },
-  column(props: StackProps | UiTree[], children?: UiTree[]): UiTree {
+  column(props: (StackProps & { layout?: string }) | UiTree[], children?: UiTree[]): UiTree {
     return stack('column', props, children)
   },
   row(props: RowProps | UiTree[], children?: UiTree[]): UiTree {
@@ -3014,6 +3029,13 @@ export const logseq = surface({
     },
   }),
   UI: surface({
+    /** Register before publishing a column with this key. Requires editor-command. */
+    registerLayout(key: string, provider: ColumnLayout): Promise<void> {
+      if (!provider || typeof provider.widths !== 'function' || typeof provider.layout !== 'function')
+        failure('Invalid_request')
+      return call(host => host.registerWorkspaceProvider('ui.layout', surfaceKey(key), request =>
+        request.method === 'widths' ? provider.widths(request.input) : provider.layout(request.input)))
+    },
     /* Write plain text to the host clipboard. The host owns clipboard
        permission/policy; the plugin only supplies text. */
     async writeClipboardText(text: string): Promise<void> {

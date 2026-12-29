@@ -463,15 +463,21 @@ let remote_image_grant session source =
         if matching = [] then None else Some (List.exists Fun.id matching)
 
 exception Invalid_image
+exception Unregistered_layout
+
+let column_layout session key =
+  List.find_map (function
+    | `Column_layout, (registered, callback) when key = registered -> Some callback
+    | _ -> None) session.providers
 
 (* Images are validated where the tree enters the host because the wire
    tree itself cannot express the plugin's network grant. The accepted
    tree carries only the resulting private-connection bit; the renderer
    forwards that bit to the platform image loader, which therefore never
    has to trust a plugin-supplied policy field. *)
-let rec authorize_images session node =
+let rec authorize_tree session node =
   let open Plugin_ui in
-  let children values = Array.map (authorize_images session) values in
+  let children values = Array.map (authorize_tree session) values in
   match node with
   | Image image ->
       (match remote_image_grant session image.image_source with
@@ -486,11 +492,16 @@ let rec authorize_images session node =
   | Button record -> Button { record with children = children record.children }
   | Overlay record -> Overlay { record with children = children record.children }
   | Grid record -> Grid { record with children = children record.children }
-  | Column record -> Column { record with children = children record.children }
+  | Column record ->
+      let layout = Option.map (fun key ->
+        match column_layout session key with
+        | Some callback -> layout_token callback
+        | None -> raise Unregistered_layout) record.layout in
+      Column { record with layout; children = children record.children }
   | Row record -> Row { record with children = children record.children }
-  | Aligned record -> Aligned { record with child = authorize_images session record.child }
-  | Hoverable record -> Hoverable { record with child = authorize_images session record.child }
-  | Scroll record -> Scroll { record with child = authorize_images session record.child }
+  | Aligned record -> Aligned { record with child = authorize_tree session record.child }
+  | Hoverable record -> Hoverable { record with child = authorize_tree session record.child }
+  | Scroll record -> Scroll { record with child = authorize_tree session record.child }
   | Canvas record ->
       Canvas
         { record with
@@ -498,7 +509,7 @@ let rec authorize_images session node =
             Array.map
               (function
                 | Canvas_node child ->
-                    Canvas_node { child with child = authorize_images session child.child }
+                    Canvas_node { child with child = authorize_tree session child.child }
                 | Canvas_path _ as path -> path)
               record.children }
   | Rich_text { runs } ->
@@ -514,9 +525,9 @@ let rec authorize_images session node =
                 | (Inline_text _ | Inline_link _) as run -> run)
               runs }
   | Drop_target target ->
-      Drop_target { target with target_child = authorize_images session target.target_child }
+      Drop_target { target with target_child = authorize_tree session target.target_child }
   | Drag_source source ->
-      Drag_source { source with source_child = authorize_images session source.source_child }
+      Drag_source { source with source_child = authorize_tree session source.source_child }
   | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ -> node
 
@@ -895,7 +906,7 @@ let remote_media_url url =
 (* Tree media walks. The first collects the distinct remote sources the
    player would stream; the second rewrites them to their validated final
    redirect targets after brokered resolution. Both mirror the recursion of
-   authorize_images exactly — every container carrying children appears in
+   authorize_tree exactly — every container carrying children appears in
    all three or a media node nested there would escape the policy. *)
 let rec collect_media_sources acc node =
   let open Plugin_ui in
@@ -1151,6 +1162,7 @@ let service t invocation request =
         if not session.registering then Error Unsupported
         else if not (valid_surface_key key) ||
                 (match kind with
+                 | `Column_layout -> Option.is_some (column_layout session key)
                  | `Sidebar -> has_sidebar session
                  | `Layout | `Tab | `Answer_footer -> List.mem_assoc kind session.providers)
         then Error Invalid_request
@@ -1200,8 +1212,10 @@ let service t invocation request =
         match Plugin_ui.decode tree with
         | Error error -> Error error
         | Ok node -> (
-            try Ok (authorize_images session node)
-            with Invalid_image -> Error Plugin_ui.Invalid_url)
+            try Ok (authorize_tree session node)
+            with
+            | Invalid_image -> Error Plugin_ui.Invalid_url
+            | Unregistered_layout -> Error (Plugin_ui.Invalid_field "layout"))
       in
       let store node =
         (* A hide supersedes an in-flight publication before the queued

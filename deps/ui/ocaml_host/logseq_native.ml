@@ -2922,11 +2922,19 @@ let () =
       !win_w - int_of_float (floor (r.x /. !scale_cell)))
       (shifted_layout_rect id) in
   let layout_engine = ref None in
+  let plugin_layout = Plugin_layout.create ~now:perf_s in
   let module Timed_layout = struct
     include Lui_layout
 
     let create () =
       let layout = Lui_layout.create () in
+      Lui_layout.set_custom_layout_provider layout
+        ~on_error:(fun id _ -> log "Plugin column %d used fallback layout" id)
+        (Some (fun id ->
+          Option.map (fun token ->
+            { Lui_layout.sizing = (fun _ -> Lui.Custom_layout.Constrained);
+              algorithm = (fun _ -> Plugin_layout.algorithm plugin_layout token) })
+            (Lui_query.data_attr (store_of ()) id "data-plugin-layout")));
       layout_engine := Some layout;
       layout
 
@@ -4453,6 +4461,7 @@ let () =
         | PointerLeave _ -> "PointerLeave"
         | ContextMenuPress _ -> "ContextMenuPress"
         | FrameChanged _ -> "FrameChanged"
+        | EnvironmentChanged _ -> "EnvironmentChanged"
         | ScrollPhase _ -> "ScrollPhase"
         | Load _ -> "Load"
         | ExtensionEvent (_, tag, _, _) -> "ExtensionEvent:" ^ tag
@@ -8927,6 +8936,8 @@ let () =
           (List.length (Lui_host.scene host).Lui_scene.ops)))
   in
   let repaint_exposed () =
+    (* The display link can present several frames while SDL waits. *)
+    Plugin_layout.begin_frame plugin_layout;
     let started = perf_s () in
     Host_interaction.advance_frame ui host ~now:started
       ~reduced_motion:(Native_window.reduced_motion () || Pane_driver_host.changing_layout ());
@@ -9066,6 +9077,7 @@ let () =
     Option.iter Lui_ax_windows.detach ax_window;
     finish_diagnostics ()) (fun () ->
   let run_frame () =
+    Plugin_layout.begin_frame plugin_layout;
     (match !live_resize_error with
      | Some exn -> raise exn
      | None -> ());
