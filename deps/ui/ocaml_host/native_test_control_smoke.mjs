@@ -79,11 +79,11 @@ if (!settings && !quickCapture && process.platform === 'linux') {
     await activate();
     const status = await until(`${description} to open detached Settings`, async () => {
       const status = await settingsStatus();
-      return status?.open && status.repo === state.repo && status;
+      return status?.open && status.presented && status.repo === state.repo && status;
     });
     await delay(150);
     assert.equal((await settingsStatus())?.pid, status.pid,
-      `${description} should leave the detached Settings process alive`);
+      `${description} should leave the presented Settings process alive`);
   };
 
   await expectActivation('Ctrl+, outside editing', () => key(',', ['Ctrl']));

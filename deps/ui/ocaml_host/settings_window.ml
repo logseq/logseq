@@ -1,15 +1,15 @@
 (* The parent owns the desktop server. Only status, switch values
    and commands cross the pipe. Preferences stay in the locked profile. *)
 
-type child = { pid : int; repo : string; control : Unix.file_descr }
+type child = { pid : int; repo : string; control : Unix.file_descr; mutable presented : bool }
 
-type status = Closed | Open of { pid : int; repo : string }
+type status = Closed | Open of { pid : int; repo : string; presented : bool }
 
 let current : child option ref = ref None
 
 let status () =
   match !current with
-  | Some child -> Open { pid = child.pid; repo = child.repo }
+  | Some child -> Open { pid = child.pid; repo = child.repo; presented = child.presented }
   | None -> Closed
 
 let repo =
@@ -59,12 +59,21 @@ let refresh_config repo =
 
 let notify event = Printf.printf "settings:%s\n%!" event
 let recording = ref false
+let activation_requested = ref false
+let presented_reported = ref false
 
 let report_recording ~focused =
   let active = focused && Keyboard_capture.active () in
   if active <> !recording then begin
     recording := active;
     notify ("recording:" ^ string_of_bool active)
+  end
+
+let report_frame ~focused ~frame =
+  report_recording ~focused;
+  if is_child && !activation_requested && frame >= 2 && not !presented_reported then begin
+    presented_reported := true;
+    notify "presented"
   end
 
 let disconnect child =
@@ -110,7 +119,7 @@ let spawn ?(prepare = false) ~activate ~prepare_pipe repo =
           (["--settings-window"; repo] @ if prepare then ["--prepare-settings"] else []))
     with error -> Unix.close notifications; Unix.close control; raise error
   in
-  let child = {pid; repo; control} in
+  let child = {pid; repo; control; presented = false} in
   current := Some child;
   read_lines (Unix.in_channel_of_descr notifications)
     ~line:(function
@@ -121,6 +130,7 @@ let spawn ?(prepare = false) ~activate ~prepare_pipe repo =
       | "settings:theme" -> Plugin_packages.refresh_active_theme ()
       | command when !current = Some child ->
           (match String.split_on_char ':' command with
+           | ["settings"; "presented"] -> child.presented <- true
            | ["settings"; "recording"; active] -> recording := bool_of_string active
            | ["settings"; "http"; value] ->
                let service = server () in
@@ -175,6 +185,7 @@ let install ~accessory_enabled ~prepare_pipe ~raise_window ~quit ~control =
       else None in
     let visit tab =
       Option.iter Host.clear_timeout expiry;
+      activation_requested := true;
       Daemon_client.boot_mark "settings requested";
       Option.iter (fun name ->
         if (Runtime.model ()).Model.phase = Model.Ready then Settings_state.set_tab name

@@ -291,8 +291,8 @@ directory. Startup fails if a socket already occupies that path.
 Child windows use the same isolated profile. The socket belongs to the
 host process started with the opt-in. The main host's `state` response
 reports the detached Settings child as `settingsWindow` with `open`,
-`pid` and `repo` fields, because that window is a separate process and
-does not appear in the main window's semantic tree.
+`presented`, `pid` and `repo` fields, because that window is a separate
+process and does not appear in the main window's semantic tree.
 
 After building the host and worker, run this from the repository root in
 an X11 session. For a private display, run the shell under
