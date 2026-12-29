@@ -2486,24 +2486,46 @@
       (with-delete-clients (partial exercise-delete-history! kind history interrupted?)))))
 
 (deftest committed-delete-keeps-offline-writes-in-failed-history-test
-  (doseq [kind [:edit :insert]]
-    (testing (name kind)
+  (doseq [kind [:edit :insert]
+          interrupted? [false true]]
+    (testing (str kind " interrupted=" interrupted?)
       (with-delete-clients
         (fn [{:keys [server db a b block root leaf sibling restart!]}]
           (remote-subtree-change! (:conn @a) kind leaf sibling)
-          (let [[pending] (sync-apply/pending-txs repo-a)]
+          (let [[pending] (sync-apply/pending-txs repo-a)
+                title (if (= kind :edit) "remote edit" "remote child")
+                changed (if (= kind :edit)
+                          leaf
+                          (:block/uuid (first (ldb/get-children (block (:conn @a) leaf)))))]
             (is (seq (:tx pending)))
+            (is (uuid? changed))
+            (is (= title (:block/title (block (:conn @a) changed))))
+            (when interrupted?
+              (update-title! (:conn b) sibling "first pull")
+              (sync-loop! server [b])
+              (pull-before-disconnect! server @a))
             (restart!)
             (delete-block! (:conn b) root)
             (sync-loop! server [b])
             (is (nil? (block db root)))
-            (sync-loop! server [b @a])
-            (restart!)
-            (is (= 1 (client-op/get-failed-local-tx-count repo-a)))
-            (is (= pending (client-op/get-local-tx-entry repo-a (:tx-id pending))))
-            (is (empty? (sync-apply/pending-txs repo-a)))
-            (doseq [conn [db (:conn @a) (:conn b)]]
-              (is (nil? (block conn leaf))))))))))
+            (let [queued (client-op/get-local-tx-entry repo-a (:tx-id pending))]
+              (is (some (fn [[operation _ attr value]]
+                          (and (= operation :db/add) (= attr :block/title) (= value title)))
+                        (:tx queued)))
+              (sync-loop! server [b @a])
+              (restart!)
+              (update-title! (:conn @a) sibling "after restart")
+              (sync-loop! server [@a b])
+              (is (= 1 (client-op/get-failed-local-tx-count repo-a)))
+              (is (= queued (client-op/get-local-tx-entry repo-a (:tx-id pending))))
+              (doseq [repo [repo-a repo-b]]
+                (is (empty? (sync-apply/pending-txs repo)))
+                (is (= (:t @server) (client-op/get-local-tx repo))))
+              (doseq [conn [db (:conn @a) (:conn b)]]
+                (is (nil? (block conn root)))
+                (is (nil? (block conn leaf)))
+                (is (nil? (block conn changed)))
+                (is (= "after restart" (:block/title (block conn sibling))))))))))))
 
 (deftest independent-clients-faults-test
   (let [seed (or (env-seed) default-seed)]
