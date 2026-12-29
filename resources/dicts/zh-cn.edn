@@ -1396,6 +1396,7 @@
  :page/delete "删除本页"
  :page/go-back-home "返回首页"
  :page/hide-properties "收起属性"
+ :page/history "页面历史"
  :page/local-storage "本地存储"
  :page/logseq-is-having-a-problem "Logseq 遇到了问题。请按以下安全步骤依次尝试恢复："
  :page/make-private "导出 HTML 时取消发布本页面"

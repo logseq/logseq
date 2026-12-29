@@ -1410,6 +1410,7 @@
  :page/delete "Delete page"
  :page/go-back-home "Go back home"
  :page/hide-properties "Hide properties"
+ :page/history "Page history"
  :page/local-storage "local storage"
  :page/logseq-is-having-a-problem "Logseq is having a problem. To try to get it back to a working state, please try the following safe steps in order:"
  :page/make-private "Make it private"

@@ -179,7 +179,7 @@ let page_items (p : Model.page) =
   let history =
     match p.page_uuid with
     | Some uuid ->
-        [ icon_item "history" (I18n.t "page.history/time-machine") "history" (fun () ->
+        [ icon_item "history" (I18n.t "page/history") "history" (fun () ->
               Runtime.send (Action.Page_menu_set None);
               let current_uuid =
                 match (Runtime.model ()).Model.route_page with
