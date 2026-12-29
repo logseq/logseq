@@ -352,6 +352,59 @@ test('native error notifications can be copied and survive dismissal in the log'
     assert.equal(log().split(message).length - 1, 1);
   }));
 
+test('arrow navigation reveals both ends of an ordinary page', () =>
+  withApi(async ({ fixture, api, state }) => {
+    const send = (op, args) => request(fixture, op, args);
+    const key = key => send('key', { key });
+    const visible = async identifier =>
+      (await send('tree', { visible: true, target: { identifier } })).nodes[0]?.rect;
+    const page = await api('Editor.createPage', 'Outlining', {}, { redirect: false });
+    const { blocks } = await api('cli.insertBlockTree', {
+      targetId: page.uuid, blocks: Array.from({ length: 48 }, (_, i) => ({ title: 'Item ' + i })),
+    });
+    await send('navigate', { path: '#/page/Outlining' });
+    const first = blocks[0].uuid, last = blocks.at(-1).uuid;
+    const row = uuid => visible('ls-block-' + uuid);
+    const start = await waitFor('first block', 5000, () => row(first));
+    const port = await visible('main-content-container');
+    await send('click', { target: { identifier: 'block-content-' + first } });
+    for (const editing of [true, false]) {
+      if (!editing) await key('Escape');
+      const at = uuid => waitFor('active block ' + uuid, 5000, async () => {
+        const s = await state();
+        return (editing ? s.editing?.uuid === uuid : s.selected.includes(uuid)) && row(uuid);
+      });
+      await at(first);
+      for (let i = 1; i < blocks.length; ++i) await key('Down');
+      await at(last);
+      await send('wait');
+      const end = await row(last);
+      assert.ok(end.y + end.height < port.y + port.height, 'Show the space after the last block');
+      for (let i = 1; i < blocks.length; ++i) await key('Up');
+      await at(first);
+      await send('wait');
+      assert.equal((await row(first)).y, start.y, 'Bring the page heading back into view');
+    }
+  }));
+
+test('moving down into a block taller than the viewport keeps its first line visible', () =>
+  withApi(async ({ fixture, api, state }) => {
+    const send = (op, args) => request(fixture, op, args);
+    const page = await api('Editor.createPage', 'Long block', {}, { redirect: false });
+    const first = await api('Editor.appendBlockInPage', page.uuid, 'Start');
+    const last = await api('Editor.appendBlockInPage', page.uuid, 'Long paragraph '.repeat(400));
+    await send('navigate', { path: '#/page/Long%20block' });
+    const visible = async identifier =>
+      (await send('tree', { visible: true, target: { identifier } })).nodes.length > 0;
+    await waitFor('first block', 5000, () => visible('block-content-' + first.uuid));
+    await send('click', { target: { identifier: 'block-content-' + first.uuid } });
+    await waitFor('editing the first block', 5000, async () => (await state()).editing?.uuid === first.uuid);
+    await send('key', { key: 'Down' });
+    await waitFor('editing the long block', 5000, async () => (await state()).editing?.uuid === last.uuid);
+    await send('wait');
+    assert.ok(await visible('dot-' + last.uuid), 'The first line of the editor must stay on screen');
+  }));
+
 test('arrows navigate the page title, block, text and URL properties in display order', () =>
   withApi(async ({ fixture, api, state }) => {
     const send = (op, args) => request(fixture, op, args);
@@ -372,7 +425,7 @@ test('arrows navigate the page title, block, text and URL properties in display 
       const nodes = await tree();
       return row(nodes, text) && nodes;
     });
-    assert.match(row(nodes, first).transition, /background-color 0.2s/);
+    assert.equal(row(nodes, first).transition, 'transform 0.3s ease');
     assert.equal(row(nodes, text).transition, row(nodes, first).transition);
     await send('click', { target: { identifier: 'block-content-' + first.uuid } });
     const editing = (block, caret) => waitFor('editing ' + block.uuid, 5000, async () => {
@@ -993,3 +1046,55 @@ test('native-reference-breadcrumbs', () => withApi(async ({ api, fixture, state 
     });
   }
 }));
+
+test('history back from a zoomed block keeps typing on the containing page', () =>
+  withApi(async ({ fixture, api, state }) => {
+    const send = (op, args) => request(fixture, op, args);
+    const mac = process.platform === 'darwin';
+    const page = await api('Editor.createPage', 'Zoom', {}, { redirect: false });
+    const block = await api('Editor.appendBlockInPage', page.uuid, 'note');
+    const target = { identifier: 'block-content-' + block.uuid };
+    await send('navigate', { path: '#/page/Zoom' });
+    await waitFor('block on page', 5000, async () => (await send('tree', { visible: true, target })).nodes.length);
+    await send('click', { target });
+    await waitFor('block editor', 5000, async () => (await state()).editing?.caret === 4);
+    await send('key', mac ? { key: '.', modifiers: ['Meta'] } : { key: 'Right', modifiers: ['Alt'] });
+    await waitFor('zoomed editor', 5000, async () => {
+      const { page: zoomed, editing } = await state();
+      return zoomed?.uuid === block.uuid && editing?.uuid === block.uuid;
+    });
+    await send('key', { key: '[', modifiers: [mac ? 'Meta' : 'Ctrl'] });
+    await waitFor('return to page', 5000, async () => (await state()).page?.uuid === page.uuid);
+    await send('wait');
+    await send('type', { text: 's' });
+    await waitFor('typing in the original block', 5000, async () => {
+      const { editing } = await state();
+      return editing?.uuid === block.uuid && editing.text === 'notes';
+    });
+  }));
+
+test('history back from a zoomed block selects the folded ancestor of a hidden editor', () =>
+  withApi(async ({ fixture, api, state }) => {
+    const send = (op, args) => request(fixture, op, args);
+    const mac = process.platform === 'darwin';
+    const page = await api('Editor.createPage', 'Fold', {}, { redirect: false });
+    const parent = await api('Editor.appendBlockInPage', page.uuid, 'Parent');
+    const [child] = await api('Editor.insertBatchBlock', parent.uuid, [{ content: 'Child' }]);
+    const childVisible = async () =>
+      (await send('tree', { visible: true, target: { identifier: 'ls-block-' + child.uuid } })).nodes.length;
+    await send('navigate', { path: '#/page/Fold' });
+    await waitFor('visible child', 5000, childVisible);
+    await send('click', { target: { identifier: 'control-' + parent.uuid } });
+    await waitFor('folded parent', 5000, async () => !await childVisible());
+    await send('wait');
+    await send('click', { target: { identifier: 'block-content-' + parent.uuid } });
+    await waitFor('editing parent', 5000, async () => (await state()).editing?.uuid === parent.uuid);
+    await send('key', mac ? { key: '.', modifiers: ['Meta'] } : { key: 'Right', modifiers: ['Alt'] });
+    await waitFor('expanded zoom', 5000, childVisible);
+    await send('key', { key: 'Down' });
+    await waitFor('editing child', 5000, async () => (await state()).editing?.uuid === child.uuid);
+    await send('key', { key: '[', modifiers: [mac ? 'Meta' : 'Ctrl'] });
+    await waitFor('return to folded parent', 5000, async () => (await state()).selected.includes(parent.uuid));
+    assert.ok(!(await state()).editing);
+    assert.equal(await childVisible(), 0);
+  }));

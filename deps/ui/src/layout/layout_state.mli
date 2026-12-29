@@ -67,7 +67,7 @@ val columns : L.t -> preview option -> (L.id * float) list
 val show_preview : t -> preview option -> unit
 val reveal_pane : L.id -> unit
 val focus : t -> L.id -> unit
-val focus_pane_offset : t -> int -> unit
+val focus_pane_offset : t -> int -> switch:(source:int -> target:int -> navigating:bool -> bool) -> unit
 val set_scroll : t -> L.id -> float -> unit
 val open_floating :
   t -> L.payload -> x:float -> y:float -> w:float -> h:float -> unit
