@@ -30,13 +30,19 @@ let katex_register_pending id display =
 let katex_ready () : bool =
   [%mel.raw "!!(window.katex && window.katex.render)"]
 
-let katex_render : D.el -> string -> bool -> unit =
+let katex_render : D.el -> string -> bool -> string -> unit =
   [%mel.raw
-    "function (el, tex, display) {\n\
+    "function (el, tex, display, errorColor) {\n\
     \  try {\n\
     \    window.katex.render(tex, el,\n\
-    \      {displayMode: display, throwOnError: false, strict: false});\n\
-    \  } catch (e) { console.error(e) }\n\
+    \      {displayMode: display, throwOnError: true, strict: false});\n\
+    \  } catch (e) {\n\
+    \    if (e && String(e.message || e).indexOf('KaTeX parse error:') >= 0) {\n\
+    \      el.textContent = tex;\n\
+    \      el.style.color = errorColor;\n\
+    \      el.style.whiteSpace = 'pre-wrap';\n\
+    \    } else console.error(e)\n\
+    \  }\n\
     \  }"]
 
 let inject_script : string -> unit Js.Promise.t =
@@ -176,7 +182,7 @@ let rec render_katex_one el =
       | Ready ->
           if katex_ready () then (
             Hashtbl.remove pending_display id;
-            katex_render el tex display)
+            katex_render el tex display Ui_theme.Semantic.danger_text)
       | Idle | Loading -> load_katex ())
 
 and render_scan roots =

@@ -159,6 +159,7 @@ val set_pv : t -> pv option -> unit
 val restore_cm_focus : unit -> unit
 val invalidate_ac : t -> unit
 val close_ac : t -> unit
+val dismiss_ac : t -> unit
 val close_ac_attached : string -> unit
 val close_cm : t -> unit
 val highlight_cm : t -> cm_highlight option -> unit
@@ -276,12 +277,14 @@ val open_cm :
   ?allow_delete:bool ->
   ?occurrence_id:string option ->
   ?occurrence_type:string option ->
+  ?keyboard:bool ->
   t ->
   scope:string ->
   ax:float ->
   atop:float -> abot:float -> block_id:string -> multi:bool -> unit
 val open_cm_edit :
   ?math_tex:string ->
+  ?keyboard:bool ->
   t ->
   scope:string ->
   ax:float -> atop:float -> abot:float -> block_id:string -> unit

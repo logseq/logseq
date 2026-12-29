@@ -5,4 +5,4 @@
  (name logseq_ui_contracts_web)
  (wrapped false)
  (modes melange)
- (libraries lui moji-melange))
+ (libraries (re_export ocaml-signal) (re_export lui) moji-melange))

@@ -9,6 +9,12 @@ type section =
   ; is_last : bool
   }
 
+(* A zoomed page includes its own root. Split panes need not share the route. *)
+let zoom_root (page : Model.page) =
+  match page.page_uuid, page.page_blocks with
+  | Some uuid, [root] when root.block_uuid = Some uuid -> Some uuid
+  | _ -> None
+
 type ancestor = { ancestor_block : Model.block; ancestor_scope : string }
 
 (* Keep page identity here. A retained block row must not hold an old copy

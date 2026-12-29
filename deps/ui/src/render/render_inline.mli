@@ -24,11 +24,12 @@ type ref_meta = {
 val ref_meta_properties : Wire.t list
 val plain_ref_meta : string -> bool -> bool -> ref_meta
 val is_inline_media : string -> bool
-type asset_reference = Preview | Inline_reference | Standalone_reference
+type asset_reference = Preview | Inline_reference | Standalone_reference | Editor_reference
 val nested_asset_context : asset_reference -> asset_reference
 val image_reference : asset_reference -> title:string -> Lui_elements.t -> Lui_elements.t
 val inline_asset_renderer :
   (asset_reference -> string -> Model.block -> Lui_elements.t) option ref
+val render_asset : asset_reference -> string -> Model.block -> Lui_elements.t
 type pull_cache = {
   c_name_uuid : (string, string) Hashtbl.t;
   c_uuid_meta : (string, ref_meta) Hashtbl.t;

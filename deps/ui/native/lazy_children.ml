@@ -198,8 +198,9 @@ type window_bounds =
   ; pinned : string list }
 
 type window_view =
-  { update : rect_of:(int -> (float * float * float) option)
-      -> height:float -> top:float -> pinned:(int -> bool) -> reveal:(int -> unit)
+  { mounted_target : scope:string -> string -> int option
+  ; update : rect_of:(int -> (float * float * float) option)
+      -> height:float -> top:float -> pinned:(int -> bool) -> reveal:(int * [ `Start | `End ] option -> unit)
       -> anchor:([ `Row of int | `End of int ] -> unit) -> at_end:bool -> fast:bool -> bool
   ; export_begin : unit -> unit
   ; export_end : unit -> unit }
@@ -207,7 +208,10 @@ type window_view =
 let windows : window_view list ref = ref []
 let windowed_rows_enabled = ref false
 
-let enable_windowed_rows () = windowed_rows_enabled := true
+let enable_windowed_rows ~before_move =
+  windowed_rows_enabled := true;
+  Editor_state.before_row_move := (fun ~scope uuid ->
+    before_move (List.find_map (fun view -> view.mounted_target ~scope uuid) !windows))
 
 let update_windows ?(at_end = false) ?(fast = false) ?(top = 0.) ?(anchor = ignore) ~rect_of ~height ~pinned ~reveal () =
   let changed = List.fold_left (fun changed view ->
@@ -526,12 +530,26 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
   let contains id = Outliner_projection.contains (Signal.get source) id in
   let measured_width = ref 0. in
   let previous_viewport_start = ref 0. in
-  (* Selection follows the first line. Revealing the entire row would
+  (* The pane owns its outline independently of the active route. Use
+     projected rows, since the next sibling may still be a virtual gap. *)
+  let page_body () =
+    match (Signal.get source).sections with
+    | [section] when not journals -> section.body
+    | _ -> [] in
+  let outline_edge id =
+    match page_body () with
+    | first :: rest ->
+        if key first.entries.(0) = id then Some `Start
+        else
+          let tail = (List.fold_left (fun _ chunk -> chunk) first rest).entries in
+          if key tail.(Array.length tail - 1) = id then Some `End else None
+    | _ -> None in
+  (* Selection and pre-focus navigation follow the first line. Revealing the entire row would
      scroll past an already visible bullet on tall blocks and queries. *)
   let reveal_node id row =
     let node = canonical row.node in
     match Outliner_projection.row_for_key (Signal.get source) id with
-    | Some (Block {block = {block_uuid = Some uuid; _}; _}) when Editor_state.is_selected uuid ->
+    | Some (Block {block = {block_uuid = Some uuid; _}; _}) when Editor_state.is_selected uuid || page_body () <> [] ->
         let root = Js.Json.JObject ["node-id", Js.Json.JNumber (float node)] in
         Option.bind (Dom_ext.query_selector root ".block-control-wrap") Dom_ext.node_id_of
         |> Option.value ~default:node
@@ -541,7 +559,7 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
     | Some row when row.laid_out ->
         if Signal.get_state requested <> None then Signal.set requested None;
         let node = reveal_node id row in
-        Dom_ext.el_scroll_into_view
+        Dom_ext.el_scroll_into_view ?edge:(outline_edge id)
           (Js.Json.JObject ["node-id", Js.Json.JNumber (float node)]);
         true
     | _ when contains id ->
@@ -573,7 +591,7 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
            | Some row ->
                let node = canonical row.node in
                (match rect_of node with
-                | Some (_,w,h) when w>0. && h>0. -> reveal (reveal_node id row); true
+                | Some (_,w,h) when w>0. && h>0. -> reveal (reveal_node id row, outline_edge id); true
                 | _ -> false)
            | None -> not (contains id)) in
     if request_finished then Signal.set requested None;
@@ -736,7 +754,10 @@ let window_rows ?can_preview_journal ?can_preview_measured ~preview_row ~mount ~
       | None -> ()
     end
   in
-  let view = {update; export_begin; export_end} in
+  let mounted_target ~scope uuid =
+    Option.bind (Outliner_projection.key_for_uuid (Signal.get source) ~scope ~uuid)
+      (fun id -> Option.map (reveal_node id) (Hashtbl.find_opt mounted id)) in
+  let view = {mounted_target; update; export_begin; export_end} in
   windows := view :: !windows;
   Signal.on_dispose ctx.ui_scope (fun () ->
     windows := List.filter (fun registered -> registered != view) !windows);

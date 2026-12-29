@@ -45,6 +45,7 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   Quick_add_state.ensure ctx;
   Editor_state.ensure ctx;
+  Editor_state.bind_edit_markup ctx.ui_scope (Quick_add_state.signal ());
   let focus_last_block () =
     match List.rev (Quick_add_state.value ()).Quick_add_state.blocks with
     | last :: _ ->

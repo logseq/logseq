@@ -246,6 +246,7 @@ module Contrast : sig
 
   type rgb = { r : int; g : int; b : int }
 
+  val hsl_to_rgb : float -> float -> float -> int * int * int
   val parse_rgb : string -> rgb option
   val hex_of_rgb : rgb -> string
   val mix_hex : string -> string -> float -> string
@@ -322,4 +323,6 @@ val to_service : snapshot -> Ui_services.theme_snapshot
 (** Deliver the snapshot for the effective mode string ("dark"/"light")
     through [Ui_services.theme_apply_snapshot]. Unknown modes raise. *)
 val on_apply : (string -> unit) -> unit
+val valid_accent : string -> bool
+val apply_accent : string -> unit
 val apply : string -> unit

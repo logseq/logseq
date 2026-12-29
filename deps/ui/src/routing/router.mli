@@ -50,6 +50,9 @@ module SSet :
 val parse_path : string -> Model.route
 val parse_hash : unit -> Model.route
 val repo : unit -> string
+val fetch_block_zoom :
+  ?publish_collapsed:(current:(unit -> bool) -> Editor_state.String_set.t -> unit) ->
+  current:(unit -> bool) -> source_repo:string -> string -> Model.page option Js.Promise.t
 val jump_to_anchor : string -> unit
 val fetch_refs_blocks :
   ?source_repo:string -> Model.page -> Model.block list Js.Promise.t

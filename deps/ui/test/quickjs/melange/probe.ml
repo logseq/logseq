@@ -68,6 +68,9 @@ let run key path exercise =
         if actual <> labels then failwith (key ^ ": " ^ String.concat ", " actual) in
       let press ?(args = Json.Object []) label =
         let slot = Option.get (List.assoc label (read ())) in
+        let descriptor, _ = List.find (fun (d, _) -> surface_key d = key)
+            (Broker.surfaces broker session) in
+        let slot, args = surface_event descriptor ~slot ~args in
         let callback = get (Runtime.event_callback runtime slot) in
         let program = await runtime (Runtime.invoke_event runtime (invoke ()) callback args) in
         if actions program <> [] then failwith "Unexpected editor action" in

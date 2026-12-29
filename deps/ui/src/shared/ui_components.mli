@@ -572,6 +572,7 @@ val toolbar_button :
   ?icon_signal:Lui_elements.icon Signal.signal ->
   ?icon_placement:Lui_elements.icon_placement ->
   ?label:string ->
+  ?label_signal:string Signal.signal ->
   ?size:Lui_elements.button_size ->
   ?style:Lui_elements.Slot_style.text_caps Lui_elements.Slot_style.t ->
   ?key:string ->

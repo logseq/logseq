@@ -5,4 +5,4 @@
  (name logseq_ui_contracts)
  (wrapped false)
  (modes byte native)
- (libraries lui moji))
+ (libraries (re_export ocaml-signal) (re_export lui) moji))

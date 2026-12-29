@@ -32,11 +32,6 @@ type parsed =
   ; canon : Wire.t SMap.t
   ; deleted : SSet.t
   ; patches : patch SMap.t
-  ; affected : Wire.t list
-      (** the worker's affected-keys ([tag] / [tag value] vectors —
-          render_affected_keys.ml): which resources this tx can
-          invalidate. Sync subs gate on these instead of refetching
-          on every batch *)
   }
 
 let uuid_pairs (w : Wire.t) : (string * Wire.t) list =
@@ -62,14 +57,22 @@ let pair_items (w : Wire.t) : (string * string) list =
       | _ -> None)
     (Wire.elems w)
 
-let parse (delta : Wire.t) : parsed option =
+(* Revision checks and subscription invalidation only need the envelope.
+   Keep the same required fields as a full splice without indexing rows. *)
+let delta_fields delta =
   match
     ( Wire.map_get_int delta "rev"
     , Wire.get delta "blocks"
     , Wire.get delta "deleted"
     , Wire.get delta "children" )
   with
-  | Some rev, Some blocks_w, Some deleted_w, Some children_w ->
+  | Some rev, Some blocks, Some deleted, Some children ->
+      Some (rev, blocks, deleted, children)
+  | _ -> None
+
+let parse (delta : Wire.t) : parsed option =
+  match delta_fields delta with
+  | Some (rev, blocks_w, deleted_w, children_w) ->
       let canon =
         List.fold_left
           (fun m (u, w) -> SMap.add u w m)
@@ -102,13 +105,8 @@ let parse (delta : Wire.t) : parsed option =
             | None -> m)
           SMap.empty (uuid_pairs children_w)
       in
-      let affected =
-        match Wire.get delta "affected-keys" with
-        | Some w -> Wire.elems w
-        | None -> []
-      in
-      Some { rev; canon; deleted; patches; affected }
-  | _ -> None
+      Some { rev; canon; deleted; patches }
+  | None -> None
 
 (* rev of the tx that produced the current materialized page state —
    children patches carry the base-rev they were computed against and
@@ -153,6 +151,8 @@ let drain_deferred () =
   let ds = !deferred in
   deferred := [];
   ds
+
+let deferred_empty () = !deferred = []
 
 let reset () =
   incr materialization_epoch;
@@ -418,7 +418,20 @@ let rec splice_children ?(links = ISet.empty) ?(incoming = SMap.empty)
          row's own patch a second time *)
       let embed_children' =
         if loop_linked then [] else
-        splice_children ~links ~incoming env None c.Model.block_embed_children child_level
+        (* A moved subtree can come from a different cycle. Restore only
+           links allowed here, and never override a fresh canonical row. *)
+        let children = match c.block_link, c.block_uuid, c.block_embed_children with
+          | Some _, Some u, [] when not (SMap.is_empty env.destinations)
+                                 && not (Hashtbl.mem env.canon_nodes u) ->
+              (match Hashtbl.find_opt env.idx_nodes u with
+               | Some source when source.block_link = c.block_link
+                                  && source.block_embed_children <> [] ->
+                   source.block_embed_children
+               | _ ->
+                   env.failed <- true;
+                   [])
+          | _, _, children -> children in
+        splice_children ~links ~incoming env None children child_level
       in
       let c =
         if children' == c.Model.block_children then c
@@ -461,7 +474,7 @@ let mark_own_commit (page : Model.page) = own_commit := Some page
 (* the broadcast echo of a tx we already spliced via the op response —
    callers use this to skip a redundant refresh pass *)
 let delta_already_applied (delta : Wire.t) : bool =
-  match parse delta with Some p -> already_applied p.rev | None -> false
+  match delta_fields delta with Some (rev, _, _, _) -> already_applied rev | None -> false
 
 (* uuids the delta touches (canonical rows + tombstones) — selective
    pull-cache invalidation *)
@@ -475,14 +488,16 @@ let delta_uuids (delta : Wire.t) : string list =
 (* the delta's affected-keys — sync subs intersect these with their
    resource watches to skip refetches the tx couldn't change *)
 let delta_affected (delta : Wire.t) : Wire.t list =
-  match parse delta with Some p -> p.affected | None -> []
+  match delta_fields delta, Wire.get delta "affected-keys" with
+  | Some _, Some keys -> Wire.elems keys
+  | _ -> []
 
 (* a refetched tree already contains every received delta's effects —
    marking the failed batch's revs applied after a refetch seeds the
    basis so the NEXT broadcast splices instead of refetching again
    (self-heals in one refetch instead of being stuck on the slow path) *)
 let note_applied_of_delta (delta : Wire.t) =
-  match parse delta with Some p -> note_applied p.rev | None -> ()
+  match delta_fields delta with Some (rev, _, _, _) -> note_applied rev | None -> ()
 
 (* Publishing a fresh tree resets the delta history. The refetch includes
    both this batch and any newer local write that prompted the refetch. *)
@@ -640,25 +655,37 @@ let materialize_page ?(incoming = SMap.empty) ~strict ~epoch (h : helpers) (page
     List.iter2
       (fun (u, _) n -> Hashtbl.replace canon_nodes u n)
       decoded filled;
-    (* Membership patches need old blocks only for their parents and
-       upserts. Keep the route UUID too, since a zoomed block can
-       appear in the tree using the same UUID as the route page. *)
+    (* Index membership parents and upserts. Keep the route UUID too,
+       since a zoomed block can also appear in the tree. *)
     let roots = Option.fold ~none:SSet.empty ~some:SSet.singleton page.Model.page_uuid in
     let indexed_uuids =
       SMap.fold (fun parent patch needed ->
         List.fold_left (fun needed (uuid, _) -> SSet.add uuid needed)
           (SSet.add parent needed) patch.upsert) p.patches roots in
+    let moves = destinations p in
+    let index_embeds = not (SMap.is_empty moves) in
     let idx_nodes = Hashtbl.create (SSet.cardinal indexed_uuids) in
-    let rec idx (b : Model.block) =
-      (match b.Model.block_uuid with
-       | Some u when SSet.mem u indexed_uuids -> Hashtbl.replace idx_nodes u b
+    let structural_uuids = Hashtbl.create (SSet.cardinal indexed_uuids) in
+    (* Keep the structural source for membership changes. Embedded
+       copies can truncate different links, so also index each expanded
+       host for use when the destination no longer closes its cycle. *)
+    let rec idx ~in_embed (b : Model.block) =
+      (match b.block_uuid with
+       | Some u when SSet.mem u indexed_uuids || (index_embeds && b.block_embed_children <> []) ->
+           if not in_embed then begin
+             Hashtbl.replace structural_uuids u ();
+             Hashtbl.replace idx_nodes u b
+           end else if not (Hashtbl.mem structural_uuids u) then
+             (match b.block_link, b.block_embed_children with
+              | Some _, [] when Hashtbl.mem idx_nodes u -> ()
+              | _ -> Hashtbl.replace idx_nodes u b)
        | _ -> ());
-      List.iter idx b.Model.block_children;
-      List.iter idx b.Model.block_embed_children
+      List.iter (idx ~in_embed) b.Model.block_children;
+      List.iter (idx ~in_embed:true) b.Model.block_embed_children
     in
-    List.iter idx page.Model.page_blocks;
+    List.iter (idx ~in_embed:false) page.Model.page_blocks;
     let env =
-      { p; idx_nodes; canon_nodes; destinations = destinations p; consumed = Hashtbl.create 16
+      { p; idx_nodes; canon_nodes; destinations = moves; consumed = Hashtbl.create 16
       ; failed = false
       }
     in

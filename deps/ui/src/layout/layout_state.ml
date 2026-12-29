@@ -358,6 +358,8 @@ let nav_hash_of_payload payload =
 let route_hash ~initial st =
   Option.bind (current_payload st) (function
     | L.Home when initial -> None (* let the graph resolve its configured home *)
+    | L.Screen All_graphs when initial ->
+        None (* the graph chooser is not a restorable in-graph destination *)
     | payload -> Option.map Runtime.nav_hash (nav_hash_of_payload payload))
 
 let current_hash ?(initial = false) st =
@@ -738,12 +740,20 @@ let focus st leaf_id =
     if L.leaf_count layout > 2 then reveal_pane leaf_id
   end
 
-let focus_pane_offset st offset =
-  let layout = Runtime.signal_get st.layout in
-  if L.leaf_count layout > 1 then begin
-    change_panes ~focus:main_focus st (fun l -> L.focus_offset l offset);
-    reveal_pane (main_leaf_id (Runtime.signal_get st.layout))
-  end
+let focus_pane_offset st offset ~switch =
+  before_navigation st (fun () ->
+    let layout = Runtime.signal_get st.layout in
+    if L.leaf_count layout > 1 then begin
+      let source = main_leaf_id layout in
+      apply ~save:flush_persist st (fun l -> L.focus_offset l offset);
+      let next = Runtime.signal_get st.layout in
+      let target = main_leaf_id next in
+      let navigating = Option.exists (( <> ) (Ui_services.nav_hash ())) (current_hash st) in
+      let restoring = switch ~source ~target ~navigating in
+      follow_main_leaf st;
+      if not restoring then focus_destination next (Some main_focus);
+      reveal_pane target
+    end)
 
 (* Direct manipulation follows the pointer without motion. *)
 let set_widths st sizes =
@@ -996,7 +1006,6 @@ let init (ms : Model.t Signal.signal) : t =
       Cmdk_state.pane_split_hook := (fun () -> pick_split st);
       Cmdk_state.pane_split_down_hook := (fun () ->
         split_down st (main_leaf_id (Runtime.signal_get st.layout)));
-      Cmdk_state.pane_focus_hook := (fun offset -> focus_pane_offset st offset);
       Cmdk_state.workspace_index_hook := (fun i -> select_workspace_index st i);
       (* wheel scrolling itself is not a layout mutation, so reload would
          otherwise persist the stale offset from the most recent structural

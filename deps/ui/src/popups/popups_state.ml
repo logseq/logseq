@@ -421,7 +421,7 @@ let restore_cm_focus () =
     match !active with
     | Some t -> (
         match (get t).cm with
-        | Some cm when cm.block_id <> "" && cm.tag = None ->
+        | Some cm when not cm.multi && cm.block_id <> "" && cm.tag = None ->
             Some (cm.scope, cm.block_id)
         | _ -> None)
     | None -> None
@@ -1795,6 +1795,10 @@ let on_buffer_change ?before t ~deleted uuid =
   let title_input = title_editing uuid in
   match edit_model uuid with
   | None -> ()
+  | Some m when not m.Edit_model.markup ->
+      (match (get t).ac with
+       | Some ac when ac.auuid = uuid -> close_ac t
+       | _ -> ())
   | Some m ->
       let v = m.Edit_model.source in
       let pos, stop = Editor_actions.sel_span_of m in
@@ -1971,7 +1975,13 @@ let on_caret_move uuid =
        | _ -> ())
   | None -> ()
 
+let on_edit_markup_changed uuid =
+  match edit_model uuid with
+  | Some m when not m.Edit_model.markup -> close_ac_attached uuid
+  | _ -> ()
+
 let () = Editor_state.caret_changed := on_caret_move
+let () = Editor_state.edit_markup_changed := on_edit_markup_changed
 
 (* ---- events ---- *)
 
@@ -2115,9 +2125,7 @@ let resolve_tag ~graph ~existing title =
             | Some id -> Js.Promise.resolve (Some id)
             | None -> invalid_arg "created class has no db/id"
 
-(* Page titles discard surrounding whitespace. Block editors keep the
-   separator before # so typing can continue at the insertion point. *)
-let trim_page_title_after_tag ac =
+let trim_page_title_after_cancel ac =
   match edit_model ac.auuid with
   | None -> ()
   | Some m ->
@@ -2194,7 +2202,6 @@ let apply_tag t ac ~existing ~inline title =
         | None when not in_ref -> adjacent_tag_reference before.source ac.tpos
         | _ -> None in
       insert_text ac text 0;
-      if Option.is_some ac.title_editor then trim_page_title_after_tag ac;
       close_ac t;
       if not in_ref then begin
         (* Consume the query before the next keystroke. A failed write
@@ -3203,6 +3210,16 @@ let ac_position_closed ac =
       || query_closed ac (S.sub v (ac.tpos + ac.tlen) qend)
 ;;
 
+let dismiss_ac t =
+  (* A literal # cannot be saved in a page title. *)
+  (match (get t).ac with
+   | Some ({ title_editor = Some _; _ } as ac)
+     when ac_current ac && not (ac_position_closed ac) ->
+       insert_text ac "" 0;
+       trim_page_title_after_cancel ac
+   | _ -> ());
+  close_ac t
+
 (* true if the keydown was consumed by the open popup *)
 let ac_keydown t ev =
   if ev.Ui_services.composing then false
@@ -3249,12 +3266,7 @@ let ac_keydown t ev =
             (* cljs: Escape only dismisses the popup — the block stays
                in edit mode (the editor's own Escape exits editing on
                the next press) *)
-            (* A literal # cannot be saved in a page title. *)
-            if Option.is_some ac.title_editor && not (ac_position_closed ac) then begin
-              insert_text ac "" 0;
-              trim_page_title_after_tag ac
-            end;
-            close_ac t;
+            dismiss_ac t;
             true
         | _ ->
             (if ac_position_closed ac then close_ac t);
@@ -3468,7 +3480,14 @@ let selection_can_comment ~scope =
       any_target ~parent:None (Editor_state.blocks_in_scope scope))
 ;;
 
-let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type = None) t ~scope ~ax ~atop ~abot ~block_id ~multi =
+let initial_cm_highlight ~keyboard entries =
+  if keyboard then
+    List.find_index (function Ci_item _ | Ci_sub _ -> true | _ -> false) entries
+    |> Option.map (fun index -> Main_item index)
+  else None
+
+let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type = None)
+    ?(keyboard = false) t ~scope ~ax ~atop ~abot ~block_id ~multi =
   prepare_context_menu ();
   let entries =
     (* cljs adds Developer tools only to the single-block menu *)
@@ -3508,7 +3527,8 @@ let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type =
     { epoch = next_cm_epoch t
     ; cx = ax; cy = (if flip then atop else abot); atop; abot; flip
     ; block_id; occurrence_id; occurrence_type; scope; multi; entries; sub_open = -1; sub_xy = (0., 0.)
-    ; sub_focus_first = false; highlighted = None; tag = None; ref_target = None; link_target = None
+    ; sub_focus_first = false; highlighted = initial_cm_highlight ~keyboard entries
+    ; tag = None; ref_target = None; link_target = None
     ; math_tex = None }
   in
   set_cm t (Some cm)
@@ -3526,13 +3546,13 @@ let open_cm_for_block ?math_tex ?link_target t ~scope ~ax ~atop ~abot ~block_id 
     ; ref_target = None; link_target; highlighted; math_tex })
 ;;
 
-let open_cm_edit ?math_tex t ~scope ~ax ~atop ~abot ~block_id =
+let open_cm_edit ?math_tex ?(keyboard = false) t ~scope ~ax ~atop ~abot ~block_id =
   let entries = match math_tex with
     | Some _ -> [ Ci_item (U.t "ui/copy-to-clipboard", None, "copy-math-tex") ]
     | None -> edit_entries ()
   in
   open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id
-    ~entries ~highlighted:None
+    ~entries ~highlighted:(initial_cm_highlight ~keyboard entries)
 ;;
 
 let open_cm_read t ~scope ~ax ~atop ~abot ~block_id =

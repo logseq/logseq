@@ -246,11 +246,16 @@ let parse line =
 
 type stage =
   | Reading of Buffer.t
+  | Queued of command * float * float
   | Running of command * float
   | Writing of string * int
 
 type connection = { fd : Unix.file_descr; mutable stage : stage; mutable deadline : float }
-type t = { dir : string; listener : Unix.file_descr; mutable client : connection option; input : bytes }
+type t =
+  { dir : string
+  ; listener : Unix.file_descr
+  ; mutable clients : connection list
+  ; input : bytes }
 
 let start ~supported =
   match Sys.getenv_opt "LOGSEQ_NATIVE_TEST_DIR" with
@@ -282,7 +287,7 @@ let start ~supported =
       (try
          Unix.chmod path 0o600;
          Unix.set_nonblock listener;
-         Unix.listen listener 4
+         Unix.listen listener 8
        with exn -> cleanup (); raise exn);
       (* Disconnected clients can race writes. This applies only to test runs. *)
       Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
@@ -290,10 +295,10 @@ let start ~supported =
       (* Descendant windows keep the isolated profile and leave the
          control socket with the explicitly enabled host. *)
       Unix.unsetenv "LOGSEQ_NATIVE_TEST_DIR";
-      Some { dir; listener; client = None; input = Bytes.create 4096 }
+      Some { dir; listener; clients = []; input = Bytes.create 4096 }
 
 let close server client =
-  server.client <- None;
+  server.clients <- List.filter (fun candidate -> candidate != client) server.clients;
   Unix.close client.fd
 
 let write_idle_timeout = 10.
@@ -312,16 +317,39 @@ let error client now code message =
 
 let would_block = function Unix.EAGAIN | Unix.EWOULDBLOCK | Unix.EINTR -> true | _ -> false
 
+(* The host has one pending invocation and one pointer. A click would
+   release an active drag before its final step. *)
+let commands_conflict active cmd =
+  match active, cmd with
+  | Invoke _, Invoke _ | Drag _, (Drag _ | Click _) | Rtc _, Rtc _ -> true
+  | _ -> false
+
+let exclusive_conflict server cmd =
+  List.exists
+    (fun client ->
+       match client.stage with
+       | Running (active, _) -> commands_conflict active cmd
+       | _ -> false)
+    server.clients
+
+let max_clients = 8
+
+let accept_clients server now =
+  let rec loop () =
+    if List.length server.clients >= max_clients then ()
+    else
+      try
+        let fd, _ = Unix.accept ~cloexec:true server.listener in
+        Unix.set_nonblock fd;
+        server.clients <- server.clients @ [ { fd; stage = Reading (Buffer.create 256); deadline = now +. 2. } ];
+        loop ()
+      with Unix.Unix_error (code, _, _) when would_block code || code = Unix.ECONNABORTED -> ()
+  in
+  loop ()
+
 let tick server ~now ~run ~expire =
-  (match server.client with
-   | Some _ -> ()
-   | None ->
-       try
-         let fd, _ = Unix.accept ~cloexec:true server.listener in
-         Unix.set_nonblock fd;
-         server.client <- Some { fd; stage = Reading (Buffer.create 256); deadline = now +. 2. }
-       with Unix.Unix_error (code, _, _) when would_block code || code = Unix.ECONNABORTED -> ());
-  Option.iter (fun client ->
+  accept_clients server now;
+  List.iter (fun client ->
     let rec advance () =
       match client.stage with
       | Reading buffer ->
@@ -342,15 +370,27 @@ let tick server ~now ~run ~expire =
                 let timeout = match cmd with
                   | Wait (_, _, timeout) -> timeout
                   | Invoke (_, _, timeout, _, _) -> timeout
+                  | Rtc _ -> write_idle_timeout
                   | Drag { steps; hold_ms; _ } ->
                       (* press hold + one move per frame at the fastest paint
                          cadence, plus slack for a busy host *)
                       float_of_int hold_ms /. 1000. +. (float_of_int steps /. 30.) +. 2.
                   | _ -> 0. in
-                client.stage <- Running (cmd, now +. timeout);
+                client.stage <-
+                  (if exclusive_conflict server cmd then
+                     Queued (cmd, timeout, now +. write_idle_timeout)
+                   else Running (cmd, now +. timeout));
                 advance ()
               end
             end
+          end
+      | Queued (cmd, timeout, queue_deadline) ->
+          if now >= queue_deadline then begin
+            error client now "timeout" "Timed out waiting for a conflicting control operation";
+            advance ()
+          end else if not (exclusive_conflict server cmd) then begin
+            client.stage <- Running (cmd, now +. timeout);
+            advance ()
           end
       | Running (cmd, deadline) ->
           (match run cmd with
@@ -364,6 +404,8 @@ let tick server ~now ~run ~expire =
            | None when now >= deadline ->
                let message = match cmd with
                  | Wait (_, Some _, _) -> "Command palette results did not settle for the requested query"
+                 | Rtc true -> "RTC start did not complete"
+                 | Rtc false -> "RTC stop did not complete"
                  | _ -> "Host did not become idle" in
                expire cmd;
                error client now "timeout" message; advance ()
@@ -376,7 +418,13 @@ let tick server ~now ~run ~expire =
                over. Refresh the idle deadline only after bytes make progress;
                an EAGAIN write must not keep a stuck reader alive forever. *)
             if sent > 0 then client.deadline <- now +. write_idle_timeout;
-            if offset + sent = String.length data then close server client
+            if offset + sent = String.length data then begin
+              (* A worker spawned during accept can inherit the socket before
+                 close-on-exec is set. Signal EOF while it still holds its copy. *)
+              (try Unix.shutdown client.fd Unix.SHUTDOWN_SEND with
+               | Unix.Unix_error (Unix.ENOTCONN, _, _) -> ());
+              close server client
+            end
             else client.stage <- Writing (data, offset + sent)
           end in
     try
@@ -384,7 +432,7 @@ let tick server ~now ~run ~expire =
     with
     | Unix.Unix_error (code, _, _) when would_block code -> ()
     | Unix.Unix_error ((Unix.EPIPE | Unix.ECONNRESET), _, _) -> close server client)
-    server.client
+    server.clients
 
 let json_option encode = function None -> `Null | Some value -> encode value
 let json_int value = `Int value
@@ -481,7 +529,8 @@ let page ~include_blocks (page : Model.page) =
      ; "title", `String page.page_title ]
      @ if include_blocks then [ "blocks", `List (List.map block page.page_blocks) ] else [])
 
-let state (model : Model.t) ~include_blocks ~max_string_bytes ~route ~frame ~selected_text =
+let state (model : Model.t) ~include_blocks ~max_string_bytes ~route ~frame ~selected_text
+    ~settings_window =
   let bounded value =
     match max_string_bytes with
     | None -> value
@@ -510,6 +559,7 @@ let state (model : Model.t) ~include_blocks ~max_string_bytes ~route ~frame ~sel
     "frame", `Int frame; "phase", `String phase;
     "repo", json_option json_string model.repo; "route", `String route;
     "routeAnchor", json_option json_string (Ui_services.nav_hash_query_param "anchor");
+    "settingsWindow", settings_window;
     "rtc", rtc;
     "page", json_option (page ~include_blocks) model.route_page;
     "journals", `List (List.map (page ~include_blocks) model.journals);

@@ -191,7 +191,7 @@ let open_session ?(renderers = []) broker plugin capabilities =
     { broker; plugin; capabilities; closed = false; invocations = [];
       registering = true; commands = []; providers = []; chrome = []; surfaces = []; pane_repo = None; next_opening = 0; hidden_panes = Hashtbl.create 4;
       query_windows = Hashtbl.create 4; macro_trees = []; renderers;
-      settings_schema = []; settings_values = !settings_load_hook plugin; events = [] }
+      settings_schema = []; settings_values = []; events = [] }
   in
   live_sessions := session :: !live_sessions;
   session
@@ -237,18 +237,6 @@ let surface_tree t session ~key =
   match List.find_opt (fun (descriptor, _) -> surface_key descriptor = key) session.surfaces with
   | Some (_, tree) -> tree
   | None -> None
-
-let session_renderers _t session = session.renderers
-
-let macro_tree _t session ~key =
-  match List.find_opt (fun (stored, _) -> stored = key) session.macro_trees with
-  | Some (_, node) -> Some node
-  | None -> None
-
-let renderer_token_valid token =
-  let body = if String.length token > 0 && token.[0] = ':' then String.sub token 1 (String.length token - 1) else token in
-  String.length body >= 1 && String.length body <= 64
-  && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '-' || c = '_') body
 
 let renderer_matches token name arguments =
   if String.length token > 0 && token.[0] = ':' then
@@ -405,22 +393,27 @@ let write_setting session key value =
             Ui_services.log_error ("Failed to persist plugin setting", error);
             Error Runtime_failure
 
-(* resolved settings for host UI: every schema key with its effective
-   value (written value or declared default) *)
+let register_settings session schema =
+  let stored = !settings_load_hook session.plugin in
+  let resolve entry =
+    let key = settings_key entry in
+    let value = match List.assoc_opt key stored with
+      | Some value when valid_setting_value entry value -> Some value
+      | Some _ ->
+          Printf.eprintf "[plugin:%s] incompatible persisted setting: %s\n%!"
+            (plugin_id_value session.plugin) key;
+          settings_default entry
+      | None -> settings_default entry in
+    Option.map (fun value -> key, value) value in
+  session.settings_values <- List.filter_map resolve schema;
+  session.settings_schema <- schema
+
+(* The manager also exposes unset keys so users can supply their first value. *)
 let settings_snapshot t session =
   require_owner t session;
-  List.filter_map (fun entry ->
-    let key = settings_key entry in
-    match List.assoc_opt key session.settings_values with
-    | Some value -> Some (entry, value)
-    | None -> (
-        match settings_default entry with
-        | Some value -> Some (entry, value)
-        (* schema entries without a default still render: the manager UI
-           must expose a control for every declared setting, otherwise an
-           unset setting is unreachable *)
-        | None -> Some (entry, Json.Null)))
-    session.settings_schema
+  List.map (fun entry ->
+    entry, Option.value (List.assoc_opt (settings_key entry) session.settings_values)
+      ~default:Json.Null) session.settings_schema
 
 let write_setting_host t session key value =
   require_owner t session;
@@ -1314,23 +1307,14 @@ let service t invocation request =
       let result =
         if not session.registering then Error Unsupported
         else if session.settings_schema <> [] then Error Invalid_request
-        else begin
-          session.settings_schema <- schema;
-          Ok Settings_schema_registered
-        end in
+        else match register_settings session schema with
+          | () -> Ok Settings_schema_registered
+          | exception error ->
+              Ui_services.log_error ("Failed to load plugin settings", error);
+              Error Runtime_failure in
       Ui_task.resolve result
   | Get_settings ->
-      let session = invocation.session in
-      let resolved = List.filter_map (fun entry ->
-        let key = settings_key entry in
-        match List.assoc_opt key session.settings_values with
-        | Some value -> Some (key, value)
-        | None -> (
-            match settings_default entry with
-            | Some value -> Some (key, value)
-            | None -> None))
-        session.settings_schema in
-      Ui_task.resolve (Ok (Settings (Json.Object resolved)))
+      Ui_task.resolve (Ok (Settings (Json.Object invocation.session.settings_values)))
   | Update_setting (key, value) ->
       Ui_task.resolve (write_setting invocation.session key value)
   | Navigate target -> (

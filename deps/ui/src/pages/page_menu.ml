@@ -45,7 +45,8 @@ let page_items (p : Model.page) =
     if p.page_built_in || String.lowercase_ascii p.page_title = "contents"
        || Ui_services.env_publishing () then []
     else
-      [ icon_item ~destructive:true "del" (I18n.t "page/delete") "trash" (fun () ->
+      [ icon_item ~destructive:true ~data_attrs:["data-page-action", "delete"]
+          "del" (I18n.t "page/delete") "trash" (fun () ->
             match p.page_uuid with
             | Some u ->
                 (* cljs: permanent wording for class/property entities
@@ -70,19 +71,20 @@ let page_items (p : Model.page) =
                   ~on_confirm:(fun () ->
                     if Runtime.repo () = repo then
                       ignore (Page_ops.delete u)) ()
-            | None -> ()) ]
+            | None -> ())
+        |> Ui_components.with_props [Ui_components.Prop.foreground "inherit"] ]
   in
   let fav =
-    match !Sidebar_state.st_ref, p.page_uuid with
-    | Some st, Some uuid ->
+    match Plugin_slots.favorites (), p.page_uuid with
+    | Some favorites, Some uuid ->
         [ Menu_item.el ~key:"fav" ~icon:(Icons.name_ref "star")
             ~label:(reactive (fun favorites ->
                 if List.exists (fun (page : Model.page) -> page.page_uuid=Some uuid) favorites
                 then (I18n.t "page/unfavorite") else (I18n.t "page/add-to-favorites"))
-              (Signal.value st.Sidebar_state.favorites))
+              favorites.Plugin_slots.pages)
             ~on_click:(fun () ->
               Runtime.send (Action.Page_menu_set None);
-              Sidebar_state.toggle_favorite_uuid st uuid) () ]
+              favorites.toggle uuid) () ]
     | _ -> []
   in
   let export_page =
@@ -97,7 +99,7 @@ let page_items (p : Model.page) =
                       top-level-uuids is always non-empty, hiding the PNG tab *)
                    Export_state.arm u p.page_db_id ~has_top_level:true
                | None -> ());
-              Sidebar_state.open_dialog "export-page") ]
+              Ui_services.dom_open_dialog "export-page") ]
   in
   let publish_page = match Ui_services.env_publishing (), p.page_uuid with
     | false, Some uuid ->
@@ -304,12 +306,12 @@ let global_items () =
   let close () = Runtime.send (Action.Page_menu_set None) in
   [ icon_item "settings" (I18n.t "nav/settings") "settings" (fun () ->
         close ();
-        Sidebar_state.open_dialog "settings")
+        Ui_services.dom_open_dialog "settings")
   ]
   @ (if Settings_state.plugin_system () then
        [ icon_item ~disabled:true "plugins" (I18n.t "nav/plugins") "apps" (fun () ->
              close ();
-             Sidebar_state.open_dialog "plugins") ]
+             Ui_services.dom_open_dialog "plugins") ]
      else [])
   @ [ icon_item "appearance" (I18n.t "nav/appearance") "color-swatch" (fun () ->
         Runtime.send (Action.Appearance_set true))
@@ -318,7 +320,7 @@ let global_items () =
         Page_ops.open_recycle ())
   ; icon_item "export" (I18n.t "export/graph") "database-export" (fun () ->
         close ();
-        Sidebar_state.open_dialog "export-graph")
+        Ui_services.dom_open_dialog "export-graph")
   ; icon_item "help" (I18n.t "nav/help") "help" (fun () ->
         close ();
         Handbook.open_help ())
@@ -349,7 +351,7 @@ let global_items () =
     [ icon_item ~data_attrs:[ ("data-menu-tail", "") ] "login" (I18n.t "ui/login")
         "user" (fun () ->
           close ();
-          Sidebar_state.open_dialog "login") ]
+          Ui_services.dom_open_dialog "login") ]
 
 let view (ax, atop, abot, with_app_items) (p : Model.page option) =
   let inner_width = Ui_services.dom_viewport_width () in

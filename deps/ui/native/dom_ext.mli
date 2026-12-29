@@ -106,7 +106,7 @@ val button : Js.Json.t -> int
 val el_set_attr : element -> string -> string -> unit
 val el_class_add : element -> string -> unit
 val el_class_remove : element -> string -> unit
-val el_scroll_into_view : element -> unit
+val el_scroll_into_view : ?edge:[ `Start | `End ] -> element -> unit
 val el_scroll_by : element -> float -> float -> unit
 val el_set_scroll_top : ?clamp:bool -> element -> float -> unit
 val el_click : element -> unit

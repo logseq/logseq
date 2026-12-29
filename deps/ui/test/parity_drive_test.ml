@@ -1938,8 +1938,13 @@ let test_page_menu () =
         ~finally:(fun () -> ignore (Lui_app.dispose menu.S.app))
         (fun () ->
           S.flush menu;
-          check "normal page menu offers delete"
-            (List.mem (I18n.t "page/delete") (menu_texts ()));
+          let item label =
+            List.find (fun node -> texts node = Some (I18n.t label)) (M.all_nodes menu.S.tree)
+          in
+          let delete = item "page/delete" in
+          check "Delete page uses the normal menu color until hovered"
+            (M.string_prop delete "foreground" = M.string_prop (item "export/page") "foreground"
+             && M.string_prop delete "hover-foreground" = Some Ui_theme.Semantic.danger_text);
           check "normal page menu offers export"
             (List.mem (I18n.t "export/page") (menu_texts ()));
           check "normal page menu offers publish"
@@ -2514,7 +2519,7 @@ let snapshot () =
   ; editor_display_overrides = Hashtbl.copy Editor_state.display_overrides
   ; sidebar = !Sidebar_state.st_ref
   ; cards = !Cards_state.st_ref
-  ; due = !Cards_state.Due_count.st
+  ; due = !Workspace_badges.Due_count.st
   ; settings = !Settings_state.st
   ; dialogs = !Dialogs_state.st
   ; quick_add = !Quick_add_state.st
@@ -2543,7 +2548,7 @@ let restore snap =
   Editor_state.pending_edit_real := 0;
   Sidebar_state.st_ref := snap.sidebar;
   Cards_state.st_ref := snap.cards;
-  Cards_state.Due_count.st := snap.due;
+  Workspace_badges.Due_count.st := snap.due;
   Settings_state.st := snap.settings;
   Dialogs_state.st := snap.dialogs;
   Quick_add_state.st := snap.quick_add;

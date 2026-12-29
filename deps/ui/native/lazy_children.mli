@@ -91,18 +91,19 @@ type window_bounds = {
   pinned : string list;
 }
 type window_view = {
+  mounted_target : scope:string -> string -> int option;
   update :
     rect_of:(int -> (float * float * float) option) ->
     height:float ->
     top:float ->
     pinned:(int -> bool) ->
-    reveal:(int -> unit) ->
+    reveal:(int * [ `Start | `End ] option -> unit) ->
     anchor:([ `End of int | `Row of int ] -> unit) ->
     at_end:bool -> fast:bool -> bool;
   export_begin : unit -> unit;
   export_end : unit -> unit;
 }
-val enable_windowed_rows : unit -> unit
+val enable_windowed_rows : before_move:(int option -> unit) -> unit
 val update_windows :
   ?at_end:bool ->
   ?fast:bool ->
@@ -110,7 +111,7 @@ val update_windows :
   ?anchor:([ `End of int | `Row of int ] -> unit) ->
   rect_of:(int -> (float * float * float) option) ->
   height:float ->
-  pinned:(int -> bool) -> reveal:(int -> unit) -> unit -> unit
+  pinned:(int -> bool) -> reveal:(int * [ `Start | `End ] option -> unit) -> unit -> unit
 module Chunk_heights :
   sig
     type key = Outliner_projection.body_chunk

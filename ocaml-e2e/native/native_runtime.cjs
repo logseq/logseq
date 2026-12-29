@@ -36,7 +36,11 @@ function request({ socketPath }, op, fields) {
     const socket = createConnection(socketPath);
     let reply = '';
     socket.setEncoding('utf8');
-    socket.setTimeout(12_000, () => socket.destroy(new Error(`Native ${op} socket timeout`)));
+    socket.setTimeout(12_000, () => {
+      const error = new Error(`Native ${op} socket timeout`);
+      error.code = 'ETIMEDOUT';
+      socket.destroy(error);
+    });
     socket.once('connect', () => socket.write(JSON.stringify({ v: 1, op, ...fields }) + '\n'));
     socket.on('data', chunk => { reply += chunk; });
     socket.once('error', reject);
@@ -228,6 +232,14 @@ async function withHost(run, { prepare } = {}) {
   const dir = mkdtempSync(join(realpathSync('/tmp'), 'ls-e2e-'));
   const fixture = { socketPath: join(dir, 'control.sock'), clipboard: null, restart: null };
   let host;
+  async function startingState() {
+    try {
+      return await request(fixture, 'state', {});
+    } catch (error) {
+      if (['ENOENT', 'ECONNREFUSED', 'ETIMEDOUT'].includes(error.code)) return false;
+      throw error;
+    }
+  }
   async function start(initialHash) {
     const logFd = openSync(join(dir, 'host.log'), 'a', 0o600);
     try {
@@ -256,12 +268,7 @@ async function withHost(run, { prepare } = {}) {
     }
     await waitFor('the native control socket', 15_000, async () => {
       if (host.status) throw new Error(`Native host: ${host.status}`);
-      try {
-        return await request(fixture, 'state', {});
-      } catch (error) {
-        if (['ENOENT', 'ECONNREFUSED'].includes(error.code)) return false;
-        throw error;
-      }
+      return await startingState();
     });
   }
   fixture.restart = async ({ initialHash, expectedRoute } = {}) => {
@@ -271,7 +278,9 @@ async function withHost(run, { prepare } = {}) {
     // phase=ready precedes the initial home-route load; interacting before
     // Journal_loaded can race the first navigation commit.
     await waitFor('native app boot after restart', 15_000, async () => {
-      const { phase, repo, page, journalsStatus, route } = await request(fixture, 'state', {});
+      const state = await startingState();
+      if (!state) return false;
+      const { phase, repo, page, journalsStatus, route } = state;
       if (phase === 'failed') throw new Error('Native app boot failed after restart');
       return phase === 'ready' && repo && (expectedRoute ? route === expectedRoute : page || journalsStatus === 'loaded');
     });

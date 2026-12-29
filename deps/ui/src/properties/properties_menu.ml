@@ -38,26 +38,38 @@ let prop_entity m = D.row_prop m.row
 let prop_type m = D.row_type m.row
 let closed_values m = D.row_closed_values m.row
 
+let config_text ?(font_size = "0.875rem") value =
+  scoped (fun context ->
+    let clipped = Signal.state context.Lui_ui.ui_scheduler false in
+    let apple = Lui_ui.host context = Lui_protocol.SwiftUIHost in
+    let font_family = Settings_state.application_font_family ~apple () in
+    let width = Platform.text_width ~font_family ~font_size [value] in
+    let measure (frame : frame) =
+      let overflow = Option.exists (fun w -> w > frame.width +. 0.5) width in
+      if overflow <> Signal.get_state clipped then Runtime.signal_set clipped overflow
+    in
+    row ~min_width:0
+      [ text ~truncate:true ~font_size ~value ~on_frame:measure []
+      ; if_ ~test:(Signal.value clipped)
+          (tooltip ~text:value ~anchor:`above ~anchor_offset:6. ~tooltip_delay:550 []) ])
+
 (* cljs dropdown-editor-menuitem .inner-wrap: title (opacity .9) on the
    left; desc (text-xs, opacity .5) or a sm switch on the right *)
-let config_content ~icon_name ?desc ?subtitle ?toggle ?(chevron = false)
+let config_content ~icon_name ?desc ?desc_icon ?toggle ?(chevron = false)
     ?(forbid = false) title : t =
-  row ~grow:1. ~main:`space_between ~cross:`center ~gap:4
+  row ~grow:1. ~min_width:0 ~main:`space_between ~cross:`center ~gap:4
     ([ row ~cross:`center ~gap:8 ~grow:1. ~min_width:0
          [ row ~cross:`center ~shrink:0. [Icons.raw ~size:16. icon_name]
-         ; (let label = Ui_components.with_props [Ui_components.Prop.opacity 0.9]
-                 (text ~min_width:0 ~value:title []) in
-            match subtitle with
-            | None -> label
-            | Some detail -> column ~gap:3 ~min_width:0 ~grow:1. [ label; detail ]) ] ]
+         ; Ui_components.with_props [Ui_components.Prop.opacity 0.9] (config_text title) ] ]
      @ (match desc with
         | Some d when d <> "" ->
+            let icon = Option.fold ~none:[] ~some:(fun icon ->
+              [row ~shrink:0. [Icon_picker.icon_el ~size:15. icon]]) desc_icon in
             [ Ui_components.with_props
-                [ Ui_components.Prop.font_size "0.75rem"
-                ; Ui_components.Prop.line_height "1rem"
-                ; Ui_components.Prop.opacity 0.5
-                ; Ui_components.Prop.white_space `nowrap ]
-                (text ~value:d []) ]
+                [ Ui_components.Prop.line_height "1rem"
+                ; Ui_components.Prop.opacity 0.5 ]
+                (row ~cross:`center ~gap:6 ~min_width:0 ~max_width:100
+                   (icon @ [config_text ~font_size:"0.75rem" d])) ]
         | _ -> [])
      @ (match toggle with
         | Some on ->
@@ -171,8 +183,8 @@ let prepare_submenu_open coordinator id =
    popover at the trigger's right edge. Opening uses base-ui's 100ms
    submenu dwell. A diagonal path to the panel can cross plain rows,
    so only another submenu trigger should bypass the close delay. *)
-let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu = false) ~coordinator ~icon_name ~title
-    ?desc ?subtitle items_of_hover : t =
+let config_sub ?(padding = 4) ?width ?(role = `menu) ?(native_menu = false) ~coordinator ~icon_name ~title
+    ?desc ?desc_icon items_of_hover : t =
  Lui_elements.scoped (fun context ->
   let open_ = Signal.state context.Lui_ui.ui_scheduler false in
   let focus_on_open = ref false in
@@ -286,7 +298,6 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
     deactivate ());
   (Ui_components.with_props [ Ui_components.Prop.accessibility_label title ]
    @@ Ui_components.menu_item
-     ?min_height
      ~accessibility_identifier:trigger_id
      ~on_press:(fun _ ->
        cancel_timers ();
@@ -305,7 +316,7 @@ let config_sub ?(padding = 4) ?width ?min_height ?(role = `menu) ?(native_menu =
        over_trigger := false;
        cancel_open ();
        schedule_close ())
-     [ config_content ~icon_name ?desc ?subtitle ~chevron:true title
+     [ config_content ~icon_name ?desc ?desc_icon ~chevron:true title
      ; if_ ~test:(Signal.value open_)
          (popover ~key:("property-submenu-" ^ string_of_int key_id)
             ~target:(Anchor { side = `right; source = Target trigger_id;
@@ -1334,19 +1345,11 @@ let main_items coordinator context m ~default_choice_id ~update ~close =
           (Signal.value checked) ]
   in
   let sep k = Menu_item.separator ~key:("cfg-sep-" ^ k) ~mv:8 ~mh:0 () in
-  let name_description = Ui_components.with_props
-    [Ui_components.Prop.font_size "0.75rem"; Ui_components.Prop.line_height "1rem";
-     Ui_components.Prop.opacity 0.5]
-    (row ~cross:`center ~gap:6 ~min_width:0
-      (Option.fold ~none:[] ~some:(fun icon -> [Icon_picker.icon_el ~size:15. icon])
-         (Node_icon.own (prop_entity m))
-       @ [text ~min_width:0 ~white_space:`nowrap ~overflow:`hidden
-            ~text_overflow:`ellipsis ~value:(prop_title m) []])) in
   let special = List.mem (prop_ident m)
     ["block/title"; "block/tags"; "block/created-at"; "block/updated-at"] in
   (if special then [] else
      [config_sub ~coordinator ~role:`dialog ~icon_name:"pencil" ~title:(I18n.t "property/name")
-        ~subtitle:name_description ~min_height:44 ~width:260
+        ~desc:(prop_title m) ?desc_icon:(Node_icon.own (prop_entity m)) ~width:260
         (fun hover -> [name_pane_view m hover ~update])])
     @ [type_submenu coordinator m ~update]
     @ (if prop_type m = "node" && prop_ident m <> "logseq.property.class/extends" then

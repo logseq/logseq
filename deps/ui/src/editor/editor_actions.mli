@@ -87,6 +87,7 @@ val enter_edit :
 val focus_or_enter_edit :
   ?submit_on_enter:bool ->
   ?reopen:(int -> unit) -> scope:string -> String.t -> int -> unit
+val committed_caret : S.editing -> int
 val restore_editing_session : S.editing -> unit
 val restore_selection_snapshot : S.selection_snapshot -> unit
 val last_edit_uuid : string option ref
@@ -240,13 +241,14 @@ val measure_lines :
 val refresh_lines : Edit_model.t -> Edit_input.conduit -> Edit_model.t
 val page_title_focusable : unit -> bool
 type arrow_nav_target = Arrow_nav_block of string | Arrow_nav_title of string
+val title_target : horizontal:bool -> Property_navigation.owner -> Property_navigation.stop option
+val move_from_title : horizontal:bool -> Property_navigation.owner -> Edit_model.t -> arrow_nav_target option
 val move_boundary :
   horizontal:bool ->
   up:bool ->
   caret:int ->
   [< `Block of string * String.t
-   | `Control of Property_navigation.owner * string
-   | `Page of Property_navigation.owner ] ->
+   | `Control of Property_navigation.owner * string ] ->
   arrow_nav_target option
 val arrow_nav : ?model:Edit_model.t -> String.t -> bool -> arrow_nav_target option
 val arrow_edge : String.t -> bool -> unit
@@ -259,8 +261,9 @@ val quick_add_busy : bool ref
 val quick_add_blocks_to_today : unit -> unit
 val quick_add : unit -> unit
 val zoom_to : string -> unit
-val edit_after_navigation : string -> unit
-val consume_pending_zoom : unit -> string option
+val edit_after_navigation : ?scope:string -> ?caret:int -> string -> unit
+val has_pending_zoom : unit -> bool
+val consume_pending_zoom : unit -> (string * int * string option) option
 val zoom_out : unit -> unit
 val trigger_asset_upload : unit -> unit
 type asset_upload = {

@@ -235,24 +235,25 @@ let () = Native_embed.with_entry_lock (fun () ->
          check "Native KaTeX should report invalid input as a parse error"
            (Str_util.contains message "KaTeX parse error:")
      | Ok _ -> failwith "Invalid native math unexpectedly typeset");
-    let check_fallback tex expected =
+    let check_fallback ~block tex expected =
       let store = Lui_store.create () in
       let backend = Lui_protocol.{backend_profile=generic_profile ();
         apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
       let app = Lui_app.create backend Model.initial (fun model _ -> model)
-        (fun _ _ _ -> Logseq_katex.el ~block:true ~display:true ~tex ()) in
+        (fun _ _ _ -> Logseq_katex.el ~block ~display:block ~tex ()) in
       Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
         ignore (Lui_app.start app); ignore (Lui_app.flush app);
         let nodes = Lui_store.preorder store in
         let fallback = List.find (fun id ->
-          Lui_store.string_prop store id "style-class" = Some "latex") nodes in
-        check "Only a syntax error should mark block math as invalid"
+          Lui_store.string_prop store id "style-class" = Some (if block then "latex" else "latex-inline")) nodes in
+        check "Only a syntax error should mark math as invalid"
           (Lui_store.string_prop store fallback "foreground" = expected);
-        check "Block math fallback should keep its source visible without an image"
+        check "Math fallback should keep its source visible without an image"
           (List.exists (fun id -> Lui_store.string_prop store id "text" = Some tex) nodes
            && not (List.exists (fun id -> Option.is_some (Lui_store.string_prop store id "url")) nodes))) in
-    check_fallback invalid_tex (Some "hsl(var(--destructive))");
-    check_fallback (String.make 2049 'x') None);
+    List.iter (fun block ->
+      check_fallback ~block invalid_tex (Some Ui_theme.Semantic.danger_text);
+      check_fallback ~block (String.make 2049 'x') None) [true; false]);
   print_endline "native math typesets without a browser renderer: OK")
 
 let () =
@@ -333,6 +334,27 @@ let () =
   Native_embed.wakeup ();
   Atomic.set Bridge.pending_wakeup false;
   print_endline "native mailbox blocking wake: OK"
+
+let () =
+  let delivered = ref 0 in
+  let schedule () = Ui_dom_native.timers.after_paint (fun () -> incr delivered) in
+  schedule ();
+  Host.drain ();
+  check "A mailbox turn must not run work scheduled after paint" (!delivered = 0);
+  Ui_dom_native.frame_painted ~layout_current:true;
+  check "Frame work must run outside the paint traversal" (!delivered = 0);
+  Host.drain ();
+  check "A stable frame releases pending work" (!delivered = 1);
+  schedule ();
+  Ui_dom_native.frame_painted ~layout_current:false;
+  Host.drain ();
+  check "Viewport changes leave the next frame for the editor"
+    (!delivered = 1 && Ui_dom_native.has_pending_paint ());
+  Ui_dom_native.frame_painted ~layout_current:false;
+  Host.drain ();
+  check "Continuous layout changes cannot starve pending work"
+    (!delivered = 2 && not (Ui_dom_native.has_pending_paint ()));
+  print_endline "native post-paint delivery: OK"
 
 let () =
   let timers = Ui_dom_native.timers in

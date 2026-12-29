@@ -186,6 +186,8 @@ type view =
   ; results_query : string (* query that produced the current result groups —
                     prior results stay visible while a new search runs,
                     but only items associated with [input] may activate *)
+  ; results_error : bool (* terminal worker failure for [results_query];
+                    a failed search cannot establish that a page is missing *)
   ; move_mode : bool
   ; editing_at_open : string option
   ; return_current : (unit -> bool) option
@@ -224,7 +226,8 @@ type t =
   }
 
 let initial_view =
-  { open_ = false; input = ""; results_query = ""; move_mode = false; groups = []
+  { open_ = false; input = ""; results_query = ""; results_error = false
+  ; move_mode = false; groups = []
   ; editing_at_open = None
   ; return_current = None
   ; restore_edit_at_open = None
@@ -902,7 +905,7 @@ let search_groups ?(source_rows = []) v q rows total =
   let svs = services () in
   let blank = query_is_blank q in
   let create_g () =
-    if node_exists ~source_rows q rows then None
+    if v.results_error || node_exists ~source_rows q rows then None
     else
       Some
         { gid = G_create; gtitle = svs.Svs.i18n "cmdk.group/create"
@@ -1031,13 +1034,16 @@ let same_item_identity (previous : item) (it : item) =
       | _ -> previous.ikey = it.ikey)
 
 let apply_results ?(source_rows = []) ?files ?(keep_highlight = false)
-    ?(provisional = false) st q move_mode expanded rows total =
+    ?(provisional = false) ?results_error st q move_mode expanded rows total =
   ignore move_mode;
   ignore expanded;
   set_in st (fun v ->
       if v.input <> q then v (* stale — input moved on *)
       else
-        let v = { v with files = Option.value files ~default:v.files } in
+        let v =
+          { v with files = Option.value files ~default:v.files
+                 ; results_error = Option.value results_error ~default:v.results_error }
+        in
         let () = st.source_rows := source_rows in
         let () = st.source_total := total in
         let () = st.source_query := q in
@@ -1138,15 +1144,18 @@ let search_debounce_ms = 30
 
 (* Queue only worker searches. File completion is independent and must never
    occupy the slot needed by the next committed query. *)
-let enqueue_search st repo gen current work =
+let enqueue_search st repo gen current ~on_error work =
   let owner = repo, gen in
   let start () =
     if current () then begin
       st.searching := Some owner;
+      let work_task () =
+        try work () with e -> Ui_task.reject e
+      in
       ignore
-        (let* () = Ui_task.catch (work ()) (fun e ->
-             if current () then st.pending_enter := None;
+        (let* () = Ui_task.catch (work_task ()) (fun e ->
              st.svs.Svs.console_error "cmdk search failed" e;
+             if current () then on_error ();
              Ui_task.resolve ()) in
          if !(st.searching) = Some owner then begin
            st.searching := None;
@@ -1166,28 +1175,27 @@ let refresh ?(clear = true) ?(coalesce = false) st =
   let gen = Ui_effect.issue st.req in
   if clear then begin
     st.pending_enter := None;
-    apply_results ~provisional:true ~files:[] st v.input v.move_mode v.expanded [] 0
+    apply_results ~provisional:true ~results_error:false ~files:[] st v.input v.move_mode v.expanded [] 0
   end;
   match st.svs.Svs.repo () with
   | None -> ()
   | Some repo ->
-      let revision = st.svs.Svs.search_revision () in
       let route = st.svs.Svs.route_page_uuid () in
-      let current () =
+      let same_request () =
         let now = get st in
         Ui_effect.is_current st.req gen && not !(st.composing) && now.open_
         && now.input = v.input && now.filter = v.filter && now.move_mode = v.move_mode
-        && st.svs.Svs.repo () = Some repo && st.svs.Svs.search_revision () = revision
+        && st.svs.Svs.repo () = Some repo
         && (v.filter <> Some G_current_page || st.svs.Svs.route_page_uuid () = route)
       in
       let blank = query_is_blank v.input in
       let navigate = (clear || v.results_query <> v.input) && not blank && not v.move_mode && not (st.svs.Svs.publishing ())
         && (v.filter = None || v.filter = Some G_nodes) && not (starts_with_slash v.input) in
-      let publish source_rows total files =
-        if current () then begin
+      let publish ?(results_error = false) source_rows total files =
+        if same_request () then begin
           let rows = List.mapi (fun i row -> item_of_row row i) source_rows in
           if v.input <> !(st.source_query) then st.svs.Svs.reset_search_scroll ();
-          apply_results ~source_rows ~files ~keep_highlight:true
+          apply_results ~source_rows ~files ~keep_highlight:true ~results_error
             st v.input v.move_mode v.expanded rows total;
           match !(st.pending_enter) with
           | Some pending when pending.enter_input = v.input ->
@@ -1195,6 +1203,13 @@ let refresh ?(clear = true) ?(coalesce = false) st =
               pending.enter_fire ()
           | _ -> ()
         end
+      in
+      let on_error () =
+        st.pending_enter := None;
+        let now = get st in
+        if !(st.source_query) = v.input && now.results_query = v.input then
+          publish ~results_error:true !(st.source_rows) !(st.source_total) now.files
+        else publish ~results_error:true [] 0 []
       in
       let body () =
         let files =
@@ -1227,13 +1242,13 @@ let refresh ?(clear = true) ?(coalesce = false) st =
                      | None -> Wire.map_get_uuid node "block/uuid" in
                    match page with
                    | None -> Ui_task.resolve ([], 0)
-                   | Some page when current () ->
+                   | Some page when same_request () ->
                        search_rows ~page st.svs repo v.input false (current_page_limit v.expanded)
                    | Some _ -> Ui_task.resolve ([], 0))
           | Some G_codes -> search_rows ~code_only:true st.svs repo v.input false 20
           | _ -> search_rows st.svs repo v.input v.move_mode (nodes_limit v.move_mode v.expanded)
         in
-        if current () then begin
+        if same_request () then begin
           let rows = List.filter (keep_cmdk_row v.input) source_rows in
           (* With no nodes a file can still displace Create as the Enter target. *)
           let wait_for_files = v.filter = Some G_files || (v.filter = None && rows = []) in
@@ -1247,11 +1262,12 @@ let refresh ?(clear = true) ?(coalesce = false) st =
       in
       let ready = ref (not coalesce) and verified = ref (not navigate) in
       let dispatch () =
-        if !ready && !verified && current () then enqueue_search st repo gen current body
+        if !ready && !verified && same_request () then
+          enqueue_search st repo gen same_request ~on_error body
       in
       if coalesce then st.svs.Svs.set_timeout (fun () -> ready := true; dispatch ()) search_debounce_ms;
       if navigate then
-        enqueue_search st repo gen current (fun () ->
+        enqueue_search st repo gen same_request ~on_error (fun () ->
             let* rows, total = search_rows ~navigation:true st.svs repo v.input false
                 (nodes_limit false v.expanded) in
             let rows = List.filter (keep_cmdk_row v.input) rows in
@@ -1274,7 +1290,7 @@ let upsert_create ?(source_rows = []) v =
      can hide Create, so avoid rendering cached block breadcrumbs here. *)
   let rows = List.filter exact_page_candidate source_rows
     |> List.mapi (fun i w -> item_of_row w i) in
-  let items = if node_exists ~source_rows v.input rows then [] else create_items v.input in
+  let items = if v.results_error || node_exists ~source_rows v.input rows then [] else create_items v.input in
   let g =
     { gid = G_create; gtitle = ""; gitems = items
     ; gtotal = 0; glimit = 1; gexpanded = false; gfilter_active = false }
@@ -1305,7 +1321,7 @@ let on_input st q =
     st.pending_enter := None;
     set_in st (fun v ->
         let v = { v with input = q; edited = true; hl = -1; locked = false;
-                         mouse = false; results_query = "" } in
+                         mouse = false; results_query = ""; results_error = false } in
         if v.move_mode || !(st.composing) then v else upsert_create v);
     if not !(st.composing) then refresh ~clear:false ~coalesce:true st
   end
@@ -1355,6 +1371,7 @@ let open_palette ?(move = false) st =
     Option.map (fun target -> target.Svs.target_uuid) restore_edit_at_open in
   set_in st (fun v ->
           { v with groups = []; hl = -1; recents = []; files = []
+          ; results_error = false
           ; editing_at_open
           ; restore_edit_at_open
           ; restore_selection_at_open

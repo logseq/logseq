@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import assert from 'node:assert/strict';
 import { createConnection } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -60,6 +61,62 @@ const state = await until('the isolated window', async () => {
   }
 });
 await request('wait');
+
+if (!settings && !quickCapture && process.platform === 'linux') {
+  const key = (key, modifiers = []) => request('key', {key, modifiers});
+  const settingsStatus = async () => (await request('state')).settingsWindow;
+  const closeDetachedSettings = async () => {
+    const status = await settingsStatus();
+    if (status?.open && status.pid) {
+      try { process.kill(status.pid, 'SIGKILL'); } catch (error) {
+        if (error.code !== 'ESRCH') throw error;
+      }
+      await until('the detached Settings window to close', async () => !(await settingsStatus())?.open);
+      await delay(150);
+    }
+  };
+  const expectActivation = async (description, activate) => {
+    await closeDetachedSettings();
+    await activate();
+    const status = await until(`${description} to open detached Settings`, async () => {
+      const status = await settingsStatus();
+      return status?.open && status.presented && status.repo === state.repo && status;
+    });
+    await delay(150);
+    assert.equal((await settingsStatus())?.pid, status.pid,
+      `${description} should leave the presented Settings process alive`);
+  };
+
+  await expectActivation('Ctrl+, outside editing', () => key(',', ['Ctrl']));
+
+  await expectActivation('t s outside editing', async () => {
+    await key('t');
+    await key('s');
+  });
+
+  await expectActivation('command palette Return', async () => {
+    await key('p', ['Ctrl', 'Shift']);
+    await request('wait');
+    await request('type', {text: 'Toggle settings'});
+    await request('wait', {cmdkQuery: 'Toggle settings'});
+    await key('Return');
+  });
+
+  await expectActivation('command palette click', async () => {
+    await key('p', ['Ctrl', 'Shift']);
+    await request('wait');
+    await request('type', {text: 'Toggle settings'});
+    await request('wait', {cmdkQuery: 'Toggle settings'});
+    await request('click', {target: {cmdkItemKey: 'cmd-ui/toggle-settings'}});
+  });
+
+  await expectActivation('toolbar More Settings item', async () => {
+    await request('click', {target: {identifier: 'toolbar-dots-btn'}});
+    await until('the Settings menu item', async () => (await nodes({kind: 'menu-item', text: 'Settings'})).length);
+    await request('click', {target: {kind: 'menu-item', text: 'Settings'}});
+  });
+  await closeDetachedSettings();
+}
 
 if (quickCapture) {
   const draft = await until('the quick capture editor to have focus without a click', async () => {
@@ -178,6 +235,18 @@ if (settings) {
   await request('click', {target: {kind: 'select', text: 'English'}});
   await request('click', {target: {text: 'Français'}});
   await until('French Settings', async () => (await nodes({kind: 'heading', text: 'Général'})).length);
+  const titlebarRow = {identifier: 'settings-native-titlebar'};
+  if (process.platform === 'darwin') {
+    assert.deepEqual(await nodes(titlebarRow), []);
+  } else {
+    await request('click', {target: {identifier: 'editor'}});
+    await request('wait');
+    await request('click', {target: field});
+    await request('type', {text: 'barre de titre'});
+    await request('key', {key: 'Return'});
+    await until('the localized native title bar setting', async () =>
+      (await nodes(titlebarRow)).length);
+  }
   await request('click', {target: {kind: 'select', text: 'Français'}});
   await request('key', {key: 'Up'});
   await request('key', {key: 'Return'});
@@ -221,6 +290,34 @@ if (settings) {
     await until('the recorder to close', async () => !(await nodes({kind: 'popover'})).length);
   }
   await request('click', {target: {identifier: 'general'}});
+  await request('wait');
+  const titlebar = {kind: 'switch', label: 'Native title bar'};
+  if (process.platform === 'linux' && process.getuid() !== 0) {
+    const profile = join(dirname(socketPath), 'state');
+    const preferences = () => ['ui-preferences.json', 'ui-state.json']
+      .map(name => join(profile, name)).find(existsSync);
+    const saved = () => JSON.parse(readFileSync(preferences(), 'utf8'))['window/native-titlebar?'];
+    const initial = saved();
+    const enabled = initial === undefined || initial === 'true';
+    const failThenRetry = async (path, mode) => {
+      const previous = saved();
+      const originalMode = statSync(path).mode & 0o777;
+      chmodSync(path, mode);
+      try {
+        await request('click', {target: titlebar});
+        await request('wait');
+        await until('the save error', async () => (await nodes({text: 'Failed to save changes.'})).length);
+      } finally {
+        chmodSync(path, originalMode);
+      }
+      assert.equal(saved(), previous);
+      await request('click', {target: titlebar});
+    };
+    await failThenRetry(profile, 0o500);
+    await until('retry to save the original toggle action', () => saved() === String(!enabled));
+    await failThenRetry(preferences(), 0o000);
+    await until('restore the previous frame preference', () => saved() === String(enabled));
+  }
   await request('key', {key: 'Escape', modifiers: ['Shift']});
   await request('wait');
   assert.equal((await nodes(heading)).length, 1);
@@ -300,6 +397,15 @@ const selectedRows = await drag(left, y, left, endY);
 assert.equal(selectedRows.editing, null);
 assert.deepEqual(selectedRows.selected.sort(), [firstBlock.uuid, linked.uuid].sort(),
   'A drag in the blank margin selects the rows it passes');
+await request('key', {key: 'M'});
+const selectionMenu = await until('the selection menu', async () =>
+  (await nodes({identifier: 'block-context-menu'}))[0]);
+assert.ok(Math.abs(centerX(selectionMenu) - (firstRow.x + firstRow.width / 2)) <= scale,
+  'The keyboard menu is centered on the first selected row');
+await request('key', {key: 'Escape'});
+await until('the selection menu to close', async () =>
+  !(await nodes({identifier: 'block-context-menu'})).length);
+assert.deepEqual((await request('state')).selected.sort(), selectedRows.selected);
 const selectedText = await drag(title.x + title.width - 2 * scale, y, title.x, y);
 assert.equal(selectedText.editing, null, 'Dragging a rendered title should not open the editor');
 assert.deepEqual(selectedText.selected, []);

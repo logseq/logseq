@@ -1481,3 +1481,27 @@ color validation as container backgrounds. It represents host-rendered inline
 highlighting (for example a matched search term) rather than a general HTML
 style channel. Older hosts reject runs containing `background`; omit the field
 when targeting them.
+
+## Native test RTC control reports asynchronous completion
+
+The Linux/macOS native test-control `rtc` operation now waits for the underlying
+`db-sync-start` or `db-sync-stop` invocation instead of returning after only
+queueing it. A successful start still resolves with the normal empty control
+result once the worker accepts the request. Missing authentication, a closed
+graph, an unavailable graph state, worker error transits, and asynchronous
+exceptions are reported as control errors rather than indistinguishable success.
+The operation is still test-only and does not change end-user RTC behavior;
+automation that relied on fire-and-forget `rtc` replies should expect the call
+to remain pending briefly while sync starts, and should treat `rtc_failed` or
+`rtc_unavailable` as actionable synchronization setup failures.
+
+## Linux native selection menus no longer block the host event loop
+
+The Linux native text-selection menu now runs as host-polled GTK state instead
+of a synchronous nested GTK event loop. Menu appearance and actions are
+unchanged, but the SDL host continues to paint, process sync callbacks, and
+serve native test-control clients while the menu is open. Input delivered to the SDL scene dismisses the menu before it
+mutates the underlying selection or editor. Automation must no longer assume
+that opening a selection menu suspends the host; it should either activate a
+menu item through real desktop input or send the next SDL-scene action and
+treat that action as the dismissal path.

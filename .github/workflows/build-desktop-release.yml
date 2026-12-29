@@ -270,9 +270,10 @@ jobs:
       - name: Use the macOS SDK libffi for the Intel switch
         if: matrix.os == 'macos-15-intel' && steps.deps.outputs.cache-hit != 'true'
         run: opam option --switch=. 'depext-bypass+="libffi"'
-      - name: Install native theme generator dependencies
-        run: pnpm install --dev --ignore-scripts --frozen-lockfile
-      - name: Install workspace plugin bundler
+      - name: Install native theme and core plugin build dependencies
+        # The core plugin symlink resolves Vite at the root. --dev skips Rolldown's platform binding.
+        run: pnpm install --ignore-scripts --frozen-lockfile
+      - name: Install UI JavaScript dependencies
         run: pnpm --dir deps/ui install --ignore-workspace --ignore-scripts --frozen-lockfile
       - name: Install worker dependencies
         id: worker
@@ -308,7 +309,7 @@ jobs:
         if: failure() && runner.os == 'Windows' && steps.worker.outcome == 'success'
         uses: actions/cache/save@v5
         with:
-          path: &switch-paths |
+          path: |
             ${{ steps.switch.outputs.root }}
             _opam
           key: worker-${{ steps.switch.outputs.key }}
@@ -317,12 +318,6 @@ jobs:
         run: |
           opam exec -- ocamlfind query lui.host
           opam clean --all-switches --download-cache --logs --repo-cache --unused-repositories
-      - name: Cache OCaml dependencies before building
-        if: "!steps.switch.outputs.prefix && steps.deps.outputs.cache-hit != 'true'"
-        uses: actions/cache/save@v5
-        with:
-          path: *switch-paths
-          key: ${{ steps.switch.outputs.key }}
       - name: Restore Dune compilation cache
         id: dune
         uses: actions/cache/restore@v5
@@ -383,7 +378,7 @@ jobs:
           sdl=$(cygpath -u "$SDL3_DIR")
           export PATH="$sdl/bin:$PATH"
           for test in ghostty_test terminal_pty_test; do
-            opam exec -- dune exec --profile release --build-dir "$RUNNER_TEMP/native-build/ui" "ocaml_host/$test.exe"
+            opam exec -- dune exec --profile release --build-dir "$RUNNER_TEMP/native-build/ui" "core_plugins/terminal/test/$test.exe"
           done
       - name: Persist validated desktop toolchains
         continue-on-error: true

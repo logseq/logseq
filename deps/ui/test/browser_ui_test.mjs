@@ -93,30 +93,83 @@ test('Emoji header actions keep popup focus and never enter title editing', () =
   assert.equal(evaluate("document.querySelector('.ls-page-title .editor-wrapper') !== null"), false);
 });
 
-test('Icon color search stays usable and node results preserve contextual icons', () => {
+test('Arrow keys move the emoji highlight and Enter selects the same result', () => {
   open();
   browser('open', `${origin.replace(/#.*$/, '')}#/page/Task`);
+  browser('wait', '--fn', "document.querySelector('.ls-page-icon-btn') !== null");
+  button('Set icon');
+  browser('fill', '.cp__emoji-icon-picker input', 'happy');
+  browser('wait', '--fn', "document.querySelector('.cp__emoji-icon-picker .ls-ep-section-title')?.textContent.includes('Matched') === true");
+  const second = evaluate("document.querySelectorAll('.ls-emoji-preview em-emoji')[1].id");
+  const colors = () => evaluate("Array.from(document.querySelectorAll('.ls-emoji-preview')).slice(0, 2).map(el => getComputedStyle(el).backgroundColor)");
+  const [active, idle] = colors();
+  assert.notEqual(active, idle);
+  browser('press', 'ArrowRight');
+  assert.deepEqual(colors(), [idle, active]);
+  browser('press', 'Enter');
+  browser('wait', '--fn', `document.querySelector('.ls-page-icon-btn em-emoji')?.id === '${second}'`);
+  browser('click', '.ls-page-icon-btn em-emoji');
+  button('Delete');
+  browser('wait', '--fn', "document.querySelector('.ls-page-icon-btn [data-name=\"app:hash\"]') !== null");
+});
+
+test('Keyboard navigation reveals virtualized icons before selection', () => {
+  open();
+  browser('open', `${origin.replace(/#.*$/, '')}#/page/Task`);
+  browser('wait', '--fn', "document.querySelector('.ls-page-icon-btn') !== null");
+  button('Set icon');
+  button('Icons');
+  const list = "document.querySelector('.cp__emoji-icon-picker .lui-virtual-list')";
+  browser('wait', '--fn', `${list}?.querySelectorAll('.ls-emoji-cell').length > 1`);
+  const second = evaluate(`${list}.querySelectorAll('.ls-emoji-cell')[1].id`);
+  evaluate(`${list}.scrollTop = 2300`);
+  browser('wait', '--fn', `!document.getElementById('${second}')`);
+  browser('press', 'Enter');
+  browser('wait', '--fn', `document.getElementById('${second}') !== null`);
+  evaluate(`${list}.scrollTop = 2300`);
+  browser('wait', '--fn', `!document.getElementById('${second}')`);
+  browser('press', 'ArrowRight');
+  browser('wait', '--fn', `document.getElementById('${second}') !== null && ${list}.scrollTop === 0`);
+  browser('press', 'Enter');
+  browser('wait', '--fn', "document.querySelector('.cp__emoji-icon-picker') === null");
+  button('Set icon');
+  button('Delete');
+  browser('wait', '--fn', "document.querySelector('.ls-page-icon-btn [data-name=\"app:hash\"]') !== null");
+});
+
+test('Icon color search stays usable and node results preserve contextual icons', () => {
+  open();
+  // Navigate from a different page so Task enters the recent results.
+  browser('open', `${origin.replace(/#.*$/, '')}#/page/Contents`);
+  browser('wait', '--fn', "document.querySelector('.ls-page-title')?.textContent.includes('Contents') === true");
+  browser('click', '#search-button');
+  browser('fill', '.cp__cmdk-search-input', 'Task');
+  browser('wait', '--fn', "document.querySelector('[data-cmdk-item][data-item-key^=node-]') !== null");
+  browser('click', '[data-cmdk-item][data-item-key^=node-]');
   browser('wait', '--fn', "document.querySelector('.ls-page-icon-btn') !== null");
   browser('errors', '--clear');
   button('Set icon');
   button('Select icon color');
   button('Color #5e69d2');
-  browser('fill', '.cp__emoji-icon-picker input', 'star');
-  browser('wait', '--fn', "document.querySelector('button.ls-emoji-cell[aria-label=Star]') !== null");
+  const searchStar = () => {
+    browser('fill', '.cp__emoji-icon-picker input', 'star');
+    browser('wait', '--fn', "document.querySelector('button.ls-emoji-cell[aria-label=Star]') !== null");
+  };
+  searchStar();
   button('Clear search');
   browser('wait', '--fn', "document.querySelector('.cp__emoji-icon-picker input')?.value === ''");
   assert.equal(evaluate("document.activeElement === document.querySelector('.cp__emoji-icon-picker input')"), true);
-  browser('fill', '.cp__emoji-icon-picker input', 'star');
+  searchStar();
   browser('click', '.cp__emoji-icon-picker button.ls-emoji-cell[aria-label=Star]');
   browser('wait', '--fn', "document.querySelector('.ls-page-icon-btn [data-name=\"app:star\"]') !== null");
   browser('click', '#search-button');
   browser('fill', '.cp__cmdk-search-input', 'Task');
-  browser('wait', '--fn', "document.querySelector('[data-cmdk-item][data-item-key^=node-] .cp__cmdk-item-main-text [data-name=\"app:star\"]') !== null");
+  browser('wait', '--fn', "['node-', 'recent-'].every(key => document.querySelector('[data-cmdk-item][data-item-key^=' + key + '] [data-name=\"app:star\"]'))");
   const icons = evaluate(`Array.from(document.querySelectorAll('[data-cmdk-item]'))
     .filter(row => row.textContent.includes('Task') && row.querySelector('[data-name="app:star"]'))
     .map(row => ({key: row.dataset.itemKey,
       chip: row.querySelector('.cmdk-item-icon [data-name]')?.dataset.name,
-      inline: row.querySelector('.cp__cmdk-item-main-text [data-name]')?.dataset.name,
+      inline: row.querySelector('[data-name]:not(.cmdk-item-icon [data-name])')?.dataset.name,
       starColor: getComputedStyle(row.querySelector('[data-name="app:star"]')).color}))`);
   assert.ok(icons.some(row => row.key.startsWith('node-') && row.chip === 'app:hash' && row.inline === 'app:star'));
   assert.ok(icons.some(row => row.key.startsWith('recent-') && row.chip === 'app:star' && row.inline === undefined));

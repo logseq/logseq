@@ -134,6 +134,7 @@ type vstate = {
   sorting : sort_item list;
   filters_or : bool;
   filters : filter_clause list;
+  filters_open : bool option;
   input : string;
   search_open : bool;
   new_row_title : string option;
@@ -275,6 +276,8 @@ val effective_hidden : vstate -> Sset.t
 val write_sorting :
   ?current:(unit -> bool) -> vstate -> (unit -> unit) -> unit
 val persist_sorting : inst -> unit
+val filters_collapsible : inst -> bool
+val filters_shown : inst -> vstate -> bool
 val persist_filters : inst -> unit
 val owner_uuid : inst -> string option
 val persist_group_by :

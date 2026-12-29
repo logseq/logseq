@@ -878,7 +878,8 @@ let backlink_count inst uuid =
           | _ -> fail ()) in
     reactive (function
       | Some n -> text ~value:(string_of_int n) []
-      | None -> Ui_components.button ~variant:`ghost ~size:`sm ~text:"500+"
+      | None -> Ui_components.button ~variant:`ghost ~size:`sm
+          ~text:(I.t1 "view.table/backlink-count-over-limit" "500")
           ~label:(I.t "view.table/show-backlink-count") ~padding_horizontal:0 ~on_press:load [])
       (Signal.value count))
 
@@ -1201,7 +1202,7 @@ let hide_column inst (c : V.column) =
   set_column_hidden inst c true
 
 let simple_column_menu_items inst (c : V.column) =
-  sort_menu_items inst c
+  (if sortable c then sort_menu_items inst c else [])
   @ (if hideable_column c then
        [ P.MItem ((I.t "view.table/hide-in-view"), fun () -> hide_column inst c) ]
      else [])
@@ -1427,7 +1428,7 @@ let resize_handle ~start_resize inst (c : V.column) : t =
       ;Ui_components.Prop.hover_opacity 0.85
       ;Ui_components.Prop.pressed_opacity 1.]
       (row ~style_class:"ls-table-resize-handle" ~width:handle_width ~height:32
-        ~min_width:handle_width ~main:`end_ ~cross:`center ~opacity:0.28
+        ~min_width:handle_width ~main:`end_ ~cross:`center ~opacity:0.
         ~data_attrs:["data-no-dnd", "true"]
         ~pointer_capture:true
         ~on_pointer_down:(fun detail ->
@@ -1483,7 +1484,7 @@ let header_cell ~start_resize ?(preview = false) ?rows ?start_drag ?drag_pointer
             | Some anchor -> open_property_menu inst ~anchor c p
             | None -> ())
         | None ->
-            if sortable c then
+            if sortable c || hideable_column c then
               match Ui_services.dom_by_id (header_cell_id ?group_key inst c) with
               | Some anchor ->
                   ignore

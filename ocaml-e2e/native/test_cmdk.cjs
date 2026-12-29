@@ -1,4 +1,5 @@
 const { test } = require('node:test');
+const { randomUUID } = require('node:crypto');
 const assert = require('node:assert/strict');
 const { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { dirname, join } = require('node:path');
@@ -145,6 +146,17 @@ test('native-search-enter-after-restoring-split', () => withHost(async fixture =
   await waitFor('Forward to All Pages', 10000, async () => (await send('state')).route === '/all-pages');
 }, { prepare }));
 
+test('native control accepts input while a palette wait is pending', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  await send('key', { key: 'k', modifiers: [mod] });
+  await send('wait', { cmdkQuery: '' });
+  await Promise.all([
+    send('wait', { cmdkQuery: 'Contents' }),
+    send('type', { text: 'Contents' }),
+  ]);
+}));
+
 test('native-workspace-number', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const active = async () => (await send('tree', { visible: true })).nodes
@@ -171,6 +183,124 @@ test('native-workspace-number', () => withHost(async fixture => {
   }), { mode: 0o600 });
 } }));
 
+function outlineFixture(send, repo) {
+  const kw = kw => ({ kw });
+  const op = kw('insert-blocks');
+  const opts = { map: [[kw('outliner-op'), op], [kw('sibling?'), false], [kw('keep-uuid?'), true]] };
+  const block = (uuid, title) => ({ map: [['block/uuid', uuid], ['block/title', title]] });
+  const insert = (parent, blocks) => send('invoke', {
+    name: 'thread-api/apply-outliner-ops', args: [repo, [[op, [blocks, parent, opts]]], opts],
+  });
+  return { block, insert };
+}
+
+test('focused block navigation keeps the journal fold when reusing a pane', () => withHost(async fixture => {
+  const send = (op, args) => request(fixture, op, args);
+  const nodes = async () => (await send('tree', { visible: true })).nodes;
+  const { repo, journals: [journal] } = await waitFor('journal', 15000, async () => {
+    const state = await send('state');
+    return state.journals.length && state;
+  });
+  const { block, insert } = outlineFixture(send, repo);
+  const root = { uuid: randomUUID() };
+  const folded = block(root, 'Planning retreat');
+  folded.map.push(['block/collapsed?', true]);
+  await insert({ uuid: journal.uuid }, [folded]);
+  await insert(root, [block({ uuid: randomUUID() }, 'Arrange catering')]);
+  const click = identifier => send('click', { target: { identifier } });
+  const find = text => waitFor(text, 5000, async () => (await nodes()).find(n => n.text === text));
+  const split = async () => {
+    await click('split-add');
+    await splitInput(send);
+    await waitFor('root in left pane', 5000, async () =>
+      (await nodes()).some(n => n.identifier === 'pane-2-ls-block-' + root.uuid));
+  };
+
+  await send('navigate', { path: '#/page/' + root.uuid });
+  await find('Arrange catering');
+  await split();
+  await find(journal.title);
+  await find('Arrange catering');
+  await click('pane-3-close');
+  await waitFor('single pane', 5000, async () => !(await nodes()).some(n => n.identifier === 'pane-2-close'));
+  await send('click', { target: { id: (await find(journal.title)).id } });
+  await waitFor('journal page', 5000, async () => (await send('state')).page?.uuid === journal.uuid);
+  await find('Planning retreat');
+  const foldedInJournal = async () => !(await nodes()).some(n => n.text === 'Arrange catering');
+  assert.ok(await foldedInJournal());
+  await split();
+  assert.ok(await foldedInJournal(), 'Zooming must not unfold the original block in the journal pane');
+  await click('control-' + root.uuid);
+  await find('Arrange catering');
+}));
+
+for (const [surface, tiled, selection] of [
+  ['main editor', false, false],
+  ['pane editor', true, false],
+  ['pane selection', true, true],
+]) {
+  test('focused block navigation in ' + surface, () => withHost(async fixture => {
+    const send = (op, args) => request(fixture, op, args);
+    const nodes = async () => (await send('tree', { visible: true })).nodes;
+    const { repo, journals } = await waitFor('journal', 15000, async () => {
+      const state = await send('state');
+      return state.journals.length && state;
+    });
+    const { block, insert } = outlineFixture(send, repo);
+    const parent = { uuid: randomUUID() }, root = { uuid: randomUUID() };
+    await insert({ uuid: journals[0].uuid }, [block(parent, 'Research notes')]);
+    await insert(parent, [block(root, 'Working outline')]);
+    const count = 40;
+    const title = i => 'Project note ' + i;
+    const ids = Array.from({ length: count }, () => ({ uuid: randomUUID() }));
+    await insert(root, ids.map((id, i) => block(id, title(i + 1))));
+    if (tiled) {
+      await waitFor('split pane', 5000, async () => (await nodes()).some(n => n.identifier === 'pane-2-minimize'));
+      await send('click', { target: { identifier: 'pane-2-minimize' } });
+    }
+    await send('navigate', { path: '#/page/' + root.uuid });
+    const find = text => waitFor(text, 5000, async () => (await nodes()).find(n => n.text === text));
+    const key = key => send('key', { key });
+    const crumb = await find('Research notes');
+    if (!tiled) {
+      // With no prior selection, Up should mount and reveal the last child.
+      await key('Up');
+      await find(title(count));
+      assert.deepEqual((await send('state')).selected, [ids.at(-1).uuid]);
+      await key('Escape');
+      await key('Down');
+      await find('Research notes');
+      assert.deepEqual((await send('state')).selected, [root.uuid]);
+    }
+    const steady = await find(title(4));
+    await send('click', { target: { id: (await find(title(1))).id } });
+    const at = i => waitFor(title(i), 5000, async () => {
+      const state = await send('state');
+      return selection ? state.selected.includes(ids[i - 1].uuid) : state.editing?.text === title(i);
+    });
+    await waitFor('first editor', 5000, async () => (await send('state')).editing?.text === title(1));
+    if (selection) await key('Escape');
+    await at(1);
+    await key('Down');
+    await at(2);
+    assert.equal((await find(title(4))).rect.y, steady.rect.y);
+    for (let i = 2; i < count; i++) await key('Down');
+    await at(count);
+    const { rect: port } = (await nodes()).find(n => n.identifier === 'main-content-container');
+    const last = await find(title(count));
+    assert.ok(last.rect.y + last.rect.height * 2 <= port.y + port.height, 'Keep space after the final block');
+    for (let i = 0; i < count; i++) await key('Up');
+    await waitFor('focused root', 5000, async () => {
+      const state = await send('state');
+      return selection ? state.selected.includes(root.uuid) : state.editing?.text === 'Working outline';
+    });
+    const restored = await find('Research notes');
+    assert.equal(restored.rect.y, crumb.rect.y);
+    await send('click', { target: { id: restored.id } });
+    await waitFor('parent block', 5000, async () => (await send('state')).page?.uuid === parent.uuid);
+  }, tiled ? { prepare: dir => prepare(dir) } : {}));
+}
+
 test('native workspace opens the requested page over a saved Pages tab', () => withHost(async fixture => {
   const send = (op, fields = {}) => request(fixture, op, fields);
   const visible = async () => (await send('tree', { visible: true })).nodes;
@@ -193,7 +323,8 @@ test('native workspace opens the requested page over a saved Pages tab', () => w
     initialHash: '#/?graph-repo=' + encodeURIComponent(repo) + '&page=' + journal.uuid,
     expectedRoute: '/page/' + journal.uuid,
   });
-  assert.equal((await send('state')).page?.uuid, journal.uuid);
+  await waitFor('requested page entity after restart', 5000, async () =>
+    (await send('state')).page?.uuid === journal.uuid);
   await waitFor('requested page in the restored tab', 5000, async () =>
     (await visible()).some(n => n.text === journal.title + ' · Contents'));
 }, { prepare }));
@@ -332,7 +463,9 @@ test('native tab history preserves search anchors and survives graph switches', 
   await send('wait');
   await click('graph-selector');
   await clickText('Demo');
-  await at('/graphs', 'logseq_db_Demo');
+  // The chooser is transient rather than Demo's restorable destination.
+  await at('/', 'logseq_db_Demo');
+  await navigate('/graphs');
   await clickText('TabGraph', true);
   await at('/all-pages', 'logseq_db_TabGraph');
   await click('nav-fwd');
@@ -674,15 +807,27 @@ test('native-split-selects-in-any-pane', () => withHost(async fixture => {
     const add = (await visible()).find(n => n.parentBlockUuid && n.rect.x > rect.x && n.rect.x < rect.x + rect.width);
     await send('click', { target: { id: add.id } });
     for (const text of texts[pane]) {
+      const uuid = await waitFor(`mounted editor for ${text}`, 5000, async () => {
+        const { editing } = await send('state');
+        if (editing?.text !== '') return false;
+        return (await find('editor-edit-block-' + editing.uuid)) && editing.uuid;
+      });
       await send('type', { text });
-      await key('Return');
+      const { editing } = await send('state');
+      assert.equal(editing?.uuid, uuid, `Typing ${text} keeps the active row`);
+      assert.equal(editing.text, text);
+      await send('key', { key: 'Return' });
     }
     await key('Escape');
     await key('Escape');
   }
   // The journal has focus now. Start in the other pane, then come back.
   for (const pane of [2, 3]) {
-    const rows = (await visible()).filter(n => texts[pane].includes(n.text)).sort((a, b) => a.rect.y - b.rect.y);
+    const rows = await waitFor(`three rows in pane ${pane}`, 5000, async () => {
+      const nodes = await visible();
+      const matches = texts[pane].map(text => nodes.find(n => n.text === text));
+      return matches.every(Boolean) && matches.sort((a, b) => a.rect.y - b.rect.y);
+    });
     const [first, last] = [rows[0].rect, rows[2].rect];
     await send('drag', { x1: first.x + 6, y1: first.y + first.height / 2,
       x2: last.x + 20, y2: last.y + last.height / 2, steps: 12, holdMs: 60 });
@@ -711,6 +856,134 @@ test('native-split-selects-in-any-pane', () => withHost(async fixture => {
   assert.ok(await find('nav-back'));
 }, { prepare }));
 
+async function splitEditor(fixture) {
+  const send = (op, args) => request(fixture, op, args);
+  const state = () => send('state');
+  const key = (key, modifiers = []) => send('key', { key, modifiers });
+  const edit = async (pane, text) => {
+    const button = await waitFor('add block in pane ' + pane, 5000, async () => {
+      const { nodes } = await send('tree', { visible: true });
+      const rect = nodes.find(n => n.identifier === 'leaf-' + pane)?.rect;
+      return rect && nodes.find(n => n.parentBlockUuid &&
+        n.rect.x > rect.x && n.rect.x < rect.x + rect.width);
+    });
+    await send('click', { target: { id: button.id } });
+    const { uuid } = await waitFor('new editor', 5000, async () => {
+      const { editing } = await state();
+      return editing?.scope === 'pane-' + pane && editing.text === '' && editing;
+    });
+    await send('type', { text });
+    await key('Left');
+    await waitFor('caret before final character', 5000, async () => {
+      const { editing } = await state();
+      return editing?.text === text && editing.caret === Buffer.byteLength(text) - 1;
+    });
+    return uuid;
+  };
+  await waitFor('journal', 15000, async () => (await state()).journalsStatus === 'loaded');
+  return { send, state, key, edit };
+}
+
+test('pane shortcuts restore each block and caret before accepting input', () => withHost(async fixture => {
+  const { send, state, key, edit } = await splitEditor(fixture);
+  const right = await edit(3, '中😀R');
+  await key('Left', [mod, 'Alt']);
+  await waitFor('Contents', 5000, async () => (await state()).page?.title === 'Contents');
+  const left = await edit(2, 'left');
+  for (const [direction, uuid, expected] of [['Right', right, '中😀XR'], ['Left', left, 'lefXt']]) {
+    await key(direction, [mod, 'Alt']);
+    await waitFor('restored editor ' + direction, 5000, async () => (await state()).editing?.uuid === uuid);
+    await send('wait');
+    const { nodes } = await send('tree');
+    const editors = nodes.filter(n => n.identifier?.startsWith('editor-edit-block-'));
+    assert.deepEqual(editors.map(n => n.identifier), ['editor-edit-block-' + uuid]);
+    if (direction === 'Right') {
+      await key('Left', [mod, 'Alt']);
+      await key('Right', [mod, 'Alt']);
+      await waitFor('return before the other pane finished loading', 5000,
+        async () => (await state()).editing?.uuid === uuid);
+    }
+    await send('type', { text: 'X' });
+    await waitFor('insertion at restored caret', 5000, async () => (await state()).editing?.text === expected);
+  }
+}, { prepare }));
+
+test('pane shortcuts restore the latest edit on an immediate round trip', () => withHost(async fixture => {
+  const { send, state, key, edit } = await splitEditor(fixture);
+  const uuid = await edit(3, 'Hello');
+  for (const text of ['HellXo', 'HellXXo', 'HellXXXo']) {
+    await send('type', { text: 'X' });
+    await key('Left', [mod, 'Alt']);
+    await key('Right', [mod, 'Alt']);
+    await waitFor('latest edit after switching back', 5000, async () => {
+      const { editing } = await state();
+      return editing?.uuid === uuid && editing.text === text && editing.caret === text.length - 1;
+    });
+  }
+}, { prepare }));
+
+test('pane shortcuts restore the embedded occurrence instead of its source row', () => withHost(async fixture => {
+  const { send, key, state } = await splitEditor(fixture);
+  const { repo, journals: [journal] } = await state();
+  const { block, insert } = outlineFixture(send, repo);
+  const source = { uuid: randomUUID() };
+  await insert({ uuid: journal.uuid }, [block(source, 'Source text')]);
+  const { wire } = await send('invoke', {
+    name: 'thread-api/get-blocks', args: [repo, [{ map: [[{ kw: 'id' }, source]] }]],
+  });
+  const field = (obj, name) => obj.map.find(([key]) => key.kw === name)[1];
+  const host = { uuid: randomUUID() };
+  const link = block(host, '');
+  link.map.push(['block/link', field(field(wire[0], 'block'), 'db/id')]);
+  await insert({ uuid: journal.uuid }, [link]);
+  await fixture.restart();
+  const row = await waitFor('embed before the original row', 5000, async () => {
+    const { nodes } = await send('tree', { visible: true });
+    const rows = nodes.filter(n => n.text === 'Source text');
+    return rows.length === 2 && rows[0];
+  });
+  await send('click', { target: { id: row.id } });
+  const editor = await waitFor('editing the embed', 5000, async () => {
+    const { editing } = await state();
+    return editing?.scope.includes(host.uuid) && editing;
+  });
+  await send('wait');
+  await key('Left');
+  await key('Left', [mod, 'Alt']);
+  await waitFor('Contents', 5000, async () => (await state()).page?.title === 'Contents');
+  await key('Right', [mod, 'Alt']);
+  await waitFor('same embedded row', 5000, async () => {
+    const { editing } = await state();
+    return editing?.scope === editor.scope && editing.uuid === source.uuid && editing.caret === editor.caret - 1;
+  });
+  await send('wait');
+  await send('type', { text: 'X' });
+  await waitFor('typing in the embed', 5000, async () => (await state()).editing?.text === 'Source texXt');
+}, { prepare }));
+
+test('block zoom, zoom out and history back keep typing in the active pane', () => withHost(async fixture => {
+  const { send, state, key, edit } = await splitEditor(fixture);
+  const uuid = await edit(3, '  # world');
+  const zoomed = '/page/' + uuid;
+  for (const [shortcut, modifier, entering, text] of [
+    ['Right', 'Alt', true, 'worlXd'], ['Left', 'Alt', false, 'worlXXd'],
+    ['Right', 'Alt', true, 'worlXXXd'], ['[', mod, false, 'worlXXXXd'],
+  ]) {
+    await key(shortcut, [modifier]);
+    await waitFor('zoom navigation ' + shortcut, 5000, async () => ((await state()).route === zoomed) === entering);
+    await send('wait');
+    assert.equal((await state()).editing?.uuid, uuid);
+    await send('type', { text: 'X' });
+    await waitFor('typing after ' + shortcut, 5000, async () => (await state()).editing?.text === text);
+  }
+}, { prepare(dir) {
+  prepare(dir);
+  const file = join(dir, 'state', 'ui-state.json');
+  const settings = JSON.parse(readFileSync(file, 'utf8'));
+  settings['ls-shortcuts'] = '{:editor/zoom-in "alt+right" :editor/zoom-out "alt+left"}';
+  writeFileSync(file, JSON.stringify(settings));
+} }));
+
 test('native-split-create-page', () => withHost(async fixture => {
   const send = (op, args) => request(fixture, op, args);
   await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
@@ -737,6 +1010,10 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
   await send('navigate', { path: '#/page/Contents' });
   // The rows of the journal stay on screen until the page has loaded.
   await waitFor('Contents', 10000, async () => (await send('state')).page?.title === 'Contents');
+  // Use the same URL as the split search result, including the page UUID.
+  const path = '#/page/' + (await send('state')).page.uuid;
+  await send('navigate', { path });
+  await waitFor('UUID route', 5000, async () => (await send('state')).route === path.slice(1));
   const add = await waitFor('empty page', 5000, async () => (await visible()).find(n => n.parentBlockUuid));
   await send('click', { target: { id: add.id } });
   for (const text of ['one', 'two']) {
@@ -767,6 +1044,29 @@ test('native-split-same-page-twice', () => withHost(async fixture => {
     await key('Escape');
     await key('Escape');
   }
+  const left = await find('leaf-2');
+  const row = (await visible()).find(n => n.text === 'one' && n.rect.x < left.rect.x + left.rect.width);
+  await send('click', { target: { id: row.id } });
+  const editor = await waitFor('left editor', 5000, async () => {
+    const { editing } = await send('state');
+    return editing?.scope === 'pane-2' && editing;
+  });
+  await send('key', { key: 'Right', modifiers: [mod, 'Alt'] });
+  await waitFor('left editor suspended', 5000, async () => !(await send('state')).editing);
+  const right = (await visible()).find(n => n.text === 'one' && n.rect.x >= left.rect.x + left.rect.width);
+  await send('click', { target: { id: right.id } });
+  await waitFor('same block on the right', 5000, async () => {
+    const { editing } = await send('state');
+    return editing?.scope === 'pane-3' && editing.uuid === editor.uuid;
+  });
+  await send('type', { text: 'B' });
+  await send('key', { key: 'Left', modifiers: [mod, 'Alt'] });
+  await waitFor('same page in original pane', 5000, async () => {
+    const { editing } = await send('state');
+    return editing?.scope === editor.scope && editing.uuid === editor.uuid && editing.caret === editor.caret;
+  });
+  await send('type', { text: 'X' });
+  await waitFor('both edits kept', 5000, async () => (await send('state')).editing?.text === 'oneXB');
 }));
 
 test('Journals pane and tab follow the graph date format after restart', () => withHost(async fixture => {
@@ -1936,7 +2236,6 @@ function capturePixels(fixture) {
     for (const suffix of ['', '.context', '.bgra']) rmSync(scene + suffix, { force: true });
     process.kill(fixture.hostPid, 'SIGUSR1');
     await waitFor('captured frame', 5000, () => existsSync(scene + '.bgra'));
-    await delay(50);
     return readFileSync(scene + '.bgra');
   };
   return pixels;

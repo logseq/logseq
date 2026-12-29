@@ -1133,7 +1133,7 @@ let plugin_media_element ~is_video ~source ~width ~height : Lui_elements.t =
 
 let open_pdf_asset ?(shift = false) ~uuid ~ext ~(b : Model.block) mod_click =
   match b.block_asset_url with
-  | Some url when http_media_url url -> Browser_pane.open_link ~shift url
+  | Some url when http_media_url url -> Plugin_slots.open_link ~shift url
   | _ when mod_click -> Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
   | _ -> Pdf_assets.open_pdf_file ~uuid ~ext ~b
 
@@ -1507,7 +1507,7 @@ let open_table_file ~uuid ~ext ~label:_ ~shift ~new_window value =
     if ext = "pdf" then open_pdf_asset ~uuid ~ext ~b new_window
     else Platform.open_url (asset_source (uuid ^ "." ^ ext)) in
   match b.Model.block_asset_url with
-  | Some url when http_media_url url -> Browser_pane.open_link ~shift url
+  | Some url when http_media_url url -> Plugin_slots.open_link ~shift url
   | Some url when url <> "" ->
       if ext = "pdf" && Option.is_some (Pdf_assets.external_pdf_path url) then open_local ()
   | _ ->
@@ -1644,14 +1644,17 @@ let image_menu ~allow_delete uuid (b : Model.block) ~source ~file ~image_node =
            ; item ~variant:`destructive "trash" "asset/delete" confirm_delete ]
          else []))
 
+let image_alignment (b : Model.block) =
+  match b.block_asset_align with
+  | Some "center" -> `center | Some "right" -> `end_ | _ -> `start
+
 let resizable_image context uuid b ~width_state ~drag ~trigger ~action_menu =
   let open Lui_elements in
   let hovered = Signal.state context.Lui_ui.ui_scheduler false in
   let width_s = Signal.value width_state in
   let width = Runtime.signal_get width_state in
   let grip_width = if width < 48 then 10 else 16 in
-  let main = match b.Model.block_asset_align with
-    | Some "center" -> `center | Some "right" -> `end_ | _ -> `start in
+  let main = image_alignment b in
   (* When the user drags the aligned edge, hold the opposite edge still
      until release. Centered images instead expand equally on both sides. *)
   let offset active w =
@@ -1857,24 +1860,18 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
              | _ -> ()
            in
            let tiny = width < 32 || height < 32 in
-           let filename () =
-             Lui_elements.text ~key:("asset-lb-name-" ^ uuid)
-               ~value:(if b.block_title = "" then file else b.block_title)
-               ~font_size:"0.8125rem"
-               ~foreground:"var(--lx-gray-11, var(--rx-gray-11))" [] in
            let container =
              if tiny then
                Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
                  ~min_height:32 ~cross:`center ~gap:8
                  ~on_navigation_key:open_key
-                 ([ Lui_elements.row ~key:("asset-lb-frame-" ^ uuid)
+                 [ Lui_elements.row ~key:("asset-lb-frame-" ^ uuid)
                      ~min_width:32 ~min_height:32 ~main:`center ~cross:`center
                      ~background:"var(--lx-gray-02, var(--rx-gray-02))"
                      ~border_width:1
                      ~border_color:"var(--lx-gray-06, var(--rx-gray-06))"
                      ~corner_radius:6
                      [ image_node ] ]
-                  @ if image_mode = `Reference Render_inline.Preview then [filename ()] else [])
              else
                Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
                  ~on_navigation_key:open_key
@@ -1884,10 +1881,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
            let preview = lightbox_target container in
            if image_mode = `Read_only || image_mode = `Reference Render_inline.Preview then preview else
            let menu = image_menu ~allow_delete:(image_mode = `Editable) uuid b ~source ~file ~image_node:mounted_image in
-           let image = resizable_image context uuid b ~width_state ~drag ~trigger:preview ~action_menu:menu in
-           if tiny && image_mode = `Reference Render_inline.Inline_reference then
-             Lui_elements.row ~cross:`center ~gap:8 [image; lightbox_target (filename ())]
-           else image
+           resizable_image context uuid b ~width_state ~drag ~trigger:preview ~action_menu:menu
          end
          else if audio_extension ext || video_extension ext then
            let source = media_playback_source source in
@@ -1931,9 +1925,16 @@ let content_view = asset_view ~image_mode:`Read_only
 
 let reference_view kind uuid (b : Model.block) =
   let preview = asset_view ~image_mode:(`Reference kind) uuid b in
-  if Option.exists is_image b.block_asset_type then
-    Render_inline.image_reference kind ~title:b.block_title preview
-  else preview
+  match kind, b.block_asset_type with
+  | Render_inline.Editor_reference, Some ext when is_image ext ->
+      let title = if String.trim b.block_title = "" then uuid ^ "." ^ ext else b.block_title in
+      Lui_elements.text ~value:("[[" ^ title ^ "]]") []
+  | (Standalone_reference | Inline_reference), Some ext when is_image ext ->
+      (* Keep the image hit target tight and leave space to edit the block,
+         even when the image fills the available width. *)
+      Ui_components.with_props [Ui_components.Prop.padding_bottom 8] @@
+      Lui_elements.column ~container_relative_frame:`horizontal ~cross:(image_alignment b) [preview]
+  | _ -> preview
 
 let installed = ref false
 

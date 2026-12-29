@@ -28,6 +28,10 @@ let normalize key =
 
 let of_event ev = normalize (Option.value ~default:"" ev.Ui_services.key)
 
+let context_menu ~key ~alt ~shift ~meta ~ctrl =
+  not (alt || meta || ctrl)
+  && ((key = "F10" && shift) || (key = "ContextMenu" && not shift))
+
 (* Command on macOS and Control elsewhere are the platform shortcut modifier. *)
 let canonical_stroke ms key =
   let primary = if Ui_services.env_is_mac () then "meta" else "ctrl" in

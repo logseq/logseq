@@ -1029,18 +1029,6 @@ let upload_refs_owner_uuids (db : db) (tx_data : Wire.t list) : string list =
     tx_data
   |> List.sort_uniq String.compare
 
-let upload_created_entity_refs (tx_data : Wire.t list) :
-    (string, Wire.t) Hashtbl.t =
-  let created = Hashtbl.create 17 in
-  List.iter
-    (fun item ->
-       match tx_item_created_block_uuid_entry item with
-       | Some (_, uuid) -> (
-           Hashtbl.replace created uuid (item_nth item 1))
-       | None -> ())
-    tx_data;
-  created
-
 let upload_lookup_uuid_ref (uuid : string) : Wire.t =
   Wire.Array
     [ Wire.keyword "block/uuid"
@@ -1055,13 +1043,9 @@ let upload_owner_has_unresolved_large_title (db : db) (owner : entity) : bool =
       Sync_large_title.has_title_placeholder db owner.id
   | _ -> false
 
-let upload_entity_ref_wire (db : db) (created : (string, Wire.t) Hashtbl.t)
-    (eid : int) : Wire.t option =
+let upload_entity_ref_wire (db : db) (eid : int) : Wire.t option =
   match entity_block_uuid db eid with
-  | Some uuid -> (
-      match Hashtbl.find_opt created uuid with
-      | Some e -> Some e
-      | None -> Some (upload_lookup_uuid_ref uuid))
+  | Some uuid -> Some (upload_lookup_uuid_ref uuid)
   | None -> (
       match Datascript.entity db (Entity_id eid) with
       | Some e -> (
@@ -1214,7 +1198,6 @@ let reconcile_upload_entry_block_refs (pre_db : db) (entry : Wire.t)
           | Some owner_uuid ->
               Upload_refs_wait_large_title (upload_entry_tx_id entry, owner_uuid)
           | None ->
-            let created = upload_created_entity_refs tx_data in
             let corrections =
               List.concat_map
                 (fun uuid ->
@@ -1231,13 +1214,14 @@ let reconcile_upload_entry_block_refs (pre_db : db) (entry : Wire.t)
                          |> List.sort_uniq compare
                        in
                        (* Corrections are appended after the original entries,
-                          so the transaction can resolve this lookup ref even
-                          when the owner is created earlier in the same tx. A
-                          raw tempid is not valid in the entity position of a
-                          retraction. *)
+                          so lookup refs resolve even when their owner or target
+                          is created earlier in the same logical transaction.
+                          Unlike transaction-local tempids they also remain
+                          resolvable when the server applies that transaction
+                          as multiple chunks. *)
                        let owner_ref = upload_lookup_uuid_ref uuid in
                        let correction added eid =
-                         match upload_entity_ref_wire post_db created eid with
+                         match upload_entity_ref_wire post_db eid with
                          | None -> None
                          | Some value ->
                              Some
@@ -3130,6 +3114,15 @@ let history_keys ?confirmed ?(for_overwrite = false) db scope items =
     match tx_item_entity_block_uuid ~temp_id_uuid db item with
     | None -> ()
     | Some id ->
+        (* A node property can store its target UUID as the value block's
+           title. Only the confirmed wrapper makes that text a reference. *)
+        (match scope, confirmed, attr, item_nth item 3 with
+         | Incoming, Some graph, Wire.Keyword "block/title", Wire.String target
+           when tx_item_add item && Sync_state.uuid_string target ->
+             (match Outliner_op.entity_of_uuid graph id with
+              | Some wrapper when Outliner_property.is_node_wrapper wrapper -> reference target
+              | _ -> ())
+         | _ -> ());
         if not relocatable && attr <> Wire.keyword "block/updated-at" then reference id;
         match attr with
         | Wire.Keyword ("block/uuid" | "logseq.property/deleted-at") | Wire.Nil ->

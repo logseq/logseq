@@ -114,7 +114,7 @@ repository root with the native OCaml dependencies installed. For example,
 a local development tab at `http://localhost:3001` uses this command.
 
 ```sh
-cd deps/ui && opam exec -- dune exec chats/chats_server.exe -- http://localhost:3001
+cd deps/ui && opam exec -- dune exec core_plugins/chats/server/chats_server.exe -- http://localhost:3001
 ```
 
 The standalone executable only serves `/chats` on `127.0.0.1:11439`. To use

@@ -2,11 +2,19 @@
 let is_macos = false
 let platform_code = 5
 
-let selection_menu ~appkit:_ items =
+type selection_menu_start =
+  | Selection_menu_unavailable
+  | Selection_menu_started
+  | Selection_menu_chosen of int
+
+let start_selection_menu ~appkit:_ items =
   let open Lui_shell_windows in
   let menu = menu (List.map (fun (id, label) ->
       Item {id; label; enabled = true; checked = false}) items) in
-  Some (max 0 (popup_menu menu))
+  Selection_menu_chosen (max 0 (popup_menu menu))
+
+let poll_selection_menu () = -1
+let cancel_selection_menu () = false
 
 module Text = Lui_text_dwrite
 

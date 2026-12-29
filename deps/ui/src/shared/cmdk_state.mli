@@ -86,6 +86,7 @@ type view = {
   open_ : bool;
   input : string;
   results_query : string;
+  results_error : bool;
   move_mode : bool;
   editing_at_open : string option;
   return_current : (unit -> bool) option;
@@ -166,7 +167,8 @@ val apply_results :
   ?source_rows:Wire.t list ->
   ?files:item list ->
   ?keep_highlight:bool ->
-  ?provisional:bool -> t -> String.t -> 'a -> 'b -> item list -> int -> unit
+  ?provisional:bool ->
+  ?results_error:bool -> t -> String.t -> 'a -> 'b -> item list -> int -> unit
 val refresh : ?clear:bool -> ?coalesce:bool -> t -> unit
 val upsert_create : ?source_rows:Wire.t list -> view -> view
 val search_debounce_ms : int

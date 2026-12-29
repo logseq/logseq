@@ -29,6 +29,8 @@ val prune_tokens : unit -> unit
 val clipboard_memory_file : name:string -> mime:string -> string -> Js.Json.t
 val text_clipboard_data : string -> Js.Json.t
 val ops : Ui_services.dom
+val has_pending_paint : unit -> bool
+val frame_painted : layout_current:bool -> unit
 val timers : Ui_services.timers
 val install_raw_inflater : (expected_size:int -> string -> string) -> unit
 val files : Ui_services.files
