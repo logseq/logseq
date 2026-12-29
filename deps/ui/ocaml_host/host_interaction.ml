@@ -22,6 +22,12 @@ let windows_window_shortcut (mods : Lui_window.Input.mods) ~repeat key =
     | "n", true -> Some `New_window
     | _ -> None
 
+(* Alt+Shift+K / J leave a native code block. macOS also reports Option
+   chords as text input, which must not reach the destination editor. *)
+let code_block_leave_chord (key : Lui_window.Input.key) (mods : Lui_window.Input.mods) =
+  mods.alt && mods.shift && not (mods.ctrl || mods.meta)
+  && match key with Lui_window.Input.Other (13 | 14) -> true | _ -> false
+
 let text_entry kind =
   match kind with
   | "input" | "search-field" | "text-field" | "secure-field"
@@ -643,17 +649,30 @@ let scroll_shifts ~store ~scroll_epoch ~scroll_x ~scroll_y =
   in
   read
 
-(* Both frames and ancestor viewports are in scroll-shifted device pixels. *)
-let rec clip_to_scroll_ancestors ~store ~rect_of id frame =
-  match Lui_store.parent store id with
-  | None -> frame
-  | Some parent ->
-    let frame =
-      if Lui_window.Ui.scrollable store parent then
-        Lui_scene.rect_intersect frame (rect_of parent)
-      else frame
+(* Both frames and ancestor viewports are in scroll-shifted device pixels.
+   A promoted popup surface escapes clipping by its own ancestors — the
+   paint and hit walks give it a fresh overlay clip context — so the
+   surface itself is never clipped here. Descendants inside the popup are
+   still clipped by the popup surface when it scrolls, but the ascent
+   stops at that boundary instead of continuing into the popup's
+   ancestors. *)
+let clip_to_scroll_ancestors ~store ~rect_of id frame =
+  let promoted id = Lui_paint.promotes store id (Lui_store.kind store id) in
+  if promoted id then frame
+  else
+    let rec ascend id frame =
+      match Lui_store.parent store id with
+      | None -> frame
+      | Some parent ->
+        let frame =
+          if Lui_window.Ui.scrollable store parent then
+            Lui_scene.rect_intersect frame (rect_of parent)
+          else frame
+        in
+        if promoted parent then frame
+        else ascend parent frame
     in
-    clip_to_scroll_ancestors ~store ~rect_of parent frame
+    ascend id frame
 
 let content_bounds = Lui_window.content_bounds
 

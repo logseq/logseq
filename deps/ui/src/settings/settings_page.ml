@@ -85,9 +85,9 @@ let panel ~key ?(style_class = "panel-wrap") ?margin_bottom children =
   C.group ~key ~style_class ?margin_bottom ~dividers:false ~gap:14 children
 
 let file_row ~key ~label ~button file =
-  C.action_row ~key ~label:(T.t label)
+  C.action_row ~key ~label
     ~actions:[Ui_components.button ~key:(key ^ "-open") ~variant:`outline ~size:`sm
-       ~text:(T.t button) ~on_press:(fun _ ->
+       ~text:button ~on_press:(fun _ ->
          Dialogs_state.close_named "settings";
          !S.open_file file) []] ()
 
@@ -97,10 +97,10 @@ let general_pane ctx =
     ; A.group ~shortcut_hint ~compact:false ctx
     ; C.group ~key:"typography" [A.editor_font_row ()]
     ; C.group ~key:"configuration"
-      [ file_row ~key:"cfg" ~label:"settings.general/custom-configuration"
-          ~button:"settings.general/edit-config-edn" `Config
-      ; file_row ~key:"css" ~label:"settings.general/custom-theme"
-          ~button:"settings.general/edit-custom-css" `Css ] ]
+      [ file_row ~key:"cfg" ~label:(T.t "settings.general/custom-configuration")
+          ~button:(T.t "settings.general/edit-config-edn") `Config
+      ; file_row ~key:"css" ~label:(T.t "settings.general/custom-theme")
+          ~button:(T.t "settings.general/edit-custom-css") `Css ] ]
 
 (* ---- editor pane ---- *)
 

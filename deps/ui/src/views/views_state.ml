@@ -716,9 +716,27 @@ let filters_collapsible inst =
   | KAllPages | KTagPage _ | KPropertyPage _ | KQuery _ -> true
   | KLinkedRefs | KUnlinkedRefs -> false
 
+(* Advanced query titles live in the query source EDN, while a query block
+   converted from titled text can carry its title on the host block. *)
+let query_source_titled source =
+  let source = String.trim source in
+  if source = "" || source.[0] <> '{' then false
+  else
+    try
+      match Edn.parse source with
+      | W.Map _ as query -> (
+          match W.get query "title" with
+          | Some (W.String title) -> String.trim title <> ""
+          | Some (W.Array [] | W.List []) -> false
+          | Some (W.Array _ | W.List _) -> true
+          | _ -> false)
+      | _ -> false
+    with Edn.Parse_error _ -> false
+
 (* A title the user chose already describes the view, so its filter row starts
    collapsed. An untitled or default view keeps its filters in sight. A query
-   has no view tabs; its own block is the view and carries the title. *)
+   has no view tabs; its own block is the view and its user-visible title can
+   come either from the host block or from the query source. *)
 let filters_shown inst (s : vstate) =
   let titled (v : Views_wire.view_ent) =
     String.trim v.vtitle <> ""
@@ -733,7 +751,13 @@ let filters_shown inst (s : vstate) =
           let view = match inst.kind with
             | KQuery _ -> s.view_ent
             | _ -> List.find_opt (fun (v : Views_wire.view_ent) -> v.vu = s.view_uuid) s.views in
-          not (Option.exists titled view))
+          let user_titled =
+            Option.exists titled view
+            || (match inst.kind with
+                | KQuery _ -> query_source_titled s.qsrc
+                | _ -> false)
+          in
+          not user_titled)
 
 (* Imported query tables used ordered-columns for their selected result
    properties. Until a visibility toggle materializes hidden-columns,

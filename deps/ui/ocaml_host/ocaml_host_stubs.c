@@ -4899,13 +4899,25 @@ static void selection_menu_activate(GObject *item, GObject *menu) {
   g_object_set_data(menu, "action", g_object_get_data(item, "action"));
 }
 
-static gboolean selection_menu_pump(gpointer data) {
-  (void)data;
-  SDL_PumpEvents();
-  return G_SOURCE_CONTINUE;
+typedef struct {
+  GObject *menu;
+  gboolean (*mapped)(GObject *);
+  void (*destroy)(GObject *);
+} SelectionMenuState;
+
+static SelectionMenuState selection_menu_state = {0};
+
+static void selection_menu_dispose(void) {
+  if (selection_menu_state.menu != NULL) {
+    selection_menu_state.destroy(selection_menu_state.menu);
+    g_object_unref(selection_menu_state.menu);
+    selection_menu_state.menu = NULL;
+    selection_menu_state.mapped = NULL;
+    selection_menu_state.destroy = NULL;
+  }
 }
 
-CAMLprim value logseq_gtk_selection_menu(value items) {
+CAMLprim value logseq_gtk_selection_menu_open(value items) {
   CAMLparam1(items);
   /* Lui_shell_linux has initialized GTK3 and loaded GTK/GDK globally.
      Check GDK as well as SDL: on XWayland they may use different backends. */
@@ -4913,7 +4925,7 @@ CAMLprim value logseq_gtk_selection_menu(value items) {
   GType (*x11_display_type)(void) = dlsym(RTLD_DEFAULT, "gdk_x11_display_get_type");
   if (!display_default || !x11_display_type ||
       !G_TYPE_CHECK_INSTANCE_TYPE(display_default(), x11_display_type()))
-    CAMLreturn(Val_none);
+    CAMLreturn(Val_false);
 
   GObject *(*menu_new)(void) = dlsym(RTLD_DEFAULT, "gtk_menu_new");
   GObject *(*item_new)(const char *) = dlsym(RTLD_DEFAULT, "gtk_menu_item_new_with_label");
@@ -4924,8 +4936,9 @@ CAMLprim value logseq_gtk_selection_menu(value items) {
   gboolean (*mapped)(GObject *) = dlsym(RTLD_DEFAULT, "gtk_widget_get_mapped");
   void (*destroy)(GObject *) = dlsym(RTLD_DEFAULT, "gtk_widget_destroy");
   if (!menu_new || !item_new || !append || !show_all || !popup || !mapped || !destroy)
-    CAMLreturn(Val_none);
+    CAMLreturn(Val_false);
 
+  selection_menu_dispose();
   GObject *menu = g_object_ref_sink(menu_new());
   for (; Is_block(items); items = Field(items, 1)) {
     value pair = Field(items, 0);
@@ -4938,17 +4951,36 @@ CAMLprim value logseq_gtk_selection_menu(value items) {
   /* SDL delivered the button release, so there is no current GDK event.
      GTK3 can position the menu at the X11 pointer without one. */
   popup(menu, NULL, NULL, NULL, NULL, 0, 0);
-  gboolean opened = mapped(menu);
-  guint timer = g_timeout_add(16, selection_menu_pump, NULL);
-  while (mapped(menu) && !SDL_HasEvent(SDL_EVENT_QUIT) &&
-         !SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED))
-    g_main_context_iteration(NULL, TRUE);
-  g_source_remove(timer);
-  int action = GPOINTER_TO_INT(g_object_get_data(menu, "action"));
-  destroy(menu);
-  g_object_unref(menu);
-  if (!opened) CAMLreturn(Val_none);
-  CAMLreturn(caml_alloc_some(Val_int(action)));
+  if (!mapped(menu)) {
+    destroy(menu);
+    g_object_unref(menu);
+    CAMLreturn(Val_false);
+  }
+  selection_menu_state.menu = menu;
+  selection_menu_state.mapped = mapped;
+  selection_menu_state.destroy = destroy;
+  CAMLreturn(Val_true);
+}
+
+/* -1 means no active menu, 0 means still open, -2 means dismissed, and a
+   positive value is the chosen SDL scancode. GTK work stays in the owner
+   thread because the host loop polls this entry once per frame. */
+CAMLprim value logseq_gtk_selection_menu_poll(value unit_v) {
+  CAMLparam1(unit_v);
+  if (selection_menu_state.menu == NULL) CAMLreturn(Val_int(-1));
+  for (int i = 0; i < 8 && g_main_context_iteration(NULL, FALSE); i++);
+  int action = GPOINTER_TO_INT(g_object_get_data(selection_menu_state.menu, "action"));
+  if (action == 0 && selection_menu_state.mapped(selection_menu_state.menu))
+    CAMLreturn(Val_int(0));
+  selection_menu_dispose();
+  CAMLreturn(Val_int(action == 0 ? -2 : action));
+}
+
+CAMLprim value logseq_gtk_selection_menu_cancel(value unit_v) {
+  CAMLparam1(unit_v);
+  gboolean active = selection_menu_state.menu != NULL;
+  selection_menu_dispose();
+  CAMLreturn(Val_bool(active));
 }
 
 /* GTK3 aborts during chooser construction if this schema is absent. */

@@ -29,6 +29,7 @@ type t = {
 }
 val lines_of_source : string -> (int * int) list
 val is_uuid_tag : string -> bool
+val is_block_ref : E.run -> bool
 val snap_ref : t -> int -> forward:bool -> int
 val create : ?units:units -> string -> t
 val set_source : t -> string -> t

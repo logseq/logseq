@@ -99,7 +99,7 @@ let same_frame a b =
   a == b || frame a = frame b
 
 let affected_by affected =
-  if Sidebar_state.page_set_hits affected then Fun.const true
+  if Page_navigation.page_set_hits affected then Fun.const true
   else begin
     let changed = Hashtbl.create (List.length affected) in
     List.iter (function

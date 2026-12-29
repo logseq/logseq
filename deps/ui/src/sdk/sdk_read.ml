@@ -466,7 +466,7 @@ let get_current_graph_favorites _a _b _c _d =
 (* cljs app/get_current_graph_recent -> recent-handler/get-recent-pages
    over the ids in localStorage "recent-pages" *)
 let get_current_graph_recent _a _b _c _d =
-  let ids = Sidebar_state.recent_ids_of_storage (repo ()) in
+  let ids = Page_navigation.recent_ids_of_storage (repo ()) in
   let* w =
     Runtime.invoke2 "thread-api/get-recent-pages"
       (Wire.String (repo ()))

@@ -803,6 +803,46 @@ let plain_text_queries (h : (_, _) Shared_scenarios_views.host) ~finish =
           "failed-plain-query", "Rejected search", Some "search unavailable";
           "plain-query", "Search seed parity", None]
 
+let query_filter_title_collapse () =
+  let module V = Views_state in
+  let filter_clause =
+    { V.c_prop = "block/title"; c_op = "is"; c_val = Some (W.String "x") }
+  in
+  let query_state source filters_open =
+    let inst =
+      V.make ~sched:(Signal.scheduler ())
+        ~kind:(V.KQuery { block_uuid = "titled-query-filters" })
+        ~feature:"query-result" ~owner:W.Nil
+    in
+    let ent =
+      Option.get
+        (Views_wire.decode_view_ent
+           (view_ent "titled-query-filters" "" "logseq.property.view/type.table"))
+    in
+    let state =
+      V.apply_view_entity
+        { (V.empty_vstate ()) with V.qsrc = source }
+        ent
+    in
+    inst, { state with V.filters = [ filter_clause ]; V.filters_open = filters_open }
+  in
+  let shown source filters_open =
+    let inst, state = query_state source filters_open in
+    V.filters_shown inst state
+  in
+  let untitled = {|{:query [:find ?b :where [?b :block/title "x"]]}|} in
+  let titled = {|{:title "Chosen query title" :query [:find ?b :where [?b :block/title "x"]]}|} in
+  check "Untitled advanced queries initially show their filter row"
+    (shown untitled None);
+  check "Advanced query titles in query source initially collapse the filter row"
+    (not (shown titled None));
+  check "A blank query source title does not count as a user title"
+    (shown {|{:title "  " :query []}|} None);
+  check "Manually opening filters overrides an initial query-title collapse"
+    (shown titled (Some true));
+  check "Manually closing filters overrides the untitled-query default"
+    (not (shown untitled (Some false)))
+
 let positive_query_views (h : (_, _) Shared_scenarios_views.host) ~finish =
   let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
   and previous_flush = !Runtime.app_flush in
@@ -1419,6 +1459,7 @@ let linked_refs_outlive_context_bump (h : (_, _) Shared_scenarios_views.host) ~f
 
 let run ~session ~finish =
   query_result_replacement ();
+  query_filter_title_collapse ();
   let h = host () in
   plain_text_queries h ~finish:(fun () -> positive_query_views h ~finish:(fun () -> reference_filter_removal h ~finish:(fun () -> linked_refs_outlive_context_bump h ~finish:(fun () -> configured_journal_queries h
     ~before_worker_restore:(fun finish -> configured_journal_reload h ~mounted:session ~finish)

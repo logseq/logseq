@@ -173,8 +173,17 @@ let rec chunks n xs =
 let emoji_items entries = List.map (fun (id, name) -> Emoji_item (id, name)) entries
 let tabler_items entries = List.map (fun (display, name) -> Tabler_item (display, name)) entries
 
-let emoji_inventory_rows = lazy (chunks 9 (emoji_items (Lazy.force emoji_names)))
-let tabler_inventory_rows = lazy (chunks 9 (tabler_items (Array.to_list (Icon_picker_names.items ()))))
+let cell_size = 36
+let cell_gap = 4
+let row_padding = 8
+let picker_width = 380
+let header_height = 40
+
+let columns_for_width width =
+  max 1 ((width - 2 * row_padding + cell_gap) / (cell_size + cell_gap))
+
+let emoji_inventory = lazy (emoji_items (Lazy.force emoji_names))
+let tabler_inventory = lazy (tabler_items (Array.to_list (Icon_picker_names.items ())))
 
 let tab_name = function
   | Tab_all -> "all"
@@ -206,6 +215,15 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
     ~(on_chosen : choice -> unit) ~(close : unit -> unit) : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
+  let columns = Signal.state sched (columns_for_width picker_width) in
+  let measure_header (frame : frame) =
+    (* Web reports transformed bounds during the opening zoom. The fixed
+       header height gives the same scale as its width. *)
+    if frame.height > 0. && frame.width > 0. then
+      let width = frame.width *. float header_height /. frame.height in
+      let count = columns_for_width (int_of_float width) in
+      if count <> Signal.get_state columns then Runtime.signal_set columns count
+  in
   let st =
     Signal.state sched
       { q = ""
@@ -262,7 +280,7 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
          @ (match font_size with
             | Some fz -> [ Ui_components.Prop.font_size fz ]
             | None -> []))
-        (Ui_components.button ~text:"" ~key ~style_class:cls ~variant:`ghost ~width:36 ~height:36
+        (Ui_components.button ~text:"" ~key ~style_class:cls ~variant:`ghost ~width:cell_size ~height:cell_size
            ~padding:0 ~corner_radius:9999 ~label ~tooltip ~on_press
            ~transition:"opacity 150ms"
            [ child ])
@@ -290,9 +308,6 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
 
   (* Keep item data in the source, and construct cells only for the live
      viewport. Leaving rows release their scopes, tooltips and DOM nodes. *)
-  let section label items =
-    [label, chunks 9 items]
-  in
   let used_item_data () =
     used_items ()
     |> List.map (fun (typ, id, name) ->
@@ -300,9 +315,6 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
       else match List.find_opt (fun (display, _) -> icon_id display = id) (icon_items ()) with
       | Some (display, name) -> Tabler_item (display, name)
       | None -> Tabler_item (name, Icons.kebab name))
-  in
-  let used_section items =
-    if items = [] then [] else section (I.t "ui/frequently-used") items
   in
   let render_row = function
     | `Heading (first, label) ->
@@ -312,8 +324,8 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
           ~font_size:"0.75rem" ~line_height:"16px" ~font_weight:600 ~letter_spacing:0.3
           ~foreground:"hsl(var(--muted-foreground))" []]
     | `Cells items ->
-      row ~gap:4 ~height:36 ~min_height:36 ~min_width:0 ~shrink:0.
-        ~padding_horizontal:8 (List.map item_btn items)
+      row ~gap:cell_gap ~height:cell_size ~min_height:cell_size ~min_width:0 ~shrink:0.
+        ~padding_horizontal:row_padding (List.map item_btn items)
   in
 
   let set_tab t =
@@ -379,7 +391,11 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
        | None -> [ icon_el ~cls:"ls-icon-mini" (Node_icon.tabler "minus") ])
   in
 
-  let content_view (s : pstate) : t =
+  let content_view (s : pstate) count : t =
+    let section label items = [label, chunks count items] in
+    let used_section items =
+      if items = [] then [] else section (I.t "ui/frequently-used") items
+    in
     let rows =
       if String.trim s.q = "" then
         match s.tab with
@@ -393,9 +409,11 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
           (if emoji_only then
              used_section (emoji_items (recent_emojis ()))
            else [])
-          @ [ (I.tf "icon/emojis-count" [string_of_int (Emoji_mart.emoji_count ())], Lazy.force emoji_inventory_rows) ]
+          @ section (I.tf "icon/emojis-count" [string_of_int (Emoji_mart.emoji_count ())])
+              (Lazy.force emoji_inventory)
         | Tab_icon ->
-          [ (I.tf "icon/icons-count" [string_of_int Icon_picker_names.inventory_count], Lazy.force tabler_inventory_rows) ]
+          section (I.tf "icon/icons-count" [string_of_int Icon_picker_names.inventory_count])
+            (Lazy.force tabler_inventory)
       else
         let icons = if s.tab = Tab_emoji then [] else tabler_items (search_icons s.q) in
         let items = emoji_items s.emoji_results @ icons in
@@ -404,9 +422,9 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
     in
     let static_section ~first (label, rows) =
       let row_count = List.length rows in
-      let body_height = 8 + (row_count * 36) + (Int.max 0 (row_count - 1) * 4) in
+      let body_height = 8 + (row_count * cell_size) + (Int.max 0 (row_count - 1) * cell_gap) in
       [render_row (`Heading (first, label));
-       column ~gap:4 ~padding_vertical:4 ~height:body_height ~min_height:body_height ~shrink:0.
+       column ~gap:cell_gap ~padding_vertical:4 ~height:body_height ~min_height:body_height ~shrink:0.
          (List.map (fun items -> render_row (`Cells items)) rows)]
     in
     let content =
@@ -549,6 +567,10 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
              sv ])
   in
 
+  let tab_spacing prop compact normal element =
+    Ui_parts.int_prop prop ~value:(reactive (fun n ->
+      if not emoji_only && n < 6 then compact else normal) (Signal.value columns)) element
+  in
   let ft =
     Ui_components.with_props
       [ Ui_components.Prop.position `absolute
@@ -556,7 +578,7 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
       ; Ui_components.Prop.inset_top 0.
       ; Ui_components.Prop.inset_left 0.
       ; Ui_components.Prop.inset_right 0. ]
-      (row ~key:"ft" ~cross:`center ~padding:12 ~height:40
+      (row ~key:"ft" ~cross:`center ~padding:12 ~height:header_height ~on_frame:measure_header
          ~background:
            "var(--lx-gray-02, var(--ls-secondary-background-color, \
              var(--rx-gray-02)))"
@@ -565,9 +587,11 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
              , "box-sizing: border-box; border-top: 1px solid \
                 var(--lx-gray-05, var(--ls-border-color, \
                 hsl(var(--border))))" ) ]
-         ([ row ~key:"tabs" ~grow:1. ~cross:`center ~gap:8
+         ([ tab_spacing P.Gap 0 8 @@
+           row ~key:"tabs" ~grow:1. ~cross:`center
              (List.map
                 (fun (t, label) ->
+                  tab_spacing P.PaddingHorizontal 3 12 @@
                   Ui_parts.class_signal sv (fun s ->
                     if s.tab = t then "active tab-item" else "tab-item")
                     (Ui_components.with_props
@@ -624,14 +648,14 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
      ; Ui_components.Prop.max_height_viewport 1.
      ; Ui_components.Prop.overflow `hidden ]
     (column ~style_class:"cp__emoji-icon-picker"
-        ~width:380
+        ~width:picker_width ~min_width:0 ~shrink:1.
         ~data_attrs:[ ("data-keep-selection", "true") ]
         [ hd
         ; reactive
-            ~equal:(fun (a : pstate) b ->
-              a.q = b.q && a.tab = b.tab
+            ~equal:(fun (a, n) (b, m) ->
+              n = m && a.q = b.q && a.tab = b.tab
               && a.emoji_results = b.emoji_results)
-            content_view sv
+            content_view sv (Signal.value columns)
         ; ft ]))))
 ;;
 
