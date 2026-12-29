@@ -2744,7 +2744,7 @@ let encrypted_text_retractions tx_data =
     && Hashtbl.find_opt final_values key = Some None
   in
   let retract e a = Wire.Array [ Wire.Keyword "db.fn/retractAttribute"; e; a ] in
-  let retraction_ops key =
+  let retraction_ops key attr =
     match Hashtbl.find_opt value_retractions key with
     | None -> []
     | Some e ->
@@ -2754,7 +2754,6 @@ let encrypted_text_retractions tx_data =
               Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ]
           | None -> e
         in
-        let attr = tx_item_attr (List.nth tx_data (Hashtbl.find last_indexes key)) in
         if attr = Wire.Keyword "block/title" || attr = Wire.String "block/title" then
           [ retract e attr; retract e (Wire.Keyword Sync_large_title.large_title_object_attr) ]
         else [ retract e attr ]
@@ -2778,7 +2777,7 @@ let encrypted_text_retractions tx_data =
        | Some key
          when net_removal key
               && Hashtbl.find_opt last_indexes key = Some index ->
-           output := List.rev_append (retraction_ops key) !output
+           output := List.rev_append (retraction_ops key attr) !output
        | _ -> ())
     tx_data;
   List.rev !output
