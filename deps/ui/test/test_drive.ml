@@ -3544,8 +3544,22 @@ let test_split_local_refresh (host : Edit_flow_test.host) =
      && children first = ["Remote"] && rows other == unrelated);
   tree := page [parent];
   let* () = Outliner_ops.refresh_page () in
+  let* () = host.wait_ms 0 in
   check "A full editor refresh only updates the focused pane before the echo"
     (children second = [] && children first = ["Remote"] && rows other == unrelated);
+  let finish_read = hold_tree () in
+  let refresh = Outliner_ops.refresh_page () in
+  let* () = host.wait_ms 0 in
+  Runtime.worker := Some fake;
+  tree := page [{parent with block_children = [block "new" "Newer"]}];
+  Runtime.run_sync_subs [W.Array [W.kw "children"; W.Uuid "parent"]];
+  let* () = host.wait_ms 0 in
+  check "The independent read reaches the focused pane first" (children second = ["Newer"]);
+  finish_read (Edit_flow_test.page_w (page [parent]));
+  let* () = refresh in
+  let* () = host.wait_ms 0 in
+  check "A full refresh cannot roll back a newer pane read"
+    (children second = ["Newer"] && children first = ["Newer"] && rows other == unrelated);
   Runtime.signal_set st.layout saved;
   Runtime.worker := worker;
   host.restore original;

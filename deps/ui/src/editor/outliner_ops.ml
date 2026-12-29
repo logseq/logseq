@@ -1229,10 +1229,10 @@ let fetch_unlinked_exists ~stale:(is_stale : unit -> bool)
 
 (* Optimistic structure edits already splice each mounted outline.
    Mirror only accepted worker results here, in the route's flush. *)
-let publish_pane_blocks_hook : (base:Model.page option -> Model.page -> unit) ref =
+let publish_pane_blocks_hook : (base:Model.page -> Model.page -> unit) ref =
   ref (fun ~base:_ _ -> ())
 
-let publish_refreshed_page ?owner ?base page =
+let publish_refreshed_page ?owner ~base page =
   Runtime.publish_together (fun () ->
     send_refresh ?owner (Action.Page_loaded page);
     if Option.exists ((==) page) (Runtime.model ()).route_page then
@@ -1252,7 +1252,7 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
     let* () = Quick_add_state.refresh ~current () in
     if current () then after () else Js.Promise.resolve ())
   else match context.Model.repo, context.Model.route_page with
-  | Some repo, Some page -> (
+  | Some repo, Some base -> (
       let reserved =
         match owner with
         | None -> incr Runtime.load_gen; true
@@ -1268,13 +1268,13 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
       if not reserved then Js.Promise.resolve () else (
       fetch_unlinked_exists
         ~stale:(fun () -> not (current ()))
-        page;
+        base;
       let blocks_p =
-        match context.route, page.Model.page_uuid with
+        match context.route, base.Model.page_uuid with
         | Model.Block_zoom _, Some u ->
             let* v = fetch_zoom_blocks repo u in
-            blocks_of_tree_wire_for ~current repo page v
-        | _ -> fetch_page_blocks_for ~current repo page
+            blocks_of_tree_wire_for ~current repo base v
+        | _ -> fetch_page_blocks_for ~current repo base
       in
       (let* blocks = blocks_p in
       (* a newer refresh superseded this fetch — a stale apply
@@ -1282,9 +1282,9 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
       if not (current ()) then Js.Promise.resolve ()
       else
         let page =
-          { page with
+          { base with
             Model.page_blocks =
-              Model.merge_blocks page.Model.page_blocks blocks
+              Model.merge_blocks base.Model.page_blocks blocks
           }
         in
         let* page =
@@ -1304,7 +1304,7 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
            refetch was in-flight — never
            overwrite the new route's page *)
         Ui_services.perf_mark "refresh:page-loaded";
-        publish_refreshed_page ?owner page;
+        publish_refreshed_page ?owner ~base page;
         (* Page_loaded advances the authoritative context once. A further
            transition during publication must not restore old history. *)
         if current () then after () else Js.Promise.resolve ()

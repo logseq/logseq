@@ -188,7 +188,7 @@ let publish_pane_blocks st ~base (page : Model.page) =
       let doc = Hashtbl.find documents id in
       (* An independent read can already include a remote transaction
          that the route has yet to splice. Preserve those newer rows. *)
-      if Option.exists (fun p -> p.Model.page_blocks <> !(src.blocks)) base then
+      if base.Model.page_blocks <> !(src.blocks) then
         refresh st id doc
       else begin
         if doc.state <> Idle then doc.state <- Refresh_pending;
