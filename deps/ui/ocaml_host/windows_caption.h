@@ -94,11 +94,16 @@ static bool reveal_caption(SDL_Renderer *renderer, int width, int height, bool d
     Uint32 *row = (Uint32 *)((Uint8 *)surface->pixels + y * surface->pitch);
     for (int x = SDL_max(0, rect.x); x < surface->w; ++x) {
       Uint32 rgb = row[x] & 0x00ffffff;
+      /* Keep at least half of the native glyph contrast even on saturated
+         headers: e.g. pure yellow would otherwise mask the buttons entirely. */
+      Uint32 r = GetRValue(rgb), g = GetGValue(rgb), b = GetBValue(rgb);
       if (dark) {
-        row[x] = rgb;
+        row[x] = RGB(SDL_min(r, 127u), SDL_min(g, 127u), SDL_min(b, 127u));
       } else {
-        Uint32 white = SDL_min(SDL_min(GetRValue(rgb), GetGValue(rgb)), GetBValue(rgb));
-        row[x] = (0xff000000u | rgb) - white * 0x01010101u;
+        Uint32 white = SDL_max(128u, SDL_min(SDL_min(r, g), b));
+        row[x] = ((255u - white) << 24) |
+                 RGB(SDL_max(r, white) - white, SDL_max(g, white) - white,
+                     SDL_max(b, white) - white);
       }
     }
   }
