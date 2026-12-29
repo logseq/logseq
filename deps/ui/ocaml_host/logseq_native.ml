@@ -6625,7 +6625,8 @@ let () =
           let key_name = dom_key sc in
           if down then begin
             Renderer_metrics.note_key metrics key_name;
-            note_input input
+            note_input input;
+            cancel_selection_menu ()
           end;
           if down then Host_requests.drain_dom_focus ();
           if down && not (Keyboard_capture.active ())
@@ -6647,6 +6648,7 @@ let () =
           let input = Input.Text_input s in
           Renderer_metrics.note_text metrics s;
           note_input input;
+          cancel_selection_menu ();
           Host_requests.drain_dom_focus ();
           if not (Keyboard_capture.active ())
              && not (block_context_menu_key_target ())
@@ -6673,6 +6675,7 @@ let () =
           let input = Input.Button_down (x, y, b, clicks, nomods) in
           note_input_button_state input;
           note_input input;
+          cancel_selection_menu ();
           if b = Input.Left then Native_window.hold_pointer text_input true;
           if not (consume_backdrop_input input) then begin
             apply_actions (handle_input input);
