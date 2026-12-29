@@ -830,9 +830,11 @@ let open_favorite_menu_from_keyboard st (ev : Ui_services.ev) =
     Option.iter (fun target ->
       ev.prevent_default ();
       ev.stop_immediate ();
-      if not ev.repeat then (
-        let x, y, w, h = row.rect () in
-        open_lp_menu st ~target ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h)))
+      if not ev.repeat then
+        ignore (Ui_task.bind (Ui_services.dom_measure_element row) (fun (x, y, w, h) ->
+          if w > 0. && h > 0. && row.connected () then
+            open_lp_menu st ~target ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h);
+          Ui_task.resolve ())))
       (Option.bind (row.query "[data-lp-ref]")
         (fun link -> link.Ui_services.attr "data-lp-ref")))
     (click_target "#left-sidebar .favorite-item" ev)

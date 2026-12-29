@@ -776,16 +776,27 @@ let between_code_fences (m : Edit_model.t) =
 let open_edit_context_menu uuid =
   match S.editing (), !Popups_state.active with
   | Some e, Some popup when e.S.uuid = uuid ->
-      let anchor =
-        match Ui_services.dom_by_id (S.row_id ~scope:e.S.scope uuid) with
-        | Some _ as row -> row
-        | None -> Ui_services.dom_active_element ()
+      let current () =
+        Option.exists (fun live -> live.S.epoch == e.S.epoch) (S.editing ())
+        && Option.exists (fun active -> active == popup) !Popups_state.active
       in
-      Option.iter (fun (el : Ui_services.el) ->
-        let x, y, w, h = el.rect () in
-        Popups_state.open_cm_edit ~keyboard:true popup ~scope:e.S.scope
-          ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h) ~block_id:uuid)
-        anchor
+      let rec measure = function
+        | [] -> Ui_task.resolve ()
+        | id :: rest ->
+            let bounds = Ui_task.bind (Ui_services.dom_measure_rect id)
+              (fun rect -> Ui_task.resolve (Some rect)) in
+            let bounds = Ui_task.catch bounds (fun _ -> Ui_task.resolve None) in
+            Ui_task.bind bounds (fun bounds ->
+              if not (current ()) then Ui_task.resolve ()
+              else match bounds with
+              | Some (x, y, w, h) when w > 0. && h > 0. ->
+                  Popups_state.open_cm_edit ~keyboard:true popup ~scope:e.S.scope
+                    ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h) ~block_id:uuid;
+                  Ui_task.resolve ()
+              | _ -> measure rest)
+      in
+      let editor = "editor-edit-block-" ^ uuid in
+      ignore (measure (if S.is_draft e then [editor] else [S.row_id ~scope:e.S.scope uuid; editor]))
   | _ -> ()
 
 let edit_context_menu_key (key : Edit_model.key_event) =

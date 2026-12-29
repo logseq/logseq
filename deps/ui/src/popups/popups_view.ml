@@ -614,11 +614,13 @@ let cm_close_sub ?restore_trigger st =
   cm_cancel_pending st;
   S.close_cm_sub ?restore_trigger st
 
-let close_cm st =
+let close_cm_with ~keep_selection st =
   cm_cancel_pending st;
   let opened = (S.get st).S.cm <> None in
   S.close_cm st;
-  if opened then Editor_actions.clear_selection ()
+  if opened && not keep_selection then Editor_actions.clear_selection ()
+
+let close_cm st = close_cm_with ~keep_selection:false st
 
 let cm_color_row (st : S.t) : t =
   (* tailwind <color>-500 paints the web swatch dot; the --color-*
@@ -1494,9 +1496,9 @@ let handle_keydown (st : S.t) (ev : Ui_services.ev) =
              cm_close_sub st;
              Option.iter (fun trigger -> trigger.Ui_services.focus ())
                (Ui_services.dom_by_id ("cm-sub-" ^ string_of_int cm.S.sub_open))
-         | Some { S.entries = S.Ci_item (_, _, "edit-block") :: _; _ } ->
+         | Some cm ->
              S.restore_cm_focus ();
-             close_cm st
+             close_cm_with ~keep_selection:cm.S.multi st
          | _ ->
              S.restore_cm_focus ();
              close_cm st);
