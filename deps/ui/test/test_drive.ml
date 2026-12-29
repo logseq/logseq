@@ -3530,6 +3530,18 @@ let test_split_local_refresh (host : Edit_flow_test.host) =
   let* () = host.wait_ms 0 in
   check "A later remote edit still reaches the inserted row in both panes"
     (children first = ["Remote"] && children second = ["Remote"] && rows other == unrelated);
+  (* The pane read can see a newer transaction before the route receives
+     its broadcast. A local edit to the parent must keep that child. *)
+  let renamed = {parent with block_title = "Renamed"} in
+  tree := page [{renamed with block_children = [block "child" "Remote"]}];
+  let rename = W.Map [W.kw "rev", W.Int 24; W.kw "deleted", W.Map [];
+    W.kw "blocks", W.Map [W.Uuid "parent", Edit_flow_test.block_w renamed];
+    W.kw "children", W.Map []] in
+  let* () = Outliner_ops.refresh_via_delta (Some (W.Map [W.kw "delta", rename])) in
+  let* () = host.wait_ms 0 in
+  check "A local parent edit preserves newer child data in the focused pane"
+    ((List.hd (rows second)).block_title = "Renamed" && children second = ["Remote"]
+     && children first = ["Remote"] && rows other == unrelated);
   tree := page [parent];
   let* () = Outliner_ops.refresh_page () in
   check "A full editor refresh only updates the focused pane before the echo"

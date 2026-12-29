@@ -110,17 +110,6 @@ let documents : (L.id, document) Hashtbl.t = Hashtbl.create 8
 let is_loading id =
   Option.exists (fun doc -> doc.state <> Idle) (Hashtbl.find_opt documents id)
 
-(* Only the focused outline is on the edit path. Independent views
-   continue to reconcile through their own worker subscriptions. *)
-let publish_pane_blocks st (page : Model.page) =
-  let id = (L.active (Runtime.signal_get st.Layout_state.layout)).focus in
-  match page.page_uuid, find_item id, Hashtbl.find_opt leaf_sources id with
-  | Some uuid, Some it, Some src when it.uuid = Some uuid && src.repo = Runtime.repo () ->
-      let doc = Hashtbl.find documents id in
-      if doc.state <> Idle then doc.state <- Refresh_pending;
-      publish_leaf_blocks id src (Model.merge_blocks !(src.blocks) page.page_blocks)
-  | _ -> ()
-
 let remove id =
   drop_leaf_source id;
   Hashtbl.remove documents id;
@@ -184,6 +173,28 @@ let rec load st id doc =
          finish ()
        end;
        Js.Promise.resolve ()))
+
+let refresh st id doc =
+  match doc.state with
+  | Idle -> load st id doc
+  | Loading_item | Refresh_pending -> doc.state <- Refresh_pending
+
+(* Only the focused outline is on the edit path. Independent views
+   continue to reconcile through their own worker subscriptions. *)
+let publish_pane_blocks st ~base (page : Model.page) =
+  let id = (L.active (Runtime.signal_get st.Layout_state.layout)).focus in
+  match page.page_uuid, find_item id, Hashtbl.find_opt leaf_sources id with
+  | Some uuid, Some it, Some src when it.uuid = Some uuid && src.repo = Runtime.repo () ->
+      let doc = Hashtbl.find documents id in
+      (* An independent read can already include a remote transaction
+         that the route has yet to splice. Preserve those newer rows. *)
+      if Option.exists (fun p -> p.Model.page_blocks <> !(src.blocks)) base then
+        refresh st id doc
+      else begin
+        if doc.state <> Idle then doc.state <- Refresh_pending;
+        publish_leaf_blocks id src (Model.merge_blocks !(src.blocks) page.page_blocks)
+      end
+  | _ -> ()
 
 let independent = function
   | L.Plugin _ | L.Browser _ | L.Terminal _ -> true
@@ -285,9 +296,7 @@ let init st =
           (* Before the first response we do not know the watched subtree.
              Coalesce broadcasts during a request into one subsequent read. *)
           if Option.fold ~none:(doc.state <> Idle) ~some:hits (find_item id) then
-            match doc.state with
-            | Idle -> load st id doc
-            | Loading_item | Refresh_pending -> doc.state <- Refresh_pending)
+            refresh st id doc)
           documents) in
       subscription := Some (st, fun () ->
         Signal.dispose_subscription plugins;

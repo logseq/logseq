@@ -1229,13 +1229,14 @@ let fetch_unlinked_exists ~stale:(is_stale : unit -> bool)
 
 (* Optimistic structure edits already splice each mounted outline.
    Mirror only accepted worker results here, in the route's flush. *)
-let publish_pane_blocks_hook : (Model.page -> unit) ref = ref (fun _ -> ())
+let publish_pane_blocks_hook : (base:Model.page option -> Model.page -> unit) ref =
+  ref (fun ~base:_ _ -> ())
 
-let publish_refreshed_page ?owner page =
+let publish_refreshed_page ?owner ?base page =
   Runtime.publish_together (fun () ->
     send_refresh ?owner (Action.Page_loaded page);
     if Option.exists ((==) page) (Runtime.model ()).route_page then
-      !publish_pane_blocks_hook page)
+      !publish_pane_blocks_hook ~base page)
 
 (* Refresh calls pile up during rapid editing (each op's
    apply_and_refresh plus remote sync-db-changes). Every refresh that
@@ -1799,7 +1800,7 @@ let apply_queued ?owner _page delta =
                             | Some current -> current == base | None -> false) ->
                         let t0 = ms () in
                         Ui_services.perf_mark "splice:page-loaded";
-                        publish_refreshed_page ?owner page;
+                        publish_refreshed_page ?owner ~base page;
                         if perf then Printf.eprintf "[perf] op.send %.1fms\n%!" (ms () -. t0)
                     | _ -> ());
                    Ui_task.resolve (a, touched, deltas))
