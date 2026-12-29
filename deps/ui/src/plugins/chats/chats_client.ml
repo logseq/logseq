@@ -139,6 +139,7 @@ let sign_in provider endpoint receive =
     | Ollama -> ["endpoint", J.string endpoint]
     | Claude | Anthropic -> []
     | ChatGPT ->
+        H.refresh_preferences ();
         let host = match Platform.local_storage_get "chats.host" with
           | Some id -> id
           | None ->
