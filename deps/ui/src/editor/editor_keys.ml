@@ -1980,7 +1980,9 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
      Enter after autocomplete has closed would split the block even
      though that physical key already chose a command. *)
   if (match ev with
-      | Edit_input.Key (key, _) -> ac_popup_open () && ac_owned_key key.Edit_model.key
+      | Edit_input.Key (key, _) ->
+          ac_popup_open () && ac_owned_key key.Edit_model.key
+          && not (edit_context_menu_key key)
       | _ -> false)
   then ()
   else
