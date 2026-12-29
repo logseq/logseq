@@ -1226,6 +1226,22 @@ let adopt_scan_txs conn scan_txs =
     Datascript.Conn.update_db conn (fun _ -> db_before);
     raise error
 
+let terminal_result_publishable result =
+  let status_is s = Wire.get "status" result = Some (Wire.Keyword s) in
+  let persisted = Wire.get "persisted?" result = Some (Wire.Bool true) in
+  let validation_passed =
+    match Wire.get "validation" result with
+    | Some validation ->
+        Wire.get "status" validation = Some (Wire.Keyword "passed")
+        && Wire.get "error-count" validation = Some (Wire.Int 0)
+    | None -> false
+  in
+  if
+    status_is "completed" && persisted && validation_passed
+    && Wire.get "issue-count" result = Some (Wire.Int 0)
+  then true
+  else status_is "completed-with-errors" && persisted && validation_passed
+
 (* ---- <import-file-graph! ---- *)
 
 let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
@@ -1357,6 +1373,26 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
              (fun () -> discard_scan_cache_effect cache)
        in
        mark_import_active repo;
+       let run =
+         Eff.bind run (fun result ->
+             (* Scan-cache adoption writes the database snapshot synchronously
+                before producing this terminal result.  Publish only the
+                outcomes the importer accepts; validation failures stay
+                pending so rollback or post-crash cleanup cannot expose them. *)
+             (if terminal_result_publishable result then
+                Import_lifecycle.clear_pending repo
+              else Eff.pure ())
+             >>= fun () ->
+             Import_lifecycle.release repo >>= fun () -> Eff.pure result)
+       in
+       let run =
+         Eff.catch run (fun error ->
+             (* A failed/cancelled attempt can never resume: browser file
+                handles are owned by the importing page.  Release the
+                cross-worker reclamation lock immediately; the pending
+                marker remains so list/open cleanup can retire the storage. *)
+             Import_lifecycle.release repo >>= fun () -> Eff.error error)
+       in
        Eff.finally run (fun () -> clear_import_state repo; Eff.pure ()))
   | _ -> invalid_arg "import-file-graph expects (repo config-file files opts)"
 

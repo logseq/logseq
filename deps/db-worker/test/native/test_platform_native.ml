@@ -597,6 +597,44 @@ let test_storage_list_graphs_ignores_backup_root () =
                  = Some (Wire.String "logseq_db_alpha"))
           | _ -> check "only alpha listed" false))
 
+let test_list_db_filters_interrupted_file_graph_import () =
+  with_tmp_dir (fun root ->
+      with_env "LOGSEQ_WORKER_DB_DIR" (Some root) (fun () ->
+          List.iter
+            (fun d -> ignore (File_sys.mkdir_p (Filename.concat root d) |> await))
+            [ "alpha"; "interrupted" ];
+          let interrupted_dir = Filename.concat root "interrupted" in
+          ignore
+            (File_sys.write_text
+               (Filename.concat interrupted_dir "file-graph-import-in-progress")
+               "pending\n"
+             |> await);
+          ignore
+            (File_sys.write_text
+               (Filename.concat interrupted_dir "db.sqlite") "partial"
+             |> await);
+          let names =
+            match await (Dispatcher.invoke "thread-api/list-db" []) with
+            | Wire.Array rows ->
+                List.filter_map
+                  (fun row ->
+                     match Wire.get "name" row with
+                     | Some (Wire.String name) -> Some name
+                     | _ -> None)
+                  rows
+            | _ -> []
+          in
+          check "interrupted import is not listed"
+            (not (List.mem "logseq_db_interrupted" names));
+          check "complete sibling graph remains listed"
+            (List.mem "logseq_db_alpha" names);
+          (* Native has no cross-process import lock in the platform
+             interface, so filtering must not risk deleting storage under a
+             separate live worker.  Browser reclamation is covered by the
+             real-client interruption matrix. *)
+          check "unprovable native storage is left untouched"
+            (Sys.file_exists interrupted_dir)))
+
 (* (deftest remove-vfs-clears-graph-resources ...) — cljs installs an
    OPFS SAH pool and calls (:remove-vfs! storage) on it; the observable
    contract is "the repo dir's entries are gone". Native remove_vfs
@@ -761,6 +799,8 @@ let cases =
     , test_sqlite_backup_db_creates_importable_copy
     ; "storage-list-graphs-ignores-backup-root"
     , test_storage_list_graphs_ignores_backup_root
+    ; "list-db-filters-interrupted-file-graph-import"
+    , test_list_db_filters_interrupted_file_graph_import
     ; "asset-path-uses-encoded-graph-dir"
     , test_asset_path_uses_encoded_graph_dir
     ; "remove-vfs-clears-graph-resources"

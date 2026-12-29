@@ -44,21 +44,6 @@ let validate_graph_storage_name repo =
   if storage_name_too_long repo then Db_worker_effect.error (Failure storage_name_error)
   else Db_worker_effect.pure ()
 
-(* :thread-api/list-db -> [{:name repo} ...]
-   cljs <list-all-dbs: platform :list-graphs returns decoded graph
-   names without the prefix (browser OPFS ".logseq-pool-*" dirs; node
-   graph dirs); each is re-prefixed into {:name "logseq_db_<name>"}. *)
-let register_list_db () =
-  Dispatcher.register "thread-api/list-db" (fun _ ->
-      let entry_map name = Wire.Map [ Wire.Keyword "name", Wire.String name ] in
-      Db_worker_effect.map
-        (fun graph_names ->
-          Wire.Array
-            (List.map
-               (fun name -> entry_map ("logseq_db_" ^ name))
-               graph_names))
-        (Sqlite.list_graphs ()))
-
 (* :thread-api/db-exists [repo] *)
 let register_db_exists () =
   Dispatcher.register "thread-api/db-exists" (fun args ->
@@ -87,6 +72,10 @@ let opt_bool name default t =
   match Wire.get name t with
   | Some (Wire.Bool b) -> b
   | _ -> default
+
+let file_graph_import_creation_opts opts =
+  opt_bool "create-only?" false opts
+  && Wire.get "import-type" opts = Some (Wire.Keyword "file-graph")
 
 (* cljs db-core/*client-ops-cleanup-timers — repo -> interval handle *)
 let client_ops_cleanup_timers : (string, Timers.timer) Hashtbl.t =
@@ -398,6 +387,59 @@ let search_db_files repo =
   let path = Endpoint_search.search_db_path repo in
   [path; path ^ "-wal"; path ^ "-shm"; path ^ "-journal"]
 
+let remove_interrupted_import_storage repo =
+  if Sqlite.pooled_runtime () then
+    (* The SAH pool assigns opaque file names, but the pool itself is a
+       single OPFS root directory.  Removing that directory retires every
+       uncommitted database fragment without depending on a live pool
+       handle from the crashed worker. *)
+    File_sys.remove ("." ^ Graph_dir.pool_name repo)
+  else
+    let open Db_worker_effect.Infix in
+    Db_worker_effect.all
+      (List.map remove_file_if_present (search_db_files repo))
+    >>= fun _ ->
+    File_sys.remove (db_dir repo)
+
+let visible_graph_names graph_names =
+  let rec loop acc = function
+    | [] -> Db_worker_effect.pure (List.rev acc)
+    | name :: rest ->
+        let repo = "logseq_db_" ^ name in
+        Db_worker_effect.bind (Import_lifecycle.pending repo) (fun pending ->
+            if not pending then loop (name :: acc) rest
+            else
+              Db_worker_effect.bind
+                (Import_lifecycle.reclaim_if_idle repo
+                   (fun () -> remove_interrupted_import_storage repo))
+                (fun reclaimed ->
+                  if reclaimed then
+                    Worker_log.info "file-graph-import-interrupted-cleanup"
+                      [ ("repo", repo) ];
+                  (* A pending import is never a complete user graph.  When
+                     its worker is gone the branch above also removes its
+                     storage; while another live worker still owns it, keep
+                     it out of the graph list until terminal completion. *)
+                  loop acc rest))
+  in
+  loop [] graph_names
+
+(* :thread-api/list-db -> [{:name repo} ...]
+   cljs <list-all-dbs: platform :list-graphs returns decoded graph
+   names without the prefix (browser OPFS ".logseq-pool-*" dirs; node
+   graph dirs); each is re-prefixed into {:name "logseq_db_<name>"}. *)
+let register_list_db () =
+  Dispatcher.register "thread-api/list-db" (fun _ ->
+      let entry_map name = Wire.Map [ Wire.Keyword "name", Wire.String name ] in
+      Db_worker_effect.bind
+        (Db_worker_effect.bind (Sqlite.list_graphs ()) visible_graph_names)
+        (fun graph_names ->
+          Db_worker_effect.pure
+            (Wire.Array
+               (List.map
+                  (fun name -> entry_map ("logseq_db_" ^ name))
+                  graph_names))))
+
 let prepare_fresh_storage repo =
   let open Db_worker_effect.Infix in
   check_storage ~create:false repo >>= fun () ->
@@ -435,7 +477,25 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
       let opts = match opts_rest with t :: _ -> t | [] -> Wire.Nil in
       let creating_remote_graph = opt_bool "creating-remote-graph?" false opts in
       let create_only = opt_bool "create-only?" false opts in
+      let file_graph_import_creation = file_graph_import_creation_opts opts in
+      let prepare_file_graph_import () =
+        if not file_graph_import_creation then Db_worker_effect.pure ()
+        else
+          (* Keep the lock/marker writes behind this function so they run
+             inside [start], after the fresh-storage occupancy check. *)
+          Db_worker_effect.bind (Import_lifecycle.acquire repo) (fun acquired ->
+              if not acquired then
+                Db_worker_effect.error
+                  (Failure "Directory import is already in progress for this graph")
+              else
+                Db_worker_effect.catch
+                  (Import_lifecycle.mark_pending repo)
+                  (fun exn ->
+                    Db_worker_effect.bind (Import_lifecycle.abandon repo)
+                      (fun () -> Db_worker_effect.error exn)))
+      in
       let start preserve =
+        let open_initialized_storage () =
            if opt_bool "close-other-db?" true opts then
              Worker_state.close_other_sqlite_conns repo;
            Db_worker_effect.bind
@@ -704,6 +764,16 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
                                  finish ())
                           end)
                  | None -> finish ()))))
+        in
+        if file_graph_import_creation then
+          Db_worker_effect.bind (prepare_file_graph_import ()) (fun () ->
+              Db_worker_effect.catch (open_initialized_storage ()) (fun exn ->
+                  (* Only this branch owns the pending marker.  A rejected
+                     duplicate acquisition must not clear the live import's
+                     durability state. *)
+                  Db_worker_effect.bind (Import_lifecycle.abandon repo)
+                    (fun () -> Db_worker_effect.error exn)))
+        else open_initialized_storage ()
       in
       if create_only then
         Db_worker_effect.bind (prepare_fresh_storage repo) start
@@ -1011,9 +1081,10 @@ let unlink_graph_storage args =
         | _ -> false
       in
       let prepared =
-        if Sqlite.pooled_runtime () then
-          Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo)
-        else check_storage ~create:false repo
+        Db_worker_effect.bind (Import_lifecycle.abandon repo) (fun () ->
+            if Sqlite.pooled_runtime () then
+              Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo)
+            else check_storage ~create:false repo)
       in
       Db_worker_effect.bind prepared (fun () ->
       cancel_ui_requests "unsafe-unlink-db" repo;

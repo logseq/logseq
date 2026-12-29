@@ -3548,11 +3548,21 @@ let test_import_terminal_includes_validation_details () =
   (match wire_field "validation-errors-detail" terminal with
    | Some (Wire.Array [ item ]) when item = validation_error -> ()
    | _ -> Alcotest.fail "terminal import result drops validation error details");
-  match wire_field "validation" terminal with
-  | Some validation ->
-      if wire_field "status" validation <> Some (Wire.Keyword "failed") then
-        Alcotest.fail "terminal validation status is not failed"
-  | None -> Alcotest.fail "terminal import result lacks validation status"
+  (match wire_field "validation" terminal with
+   | Some validation ->
+       if wire_field "status" validation <> Some (Wire.Keyword "failed") then
+         Alcotest.fail "terminal validation status is not failed"
+   | None -> Alcotest.fail "terminal import result lacks validation status");
+  check "failed validation terminal is not publishable"
+    (not (Endpoint_import.terminal_result_publishable terminal));
+  let clean_validation = Wire.Map [ Wire.keyword "errors", Wire.Array [] ] in
+  let clean_terminal =
+    Endpoint_import.terminal_import_result "run-clean"
+      (Endpoint_import.compact_import_result [] [] clean_validation)
+  in
+  check "clean terminal is publishable"
+    (Endpoint_import.terminal_result_publishable clean_terminal)
+
 let create_pipeline_storage_conn path =
   let sqlite = Sqlite.open_db ~path in
   Graph_store.create_kvs_table sqlite;
@@ -4351,6 +4361,12 @@ let test_import_file_graph_scan_cache_hits_create_only_fresh_graph () =
       check "create-only fresh graph reuses scan cache"
         (wire_field "scan-cache-hit?" result = Some (Wire.Bool true));
       check "create-only cache import completed" (import_completed result);
+      let encoded = Option.get (Graph_dir.repo_to_encoded_graph_dir_name repo) in
+      check "publishable terminal import clears pending marker"
+        (not
+           (Sys.file_exists
+              (Filename.concat (Filename.concat root encoded)
+                 "file-graph-import-in-progress")));
       match Worker_state.datascript_conn repo with
       | Some conn ->
           check "create-only cache import writes document page"
