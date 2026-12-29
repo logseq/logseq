@@ -8783,7 +8783,7 @@ let test_delta_merge_sibling_order () =
   let old_c = child "c" "a0" and new_c = child "c" "z9" in
   let p : D.parsed =
     { rev = 1; canon = D.SMap.empty; deleted = D.SSet.singleton "deleted";
-      affected = []; patches = D.SMap.singleton "page"
+      patches = D.SMap.singleton "page"
         { D.base_rev = 0; remove = D.SSet.singleton "removed"; upsert = ["c", "a1"] } } in
   let canon_nodes = Hashtbl.create 1 and idx_nodes = Hashtbl.create 1 in
   Hashtbl.add canon_nodes "c" new_c;
@@ -8861,7 +8861,7 @@ let test_delta_auto_heading () =
   Hashtbl.add canon_nodes "nested" {nested with block_children = []; block_level = 1};
   Hashtbl.add canon_nodes "heading" {heading with block_title = "Edited"; block_level = 1};
   let p : D.parsed = {rev=1;canon=D.SMap.empty;deleted=D.SSet.empty;
-    affected=[];patches=D.SMap.empty} in
+    patches=D.SMap.empty} in
   let env : D.env = {p;destinations=D.destinations p;canon_nodes;
     idx_nodes=Hashtbl.create 0;consumed=Hashtbl.create 1;failed=false} in
   let updated = D.splice_children env (Some "page") [parent] 1 in
@@ -8888,7 +8888,7 @@ let test_delta_preserves_embed_children () =
     Hashtbl.add canon_nodes "embed-target" canonical;
     Hashtbl.add idx_nodes "embed-target" old;
     let p : D.parsed = {rev=1;canon=D.SMap.empty;deleted=D.SSet.empty;
-      affected=[];patches=(if membership then D.SMap.singleton "page"
+      patches=(if membership then D.SMap.singleton "page"
         {D.base_rev=0;remove=D.SSet.empty;upsert=["embed-target","a1"]}
         else D.SMap.empty)} in
     let env : D.env = {p;destinations=D.destinations p;canon_nodes;idx_nodes;consumed=Hashtbl.create 1;failed=false} in
@@ -8914,7 +8914,7 @@ let test_delta_recursive_embed () =
   let occurrence uuid = { (block uuid "") with Model.block_link = Some 213;
     block_embed_children = [source] } in
   List.iter (fun (name, upsert, failed) ->
-    let p : D.parsed = {rev=1;canon=D.SMap.empty;deleted=D.SSet.empty;affected=[];
+    let p : D.parsed = {rev=1;canon=D.SMap.empty;deleted=D.SSet.empty;
       patches=D.SMap.singleton "source-parent" {D.base_rev=0;remove=D.SSet.empty;upsert}} in
     let canon_nodes = Hashtbl.create 1 and idx_nodes = Hashtbl.create 1 in
     Hashtbl.add canon_nodes "page-link" canonical;
