@@ -4353,6 +4353,8 @@ let run_views ~registry ~profile ~finish =
     with_view Views_state.KAllPages named (fun session inst ->
       let update f=Views_state.update inst f;S.flush session in
       let counts ()=List.exists (fun node -> M.string_prop node "text"=Some "1") (nodes session) in
+      check "a collapsed filter button announces its count"
+        (button_label (button session inst) = Some (I18n.t "view.filter/filter" ^ " (1)"));
       check "a collapsed filter row leaves its filter count on the button" (counts ());
       S.press session (button session inst).M.id;S.flush session;
       check "the filter button expands the row without changing filters"
@@ -4364,6 +4366,8 @@ let run_views ~registry ~profile ~finish =
       update (fun s -> {(Views_state.apply_view_entity s named) with filters});
       check "returning to a named view collapses its filter row" (not (shown session));
       update (fun s -> {s with filters=[]});
+      check "removing the last filter restores the button label"
+        (button_label (button session inst) = Some (I18n.t "view.filter/filter"));
       check "a view without filters has no filter count" (not (counts ())));
     Runtime.worker:=previous_worker;Runtime.read_model:=previous_model
   in
