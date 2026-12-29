@@ -1611,6 +1611,7 @@
  :plugin/update-plugin "更新插件：{1} - {2}"
  :plugin/updates-downloading "正在下载更新"
  :plugin/updating "更新中"
+ :plugin/whiteboards "白板"
 
  :plugin.install-from-file/menu-title "从 plugins.edn 安装"
  :plugin.install-from-file/notice "以下插件会替换已安装的插件:"
@@ -2447,6 +2448,7 @@
  :view.gallery/width "宽度"
 
  :view.table/ascending "升序"
+ :view.table/backlink-count-over-limit "{1}+"
  :view.table/columns-visibility "列可见性"
  :view.table/default-title "{1} 个节点"
  :view.table/delete-sort "删除排序"

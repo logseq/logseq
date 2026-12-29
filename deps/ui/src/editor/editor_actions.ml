@@ -5539,6 +5539,9 @@ let file_title name =
   | Some 0 | None -> name
   | Some i -> String.sub name 0 i
 
+(* Persisted name for the hidden cover asset, independent of UI language. *)
+let whiteboard_cover_title = "cover"
+
 let asset_block_map ~uuid ~title ~ext ~size ~checksum =
   Wire.Map
     [ Ops.str "block/uuid" (Wire.Uuid uuid)
@@ -5616,7 +5619,7 @@ let create_whiteboard_asset ext =
                            Ops.apply_and_refresh
                              ~opts:(Ops.op_opts "insert-blocks")
                              [ Ops.insert_blocks ~bottom:true
-                                 [ asset_block_map ~uuid:cover_uuid ~title:"cover"
+                                 [ asset_block_map ~uuid:cover_uuid ~title:whiteboard_cover_title
                                      ~ext:"png" ~size:0 ~checksum ]
                                  uuid ~sibling:false ]
                          in

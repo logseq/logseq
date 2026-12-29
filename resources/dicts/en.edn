@@ -1625,6 +1625,7 @@
  :plugin/update-plugin "Update plugin: {1} - {2}"
  :plugin/updates-downloading "Downloading updates"
  :plugin/updating "Updating"
+ :plugin/whiteboards "Whiteboards"
  :plugin/workspace-action "{1} · {2}"
  :plugin/workspace-active "{1} is provided by this plugin."
  :plugin/workspace-footer "Flashcards answer bar"
@@ -2463,6 +2464,7 @@
  :view.gallery/width "Width"
 
  :view.table/ascending "Ascending"
+ :view.table/backlink-count-over-limit "{1}+"
  :view.table/columns-visibility "Columns visibility"
  :view.table/default-title (fn [total] (str total (if (<= total 1) " Node" " Nodes")))
  :view.table/delete-sort "Delete sort"
