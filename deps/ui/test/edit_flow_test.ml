@@ -6597,16 +6597,24 @@ let test_settings_shortcuts (h : host) =
       configure disabled;
       configure [];
       send ~ctrl:true ",";
-      check "Unbound Ctrl+comma does not open Settings" (not (Dialogs_state.is_open "settings"));
+      check "Ctrl+comma opens Settings outside editing" (Dialogs_state.is_open "settings");
+      Dialogs_state.close_named "settings";
       send "t";
       send "s";
       check "The t s binding still opens Settings" (Dialogs_state.is_open "settings");
       Dialogs_state.close_named "settings";
       begin_edit ();
       send ~target ~ctrl:true ",";
-      eqi "Unbound Ctrl+comma does not zoom out while editing" 0 !zooms;
+      check "Ctrl+comma opens Settings while editing" (Dialogs_state.is_open "settings");
+      eqi "Ctrl+comma does not zoom out while editing" 0 !zooms;
+      Dialogs_state.close_named "settings";
+      begin_edit ();
       send ~target ~alt:true "ArrowLeft";
       eqi "Alt+Left still zooms out while editing" 1 !zooms;
+      configure [ "ui/toggle-settings", Disabled ];
+      send ~target ~ctrl:true ",";
+      check "Disabled Ctrl+comma does not open Settings while editing"
+        (not (Dialogs_state.is_open "settings"));
       reset_editor ();
       set_shortcut_test_platform "MacIntel";
       configure disabled;
